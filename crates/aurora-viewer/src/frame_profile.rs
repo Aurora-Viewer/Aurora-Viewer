@@ -445,6 +445,16 @@ pub struct SceneCounts {
 #[derive(Default)]
 struct Period {
     frames: u32,
+    /// Laps of the main thread whose core kind was read, those that ended
+    /// on an efficiency core, and the frames with at least one of them
+    /// (sys_probe/cores.rs).
+    core_laps: u32,
+    core_laps_efficient: u32,
+    core_frames_efficient: u32,
+    /// Laps checked against the cores kept for the frame
+    /// (sys_probe/cores.rs), and those that ended on one.
+    core_reserve_laps: u32,
+    core_reserved_laps: u32,
     /// Draw lists culled on the GPU in the last frame (gpu_cull.rs).
     gpu_cull: bool,
     /// Frames drawn by the render thread (last frame).
@@ -600,7 +610,19 @@ pub struct FrameProfile {
     median: Option<f32>,
     /// `slow frame` lines written this period.
     slow_logged: u32,
+    /// Laps of the frame whose core kind was read (bit `Lap as usize`),
+    /// on a hybrid processor (sys_probe/cores.rs).
+    frame_sampled: u32,
+    /// Those of them that ended on an efficiency core.
+    frame_efficient: u32,
+    /// Laps of the frame checked against the cores kept for the frame
+    /// (sys_probe/cores.rs), and those that ended off them.
+    frame_reserve_sampled: u32,
+    frame_off_reserved: u32,
 }
+
+// (the laps of a frame are bits of a u32)
+const _: () = assert!(LAPS <= 32);
 
 /// AURORA_PROFILE: the frames from a click on the world to a few frames
 /// after it is answered, one line for them all, so that a spike in the
@@ -644,6 +666,10 @@ impl FrameProfile {
             click: None,
             median: None,
             slow_logged: 0,
+            frame_sampled: 0,
+            frame_efficient: 0,
+            frame_reserve_sampled: 0,
+            frame_off_reserved: 0,
         }
     }
 
@@ -721,6 +747,20 @@ impl FrameProfile {
     pub fn lap(&mut self, lap: Lap) {
         if self.measuring() {
             self.lap_cpu_at(lap, Instant::now(), thread_cpu::cycles());
+            if let Some(efficient) = crate::sys_probe::cores::on_efficient_core() {
+                let bit = 1u32 << lap as u32;
+                self.frame_sampled |= bit;
+                if efficient {
+                    self.frame_efficient |= bit;
+                }
+            }
+            if let Some(reserved) = crate::sys_probe::cores::on_reserved_core() {
+                let bit = 1u32 << lap as u32;
+                self.frame_reserve_sampled |= bit;
+                if !reserved {
+                    self.frame_off_reserved |= bit;
+                }
+            }
         }
     }
 
@@ -771,6 +811,10 @@ impl FrameProfile {
         let started = *self.started.get_or_insert(now);
         let frame = std::mem::replace(&mut self.frame, [0.0; LAPS]);
         let cycles = std::mem::replace(&mut self.frame_cycles, [0; LAPS]);
+        let sampled = std::mem::take(&mut self.frame_sampled);
+        let efficient = std::mem::take(&mut self.frame_efficient);
+        let reserve_sampled = std::mem::take(&mut self.frame_reserve_sampled);
+        let off_reserved = std::mem::take(&mut self.frame_off_reserved);
         if let Some(c) = &mut self.click {
             c.frames.push(click_frame(&frame, render));
             if c.frames.len() >= CLICK_FRAMES {
@@ -784,11 +828,18 @@ impl FrameProfile {
             && slow_frame_due(total, median, self.slow_logged)
         {
             self.slow_logged += 1;
-            let line = STEPS.with_borrow(|steps| slow_frame_text(&frame, &cycles, steps, median));
+            let efficient = (sampled != 0).then_some(efficient);
+            let off_reserved = (reserve_sampled != 0).then_some(off_reserved);
+            let line = STEPS.with_borrow(|steps| slow_frame_text(&frame, &cycles, steps, median, efficient, off_reserved));
             log::info!("slow frame: {line}");
         }
         let p = &mut self.period;
         p.frames += 1;
+        p.core_laps += sampled.count_ones();
+        p.core_laps_efficient += efficient.count_ones();
+        p.core_frames_efficient += u32::from(efficient != 0);
+        p.core_reserve_laps += reserve_sampled.count_ones();
+        p.core_reserved_laps += (reserve_sampled & !off_reserved).count_ones();
         STEPS.with_borrow_mut(|frame| {
             for (name, ms) in frame.drain(..) {
                 add_step(&mut p.steps, name, ms);
@@ -935,7 +986,15 @@ impl FrameProfile {
         }
         // (with AURORA_SHADOW_LEGACY=ab, the next period compares the other path)
         p.shadow_path = aurora_render::shadow_cull::next_path();
-        Some(summary(&p, elapsed))
+        let mut line = summary(&p, elapsed);
+        line.push_str(&cores_text(
+            p.core_laps,
+            p.core_laps_efficient,
+            p.core_frames_efficient,
+            p.core_reserve_laps,
+            p.core_reserved_laps,
+        ));
+        Some(line)
     }
 }
 
@@ -1069,7 +1128,17 @@ fn slow_frame_due(total: f32, median: f32, logged: u32) -> bool {
 /// time they spent off the processor (a lock, a file, a core taken:
 /// `off_cpu:`), and the frame's own named steps from 0.1 ms, longest
 /// first.
-fn slow_frame_text(frame: &[f32; LAPS], cycles: &[u64; LAPS], steps: &[(&str, f32)], median: f32) -> String {
+/// `efficient`: the laps that ended on an efficiency core, on a hybrid
+/// processor (`e_laps:`); `off_reserved`: those that ended off the cores
+/// kept for the frame (`off_r:`, sys_probe/cores.rs).
+fn slow_frame_text(
+    frame: &[f32; LAPS],
+    cycles: &[u64; LAPS],
+    steps: &[(&str, f32)],
+    median: f32,
+    efficient: Option<u32>,
+    off_reserved: Option<u32>,
+) -> String {
     let mut line = format!("{:.1} ms, median {median:.1} | laps:", frame.iter().sum::<f32>());
     for (lap, ms) in Lap::ALL.iter().zip(frame) {
         if *ms >= 1.0 {
@@ -1086,6 +1155,18 @@ fn slow_frame_text(frame: &[f32; LAPS], cycles: &[u64; LAPS], steps: &[(&str, f3
     if !off.is_empty() {
         let _ = write!(line, " | off_cpu:{off}");
     }
+    for (name, laps) in [(" | e_laps:", efficient), (" | off_r:", off_reserved)] {
+        let Some(laps) = laps else { continue };
+        line.push_str(name);
+        if laps == 0 {
+            line.push_str(" -");
+        }
+        for (i, lap) in Lap::ALL.iter().enumerate() {
+            if laps & (1 << i) != 0 {
+                let _ = write!(line, " {}", lap.key());
+            }
+        }
+    }
     let mut top: Vec<(&str, f32)> = steps.iter().copied().filter(|(_, ms)| *ms >= 0.1).collect();
     top.sort_by(|a, b| b.1.total_cmp(&a.1));
     line.push_str(" | steps:");
@@ -1096,6 +1177,23 @@ fn slow_frame_text(frame: &[f32; LAPS], cycles: &[u64; LAPS], steps: &[(&str, f3
         let _ = write!(line, " {name}={ms:.1}");
     }
     line
+}
+
+/// The main thread's laps on efficiency cores over the period, on a
+/// hybrid processor (` | cores: main_e=12.5% frames_e=40`: the share of the
+/// laps that ended on one, and the frames with at least one such lap), and
+/// where cores are kept for the frame the share that ended on one of them
+/// (`main_r=`); nothing elsewhere.
+fn cores_text(laps: u32, efficient: u32, frames: u32, reserve_laps: u32, reserved: u32) -> String {
+    let share = |n: u32, of: u32| f64::from(n) * 100.0 / f64::from(of);
+    let mut out = String::new();
+    if laps > 0 {
+        let _ = write!(out, " main_e={:.1}% frames_e={frames}", share(efficient, laps));
+    }
+    if reserve_laps > 0 {
+        let _ = write!(out, " main_r={:.1}%", share(reserved, reserve_laps));
+    }
+    if out.is_empty() { out } else { format!(" | cores:{out}") }
 }
 
 /// The frame times of the period by whole millisecond, the empty ones left
@@ -1434,6 +1532,30 @@ pub fn step(name: &'static str, started: Instant) -> Instant {
     let ms = (now - started).as_secs_f32() * 1000.0;
     STEPS.with_borrow_mut(|steps| add_step(steps, name, ms));
     now
+}
+
+/// The font atlas's fill at the last frame, while profiling (`f32` bits).
+static ATLAS_FILL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// The font atlas's height at the last frame, in pixels, while profiling.
+static ATLAS_HEIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Notes in the log, while profiling, a font atlas egui emptied: at 80 %
+/// full it forgets every glyph and every laid-out text (epaint's
+/// `Fonts::begin_pass`), and the texts of that frame are laid out and
+/// drawn again from nothing. Called once a frame, after the name tags.
+pub fn font_atlas(ctx: &egui::Context) {
+    use std::sync::atomic::Ordering;
+    if !collecting() {
+        return;
+    }
+    let (fill, height) = ctx.fonts(|f| (f.font_atlas_fill_ratio(), f.font_image_size()[1]));
+    let was = f32::from_bits(ATLAS_FILL.swap(fill.to_bits(), Ordering::Relaxed));
+    // egui makes a new atlas, 32 pixels tall, when it empties it
+    // (GlyphAtlas::clear); otherwise the atlas only grows, and its fill can
+    // fall then too (a square atlas doubling its height)
+    if height < ATLAS_HEIGHT.swap(height, Ordering::Relaxed) {
+        log::info!("font atlas emptied: {:.0} % full before, {:.0} % now", was * 100.0, fill * 100.0);
+    }
 }
 
 /// A step timed until the end of its scope, while profiling: each turn of
@@ -1902,12 +2024,40 @@ mod tests {
         frame[Lap::Ui as usize] = 21.0;
         frame[Lap::Between as usize] = 0.5;
         let steps = [("options_count", 2.0), ("options_page", 17.5), ("tiny", 0.05)];
-        let line = slow_frame_text(&frame, &[u64::MAX; LAPS], &steps, 6.9);
+        let line = slow_frame_text(&frame, &[u64::MAX; LAPS], &steps, 6.9, None, None);
         assert!(line.starts_with("21.5 ms, median 6.9 | laps: "), "{line}");
         assert!(line.contains(&format!(" {}=21.0", Lap::Ui.key())), "{line}");
         assert!(!line.contains("off_cpu"), "no wait while the thread ran: {line}");
         assert!(line.ends_with(" | steps: options_page=17.5 options_count=2.0"), "{line}");
-        assert!(slow_frame_text(&[0.0; LAPS], &[0; LAPS], &[], 1.0).ends_with(" | steps: -"));
+        assert!(slow_frame_text(&[0.0; LAPS], &[0; LAPS], &[], 1.0, None, None).ends_with(" | steps: -"));
+    }
+
+    #[test]
+    fn a_slow_frame_line_names_the_laps_ended_on_an_efficiency_core() {
+        let mut frame = [0.0; LAPS];
+        frame[Lap::Sync as usize] = 9.0;
+        frame[Lap::Ui as usize] = 4.0;
+        let efficient = (1 << Lap::Sync as u32) | (1 << Lap::Ui as u32);
+        let line = slow_frame_text(&frame, &[u64::MAX; LAPS], &[], 6.0, Some(efficient), None);
+        let expected = format!(" | e_laps: {} {} | steps: -", Lap::Sync.key(), Lap::Ui.key());
+        assert!(line.ends_with(&expected), "{line}");
+        // read, and none on one; not read (one kind of core): nothing
+        let line = slow_frame_text(&frame, &[u64::MAX; LAPS], &[], 6.0, Some(0), None);
+        assert!(line.ends_with(" | e_laps: - | steps: -"), "{line}");
+        let line = slow_frame_text(&frame, &[u64::MAX; LAPS], &[], 6.0, None, None);
+        assert!(!line.contains("e_laps"), "{line}");
+        // with cores kept for the frame, the laps that ended off them
+        let line = slow_frame_text(&frame, &[u64::MAX; LAPS], &[], 6.0, Some(0), Some(1 << Lap::Sync as u32));
+        let expected = format!(" | e_laps: - | off_r: {} | steps: -", Lap::Sync.key());
+        assert!(line.ends_with(&expected), "{line}");
+    }
+
+    #[test]
+    fn the_summary_tells_the_share_of_laps_on_efficiency_cores() {
+        assert_eq!(cores_text(200, 25, 9, 0, 0), " | cores: main_e=12.5% frames_e=9");
+        assert_eq!(cores_text(0, 0, 0, 0, 0), "", "not a hybrid processor");
+        assert_eq!(cores_text(200, 0, 0, 200, 150), " | cores: main_e=0.0% frames_e=0 main_r=75.0%");
+        assert_eq!(cores_text(0, 0, 0, 100, 100), " | cores: main_r=100.0%", "cores kept on one kind");
     }
 
     #[test]

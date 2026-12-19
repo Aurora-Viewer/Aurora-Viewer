@@ -488,7 +488,7 @@ fn list_part(
     let by_range = Column::ALL.get(data.settings.sort as usize) == Some(&Column::Range);
     let dist_w = dist_width(ui, p, &list, data.draw_distance, compact);
     let now = ui.input(|i| i.time);
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("people-nearby-rows")
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -506,7 +506,6 @@ fn list_part(
                 let width = ui.available_width().min(ui.clip_rect().right() - ui.cursor().left()).max(0.0);
                 let bounds = Rect::from_min_size(ui.cursor().min, Vec2::new(width, if compact { COMPACT_H } else { RICH_H }));
                 let count = 4 + usize::from(!row.friend && row.id != world.agent_id);
-                let badge_count = badges(p, data.settings, row).len();
                 let (rect, resp) = super::rows::allocate(ui, row.id, bounds.size());
                 widgets::reveal_search_selection(
                     ui,
@@ -531,6 +530,9 @@ fn list_part(
                     }
                     continue;
                 }
+                // (only for a row in view: its badges' tips are texts made
+                // for it)
+                let badge_count = badges(p, data.settings, row).len();
                 if !anonymous && !data.pics.contains_key(&row.id) {
                     st.want_pic(row.id, now);
                 }

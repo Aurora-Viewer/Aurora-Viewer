@@ -591,6 +591,8 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     word(fsr, "fsr-sharpness", Some(s.fsr_sharpness));
     let fsr_fg = !dlss && matches!(s.antialiasing, 5 | 7) && !cfg!(target_os = "macos");
     word(fsr_fg && s.fsr_fg, "fsr-fg", None);
+    // MetalFX's frame interpolation, on a Mac, with any anti-aliasing
+    word(cfg!(target_os = "macos") && s.metalfx_fg, "metalfx-fg", None);
     word(hdr, "hdr", None);
     word(hdr, "tonemapper", Some(u32::from(s.tonemapper)));
     word(hdr, "tonemap-mix", Some(hundredths(s.tonemap_mix)));
@@ -1003,6 +1005,7 @@ mod tests {
             dlss_fg: true,
             dlss_reflex: 2,
             fsr_fg: true,
+            metalfx_fg: true,
             hdr_emissive: true,
             tonemapper: 1,
             ..Default::default()
@@ -1104,9 +1107,11 @@ mod tests {
             assert!(crate::crash::summary_state_value(list).is_some(), "{} chars: {list}", list.len());
         }
         // every word of the list is written by some choice: none is stale
-        // (FSR frame generation is never chosen on macOS)
+        // (FSR frame generation is never chosen on macOS, MetalFX's only
+        // there)
         for word in OPTION_WORDS {
-            if cfg!(target_os = "macos") && *word == "fsr-fg" {
+            let skipped = if cfg!(target_os = "macos") { "fsr-fg" } else { "metalfx-fg" };
+            if *word == skipped {
                 continue;
             }
             assert!(variants.iter().any(|list| named(list, word)), "{word} never written");

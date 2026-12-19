@@ -21,16 +21,21 @@
 //   newview/llviewertexturelist.cpp, newview/llviewertexturelist.h,
 //   newview/llvlcomposition.cpp, newview/llvoavatar.cpp, newview/llvoavatar.h,
 //   newview/llvoavatarself.cpp, newview/llvoavatarself.h,
-//   newview/llvovolume.cpp, newview/llvovolume.h, newview/llworld.cpp,
-//   newview/llworld.h, newview/pipeline.cpp
+//   newview/llvosurfacepatch.cpp, newview/llvovolume.cpp,
+//   newview/llvovolume.h, newview/llworld.cpp, newview/llworld.h,
+//   newview/pipeline.cpp
 //     Copyright (C) 2010-2023, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (SL:KB, Catznip texture toggle)
 //   newview/character/avatar_lad.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
 //   newview/rlvhandler.cpp
 //     Copyright (c) 2009-2018, Kitty Barnett
 //     originally LGPL 2.1
+//   [Firestorm] llappearance/llavatarappearance.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -97,7 +102,7 @@ pub mod meshes;
 pub mod morph;
 pub mod particles;
 pub mod physics_shapes;
-mod pick_accel;
+pub(crate) mod pick_accel;
 pub mod picking;
 mod plants;
 pub mod portals;
@@ -130,6 +135,7 @@ pub mod tumbleweeds;
 mod world_overlays;
 pub use sync_plan::LodInfo;
 pub mod sync_sets;
+mod tangent_cache;
 pub mod tangents;
 mod terrain_surface;
 pub mod texture_budget;
@@ -1456,8 +1462,12 @@ pub struct Scene {
     /// Landmark asset fetches done, for `World::landmarks` (the app passes
     /// them on).
     pub landmark_results: Vec<aurora_net::FetchResult>,
+    pub(crate) export_originals: textures::ExportOriginals,
     palette_slots: FastMap<Uuid, u32>,
     palette_free: Vec<u32>,
+    /// Once after a skeleton leaves, clear its weather marks if the
+    /// slot has not already been taken by a new owner or mover.
+    palette_retired: bool,
     /// Seed history on allocation and on the first animated pose. Movers
     /// wait until `palettes` holds them (anchors.rs).
     palette_fresh: Vec<usize>,
@@ -1868,6 +1878,18 @@ const NO_MATERIAL_MASK_CUTOFF: f32 = 0.33;
 /// LLVolumeGeometryManager::registerFace) and trees (LLDrawPoolTree,
 /// lldrawpooltree.cpp).
 const PLANT_MASK_CUTOFF: f32 = 0.5;
+
+/// The record face `te_index` of an object had, taken out of `had` (its
+/// faces' (face, record) before they are built again): a face keeps its
+/// record through a change of its material or of its geometry. The records
+/// are handed out again last freed first, so freed and allocated anew the
+/// faces of an object swapped theirs at each change: a script recolouring a
+/// prim several times a second then made the ray tracer, which follows a
+/// still face by its record, shade each face with another's material every
+/// other change (the reflections of such an object flashed).
+fn kept_record(had: &mut Vec<(u8, u32)>, te_index: u8) -> Option<u32> {
+    had.iter().position(|(te, _)| *te == te_index).map(|at| had.swap_remove(at).1)
+}
 
 fn te_record_base(model: Mat4, f: &TextureFace) -> DrawRecord {
     let shiny = f.shiny();
@@ -2489,10 +2511,12 @@ impl Scene {
             sound_reverb: Default::default(),
             settings: settings::SettingsStreamer::new(cache_dir_anim.clone()),
             landmark_results: Vec::new(),
+            export_originals: textures::ExportOriginals::default(),
             anims,
             object_signals: Default::default(),
             palette_slots: Default::default(),
             palette_free: Vec::new(),
+            palette_retired: false,
             palette_fresh: Vec::new(),
             palette_count: lips.slots,
             palettes: lips.matrices.clone(),
@@ -2535,6 +2559,23 @@ impl Scene {
 
     fn geom_failed(&self, key: &GeomKey) -> bool {
         matches!(self.geoms.get(key).map(|e| &e.state), Some(GeomState::Failed))
+    }
+
+    /// A second job can fail after the first one was uploaded (geom_drawn).
+    /// Keep its live arena ranges and the corresponding picking geometry.
+    fn geometry_failed(&mut self, key: GeomKey) {
+        if let GeomKey::Mesh { id, lod, alt } = key {
+            self.meshes.on_geometry_done(&id, lod, alt);
+        }
+        if let Some(e) = self.geoms.get_mut(&key)
+            && matches!(e.state, GeomState::Pending)
+        {
+            e.state = GeomState::Failed;
+            self.geom_pending = self.geom_pending.saturating_sub(1);
+            // An object waiting for this fallback may already have a
+            // different level available. Reconsider it on the next round.
+            self.sets.geometry_changed(sync_plan::wait_token(&key));
+        }
     }
 
     fn geom_ref(&mut self, key: GeomKey) {
@@ -2895,6 +2936,10 @@ impl Scene {
                 self.settings.on_fetch(r, &self.jobs);
             } else if kind == crate::world::landmarks::FETCH_KIND_LANDMARK {
                 self.landmark_results.push(r);
+            } else if kind == textures::FETCH_KIND_EXPORT
+                && let Some(unused) = self.export_originals.on_fetch(r)
+            {
+                self.jobs.discard(unused);
             }
         }
         let mut t = self.parts.lap(Part::Fetched, t);
@@ -2924,16 +2969,7 @@ impl Scene {
                     }
                     self.finish_geometry(renderer, key, geom, area)
                 }
-                JobResult::GeometryFailed { key } => {
-                    if let GeomKey::Mesh { id, lod, alt } = key {
-                        self.meshes.on_geometry_done(&id, lod, alt);
-                    }
-                    if let Some(e) = self.geoms.get_mut(&key)
-                        && matches!(std::mem::replace(&mut e.state, GeomState::Failed), GeomState::Pending)
-                    {
-                        self.geom_pending = self.geom_pending.saturating_sub(1);
-                    }
-                }
+                JobResult::GeometryFailed { key } => self.geometry_failed(key),
                 JobResult::GeometrySame { key } => self.geometry_same(key),
                 JobResult::GeometryNotKept { key } => self.geometry_not_kept(key),
                 JobResult::MeshCache { id, arrival } => self.meshes.on_cache(id, arrival.map(|a| *a)),
@@ -3252,6 +3288,12 @@ impl Scene {
         self.give_marks = Default::default();
         self.posed_slots.clear();
         self.attachment_poses.clear();
+        self.palette_free.extend(self.palette_slots.values().copied());
+        self.palette_retired = true;
+        let headers = self.retire_weather(renderer);
+        if !headers.is_empty() && !renderer.device_lost() {
+            renderer.clear_palette_headers(&self.palettes, &headers);
+        }
         self.palette_slots.clear();
         self.motions.clear();
         self.palette_free.clear();
@@ -3567,6 +3609,18 @@ impl Scene {
         self.skeletons.get(avatar).map(|s| s.neutral_body_height)
     }
 
+    /// An avatar's pelvis-to-foot after mesh joint overrides, once its
+    /// skeleton is built: the joint measurement
+    /// `LLAvatarAppearance::computeBodySize` keeps for RLVa `@adjustheight`
+    /// (Firestorm, indra/llappearance/llavatarappearance.cpp, getPelvisToFoot),
+    /// leg-joint overrides of worn meshes included.
+    pub fn pelvis_to_foot(&self, avatar: &Uuid) -> Option<f32> {
+        self.skeletons
+            .get(avatar)
+            .map(|s| s.pelvis_to_foot)
+            .filter(|v| v.is_finite() && *v > 0.0)
+    }
+
     /// Where our avatar's object is (render space) while it sits on another:
     /// its seat-relative position through the seat's transform, without the
     /// shape offset of the drawn root (sitting branch of
@@ -3698,10 +3752,10 @@ impl Scene {
         let iso = &world.photo_isolation;
         let types = self.hidden_types;
         // (hidden, unseen); a HUD is no rendering type: it stays
-        let preview = world.ao_preview().is_some();
+        let preview = world.has_preview_copy();
         let left_out = |idx: usize, hud: bool| {
-            // the AO preview's skeleton (world/ao_preview.rs): posed for the
-            // preview's stage, drawn nowhere
+            // the AO and import previews' skeletons (world/ao_preview.rs):
+            // posed for their stages, drawn nowhere
             if (!hud && types.hides_object(world, idx)) || (preview && world.on_ao_preview(idx)) {
                 return (true, false);
             }
@@ -5159,9 +5213,21 @@ impl Scene {
         let Some(o) = world.objects.get(idx) else {
             return;
         };
-        // release previous records/textures
+        // release previous textures; a face built again keeps the record it
+        // had (`kept_record`), those no longer drawn free theirs below
         let mut g = std::mem::take(&mut self.gpu[idx]);
-        self.drop_faces(renderer, idx, &mut g);
+        self.ignored_draws.remove(&idx);
+        let mut had: Vec<(u8, u32)> = Vec::with_capacity(g.faces.len());
+        for f in g.faces.drain(..) {
+            self.slot_users.remove(&(f.base_slot, idx as u32));
+            had.push((f.te_index, f.record));
+        }
+        if aurora_render::ab_records_off() {
+            // (`AURORA_RT_AB=records`: freed first, as they were)
+            for (_, record) in had.drain(..) {
+                renderer.records.free(record);
+            }
+        }
         let old_tex: Vec<Uuid> = std::mem::take(&mut g.tex_ids);
         g.material_ids.clear();
         let wearer = Self::wearer_avatar(world, idx);
@@ -5188,29 +5254,42 @@ impl Scene {
         let plant = plants::plant_face(o);
         let visible = world.rlva_object_visible(idx);
         g.rlva_hidden = !visible;
-        for (fi, face) in geom.faces.iter().enumerate() {
+        let shows_invisible = self.debug_alpha.is_some() || self.pass_view || self.beacon_highlights.contains(&idx) || selected_object;
+        // What face `fi` is drawn with: its texture face, its material and
+        // whether it is fully transparent (then drawn for a tool only).
+        // None for a face not drawn: an object RLVa hides, or a fully
+        // transparent face (LL registers it as PASS_ALPHA_INVISIBLE, never
+        // drawn, and its glow is not drawn either).
+        let look = |fi: usize| {
             if !visible {
-                continue;
+                return None;
             }
-            let Some(alloc) = face else {
-                continue;
-            };
             let tf = plant.unwrap_or_else(|| o.visual_texture_face(fi));
             let mat_id = o.visual_material(fi).filter(|_| plant.is_none());
             // a glTF material ignores the texture entry's color: its own base
             // color alpha decides, in `classify`
             let invisible = tf.color[3] < 0.004 && mat_id.is_none();
-            if invisible
-                && self.debug_alpha.is_none()
-                && !self.pass_view
-                && !self.beacon_highlights.contains(&idx)
-                && !selected_object
-                && selected_faces & 1u64.checked_shl(fi as u32).unwrap_or(0) == 0
-            {
-                // fully transparent face: LL registers it as PASS_ALPHA_INVISIBLE,
-                // never drawn, and its glow is not drawn either
-                continue;
+            let shown = !invisible || shows_invisible || selected_faces & 1u64.checked_shl(fi as u32).unwrap_or(0) != 0;
+            shown.then_some((tf, mat_id, invisible))
+        };
+        // the faces no longer drawn free their records before any is handed
+        // out: a face drawn for the first time in the same change takes one
+        // of those slots (a new slot is not drawable while the records'
+        // buffer cannot grow)
+        had.retain(|&(te, record)| {
+            let drawn = geom.faces.get(te as usize).is_some_and(Option::is_some) && look(te as usize).is_some();
+            if !drawn {
+                renderer.records.free(record);
             }
+            drawn
+        });
+        for (fi, face) in geom.faces.iter().enumerate() {
+            let Some(alloc) = face else {
+                continue;
+            };
+            let Some((tf, mat_id, invisible)) = look(fi) else {
+                continue;
+            };
             let mut rec = te_record_base(model, &tf);
             if plant.is_some() {
                 rec.params[3] = PLANT_MASK_CUTOFF;
@@ -5250,11 +5329,7 @@ impl Scene {
                     .get(&o.key)
                     .and_then(|s| s.iter().rev().find(|(f, _)| *f as usize == fi))
                     .map(|(_, ov)| ov)
-                    .filter(|_| {
-                        o.local_appearance(fi)
-                            .and_then(crate::world::objects::LocalAppearance::surface)
-                            .is_none()
-                    });
+                    .filter(|_| o.takes_simulator_override(fi));
                 // (`rlva_pbr_snapshot`: the shared material, no override)
                 rlva_pbr_covered = ov.is_none() && self.rlva_pbr_covered.contains(&mid);
                 let mut m = meshes::render_material(&self.materials.resolve(&mid), ov);
@@ -5481,7 +5556,10 @@ impl Scene {
                     && matches!(legacy_alpha, None | Some(legacy_mat::alpha_mode::BLEND)),
             );
             rec.set_anchor(anchor.map(|a| a.matrix));
-            let record = if let Some(count) = prepared_joints {
+            let record = if let Some(record) = kept_record(&mut had, fi as u8) {
+                renderer.records.renew(record, rec, prepared_joints);
+                record
+            } else if let Some(count) = prepared_joints {
                 renderer.records.alloc_rigged(rec, count)
             } else {
                 renderer.records.alloc(rec)
@@ -5515,6 +5593,10 @@ impl Scene {
                 layer: rigged.then(|| RiggedLayer::new(skin_face, &o.full_id)),
                 first_person_hidden: false,
             });
+        }
+        // (a record no face took back)
+        for (_, record) in had {
+            renderer.records.free(record);
         }
         for t in old_tex {
             self.textures.release(&t);
@@ -5750,7 +5832,7 @@ impl Scene {
                         .get(&o.key)
                         .and_then(|s| s.iter().rev().find(|(face, _)| *face as usize == fi))
                         .map(|(_, ov)| ov)
-                        .filter(|_| appearance.and_then(crate::world::objects::LocalAppearance::surface).is_none());
+                        .filter(|_| o.takes_simulator_override(fi));
                     let status = self
                         .materials
                         .peek(&mid)
@@ -5771,7 +5853,9 @@ impl Scene {
                         mark(bits, id);
                     }
                 };
-                if o.render.local_appearance.is_empty() && te.faces.len() <= u64::BITS as usize {
+                // (a local mesh preview draws its own materials: the slow
+                // path reads what is drawn)
+                if o.render.local_appearance.is_empty() && o.render.local_volume.is_none() && te.faces.len() <= u64::BITS as usize {
                     // The decoded entry usually repeats its default over many slots.
                     let mut previous = Uuid::nil();
                     for face in &te.faces {
@@ -6153,6 +6237,12 @@ impl Scene {
         self.water.void_height = height;
     }
 
+    /// The void water's own height, when it is not the agent region's
+    /// (`set_void_water`).
+    pub fn void_water_height(&self) -> Option<f32> {
+        self.water.void_height
+    }
+
     /// Where the void water lies at its own height, and that height
     /// (`water::WaterGpu::void_water`).
     pub fn void_water(&self) -> Option<([f32; 4], f32)> {
@@ -6322,11 +6412,13 @@ impl Scene {
         // not drawn, casting no shadow, in no reflection)
         let terrain_regions = if self.hidden_types.terrain { None } else { Some(&self.regions) };
         for (&handle, r) in terrain_regions.into_iter().flatten() {
+            // all of the land there is, whatever the draw distance, as the
+            // Second Life viewer, Firestorm and Alchemy (`mInfiniteFarClip`
+            // of LLTerrainPartition, llvosurfacepatch.cpp): it stopped at 1.5
+            // times that, and a region seen from afar lost its ground in
+            // steps of 32 m. Each pass keeps the chunks in its own frustum.
             for c in r.chunks.values() {
                 let center = c.world_center(r.offset);
-                if (center - view.eye).length() - c.radius > dd * 1.5 {
-                    continue;
-                }
                 let cmd = DrawCmd {
                     index_count: c.alloc.index_count,
                     first_index: c.alloc.index_offset,
@@ -7333,8 +7425,6 @@ impl Scene {
         self.meshes.budgets = lod_error_budgets(self.lod_factor, self.screen_height);
         self.meshes.worn_budgets = worn_error_budgets(self.lod_factor, self.screen_height);
         self.meshes.update(&self.jobs, &net.fetcher, va, &rig);
-        // (after the visit: what was asked for at this frame counts)
-        self.hold_generated_levels(Instant::now());
         self.anims.update(&self.jobs, &net.fetcher, va, &rig);
         self.sounds.fetch(&self.jobs, &net.fetcher, va);
         self.materials.update(&self.jobs, &net.fetcher, va);
@@ -7342,6 +7432,8 @@ impl Scene {
         // (what arrived is counted by note_material_changes)
         self.legacy_mats.update(net.runtime(), &net.caps_http());
         self.note_material_changes();
+        // All the asset streamers get first use of the job pool.
+        self.hold_generated_levels(Instant::now(), || renderer.settings_applied());
         let t = self.parts.lap(Part::Assets, t);
         let dirty = self.skin_binds.take_dirty();
         renderer.set_skin_binds(self.skin_binds.list(), &dirty);
@@ -7483,6 +7575,9 @@ impl Scene {
                     self.palette_free.push(slot);
                 }
             }
+            // Revisit headers kept for faces that were still being drawn
+            // during the last sweep, even if no new skeleton left.
+            self.palette_retired = !self.palette_free.is_empty();
         }
         self.stats.posed = 0;
         self.foot_scope.support_frames = 0;
@@ -7533,21 +7628,46 @@ impl Scene {
             // world is drawn again (Firestorm leaves an avatar it does not
             // draw, never ours, to a hidden update of its motions,
             // LLVOAvatar::updateCharacter).
+            let paused = self.pause_all_skeletons
+                || self.paused_skeletons.contains(&owner)
+                || (owner == world.agent_id && self.ik_edit.active)
+                || self.ik_edit_others.get(&owner).is_some_and(|edit| edit.active);
             if (!near || self.drawing_paused) && owner != world.agent_id && !self.watched.contains(&owner) {
+                // a pause that starts or ends while it is not posed (an Inspect
+                // window closed after the camera left it) takes effect now, so
+                // that the time after the release is not counted as paused.
+                // Aurora's own choice: its avatars out of range run on with the
+                // clock, so a released one does too. Firestorm clears a pause
+                // only in a normal update (LLCharacter::updateMotions), so its
+                // avatar released while hidden goes on from the frozen pose
+                // once drawn again.
+                if let Some(motions) = self.motions.get_mut(&owner) {
+                    // with the rate and playback mode of now, as the posed path below
+                    motions.set_time_factor(
+                        anim::effective_animation_speed(self.animation_speed, self.slow_motion_animations, owner == world.agent_id),
+                        now,
+                    );
+                    motions.set_synchronized(self.synchronize_animations);
+                    motions.set_paused(paused, now);
+                }
                 continue;
             }
             // where it looks (LLHUDEffectLookAt::update / calcTargetPosition)
             let (target, ahead) = world.look_at.gaze_of(owner, world.agent_id);
             let photo_look = world.look_at.photo.at(owner, world.agent_id).is_some();
             use crate::world::lookat::Gaze;
+            // (mode, target): 0 follows the target (None: straight ahead),
+            // 1 cleared: the head motion stops, the eyes keep their point,
+            // 2 ahead: the head motion stops too, the eyes come back ahead
             let look = match crate::world::lookat::gaze(target, ahead) {
-                Gaze::Unknown | Gaze::Ahead => Some((false, None)),
-                Gaze::Cleared => Some((true, None)),
+                Gaze::Unknown => Some((0, None)),
+                Gaze::Ahead => Some((2, None)),
+                Gaze::Cleared => Some((1, None)),
                 Gaze::At(t) => match (self.look_target_pos(world, owner, &t, now), self.head_world(world, &owner, now)) {
                     (Some(tp), Some(head)) => {
                         let rot = Self::object_transform(world, idx, now, 0).map(|x| x.1).unwrap_or(Quat::IDENTITY);
                         let d = rot.inverse() * (tp - head);
-                        d.is_finite().then_some((false, Some(d)))
+                        d.is_finite().then_some((0, Some(d)))
                     }
                     _ => None,
                 },
@@ -7580,10 +7700,11 @@ impl Scene {
             }
             motions.poser = self.poser.get(&owner).zip(model).map(|(pose, model)| (pose.clone(), model));
             motions.sitting = !control && world.objects.get(idx).is_some_and(|o| o.parent_id != 0);
+            // (the import window's copy follows its player's own clock)
             let preview = if owner == world.agent_id && !self.ik_edit.active {
                 world.animation_preview_clock
             } else {
-                None
+                world.copy_clock(&owner)
             };
             let pose_now = preview.map_or(now, |(_, _, sample)| sample);
             motions.set_preview_clock(preview.map(|(id, start, _)| (Some(id), start)));
@@ -7594,13 +7715,7 @@ impl Scene {
             motions.set_synchronized(self.synchronize_animations);
             // The static layer freezes the displayed pose, while normal motion
             // clocks keep running so Stop restores the current animation phase.
-            motions.set_paused(
-                self.pause_all_skeletons
-                    || self.paused_skeletons.contains(&owner)
-                    || (owner == world.agent_id && self.ik_edit.active)
-                    || self.ik_edit_others.get(&owner).is_some_and(|edit| edit.active),
-                now,
-            );
+            motions.set_paused(paused, now);
             motions.ik.edit = if owner == world.agent_id {
                 self.ik_edit.clone()
             } else {
@@ -7632,16 +7747,20 @@ impl Scene {
                 None
             };
             match look {
-                Some((true, _)) => motions.look_cleared = true,
-                Some((false, None)) => {
+                Some((1, _)) => motions.look_cleared = true,
+                Some((2, _)) => {
+                    motions.look_cleared = true;
+                    motions.look = None;
+                }
+                Some((0, None)) => {
                     motions.look_cleared = false;
                     motions.look = None;
                 }
-                Some((false, Some(d))) => {
+                Some((_, Some(d))) => {
                     motions.look_cleared = false;
                     motions.look = Some(d);
                 }
-                None => {}
+                Some(_) | None => {}
             }
             let anims = &mut self.anims;
             if motions.control {
@@ -7786,6 +7905,7 @@ impl Scene {
             let shift = world.couple_shift(id, model)?;
             Some((id, model.inverse() * shift * model))
         });
+        let support_rays = hover::SupportRays::new(&self.pick, &self.gpu, self.anchors.members().len());
         frame_par::for_each_mut(
             &mut jobs,
             POSES_GRAIN,
@@ -7803,7 +7923,7 @@ impl Scene {
                     *pose_now,
                     Some(base),
                     chunk,
-                    |point| frame.and_then(|frame| self.ground_surface(world, frame, point, now)),
+                    |point| frame.and_then(|frame| self.ground_surface(world, frame, point, now, &support_rays)),
                     |point| native_frame.and_then(|frame| self.legacy_ground_surface(world, frame, point)),
                 );
                 if motions.poser.is_none()
@@ -8209,15 +8329,19 @@ impl Scene {
         // before local mesh joint overrides; it never sees those mesh assets.
         let neutral_body_height = if avatar { shape::body_size(rig, &local_pos, &scale).1 } else { 0.0 };
         overrides.apply(rig, &mut local_pos, &mut scale);
-        let (shape_dz, neutral_root_height) = if avatar {
+        let (shape_dz, neutral_root_height, pelvis_to_foot) = if avatar {
             let (pelvis_to_foot, height) = shape::body_size(rig, &local_pos, &scale);
             let standing = hover + overrides.pelvis_fixup - (0.5 * height - pelvis_to_foot);
             // Neutral geometry and the physical centre share one coordinate
             // frame, including arbitrary mesh pelvis translations. Seating
             // changes only the live rendered root, never this standing model.
-            (if seated { 0.0 } else { standing }, local_pos[rig.pelvis].z - standing)
+            (
+                if seated { 0.0 } else { standing },
+                local_pos[rig.pelvis].z - standing,
+                pelvis_to_foot,
+            )
         } else {
-            (overrides.pelvis_fixup, 0.0)
+            (overrides.pelvis_fixup, 0.0, 0.0)
         };
         let base = Arc::new(anim::SkeletonBase { local_pos, scale });
         self.skeletons.insert(
@@ -8234,6 +8358,7 @@ impl Scene {
                 shape_dz,
                 neutral_root_height,
                 neutral_body_height,
+                pelvis_to_foot,
                 neutral_shape_hover: hover,
                 neutral_joints: std::sync::OnceLock::new(),
                 members,
@@ -8472,6 +8597,9 @@ struct AvatarSkeleton {
     neutral_root_height: f32,
     /// Shape-only body height, before mesh overrides, as used by server baking.
     neutral_body_height: f32,
+    /// Pelvis-to-foot after mesh joint overrides: the joints
+    /// `LLAvatarAppearance::computeBodySize` reads for `@adjustheight`.
+    pelvis_to_foot: f32,
     neutral_shape_hover: f32,
     /// Joint positions of `base` with no animation, filled on first use by
     /// the third-person body-part camera (`Scene::joint_offset`), so it is
@@ -9052,6 +9180,24 @@ mod tests {
     }
 
     #[test]
+    fn a_face_built_again_keeps_the_record_it_had() {
+        // the two faces of an object, in the records 7 and 9
+        let mut had = vec![(0u8, 7u32), (1, 9)];
+        // built again in their order, each takes its own back (handed out
+        // again from the free list, they came back swapped)
+        assert_eq!(kept_record(&mut had, 0), Some(7));
+        assert_eq!(kept_record(&mut had, 1), Some(9));
+        assert!(had.is_empty());
+        // a face not drawn any more leaves its record to be freed, and a
+        // face drawn for the first time has none
+        let mut had = vec![(0u8, 7u32), (1, 9), (3, 4)];
+        assert_eq!(kept_record(&mut had, 3), Some(4));
+        assert_eq!(kept_record(&mut had, 2), None);
+        assert_eq!(kept_record(&mut had, 0), Some(7));
+        assert_eq!(had, vec![(1, 9)]);
+    }
+
+    #[test]
     fn saved_material_local_maps_rebuild_the_object_after_local_slot_restoration() {
         let avatars = Arc::new(AvatarLibrary::load());
         let mut world = World::new(avatars.clone());
@@ -9113,10 +9259,19 @@ mod tests {
         // a first arrival is uploaded: nothing there, or still pending
         // (asked for again after `geom_gc` collected it), or failed before
         assert!(!scene.geom_drawn(&key));
-        for state in [GeomState::Pending, GeomState::Failed] {
-            scene.geom_insert(key, state);
-            assert!(!scene.geom_drawn(&key));
-        }
+        scene.geom_insert(GeomKey::Tree { species: 2, lod: 1 }, GeomState::Pending);
+        let other_pending = scene.geom_pending;
+        scene.geometry_failed(key);
+        assert!(!scene.geoms.contains_key(&key));
+        scene.geom_insert(key, GeomState::Pending);
+        assert!(!scene.geom_drawn(&key));
+        assert_eq!(scene.geom_pending, other_pending + 1);
+        scene.geometry_failed(key);
+        assert!(scene.geom_failed(&key));
+        assert!(!scene.geom_drawn(&key));
+        assert_eq!(scene.geom_pending, other_pending);
+        scene.geometry_failed(key);
+        assert_eq!(scene.geom_pending, other_pending);
         // the second job's copy is dropped: the objects bound to the first
         // one draw from its arena ranges, which must stay theirs
         let drawn = MeshAlloc {
@@ -9136,7 +9291,11 @@ mod tests {
             })),
         );
         assert!(scene.geom_drawn(&key));
+        let ready = scene.geom_ready(&key).unwrap();
+        scene.geometry_failed(key);
+        assert_eq!(scene.geom_pending, other_pending);
         let kept = scene.geom_ready(&key).expect("the geometry drawn stays");
+        assert!(Arc::ptr_eq(&ready, &kept));
         assert_eq!(kept.faces, vec![Some(drawn)]);
     }
 
@@ -9236,6 +9395,17 @@ mod tests {
         );
         world.objects.get_mut(att).unwrap().render.local_appearance.clear();
         assert_eq!(scene.bom_mask(&world, avatar), expected);
+        // a local mesh preview draws its own material, with no bake maps
+        let local = Uuid::from_u128(1794);
+        scene.materials.insert(local, aurora_assets::PbrMaterial::default());
+        let object = world.objects.get_mut(att).unwrap();
+        object.render.local_volume = Some(Box::new(object.volume));
+        object.render.local_mesh_materials = Some(vec![Some(local); faces].into());
+        assert_eq!(
+            scene.bom_mask(&world, avatar),
+            legacy_mask,
+            "the preview's material, not the simulator's"
+        );
     }
 
     #[test]

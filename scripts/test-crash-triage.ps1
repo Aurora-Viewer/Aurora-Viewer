@@ -168,6 +168,56 @@ try {
     $unknownSig = Get-CrashSignature $unknown $unknownFrames
     Assert-Triage $unknownSig.UnidentifiedModule 'A module without a debug or code ID needs manual triage.'
     Assert-Triage (-not (Get-TriageSignature (Format-TriageSection $unknownFrames '' $unknownSig))) 'An unknown module must not become a reference for automatic duplicate closure.'
+    Assert-Triage (-not (Test-SignatureUsable $unknownSig)) 'An unknown module must not look for duplicates.'
+
+    # How the stack walk ended: a fixed row, its first words read.
+    $cutRow = '| Stack walk | cut short: the crash handler stopped while writing it |'
+    Assert-Triage ($null -eq $r.Walk) 'A report without the row does not say how its walk ended.'
+    foreach ($case in @(
+            @('| Stack walk | finished |', 'finished'),
+            @($cutRow, 'cut short'),
+            @('| Stack walk | stopped early: a frame in no module |', 'stopped early'),
+            @('| Stack walk | finished, trust me <b> |', $null),
+            @('| Stack walk | complete |', $null))) {
+        $walk = (Read-CrashReport (New-Report 'Native exception 0xC0000005' @('00 ?') $case[0])).Walk
+        Assert-Triage ($walk -eq $case[1]) "Row $($case[0]) must read as $($case[1]), not $walk."
+    }
+    # A walk from a fault in no module, cut short after the caller: one
+    # frame to sign, the triage leaves it to a person.
+    $cut = Read-CrashReport (New-Report 'Native exception 0xC0000005' @('00 ?', '01 aurora_viewer+0x2011') $cutRow)
+    $cutFrames = Get-SymbolizedFrames $cut $symFile
+    $cutSig = Get-CrashSignature $cut $cutFrames
+    Assert-Triage ((@($cutSig.Frames) -join '|') -eq 'aurora_viewer::run::closure' -and $cutSig.IncompleteStack) 'A stack cut short before three frames must not be signed by them.'
+    Assert-Triage (-not (Test-SignatureUsable $cutSig)) 'A stack cut short must not look for duplicates.'
+    Assert-Triage (-not (Test-SignatureUsable (Get-ReportSignature $cut $cutFrames))) 'The runner''s signature of a stack cut short must not look for duplicates.'
+    $cutFreeze = Read-CrashReport (New-Report 'Freeze' @('00 aurora_viewer+0x2011') $cutRow)
+    Assert-Triage (Get-ReportSignature $cutFreeze (Get-SymbolizedFrames $cutFreeze $symFile)).IncompleteStack 'A freeze stack cut short before three frames must not be signed by them.'
+    $cutSection = Format-TriageSection $cutFrames 'Aurora-Viewer-v0.8.0-windows-x64-symbols.zip' $cutSig
+    Assert-Triage (-not (Get-TriageSignature ("x`n" + $cutSection + "`n"))) 'A stack cut short must not become a reference for automatic duplicate closure.'
+    Assert-Triage ($cutSection.Contains('The stack walk did not finish (cut short) and leaves fewer than 3 frames to sign. Check duplicates manually.')) "The section must say why: $cutSection"
+    Assert-Triage ((Get-TriageTitle $cut $cutSig) -eq 'Crash: native exception 0xC0000005 in aurora_viewer::run::closure') 'A stack cut short is still titled by its first frame.'
+    $early = Read-CrashReport (New-Report 'Native exception 0xC0000005' @('00 ?', '01 aurora_viewer+0x2011') '| Stack walk | stopped early: a frame in no module |')
+    Assert-Triage (Get-CrashSignature $early (Get-SymbolizedFrames $early $symFile)).IncompleteStack 'A stack stopped early before three frames must not be signed by them.'
+    # The same frames from a walk that finished: signed as before.
+    $whole = Read-CrashReport (New-Report 'Native exception 0xC0000005' @('00 ?', '01 aurora_viewer+0x2011') '| Stack walk | finished |')
+    $wholeSig = Get-CrashSignature $whole (Get-SymbolizedFrames $whole $symFile)
+    Assert-Triage (-not $wholeSig.IncompleteStack -and (Test-SignatureUsable $wholeSig) -and $wholeSig.Id -eq $cutSig.Id) 'A finished walk is signed by its frames, however few.'
+    $unsaid = Read-CrashReport (New-Report 'Native exception 0xC0000005' @('00 ?', '01 aurora_viewer+0x2011'))
+    Assert-Triage (Test-SignatureUsable (Get-CrashSignature $unsaid (Get-SymbolizedFrames $unsaid $symFile))) 'A report that does not say how its walk ended is signed as before.'
+    # Three frames or more above the end: the signature reads them all.
+    $deep = Read-CrashReport ($native -replace '(\| GPU \|[^\n]*\n)', "`$1| Stack walk | stopped early: a frame base outside the stack |`n")
+    Assert-Triage ($deep.Walk -eq 'stopped early') 'The row must be read among the others.'
+    $deepSig = Get-CrashSignature $deep (Get-SymbolizedFrames $deep $symFile)
+    Assert-Triage (-not $deepSig.IncompleteStack -and $deepSig.Id -eq $sig.Id) 'A stack stopped below its first three frames keeps their signature.'
+    # Without symbols: the offsets of the viewer it holds, the build apart.
+    $cutBare = Get-CrashSignature $cut (Get-SymbolizedFrames $cut $null)
+    Assert-Triage $cutBare.IncompleteStack 'An unsymbolized stack cut short before three of its frames must not be signed by them.'
+    $deepBare = Get-CrashSignature $deep (Get-SymbolizedFrames $deep $null)
+    Assert-Triage (-not $deepBare.IncompleteStack) 'An unsymbolized stack with three of its frames keeps their signature.'
+    # Another program's module, cut short after one of its frames.
+    $hookCut = Read-CrashReport (($hookReport -replace '(\| GPU \|[^\n]*\n)', "`$1$cutRow`n") -replace '(?s)```text\r?\n00 osmimhk64.*?```', "``````text`n00 osmimhk64+0x40835`n``````")
+    $hookCutSig = Get-CrashSignature $hookCut (Get-SymbolizedFrames $hookCut $null)
+    Assert-Triage ((@($hookCutSig.Frames) -join '|') -eq 'osmimhk64+0x40835' -and $hookCutSig.IncompleteStack) "A foreign module's stack cut short must not be signed by its first frame ($(@($hookCutSig.Frames) -join '|'))."
     # Only system frames: still the viewer build's signature, as before.
     $systemOnly = Read-CrashReport (New-Report 'Native exception 0xC0000005' @('00 kernelbase+0x1234', '01 ntdll+0x7ee4c'))
     Assert-Triage ((@((Get-CrashSignature $systemOnly (Get-SymbolizedFrames $systemOnly $null)).Frames)[0]) -eq "unsymbolized $id") 'A stack of system frames alone keeps the build signature.'
