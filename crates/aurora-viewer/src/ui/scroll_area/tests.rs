@@ -841,8 +841,8 @@ fn a_held_auto_scroll_goes_on_over_a_claiming_widget() {
 }
 
 /// The auto-scroll's speed is read with the context's lock taken once. Taken
-/// again inside, it hangs as soon as another thread waits to write (a texture
-/// loaded from a worker), which froze the viewer on any scroll area (#6806).
+/// again inside, it hangs as soon as another thread waits to write, which
+/// froze the viewer on any scroll area (#6806).
 #[test]
 fn the_auto_scroll_speed_is_read_while_another_thread_writes() {
     use std::sync::Arc;
