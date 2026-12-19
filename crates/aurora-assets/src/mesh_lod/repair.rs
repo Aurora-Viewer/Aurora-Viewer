@@ -46,7 +46,9 @@
 //! (`lod_error_budgets` in the viewer), so that the change shows only where
 //! the uploaded level was wrong.
 
-use super::deviation::{Deviation, measure};
+#[cfg(test)]
+use super::deviation::measure;
+use super::deviation::{Deviation, Reference};
 use super::{LodLevel, LodOptions, LodTarget, simplify};
 use crate::MeshFace;
 
@@ -269,7 +271,9 @@ fn face_area(face: &MeshFace) -> f32 {
 ///   the high level as it is, which costs little to draw.
 pub fn reshape(high: &[MeshFace], uploaded: &[MeshFace], lod: u8, max_error: f32) -> Option<(LodLevel, Fault)> {
     let limit = max_error * POOR;
-    let before = measure(uploaded, high)?;
+    // (the high level is put in its grid once for the measures below)
+    let reference = Reference::of(high)?;
+    let before = reference.measure(uploaded)?;
     let slid = before.texture.filter(|slide| *slide > max_error * SLID);
     if before.shape <= limit && slid.is_none() {
         return None;
@@ -292,6 +296,9 @@ pub fn reshape(high: &[MeshFace], uploaded: &[MeshFace], lod: u8, max_error: f32
     ];
     let mut levels = simplify(high, &targets, &options(max_error));
     let (forced, bounded) = (levels.pop()?, levels.pop()?);
+    // The first step only guides the next reductions. Release its vertex
+    // order and faces before measuring the two candidates.
+    drop(levels);
     let wrecked = bounded.triangles > ceiling && !keeps_faces(&forced.faces, high);
     if wrecked && count > HIGH_DENSE_FROM {
         // the slats of a blind, the leaves of a plant: forced down, they
@@ -300,14 +307,14 @@ pub fn reshape(high: &[MeshFace], uploaded: &[MeshFace], lod: u8, max_error: f32
         return None;
     }
     let (level, after): (LodLevel, Deviation) = if bounded.triangles <= ceiling || wrecked {
-        let after = measure(&bounded.faces, high)?;
+        let after = reference.measure(&bounded.faces)?;
         (bounded, after)
     } else {
-        let after = measure(&forced.faces, high)?;
+        let after = reference.measure(&forced.faces)?;
         if after.shape <= limit || count > HIGH_DENSE_FROM {
             (forced, after)
         } else {
-            let after = measure(&bounded.faces, high)?;
+            let after = reference.measure(&bounded.faces)?;
             (bounded, after)
         }
     };

@@ -8,6 +8,13 @@
 //!   sphere, as latex;
 //! - a closed room around them, lit by a warm lamp, with its own probe.
 //!
+//! AURORA_DEMO_MIRROR_RECOLOR=1, with it: in the place of the red glass, a
+//! tilted box whose faces are in turn polished PBR metal and a matte
+//! material, and whose colour changes every other frame, as a script
+//! recolouring a prim does on the grid (`tick`). Its materials leave the
+//! colour out, so nothing is to change on the screen: the box and its image
+//! in the mirror hold still.
+//!
 //! The Legacy Viewer's mirror (a hero probe) draws the whole scene, the
 //! blended faces included, lit as the main view: the lace and the glass show
 //! in the mirror as they do in front of it, the black sphere stays black and
@@ -25,6 +32,47 @@ pub const SKIN: Uuid = Uuid::from_u128(0xde19_3e71_0000_4000_8000_0000_0000_0001
 pub const LACE: Uuid = Uuid::from_u128(0xde19_3e71_0000_4000_8000_0000_0000_0002);
 /// Local ids taken by `objects`.
 pub const COUNT: u32 = 14;
+
+/// AURORA_DEMO_MIRROR_RECOLOR=1 (the module's documentation).
+fn recolored() -> bool {
+    static ASKED: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| enabled() && std::env::var("AURORA_DEMO_MIRROR_RECOLOR").is_ok_and(|v| v.trim() == "1"));
+    *ASKED
+}
+
+/// The local id `objects` gave the recoloured box, 0 before.
+static RECOLORED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The recoloured box as the simulator sends it, in `color`.
+fn recolored_box(first: u32, color: [f32; 4]) -> Option<ObjectUpdate> {
+    let mut b = objects(first).into_iter().nth(5)?;
+    b.texture_entry = Some(te(color, 0, false, 0.0));
+    Some(b)
+}
+
+/// AURORA_DEMO_MIRROR_RECOLOR=1: every other frame the box comes again in
+/// another colour, as an object a script recolours.
+pub fn tick(world: &mut crate::world::World, frame: u64) {
+    let first = RECOLORED.load(std::sync::atomic::Ordering::Relaxed);
+    if !recolored() || first == 0 || !frame.is_multiple_of(2) {
+        return;
+    }
+    let shade = if frame.is_multiple_of(4) { 1.0 } else { 0.5 };
+    let Some(mut b) = recolored_box(first, [shade, shade, shade, 1.0]) else {
+        return;
+    };
+    // only the colour changes: the box stays where an edit in the demo put
+    // it (linked to another object or not), and stays deleted once deleted
+    // (an update would bring it back)
+    let Some(now) = world.objects.index_of_uuid(&b.full_id).and_then(|at| world.objects.get(at)) else {
+        return;
+    };
+    (b.parent_id, b.position, b.rotation, b.scale) = (now.parent_id, now.position, now.rotation, now.scale);
+    world.apply(aurora_net::NetEvent::ObjectUpdates {
+        handle: super::HANDLE,
+        objects: vec![b],
+    });
+}
 
 pub fn enabled() -> bool {
     static ENABLED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
@@ -213,6 +261,16 @@ pub fn objects(first: u32) -> Vec<ObjectUpdate> {
             "",
         ),
     ]);
+    if recolored() {
+        RECOLORED.store(first, std::sync::atomic::Ordering::Relaxed);
+        let b = &mut objects[5];
+        b.position = at(1.5, -0.2, 0.7);
+        b.rotation = Quat::from_rotation_z(0.6) * Quat::from_rotation_x(0.5);
+        b.scale = Vec3::splat(0.5);
+        b.texture_entry = Some(te([1.0, 1.0, 1.0, 1.0], 0, false, 0.0));
+        let materials = [super::MAT_PBR_METAL[0], super::dome::MATERIAL];
+        b.extra.render_materials = (0..6).zip(materials.into_iter().cycle()).collect();
+    }
     // a closed room around them, lit by a warm lamp and its own probe: the
     // sun stops at its roof, its probe holds its dim warm light, as the
     // rooms of the screenshots in #3479

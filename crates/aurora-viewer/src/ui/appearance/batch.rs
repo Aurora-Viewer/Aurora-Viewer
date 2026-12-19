@@ -237,7 +237,7 @@ fn body(ui: &mut egui::Ui, p: &Palette, settings: &mut PortraitSettings, view: &
     }
     // Settings and outfits share the scroll area: expanding the choices must
     // not push their last checkboxes below the fixed action footer (#3907).
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("outfit_batch_rows")
         .auto_shrink([false, false])
         .show(ui, |ui| {

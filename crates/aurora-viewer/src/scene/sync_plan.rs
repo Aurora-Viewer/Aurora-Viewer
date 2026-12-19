@@ -120,6 +120,7 @@ pub(super) struct Placement {
 /// Scene state the frame list consults (sync_sets.rs).
 pub(super) struct FrameState<'a> {
     pub(super) gpu: &'a [ObjGpu],
+    pub(super) anchors: &'a anchors::Anchors,
     pub(super) geoms: &'a FastMap<GeomKey, GeomEntry>,
     pub(super) textures: &'a TextureStreamer,
     pub(super) mat_gen: u64,
@@ -131,7 +132,7 @@ pub(super) struct FrameState<'a> {
 
 impl SyncState for FrameState<'_> {
     fn rigged(&self, idx: usize) -> bool {
-        self.gpu.get(idx).is_some_and(|g| g.moves_with_skeleton())
+        self.gpu.get(idx).is_some_and(|g| g.moves_with_skeleton(self.anchors.of(idx)))
     }
 
     fn hud(&self, idx: usize) -> bool {
@@ -141,9 +142,8 @@ impl SyncState for FrameState<'_> {
     fn anchored(&self, idx: usize) -> bool {
         // (in the seconds of AURORA_MOVING_ANCHORS=alt that leave them to
         // the sync, what hangs from a mover is placed by it again)
-        self.gpu
-            .get(idx)
-            .and_then(|g| g.anchor)
+        self.anchors
+            .of(idx)
             .is_some_and(|a| a.slot != anchors::MOVER || anchors::movers_now())
     }
 
@@ -166,6 +166,15 @@ impl SyncState for FrameState<'_> {
         };
         if g.geom == Some(key) {
             return PendingGeom::Done;
+        }
+        // the level as uploaded it shows until its generated one is made
+        // (lod_hold.rs), not bound yet: bound as soon as it is built
+        if let Some(shown) = g.stand_in.filter(|s| g.geom != Some(*s)) {
+            match self.geoms.get(&shown).map(|e| &e.state) {
+                Some(GeomState::Ready(_)) => return PendingGeom::Due,
+                Some(GeomState::Pending) => return PendingGeom::Waits(wait_token(&shown)),
+                _ => {}
+            }
         }
         match self.geoms.get(&key).map(|e| &e.state) {
             Some(GeomState::Ready(_)) => PendingGeom::Due,
@@ -302,10 +311,7 @@ impl SyncCtx<'_> {
             return (radius, pos.distance(eye), false);
         }
         if o.visual_volume().is_mesh() {
-            let rigged = o
-                .visual_volume()
-                .sculpt
-                .is_some_and(|s| self.meshes.meta(&s.texture).is_some_and(|m| m.skin.is_some()));
+            let rigged = o.visual_volume().sculpt.is_some_and(|s| self.meshes.skin(&s.texture).is_some());
             if rigged
                 && let Some((owner_id, owner)) = Scene::skeleton_owner(world, idx)
                 && let (Some(ow), Some((op, _, _))) = (world.objects.get(owner), self.transform(owner))
@@ -396,7 +402,7 @@ impl SyncCtx<'_> {
         let world = self.world;
         let (pos, rot, _) = xf;
         let scale = (o.visual_scale_at(self.now) * if xf.2 { world.hud_scale(idx) } else { 1.0 }).max(Vec3::splat(0.001));
-        let skinned = matches!(geom_key, GeomKey::Mesh { id, .. } if self.meshes.meta(&id).is_some_and(|m| m.skin.is_some()));
+        let skinned = matches!(geom_key, GeomKey::Mesh { id, .. } if self.meshes.skin(&id).is_some());
         let skeleton_owner = skinned.then(|| Scene::skeleton_owner(world, idx)).flatten();
         // A skinned mesh is drawn rigged only on a skeleton (worn, or an
         // animated object); rezzed in the world, it is a static mesh
@@ -424,15 +430,9 @@ impl SyncCtx<'_> {
         };
         // its records read the skeleton's place in its palette: nothing to
         // write again when the wearer moves
-        let skeleton_anchor = skeleton.filter(|_| on_gpu).and_then(|(owner_idx, ..)| {
-            let owner = world.objects.get(owner_idx)?;
-            let matrix = Scene::anchor_matrix(self.palette_slots, self.palettes.len(), owner, 0)?;
-            Some(AnchorRef {
-                wearer: owner_idx as u32,
-                slot: 0,
-                matrix,
-            })
-        });
+        let skeleton_anchor = skeleton
+            .filter(|_| on_gpu)
+            .and_then(|(owner_idx, ..)| self.skeleton_anchor(owner_idx));
         // a worn object that only follows its attachment point, or an object
         // that moves by itself and what is linked below it: placed relative
         // to it once, the GPU does the rest
@@ -516,6 +516,16 @@ impl SyncCtx<'_> {
             local_center,
             posed_rest,
         }
+    }
+
+    fn skeleton_anchor(&self, owner_idx: usize) -> Option<AnchorRef> {
+        let owner = self.world.objects.get(owner_idx)?;
+        let matrix = Scene::anchor_matrix(self.palette_slots, self.palettes.len(), owner, 0)?;
+        Some(AnchorRef {
+            wearer: owner_idx as u32,
+            slot: 0,
+            matrix,
+        })
     }
 
     /// The geometry the object's place and the camera ask for at this
@@ -663,6 +673,22 @@ impl SyncCtx<'_> {
         let GeomState::Ready(geom) = &self.geoms.get(&key)?.state else {
             return None;
         };
+        // Existing rigged faces can only move with the same skeleton.
+        // If still anchored, only the identity and the anchor reach the
+        // records, even as the pose and its bounds change. If no longer
+        // rigged, the placement check below would reject them anyway.
+        if g.rigged && !xf.2 && anchors::enabled() {
+            let (owner, owner_idx) = Scene::skeleton_owner(self.world, idx)?;
+            if g.skeleton_owner != Some(owner) {
+                return None;
+            }
+            if let Some(anchor) = self.skeleton_anchor(owner_idx)
+                && self.transform(owner_idx).is_some()
+                && !self.records_differ(g, &Mat4::IDENTITY.to_cols_array_2d(), Some(anchor))
+            {
+                return None;
+            }
+        }
         let p = self.placement(idx, o, xf, key, geom);
         if g.rigged != p.rigged || g.skeleton_owner != p.skeleton_owner.map(|s| s.0) {
             return None;
@@ -838,6 +864,7 @@ mod tests {
         let due = |gpu: &[ObjGpu], geoms: &FastMap<GeomKey, GeomEntry>, textures: &TextureStreamer| {
             let state = FrameState {
                 gpu,
+                anchors: &Default::default(),
                 geoms,
                 textures,
                 mat_gen: 0,
@@ -881,5 +908,64 @@ mod tests {
         assert_eq!(due(&gpu, &geoms, &textures), PendingGeom::Due);
         gpu[0].geom = Some(sculpt);
         assert_eq!(due(&gpu, &geoms, &textures), PendingGeom::Done);
+    }
+
+    /// An object that shows the level as uploaded while its generated one
+    /// is made (lod_hold.rs) binds the first as soon as it is built, then
+    /// waits for the second.
+    #[test]
+    fn an_object_waits_for_the_level_as_uploaded_then_for_the_generated_one() {
+        let id = Uuid::from_u128(7);
+        let (uploaded, generated) = (GeomKey::Mesh { id, lod: 1, alt: 0 }, GeomKey::Mesh { id, lod: 1, alt: 1 });
+        let mut gpu = vec![ObjGpu {
+            wanted_geom: Some(generated),
+            stand_in: Some(uploaded),
+            ..Default::default()
+        }];
+        let mut geoms = FastMap::default();
+        let textures = TextureStreamer::new(std::path::PathBuf::new());
+        let mat_changes = super::super::mat_changes::MatChanges::default();
+        let due = |gpu: &[ObjGpu], geoms: &FastMap<GeomKey, GeomEntry>| {
+            let state = FrameState {
+                gpu,
+                anchors: &Default::default(),
+                geoms,
+                textures: &textures,
+                mat_gen: 0,
+                mat_changes: &mat_changes,
+                still_huds: false,
+            };
+            state.pending_due(0)
+        };
+        let entry = |state| GeomEntry {
+            state,
+            refs: 0,
+            zero_since: 0,
+        };
+        let built = || {
+            GeomState::Ready(std::sync::Arc::new(GpuGeom {
+                faces: Vec::new(),
+                min: Vec3::ZERO,
+                max: Vec3::ZERO,
+                joint_bounds: Vec::new(),
+                pick_faces: Vec::new(),
+            }))
+        };
+        geoms.insert(generated, entry(GeomState::Pending));
+        geoms.insert(uploaded, entry(GeomState::Pending));
+        assert_eq!(due(&gpu, &geoms), PendingGeom::Waits(wait_token(&uploaded)));
+        geoms.insert(uploaded, entry(built()));
+        assert_eq!(due(&gpu, &geoms), PendingGeom::Due);
+        gpu[0].geom = Some(uploaded);
+        assert_eq!(due(&gpu, &geoms), PendingGeom::Waits(wait_token(&generated)));
+        // (a level as uploaded that failed: the generated one is waited for)
+        gpu[0].geom = None;
+        geoms.insert(uploaded, entry(GeomState::Failed));
+        assert_eq!(due(&gpu, &geoms), PendingGeom::Waits(wait_token(&generated)));
+        gpu[0].geom = Some(uploaded);
+        geoms.insert(generated, entry(built()));
+        assert_eq!(due(&gpu, &geoms), PendingGeom::Due);
+        gpu[0].geom = Some(generated);
+        assert_eq!(due(&gpu, &geoms), PendingGeom::Done);
     }
 }

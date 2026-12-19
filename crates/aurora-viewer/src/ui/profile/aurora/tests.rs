@@ -613,6 +613,151 @@ fn both_profile_styles_keep_the_draft_through_retry_and_only_save_on_another_cli
 }
 
 #[test]
+fn an_inventory_texture_dropped_on_our_profile_picture_changes_it_at_once() {
+    let mut f = PhotoFixture::new(false, false);
+    f.world.agent_id = f.id;
+    f.settle();
+    let rect: Rect = f
+        .ctx
+        .data(|data| data.get_temp(egui::Id::unique(("aurora-profile-photo", f.id))))
+        .expect("our profile picture");
+    let texture = Uuid::from_u128(7101);
+    let snapshot = Uuid::from_u128(7102);
+    let notecard = Uuid::from_u128(7103);
+    let folder = Uuid::from_u128(7104);
+    let asset = Uuid::from_u128(71011);
+    f.world.inventory.items.insert(
+        texture,
+        aurora_net::inventory::InvItem {
+            id: texture,
+            asset_id: asset,
+            asset_type: 0,
+            owner_mask: 0,
+            everyone_mask: 0,
+            ..Default::default()
+        },
+    );
+    f.world.inventory.items.insert(
+        snapshot,
+        aurora_net::inventory::InvItem {
+            id: snapshot,
+            asset_id: Uuid::from_u128(71021),
+            asset_type: 15,
+            ..Default::default()
+        },
+    );
+    f.world.inventory.items.insert(
+        notecard,
+        aurora_net::inventory::InvItem {
+            id: notecard,
+            asset_id: Uuid::from_u128(71031),
+            asset_type: 7,
+            ..Default::default()
+        },
+    );
+    f.world.inventory.folders.insert(
+        folder,
+        crate::world::inventory::Folder {
+            info: Default::default(),
+            children: Vec::new(),
+            items: Vec::new(),
+            state: crate::world::inventory::FetchState::Unknown,
+            library: false,
+        },
+    );
+
+    // a texture or a snapshot: one `Save` of the new picture, at once; the
+    // texture has no rights at all, as the reference's PERM_NONE DND filter
+    for (payload, expected) in [(texture, asset), (snapshot, Uuid::from_u128(71021))] {
+        egui::DragAndDrop::set_payload(&f.ctx, crate::ui::inventory::InvDrag(payload));
+        f.frame_actions(vec![egui::Event::PointerMoved(rect.center())]);
+        let (_, actions) = f.frame_actions(vec![
+            egui::Event::PointerMoved(rect.center()),
+            egui::Event::PointerButton {
+                pos: rect.center(),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Default::default(),
+            },
+        ]);
+        assert!(
+            matches!(&actions[..], [ProfileAction::Save { target, data }] if *target == f.id && data["sl_image_id"].as_uuid() == expected),
+            "{payload}: {} actions",
+            actions.len()
+        );
+    }
+
+    // a folder or another asset promises nothing and sends nothing
+    for payload in [folder, notecard] {
+        egui::DragAndDrop::set_payload(&f.ctx, crate::ui::inventory::InvDrag(payload));
+        f.frame_actions(vec![egui::Event::PointerMoved(rect.center())]);
+        let (_, actions) = f.frame_actions(vec![
+            egui::Event::PointerMoved(rect.center()),
+            egui::Event::PointerButton {
+                pos: rect.center(),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Default::default(),
+            },
+        ]);
+        assert!(actions.is_empty(), "{payload}: {} actions", actions.len());
+    }
+}
+
+#[test]
+fn our_profile_picture_still_takes_the_drop_when_the_payload_is_cleared_before_the_release() {
+    // The inventory defers a release to a later pass and clears the payload
+    // itself. The picture remembers the press it saw, so the drop lands when
+    // the button comes up even if the payload is already gone.
+    let mut f = PhotoFixture::new(false, false);
+    f.world.agent_id = f.id;
+    f.settle();
+    let rect: Rect = f
+        .ctx
+        .data(|data| data.get_temp(egui::Id::unique(("aurora-profile-photo", f.id))))
+        .expect("our profile picture");
+    let texture = Uuid::from_u128(7201);
+    let asset = Uuid::from_u128(72011);
+    f.world.inventory.items.insert(
+        texture,
+        aurora_net::inventory::InvItem {
+            id: texture,
+            asset_id: asset,
+            asset_type: 0,
+            ..Default::default()
+        },
+    );
+    // a press, then the texture held over the picture
+    f.frame_actions(vec![
+        egui::Event::PointerMoved(rect.center()),
+        egui::Event::PointerButton {
+            pos: rect.center(),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        },
+    ]);
+    egui::DragAndDrop::set_payload(&f.ctx, crate::ui::inventory::InvDrag(texture));
+    f.frame_actions(vec![egui::Event::PointerMoved(rect.center())]);
+    // the payload goes before the profile sees the release
+    egui::DragAndDrop::clear_payload(&f.ctx);
+    let (_, actions) = f.frame_actions(vec![
+        egui::Event::PointerMoved(rect.center()),
+        egui::Event::PointerButton {
+            pos: rect.center(),
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        },
+    ]);
+    assert!(
+        matches!(&actions[..], [ProfileAction::Save { target, data }] if *target == f.id && data["sl_image_id"].as_uuid() == asset),
+        "{} actions",
+        actions.len()
+    );
+}
+
+#[test]
 fn profile_photo_click_opens_the_right_asset_in_both_profile_styles_and_compact_layout() {
     for (classic, compact) in [(false, false), (false, true), (true, false)] {
         for first_life in [false, true] {

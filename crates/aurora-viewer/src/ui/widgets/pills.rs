@@ -312,7 +312,7 @@ pub fn dot_pill(
 ///   the edge shows the next ones, and a choice made elsewhere is in view.
 pub fn chip_row(ui: &mut egui::Ui, salt: &str, add: impl FnOnce(&mut egui::Ui) -> Option<(egui::Id, Rect)>) {
     let either_axis = std::mem::replace(&mut ui.style_mut().always_scroll_the_only_direction, true);
-    let mut area = egui::ScrollArea::horizontal()
+    let mut area = crate::ui::scroll_area::ScrollArea::horizontal()
         .id_salt(salt)
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
     // the place worked out at the end of the last frame, once the row was laid out
@@ -353,12 +353,28 @@ pub fn filter_pill_width(ui: &egui::Ui, icon: &str, label: &str) -> f32 {
 
 /// The search field of a list: a magnifier then the text, on the field's face.
 pub fn search_box(ui: &mut egui::Ui, p: &Palette, text: &mut String, hint: &str, width: f32) -> egui::Response {
-    icon_field_inner(ui, p, "search-filled", text, hint, width, Field::Search)
+    icon_field_inner(ui, p, "search-filled", text, hint, width, Field::Search, None)
 }
 
 /// `search_box` with an in-field clear button while filled.
 pub fn clearable_search_box(ui: &mut egui::Ui, p: &Palette, text: &mut String, hint: &str, width: f32) -> egui::Response {
-    icon_field_inner(ui, p, "search-filled", text, hint, width, Field::ClearableSearch)
+    icon_field_inner(ui, p, "search-filled", text, hint, width, Field::ClearableSearch, None)
+}
+
+/// `clearable_search_box` with an id of its own, where the row around the
+/// field is laid out another way from one frame to the next (the head of
+/// Conversations › Contacts, on one line or two with the pane's width): its
+/// automatic id would change with the row, and the field would drop the
+/// keyboard and its cursor.
+pub fn clearable_search_box_with_id(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    text: &mut String,
+    hint: &str,
+    width: f32,
+    id: egui::Id,
+) -> egui::Response {
+    icon_field_inner(ui, p, "search-filled", text, hint, width, Field::ClearableSearch, Some(id))
 }
 
 /// A plain filter input with the same clear button as `clearable_search_box`.
@@ -534,7 +550,12 @@ pub fn search_list_item(ui: &mut egui::Ui, selected: bool, text: impl Into<egui:
 }
 
 /// A virtual row must be brought into the viewport before it can be drawn.
-pub fn search_scroll_to_row(ui: &egui::Ui, scroll: egui::ScrollArea, row: Option<usize>, height: f32) -> egui::ScrollArea {
+pub fn search_scroll_to_row(
+    ui: &egui::Ui,
+    scroll: crate::ui::scroll_area::ScrollArea,
+    row: Option<usize>,
+    height: f32,
+) -> crate::ui::scroll_area::ScrollArea {
     if search_cleared(ui)
         && let Some(row) = row
     {
@@ -546,7 +567,12 @@ pub fn search_scroll_to_row(ui: &egui::Ui, scroll: egui::ScrollArea, row: Option
     }
 }
 
-pub fn search_scroll_to_column(ui: &egui::Ui, scroll: egui::ScrollArea, column: Option<usize>, width: f32) -> egui::ScrollArea {
+pub fn search_scroll_to_column(
+    ui: &egui::Ui,
+    scroll: crate::ui::scroll_area::ScrollArea,
+    column: Option<usize>,
+    width: f32,
+) -> crate::ui::scroll_area::ScrollArea {
     if search_cleared(ui)
         && let Some(column) = column
     {
@@ -570,7 +596,7 @@ pub fn field_frame(ui: &egui::Ui, p: &Palette) -> egui::Frame {
 /// destination, as the Legacy Viewer's location_input.xml sets
 /// `select_on_focus="false"`).
 pub fn icon_field(ui: &mut egui::Ui, p: &Palette, icon: &str, text: &mut String, hint: &str, width: f32) -> egui::Response {
-    icon_field_inner(ui, p, icon, text, hint, width, Field::Plain)
+    icon_field_inner(ui, p, icon, text, hint, width, Field::Plain, None)
 }
 
 /// What an `icon_field_inner` is.
@@ -583,7 +609,19 @@ enum Field {
     ClearableSearch,
 }
 
-fn icon_field_inner(ui: &mut egui::Ui, p: &Palette, icon: &str, text: &mut String, hint: &str, width: f32, kind: Field) -> egui::Response {
+/// `id`: the text field's id when the caller keeps one for it, else egui's
+/// automatic one.
+#[allow(clippy::too_many_arguments)]
+fn icon_field_inner(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    icon: &str,
+    text: &mut String,
+    hint: &str,
+    width: f32,
+    kind: Field,
+    id: Option<egui::Id>,
+) -> egui::Response {
     let clear = kind == Field::ClearableSearch;
     let was_filled = !text.is_empty();
     let response = field_frame(ui, p)
@@ -597,12 +635,14 @@ fn icon_field_inner(ui: &mut egui::Ui, p: &Palette, icon: &str, text: &mut Strin
                 if clear && !text.is_empty() {
                     centre.right += CLEAR_WIDTH;
                 }
-                let mut response = ui.add(
-                    egui::TextEdit::singleline(text)
-                        .frame(egui::Frame::NONE.inner_margin(centre))
-                        .hint_text(hint)
-                        .desired_width(f32::INFINITY),
-                );
+                let mut edit = egui::TextEdit::singleline(text)
+                    .frame(egui::Frame::NONE.inner_margin(centre))
+                    .hint_text(hint)
+                    .desired_width(f32::INFINITY);
+                if let Some(id) = id {
+                    edit = edit.id(id);
+                }
+                let mut response = ui.add(edit);
                 if kind != Field::Plain {
                     select_on_focus(ui, &response, text);
                 }
@@ -830,14 +870,14 @@ mod search_tests {
                 };
                 match if hierarchy { 4 } else { kind } {
                     0 => {
-                        egui::ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
+                        crate::ui::scroll_area::ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
                             for &i in &rows {
                                 row(ui, i);
                             }
                         });
                     }
                     1 => {
-                        search_scroll_to_row(ui, egui::ScrollArea::vertical(), index, 24.0)
+                        search_scroll_to_row(ui, crate::ui::scroll_area::ScrollArea::vertical(), index, 24.0)
                             .max_height(120.0)
                             .show_rows(ui, 24.0, rows.len(), |ui, range| {
                                 for &i in &rows[range] {
@@ -846,7 +886,7 @@ mod search_tests {
                             });
                     }
                     2 => {
-                        search_scroll_to_row(ui, egui::ScrollArea::vertical(), index.map(|i| i / 2), 24.0)
+                        search_scroll_to_row(ui, crate::ui::scroll_area::ScrollArea::vertical(), index.map(|i| i / 2), 24.0)
                             .max_height(120.0)
                             .show_rows(ui, 24.0, rows.len().div_ceil(2), |ui, range| {
                                 for index in range {
@@ -860,7 +900,7 @@ mod search_tests {
                     }
                     4 => {
                         let open = search_cleared(ui).then_some(true);
-                        egui::ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
+                        crate::ui::scroll_area::ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
                             if unfiltered {
                                 super::super::collapsing_forced(ui, &p, "parent", "Parent", false, open, |ui| {
                                     super::super::collapsing_forced(ui, &p, "child", "Child", false, open, |ui| {
@@ -878,7 +918,7 @@ mod search_tests {
                     }
                     _ => {
                         ui.spacing_mut().item_spacing.x = 0.0;
-                        search_scroll_to_column(ui, egui::ScrollArea::horizontal(), index, 48.0).show(ui, |ui| {
+                        search_scroll_to_column(ui, crate::ui::scroll_area::ScrollArea::horizontal(), index, 48.0).show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 for &i in &rows {
                                     row(ui, i);
