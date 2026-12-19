@@ -1,4 +1,4 @@
-//! The trial of pnj2k (TASKS.md, task `pnj2k-trial`): where pnj2k's pixels
+//! The trial of pnj2k (the AV plan, task `pnj2k-trial`): where pnj2k's pixels
 //! differ from OpenJPEG's, and whether it shows.
 //!
 //! Usage:

@@ -364,7 +364,7 @@ pub(super) fn body(
                 }
                 let height = (ui.available_height() - 17.0).max(30.0);
                 let width = widgets::scrolled_width(ui).max(1.0);
-                let _scrolled = egui::ScrollArea::vertical()
+                let _scrolled = crate::ui::scroll_area::ScrollArea::vertical()
                     .id_salt(("legacy-build-body", tool.tool as u8, tool.tab))
                     .max_height(height)
                     .auto_shrink([false, false])

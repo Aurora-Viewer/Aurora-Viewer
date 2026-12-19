@@ -50,7 +50,7 @@ incremental = false
 # are rebuilt only when Cargo.lock or the Rust version changes, and the
 # viewer's interface tests spend most of their time in them: on the same
 # hosted runner those tests take 158 s instead of 566 s. 1 and not 3: the
-# tests run as fast, and a cache built from nothing costs less (TASKS.md,
+# tests run as fast, and a cache built from nothing costs less (the AV plan,
 # task `ci-optimised-deps`, has the measures). Without this section `ci`
 # would inherit the 3 of `dev`.
 [profile.ci.package."*"]
@@ -75,9 +75,9 @@ debug = "line-tables-only"
 # crate. With `lto = "thin"` the whole-program stage redid the optimisation
 # of every crate at each build, on one to three cores with the memory full:
 # the viewer crate took 33 min instead of 9 min 44 s on a 32-thread PC with
-# 32 GB, and the viewer ran no faster, in demo or on the grid (TASKS.md, task
-# `release-build-time`, 2026-12-18). 256 codegen units for the viewer crate
-# gained nothing.
+# 32 GB, and the viewer ran no faster, in demo or on the grid (the AV plan,
+# task `release-build-time`, 2026-12-18). 256 codegen units for the viewer
+# crate gained nothing.
 [profile.release]
 debug = "line-tables-only"
 lto = false

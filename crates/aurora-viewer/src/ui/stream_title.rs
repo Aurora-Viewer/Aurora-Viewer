@@ -267,46 +267,48 @@ impl StreamTitleUi {
     }
 
     fn history_list(&mut self, ui: &mut egui::Ui, p: &Palette, titles: &StreamTitles, order: &[u64]) {
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 1.0;
-            if order.is_empty() {
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new(aurora_i18n::tr!("stream-title-history-empty"))
-                        .size(12.5)
-                        .color(p.muted),
-                );
-            }
-            let radius = ui.visuals().window_corner_radius;
-            for played in titles.history().iter().rev() {
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::click());
-                if !ui.is_rect_visible(rect) {
-                    continue;
+        crate::ui::scroll_area::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                if order.is_empty() {
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(aurora_i18n::tr!("stream-title-history-empty"))
+                            .size(12.5)
+                            .color(p.muted),
+                    );
                 }
-                let selected = self.selected.contains(&played.id);
-                if selected {
-                    ui.painter().rect_filled(rect, radius, p.violet.gamma_multiply(0.30));
-                } else if resp.hovered() {
-                    ui.painter().rect_filled(rect, radius, p.raised.gamma_multiply(0.6));
-                }
-                let left = egui::pos2(rect.left() + 8.0, rect.center().y);
-                let cut = widgets::paint_elided(ui, &played.title, left, rect.width() - 16.0, FontId::proportional(12.5), p.ink);
-                let resp = if cut { resp.on_hover_text(&played.title) } else { resp };
-                if resp.clicked() {
-                    let modifiers = ui.input(|i| i.modifiers);
-                    self.click(played.id, order, modifiers);
-                }
-                if resp.secondary_clicked() && !selected {
-                    self.selected = vec![played.id];
-                    self.anchor = Some(played.id);
-                }
-                menu::context_menu(&resp, p, |ui| {
-                    if menu::item(ui, p, "copy-filled", aurora_i18n::tr!("stream-title-copy-selected")) {
-                        ui.ctx().copy_text(self.selection_text(titles));
+                let radius = ui.visuals().window_corner_radius;
+                for played in titles.history().iter().rev() {
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::click());
+                    if !ui.is_rect_visible(rect) {
+                        continue;
                     }
-                });
-            }
-        });
+                    let selected = self.selected.contains(&played.id);
+                    if selected {
+                        ui.painter().rect_filled(rect, radius, p.violet.gamma_multiply(0.30));
+                    } else if resp.hovered() {
+                        ui.painter().rect_filled(rect, radius, p.raised.gamma_multiply(0.6));
+                    }
+                    let left = egui::pos2(rect.left() + 8.0, rect.center().y);
+                    let cut = widgets::paint_elided(ui, &played.title, left, rect.width() - 16.0, FontId::proportional(12.5), p.ink);
+                    let resp = if cut { resp.on_hover_text(&played.title) } else { resp };
+                    if resp.clicked() {
+                        let modifiers = ui.input(|i| i.modifiers);
+                        self.click(played.id, order, modifiers);
+                    }
+                    if resp.secondary_clicked() && !selected {
+                        self.selected = vec![played.id];
+                        self.anchor = Some(played.id);
+                    }
+                    menu::context_menu(&resp, p, |ui| {
+                        if menu::item(ui, p, "copy-filled", aurora_i18n::tr!("stream-title-copy-selected")) {
+                            ui.ctx().copy_text(self.selection_text(titles));
+                        }
+                    });
+                }
+            });
     }
 
     /// The titles chosen, one per line, in the list's order

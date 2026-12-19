@@ -135,6 +135,7 @@ pub mod tumbleweeds;
 mod world_overlays;
 pub use sync_plan::LodInfo;
 pub mod sync_sets;
+mod tangent_cache;
 pub mod tangents;
 mod terrain_surface;
 pub mod texture_budget;
@@ -2546,6 +2547,23 @@ impl Scene {
         matches!(self.geoms.get(key).map(|e| &e.state), Some(GeomState::Failed))
     }
 
+    /// A second job can fail after the first one was uploaded (geom_drawn).
+    /// Keep its live arena ranges and the corresponding picking geometry.
+    fn geometry_failed(&mut self, key: GeomKey) {
+        if let GeomKey::Mesh { id, lod, alt } = key {
+            self.meshes.on_geometry_done(&id, lod, alt);
+        }
+        if let Some(e) = self.geoms.get_mut(&key)
+            && matches!(e.state, GeomState::Pending)
+        {
+            e.state = GeomState::Failed;
+            self.geom_pending = self.geom_pending.saturating_sub(1);
+            // An object waiting for this fallback may already have a
+            // different level available. Reconsider it on the next round.
+            self.sets.geometry_changed(sync_plan::wait_token(&key));
+        }
+    }
+
     fn geom_ref(&mut self, key: GeomKey) {
         if let Some(e) = self.geoms.get_mut(&key) {
             e.refs += 1;
@@ -2933,16 +2951,7 @@ impl Scene {
                     }
                     self.finish_geometry(renderer, key, geom, area)
                 }
-                JobResult::GeometryFailed { key } => {
-                    if let GeomKey::Mesh { id, lod, alt } = key {
-                        self.meshes.on_geometry_done(&id, lod, alt);
-                    }
-                    if let Some(e) = self.geoms.get_mut(&key)
-                        && matches!(std::mem::replace(&mut e.state, GeomState::Failed), GeomState::Pending)
-                    {
-                        self.geom_pending = self.geom_pending.saturating_sub(1);
-                    }
-                }
+                JobResult::GeometryFailed { key } => self.geometry_failed(key),
                 JobResult::GeometrySame { key } => self.geometry_same(key),
                 JobResult::GeometryNotKept { key } => self.geometry_not_kept(key),
                 JobResult::MeshCache { id, arrival } => self.meshes.on_cache(id, arrival.map(|a| *a)),
@@ -7366,8 +7375,6 @@ impl Scene {
         self.meshes.budgets = lod_error_budgets(self.lod_factor, self.screen_height);
         self.meshes.worn_budgets = worn_error_budgets(self.lod_factor, self.screen_height);
         self.meshes.update(&self.jobs, &net.fetcher, va, &rig);
-        // (after the visit: what was asked for at this frame counts)
-        self.hold_generated_levels(Instant::now());
         self.anims.update(&self.jobs, &net.fetcher, va, &rig);
         self.sounds.fetch(&self.jobs, &net.fetcher, va);
         self.materials.update(&self.jobs, &net.fetcher, va);
@@ -7375,6 +7382,8 @@ impl Scene {
         // (what arrived is counted by note_material_changes)
         self.legacy_mats.update(net.runtime(), &net.caps_http());
         self.note_material_changes();
+        // All the asset streamers get first use of the job pool.
+        self.hold_generated_levels(Instant::now(), || renderer.settings_applied());
         let t = self.parts.lap(Part::Assets, t);
         let dirty = self.skin_binds.take_dirty();
         renderer.set_skin_binds(self.skin_binds.list(), &dirty);
@@ -9182,10 +9191,19 @@ mod tests {
         // a first arrival is uploaded: nothing there, or still pending
         // (asked for again after `geom_gc` collected it), or failed before
         assert!(!scene.geom_drawn(&key));
-        for state in [GeomState::Pending, GeomState::Failed] {
-            scene.geom_insert(key, state);
-            assert!(!scene.geom_drawn(&key));
-        }
+        scene.geom_insert(GeomKey::Tree { species: 2, lod: 1 }, GeomState::Pending);
+        let other_pending = scene.geom_pending;
+        scene.geometry_failed(key);
+        assert!(!scene.geoms.contains_key(&key));
+        scene.geom_insert(key, GeomState::Pending);
+        assert!(!scene.geom_drawn(&key));
+        assert_eq!(scene.geom_pending, other_pending + 1);
+        scene.geometry_failed(key);
+        assert!(scene.geom_failed(&key));
+        assert!(!scene.geom_drawn(&key));
+        assert_eq!(scene.geom_pending, other_pending);
+        scene.geometry_failed(key);
+        assert_eq!(scene.geom_pending, other_pending);
         // the second job's copy is dropped: the objects bound to the first
         // one draw from its arena ranges, which must stay theirs
         let drawn = MeshAlloc {
@@ -9205,7 +9223,11 @@ mod tests {
             })),
         );
         assert!(scene.geom_drawn(&key));
+        let ready = scene.geom_ready(&key).unwrap();
+        scene.geometry_failed(key);
+        assert_eq!(scene.geom_pending, other_pending);
         let kept = scene.geom_ready(&key).expect("the geometry drawn stays");
+        assert!(Arc::ptr_eq(&ready, &kept));
         assert_eq!(kept.faces, vec![Some(drawn)]);
     }
 

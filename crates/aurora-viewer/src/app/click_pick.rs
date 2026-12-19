@@ -330,6 +330,14 @@ impl ClickWait {
     }
 }
 
+/// `App::interface_under_cursor`. While the camera holds the cursor, no
+/// window owns it, as in `ui_takes_pointer` (#1343): the hold sends egui
+/// `PointerGone` for that (cursor_hold.rs), and the hover the world shows
+/// follows the hidden cursor whatever lies under it.
+fn interface_under(ctx: &egui::Context, pos: egui::Pos2, held: bool) -> bool {
+    !held && ui::widgets::interface_at(ctx, pos)
+}
+
 impl App {
     /// The rigged meshes a left click and the hover cursor act on
     /// (scene/drawn.rs): the three preferences, for the plain click only.
@@ -355,8 +363,21 @@ impl App {
         if self.ik_editor.manipulator_owns_pointer() {
             return true;
         }
+        ui::widgets::pointer_over_ui(&self.egui_ctx, self.cursor_points())
+    }
+
+    /// The window cursor in egui's points.
+    fn cursor_points(&self) -> egui::Pos2 {
         let ppp = self.egui_ctx.pixels_per_point();
-        ui::widgets::pointer_over_ui(&self.egui_ctx, egui::pos2(self.cursor_pos.0 / ppp, self.cursor_pos.1 / ppp))
+        egui::pos2(self.cursor_pos.0 / ppp, self.cursor_pos.1 / ppp)
+    }
+
+    /// A window lies under the cursor, for what the world shows on hover
+    /// (name plates, cursors, media, focus): decided at the cursor itself,
+    /// as `ui_takes_pointer` decides a press, not at egui's pointer, which
+    /// typing clears until the mouse moves (#6657).
+    pub(super) fn interface_under_cursor(&self) -> bool {
+        interface_under(&self.egui_ctx, self.cursor_points(), self.cursor_hold.held())
     }
 
     /// A mouse button of the window, pressed or released: handled now, or
@@ -1249,6 +1270,40 @@ fn overlay_pick(tag: bool, particles: bool, hud: Option<bool>, surface: bool) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The hover sites ask `interface_under_cursor`: a window under the
+    /// cursor is the interface's, after typing too (#6657), but never while
+    /// the camera holds the hidden cursor (#1343), which is the world's.
+    #[test]
+    fn the_cursor_the_camera_holds_is_never_over_a_window() {
+        let ctx = egui::Context::default();
+        let window = egui::Rect::from_min_size(egui::pos2(100.0, 100.0), egui::vec2(200.0, 150.0));
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                    // the hold's own PointerGone (cursor_hold.rs)
+                    events: vec![egui::Event::PointerGone],
+                    ..Default::default()
+                },
+                |ui| {
+                    let ctx = ui.ctx().clone();
+                    egui::Area::new(egui::Id::unique("held_cursor_window"))
+                        .order(egui::Order::Middle)
+                        .fixed_pos(window.min)
+                        .show(&ctx, |ui| {
+                            ui.allocate_exact_size(window.size(), egui::Sense::click());
+                        });
+                    ui::widgets::record_root_room(ui);
+                },
+            );
+            output.textures_delta.clear();
+        }
+        let over = window.center();
+        assert!(interface_under(&ctx, over, false), "a resting cursor over the window");
+        assert!(!interface_under(&ctx, over, true), "the camera's hidden cursor");
+        assert!(!interface_under(&ctx, egui::pos2(600.0, 500.0), false), "bare world");
+    }
 
     fn pending_pick() -> Pending {
         Pending {
