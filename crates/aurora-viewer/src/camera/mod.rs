@@ -463,6 +463,11 @@ pub struct Camera {
     /// in the avatar's frame (the tracking-lag path out of pending).
     follow_prev: Option<(Vec3, Vec3, Vec3, Quat)>,
     follow_still_frames: u32,
+    /// Subject point/rotation when the current still stretch began:
+    /// the stretch only counts as tracking lag if the subject has
+    /// actually moved since then (a stationary avatar's creeping eye
+    /// must wait for real convergence).
+    follow_still_subject: Option<(Vec3, Quat)>,
     lag: Vec3,
     time_in_air: f32,
     collide_plane: Vec4,
@@ -616,6 +621,7 @@ impl Default for Camera {
             follow_target_pending: false,
             follow_prev: None,
             follow_still_frames: 0,
+            follow_still_subject: None,
             lag: Vec3::ZERO,
             time_in_air: 0.0,
             collide_plane: Vec4::ZERO,
@@ -1084,6 +1090,7 @@ impl Camera {
         self.follow_target_pending = true;
         self.follow_prev = None;
         self.follow_still_frames = 0;
+        self.follow_still_subject = None;
         self.last_mode = self.mode;
         self.mode = CameraMode::Follow;
         self.fov_zoom = 0.0;
@@ -2835,6 +2842,12 @@ impl Camera {
                         .unwrap_or(self.avatar.position + self.frame_rotation(&world.agent) * self.focus_initial(s));
                     self.follow
                         .reset(eye, at, self.avatar.follow_root, self.follow_rotation(&world.agent));
+                    // Re-seeded at a non-scripted eye: the travelling to
+                    // the scripted pose starts over, pending again.
+                    self.follow_target_pending = true;
+                    self.follow_prev = None;
+                    self.follow_still_frames = 0;
+                    self.follow_still_subject = None;
                 }
                 let rotation = self.follow_rotation(&world.agent);
                 self.follow.update(params, self.avatar.follow_root, rotation, dt);
@@ -2846,7 +2859,10 @@ impl Camera {
                 // with both displayed points still in the avatar's
                 // frame: a scripted camera tracking a moving avatar
                 // keeps a steady pull lag that is not initial
-                // travelling, and must not re-pend forever.
+                // travelling, and must not re-pend forever. The still
+                // stretch only counts that way when the subject has
+                // actually moved since it began; a stationary avatar's
+                // slowly creeping eye waits for convergence above.
                 if self.follow.settled_position && self.follow.settled_focus {
                     self.follow_target_pending = false;
                 }
@@ -2869,8 +2885,23 @@ impl Camera {
                     }
                     None => false,
                 };
-                self.follow_still_frames = if still { self.follow_still_frames + 1 } else { 0 };
-                if self.follow_still_frames >= 60 {
+                if still {
+                    if self.follow_still_frames == 0 {
+                        self.follow_still_subject = Some((subject, rotation));
+                    }
+                    self.follow_still_frames += 1;
+                } else {
+                    self.follow_still_frames = 0;
+                    self.follow_still_subject = None;
+                }
+                let subject_moved = match self.follow_still_subject {
+                    Some((subj0, rot0)) => {
+                        (subject - subj0).length() > ON_AVATAR_TOLERANCE
+                            || 2.0 * (rot0.inverse() * rotation).w.abs().clamp(0.0, 1.0).acos() > ON_AVATAR_TOLERANCE
+                    }
+                    None => false,
+                };
+                if self.follow_still_frames >= 60 && subject_moved {
                     self.follow_target_pending = false;
                 }
                 self.follow_prev = Some((self.follow.eye, self.follow.at, subject, rotation));
@@ -6162,6 +6193,10 @@ mod tests {
             }
         }
         assert!(settled, "converged on the scripted pose eventually");
+        assert!(
+            cam.follow.settled_position && cam.follow.settled_focus,
+            "the avatar never moved, so only real convergence cleared the pending flag"
+        );
     }
 
     #[test]
