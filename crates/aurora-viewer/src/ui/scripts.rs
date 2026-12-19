@@ -439,27 +439,40 @@ impl Editors {
         }
     }
 
-    pub fn demo_insertion_events(&self, ctx: &egui::Context, frame: u64, mode: &str) -> Vec<egui::Event> {
-        let Some(e) = self.documents.first() else { return Vec::new() };
-        if matches!(frame, 323 | 324) {
-            let Some(rect) = e.tools.insert_button else { return Vec::new() };
-            let pos = rect.center();
-            return vec![
-                egui::Event::PointerMoved(pos),
-                egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed: frame == 323,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ];
+    pub fn demo_insertion_events(&mut self, ctx: &egui::Context, frame: u64, mode: &str) -> Vec<egui::Event> {
+        let Some(e) = self.documents.first_mut() else { return Vec::new() };
+        if mode == "hover-docs" {
+            // The menu never opens here; hover accumulates from the first
+            // frame, including through the loading overlay (nothing is
+            // hovered until the editor shows).
+            if let Some(rect) = e.tools.demo_hover_rect {
+                return vec![egui::Event::PointerMoved(rect.center())];
+            }
+            return Vec::new();
         }
-        if (frame == 400 && mode == "insert-filter") || (frame == 326 && mode == "insert-empty") {
-            return vec![egui::Event::Text(
-                if mode == "insert-empty" { "no_matching_function" } else { "color" }.into(),
-            )];
+        // The menu opens itself for its screenshots (see insertion), so the
+        // demo writes the filter directly: a synthetic Text event would land
+        // wherever the keyboard happens to be.
+        if frame == 860 && mode == "insert-filter" {
+            e.tools.insert_filter = "color".into();
+            return Vec::new();
         }
-        if frame == 350 && mode == "insert-filter" {
+        if frame == 786 && mode == "insert-empty" {
+            e.tools.insert_filter = "no_matching_function".into();
+            return Vec::new();
+        }
+        if frame == 860 && mode == "insert-docs" {
+            e.tools.insert_filter = "say".into();
+            return Vec::new();
+        }
+        if frame == 870 && mode == "insert-docs" {
+            // Rest the pointer on the first match so its docs popover opens
+            // beside the menu.
+            if let Some(row) = e.tools.insert_first_row {
+                return vec![egui::Event::PointerMoved(row.center())];
+            }
+        }
+        if frame == 910 && mode == "insert-filter" {
             let id = format!("script_editor_{}_{}", e.target.object, e.target.item);
             let id = egui::Id::unique((&id, "source_text")).with("insert_filter");
             if let Some(field) = ctx.read_response(id) {

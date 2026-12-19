@@ -162,12 +162,12 @@ fn include_use(mask: u32, library: bool, creator: Uuid, agent: Uuid) -> IncludeU
 }
 
 impl App {
-    pub(super) fn demo_script_input(&self, raw: &mut egui::RawInput) {
+    pub(super) fn demo_script_input(&mut self, raw: &mut egui::RawInput) {
         if !self.demo {
             return;
         }
         let Ok(mode) = std::env::var("AURORA_DEMO_SCRIPTS") else { return };
-        if matches!(mode.as_str(), "insert-filter" | "insert-empty") {
+        if matches!(mode.as_str(), "insert-filter" | "insert-empty" | "insert-docs" | "hover-docs") {
             raw.events
                 .extend(self.script_editors.demo_insertion_events(&self.egui_ctx, self.frame_count, &mode));
         }
@@ -297,6 +297,7 @@ impl App {
                     | "experience-save"
                     | "object-workbench"
                     | "object-preprocessor"
+                    | "object-running"
             ) {
                 crate::world::inventory::demo::seed(&mut self.world.inventory, self.world.agent_id);
                 let item = Uuid::from_u128(8102);
@@ -366,6 +367,7 @@ impl App {
                     | "both"
                     | "object-workbench"
                     | "object-preprocessor"
+                    | "object-running"
             ) {
                 let idx = self
                     .world
@@ -398,6 +400,11 @@ impl App {
                         }
                         if syntax_demo {
                             self.demo_script_sources.insert(target, SYNTAX_DEMO_SOURCE.into());
+                        }
+                        if mode == "object-running" {
+                            // A running reply from the simulator: the pause
+                            // icon and the bar's green running dot.
+                            self.script_editors.running(target, true, None);
                         }
                         self.open_script(target);
                     }
@@ -489,7 +496,12 @@ impl App {
                 self.apply_script_action(action);
             }
         }
-        if self.frame_count == 320 && matches!(mode.as_str(), "error" | "save" | "object-save") {
+        // save-status edits after the world shows, so the save button's
+        // spinner can be caught on screen; the others save through the
+        // loading overlay.
+        if (self.frame_count == 320 && matches!(mode.as_str(), "error" | "save" | "object-save"))
+            || (self.frame_count == 800 && mode == "save-status")
+        {
             let target = if mode == "object-save" {
                 let Some(target) = self
                     .script_editors

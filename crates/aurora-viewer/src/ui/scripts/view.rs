@@ -24,10 +24,14 @@ use crate::{
     theme::Palette,
     ui::{
         menu,
-        widgets::{Floater, flat_button, icon_button},
+        widgets::{Floater, flat_button, icon_button_sized, overlay},
     },
 };
 use egui::{Id, RichText, Vec2};
+
+/// Height of the editor's toolbar row: menus, icon buttons, the
+/// experience picker and Save all stand this tall.
+const TOOLBAR_BUTTON: f32 = 24.0;
 
 #[derive(Default)]
 pub(super) struct Tools {
@@ -38,8 +42,27 @@ pub(super) struct Tools {
     header_height: f32,
     pub help: Help,
     pub insert_filter: String,
-    pub insert_button: Option<egui::Rect>,
     insertion_open: bool,
+    /// First result row of the Insert menu, where the demo pointer rests
+    /// for the docs popover.
+    pub insert_first_row: Option<egui::Rect>,
+    /// Screen rect of the demo's hovered word, so the automated pointer
+    /// rests mid-word whatever the layout: set while painting, read back
+    /// as demo input on the next frame.
+    pub demo_hover_rect: Option<egui::Rect>,
+    /// Exact rect of the Save button, from its own response. The wrapper
+    /// and scope responses span the whole row, so tests must use this one.
+    pub control_save: Option<egui::Rect>,
+    /// Separate highlighter for popover signatures, so hover popovers
+    /// never disturb the editor's cached document.
+    docs_highlight: super::syntax::Highlighter,
+    /// Function the cursor waits on, with the start of the wait: popovers
+    /// appear after a short hover, not at once.
+    docs_hover: Option<(String, std::time::Instant)>,
+    /// Row of the Insert menu the cursor waits on. The menu hangs over
+    /// source text, so it needs its own timer: sharing the editor's
+    /// would reset both waits.
+    insert_hover: Option<(String, std::time::Instant)>,
     pub library: bool,
     pub goto: bool,
     pub goto_line: usize,
@@ -277,7 +300,7 @@ pub(super) fn body(
         let left = ui.available_width() - gap - search_width;
         ui.horizontal_top(|ui| {
             let header = ui.allocate_ui_with_layout(Vec2::new(left, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                header(ui, p, e, id, settings, prefs, actions);
+                header(ui, p, e, id, &mut *settings, prefs, actions);
             });
             e.tools.header_height = header.response.rect.height();
             let (rect, _) = ui.allocate_exact_size(Vec2::new(search_width, e.tools.header_height), egui::Sense::hover());
@@ -295,22 +318,15 @@ pub(super) fn body(
             }
         });
     } else {
-        let header = ui.scope(|ui| header(ui, p, e, id, settings, prefs, actions));
+        let header = ui.scope(|ui| header(ui, p, e, id, &mut *settings, prefs, actions));
         e.tools.header_height = header.response.rect.height();
     }
     if e.loaded && !e.can_edit {
         ui.label(RichText::new(aurora_i18n::tr!("script-read-only")).color(p.warn));
     }
-    if settings.preprocessor || e.tools.has_processed || e.tools.processed {
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut e.tools.processed, false, aurora_i18n::tr!("script-tab-source"));
-            ui.selectable_value(&mut e.tools.processed, true, aurora_i18n::tr!("script-tab-processed"));
-        });
-    } else {
-        e.tools.processed = false;
-    }
-    // Measure the actual controls, including object-only rows and diagnostics.
-    // Repaint after a width/status change, without replaying asynchronous actions.
+    // Measure the actual controls: the tabs, object-only rows and
+    // diagnostics. Repaint after a width/status change, without
+    // replaying asynchronous actions.
     let footer_height = if e.tools.footer_height > 0.0 {
         e.tools.footer_height
     } else {
@@ -318,7 +334,12 @@ pub(super) fn body(
     };
     let height = (ui.available_height() - footer_height - ui.spacing().item_spacing.y - 8.0).max(120.0);
     source(ui, p, e, id, settings, height, &prefs.search);
-    let footer = ui.scope(|ui| footer(ui, p, e, id, actions));
+    // The tabs ride under the source, over the footer: they stay in the
+    // measured room so the source never slides under them.
+    let footer = ui.scope(|ui| {
+        tabs_row(ui, p, e, settings);
+        footer(ui, p, e, id, actions)
+    });
     if (e.tools.footer_height - footer.response.rect.height()).abs() > 0.5 {
         e.tools.footer_height = footer.response.rect.height();
         ctx.request_repaint();
@@ -336,6 +357,10 @@ fn header(
 ) {
     let ctx = ui.ctx().clone();
     let mut chosen = None;
+    // The menu bar sizes itself to `interact_size`, leaving a gap above
+    // its text: the script menus take the toolbar's 24pt row height.
+    // The rest of this header sizes itself.
+    ui.spacing_mut().interact_size.y = TOOLBAR_BUTTON;
     egui::MenuBar::new().ui(ui, |ui| {
         ui.menu_button(aurora_i18n::tr!("script-menu-file"), |ui| {
             super::focus::claim(&ctx, ui.layer_id(), id);
@@ -357,6 +382,10 @@ fn header(
         ui.menu_button(aurora_i18n::tr!("script-menu-edit"), |ui| {
             edit_menu(ui, p, e, id, &mut chosen);
         });
+        ui.menu_button(aurora_i18n::tr!("script-menu-format"), |ui| {
+            format_menu(ui, p, e, id, &mut *settings, &mut chosen, actions);
+        });
+        insertion(ui, p, e, id, settings);
         ui.menu_button(aurora_i18n::tr!("script-menu-help"), |ui| {
             super::focus::claim(&ctx, ui.layer_id(), id);
             for (command, icon, label) in [
@@ -374,7 +403,6 @@ fn header(
     ui.horizontal(|ui| {
         let left = ui.cursor().left();
         for (command, icon, label) in [
-            (Command::Save, "device-floppy-filled", aurora_i18n::tr!("common-save")),
             (Command::Export, "download-filled", aurora_i18n::tr!("script-menu-export")),
             (Command::Open, "folder-open-filled", aurora_i18n::tr!("script-menu-open")),
             (Command::External, "external-link-filled", aurora_i18n::tr!("script-menu-external")),
@@ -386,7 +414,7 @@ fn header(
             (Command::Find, "search-filled", aurora_i18n::tr!("script-search-title")),
             (Command::Preferences, "settings-filled", aurora_i18n::tr!("script-menu-preferences")),
         ] {
-            if icon_button(ui, p, icon, label, enabled(command, e, &ctx, id)) {
+            if icon_button_sized(ui, p, icon, label, enabled(command, e, &ctx, id), TOOLBAR_BUTTON) {
                 chosen = Some(command);
             }
         }
@@ -394,21 +422,8 @@ fn header(
             settings.minimap = !settings.minimap;
             actions.push(Action::SettingsChanged);
         }
-        if e.saving.is_some() {
-            ui.spinner();
-        } else {
-            crate::ui::widgets::status_dot(
-                ui,
-                if e.compile_failed {
-                    p.danger
-                } else if e.running == Some(true) {
-                    p.success
-                } else {
-                    p.amber
-                },
-            );
-        }
         e.tools.header_width = ui.cursor().left() - left;
+        controls(ui, p, e, actions);
     });
     if let Some(command) = chosen {
         run(command, e, &ctx, id, settings, prefs, actions);
@@ -426,94 +441,302 @@ fn header(
     }
 }
 
-/// The compile target picker (panel_script_ed.xml `compile_target`, in its
-/// order). The Lua targets need a region with SLua, as
-/// LLScriptEdCore::postBuild enables them from LuaScriptsEnabled.
-fn compile_target(ui: &mut egui::Ui, e: &mut Editor) {
+/// The runtime picker of the status bar: a dropdown that reads as its word
+/// on the bar, its caret on the name. The Lua targets need a region with
+/// SLua, as LLScriptEdCore::postBuild enables them from LuaScriptsEnabled.
+fn compile_target(ui: &mut egui::Ui, p: &Palette, e: &mut Editor) {
+    let said = engine_label(e.compile);
+    let width = word_width(ui, &said);
+    plain_dropdown(ui, p, "bar_runtime", width, &said, |ui| {
+        for engine in ENGINES {
+            let lua = matches!(
+                engine,
+                aurora_net::scripts::CompileTarget::LslLuau | aurora_net::scripts::CompileTarget::Luau
+            );
+            ui.add_enabled_ui(!lua || e.lua_scripts, |ui| {
+                ui.selectable_value(&mut e.compile, engine, engine_label(engine));
+            });
+        }
+    });
+}
+
+/// Save as a compact flat button: the shared face at 12pt with the
+/// picker's tight padding (6 points a side). It stays local because the
+/// shared button keeps 12.5pt and a 24pt pad for the whole viewer. While
+/// the save runs, a spinning arc takes the icon's place; the toolbar
+/// shows nothing of its own.
+fn save_button(ui: &mut egui::Ui, p: &Palette, label: &str, saving: bool) -> egui::Response {
+    const ICON: f32 = 15.0;
+    const GAP: f32 = 5.0;
+    const SIDE: f32 = 6.0;
+    let enabled = ui.is_enabled();
+    let clickable = enabled && !saving;
+    let fade = if clickable || saving { 1.0 } else { 0.45 };
+    let font = crate::ui::widgets::control_font(ui, 12.0);
+    let ink = p.ink.gamma_multiply(fade);
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, ink);
+    let width = SIDE + ICON + GAP + galley.size().x + SIDE;
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(width, TOOLBAR_BUTTON),
+        if clickable { egui::Sense::click() } else { egui::Sense::hover() },
+    );
+    let fill = if clickable && response.hovered() {
+        p.raised.lerp_to_gamma(p.ink, 0.16)
+    } else {
+        p.raised
+    };
+    ui.painter()
+        .rect_filled(rect, ui.visuals().widgets.inactive.corner_radius, fill.gamma_multiply(fade));
+    let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+    let left = rect.left() + SIDE;
+    if saving {
+        let center = egui::pos2(left + ICON / 2.0, rect.center().y);
+        egui::Spinner::new()
+            .size(ICON)
+            .color(ink)
+            .paint_at(ui, egui::Rect::from_center_size(center, Vec2::splat(ICON)));
+    } else if let Some(texture) = crate::ui::icons::global("device-floppy-filled") {
+        ui.painter().image(
+            texture.id(),
+            egui::Rect::from_center_size(egui::pos2(left + ICON / 2.0, rect.center().y), Vec2::splat(ICON)),
+            uv,
+            ink,
+        );
+    }
+    ui.painter()
+        .galley(egui::pos2(left + ICON + GAP, rect.center().y - galley.size().y / 2.0), galley, ink);
+    if clickable && response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, clickable, label));
+    response
+}
+
+/// The script controls at the toolbar's far end: the experience picker
+/// left of the pause, reset and save buttons, all 24 points tall. Reset
+/// restarts the script without touching the source, like
+/// LLLiveLSLEditor::onReset (indra/newview/llpreviewscript.cpp), so it
+/// needs neither source permissions nor running info; the running icon
+/// pauses a running script and resumes a stopped one.
+fn controls(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, actions: &mut Vec<Action>) {
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        // Right to left, so the first widget lands far right: save, reset,
+        // pause, and the experience picker left of them.
+        let saveable = e.can_save();
+        let save_label = aurora_i18n::tr!("common-save").to_string();
+        let saving = e.saving.is_some();
+        let save = ui.add_enabled_ui(saveable, |ui| save_button(ui, p, &save_label, saving));
+        // The inner response is the button's own, exact rect.
+        e.tools.control_save = Some(save.inner.rect);
+        if save.inner.clicked() && saveable {
+            actions.extend(e.save());
+        }
+        if e.target.object.is_nil() {
+            return;
+        }
+        let resettable = e.can_reset && e.saving.is_none();
+        if icon_button_sized(ui, p, "reload", aurora_i18n::tr!("script-reset"), resettable, TOOLBAR_BUTTON) && resettable {
+            actions.push(Action::Reset(e.target));
+        }
+        let pausing = e.running.unwrap_or(false);
+        let switchable = e.can_edit && e.running.is_some() && e.saving.is_none();
+        if icon_button_sized(
+            ui,
+            p,
+            if pausing { "player-pause-filled" } else { "player-play-filled" },
+            if pausing {
+                aurora_i18n::tr!("script-pause")
+            } else {
+                aurora_i18n::tr!("script-resume")
+            },
+            switchable,
+            TOOLBAR_BUTTON,
+        ) && switchable
+        {
+            actions.push(Action::Running {
+                target: e.target,
+                running: !pausing,
+            });
+        }
+        if e.experience.show(ui, p, e.can_edit && e.loaded && e.saving.is_none())
+            && let Some(request) = e.experience.begin()
+        {
+            actions.push(Action::Experiences { request, target: e.target });
+        }
+    });
+}
+
+/// The height of `status_bar`: its row and the room its face keeps around it.
+const STATUS_BAR: f32 = 30.0;
+
+/// The engines a script can run on, in the menu's order.
+const ENGINES: [aurora_net::scripts::CompileTarget; 4] = [
+    aurora_net::scripts::CompileTarget::Mono,
+    aurora_net::scripts::CompileTarget::Lsl2,
+    aurora_net::scripts::CompileTarget::LslLuau,
+    aurora_net::scripts::CompileTarget::Luau,
+];
+
+/// The engine's name on the status bar.
+fn engine_label(target: aurora_net::scripts::CompileTarget) -> String {
     use aurora_net::scripts::CompileTarget;
-    let label = |t: CompileTarget| match t {
+    match target {
         CompileTarget::Mono => aurora_i18n::tr!("script-target-mono"),
         CompileTarget::Lsl2 => aurora_i18n::tr!("script-target-lsl2"),
         CompileTarget::LslLuau => aurora_i18n::tr!("script-target-lsl-luau"),
         CompileTarget::Luau => aurora_i18n::tr!("script-target-luau"),
-    };
-    egui::ComboBox::from_id_salt(("script_compile_target", e.target.object, e.target.item))
-        .selected_text(label(e.compile))
-        .show_ui(ui, |ui| {
-            for t in [
-                CompileTarget::Mono,
-                CompileTarget::Lsl2,
-                CompileTarget::LslLuau,
-                CompileTarget::Luau,
-            ] {
-                let lua = matches!(t, CompileTarget::LslLuau | CompileTarget::Luau);
-                ui.add_enabled_ui(!lua || e.lua_scripts, |ui| ui.selectable_value(&mut e.compile, t, label(t)));
-            }
-        })
-        .response
-        .on_hover_text(aurora_i18n::tr!("script-target-hint"));
+    }
+    .to_string()
+}
+
+/// A status bar control without face or border: small muted text that
+/// brightens under the pointer.
+fn plain_face(ui: &mut egui::Ui, p: &Palette) {
+    let widgets = &mut ui.visuals_mut().widgets;
+    for visuals in [&mut widgets.inactive, &mut widgets.hovered, &mut widgets.active, &mut widgets.open] {
+        visuals.bg_fill = egui::Color32::TRANSPARENT;
+        visuals.weak_bg_fill = egui::Color32::TRANSPARENT;
+        visuals.bg_stroke = egui::Stroke::NONE;
+    }
+    widgets.inactive.fg_stroke.color = p.muted;
+    for visuals in [&mut widgets.hovered, &mut widgets.active, &mut widgets.open] {
+        visuals.fg_stroke.color = p.ink;
+    }
+    ui.visuals_mut().override_text_color = Some(p.muted);
+    ui.style_mut().override_text_style = Some(egui::TextStyle::Small);
+}
+
+/// A dropdown that reads as its word on the bar: no face, no border, its
+/// text brighter under the pointer, the theme's own face for the menu it
+/// opens. `width` is the room its word takes.
+fn plain_dropdown(ui: &mut egui::Ui, p: &Palette, id: &str, width: f32, text: &str, add: impl FnOnce(&mut egui::Ui)) -> egui::Response {
+    let popup: egui::Style = ui.style().as_ref().clone();
+    ui.scope(|ui| {
+        plain_face(ui, p);
+        ui.spacing_mut().button_padding.x = 3.0;
+        // The stock caret fills icon_width whatever the text: size it to
+        // the bar's own small text instead.
+        ui.spacing_mut().icon_width = egui::TextStyle::Small.resolve(ui.style()).size;
+        egui::ComboBox::from_id_salt(id)
+            .width(width)
+            .selected_text(text.to_owned())
+            .popup_style(egui::style::StyleModifier::from(popup))
+            .show_ui(ui, add)
+            .response
+    })
+    .inner
+}
+
+/// The width of the bar's small text for `text`, and its chevron.
+fn word_width(ui: &egui::Ui, text: &str) -> f32 {
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    ui.fonts_mut(|fonts| fonts.layout_no_wrap(text.to_owned(), font, egui::Color32::PLACEHOLDER).size().x) + 22.0
+}
+
+/// The row under the source: the save status on the left and, where the
+/// preprocessor is in play, the Source/Preprocessed tabs floated right.
+/// One small size for the whole row, like the status bar below it.
+fn tabs_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, settings: &ScriptSettings) {
+    let tabs = settings.preprocessor || e.tools.has_processed || e.tools.processed;
+    if !tabs {
+        e.tools.processed = false;
+    }
+    if e.status.is_empty() && !tabs {
+        return;
+    }
+    // Inset from the window's edges like the status bar below, so the
+    // row never runs past the source sink above it.
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        if !e.status.is_empty() {
+            ui.label(
+                RichText::new(&e.status)
+                    .small()
+                    .color(if e.compile_failed { p.danger } else { p.muted }),
+            );
+        }
+        if tabs {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(8.0);
+                // Right to left, so Source stays left of Preprocessed.
+                ui.spacing_mut().interact_size.y = 18.0;
+                for (value, label) in [
+                    (true, aurora_i18n::tr!("script-tab-processed")),
+                    (false, aurora_i18n::tr!("script-tab-source")),
+                ] {
+                    let color = if e.tools.processed == value {
+                        p.ink
+                    } else {
+                        p.ink.gamma_multiply(0.6)
+                    };
+                    if ui
+                        .add(egui::Button::new(egui::RichText::new(label).small().color(color)).frame(false))
+                        .clicked()
+                    {
+                        e.tools.processed = value;
+                    }
+                }
+            });
+        }
+    });
+}
+
+/// The strip pinned to the editor's bottom: the caret's place on the left,
+/// the runtime picker and the running state on the right, nothing else.
+/// The save status shares the tabs row above it; running queries and
+/// errors keep their own rows in the footer.
+fn status_bar(ui: &mut egui::Ui, p: &Palette, e: &mut Editor) {
+    egui::Frame::new()
+        .fill(p.bar)
+        .corner_radius(ui.visuals().widgets.inactive.corner_radius)
+        .inner_margin(egui::Margin::symmetric(8, 2))
+        .show(ui, |ui| {
+            ui.add_space(1.0);
+            ui.spacing_mut().interact_size.y = 20.0;
+            ui.allocate_ui_with_layout(
+                Vec2::new(ui.available_width(), (STATUS_BAR - 4.0).max(20.0)),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.label(
+                        RichText::new(aurora_i18n::tr!(
+                            "script-position",
+                            line = (e.tools.position.0 + e.first_line()) as i64,
+                            column = (e.tools.position.1 + e.first_line()) as i64
+                        ))
+                        .small()
+                        .color(p.muted),
+                    );
+                    // Right to left, so the first widget lands far right:
+                    // the runtime picker, then a middot, then whether it
+                    // runs with its dot. One size and one colour for
+                    // everything the bar says.
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add_enabled_ui(
+                            e.can_edit && e.loaded && e.saving.is_none() && (e.target.object.is_nil() || e.running.is_some()),
+                            |ui| {
+                                compile_target(ui, p, e);
+                            },
+                        )
+                        .response
+                        .on_hover_text(aurora_i18n::tr!("script-target-hint"));
+                        let state = match e.running {
+                            Some(true) => Some((p.success, aurora_i18n::tr!("script-state-running"))),
+                            Some(false) => Some((p.muted, aurora_i18n::tr!("script-state-stopped"))),
+                            None => None,
+                        };
+                        if let Some((color, state)) = state {
+                            ui.label(RichText::new("·").small().color(p.muted));
+                            ui.label(RichText::new(state).small().color(p.muted));
+                            crate::ui::widgets::status_dot(ui, color);
+                        }
+                    });
+                },
+            );
+        });
 }
 
 fn footer(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, actions: &mut Vec<Action>) {
     let ctx = ui.ctx().clone();
-    ui.horizontal(|ui| {
-        insertion(ui, p, e, id);
-        ui.label(
-            RichText::new(aurora_i18n::tr!(
-                "script-position",
-                line = (e.tools.position.0 + e.first_line()) as i64,
-                column = (e.tools.position.1 + e.first_line()) as i64
-            ))
-            .small()
-            .color(p.muted),
-        );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui
-                .add_enabled_ui(e.can_save(), |ui| flat_button(ui, p, aurora_i18n::tr!("common-save")))
-                .inner
-                .clicked()
-            {
-                actions.extend(e.save());
-            }
-            if ui
-                .add_enabled_ui(e.can_compile(), |ui| flat_button(ui, p, aurora_i18n::tr!("script-recompile")))
-                .inner
-                .on_hover_text(aurora_i18n::tr!("script-recompile-hint"))
-                .clicked()
-            {
-                actions.extend(e.recompile());
-            }
-        });
-    });
-    ui.horizontal(|ui| {
-        if !e.target.object.is_nil() {
-            // LLLiveLSLEditor::onReset (indra/newview/llpreviewscript.cpp):
-            // resetting does not require access to the source or a running reply.
-            ui.add_enabled_ui(e.can_reset && e.saving.is_none(), |ui| {
-                if flat_button(ui, p, aurora_i18n::tr!("script-reset")).clicked() {
-                    actions.push(Action::Reset(e.target));
-                }
-            });
-            ui.add_enabled_ui(e.can_edit && e.running.is_some() && e.saving.is_none(), |ui| {
-                let mut running = e.running.unwrap_or(false);
-                if crate::ui::widgets::checkbox(ui, p, &mut running, aurora_i18n::tr!("script-running")).changed() {
-                    actions.push(Action::Running { target: e.target, running });
-                }
-            });
-        }
-        ui.add_enabled_ui(
-            e.can_edit && e.loaded && e.saving.is_none() && (e.target.object.is_nil() || e.running.is_some()),
-            |ui| {
-                compile_target(ui, e);
-            },
-        );
-    });
-    if !e.target.object.is_nil()
-        && e.experience.show(ui, p, e.can_edit && e.loaded && e.saving.is_none())
-        && let Some(request) = e.experience.begin()
-    {
-        actions.push(Action::Experiences { request, target: e.target });
-    }
     if !e.target.object.is_nil() && e.loaded && e.can_read && e.running.is_none() {
         ui.horizontal(|ui| {
             ui.label(RichText::new(aurora_i18n::tr!("script-waiting-running")).color(p.warn));
@@ -525,28 +748,30 @@ fn footer(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, actions: &mut 
     if e.source.len() > aurora_net::scripts::MAX_SOURCE {
         ui.label(RichText::new(aurora_i18n::tr!("script-source-too-large")).color(p.danger));
     }
-    ui.label(RichText::new(&e.status).color(if e.compile_failed { p.danger } else { p.muted }));
-    crate::ui::scroll_area::ScrollArea::vertical()
-        .id_salt((id, "errors"))
-        .max_height(65.0)
-        .show(ui, |ui| {
-            for (index, error) in e.errors.iter().enumerate() {
-                let location = editing::error_location(error);
-                if ui
-                    .selectable_label(false, RichText::new(error).monospace().color(p.danger))
-                    .clicked()
-                    && let Some((line, column)) = location
-                {
-                    let in_source = e.tools.error_in_source.get(index).copied().unwrap_or(false);
-                    e.tools.processed = !in_source && e.tools.diagnostics_processed && !e.tools.processed_source.is_empty();
-                    let text = if e.tools.processed { &e.tools.processed_source } else { &e.source };
-                    // LLScriptEdCore::onErrorList: a Lua error's line counts from 1
-                    let at = editing::line_cursor(text, line.saturating_sub(e.first_line()), column);
-                    editing::select(&ctx, visible_id(id, e.tools.processed), at..at, true);
-                    e.tools.scroll_to_cursor = true;
+    if !e.errors.is_empty() {
+        crate::ui::scroll_area::ScrollArea::vertical()
+            .id_salt((id, "errors"))
+            .max_height(65.0)
+            .show(ui, |ui| {
+                for (index, error) in e.errors.iter().enumerate() {
+                    let location = editing::error_location(error);
+                    if ui
+                        .selectable_label(false, RichText::new(error).monospace().color(p.danger))
+                        .clicked()
+                        && let Some((line, column)) = location
+                    {
+                        let in_source = e.tools.error_in_source.get(index).copied().unwrap_or(false);
+                        e.tools.processed = !in_source && e.tools.diagnostics_processed && !e.tools.processed_source.is_empty();
+                        let text = if e.tools.processed { &e.tools.processed_source } else { &e.source };
+                        // LLScriptEdCore::onErrorList: a Lua error's line counts from 1
+                        let at = editing::line_cursor(text, line.saturating_sub(e.first_line()), column);
+                        editing::select(&ctx, visible_id(id, e.tools.processed), at..at, true);
+                        e.tools.scroll_to_cursor = true;
+                    }
                 }
-            }
-        });
+            });
+    }
+    status_bar(ui, p, e);
 }
 
 fn edit_menu(ui: &mut egui::Ui, p: &Palette, e: &Editor, id: Id, chosen: &mut Option<Command>) {
@@ -561,20 +786,53 @@ fn edit_menu(ui: &mut egui::Ui, p: &Palette, e: &Editor, id: Id, chosen: &mut Op
         (Command::Deselect, "deselect", aurora_i18n::tr!("script-edit-deselect")),
         (Command::Find, "search-filled", aurora_i18n::tr!("script-search-title")),
         (Command::Goto, "arrow-bar-to-down", aurora_i18n::tr!("script-goto")),
-        (Command::LineComment, "slashes", aurora_i18n::tr!("script-edit-line-comment")),
-        (
-            Command::BlockComment,
-            "code-asterisk",
-            aurora_i18n::tr!("script-edit-block-comment"),
-        ),
-        (Command::Indent, "indent-increase", aurora_i18n::tr!("script-edit-indent")),
-        (Command::Outdent, "indent-decrease", aurora_i18n::tr!("script-edit-outdent")),
         (Command::FoldAll, "caret-right-filled", aurora_i18n::tr!("script-fold-all")),
         (Command::ExpandAll, "caret-down-filled", aurora_i18n::tr!("script-expand-all")),
     ] {
         if menu::item_if(ui, p, icon, label, enabled(command, e, ui.ctx(), id)) {
             *chosen = Some(command);
         }
+    }
+}
+
+/// The Format menu: the comment and indentation commands moved out of
+/// Edit, plus the word wrap switch. Where the Edit menu edits, this one
+/// lays the source out.
+fn format_menu(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    e: &mut Editor,
+    id: Id,
+    settings: &mut ScriptSettings,
+    chosen: &mut Option<Command>,
+    actions: &mut Vec<Action>,
+) {
+    super::focus::claim(ui.ctx(), ui.layer_id(), id);
+    for (command, icon, label) in [
+        (Command::Indent, "indent-increase", aurora_i18n::tr!("script-edit-indent")),
+        (Command::Outdent, "indent-decrease", aurora_i18n::tr!("script-edit-outdent")),
+        (Command::LineComment, "slashes", aurora_i18n::tr!("script-edit-line-comment")),
+        (
+            Command::BlockComment,
+            "code-asterisk",
+            aurora_i18n::tr!("script-edit-block-comment"),
+        ),
+    ] {
+        if menu::item_if(ui, p, icon, label, enabled(command, e, ui.ctx(), id)) {
+            *chosen = Some(command);
+        }
+    }
+    menu::separator(ui, p);
+    if menu::check(
+        ui,
+        p,
+        "arrow-autofit-width",
+        aurora_i18n::tr!("script-preferences-word-wrap"),
+        settings.word_wrap,
+        e.loaded,
+    ) {
+        settings.word_wrap = !settings.word_wrap;
+        actions.push(Action::SettingsChanged);
     }
 }
 
@@ -597,8 +855,11 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
     e.folding
         .sync(if e.tools.processed { &e.tools.processed_source } else { &e.source });
     e.folding.reveal(editing::cursor(ui.ctx(), id).primary);
+    // The same sink as the Build Contents list: the same fill, window
+    // radius and inset.
     egui::Frame::new()
         .fill(settings.color(ColorRole::Background, p))
+        .corner_radius(ui.visuals().window_corner_radius)
         .inner_margin(4.0)
         .show(ui, |ui| {
             ui.scope(|ui| {
@@ -754,7 +1015,18 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                             egui::pos2(left + 56.0, ui.clip_rect().bottom()),
                                         );
                                         let painter = ui.painter().with_clip_rect(clip);
-                                        painter.rect_filled(clip, 0.0, settings.color(ColorRole::Background, p));
+                                        // The gutter keeps the face's left corners, square
+                                        // where it meets the code.
+                                        let radius = ui.visuals().window_corner_radius;
+                                        painter.rect_filled(
+                                            clip,
+                                            egui::CornerRadius {
+                                                nw: radius.nw,
+                                                sw: radius.sw,
+                                                ..Default::default()
+                                            },
+                                            settings.color(ColorRole::Background, p),
+                                        );
                                         let mut line = e.first_line();
                                         let mut line_start = true;
                                         for row in &output.galley.rows {
@@ -788,12 +1060,52 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                             ui.ctx().request_repaint();
                                         }
                                         e.folding.draw(ui, p, id, &output, left);
-                                        if let Some(pos) = output.response.hover_pos() {
-                                            let at = output.galley.cursor_from_pos(pos - output.galley_pos).index.0;
-                                            if let Some(entry) = reference::get(editing::word(text, at, lua), lua) {
-                                                (*output.response)
-                                                    .clone()
-                                                    .on_hover_text_at_pointer(format!("{}\n{}", entry.signature, entry.tooltip));
+                                        // While the Insert menu is open the cursor belongs to
+                                        // it: the editor must not steal the menu's hover.
+                                        if !e.tools.insertion_open {
+                                            // Demo screenshots rest the pointer mid-word
+                                            // whatever the layout: remember where the
+                                            // hovered word is painted (see
+                                            // demo_insertion_events).
+                                            if std::env::var("AURORA_DEMO_SCRIPTS").is_ok_and(|m| m == "hover-docs")
+                                                && let Some(byte) = text.find("state_entry")
+                                            {
+                                                let chars = text[..byte].chars().count() + 5;
+                                                e.tools.demo_hover_rect = Some(
+                                                    output
+                                                        .galley
+                                                        .pos_from_cursor(egui::text::CCursor::new(chars))
+                                                        .translate(output.galley_pos.to_vec2()),
+                                                );
+                                            }
+                                            if let Some(pos) = output.response.hover_pos() {
+                                                let at = output.galley.cursor_from_pos(pos - output.galley_pos).index.0;
+                                                let entry = reference::get(editing::word(text, at, lua), lua);
+                                                if hover_settled(&mut e.tools.docs_hover, ui.ctx(), entry.map(|entry| entry.name.as_str()))
+                                                    && let Some(entry) = entry
+                                                {
+                                                    // The docs follow the cursor, like the
+                                                    // Insert menu's popover.
+                                                    let screen = ui.ctx().content_rect();
+                                                    let right = pos.x + 6.0 + 300.0 <= screen.right();
+                                                    show_docs(
+                                                        ui.ctx(),
+                                                        p,
+                                                        id.with("hover_docs"),
+                                                        pos,
+                                                        if right { egui::Align::LEFT } else { egui::Align::RIGHT },
+                                                        highlight_signature(
+                                                            &mut e.tools.docs_highlight,
+                                                            p,
+                                                            settings,
+                                                            &entry.signature,
+                                                            lua,
+                                                        ),
+                                                        &entry.tooltip,
+                                                    );
+                                                }
+                                            } else {
+                                                hover_settled(&mut e.tools.docs_hover, ui.ctx(), None);
                                             }
                                         }
                                     });
@@ -918,55 +1230,189 @@ fn minimap<R>(
     }
 }
 
-fn insertion(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id) {
+/// True once `name` has been hovered continuously for the popover delay.
+/// Call every frame with the current hover target (or `None` when nothing
+/// is hovered); while waiting it asks for another frame so the popover
+/// still appears without further input.
+fn hover_settled(pending: &mut Option<(String, std::time::Instant)>, ctx: &egui::Context, name: Option<&str>) -> bool {
+    const DELAY: std::time::Duration = std::time::Duration::from_millis(500);
+    let Some(name) = name else {
+        *pending = None;
+        return false;
+    };
+    match pending {
+        Some((current, at)) if current.as_str() == name => {
+            if at.elapsed() >= DELAY {
+                true
+            } else {
+                ctx.request_repaint();
+                false
+            }
+        }
+        slot => {
+            *slot = Some((name.to_owned(), std::time::Instant::now()));
+            ctx.request_repaint();
+            false
+        }
+    }
+}
+
+/// A function signature laid out in the editor's syntax colours.
+fn highlight_signature(
+    highlight: &mut super::syntax::Highlighter,
+    p: &Palette,
+    settings: &ScriptSettings,
+    signature: &str,
+    lua: bool,
+) -> egui::text::LayoutJob {
+    highlight.custom(
+        signature,
+        p,
+        egui::FontId::monospace(settings.font_size.clamp(8.0, 32.0)),
+        settings,
+        "",
+        false,
+        false,
+        lua,
+    )
+}
+
+/// Function documentation popover for the Insert menu and editor hover:
+/// the signature above its description. The panel hangs its `align_h`
+/// edge on the anchor and flips vertically to stay on screen, following
+/// the cursor that owns the anchor.
+fn show_docs(
+    ctx: &egui::Context,
+    p: &Palette,
+    area: egui::Id,
+    anchor: egui::Pos2,
+    align_h: egui::Align,
+    mut signature: egui::text::LayoutJob,
+    tooltip: &str,
+) {
+    signature.wrap.max_width = 300.0;
+    let screen = ctx.content_rect();
+    let wanted = ctx.memory(|m| m.area_rect(area)).map_or(220.0, |rect| rect.height());
+    let wide = 300.0;
+    let gap = 6.0;
+    let anchor = egui::pos2(
+        anchor.x.clamp(screen.left() + 4.0, screen.right() - 4.0),
+        anchor.y.clamp(screen.top() + 4.0, screen.bottom() - 4.0),
+    );
+    let below = anchor.y + gap + wanted <= screen.bottom();
+    let pivot = if align_h == egui::Align::LEFT {
+        if below { egui::Align2::LEFT_TOP } else { egui::Align2::LEFT_BOTTOM }
+    } else if below {
+        egui::Align2::RIGHT_TOP
+    } else {
+        egui::Align2::RIGHT_BOTTOM
+    };
+    egui::Area::new(area)
+        .fade_in(false)
+        .order(egui::Order::Foreground)
+        .pivot(pivot)
+        .fixed_pos(anchor)
+        .show(ctx, |ui| {
+            overlay(ui, p, egui::Margin::symmetric(10, 8), |ui| {
+                ui.set_min_width(wide);
+                ui.set_max_width(wide);
+                ui.label(signature);
+                if !tooltip.is_empty() {
+                    crate::ui::widgets::divider(ui, p);
+                    ui.label(RichText::new(tooltip).color(p.muted));
+                }
+            });
+        });
+}
+
+fn insertion(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &ScriptSettings) {
     let lua = e.lua();
     let mut chosen = None;
     ui.add_enabled_ui(
         e.loaded && e.can_edit && e.saving.is_none() && !e.tools.processed && !e.colors.active(),
         |ui| {
-            let popup = egui::ComboBox::from_id_salt((id, "insert"))
-                .selected_text(aurora_i18n::tr!("script-insert"))
-                .width(155.0)
-                .height(280.0)
-                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                .show_ui(ui, |ui| {
-                    super::focus::claim(ui.ctx(), ui.layer_id(), id);
-                    let field = crate::ui::widgets::search_text_edit(ui, p, &mut e.tools.insert_filter, |edit| {
-                        edit.id(id.with("insert_filter"))
-                            .desired_width(260.0)
-                            .hint_text(aurora_i18n::tr!("script-insert-filter"))
-                    });
-                    if !e.tools.insertion_open {
-                        field.request_focus();
-                    }
-                    crate::ui::widgets::divider(ui, p);
-                    // Only the results scroll, keeping the search field visible.
-                    let mut results = crate::ui::scroll_area::ScrollArea::vertical()
-                        .id_salt((id, "insert_results"))
-                        .max_height(220.0);
-                    if field.changed() {
-                        results = results.vertical_scroll_offset(0.0);
-                    }
-                    let filter = e.tools.insert_filter.trim().to_lowercase();
-                    results.show(ui, |ui| {
-                        let mut found = false;
-                        for entry in reference::all(lua)
-                            .iter()
-                            .filter(|e| e.group == "functions" && e.name.to_lowercase().contains(&filter))
-                        {
-                            found = true;
-                            if ui.selectable_label(false, &entry.name).on_hover_text(&entry.signature).clicked() {
-                                chosen = Some(entry.name.clone());
-                                ui.close();
+            let popup = ui.menu_button(aurora_i18n::tr!("script-menu-insert"), |ui| {
+                super::focus::claim(ui.ctx(), ui.layer_id(), id);
+                let field = crate::ui::widgets::search_text_edit(ui, p, &mut e.tools.insert_filter, |edit| {
+                    edit.id(id.with("insert_filter"))
+                        .desired_width(260.0)
+                        .hint_text(aurora_i18n::tr!("script-insert-filter"))
+                });
+                if !e.tools.insertion_open {
+                    field.request_focus();
+                }
+                crate::ui::widgets::divider(ui, p);
+                // Only the results scroll, keeping the search field visible.
+                let mut results = crate::ui::scroll_area::ScrollArea::vertical()
+                    .id_salt((id, "insert_results"))
+                    .max_height(220.0);
+                if field.changed() {
+                    results = results.vertical_scroll_offset(0.0);
+                }
+                let filter = e.tools.insert_filter.trim().to_lowercase();
+                let mut hovered: Option<(&str, &str, egui::Rect)> = None;
+                let mut hovering = false;
+                results.show(ui, |ui| {
+                    let mut found = false;
+                    for entry in reference::all(lua)
+                        .iter()
+                        .filter(|e| e.group == "functions" && e.name.to_lowercase().contains(&filter))
+                    {
+                        let first = !found;
+                        found = true;
+                        let row = ui.selectable_label(false, &entry.name);
+                        if first {
+                            e.tools.insert_first_row = Some(row.rect);
+                        }
+                        if row.hovered() {
+                            hovering = true;
+                            if hover_settled(&mut e.tools.insert_hover, ui.ctx(), Some(entry.name.as_str())) {
+                                hovered = Some((entry.signature.as_str(), entry.tooltip.as_str(), row.rect));
                             }
                         }
-                        if !found {
-                            ui.label(RichText::new(aurora_i18n::tr!("script-insert-empty")).color(p.muted));
+                        if row.clicked() {
+                            chosen = Some(entry.name.clone());
+                            ui.close();
                         }
-                    });
+                    }
+                    if !found {
+                        ui.label(RichText::new(aurora_i18n::tr!("script-insert-empty")).color(p.muted));
+                    }
                 });
-            e.tools.insert_button = Some(popup.response.rect);
+                if !hovering {
+                    hover_settled(&mut e.tools.insert_hover, ui.ctx(), None);
+                }
+                // Each hovered function shows its docs beside the menu, like
+                // a submenu: the default tooltip opens far from the cursor.
+                if let Some((signature, tooltip, row)) = hovered {
+                    // The docs hang off the menu's outer edge, aligned with
+                    // the row, like a submenu.
+                    let menu = ui.min_rect();
+                    let screen = ui.ctx().content_rect();
+                    let right = menu.right() + 6.0 + 300.0 <= screen.right();
+                    let anchor = egui::pos2(if right { menu.right() + 6.0 } else { menu.left() - 6.0 }, row.top());
+                    show_docs(
+                        ui.ctx(),
+                        p,
+                        id.with("insert_docs"),
+                        anchor,
+                        if right { egui::Align::LEFT } else { egui::Align::RIGHT },
+                        highlight_signature(&mut e.tools.docs_highlight, p, settings, signature, lua),
+                        tooltip,
+                    );
+                }
+            });
             e.tools.insertion_open = popup.inner.is_some();
+            // Demo screenshots: open the menu directly. The automated
+            // pointer cannot reliably land a click through the loading
+            // overlay and the window's opening frames. Forcing the popup
+            // open is the same support other menus use for their demos.
+            if e.loaded
+                && std::env::var("AURORA_DEMO_SCRIPTS")
+                    .is_ok_and(|m| matches!(m.as_str(), "insert-filter" | "insert-empty" | "insert-docs"))
+            {
+                egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&popup.response));
+            }
         },
     );
     if let Some(name) = chosen {
@@ -1267,6 +1713,7 @@ mod tests {
                 object: if in_object { Uuid::from_u128(9) } else { Uuid::nil() },
                 item: Uuid::from_u128(10),
             };
+            let _icons = crate::ui::icons::Icons::load(&ctx, None);
             let mut editors = super::super::Editors::default();
             editors.open(target, "Script".into(), readable, editable, 0);
             let e = &mut editors.documents[0];
@@ -1281,27 +1728,11 @@ mod tests {
                 });
             }
             assert!(e.running.is_none());
-            let mut frame = |events| {
-                let mut actions = Vec::new();
-                let mut output = ctx.run_ui(
-                    egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 600.0))),
-                        events,
-                        ..Default::default()
-                    },
-                    |ui| footer(ui, &p, e, Id::unique("reset_test"), &mut actions),
-                );
-                output.textures_delta.clear();
-                (output, actions)
-            };
             for _ in 0..3 {
-                frame(Vec::new());
+                run_controls(&ctx, &p, e, Vec::new());
             }
-            let (output, _) = frame(Vec::new());
-            let position = output.shapes.iter().find_map(|s| match &s.shape {
-                egui::Shape::Text(t) if t.galley.job.text == aurora_i18n::tr!("script-reset") => Some(t.pos + t.galley.size() * 0.5),
-                _ => None,
-            });
+            let (shapes, _) = run_controls(&ctx, &p, e, Vec::new());
+            let position = icon_center(&shapes, "reload");
             if !in_object {
                 assert!(position.is_none(), "inventory scripts have no Reset button");
                 continue;
@@ -1309,15 +1740,20 @@ mod tests {
             let pos = position.expect("object script Reset button");
             let mut reset = false;
             for pressed in [true, false] {
-                let (_, actions) = frame(vec![
-                    egui::Event::PointerMoved(pos),
-                    egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                ]);
+                let (_, actions) = run_controls(
+                    &ctx,
+                    &p,
+                    e,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
                 reset |= actions.iter().any(|action| matches!(action, Action::Reset(t) if *t == target));
                 assert!(!actions.iter().any(|action| matches!(action, Action::Save { .. })));
             }
@@ -1328,6 +1764,208 @@ mod tests {
             assert!(e.source.is_empty());
             assert!(!e.can_save());
         }
+    }
+
+    #[test]
+    fn pause_icon_toggles_running_without_source_permissions() {
+        use aurora_net::scripts::ScriptTarget;
+        use uuid::Uuid;
+
+        for (running, editable, saving, expected) in [
+            (Some(true), true, false, Some(false)),
+            (Some(false), true, false, Some(true)),
+            (Some(true), false, false, None),
+            (None, true, false, None),
+            (Some(true), true, true, None),
+        ] {
+            let ctx = egui::Context::default();
+            let theme = crate::theme::Theme::default();
+            theme.apply(&ctx, 1.0);
+            let p = theme.palette();
+            let target = ScriptTarget {
+                object: Uuid::from_u128(9),
+                item: Uuid::from_u128(10),
+            };
+            let _icons = crate::ui::icons::Icons::load(&ctx, None);
+            let mut editors = super::super::Editors::default();
+            editors.open(target, "Script".into(), true, editable, 0);
+            let e = &mut editors.documents[0];
+            e.running = running;
+            if saving {
+                e.saving = Some(super::super::PendingSave {
+                    request: Uuid::from_u128(11),
+                    source: String::new(),
+                    compile: aurora_net::scripts::CompileTarget::Mono,
+                    experience: None,
+                    running: false,
+                });
+            }
+            for _ in 0..3 {
+                run_controls(&ctx, &p, e, Vec::new());
+            }
+            let icon = if running == Some(true) {
+                "player-pause-filled"
+            } else {
+                "player-play-filled"
+            };
+            let (shapes, _) = run_controls(&ctx, &p, e, Vec::new());
+            let pos = icon_center(&shapes, icon).expect("object script pause icon");
+            let mut toggled = None;
+            for pressed in [true, false] {
+                let (_, actions) = run_controls(
+                    &ctx,
+                    &p,
+                    e,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+                for action in &actions {
+                    if let Action::Running { running, .. } = action {
+                        toggled = Some(*running);
+                    }
+                }
+                assert!(!actions.iter().any(|action| matches!(action, Action::Reset(_))));
+                assert!(!actions.iter().any(|action| matches!(action, Action::Save { .. })));
+            }
+            assert_eq!(toggled, expected, "running={running:?}, editable={editable}, saving={saving}");
+        }
+    }
+
+    #[test]
+    fn experience_picker_matches_the_toolbar_button_height() {
+        use aurora_net::scripts::ScriptTarget;
+        use uuid::Uuid;
+
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let target = ScriptTarget {
+            object: Uuid::from_u128(9),
+            item: Uuid::from_u128(10),
+        };
+        let _icons = crate::ui::icons::Icons::load(&ctx, None);
+        let mut editors = super::super::Editors::default();
+        editors.open(target, "Script".into(), true, true, 0);
+        let e = &mut editors.documents[0];
+        e.running = Some(false);
+        for _ in 0..3 {
+            run_controls(&ctx, &p, e, Vec::new());
+        }
+        // Both rects come from exact allocations, not wrapper responses:
+        // the picker and the Save button are sized 24 points tall, like
+        // the icon buttons beside them.
+        let picker = e.experience.combo_rect.map(|rect| rect.height()).expect("experience picker");
+        let save = e.tools.control_save.map(|rect| rect.height()).expect("save button");
+        assert_eq!(picker, 24.0, "picker height");
+        assert_eq!(save, 24.0, "save height");
+        let (shapes, _) = run_controls(&ctx, &p, e, Vec::new());
+        for icon in ["player-play-filled", "reload", "device-floppy-filled", "chevron-down"] {
+            assert!(icon_center(&shapes, icon).is_some(), "{icon} paints");
+        }
+    }
+
+    #[test]
+    fn format_menu_lists_the_moved_commands_and_toggles_word_wrap() {
+        use aurora_net::scripts::ScriptTarget;
+        use uuid::Uuid;
+
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let target = ScriptTarget {
+            object: Uuid::nil(),
+            item: Uuid::from_u128(10),
+        };
+        let _icons = crate::ui::icons::Icons::load(&ctx, None);
+        let mut editors = super::super::Editors::default();
+        let request = editors.open(target, "Script".into(), true, true, 0).expect("load");
+        editors.loaded(request, target, Ok("default {\n}\n".into()));
+        let e = &mut editors.documents[0];
+        let mut settings = ScriptSettings::default();
+        assert!(settings.word_wrap);
+        let mut prefs = Panels::default();
+        let id = Id::unique("format_menu_test");
+        let click = |pressed, pos| {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        // A header frame over `header`: the shapes it paints and the
+        // actions it asks for. The frame output is drained, never
+        // dropped with textures unapplied.
+        fn run_header(
+            ctx: &egui::Context,
+            p: &Palette,
+            e: &mut Editor,
+            settings: &mut ScriptSettings,
+            prefs: &mut Panels,
+            id: Id,
+            events: Vec<egui::Event>,
+        ) -> (Vec<egui::epaint::ClippedShape>, Vec<Action>) {
+            let mut actions = Vec::new();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| header(ui, p, e, id, settings, prefs, &mut actions),
+            );
+            let shapes = std::mem::take(&mut output.shapes);
+            output.textures_delta.clear();
+            (shapes, actions)
+        }
+        let text_center = |shapes: &[egui::epaint::ClippedShape], needle: &str| {
+            shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text.contains(needle) => {
+                    Some(text.galley.rect.translate(text.pos.to_vec2()).center())
+                }
+                _ => None,
+            })
+        };
+        // Closed menus show no rows.
+        let (shapes, _) = run_header(&ctx, &p, e, &mut settings, &mut prefs, id, Vec::new());
+        assert!(text_center(&shapes, "Wrap long lines").is_none(), "format shut");
+        // The moved commands live in Format now.
+        let pos = text_center(&shapes, "Format").expect("format menu");
+        run_header(&ctx, &p, e, &mut settings, &mut prefs, id, click(true, pos));
+        run_header(&ctx, &p, e, &mut settings, &mut prefs, id, click(false, pos));
+        let (shapes, _) = run_header(&ctx, &p, e, &mut settings, &mut prefs, id, Vec::new());
+        assert!(text_center(&shapes, "Increase indentation").is_some(), "indent moved");
+        assert!(text_center(&shapes, "Toggle line comments").is_some(), "comments moved");
+        assert!(text_center(&shapes, "Wrap long lines").is_some(), "wrap listed");
+        // The toggle flips the setting and persists it like Preferences.
+        let pos = text_center(&shapes, "Wrap long lines").expect("wrap row");
+        run_header(&ctx, &p, e, &mut settings, &mut prefs, id, click(true, pos));
+        let (_, actions) = run_header(&ctx, &p, e, &mut settings, &mut prefs, id, click(false, pos));
+        assert!(!settings.word_wrap, "wrap toggled off");
+        assert!(
+            actions.iter().any(|action| matches!(action, Action::SettingsChanged)),
+            "wrap persists"
+        );
+        // Edit kept its rows but lost the moved ones.
+        let (shapes, _) = run_header(&ctx, &p, e, &mut settings, &mut prefs, id, Vec::new());
+        let pos = text_center(&shapes, "Edit").expect("edit menu");
+        run_header(&ctx, &p, e, &mut settings, &mut prefs, id, click(true, pos));
+        run_header(&ctx, &p, e, &mut settings, &mut prefs, id, click(false, pos));
+        let (shapes, _) = run_header(&ctx, &p, e, &mut settings, &mut prefs, id, Vec::new());
+        assert!(text_center(&shapes, "Collapse all").is_some(), "fold stayed");
+        assert!(text_center(&shapes, "Increase indentation").is_none(), "indent gone from edit");
     }
 
     #[test]
@@ -1393,6 +2031,8 @@ mod tests {
             })
             .expect("llSay painted");
         let mut output = frame(vec![egui::Event::PointerMoved(pointer)], 0.3);
+        // The docs popover waits for the hover to settle.
+        std::thread::sleep(std::time::Duration::from_millis(600));
         for step in 4..=20 {
             output = frame(Vec::new(), step as f64 * 0.1);
         }
@@ -1409,6 +2049,40 @@ mod tests {
             (tooltip.x - pointer.x).abs() < 60.0,
             "tooltip at {tooltip:?} should start at the pointer {pointer:?}"
         );
+    }
+
+    /// One toolbar frame over `controls`: the shapes it paints and the
+    /// actions it asks for. The frame output is drained, never dropped
+    /// with textures unapplied.
+    fn run_controls(
+        ctx: &egui::Context,
+        p: &Palette,
+        e: &mut Editor,
+        events: Vec<egui::Event>,
+    ) -> (Vec<egui::epaint::ClippedShape>, Vec<Action>) {
+        let mut actions = Vec::new();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| controls(ui, p, e, &mut actions),
+        );
+        let shapes = std::mem::take(&mut output.shapes);
+        output.textures_delta.clear();
+        (shapes, actions)
+    }
+
+    /// Centre of the painted `icon` glyph, found by its texture: the
+    /// toolbar icon buttons paint no text, and wrapper responses span
+    /// their whole row, so shapes are the only way to find them.
+    fn icon_center(shapes: &[egui::epaint::ClippedShape], icon: &str) -> Option<egui::Pos2> {
+        let texture = crate::ui::icons::global(icon)?.id();
+        shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds().center()),
+            _ => None,
+        })
     }
 
     #[test]
