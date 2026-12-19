@@ -1424,7 +1424,7 @@ impl Editor {
             let output = ui
                 .scope(|ui| {
                     ui.spacing_mut().item_spacing.y = ROW_GAP;
-                    egui::ScrollArea::vertical()
+                    crate::ui::scroll_area::ScrollArea::vertical()
                         .id_salt("avatar-studio-animation-timeline-tracks")
                         .auto_shrink([false, false])
                         .max_height(list_height)

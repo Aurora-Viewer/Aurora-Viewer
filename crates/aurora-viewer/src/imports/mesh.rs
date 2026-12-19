@@ -532,7 +532,7 @@ impl Draft {
 /// Re-express an authored LOD in the High model's frame. Collision files do
 /// not go through it (see `file_model`). The Second Life viewer keeps LOD
 /// files in their own unit cube too: that divergence is a separate decision
-/// (TASKS.md, #5212 follow-up).
+/// (the AV plan, #5212 follow-up).
 fn aligned(model: &Model, high: &Model) -> Model {
     let mut model = model.clone();
     for face in &mut model.faces {

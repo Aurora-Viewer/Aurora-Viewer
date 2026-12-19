@@ -190,7 +190,7 @@ pub fn show(
         crate::ui::toolbar::edit_mode::region(ui, p, Bar::Top, zone, buttons.is_empty());
         let target = ui.interact(zone, Id::unique("top_toolbar_background"), egui::Sense::click());
         toolbar.context(&target, p, Bar::Top, style, None, settings.locked);
-        let rects = egui::ScrollArea::horizontal()
+        let rects = crate::ui::scroll_area::ScrollArea::horizontal()
             .id_salt("top_toolbar_scroll")
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .auto_shrink([false, false])
@@ -343,7 +343,7 @@ fn composed(
         toolbar.context(&target, p, Bar::Top, style, None, settings.locked);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(Vec2::new(islands::PAD, 0.0))));
         child.set_clip_rect(rect);
-        let rects = egui::ScrollArea::horizontal()
+        let rects = crate::ui::scroll_area::ScrollArea::horizontal()
             .id_salt("composed_top_toolbar_scroll")
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .auto_shrink([false, false])

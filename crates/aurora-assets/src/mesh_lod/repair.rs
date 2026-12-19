@@ -296,6 +296,9 @@ pub fn reshape(high: &[MeshFace], uploaded: &[MeshFace], lod: u8, max_error: f32
     ];
     let mut levels = simplify(high, &targets, &options(max_error));
     let (forced, bounded) = (levels.pop()?, levels.pop()?);
+    // The first step only guides the next reductions. Release its vertex
+    // order and faces before measuring the two candidates.
+    drop(levels);
     let wrecked = bounded.triangles > ceiling && !keeps_faces(&forced.faces, high);
     if wrecked && count > HIGH_DENSE_FROM {
         // the slats of a blind, the leaves of a plant: forced down, they
