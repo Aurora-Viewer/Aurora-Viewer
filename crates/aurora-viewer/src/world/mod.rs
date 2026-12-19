@@ -1764,7 +1764,7 @@ impl World {
     /// LLViewerObjectList::killObject never destroys gAgentAvatarp: our
     /// avatar moves to the agent's region with what it wears, which the
     /// destination then sends under its own ids.
-    fn remove_region_objects(&mut self, handle: RegionHandle) {
+    fn remove_region_objects(&mut self, handle: RegionHandle, parked: &[Uuid]) {
         self.get_off_seat_in_region(handle);
         let kept = match (self.objects.index_of_uuid(&self.agent_id), self.main_region) {
             (Some(own), Some(main)) if main != handle => {
@@ -1778,6 +1778,7 @@ impl World {
                 .index_of_uuid(&id)
                 .is_some_and(|i| kept.contains(&i) || self.objects.get(i).is_some_and(|o| o.key.region != handle))
         });
+        self.stop_region_animation_sources(handle, &kept, parked);
         self.objects.remove_region(handle, &kept);
         self.move_rekeyed();
         self.gltf_overrides.retain(|k, _| k.region != handle);
@@ -4426,8 +4427,9 @@ impl World {
                 None
             }
             NetEvent::RegionRemoved { handle } => {
-                self.parked.remove(&handle);
-                self.remove_region_objects(handle);
+                // (its parked objects die with it too: LLViewerObject::markDead)
+                let parked: Vec<Uuid> = self.parked.remove(&handle).map(|p| p.ids().collect()).unwrap_or_default();
+                self.remove_region_objects(handle, &parked);
                 self.dirty_terrain_dependents(handle);
                 self.regions.remove(&handle);
                 self.coarse.remove(&handle);
@@ -7772,18 +7774,26 @@ impl World {
     }
 
     /// LLViewerObjectList::killObjects of a region we leave
-    /// (Second Life viewer, indra/newview/llviewerobjectlist.cpp and
-    /// llviewerobject.cpp, originally LGPL 2.1): the seat
-    /// we still sit on dies with it, and LLViewerObject::markDead gets us off
-    /// it first (LLVOAvatar::getOffObject), which releases the seat's
-    /// motions (LLVOAvatarSelf::stopMotionFromSource) while the seat is
-    /// known. A teleport the viewer did not ask for (a script's
-    /// llTeleportAgent, a teleporter seat) runs no teleportCore: without
-    /// this the avatar was carried off the seat silently, the region we
-    /// arrive in kept playing the seat's sit, and with no seat left there
-    /// was no Stand button to end it (#6796). The stops go to the agent's
-    /// region, which holds our animations once the teleport handed us over.
+    /// (Second Life viewer, indra/newview/llviewerobjectlist.cpp, originally
+    /// LGPL 2.1): the seat we still sit on dies with it, and
+    /// LLViewerObject::markDead (indra/newview/llviewerobject.cpp) gets us off
+    /// it first (LLVOAvatar::getOffObject, indra/newview/llvoavatar.cpp),
+    /// which releases the seat's motions (LLVOAvatarSelf::stopMotionFromSource,
+    /// indra/newview/llvoavatarself.cpp) while the seat is known. A teleport
+    /// the viewer did not ask for (a script's llTeleportAgent, a teleporter
+    /// seat) runs no teleportCore: without this the avatar was carried off the
+    /// seat silently, the region we arrive in kept playing the seat's sit, and
+    /// with no seat left there was no Stand button to end it (#6796). The
+    /// stops go to the agent's region, which holds our animations once the
+    /// teleport handed us over. Firestorm and Alchemy have the same markDead.
+    /// Parking a region (`park_region`, on the arrival far away) takes our
+    /// avatar off it too, earlier: it gets off there.
     fn get_off_seat_in_region(&mut self, handle: RegionHandle) {
+        // (the main region dropped is a lost circuit, not a region we
+        // leave: no region would receive the stops)
+        if self.main_region == Some(handle) {
+            return;
+        }
         let Some(own) = self.objects.index_of_uuid(&self.agent_id) else {
             return;
         };
@@ -7795,9 +7805,39 @@ impl World {
             .is_some_and(|seat| seat.key.region == handle);
         if on_a_seat_there && self.get_off(own, Instant::now()) {
             log::info!(
-                "region {handle} removed: our avatar gets off its seat there (markDead), stops {:?}",
+                "region {handle} parked or removed: our avatar gets off its seat there (markDead), stops {:?}",
                 self.animation_stops
             );
+        }
+    }
+
+    /// The rest of LLViewerObject::markDead for a region dropped
+    /// (indra/newview/llviewerobject.cpp, originally LGPL 2.1): every object
+    /// of it that animates us stops its motions (`flagAnimSource()` →
+    /// stopMotionFromSource), seated on or not (a dance ball the avatar
+    /// left by teleport), as a KillObject does in [`Self::kill_objects`].
+    /// What we wear is `kept`: it comes along and keeps its motions. The
+    /// region's `parked` objects (out of the store, `World::park_region`)
+    /// die with it as well. Not for the main region (a lost circuit: no
+    /// region would receive the stops).
+    fn stop_region_animation_sources(&mut self, handle: RegionHandle, kept: &[usize], parked: &[Uuid]) {
+        if self.main_region == Some(handle) {
+            return;
+        }
+        let gone: Vec<Uuid> = self
+            .animation_sources
+            .keys()
+            .filter(|source| {
+                parked.contains(source)
+                    || self
+                        .objects
+                        .index_of_uuid(source)
+                        .is_some_and(|i| !kept.contains(&i) && self.objects.get(i).is_some_and(|o| o.key.region == handle))
+            })
+            .copied()
+            .collect();
+        for source in gone {
+            self.stop_motion_from_source(source);
         }
     }
 
@@ -9025,6 +9065,130 @@ mod motion_tests {
             .expect("what we wear comes along");
         assert_eq!(world.objects.get(worn).and_then(|o| world.objects.parent_of(o)), Some(idx));
         assert!(world.objects.index_of_uuid(&root).is_none(), "the seat went with its region");
+    }
+
+    /// LLViewerObject::markDead's `flagAnimSource()`: an object of the
+    /// region left that animates us without being sat on (a dance ball)
+    /// stops its motions when that region goes; what we wear keeps them.
+    #[test]
+    fn a_region_dropped_stops_the_motions_of_its_objects_but_not_of_what_we_wear() {
+        let (mut world, me, handle) = fixture();
+        let mut ball = me.clone();
+        ball.full_id = Uuid::from_u128(960);
+        ball.local_id = 960;
+        ball.parent_id = 0;
+        ball.pcode = aurora_prim::params::LL_PCODE_VOLUME;
+        let mut worn = ball.clone();
+        worn.full_id = Uuid::from_u128(961);
+        worn.local_id = 961;
+        worn.parent_id = me.local_id;
+        world.apply(NetEvent::ObjectUpdates {
+            handle,
+            objects: vec![me.clone(), ball.clone(), worn.clone()],
+        });
+        let (dance, ao) = (Uuid::from_u128(76), Uuid::from_u128(77));
+        world.apply(NetEvent::AvatarAnimations {
+            avatar: world.agent_id,
+            anims: vec![(dance, 1), (ao, 1)],
+            sources: vec![ball.full_id, worn.full_id],
+        });
+        let far = aurora_net::origin_to_handle(2000 * 256, 2000 * 256);
+        world.apply(NetEvent::MainRegionChanged { handle: far });
+        world.apply(NetEvent::RegionRemoved { handle });
+        assert_eq!(world.animation_stops, vec![dance]);
+        assert!(
+            world.animation_playing_from(&worn.full_id, &ao),
+            "what we wear comes along with its motion"
+        );
+    }
+
+    /// The arrival in a far region parks the region left (`park_region`)
+    /// long before the simulator drops it: parking gets us off a seat
+    /// there with its stops, and the parked objects' motions stop when the
+    /// region goes (#6796).
+    #[test]
+    fn a_script_teleport_from_a_seat_stops_the_seat_motions_when_the_region_left_is_parked() {
+        let (mut world, _, handle, root, linked) = seated_fixture();
+        let (sit, hands, own) = (Uuid::from_u128(73), Uuid::from_u128(74), Uuid::from_u128(75));
+        world.apply(NetEvent::AvatarAnimations {
+            avatar: world.agent_id,
+            anims: vec![(sit, 1), (hands, 1), (own, 1)],
+            sources: vec![root, linked, world.agent_id],
+        });
+        world.apply(NetEvent::TeleportStarted { flags: 0 });
+        let far = aurora_net::origin_to_handle(2000 * 256, 2000 * 256);
+        world.apply(NetEvent::TeleportFinished {
+            handle: far,
+            flying: false,
+        });
+        world.apply(NetEvent::MainRegionChanged { handle: far });
+        world.apply(NetEvent::AgentMovementComplete {
+            handle: far,
+            position: Vec3::new(128.0, 128.0, 30.0),
+            look_at: Vec3::X,
+        });
+        assert!(world.parked.contains_key(&handle), "the region left is parked");
+        let mut stops = world.animation_stops.clone();
+        stops.sort();
+        assert_eq!(stops, vec![sit, hands], "the seat and its linked prim");
+        let idx = world.objects.index_of_uuid(&world.agent_id).expect("our avatar stays");
+        let me = world.objects.get(idx).expect("our avatar stays");
+        assert_eq!(me.key.region, far);
+        assert!(world.objects.parent_of(me).is_none(), "off the seat");
+        world.animation_stops.clear();
+        world.apply(NetEvent::RegionRemoved { handle });
+        assert!(world.animation_stops.is_empty(), "stopped once: {:?}", world.animation_stops);
+    }
+
+    /// A dance ball of a region parked by the arrival stops its motions
+    /// when that region goes; what we wear keeps them.
+    #[test]
+    fn a_parked_region_dropped_stops_the_motions_of_its_objects() {
+        let (mut world, me, handle) = fixture();
+        let mut ball = me.clone();
+        ball.full_id = Uuid::from_u128(960);
+        ball.local_id = 960;
+        ball.parent_id = 0;
+        ball.pcode = aurora_prim::params::LL_PCODE_VOLUME;
+        let mut worn = ball.clone();
+        worn.full_id = Uuid::from_u128(961);
+        worn.local_id = 961;
+        worn.parent_id = me.local_id;
+        world.apply(NetEvent::ObjectUpdates {
+            handle,
+            objects: vec![me.clone(), ball.clone(), worn.clone()],
+        });
+        let (dance, ao) = (Uuid::from_u128(76), Uuid::from_u128(77));
+        world.apply(NetEvent::AvatarAnimations {
+            avatar: world.agent_id,
+            anims: vec![(dance, 1), (ao, 1)],
+            sources: vec![ball.full_id, worn.full_id],
+        });
+        let far = aurora_net::origin_to_handle(2000 * 256, 2000 * 256);
+        world.apply(NetEvent::MainRegionChanged { handle: far });
+        world.apply(NetEvent::AgentMovementComplete {
+            handle: far,
+            position: Vec3::new(128.0, 128.0, 30.0),
+            look_at: Vec3::X,
+        });
+        assert!(world.parked.contains_key(&handle), "the region left is parked");
+        assert!(world.animation_stops.is_empty(), "parking alone stops nothing");
+        world.apply(NetEvent::RegionRemoved { handle });
+        assert_eq!(world.animation_stops, vec![dance]);
+        assert!(world.animation_playing_from(&worn.full_id, &ao));
+    }
+
+    /// The main region dropped (a lost circuit) asks no one to stop anything.
+    #[test]
+    fn the_main_region_dropped_sends_no_stops() {
+        let (mut world, _, handle, root, _) = seated_fixture();
+        world.apply(NetEvent::AvatarAnimations {
+            avatar: world.agent_id,
+            anims: vec![(Uuid::from_u128(73), 1)],
+            sources: vec![root],
+        });
+        world.apply(NetEvent::RegionRemoved { handle });
+        assert!(world.animation_stops.is_empty());
     }
 
     /// A neighbour that goes away while we sit in the main region leaves

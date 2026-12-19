@@ -86,6 +86,14 @@ pub struct Parked {
     coarse_lists: usize,
 }
 
+impl Parked {
+    /// The ids of its objects: they die with the region
+    /// (`World::stop_region_animation_sources`).
+    pub(super) fn ids(&self) -> impl Iterator<Item = Uuid> + '_ {
+        self.objects.iter().map(|o| o.full_id)
+    }
+}
+
 impl World {
     /// An object event of a parked region waits for its objects: None when
     /// the event was put aside.
@@ -162,6 +170,13 @@ impl World {
         if self.parked.contains_key(&handle) {
             return;
         }
+        // the arrival in a region this far always takes us off a seat left
+        // here (the Second Life viewer gets off when the arrival's update
+        // of our avatar has no parent: LLViewerObject::processUpdateMessage
+        // → LLVOAvatar::setParent(NULL) → getOffObject, Second Life viewer,
+        // indra/newview/llvoavatar.cpp): parking would detach the avatar
+        // without the seat's stops otherwise (#6796)
+        self.get_off_seat_in_region(handle);
         // LLViewerObjectList::killObject never destroys gAgentAvatarp: our
         // avatar moves to the agent's region with what it wears
         let kept = match (self.objects.index_of_uuid(&self.agent_id), self.main_region) {
