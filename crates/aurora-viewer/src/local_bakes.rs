@@ -156,15 +156,12 @@ pub struct LocalBakes {
 
 impl LocalBakes {
     /// Invalidate queued commands on a handoff, even if the viewer sees
-    /// two crossings between frames. An idle outfit stays idle.
+    /// two crossings between frames. An idle outfit stays idle. The
+    /// pending request and its cooldown belong to the whole session.
     pub fn set_destination(&mut self, current: Destination, now: Instant) {
-        if self.current.replace(current).is_some_and(|old| old != current) {
-            self.last_rebake = None;
-            self.rebake_pending = false;
-            if self.destination.is_some() || self.dirty.is_some() {
-                self.restart();
-                self.dirty = Some(now + SETTLE);
-            }
+        if self.current.replace(current).is_some_and(|old| old != current) && (self.destination.is_some() || self.dirty.is_some()) {
+            self.restart();
+            self.dirty = Some(now + SETTLE);
         }
     }
 
@@ -1407,6 +1404,35 @@ mod tests {
             "a region that bakes"
         );
         assert!(!with(&["UploadBakedTexture"]), "a neighbour's partial seed answer");
+    }
+
+    #[test]
+    fn a_new_destination_keeps_the_session_rebake_guards() {
+        let now = Instant::now();
+        let (world, mut scene, mut bakes, _) = local_outfit(now);
+        let first = bakes.current.unwrap();
+        assert!(bakes.rebake_from(&world, &first, now));
+        let renewed = Destination::new(first.handle);
+        let change = now + Duration::from_secs(1);
+        bakes.set_destination(renewed, change);
+        assert!(bakes.rebake_pending);
+        assert!(matches!(
+            bakes.update_at(&world, &mut scene, change).as_slice(),
+            [NetCommand::QueryCachedBakes { .. }]
+        ));
+        let after = now + REBAKE_COOLDOWN;
+        assert!(!bakes.rebake_from(&world, &renewed, after), "a request is still in progress");
+
+        // Even when the previous round ended early, a new seed does not
+        // shorten its cooldown or by itself start another idle round.
+        let (world, _, mut bakes, _) = local_outfit(now);
+        assert!(bakes.rebake(now));
+        bakes.give_up();
+        let renewed = Destination::new(world.main_region.unwrap());
+        bakes.set_destination(renewed, change);
+        assert!(bakes.dirty.is_none());
+        assert!(!bakes.rebake_from(&world, &renewed, change));
+        assert!(bakes.rebake_from(&world, &renewed, after));
     }
 
     #[test]
