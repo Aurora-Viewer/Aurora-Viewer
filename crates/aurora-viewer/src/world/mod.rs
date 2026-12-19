@@ -248,6 +248,7 @@ pub mod rlva_selftest;
 pub mod script_debug;
 pub mod script_dialog_limit;
 pub mod search;
+pub mod session_echo;
 pub mod sim_console;
 pub mod social;
 pub mod social_history;
@@ -281,6 +282,8 @@ mod fee_permission_tests;
 mod flash_tests;
 #[cfg(test)]
 mod god_mode_tests;
+#[cfg(test)]
+mod group_echo_tests;
 #[cfg(test)]
 mod group_notice_tests;
 #[cfg(test)]
@@ -6047,13 +6050,15 @@ impl World {
         if self.anti_spam_im(&im) {
             return;
         }
-        // processNewMessage: every dialog, before it is handled
-        let unfiltered = self.omnifilter.enabled.then(|| im.message.clone());
+        // processNewMessage: every dialog, before it is handled. The body as
+        // received matches a session message with its other copy (#6319):
+        // a rule may give two different messages the same replacement.
+        let received = im.message.clone();
         if !self.omnifilter_im(&mut im) {
             return;
         }
         // an offer's service copy keeps the body a rule replaced (#4891)
-        self.chat_service.unfiltered_body = unfiltered.filter(|body| *body != im.message);
+        self.chat_service.unfiltered_body = (received != im.message).then(|| received.clone());
         // IM queries obey the same friends-only policy, before recvim.
         if im.dialog == 0 && self.friends_only_drops(&im.from_agent_id, &im.from_name) {
             log::info!("message from a non-friend dropped (friends only)");
@@ -6074,7 +6079,7 @@ impl World {
             }
             return;
         }
-        if self.on_session_im(&im) || self.on_status_im(&im) || self.on_im_offer(&im) {
+        if self.on_session_im(&im, &received) || self.on_status_im(&im) || self.on_im_offer(&im) {
             return;
         }
         // decided before the message opens its conversation
