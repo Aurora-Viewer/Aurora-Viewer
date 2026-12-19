@@ -1434,7 +1434,12 @@ impl App {
         }
         if let crate::world::appearance::Action::Category(id, update) = action {
             self.appearance_ui.saved_new = false;
-            match crate::world::appearance::category_plan(&self.world.inventory, id, update) {
+            let plan = if matches!(update, aurora_net::outfits::categories::Update::Trash(_)) && !self.world.rlva_outfit_removable(id) {
+                Err(aurora_i18n::tr!("world-appearance-an-outfit-holding-worn-or-locked-items-cannot-be-deleted").into())
+            } else {
+                crate::world::appearance::category_plan(&self.world.inventory, id, update)
+            };
+            match plan {
                 Ok(change) => {
                     let request = uuid::Uuid::new_v4();
                     self.appearance_ui.pending = Some((request, false));

@@ -833,6 +833,14 @@ impl World {
         self.rlva_inventory_change_allowed(change, actor, true)
     }
 
+    /// Appearance's Delete outfit: the user's own removal of a whole folder,
+    /// as the inventory's Delete of that folder (RlvFolderLocks::canRemoveFolder
+    /// and canRemoveItem, rlvlocks.h, which getCanRemoveOutfit asks through
+    /// get_is_category_removable and get_is_item_removable in Firestorm).
+    pub fn rlva_outfit_removable(&self, folder: Uuid) -> bool {
+        !self.rlva.enabled() || !self.rlva.inventory_locked() || self.rlva_inventory_tree_unlocked(folder, Uuid::nil())
+    }
+
     fn rlva_inventory_change_allowed(&self, change: &aurora_net::inventory::operations::Mutation, actor: Uuid, delete: bool) -> bool {
         use aurora_net::inventory::operations::Operation;
         if !self.rlva.enabled() || !self.rlva.inventory_locked() {

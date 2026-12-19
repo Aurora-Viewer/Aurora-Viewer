@@ -63,8 +63,10 @@ pub(super) struct MenuRules {
 
 pub(super) fn menu_rules(inv: &Inventory, worn: &HashSet<Uuid>, busy: bool, id: Uuid) -> Option<MenuRules> {
     let folder = inv.folders.get(&id)?;
-    // an old-style outfit takes the same menu (LLOutfitContextMenu has no
-    // rule on the folder's type), except Save over it: `require_outfit_folder`
+    // an old-style outfit takes the same menu (LLOutfitContextMenu,
+    // indra/newview/lloutfitslist.cpp, has no rule on the folder's type),
+    // except Save over it (`require_outfit_folder`); Delete also looks at
+    // the originals it holds (`holds_worn`)
     let typed = !folder.library && folder.info.type_default == model::FT_OUTFIT;
     let owned = typed || crate::world::outfit_folders::old_style_outfit(inv, id);
     let idle = !busy && owned;
@@ -80,7 +82,10 @@ pub(super) fn menu_rules(inv: &Inventory, worn: &HashSet<Uuid>, busy: bool, id: 
     let can_remove = links
         .iter()
         .any(|l| worn.contains(&l.target) && inv.items.get(&l.target).is_some_and(|it| it.asset_type != 13));
-    let removable = owned && !current && model::system_folder(inv, 14).is_some();
+    // getCanRemoveOutfit hides Delete while the folder holds a worn original
+    // (LLFindNonRemovableObjects, llappearancemgr.cpp): an old-style outfit
+    let holds_worn = model::folder_originals(inv, id).any(|item| worn.contains(&item));
+    let removable = owned && !current && !holds_worn && model::system_folder(inv, 14).is_some();
     Some(MenuRules {
         replace: wear_ready && nonempty && (!current || model::dirty(inv)),
         add: wear_ready && can_add,
@@ -956,6 +961,10 @@ mod tests {
         assert!(rules.replace && rules.folder && !rules.current);
         assert!(!rules.save);
         assert_eq!(rules.delete, Some(true));
+        // one of its originals worn: Delete is hidden, as getCanRemoveOutfit
+        let mut worn_one = worn.clone();
+        worn_one.insert(*inv.folders[&old].items.first().expect("an original"));
+        assert!(menu_rules(&inv, &worn_one, false, old).expect("old-style outfit").delete.is_none());
         // a plain folder of three items is a group, not an outfit
         inv.folders.get_mut(&old).expect("old style").items.truncate(3);
         let group = menu_rules(&inv, &worn, false, old).expect("folder");

@@ -529,7 +529,14 @@ impl App {
                 let inv = &self.world.inventory;
                 let items = wearables(inv, outfit);
                 let on = crate::ui::appearance::items::worn_items(&self.world);
-                let worn_base = model::base(inv) == Some(outfit);
+                // an old-style outfit gets no base link (updateCOF links the
+                // base outfit for an outfit folder only): its wear is done once
+                // the request is answered without an error
+                let worn_base = model::base(inv) == Some(outfit)
+                    || (wore
+                        && self.appearance_ui.pending.is_none()
+                        && self.appearance_ui.message.is_empty()
+                        && crate::world::outfit_folders::old_style_outfit(inv, outfit));
                 let signals = Signals {
                     pending: self.appearance_ui.pending.is_some(),
                     worn_base,

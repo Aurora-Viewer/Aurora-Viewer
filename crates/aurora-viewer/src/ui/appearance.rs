@@ -1152,6 +1152,17 @@ fn gallery(
     }
 }
 
+/// `AURORA_OUTFIT_GALLERY=classic|showcase`: the outfit gallery's style for
+/// this launch, without touching the shared setting (docs/TESTING.md).
+pub fn classic_gallery_override() -> Option<bool> {
+    static STYLE: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    *STYLE.get_or_init(|| match std::env::var("AURORA_OUTFIT_GALLERY").as_deref() {
+        Ok("classic") => Some(true),
+        Ok("showcase") => Some(false),
+        _ => None,
+    })
+}
+
 /// The width of a gallery card: the list's width less the scroll bar's
 /// strip, whether the bar shows or not. Measured from what the bar leaves,
 /// the cards grew when it hid and shrank when it showed, and a gallery

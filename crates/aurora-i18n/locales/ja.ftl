@@ -5534,6 +5534,7 @@ inventory-operations-the-selection-is-empty-or-too-large = 選択項目が空か
 ui-inventory-dialogs-the-selection-can-no-longer-be-purged = 選択項目を消去できなくなりました。
 outfits-the-outfit-was-sent-but-could-not-be-read = アウトフィットを送信しましたが、読み戻せませんでした。再試行する前に更新してください。
 world-appearance-the-current-outfit-cannot-be-deleted = 現在のアウトフィットは削除できません。
+world-appearance-an-outfit-holding-worn-or-locked-items-cannot-be-deleted = このアウトフィットには装着中またはロックされたアイテムがあるため、削除できません。
 world-appearance-the-outfit-exceeds-the-38-attachment-limit = アウトフィットの装着アイテム数が上限の38個を超えています。
 world-appearance-the-outfit-exceeds-the-limit-of-60-layers-per = アウトフィットの衣類タイプごとのレイヤー数が上限の60を超えています。
 world-appearance-clothing-layers-full = 衣類レイヤーは上限の60枚に達しています。このアイテムを着用する前に、レイヤーを1枚外してください。

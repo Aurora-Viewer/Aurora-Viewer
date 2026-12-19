@@ -277,12 +277,13 @@ pub(super) fn show(
     g.add_space(6.0);
     let scope = banner_scope(filter, shown, &outfits, no_picture, no_picture_here);
     banner(&mut g, p, world, st, scope, actions);
+    let list_width = g.available_width();
     crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("appearance_showcase")
         .auto_shrink([false, false])
         .show(&mut g, |ui| {
             ui.add_enabled_ui(st.pending.is_none(), |ui| {
-                cards(ui, p, world, st, &outfits, current, actions, images);
+                cards(ui, p, world, st, &outfits, current, actions, images, list_width);
                 if outfits.is_empty() {
                     ui.label(
                         egui::RichText::new(aurora_i18n::tr!("ui-appearance-no-outfits-to-display"))
@@ -502,6 +503,19 @@ fn meta_font() -> egui::FontId {
     egui::FontId::proportional(11.0)
 }
 
+/// The columns and the square card size of a row `width` wide. The row is
+/// the list's width less the scroll bar's strip, whether the bar shows or
+/// not: measured from what the bar leaves, the cards shrank when it showed,
+/// the rows then fitted, it hid, they grew back, at every frame (#6727).
+fn row_width(list_width: f32, bar_strip: f32, available: f32) -> f32 {
+    (list_width - bar_strip).min(available)
+}
+
+fn grid(width: f32) -> (usize, f32) {
+    let columns = (((width + GAP) / (CARD_MIN + GAP)).floor() as usize).clamp(2, 8);
+    (columns, ((width - GAP * (columns - 1) as f32) / columns as f32).max(60.0))
+}
+
 /// The grid of cards. Every row has the same height (the square picture,
 /// one line of name, one of count), so the rows out of sight are left out
 /// whatever the size of the wardrobe; the outfit to locate is brought into
@@ -516,10 +530,10 @@ fn cards(
     current: Option<Uuid>,
     actions: &mut Vec<Action>,
     images: &HashMap<Uuid, egui::TextureHandle>,
+    list_width: f32,
 ) {
-    let width = ui.available_width();
-    let columns = (((width + GAP) / (CARD_MIN + GAP)).floor() as usize).clamp(2, 8);
-    let card = ((width - GAP * (columns - 1) as f32) / columns as f32).max(60.0);
+    let width = row_width(list_width, ui.spacing().scroll.allocated_width(), ui.available_width());
+    let (columns, card) = grid(width);
     // the fonts are read first: `fonts::semibold` locks the context too
     let (name, meta) = (name_font(ui), meta_font());
     let (name_h, meta_h) = ui.fonts_mut(|f| (f.row_height(&name), f.row_height(&meta)));
@@ -1058,6 +1072,19 @@ fn contents(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut AppearanceUi
 
 #[cfg(test)]
 mod tests {
+    /// The cards keep their size whether the scroll bar shows, is opening
+    /// or is hidden, so a showcase about one view tall no longer shakes
+    /// (#6727); `available` only caps it, for a list narrower still.
+    #[test]
+    fn showcase_cards_keep_their_size_with_or_without_the_scroll_bar() {
+        let (list, strip) = (480.0, 10.0);
+        let hidden = super::grid(super::row_width(list, strip, list));
+        assert_eq!(hidden, super::grid(super::row_width(list, strip, list - strip)));
+        assert_eq!(hidden, super::grid(super::row_width(list, strip, list - strip / 2.0)));
+        assert_eq!(hidden, (3, 150.0));
+        assert_eq!(super::row_width(list, strip, 300.0), 300.0);
+    }
+
     use super::super::tests::{draw, draw_output, wardrobe};
     use super::*;
 

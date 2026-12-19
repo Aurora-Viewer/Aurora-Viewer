@@ -1275,7 +1275,8 @@ pub fn plan(inv: &Inventory, action: Action, worn: &HashMap<Uuid, u8>) -> Result
 }
 
 /// An outfit of My Outfits: an outfit folder, or an old-style outfit
-/// (`outfit_folders::old_style_outfit`), which LLOutfitContextMenu wears,
+/// (`outfit_folders::old_style_outfit`), which LLOutfitContextMenu
+/// (indra/newview/lloutfitslist.cpp) wears,
 /// renames, pictures and deletes like the others.
 fn require_outfit(inv: &Inventory, id: Uuid) -> Result<(), String> {
     if require_outfit_folder(inv, id).is_ok() || super::outfit_folders::old_style_outfit(inv, id) {
@@ -1297,6 +1298,21 @@ fn require_outfit_folder(inv: &Inventory, id: Uuid) -> Result<(), String> {
     } else {
         Err(aurora_i18n::tr!("world-appearance-this-outfit-folder-cannot-be-modified").into())
     }
+}
+
+/// The originals an old-style outfit holds itself, not its links: an outfit
+/// folder holds links only, which never keep it from the Trash.
+pub fn folder_originals(inv: &Inventory, id: Uuid) -> impl Iterator<Item = Uuid> + '_ {
+    inv.folders
+        .get(&id)
+        .into_iter()
+        .flat_map(|f| &f.items)
+        .filter(move |item| {
+            inv.items
+                .get(item)
+                .is_some_and(|it| it.parent == id && !matches!(it.asset_type, 24 | 25))
+        })
+        .copied()
 }
 
 pub fn category_plan(
@@ -1322,6 +1338,14 @@ pub fn category_plan(
             }
             if Some(*parent) != system_folder(inv, 14) {
                 return Err(aurora_i18n::tr!("world-appearance-the-trash-folder-is-unavailable").into());
+            }
+            // LLAppearanceMgr::getCanRemoveOutfit (llappearancemgr.cpp):
+            // LLFindNonRemovableObjects keeps an outfit that holds a worn
+            // original (get_is_item_removable with check_worn); only an
+            // old-style outfit holds originals
+            let worn: HashSet<Uuid> = folder_links(inv, cof).into_iter().map(|l| l.target).collect();
+            if folder_originals(inv, id).any(|item| worn.contains(&item)) {
+                return Err(aurora_i18n::tr!("world-appearance-an-outfit-holding-worn-or-locked-items-cannot-be-deleted").into());
             }
         }
         _ => {}
@@ -3016,6 +3040,16 @@ mod tests {
         assert!(category_plan(&inv, old, Update::Rename("Older look".into())).is_ok());
         assert!(category_plan(&inv, old, Update::Thumbnail(Uuid::from_u128(0x6367_00ff))).is_ok());
         assert!(plan(&inv, Action::SaveTo(old), &HashMap::new()).is_err());
+        // deleted while none of its originals is worn, kept while one is
+        // (getCanRemoveOutfit)
+        let trash = system_folder(&inv, 14).expect("Trash");
+        assert!(category_plan(&inv, old, Update::Trash(trash)).is_ok());
+        let cof = cof(&inv).expect("COF");
+        let mut links = folder_links(&inv, cof);
+        let worn = *originals.iter().next().expect("an original");
+        links.push(item_link(&inv.items[&worn]));
+        demo_replace(&mut inv, Uuid::from_u128(1), cof, &links);
+        assert!(category_plan(&inv, old, Update::Trash(trash)).is_err());
         // a plain folder of three items is a group: not worn as an outfit
         inv.folders.get_mut(&old).expect("old style").items.truncate(3);
         assert!(category_plan(&inv, old, Update::Rename("Older look".into())).is_err());

@@ -77,7 +77,7 @@ fn outfit(inv: &Inventory, id: Uuid) -> bool {
 
 /// A plain folder of our own with more than three items and no subfolder:
 /// LLOutfitListBase::isOutfitFolder (indra/newview/lloutfitslist.cpp, the
-/// same in the Second Life viewer and Firestorm) takes it, inside My
+/// same in the Second Life viewer, Firestorm and Alchemy) takes it, inside My
 /// Outfits, for an outfit made before outfit folders had their own type,
 /// and lists it with the others. Aurora left it out of the outfits and the
 /// groups alike, so such an outfit vanished once its items loaded (#6367).
@@ -470,7 +470,9 @@ pub fn moves_as_outfit(inv: &Inventory, id: Uuid) -> bool {
 /// (`contents_folders`), and refusing would strand such an outfit where it
 /// is.
 pub fn movable(inv: &Inventory, id: Uuid) -> bool {
-    in_my_outfits(inv, id) || (is_group(inv, id) && group_fits(inv, id)) || moves_as_outfit(inv, id)
+    // an old-style outfit moves by Firestorm's rule (`moves_as_outfit`),
+    // not by the outfit folders' difference above
+    (in_my_outfits(inv, id) && !old_style(inv, id)) || (is_group(inv, id) && group_fits(inv, id)) || moves_as_outfit(inv, id)
 }
 
 /// Where a `movable` outfit or group may go: My Outfits or one of its
