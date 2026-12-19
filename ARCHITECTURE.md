@@ -3868,9 +3868,16 @@ Scripts use a shared editor (`ui/scripts.rs`, actions in `app/scripts.rs`) for i
 | `app/lod_repair_bar.rs` | AURORA_LOD_REPAIR_BAR: a test bar at the bottom of the screen for the generated levels of detail: a switch for each of the two settings, next to each a button that makes the objects it changes flash (`Scene::lod_repair_objects`, `lod_lightened_objects`, through the overlay of selected faces), and the frame rate and triangles drawn of each combination, measured while it is shown; a switch and a field for the close-up of avatars (`Settings::lod_worn_original`, `lod_worn_distance`, `Scene::worn_near`) |
 | `scene/fetch_priority.rs` | Rank of every asset request in the fetcher's queue (`aurora-net/src/fetch.rs`): an urgent lane first (the sky, animations, sounds, materials, our own bakes and worn meshes, a window's image), then meshes and textures together by their size on screen, what shows nothing yet first; ranks sent again when the view changes them, requests dropped when nothing uses the asset any more |
 | `scene/texture_load.rs` | Measurement of the texture loads: time of the decoding tasks per step (codec, conversion, RGBA, mips, staging memory) and `texture load:` line of the log at the end of each load (duration, decodes per level, bytes downloaded, disk cache) |
+| `scene/texture_loading.rs` | Adaptive texture loading. On modest hardware, arrival, a burst of new texture IDs or fast camera movement temporarily limit requests for world textures. The same size guides HTTP ranges, JPEG 2000 decoding and BC7 reads. Camera picks can refine immediately. The memory budget and the saved maximum still govern resident textures. |
+| `scene/textures.rs`, `scene/shown_bakes.rs` | Optional scenery priority reduces the queue weight of textures used only by other residents and their outfits. Downloads, decodes and uploads share this adjustment. Their weight rises after five seconds. Shared scenery, our own avatar and urgent uses retain their normal priority. |
+| `scene/loading.rs`, `scene/loading_logo.rs` | First appearances can wait for the body, bakes, worn geometry and visible base colour and alpha behind a shared alpha-masked Aurora logo or out of sight. The scene poses the resident before revealing them. Refinements to a bound mesh and secondary maps can follow. With scenery priority, size the first requests by the wearer's projected size. |
+| `scene/meshes/admission.rs`, `scene/jobs.rs` | Keep excess cache reads and mesh builds in streamer order, where priorities can still change. Give every fourth batch to the oldest requests. On a busy pool of up to four workers a single background worker can take one texture decode within the streamer's existing limit. |
 | `scene/texture_importance.rs` | Size a face's textures are loaded for, as the Legacy Viewer computes it (LLViewerTextureList::updateImageDecodePriority, LLFace::calcPixelArea, calcImportanceToCamera): the circle around the object from its nearest point, boosted up to eight times in area near the camera and in the middle of the view (none while the camera moves fast or under memory pressure), divided by the repeats squared; the same size for every map of the face. `AURORA_TEXTURE_SIZING=screen` brings the former sizing back |
 | `scene/texture_ui.rs` | Bounded, revisioned worker decoding of interface thumbnails for assets already resident on the GPU or in the texture cache; retries missing progressive cache files with backoff. Reserved white/transparent textures supply their known pixels without a download |
-| `scene/texture_budget.rs` | Texture memory budget: current target (the setting, less when the rest of what the viewer holds on the card leaves less room under the budget that the driver grants it, `aurora-render/src/vram.rs`), and pressure level when the pages exceed it. Under pressure, `scene/textures.rs` shrinks the textures loaded more finely than their on-screen size, off-screen ones first, by copying their levels on the GPU (`TextureTable::shrink`), without decoding them again; the pages they leave are compacted without waiting. Override: `AURORA_TEXTURE_BUDGET_MB` |
+| `scene/texture_budget.rs` | The texture memory target accounts for other GPU allocations and the driver budget (`aurora-render/src/vram.rs`). Under pressure, `scene/textures.rs` reduces textures finer than their on-screen size, off-screen ones first. Once the render thread is ready, the streamer rechecks usage and texture revisions before `TextureTable::try_shrink` reserves a smaller layer. If a layer is unavailable, lower-ranked textures can still contribute to the byte goal. Only accepted copies count. The GPU copies existing levels before compacting pages. `AURORA_TEXTURE_BUDGET_MB` overrides the budget. |
+| `scene/geometry_budget.rs` | Select the adaptive policy before growing the arena. Keep the ordinary wearer extent and revisit the previous and current camera targets on a focus change. The target's meshes request the source high level. `scene/impostors.rs` gives the target and ready people in view priority within the full-avatar setting. The camera picks visible impostors by the alpha mask of their card and the wearer's face record. |
+| `scene/geometry_cache.rs` | On a modest card the scene limits the time and space kept for geometry levels after their last user releases them. A rebind cancels the charge. Each class returns its oldest unused ranges to the shared arena. Ordinary ranges go first, then compact mesh levels, then small generated, reused or rebuilt levels. All share the same idle budget and give way to a refused allocation. Pace retries of refused levels, allowing more when ranges return. Under pressure, distant outfits behind cards and logos can use the medium level until promoted or focused. |
+| `scene/meshes/rebuilds.rs` | Count preparations by asset, level and variant. The scene tracks desired and substitute levels separately from draw references. Withdraw unstarted work after the last request goes away. Keep live requests across slow downloads. Within the existing idle budget, small rebuilt levels get extra time for reuse. |
 | `scene/geometry_need.rs` | Geometry each region needed at its last visit (peak use of the geometry arena while the agent was there, `cache/geometry-needs.txt`): behind a loading or teleport screen the arena grows at once to it, or ahead of need beyond three quarters full, so that its buffers are not replaced in the middle of the scene (`GeometryArena::grow_ahead`) |
 | `aurora-render/src/frame_priority.rs` | Priority of the threads a frame waits for (main, render, frame helpers, texture pages): one step above normal, applied by each thread at its next turn; `AURORA_FRAME_PRIORITY=normal` or `alt` to compare |
 | `aurora-render/src/adapter_choice.rs` | Which GPU the renderer opens (#894): every Vulkan adapter listed with its type, memory and whether it can present, then tried in order (the one asked for by `AURORA_GPU` or Preferences › Graphics, then discrete before integrated, the most video memory first), the next one if one fails to open; the log hint when only an integrated GPU is visible; `software`: why a software renderer (Mesa's llvmpipe) draws when it does (#3740: chosen, a card that failed to open, one that cannot present, none visible), `Lack` the feature a failed card's driver lacks in Aurora's words, `public_line` the crash report's copy of that line without a driver's error text nor the name asked for. The hybrid-GPU exports `NvOptimusEnablement` / `AmdPowerXpressRequestHighPerformance` are in aurora-viewer's `main.rs` (export table: `build.rs`) |
@@ -4996,7 +5003,52 @@ It waits only for work already claimed. This avoids a nested Rayon join
 running another asset task on the same stack. Per-mesh limits bound the
 extra temporary storage. The direct path also serves the demo and physics.
 
-`scene/tangent_cache.rs` hashes the decoded face and bind shape, including
+On pools with up to four workers, `scene/meshes.rs` can transfer the
+last part of a decoded level to one lazy background worker in
+`scene/jobs.rs`. A face with complete attributes and at least 65,536
+corners can keep a worker busy in the tangent generator for seconds.
+The decision reads lengths and capacities only. At most four levels,
+including the running one, can hold 8 MiB each of decoded vectors on
+this path. Saturation, larger buffers or an unavailable worker keep the
+usual path. Both paths use the same generator, cache and geometry result.
+
+On Windows x64, the mesh decoder expands four quantized records at a
+time, keeping the scale and offset in stream order. Missing words still
+decode as zero. Before looking up tangents, `scene/jobs/vertices.rs`
+uses SSE2 on x86-64 to transpose and pack four normals at a time. P26
+prepares complete, untransformed faces of at least 32 vertices in a
+dedicated loop. It handles eight vertices when AVX2 is detected at
+run time and four otherwise. Tails and missing attributes still have a
+scalar path. All modes preserve the snorm8 rounding of `Vertex::new`,
+the order of the bounds reduction, the layout and the tangent cache keys.
+
+On Windows x64, `aurora_assets::adaptive_triangle_order` selects a
+16-bit implementation (P22) or the existing Meshoptimizer routine
+for each face requiring a sort. For 32 to 32,768 triangles with at most
+16,384 vertices and at least as many indices as vertices, it samples
+three triangles at each end. If only one group shares edges between
+successive triangles, the middle three break the tie. A majority of
+connected groups keeps Meshoptimizer. Selection reads at most 27 indices
+without allocation. The selected routine keeps the library's tie
+breaking for transparent surfaces. It can skip sorting after verifying
+that successive triangle pairs occupy disjoint, increasing vertex
+ranges. Otherwise it uses precomputed scores and 16-bit counters when
+all padded offsets fit, or 32-bit counters for larger inputs.
+Replaying already ordered indices skips this work.
+
+`scene/tangents/p16.rs` computes packed MikkTSpace tangents for indexed
+mesh faces. Four-lane batches handle regular strips and triangle lists.
+The final group of a grid row can overlap its neighbor. Each group
+keeps its own vertical history. Ambiguous fans use pairwise checks and
+seam splits reuse only identical packed codes from the same source.
+The dispatcher detects AVX2 at run
+time on x86 and retains a portable implementation on every target. A
+rejected face reaches the reference generator with its original vertices,
+indices and bind shape intact. Both routes return the source mapping for
+skin weights. Triangle order and LOD selection are independent of this
+choice. The generator is fixed at startup for a given process.
+
+`scene/tangent_cache.rs` hashes the generator, decoded face and bind shape, including
 the actual normals of a restored level. Small faces share a 2 MiB cache
 of packed tangents, seam splits and draw order. Positions, UVs and skin
 weights always come from the current job. Large faces store one packed
@@ -5228,7 +5280,9 @@ GPU had queued (`Renderer::pick_world`), is now only used for comparison
 (panic), every wait ends, the pending clicks receive an empty reply and the
 viewer closes cleanly.
 
-What the regions send of themselves (`app/interest_list.rs`, LLAgent::changeInterestListMode): the camera's view, or everything around while the 360° photo or Area Search is open; the mode is asked once for both. For the first 30 s of Area Search a frame applies less of the network's messages, unless they wait. `app/worn_complete.rs` compares the avatars within the draw distance, on every side, with what the simulator lists for them once a second, and has a region asked for everything for a moment (`NetCommand::SetInterestListRegions`, that region alone, the same eased frames) when some stay without what they wear; "Reload avatar" makes the same request. With `AURORA_WORN_TRACE=1`, `aurora-net/src/worn_trace.rs` records what the regions sent of the worn objects and `app/worn_trace.rs` logs where the missing ones were lost.
+The interest list (`app/interest_list.rs`, LLAgent::changeInterestListMode) normally follows the camera. The 360° photo and Area Search share one request for everything around. For the first 30 s of Area Search a frame applies fewer network messages, unless they wait.
+
+Once a second, `app/worn_complete.rs` compares nearby avatars on every side with their simulator lists. Missing attachments can temporarily widen the interest list of the affected regions (`NetCommand::SetInterestListRegions`, with the same eased frames). "Reload avatar" makes the same request. Automatic requests wait for 10 seconds without progress across all incomplete outfits or 25 seconds for one while others progress. Observation starts after the loading screen clears. Avatar display mode and camera focus leave these timings unchanged. With `AURORA_WORN_TRACE=1`, `aurora-net/src/worn_trace.rs` records what the regions sent of the worn objects and `app/worn_trace.rs` logs where the missing ones were lost.
 
 The 360° snapshot is a format of the photo window (`SnapshotUi::pano`, the "360°" chip after the proportions; the toolbar's `360capture` opens the window in it). The engine is `app/capture_360.rs` (LLFloater360Capture), its rules `snapshot/capture_360.rs` (qualities, output sizes, the heading roll, the XMP block, the item name and its marker). For each face the camera is swapped for a flycam looking along the face, 90° high and wide (`PhotoFrame::cube_face`, put back at the next frame); the world holds still through the photo mode's freeze, and "Hide all avatars" flags every avatar and what it wears through the photo isolation's `hide_avatars`. The photo window's colour looks apply to each face (`LookOp::is_pointwise`: the others, which would differ from face to face, stay greyed in the stack). The faces never leave the GPU: each photo frame carries `SnapshotSpec::cube` and is copied into its layer of a cube texture (`equirect::CubeTarget`), the main thread does not wait for it, the six frames share one set of render targets (`Backend::cube_hold`: made for the first face, again after the last, with the history of the temporal passes cleared at each face), and a compute pass (`shaders/equirect.wgsl`) projects the cube, whose faces are mirrored by the cube map layout (the +X and -X captures swap layers and the cube is sampled at (-x, y, z), `aurora-render/src/equirect.rs`, proven against the cube face formulas). Only the panorama is read back, asynchronously (`equirect::Readbacks`: the map is polled by later frames, the rows are copied on a worker thread, the answer comes in a later `FrameResult`). The panorama is four faces wide (512 to 8192 pixels, the card's limit with a fallback to 4096); a JPEG carries the GPano XMP block as an APP1 segment (`sl360_<region>_<w>x<h>_<face>_<stamp>.jpg`); for the inventory the panorama is rolled so that the camera's heading is its middle column (the XMP does not survive the upload) and uploaded as a 2048 x 1024 texture named `360 Snapshot : <place>` (ASCII: the grid replaces every other byte of a name) to the Photo Album. The panorama viewer is `aurora-render/src/panorama.rs` (a paint-callback region of `preview::Cache`: a mip chain built by 2x2 blits, `textureSampleGrad` with gradients from the view direction so that the longitude wrap leaves no seam, redrawn only when the view or the image changes) with its controls in `ui/panorama.rs` (drag, wheel zoom 30° to 100°, double-click reset, slow auto-rotate, arrows and `+` / `-` while focused, enlarge). The inventory's texture preview offers it for any 2:1 texture of 256 pixels or more (a "360°" switch; a texture named for the marker opens as a panorama), under the same Copy UUID and Save As gates as the flat preview (`texture_view::gates`). While the window is open in 360° the session posts `{"mode":"360"}` to the InterestList capability of every region (`NetCommand::SetInterestListMode`), again to the agent's region when its capabilities arrive, and `default` when it closes or the format is left, and the textures treat every direction as in view.
 

@@ -10234,6 +10234,21 @@ mod tests {
         assert!(!reuse.contains("pick_moves"), "the history's length follows what the pick met");
     }
 
+    /// FLAG_PBR still selects the glTF colour space and texture coordinates
+    /// when the viewer turns PBR lighting off. Reflections, bounced light
+    /// and the lamp weights shared by both must use the same lighting test.
+    #[test]
+    fn rt_base_colour_only_hits_use_diffuse_lighting() {
+        for (name, src) in [
+            ("lamps", include_str!("shaders/rt_hit_plan.wgsl")),
+            ("reflections", include_str!("shaders/rt_reflect.wgsl")),
+            ("indirect light", include_str!("shaders/gi_hit.wgsl")),
+        ] {
+            assert!(src.contains("hit_uses_pbr(s.record,"), "{name}");
+            assert!(!src.contains("& FLAG_PBR"), "{name} bypasses the lighting test");
+        }
+    }
+
     /// A hit sends its emissive colour times its emissive map, as the view
     /// draws the face (object.wgsl `eval_material`): by the colour alone, a
     /// material whose emissive colour is white and whose map is black (many
