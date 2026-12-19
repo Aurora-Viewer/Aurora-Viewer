@@ -5012,7 +5012,6 @@ world-status-the-resident-you-messaged-has-blocked-all-messages-from = İleti g�
 inventory-operations-the-script-contains-compilation-errors-check-the-code-and = Komut dosyası derleme hataları içeriyor. Kodu denetleyip yeniden deneyin.
 session-inventory-upload-the-server-rejected-the-new-clothing-asset = Sunucu yeni giysi varlığını reddetti.
 outfits-the-server-rejected-the-operation-http = { "Sunucu işlemi reddetti (HTTP " }{ $value0 }).
-outfits-the-inventory-server-is-not-responding-refresh-before-trying = Envanter sunucusu yanıt vermiyor. Yeniden denemeden önce yenileyin.
 session-the-inventory-server-is-not-available-yet = Envanter sunucusu henüz kullanılamıyor.
 session-inventory-change-not-supported-on-this-grid = Bu grid bu envanter değişikliğini desteklemiyor.
 local-bakes-the-bake-is-too-large = Pişirme karşıya yüklenemeyecek kadar büyük.

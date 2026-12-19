@@ -5054,7 +5054,6 @@ world-status-the-resident-you-messaged-has-blocked-all-messages-from = O residen
 inventory-operations-the-script-contains-compilation-errors-check-the-code-and = O script contém erros de compilação. Verifique o código e tente novamente.
 session-inventory-upload-the-server-rejected-the-new-clothing-asset = O servidor rejeitou o novo ativo de roupas.
 outfits-the-server-rejected-the-operation-http = { "O servidor rejeitou a operação (HTTP " }{ $value0 }).
-outfits-the-inventory-server-is-not-responding-refresh-before-trying = O servidor de inventário não está respondendo. Atualize antes de tentar novamente.
 session-the-inventory-server-is-not-available-yet = O servidor de inventário ainda não está disponível.
 session-inventory-change-not-supported-on-this-grid = Este grid não aceita esse tipo de alteração no inventário.
 local-bakes-the-bake-is-too-large = A textura composta ultrapassa o limite de envio.

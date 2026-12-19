@@ -41,6 +41,38 @@ fn id(n: u128) -> Uuid {
 }
 
 #[test]
+fn an_unconfirmed_change_reads_again_after_a_read_that_was_already_in_flight() {
+    let mut inv = fixture();
+    let root = inv.root;
+    let now = std::time::Instant::now();
+    inv.mark_unread([root]);
+    inv.request(root);
+    let initial = std::mem::take(&mut inv.queue);
+    inv.request_readback(root, now);
+    assert_eq!(initial, [(root, false)]);
+    assert!(inv.queue.is_empty(), "a read is already in flight");
+
+    let owner = inv.owner;
+    let snapshot = |version| FolderContents {
+        folder_id: root,
+        owner_id: owner,
+        version,
+        folders: Vec::new(),
+        items: Vec::new(),
+    };
+    inv.apply(vec![snapshot(100)]);
+    inv.pump_readbacks(now);
+    inv.pump_readbacks(now);
+    assert_eq!(inv.queue, [(root, false)], "one fresh read follows the older reply");
+
+    inv.queue.clear();
+    inv.apply(vec![snapshot(101)]);
+    inv.pump_readbacks(now);
+    assert!(inv.readbacks.is_empty());
+    assert!(inv.queue.is_empty());
+}
+
+#[test]
 fn an_open_folder_whose_read_failed_waits_before_it_is_asked_again() {
     let mut inv = fixture();
     let root = inv.root;

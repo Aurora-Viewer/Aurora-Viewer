@@ -734,16 +734,23 @@ impl AppearanceUi {
         self.requested_items.clear();
         self.prepared = None;
         self.selection_info = None;
-        for f in inv.folders.values_mut().filter(|f| matches!(f.info.type_default, 46..=48)) {
-            f.state = crate::world::inventory::FetchState::Unknown;
+        use crate::world::inventory::FetchState;
+        let folders = [model::cof(inv), model::system_folder(inv, model::FT_MY_OUTFITS), model::base(inv)];
+        // (a read in flight, or a failure the background retry owns, keeps
+        // its owner; the three folders below are read back instead)
+        let retrying = &inv.retrying_folders;
+        for f in inv.folders.values_mut().filter(|f| {
+            matches!(f.info.type_default, 46..=48)
+                && (f.state == FetchState::Fetched || (f.state == FetchState::Failed && !retrying.contains(&f.info.id)))
+                && !folders.contains(&Some(f.info.id))
+        }) {
+            f.state = FetchState::Unknown;
         }
         // asked again right away: with this window closed nothing else
         // would, and every outfit change would wait for them
-        for id in [model::cof(inv), model::system_folder(inv, model::FT_MY_OUTFITS), model::base(inv)]
-            .into_iter()
-            .flatten()
-        {
-            inv.request(id);
+        let now = std::time::Instant::now();
+        for id in folders.into_iter().flatten() {
+            inv.request_readback(id, now);
         }
     }
 
@@ -2872,6 +2879,37 @@ mod tests {
                 .iter()
                 .any(|c| matches!(c, aurora_net::NetCommand::FetchItems { items, .. } if items.contains(&target)))
         );
+    }
+
+    /// A refused outfit change reads the outfit folders again: one that
+    /// failed is asked for again, unless the background retry owns it.
+    #[test]
+    fn a_refused_outfit_change_rearms_failed_outfits_but_not_owned_retries() {
+        use crate::world::inventory::FetchState;
+        let mut inv = crate::world::inventory::Inventory::default();
+        model::seed_demo(&mut inv, crate::demo::DEMO_AGENT);
+        let kept = [
+            model::cof(&inv),
+            model::system_folder(&inv, model::FT_MY_OUTFITS),
+            model::base(&inv),
+        ];
+        let mut outfits: Vec<Uuid> = inv
+            .folders
+            .values()
+            .filter(|f| matches!(f.info.type_default, 46..=48) && !kept.contains(&Some(f.info.id)))
+            .map(|f| f.info.id)
+            .collect();
+        outfits.sort_unstable();
+        let [failed, owned, ..] = outfits[..] else {
+            panic!("the demo inventory has two outfits besides the base one");
+        };
+        for id in [failed, owned] {
+            inv.folders.get_mut(&id).expect("outfit").state = FetchState::Failed;
+        }
+        inv.retrying_folders.insert(owned);
+        AppearanceUi::default().refresh(&mut inv);
+        assert_eq!(inv.folders[&failed].state, FetchState::Unknown);
+        assert_eq!(inv.folders[&owned].state, FetchState::Failed);
     }
 
     #[test]

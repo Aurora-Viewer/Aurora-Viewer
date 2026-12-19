@@ -5012,7 +5012,6 @@ world-status-the-resident-you-messaged-has-blocked-all-messages-from = Beboeren 
 inventory-operations-the-script-contains-compilation-errors-check-the-code-and = Skriptet inneholder kompileringsfeil. Kontroller koden og prøv igjen.
 session-inventory-upload-the-server-rejected-the-new-clothing-asset = Serveren avviste den nye klesressursen.
 outfits-the-server-rejected-the-operation-http = { "Serveren avviste handlingen (HTTP " }{ $value0 }).
-outfits-the-inventory-server-is-not-responding-refresh-before-trying = Beholdningsserveren svarer ikke. Oppdater før du prøver igjen.
 session-the-inventory-server-is-not-available-yet = Beholdningsserveren er ikke tilgjengelig ennå.
 session-inventory-change-not-supported-on-this-grid = Dette gridet støtter ikke den endringen i beholdningen.
 local-bakes-the-bake-is-too-large = Bakingen er for stor til å lastes opp.

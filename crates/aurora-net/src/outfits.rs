@@ -564,7 +564,7 @@ async fn send_retried(req: reqwest::RequestBuilder, body: &Llsd, policy: crate::
         .header("Accept", "application/llsd+xml")
         .body(aurora_llsd::to_xml(body))
         .timeout(AIS_TIMEOUT);
-    let not_responding = || Refusal::new(aurora_i18n::tr!("outfits-the-inventory-server-is-not-responding-refresh-before-trying").into());
+    let not_responding = || Refusal::new(aurora_i18n::tr!("inventory-server-write-unconfirmed").into());
     let (http, request) = req.build_split();
     let request = request.map_err(|_| not_responding())?;
     let method = request.method().clone();

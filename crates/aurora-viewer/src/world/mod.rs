@@ -2297,6 +2297,10 @@ impl World {
         commands
     }
 
+    pub(crate) fn retry_inventory_loading(&mut self, preferred: Uuid, now: Instant) {
+        self.inventory_background.retry_loading(&mut self.inventory, preferred, now);
+    }
+
     /// The background inventory walk's state (Dev Toolbox N4).
     pub fn inventory_loading_report(&self) -> String {
         self.inventory_background.report(&self.inventory, std::time::Instant::now())
@@ -3873,6 +3877,7 @@ impl World {
                 // the folders that failed without them (a crossing, a
                 // teleport) are asked again on the agent's new region
                 if Some(handle) == self.main_region {
+                    self.inventory.retry_refused.clear();
                     self.inventory.retry_failed();
                     self.inventory_background.resume(&self.inventory);
                 }
@@ -5497,7 +5502,7 @@ impl World {
             } => {
                 use aurora_net::inventory::ais::FetchFailure;
                 if let Err(error) = &mut result
-                    && error.kind == FetchFailure::TooBig
+                    && (error.kind == FetchFailure::TooBig || matches!(error.status, Some(401 | 404 | 410)))
                     && read_scope.is_some_and(|scope| scope.strong_count() == 0)
                 {
                     error.kind = FetchFailure::SupersededCapability;
@@ -5514,6 +5519,17 @@ impl World {
                 read_scope,
             } => {
                 self.inventory.failed(&folders);
+                if let [id] = folders.as_slice()
+                    && matches!(status, Some(401 | 404 | 410))
+                    && read_scope.as_ref().is_some_and(|scope| scope.strong_count() != 0)
+                    && self
+                        .inventory
+                        .folders
+                        .get(id)
+                        .is_some_and(|folder| self.main_has_cap(if folder.library { "LibraryAPIv3" } else { "InventoryAPIv3" }))
+                {
+                    self.inventory.retry_refused.insert(*id);
+                }
                 if too_big && read_scope.is_some_and(|scope| scope.strong_count() == 0) {
                     // The old capability's 403 tells us nothing about the size
                     // of this folder. Read it with the agent's current capability.

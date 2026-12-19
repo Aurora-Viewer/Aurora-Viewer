@@ -5000,7 +5000,6 @@ world-status-the-resident-you-messaged-has-blocked-all-messages-from = 您發訊
 inventory-operations-the-script-contains-compilation-errors-check-the-code-and = 指令碼含有編譯錯誤。請檢查程式碼後重試。
 session-inventory-upload-the-server-rejected-the-new-clothing-asset = 伺服器拒絕了新的服裝資源。
 outfits-the-server-rejected-the-operation-http = { "伺服器拒絕了該操作（HTTP " }{ $value0 }）。
-outfits-the-inventory-server-is-not-responding-refresh-before-trying = 庫存伺服器無回應。請先重新整理再重試。
 session-the-inventory-server-is-not-available-yet = 庫存伺服器尚不可用。
 session-inventory-change-not-supported-on-this-grid = 此伺服器不支援該庫存更改。
 local-bakes-the-bake-is-too-large = 烘焙資料過大，無法上傳。
