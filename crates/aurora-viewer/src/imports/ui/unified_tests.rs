@@ -1993,8 +1993,10 @@ fn the_footers_message_never_runs_under_its_price_or_its_button() {
             }
             assert!(failed || price.is_some(), "a price always shows: {case}");
             assert!(!failed || width > 1000.0 || price.is_none(), "the reason gives way: {case}");
-            // the message gone, the price or its reason stays clear of Options
+            // the message gone, the price or its reason stays clear of
+            // Options, in large letters too
             f.imports.message.clear();
+            f.theme.apply(&f.ctx, 1.6);
             f.settle();
             let (price, options) = (f.rect("import_footer_price"), f.rect("import_options_button"));
             assert!(
