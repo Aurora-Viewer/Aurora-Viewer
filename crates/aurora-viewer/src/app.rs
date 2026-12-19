@@ -28951,8 +28951,10 @@ impl ApplicationHandler for App {
         // W held for walking, then Ctrl+R: W's repeat keeps its hold and
         // reaches neither egui nor a shortcut (KeyBindings::held_repeat);
         // a text field, web page or media page with the keyboard keeps its
-        // own keys' repeats; an open menu owns no held key
-        let field_keys = !chat_pass && (self.egui_ctx.egui_wants_keyboard_input() || self.web_has_focus() || self.media.focus.is_some());
+        // own keys' repeats; an open menu owns no held key, and neither
+        // does a page behind a menu or a dialog, which gets no key then
+        let page_keys = (self.web_has_focus() || self.media.focus.is_some()) && !ui::web_view::keyboard_taken(&self.egui_ctx);
+        let field_keys = !chat_pass && (self.egui_ctx.egui_wants_keyboard_input() || page_keys);
         let held_repeat = matches!(&event, WindowEvent::KeyboardInput { event: ke, .. }
             if bound_key.is_some_and(|code| self.settings.keybinds.held_repeat(ke.repeat, &Input::key(code), &self.down, field_keys)));
         // Keep a lens shortcut out of egui: Ctrl+0 otherwise also resets
