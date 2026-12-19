@@ -2702,10 +2702,9 @@ fn footer_bar(
         {
             return;
         }
-        if !imports.message.is_empty() {
-            ui.add(egui::Label::new(RichText::new(&imports.message).color(p.danger)).truncate())
-                .on_hover_text(&imports.message);
-        } else if count == 0 && imports.spent > 0 {
+        // what went wrong, drawn last, in the room the button and the price leave
+        let message = (!imports.message.is_empty()).then(|| imports.message.clone());
+        if message.is_none() && count == 0 && imports.spent > 0 {
             let (mark, _) = ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::hover());
             paint_icon(ui, "circle-check-filled", mark, p.success);
             ui.label(RichText::new(aurora_i18n::tr!("import-done-line", cost = imports.spent)).strong());
@@ -2808,29 +2807,61 @@ fn footer_bar(
                     ),
                     (aurora_i18n::tr!("import-not-calculated-help").to_string(), small, p.muted),
                 ],
-                None => vec![(price_label(imports, prices, connected, world.agent_id), body, p.muted)],
+                None => vec![(price_label(imports, prices, connected, world.agent_id), body.clone(), p.muted)],
             };
-            price_block(ui, lines, size.y);
-            // the preview's three figures while it is hidden, when the row
-            // has room for them beside the queue's summary
-            if let Some(figures) = figures {
-                footer_figures(ui, p, &figures);
+            let Some(message) = message else {
+                price_block(ui, lines, size.y);
+                // the preview's three figures while it is hidden, when the row
+                // has room for them beside the queue's summary
+                if let Some(figures) = figures {
+                    footer_figures(ui, p, &figures);
+                }
+                return;
+            };
+            // a price always shows; why there is none gives way to a message
+            // the row has no room for beside it
+            let wide = |text: &str, font: &egui::FontId| ui.painter().layout_no_wrap(text.to_owned(), font.clone(), p.ink).size().x;
+            let needed = lines.iter().map(|(text, font, _)| wide(text, font)).fold(0.0, f32::max) + wide(&message, &body);
+            if total.is_some() || needed + 2.0 * ui.spacing().item_spacing.x < ui.available_width() {
+                price_block(ui, lines, size.y);
             }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                let label = egui::Label::new(RichText::new(&message).color(p.danger)).truncate();
+                let label = ui.add(label).on_hover_text(&message);
+                #[cfg(test)]
+                ui.ctx()
+                    .data_mut(|data| data.insert_temp(egui::Id::unique("import_footer_message"), label.rect));
+                #[cfg(not(test))]
+                let _ = label;
+            });
         });
     });
 }
 
 /// Lines right-aligned and centred together on a row of `height`, the
-/// strong line's capitals and the small line's tight under it.
+/// strong line's capitals and the small line's tight under it. A line the
+/// row has no room for is cut short, and whole under the pointer.
 fn price_block(ui: &mut egui::Ui, lines: Vec<(String, egui::FontId, egui::Color32)>, height: f32) {
     let gap = 1.0;
+    let room = ui.available_width();
     let galleys: Vec<_> = lines
         .into_iter()
-        .map(|(text, font, color)| ui.painter().layout_no_wrap(text, font, color))
+        .map(|(text, font, color)| {
+            let mut job = egui::text::LayoutJob::simple_singleline(text, font, color);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+            ui.painter().layout_job(job)
+        })
         .collect();
     let width = galleys.iter().map(|g| g.size().x).fold(0.0, f32::max);
     let tall = galleys.iter().map(|g| g.size().y).sum::<f32>() + gap * galleys.len().saturating_sub(1) as f32;
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height.max(tall)), egui::Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height.max(tall)), egui::Sense::hover());
+    if galleys.iter().any(|galley| galley.elided) {
+        let whole: Vec<_> = galleys.iter().map(|galley| galley.text()).collect();
+        response.on_hover_text(whole.join("\n"));
+    }
+    #[cfg(test)]
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(egui::Id::unique("import_footer_price"), rect));
     let mut y = rect.center().y - tall / 2.0;
     for galley in galleys {
         let at = egui::pos2(rect.right() - galley.size().x, y);
