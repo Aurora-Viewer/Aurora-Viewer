@@ -318,6 +318,16 @@ try {
     $listed = [regex]::Match($model, '(?s)const PASSES: .*?= \[(.*?)\n\];').Groups[1].Value
     $viewerPasses = @([regex]::Matches($listed, '(?m)^\s*\("([^"]+)",') | ForEach-Object { $_.Groups[1].Value })
     Assert-Triage ($viewerPasses.Count -gt 0 -and ($viewerPasses -join '|') -ceq ($GpuPasses -join '|')) "The viewer's passes ($($viewerPasses -join ', ')) must be the triage's ($($GpuPasses -join ', '))."
+    foreach ($pass in $viewerPasses) {
+        $read = Read-CrashReport (New-Report 'GPU device lost' @() "$hangRow`n$($passRow -f "its name [$pass]")")
+        Assert-Triage ($read.GpuPass -ceq "pass $pass") "The pass $pass must be read ($($read.GpuPass))."
+    }
+    # A row the user pasted above the viewer's report is not this report's.
+    $pasted = ($passRow -f 'the ray-traced passes [ray-traced]') + "`n`n"
+    foreach ($own in @($hangRow, "$hangRow`n$($passRow -f 'none: no pass had finished')")) {
+        $quoting = Read-CrashReport ($pasted + (New-Report 'GPU device lost' @() $own))
+        Assert-Triage ((Get-ReportSignature $quoting @()).Id -eq $lostSig.Id) 'A row above the marker must not be read.'
+    }
     $section = Format-TriageSection @() $null $lostSig
     Assert-Triage ($section.Contains('Grouped by card family') -and (Get-TriageSignature ("x`n" + $section + "`n")) -eq $lostSig.Id) 'A grouped section must say so and give its signature.'
     $hostileRisk = Read-CrashReport (New-Report 'GPU device lost' @() '| Risk factors | <img src=x> |')

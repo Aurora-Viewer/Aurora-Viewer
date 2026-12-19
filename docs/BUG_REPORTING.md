@@ -423,7 +423,8 @@ crash session's `public-report.md` and an unzipped symbol file:
 `./scripts/crash-triage.ps1 -ReportFile <public-report.md> -SymbolFile <aurora_viewer.sym>`
 prints the section, title and signature without writing to GitHub.
 `scripts/test-crash-triage.ps1` holds the fixture tests; the workflow runs
-them on the pull requests that change the triage.
+them on the pull requests that change the triage or the viewer's list of GPU
+passes (`gpu_diagnostics/model.rs`).
 
 The issue templates are in `.github/ISSUE_TEMPLATE/`; they set the issue
 type (Bug or Feature); the area labels (`chat`, `ui`, `avatar`…) are added

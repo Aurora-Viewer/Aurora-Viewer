@@ -29,6 +29,11 @@ function Read-CrashReport([string]$Body) {
     # A body already triaged keeps its report above the added section.
     $start = $Body.IndexOf($TriageStart)
     if ($start -ge 0) { $Body = $Body.Substring(0, $start) }
+    # The viewer's report starts at its marker. Above it is what the user
+    # typed, where a row pasted from another report is not this one's.
+    $marker = $Body.IndexOf($CrashMarker)
+    if ($marker -lt 0) { return $null }
+    $Body = $Body.Substring($marker)
     $report = [ordered]@{
         Version = $null; Kind = $null; Location = $null; System = $null; Gpu = $null; Frames = @(); Modules = @{}
         # The rows that group a GPU loss or an unexpected shutdown (Get-ReportSignature).
