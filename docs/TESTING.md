@@ -2951,8 +2951,8 @@ scripts); `contents-move-plain` shows the case without scripts.
 inventory: the copyable one goes at once, the two no-copy ones share one
 warning that lists them. Screenshot
 at 670. The user's warning choices still apply. `contents-delete` (#5411)
-selects two items at frame 645 and presses Delete at frame 655 (with the
-default `AURORA_DEMO_BUILD_FRAME`): the DeleteItems question
+selects two items at frame 645 and invokes `delete_selected` directly at frame 655 (with the
+default `AURORA_DEMO_BUILD_FRAME`; no keyboard Delete event is sent): the DeleteItems question
 ("Delete the 2 selected items?", permanent, "Do not show again") opens and
 nothing leaves the object until Delete is pressed in it (with Preferences'
 "Ask before moving items to Trash or deleting them from an object" off, the
