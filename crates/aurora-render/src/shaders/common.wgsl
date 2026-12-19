@@ -2822,6 +2822,12 @@ fn soft_shadow(world_pos: vec3<f32>, frag: vec2<f32>) -> f32 {
     if (!SOFT_PATH || frame_soft().x < 0.5 || screen_share <= 0.0) {
         return -1.0;
     }
+    // Comparison mode (AURORA_SHADOW_FILTER=gaps|before): the mask is built
+    // with the normal filter (`legacy_filter` in soft_shadows.wgsl), so it
+    // is left out and `cascade_shadow` gives the original square spacing.
+    if ((frame_light_mode_z() & SHADOW_FILTER_GAPS) != 0u) {
+        return -1.0;
+    }
     let p = vec2<i32>(frag);
     let size = vec2<i32>(textureDimensions(soft_tex));
     if (any(p < vec2<i32>(0)) || any(p >= size)) {

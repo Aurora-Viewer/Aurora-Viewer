@@ -875,4 +875,23 @@ mod tests {
         );
         assert!(soft.contains("let step_v = vec2<f32>(shadow_step_x(step, texel, taps), step);"));
     }
+
+    /// Comparison mode (`SHADOW_FILTER_GAPS`) leaves the soft-shadow mask out,
+    /// whose `legacy_filter` always spaces x with `shadow_step_x`, so the
+    /// shading falls back to `cascade_shadow` and its square spacing.
+    #[test]
+    fn soft_shadow_mask_is_bypassed_in_comparison_mode() {
+        let common = crate::common_wgsl();
+        let start = common.find("fn soft_shadow(").expect("soft_shadow");
+        let body = &common[start..];
+        let body = &body[..body.find("\n}\n").expect("end of soft_shadow")];
+        let bypass = body
+            .find("(frame_light_mode_z() & SHADOW_FILTER_GAPS) != 0u")
+            .expect("soft_shadow checks the comparison flag");
+        let read = body.find("textureLoad(soft_tex").expect("soft_shadow reads the mask");
+        assert!(bypass < read, "the flag is checked before the mask is read");
+        assert!(body[bypass..read].contains("return -1.0;"), "comparison mode returns no mask");
+        // the normal path still reads the mask with no flag in the way
+        assert!(body[..bypass].contains("frame_soft().x < 0.5"));
+    }
 }
