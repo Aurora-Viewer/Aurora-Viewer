@@ -2342,7 +2342,8 @@ mod tests {
     /// drag key held in a text field keeps repeating there.
     #[test]
     fn a_held_key_repeat_is_no_shortcut_press() {
-        let mut kb = KeyBindings::default();
+        // a fixed layout: the PC's own (Dvorak) may walk on another key
+        let mut kb = KeyBindings::for_layout(&layout::KeyboardLayout::wasd());
         let (w, r, b) = (Input::key(KeyCode::KeyW), Input::key(KeyCode::KeyR), Input::key(KeyCode::KeyB));
         kb.set(Action::HudDrag, 0, Some(Binding::plain(b.clone())));
         let mut down = HashSet::from([w.clone(), b.clone()]);
