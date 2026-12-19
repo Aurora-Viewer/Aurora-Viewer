@@ -506,14 +506,21 @@ impl crate::world::World {
     }
     pub(crate) fn rlva_configure(&mut self, enabled: bool) {
         if !enabled {
-            for (id, im, purchase) in self.rlva.offers.ordinary_offers() {
-                self.received_items.offer(&im, id);
-                if purchase {
-                    self.purchases.keep(id);
-                }
-            }
+            self.rlva_restore_ordinary_offers();
         }
         self.rlva.configure(enabled);
+    }
+
+    /// The gifts still unanswered get their ordinary filing back (Received
+    /// items, the purchase folder for one that was a purchase when it
+    /// arrived): RLVa or its shared gifts were turned off.
+    fn rlva_restore_ordinary_offers(&mut self) {
+        for (id, im, purchase) in self.rlva.offers.ordinary_offers() {
+            self.received_items.offer(&im, id);
+            if purchase {
+                self.purchases.keep(id);
+            }
+        }
     }
 
     pub(crate) fn rlva_inventory_offer(&mut self, im: &InstantMessage, notification: u64) -> bool {
@@ -547,6 +554,12 @@ impl crate::world::World {
     /// Returns whether the accepted gift goes to #RLV.
     pub(crate) fn rlva_shared_offer_answer(&mut self, notification: u64, commands: &mut [NetCommand]) -> bool {
         let allow = self.rlva.enabled() && self.rlva.preferences.allow_shared_offers;
+        if self.rlva.enabled() && !allow {
+            // shared gifts turned off since the last tick: the ordinary
+            // filing comes back before this answer, not one tick too late
+            // for it (`rlva_offer_tick`)
+            self.rlva_restore_ordinary_offers();
+        }
         self.rlva.offers.answer(
             notification,
             commands,
@@ -564,12 +577,7 @@ impl crate::world::World {
             .offers
             .retain_notifications(|id| self.notifications.list.iter().any(|notification| notification.id == id));
         if !self.rlva.preferences.allow_shared_offers {
-            for (id, im, purchase) in self.rlva.offers.ordinary_offers() {
-                self.received_items.offer(&im, id);
-                if purchase {
-                    self.purchases.keep(id);
-                }
-            }
+            self.rlva_restore_ordinary_offers();
         }
         for notice in std::mem::take(&mut self.rlva.offers.notices) {
             self.rlva.notify(&notice);
@@ -875,6 +883,26 @@ mod tests {
         world.rlva.preferences.allow_shared_offers = false;
         world.rlva_offer_tick(Instant::now());
         assert_eq!(accepted_into(&mut world), Some(purchases));
+    }
+
+    #[test]
+    fn a_purchase_answered_before_the_tick_that_follows_shared_gifts_off_goes_to_the_purchase_folder() {
+        // shared gifts turned off, the answer given before the next tick
+        let (mut world, _, purchases, message) = purchase_world(true);
+        world.purchases.paid(message.from_agent_id, world.agent_id, Instant::now());
+        world.on_task_inventory_offer(&message, "Gift giver");
+        world.rlva.preferences.allow_shared_offers = false;
+        assert_eq!(accepted_into(&mut world), Some(purchases));
+        // not a purchase when it arrived: the same answer leaves it alone
+        let (mut world, _, purchases, message) = purchase_world(true);
+        world.on_task_inventory_offer(&message, "Gift giver");
+        world.rlva.preferences.allow_shared_offers = false;
+        assert_ne!(accepted_into(&mut world), Some(purchases));
+        // shared gifts still on: #RLV keeps it, paid owner or not
+        let (mut world, shared, _, message) = purchase_world(true);
+        world.purchases.paid(message.from_agent_id, world.agent_id, Instant::now());
+        world.on_task_inventory_offer(&message, "Gift giver");
+        assert_eq!(accepted_into(&mut world), Some(shared));
     }
 
     /// LLOfferInfo::inventory_task_offer_callback (llviewermessage.cpp):
