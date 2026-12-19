@@ -825,7 +825,7 @@ mod tests {
         (
             "shaders/object.wgsl",
             "for (; at > 0u; at--)",
-            2,
+            1,
             "an insertion sort's step: `at` goes down by one at each pass, to 0 at most",
         ),
         (
@@ -918,12 +918,6 @@ mod tests {
             "for (var n = 128u; n > 0u; n >>= 1u)",
             1,
             "the count halves from 128: eight passes",
-        ),
-        (
-            "shaders/object.wgsl",
-            "for (var li = next_light(&h_lights); li >= 0 && h_cnt < 4u && h_iters < 12u; li = next_light(&h_lights))",
-            1,
-            "bounded by h_iters < 12u (at most 12 iterations)",
         ),
         (
             "shaders/water_ocean.wgsl",

@@ -3988,7 +3988,7 @@ fn debris_layout() -> wgpu::VertexBufferLayout<'static> {
 }
 
 fn sprite_layout() -> wgpu::VertexBufferLayout<'static> {
-    const ATTRS: [wgpu::VertexAttribute; 4] = [
+    const ATTRS: [wgpu::VertexAttribute; 5] = [
         wgpu::VertexAttribute {
             format: wgpu::VertexFormat::Float32x3,
             offset: 0,
@@ -4008,6 +4008,11 @@ fn sprite_layout() -> wgpu::VertexBufferLayout<'static> {
             format: wgpu::VertexFormat::Float32x3,
             offset: 28,
             shader_location: 3,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Uint32,
+            offset: std::mem::offset_of!(ImpostorSprite, record) as u64,
+            shader_location: 4,
         },
     ];
     wgpu::VertexBufferLayout {
@@ -5903,6 +5908,8 @@ struct Impostors {
     /// The blended faces' fainter texels, blended over the picture.
     capture_faint: wgpu::RenderPipeline,
     sprite: wgpu::RenderPipeline,
+    /// Camera pick through the same cutout as the scene's card.
+    sprite_pick: wgpu::RenderPipeline,
     /// The cards' depth alone, single sample (contact shadows, and TAA
     /// without the mesh normals' target).
     sprite_depth: wgpu::RenderPipeline,
@@ -5988,9 +5995,10 @@ mod impostor_ab_tests {
 }
 
 /// The impostors' capture (opaque, blended, the blended faces' fainter
-/// texels) and card (colour, depth alone, depth and no motion, still)
+/// texels) and card (colour, camera pick, depth alone, depth and no motion, still)
 /// pipelines.
 type ImpostorPipelines = (
+    wgpu::RenderPipeline,
     wgpu::RenderPipeline,
     wgpu::RenderPipeline,
     wgpu::RenderPipeline,
@@ -6002,6 +6010,7 @@ type ImpostorPipelines = (
 
 /// [`ImpostorPipelines`] in the batch that makes them.
 type ImpostorSlots = (
+    pipeline_batch::Slot,
     pipeline_batch::Slot,
     pipeline_batch::Slot,
     pipeline_batch::Slot,
@@ -6154,7 +6163,7 @@ impl Impostors {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let (capture_opaque, capture_blend, capture_faint, sprite, sprite_depth, sprite_motion, sprite_still) = pipelines;
+        let (capture_opaque, capture_blend, capture_faint, sprite, sprite_pick, sprite_depth, sprite_motion, sprite_still) = pipelines;
         Impostors {
             layout,
             atlas,
@@ -6169,6 +6178,7 @@ impl Impostors {
             capture_blend,
             capture_faint,
             sprite,
+            sprite_pick,
             sprite_depth,
             sprite_motion,
             sprite_still,
@@ -6261,6 +6271,7 @@ impl Impostors {
             self.capture_blend,
             self.capture_faint,
             self.sprite,
+            self.sprite_pick,
             self.sprite_depth,
             self.sprite_motion,
             self.sprite_still,
@@ -6374,6 +6385,15 @@ impl Impostors {
                 )
             },
         );
+        let sprite_pick = batch.add(
+            &parts.module,
+            &parts.layout,
+            PipeDesc {
+                format: Some(crate::drawn_pick::FORMAT),
+                depth_compare: wgpu::CompareFunction::Greater,
+                ..desc("impostor camera pick", "vs_impostor", "fs_pick_impostor", Vb::Sprite, 1, None)
+            },
+        );
         // their depth alone for the contact shadows and TAA (single sample,
         // no color)
         let sprite_depth = batch.add(
@@ -6421,6 +6441,7 @@ impl Impostors {
             capture_blend,
             capture_faint,
             sprite,
+            sprite_pick,
             sprite_depth,
             sprite_motion,
             sprite_still,
@@ -9467,7 +9488,10 @@ impl Backend {
                 samples: 1,
                 format: None,
                 depth_compare: wgpu::CompareFunction::Greater,
-                constants: &[("DEPTH_FACE_CULL", 1.0)],
+                constants: &[
+                    ("DEPTH_FACE_CULL", 1.0),
+                    ("LAYER_BEHIND", if cfg!(target_os = "macos") { 0.0 } else { 2.0 }),
+                ],
                 ..base("prepass contact", depth_vs, "fs_opaque")
             })
         });
@@ -9482,6 +9506,7 @@ impl Backend {
                     ("DEPTH_CONTACT_ALPHA", SCREEN_SOLID_ALPHA),
                     ("TRACE_RECEIVER_PASS", 1.0),
                     ("DEPTH_FACE_CULL", 1.0),
+                    ("LAYER_BEHIND", if cfg!(target_os = "macos") { 0.0 } else { 1.0 }),
                 ],
                 ..base("prepass solid", depth_vs, "fs_opaque")
             })
@@ -9560,6 +9585,7 @@ impl Backend {
                     ("DEPTH_CONTACT_ALPHA", SCREEN_BLEND_ALPHA),
                     ("TRACE_RECEIVER_PASS", 1.0),
                     ("DEPTH_FACE_CULL", 1.0),
+                    ("LAYER_BEHIND", if cfg!(target_os = "macos") { 0.0 } else { 2.0 }),
                 ],
                 ..base("prepass contact normals", depth_normal_vs, "fs_depth_contact_normal")
             })
@@ -9590,6 +9616,7 @@ impl Backend {
                     ("DEPTH_CONTACT_ALPHA", SCREEN_SOLID_ALPHA),
                     ("TRACE_RECEIVER_PASS", 1.0),
                     ("DEPTH_FACE_CULL", 1.0),
+                    ("LAYER_BEHIND", if cfg!(target_os = "macos") { 0.0 } else { 1.0 }),
                 ],
                 ..base("prepass solid normals", depth_normal_vs, "fs_depth_contact_normal")
             })
@@ -10031,12 +10058,13 @@ impl Backend {
             pick_left_visible: pick_left_visible.resolve(&mut done),
             pick_overlay: pick_overlay.resolve(&mut done),
         };
-        let (capture_opaque, capture_blend, capture_faint, sprite, sprite_depth, sprite_motion, sprite_still) = impostors;
+        let (capture_opaque, capture_blend, capture_faint, sprite, sprite_pick, sprite_depth, sprite_motion, sprite_still) = impostors;
         let impostors = (
             capture_opaque.resolve(&mut done),
             capture_blend.resolve(&mut done),
             capture_faint.resolve(&mut done),
             sprite.resolve(&mut done),
+            sprite_pick.resolve(&mut done),
             sprite_depth.resolve(&mut done),
             sprite_motion.resolve(&mut done),
             sprite_still.resolve(&mut done),
@@ -17731,16 +17759,18 @@ impl Backend {
                         draw_bin(&mut pass, Some(pipe), *b, *b);
                     }
                 }
+                // Last in the opaque layer so the card's depth also hides
+                // the blended surfaces behind it. The next layer rebinds
+                // the mesh buffers. Groups 0..2 come from bind_mesh above.
+                if k == 0 && mode == crate::DrawnMode::LeftVisible && n_sprites > 0 {
+                    pass.set_pipeline(&self.impostors.sprite_pick);
+                    pass.set_bind_group(3, &self.impostors.bind_group, &[]);
+                    pass.set_vertex_buffer(0, self.impostors.sprites.slice(..));
+                    pass.draw(0..6, 0..n_sprites as u32);
+                }
             }
             self.drawn_pick.encode_copy(encoder);
         };
-        // Hi-Z zeros draws hidden behind opaque walls, including ignored
-        // ones. Only a press through such a volume needs the original lists.
-        if let Some((_, _, mode)) = drawn_px
-            && mode.through_ignored()
-        {
-            draw_pick(&mut encoder, mode);
-        }
         prof.mark("setup");
         // GPU timestamps between and inside passes (time by kind of element)
         let marks = self
@@ -18367,6 +18397,78 @@ impl Backend {
                     draw_bin(&mut pass, Some(pipe), b, b);
                 }
             }
+        }
+        // A camera press through an ignored wall needs the original draw
+        // lists before Hi-Z culls them. Pick from the same atlas as the
+        // visible pass, even when a tile is new or reassigned this frame.
+        let capture_impostors = |encoder: &mut wgpu::CommandEncoder| {
+            // ---- impostor pictures, copied into their atlas tile
+            let faint = !impostor_ab_off();
+            for (i, (c, (opaque, blend))) in imp_caps.iter().zip(&imp_ranges).enumerate() {
+                {
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("impostor picture"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &self.impostors.scratch_view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: &self.impostors.depth,
+                            depth_ops: Some(wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(0.0),
+                                store: wgpu::StoreOp::Discard,
+                            }),
+                            stencil_ops: None,
+                        }),
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    bind_mesh(&mut pass, &self.groups.refl[3 + i]);
+                    draw(&mut pass, &self.impostors.capture_opaque, *opaque);
+                    draw(&mut pass, &self.impostors.capture_blend, *blend);
+                    if faint {
+                        draw(&mut pass, &self.impostors.capture_faint, *blend);
+                    }
+                }
+                let tile = c.tile % IMPOSTOR_TILES;
+                encoder.copy_texture_to_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &self.impostors.scratch,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &self.impostors.atlas,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d {
+                            x: (tile % IMPOSTOR_TILES_PER_ROW) * IMPOSTOR_TILE,
+                            y: (tile / IMPOSTOR_TILES_PER_ROW) * IMPOSTOR_TILE,
+                            z: c.tile / IMPOSTOR_TILES,
+                        },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::Extent3d {
+                        width: IMPOSTOR_TILE,
+                        height: IMPOSTOR_TILE,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
+        };
+        let early_pick = drawn_px.filter(|(_, _, mode)| mode.through_ignored());
+        let early_cards = n_sprites > 0 && early_pick.is_some_and(|(_, _, mode)| mode.alpha_mode() == crate::DrawnMode::LeftVisible);
+        if early_cards {
+            capture_impostors(&mut encoder);
+        }
+        if let Some((_, _, mode)) = early_pick {
+            draw_pick(&mut encoder, mode);
         }
         // ---- occlusion: Hi-Z of phase 1, test of every draw, then phase 2
         // adds the draws visible now that phase 1 did not draw
@@ -19306,64 +19408,8 @@ impl Backend {
 
         prof.mark("reflections");
         mark(&mut encoder, MARK_REFL_END);
-        // ---- impostor pictures, copied into their atlas tile
-        let faint = !impostor_ab_off();
-        for (i, (c, (opaque, blend))) in imp_caps.iter().zip(&imp_ranges).enumerate() {
-            {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("impostor picture"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &self.impostors.scratch_view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &self.impostors.depth,
-                        depth_ops: Some(wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(0.0),
-                            store: wgpu::StoreOp::Discard,
-                        }),
-                        stencil_ops: None,
-                    }),
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                bind_mesh(&mut pass, &self.groups.refl[3 + i]);
-                draw(&mut pass, &self.impostors.capture_opaque, *opaque);
-                draw(&mut pass, &self.impostors.capture_blend, *blend);
-                if faint {
-                    draw(&mut pass, &self.impostors.capture_faint, *blend);
-                }
-            }
-            let tile = c.tile % IMPOSTOR_TILES;
-            encoder.copy_texture_to_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &self.impostors.scratch,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                wgpu::TexelCopyTextureInfo {
-                    texture: &self.impostors.atlas,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d {
-                        x: (tile % IMPOSTOR_TILES_PER_ROW) * IMPOSTOR_TILE,
-                        y: (tile / IMPOSTOR_TILES_PER_ROW) * IMPOSTOR_TILE,
-                        z: c.tile / IMPOSTOR_TILES,
-                    },
-                    aspect: wgpu::TextureAspect::All,
-                },
-                wgpu::Extent3d {
-                    width: IMPOSTOR_TILE,
-                    height: IMPOSTOR_TILE,
-                    depth_or_array_layers: 1,
-                },
-            );
+        if !early_cards {
+            capture_impostors(&mut encoder);
         }
         // the cards' and the blended faces' depth and motion, for TAA and
         // FSR (`draw_blend_motion`, above)

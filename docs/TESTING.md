@@ -7,6 +7,9 @@ arguments are in the [README](../README.md#command-line).
 **Demo mode** simulates a server locally (a plaza, avatars, objects, chat,
 notifications…): no connection, no account. It has its own settings and its
 own cache (`…\config\demo`, `…\cache\demo`).
+People and Conversations start closed in ordinary demos. Open either
+from the toolbar, or choose a scenario that uses it. `AURORA_DEMO_UI=1`
+opens both and the inventory.
 
 ```powershell
 $env:AURORA_DEMO = "1"
@@ -458,6 +461,152 @@ back. The smaller boards, further away on screen, stay amber or red
 whatever the setting. With the textures of a cache instead,
 `AURORA_DEMO_STREAM=60,60,j2k=<folder>,size=4` (2048 px files) shows the
 same on real pictures, softer under 512.
+
+To check **Adaptive texture loading** (Graphics › Quality › Distance and
+detail), use separate demo profiles on a cold cache with the same
+`AURORA_DEMO_STREAM=240,240,j2k=<folder>,net=150,size=4` and
+`RUST_LOG=aurora_viewer=info,aurora_viewer::scene::texture_loading=debug`.
+Compare Always and Disabled. The first wave in Always should log a 256 px
+request limit, then 512, 1024 and a return to the saved maximum. Compare
+the first pixels in `demo stream:` and the total bytes and decodes in
+`texture load:` after refinement. More requests can be necessary for a
+texture seen up close. Check a second visit with the BC7 cache and no
+`net=` too. Automatic should engage even on a large GPU with
+`AURORA_MAX_TEXTURE_RES=1024`. Check that already sharp objects stay
+sharp when turning quickly, that focusing a new object allows it to
+refine, and that HUDs, previews and the wearer's bakes are unchanged.
+
+The two other loading controls in Graphics › Quality work independently
+of adaptive texture loading. For scenery priority under Distance and
+detail, repeat a busy arrival with the same view and cache conditions.
+Compare how soon the ground and walls are textured and how long other
+residents take to appear. Repeat in reverse order. A texture used both
+on a wall and on clothing should retain its scenery priority.
+With `AURORA_PROFILE=1`, the `first pixels` line every ten seconds gives
+loaded and total active textures for scenery faces and other residents.
+It counts shared maps once with the scenery and skips unavailable assets.
+The denominator can grow as objects arrive. The line also records
+`scenery_priority`, `avatar_loading_mode` (0 progressive, 1 Aurora logo,
+2 hidden) and how many residents are waiting under the latter two modes.
+
+Search Graphics for PBR. Apply Potato and check that PBR rendering is
+off. Switch it back on without changing the other controls, restart and
+check that the switch stays on. Other named presets enable PBR. Upgrading
+an older profile disables it once if the settings match Potato exactly.
+
+With `AURORA_DEMO_PBR_METAL=1`, toggle PBR rendering while looking at the
+same materials. Check that the metallic response disappears immediately.
+On the grid, check painted terrain, a cutout and a transparent attachment.
+Colour, UVs and coverage should survive either change. The viewer still
+needs the material description and its base texture. Normal, metallic-
+roughness and emissive textures should no longer be requested for that
+use. They may already be cached or needed by a different face.
+
+With adaptive loading on, a modest device or a 512 px texture limit
+also enables adaptive geometry. A higher texture limit on other devices
+only triggers it under foreground memory pressure. Disabled adaptive
+loading and full-resolution photos use ordinary geometry settings.
+
+- Use `AURORA_DEMO_GEOMETRY=520,50` for repeated arena growth. Repeat
+  with the same demo cache for a region whose previous needs are known.
+  Compare geometry_mb and geometry_used_mb in the memory summary. Only
+  preallocation is capped (404 MiB, none under pressure). Real geometry
+  can still grow the arena. The mesh cache reports unused, reused and
+  released space in KiB. Released ranges are available for the next
+  mesh, even while the GPU buffers remain allocated. A streamed level
+  with a refused allocation returns its ranges for reuse and can retry.
+  Check `retry_queue` and the cumulative number of refused placements.
+  At pressure 2, once a stream reaches its modest preallocation limit,
+  retryable uploads aim for at least 1/32 extra capacity within the device
+  limit. Six seconds after a refusal the next growth may use the exact
+  size. Geometry that cannot be resubmitted keeps that option throughout.
+  Test on Vulkan in a separate process with `AURORA_GPU_OOM=81` and
+  `cargo test --workspace pressured_arena_defers_tiny_copies_and_rearms_after_recovery -- --ignored`.
+- Start twice with an empty cache on the same route. Turn back and forth
+  across a detail boundary, then focus a distant outfit. On modest cards
+  the pressure policy waits three stable seconds to relax. Focus still
+  requests high detail immediately. In `mesh builds`, compare `first` and
+  `repeated` for the same asset, level and variant. The latter includes
+  `repeated_after_refusal`. Check `cancelled_before_build` for withdrawn
+  work and `repeated_hits` in `mesh cache` for reuses of small rebuilt levels.
+  `AURORA_MESH_REUSE=0` restores the previous retention policy. Under
+  pressure, a burst releases unused ordinary ranges first, then compact
+  mesh levels (up to 32 KiB). Levels that were generated, reused or built
+  more than once get the longest grace period if at most 512 KiB each.
+  They share the original 8 or 32 MiB idle budget. `mesh_hits` counts
+  rebindings from the idle mesh cache, including same-frame rebindings.
+  `protected_hits` counts its preferred subset and overlaps `repeated_hits`.
+  `protected_kb` is the current footprint of these preferred levels.
+  Compare the change in `repeated` across the same movements, along with
+  `refused`, `retry_queue` and frame time. More hits alone do not measure
+  the CPU time saved. The test `a_zoom_burst_makes_room_for_small_rebuilt_levels_inside_the_existing_budget`
+  runs the same sequence under both policies.
+  A cold disk cache alone says nothing about repeated geometry work.
+  A buffer growth needs both old and new storage during the copy. A
+  failed growth alone does not measure total GPU memory usage.
+- Combine `AURORA_DEMO_STREAM=160,160,j2k=<folder>,size=4` with
+  `AURORA_DEMO_CROWD=20,1,132000`. Follow texture and mesh decodes in
+  the asset summary. The crowd shares geometry. Run the jobs test with
+  a blocked shared worker and the mesh admission tests for saturation.
+  Repeat a crowded arrival online with a fixed camera, cache state,
+  scenery priority and logo mode. Compare first pixels, the longest
+  wait and full avatars every ten seconds. The `avatar waiting` counts
+  overlap. One outfit may still lack geometry and a visible base map.
+  Secondary maps and a finer level of an already drawn worn mesh must
+  not hold the logo. Check that the body and visible outfit are intact.
+- Use `AURORA_DEMO_ANIMESH=1`, `AURORA_DEMO_CROWD=40,1,160000`,
+  `AURORA_DEMO_CROWD_SKIN=mix` and `AURORA_DEMO_CAM=0,0,3.8`.
+  At a fixed camera, vary the full-avatar setting from eight to 54 and
+  back, in automatic and always modes. The count includes the local
+  avatar. Only ready avatars can replace impostors. Check `full` and
+  `full_in_view` in the avatar summary. A heavy outfit must not cut
+  the number allowed. Keep the ordinary distance order with adaptive
+  loading off. Under pressure, prioritise a camera target over people
+  behind the camera within the same count.
+- With adaptive geometry active, Alt-focus a distant avatar, hold the
+  view for two profile samples and switch to another. Check rigid and
+  rigged attachments. The target should show `focus_full=true`, with
+  `focus_high_bound` reaching `focus_high_requested` as meshes arrive.
+  Check mesh refusals if they differ. Clear focus and check ordinary
+  detail returns. Loading, visibility and complexity rules still apply.
+- With 60 dancers, eight full avatars and an impostor in front of a
+  wall, Alt-click the dancer's shirt. The camera must focus on the
+  wearer. Repeat on the empty space beside the shirt inside the same
+  card. Only the background should be hit. Check the same scene with
+  the ordinary left button to verify the interaction path is unchanged.
+
+On a constrained device, test the foreground recovery separately from
+the arrival timer. Enable adaptive loading and scenery priority, and keep
+the window in front. Try `AURORA_DEMO_TEXTURES=3000` with
+`AURORA_GPU_OOM=4,20,3` to refuse large allocations for twenty seconds.
+Use `AURORA_VRAM_BUDGET_MB` to lower the reported budget if needed.
+Compare with adaptive loading disabled in another disposable profile.
+Look for these signals with `AURORA_PROFILE=1` and viewer logging at info.
+
+- `texture recovery:` reports Guard near the budget and Reclaim on a
+  failed page or severe shortage. New pages start small (at least one
+  layer). Once half the page bindings are in use, common sizes can grow
+  within the remaining memory budget. The foreground window must keep drawing.
+- A nonzero `reserve_mb` leaves room in the budget for the first visible
+  scenery textures. It goes away when those requests clear. Shared maps
+  keep their scenery rank. Inspect HUDs and our own bakes as well.
+- Compare `upload_wait` in the asset summaries with the first-pixel
+  counts. Check that transfers resume without a window switch, and that
+  finer levels return in steps once the budget has room. The saved
+  maximum resolution must not change.
+- In logo or hidden mode, a group that becomes ready together starts up
+  to six first poses per frame, or two in Reclaim. Progressive display
+  keeps its own timing. Try a busy arrival with and without a warm cache.
+
+Under Avatars, try all three choices for other avatars while loading.
+Run `AURORA_DEMO_REZ_EFFECT=1` with `AURORA_DEMO_POS=129,134`,
+`AURORA_DEMO_CLOUD=1`, the rez effect enabled and `AURORA_FPS_LIMIT=60`.
+Compare frames 1150 and 1510. The arriving resident should first show
+the usual effect, one alpha-masked Aurora logo or nothing (including no name tag),
+then appear fully posed. Our own appearance and the table's rez effect
+should be unchanged. Check again with clouds and the rez effect off.
+Switch modes while waiting, then check that a subsequent outfit change
+does not hide an already visible resident.
 
 At user scales below 100%, the upscale applies the Sharpness setting once
 through CAS's scaling filter; the reduced post pass does not sharpen first.
@@ -7080,14 +7229,22 @@ both open states and the selection count. Capture at frame 620.
   drawing and the log holds no `wgpu error` line. Without the variable, a
   buffer the driver could not make used to be installed anyway, invalid,
   and every write into it was an error, every frame.
-  A texture whose page is refused keeps what it showed (grey while
-  loading), the log says once `textures: video memory full, uploads wait
-  until it can take them`, and it is sent again when the pages are tried
-  again: with `AURORA_GPU_OOM=1,20,3` and `AURORA_DEMO_TEXTURES=3000`,
-  the cubes still loading at 3 s stay grey until the pages are tried
-  again after the 20 s, then fill in, with `textures: video memory took
-  the uploads that waited for it`. Before, they stayed grey for the rest
-  of the session. (The demo's stress textures hold no data to decode
+  With `AURORA_GPU_OOM=1,20,3`, `AURORA_DEMO_TEXTURES=3000` and
+  `AURORA_PROFILE=1`, watch the cubes still loading at 3 s. During the
+  20 s shortage, a cube waiting for a page keeps its last uploaded level.
+  Only cubes with no uploaded level show the grey placeholder. Both
+  should gain detail when allocations resume. Check which path handled
+  the shortage.
+  - If the page worker fails, look for `texture page … not made`. The
+    upload stays queued with its pixels. Check that `upload_wait` falls
+    in subsequent 10 s `asset summary` reports as the cubes fill in.
+  - If the renderer refuses an upload for lack of memory or bindings,
+    the streamer logs `textures: uploads wait for video memory or page
+    bindings` once and retries. When the last waiting upload succeeds it
+    logs `textures: all uploads waiting for pages succeeded`. Neither
+    streamer message is required for the page worker path.
+
+  (The demo's stress textures hold no data to decode
   again: their texels come again, as a download would bring them. Its
   own procedural textures, the plaza's, refused while full show the
   placeholder and are made again after a wait of their own, 2 s doubling
@@ -9569,8 +9726,7 @@ Viewer's upload window.
   instead of closing (issue #269). Capture with `AURORA_FPS_LIMIT=60` at
   `560,760,1000`.
 - **`AURORA_DEMO_SNAP=1|group|size|free|detach`**: drags the real Conversations
-  window by its title bar to next to People (both must be
-  open: first-launch layout, or `AURORA_DEMO_UI`). Frame
+  window by its title bar to next to People. The scenario opens both. Frame
   700: press on the title bar with Alt held; until frame 900 the window is held 6 px
   from the right edge of People and 5 px below the line of its top: the
   violet guide (the two edges that are going to touch, the line of the tops,
@@ -13980,6 +14136,10 @@ stays a cloud or the rez effect's grid, past the 60 s limit, until given up
 after three requests. The log says it in lines opening with `avatars without what they wear`. "Reload
 avatar" on someone else makes the same request for at least 20 s.
 
+With the logo or hidden mode, point the camera at a waiting avatar.
+The same 10 s and 25 s thresholds apply regardless of the camera or
+display mode. The wait starts after the loading screen clears.
+
 **`AURORA_DEMO_WORN_COMPLETE=1`**: Violet Wolf's list names its two objects
 and three that come 3 s after they are asked for. Expected in the log, after
 10 s: `1 within the draw distance, 3 objects missing, everything asked of 1
@@ -13988,6 +14148,14 @@ still missing, looked at in <x> ms at most` (the longest of the looks made
 once a second while it lasted). With a number (`=40000`), as many prims are
 added high above: what the looks take in a region of that many, with
 `AURORA_DEMO_CROWD` for the avatars.
+
+Use `AURORA_DEMO_WORN_COMPLETE=arrival`, `AURORA_DEMO_CLOUD=1` and
+`AURORA_DEMO_SOCIAL_MENU=menu` together. The last option keeps Violet Wolf
+off the demo's block list. The three missing objects are announced before
+the first render. Compare the logo and progressive modes at 60 FPS.
+Expect a request after about 10 s of observation in either mode. In both
+runs the region supplies the objects 3 s after the request and all five
+worn prims should appear.
 
 **`AURORA_DEMO_WORN_TRACE=1`** (with `AURORA_WORN_TRACE=1`): Violet Wolf's
 list names its two objects and four missing ones. Expected in the log after
@@ -15941,7 +16109,7 @@ What the inventory must show with these scenarios:
 | `AURORA_ALT_SECONDS=<n>` | How long each half of the alternations of `AURORA_PIPELINE_FOLD`, `AURORA_PIPELINE_FOLD_MORE`, `AURORA_SHADER_PRUNE`, `AURORA_RT_SUN_MORE_PASS` and `AURORA_RT_GLASS` lasts (five seconds by default), to leave the seconds that follow a change out of a measure |
 | `AURORA_SHADER_RELOAD=1` or `watch` | The scene and water shaders read from the source checkout from the start; `watch`: reloaded each time one is saved (Dev Toolbox T2 reloads them on demand); development builds only |
 | `AURORA_DEMO_SHADER_RELOAD=<frame>` | The demo presses T2 (shader reload) at that frame |
-| `AURORA_MESH_ORDER=asset` | Mesh faces keep the triangle order of the asset instead of the Legacy Viewer's vertex cache order |
+| `AURORA_MESH_ORDER=adaptive\|baseline\|asset` | Choose P22 adaptively, use Meshoptimizer alone, or keep the asset order |
 | `AURORA_TANGENT_CACHE=off\|memory\|disk` | Compare mesh tangent generation with memory or disk reuse separately |
 | `AURORA_LOD_HIGH_BANDS=<n>` | How many lighter versions of a dense high level are drawn, the finest first, 0 to 3 (3 by default): 0 draws the high levels as uploaded; with `AURORA_LOD_OBJECT_BANDS=2`, 1 is the single version of before, for an A/B measurement |
 | `AURORA_LOD_OBJECT_BANDS=<n>` | How many lighter versions of a dense high level objects have, each for half the size of the one before, 1 to 3 (3 by default, under about 1,500 pixels): 2 is the layout of before (under about 750 pixels), for an A/B measurement |
@@ -18273,6 +18441,54 @@ What the inventory must show with these scenarios:
   to read a test on the grid afterwards. The lines grow the bar upwards:
   the controls under them do not move. With vertical sync the frame rate
   is capped: compare the time of the graphics card and the triangles.
+- **`AURORA_VERTEX_BATCHES=0|p18|four|1`** selects scalar preparation,
+  P18, P26 limited to groups of four or automatic P26 (default). Restart
+  after changing it. Keep the same tangent generator and cache settings.
+  With `AURORA_PROFILE=1`, compare `mesh vertices` for the same frames
+  of `AURORA_DEMO_LOD_REPAIR=field`. The `wide` count is the subset of
+  `batched` processed in groups of eight. It requires AVX2 on x86-64,
+  at least 32 vertices and a complete face without a bind transform.
+  `four` tests the SSE2 vertex path on x86-64 without changing the
+  tangent generator's CPU detection. Expect `mode=p26-sse2` and zero
+  wide vertices. Check that
+  total vertices (`batched` plus `scalar`) and geometry agree. The summed
+  worker time includes allocation and transformation and can overlap
+  across threads. Run `cargo test --workspace --locked scene::jobs`
+  for snorm8, UV, bounds and bind transform checks.
+- **`AURORA_ISOLATE_LARGE_MESHES=0`** disables the extra worker for
+  expensive mesh levels on machines with up to four shared workers.
+  Leave unset for normal operation. With profiling, enable the
+  `aurora_viewer::scene::jobs` and `aurora_viewer::scene::tangents` info
+  logs. `large mesh` samples show queue wait separately from work.
+  `slow mesh tangents` samples show faces taking at least 500 ms, the
+  attempt result, time in the fast path and time in the reference path
+  including welding. Compare on the same cold cache. Run
+  `cargo test --workspace --locked large_mesh_` to check the queue
+  limit and that a blocked level leaves the shared worker available.
+- **`AURORA_MESH_ORDER=adaptive|baseline`** compares the default Windows
+  x64 selector with the original Meshoptimizer call. The `p22` counter
+  tracks the selected implementation including its P23 to P26 updates.
+  Use the earlier binary to compare the entire P20 and P22 build with
+  P26. The decoder and tangent improvements apply to both order modes.
+  Leave vertex preparation unchanged to isolate the cost of ordering.
+  Each `mesh order` sample counts faces and triangles by implementation.
+  Its elapsed worker time includes the choice. Ordered cache replays
+  bypass it. Compare the same camera and cold caches on both runs.
+  Use meshes with adjacent and scattered triangles to exercise both
+  decisions. Compare transparency in `AURORA_DEMO_HAIR_CARDS=160,layered,outer`.
+  Run `cargo test --workspace --locked mesh::` for exact index comparisons.
+- **`AURORA_TANGENT_PROTOTYPE=0|1`** selects the reference generator
+  or P16 (default). Restart after changing it. Both use the same packed
+  vertex format and separate cache keys. P16 detects AVX2 at run time
+  and works without it. Unsupported faces use the reference calculation.
+  Run `cargo test --workspace --locked scene::tangent` for packed vertex,
+  split order, source index, mirrored UV, fallback and replay checks.
+  Compare the two modes at the same camera in `AURORA_DEMO_BUMP=sphere`
+  and `AURORA_DEMO_LOD_REPAIR=field` with `AURORA_TANGENT_CACHE=off`.
+  With `AURORA_PROFILE=1`, each `tangent generation` line counts faces
+  processed by each generator, input corners and summed worker time in
+  milliseconds for that interval. Cache hits bypass these counters. The
+  worker time can overlap across threads. Compare like numbers of corners.
 - **`AURORA_TANGENT_CACHE`** controls reuse of packed MikkTSpace tangents.
   The default shares faces from 128 triangles in memory and uses the
   sealed mesh cache from 4,096 triangles when a disk cache is available.
@@ -19852,7 +20068,7 @@ Three more lines are written without the variable, to read next to
 
 ### Every 10 seconds
 
-With `AURORA_PROFILE=1`, six more lines every 10 s, in demo mode too, to
+With `AURORA_PROFILE=1`, additional lines every 10 s, in demo mode too, to
 rank what a long session costs by area. Counts are those of the 10 s,
 durations in ms; a duration's `n= p50= p95= max=` is read from buckets a
 quarter of a power of two wide: the percentiles are within 19 % (never above
@@ -19894,6 +20110,21 @@ tens of thousands of objects), the threads listed by a thread of their own.
   `meshes_fetching_max`; `jobs` the background jobs queued or running,
   `geom_pending_max`; `gpu_upload` the MB per second of textures and of
   geometry written to the GPU.
+- `object flow` counts newly inserted objects (`added`) and among them
+  non-avatar roots (`new_roots`), excluding repeated updates and changes
+  of local ID. Compare with `msg summary` for traffic and cache requests.
+  The remaining fields describe the last sample. `known` counts objects
+  in the store and `worn` counts attachments excluding HUDs. `missing_roots`
+  counts listed attachment roots still missing within draw distance, or
+  `-` before an outfit survey. The simulator does not announce a total
+  number of expected scenery objects. `sync_wait` counts deferred syncs,
+  `geometry_wait` includes objects parked on geometry and those showing
+  fallback levels, `prepared` counts objects with draw records, and
+  `visible` comes from the last cull. These categories overlap.
+  `camera activity` marks seconds in which the eye, aim, focus distance
+  or field of view changed. It records no coordinates. Compare these
+  times with new roots, geometry and visibility to separate incoming
+  objects from a change of view.
 - `avatar summary`: in the last frame, the avatars of the scene (`total`,
   `max` over the 10 s), drawn in full (`full`, `full_in_view`), as impostors
   (`impostors`, `impostors_in_view`, `pictures/s` taken), as silhouettes

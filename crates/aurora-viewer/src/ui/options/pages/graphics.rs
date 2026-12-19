@@ -857,6 +857,11 @@ fn quality(cx: &mut Cx) {
         );
     });
     cx.group(tr!("ui-options-distance-and-detail"), |cx| {
+        cx.wide().keywords("PBR glTF material textures terrain").toggle(
+            tr!("ui-options-pbr-rendering"),
+            tr!("ui-options-pbr-rendering-hint"),
+            &field!(pbr_enabled),
+        );
         cx.slider(
             tr!("common-draw-distance"),
             tr!("ui-options-objects-beyond-this-distance-are-not-drawn-96-m"),
@@ -1047,6 +1052,21 @@ fn quality(cx: &mut Cx) {
             &field!(max_texture_resolution),
             &choices,
         );
+        cx.combo(
+            tr!("ui-options-adaptive-texture-loading"),
+            tr!("ui-options-adaptive-texture-loading-hint"),
+            &field!(adaptive_texture_loading),
+            &[
+                (0, tr!("ui-options-adaptive-texture-loading-auto")),
+                (1, tr!("common-always")),
+                (2, tr!("common-disabled")),
+            ],
+        );
+        cx.toggle(
+            tr!("ui-options-world-texture-priority"),
+            tr!("ui-options-world-texture-priority-hint"),
+            &field!(prioritize_world_textures),
+        );
     });
     // Aurora's own (scene/meshes.rs): the Second Life viewer, Firestorm and
     // Alchemy draw every level of a mesh as uploaded. Marked experimental
@@ -1150,6 +1170,16 @@ fn quality(cx: &mut Cx) {
             &field!(complexity_notice_seconds),
             0..=60,
             " s",
+        );
+        cx.combo(
+            tr!("ui-options-avatar-loading-mode"),
+            tr!("ui-options-avatar-loading-display-hint"),
+            &field!(avatar_loading_mode),
+            &[
+                (0, tr!("ui-options-avatar-loading-progressive")),
+                (1, tr!("ui-options-avatar-loading-logo")),
+                (2, tr!("ui-options-avatar-loading-hide")),
+            ],
         );
         cx.stepped(
             tr!("ui-options-loading-avatars"),
