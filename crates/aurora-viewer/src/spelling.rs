@@ -267,6 +267,55 @@ pub fn suggestions(word: &str) -> Option<Vec<String>> {
     None
 }
 
+/// The first [`MAX_SUGGESTIONS`] suggestions for `word`, for the text
+/// menu's five entries (LLSpellChecker::getSuggestions,
+/// indra/llui/llspellcheck.cpp, and menu_text_editor.xml).
+///
+/// Visible difference from Firestorm and the Second Life viewer: Hunspell,
+/// like spellbook, ranks a capitalised word's own edits before those of its
+/// lowercase form, so "Teh" gets "Eh", "Th", "Te", "Tet", "Ted" and never
+/// "The" (ninth), while "teh" gets "the" first. Here the lowercase form's
+/// suggestions, capitalised, come first. A capitalised form the dictionary
+/// rejects ("IPhone" for "Iphon") keeps the dictionary's case ("iPhone"),
+/// as spellbook's own capitalised suggestions do.
+///
+/// `dict.suggest(word)` repeats the lowercase pass inside: a capitalised
+/// misspelling costs two passes, on the spelling thread.
+fn suggest(dict: &spellbook::Dictionary, word: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    let mut push = |s: String| {
+        if !found.contains(&s) {
+            found.push(s);
+        }
+    };
+    let mut chars = word.chars();
+    let initial_cap = chars.next().is_some_and(char::is_uppercase) && chars.all(|c| !c.is_uppercase());
+    if initial_cap {
+        let mut lowered = Vec::new();
+        dict.suggest(&word.to_lowercase(), &mut lowered);
+        for s in lowered {
+            let cap = capitalise(&s);
+            if s.contains(' ') || dict.check(&cap) {
+                push(cap);
+            } else if dict.check(&s) {
+                push(s);
+            }
+        }
+    }
+    let mut own = Vec::new();
+    dict.suggest(word, &mut own);
+    own.into_iter().for_each(&mut push);
+    found.truncate(MAX_SUGGESTIONS);
+    found
+}
+
+fn capitalise(word: &str) -> String {
+    let mut chars = word.chars();
+    chars
+        .next()
+        .map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
+}
+
 /// LLSpellChecker::addToCustomDictionary: the word is right from now on,
 /// in user_custom.dic.
 pub fn add_to_dictionary(word: &str) {
@@ -376,9 +425,7 @@ fn worker(rx: mpsc::Receiver<Job>) {
                     STATE.lock().asked.remove(&word);
                     continue;
                 };
-                let mut found = Vec::new();
-                dict.read().suggest(&word, &mut found);
-                found.truncate(MAX_SUGGESTIONS);
+                let found = suggest(&dict.read(), &word);
                 let mut st = STATE.lock();
                 if st.generation == generation {
                     st.suggestions.insert(word, found);

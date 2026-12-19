@@ -195,6 +195,23 @@ fn the_default_dictionaries_check_and_suggest() {
     let mut found = Vec::new();
     dict.suggest("wrold", &mut found);
     assert!(found.iter().any(|s| s == "world"), "{found:?}");
+    // a capitalised word gets its lowercase form's suggestions, capitalised
+    let found = suggest(&dict, "Teh");
+    assert_eq!(found.first().map(String::as_str), Some("The"), "{found:?}");
+    assert!(found.len() <= MAX_SUGGESTIONS);
+    let found = suggest(&dict, "Helo");
+    assert!(found.iter().any(|s| s == "Hello"), "{found:?}");
+    assert_eq!(suggest(&dict, "teh").first().map(String::as_str), Some("the"));
+    // every suggestion is a word the dictionary takes, once: "iPhone" keeps
+    // its case, never "IPhone"
+    for word in ["Teh", "Helo", "Iphon", "Ebya"] {
+        let found = suggest(&dict, word);
+        for s in found.iter().filter(|s| !s.contains(' ')) {
+            assert!(dict.check(s), "{word}: {s} in {found:?}");
+        }
+        let unique: std::collections::HashSet<_> = found.iter().collect();
+        assert_eq!(unique.len(), found.len(), "{word}: {found:?}");
+    }
 }
 
 #[test]
