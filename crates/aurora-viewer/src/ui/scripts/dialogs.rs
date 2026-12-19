@@ -18,7 +18,7 @@ use super::{
 };
 use crate::{
     theme::Palette,
-    ui::widgets::{Floater, flat_button, icon_button, pill_tab, section_header},
+    ui::widgets::{Floater, flat_button, icon_button, section_header, wrapping_tabs},
 };
 use egui::{Id, RichText, Vec2};
 
@@ -458,14 +458,12 @@ impl Preferences {
             Self::SIZE,
         )
         .show(ctx, p, &mut open, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                for page in PrefsPage::ALL {
-                    if pill_tab(ui, p, page.icon(), page.title(), None, false, self.page == page, true).clicked() {
-                        self.page = page;
-                    }
-                }
-            });
+            // the flat tab strip of the Preferences window (`options::page_area`)
+            let labels: Vec<(&str, bool)> = PrefsPage::ALL.iter().map(|page| (page.title(), true)).collect();
+            let mut selected = self.page as usize;
+            if wrapping_tabs(ui, p, &mut selected, &labels) {
+                self.page = PrefsPage::ALL[selected];
+            }
             ui.add_space(8.0);
             let scroll_id = self.page.scroll_id();
             crate::ui::scroll_area::ScrollArea::vertical()
