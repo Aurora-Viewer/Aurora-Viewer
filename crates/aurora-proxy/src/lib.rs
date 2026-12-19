@@ -113,8 +113,8 @@ pub struct ProxySettings {
     /// name rule: a chain to one must be valid for the exact host asked for.
     /// A certificate is refused when it has a basicConstraints extension
     /// without CA:TRUE or a keyUsage extension without keyCertSign (the checks
-    /// of the Second Life viewer and Firestorm, with keyUsage on every anchor), when it has expired
-    /// or is not valid yet at start, and a chain longer than the anchor's
+    /// of the Second Life viewer and Firestorm, with keyUsage on every anchor), an authority is
+    /// trusted only while its dates contain the time of the connection, and a chain longer than the anchor's
     /// pathLenConstraint allows is refused (N intermediates at most, so 0
     /// means the anchor signs the server's certificate itself). Text outside
     /// the CERTIFICATE blocks (comment lines) is ignored. Read once at startup (aurora-net's
