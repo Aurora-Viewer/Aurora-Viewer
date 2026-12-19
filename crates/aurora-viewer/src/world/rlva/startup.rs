@@ -59,6 +59,16 @@ pub struct Startup {
 /// onIdleStartup's period for the @version answers during the login.
 const VERSION_PERIOD: Duration = Duration::from_secs(2);
 
+impl Startup {
+    pub(super) fn issuers(&self) -> impl Iterator<Item = super::Uuid> + '_ {
+        self.retained.iter().map(|chat| chat.source_id)
+    }
+
+    pub(super) fn forget(&mut self, source: super::Uuid) {
+        self.retained.retain(|chat| chat.source_id != source);
+    }
+}
+
 impl Rlva {
     /// The application settings, every frame. RlvSettings::initClass reads
     /// RestrainedLoveNoSetEnv, RestrainedLoveCanOOC,

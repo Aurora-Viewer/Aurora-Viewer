@@ -648,7 +648,7 @@ fn rlva_equal_count_replacement_preserves_receipt_order() {
     let mut r = enabled();
     say(&mut r, A, "@fly=n,getcam_avdist=41,getstatus=42,fly=y,jump=n");
     let (actor, query) = r.pending.pop().unwrap();
-    assert_eq!(r.inline_at_receipt(actor, &query).as_deref(), Some("/fly"));
+    assert_eq!(r.viewer_reply_at_receipt(actor, &query, 5.0, 0.8).as_deref(), Some("/fly"));
     assert!(r.has("jump") && !r.has("fly"));
     say(&mut r, A, "@clear");
     for _ in 0..1000 {

@@ -51,7 +51,7 @@ impl crate::world::World {
             return ViewerStep::Handled;
         }
         if let Param::Reply(channel) = c.param {
-            let reply = if let Some(text) = self.rlva.inline_at_receipt(actor, c) {
+            let reply = if let Some(text) = self.rlva.viewer_reply_at_receipt(actor, c, facts.distance, facts.fov) {
                 Some(text)
             } else if c.behaviour.starts_with("getdebug_") {
                 let text = match c.behaviour.as_str() {
@@ -84,7 +84,7 @@ impl crate::world::World {
                     String::new()
                 })
             } else {
-                self.rlva.camera_reply(c, facts.distance, facts.fov)
+                None
             };
             if let Some(text) = reply {
                 self.rlva.reply(channel, &c.behaviour, text);
