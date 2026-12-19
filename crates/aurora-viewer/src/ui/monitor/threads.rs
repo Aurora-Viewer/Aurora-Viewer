@@ -146,7 +146,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &Snapshot) {
             });
             return;
         };
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("monitor-threads")
             .auto_shrink([false, false])
             .show(ui, |ui| {

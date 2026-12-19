@@ -882,7 +882,7 @@ impl ProfileUi {
                 }
                 if std::mem::take(&mut w.raise) {
                     let win_id = aurora::window_id(w.id);
-                    widgets::expand_floater(ctx, &win_id);
+                    widgets::bring_floater_front(ctx, &win_id);
                 }
                 world.social.avatar_names.want(&w.id);
                 let mut env = aurora::Env {
@@ -918,7 +918,7 @@ impl ProfileUi {
             }
             let win_id = format!("profile-{}", w.id);
             if std::mem::take(&mut w.raise) {
-                widgets::expand_floater(ctx, &win_id);
+                widgets::bring_floater_front(ctx, &win_id);
             }
             let name = world.social.name_in(w.scope, &w.id);
             world.social.avatar_names.want(&w.id);

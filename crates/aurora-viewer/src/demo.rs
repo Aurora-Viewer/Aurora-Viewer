@@ -7508,7 +7508,7 @@ pub fn events() -> Vec<NetEvent> {
         for o in neon_room::objects(id) {
             add(o);
         }
-        id += neon_room::COUNT;
+        id += neon_room::count();
     }
     if lod_fade::enabled() {
         for o in lod_fade::objects(id) {
@@ -10585,6 +10585,7 @@ pub fn local_texture_mips(id: &Uuid) -> bool {
         || *id == TEX_FOLIAGE
         || *id == hud::TEX_MASK_PANEL
         || plants::is_texture(id)
+        || neon_room::is_normal_map(id)
 }
 
 #[cfg(test)]
@@ -11290,6 +11291,9 @@ pub fn local_texture(id: &Uuid) -> Option<(Vec<u8>, u32, u32)> {
     if let Some(glass) = soft_blend::texture(id) {
         return Some(glass);
     }
+    if let Some(grain) = neon_room::texture(id) {
+        return Some(grain);
+    }
     if let Some(lace) = veils::texture(id) {
         return Some(lace);
     }
@@ -11533,6 +11537,7 @@ pub fn pbr_materials() -> Vec<(Uuid, aurora_assets::PbrMaterial)> {
         list.push((legacy_bump::PBR_MATERIAL, legacy_bump::pbr_material()));
     }
     list.extend(neon_room::materials());
+    list.extend(neon_room::glitter_materials());
     list.extend(deck::materials());
     list.extend(dome::materials());
     list.extend(water::materials());
