@@ -10538,8 +10538,9 @@ Viewer's upload window.
     the viewer is closed (the viewer rewrites the whole file when it saves),
     and its certificates must be valid CA certificates: a basicConstraints
     extension must say CA:TRUE and a keyUsage one allow keyCertSign (or
-    neither extension at all), the dates must contain the start time, and a
-    chain longer than the authority's pathLenConstraint allows is refused.
+    neither extension at all), an authority is trusted only while its dates
+    contain the time of the connection, and a chain longer than the
+    authority's pathLenConstraint allows is refused.
   - `alerts` on `confirmations`: reveals its last two groups, the one list
     of every "don't ask / don't show again" answer: the questions of other
     pages (their own rows, still counted on their page) and the warnings

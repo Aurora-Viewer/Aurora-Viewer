@@ -61,7 +61,12 @@
 //!   outside its validity; indra/newview/llsechandler_basic.cpp): one with a
 //!   basicConstraints extension without CA:TRUE, or a keyUsage extension
 //!   without keyCertSign, is refused (one with neither, a v1 certificate, is
-//!   taken), and so is one that has expired or is not valid yet. Aurora is
+//!   taken; one whose extension cannot be read is refused), and so is one
+//!   that has expired or is not valid yet. The dates are checked at each
+//!   connection, since webpki never reads a trust anchor's: an authority
+//!   that expires during a session stops being trusted then, one that
+//!   becomes valid starts then, and the Preferences, which check them when
+//!   they show the list, agree with the verifier at any moment. Aurora is
 //!   stricter in two ways: it checks keyUsage on every extra anchor, where the
 //!   Second Life viewer and Firestorm check it only for an anchor the server
 //!   sends in its chain,
@@ -197,22 +202,31 @@ fn extra_for_verifier(slot: &OnceLock<ExtraStore>) -> ExtraStore {
     slot.get_or_init(ExtraStore::default).clone()
 }
 
-/// The extra trust anchors a verifier holds: the store webpki takes, and the
-/// pathLenConstraint of the anchors that have one, which webpki does not read
-/// for an anchor.
+/// The extra trust anchors a verifier holds: the store webpki takes, and what
+/// webpki does not read for an anchor: the pathLenConstraint of the anchors
+/// that have one, and the dates of every one.
 #[derive(Debug, Clone)]
 pub(crate) struct ExtraStore {
     roots: RootCertStore,
     /// By what identifies a trust anchor to webpki: its subject and its
     /// subjectPublicKeyInfo.
-    path_len: HashMap<(Vec<u8>, Vec<u8>), u32>,
+    path_len: HashMap<AnchorKey, u32>,
+    /// The dates of each anchor, in the order of `roots.roots`: checked when
+    /// a chain is verified, so that an authority that expires during a
+    /// session stops being trusted then, and one that becomes valid starts
+    /// then, as the Preferences show it at that moment.
+    validity: Vec<Validity>,
 }
+
+/// A trust anchor's subject and subjectPublicKeyInfo.
+type AnchorKey = (Vec<u8>, Vec<u8>);
 
 impl Default for ExtraStore {
     fn default() -> Self {
         ExtraStore {
             roots: RootCertStore::empty(),
             path_len: HashMap::new(),
+            validity: Vec::new(),
         }
     }
 }
@@ -226,15 +240,96 @@ impl ExtraStore {
     fn len(&self) -> usize {
         self.roots.len()
     }
+
+    /// Whether `anchor`, one of `roots.roots` as webpki hands it to the path
+    /// callback, may be trusted at `now`, or the error of a chain to it.
+    /// Each certificate is judged by its own dates, not by those of another
+    /// certificate of the same subject and key: an anchor carries its own
+    /// nameConstraints, so a copy outside its dates must not lend its looser
+    /// constraints to the dates of a stricter copy. webpki tries every anchor
+    /// and goes on past a refusal here, so two true copies of an authority
+    /// (one renewed with the same key, the old certificate left in the value)
+    /// still serve while either is within its dates, as the Preferences list
+    /// that one as in use. An anchor this store does not hold is not trusted.
+    fn usable_at(&self, anchor: &TrustAnchor<'_>, now: UnixTime) -> Result<(), webpki::Error> {
+        let Some(validity) = self
+            .roots
+            .roots
+            .iter()
+            .position(|a| std::ptr::eq(a, anchor))
+            .and_then(|at| self.validity.get(at))
+        else {
+            return Err(webpki::Error::UnknownIssuer);
+        };
+        let unix = |at: i64| UnixTime::since_unix_epoch(std::time::Duration::from_secs(u64::try_from(at).unwrap_or(0)));
+        match validity.outside(now) {
+            None => Ok(()),
+            Some(_) if unix_secs(now) < validity.not_before => Err(webpki::Error::CertNotValidYet {
+                time: now,
+                not_before: unix(validity.not_before),
+            }),
+            Some(_) => Err(webpki::Error::CertExpired {
+                time: now,
+                not_after: unix(validity.not_after),
+            }),
+        }
+    }
 }
 
-fn anchor_key(anchor: &TrustAnchor<'_>) -> (Vec<u8>, Vec<u8>) {
+fn anchor_key(anchor: &TrustAnchor<'_>) -> AnchorKey {
     (anchor.subject.as_ref().to_vec(), anchor.subject_public_key_info.as_ref().to_vec())
 }
 
-/// A webpki refusal as the error of a handshake: the limit this module sets
-/// on a path (the one error webpki's own search cannot raise for an anchor)
-/// by its own error, the usual ones as rustls names them, anything else by
+/// A certificate's notBefore and notAfter, in seconds since 1970 (negative
+/// before it), both included as RFC 5280 reads them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Validity {
+    not_before: i64,
+    not_after: i64,
+}
+
+impl Validity {
+    fn of(cert: &X509Certificate<'_>) -> Validity {
+        let validity = cert.validity();
+        Validity {
+            not_before: validity.not_before.timestamp(),
+            not_after: validity.not_after.timestamp(),
+        }
+    }
+
+    /// Why the certificate cannot be used at `now`.
+    fn outside(&self, now: UnixTime) -> Option<&'static str> {
+        let now = unix_secs(now);
+        if now < self.not_before {
+            Some("is not valid yet")
+        } else if now > self.not_after {
+            Some("has expired")
+        } else {
+            None
+        }
+    }
+
+    /// The first second after `now` at which `outside` answers otherwise.
+    fn next_change(&self, now: UnixTime) -> Option<i64> {
+        let now = unix_secs(now);
+        if now < self.not_before {
+            Some(self.not_before)
+        } else if now <= self.not_after {
+            self.not_after.checked_add(1)
+        } else {
+            None
+        }
+    }
+}
+
+fn unix_secs(now: UnixTime) -> i64 {
+    i64::try_from(now.as_secs()).unwrap_or(i64::MAX)
+}
+
+/// A webpki refusal as the error of a handshake: the path length limit this
+/// module sets (an error webpki's own search cannot raise for an anchor) by
+/// its own error, the usual ones as rustls names them (an anchor outside its
+/// dates among them, `ExtraStore::usable_at`), anything else by
 /// webpki's own words, so that the log says the real reason. A chain is never
 /// accepted by this conversion.
 fn webpki_error(e: webpki::Error) -> Error {
@@ -330,6 +425,7 @@ pub struct ExtraAnchor {
     anchor: TrustAnchor<'static>,
     /// The certificate's pathLenConstraint, if it has one.
     path_len: Option<u32>,
+    validity: Validity,
 }
 
 impl std::fmt::Debug for ExtraAnchor {
@@ -355,13 +451,18 @@ pub struct Refusal {
 /// What a value of `proxy.extra_ca_pem` holds.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ExtraAnchors {
-    /// The usable anchors, each certificate once.
+    /// The anchors usable at the time the value was described, each
+    /// certificate once.
     pub anchors: Vec<ExtraAnchor>,
     /// What was ignored, for the log: at most `EXTRA_MAX_REASONS` blocks
     /// each, then one line for the others examined, then one for the
     /// certificate blocks past a limit. Blocks that are not certificates (a
-    /// private key, say) are not entries.
+    /// private key, say) are not entries. An authority outside its dates is
+    /// one of them, though the verifier keeps it for when it is within them.
     pub refused: Vec<Refusal>,
+    /// The first second (since 1970) at which an authority of the value
+    /// enters or leaves its dates, after the time it was described.
+    changes_at: Option<i64>,
 }
 
 impl ExtraAnchors {
@@ -371,6 +472,17 @@ impl ExtraAnchors {
     /// load once.
     pub fn refused_entries(&self) -> usize {
         self.refused.iter().map(|r| r.entries).sum()
+    }
+
+    /// Whether an authority has entered or left its dates since the value
+    /// was described: the verifier checks them at each connection, so a
+    /// description kept for display is redone then to agree with it.
+    pub fn outdated(&self) -> bool {
+        self.outdated_at(UnixTime::now())
+    }
+
+    fn outdated_at(&self, now: UnixTime) -> bool {
+        self.changes_at.is_some_and(|at| unix_secs(now) >= at)
     }
 }
 
@@ -446,7 +558,9 @@ fn is_certificate_block(segment: &str) -> bool {
 /// (`LLBasicCertificateStore::validate`,
 /// `load_from_file`, indra/newview/llsechandler_basic.cpp), with the keyUsage
 /// one on every anchor. The host name is checked all the same. Never fails:
-/// what cannot be used is described in `refused`.
+/// what cannot be used is described in `refused`. The dates are those of
+/// now, as the verifier checks them at each connection (`outdated` says when
+/// they no longer are).
 pub fn describe_extra_anchors(pem: &str) -> ExtraAnchors {
     describe_extra_anchors_at(pem, UnixTime::now())
 }
@@ -454,6 +568,21 @@ pub fn describe_extra_anchors(pem: &str) -> ExtraAnchors {
 /// `describe_extra_anchors` as of `now`, which the validity of the
 /// certificates is checked against.
 fn describe_extra_anchors_at(pem: &str, now: UnixTime) -> ExtraAnchors {
+    read_extra_anchors(pem, Some(now))
+}
+
+/// The authorities of `pem` as the verifier keeps them: every one that
+/// passes the authority checks, whatever its dates, which the verifier checks
+/// at each connection (`ExtraStore::usable_at`).
+fn extra_authorities(pem: &str) -> ExtraAnchors {
+    read_extra_anchors(pem, None)
+}
+
+/// `describe_extra_anchors` with the dates checked as of `dates`, or not at
+/// all. Both readings keep the same authorities, the limit of
+/// `EXTRA_MAX_ANCHORS` counted dates aside, so that what the Preferences show
+/// and what the verifier holds never differ but by the dates.
+fn read_extra_anchors(pem: &str, dates: Option<UnixTime>) -> ExtraAnchors {
     let mut out = ExtraAnchors::default();
     if pem.len() > EXTRA_MAX_BYTES {
         out.refused.push(Refusal {
@@ -465,6 +594,8 @@ fn describe_extra_anchors_at(pem: &str, now: UnixTime) -> ExtraAnchors {
     let mut refusals = Refusals::default();
     let mut limit = None;
     let mut certificates = 0usize;
+    // the fingerprints of the authorities kept, in or out of their dates
+    let mut kept: Vec<String> = Vec::new();
     let segments = pem_segments(pem);
     // the certificate blocks from `index` on, which a limit leaves unread
     let left = |index: usize| segments[index..].iter().filter(|segment| is_certificate_block(segment)).count();
@@ -505,16 +636,23 @@ fn describe_extra_anchors_at(pem: &str, now: UnixTime) -> ExtraAnchors {
             refusals.add(format!("{subject} (SHA-256 {sha256}) is not an authority: {why}"));
             continue;
         }
-        if let Some(why) = outside_validity(&cert, now) {
-            refusals.add(format!("{subject} (SHA-256 {sha256}) {why}"));
+        if kept.contains(&sha256) {
             continue;
         }
-        if out.anchors.iter().any(|a| a.sha256 == sha256) {
-            continue;
-        }
-        if out.anchors.len() >= EXTRA_MAX_ANCHORS {
+        if kept.len() >= EXTRA_MAX_ANCHORS {
             limit = Some((format!("more than {EXTRA_MAX_ANCHORS} certificates: the rest ignored"), left(index)));
             break;
+        }
+        kept.push(sha256.clone());
+        let validity = Validity::of(&cert);
+        if let Some(now) = dates {
+            if let Some(at) = validity.next_change(now) {
+                out.changes_at = Some(out.changes_at.map_or(at, |first| first.min(at)));
+            }
+            if let Some(why) = validity.outside(now) {
+                refusals.add(format!("{subject} (SHA-256 {sha256}) {why}"));
+                continue;
+            }
         }
         let path_len = cert.basic_constraints().ok().flatten().and_then(|b| b.value.path_len_constraint);
         out.anchors.push(ExtraAnchor {
@@ -522,6 +660,7 @@ fn describe_extra_anchors_at(pem: &str, now: UnixTime) -> ExtraAnchors {
             sha256,
             anchor: anchor.to_owned(),
             path_len,
+            validity,
         });
     }
     out.refused = refusals.into_list();
@@ -529,7 +668,13 @@ fn describe_extra_anchors_at(pem: &str, now: UnixTime) -> ExtraAnchors {
         out.refused.push(Refusal { reason, entries });
     }
     if certificates == 0 && out.refused.is_empty() {
-        let has_text = pem.lines().map(str::trim).any(|line| !line.is_empty() && !line.starts_with('#'));
+        // lines end at '\n' or '\r', as for `pem_segments`: `lines()` keeps
+        // a lone '\r' inside a line, so text after it would pass for part of
+        // a comment and the value would show no row to remove it from
+        let has_text = pem
+            .split(['\r', '\n'])
+            .map(str::trim)
+            .any(|line| !line.is_empty() && !line.starts_with('#'));
         if has_text {
             out.refused.push(Refusal {
                 reason: "no certificate found".to_owned(),
@@ -544,6 +689,25 @@ fn describe_extra_anchors_at(pem: &str, now: UnixTime) -> ExtraAnchors {
 /// issuer: an extension that is there must allow signing certificates. An
 /// extension that cannot be read counts against it.
 fn not_an_authority(cert: &X509Certificate<'_>) -> Option<&'static str> {
+    use x509_parser::extensions::ParsedExtension;
+    use x509_parser::oid_registry::{OID_X509_EXT_BASIC_CONSTRAINTS, OID_X509_EXT_KEY_USAGE};
+    // x509-parser keeps a certificate whose extension it cannot parse, and
+    // its basic_constraints() then answers "none" as for a v1 certificate:
+    // a malformed basicConstraints must not pass for an absent one. Its
+    // key_usage() already answers an error there (x509-parser 0.18.1); the
+    // keyUsage check stays so that a change of the library cannot open the
+    // same hole
+    let unparsed = |oid| {
+        cert.extensions()
+            .iter()
+            .any(|ext| ext.oid == oid && matches!(ext.parsed_extension(), ParsedExtension::ParseError { .. }))
+    };
+    if unparsed(OID_X509_EXT_BASIC_CONSTRAINTS) {
+        return Some("basicConstraints cannot be read");
+    }
+    if unparsed(OID_X509_EXT_KEY_USAGE) {
+        return Some("keyUsage cannot be read");
+    }
     match cert.basic_constraints() {
         Ok(Some(constraints)) if !constraints.value.ca => return Some("basicConstraints is not CA:TRUE"),
         Ok(_) => {}
@@ -553,21 +717,6 @@ fn not_an_authority(cert: &X509Certificate<'_>) -> Option<&'static str> {
         Ok(Some(usage)) if !usage.value.key_cert_sign() => Some("keyUsage lacks keyCertSign"),
         Ok(_) => None,
         Err(_) => Some("keyUsage cannot be read"),
-    }
-}
-
-/// Why a certificate cannot be used at `now`: webpki never looks at the dates
-/// of a trust anchor, the store of the Second Life viewer and Firestorm drops such a
-/// certificate.
-fn outside_validity(cert: &X509Certificate<'_>, now: UnixTime) -> Option<&'static str> {
-    let now = i64::try_from(now.as_secs()).unwrap_or(i64::MAX);
-    let validity = cert.validity();
-    if now < validity.not_before.timestamp() {
-        Some("is not valid yet")
-    } else if now > validity.not_after.timestamp() {
-        Some("has expired")
-    } else {
-        None
     }
 }
 
@@ -584,25 +733,31 @@ fn pem_error_reason(e: &PemError) -> &'static str {
 }
 
 /// The store the simulator verifier trusts under the browser rule: the
-/// anchors as describe_extra_anchors parsed them (RootCertStore::add would
-/// only parse them again), with their path length limits.
+/// anchors as `extra_authorities` parsed them (RootCertStore::add would only
+/// parse them again), with their path length limits and their dates.
 fn extra_store(described: &ExtraAnchors) -> ExtraStore {
+    let mut path_len = HashMap::new();
+    for a in &described.anchors {
+        let key = anchor_key(&a.anchor);
+        // two certificates can share a subject and a key: webpki sees one
+        // anchor, so the strictest limit counts, and one without a limit
+        // never lifts another's. A limit stays whatever the dates of its
+        // certificate: it only ever narrows the trust, so keeping it fails
+        // closed, while each certificate's own dates decide whether it is
+        // trusted (`ExtraStore::usable_at`)
+        if let Some(limit) = a.path_len {
+            path_len
+                .entry(key)
+                .and_modify(|kept: &mut u32| *kept = (*kept).min(limit))
+                .or_insert(limit);
+        }
+    }
     ExtraStore {
         roots: RootCertStore {
             roots: described.anchors.iter().map(|a| a.anchor.clone()).collect(),
         },
-        path_len: described.anchors.iter().fold(HashMap::new(), |mut limits, a| {
-            // two certificates can share a subject and a key: webpki sees one
-            // anchor, so the strictest limit counts, and one without a limit
-            // never lifts another's
-            if let Some(limit) = a.path_len {
-                limits
-                    .entry(anchor_key(&a.anchor))
-                    .and_modify(|kept: &mut u32| *kept = (*kept).min(limit))
-                    .or_insert(limit);
-            }
-            limits
-        }),
+        path_len,
+        validity: described.anchors.iter().map(|a| a.validity).collect(),
     }
 }
 
@@ -617,30 +772,57 @@ pub fn install_extra_anchors(pem: &str) {
 
 /// `install_extra_anchors` on a given slot; whether it was installed.
 fn install_into(slot: &OnceLock<ExtraStore>, pem: &str, now: UnixTime) -> bool {
-    let described = describe_extra_anchors_at(pem, now);
-    if slot.set(extra_store(&described)).is_err() {
+    let kept = extra_authorities(pem);
+    if slot.set(extra_store(&kept)).is_err() {
         log::warn!("simulator TLS: extra trust anchors not installed: the simulator client was already set up");
         return false;
     }
-    for anchor in &described.anchors {
-        log::info!(
-            "simulator TLS: extra trust anchor loaded: {}, SHA-256 {}",
-            anchor.subject,
-            anchor.sha256
-        );
-    }
-    for refusal in &described.refused {
-        log::warn!("simulator TLS: extra trust anchor ignored: {}", refusal.reason);
-    }
-    if !described.anchors.is_empty() {
-        // one line a session that says what the setting costs, apart from
-        // the per-anchor lines above
-        log::warn!(
-            "simulator TLS: {} extra trust anchor(s) active (proxy.extra_ca_pem); whoever holds them can read simulator traffic",
-            described.anchors.len()
-        );
+    for (level, line) in install_report(&kept, now) {
+        log::log!(level, "{line}");
     }
     true
+}
+
+/// The log lines of an install at `now`: each authority kept, in or out of
+/// its dates, each entry ignored, and what the setting costs: every
+/// authority kept, and how many of them are within their dates now (the
+/// others are trusted only once they are: the verifier checks the dates at
+/// each connection).
+fn install_report(kept: &ExtraAnchors, now: UnixTime) -> Vec<(log::Level, String)> {
+    let mut lines = Vec::new();
+    let mut active = 0usize;
+    for anchor in &kept.anchors {
+        let named = format!("{}, SHA-256 {}", anchor.subject, anchor.sha256);
+        match anchor.validity.outside(now) {
+            None => {
+                active += 1;
+                lines.push((log::Level::Info, format!("simulator TLS: extra trust anchor loaded: {named}")));
+            }
+            Some(why) => lines.push((
+                log::Level::Warn,
+                format!("simulator TLS: extra trust anchor not valid now ({why}): {named}; kept, and trusted only while within its dates"),
+            )),
+        }
+    }
+    for refusal in &kept.refused {
+        lines.push((
+            log::Level::Warn,
+            format!("simulator TLS: extra trust anchor ignored: {}", refusal.reason),
+        ));
+    }
+    if !kept.anchors.is_empty() {
+        // one line a session that says what the setting costs, apart from
+        // the per-anchor lines above; also when none is within its dates
+        // now, since one may become valid during the session
+        lines.push((
+            log::Level::Warn,
+            format!(
+                "simulator TLS: {} extra trust anchor(s) installed ({active} within their dates now) (proxy.extra_ca_pem); whoever holds them can read simulator traffic",
+                kept.anchors.len()
+            ),
+        ));
+    }
+    lines
 }
 
 /// Uppercase hexadecimal pairs joined by colons.
@@ -844,14 +1026,15 @@ impl SimulatorVerifier {
         Err(name_error)
     }
 
-    /// Whether `cert` chains to an extra anchor, with the anchor's own
-    /// pathLenConstraint kept: webpki ignores it for an anchor (it enforces
-    /// the intermediates' own), so the path it finds is looked at once more.
-    /// RFC 5280 reading: N intermediates at most, self-issued ones left out,
-    /// 0 meaning the anchor signs the server's certificate itself (stricter
-    /// than the Second Life viewer and Firestorm, which treat 0 as unlimited). A path refused
-    /// here is not the only one
-    /// webpki tries: another path to another anchor may still do.
+    /// Whether `cert` chains to an extra anchor, with what webpki does not
+    /// check for an anchor checked on the path it finds: the anchor's dates
+    /// at `now` (`ExtraStore::usable_at`), and its own pathLenConstraint
+    /// (webpki enforces the intermediates' own only). RFC 5280 reading: N
+    /// intermediates at most, self-issued ones left out, 0 meaning the anchor
+    /// signs the server's certificate itself (stricter than the Second Life
+    /// viewer and Firestorm, which treat 0 as unlimited). A path refused here
+    /// is not the only one webpki tries: another path to another anchor may
+    /// still do.
     fn extra_chain(
         &self,
         cert: &ParsedCertificate<'_>,
@@ -860,12 +1043,10 @@ impl SimulatorVerifier {
         now: UnixTime,
     ) -> Result<(), Error> {
         rustls::client::verify_server_cert_signed_by_trust_anchor(cert, &self.extra.roots, intermediates, now, self.algorithms.all)?;
-        if self.extra.path_len.is_empty() {
-            return Ok(());
-        }
         let end_entity =
             webpki::EndEntityCert::try_from(end_entity).map_err(|_| Error::InvalidCertificate(CertificateError::BadEncoding))?;
-        let within_limit = |path: &webpki::VerifiedPath<'_>| {
+        let anchor_allows = |path: &webpki::VerifiedPath<'_>| {
+            self.extra.usable_at(path.anchor(), now)?;
             // RFC 5280 6.1.4(l): a self-issued intermediate (its subject is
             // its issuer, as in a key rollover) does not count
             let counted = path.intermediate_certificates().filter(|c| c.subject() != c.issuer()).count();
@@ -882,7 +1063,7 @@ impl SimulatorVerifier {
                 now,
                 webpki::KeyUsage::server_auth(),
                 None,
-                Some(&within_limit),
+                Some(&anchor_allows),
             )
             .map(|_| ())
             .map_err(webpki_error)
@@ -1224,7 +1405,7 @@ mod tests {
     /// The shipped roots, and `extra_pem` installed as startup would.
     fn fixture_verifier(extra_pem: &str) -> SimulatorVerifier {
         let (linden, public) = bundled_roots();
-        let extra = extra_store(&describe(extra_pem));
+        let extra = extra_store(&extra_authorities(extra_pem));
         SimulatorVerifier::new(linden, public, extra, provider().signature_verification_algorithms)
     }
 
@@ -1636,14 +1817,18 @@ mod tests {
 
     /// The verdict on `chain` for the host, with `extra_pem` as extra anchors.
     fn verdict(extra_pem: &str, chain: &[CertificateDer<'static>]) -> Result<Accepted, Error> {
-        let described = describe(extra_pem);
+        verdict_at(extra_pem, chain, fixture_now())
+    }
+
+    /// `verdict` at `now`, the anchors installed as startup would.
+    fn verdict_at(extra_pem: &str, chain: &[CertificateDer<'static>], now: UnixTime) -> Result<Accepted, Error> {
         let verifier = SimulatorVerifier::new(
             Ca::new("Test Linden authority").store(),
             Ca::new("Test public authority").store(),
-            extra_store(&described),
+            extra_store(&extra_authorities(extra_pem)),
             provider().signature_verification_algorithms,
         );
-        decide_at(&verifier, chain, "sim.grid.example")
+        decide_at_time(&verifier, chain, "sim.grid.example", now)
     }
 
     /// Refused because of the anchor's path length, not another reason.
@@ -2022,5 +2207,284 @@ mod tests {
         assert!(install_into(&slot, EXTRA_CA, fixture_now()));
         assert!(!install_into(&slot, "", fixture_now()));
         assert_eq!(extra_for_verifier(&slot).len(), 1);
+    }
+
+    #[test]
+    fn extra_anchor_with_an_unreadable_constraint_extension_is_refused() {
+        use x509_parser::extensions::ParsedExtension;
+        // x509-parser keeps such a certificate, the extension marked as not
+        // parsed. webpki, which reads the certificate first, only checks
+        // that a basicConstraints is a SEQUENCE and keeps a keyUsage as raw
+        // bytes, so both pass it and reach the authority check.
+        // A SEQUENCE holding an OCTET STRING, not cA nor pathLenConstraint;
+        // no basicConstraints of rcgen's own (is_ca stays NoCa): the only
+        // one is the unreadable one
+        let bad_constraints = self_signed_pem("Test unreadable basicConstraints", |p| {
+            let content = vec![0x30, 0x03, 0x04, 0x01, 0x00];
+            p.custom_extensions = vec![rcgen::CustomExtension::from_oid_content(&[2, 5, 29, 19], content)];
+        });
+        // an OCTET STRING where a BIT STRING belongs, on a CA:TRUE
+        // certificate (no key usage of rcgen's own: key_usages stays empty)
+        let bad_usage = self_signed_pem("Test unreadable keyUsage", |p| {
+            p.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+            let content = vec![0x04, 0x02, 0xDE, 0xAD];
+            p.custom_extensions = vec![rcgen::CustomExtension::from_oid_content(&[2, 5, 29, 15], content)];
+        });
+        // the premise of the basicConstraints half: x509-parser reads it, the
+        // extension as a ParseError, and basic_constraints() answers as if
+        // there were none
+        let der = CertificateDer::from_pem_slice(bad_constraints.as_bytes()).unwrap();
+        let (_, cert) = x509_parser::parse_x509_certificate(&der).unwrap();
+        assert!(matches!(cert.basic_constraints(), Ok(None)));
+        let parse_errors = cert
+            .extensions()
+            .iter()
+            .filter(|ext| matches!(ext.parsed_extension(), ParsedExtension::ParseError { .. }))
+            .count();
+        assert_eq!(parse_errors, 1);
+        // the keyUsage half guards against a change of the library: today
+        // key_usage() already answers an error for an unreadable one
+        let der = CertificateDer::from_pem_slice(bad_usage.as_bytes()).unwrap();
+        let (_, cert) = x509_parser::parse_x509_certificate(&der).unwrap();
+        assert!(cert.key_usage().is_err());
+        for (pem, name, why) in [
+            (
+                &bad_constraints,
+                "Test unreadable basicConstraints",
+                "basicConstraints cannot be read",
+            ),
+            (&bad_usage, "Test unreadable keyUsage", "keyUsage cannot be read"),
+        ] {
+            let described = describe(pem);
+            assert!(described.anchors.is_empty(), "{name}: {described:?}");
+            assert_eq!(described.refused_entries(), 1, "{name}");
+            let reason = &described.refused[0].reason;
+            assert!(reason.contains(&format!("CN={name}")) && reason.ends_with(why), "{reason}");
+            // nor does the verifier keep it
+            assert!(extra_store(&extra_authorities(pem)).is_empty(), "{name}");
+        }
+    }
+
+    #[test]
+    fn extra_anchor_text_after_a_lone_carriage_return_is_reported() {
+        // an old Mac line end: the text after it is a line of its own
+        for value in ["# comment\rnot a pem", "# a\r# b\rnot a pem\r"] {
+            let described = describe(value);
+            assert_eq!(described.refused_entries(), 1, "{value:?}: {described:?}");
+            assert_eq!(described.refused[0].reason, "no certificate found");
+        }
+        // blank lines and comment lines alone, whatever their line ends, are
+        // still nothing to report
+        for value in ["# comment\r", "# a\r# b\r\r\n  \r", "\r\r", "# a\r\n\r\n# b\n"] {
+            assert_eq!(describe(value), ExtraAnchors::default(), "{value:?}");
+        }
+    }
+
+    fn ymd(year: i32, month: u8, day: u8) -> UnixTime {
+        at(rcgen::date_time_ymd(year, month, day).unix_timestamp() as u64)
+    }
+
+    /// A self-signed root authority valid between two dates only, with `key`.
+    fn dated_root(key: KeyPair, from: (i32, u8, u8), to: (i32, u8, u8)) -> CertifiedIssuer<'static, KeyPair> {
+        let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
+        params.distinguished_name.push(DnType::CommonName, "Test dated root");
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        params.not_before = rcgen::date_time_ymd(from.0, from.1, from.2);
+        params.not_after = rcgen::date_time_ymd(to.0, to.1, to.2);
+        CertifiedIssuer::self_signed(params, key).unwrap()
+    }
+
+    /// A leaf for "sim.grid.example" signed by `issuer`, valid at every date
+    /// these tests use (rcgen's defaults, 1975 to 4096).
+    fn leaf_of(issuer: &CertifiedIssuer<'static, KeyPair>) -> Vec<CertificateDer<'static>> {
+        let params = CertificateParams::new(vec!["sim.grid.example".to_owned()]).unwrap();
+        vec![params.signed_by(&KeyPair::generate().unwrap(), issuer).unwrap().der().clone()]
+    }
+
+    fn expired(result: &Result<Accepted, Error>) -> bool {
+        matches!(
+            result,
+            Err(Error::InvalidCertificate(
+                CertificateError::Expired | CertificateError::ExpiredContext { .. }
+            ))
+        )
+    }
+
+    fn not_yet_valid(result: &Result<Accepted, Error>) -> bool {
+        matches!(
+            result,
+            Err(Error::InvalidCertificate(
+                CertificateError::NotValidYet | CertificateError::NotValidYetContext { .. }
+            ))
+        )
+    }
+
+    /// A verifier with what `install_into` put in a slot at `installed`.
+    fn installed_verifier(pem: &str, installed: UnixTime) -> SimulatorVerifier {
+        let slot = OnceLock::new();
+        assert!(install_into(&slot, pem, installed));
+        SimulatorVerifier::new(
+            Ca::new("Test Linden authority").store(),
+            Ca::new("Test public authority").store(),
+            extra_for_verifier(&slot),
+            provider().signature_verification_algorithms,
+        )
+    }
+
+    #[test]
+    fn extra_anchor_that_expires_during_the_session_is_refused_then() {
+        let root = dated_root(KeyPair::generate().unwrap(), (2026, 1, 1), (2028, 1, 1));
+        let pem = root.pem();
+        let chain = leaf_of(&root);
+        // installed while valid
+        let verifier = installed_verifier(&pem, ymd(2027, 1, 1));
+        let name = ServerName::try_from("sim.grid.example").unwrap();
+        assert_eq!(verifier.decide(&chain[0], &[], &name, ymd(2027, 6, 1)), Ok(Accepted::ExtraAnchor));
+        // past its end: refused as expired, not "unknown issuer", although
+        // webpki itself never reads an anchor's dates
+        let later = verifier.decide(&chain[0], &[], &name, ymd(2028, 1, 2));
+        assert!(expired(&later), "{later:?}");
+        // the trait path too
+        assert!(verifier.verify_server_cert(&chain[0], &[], &name, &[], ymd(2028, 1, 2)).is_err());
+        // the Preferences say the same at each moment
+        assert_eq!(describe_extra_anchors_at(&pem, ymd(2027, 6, 1)).anchors.len(), 1);
+        let shown = describe_extra_anchors_at(&pem, ymd(2028, 1, 2));
+        assert!(shown.anchors.is_empty());
+        assert!(shown.refused[0].reason.ends_with("has expired"), "{shown:?}");
+        // and a description kept from before knows when it is out of date
+        let kept = describe_extra_anchors_at(&pem, ymd(2027, 6, 1));
+        assert!(!kept.outdated_at(ymd(2027, 12, 31)));
+        assert!(kept.outdated_at(ymd(2028, 1, 2)));
+    }
+
+    #[test]
+    fn extra_anchor_not_valid_at_startup_is_trusted_once_valid() {
+        let root = dated_root(KeyPair::generate().unwrap(), (2028, 1, 1), (2030, 1, 1));
+        let pem = root.pem();
+        let chain = leaf_of(&root);
+        // installed before its start: kept, not counted as within its dates
+        let verifier = installed_verifier(&pem, fixture_now());
+        assert_eq!(verifier.extra.len(), 1);
+        let lines = install_report(&extra_authorities(&pem), fixture_now());
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        // what the setting costs is said all the same: it may become valid
+        // during the session
+        let (level, line) = &lines[1];
+        assert_eq!(*level, log::Level::Warn);
+        assert!(
+            line.contains("1 extra trust anchor(s) installed (0 within their dates now)") && line.contains("can read simulator traffic"),
+            "{line}"
+        );
+        let (level, line) = &lines[0];
+        assert_eq!(*level, log::Level::Warn);
+        assert!(
+            line.contains("not valid now (is not valid yet)") && line.contains("CN=Test dated root"),
+            "{line}"
+        );
+        assert!(!line.contains("MII"), "{line}");
+        let name = ServerName::try_from("sim.grid.example").unwrap();
+        let early = verifier.decide(&chain[0], &[], &name, fixture_now());
+        assert!(not_yet_valid(&early), "{early:?}");
+        // within its dates: trusted, as the Preferences then show it
+        assert_eq!(verifier.decide(&chain[0], &[], &name, ymd(2029, 1, 1)), Ok(Accepted::ExtraAnchor));
+        assert_eq!(describe_extra_anchors_at(&pem, ymd(2029, 1, 1)).anchors.len(), 1);
+        assert!(describe(&pem).anchors.is_empty());
+        assert!(describe(&pem).outdated_at(ymd(2028, 1, 1)));
+    }
+
+    #[test]
+    fn extra_anchor_duplicates_of_one_key_need_one_within_its_dates() {
+        // an authority renewed with the same name and key, the old
+        // certificate left in the value
+        let key = KeyPair::generate().unwrap();
+        let copy = || KeyPair::from_pem(&key.serialize_pem()).unwrap();
+        let old = dated_root(copy(), (2019, 1, 1), (2020, 1, 1));
+        let renewed = dated_root(copy(), (2026, 1, 1), (2030, 1, 1));
+        let future = dated_root(copy(), (2040, 1, 1), (2041, 1, 1));
+        let chain = leaf_of(&renewed);
+        for value in [format!("{}{}", old.pem(), renewed.pem()), format!("{}{}", renewed.pem(), old.pem())] {
+            assert_eq!(verdict(&value, &chain), Ok(Accepted::ExtraAnchor));
+            // the Preferences list the renewed one, the old one as ignored
+            let shown = describe(&value);
+            assert_eq!((shown.anchors.len(), shown.refused_entries()), (1, 1), "{shown:?}");
+            // and once the renewed one has expired too, neither serves
+            assert!(expired(&verdict_at(&value, &chain, ymd(2031, 1, 1))));
+        }
+        // the log counts the one within its dates only
+        let value = format!("{}{}", old.pem(), renewed.pem());
+        let lines = install_report(&extra_authorities(&value), fixture_now());
+        assert!(
+            lines
+                .iter()
+                .any(|(_, line)| line.contains("2 extra trust anchor(s) installed (1 within their dates now)")),
+            "{lines:?}"
+        );
+        assert!(
+            lines.iter().any(|(_, line)| line.contains("not valid now (has expired)")),
+            "{lines:?}"
+        );
+        // none within its dates: refused for the dates of one of them (webpki
+        // reports the first of two errors of the same rank)
+        let value = format!("{}{}", old.pem(), future.pem());
+        let refused = verdict(&value, &chain);
+        assert!(expired(&refused) || not_yet_valid(&refused), "{refused:?}");
+        assert!(not_yet_valid(&verdict(&future.pem(), &chain)));
+        let lines = install_report(&extra_authorities(&value), fixture_now());
+        assert!(
+            lines.iter().any(|(_, line)| line.contains("(0 within their dates now)")),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn extra_anchor_copy_outside_its_dates_lends_nothing_to_another_copy() {
+        // two certificates of one subject and one key: an expired one without
+        // nameConstraints, and a current one that permits corp.example only.
+        // The dates are each certificate's own: the expired copy's looser
+        // constraints never serve under the current copy's dates
+        let key = KeyPair::generate().unwrap();
+        let copy = || KeyPair::from_pem(&key.serialize_pem()).unwrap();
+        let loose_expired = dated_root(copy(), (2019, 1, 1), (2020, 1, 1));
+        let constrained = {
+            let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
+            params.distinguished_name.push(DnType::CommonName, "Test dated root");
+            params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+            params.not_before = rcgen::date_time_ymd(2026, 1, 1);
+            params.not_after = rcgen::date_time_ymd(2030, 1, 1);
+            params.name_constraints = Some(rcgen::NameConstraints {
+                permitted_subtrees: vec![rcgen::GeneralSubtree::DnsName("corp.example".to_owned())],
+                excluded_subtrees: Vec::new(),
+            });
+            CertifiedIssuer::self_signed(params, copy()).unwrap()
+        };
+        // a leaf outside the permitted names
+        let chain = leaf_of(&constrained);
+        // the current copy alone refuses it
+        assert!(verdict(&constrained.pem(), &chain).is_err());
+        for value in [
+            format!("{}{}", loose_expired.pem(), constrained.pem()),
+            format!("{}{}", constrained.pem(), loose_expired.pem()),
+        ] {
+            // and the expired copy does not let it through. webpki reports
+            // the most specific error it met: the expired copy's dates rank
+            // above the current copy's name constraints
+            let refused = verdict(&value, &chain);
+            assert!(expired(&refused), "{refused:?}");
+            // while the expired copy alone still served in its own dates
+            assert_eq!(verdict_at(&value, &chain, ymd(2019, 6, 1)), Ok(Accepted::ExtraAnchor));
+        }
+        // a name the current copy permits is taken
+        let params = CertificateParams::new(vec!["sim.corp.example".to_owned()]).unwrap();
+        let permitted = vec![params.signed_by(&KeyPair::generate().unwrap(), &constrained).unwrap().der().clone()];
+        let verifier = SimulatorVerifier::new(
+            Ca::new("Test Linden authority").store(),
+            Ca::new("Test public authority").store(),
+            extra_store(&extra_authorities(&format!("{}{}", loose_expired.pem(), constrained.pem()))),
+            provider().signature_verification_algorithms,
+        );
+        assert_eq!(
+            decide_at_time(&verifier, &permitted, "sim.corp.example", fixture_now()),
+            Ok(Accepted::ExtraAnchor)
+        );
     }
 }

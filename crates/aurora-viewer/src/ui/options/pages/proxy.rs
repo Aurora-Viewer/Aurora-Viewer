@@ -51,7 +51,7 @@ pub struct ProxyPage {
     credentials_saved: bool,
     /// The extra trust anchors, read from the PEM they were described from:
     /// parsing and hashing the certificates is not free, so it is redone
-    /// only when the value differs (`described`).
+    /// only when the value differs or a date has passed (`described`).
     extra_ca: Option<(String, ExtraAnchors)>,
 }
 
@@ -320,9 +320,11 @@ fn extra_anchors(cx: &mut Cx) {
 }
 
 /// The anchors of `pem`, described again only when it is not the value they
-/// were last described from.
+/// were last described from, or when an authority of it has entered or left
+/// its dates since: the verifier checks them at each connection, and the row
+/// says what it does now.
 fn described<'a>(slot: &'a mut Option<(String, ExtraAnchors)>, pem: &str) -> &'a ExtraAnchors {
-    if slot.as_ref().is_none_or(|(from, _)| from != pem) {
+    if slot.as_ref().is_none_or(|(from, found)| from != pem || found.outdated()) {
         *slot = Some((pem.to_owned(), aurora_net::describe_extra_anchors(pem)));
     }
     &slot.get_or_insert_with(Default::default).1
