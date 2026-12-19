@@ -143,7 +143,7 @@ fn a_texture_that_let_go_of_its_pixels_previews_and_uploads_the_same_bytes() {
 
     let (jobs, _results) = crate::scene::jobs::Jobs::new();
     let ctx = egui::Context::default();
-    let mut preview = |entry: Entry| {
+    let preview = |entry: Entry| {
         let id = entry.id;
         let mut imports = Imports::default();
         imports.entries.push(entry);
