@@ -129,9 +129,9 @@ impl Ord for OrderedDistance {
 /// while Autotune holds `max` under the user's limit `keep_within`, the
 /// avatars of `keep` (set to always render fully, friends when friends are
 /// always shown fully) among the `keep_within` nearest, in view or not:
-/// Autotune never makes them impostors, as the Legacy Viewer's Autotune
-/// spares them (LLVOAvatar::updateTooSlow). Their silhouette rules
-/// (complexity, RLVa, "never render") still apply after.
+/// Autotune never makes them impostors, as the Autotune of the Second Life
+/// viewer and Firestorm spares them (LLVOAvatar::updateTooSlow). Their
+/// silhouette rules (complexity, RLVa, "never render") still apply after.
 pub fn in_full(ranked: &[(f32, usize)], len: usize, max: usize, keep: &HashSet<usize>, keep_within: usize) -> Vec<bool> {
     let max = max.max(1);
     let mut full = vec![false; len];
