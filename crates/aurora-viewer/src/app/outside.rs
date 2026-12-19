@@ -429,6 +429,8 @@ impl App {
                 .keybinds
                 .held_repeat(ke.repeat, &input, &self.down, self.outside.reads_keys(id))
             {
+                // still keyboard activity (a held camera key: no auto-away)
+                self.last_input = Instant::now();
                 return Went::Outside;
             }
         }
