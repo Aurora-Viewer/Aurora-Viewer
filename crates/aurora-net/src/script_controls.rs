@@ -76,6 +76,9 @@ enum OwnUp {
     /// asked, another take or a release of Up since. Every holder is a
     /// script's until the capture is asked again.
     Unknown,
+    /// Advanced › Release Keys cleared the holds. Do not infer ownership
+    /// until the capture request has been reversed and asked again.
+    ReleaseKeys,
 }
 
 impl Default for ScriptControls {
@@ -99,6 +102,13 @@ impl ScriptControls {
                 continue;
             }
             *count = if take { count.saturating_add(1) } else { count.saturating_sub(1) };
+        }
+        if self.own_up == OwnUp::ReleaseKeys {
+            return;
+        }
+        if !take && (controls == u32::MAX || controls == i32::MAX as u32) {
+            self.own_up = OwnUp::ReleaseKeys;
+            return;
         }
         // The simulator does not say which script a block is from: the one
         // outright holder of Up is the bridge's only when nobody held Up as
@@ -128,7 +138,7 @@ impl ScriptControls {
         // bridge's counted hold. Without a request nothing more is awaited.
         if requested && !self.own_capture && self.own_up != OwnUp::Counted {
             self.own_up = if self.taken[UP_BIT] == 0 { OwnUp::Awaited } else { OwnUp::Unknown };
-        } else if !requested && self.own_up == OwnUp::Awaited {
+        } else if !requested && matches!(self.own_up, OwnUp::Awaited | OwnUp::ReleaseKeys) {
             self.own_up = OwnUp::Unknown;
         }
         self.own_capture = requested;
@@ -389,7 +399,7 @@ mod tests {
         c.set_own_capture(true);
         c.apply(false, 0x0078_003f, true);
         c.apply(true, 0x0078_003f, false);
-        assert!(c.up_grabbed(), "Firestorm's upGrabbed sees it");
+        assert!(c.up_grabbed(), "the Second Life viewer's upGrabbed sees it");
         assert!(!c.up_grabbed_by_scripts(true), "but it is the bridge's own");
         // the capture ends the same way back
         c.set_own_capture(false);
@@ -436,7 +446,7 @@ mod tests {
         c.set_own_capture(true);
         c.apply(true, BRIDGE, false);
         c.set_own_capture(false);
-        assert!(c.up_grabbed_by_scripts(false), "no capture confirmed: Firestorm's upGrabbed");
+        assert!(c.up_grabbed_by_scripts(false), "no capture confirmed: the Second Life viewer's upGrabbed");
         c.set_own_capture(true);
         assert!(!c.up_grabbed_by_scripts(true), "still the bridge's own");
         // a script's take meanwhile makes every holder a script's
@@ -544,5 +554,31 @@ mod tests {
         c.apply(true, BRIDGE, false);
         c.apply(true, BRIDGE, false);
         assert!(c.up_grabbed_by_scripts(true), "the second take unmasks it");
+    }
+
+    /// Advanced › Release Keys does not let a later script-shaped take be
+    /// mistaken for the bridge's. A fresh request is needed after the request
+    /// has been reversed.
+    #[test]
+    fn release_keys_keeps_ownership_unknown_until_the_request_is_reversed() {
+        for release in [i32::MAX as u32, u32::MAX] {
+            let mut c = ScriptControls::default();
+            c.set_own_capture(true);
+            c.apply(true, BRIDGE, false);
+            assert!(!c.up_grabbed_by_scripts(true));
+            c.apply(false, release, false);
+            c.apply(false, release, true);
+            c.apply(true, BRIDGE, false);
+            assert!(c.up_grabbed_by_scripts(true), "Release Keys leaves the next hold a script's");
+            c.set_own_capture(true);
+            c.apply(false, BRIDGE, false);
+            c.apply(true, BRIDGE, false);
+            assert!(c.up_grabbed_by_scripts(true), "still unknown while the request stays asked");
+            c.set_own_capture(false);
+            c.apply(false, BRIDGE, false);
+            c.set_own_capture(true);
+            c.apply(true, BRIDGE, false);
+            assert!(!c.up_grabbed_by_scripts(true), "a fresh capture starts clean");
+        }
     }
 }

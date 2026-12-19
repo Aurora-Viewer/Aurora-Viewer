@@ -11176,7 +11176,7 @@ impl App {
         // (#3827). It is left out only once the simulator's count has it
         // (ScriptControls::up_grabbed_by_scripts) and while the bridge's
         // acknowledged capture lasts; another script that took Up still
-        // stops it, as in Firestorm.
+        // stops it, as in the Second Life viewer.
         let bridge_holds_up = self.movement_runtime.water_walk.active() && self.bridge_runtime.captures_motion(now);
         if automatic_fly_held(&mut self.up_since, up_held, self.settings.automatic_fly, now)
             && !self.world.script_controls.up_grabbed_by_scripts(bridge_holds_up)
