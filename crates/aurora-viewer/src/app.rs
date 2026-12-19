@@ -12675,8 +12675,8 @@ impl App {
         self.poll_inventory_offers();
         self.world.inventory.trash_origins.poll();
         self.net_profile.events_left(self.net.events.len());
-        for (id, bytes) in self.world.take_host_images() {
-            self.scene.textures.note_host_image(id, bytes);
+        for (id, region, generation, bytes) in self.world.take_host_images() {
+            self.scene.textures.note_host_image(id, region, generation, bytes);
         }
         let corrections = self.world.agent.take_corrections();
         if corrections.count > 0 {

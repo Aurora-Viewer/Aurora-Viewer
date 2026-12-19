@@ -1683,6 +1683,8 @@ pub enum NetEvent {
     /// (`ImageData` / `ImagePacket`). `None`: `ImageNotInDatabase`.
     HostImage {
         id: Uuid,
+        region: u64,
+        generation: u64,
         bytes: Option<Vec<u8>>,
     },
 }

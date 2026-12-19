@@ -2,6 +2,7 @@
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/lltexturefetch.cpp
 //     Copyright (C) 2012-2014, Linden Research, Inc.
+//     with changes by Ansariel Hiller (FS:Ansariel, OpenSim compatibility)
 //     originally LGPL 2.1 only
 //   newview/llvoavatar.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
@@ -97,6 +98,9 @@ pub const TYPE_AVATAR_BAKE: u8 = 1;
 pub struct Want {
     pub region: u64,
     pub image: Uuid,
+    /// Identifies this request generation, so a late reply from an earlier
+    /// request can be rejected by the viewer.
+    pub generation: u64,
     pub discard: i8,
     pub priority: f32,
     pub bake: bool,
@@ -135,6 +139,7 @@ pub struct Batch {
 #[derive(Debug)]
 struct Slot {
     region: u64,
+    generation: u64,
     discard: i8,
     priority: f32,
     bake: bool,
@@ -182,6 +187,10 @@ impl Fetch {
         for w in wants {
             if let Some(slot) = self.slots.get_mut(&w.image) {
                 slot.seen = true;
+                if slot.generation != w.generation && slot.region == w.region {
+                    *slot = Slot::new(w);
+                    continue;
+                }
                 if slot.missing && (slot.region != w.region || w.fresh) {
                     // Another simulator may have it (the avatar moved, or we
                     // did), or the viewer acquired it again.
@@ -210,6 +219,7 @@ impl Fetch {
                         continue;
                     }
                     slot.region = w.region;
+                    slot.generation = w.generation;
                     slot.sent_discard = None;
                     slot.not_before = None;
                 }
@@ -390,12 +400,19 @@ impl Fetch {
     pub fn is_missing(&self, id: &Uuid) -> bool {
         self.slots.get(id).is_some_and(|slot| slot.missing)
     }
+
+    /// The region and request generation of the current want, for replies
+    /// emitted to the viewer.
+    pub fn request(&self, id: &Uuid) -> Option<(u64, u64)> {
+        self.slots.get(id).map(|slot| (slot.region, slot.generation))
+    }
 }
 
 impl Slot {
     fn new(w: &Want) -> Self {
         Self {
             region: w.region,
+            generation: w.generation,
             discard: w.discard,
             priority: w.priority,
             bake: w.bake,
@@ -539,6 +556,7 @@ mod tests {
         Want {
             region: 7,
             image: Uuid::from_u128(n),
+            generation: 0,
             discard: 3,
             priority: 12.5,
             bake: true,

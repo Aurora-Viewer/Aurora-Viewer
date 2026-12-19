@@ -526,6 +526,8 @@ struct Entry {
     /// more): its next want asks the simulator again even if it answered
     /// `ImageNotInDatabase` before (`image_udp::Want::fresh`).
     host_retry: bool,
+    /// Request generation used to reject replies from an older host bake.
+    host_generation: u64,
 }
 
 /// `Entry::counted`.
@@ -615,6 +617,7 @@ impl Entry {
             refresh: false,
             epoch: 0,
             host_retry: true,
+            host_generation: 0,
         }
     }
 
@@ -800,6 +803,9 @@ impl Entry {
         self.dirty_cache = false;
         self.asked_at = None;
         self.fetch_key = 0;
+        if matches!(self.source, TexSource::Host { .. }) {
+            self.host_retry = true;
+        }
         std::mem::take(&mut self.data)
     }
 
@@ -3062,6 +3068,7 @@ impl TextureStreamer {
                     // crossing): an unfinished bake is asked of the new one,
                     // and one the old region did not have may be there.
                     *region = *now;
+                    e.host_generation = e.host_generation.wrapping_add(1);
                     e.clear_failures();
                 } else if unheld || e.gone {
                     // Acquired again (a rebuild, an appearance applied),
@@ -3105,6 +3112,7 @@ impl TextureStreamer {
                 && now != *region
             {
                 *region = now;
+                e.host_generation = e.host_generation.wrapping_add(1);
                 e.clear_failures();
                 Self::settle(todo, counts, *id, e);
             }
@@ -3825,11 +3833,14 @@ impl TextureStreamer {
     /// Bytes of a host bake, or `None` when the simulator does not have it.
     /// Missing is sticky: no ten-minute retry (that retry is the HTTP 404
     /// path). The bytes take the same decode path as a finished HTTP body.
-    pub fn note_host_image(&mut self, id: Uuid, bytes: Option<Vec<u8>>) {
+    pub fn note_host_image(&mut self, id: Uuid, region: u64, generation: u64, bytes: Option<Vec<u8>>) {
         let Some(e) = self.entries.get_mut(&id) else {
             return;
         };
-        if !matches!(e.source, TexSource::Host { .. }) {
+        let TexSource::Host { region: current, .. } = &e.source else {
+            return;
+        };
+        if *current != region || e.host_generation != generation {
             return;
         }
         e.fetching = false;
@@ -3927,6 +3938,7 @@ impl TextureStreamer {
             trash,
             legacy_bump_entries,
             host_wants,
+            host_bakes,
             ..
         } = self;
         if *bc7_cache && cache_writer.is_none() {
@@ -3956,6 +3968,9 @@ impl TextureStreamer {
                         trash.push(old);
                     }
                     forgotten.push((id, cache_writes.forget(id, cache_writer.clone())));
+                    if matches!(e.source, TexSource::Host { .. }) {
+                        host_bakes.insert(id);
+                    }
                 }
                 if e.refs == 0 {
                     return;
@@ -4087,10 +4102,15 @@ impl TextureStreamer {
                 // as the view changes, and that flag would skip this visit.
                 if let TexSource::Host { region, .. } = e.source {
                     if !e.gone && !e.complete {
+                        let fresh = std::mem::take(&mut e.host_retry);
+                        if fresh {
+                            e.host_generation = e.host_generation.wrapping_add(1);
+                        }
                         host_wants.push(aurora_net::image_udp::Want {
                             region,
                             image: id,
-                            fresh: std::mem::take(&mut e.host_retry),
+                            generation: e.host_generation,
+                            fresh,
                             // Always the whole file. A simulator stops at the
                             // packet of the level asked (OpenSim J2KImage
                             // m_stopPacket) while the header still counts every
@@ -4575,6 +4595,10 @@ impl TextureStreamer {
                         e.decode_attempt = DecodeAttempt::First;
                         e.data = Arc::default();
                         e.complete = false;
+                        if matches!(e.source, TexSource::Host { .. }) {
+                            self.host_bakes.insert(id);
+                            e.host_retry = true;
+                        }
                         e.info = None;
                         e.dirty_cache = false;
                         e.transcoded = None;
@@ -4784,6 +4808,9 @@ impl TextureStreamer {
     pub fn demo_reread(&mut self, id: &Uuid) {
         if let Some(e) = self.entries.get_mut(id) {
             drop(e.forget(next_asset_epoch(&mut self.asset_epoch)));
+            if matches!(e.source, TexSource::Host { .. }) {
+                self.host_bakes.insert(*id);
+            }
             e.cache_state = 0;
             Self::settle(&mut self.todo, &mut self.counts, *id, e);
         }
@@ -6891,6 +6918,7 @@ mod tests {
             refresh: false,
             epoch: 0,
             host_retry: false,
+            host_generation: 0,
         }
     }
 
@@ -10193,7 +10221,12 @@ mod tests {
         // the whole file, whatever level the view wants: a simulator stops at
         // the level asked and the bytes are decoded only once complete
         assert_eq!(wants[0].discard, 0);
-        b.s.note_host_image(id, None);
+        let generation = wants[0].generation;
+        b.s.note_host_image(id, 42, generation - 1, None);
+        assert!(!b.s.entries[&id].gone, "an older request's reply is ignored");
+        b.s.note_host_image(id, 43, generation, None);
+        assert!(!b.s.entries[&id].gone, "another region's reply is ignored");
+        b.s.note_host_image(id, 42, generation, None);
         let e = &b.s.entries[&id];
         assert!(e.gone);
         assert!(e.retry_at.is_none());
@@ -10201,6 +10234,12 @@ mod tests {
         let again = b.s.take_host_wants().unwrap_or_default();
         assert!(again.is_empty());
         assert_eq!(b.s.entries[&id].fetch_key, 0);
+        assert!(b.s.refresh(&id));
+        b.s.update(&b.jobs, &b.fetcher, Some("https://assets.example/"));
+        let refreshed = b.s.take_host_wants().expect("refresh asks again");
+        assert!(refreshed[0].fresh);
+        assert!(refreshed[0].generation > generation);
+        assert!(b.s.host_bakes.contains(&id), "invalidation re-registers the host bake");
     }
 
     fn host(avatar: u128) -> TexSource {

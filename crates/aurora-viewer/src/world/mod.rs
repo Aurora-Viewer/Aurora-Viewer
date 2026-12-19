@@ -1216,7 +1216,7 @@ pub struct World {
     pub cache_dir: Option<std::path::PathBuf>,
     /// Host bakes reassembled by the session, drained by the frame
     /// (`TexSource::Host`). `None` means the simulator does not have the image.
-    host_images: Vec<(Uuid, Option<Vec<u8>>)>,
+    host_images: Vec<(Uuid, u64, u64, Option<Vec<u8>>)>,
 }
 
 /// Lines kept in memory for one conversation (the nearby chat is one). The
@@ -3810,7 +3810,7 @@ impl World {
     }
 
     /// Bakes the session reassembled, for the texture streamer.
-    pub fn take_host_images(&mut self) -> Vec<(Uuid, Option<Vec<u8>>)> {
+    pub fn take_host_images(&mut self) -> Vec<(Uuid, u64, u64, Option<Vec<u8>>)> {
         std::mem::take(&mut self.host_images)
     }
 
@@ -5841,8 +5841,13 @@ impl World {
                 self.chat_service_response(id, status, body);
                 None
             }
-            NetEvent::HostImage { id, bytes } => {
-                self.host_images.push((id, bytes));
+            NetEvent::HostImage {
+                id,
+                region,
+                generation,
+                bytes,
+            } => {
+                self.host_images.push((id, region, generation, bytes));
                 None
             }
             other => Some(other),

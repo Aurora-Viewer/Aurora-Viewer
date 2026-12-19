@@ -3725,7 +3725,17 @@ impl Session<'_> {
                 // (a want the simulator already answered missing: the viewer
                 // is told again, else its texture would wait for nothing)
                 for id in self.images.sync(&wants) {
-                    emit(self.sh, NetEvent::HostImage { id, bytes: None });
+                    if let Some((region, generation)) = self.images.request(&id) {
+                        emit(
+                            self.sh,
+                            NetEvent::HostImage {
+                                id,
+                                region,
+                                generation,
+                                bytes: None,
+                            },
+                        );
+                    }
                 }
                 self.flush_host_images(Instant::now());
             }
@@ -5275,12 +5285,15 @@ impl Session<'_> {
             message.image_data.data,
             Instant::now(),
         ) {
-            self.emit_host_image(id, arrival);
+            self.emit_host_image(id, region, arrival);
         }
         Ok(())
     }
 
-    fn emit_host_image(&self, id: Uuid, arrival: crate::image_udp::Arrival) {
+    fn emit_host_image(&self, id: Uuid, region: u64, arrival: crate::image_udp::Arrival) {
+        let Some((_, generation)) = self.images.request(&id) else {
+            return;
+        };
         let bytes = match arrival {
             crate::image_udp::Arrival::Complete(bytes) => Some(bytes),
             crate::image_udp::Arrival::GaveUp => {
@@ -5288,7 +5301,15 @@ impl Session<'_> {
                 None
             }
         };
-        emit(self.sh, NetEvent::HostImage { id, bytes });
+        emit(
+            self.sh,
+            NetEvent::HostImage {
+                id,
+                region,
+                generation,
+                bytes,
+            },
+        );
     }
 
     fn on_image_packet(&mut self, from: SocketAddr, pkt: &IncomingPacket) -> Result<(), aurora_msg::DecodeError> {
@@ -5299,7 +5320,7 @@ impl Session<'_> {
             .images
             .packet(id, region, message.image_id.packet, message.image_data.data, Instant::now())
         {
-            self.emit_host_image(id, arrival);
+            self.emit_host_image(id, region, arrival);
         }
         Ok(())
     }
@@ -5307,8 +5328,18 @@ impl Session<'_> {
     fn on_image_missing(&mut self, from: SocketAddr, pkt: &IncomingPacket) -> Result<(), aurora_msg::DecodeError> {
         let message: ImageNotInDatabase = pkt.decode()?;
         let id = message.image_id.id;
-        if self.images.not_in_database(id, self.handle_of(from)) {
-            emit(self.sh, NetEvent::HostImage { id, bytes: None });
+        if self.images.not_in_database(id, self.handle_of(from))
+            && let Some((region, generation)) = self.images.request(&id)
+        {
+            emit(
+                self.sh,
+                NetEvent::HostImage {
+                    id,
+                    region,
+                    generation,
+                    bytes: None,
+                },
+            );
         }
         Ok(())
     }
