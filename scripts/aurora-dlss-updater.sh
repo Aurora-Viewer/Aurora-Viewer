@@ -802,6 +802,8 @@ EOF
         note "${INSTALLED_SHA:0:9} $MID $([[ $HAS_DLSS ]] && echo DLSS || echo 'NO DLSS')"
     elif [[ -x $VIEWER/$EXE ]]; then
         row warn Installed 'unknown version'
+    elif [[ -e $OLD ]]; then
+        row warn Installed 'an install was cut short: an update puts the viewer back first'
     else
         row '' Installed 'nothing yet'
     fi
@@ -831,7 +833,8 @@ EOF
         return
     fi
     if [[ $check ]]; then
-        [[ $INSTALLED ]] && info='An update is available' || info='Not installed yet'
+        info='Not installed yet'
+        [[ $INSTALLED || -e $OLD ]] && info='An update is available'
         printf '\n   %s!%s %s%s%s  %s  run this script without --check\n' "$YELLOW" "$C0" "$BOLD" "$info" "$C0" "$MID"
         return
     fi
