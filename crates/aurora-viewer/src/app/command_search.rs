@@ -29,7 +29,28 @@ impl App {
         }
     }
 
+    /// The toolbar's Command Search button (`BarAction::CommandSearch`):
+    /// the palette opens where its key would open it. The click that
+    /// reached the button closed an open palette already (a click outside
+    /// a popup closes it): that click does not open it again.
+    pub(super) fn command_search_button(&mut self) {
+        if self.command_search.is_open() || self.command_search.closed_on(self.frame_count) {
+            return;
+        }
+        if matches!(self.screen, Screen::World) && self.windows_drawn() && !self.viewfinder_on() && !self.camera.mouselook() {
+            self.command_search.toggle(&self.egui_ctx);
+            self.down.clear();
+            self.egui_ctx.request_repaint();
+        }
+    }
+
     pub(super) fn command_search_input(&mut self, code: KeyCode, event: &KeyEvent, mods: Mods) -> bool {
+        // drawn with the interface's windows only (`draw_ui`): hidden with
+        // them (UI off, the Director's playback, the full-frame photo), it
+        // would keep every key, Ctrl+Alt+F1 that brings them back included
+        if self.command_search.is_open() && !self.windows_drawn() {
+            self.command_search.close();
+        }
         let open = self.command_search.is_open();
         let demo = self.demo.then(crate::ui::command_search::demo_query).flatten();
         let enabled = match demo {
@@ -66,10 +87,19 @@ impl App {
     }
 
     fn command_search_can_open(&self, code: KeyCode, event: &KeyEvent, mods: Mods) -> bool {
+        let input = Input::key(code);
+        let keys = &self.settings.keybinds;
+        // Ctrl+PageUp and the like when Pass through walls has no key of its
+        // own (`KeyBindings::pass_wall_triggered`)
+        let pass_wall = self
+            .settings
+            .movements
+            .get(&self.world.agent_id)
+            .is_some_and(|prefs| prefs.pass_wall)
+            && keys.pass_wall_triggered(&input, mods);
         if !matches!(self.screen, Screen::World)
-            || self.director_playing()
+            || !self.windows_drawn()
             || self.viewfinder_on()
-            || self.photo_full_frame()
             || self.camera.mouselook()
             || self.cursor_hold.held()
             || self.web_has_focus()
@@ -77,7 +107,15 @@ impl App {
             || self.egui_ctx.memory(|m| m.top_modal_layer().is_some())
             || egui::Popup::is_any_open(&self.egui_ctx)
             // a toolbar shortcut on the same key is the button's (ui/toolbar/shortcuts.rs)
-            || self.toolbar_shortcut(&Input::key(code), mods).is_some()
+            || self.toolbar_shortcut(&input, mods).is_some()
+            // an action the key runs as it is pressed, also through the
+            // fallback to a binding without modifiers (Shift+F8 when Search
+            // is on F8), and the movement keys' derived shortcuts
+            || keys.triggered(&input, mods).is_some()
+            || pass_wall
+            // the focused inventory list keeps its chords (Cmd+Shift+P
+            // previews on a Mac, `inventory_list_keeps`)
+            || super::inventory_list_keeps(&self.egui_ctx, code, mods, mods.shift, mods.alt, false)
             || (self.egui_ctx.egui_wants_keyboard_input()
                 && (!mods.ctrl && !mods.alt || crate::keybinds::text_field_keeps_key(code, Some(&event.logical_key), mods)))
         {

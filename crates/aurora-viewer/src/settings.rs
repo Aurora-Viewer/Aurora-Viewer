@@ -2569,7 +2569,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 55;
+const SETTINGS_VERSION: u32 = 56;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -4418,6 +4418,9 @@ impl Settings {
             // and turning it off since stays
             self.maps.world_globe = true;
         }
+        // version 56 (Command Search: `command_search`, its opacity and its
+        // shortcut) migrates nothing: its number tells an earlier Aurora,
+        // which reads it as newer, to keep these values when it saves
         if !self.audio.mic_gain.is_finite() {
             self.audio.mic_gain = 1.0;
         }

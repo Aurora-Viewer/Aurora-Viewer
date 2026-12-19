@@ -429,9 +429,12 @@ pub(crate) struct SavedPlace {
     pub folders: String,
 }
 
+/// The landmarks of Favorites and Landmarks for Command Search, each where
+/// it is: a landmark kept in two places (a Favorite that links to one of
+/// Landmarks › Trips) is found by either path, once per folder.
 fn saved_places(inv: &Inventory) -> Vec<SavedPlace> {
     let mut places = Vec::new();
-    let mut assets = HashSet::new();
+    let mut seen = HashSet::new();
     let mut seen_folders = HashSet::new();
     for (kind, favorite) in [(FOLDER_FAVORITES, true), (FOLDER_LANDMARKS, false)] {
         let Some(root) = super::appearance::system_folder(inv, kind) else {
@@ -443,7 +446,7 @@ fn saved_places(inv: &Inventory) -> Vec<SavedPlace> {
                 continue;
             };
             for item in folder.items.iter().filter_map(|id| inventory_item(inv, *id)) {
-                if !item.asset_id.is_nil() && assets.insert(item.asset_id) {
+                if !item.asset_id.is_nil() && seen.insert((item.asset_id, favorite, path.clone())) {
                     places.push(SavedPlace {
                         name: item.name.clone(),
                         asset: item.asset_id,
@@ -825,6 +828,32 @@ mod tests {
         assert!(saved.iter().any(|p| p.name == "Chonk Landing" && p.favorite));
         assert!(std::sync::Arc::ptr_eq(&saved, &lookup.saved_places(&inv)));
         assert!(lookup.take_wanted().is_empty());
+        // a Favorite that links to a landmark of Landmarks: the landmark is
+        // found under both, and once only where a folder holds it twice
+        let beach_link = |id: u128| InvItem {
+            id: Uuid::from_u128(id),
+            parent: Uuid::from_u128(10),
+            name: "Beach link".into(),
+            asset_id: Uuid::from_u128(201),
+            asset_type: 24,
+            inv_type: 3,
+            ..Default::default()
+        };
+        let mut favs = contents(
+            folder(10, 1, 23),
+            Vec::new(),
+            vec![landmark(100, 10, "Chonk Landing"), beach_link(102), beach_link(103)],
+        );
+        favs.version = 3;
+        inv.apply(vec![favs]);
+        let saved = lookup.saved_places(&inv);
+        let beach: Vec<bool> = saved
+            .iter()
+            .filter(|p| p.asset == Uuid::from_u128(1201))
+            .map(|p| p.favorite)
+            .collect();
+        assert_eq!(beach.len(), 2, "{saved:?}");
+        assert!(beach.contains(&true) && beach.contains(&false));
     }
 
     #[test]

@@ -1632,10 +1632,92 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn command_search_enter_typed_with_the_last_letter_runs_the_row_it_selects() {
+        let (panels, action) = search_frames(aurora_i18n::tr!("common-world-map"), Default::default(), false, true);
+        assert!(panels.world_map, "Enter in the same frame as the query's last key");
+        assert!(!panels.minimap);
+        assert!(action.is_none());
+    }
+
+    #[test]
+    fn command_search_enter_runs_the_lit_place_after_the_list_changed() {
+        use crate::ui::command_search::{Action, CommandSearch, Sources};
+        use crate::world::landmarks::SavedPlace;
+        let place = |name: &str, n: u128| SavedPlace {
+            name: name.into(),
+            asset: uuid::Uuid::from_u128(n),
+            favorite: true,
+            folders: String::new(),
+        };
+        let zulu = [place("Beach Zulu", 2)];
+        // a landmark arrives before the lit one, under the same query
+        let both = [place("Beach Alpha", 1), place("Beach Zulu", 2)];
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let mut panels = Panels::from_settings(&crate::settings::Settings::default());
+        let status = status(false, false);
+        let mut search = CommandSearch::default();
+        search.toggle(&ctx);
+        let enter = egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut result = None;
+        for (events, places) in [
+            (vec![], &zulu[..]),
+            (vec![egui::Event::Text("beach".into())], &zulu[..]),
+            (vec![], &zulu[..]),
+            (vec![], &both[..]),
+            (vec![enter], &both[..]),
+        ] {
+            let sources = Sources {
+                places,
+                can_teleport: true,
+                can_show_map: true,
+                ..Default::default()
+            };
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))),
+                events,
+                ..Default::default()
+            };
+            let _ = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                if search.is_open()
+                    && let (_, Some(action)) = search.show(ui.ctx(), &p, &mut panels, &status, sources)
+                {
+                    result = Some(action);
+                }
+            }));
+        }
+        assert_eq!(
+            result,
+            Some(Action::Teleport {
+                asset: uuid::Uuid::from_u128(2),
+                name: "Beach Zulu".into()
+            })
+        );
+    }
+
     fn search_and_enter(
         query: &str,
         sources: crate::ui::command_search::Sources<'_>,
         hide_location: bool,
+    ) -> (Panels, Option<crate::ui::command_search::Action>) {
+        search_frames(query, sources, hide_location, false)
+    }
+
+    /// The palette opened, `query` typed, then Enter: on a frame of its own,
+    /// or with the query's last letter (`together`: the rest of the query
+    /// typed on the frame before, as a person types it).
+    fn search_frames(
+        query: &str,
+        sources: crate::ui::command_search::Sources<'_>,
+        hide_location: bool,
+        together: bool,
     ) -> (Panels, Option<crate::ui::command_search::Action>) {
         let ctx = egui::Context::default();
         let p = crate::theme::Theme::default().palette();
@@ -1655,27 +1737,34 @@ pub(crate) mod tests {
         let mut status = status(false, false);
         status.location_hidden = hide_location;
         let mut result = None;
-        for events in [
-            vec![],
-            vec![],
-            vec![egui::Event::Text(query.to_owned())],
-            vec![],
-            vec![enter.clone()],
-            vec![enter],
-        ] {
+        let text = |s: &str| egui::Event::Text(s.to_owned());
+        let frames = if together {
+            let last = query.char_indices().last().map_or(0, |(i, _)| i);
+            [
+                vec![],
+                vec![],
+                vec![text(&query[..last])],
+                vec![text(&query[last..]), enter.clone()],
+                vec![],
+                vec![enter],
+            ]
+        } else {
+            [vec![], vec![], vec![text(query)], vec![], vec![enter.clone()], vec![enter]]
+        };
+        for events in frames {
             let input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))),
                 events,
                 ..Default::default()
             };
-            let _ = ctx.run_ui(input, |ui| {
+            let _ = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
                 if search.is_open() {
                     let (_, action) = search.show(ui.ctx(), &p, &mut panels, &status, sources);
                     if let Some(action) = action {
                         assert!(result.replace(action).is_none(), "a selection may only run once");
                     }
                 }
-            });
+            }));
         }
         (panels, result)
     }

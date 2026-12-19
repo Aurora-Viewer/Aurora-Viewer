@@ -18411,3 +18411,4 @@ import-li-levels-head = D’où vient le poids du téléchargement
 command-search-title = Recherche de commandes
 command-search-enable = Activer la recherche de commandes
 ui-options-opacity-command-search-override = Remplacer l’opacité de la recherche de commandes
+ui-options-opacity-command-search-override-hint = Désactivé, la recherche de commandes suit le curseur Menus. Activé, le curseur ci-dessous règle son opacité à part.

@@ -53,6 +53,8 @@ pub(crate) fn layer() -> egui::LayerId {
 pub(crate) struct CommandSearch {
     open: bool,
     previous_focus: Option<egui::Id>,
+    /// The frame it last closed on, by a click outside or a choice.
+    closed_frame: Option<u64>,
 }
 
 impl CommandSearch {
@@ -71,6 +73,17 @@ impl CommandSearch {
 
     pub(crate) fn close(&mut self) {
         *self = Self::default();
+    }
+
+    /// The app's frame on which `show` left it closed.
+    pub(crate) fn mark_closed(&mut self, frame: u64) {
+        self.closed_frame = Some(frame);
+    }
+
+    /// It closed on this frame: the click that closed it is not also one
+    /// that opens it.
+    pub(crate) fn closed_on(&self, frame: u64) -> bool {
+        self.closed_frame == Some(frame)
     }
 
     pub(crate) fn dismiss(&mut self, ctx: &egui::Context) {
@@ -230,5 +243,21 @@ fn saved_places(ui: &mut egui::Ui, p: &Palette, sources: &Sources<'_>, action: &
                 }
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// The palette's toolbar entries are commands of the toolbar's catalogue
+    /// that Aurora runs: one renamed or removed there must not quietly leave
+    /// the palette.
+    #[test]
+    fn toolbar_only_names_ready_commands() {
+        for id in super::TOOLBAR_ONLY {
+            assert!(
+                super::super::toolbar::COMMANDS.iter().any(|c| c.id == *id && c.ready),
+                "{id} is not a ready toolbar command"
+            );
+        }
     }
 }

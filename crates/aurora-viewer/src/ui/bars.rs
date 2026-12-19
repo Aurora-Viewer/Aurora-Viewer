@@ -99,6 +99,9 @@ pub enum BarAction {
     Portals,
     CheckUpdates,
     ReportBug,
+    /// The toolbar's Command Search button: opens the palette, as its
+    /// shortcut does (`App::command_search_button`).
+    CommandSearch,
     /// The bug button's right click: the viewer's version to the clipboard,
     /// silently, for a report or a chat.
     CopyVersion,
@@ -3209,6 +3212,7 @@ pub fn run_command(ctx: &egui::Context, cmd: &str, panels: &mut Panels) -> BarAc
     let toggle = |id: &str, open: &mut bool| super::widgets::toggle_floater(ctx, id, open);
     match cmd {
         "report_bug" => return BarAction::ReportBug,
+        "command_search" => return BarAction::CommandSearch,
         "location_bar" => return BarAction::ToggleAddressBar,
         "conversations" => toggle("conversations", &mut panels.chat),
         "people" => {

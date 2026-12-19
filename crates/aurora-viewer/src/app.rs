@@ -19038,6 +19038,7 @@ impl App {
             BarAction::ExportStreamList => self.export_stream_list(),
             BarAction::CheckUpdates => self.updater.check(self.net.runtime(), true),
             BarAction::ReportBug => self.open_issue_chooser(),
+            BarAction::CommandSearch => self.command_search_button(),
             BarAction::CopyVersion => self.copy_version(),
             BarAction::ReportAbuse => self.open_report_abuse(crate::report_abuse::ReportTarget::Nothing),
             BarAction::ToggleReportAbuse => {
@@ -21981,6 +21982,9 @@ impl App {
                         environments: environment_free.then(|| self.env_ui.catalog()),
                     };
                     let (bar, action) = self.command_search.show(&ctx, &p, &mut self.panels, &status, sources);
+                    if !self.command_search.is_open() {
+                        self.command_search.mark_closed(self.frame_count);
+                    }
                     if !matches!(bar, BarAction::None) {
                         a.bar = bar;
                     }

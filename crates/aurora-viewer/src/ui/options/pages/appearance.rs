@@ -133,7 +133,7 @@ fn opacity(cx: &mut Cx) {
         // Command Search is a menu too: the menus' opacity unless it has its own
         cx.toggle(
             tr!("ui-options-opacity-command-search-override"),
-            "",
+            tr!("ui-options-opacity-command-search-override-hint"),
             &field!(command_search_opacity_override),
         );
         let off = !cx.s.command_search_opacity_override;

@@ -544,7 +544,8 @@ are planned or in progress: they are not in the viewer yet.
   enabled by default. Search menu commands, toolbar actions, Favorites and
   Landmarks, Preferences pages, and sky, water and day-cycle presets. Change
   its shortcut or turn it off in Preferences › Shortcuts › Windows, and give
-  it an opacity of its own in Preferences › Appearance › Skin.
+  it an opacity of its own in Preferences › Appearance › Skin. Without a
+  keyboard (a touch screen), put its button on a toolbar.
 - **Copy what you need**: click a name in a profile to copy it, select and
   copy the text of a greyed-out field (a no-modify object's name, a
   parcel's media address), and copy an outfit's item names and creator

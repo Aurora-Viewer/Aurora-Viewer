@@ -1769,7 +1769,10 @@ fn heading_line(ui: &mut Ui, p: &Palette, text: &str) {
 /// last, the paths whose heading was drawn, the entries shown; then the
 /// keyboard selection: the rows that can be selected so far, the selected
 /// one, the one the pointer moved onto, and whether Enter clicks it or the
-/// arrows moved it this frame.
+/// arrows moved it this frame. The selected row is found by what it is (its
+/// path and label, `keys`) rather than by its place, so that a list that
+/// changes under an unchanged query (a landmark or a preset arriving) never
+/// lets Enter run another row than the one lit.
 struct Filter {
     words: Vec<String>,
     path: Vec<String>,
@@ -1777,12 +1780,33 @@ struct Filter {
     headed: Vec<Vec<String>>,
     matches: usize,
     selectable: usize,
-    selected: usize,
+    selected: Selected,
+    /// The rows drawn so far, by what they are.
+    keys: Vec<RowKey>,
+    /// The row found for `selected` this frame.
+    found: Option<usize>,
     pointed: Option<usize>,
     prefer_exact: bool,
     exact: Option<usize>,
     activate: bool,
     scroll: bool,
+}
+
+/// What a selectable row is: its sub-menus, its label, and how many rows
+/// before it had the same ones.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct RowKey {
+    path: Vec<String>,
+    label: String,
+    repeat: usize,
+}
+
+/// The selected row: by its place after the query or the arrows changed
+/// it, else by what it is.
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum Selected {
+    At(usize),
+    Row(RowKey),
 }
 
 /// A filtered row that the arrow keys can select.
@@ -1803,9 +1827,24 @@ fn keyboard_row(label: &str) -> Option<KeyRow> {
         if f.prefer_exact && f.exact.is_none() && query_words(label) == f.words {
             f.exact = Some(index);
         }
+        let repeat = f.keys.iter().filter(|k| k.label == label && k.path == f.path).count();
+        let key = RowKey {
+            path: f.path.clone(),
+            label: label.to_owned(),
+            repeat,
+        };
+        let selected = f.found.is_none()
+            && match &f.selected {
+                Selected::At(at) => index == *at,
+                Selected::Row(row) => key == *row,
+            };
+        if selected {
+            f.found = Some(index);
+        }
+        f.keys.push(key);
         Some(KeyRow {
             index,
-            selected: index == f.selected,
+            selected,
             activate: f.activate,
             scroll: f.scroll,
         })
@@ -1838,10 +1877,18 @@ struct SearchState {
     query: String,
     frame: u64,
     selected: usize,
+    /// What the selected row was on the last frame.
+    selected_row: Option<RowKey>,
     /// Selectable rows drawn on the last frame.
     count: usize,
     /// The search field, whose focus the keys need.
     field: Option<Id>,
+    /// Enter came with the key that changed the query: it clicks the row
+    /// that query selects, on the next frame.
+    enter_pending: bool,
+    /// The query changed: the row it selects is scrolled into view on the
+    /// next frame (the exact match may be far down the list).
+    reveal: bool,
 }
 
 thread_local! {
@@ -1989,11 +2036,22 @@ pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, pre
     }
     state.field = Some(field.inner.id);
     let query_changed = state.query != before;
-    state.selected = if !query_changed {
-        step_selection(state.selected, state.count, down, up)
+    let selected = if query_changed {
+        Selected::At(0)
+    } else if down || up {
+        Selected::At(step_selection(state.selected, state.count, down, up))
     } else {
-        0
+        state.selected_row.clone().map_or(Selected::At(state.selected), Selected::Row)
     };
+    // Enter typed with the query's last key clicks what that query selects,
+    // once its rows are known (on the next frame)
+    let activate = (enter || state.enter_pending) && !query_changed;
+    let scroll = down || up || state.reveal;
+    state.enter_pending = enter && query_changed;
+    state.reveal = query_changed;
+    if state.enter_pending || state.reveal {
+        ui.ctx().request_repaint();
+    }
     state.frame = frame;
     let (key, rect) = (keep_open_id(ui.layer_id()), field.response.rect);
     ui.ctx().data_mut(|d| {
@@ -2013,12 +2071,14 @@ pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, pre
         headed: Vec::new(),
         matches: 0,
         selectable: 0,
-        selected: state.selected,
+        selected,
+        keys: Vec::new(),
+        found: None,
         pointed: None,
         prefer_exact,
         exact: None,
-        activate: enter && !query_changed,
-        scroll: down || up,
+        activate,
+        scroll,
     }));
     // a broad query lists more entries than the window holds: they scroll
     // and the field stays in place (the popup, sized on the last frame,
@@ -2032,7 +2092,14 @@ pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, pre
     let found = filter.as_ref().is_some_and(|f| f.matches > 0);
     if let Some(f) = filter {
         state.count = f.selectable;
-        state.selected = f.pointed.or(f.exact.filter(|_| query_changed)).unwrap_or(state.selected);
+        // a row that is gone leaves the selection at its place, and Enter
+        // clicks nothing until a row is lit there again
+        state.selected = f
+            .pointed
+            .or(f.exact.filter(|_| query_changed))
+            .or(f.found)
+            .unwrap_or(state.selected.min(f.selectable.saturating_sub(1)));
+        state.selected_row = f.keys.get(state.selected).cloned();
         ui.ctx().data_mut(|d| d.insert_temp(id, state.clone()));
     }
     if !found {
