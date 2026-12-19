@@ -4583,6 +4583,21 @@ explicit-normal/PBR controls; `matrix` adds all four Shininess levels.
 
 ### Window surfaces
 
+Windows opened or raised through the shared floater helpers in
+`ui/widgets.rs` request the front, including viewer-driven opens.
+On a press and release delivered in one pass, egui can raise both the source
+window and the destination, keeping their previous relative order. The
+latest pending ordinary internal floater gets one correction within egui's
+root pass budget when a different ordinary area receives a pointer press
+or pending helper requests compete. Uncontested opens and repeated raises
+do not request a second layout. A destination already drawn before the
+request is raised on its next draw; undelivered requests expire after the
+next root frame, and retries never extend to a later displayed frame.
+Direct panel flags and direct layer raises bypass this mechanism; the
+single retry slot does not serialize all opens in one pass. Foreground
+precedence, keyboard focus and detached-window raising retain their
+existing rules.
+
 `ui/widgets.rs::window_dragging` identifies a move or resize of any floater or
 bare window from its active move ID or the grips of `ui/widgets/resize.rs`.
 The shared `ui/menu.rs` entry points dismiss context menus and their popup
