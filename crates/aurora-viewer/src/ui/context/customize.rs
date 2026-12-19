@@ -400,6 +400,7 @@ fn action_key(action: &CtxAction) -> String {
         CtxAction::TeleportToPlaceConfirmed(..) => "TeleportToPlaceConfirmed",
         CtxAction::GrantRights { .. } => "GrantRights",
         CtxAction::SetInvisible(..) => "SetInvisible",
+        CtxAction::MuteNotices { .. } => "MuteNotices",
         CtxAction::AddFriend(..) => "AddFriend",
         CtxAction::RemoveFriend(..) => "RemoveFriend",
         CtxAction::RemoveFriends(..) => "RemoveFriends",

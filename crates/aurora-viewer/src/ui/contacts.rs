@@ -1417,6 +1417,12 @@ fn friend_menu(
                 .into_iter()
                 .map(|(friend, rights)| ContactsAction::Net(NetCommand::GrantUserRights { friend, rights })),
         );
+        // the friend's online / offline alerts (#4955), as in Aurora's
+        // friend menu; one friend only, so that it never reads as a choice
+        // for the whole selection
+        if ids.len() == 1 {
+            context::notices_mute_check(ui, p, world, id);
+        }
     }
 }
 
