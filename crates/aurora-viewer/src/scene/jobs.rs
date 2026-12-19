@@ -756,6 +756,12 @@ impl Jobs {
         Self::with_parallelism(threads)
     }
 
+    /// Exercise the small-machine handoff independently of the test host.
+    #[cfg(test)]
+    pub(super) fn single_worker() -> (Jobs, Receiver<JobResult>) {
+        Self::with_parallelism(2)
+    }
+
     fn with_parallelism(threads: usize) -> (Jobs, Receiver<JobResult>) {
         let (tx, rx) = crossbeam_channel::unbounded();
         let in_flight = Arc::new(AtomicUsize::new(0));

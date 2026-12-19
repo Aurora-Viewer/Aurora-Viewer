@@ -2948,6 +2948,19 @@ mod tests {
         }
     }
 
+    /// The original job can report Done before the large mesh worker
+    /// delivers the geometry. Both messages share one deadline.
+    fn next_geometry(rx: &crossbeam_channel::Receiver<JobResult>) -> JobResult {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match rx.recv_deadline(deadline).expect("geometry") {
+                JobResult::Done => continue,
+                level @ JobResult::Geometry { .. } => return level,
+                _ => panic!("expected mesh geometry"),
+            }
+        }
+    }
+
     fn reply(key: u64, data: &[u8], offset: usize) -> FetchResult {
         FetchResult {
             key,
@@ -3762,7 +3775,7 @@ mod tests {
         assert_eq!(s.todo, ids[..4]);
         assert_eq!(s.requests, 0);
         for _ in 0..2 {
-            assert!(triangles(rx.recv_timeout(Duration::from_secs(10)).expect("geometry")).is_some_and(|n| n > 40));
+            assert!(triangles(next_geometry(&rx)).is_some_and(|n| n > 40));
         }
     }
 
@@ -3788,7 +3801,7 @@ mod tests {
         s.unwant(&ids[4]);
         s.entries.get_mut(&ids[0]).unwrap().bytes = MeshBytes::whole(Arc::new(asset));
         assert_eq!(s.build_held_local(&jobs, &rig, 1), 1);
-        assert!(triangles(rx.recv_timeout(Duration::from_secs(10)).expect("geometry")).is_some_and(|n| n > 40));
+        assert!(triangles(next_geometry(&rx)).is_some_and(|n| n > 40));
         assert_eq!(s.build_held_local(&jobs, &rig, 1), 0);
         assert_eq!(s.release_held(), 3);
         assert_eq!(s.todo, ids[1..4]);
@@ -3798,7 +3811,7 @@ mod tests {
 
     #[test]
     fn local_work_counts_levels_and_never_asks_for_missing_blocks() {
-        let (jobs, rx) = Jobs::new();
+        let (jobs, rx) = Jobs::single_worker();
         let rig = crate::scene::avatar::AvatarLibrary::load().rig.clone();
         let (asset, _) = crate::demo::lod_repair::asset(true).expect("asset");
         let header = aurora_assets::parse_mesh_header(&asset).expect("header");
@@ -3845,16 +3858,18 @@ mod tests {
         assert!(s.held_back(&missing, 2, 1));
         assert_eq!(s.build_held_local(&jobs, &rig, 4), 0);
         assert_eq!(s.requests, 0);
-        let level = rx.recv_timeout(Duration::from_secs(10)).expect("geometry");
-        let JobResult::Geometry { ref geom, .. } = level else {
+        let level = next_geometry(&rx);
+        let JobResult::Geometry { ref geom, key, .. } = level else {
             panic!("missing build")
         };
+        assert_eq!(key, GeomKey::Mesh { id: ready, lod: 2, alt: 1 });
         assert!(s.on_geometry_done(&ready, 2, 1, geom.mesh_build));
         assert!(triangles(level).is_some_and(|n| n > 40));
         assert!(!s.held_back(&ready, 2, 1) && s.held_back(&ready, 3, 1));
         assert_eq!(s.build_held_local(&jobs, &rig, 1), 1);
         assert_eq!(s.entries[&ready].held_since, None);
-        let level = rx.recv_timeout(Duration::from_secs(10)).expect("geometry");
+        let level = next_geometry(&rx);
+        assert!(matches!(level, JobResult::Geometry { key: GeomKey::Mesh { id, lod: 3, alt: 1 }, .. } if id == ready));
         assert!(triangles(level).is_some_and(|n| n > 40));
         assert!(s.held_back(&ready, 3, 1));
         s.gpu_reset();
