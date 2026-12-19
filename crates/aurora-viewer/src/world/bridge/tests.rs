@@ -2688,6 +2688,8 @@ fn general_outage_does_not_trigger_script_reinstallation() {
     );
     assert!(sim.bridge.ready() && sim.bridge.reinstalls.is_empty());
     assert!(sim.bridge.query_watch.silent_since.is_none());
+}
+
 /// The take-off check arms its tracking of the bridge's Up hold from the
 /// viewer's own seating, not the bridge's last acknowledgement: standing up
 /// over water with the "seated" acknowledgement not yet back still arms it
