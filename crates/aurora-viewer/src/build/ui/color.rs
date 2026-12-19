@@ -371,7 +371,9 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world
                     .is_some_and(|idx| tool.can_modify(world, idx))
             })
     });
-    if !valid || tool.ui.picker.open {
+    // An open texture or material picker leaves the tint swatch usable, as
+    // in LLPanelFace: both pickers are independent dependent floaters.
+    if !valid {
         tool.cancel_color_picker(world);
     }
     if let Some(event) = tool.ui.color_picker.show(ctx, p, &mut settings.color_picker) {
@@ -644,6 +646,27 @@ mod tests {
             );
             output.textures_delta.clear();
         }
+    }
+
+    #[test]
+    fn an_open_material_picker_keeps_the_tint_picker_open() {
+        let (mut world, mut tool, _) = fixture(ColorTarget::PbrBase);
+        let ctx = egui::Context::default();
+        let mut settings = BuildSettings::default();
+        tool.open = true;
+        tool.ui.picker.open = true;
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            show(
+                ui.ctx(),
+                &crate::theme::Theme::default().palette(),
+                &mut tool,
+                &mut world,
+                &mut settings,
+            );
+        });
+        output.textures_delta.clear();
+        assert!(tool.ui.color_picker.is_open());
+        assert!(tool.ui.color_edit.is_some());
     }
 
     #[test]
