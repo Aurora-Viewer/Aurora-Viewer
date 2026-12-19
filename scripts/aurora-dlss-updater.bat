@@ -29,7 +29,7 @@ exit /b
   Double-click                 installs, or updates when there is something new
   "<this .bat>" -Stable        the same, Stable without asking
   "<this .bat>" -Dev           the same, Dev without asking
-  "<this .bat>" -Check         only says where things stand, changes nothing
+  "<this .bat>" -Check         only says where things stand, installs nothing
   "<this .bat>" -Force         rebuilds and reinstalls even when up to date
   "<this .bat>" -Clean         deletes the build folder (frees the space; the
                                next update rebuilds everything)
@@ -1053,6 +1053,29 @@ function Wait-Close([bool]$CanLaunch) {
 }
 
 # --- The update ------------------------------------------------------------------
+# This .bat deletes and replaces these three folders: one it did not make is
+# someone's own, and stops it.
+function Assert-OwnFolders {
+    $marks = @{
+        # (the lock is always empty: the first file made, the last deleted)
+        $buildRoot = @('run.lock')
+        $viewerDir = @($exeName, 'version.txt', 'NOTICE.md', 'assets\emoji')
+        $previousDir = @($exeName, 'version.txt', 'NOTICE.md', 'assets\emoji')
+    }
+    foreach ($dir in $marks.Keys) {
+        if (-not (Test-Path -LiteralPath $dir)) { continue }
+        if ((Test-Path -LiteralPath $dir -PathType Container) -and
+            -not (Get-ChildItem -LiteralPath $dir -Force -ErrorAction Stop | Select-Object -First 1)) { continue }
+        $own = $false
+        foreach ($mark in $marks[$dir]) {
+            $item = Get-Item -LiteralPath (Join-Path $dir $mark) -Force -ErrorAction SilentlyContinue
+            if ($item -and ($mark -ne 'run.lock' -or $item.Length -eq 0)) { $own = $true }
+        }
+        if (-not $own) {
+            throw "$dir is there already, and this .bat did not make it. Put the .bat in a new folder of its own (for example an ""Aurora DLSS"" folder on the Desktop), then run it from there."
+        }
+    }
+}
 function Invoke-Update {
     $total = [Diagnostics.Stopwatch]::StartNew()
     if ($Clean) { $ctx.Steps = @() }
@@ -1081,23 +1104,34 @@ function Invoke-Update {
         }
     }
 
+    Assert-OwnFolders
     New-Item -ItemType Directory -Force -Path $buildRoot -ErrorAction Stop | Out-Null
-    $readme = Join-Path $buildRoot 'README.txt'
-    if (-not (Test-Path -LiteralPath $readme)) {
-        [IO.File]::WriteAllText($readme, ($readmeText -replace "`r?`n", "`r`n"), [Text.UTF8Encoding]::new($false))
-    }
     # One update at a time (the build folder is shared).
     try {
         $ctx.Lock = [IO.File]::Open($lockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
     } catch {
         throw 'Another update is already running on this PC: wait for it to finish, then run this again.'
     }
+    $readme = Join-Path $buildRoot 'README.txt'
+    if (-not (Test-Path -LiteralPath $readme)) {
+        [IO.File]::WriteAllText($readme, ($readmeText -replace "`r?`n", "`r`n"), [Text.UTF8Encoding]::new($false))
+    }
 
     if ($Clean) {
+        Write-NewLine
+        # Plain names, from inside the folder: cmd would cut a path at an "&"
+        # and delete another folder.
+        $folders = @(Get-ChildItem -LiteralPath $buildRoot -Directory -Force | ForEach-Object { $_.Name } |
+            Where-Object { $_ -match '^[\w.-]+$' })
+        if ($folders) { [void](Invoke-Live 'Deleting' 'cmd' (@('/c', 'rd', '/s', '/q') + $folders) $buildRoot) }
         $ctx.Lock.Dispose()
         $ctx.Lock = $null
-        Write-NewLine
-        [void](Invoke-Live 'Deleting' 'cmd' @('/c', 'rd', '/s', '/q', $buildRoot))
+        # The lock's file last: a deletion cut short can be run again.
+        try {
+            Get-ChildItem -LiteralPath $buildRoot -Force | Where-Object { $_.FullName -ne $lockPath } |
+                Remove-Item -Recurse -Force -ErrorAction Stop
+            Remove-Item -LiteralPath $buildRoot -Recurse -Force -ErrorAction Stop
+        } catch {}
         if (Test-Path -LiteralPath $buildRoot) { throw "$buildRoot could not be deleted entirely (a file still open?)." }
         Write-NewLine
         Show-Card 'ok' $G.ok 'ok' '  Build folder deleted' 'strong'
@@ -1224,6 +1258,15 @@ function Invoke-Update {
     }
 
     $upToDate = ($installedSha -eq $sha) -and $hasDlss
+    # The same commit, from Dev to Stable: one built before its release was
+    # tagged has not the release's version. From there on, the other channel.
+    if ($upToDate -and $ctx.Channel -ne (Get-InstalledChannel)) {
+        if ($ctx.Channel -eq 'stable' -and $installedVersion -ne $ref.Substring(1)) { $upToDate = $false }
+        elseif (-not $Check) {
+            @($notes | Where-Object { $_ -notmatch '^channel: ' }) + "channel: $($ctx.Channel)" |
+                Set-Content -LiteralPath $notesPath -Encoding UTF8
+        }
+    }
     if ($Check -or ($upToDate -and -not $Force)) {
         $ctx.CanLaunch = $installed
         if ($installed) { [void](Set-Shortcut) }
@@ -1332,6 +1375,13 @@ function Invoke-Update {
     Write-NewLine
     Show-Note "$duration; the installed viewer stays usable."
     Write-NewLine
+    # A Cargo configuration that names a target puts the exe one folder
+    # deeper. The old ones go first: the one there afterwards is this build's.
+    $exePlaces = @("release\$exeName", "*\release\$exeName")
+    foreach ($place in $exePlaces) {
+        Get-ChildItem -Path (Join-Path ([WildcardPattern]::Escape($cacheDir)) $place) -ErrorAction SilentlyContinue |
+            Remove-Item -Force -ErrorAction Stop
+    }
     $cargoEnv = @{
         CARGO_TARGET_DIR = $target
         CARGO_TERM_PROGRESS_WHEN = 'always'
@@ -1357,8 +1407,12 @@ function Invoke-Update {
     # --- 5. Install --------------------------------------------------------
     Enter-Step 5
     Show-Row 'ok' 'Built' "in $(Format-Human $r.Elapsed)" 'ink'
-    $builtExe = Join-Path $cacheDir "release\$exeName"
-    $reported = (& $builtExe --version | Out-String).Trim()
+    $builtExe = $exePlaces | ForEach-Object {
+        Get-ChildItem -Path (Join-Path ([WildcardPattern]::Escape($cacheDir)) $_) -ErrorAction SilentlyContinue
+    } | Select-Object -First 1 -ExpandProperty FullName
+    if (-not $builtExe) { throw 'The build left no viewer: the installed viewer was not touched.' }
+    # (in English, whatever the system's language)
+    $reported = (& $builtExe --version --language=en | Out-String).Trim()
     if ($LASTEXITCODE -ne 0 -or -not ($reported -match '^Aurora Viewer (\S+)$')) {
         throw "The built viewer gave no valid version ('$reported'): the installed viewer was not touched."
     }
@@ -1366,7 +1420,15 @@ function Invoke-Update {
 
     # The package: the same files as the published release, plus dlss-setup.ps1.
     if (Test-Path -LiteralPath $packageDir) { Remove-Item -LiteralPath $packageDir -Recurse -Force -ErrorAction Stop }
-    & (Join-Path $srcDir 'scripts\package.ps1') -Exe $builtExe -Out $packageDir -Source $srcDir -Dlss *> $null
+    try {
+        & (Join-Path $srcDir 'scripts\package.ps1') -Exe $builtExe -Out $packageDir -Source $srcDir -Dlss *> $null
+    } catch {
+        # Its last step, the file with the version, asks the viewer in the
+        # system's language, and refuses a Japanese answer: written here then.
+        if ("$_" -ne 'Invalid package version.') { throw }
+        [IO.File]::WriteAllText((Join-Path $packageDir 'aurora-install.json'),
+            (@{ schema = 1; version = $newVersion } | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
+    }
     if (-not (Test-Path -LiteralPath (Join-Path $packageDir $exeName))) { throw 'The viewer package could not be prepared.' }
     @(
         "Aurora Viewer $newVersion"
@@ -1387,6 +1449,12 @@ function Invoke-Update {
 
     # The old viewer becomes viewer-previous; the new one takes its place.
     $hadViewer = Test-Path -LiteralPath (Join-Path $viewerDir $exeName)
+    # A skins folder of yours follows the viewer.
+    $oldSkins = Join-Path $viewerDir 'skins'
+    if (Test-Path -LiteralPath $oldSkins) {
+        try { Copy-Item -LiteralPath $oldSkins -Destination $packageDir -Recurse -Force -ErrorAction Stop }
+        catch { throw "Your skins folder could not be copied ($($_.Exception.Message)): the installed viewer was not touched." }
+    }
     if (Test-Path -LiteralPath $viewerDir) {
         if (Test-Path -LiteralPath $previousDir) {
             Invoke-Retry 'Deleting the old backup' { Remove-Item -LiteralPath $previousDir -Recurse -Force -ErrorAction Stop }
@@ -1399,11 +1467,6 @@ function Invoke-Update {
         if (Test-Path -LiteralPath $viewerDir) { Remove-Item -LiteralPath $viewerDir -Recurse -Force -ErrorAction SilentlyContinue }
         if (Test-Path -LiteralPath $previousDir) { Rename-Item -LiteralPath $previousDir -NewName 'viewer' -ErrorAction SilentlyContinue }
         throw "The install failed ($($_.Exception.Message)): the version before is back in place."
-    }
-    # A skins folder of yours follows the viewer.
-    $oldSkins = Join-Path $previousDir 'skins'
-    if ($hadViewer -and (Test-Path -LiteralPath $oldSkins)) {
-        Copy-Item -LiteralPath $oldSkins -Destination $viewerDir -Recurse -Force -ErrorAction SilentlyContinue
     }
     Show-Row 'ok' 'Viewer' "Aurora $newVersion" 'ink'
     if ($hadViewer) { Show-Row 'ok' 'Backup' "$previousName\ $($G.mid) the version before" }
