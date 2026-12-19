@@ -238,6 +238,10 @@ pub struct View {
     /// window got shorter (its bottom then short of the end) and nobody
     /// scrolled.
     anchored_top: Option<f32>,
+    /// The viewport's top as the last `show` placed the rows, its scroll
+    /// correction included: where Page Up, Page Down, Home and End count
+    /// from (`take_page_keys`).
+    placed_top: f32,
     /// How far the viewport's bottom stood above the end at the last `show`
     /// (0 against the end).
     below: f32,
@@ -414,17 +418,15 @@ fn height_look(look: Look) -> Look {
 /// Firestorm, whose transcript is a read-only LLTextEditor that hands these
 /// keys to its LLScrollContainer: LLScrollbar::handleKeyHere goes to the
 /// top for Home and to the end for End, and pageUp(1) / pageDown(1) move a
-/// page less one pixel. Home and End ask a content's height more than the
-/// distance: the scroll area stops at the end it goes to, whatever the rows
-/// measured in the same frame add to the scroll (`show`'s correction).
-/// None for another key, or when there is nowhere to go.
+/// page less one pixel, never past an end. None for another key, or when
+/// there is nowhere to go.
 pub(super) fn page_key_scroll(key: egui::Key, top: f32, bottom: f32, height: f32) -> Option<f32> {
     let above = top.max(0.0);
     let below = (height - bottom).max(0.0);
     let page = (bottom - top - 1.0).max(1.0);
     let delta = match key {
-        egui::Key::Home if above > 0.0 => above + height,
-        egui::Key::End if below > 0.0 => -(below + height),
+        egui::Key::Home => above,
+        egui::Key::End => -below,
         egui::Key::PageUp => page.min(above),
         egui::Key::PageDown => -page.min(below),
         _ => return None,
@@ -432,31 +434,59 @@ pub(super) fn page_key_scroll(key: egui::Key, top: f32, bottom: f32, height: f32
     (delta != 0.0).then_some(delta)
 }
 
-/// Takes this frame's Page Up, Page Down, Home and End (no modifier) for
-/// the lines that have the keyboard, and returns the scroll they ask
-/// (`page_key_scroll`), the last one pressed counting from where the ones
-/// before it left the viewport.
-pub(super) fn take_page_keys(ui: &egui::Ui, viewport: egui::Rect, height: f32) -> Option<f32> {
-    let (mut top, mut bottom) = (viewport.top(), viewport.bottom());
-    let mut total = None;
-    ui.input_mut(|i| {
-        i.events.retain(|event| match event {
-            egui::Event::Key {
-                key: key @ (egui::Key::PageUp | egui::Key::PageDown | egui::Key::Home | egui::Key::End),
-                pressed,
-                modifiers,
-                ..
-            } if modifiers.is_none() => {
-                if *pressed && let Some(delta) = page_key_scroll(*key, top, bottom, height) {
-                    (top, bottom) = (top - delta, bottom - delta);
-                    *total.get_or_insert(0.0) += delta;
+/// The scroll that `keys`, pressed in that order in one frame, ask of a
+/// viewport at `top..bottom` of content `height` points high: each counts
+/// from where the one before it left the viewport, inside the content
+/// (`page_key_scroll`). Where they end at the top or at the end, a
+/// content's height more: the scroll area stops at that end, whatever the
+/// rows measured in the same frame add to the scroll.
+pub(super) fn page_keys_scroll(keys: &[egui::Key], top: f32, bottom: f32, height: f32) -> Option<f32> {
+    let (mut t, mut b) = (top, bottom);
+    let mut moved = false;
+    for &key in keys {
+        if let Some(delta) = page_key_scroll(key, t, b, height) {
+            (t, b) = (t - delta, b - delta);
+            moved = true;
+        }
+    }
+    if !moved {
+        return None;
+    }
+    let mut delta = top - t;
+    if t <= 0.0 {
+        delta += height;
+    } else if b >= height {
+        delta -= height;
+    }
+    (delta != 0.0).then_some(delta)
+}
+
+impl View {
+    /// Takes this frame's Page Up, Page Down, Home and End (no modifier)
+    /// for the lines that have the keyboard, and returns the scroll they
+    /// ask (`page_keys_scroll`) from where `show` placed the rows this
+    /// frame, its correction included, in content `height` points high
+    /// (the rows `show` just measured may have changed it).
+    pub(super) fn take_page_keys(&self, ui: &egui::Ui, viewport: egui::Rect, height: f32) -> Option<f32> {
+        let mut keys = Vec::new();
+        ui.input_mut(|i| {
+            i.events.retain(|event| match event {
+                egui::Event::Key {
+                    key: key @ (egui::Key::PageUp | egui::Key::PageDown | egui::Key::Home | egui::Key::End),
+                    pressed,
+                    modifiers,
+                    ..
+                } if modifiers.is_none() => {
+                    if *pressed {
+                        keys.push(*key);
+                    }
+                    false
                 }
-                false
-            }
-            _ => true,
+                _ => true,
+            });
         });
-    });
-    total
+        page_keys_scroll(&keys, self.placed_top, self.placed_top + viewport.height(), height)
+    }
 }
 
 /// Height of a row before it is measured.
@@ -961,6 +991,9 @@ impl View {
             self.anchored_top = None;
             (origin + lift - correction, viewport.top() + correction)
         };
+        if !ui.is_sizing_pass() {
+            self.placed_top = view_top;
+        }
         let ppp = ui.pixels_per_point();
         let view_bottom = view_top + viewport.height();
         if let Some(r) = target.and_then(|t| self.rows.get(t)) {
@@ -1067,9 +1100,8 @@ mod tests {
         // a 200-point viewport at 1000..1200 of 2000 points
         assert_eq!(page_key_scroll(PageUp, 1000.0, 1200.0, 2000.0), Some(199.0));
         assert_eq!(page_key_scroll(PageDown, 1000.0, 1200.0, 2000.0), Some(-199.0));
-        // (past the end: the scroll area stops at it)
-        assert_eq!(page_key_scroll(Home, 1000.0, 1200.0, 2000.0), Some(3000.0));
-        assert_eq!(page_key_scroll(End, 1000.0, 1200.0, 2000.0), Some(-2800.0));
+        assert_eq!(page_key_scroll(Home, 1000.0, 1200.0, 2000.0), Some(1000.0));
+        assert_eq!(page_key_scroll(End, 1000.0, 1200.0, 2000.0), Some(-800.0));
         // near the ends: only what is left
         assert_eq!(page_key_scroll(PageUp, 50.0, 250.0, 2000.0), Some(50.0));
         assert_eq!(page_key_scroll(PageDown, 1700.0, 1900.0, 2000.0), Some(-100.0));
@@ -1078,6 +1110,31 @@ mod tests {
         assert_eq!(page_key_scroll(Home, 0.0, 200.0, 2000.0), None);
         assert_eq!(page_key_scroll(End, 1800.0, 2000.0, 2000.0), None);
         assert_eq!(page_key_scroll(egui::Key::ArrowUp, 1000.0, 1200.0, 2000.0), None);
+    }
+
+    /// Keys pressed in one frame count from where the one before left the
+    /// viewport, inside the content; only a move that ends at the top or at
+    /// the end asks a content's height more, so the scroll area stops there
+    /// (Aurora issue 6794).
+    #[test]
+    fn page_keys_of_one_frame_count_from_the_clamped_position() {
+        use egui::Key::{End, Home, PageDown, PageUp};
+        // Home then Page Down: a page below the top, not the top
+        assert_eq!(page_keys_scroll(&[Home, PageDown], 1000.0, 1200.0, 2000.0), Some(801.0));
+        // End then Page Up: a page above the end
+        assert_eq!(page_keys_scroll(&[End, PageUp], 1000.0, 1200.0, 2000.0), Some(-601.0));
+        // at an end: past it, the scroll area stops there
+        assert_eq!(page_keys_scroll(&[Home], 1000.0, 1200.0, 2000.0), Some(3000.0));
+        assert_eq!(page_keys_scroll(&[End], 1000.0, 1200.0, 2000.0), Some(-2800.0));
+        assert_eq!(page_keys_scroll(&[PageDown, Home], 1000.0, 1200.0, 2000.0), Some(3000.0));
+        // a page up that reaches the top stops at it too
+        assert_eq!(page_keys_scroll(&[PageUp], 50.0, 250.0, 2000.0), Some(2050.0));
+        // nowhere to go, or no key
+        assert_eq!(page_keys_scroll(&[Home, PageUp], 0.0, 200.0, 2000.0), None);
+        assert_eq!(page_keys_scroll(&[], 1000.0, 1200.0, 2000.0), None);
+        // (rows measured above the viewport shrank the content: counted
+        // from the corrected viewport, End still has 20 points to go)
+        assert_eq!(page_keys_scroll(&[End], 1690.0, 1890.0, 1910.0), Some(-1930.0));
     }
 
     /// Nova, Violet three times, Nova, Violet, Nova (Violet blocked).

@@ -3903,7 +3903,7 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
             // Page Up, Page Down, Home and End scroll the lines that have
             // the keyboard, as Firestorm's transcript does (Aurora issue 6794)
             if content.has_focus()
-                && let Some(delta) = view::take_page_keys(ui, viewport, content.rect.height())
+                && let Some(delta) = view.take_page_keys(ui, viewport, content.rect.height())
             {
                 ui.scroll_with_delta_animation(egui::vec2(0.0, delta), egui::style::ScrollAnimation::none());
             }
