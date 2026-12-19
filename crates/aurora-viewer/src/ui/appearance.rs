@@ -688,7 +688,7 @@ impl AppearanceUi {
         let inv = &mut world.inventory;
         let groups: Vec<Uuid> = crate::world::outfit_folders::folders(inv)
             .into_iter()
-            .filter(|id| inv.folders.get(id).is_some_and(|f| f.info.type_default != model::FT_OUTFIT))
+            .filter(|id| crate::world::outfit_folders::is_group(inv, *id))
             .collect();
         for id in std::iter::once(my).chain(groups) {
             if let Some(folder) = inv.folders.get_mut(&id)
@@ -1021,7 +1021,7 @@ fn gallery(
     // the columns follow the list's width, not what its scroll bar leaves:
     // the bar's strip must not drop a column
     let columns = if list_width >= 540.0 { 3 } else { 2 };
-    let width = ((ui.available_width() - 10.0 * (columns - 1) as f32) / columns as f32).max(90.0);
+    let width = card_width(list_width, ui.spacing().scroll.allocated_width(), ui.available_width(), columns);
     // Only the rows in sight are laid out (with their thumbnails asked
     // for); the others leave their height: that of the first row, drawn at
     // every frame to measure it, give or take what a row measured when last
@@ -1150,6 +1150,16 @@ fn gallery(
             st.rows.gallery.insert(pair[0], height - first);
         }
     }
+}
+
+/// The width of a gallery card: the list's width less the scroll bar's
+/// strip, whether the bar shows or not. Measured from what the bar leaves,
+/// the cards grew when it hid and shrank when it showed, and a gallery
+/// about one view tall made it hide and show at every frame, the cards
+/// shaking (#6727). `available` only caps it, for a list narrower still.
+fn card_width(list_width: f32, bar_strip: f32, available: f32, columns: usize) -> f32 {
+    let row = (list_width - bar_strip).min(available);
+    ((row - 10.0 * (columns - 1) as f32) / columns as f32).max(90.0)
 }
 
 /// Fit keeps the whole image; Fill crops its UVs around the centre, keeping
@@ -4736,6 +4746,25 @@ mod tests {
         assert!(!in_sight(30.0, 30.0, view));
         assert!(in_sight(425.0, 30.0, view), "the row after the view");
         assert!(!in_sight(431.0, 30.0, view));
+    }
+
+    /// The cards keep their width whether the scroll bar shows or not, so a
+    /// gallery about one view tall no longer shows and hides its bar at
+    /// every frame, the cards shaking (#6727).
+    #[test]
+    fn gallery_cards_keep_their_width_with_or_without_the_scroll_bar() {
+        let (list, strip) = (400.0, 10.0);
+        for columns in [2, 3] {
+            let hidden = card_width(list, strip, list, columns);
+            let shown = card_width(list, strip, list - strip, columns);
+            assert_eq!(hidden, shown);
+            // the bar opening, egui's strip growing over a few frames
+            assert_eq!(card_width(list, strip, list - strip / 2.0, columns), shown);
+        }
+        assert_eq!(card_width(400.0, 10.0, 400.0, 2), 190.0);
+        // a list narrower than its own width (an inner margin) is the cap
+        assert_eq!(card_width(400.0, 10.0, 300.0, 2), 145.0);
+        assert_eq!(card_width(100.0, 10.0, 100.0, 3), 90.0, "never narrower than 90");
     }
 
     /// Where the outfit list or gallery shows `name` within its view: the

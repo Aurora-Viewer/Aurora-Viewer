@@ -193,6 +193,7 @@ fn own_outfit(world: &World, id: Uuid) -> bool {
         .folders
         .get(&id)
         .is_some_and(|f| !f.library && f.info.type_default == model::FT_OUTFIT)
+        || crate::world::outfit_folders::old_style_outfit(&world.inventory, id)
 }
 
 /// The showcase in `height` points of the window, in place of the list.

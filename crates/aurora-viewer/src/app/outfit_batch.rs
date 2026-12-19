@@ -491,6 +491,7 @@ impl App {
                     .folders
                     .get(&outfit)
                     .is_some_and(|f| !f.library && f.info.type_default == model::FT_OUTFIT)
+                    && !crate::world::outfit_folders::old_style_outfit(inv, outfit)
                 {
                     Some(State::Skipped(window::Skip::Gone))
                 } else if !self.world.rlva_wear_locks().folder_allows(outfit, true) {

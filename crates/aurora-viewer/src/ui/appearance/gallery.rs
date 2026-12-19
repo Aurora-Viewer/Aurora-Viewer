@@ -63,7 +63,10 @@ pub(super) struct MenuRules {
 
 pub(super) fn menu_rules(inv: &Inventory, worn: &HashSet<Uuid>, busy: bool, id: Uuid) -> Option<MenuRules> {
     let folder = inv.folders.get(&id)?;
-    let owned = !folder.library && folder.info.type_default == model::FT_OUTFIT;
+    // an old-style outfit takes the same menu (LLOutfitContextMenu has no
+    // rule on the folder's type), except Save over it: `require_outfit_folder`
+    let typed = !folder.library && folder.info.type_default == model::FT_OUTFIT;
+    let owned = typed || crate::world::outfit_folders::old_style_outfit(inv, id);
     let idle = !busy && owned;
     let current = model::base(inv) == Some(id);
     let cof = model::cof(inv);
@@ -85,7 +88,7 @@ pub(super) fn menu_rules(inv: &Inventory, worn: &HashSet<Uuid>, busy: bool, id: 
         folder: idle,
         favorite: folder.info.favorite,
         current,
-        save: ready,
+        save: ready && typed,
         delete: removable.then_some(ready),
     })
 }
@@ -939,6 +942,24 @@ mod tests {
         assert!(!library.folder && !library.replace && !library.save);
         assert_eq!(library.delete, None);
         assert!(menu_rules(&inv, &worn, false, Uuid::from_u128(9999)).is_none());
+    }
+
+    /// An old-style outfit of My Outfits (#6367) takes the outfit menu, as
+    /// LLOutfitContextMenu has no rule on the folder's type, but not Save
+    /// over it, which would replace the originals it holds with links.
+    #[test]
+    fn old_style_outfit_menu_wears_and_edits_but_does_not_save_over_it() {
+        let (mut inv, worn) = demo_inventory();
+        crate::world::outfit_folders::seed_demo_old_style(&mut inv, Uuid::from_u128(1));
+        let old = crate::world::outfit_folders::DEMO_OLD_STYLE;
+        let rules = menu_rules(&inv, &worn, false, old).expect("old-style outfit");
+        assert!(rules.replace && rules.folder && !rules.current);
+        assert!(!rules.save);
+        assert_eq!(rules.delete, Some(true));
+        // a plain folder of three items is a group, not an outfit
+        inv.folders.get_mut(&old).expect("old style").items.truncate(3);
+        let group = menu_rules(&inv, &worn, false, old).expect("folder");
+        assert!(!group.folder && !group.replace && group.delete.is_none());
     }
 
     #[test]
