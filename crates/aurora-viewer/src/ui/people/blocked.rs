@@ -26,6 +26,7 @@
 use super::rows::{self, RICH_GAP, RICH_H};
 use super::{Ctx, PeopleAction, PeopleUi};
 use crate::ui::{menu, widgets};
+use crate::world::block_notes::{Key, Note};
 use crate::world::mutes::{Mute, MuteType, flag};
 use egui::{FontId, Pos2, Rect, Sense, Vec2};
 use uuid::Uuid;
@@ -231,7 +232,17 @@ fn row(ui: &mut egui::Ui, c: &mut Ctx, st: &mut PeopleUi, m: &Mute, all: &[Mute]
     if let Some((cell, n)) = end.more {
         rows::paint_more(ui, p, cell, n);
     }
-    rows::names(ui, p, rect, left, end.names_right, name, p.ink, m.kind.label(), None, None);
+    // the block notes (#6782): "Resident · Blocked 12 Dec 2026 · why"
+    let note = note_of(c.world, m);
+    let second = match note {
+        Some(n) => second_line(m.kind.label(), n),
+        None => m.kind.label().to_owned(),
+    };
+    rows::names(ui, p, rect, left, end.names_right, name, p.ink, &second, None, None);
+    let resp = match note.and_then(crate::ui::block_note::tooltip) {
+        Some(tip) => resp.on_hover_text(tip),
+        None => resp,
+    };
     super::keep_row_menu(st, id, menu_open);
     if !clicked_inside && resp.clicked() {
         let mods = ui.input(|i| i.modifiers);
@@ -260,12 +271,39 @@ fn row(ui: &mut egui::Ui, c: &mut Ctx, st: &mut PeopleUi, m: &Mute, all: &[Mute]
         if m.kind != MuteType::ByName {
             parts_menu(ui, c, m);
         }
+        if c.world.block_notes.enabled {
+            menu::separator(ui, p);
+            if menu::item(ui, p, "pencil-filled", aurora_i18n::tr!("ui-block-note-edit")) {
+                c.actions.push(PeopleAction::EditBlockNote {
+                    key: Key::of_mute(m),
+                    name: name.to_owned(),
+                    object: matches!(m.kind, MuteType::Object | MuteType::ByName),
+                });
+            }
+        }
         menu::separator(ui, p);
         if menu::item_if(ui, p, "user-filled", aurora_i18n::tr!("common-profile"), m.kind == MuteType::Agent) {
             // LLBlockList names its residents whatever `@shownames`
             c.actions.push(PeopleAction::RosterProfile(m.id));
         }
     });
+}
+
+/// An entry's note and date, when the block notes are on.
+pub(super) fn note_of<'a>(world: &'a crate::world::World, m: &Mute) -> Option<&'a Note> {
+    world.block_notes.enabled.then(|| world.block_notes.get(&Key::of_mute(m))).flatten()
+}
+
+/// A row's second line with the block notes on: what it is, its date, and
+/// its reason and note on one line.
+pub(super) fn second_line(kind: &str, note: &Note) -> String {
+    let mut s = format!("{kind} · {}", crate::ui::block_note::date_line(note));
+    let summary = crate::ui::block_note::summary(note);
+    if !summary.is_empty() {
+        s.push_str(" · ");
+        s.push_str(&summary);
+    }
+    s
 }
 
 /// The entries a row's action applies to: the selection when the row is

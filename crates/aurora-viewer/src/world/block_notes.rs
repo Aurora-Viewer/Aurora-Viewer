@@ -1,0 +1,720 @@
+//! Local notes and dates of the block list (People › Blocked), an Aurora
+//! addition behind the `block_notes` setting (off by default, #6782).
+//!
+//! The server's block list keeps only `type id name|flags` per entry, so
+//! the note ("why") and the date are kept on this PC only, in
+//! `<cache>/<agent>.block_notes` next to the block list's own cache
+//! (`<agent>.cached_mute`). Nothing of it is ever sent to the server nor
+//! written into an entry's name (AGENTS.md section 2, "No data of our own
+//! in shared places"). None of the Second Life viewer, Firestorm or Alchemy
+//! has block notes; the nearest precedent is the Second Life viewer's
+//! LLRenderMuteList, which keeps the date of each "do not render" avatar
+//! in a local file the same way.
+//!
+//! A note is a reason from a short list (spam, harassment…), stored as a
+//! code so that it reads in the interface's language, and an optional text.
+//!
+//! An entry blocked from Aurora while the setting is on gets its real
+//! date; one Aurora first finds on the list (blocked before, or in another
+//! viewer) gets the day it was first seen, marked as such. An entry that
+//! leaves the list loses its note at the next sync. While the setting is
+//! off nothing is read or written.
+
+use super::mutes::{LoadState, Mute, MuteList, MuteType};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use uuid::Uuid;
+
+/// Longest note kept, in characters.
+pub const NOTE_MAX: usize = 500;
+
+/// First line of the file.
+const HEADER: &str = "# Aurora block notes v1";
+
+/// A block list entry: its id, or its name for a by-name entry.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Key {
+    Id(Uuid),
+    Name(String),
+}
+
+impl Key {
+    pub fn of(id: &Uuid, name: &str) -> Key {
+        if id.is_nil() { Key::Name(name.to_owned()) } else { Key::Id(*id) }
+    }
+
+    pub fn of_mute(m: &Mute) -> Key {
+        if m.kind == MuteType::ByName {
+            Key::Name(m.name.clone())
+        } else {
+            Key::Id(m.id)
+        }
+    }
+}
+
+/// Why an entry was blocked, from the "Why?" dialog's list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reason {
+    Spam,
+    Harassment,
+    Griefing,
+    Scam,
+    Noisy,
+    Personal,
+    /// The text says why.
+    Other,
+}
+
+impl Reason {
+    pub const ALL: [Reason; 7] = [
+        Reason::Spam,
+        Reason::Harassment,
+        Reason::Griefing,
+        Reason::Scam,
+        Reason::Noisy,
+        Reason::Personal,
+        Reason::Other,
+    ];
+
+    /// The list offered for an entry: an object's starts with Noisy, and
+    /// harassment (a person's doing) is not offered for it.
+    pub fn choices(object: bool) -> Vec<Reason> {
+        if object {
+            let mut list = vec![Reason::Noisy];
+            list.extend(Reason::ALL.into_iter().filter(|r| !matches!(r, Reason::Noisy | Reason::Harassment)));
+            list
+        } else {
+            Reason::ALL.to_vec()
+        }
+    }
+
+    /// The code kept in the file.
+    pub fn code(self) -> &'static str {
+        match self {
+            Reason::Spam => "spam",
+            Reason::Harassment => "harassment",
+            Reason::Griefing => "griefing",
+            Reason::Scam => "scam",
+            Reason::Noisy => "noisy",
+            Reason::Personal => "personal",
+            Reason::Other => "other",
+        }
+    }
+
+    pub fn from_code(code: &str) -> Option<Reason> {
+        Reason::ALL.into_iter().find(|r| r.code() == code)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    /// Seconds since the epoch.
+    pub date: i64,
+    /// `date` is the day Aurora first saw the entry, not when it was blocked.
+    pub first_seen: bool,
+    pub reason: Option<Reason>,
+    pub text: String,
+}
+
+impl Note {
+    fn dated(date: i64, first_seen: bool) -> Note {
+        Note {
+            date,
+            first_seen,
+            reason: None,
+            text: String::new(),
+        }
+    }
+}
+
+/// A block just made from Aurora: the "Why?" dialog asks for its note.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prompt {
+    pub key: Key,
+    pub name: String,
+    /// An object (or a by-name entry): its own list of reasons.
+    pub object: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct BlockNotes {
+    /// The `block_notes` setting, copied every frame.
+    pub enabled: bool,
+    notes: BTreeMap<Key, Note>,
+    /// Whose file `notes` holds (nil: none read yet).
+    agent: Uuid,
+    /// The block list last followed: its version, and whether it was the
+    /// server's (the server's answer may confirm a list without changing it).
+    synced: Option<(u64, bool)>,
+    dirty: bool,
+    /// The entries of the block list last looked at: one that leaves it
+    /// here loses its note, whatever the list's source.
+    listed: BTreeSet<Key>,
+    /// The account whose file could not be read, said once in the log.
+    unread: Uuid,
+    /// The demo's notes: kept in memory, never written.
+    memory_only: bool,
+    /// Bumped on every change.
+    pub version: u64,
+    /// The "Why?" dialog to open, taken by the interface.
+    pub prompt: Option<Prompt>,
+}
+
+impl BlockNotes {
+    pub fn cache_file(cache_dir: &Path, agent: &Uuid) -> PathBuf {
+        cache_dir.join(format!("{agent}.block_notes"))
+    }
+
+    pub fn get(&self, key: &Key) -> Option<&Note> {
+        self.notes.get(key)
+    }
+
+    /// Per frame: read the account's file once, date the entries first
+    /// seen, drop the notes of entries no longer blocked, save a change.
+    pub fn tick(&mut self, mutes: &MuteList, agent: Uuid, cache_dir: Option<&Path>, now: i64) {
+        if !self.enabled || agent.is_nil() {
+            return;
+        }
+        if self.agent != agent && !self.load(cache_dir, agent) {
+            // the file is there and did not read: nothing is matched or
+            // written over it, and the next tick reads it again
+            return;
+        }
+        let seen = (mutes.version, mutes.is_loaded_from_server());
+        if mutes.state == LoadState::Loaded && self.synced != Some(seen) {
+            self.synced = Some(seen);
+            self.follow(&mutes.entries(), seen.1, now);
+        }
+        self.flush(cache_dir);
+    }
+
+    /// Follow a change of the block list. Only the server's list (or the
+    /// cache it said to use) is the truth, matched in full by `sync`. A list
+    /// that a local block made "loaded" while the server's is awaited (or
+    /// never comes) holds only what was blocked here: matching it would
+    /// drop the note of every entry it lacks. There, only an entry that was
+    /// on the list and left it (an unblock made here) loses its note.
+    fn follow(&mut self, entries: &[Mute], from_server: bool, now: i64) {
+        if from_server {
+            self.sync(entries, now);
+        } else {
+            let keys: BTreeSet<Key> = entries.iter().map(Key::of_mute).collect();
+            let before = self.notes.len();
+            let listed = &self.listed;
+            self.notes.retain(|k, _| keys.contains(k) || !listed.contains(k));
+            if self.notes.len() != before {
+                self.changed();
+            }
+            self.listed = keys;
+        }
+    }
+
+    /// Write a change not written yet: each tick, and before the viewer
+    /// ends or the session does (a note saved since the last tick).
+    pub fn flush(&mut self, cache_dir: Option<&Path>) {
+        if self.dirty && !self.agent.is_nil() {
+            self.dirty = false;
+            self.save(cache_dir);
+        }
+    }
+
+    /// Read `agent`'s notes. False when its file is there and could not be
+    /// read: the notes stay as they are (nobody's yet), so that a passing
+    /// failure never has the saved notes replaced by an empty set.
+    fn load(&mut self, cache_dir: Option<&Path>, agent: Uuid) -> bool {
+        let mut notes = match cache_dir.map(|dir| read(&Self::cache_file(dir, &agent))) {
+            None => BTreeMap::new(),
+            Some(Ok(text)) => text.map(|t| parse(&t)).unwrap_or_default(),
+            Some(Err(e)) => {
+                if self.unread != agent {
+                    self.unread = agent;
+                    log::warn!("block notes: the file could not be read, kept as it is: {e}");
+                }
+                return false;
+            }
+        };
+        // a block made before this first reading (still nobody's notes)
+        // keeps its date and note; another account's never mix in
+        if self.agent.is_nil() {
+            self.dirty |= !self.notes.is_empty();
+            notes.append(&mut self.notes);
+        }
+        self.notes = notes;
+        self.agent = agent;
+        self.synced = None;
+        self.listed.clear();
+        self.version += 1;
+        true
+    }
+
+    /// The demo's notes for `agent`, for the run: no file is read or written.
+    pub fn seed(&mut self, agent: Uuid, notes: Vec<(Key, Note)>) {
+        self.agent = agent;
+        self.synced = None;
+        self.memory_only = true;
+        self.notes = notes.into_iter().collect();
+        self.version += 1;
+    }
+
+    fn save(&self, cache_dir: Option<&Path>) {
+        let Some(dir) = cache_dir.filter(|_| !self.memory_only) else {
+            return;
+        };
+        let (dir, path, text) = (dir.to_owned(), Self::cache_file(dir, &self.agent), to_text(&self.notes));
+        crate::saves::replace(path.clone(), move || {
+            let _ = std::fs::create_dir_all(&dir);
+            if let Err(e) = crate::atomic_file::publish(&path, text.as_bytes()) {
+                log::warn!("block notes: {e}");
+            }
+        });
+    }
+
+    /// Match the notes to the block list: a date for each entry not seen
+    /// yet, no note for an entry that left it.
+    pub fn sync(&mut self, entries: &[Mute], now: i64) {
+        let keys: BTreeSet<Key> = entries.iter().map(Key::of_mute).collect();
+        let before = self.notes.len();
+        self.notes.retain(|k, _| keys.contains(k));
+        let mut changed = self.notes.len() != before;
+        for key in &keys {
+            self.notes.entry(key.clone()).or_insert_with(|| {
+                changed = true;
+                Note::dated(now, true)
+            });
+        }
+        self.listed = keys;
+        if changed {
+            self.changed();
+        }
+    }
+
+    /// A new entry blocked from Aurora: its real date, and the "Why?"
+    /// dialog when `ask`.
+    pub fn blocked(&mut self, key: Key, name: &str, object: bool, now: i64, ask: bool) {
+        if !self.enabled {
+            return;
+        }
+        self.notes.insert(key.clone(), Note::dated(now, false));
+        self.changed();
+        if ask {
+            self.prompt = Some(Prompt {
+                key,
+                name: name.to_owned(),
+                object,
+            });
+        }
+    }
+
+    /// Set an entry's reason and text (trimmed, at most NOTE_MAX
+    /// characters). An entry the notes do not know yet is dated now, as
+    /// first seen.
+    pub fn set_note(&mut self, key: Key, reason: Option<Reason>, text: &str, now: i64) {
+        let text = clean(text);
+        let note = self.notes.entry(key).or_insert_with(|| Note::dated(now, true));
+        if note.text != text || note.reason != reason {
+            note.text = text;
+            note.reason = reason;
+            self.changed();
+        }
+    }
+
+    fn changed(&mut self) {
+        self.dirty = true;
+        self.version += 1;
+    }
+}
+
+/// The text of the notes' file: `None` when there is none yet. Any other
+/// failure is an error, not an empty file. Bytes that are not UTF-8 are
+/// read as far as they go (`parse` skips the lines that do not read).
+fn read(path: &Path) -> std::io::Result<Option<String>> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Seconds since the epoch, now.
+pub fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// A note as kept: trimmed, at most NOTE_MAX characters.
+pub fn clean(text: &str) -> String {
+    text.trim().chars().take(NOTE_MAX).collect()
+}
+
+/// One entry per line, tab-separated: `i` and an id, or `n` and a name;
+/// the date; `b` (blocked) or `s` (first seen); the reason's code (empty:
+/// none); the note's text. Tabs, line breaks and backslashes in a name or
+/// a note are escaped.
+fn to_text(notes: &BTreeMap<Key, Note>) -> String {
+    let mut s = String::from(HEADER);
+    s.push('\n');
+    for (key, note) in notes {
+        let (kind, key) = match key {
+            Key::Id(id) => ('i', id.to_string()),
+            Key::Name(name) => ('n', escape(name)),
+        };
+        let seen = if note.first_seen { 's' } else { 'b' };
+        let reason = note.reason.map_or("", Reason::code);
+        s.push_str(&format!("{kind}\t{key}\t{}\t{seen}\t{reason}\t{}\n", note.date, escape(&note.text)));
+    }
+    s
+}
+
+/// The file's lines; a line that does not read is skipped.
+fn parse(text: &str) -> BTreeMap<Key, Note> {
+    let mut notes = BTreeMap::new();
+    for line in text.lines() {
+        if line.starts_with('#') || line.trim().is_empty() {
+            continue;
+        }
+        let mut f = line.split('\t');
+        let (Some(kind), Some(key), Some(date), Some(seen)) = (f.next(), f.next(), f.next(), f.next()) else {
+            continue;
+        };
+        let key = match kind {
+            "i" => match Uuid::parse_str(key) {
+                Ok(id) if !id.is_nil() => Key::Id(id),
+                _ => continue,
+            },
+            "n" if !key.is_empty() => Key::Name(unescape(key)),
+            _ => continue,
+        };
+        let Ok(date) = date.parse::<i64>() else {
+            continue;
+        };
+        notes.insert(
+            key,
+            Note {
+                date,
+                first_seen: seen != "b",
+                // a code this version does not know reads as no reason
+                reason: f.next().and_then(Reason::from_code),
+                text: clean(&unescape(f.next().unwrap_or(""))),
+            },
+        );
+    }
+    notes
+}
+
+fn escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn unescape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('t') => out.push('\t'),
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some(other) => out.push(other),
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn agent(id: u128, name: &str) -> Mute {
+        Mute {
+            id: Uuid::from_u128(id),
+            name: name.into(),
+            kind: MuteType::Agent,
+            flags: 0,
+        }
+    }
+
+    fn by_name(name: &str) -> Mute {
+        Mute {
+            id: Uuid::nil(),
+            name: name.into(),
+            kind: MuteType::ByName,
+            flags: 0,
+        }
+    }
+
+    fn on() -> BlockNotes {
+        BlockNotes {
+            enabled: true,
+            ..Default::default()
+        }
+    }
+
+    fn cache_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("aurora-block-notes-{tag}-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("test cache dir");
+        dir
+    }
+
+    /// A list that only a local block made "loaded" (the server's file is
+    /// still awaited) holds what was blocked here, not the account's list:
+    /// the saved notes of the entries it lacks stay. Only an entry that was
+    /// on it and left it loses its note; the server's list is matched in
+    /// full.
+    #[test]
+    fn a_local_list_never_drops_the_notes_of_entries_it_lacks() {
+        let (ann, bob, cy) = (
+            Key::Id(Uuid::from_u128(1)),
+            Key::Id(Uuid::from_u128(2)),
+            Key::Id(Uuid::from_u128(3)),
+        );
+        let mut n = on();
+        n.set_note(ann.clone(), Some(Reason::Spam), "saved before", 100);
+        n.set_note(bob.clone(), None, "saved too", 100);
+        n.blocked(cy.clone(), "Cy", false, 200, false);
+        // the local list holds only the block just made
+        n.follow(&[agent(3, "Cy")], false, 300);
+        assert_eq!(n.get(&ann).map(|x| x.text.as_str()), Some("saved before"));
+        assert!(n.get(&bob).is_some() && n.get(&cy).is_some());
+        // no first-seen date from a list that is not the server's
+        assert_eq!(n.notes.len(), 3);
+        // unblocked here: that note goes, the others stay
+        n.follow(&[], false, 400);
+        assert!(n.get(&cy).is_none());
+        assert!(n.get(&ann).is_some() && n.get(&bob).is_some());
+        // the server's list: Bob is no longer on it
+        n.follow(&[agent(1, "Ann")], true, 500);
+        assert!(n.get(&ann).is_some() && n.get(&bob).is_none());
+    }
+
+    /// The tick takes the list's source from the block list itself.
+    #[test]
+    fn the_tick_waits_for_the_servers_list_before_dropping_notes() {
+        let me = Uuid::from_u128(99);
+        let mut mutes = MuteList::default();
+        mutes.reset(me);
+        mutes.request(None);
+        assert!(mutes.add(agent(3, "Cy"), 0).is_ok());
+        assert!(mutes.is_loaded() && !mutes.is_loaded_from_server());
+        let mut n = on();
+        n.memory_only = true;
+        n.tick(&mutes, me, None, 100);
+        n.set_note(Key::Id(Uuid::from_u128(1)), None, "from the file", 100);
+        mutes.remove(&Uuid::from_u128(3), "Cy", 0).expect("unblocked");
+        assert!(mutes.add(agent(4, "Di"), 0).is_ok());
+        n.tick(&mutes, me, None, 200);
+        assert!(n.get(&Key::Id(Uuid::from_u128(1))).is_some(), "not on the local list, kept");
+        mutes.on_server(aurora_net::MuteListSource::ServerEmpty, None);
+        assert!(mutes.is_loaded_from_server());
+        n.tick(&mutes, me, None, 300);
+        assert!(n.get(&Key::Id(Uuid::from_u128(1))).is_none(), "the server's list has no such entry");
+    }
+
+    /// A file that is there and does not read is not an empty one: nothing
+    /// is loaded, dated or written over it, and it is read again later. No
+    /// file at all is an empty set of notes.
+    #[test]
+    fn a_file_that_does_not_read_is_kept_and_read_again() {
+        let dir = cache_dir("unread");
+        let me = Uuid::from_u128(99);
+        let path = BlockNotes::cache_file(&dir, &me);
+        // a folder in the file's place: reading it fails, and not as "not found"
+        std::fs::create_dir_all(&path).expect("folder");
+        assert!(read(&path).is_err());
+        let mut mutes = MuteList::default();
+        mutes.reset(me);
+        mutes.on_server(aurora_net::MuteListSource::ServerEmpty, Some(&dir));
+        assert!(mutes.add(agent(1, "Ann"), 0).is_ok());
+        let mut n = on();
+        n.tick(&mutes, me, Some(&dir), 100);
+        assert!(
+            n.agent.is_nil() && n.notes.is_empty() && !n.dirty,
+            "nothing loaded, nothing to write"
+        );
+        assert!(path.is_dir());
+        // the file reads again: its notes come back, with their text
+        std::fs::remove_dir(&path).expect("folder removed");
+        let mut saved = BTreeMap::new();
+        saved.insert(
+            Key::Id(Uuid::from_u128(1)),
+            Note {
+                date: 50,
+                first_seen: false,
+                reason: Some(Reason::Scam),
+                text: "kept".into(),
+            },
+        );
+        std::fs::write(&path, to_text(&saved)).expect("file");
+        n.tick(&mutes, me, Some(&dir), 200);
+        assert_eq!(n.agent, me);
+        let ann = n.get(&Key::Id(Uuid::from_u128(1))).expect("read");
+        assert_eq!((ann.date, ann.reason, ann.text.as_str()), (50, Some(Reason::Scam), "kept"));
+        // no file at all: an empty set, loaded
+        let other = Uuid::from_u128(98);
+        assert!(matches!(read(&BlockNotes::cache_file(&dir, &other)), Ok(None)));
+        let mut fresh = on();
+        assert!(fresh.load(Some(&dir), other));
+        assert_eq!(fresh.agent, other);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A note saved since the last tick is written by `flush` (the viewer
+    /// ending, the session ending), once.
+    #[test]
+    fn flush_writes_a_note_not_written_yet() {
+        let dir = cache_dir("flush");
+        let me = Uuid::from_u128(99);
+        let path = BlockNotes::cache_file(&dir, &me);
+        let mut n = on();
+        assert!(n.load(Some(&dir), me));
+        let key = Key::Id(Uuid::from_u128(1));
+        n.set_note(key.clone(), Some(Reason::Spam), "just typed", 100);
+        assert!(n.dirty);
+        n.flush(Some(&dir));
+        assert!(!n.dirty);
+        assert!(crate::saves::wait_for(&path, std::time::Duration::from_secs(10)));
+        let written = parse(&std::fs::read_to_string(&path).expect("written"));
+        assert_eq!(written.get(&key).map(|x| x.text.as_str()), Some("just typed"));
+        // nobody's notes (no account read yet) have no file to go to
+        let mut nobody = on();
+        nobody.set_note(key, None, "early", 100);
+        nobody.flush(Some(&dir));
+        assert!(nobody.dirty, "kept for the account's first reading");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_file_keeps_notes_dates_and_awkward_text() {
+        let mut notes = BTreeMap::new();
+        notes.insert(
+            Key::Id(Uuid::from_u128(7)),
+            Note {
+                date: 1_765_000_000,
+                first_seen: false,
+                reason: Some(Reason::Spam),
+                text: "Spammed\tlinks\nin group chat \\o/".into(),
+            },
+        );
+        notes.insert(Key::Name("Tip\\jar\tbox".into()), Note::dated(1_700_000_000, true));
+        let text = to_text(&notes);
+        assert!(text.starts_with(HEADER));
+        // one line per entry, whatever the note holds
+        assert_eq!(text.lines().count(), 3);
+        assert_eq!(parse(&text), notes);
+    }
+
+    #[test]
+    fn unreadable_lines_are_skipped() {
+        let text = format!(
+            "{HEADER}\ni\tnot-an-id\t1\tb\t\tx\ni\t{}\t2\tb\t\tnil\nn\t\t3\tb\t\tempty\ni\t{}\tsoon\tb\t\tdate\nn\tBox\t4\tb\tlater-code\tok\n",
+            Uuid::nil(),
+            Uuid::from_u128(1)
+        );
+        let notes = parse(&text);
+        assert_eq!(notes.len(), 1);
+        // a reason code from a later version reads as none, the text stays
+        let b = &notes[&Key::Name("Box".into())];
+        assert_eq!((b.reason, b.text.as_str()), (None, "ok"));
+    }
+
+    #[test]
+    fn sync_dates_new_entries_as_first_seen_and_drops_the_unblocked() {
+        let mut n = on();
+        n.blocked(Key::Id(Uuid::from_u128(1)), "Ann", false, 100, false);
+        n.set_note(Key::Id(Uuid::from_u128(1)), Some(Reason::Harassment), "rude", 100);
+        n.set_note(Key::Id(Uuid::from_u128(9)), None, "gone", 100);
+        n.sync(&[agent(1, "Ann"), agent(2, "Bob"), by_name("Spam box")], 500);
+        let ann = n.get(&Key::Id(Uuid::from_u128(1))).expect("kept");
+        assert_eq!(
+            (ann.date, ann.first_seen, ann.reason, ann.text.as_str()),
+            (100, false, Some(Reason::Harassment), "rude")
+        );
+        let bob = n.get(&Key::Id(Uuid::from_u128(2))).expect("dated");
+        assert_eq!((bob.date, bob.first_seen), (500, true));
+        assert!(n.get(&Key::Name("Spam box".into())).is_some_and(|x| x.first_seen));
+        // unblocked elsewhere: its note goes
+        assert!(n.get(&Key::Id(Uuid::from_u128(9))).is_none());
+        // a later sync keeps the first-seen date
+        n.sync(&[agent(2, "Bob")], 900);
+        assert_eq!(n.get(&Key::Id(Uuid::from_u128(2))).map(|x| x.date), Some(500));
+        assert!(n.get(&Key::Id(Uuid::from_u128(1))).is_none());
+    }
+
+    #[test]
+    fn a_block_from_aurora_has_its_date_and_asks_why_only_when_on() {
+        let mut off = BlockNotes::default();
+        off.blocked(Key::Id(Uuid::from_u128(1)), "Ann", false, 100, true);
+        assert!(off.get(&Key::Id(Uuid::from_u128(1))).is_none());
+        assert!(off.prompt.is_none());
+        let mut n = on();
+        n.blocked(Key::Id(Uuid::from_u128(1)), "Ann", false, 100, true);
+        assert_eq!(
+            n.prompt,
+            Some(Prompt {
+                key: Key::Id(Uuid::from_u128(1)),
+                name: "Ann".into(),
+                object: false,
+            })
+        );
+        assert_eq!(n.get(&Key::Id(Uuid::from_u128(1))).map(|x| x.first_seen), Some(false));
+        // an automatic block (the omnifilter) is dated without a question
+        let mut n = on();
+        n.blocked(Key::Id(Uuid::from_u128(2)), "Box", true, 100, false);
+        assert!(n.prompt.is_none());
+        assert!(n.get(&Key::Id(Uuid::from_u128(2))).is_some());
+    }
+
+    #[test]
+    fn notes_are_trimmed_and_capped() {
+        let mut n = on();
+        let key = Key::Id(Uuid::from_u128(1));
+        n.set_note(key.clone(), Some(Reason::Other), &format!("  {}  ", "é".repeat(NOTE_MAX + 20)), 1);
+        assert_eq!(n.get(&key).map(|x| x.text.chars().count()), Some(NOTE_MAX));
+    }
+
+    #[test]
+    fn objects_get_their_own_list_of_reasons() {
+        let person = Reason::choices(false);
+        assert_eq!(person, Reason::ALL.to_vec());
+        let object = Reason::choices(true);
+        assert_eq!(object.first(), Some(&Reason::Noisy));
+        assert!(!object.contains(&Reason::Harassment));
+        assert_eq!(object.len(), Reason::ALL.len() - 1);
+        assert_eq!(object.last(), Some(&Reason::Other));
+        for r in Reason::ALL {
+            assert_eq!(Reason::from_code(r.code()), Some(r));
+        }
+    }
+
+    #[test]
+    fn changing_only_the_reason_is_saved() {
+        let mut n = on();
+        let key = Key::Id(Uuid::from_u128(1));
+        n.set_note(key.clone(), None, "x", 1);
+        let v = n.version;
+        n.set_note(key.clone(), Some(Reason::Scam), "x", 1);
+        assert!(n.version > v);
+        assert_eq!(n.get(&key).and_then(|x| x.reason), Some(Reason::Scam));
+    }
+
+    #[test]
+    fn by_name_entries_are_keyed_by_name() {
+        assert_eq!(Key::of_mute(&by_name("Spam box")), Key::Name("Spam box".into()));
+        assert_eq!(Key::of_mute(&agent(3, "Cy")), Key::Id(Uuid::from_u128(3)));
+        assert_eq!(Key::of(&Uuid::nil(), "Spam box"), Key::Name("Spam box".into()));
+    }
+}

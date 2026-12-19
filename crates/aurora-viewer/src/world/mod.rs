@@ -142,6 +142,7 @@ pub mod appearance_xml;
 pub mod attachment_inventory;
 pub mod attention;
 pub mod avatar_marks;
+pub mod block_notes;
 pub mod blocking;
 pub mod body;
 pub mod bubble_chat;
@@ -967,6 +968,8 @@ pub struct World {
     aliases_synced: u64,
     /// Block list (LLMuteList).
     pub mutes: mutes::MuteList,
+    /// Local notes and dates of the block list (`block_notes` setting).
+    pub block_notes: block_notes::BlockNotes,
     pub poser_consent: poser_consent::State,
     pub portals: portals::State,
     /// Firestorm LSL bridge messages kept out of nearby chat.
@@ -1465,6 +1468,7 @@ impl World {
             recent: Default::default(),
             aliases_synced: 0,
             mutes: mutes::MuteList::default(),
+            block_notes: block_notes::BlockNotes::default(),
             poser_consent: poser_consent::State::default(),
             portals: portals::State::default(),
             lsl_bridge: lslbridge::LslBridge::default(),
@@ -1582,6 +1586,9 @@ impl World {
     /// the transcripts close (only their writer and settings are kept).
     pub fn reset(&mut self) {
         self.flush_social_history();
+        // a block note not written yet goes to its account's file before the
+        // notes are forgotten with the rest
+        self.block_notes.flush(self.cache_dir.as_deref());
         let lib = self.avatar_lib.clone();
         let cache_dir = self.cache_dir.take();
         // LLChatServiceHistory::stop; the manager stays, so that no ticket
