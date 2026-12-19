@@ -2827,7 +2827,8 @@ fn footer_bar(
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 let label = egui::Label::new(RichText::new(&message).color(p.danger)).truncate();
-                let label = ui.add(label).on_hover_text(&message);
+                // (egui shows a shortened label whole under the pointer)
+                let label = ui.add(label);
                 #[cfg(test)]
                 ui.ctx()
                     .data_mut(|data| data.insert_temp(egui::Id::unique("import_footer_message"), label.rect));

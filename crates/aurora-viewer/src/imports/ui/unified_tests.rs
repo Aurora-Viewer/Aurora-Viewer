@@ -2005,3 +2005,29 @@ fn the_footers_message_never_runs_under_its_price_or_its_button() {
         }
     }
 }
+
+#[test]
+fn the_footers_shortened_message_shows_whole_once_under_the_pointer() {
+    let error = "photo 023.png changed or is no longer there since it was imported. Reload the file before uploading it.";
+    let mut f = Fixture::new();
+    f.ctx.all_styles_mut(|style| {
+        style.interaction.tooltip_delay = 0.0;
+        style.interaction.show_tooltips_only_when_still = false;
+    });
+    f.imports.demo_started = true;
+    f.imports.message = error.into();
+    f.settle();
+    widgets::size_floater(&f.ctx, WINDOW, Vec2::new(super::studio::MIN_SIZE.x, 700.0));
+    f.settle();
+    let at = f.rect("import_footer_message").center();
+    f.frame(vec![egui::Event::PointerMoved(at)]);
+    let output = f.settle();
+    let drawn = |cut: bool| {
+        let shapes = output.shapes.iter();
+        shapes
+            .filter(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == error && t.galley.elided == cut))
+            .count()
+    };
+    assert_eq!(drawn(true), 1, "cut short in the footer");
+    assert_eq!(drawn(false), 1, "whole, in one tip");
+}
