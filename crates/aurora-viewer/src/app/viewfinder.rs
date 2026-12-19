@@ -107,7 +107,14 @@ impl App {
             return false;
         };
         let shown = vf::KeptView::shown(eye, at, self.camera.position, self.camera.target);
-        if shown && (!kept.free || self.camera.free().is_some()) && (self.camera.fov_y - kept.fov).abs() < 1e-6 {
+        let was_gliding = self.camera.cancel_photo_framing_zoom();
+        if shown
+            && !was_gliding
+            && (!kept.free || self.camera.free().is_some())
+            && self
+                .camera
+                .photo_framing_lens_matches(kept.fov, &self.settings.camera, self.view_aspect())
+        {
             return true;
         }
         if kept.fov.is_finite() {
@@ -117,7 +124,7 @@ impl App {
             self.snapshots.ui.free.on = true;
             self.photo_free_camera();
         }
-        let refocus = self.camera.photo_framing_has_object_zoom();
+        let refocus = was_gliding || self.camera.photo_framing_has_object_zoom();
         match self.camera.free_mut() {
             Some(free) => *free = crate::camera::FreeCamera::from_view(eye, at),
             None if shown && !refocus => {}

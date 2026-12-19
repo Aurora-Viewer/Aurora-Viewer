@@ -1774,6 +1774,17 @@ impl Camera {
         scripted || self.sit_camera.is_some() || self.mode == CameraMode::Follow
     }
 
+    /// A lens shortcut can change the setting before the next camera update.
+    /// Only skip restoration if both the displayed and pending angles match.
+    pub(crate) fn photo_framing_lens_matches(&self, saved: f32, settings: &CameraSettings, aspect: f32) -> bool {
+        (self.fov_y - saved).abs() < 1e-6 && (self.zoomed_fov(settings, aspect) - saved).abs() < 1e-6
+    }
+
+    /// A saved view replaces a drag's pending zoom, even at the same focus.
+    pub(crate) fn cancel_photo_framing_zoom(&mut self) -> bool {
+        self.drag_zoom.take().is_some()
+    }
+
     /// An object-focused shot may recalculate its lens correction after a lens change.
     pub(crate) fn photo_framing_has_object_zoom(&self) -> bool {
         self.fov_zoom != 0.0 || self.current_fov_zoom != 0.0 || self.focus_geom.is_some_and(|g| !g.avatar && !self.focus_on_avatar)
@@ -4855,6 +4866,36 @@ mod tests {
         assert!(!cam.frame_poser_joint(joint, PoserFraming::Joint, &mut w.agent, &s));
         assert!(cam.mouselook());
         assert_eq!((cam.focus_target, cam.focus_offset_target), before);
+    }
+
+    #[test]
+    fn kept_photo_framing_checks_lens_edits_before_the_camera_updates() {
+        let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut cam = Camera::default();
+        let mut settings = CameraSettings::default();
+        let aspect = frame(1.0 / 60.0).aspect;
+        settle(&mut cam, &mut world, &settings);
+        let saved = cam.fov_y;
+        assert!(cam.photo_framing_lens_matches(saved, &settings, aspect));
+
+        settings.fov /= 1.2;
+        assert_eq!(cam.fov_y, saved);
+        assert!(!cam.photo_framing_lens_matches(saved, &settings, aspect));
+    }
+
+    #[test]
+    fn kept_photo_framing_cancels_a_glide_at_the_same_focus() {
+        let settings = CameraSettings::default();
+        let (mut cam, mut world) = alt_focused(10.0, &settings);
+        settle(&mut cam, &mut world, &settings);
+        let (eye, focus) = (cam.position, cam.target);
+        cam.drag_zoom(0.5);
+
+        assert!(cam.cancel_photo_framing_zoom());
+        cam.set_view(eye, focus, &mut world.agent, &settings);
+        settle(&mut cam, &mut world, &settings);
+        assert!(cam.position.distance(eye) < 0.01);
+        assert!(!cam.cancel_photo_framing_zoom());
     }
 
     #[test]
