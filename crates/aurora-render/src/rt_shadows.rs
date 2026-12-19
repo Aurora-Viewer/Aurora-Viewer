@@ -3153,6 +3153,8 @@ struct Ab {
     steady: bool,
     /// `mask`: what FSR's generated reactive mask makes of the reflections.
     mask: bool,
+    /// `records`: the record of a face built again.
+    records: bool,
     /// `still`, `facing`, `twin`, `glow`, `crease`: the traced indirect
     /// light's parts (`PART_*`).
     parts: u32,
@@ -3184,6 +3186,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
         grain: false,
         steady: false,
         mask: false,
+        records: false,
         parts: 0,
         seconds: 5.0,
     };
@@ -3207,6 +3210,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
             "grain" => ab.grain = true,
             "steady" => ab.steady = true,
             "mask" => ab.mask = true,
+            "records" => ab.records = true,
             "still" => ab.parts |= PART_STILL,
             "facing" => ab.parts |= PART_FACING,
             "twin" => ab.parts |= PART_TWIN,
@@ -3318,6 +3322,13 @@ fn ab_steady_off() -> bool {
 /// (renderer.rs, `Fsr::before_blend`).
 pub(crate) fn ab_mask_off() -> bool {
     ab_out().is_some_and(|ab| ab.mask)
+}
+
+/// Whether `records` is taken out this frame: an object's faces built
+/// again are then freed and handed out anew, as they were, and swap their
+/// records at each change (the scene's `rebuild_faces`, `RecordStore::renew`).
+pub fn ab_records_off() -> bool {
+    ab_out().is_some_and(|ab| ab.records)
 }
 
 /// Whether `lying` is taken out this frame: a blended layer lying on the
@@ -10114,6 +10125,7 @@ mod tests {
             grain: false,
             steady: false,
             mask: false,
+            records: false,
             parts: 0,
             seconds: 5.0,
         };
@@ -10139,6 +10151,7 @@ mod tests {
         assert_eq!(ab_of("grain"), Ok(Ab { grain: true, ..none }));
         assert_eq!(ab_of("steady"), Ok(Ab { steady: true, ..none }));
         assert_eq!(ab_of("mask"), Ok(Ab { mask: true, ..none }));
+        assert_eq!(ab_of("records"), Ok(Ab { records: true, ..none }));
         assert_eq!(
             ab_of("both+turned+own+beside+glow+crease,8"),
             Ok(Ab {
@@ -10159,6 +10172,7 @@ mod tests {
                 grain: false,
                 steady: false,
                 mask: false,
+                records: false,
                 parts: PARTS_DEFAULT,
                 seconds: 8.0,
             })
