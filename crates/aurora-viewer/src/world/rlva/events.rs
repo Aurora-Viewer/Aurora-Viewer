@@ -132,8 +132,36 @@ impl World {
         // An ObjectUpdate can unlink the root before its KillObject.
         // A drop alone stays live. Only a confirmed kill in our current
         // region may use the remembered identity after the unlink.
-        let remembered = &self.rlva.watchdog.issuer_roots;
-        if !ours && (self.teleporting || Some(root.key.region) != self.main_region || !remembered.values().any(|id| *id == root.full_id)) {
+        if !ours && (self.teleporting || Some(root.key.region) != self.main_region) {
+            return;
+        }
+        let mut remembered = self
+            .rlva
+            .watchdog
+            .issuer_roots
+            .iter()
+            .filter_map(|(source, id)| (*id == root.full_id).then_some(*source))
+            .peekable();
+        if !ours && remembered.peek().is_none() {
+            return;
+        }
+        let mut gone: std::collections::BTreeSet<Uuid> = self
+            .objects
+            .subtree(idx)
+            .into_iter()
+            .filter_map(|i| self.objects.get(i).map(|o| o.full_id))
+            .collect();
+        // Firestorm's onDetach uses m_idRoot because the child may already
+        // be gone. After a drop, though, a child can be unlinked or moved
+        // elsewhere. The live subtree takes precedence for visible prims.
+        let mut matched = ours;
+        for source in remembered {
+            if gone.contains(&source) || self.objects.index_of_uuid(&source).is_none() {
+                gone.insert(source);
+                matched = true;
+            }
+        }
+        if !matched {
             return;
         }
         let item = root.attachment_item_id().filter(|id| !id.is_nil()).unwrap_or(root.full_id);
@@ -142,20 +170,6 @@ impl World {
         // is a new request (LLAttachmentsMgr::onAttachmentArrived forgets
         // the request at the arrival, llattachmentsmgr.cpp).
         self.rlva.requested_wears.remove(&item);
-        let mut gone: std::collections::BTreeSet<Uuid> = self
-            .objects
-            .subtree(idx)
-            .into_iter()
-            .filter_map(|i| self.objects.get(i).map(|o| o.full_id))
-            .collect();
-        // A child prim can be killed before its root (the note in onDetach,
-        // which matches on the remembered m_idRoot): the watchdog remembers
-        // which attachment each issuer belonged to.
-        gone.extend(
-            remembered
-                .iter()
-                .filter_map(|(source, id)| (*id == root.full_id).then_some(*source)),
-        );
         // A query or force can be waiting even if this prim has no lock.
         let active = self.rlva.active_issuers();
         gone.retain(|source| active.contains(source));

@@ -3781,6 +3781,66 @@ fn rlva_queued_camera_reads_use_received_limits_and_current_measurements() {
 }
 
 #[test]
+fn rlva_killing_a_dropped_root_preserves_independent_issuers_and_their_queries() {
+    use aurora_net::NetEvent;
+    use std::time::Instant;
+
+    for relink in [false, true] {
+        let mut world = parity_demo_world();
+        let handle = world.main_region.unwrap();
+        let mut root = crate::demo::outfit_attachment(&attach_request(Uuid::from_u128(0x7030), 5, true));
+        let mut child = crate::demo::outfit_attachment(&attach_request(Uuid::from_u128(0x7031), 5, true));
+        child.parent_id = root.local_id;
+        child.name_values.clear();
+        child.state = 0;
+        world.objects.upsert(handle, root.clone());
+        world.objects.upsert(handle, child.clone());
+        let issuer = child.full_id;
+        command(&mut world.rlva, issuer, "@fly=n,getsitid=42");
+        world.rlva_resolve_sources(issuer);
+        assert_eq!(world.rlva.watchdog.issuer_roots.get(&issuer), Some(&root.full_id));
+
+        // One case also has an issuer that stays with the removed linkset.
+        if relink {
+            command(&mut world.rlva, root.full_id, "@jump=n,getsitid=43");
+            world.rlva_resolve_sources(root.full_id);
+        }
+        // Drop the linkset, then separate the issuer from its former root.
+        root.parent_id = 0;
+        root.state = 0;
+        root.name_values.clear();
+        world.apply(NetEvent::ObjectUpdates {
+            handle,
+            objects: vec![root.clone()],
+        });
+        child.parent_id = if relink {
+            let other = parity_prim(&mut world, 0x7032, 0);
+            parity_local(&world, other)
+        } else {
+            0
+        };
+        world.apply(NetEvent::ObjectUpdates {
+            handle,
+            objects: vec![child],
+        });
+        world.movement_complete = true;
+        world.rlva_watchdog_tick(Instant::now());
+
+        world.rlva.requested_wears.insert(root.full_id, Instant::now());
+        world.apply(NetEvent::ObjectsKilled {
+            handle,
+            local_ids: vec![root.local_id],
+        });
+        assert!(world.objects.index_of_uuid(&issuer).is_some());
+        assert!(world.rlva.has("fly"));
+        assert!(!world.rlva.has("jump"));
+        assert_eq!(world.rlva.requested_wears.contains_key(&root.full_id), !relink);
+        world.rlva_pending();
+        assert_eq!(parity_replies(&mut world.rlva), [parity_reply(42, &Uuid::nil().to_string())]);
+    }
+}
+
+#[test]
 fn rlva_unlinked_attachment_kill_releases_a_child_before_the_first_watchdog_tick() {
     use aurora_net::NetEvent;
     let mut world = parity_demo_world();
