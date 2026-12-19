@@ -204,7 +204,7 @@ pub(super) fn show(
                 selection.items.clear();
                 batch.clear();
             }
-            egui::ScrollArea::both()
+            crate::ui::scroll_area::ScrollArea::both()
                 .max_width(ui.available_width())
                 .max_height(height)
                 .min_scrolled_height(height)

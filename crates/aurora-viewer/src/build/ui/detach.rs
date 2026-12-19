@@ -430,7 +430,7 @@ fn body(
         return None;
     };
     let width = widgets::scrolled_width(ui).max(1.0);
-    let shown = egui::ScrollArea::vertical()
+    let shown = crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt(("build_detached", block))
         .auto_shrink([false, false])
         .show(ui, |ui| {
