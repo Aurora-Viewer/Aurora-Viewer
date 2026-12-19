@@ -1059,26 +1059,30 @@ impl Session<'_> {
 
     /// `login`: the first region of the session, whose UseCircuitCode has
     /// llstartup.cpp's own resend policy.
-    fn add_sim(&mut self, addr: SocketAddr, handle: RegionHandle, size: (u32, u32), login: bool) {
-        if self.sims.contains_key(&addr) {
-            return;
-        }
-
-        // LLWorld::addRegion (Second Life viewer, indra/newview/llworld.cpp):
-        // a region known on another host is removed before the new one is
-        // created, e.g. a neighbour restarted on another simulator. Its old
-        // circuit and event queue would otherwise stay until they time out,
-        // and `sim_for_handle` could answer with the dead one. The agent's
-        // own region is left alone (there removeRegion disconnects).
+    /// Close the circuit of another entry holding `handle`, as
+    /// LLWorld::addRegion (Second Life viewer, indra/newview/llworld.cpp)
+    /// removes the old region before creating the new one: a neighbour
+    /// restarted on another host keeps one circuit per handle, and
+    /// `sim_for_handle` has one answer. The agent's own region is left
+    /// alone (there removeRegion disconnects). `addr` is the entry the
+    /// announcement is for: it is the one taking the handle.
+    fn close_handle_holder(&mut self, handle: RegionHandle, addr: SocketAddr) {
         let replaced = self
             .sims
             .iter()
-            .find(|(old, sim)| sim.handle == handle && self.main != Some(**old))
+            .find(|(old, sim)| **old != addr && sim.handle == handle && self.main != Some(**old))
             .map(|(old, _)| *old);
         if let Some(old) = replaced {
             log::warn!("region {handle:x} announced on {addr}: its circuit to {old} is closed");
             self.remove_sim(old);
         }
+    }
+
+    fn add_sim(&mut self, addr: SocketAddr, handle: RegionHandle, size: (u32, u32), login: bool) {
+        if self.sims.contains_key(&addr) {
+            return;
+        }
+        self.close_handle_holder(handle, addr);
 
         let mut sim = Sim::new(addr, handle);
         sim.size = size;
@@ -4999,6 +5003,17 @@ impl Session<'_> {
                         format!("EnableSimulator region {} ({addr}){known}", transition::grid(handle))
                     });
                     if self.sims.contains_key(&addr) {
+                        // Known host, possibly a new handle: the circuit
+                        // and its event queue stay, only what the host is
+                        // now is rewritten (as switch_region does for an
+                        // arrival), and UseCircuitCode is resent below.
+                        // Another entry holding the new handle is closed
+                        // first, as in add_sim.
+                        self.close_handle_holder(handle, addr);
+                        if let Some(sim) = self.sims.get_mut(&addr) {
+                            sim.handle = handle;
+                            sim.size = size;
+                        }
                         self.use_circuit_again(addr, "EnableSimulator");
                     } else {
                         self.add_sim(addr, handle, size, false);
@@ -9412,6 +9427,89 @@ mod event_queue_tests {
         let got = messages_at(&main).await;
         assert!(got.contains(&"CompleteAgentMovement"), "{got:?}");
         assert!(!got.contains(&"UseCircuitCode"), "{got:?}");
+    }
+
+    fn enable_simulator(sim: SocketAddr, to: SocketAddr, handle: u64, size: (u32, u32)) -> EqEvent {
+        let SocketAddr::V4(to) = to else {
+            panic!("an IPv4 simulator");
+        };
+        EqEvent {
+            sim,
+            message: "EnableSimulator".into(),
+            body: aurora_llsd::llsd_map! {
+                "SimulatorInfo" => Llsd::Array(vec![aurora_llsd::llsd_map! {
+                    "Handle" => Llsd::Binary(handle.to_be_bytes().to_vec()),
+                    "IP" => Llsd::Binary(to.ip().octets().to_vec()),
+                    "Port" => i32::from(to.port()),
+                    "RegionSizeX" => size.0,
+                    "RegionSizeY" => size.1,
+                }]),
+            },
+        }
+    }
+
+    /// EnableSimulator for a known address with another handle rewrites
+    /// the entry's handle and size in place: the circuit stays, and
+    /// UseCircuitCode is still resent.
+    #[tokio::test]
+    async fn enable_simulator_for_a_known_address_updates_its_handle_and_size() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main = UdpSocket::bind("127.0.0.1:0").await.expect("simulator");
+        let neighbour = UdpSocket::bind("127.0.0.1:0").await.expect("neighbour simulator");
+        let main_addr = main.local_addr().expect("simulator address");
+        let neighbour_addr = neighbour.local_addr().expect("neighbour address");
+        let (events, _received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock.clone(), main_addr, neighbour_addr);
+        sock.writable().await.expect("socket ready");
+
+        session.on_eq_event(enable_simulator(main_addr, neighbour_addr, 30, (512, 256)));
+
+        let sim = &session.sims[&neighbour_addr];
+        assert_eq!(sim.handle, 30, "the announced handle replaces the stale one");
+        assert_eq!(sim.size, (512, 256));
+        assert_eq!(session.sim_for_handle(30), Some(neighbour_addr));
+        assert_eq!(session.sim_for_handle(20), None);
+        assert_eq!(session.sims.len(), 2, "no second circuit for the same host");
+        assert_eq!(session.sims[&main_addr].handle, 10);
+        assert_eq!(messages_at(&neighbour).await, ["UseCircuitCode"]);
+    }
+
+    /// The new handle of a known address closes another entry holding
+    /// it, as add_sim does -- except the agent's own region, which is
+    /// never closed this way.
+    #[tokio::test]
+    async fn enable_simulator_for_a_known_address_closes_the_old_holder_of_its_new_handle() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main = UdpSocket::bind("127.0.0.1:0").await.expect("simulator");
+        let neighbour = UdpSocket::bind("127.0.0.1:0").await.expect("neighbour simulator");
+        let other = UdpSocket::bind("127.0.0.1:0").await.expect("another simulator");
+        let main_addr = main.local_addr().expect("simulator address");
+        let neighbour_addr = neighbour.local_addr().expect("neighbour address");
+        let other_addr = other.local_addr().expect("another address");
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock.clone(), main_addr, neighbour_addr);
+        session.sims.insert(other_addr, Sim::new(other_addr, 30));
+        sock.writable().await.expect("socket ready");
+
+        session.on_eq_event(enable_simulator(main_addr, neighbour_addr, 30, (256, 256)));
+
+        assert!(!session.sims.contains_key(&other_addr), "the old holder's circuit is closed");
+        assert_eq!(session.sim_for_handle(30), Some(neighbour_addr));
+        assert!(
+            received
+                .try_iter()
+                .any(|(_, event)| matches!(event, NetEvent::RegionRemoved { handle: 30 })),
+            "the old holder is announced as removed"
+        );
+
+        // announcing the agent's own handle on the neighbour keeps the
+        // main region, as add_sim keeps it
+        session.on_eq_event(enable_simulator(main_addr, neighbour_addr, 10, (256, 256)));
+        assert!(session.sims.contains_key(&main_addr));
+        assert_eq!(session.main, Some(main_addr));
+        assert_eq!(session.sims[&neighbour_addr].handle, 10);
     }
 }
 
