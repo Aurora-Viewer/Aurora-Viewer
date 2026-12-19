@@ -246,9 +246,9 @@ const CAPS_IDLE_PER_HOST: usize = 8;
 /// instead of a new handshake with each simulator every 20 s (#3626).
 const CAPS_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// The connection pool of the capabilities client: `CAPS_IDLE_PER_HOST`
-/// connections kept per simulator, for `idle_timeout` (`CAPS_IDLE_TIMEOUT`;
-/// a test passes a shorter one).
+/// The connection pool of the capabilities client, and of the web client
+/// beside it (`web_http`): `CAPS_IDLE_PER_HOST` connections kept per host,
+/// for `idle_timeout` (`CAPS_IDLE_TIMEOUT`; a test passes a shorter one).
 fn caps_pool(builder: reqwest::ClientBuilder, idle_timeout: std::time::Duration) -> reqwest::ClientBuilder {
     builder.pool_max_idle_per_host(CAPS_IDLE_PER_HOST).pool_idle_timeout(idle_timeout)
 }
@@ -357,11 +357,13 @@ impl NetClient {
         .map_err(|e| NetError::Http(e.to_string()))?;
         // Web hosts (map tiles, the OpenID cookie of the login, the media
         // type probes of parcel media): the same, but an extra authority
-        // never vouches for them.
+        // never vouches for them. The pool is the capabilities client's
+        // (`caps_pool`), the one these requests had before they got a client
+        // of their own.
         let web_tls = web_tls()?;
         let web_http = aurora_proxy::http_client(|b| {
-            b.user_agent(aurora_version::user_agent())
-                .pool_max_idle_per_host(32)
+            caps_pool(b, CAPS_IDLE_TIMEOUT)
+                .user_agent(aurora_version::user_agent())
                 .connect_timeout(std::time::Duration::from_secs(15))
                 .tls_backend_preconfigured(web_tls)
         })
