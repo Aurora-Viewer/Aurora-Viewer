@@ -215,6 +215,19 @@ What each part tells the one who fixes it:
   `gpu-device-fault-private.txt` in the session's crash folder, on the PC,
   never into the report. Shown when the card was lost, the report itself
   keeping that the loss happened.
+- **GPU pass at the first loss**: only when the viewer ran with
+  `AURORA_GPU_MARKERS=1` (testers chasing a loss; off by default, as the
+  markers cost a little every frame). The render pass the card stopped in
+  at the first loss of the session, as for the driver's report (the GPU
+  work row's loss can be a later one, after a recovery). It is inferred
+  from the markers: the first pass of the frame not finished, though later
+  passes can overlap it on the card. It is named from a fixed list (`the
+  ray-traced passes [ray-traced]`), or reads `after the frame's last pass,
+  or at the next frame's start` when the frame had ended (work outside the
+  frame's passes, or the next frame lost before its first marker: the
+  markers cannot tell which), or says why there is none (the driver does
+  not offer the markers, the loss simulated or not confirmed by Vulkan, no
+  pass finished, values no frame sent). Shown when the card was lost.
 - **GPU recoveries**: the graphics card resets the viewer recovered from
   during the session (Preferences › Graphics, on by default), how many, and for the first
   five when in the session, how long the recovery took and whether it came

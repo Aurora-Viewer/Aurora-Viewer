@@ -5,7 +5,7 @@
 //! Encoder: Intel's ISPC texture compressor (`intel_tex_2`), "ultra fast"
 //! profile: about 70 megapixels a second on one thread with the check, a
 //! third of what the JPEG 2000 decode before it costs. Measured over a viewer's cache
-//! (TASKS.md), that profile is transparent for most textures (median PSNR
+//! (the AV plan), that profile is transparent for most textures (median PSNR
 //! 53 dB) but visibly harms about one in ten: normal maps with a fine
 //! grain, thin lattices with alpha. The slower profiles do better on those
 //! but cost nine times more. So each texture is checked instead

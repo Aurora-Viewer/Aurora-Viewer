@@ -1038,7 +1038,7 @@ impl Editor {
             } else {
                 190.0
             };
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt(("ik-editor-body", self.tab))
                 .auto_shrink([false, false])
                 .max_height((ui.available_height() - footer).max(60.0))

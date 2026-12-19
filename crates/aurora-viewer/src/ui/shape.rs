@@ -450,7 +450,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
                 .min((available - 80.0).clamp(64.0, 128.0));
             let row_height = if st.hints { image_size + 80.0 } else { 67.0 };
             let mut hint_views: Vec<_> = Vec::new();
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt(("shape_parameters", st.group, st.hints))
                 .max_height(available)
                 .auto_shrink([false, false])
