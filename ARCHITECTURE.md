@@ -4432,8 +4432,14 @@ needs both matching destination records and a fresh source listing without
 those original item IDs. The source confirmation read waits for its result
 or network timeout before starting the ten-second retry interval; automatic
 Build Contents polling does not replace that outstanding read. Source listings
-update both Contents views. Obsolete legacy Xfer packets are acknowledged
-without applying the superseded listing.
+update both Contents views. Legacy ReplyTaskInventory has no per-read ID:
+a replacement waits for the outstanding reply for that object, discards that
+obsolete listing and then requests the newest read. Repeated replacements
+coalesce without extending the original 30-second timeout. A timeout fails
+the deferred read instead of immediately opening another reply slot; replies
+arriving after timeout and a later retry cannot be distinguished by this
+protocol. Obsolete legacy Xfer packets are acknowledged without applying
+the superseded listing.
 Ambiguous items are not resent. The Second Life viewer's `move_task_inventory_callback`
 (indra/newview/llinventorybridge.cpp), shared by Firestorm and Alchemy, sends
 an unbounded burst. The measured simulator load rejections and missing items justify
