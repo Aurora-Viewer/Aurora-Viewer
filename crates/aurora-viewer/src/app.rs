@@ -118,7 +118,7 @@
 //     with changes by Ansariel Hiller (FS:Ansariel, incoming IMs announced,
 //     stream fading, mouselook menu and combat options, nearby chat flash,
 //     no turn to a selected object, letter keys to chat, group snooze
-//     length), Ayamo Nozaki (Exodus Viewer, mouselook combat), Kitty
+//     length), nya (Exodus Viewer, mouselook combat), Kitty
 //     Barnett (Catznip viewer, group chat snooze), Cinder Roxley (FS:CR,
 //     legacy search on teleport, IM window on offline messages), Kadah Coba
 //     (FS:KC, static eyes), Liny Odell and Chaser Zaks (look-at distance
