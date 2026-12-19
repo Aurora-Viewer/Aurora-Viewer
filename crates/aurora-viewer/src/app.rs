@@ -28808,7 +28808,10 @@ impl ApplicationHandler for App {
         crate::wide_chars::attach(id, &mut event);
         // the window of a lost device, on screen until its successor has
         // presented: its redraws and sizes are not the new renderer's
-        if self.retired_window_ids.contains(&id) && !matches!(&event, WindowEvent::CloseRequested) {
+        let live = self.current_window.upgrade().is_some_and(|window| window.id() == id) || self.outside.size_of(id).is_some();
+        if crate::keep_awake::retired_event_is_filtered(&self.retired_window_ids, id, live)
+            && !matches!(&event, WindowEvent::CloseRequested)
+        {
             if let WindowEvent::Focused(_) = &event {
                 if let Some((focused, focus_heard, wanted)) = crate::keep_awake::retired_focus_update_if_present(
                     !self.retired_windows.is_empty(),

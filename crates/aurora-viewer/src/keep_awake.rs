@@ -39,6 +39,7 @@
 //! saver there) is not covered either. Both are left to the testers.
 
 use std::time::{Duration, Instant};
+use winit::window::WindowId;
 
 /// A system's way of keeping the display awake.
 pub(crate) trait Hold {
@@ -110,16 +111,22 @@ pub(crate) fn focus_after_window_event(new_focused: bool, retired_focused: bool)
 }
 
 /// Focus flags and the display request after a retired window's focus event.
-/// `current_focused` is the replacement window's actual focus; `event_focused`
-/// is the retired window's event value.
+/// `current_focused` is the replacement window's actual focus; `retired_focused`
+/// is the aggregate focus of the retired windows.
 pub(crate) fn retired_focus_update(
     current_focused: bool,
-    event_focused: bool,
+    retired_focused: bool,
     quit_hidden: bool,
     outside_focused: bool,
 ) -> (bool, bool, bool) {
-    let (focused, focus_heard) = focus_after_window_event(current_focused, event_focused);
+    let (focused, focus_heard) = focus_after_window_event(current_focused, retired_focused);
     (focused, focus_heard, wanted(quit_hidden, focus_heard, focused, outside_focused))
+}
+
+/// Whether an event belongs to a retired window rather than a live one. A live
+/// window gets precedence when a native ID has been reused.
+pub(crate) fn retired_event_is_filtered(retired_ids: &[WindowId], id: WindowId, live: bool) -> bool {
+    !live && retired_ids.contains(&id)
 }
 
 /// The same update only while the retired window still exists. Late events of
@@ -719,5 +726,13 @@ mod tests {
             retired_focus_update_if_present(present, false, false, false, false),
             Some((false, false, false))
         );
+    }
+
+    #[test]
+    fn retired_ids_do_not_suppress_live_window_events() {
+        let retired = [WindowId::from(1), WindowId::from(2)];
+        assert!(retired_event_is_filtered(&retired, WindowId::from(1), false));
+        assert!(!retired_event_is_filtered(&retired, WindowId::from(1), true));
+        assert!(!retired_event_is_filtered(&retired, WindowId::from(3), false));
     }
 }
