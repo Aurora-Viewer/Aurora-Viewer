@@ -76,7 +76,8 @@
 //     with changes by Ansariel Hiller (FS:Ansariel, joined group
 //     invitations), Cinder Roxley (FS:CR, offline IM conversations, script
 //     dialog flash, back SLURL), PanteraPolnocy (FS:PP, return notice off,
-//     online and chat sounds, experience notice sound), Kadah Coba (FS:KC,
+//     online and chat sounds, experience notice sound; keyword alerts in
+//     nearby chat and object IMs after a patch by Manami Hokkigai), Kadah Coba (FS:KC,
 //     static eyes, object IM flash), Tonya Souther (FS:TS, online notices in
 //     chat) after a patch by Peyton Menges, Kitty Barnett (SL:KB, Refresh
 //     Attachments), Arrehn Oberlander (FS:AO, always fly), Selo Jacobus
@@ -5936,7 +5937,8 @@ impl World {
         // process_chat_from_simulator: every line but ours and the debug
         // channel's (FSKeywords::chatContainsKeyword), an object's too while
         // #741's option keeps it quiet: a keyword is asked for by name, and
-        // its colour shows on the line anyway (#6291)
+        // its colour shows on the line anyway (#6291). Alchemy's Chat Alerts
+        // fire on an object's line too (llchathistory.cpp, CAT_NEARBYCHAT)
         if !matches!(kind, ChatKind::Own(_) | ChatKind::Object(ChatType::Debug)) {
             self.keyword_alert(c.source_id, &from, &c.message, true, attention::Open::NearbyChat);
         }
@@ -7121,7 +7123,11 @@ impl World {
             // asked for: the toast already says it
             if in_chat {
                 // checked as nearby chat (LLAvatarTracker::processNotify),
-                // even while #741's option keeps notices quiet (#6291)
+                // even while #741's option keeps notices quiet (#6291).
+                // Firestorm's: Alchemy's Chat Alerts never fire on a system
+                // line (CAT_GENERAL, llchathistory.cpp), but keywords are
+                // Firestorm's feature here, the radar's notices included
+                // (FSRadar::radarAlertMsg)
                 let from = self.social.name_in(names::NameScope::Roster, &id);
                 self.keyword_alert(id, &from, &n, true, attention::Open::NearbyChat);
                 // the name is a link to the resident (social::online_chat_line)

@@ -2,10 +2,13 @@
 // Firestorm sources (indra/):
 //   [Firestorm] newview/llimprocessing.cpp, newview/llimprocessing.h,
 //   [Firestorm] newview/llinspectremoteobject.cpp, newview/llinspectremoteobject.h,
-//   [Firestorm] newview/llworld.cpp, newview/llworld.h
+//   [Firestorm] newview/llviewermessage.cpp, newview/llworld.cpp,
+//   newview/llworld.h
 //     Copyright (C) 2010-2018, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by Kitty Barnett (RLVa:KB, @shownames on object names)
+//     and PanteraPolnocy (FS:PP, keyword alerts in nearby chat and object
+//     IMs after a patch by Manami Hokkigai)
 //   [Firestorm] newview/fskeywords.cpp, newview/fskeywords.h
 //     Copyright (C) 2011, The Phoenix Firestorm Project, Inc.
 //     originally LGPL 2.1 only
@@ -138,12 +141,37 @@ fn a_keyword_alerts_from_an_object_with_the_option_on_or_off() {
         let mut w = world(quiet);
         receive_all(&mut w);
         let keywords = w.attention.iter().filter(|a| a.cause == attention::Cause::Keyword).count();
-        // the person, the object's three lines and its IM; not the notice
+        // the person, the object's three lines and its IM
         assert_eq!(keywords, 5, "quiet: {quiet}");
         let object_im = w.attention.iter().any(|a| a.cause == attention::Cause::ObjectIm);
         assert_eq!(object_im, !quiet, "quiet: {quiet}");
         // the unread counts still leave the objects out with the option
         assert_eq!(w.chat_badge, if quiet { 1 } else { 6 }, "quiet: {quiet}");
+    }
+    crate::keywords::set_for_this_thread(None);
+}
+
+/// #6291: a friend's online line of nearby chat holding a keyword alerts
+/// with the option on as off, as in Firestorm (FSKeywords::notify from
+/// LLAvatarTracker::processNotify, llcallingcard.cpp).
+#[test]
+fn a_keyword_in_a_friends_online_line_alerts_with_the_option_on_or_off() {
+    crate::keywords::set_for_this_thread(Some(&crate::keywords::KeywordSettings {
+        on: true,
+        in_chat: true,
+        words: "online".into(),
+        ..Default::default()
+    }));
+    for quiet in [true, false] {
+        let mut w = world(quiet);
+        w.social.names.insert(TOM, "Tom Smith".into());
+        w.notifications.toasts.presence_in_chat = true;
+        w.social.form_friendship(TOM);
+        w.social.set_online(&[TOM], true);
+        w.flush_online_notices();
+        assert!(w.chat.iter().any(|l| l.kind == ChatKind::System), "quiet: {quiet}: the online line");
+        let keywords = w.attention.iter().filter(|a| a.cause == attention::Cause::Keyword).count();
+        assert_eq!(keywords, 1, "quiet: {quiet}");
     }
     crate::keywords::set_for_this_thread(None);
 }
