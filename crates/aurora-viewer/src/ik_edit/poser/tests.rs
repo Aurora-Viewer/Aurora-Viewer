@@ -4538,3 +4538,41 @@ fn the_poser_fields_read_a_comma_as_a_decimal_separator_too() {
     assert_eq!(controls::typed_number("abc"), None);
     assert_eq!(controls::typed_number(""), None);
 }
+
+/// The outfit portrait's standing pose lowers the arms from the T and
+/// leaves the face and the eyes as they play (#3857).
+#[test]
+fn portrait_standing_pose_keeps_the_face_and_the_eyes_as_they_play() {
+    let (mut world, _) = fixture();
+    let rig = world.avatar_lib.rig.clone();
+    let lid = rig.names["mFaceEyeLidUpperLeft"];
+    let jaw = rig.names["mFaceJaw"];
+    let eye = rig.names["mEyeLeft"];
+    let (head, elbow) = (rig.names["mHead"], rig.names["mElbowLeft"]);
+    let mut rotations = rig.local_rot.clone();
+    for (joint, angle) in [(lid, 0.5), (jaw, 0.3), (eye, 0.2), (head, 0.7), (elbow, 0.9)] {
+        rotations[joint] = Quat::from_rotation_y(angle) * rig.local_rot[joint];
+    }
+    let played = rotations.clone();
+    world.avatar_poses.insert(
+        world.agent_id,
+        rig.world_with(&rotations, Vec3::ZERO, &rig.local_pos, &rig.scale)
+            .iter()
+            .zip(&rig.default_world_inv)
+            .map(|(p, i)| *p * *i)
+            .collect(),
+    );
+    let pose = standing_pose(&world, world.agent_id, 0.7).expect("a standing pose");
+    for joint in [lid, jaw, eye] {
+        assert!(
+            near(pose.rotations[joint], played[joint]),
+            "{} keeps its expression",
+            rig.canonical_names[joint]
+        );
+        assert!(near(pose.origin[joint], played[joint]), "and Reset returns it there");
+    }
+    assert!(near(pose.rotations[head], rig.local_rot[head]), "the head stands in the T");
+    assert!(near(pose.rotations[elbow], rig.local_rot[elbow]), "the arms are posed");
+    let shoulder = rig.names["mShoulderLeft"];
+    assert!(!near(pose.rotations[shoulder], rig.local_rot[shoulder]), "the shoulders come down");
+}
