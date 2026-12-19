@@ -2068,7 +2068,15 @@ impl Recorder {
         };
         let last_us = last.start_us + last.laps.iter().map(|&(_, ms, _)| us(ms)).sum::<u64>();
         let from_us = last_us.saturating_sub(window_us.max(1));
-        let frames: Vec<MainFrame> = self.frames.iter().filter(|f| f.start_us >= from_us).cloned().collect();
+        // frames overlapping the window, not only starting inside
+        // it: a frame longer than the window (the hitch being
+        // profiled) starts before the cutoff and must still lay
+        let frames: Vec<MainFrame> = self
+            .frames
+            .iter()
+            .filter(|f| f.start_us + f.laps.iter().map(|&(_, ms, _)| us(ms)).sum::<u64>() > from_us)
+            .cloned()
+            .collect();
         let render_from = from_us.saturating_sub(1_000_000);
         let renders: Vec<RenderSample> = self.renders.iter().filter(|r| r.start_us >= render_from).cloned().collect();
         let mut keys: std::collections::HashSet<(u64, u64)> = std::collections::HashSet::new();
@@ -2902,11 +2910,14 @@ mod tests {
             FrameCounts::default(),
             Vec::new(),
         );
-        // a 5 ms window keeps only the second frame (10 ms to 11 ms)
+        // a 5 ms window keeps the second frame (10 ms to 11 ms) and
+        // the first frame it overlaps (0 to 7 ms straddles the 6 ms
+        // cutoff): the long frame is the hitch being profiled
         let live = rec.live_trace(5_000);
-        assert_eq!(live.first_us, 10_000);
+        assert_eq!(live.first_us, 0);
         assert_eq!(live.last_us, 11_000);
-        assert!(live.events.iter().all(|e| e.frame == 2), "{:?}", live.events);
+        assert!(live.events.iter().any(|e| e.frame == 1), "{:?}", live.events);
+        assert!(live.events.iter().any(|e| e.frame == 2), "{:?}", live.events);
         assert!(
             live.events
                 .iter()

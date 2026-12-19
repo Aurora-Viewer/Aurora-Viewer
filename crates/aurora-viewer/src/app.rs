@@ -21714,6 +21714,27 @@ impl App {
         let mut a = UiActions::default();
         let p = self.palette;
         let ctx = ui.ctx().clone();
+        // the hosted profile viewer is serviced here, before any
+        // early return below (interface off, Director, photo mode):
+        // its window lives in another process and waits on these
+        // answers whatever mode the viewer is in. Only the floater
+        // drawing further down belongs to the normal UI.
+        let icons_dir = self.skin.dir.as_ref().map(|d| d.join("icons"));
+        let profile_hosted = if self.panels.profile_viewer {
+            ui::profile_viewer::external_enabled()
+                && self.profile_host.service(
+                    &self.skin.theme,
+                    &p,
+                    &ui_font(&self.settings),
+                    text_scale(&self.settings),
+                    icons_dir.as_deref(),
+                    &mut self.frame_profile,
+                    &mut self.panels.profile_viewer,
+                )
+        } else {
+            self.profile_host.stop_if_running();
+            false
+        };
         ui::inventory::view::set_picker_sort(&ctx, self.settings.inventory.sort);
         // a list's A–Z switch last frame, saved before it is published again
         if let Some(by_name) = ui::environment::take_lists_by_name_change(&ctx) {
@@ -25447,28 +25468,13 @@ impl App {
                 let monitor_actions = ui::perf::show(&ctx, &p, &view, &mut self.monitor, &mut open);
                 self.panels.perf = open;
                 self.monitor_actions(monitor_actions);
-                if self.panels.profile_viewer {
-                    // the hosted window on its own thread where it
-                    // may run (not macOS, not a capture): this frame
-                    // only services its fetches. Else the floater.
-                    let icons_dir = self.skin.dir.as_ref().map(|d| d.join("icons"));
-                    let hosted = ui::profile_viewer::external_enabled()
-                        && self.profile_host.service(
-                            &self.skin.theme,
-                            &p,
-                            &ui_font(&self.settings),
-                            text_scale(&self.settings),
-                            icons_dir.as_deref(),
-                            &mut self.frame_profile,
-                            &mut self.panels.profile_viewer,
-                        );
-                    if !hosted {
-                        let mut open = self.panels.profile_viewer;
-                        ui::profile_viewer::show(&ctx, &p, &mut self.profile_viewer, &mut self.frame_profile, &mut open);
-                        self.panels.profile_viewer = open;
-                    }
-                } else {
-                    self.profile_host.stop_if_running();
+                if self.panels.profile_viewer && !profile_hosted {
+                    // not hosted (macOS, a capture, or its process
+                    // failed): the in-viewer floater, serviced above
+                    // so its fetches answer either way
+                    let mut open = self.panels.profile_viewer;
+                    ui::profile_viewer::show(&ctx, &p, &mut self.profile_viewer, &mut self.frame_profile, &mut open);
+                    self.panels.profile_viewer = open;
                 }
                 self.dev_toolbox_window(&ctx, &p, renderer);
                 self.outside_windows(&ctx, &p);

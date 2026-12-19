@@ -21187,8 +21187,8 @@ newest first under a count subtitle, with a filter field (the
 resource monitor's table filter) and a trash button on hover to
 delete one (confirmed in a dialog): picking one (or dropping a trace file on the window)
 loads it on a background thread and shows it fitted whole and
-frozen, with counters, instants, and compile lanes skipped; Fit or
-Back to live resumes the ring.
+frozen, with counters, instants, and compile lanes skipped; Fit
+fits the saved file, and Back to live resumes the ring.
 
 ### Network
 

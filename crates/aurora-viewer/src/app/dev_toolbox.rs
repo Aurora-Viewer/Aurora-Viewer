@@ -424,9 +424,11 @@ impl App {
             }
             // the live viewer records from the moment it opens, so
             // its ring has slices to show (P7's own switch, in the
-            // window, stops it again)
+            // window, stops it again) — but pressing P8 to raise an
+            // already-open window keeps the recording switch as the
+            // user left it
             "P8" => {
-                if !self.frame_profile.trace_on() {
+                if !self.panels.profile_viewer && !self.frame_profile.trace_on() {
                     self.frame_profile.set_trace(true);
                 }
                 crate::ui::widgets::open_floater(&ctx, crate::ui::profile_viewer::WINDOW, &mut self.panels.profile_viewer);
