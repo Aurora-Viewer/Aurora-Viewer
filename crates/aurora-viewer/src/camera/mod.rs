@@ -463,11 +463,11 @@ pub struct Camera {
     /// in the avatar's frame (the tracking-lag path out of pending).
     follow_prev: Option<(Vec3, Vec3, Vec3, Quat)>,
     follow_still_frames: u32,
-    /// Subject point/rotation when the current still stretch began:
-    /// the stretch only counts as tracking lag if the subject has
-    /// actually moved since then (a stationary avatar's creeping eye
-    /// must wait for real convergence).
-    follow_still_subject: Option<(Vec3, Quat)>,
+    /// Subject point/rotation over the last still window (60 frames):
+    /// the still stretch only counts as tracking lag if the subject
+    /// has actually moved within that recent window (a stationary
+    /// avatar's creeping eye must wait for real convergence).
+    follow_subject_hist: std::collections::VecDeque<(Vec3, Quat)>,
     lag: Vec3,
     time_in_air: f32,
     collide_plane: Vec4,
@@ -621,7 +621,7 @@ impl Default for Camera {
             follow_target_pending: false,
             follow_prev: None,
             follow_still_frames: 0,
-            follow_still_subject: None,
+            follow_subject_hist: Default::default(),
             lag: Vec3::ZERO,
             time_in_air: 0.0,
             collide_plane: Vec4::ZERO,
@@ -1090,7 +1090,7 @@ impl Camera {
         self.follow_target_pending = true;
         self.follow_prev = None;
         self.follow_still_frames = 0;
-        self.follow_still_subject = None;
+        self.follow_subject_hist.clear();
         self.last_mode = self.mode;
         self.mode = CameraMode::Follow;
         self.fov_zoom = 0.0;
@@ -2847,7 +2847,7 @@ impl Camera {
                     self.follow_target_pending = true;
                     self.follow_prev = None;
                     self.follow_still_frames = 0;
-                    self.follow_still_subject = None;
+                    self.follow_subject_hist.clear();
                 }
                 let rotation = self.follow_rotation(&world.agent);
                 self.follow.update(params, self.avatar.follow_root, rotation, dt);
@@ -2861,8 +2861,8 @@ impl Camera {
                 // keeps a steady pull lag that is not initial
                 // travelling, and must not re-pend forever. The still
                 // stretch only counts that way when the subject has
-                // actually moved since it began; a stationary avatar's
-                // slowly creeping eye waits for convergence above.
+                // actually moved within the recent window; a stationary
+                // avatar's slowly creeping eye waits for convergence.
                 if self.follow.settled_position && self.follow.settled_focus {
                     self.follow_target_pending = false;
                 }
@@ -2885,18 +2885,17 @@ impl Camera {
                     }
                     None => false,
                 };
-                if still {
-                    if self.follow_still_frames == 0 {
-                        self.follow_still_subject = Some((subject, rotation));
-                    }
-                    self.follow_still_frames += 1;
-                } else {
-                    self.follow_still_frames = 0;
-                    self.follow_still_subject = None;
+                self.follow_still_frames = if still { self.follow_still_frames + 1 } else { 0 };
+                // Recent subject movement over the last second (a
+                // rolling window, not a latched anchor): movement that
+                // ended before the window no longer counts as tracking.
+                self.follow_subject_hist.push_back((subject, rotation));
+                if self.follow_subject_hist.len() > 61 {
+                    self.follow_subject_hist.pop_front();
                 }
-                let subject_moved = match self.follow_still_subject {
+                let subject_moved = match self.follow_subject_hist.front() {
                     Some((subj0, rot0)) => {
-                        (subject - subj0).length() > ON_AVATAR_TOLERANCE
+                        (subject - *subj0).length() > ON_AVATAR_TOLERANCE
                             || 2.0 * (rot0.inverse() * rotation).w.abs().clamp(0.0, 1.0).acos() > ON_AVATAR_TOLERANCE
                     }
                     None => false,

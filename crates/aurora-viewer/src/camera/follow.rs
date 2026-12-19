@@ -264,7 +264,7 @@ impl Simulation {
         let prev_at = self.at;
         let mut position_residual = None;
         let mut focus_residual = None;
-        let mut behind_excess = 0.0_f32;
+        let mut behind_residual = 0.0_f32;
         self.position_locked = p.position_locked;
         self.focus_locked = p.focus_locked;
         if p.distance != self.last_distance {
@@ -317,9 +317,12 @@ impl Simulation {
                 let direction = flat.normalize_or(back);
                 let angle = back.cross(direction).z.atan2(back.dot(direction));
                 let excess = angle.abs() - p.behind_angle.to_radians();
-                behind_excess = excess;
+                let k = super::interpolant(p.behind_lag, dt);
+                // Positional distance still to travel after this frame's
+                // correction: the convergence measure for the cone.
+                behind_residual = excess.max(0.0) * (1.0 - k) * flat.length();
                 if excess > 0.0 {
-                    let turn = -angle.signum() * excess * super::interpolant(p.behind_lag, dt);
+                    let turn = -angle.signum() * excess * k;
                     let turned = Quat::from_rotation_z(turn) * flat;
                     self.position.x = self.focus.x + turned.x;
                     self.position.y = self.focus.y + turned.y;
@@ -349,7 +352,7 @@ impl Simulation {
         // A locked point has no pull residual: it settles when it stops
         // moving in world space.
         self.settled_position = match position_residual {
-            Some(r) => r <= p.position_threshold + tol && behind_excess <= 0.0 && (self.eye - self.position).length() <= tol,
+            Some(r) => r <= p.position_threshold + tol && behind_residual <= tol && (self.eye - self.position).length() <= tol,
             None => (self.eye - prev_eye).length() <= tol,
         };
         self.settled_focus = match focus_residual {
