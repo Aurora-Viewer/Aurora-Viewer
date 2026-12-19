@@ -41,6 +41,7 @@ crossbeam-channel = "0.5.17"
 directories = "6.0.0"
 # experimental: only makes egui::theme public (the text fields' size, theme.rs)
 egui = { version = "0.37.0", features = ["experimental", "monochrome_emoji_fonts", "persistence"] }
+egui-wgpu = "0.37.0"
 egui-winit = "0.37.0"
 emojis = "0.9.0"
 # imported Hunspell dictionaries in their own SET encoding (spelling.rs);
@@ -64,6 +65,9 @@ memmap2 = "0.9.11"
 # through aurora-assets)
 meshopt = "0.7.0"
 parking_lot = "0.13.0"
+# blocking on the hosted profile-viewer window's adapter and device
+# requests (ui/profile_viewer.rs, its own process)
+pollster = "1.0.1"
 # CommonMark parsing for notecard previews; MIT licensed, no HTML runtime.
 pulldown-cmark = { version = "0.13.6", default-features = false }
 reqwest = { version = "0.13.5", default-features = false, features = ["cookies", "rustls"] }
@@ -94,6 +98,8 @@ unicode-bidi-mirroring = "0.4.0"
 # MIT OR Apache-2.0.
 unicode-segmentation = "1.13.3"
 uuid = { version = "1.27.0", features = ["v4"] }
+# the hosted profile-viewer window's own GPU surface (ui/profile_viewer.rs)
+wgpu = "30.0.2"
 winit = "0.30"
 ron = "0.12.2"
 flate2 = "1.1.10"

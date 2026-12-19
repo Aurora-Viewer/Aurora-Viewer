@@ -1113,6 +1113,11 @@ pub struct App {
     describe: Option<describe::Pending>,
     /// The Dev Toolbox: the window's state, and the app's (app/dev_toolbox.rs).
     dev_toolbox: ui::dev_toolbox::DevToolboxUi,
+    /// The live profile viewer's state (`ui/profile_viewer.rs`).
+    profile_viewer: ui::profile_viewer::ProfileViewerUi,
+    /// The hosted profile-viewer window thread's frame-side host
+    /// (`ui/profile_viewer.rs`): serviced while its panel is open.
+    profile_host: ui::profile_viewer::ProfileHost,
     toolbox: dev_toolbox::Toolbox,
     /// The region console's command line (Advanced › Region console).
     sim_console_input: ui::sim_console::ConsoleInput,
@@ -2737,6 +2742,8 @@ impl App {
             attachments_logged: 0,
             describe: None,
             dev_toolbox: Default::default(),
+            profile_viewer: Default::default(),
+            profile_host: Default::default(),
             toolbox: Default::default(),
             sim_console_input: Default::default(),
             loading_frac: 0.0,
@@ -25440,6 +25447,29 @@ impl App {
                 let monitor_actions = ui::perf::show(&ctx, &p, &view, &mut self.monitor, &mut open);
                 self.panels.perf = open;
                 self.monitor_actions(monitor_actions);
+                if self.panels.profile_viewer {
+                    // the hosted window on its own thread where it
+                    // may run (not macOS, not a capture): this frame
+                    // only services its fetches. Else the floater.
+                    let icons_dir = self.skin.dir.as_ref().map(|d| d.join("icons"));
+                    let hosted = ui::profile_viewer::external_enabled()
+                        && self.profile_host.service(
+                            &self.skin.theme,
+                            &p,
+                            &ui_font(&self.settings),
+                            text_scale(&self.settings),
+                            icons_dir.as_deref(),
+                            &mut self.frame_profile,
+                            &mut self.panels.profile_viewer,
+                        );
+                    if !hosted {
+                        let mut open = self.panels.profile_viewer;
+                        ui::profile_viewer::show(&ctx, &p, &mut self.profile_viewer, &mut self.frame_profile, &mut open);
+                        self.panels.profile_viewer = open;
+                    }
+                } else {
+                    self.profile_host.stop_if_running();
+                }
                 self.dev_toolbox_window(&ctx, &p, renderer);
                 self.outside_windows(&ctx, &p);
                 self.rlva_selftest_window(&ctx, &p);
@@ -26043,6 +26073,14 @@ impl ApplicationHandler for App {
                         self.dev_toolbox.selected = t.id;
                         self.toolbox.demo_press = Some(t.id);
                     }
+                }
+            }
+            // AURORA_PROFILE_VIEWER=1: the live profile viewer open
+            // and recording, for screenshots of the traces it draws
+            if std::env::var_os("AURORA_PROFILE_VIEWER").is_some() {
+                self.panels.profile_viewer = true;
+                if !self.frame_profile.trace_on() {
+                    self.frame_profile.set_trace(true);
                 }
             }
             // before the login scenarios: with AURORA_DEMO_LOGIN the

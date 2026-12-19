@@ -10,7 +10,7 @@
 
 pub mod autotune;
 mod disk;
-mod draw;
+pub(crate) mod draw;
 pub(crate) mod fmt;
 mod memory;
 pub mod model;
@@ -19,7 +19,7 @@ mod overview;
 mod region;
 mod scene;
 pub mod snapshot;
-mod subsystems;
+pub(crate) mod subsystems;
 mod threads;
 
 use crate::theme::Palette;

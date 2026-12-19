@@ -16616,6 +16616,9 @@ What the inventory must show with these scenarios:
 | `AURORA_PROFILE_TRACE_SECONDS=<n>` | Profile timeline ring length in seconds (default 20; see [Profiling](#profiling)) |
 | `AURORA_PROFILE_TRACE_EVENTS=<n>` | Profile timeline retained-history cap in exported events (default 1,500,000; see [Profiling](#profiling)) |
 | `AURORA_PROFILE_EXTRA=<list>` | Optional per-item trace marks: `objects` (costliest object syncs), `avatars` (costliest avatar poses), `all` (both); see [Profiling](#profiling) |
+| `AURORA_PROFILE_VIEWER=1` | Live profile viewer (Dev Toolbox P8) open and recording (see [Profiling](#profiling)) |
+| `AURORA_PROFILE_VIEWER_INLINE=1` | The profile viewer as an in-viewer window instead of its own process |
+| `AURORA_PROFILE_WINDOW_CAPTURE=<file.png>` | Screenshot of the hosted profile-viewer window alone (`AURORA_PROFILE_WINDOW_CAPTURE_EXIT=1` closes it after) |
 | `AURORA_OWN_MOTION_TRACE=1` | Aurora's movement of our avatar frame by frame on a grid |
 | `AURORA_OBJECT_MOTION_TRACE=<request-file>` | A changed request-file timestamp records 20 seconds of volume reports, damping decisions and rendered transform gaps under `object motion trace`; excludes names, UUIDs, absolute positions and packet contents. Watches at most 64 recent slots. The human performs any grid login and actions. |
 | `AURORA_GPU_VALIDATION=1` or `gpu` | Vulkan validation layer with its synchronization checks; `gpu`: its GPU-assisted checks too (see Details) |
@@ -21125,6 +21128,67 @@ object syncs (`sync_obj <local id>`) and avatar poses
 their arguments; each named target times every item it covers, but
 only while a recording is active (P7 or the env trace), and is meant
 for short recordings.
+The Dev Toolbox's P8 switch opens the live profile viewer: the same
+ring drawn in a window (main laps and parts, render phases, GPU
+spans, steps, and aggregated totals on their lanes, laid like the
+export). Opening it turns recording on, like P7; its own switch in
+the window stops recording again. The view **follows** the newest
+slices at its shown span (2 s at open) and refetches a snapshot of
+at least that span (the shown span when wider) at most four times
+a second while pointed at (once a second when not), only when the
+recording moved: the samples are cloned on the frame thread and
+laid on a worker, and the plot's meshes are cached between draws
+(the `ui` lap in the profile summary is what the rest costs; the
+window is drawn inside the `u_perf` segment, so it paints as one
+mesh per lane to keep that cost down). Zooming in or out —
+footer buttons, the span slider, Ctrl+wheel at the pointer, or
+`+`/`-` — changes the span and keeps following. Under the plot a
+minimap strip always shows the aggregated lane over the whole
+fetched range with the view as a thumb; clicking or dragging it
+centres the view there. The pie card below
+the minimap (shown by default; the footer's pie button toggles it)
+shows a donut of the shown window's lap times grouped
+by the resource monitor's modules (colours and legend labels
+copied from it) and the monitor's minute-graph widget beside the
+legend plotting each frame's time in view; the plot rows shrink
+to fit it while it is open. The footer's Pause button (or Space over
+the plot) pauses following where it stands, labelled Paused, and
+its Play button (Space again) plays a paused view forward at
+real-time pace until it reaches the newest slices and follows;
+panning (drag, wheel, arrow keys, the minimap) detaches and
+freezes the snapshot the same way, and the footer's Jump-to-latest
+button (or End) follows the newest slices again at once. Hover a
+slice for its name, time, and frame, and click it to select it (its
+line stays in the footer); double-click it to zoom to its frame,
+press `[` or `]` to step frame by frame from the picked slice, or
+double-click empty plot (or press Home or 0) to fit everything.
+Double-click a lane label to hide or show that lane, and Ctrl+F
+(or the footer's search button) searches slices by name, Enter
+jumping to the next match framed on its frame. The footer clock
+toggle switches the axis between relative and absolute
+(recording-epoch) time, and its download button exports the shown
+window as an SVG file (one rect per slice, titled with its name
+and duration). Rows are sized
+to fill the plot height (a taller
+window shows taller rows, a shorter one shrinks them rather than
+clipping the last lane), and a slice narrower than a pixel at the
+shown scale still draws one pixel wide, so no packed row reads as
+missing when zoomed out. `AURORA_PROFILE_VIEWER=1` opens it recording from launch,
+for screenshots (with `AURORA_DEMO=1` and `AURORA_CAPTURE`). The window
+runs in its own process (this same exe with `--profile-viewer-serve`,
+fed snapshots over a pipe, like the crash-recovery window) so that
+drawing it never charges the frame being profiled; macOS and capture
+runs keep the in-viewer window, and `AURORA_PROFILE_VIEWER_INLINE=1`
+forces it anywhere. `AURORA_PROFILE_WINDOW_CAPTURE=<file.png>`
+screenshots the hosted window alone. Its
+sidebar (collapsible from the footer toggle) lists
+the timestamped traces in the logs' `profiles` folder,
+newest first under a count subtitle, with a filter field (the
+resource monitor's table filter) and a trash button on hover to
+delete one (confirmed in a dialog): picking one (or dropping a trace file on the window)
+loads it on a background thread and shows it fitted whole and
+frozen, with counters, instants, and compile lanes skipped; Fit or
+Back to live resumes the ring.
 
 ### Network
 

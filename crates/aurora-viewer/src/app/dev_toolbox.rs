@@ -422,6 +422,18 @@ impl App {
                 crate::ui::perf::set_full(&ctx, true);
                 crate::ui::widgets::open_floater(&ctx, "perf", &mut self.panels.perf);
             }
+            // the live viewer records from the moment it opens, so
+            // its ring has slices to show (P7's own switch, in the
+            // window, stops it again)
+            "P8" => {
+                if !self.frame_profile.trace_on() {
+                    self.frame_profile.set_trace(true);
+                }
+                crate::ui::widgets::open_floater(&ctx, crate::ui::profile_viewer::WINDOW, &mut self.panels.profile_viewer);
+                // raise the hosted window when it is already open
+                // (the floater above is the fallback's raise)
+                self.profile_host.focus();
+            }
             super::rlva_selftest::TOOL => self.request_rlva_selftest(),
             _ => {}
         }

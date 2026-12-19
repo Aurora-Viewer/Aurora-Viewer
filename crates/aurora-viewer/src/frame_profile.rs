@@ -1502,7 +1502,7 @@ fn trace_path_from_env() -> Option<std::path::PathBuf> {
 /// reserved name in the logs folder, so pruning them (which scans
 /// only this folder) can never delete an explicit capture that was
 /// given a generated-looking name elsewhere.
-fn traces_dir() -> std::path::PathBuf {
+pub(crate) fn traces_dir() -> std::path::PathBuf {
     crate::logging::logs_dir().join("profiles")
 }
 
@@ -1758,6 +1758,22 @@ impl FrameProfile {
     /// or Dev Toolbox P7).
     pub fn trace_on(&self) -> bool {
         self.trace.is_some()
+    }
+
+    /// The cheap version of the snapshot `live_data` would lay now
+    /// (`None` while not recording): the profile viewer compares it
+    /// before laying, so an idle recording costs a counter read, not
+    /// a full layout of the window, every refresh.
+    pub fn live_version(&self) -> Option<crate::profile_trace::LiveVersion> {
+        self.trace.as_ref().and_then(|rec| rec.live_version())
+    }
+
+    /// Clone the retained samples of the newest `window_us` for the
+    /// profile viewer to lay off the frame thread (in the floater,
+    /// laying the clone inline is the fallback if its worker ever
+    /// stops answering).
+    pub fn live_data(&self, window_us: u64) -> Option<crate::profile_trace::LiveData> {
+        self.trace.as_ref().and_then(|rec| rec.live_data(window_us))
     }
 
     /// A recording whose write failed is kept for a retry (the next

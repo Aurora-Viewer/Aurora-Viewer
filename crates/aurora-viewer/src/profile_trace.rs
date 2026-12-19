@@ -27,6 +27,7 @@ use crate::frame_profile::{Lap, Part, Parts};
 use crate::sys_probe::{GroupReading, ProcessMemory};
 use aurora_net::{NetEvent, NetMilestoneKind};
 use aurora_render::{GpuElement, GpuSpans, RENDER_FG_MARKS, RENDER_PHASES, RenderStats, thread_cpu};
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -58,6 +59,7 @@ pub struct FrameCounts {
     pub net_processed: usize,
 }
 
+#[derive(Clone)]
 struct MainFrame {
     seq: u64,
     start_us: u64,
@@ -77,6 +79,7 @@ struct MainFrame {
     extras: Vec<(u64, String, f32)>,
 }
 
+#[derive(Clone)]
 struct RenderSample {
     /// Renderer generation and packet index within it.
     generation: u64,
@@ -126,6 +129,7 @@ struct PacketScalars {
     pages_freed_bytes: u64,
 }
 
+#[derive(Clone)]
 struct GpuSample {
     /// Renderer generation and packet index within it.
     generation: u64,
@@ -675,6 +679,428 @@ fn json_escape(text: &str) -> String {
         }
     }
     out
+}
+
+/// One laid slice of the timeline: the exporter's `X` events as data,
+/// so the live profile viewer draws with the same queued layout,
+/// clamping, and nesting the trace file uses. `args` is the JSON
+/// arguments object the exporter writes for the slice.
+#[derive(Clone, Debug)]
+pub struct LaidEvent {
+    /// Borrowed for exporter slices, owned for slices loaded from a
+    /// trace file (whose names cannot be static).
+    pub name: Cow<'static, str>,
+    /// Chrome trace track id (1 main, 2 render, 3 GPU, 4 steps,
+    /// [`AGGREGATED_TID`] totals).
+    pub lane: u32,
+    pub start_us: u64,
+    pub dur_us: u64,
+    /// Main frame sequence, or packet index on the render and GPU lanes.
+    pub frame: u64,
+    /// The exporter's JSON arguments for this slice.
+    pub args: String,
+    /// The slice's known off-CPU time (laps and render phases).
+    pub off_cpu_ms: f32,
+}
+
+/// What identifies a live snapshot without laying it out: the
+/// recording's epoch, the last recorded frame's sequence, and the
+/// retained lens of the frame, render, and GPU rings. A caller that
+/// caches a snapshot compares this first (see
+/// [`Recorder::live_version`]) so an unchanged recording never pays
+/// for laying slices it will only throw away.
+pub type LiveVersion = (Instant, u64, usize, usize, usize);
+
+/// A live snapshot of the retained ring for the profile viewer: the
+/// laid slices of the newest `window` (see [`Recorder::live_trace`]),
+/// in the same microsecond coordinates as the trace file.
+#[derive(Clone, Debug)]
+pub struct LiveTrace {
+    /// When this recording began (its µs epoch); changes with a new
+    /// recording, which invalidates a frozen view's coordinates.
+    pub epoch: Instant,
+    /// First slice start and the newest frame's end (µs).
+    pub first_us: u64,
+    pub last_us: u64,
+    pub events: Vec<LaidEvent>,
+}
+
+/// The retained samples one live snapshot lays, cloned off the
+/// recorder for the newest window. Cloning the raw samples (a
+/// frame's laps and parts, a packet's phases) is far cheaper than
+/// laying them, so the profile viewer clones on the frame thread
+/// and lays on its worker: the layout — the expensive part, tens of
+/// thousands of slices — never runs inside the `ui` segment the
+/// viewer itself is measured in. `lay` produces exactly what
+/// [`Recorder::live_trace`] produces for the same window.
+pub struct LiveData {
+    epoch: Instant,
+    /// The window start `first_us` falls back to when no slice lays.
+    empty_first_us: u64,
+    frames: Vec<MainFrame>,
+    renders: Vec<RenderSample>,
+    /// GPU samples already filtered to the kept packets, as
+    /// `live_trace` filters by its submit map.
+    gpus: Vec<GpuSample>,
+    scalars: std::collections::HashMap<(u64, u64), (u64, PacketScalars)>,
+}
+
+impl LiveData {
+    /// Lay the cloned samples into a snapshot, with the same queued
+    /// layout, clamping, and nesting as the exporter (see
+    /// [`Recorder::live_trace`] for the rules this preserves).
+    pub fn lay(&self) -> LiveTrace {
+        let empty = LiveTrace {
+            epoch: self.epoch,
+            first_us: 0,
+            last_us: 0,
+            events: Vec::new(),
+        };
+        let Some(last) = self.frames.last() else {
+            return empty;
+        };
+        let last_us = last.start_us + last.laps.iter().map(|&(_, ms, _)| us(ms)).sum::<u64>();
+        let mut events: Vec<LaidEvent> = Vec::new();
+        let (mut main_end, mut agg_end, mut steps_end) = (0u64, 0u64, 0u64);
+        for frame in &self.frames {
+            let layout = laid_frame(frame, main_end, agg_end);
+            main_end = layout.main_end;
+            agg_end = layout.agg_end;
+            if let Some(ev) = layout.event {
+                events.push(ev);
+            }
+            events.extend(layout.laps);
+            let (steps, next) = laid_steps(frame, steps_end);
+            steps_end = next;
+            events.extend(steps);
+        }
+        let mut render_end = 0u64;
+        let mut submit_at: std::collections::HashMap<(u64, u64), u64> = std::collections::HashMap::new();
+        for sample in &self.renders {
+            if sample.submit_us != u64::MAX {
+                submit_at.insert((sample.generation, sample.index), sample.start_us + sample.submit_us);
+            }
+            let scalars = self
+                .scalars
+                .get(&(sample.generation, sample.index))
+                .map(|&(_, s)| s)
+                .unwrap_or_default();
+            let (laid, next, _) = laid_render(sample, scalars, packet_counts_phase(sample), render_end);
+            render_end = next;
+            events.extend(laid);
+        }
+        // the queue runs one packet after another: a span of a
+        // backlogged packet starts when the previous span ends
+        let mut gpu_end = 0u64;
+        for sample in &self.gpus {
+            let base = submit_at[&(sample.generation, sample.index)];
+            for &(el, start_ms, dur_ms) in &sample.spans {
+                let dur = us(dur_ms);
+                if dur == 0 {
+                    continue;
+                }
+                let ts = (base + us(start_ms)).max(gpu_end);
+                gpu_end = ts + dur;
+                events.push(LaidEvent {
+                    name: GpuElement::ALL[el as usize].key().into(),
+                    lane: 3,
+                    start_us: ts,
+                    dur_us: dur,
+                    frame: sample.index,
+                    args: format!("{{\"frame\":{}}}", sample.index),
+                    off_cpu_ms: 0.0,
+                });
+            }
+        }
+        let first_us = events.iter().map(|e| e.start_us).min().unwrap_or(self.empty_first_us);
+        LiveTrace {
+            epoch: self.epoch,
+            first_us,
+            last_us,
+            events,
+        }
+    }
+}
+
+/// One main frame laid out: its frame strip event, its laps with their
+/// parts (and the sync residual), and the totals the counters read.
+struct FrameLayout {
+    event: Option<LaidEvent>,
+    laps: Vec<LaidEvent>,
+    total_us: u64,
+    pacing_us: u64,
+    off_cpu_us: u64,
+    frame_start: u64,
+    main_end: u64,
+    agg_end: u64,
+}
+
+/// Lay one main frame out queued behind the previous frame, exactly as
+/// the exporter does: parts clamp to their lap, a part nested in
+/// another part lays inside that part's slice, and duration totals
+/// ride the aggregated lane.
+fn laid_frame(frame: &MainFrame, main_end: u64, agg_end_in: u64) -> FrameLayout {
+    let total_us: u64 = frame.laps.iter().map(|&(_, ms, _)| us(ms)).sum();
+    let frame_start = frame.start_us.max(main_end);
+    let event = (total_us > 0).then(|| {
+        let c = &frame.counts;
+        LaidEvent {
+            name: "frame".into(),
+            lane: 1,
+            start_us: frame_start,
+            dur_us: total_us,
+            frame: frame.seq,
+            args: format!(
+                "{{\"frame\":{},\"frame_ms\":{:.3},\"objects\":{},\"visible\":{},\"synced\":{},\"jobs\":{},\"geom_pending\":{},\"sync_backlog\":{}}}",
+                frame.seq,
+                total_us as f64 / 1000.0,
+                c.objects,
+                c.visible,
+                c.synced,
+                c.jobs,
+                c.geom_pending,
+                c.sync_backlog
+            ),
+            off_cpu_ms: 0.0,
+        }
+    });
+    // only the waited share of the pacing laps is pacing: their
+    // on-CPU share (the between polls, the after-tail work, a GPU
+    // wait that found work to do) is work time
+    let pacing_us: u64 = frame
+        .laps
+        .iter()
+        .filter(|&&(lap, _, _)| lap == Lap::Limiter || lap == Lap::Between)
+        .map(|&(_, _, off)| us(off))
+        .sum();
+    let off_cpu_us: u64 = frame.laps.iter().map(|&(_, _, off)| us(off)).sum();
+    let mut agg_end = agg_end_in;
+    let mut laps: Vec<LaidEvent> = Vec::new();
+    let mut cursor = frame_start;
+    for &(lap, ms, off) in &frame.laps {
+        let dur = us(ms);
+        let lap_start = cursor;
+        if dur > 0 {
+            laps.push(LaidEvent {
+                name: lap.key().into(),
+                lane: 1,
+                start_us: lap_start,
+                dur_us: dur,
+                frame: frame.seq,
+                args: format!("{{\"frame\":{},\"off_cpu_ms\":{:.3}}}", frame.seq, off.max(0.0)),
+                off_cpu_ms: off.max(0.0),
+            });
+        }
+        let lap_end = lap_start + dur;
+        let mut part_cursor = lap_start;
+        // slices laid in this lap, for the parts nested in one:
+        // (part, start, duration, track)
+        let mut laid: Vec<(Part, u64, u64, u32)> = Vec::new();
+        for &(part, pms) in &frame.parts {
+            if part.parent_lap() != lap {
+                continue;
+            }
+            if let Some(parent) = part.nested_in() {
+                // its time is already its parent's: laid inside
+                // the parent's slice (on the parent's track),
+                // the cursor does not move
+                if let Some(&(_, start, pdur, tid)) = laid.iter().find(|&&(p, _, _, _)| p == parent) {
+                    let ndur = us(pms).min(pdur);
+                    if ndur > 0 {
+                        laps.push(LaidEvent {
+                            name: part.trace_name().into(),
+                            lane: tid,
+                            start_us: start,
+                            dur_us: ndur,
+                            frame: frame.seq,
+                            args: format!("{{\"frame\":{}}}", frame.seq),
+                            off_cpu_ms: 0.0,
+                        });
+                    }
+                }
+                continue;
+            }
+            if part.aggregated() || part.interleaved() {
+                // a duration total, not a chronological slice:
+                // laid queued on the aggregated lane, never in
+                // the main thread's running order. An
+                // interleaved total is main-thread lap time
+                // (clamped to the lap and consuming it, so the
+                // parts after the loop and the residual stay
+                // honest); an aggregated total is another
+                // thread's elapsed time, unclamped and
+                // consuming nothing of the collecting lap.
+                let pdur = if part.interleaved() {
+                    us(pms).min(lap_end.saturating_sub(part_cursor))
+                } else {
+                    us(pms)
+                };
+                if pdur > 0 {
+                    let start = lap_start.max(agg_end);
+                    laps.push(LaidEvent {
+                        name: part.trace_name().into(),
+                        lane: AGGREGATED_TID,
+                        start_us: start,
+                        dur_us: pdur,
+                        frame: frame.seq,
+                        args: format!("{{\"frame\":{},\"aggregated\":true,\"total_ms\":{pms:.3}}}", frame.seq),
+                        off_cpu_ms: 0.0,
+                    });
+                    agg_end = start + pdur;
+                    laid.push((part, start, pdur, AGGREGATED_TID));
+                }
+                if part.interleaved() {
+                    part_cursor += pdur;
+                }
+                continue;
+            }
+            let pdur = us(pms).min(lap_end.saturating_sub(part_cursor));
+            if pdur > 0 {
+                laps.push(LaidEvent {
+                    name: part.trace_name().into(),
+                    lane: 1,
+                    start_us: part_cursor,
+                    dur_us: pdur,
+                    frame: frame.seq,
+                    args: format!("{{\"frame\":{}}}", frame.seq),
+                    off_cpu_ms: 0.0,
+                });
+            }
+            laid.push((part, part_cursor, pdur, 1));
+            part_cursor += pdur;
+        }
+        // the sync lap's unattributed remainder, aggregated:
+        // what its exclusive parts do not explain
+        if matches!(lap, Lap::Sync) {
+            let residual = lap_end.saturating_sub(part_cursor);
+            if residual >= 50 {
+                laps.push(LaidEvent {
+                    name: "s_sync_residual".into(),
+                    lane: 1,
+                    start_us: part_cursor,
+                    dur_us: residual,
+                    frame: frame.seq,
+                    args: format!("{{\"frame\":{},\"aggregated\":true}}", frame.seq),
+                    off_cpu_ms: 0.0,
+                });
+            }
+        }
+        cursor += dur;
+    }
+    FrameLayout {
+        event,
+        laps,
+        total_us,
+        pacing_us,
+        off_cpu_us,
+        frame_start,
+        main_end: cursor,
+        agg_end,
+    }
+}
+
+/// One frame's named steps, packed in order from the frame's start
+/// (their lap is not recorded; durations exact, placement a summary
+/// packing, labelled as such in the trace).
+fn laid_steps(frame: &MainFrame, steps_end: u64) -> (Vec<LaidEvent>, u64) {
+    let mut cursor = frame.start_us.max(steps_end);
+    let mut out = Vec::new();
+    for &(name, ms) in &frame.steps {
+        let dur = us(ms);
+        if dur > 0 {
+            out.push(LaidEvent {
+                name: name.into(),
+                lane: 4,
+                start_us: cursor,
+                dur_us: dur,
+                frame: frame.seq,
+                args: format!("{{\"frame\":{},\"packed\":true}}", frame.seq),
+                off_cpu_ms: 0.0,
+            });
+        }
+        cursor += dur;
+    }
+    (out, cursor)
+}
+
+/// The phase a packet's counts ride on: `poll` when it was measured
+/// this packet, else its last phase.
+fn packet_counts_phase(sample: &RenderSample) -> &'static str {
+    if sample.phases.iter().any(|&(n, _, _)| n == "poll") {
+        "poll"
+    } else {
+        sample.phases.last().map_or("", |&(n, _, _)| n)
+    }
+}
+
+/// Lay one render packet out queued behind the previous packet:
+/// top-level phases in order, nested parts inside their parent's
+/// slice. Returns the slices, the next packet's cursor, and the
+/// packet's render total (nested parts counted once, through their
+/// parent), the arguments exactly as the exporter writes them.
+fn laid_render(sample: &RenderSample, scalars: PacketScalars, counts_on: &str, render_end: u64) -> (Vec<LaidEvent>, u64, f32) {
+    let mut cursor = sample.start_us.max(render_end);
+    // nested parts lay inside their parent's slice, in
+    // order, without moving the cursor: (parent, its
+    // start, the offset the parts have filled, its end)
+    let mut parents: Vec<(&'static str, u64, u64, u64)> = Vec::new();
+    let mut out: Vec<LaidEvent> = Vec::new();
+    for &(name, ms, waited) in &sample.phases {
+        let dur = us(ms);
+        if dur > 0 {
+            let mut args = format!("{{\"frame\":{},\"off_cpu_ms\":{:.3}}}", sample.index, waited.max(0.0));
+            if name == counts_on {
+                args.pop();
+                let _ = write!(
+                    args,
+                    ",\"draws\":{},\"shadow_draws\":{},\"triangles\":{},\"particles\":{},\"packet_ms\":{:.3},\"wait_render_ms\":{:.3},\"thread_ms\":{:.3},\"thread_idle_ms\":{:.3},\"pace_ms\":{:.3},\"input_ms\":{:.3}}}",
+                    sample.draws,
+                    sample.shadow_draws,
+                    sample.triangles,
+                    sample.particles,
+                    scalars.packet_ms.max(0.0),
+                    scalars.wait_render_ms.max(0.0),
+                    sample.thread_ms.max(0.0),
+                    sample.thread_idle_ms.max(0.0),
+                    scalars.pace_ms.max(0.0),
+                    sample.input_ms.max(0.0)
+                );
+            }
+            // clamped to the parent's end: each part's µs
+            // rounding can push the last part past it. Use the most
+            // recent parent so replay and later resources have separate children.
+            let (at, dur) = match nested_parent(name).and_then(|parent| parents.iter_mut().rev().find(|(p, _, _, _)| *p == parent))
+            {
+                Some((_, start, off, end)) => {
+                    let at = *start + *off;
+                    let dur = dur.min(end.saturating_sub(at));
+                    *off += dur;
+                    (at, dur)
+                }
+                None => (cursor, dur),
+            };
+            if dur > 0 {
+                out.push(LaidEvent {
+                    name: name.into(),
+                    lane: 2,
+                    start_us: at,
+                    dur_us: dur,
+                    frame: sample.index,
+                    args,
+                    off_cpu_ms: waited.max(0.0),
+                });
+            }
+        }
+        if nested_parent(name).is_none() {
+            // Each occurrence opens a new parent slice for its parts.
+            if NESTED_PHASES.iter().any(|&(_, p)| p == name) {
+                parents.push((name, cursor, 0, cursor + dur));
+            }
+            cursor += dur;
+        }
+    }
+    let render_total: f32 = sample.phases.iter().filter(|s| nested_parent(s.0).is_none()).map(|s| s.1).sum();
+    (out, cursor, render_total)
 }
 
 /// Which worker samples may publish CPU rates: a snapshot has to succeed
@@ -1601,6 +2027,96 @@ impl Recorder {
         self.frames.len()
     }
 
+    /// The [`LiveVersion`] of the snapshot [`live_trace`](Recorder::live_trace)
+    /// would lay now, or `None` before the recording's epoch is set.
+    /// Reading it touches only the epoch, the frame sequence counter,
+    /// and the ring lengths — never the retained samples themselves —
+    /// so the profile viewer can poll it every frame and lay slices
+    /// only when the recording actually moved.
+    pub fn live_version(&self) -> Option<LiveVersion> {
+        self.epoch
+            .map(|epoch| (epoch, self.seq, self.frames.len(), self.renders.len(), self.gpus.len()))
+    }
+
+    /// The laid slices of the newest `window_us` of the ring, for the
+    /// live profile viewer: the same queued layout, clamping, and
+    /// nesting as the exporter's `X` events (main frame strip, laps
+    /// and parts, steps, render phases, GPU spans, aggregated
+    /// totals), without counters, instants, or compile lanes. Layout
+    /// cursors restart at the window's first frame, so a frame queued
+    /// behind an older overrunning frame lays at its own start
+    /// instead; every later frame queues exactly as exported. Render
+    /// and GPU samples keep a second of lookback past the window, so
+    /// a packet still lands beside its frame.
+    /// Clone the samples of the newest `window_us` for laying on
+    /// another thread (see [`LiveData`]): frames from the window
+    /// start, render samples with their second of lookback, the GPU
+    /// samples of the kept packets, and those packets' scalars.
+    /// `None` before the recording's epoch is set.
+    pub fn live_data(&self, window_us: u64) -> Option<LiveData> {
+        let epoch = self.epoch?;
+        let empty = || LiveData {
+            epoch,
+            empty_first_us: 0,
+            frames: Vec::new(),
+            renders: Vec::new(),
+            gpus: Vec::new(),
+            scalars: HashMap::new(),
+        };
+        let Some(last) = self.frames.back() else {
+            return Some(empty());
+        };
+        let last_us = last.start_us + last.laps.iter().map(|&(_, ms, _)| us(ms)).sum::<u64>();
+        let from_us = last_us.saturating_sub(window_us.max(1));
+        let frames: Vec<MainFrame> = self.frames.iter().filter(|f| f.start_us >= from_us).cloned().collect();
+        let render_from = from_us.saturating_sub(1_000_000);
+        let renders: Vec<RenderSample> = self.renders.iter().filter(|r| r.start_us >= render_from).cloned().collect();
+        let mut keys: std::collections::HashSet<(u64, u64)> = std::collections::HashSet::new();
+        let mut submit_keys: std::collections::HashSet<(u64, u64)> = std::collections::HashSet::new();
+        for sample in &renders {
+            keys.insert((sample.generation, sample.index));
+            if sample.submit_us != u64::MAX {
+                submit_keys.insert((sample.generation, sample.index));
+            }
+        }
+        let scalars: HashMap<(u64, u64), (u64, PacketScalars)> = self
+            .scalars
+            .iter()
+            .filter(|(key, _)| keys.contains(*key))
+            .map(|(key, value)| (*key, *value))
+            .collect();
+        let gpus: Vec<GpuSample> = self
+            .gpus
+            .iter()
+            .filter(|g| submit_keys.contains(&(g.generation, g.index)))
+            .cloned()
+            .collect();
+        Some(LiveData {
+            epoch,
+            empty_first_us: from_us,
+            frames,
+            renders,
+            gpus,
+            scalars,
+        })
+    }
+
+    // test-only: the inline snapshot the equivalence tests lay
+    // `live_data` against; production callers lay through the
+    // viewer's worker from `live_data` instead
+    #[cfg(test)]
+    pub fn live_trace(&self, window_us: u64) -> LiveTrace {
+        match self.live_data(window_us) {
+            Some(data) => data.lay(),
+            None => LiveTrace {
+                epoch: Instant::now(),
+                first_us: 0,
+                last_us: 0,
+                events: Vec::new(),
+            },
+        }
+    }
+
     /// Chrome trace JSON: complete (`X`) events in microseconds, one
     /// thread per lane (main, aurora-render, GPU), thread names as
     /// metadata events, plus counter tracks (worker groups and process
@@ -1808,22 +2324,11 @@ impl Recorder {
         let mut steps_end = 0u64;
         let mut agg_end = 0u64;
         for frame in &self.frames {
-            let total_us: u64 = frame.laps.iter().map(|&(_, ms, _)| us(ms)).sum();
-            let frame_start = frame.start_us.max(main_end);
-            if total_us > 0 {
-                let c = &frame.counts;
-                let args = format!(
-                    "{{\"frame\":{},\"frame_ms\":{:.3},\"objects\":{},\"visible\":{},\"synced\":{},\"jobs\":{},\"geom_pending\":{},\"sync_backlog\":{}}}",
-                    frame.seq,
-                    total_us as f64 / 1000.0,
-                    c.objects,
-                    c.visible,
-                    c.synced,
-                    c.jobs,
-                    c.geom_pending,
-                    c.sync_backlog
-                );
-                event(out, &mut first, "frame", "main", 1, frame_start, total_us, &args);
+            let layout = laid_frame(frame, main_end, agg_end);
+            let total_us = layout.total_us;
+            let frame_start = layout.frame_start;
+            if let Some(ev) = &layout.event {
+                event(out, &mut first, &ev.name, "main", ev.lane, ev.start_us, ev.dur_us, &ev.args);
             }
             if total_us > slow_over_us {
                 let (slow_lap, slow_ms) = frame
@@ -1842,15 +2347,9 @@ impl Recorder {
                 instant(out, &mut first, &name, frame.start_us, &args);
             }
             if total_us > 0 {
-                // only the waited share of the pacing laps is pacing:
-                // their on-CPU share (the between polls, the after-tail
-                // work, a GPU wait that found work to do) is work time
-                let pacing_us: u64 = frame
-                    .laps
-                    .iter()
-                    .filter(|&&(lap, _, _)| lap == Lap::Limiter || lap == Lap::Between)
-                    .map(|&(_, _, off)| us(off))
-                    .sum();
+                // only the waited share of the pacing laps is pacing
+                // (see laid_frame): work_ms keeps their on-CPU share
+                let pacing_us = layout.pacing_us;
                 let work_us = total_us.saturating_sub(pacing_us);
                 counter(
                     out,
@@ -1882,7 +2381,7 @@ impl Recorder {
                     frame.start_us,
                     &format!("{:.3}", pacing_us as f64 / 1000.0),
                 );
-                let off_cpu_us: u64 = frame.laps.iter().map(|&(_, _, off)| us(off)).sum();
+                let off_cpu_us = layout.off_cpu_us;
                 counter(
                     out,
                     &mut first,
@@ -1921,104 +2420,22 @@ impl Recorder {
                     counter(out, &mut first, name, frame.start_us, &value.to_string());
                 }
             }
-            let mut cursor = frame_start;
-            for &(lap, ms, off) in &frame.laps {
-                let dur = us(ms);
-                let lap_start = cursor;
-                if dur > 0 {
-                    let args = format!("{{\"frame\":{},\"off_cpu_ms\":{:.3}}}", frame.seq, off.max(0.0));
-                    event(out, &mut first, lap.key(), "main", 1, lap_start, dur, &args);
-                }
-                // parts sum past their lap sometimes (measured apart,
-                // and rounded apart): clamp to the lap so they nest
-                let lap_end = lap_start + dur;
-                let mut part_cursor = lap_start;
-                // slices laid in this lap, for the parts nested in one:
-                // (part, start, duration, track)
-                let mut laid: Vec<(Part, u64, u64, u32)> = Vec::new();
-                for &(part, pms) in &frame.parts {
-                    if part.parent_lap() != lap {
-                        continue;
-                    }
-                    if let Some(parent) = part.nested_in() {
-                        // its time is already its parent's: laid inside
-                        // the parent's slice (on the parent's track),
-                        // the cursor does not move
-                        if let Some(&(_, start, pdur, tid)) = laid.iter().find(|&&(p, _, _, _)| p == parent) {
-                            let ndur = us(pms).min(pdur);
-                            if ndur > 0 {
-                                let args = format!("{{\"frame\":{}}}", frame.seq);
-                                let cat = if tid == AGGREGATED_TID { "aggregated" } else { "main" };
-                                event(out, &mut first, part.trace_name(), cat, tid, start, ndur, &args);
-                            }
-                        }
-                        continue;
-                    }
-                    if part.aggregated() || part.interleaved() {
-                        // a duration total, not a chronological slice:
-                        // laid queued on the aggregated lane, never in
-                        // the main thread's running order. An
-                        // interleaved total is main-thread lap time
-                        // (clamped to the lap and consuming it, so the
-                        // parts after the loop and the residual stay
-                        // honest); an aggregated total is another
-                        // thread's elapsed time, unclamped and
-                        // consuming nothing of the collecting lap.
-                        let pdur = if part.interleaved() {
-                            us(pms).min(lap_end.saturating_sub(part_cursor))
-                        } else {
-                            us(pms)
-                        };
-                        if pdur > 0 {
-                            let start = lap_start.max(agg_end);
-                            let args = format!("{{\"frame\":{},\"aggregated\":true,\"total_ms\":{pms:.3}}}", frame.seq);
-                            event(out, &mut first, part.trace_name(), "aggregated", AGGREGATED_TID, start, pdur, &args);
-                            agg_end = start + pdur;
-                            laid.push((part, start, pdur, AGGREGATED_TID));
-                        }
-                        if part.interleaved() {
-                            part_cursor += pdur;
-                        }
-                        continue;
-                    }
-                    let pdur = us(pms).min(lap_end.saturating_sub(part_cursor));
-                    if pdur > 0 {
-                        let args = format!("{{\"frame\":{}}}", frame.seq);
-                        event(out, &mut first, part.trace_name(), "main", 1, part_cursor, pdur, &args);
-                    }
-                    laid.push((part, part_cursor, pdur, 1));
-                    part_cursor += pdur;
-                }
-                // the sync lap's unattributed remainder, aggregated:
-                // what its exclusive parts do not explain
-                if matches!(lap, Lap::Sync) {
-                    let residual = lap_end.saturating_sub(part_cursor);
-                    if residual >= 50 {
-                        let args = format!("{{\"frame\":{},\"aggregated\":true}}", frame.seq);
-                        event(out, &mut first, "s_sync_residual", "main", 1, part_cursor, residual, &args);
-                    }
-                }
-                cursor += dur;
+            for ev in &layout.laps {
+                let cat = if ev.lane == AGGREGATED_TID { "aggregated" } else { "main" };
+                event(out, &mut first, &ev.name, cat, ev.lane, ev.start_us, ev.dur_us, &ev.args);
             }
             // optional per-item marks, at their measured offsets
             for (off_us, name, ms) in &frame.extras {
                 let args = format!("{{\"frame\":{},\"ms\":{:.3}}}", frame.seq, ms.max(0.0));
                 instant(out, &mut first, &json_escape(name), frame_start + *off_us, &args);
             }
-            main_end = cursor;
-            // named steps on their own lane, packed in order from the
-            // frame's start (their lap is not recorded; durations
-            // exact, placement a summary packing, labelled as such)
-            let mut step_cursor = frame.start_us.max(steps_end);
-            for &(name, ms) in &frame.steps {
-                let dur = us(ms);
-                if dur > 0 {
-                    let args = format!("{{\"frame\":{},\"packed\":true}}", frame.seq);
-                    event(out, &mut first, name, "step", 4, step_cursor, dur, &args);
-                }
-                step_cursor += dur;
+            main_end = layout.main_end;
+            agg_end = layout.agg_end;
+            let (steps, next_steps_end) = laid_steps(frame, steps_end);
+            for ev in &steps {
+                event(out, &mut first, &ev.name, "step", ev.lane, ev.start_us, ev.dur_us, &ev.args);
             }
-            steps_end = step_cursor;
+            steps_end = next_steps_end;
         }
         // a milestone was dropped at the bound (the pending queue
         // or this lane): mark the lane at its first retained entry so
@@ -2107,75 +2524,15 @@ impl Recorder {
                 .get(&(sample.generation, sample.index))
                 .map(|&(_, s)| s)
                 .unwrap_or_default();
-            // the packet's counts ride on its last phase (poll, when it
-            // was measured this packet)
-            let counts_on = if sample.phases.iter().any(|&(n, _, _)| n == "poll") {
-                "poll"
-            } else {
-                sample.phases.last().map_or("", |&(n, _, _)| n)
-            };
-            let mut cursor = sample.start_us.max(render_end);
-            // nested parts lay inside their parent's slice, in
-            // order, without moving the cursor: (parent, its
-            // start, the offset the parts have filled, its end)
-            let mut parents: Vec<(&'static str, u64, u64, u64)> = Vec::new();
-            for &(name, ms, waited) in &sample.phases {
-                let dur = us(ms);
-                if dur > 0 {
-                    let mut args = format!("{{\"frame\":{},\"off_cpu_ms\":{:.3}}}", sample.index, waited.max(0.0));
-                    if name == counts_on {
-                        args.pop();
-                        let _ = write!(
-                            args,
-                            ",\"draws\":{},\"shadow_draws\":{},\"triangles\":{},\"particles\":{},\"packet_ms\":{:.3},\"wait_render_ms\":{:.3},\"thread_ms\":{:.3},\"thread_idle_ms\":{:.3},\"pace_ms\":{:.3},\"input_ms\":{:.3}}}",
-                            sample.draws,
-                            sample.shadow_draws,
-                            sample.triangles,
-                            sample.particles,
-                            scalars.packet_ms.max(0.0),
-                            scalars.wait_render_ms.max(0.0),
-                            sample.thread_ms.max(0.0),
-                            sample.thread_idle_ms.max(0.0),
-                            scalars.pace_ms.max(0.0),
-                            sample.input_ms.max(0.0)
-                        );
-                    }
-                    // clamped to the parent's end: each part's µs
-                    // rounding can push the last part past it, and
-                    // Perfetto spills a partial overlap
-                    // the most recent parent of that name: `resources`
-                    // occurs twice (the replay before acquire, the
-                    // later work after it), and each part belongs to
-                    // the slice emitted just before it
-                    let (at, dur) = match nested_parent(name).and_then(|parent| parents.iter_mut().rev().find(|(p, _, _, _)| *p == parent))
-                    {
-                        Some((_, start, off, end)) => {
-                            let at = *start + *off;
-                            let dur = dur.min(end.saturating_sub(at));
-                            *off += dur;
-                            (at, dur)
-                        }
-                        None => (cursor, dur),
-                    };
-                    if dur > 0 {
-                        event(out, &mut first, name, "render", 2, at, dur, &args);
-                    }
-                }
-                if nested_parent(name).is_none() {
-                    // a parent slice opens here for its parts (each
-                    // occurrence registers: the two `resources`
-                    // slices have parts of their own)
-                    if NESTED_PHASES.iter().any(|&(_, p)| p == name) {
-                        parents.push((name, cursor, 0, cursor + dur));
-                    }
-                    cursor += dur;
-                }
+            let counts_on = packet_counts_phase(sample);
+            let (laid, next_render_end, render_total) = laid_render(sample, scalars, counts_on, render_end);
+            for ev in &laid {
+                event(out, &mut first, &ev.name, "render", ev.lane, ev.start_us, ev.dur_us, &ev.args);
             }
-            render_end = cursor;
+            render_end = next_render_end;
             // packet totals, every packet: the phases' sum here
             // (nested parts counted once, through their parent),
             // the GPU spans' sum at the submit offset
-            let render_total: f32 = sample.phases.iter().filter(|s| nested_parent(s.0).is_none()).map(|s| s.1).sum();
             counter(
                 out,
                 &mut first,
@@ -2465,6 +2822,116 @@ mod tests {
         let json = rec.to_json();
         assert!(json.contains("\"pacing_ms\":2.000"), "{json}");
         assert!(json.contains("\"work_ms\":6.000"), "{json}");
+    }
+
+    #[test]
+    fn live_version_moves_only_when_the_recording_does() {
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        assert_eq!(rec.live_version(), None);
+        let (laps, cycles) = frame(2.0, 5.0);
+        rec.record_main(t0, &laps, &cycles, &Parts::default(), FrameCounts::default(), Vec::new());
+        let v1 = rec.live_version().expect("epoch set by the first frame");
+        assert_eq!(rec.live_version(), Some(v1));
+        rec.record_main(
+            t0 + Duration::from_millis(10),
+            &laps,
+            &cycles,
+            &Parts::default(),
+            FrameCounts::default(),
+            Vec::new(),
+        );
+        let v2 = rec.live_version().expect("still recording");
+        assert_ne!(v1, v2);
+        // the sequence component is the last frame's, so a caller
+        // comparing versions sees every new frame exactly once
+        assert_eq!(v2.1, v1.1 + 1);
+    }
+
+    #[test]
+    fn live_data_lays_what_live_trace_lays() {
+        // the background path (clone the samples, lay them later)
+        // must land on exactly the snapshot live_trace lays inline
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let (laps, cycles) = frame(2.0, 5.0);
+        let mut parts = Parts::default();
+        parts.add(Part::UiInventory, 3.0);
+        parts.add(Part::UiBars, 1.0);
+        rec.record_main(t0, &laps, &cycles, &parts, FrameCounts::default(), vec![("inventory::show", 0.5)]);
+        let (laps2, _) = frame(1.0, 0.0);
+        rec.record_main(
+            t0 + Duration::from_millis(10),
+            &laps2,
+            &cycles,
+            &Parts::default(),
+            FrameCounts::default(),
+            Vec::new(),
+        );
+        let inline = rec.live_trace(5_000);
+        let cloned = rec.live_data(5_000).expect("recording").lay();
+        let shape = |live: &LiveTrace| {
+            (
+                live.first_us,
+                live.last_us,
+                live.events
+                    .iter()
+                    .map(|e| (e.name.to_string(), e.lane, e.start_us, e.dur_us, e.frame, e.args.clone()))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(shape(&inline), shape(&cloned));
+        assert_eq!(rec.live_data(5_000).expect("recording").lay().events.len(), inline.events.len());
+    }
+
+    #[test]
+    fn live_trace_lays_the_newest_window_like_the_exporter() {
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let (laps, cycles) = frame(2.0, 5.0);
+        let mut parts = Parts::default();
+        parts.add(Part::UiInventory, 3.0);
+        parts.add(Part::UiBars, 1.0);
+        rec.record_main(t0, &laps, &cycles, &parts, FrameCounts::default(), vec![("inventory::show", 0.5)]);
+        let (laps2, _) = frame(1.0, 0.0);
+        rec.record_main(
+            t0 + Duration::from_millis(10),
+            &laps2,
+            &cycles,
+            &Parts::default(),
+            FrameCounts::default(),
+            Vec::new(),
+        );
+        // a 5 ms window keeps only the second frame (10 ms to 11 ms)
+        let live = rec.live_trace(5_000);
+        assert_eq!(live.first_us, 10_000);
+        assert_eq!(live.last_us, 11_000);
+        assert!(live.events.iter().all(|e| e.frame == 2), "{:?}", live.events);
+        assert!(
+            live.events
+                .iter()
+                .any(|e| e.name == "frame" && e.start_us == 10_000 && e.dur_us == 1_000),
+            "{:?}",
+            live.events
+        );
+        // the full window lays the first frame's parts and step
+        // exactly where the exporter lays them
+        let live = rec.live_trace(20_000_000);
+        assert!(
+            live.events
+                .iter()
+                .any(|e| e.name == "u_bars" && e.lane == 1 && e.start_us == 2_000 && e.dur_us == 1_000),
+            "{:?}",
+            live.events
+        );
+        assert!(
+            live.events.iter().any(|e| e.name == "inventory::show" && e.lane == 4),
+            "{:?}",
+            live.events
+        );
+        // and the exporter still walks the same slices (strip, two
+        // laps, two parts, one step, then strip and one lap)
+        assert_eq!(rec.to_json().matches("\"ph\":\"X\"").count(), 8);
     }
 
     #[test]
