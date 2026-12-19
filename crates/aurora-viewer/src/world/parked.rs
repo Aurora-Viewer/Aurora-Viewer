@@ -87,6 +87,18 @@ pub struct Parked {
 }
 
 impl World {
+    /// Bumped whenever the parked object set changes: parked-id
+    /// caches key on it instead of rescanning every parked object.
+    pub fn parked_generation(&self) -> u64 {
+        self.parked_generation
+    }
+
+    /// The parked objects' ids, for a caller that must tell parked
+    /// objects from gone ones in a batch (the sound drop log).
+    pub fn parked_ids(&self) -> HashSet<Uuid> {
+        self.parked.values().flat_map(|p| p.objects.iter().map(|o| o.full_id)).collect()
+    }
+
     /// An object event of a parked region waits for its objects: None when
     /// the event was put aside.
     pub(super) fn hold_for_parked(&mut self, ev: NetEvent) -> Option<NetEvent> {
@@ -199,6 +211,7 @@ impl World {
                 coarse_lists: 0,
             },
         );
+        self.parked_generation += 1;
     }
 
     /// The objects of a parked region come back as they were, then take
@@ -207,6 +220,7 @@ impl World {
         let Some(p) = self.parked.remove(&handle) else {
             return;
         };
+        self.parked_generation += 1;
         let started = std::time::Instant::now();
         let total = p.objects.len();
         // an object that came from elsewhere in the meantime is the newer
@@ -294,6 +308,26 @@ mod tests {
         assert!(world.objects.index_of_uuid(&world.agent_id).is_some(), "we stay");
         world.set_friends_only(false);
         assert!(world.objects.index_of_uuid(&wolf).is_some(), "back when it is off");
+    }
+
+    #[test]
+    fn an_object_is_found_parked_only_while_its_region_is_parked() {
+        let (mut world, handle) = crate::world::derender::tests_support::demo_world();
+        let wolf = crate::demo::DEMO_LOUP;
+        assert!(!world.parked_ids().contains(&wolf), "live in the store");
+        let generation = world.parked_generation();
+        world.park_region(handle, 1e6);
+        assert!(world.parked_ids().contains(&wolf), "parked out of the live store");
+        assert_ne!(world.parked_generation(), generation, "parking bumps the generation");
+        assert!(
+            world.parked_ids().contains(&world.agent_id),
+            "parking a region includes its agent object"
+        );
+        assert!(!world.parked_ids().contains(&Uuid::new_v4()), "an unknown object is nowhere");
+        let generation = world.parked_generation();
+        world.unpark_region(handle);
+        assert!(!world.parked_ids().contains(&wolf), "back in the live store");
+        assert_ne!(world.parked_generation(), generation, "unparking bumps the generation");
     }
 
     #[test]

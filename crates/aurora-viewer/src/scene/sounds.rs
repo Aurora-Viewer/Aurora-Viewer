@@ -62,9 +62,12 @@ const MIN_DISTANCE: f32 = 1.0;
 /// AUDIO_LEVEL_ROLLOFF / AUDIO_LEVEL_UNDERWATER_ROLLOFF.
 const ROLLOFF: f32 = 1.0;
 const UNDERWATER_ROLLOFF: f32 = 5.0;
-/// A one-shot sound not loaded by then is dropped (a late sound would be
-/// out of place).
-const ONE_SHOT_PATIENCE: Duration = Duration::from_secs(10);
+/// A one-shot sound not played by then is dropped (a late sound would
+/// be out of place): fifteen seconds, the postponed-sound delay of the
+/// Second Life viewer and Firestorm (`PostponedSoundData::
+/// MAXIMUM_PLAY_DELAY`, indra/newview/llviewermessage.cpp), the same
+/// delay a loop waits out at a crossing.
+pub(crate) const ONE_SHOT_PATIENCE: Duration = Duration::from_secs(15);
 /// Decoded sounds kept in memory besides the interface ones: the oldest
 /// unused goes first past this count (LL_MAX_AUDIO_BUFFERS and
 /// LLAudioEngine::getFreeBuffer, llaudio/llaudioengine.cpp)...
@@ -189,10 +192,16 @@ struct Source {
     asked: Instant,
     /// llPlaySound queue (LL_SOUND_FLAG_QUEUE): next sound once this one ends.
     queued: Option<Uuid>,
+    /// When the queued successor was asked for: promoted because its
+    /// predecessor expired unplayed, its deadline counts from there
+    /// instead of gaining a fresh patience at promotion.
+    queued_since: Option<Instant>,
     playing: Option<Playing>,
-    /// A sound whose object is currently absent or unplaced (since): it
-    /// waits out its grace instead of being deleted.
-    missing_since: Option<Instant>,
+    /// When the sound's object last left the store (absent, as opposed
+    /// to merely unplaced): an absent object's sound waits out its
+    /// grace from here instead of being deleted. Time spent merely
+    /// unplaced in the store does not count against it.
+    absent_since: Option<Instant>,
     /// Voice ID of the playback suspended by a missing object, if any:
     /// the identity Sound explorer Stop matches, so stopping its row
     /// cannot cancel a newer request from the same source.
@@ -254,16 +263,21 @@ impl LastPlace {
     }
 }
 
-/// Promote the queued successor (if any) to the waiting sound, with its
-/// own request time. The successor is filtered here, at promotion: one
-/// queued before its asset was blocked must not start from the queue.
-fn promote_queued(world: &World, id: &Uuid, s: &mut Source, now: Instant) {
+/// Promote the queued successor (if any) to the waiting sound. The
+/// successor is filtered here, at promotion: one queued before its
+/// asset was blocked must not start from the queue. `carry_ask` is
+/// for a predecessor that expired unplayed: the successor then keeps
+/// its own ask time, so it cannot play long after it was requested.
+/// Behind a predecessor that played (or was taken down blocked) it
+/// starts fresh, as a queued sound waits for its turn.
+fn promote_queued(world: &World, id: &Uuid, s: &mut Source, now: Instant, carry_ask: bool) {
     if let Some(q) = s.queued.take() {
+        let queued_since = s.queued_since.take();
         s.suspended_voice = None;
         s.stopped_voice = None;
         s.retired_voices.clear();
         // the successor gets its own missing-object patience
-        s.missing_since = None;
+        s.absent_since = None;
         let owner = if s.owner.is_nil() {
             world
                 .objects
@@ -275,8 +289,9 @@ fn promote_queued(world: &World, id: &Uuid, s: &mut Source, now: Instant) {
         };
         if !world.sound_blocked(id, &owner) && !world.sound_blacklisted(q, *id, owner) {
             s.sound = q;
-            s.pending = Some(now);
-            s.asked = now;
+            let since = if carry_ask { queued_since.unwrap_or(now) } else { now };
+            s.pending = Some(since);
+            s.asked = since;
         }
     }
 }
@@ -436,6 +451,20 @@ pub struct SoundManager {
     /// World voices whose stop the mixer's full command queue dropped:
     /// resent by `update` until the stop lands.
     stops_retry: Vec<u64>,
+    /// Dropped sources since the last per-minute summary, by kind
+    /// (loops, one-shots), and how many of them belonged to parked
+    /// objects: the summary line is how much a busy crossing loses
+    /// without counting the drop lines themselves.
+    drops_since_summary: (u64, u64),
+    /// The parked share of `drops_since_summary`.
+    parked_drops_since_summary: u64,
+    /// When the last drop summary was emitted.
+    last_drop_summary: Option<Instant>,
+    /// Parked object ids cached by `World::parked_generation`,
+    /// rebuilt only when the parked set changes: the drop log reads
+    /// it once per dropped source instead of rescanning every
+    /// parked object per drop.
+    parked_cache: (u64, HashSet<Uuid>),
 }
 
 /// The disk cache file of sound `id` in the store `cache_dir`.
@@ -486,6 +515,10 @@ impl SoundManager {
             doppler: Default::default(),
             heard: Default::default(),
             stops_retry: Vec::new(),
+            drops_since_summary: (0, 0),
+            parked_drops_since_summary: 0,
+            last_drop_summary: None,
+            parked_cache: (0, HashSet::new()),
         }
     }
 
@@ -564,8 +597,46 @@ impl SoundManager {
         self.clips.get(id).is_some_and(|c| c.state == 4 && c.failures > 3)
     }
 
-    /// LLViewerObject::setAttachedSound (object updates and AttachedSound).
+    /// LLViewerObject::setAttachedSound for a new AttachedSound packet:
+    /// a fresh request, asked now, even when it repeats the sound and
+    /// flags already pending (a second horn press is a new request,
+    /// not a re-send of the first). Production packets carry their
+    /// stamp through `set_attached_at`; this is the tests' shorthand.
+    #[cfg(test)]
     pub fn set_attached(&mut self, engine: Option<&AudioEngine>, object: Uuid, sound: Uuid, gain: f32, flags: u8) {
+        self.set_attached_at(engine, object, sound, gain, flags, Instant::now(), true);
+    }
+
+    /// LLViewerObject::setAttachedSound with the request time the
+    /// caller carries. `new_request` is a new AttachedSound packet:
+    /// its `asked` becomes the deadline even when the same sound is
+    /// already pending. A stored snapshot re-applied by an object
+    /// update (`new_request` false) keeps its original `asked`, and
+    /// an expired snapshot never revives its sound.
+    pub fn set_attached_at(
+        &mut self,
+        engine: Option<&AudioEngine>,
+        object: Uuid,
+        sound: Uuid,
+        gain: f32,
+        flags: u8,
+        asked: Instant,
+        new_request: bool,
+    ) {
+        self.attach_at(engine, object, sound, gain, flags, asked, new_request, Instant::now());
+    }
+
+    fn attach_at(
+        &mut self,
+        engine: Option<&AudioEngine>,
+        object: Uuid,
+        sound: Uuid,
+        gain: f32,
+        flags: u8,
+        asked: Instant,
+        new_request: bool,
+        now: Instant,
+    ) {
         let gain = if gain.is_finite() { gain.clamp(0.0, 1.0) } else { 0.0 };
         if sound.is_nil() {
             let Some(s) = self.sources.get_mut(&object) else {
@@ -595,22 +666,81 @@ impl SoundManager {
             s.gain = gain;
             return;
         }
+        // a pending one-shot re-applied unchanged from its stored
+        // snapshot (every object update re-applies its sound): only
+        // the volume changes, so its deadline stays the first ask
+        // instead of sliding with each re-send across a string of
+        // crossings. A new packet for the same sound is a new
+        // request and falls through with its own deadline below.
+        // A snapshot carrying a later first ask (its packet reached
+        // the store before this source saw it, split packets at a
+        // crossing) refreshes the deadline to that ask: later is
+        // the packet's own time, never a slide.
+        if !new_request
+            && flags & FLAG_LOOP == 0
+            && let Some(s) = self.sources.get_mut(&object)
+            && s.flags & FLAG_LOOP == 0
+            && s.sound == sound
+            && s.flags == flags
+            && s.playing.is_none()
+            && s.pending.is_some()
+        {
+            s.gain = gain;
+            if asked > s.asked && !(s.queued == Some(sound) && s.queued_since == Some(asked)) {
+                s.asked = asked;
+                s.pending = Some(asked);
+            }
+            return;
+        }
+        // Reapplying the request that is already playing only changes gain.
+        if !new_request
+            && flags & FLAG_LOOP == 0
+            && let Some(s) = self.sources.get_mut(&object)
+            && s.sound == sound
+            && s.asked == asked
+            && s.playing.is_some()
+        {
+            s.gain = gain;
+            return;
+        }
+        // a stored snapshot past its deadline never revives its
+        // one-shot: an unchanged object update arriving after the
+        // sound expired (or was dropped) must not restart it with a
+        // fresh patience. A sound still playing is left alone.
+        if !new_request && flags & FLAG_LOOP == 0 && now.saturating_duration_since(asked) > ONE_SHOT_PATIENCE {
+            log::info!(
+                "sound: source {object} snapshot replay refused, asked {}s ago (already past its patience)",
+                now.saturating_duration_since(asked).as_secs()
+            );
+            return;
+        }
         self.want(sound);
+        let created = !self.sources.contains_key(&object);
         let s = self.sources.entry(object).or_insert(Source {
             owner: Uuid::nil(),
             sound,
             gain,
             flags,
             pending: None,
-            asked: Instant::now(),
+            asked,
             queued: None,
+            queued_since: None,
             playing: None,
-            missing_since: None,
+            absent_since: None,
             suspended_voice: None,
             retired_voices: Vec::new(),
             stopped_voice: None,
             last_place: None,
         });
+        if created {
+            // where a fresh source came from is what tells a packet
+            // ahead of its object from a snapshot waking a dead sound
+            log::info!(
+                "sound: source {object} created by {} ({})",
+                if new_request { "packet" } else { "snapshot" },
+                if flags & FLAG_LOOP != 0 { "loop" } else { "one-shot" }
+            );
+        }
         let queue = flags & FLAG_QUEUE != 0;
         s.gain = gain;
         // after the current one: a playing one-shot, or one waiting to
@@ -618,6 +748,7 @@ impl SoundManager {
         // successor must wait behind it instead of replacing it)
         if queue && (s.playing.is_some_and(|p| p.length.is_some()) || (s.pending.is_some() && s.flags & FLAG_LOOP == 0)) {
             s.queued = Some(sound);
+            s.queued_since = Some(asked);
             s.flags = flags;
             return;
         }
@@ -630,7 +761,7 @@ impl SoundManager {
         s.sound = sound;
         s.flags = flags;
         s.queued = None;
-        let asked = Instant::now();
+        s.queued_since = None;
         s.pending = Some(asked);
         s.asked = asked;
         // a new request replaces any suspended playback's identity and
@@ -642,7 +773,7 @@ impl SoundManager {
         }
         s.suspended_voice = None;
         s.retired_voices.clear();
-        s.missing_since = None;
+        s.absent_since = None;
     }
 
     /// AttachedSoundGainChange (llAdjustSoundVolume).
@@ -996,7 +1127,7 @@ impl SoundManager {
                     stop(engine, &mut self.stops_retry, p.voice);
                 }
                 let before = s.sound;
-                promote_queued(world, &id, s, now);
+                promote_queued(world, &id, s, now, false);
                 promoted = s.sound != before;
             }
             if !promoted
@@ -1042,6 +1173,15 @@ impl SoundManager {
         // Candidates: (distance, kind, key, audio position, within cut-off,
         // played at the listener, velocity for the Doppler shift).
         let mut active: Vec<(f32, usize, Uuid, Vec3, bool, bool, Vec3)> = Vec::new();
+        // the parked-id cache, keyed by the world's parked
+        // generation: rebuilt only when the parked set changes, read
+        // by the grace check and the drop log below
+        {
+            let generation = world.parked_generation();
+            if generation != self.parked_cache.0 {
+                self.parked_cache = (generation, world.parked_ids());
+            }
+        }
         for (id, s) in self.sources.iter_mut() {
             // a one-shot that ended while its object was missing ends here
             // too: only its queued successor (if any) waits below, the
@@ -1050,7 +1190,7 @@ impl SoundManager {
                 && p.length.is_some_and(|len| now.duration_since(p.started) >= len)
             {
                 s.playing = None;
-                promote_queued(world, id, s, now);
+                promote_queued(world, id, s, now, false);
             }
             let Some((idx, pos, hud)) = pos_of(id) else {
                 // No transform: the object is absent, or in the store but
@@ -1071,10 +1211,37 @@ impl SoundManager {
                 } else {
                     ONE_SHOT_PATIENCE
                 };
-                let since = *s.missing_since.get_or_insert(now);
-                if now.duration_since(since) >= grace {
-                    gone.push((*id, "its object stayed missing"));
-                    continue;
+                // An object still in the store but unplaced keeps its
+                // sound however long placement takes, as the Second
+                // Life viewer's voice object lives on the object until
+                // the object dies (LLViewerObject::markDead in
+                // llviewerobject.cpp). Only an absent object — killed,
+                // or its packet ahead of it — waits out the grace, the
+                // postponed-sound window, counted from when it became
+                // absent: time spent merely unplaced in the store must
+                // not eat into it, or a loop kept through a long
+                // unplaced crossing would be deleted on its first
+                // absent frame. So the timer clears while the object
+                // is in the store and starts again on absence.
+                if world.objects.index_of_uuid(id).is_none() {
+                    // a parked object is kept the same way, as the
+                    // Second Life viewer's voice object lives on it
+                    // until its region goes (LLWorld::removeRegion):
+                    // parked here only means out of the live store,
+                    // and the sound resumes when the region is back
+                    // in reach. Gone for good (the region removed),
+                    // the object is nowhere and the grace runs.
+                    if self.parked_cache.1.contains(id) {
+                        s.absent_since = None;
+                    } else {
+                        let since = *s.absent_since.get_or_insert(now);
+                        if now.duration_since(since) >= grace {
+                            gone.push((*id, "its object stayed missing"));
+                            continue;
+                        }
+                    }
+                } else {
+                    s.absent_since = None;
                 }
                 if s.playing.is_some()
                     && let Some(idx) = world.objects.index_of_uuid(id)
@@ -1102,6 +1269,7 @@ impl SoundManager {
                         } else {
                             s.pending = None;
                             s.queued = None;
+                            s.queued_since = None;
                         }
                         continue;
                     }
@@ -1123,28 +1291,37 @@ impl SoundManager {
                     stop(engine, &mut self.stops_retry, p.voice);
                 }
                 if waiting && s.pending.is_none() {
-                    s.pending = Some(now);
-                    if was_playing && s.flags & FLAG_LOOP == 0 {
-                        // an interrupted one-shot restarts within a fresh
-                        // patience from here (not from its first request)
-                        s.asked = now;
-                    }
+                    // a one-shot keeps its first ask as its deadline: an
+                    // interrupted restart expires with the original
+                    // request instead of gaining a fresh patience here
+                    // (and again at the next crossing)
+                    s.pending = Some(if s.flags & FLAG_LOOP != 0 { now } else { s.asked });
                 }
                 continue;
             };
-            s.missing_since = None;
+            s.absent_since = None;
             // (a finished one-shot and its queued successor were handled
             // before the transform lookup)
             if s.pending
                 .is_some_and(|t| s.flags & FLAG_LOOP == 0 && now.duration_since(t) > ONE_SHOT_PATIENCE)
             {
+                // expiry is silent otherwise, and a log reader cannot
+                // tell a sound that waited too long for its object
+                // from one that waited too long for its asset
+                let asset_ready = self.clips.get(&s.sound).is_some_and(|c| c.clip.is_some());
+                log::info!(
+                    "sound: source {id} pending one-shot expired, asked {}s ago (object placed, asset ready {asset_ready})",
+                    now.saturating_duration_since(s.asked).as_secs()
+                );
                 s.pending = None;
                 s.suspended_voice = None;
                 s.retired_voices.clear();
-                // the queued successor gets its own patience from here:
-                // expiry of this sound (e.g. endlessly mixer-rejected)
-                // must not strand it in `queued` for good
-                promote_queued(world, id, s, now);
+                // the queued successor keeps its own ask time from
+                // here: expiry of this sound (e.g. endlessly
+                // mixer-rejected) must not strand it in `queued` for
+                // good, nor freshen it into playing long after it
+                // was requested
+                promote_queued(world, id, s, now, true);
             }
             if s.playing.is_none() && s.pending.is_none() {
                 continue;
@@ -1167,6 +1344,7 @@ impl SoundManager {
                 } else {
                     s.pending = None;
                     s.queued = None;
+                    s.queued_since = None;
                 }
                 continue;
             }
@@ -1181,11 +1359,69 @@ impl SoundManager {
         }
         for (id, why) in gone {
             if let Some(s) = self.sources.remove(&id) {
-                log::info!("sound: source {id} dropped, {why}");
+                // the ages and the state at removal are what a log
+                // reader needs to tell a sound lost for good (absent
+                // object, asked long ago) from one caught mid-crossing;
+                // parked says whether the object is merely out of
+                // reach in a parked region or gone altogether
+                let kind = if s.flags & FLAG_LOOP != 0 { "loop" } else { "one-shot" };
+                let state = if s.playing.is_some() {
+                    "was playing"
+                } else if s.pending.is_some() {
+                    "was pending"
+                } else {
+                    "was stopped"
+                };
+                let absent = s.absent_since.map_or(0, |t| now.duration_since(t).as_secs());
+                let parked = self.parked_cache.1.contains(&id);
+                log::info!(
+                    "sound: source {id} dropped, {why} for {absent}s ({kind}, {state}, asked {}s ago{})",
+                    now.saturating_duration_since(s.asked).as_secs(),
+                    if parked { ", object parked" } else { "" }
+                );
+                if s.flags & FLAG_LOOP != 0 {
+                    self.drops_since_summary.0 += 1;
+                } else {
+                    self.drops_since_summary.1 += 1;
+                }
+                if parked {
+                    self.parked_drops_since_summary += 1;
+                }
                 if let Some(p) = s.playing {
                     stop(engine, &mut self.stops_retry, p.voice);
                 }
             }
+        }
+        // once a minute, say how much the last minute lost and how
+        // many sounds are being held for objects still in the store
+        // but unplaced (the exemption above): a fast crossing shows
+        // up here as one line instead of hundreds of drop lines
+        match self.last_drop_summary {
+            None => self.last_drop_summary = Some(now),
+            Some(t) if now.duration_since(t) >= Duration::from_secs(60) => {
+                self.last_drop_summary = Some(now);
+                let held = self
+                    .sources
+                    .keys()
+                    .filter(|id| {
+                        world
+                            .objects
+                            .index_of_uuid(id)
+                            .is_some_and(|idx| Scene::object_transform(world, idx, now, 0).is_none())
+                    })
+                    .count();
+                let parked_held = self.sources.keys().filter(|id| self.parked_cache.1.contains(*id)).count();
+                let (loops, one_shots) = self.drops_since_summary;
+                let parked = self.parked_drops_since_summary;
+                if loops > 0 || one_shots > 0 || parked > 0 || held > 0 || parked_held > 0 {
+                    log::info!(
+                        "sound: drops in the last minute: {loops} loops, {one_shots} one-shots ({parked} parked); {held} sources held for unplaced objects, {parked_held} for parked objects"
+                    );
+                }
+                self.drops_since_summary = (0, 0);
+                self.parked_drops_since_summary = 0;
+            }
+            _ => {}
         }
         // Recheck delayed and playing triggers as well as their admission:
         // crossing a parcel border must silence an already accepted sound.
@@ -1220,7 +1456,7 @@ impl SoundManager {
         self.audible.clear();
         let glide = self.heard.step(now);
         for (_, kind, key, pos, within_radius, at_listener, velocity) in active {
-            let (sound, gain, looped, playing, emitter, prev_voice) = if kind == 0 {
+            let (sound, gain, looped, playing, emitter, prev_voice, asked) = if kind == 0 {
                 let Some(s) = self.sources.get(&key) else {
                     continue;
                 };
@@ -1231,6 +1467,7 @@ impl SoundManager {
                     s.playing,
                     key,
                     s.stopped_voice.or(s.suspended_voice),
+                    s.asked,
                 )
             } else {
                 let Some(t) = self.triggered.get(key.as_u128() as usize) else {
@@ -1247,6 +1484,7 @@ impl SoundManager {
                         t.source
                     },
                     None,
+                    t.asked,
                 )
             };
             // a restart waits while its own previous voice's stop is
@@ -1321,16 +1559,32 @@ impl SoundManager {
                     }
                 }
                 None if audible => {
+                    // the deadline is enforced at the start itself: a
+                    // one-shot restored or re-applied just before it
+                    // expired does not gain a fresh patience from
+                    // however it became ready (placement, its asset)
+                    if !looped && now.saturating_duration_since(asked) > ONE_SHOT_PATIENCE {
+                        if kind == 0
+                            && let Some(s) = self.sources.get_mut(&key)
+                        {
+                            s.pending = None;
+                            s.suspended_voice = None;
+                            s.retired_voices.clear();
+                            promote_queued(world, &key, s, now, true);
+                        }
+                        continue;
+                    }
                     let Some(clip) = self.ready(&sound) else {
                         if self.failed(&sound) {
                             self.set_playing(kind, key, None, false);
                             // a permanently failed sound advances its
-                            // queue: the successor gets its own patience
-                            // instead of waiting behind a dead predecessor
+                            // queue: the successor keeps its own ask
+                            // time instead of waiting behind a dead
+                            // predecessor
                             if kind == 0
                                 && let Some(s) = self.sources.get_mut(&key)
                             {
-                                promote_queued(world, &key, s, now);
+                                promote_queued(world, &key, s, now, true);
                             }
                         }
                         continue;
@@ -1368,6 +1622,14 @@ impl SoundManager {
                         },
                         rate: if sent_rate { rate } else { 1.0 },
                     };
+                    // a one-shot that starts measurably after it was
+                    // asked is the late honk a log reader is hunting
+                    if !looped && now.saturating_duration_since(asked) > Duration::from_secs(1) {
+                        log::info!(
+                            "sound: source {key} started {}s after ask (one-shot)",
+                            now.saturating_duration_since(asked).as_secs()
+                        );
+                    }
                     self.set_playing(kind, key, Some(p), false);
                 }
                 None => {}
@@ -1376,7 +1638,17 @@ impl SoundManager {
         // triggered sounds: done once played, or too late
         self.triggered.retain(|t| match t.playing {
             Some(p) => p.length.is_none_or(|len| now.duration_since(p.started) < len),
-            None => now.duration_since(t.asked) < ONE_SHOT_PATIENCE,
+            None => {
+                if now.duration_since(t.asked) >= ONE_SHOT_PATIENCE {
+                    log::info!(
+                        "sound: triggered {} from {} expired pending, asked {}s ago",
+                        t.sound,
+                        t.source,
+                        now.duration_since(t.asked).as_secs()
+                    );
+                }
+                now.duration_since(t.asked) < ONE_SHOT_PATIENCE
+            }
         });
         let (x, y) = world.main_origin().unwrap_or_default();
         let origin = glam::DVec3::new(f64::from(x), f64::from(y), 0.0);
@@ -1448,6 +1720,7 @@ impl SoundManager {
                 s.playing = None;
                 s.pending = None;
                 s.queued = None;
+                s.queued_since = None;
                 s.suspended_voice = None;
                 s.retired_voices.clear();
             } else if s.playing.is_none()
@@ -1458,6 +1731,7 @@ impl SoundManager {
                 // a newer request from the same source
                 s.pending = None;
                 s.queued = None;
+                s.queued_since = None;
                 s.suspended_voice = None;
                 s.retired_voices.clear();
             }
@@ -1575,8 +1849,15 @@ impl SoundManager {
 
     /// Object sound changes carried by object updates.
     pub fn apply_object_sound(&mut self, engine: Option<&AudioEngine>, object: Uuid, sound: AttachedSound) {
+        self.apply_object_sound_at(engine, object, sound, Instant::now());
+    }
+
+    /// A stored snapshot re-applied with the request time it carries:
+    /// its one-shot keeps the deadline from that first ask, however
+    /// late the re-apply or a deferred restore happens.
+    pub fn apply_object_sound_at(&mut self, engine: Option<&AudioEngine>, object: Uuid, sound: AttachedSound, asked: Instant) {
         self.set_radius(object, sound.radius);
-        self.set_attached(engine, object, sound.id, sound.gain, sound.flags);
+        self.attach_at(engine, object, sound.id, sound.gain, sound.flags, asked, false, Instant::now());
     }
 
     /// The world sounds playing at a place, nearest first, as the last
@@ -2175,6 +2456,7 @@ mod tests {
         assert!(sounds.sources.contains_key(&missing), "still within the grace");
         sounds.update(None, &world, &listener, now + OBJECT_MISSING_GRACE + Duration::from_secs(1));
         assert!(!sounds.sources.contains_key(&missing), "dropped once the grace expires");
+        assert_eq!(sounds.drops_since_summary, (1, 0), "the loop drop is counted for the summary");
         let missing_oneshot = Uuid::from_u128(9877);
         sounds.set_attached(None, missing_oneshot, asset, 0.6, 0);
         let asked = now + OBJECT_MISSING_GRACE + Duration::from_secs(2);
@@ -2185,6 +2467,86 @@ mod tests {
         );
         sounds.update(None, &world, &listener, asked + ONE_SHOT_PATIENCE + Duration::from_secs(1));
         assert!(!sounds.sources.contains_key(&missing_oneshot), "dropped once the patience expires");
+        assert_eq!(
+            sounds.drops_since_summary,
+            (1, 1),
+            "the one-shot drop joins the loop drop in the summary counters"
+        );
+    }
+
+    /// A sound whose object is parked out of reach is kept past the
+    /// absent grace, as the Second Life viewer's voice object lives
+    /// on the object until its region goes: gone from the parked set
+    /// (the region removed), a full grace runs from there.
+    #[test]
+    fn a_loop_on_a_parked_object_is_kept_past_the_grace() {
+        let world = hud_world();
+        let missing = Uuid::from_u128(62);
+        let asset = Uuid::from_u128(63);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-crossing-tests"));
+        sounds.insert(asset, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        sounds.set_attached(None, missing, asset, 0.6, FLAG_LOOP);
+        let listener = Listener {
+            pos: Vec3::ZERO,
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        let now = Instant::now();
+        sounds.parked_cache = (world.parked_generation(), HashSet::from([missing]));
+        sounds.update(None, &world, &listener, now);
+        assert!(sounds.sources.contains_key(&missing), "pending while parked");
+        sounds.update(None, &world, &listener, now + OBJECT_MISSING_GRACE + Duration::from_secs(60));
+        assert!(sounds.sources.contains_key(&missing), "kept past the grace while parked");
+        // the region goes for good: the object leaves the parked set
+        sounds.parked_cache = (world.parked_generation(), HashSet::new());
+        let absent_at = now + OBJECT_MISSING_GRACE + Duration::from_secs(61);
+        sounds.update(None, &world, &listener, absent_at);
+        assert!(sounds.sources.contains_key(&missing), "kept on the first absent frame");
+        sounds.update(None, &world, &listener, absent_at + OBJECT_MISSING_GRACE - Duration::from_secs(1));
+        assert!(sounds.sources.contains_key(&missing), "still kept a grace after becoming absent");
+        sounds.update(None, &world, &listener, absent_at + OBJECT_MISSING_GRACE + Duration::from_secs(1));
+        assert!(!sounds.sources.contains_key(&missing), "dropped once the grace expires");
+    }
+
+    /// A playing loop whose object is parked is suspended, not
+    /// dropped, however long the parking lasts: back in the store
+    /// it resumes with a new voice.
+    #[test]
+    fn a_playing_loop_on_a_parked_object_resumes_on_unpark() {
+        let mut world = hud_world();
+        let child = object_id(&world, crate::demo::hud::CHILD);
+        let asset = Uuid::from_u128(64);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-crossing-tests"));
+        sounds.insert(asset, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        sounds.set_attached(None, child, asset, 0.6, FLAG_LOOP);
+        let listener = Listener {
+            pos: Vec3::ZERO,
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        let now = Instant::now();
+        sounds.update(None, &world, &listener, now);
+        let voice = sounds.sources[&child].playing.expect("loop playing").voice;
+        // the region parks the object out of the live store
+        let (handle, update) = kill(&mut world, crate::demo::hud::CHILD);
+        sounds.parked_cache = (world.parked_generation(), HashSet::from([child]));
+        sounds.update(None, &world, &listener, now + Duration::from_millis(10));
+        assert!(sounds.sources[&child].playing.is_none(), "suspended while parked");
+        assert!(sounds.sources[&child].pending.is_some(), "waiting to resume");
+        sounds.update(None, &world, &listener, now + OBJECT_MISSING_GRACE + Duration::from_secs(60));
+        assert!(sounds.sources.contains_key(&child), "kept past the grace while parked");
+        // back in reach: restored and resumed with a new voice
+        sounds.parked_cache = (world.parked_generation(), HashSet::new());
+        world.objects.upsert(handle, update);
+        sounds.update(None, &world, &listener, now + OBJECT_MISSING_GRACE + Duration::from_secs(61));
+        let resumed = sounds.sources[&child].playing.expect("resumed on unpark").voice;
+        assert_ne!(resumed, voice, "the suspended voice is replaced");
     }
 
     /// A playing one-shot (`llPlaySound`) whose object is briefly
@@ -2236,9 +2598,13 @@ mod tests {
     /// A playing loop whose object is unplaced at a crossing plays on
     /// under the same voice, never restarted from its beginning, and its
     /// Sound explorer row stays playing (LLViewerObject::setRegion keeps
-    /// the object's sound over a border). It is still dropped once the
-    /// object stays unplaced past the grace. A killed object's loop is
-    /// silenced at once (LLViewerObject::markDead) and waits for it.
+    /// the object's sound over a border). It is kept past the missing
+    /// grace while the object is in the store but unplaced, as the
+    /// voice object lives on the object until it dies. Time merely
+    /// unplaced does not count against the absent grace: a loop
+    /// unplaced past the grace and then killed still waits a full
+    /// grace from the killing. A killed object's loop is silenced at
+    /// once (LLViewerObject::markDead) and waits for it.
     #[test]
     fn a_playing_loop_plays_on_while_its_object_is_unplaced() {
         let mut world = hud_world();
@@ -2275,18 +2641,36 @@ mod tests {
         world.objects.get_mut_untracked(idx).unwrap().parent_id = parent_id;
         sounds.update(None, &world, &listener, now + Duration::from_millis(40));
         assert_eq!(sounds.sources[&child].playing.map(|p| p.voice), Some(voice));
-        assert!(sounds.sources[&child].missing_since.is_none());
-        // unplaced past the grace: dropped like an absent object
+        assert!(sounds.sources[&child].absent_since.is_none());
+        // unplaced past the grace: kept, as the object is still in the
+        // store — the grace deletes only an absent object's sound
         world.objects.get_mut_untracked(idx).unwrap().parent_id = 999_999;
         let lost = now + Duration::from_millis(50);
         sounds.update(None, &world, &listener, lost);
-        sounds.update(None, &world, &listener, lost + OBJECT_MISSING_GRACE);
-        assert!(!sounds.sources.contains_key(&child), "dropped once the grace expires");
-        assert!(!row_open(&sounds), "and its row stops");
+        sounds.update(None, &world, &listener, lost + OBJECT_MISSING_GRACE + Duration::from_secs(1));
+        assert_eq!(
+            sounds.sources[&child].playing.map(|p| p.voice),
+            Some(voice),
+            "kept past the grace while its object is in the store"
+        );
+        assert!(row_open(&sounds), "and its row stays playing");
+        // gone from the store while still unplaced, without first being
+        // placed again: the absent grace counts from this moment, not
+        // from when the object first went unplaced, so the loop is not
+        // deleted on its first absent frame
+        let absent_at = lost + OBJECT_MISSING_GRACE + Duration::from_secs(1);
+        let (gone_handle, gone_update) = kill(&mut world, crate::demo::hud::CHILD);
+        sounds.update(None, &world, &listener, absent_at);
+        assert!(sounds.sources.contains_key(&child), "kept on its first absent frame");
+        assert!(sounds.sources[&child].pending.is_some(), "and waits while absent");
+        sounds.update(None, &world, &listener, absent_at + OBJECT_MISSING_GRACE - Duration::from_secs(1));
+        assert!(sounds.sources.contains_key(&child), "still kept a grace after becoming absent");
+        world.objects.upsert(gone_handle, gone_update);
+        let idx = world.objects.index_of_uuid(&child).unwrap();
         // killed: silenced at once, waiting for the object to come back
         world.objects.get_mut_untracked(idx).unwrap().parent_id = parent_id;
         sounds.set_attached(None, child, asset, 0.6, FLAG_LOOP);
-        let later = lost + OBJECT_MISSING_GRACE + Duration::from_secs(1);
+        let later = absent_at + OBJECT_MISSING_GRACE + Duration::from_millis(40);
         sounds.update(None, &world, &listener, later);
         assert!(sounds.sources[&child].playing.is_some(), "a new loop plays");
         let (handle, update) = kill(&mut world, crate::demo::hud::CHILD);
@@ -2444,22 +2828,190 @@ mod tests {
         let first_voice = sounds.sources[&child].playing.expect("one-shot playing").voice;
         let loop_voice = sounds.sources[&root].playing.expect("loop playing").voice;
         // rejected near the deadline: inside the patience it starts again
-        sounds.reconcile_dropped(&[first_voice], now + Duration::from_secs(9));
-        sounds.update(None, &world, &listener, now + Duration::from_secs(9));
+        sounds.reconcile_dropped(&[first_voice], now + ONE_SHOT_PATIENCE - Duration::from_secs(1));
+        sounds.update(None, &world, &listener, now + ONE_SHOT_PATIENCE - Duration::from_secs(1));
         let retry_voice = sounds.sources[&child]
             .playing
             .expect("one-shot restarted inside its patience")
             .voice;
         assert_ne!(retry_voice, first_voice);
         // rejected again after the original deadline: no restart
-        sounds.reconcile_dropped(&[retry_voice], now + Duration::from_secs(11));
-        sounds.update(None, &world, &listener, now + Duration::from_secs(11));
+        sounds.reconcile_dropped(&[retry_voice], now + ONE_SHOT_PATIENCE + Duration::from_secs(1));
+        sounds.update(None, &world, &listener, now + ONE_SHOT_PATIENCE + Duration::from_secs(1));
         assert!(sounds.sources[&child].playing.is_none(), "the stale one-shot does not start");
         assert!(sounds.sources[&child].pending.is_none(), "its patience expired");
         // a loop rejected at any time retries freely
         sounds.reconcile_dropped(&[loop_voice], now + Duration::from_secs(60));
         sounds.update(None, &world, &listener, now + Duration::from_secs(60));
         assert!(sounds.sources[&root].playing.is_some(), "the loop restarted");
+    }
+
+    /// A pending one-shot re-applied unchanged (every object update
+    /// re-applies its sound while its object is unplaced at a crossing)
+    /// keeps its first deadline: placed again after the patience, it
+    /// does not start late.
+    #[test]
+    fn a_pending_oneshot_reapplied_unchanged_keeps_its_deadline() {
+        let mut world = hud_world();
+        let child = object_id(&world, crate::demo::hud::CHILD);
+        let idx = world.objects.index_of_uuid(&child).unwrap();
+        let parent_id = world.objects.get(idx).unwrap().parent_id;
+        // the parent has not arrived: the child stays unplaced
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = 999_999;
+        let oneshot = Uuid::from_u128(53);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-crossing-tests"));
+        sounds.insert(oneshot, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        sounds.set_attached(None, child, oneshot, 0.6, 0);
+        let listener = Listener {
+            pos: Vec3::ZERO,
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        let now = Instant::now();
+        sounds.update(None, &world, &listener, now);
+        assert!(sounds.sources[&child].pending.is_some(), "pending while unplaced");
+        // re-applied unchanged from the stored snapshot, as the next
+        // object updates do
+        let asked = sounds.sources[&child].asked;
+        sounds.set_attached_at(None, child, oneshot, 0.6, 0, asked, false);
+        sounds.update(None, &world, &listener, now + ONE_SHOT_PATIENCE - Duration::from_secs(1));
+        assert!(sounds.sources[&child].pending.is_some(), "still pending inside its patience");
+        // the parent arrives after the original deadline: no late start,
+        // however often the sound was re-applied meanwhile
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = parent_id;
+        sounds.update(None, &world, &listener, now + ONE_SHOT_PATIENCE + Duration::from_secs(1));
+        assert!(sounds.sources[&child].playing.is_none(), "the stale one-shot does not start");
+        assert!(sounds.sources[&child].pending.is_none(), "its patience expired");
+    }
+
+    /// A snapshot re-applied with a later first ask (its packet
+    /// reached the store before this source saw it) refreshes the
+    /// pending deadline to that ask: placed again after the first
+    /// ask's patience but inside the later one, it starts.
+    #[test]
+    fn a_pending_oneshot_refreshed_by_a_later_snapshot_ask_starts() {
+        let mut world = hud_world();
+        let child = object_id(&world, crate::demo::hud::CHILD);
+        let idx = world.objects.index_of_uuid(&child).unwrap();
+        let parent_id = world.objects.get(idx).unwrap().parent_id;
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = 999_999;
+        let oneshot = Uuid::from_u128(54);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-crossing-tests"));
+        sounds.insert(oneshot, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        sounds.set_attached(None, child, oneshot, 0.6, 0);
+        let listener = Listener {
+            pos: Vec3::ZERO,
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        let now = Instant::now();
+        sounds.update(None, &world, &listener, now);
+        assert!(sounds.sources[&child].pending.is_some(), "pending while unplaced");
+        let later = now + Duration::from_secs(10);
+        sounds.set_attached_at(None, child, oneshot, 0.6, 0, later, false);
+        assert_eq!(sounds.sources[&child].asked, later);
+        assert_eq!(sounds.sources[&child].pending, Some(later));
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = parent_id;
+        sounds.update(None, &world, &listener, now + ONE_SHOT_PATIENCE + Duration::from_secs(1));
+        assert!(sounds.sources[&child].playing.is_some(), "the refreshed one-shot starts");
+    }
+
+    /// An unchanged object-update snapshot arriving after a one-shot
+    /// expired (here: after it played and ended) does not revive it.
+    #[test]
+    fn an_expired_oneshot_snapshot_does_not_revive_it() {
+        let world = hud_world();
+        let child = object_id(&world, crate::demo::hud::CHILD);
+        let oneshot = Uuid::from_u128(56);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-crossing-tests"));
+        sounds.insert(oneshot, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        let listener = Listener {
+            pos: Vec3::ZERO,
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        let now = Instant::now();
+        sounds.set_attached_at(None, child, oneshot, 0.6, 0, now, true);
+        sounds.update(None, &world, &listener, now);
+        assert!(sounds.sources[&child].playing.is_some(), "the honk plays");
+        // it ends (the clip is a tenth of a second) and its patience
+        // runs out: the source goes dormant
+        let after = now + ONE_SHOT_PATIENCE + Duration::from_secs(1);
+        sounds.update(None, &world, &listener, after);
+        assert!(
+            sounds.sources[&child].playing.is_none() && sounds.sources[&child].pending.is_none(),
+            "ended and expired"
+        );
+        // an unchanged full update re-applies the stored snapshot now
+        sounds.attach_at(None, child, oneshot, 0.6, 0, now, false, after);
+        assert!(sounds.sources[&child].pending.is_none(), "the expired snapshot does not revive it");
+        sounds.update(None, &world, &listener, after);
+        assert_eq!(sounds.voices(), 0, "no late honk");
+    }
+
+    /// Two identical honks while the vehicle is unplaced: the second
+    /// packet is a new request with its own deadline. Placement
+    /// resolves after the first honk's deadline but inside the
+    /// second's, so only the second plays, exactly once.
+    #[test]
+    fn a_second_identical_honk_gets_its_own_deadline() {
+        let mut world = hud_world();
+        let child = object_id(&world, crate::demo::hud::CHILD);
+        let idx = world.objects.index_of_uuid(&child).unwrap();
+        let parent_id = world.objects.get(idx).unwrap().parent_id;
+        // the parent has not arrived: the vehicle stays unplaced
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = 999_999;
+        let oneshot = Uuid::from_u128(57);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-crossing-tests"));
+        sounds.insert(oneshot, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        let listener = Listener {
+            pos: Vec3::ZERO,
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        let now = Instant::now();
+        sounds.attach_at(None, child, oneshot, 0.6, 0, now, true, now);
+        sounds.update(None, &world, &listener, now);
+        assert!(sounds.sources[&child].pending.is_some(), "the first honk waits while unplaced");
+        // a second press of the same sound, same flags, 14 seconds on
+        let second = now + Duration::from_secs(14);
+        sounds.attach_at(None, child, oneshot, 0.6, 0, second, true, second);
+        assert_eq!(sounds.sources[&child].asked, second, "the new packet restamps the deadline");
+        sounds.update(None, &world, &listener, second);
+        assert!(sounds.sources[&child].pending.is_some(), "still waiting while unplaced");
+        // placement resolves at 16 seconds: past the first honk's
+        // deadline (15), inside the second's
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = parent_id;
+        let placed_at = now + Duration::from_secs(16);
+        sounds.update(None, &world, &listener, placed_at);
+        let voice = sounds.sources[&child].playing.expect("only the second honk plays").voice;
+        assert_eq!(sounds.voices(), 1);
+        // it ends and is not replayed, by the first honk or its own snapshot
+        sounds.update(None, &world, &listener, placed_at + Duration::from_secs(1));
+        assert_eq!(sounds.voices(), 0, "the honk ended");
+        sounds.update(None, &world, &listener, placed_at + Duration::from_secs(2));
+        assert_eq!(sounds.voices(), 0, "exactly once");
+        assert_eq!(
+            sounds.history.entries().filter(|e| e.source == child).count(),
+            1,
+            "one start in the explorer history"
+        );
+        assert!(
+            sounds.history.entries().any(|e| e.id == voice),
+            "the one start is the second honk's voice"
+        );
     }
 
     /// A one-shot that already ended while its object was missing is not
@@ -2568,13 +3120,113 @@ mod tests {
         let now = Instant::now();
         sounds.update(None, &world, &listener, now);
         let voice = sounds.sources[&child].playing.expect("one-shot playing").voice;
-        sounds.set_attached(None, child, second, 0.6, FLAG_QUEUE);
+        sounds.set_attached_at(None, child, second, 0.6, FLAG_QUEUE, now + Duration::from_secs(5), true);
         assert_eq!(sounds.sources[&child].queued, Some(second));
         // rejected past its deadline: expiry promotes the successor
-        sounds.reconcile_dropped(&[voice], now + Duration::from_secs(11));
-        sounds.update(None, &world, &listener, now + Duration::from_secs(11));
+        sounds.reconcile_dropped(&[voice], now + ONE_SHOT_PATIENCE + Duration::from_secs(1));
+        sounds.update(None, &world, &listener, now + ONE_SHOT_PATIENCE + Duration::from_secs(1));
         let s = &sounds.sources[&child];
         assert!(s.playing.is_some() && s.sound == second, "the successor starts on expiry");
+        assert_eq!(s.queued, None);
+    }
+
+    #[test]
+    fn queued_snapshot_does_not_refresh_its_predecessor() {
+        let object = Uuid::from_u128(9001);
+        let asset = Uuid::from_u128(9002);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-crossing-tests"));
+        let now = Instant::now();
+        sounds.set_attached_at(None, object, asset, 0.5, FLAG_QUEUE, now, true);
+        let queued = now + Duration::from_secs(5);
+        sounds.set_attached_at(None, object, asset, 0.5, FLAG_QUEUE, queued, true);
+        sounds.set_attached_at(None, object, asset, 0.7, FLAG_QUEUE, queued, false);
+        assert_eq!(sounds.sources[&object].asked, now);
+        assert_eq!(sounds.sources[&object].queued_since, Some(queued));
+    }
+
+    #[test]
+    fn playing_snapshot_does_not_queue_itself() {
+        let world = hud_world();
+        let object = object_id(&world, crate::demo::hud::CHILD);
+        let asset = Uuid::from_u128(9003);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-crossing-tests"));
+        sounds.insert(asset, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        let now = Instant::now();
+        sounds.set_attached_at(None, object, asset, 0.5, FLAG_QUEUE, now, true);
+        let listener = Listener {
+            pos: Vec3::ZERO,
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        sounds.update(None, &world, &listener, now);
+        let voice = sounds.sources[&object].playing.unwrap().voice;
+        sounds.set_attached_at(None, object, asset, 0.7, FLAG_QUEUE, now, false);
+        assert_eq!(sounds.sources[&object].playing.unwrap().voice, voice);
+        assert!(sounds.sources[&object].queued.is_none());
+        assert_eq!(sounds.sources[&object].gain, 0.7);
+    }
+
+    #[test]
+    fn triggered_sound_cannot_start_after_its_deadline() {
+        let world = hud_world();
+        let asset = Uuid::from_u128(9004);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-crossing-tests"));
+        sounds.insert(asset, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        sounds.trigger(asset, Vec3::ZERO, None, 0.5);
+        let asked = sounds.triggered[0].asked;
+        let listener = Listener {
+            pos: Vec3::ZERO,
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        sounds.update(None, &world, &listener, asked + ONE_SHOT_PATIENCE + Duration::from_secs(1));
+        assert!(sounds.triggered.is_empty());
+        assert_eq!(sounds.voices(), 0);
+    }
+
+    /// A successor queued behind a predecessor that expires unplayed
+    /// keeps its own ask time: placed again after the successor's
+    /// deadline, it is consumed without playing instead of gaining
+    /// a fresh patience at promotion.
+    #[test]
+    fn a_successor_queued_behind_an_expiring_predecessor_keeps_its_ask() {
+        let mut world = hud_world();
+        let child = object_id(&world, crate::demo::hud::CHILD);
+        let idx = world.objects.index_of_uuid(&child).unwrap();
+        let parent_id = world.objects.get(idx).unwrap().parent_id;
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = 999_999;
+        let first = Uuid::from_u128(60);
+        let second = Uuid::from_u128(61);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-crossing-tests"));
+        sounds.insert(first, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        sounds.insert(second, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        let listener = Listener {
+            pos: Vec3::ZERO,
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        let now = Instant::now();
+        sounds.set_attached_at(None, child, first, 0.6, 0, now, true);
+        sounds.update(None, &world, &listener, now);
+        assert!(sounds.sources[&child].pending.is_some(), "the predecessor waits unplaced");
+        sounds.set_attached_at(None, child, second, 0.6, FLAG_QUEUE, now + Duration::from_secs(5), true);
+        assert_eq!(sounds.sources[&child].queued, Some(second));
+        // placement returns 21 s after the first ask, 16 s after the
+        // successor's: both are past their deadlines
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = parent_id;
+        sounds.update(None, &world, &listener, now + Duration::from_secs(21));
+        let s = &sounds.sources[&child];
+        assert!(s.playing.is_none(), "the stale successor does not start");
+        assert!(s.pending.is_none(), "its patience expired on promotion");
         assert_eq!(s.queued, None);
     }
 
@@ -2638,7 +3290,7 @@ mod tests {
         let now = Instant::now();
         sounds.update(None, &world, &listener, now);
         assert!(sounds.sources.contains_key(&missing), "the loop waits out its missing object");
-        // a one-shot replaces it 14 s into the absence: its own 10 s run
+        // a one-shot replaces it 14 s into the absence: its own patience run
         sounds.set_attached(None, missing, asset, 0.6, 0);
         sounds.update(None, &world, &listener, now + Duration::from_secs(14));
         assert!(
