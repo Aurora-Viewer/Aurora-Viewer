@@ -446,7 +446,10 @@ mod tests {
         c.set_own_capture(true);
         c.apply(true, BRIDGE, false);
         c.set_own_capture(false);
-        assert!(c.up_grabbed_by_scripts(false), "no capture confirmed: the Second Life viewer's upGrabbed");
+        assert!(
+            c.up_grabbed_by_scripts(false),
+            "no capture confirmed: the Second Life viewer's upGrabbed"
+        );
         c.set_own_capture(true);
         assert!(!c.up_grabbed_by_scripts(true), "still the bridge's own");
         // a script's take meanwhile makes every holder a script's
