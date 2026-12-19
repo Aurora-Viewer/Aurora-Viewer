@@ -150,9 +150,22 @@ impl State {
         self.combo_rect = Some(rect);
         let fade = if enabled { 1.0 } else { 0.45 };
         let hot = enabled && response.hovered();
-        let fill = if hot { p.raised.lerp_to_gamma(p.ink, 0.16) } else { p.raised };
+        let focused = enabled && response.has_focus();
+        let fill = if hot || focused {
+            p.raised.lerp_to_gamma(p.ink, 0.16)
+        } else {
+            p.raised
+        };
         ui.painter()
             .rect_filled(rect, ui.visuals().widgets.inactive.corner_radius, fill.gamma_multiply(fade));
+        // No border in the usual theme (the face alone), the high-contrast
+        // boundary when that theme asks for one.
+        ui.painter().rect_stroke(
+            rect,
+            ui.visuals().widgets.inactive.corner_radius,
+            crate::ui::widgets::border_stroke(p, egui::Stroke::NONE),
+            egui::StrokeKind::Inside,
+        );
         let left = rect.left() + 6.0;
         let painter = ui.painter().with_clip_rect(rect);
         painter.galley(
@@ -173,7 +186,7 @@ impl State {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         let popup_id = egui::Popup::default_response_id(&response);
-        if egui::Popup::is_id_open(ui.ctx(), popup_id) {
+        if egui::Popup::is_id_open(ui.ctx(), popup_id) || focused {
             ui.painter().rect_stroke(
                 rect,
                 ui.visuals().widgets.inactive.corner_radius,
