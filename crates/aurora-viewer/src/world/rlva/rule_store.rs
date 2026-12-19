@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Firestorm sources (indra/):
+//   [Firestorm] newview/rlvhelper.cpp
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+//   [Firestorm] newview/rlvhandler.cpp
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
+//! Per-issuer ordering and duplicate handling follow Firestorm's
+//! RlvObject::addCommand and removeCommand (indra/newview/rlvhelper.cpp)
+//! and RlvHandler::processCommand (rlvhandler.cpp), originally LGPL 2.1.
 //! All indexes for one rule revision. A queued command shares this
 //! immutable revision until its last reader is gone.
 use std::sync::Arc;

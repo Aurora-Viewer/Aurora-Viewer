@@ -3723,6 +3723,64 @@ fn rlva_relay_releases_only_its_own_sit_and_touch_restrictions() {
 }
 
 #[test]
+fn rlva_login_replays_only_commands_from_the_surviving_attachment() {
+    use aurora_net::NetEvent;
+    use std::time::{Duration, Instant};
+
+    let mut world = parity_demo_world();
+    let handle = world.main_region.unwrap();
+    let gone = worn_attachment(&mut world, 0x7024, 5);
+    let local = parity_local(&world, gone);
+    let child = parity_prim(&mut world, 0x7025, local);
+    let other = worn_attachment(&mut world, 0x7026, 6);
+    let live = world.rlva.preferences.clone();
+    let start = Instant::now();
+    world.rlva_startup(startup::Phase::Loading, &live, start);
+    for (source, text) in [(child, "@fly=n,versionnum=5"), (other, "@jump=n,versionnum=6"), (gone, "@unsit=n")] {
+        let mut message = chat(text);
+        message.source_id = source;
+        message.owner_id = world.agent_id;
+        world.apply(NetEvent::Chat(message));
+    }
+    assert!(world.rlva.restrictions().is_empty());
+    world.apply(NetEvent::ObjectsKilled {
+        handle,
+        local_ids: vec![local],
+    });
+    world.rlva_startup(startup::Phase::Loading, &live, start + Duration::from_secs(2));
+    assert_eq!(parity_replies(&mut world.rlva), [parity_reply(6, "3040300")]);
+    world.rlva_startup(startup::Phase::Started, &live, start + Duration::from_secs(3));
+    assert!(world.rlva.has("jump"));
+    assert!(!world.rlva.has("fly") && !world.rlva.has("unsit"));
+}
+
+#[test]
+fn rlva_queued_camera_reads_use_received_limits_and_current_measurements() {
+    let mut world = parity_demo_world();
+    world.rlva.preferences.experimental_commands = true;
+    command(
+        &mut world.rlva,
+        A,
+        "@setcam_fovmin:0.5=n,getcam_fovmin=23,setcam_fovmin:0.5=y,getcam_fovmin=24,getcam_fov=25",
+    );
+    world.rlva_pending();
+    for (actor, c) in std::mem::take(&mut world.rlva.viewer) {
+        let facts = ViewerFacts {
+            aspect: 1.0,
+            distance: 5.0,
+            fov: 0.8,
+            pelvis: 1.0,
+        };
+        assert!(matches!(world.rlva_viewer_step(actor, &c, facts), ViewerStep::Handled));
+        assert!(!world.rlva.has("setcam_fovmin"), "the live view must be restored");
+    }
+    assert_eq!(
+        parity_replies(&mut world.rlva),
+        [parity_reply(23, "0.500"), parity_reply(24, ""), parity_reply(25, "0.800")]
+    );
+}
+
+#[test]
 fn rlva_unlinked_attachment_kill_releases_a_child_before_the_first_watchdog_tick() {
     use aurora_net::NetEvent;
     let mut world = parity_demo_world();

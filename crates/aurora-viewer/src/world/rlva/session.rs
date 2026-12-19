@@ -1,5 +1,5 @@
-//! Identity for the single superseding environment request. The asset cache
-//! can outlive both the issuing attachment and the viewer session.
+//! Aurora uses generation tickets to invalidate stale environment loads.
+//! The asset cache can outlive both the issuing attachment and the viewer session.
 use super::{Command, Uuid};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
