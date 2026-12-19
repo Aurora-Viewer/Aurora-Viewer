@@ -1,19 +1,19 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   llui/llfloater.cpp, llui/llfloater.h, llui/llfloaterreg.cpp,
+//   [Firestorm] llui/llfloater.cpp, llui/llfloater.h, llui/llfloaterreg.cpp,
 //   llui/llfloaterreg.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/llfloaterprofile.cpp
+//   [Second Life viewer] newview/llfloaterprofile.cpp
 //     Copyright (C) 2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/fsfloatergroup.cpp, newview/fsfloatergroup.h
+//   [Firestorm] newview/fsfloatergroup.cpp, newview/fsfloatergroup.h
 //     Copyright (c) 2012 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
-//   newview/skins/default/xui/en/floater_fs_nearby_chat.xml,
+//   [Firestorm] newview/skins/default/xui/en/floater_fs_nearby_chat.xml,
 //   newview/skins/default/xui/en/floater_fs_im_session.xml,
 //   newview/skins/default/xui/en/floater_profile.xml
-//     no copyright line in its header: the sources' authors
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer

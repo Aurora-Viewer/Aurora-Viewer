@@ -1,6 +1,6 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llavataractions.cpp, newview/llavataractions.h,
+//   [Firestorm] newview/llavataractions.cpp, newview/llavataractions.h,
 //   llmessage/llavatarname.cpp, llmessage/llavatarname.h,
 //   llmessage/llcachename.cpp, llmessage/llcachename.h, llui/llfloater.cpp,
 //   llui/llfloater.h, newview/llfloaterprofile.cpp,
@@ -16,14 +16,16 @@
 //     originally LGPL 2.1 only
 //     with changes by Nicky Dasmijn (FS:ND, text paste truncation) and
 //     PanteraPolnocy (FS:PP, contact sets in profiles)
-//   newview/skins/default/xui/en/floater_profile.xml,
-//   newview/skins/default/xui/en/panel_profile_pick.xml
+//   [Second Life viewer] newview/skins/default/xui/en/floater_profile.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
-//   newview/rlvactions.cpp, newview/rlvactions.h
+//   [Firestorm] newview/skins/default/xui/en/panel_profile_pick.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//   [Firestorm] newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
-//   newview/rlvhandler.cpp
+//   [Firestorm] newview/rlvhandler.cpp
 //     Copyright (c) 2009-2018, Kitty Barnett
 //     originally LGPL 2.1
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
