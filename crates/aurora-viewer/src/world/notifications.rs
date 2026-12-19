@@ -5,12 +5,14 @@
 //   newview/llfloaterimnearbychathandler.cpp,
 //   newview/llfloaterimnearbychathandler.h, newview/llimprocessing.cpp,
 //   newview/llimview.cpp, llmessage/llinstantmessage.h,
-//   llui/llnotificationsutil.cpp, llui/llnotificationsutil.h,
+//   llui/llnotifications.cpp, llui/llnotificationsutil.cpp,
+//   llui/llnotificationsutil.h, newview/llfloaternotificationstabbed.cpp,
 //   newview/llnotificationtiphandler.cpp, newview/llscreenchannel.cpp,
 //   newview/llscreenchannel.h, newview/llscriptfloater.cpp,
 //   newview/llscriptfloater.h, newview/llscriptruntimeperms.h,
 //   llui/lltextbase.cpp, llui/lltextbase.h, llui/lltexteditor.cpp,
-//   llui/lltexteditor.h, newview/lltoastgroupnotifypanel.cpp,
+//   llui/lltexteditor.h, newview/llsyswellwindow.cpp,
+//   newview/lltoastgroupnotifypanel.cpp,
 //   newview/lltoastgroupnotifypanel.h, newview/lltoastscripttextbox.cpp,
 //   newview/lltoastscripttextbox.h, llui/llurlentry.cpp,
 //   newview/llviewermessage.cpp, llwindow/llwindowwin32.cpp,
@@ -18,6 +20,8 @@
 //     Copyright (C) 2009-2018, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by Kitty Barnett (RLVa:KB, @startim and @shownames checks)
+//     with changes by Ansariel Hiller (FS:Ansariel, optional legacy
+//     notification well and its Close All)
 //   newview/skins/default/xui/en/notifications.xml,
 //   newview/skins/default/xui/en/panel_notify_textbox.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
@@ -560,6 +564,15 @@ impl Notification {
         )
     }
 
+    /// What "Clear all" leaves in "To do" (#6326): a scripted object's
+    /// window, an incoming call and the live count of a region restart. The
+    /// reference viewers keep them out of the notification well (the script
+    /// floaters of LLScriptFloaterManager, LLIncomingCallDialog, the
+    /// RegionRestart alert), so its "Close all" never reaches them.
+    pub fn kept_by_clear_all(&self) -> bool {
+        self.stays_until_answered() || matches!(self.data, Data::Call { .. } | Data::RegionRestart)
+    }
+
     /// Clicking the card itself acts (opens the conversation): a friend
     /// online opens an IM (LLAvatarActions::startIM, respond_on_mousedown),
     /// a message its conversation.
@@ -998,6 +1011,43 @@ impl Notifications {
     /// Remove everything that does not wait for an answer.
     pub fn clear_info(&mut self) {
         self.list.retain(|n| n.interactive());
+    }
+
+    /// "Clear all" of the Notifications window's To do tab (#6326): every
+    /// notice leaves for the history, the ones that wait for an answer
+    /// included, with no answer sent. Port of
+    /// LLNotificationWellWindow::closeAll (Firestorm,
+    /// indra/newview/llsyswellwindow.cpp) and
+    /// LLFloaterNotificationsTabbed::closeAll (Second Life viewer and
+    /// Alchemy, indra/newview/llfloaternotificationstabbed.cpp): each item
+    /// goes through onItemClose, whose LLScreenChannel::killToastByNotificationID
+    /// cancels the notification (LLNotifications::cancel) without calling
+    /// its responder, so an offer or an invitation is neither accepted nor
+    /// declined, only left unanswered (an offer that also sits in a
+    /// conversation stays answerable there). The three viewers agree; only
+    /// the window differs. What a resident's inventory offer gave is already
+    /// in the inventory (the server copied it on arrival), so it is
+    /// recorded as kept, as `close_orphan_inventory_offers` does. A toast
+    /// that waits for an answer, and what `kept_by_clear_all` names, stay.
+    pub fn clear_all(&mut self) {
+        let outcomes = &mut self.outcomes;
+        self.list.retain(|n| {
+            if n.kept_by_clear_all() || (n.transient && n.interactive()) {
+                return true;
+            }
+            if let Data::Inventory { object, .. } = n.data
+                && !object.is_nil()
+            {
+                outcomes.insert(n.id, Outcome::Kept);
+            }
+            false
+        });
+    }
+
+    /// Something in "To do" that "Clear all" would remove (its button is
+    /// greyed out otherwise).
+    pub fn clearable(&self) -> bool {
+        self.listed().any(|n| !n.kept_by_clear_all())
     }
 
     /// Record what became of `id` before it leaves the list some other way
@@ -1624,6 +1674,81 @@ mod tests {
             let (cmds, _) = n.respond(id, Response::Accept, |_| Uuid::nil(), cards);
             assert!(matches!(&cmds[..], [NetCommand::SendImDialog { dialog: im::GROUP_INVITATION_ACCEPT, id, .. }] if *id == tx));
         }
+    }
+
+    /// "Clear all" (#6326) empties "To do" like the reference viewers'
+    /// "Close all": offers and invitations leave unanswered (nothing is
+    /// accepted nor declined), a resident's inventory offer stays kept, and
+    /// the windows the notification well never holds (a script's menu or
+    /// question, a call, a region restart) stay.
+    #[test]
+    fn clear_all_leaves_offers_unanswered_and_keeps_script_windows() {
+        let mut n = Notifications::default();
+        let (from, tx, object) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
+        let group = Uuid::from_u128(4);
+        n.push(Kind::Info, "Lune paid you L$50", "", Data::None);
+        n.push(
+            Kind::Friendship,
+            "Orion offers friendship",
+            "",
+            Data::Friend { from, tx, offline: false },
+        );
+        n.push(
+            Kind::Group,
+            "Join Aurora Builders",
+            "",
+            Data::Group {
+                group,
+                tx,
+                offline: false,
+                fee: 0,
+                confirming: false,
+            },
+        );
+        n.push(
+            Kind::Inventory,
+            "Orion gives you a lantern",
+            "",
+            Data::Inventory {
+                from,
+                tx,
+                asset_type: 6,
+                object,
+                task: false,
+                task_offer: None,
+            },
+        );
+        let dialog = n.push(
+            Kind::Script,
+            "Menu",
+            "",
+            Data::Dialog {
+                sender: std::net::SocketAddr::from(([127, 0, 0, 1], 13000)),
+                object,
+                object_name: "Board".into(),
+                own_object: false,
+                channel: -5,
+                buttons: vec!["OK".into()],
+            },
+        );
+        let restart = n.push(Kind::Alert, "Region restart", "", Data::RegionRestart);
+        assert!(n.take_departures().is_empty());
+        assert!(n.clearable());
+        n.clear_all();
+        let left: Vec<u64> = n.list.iter().map(|x| x.id).collect();
+        assert_eq!(left, vec![dialog, restart]);
+        assert!(!n.clearable(), "nothing left that Clear all removes: the button greys out");
+        let gone = n.take_departures();
+        assert_eq!(gone.len(), 4);
+        let outcome = |title: &str| {
+            gone.iter()
+                .find(|e| e.title.starts_with(title))
+                .map(|e| (e.outcome, e.follow.clone()))
+        };
+        assert_eq!(outcome("Lune").map(|o| o.0), Some(Outcome::Read));
+        assert_eq!(outcome("Orion offers").map(|o| o.0), Some(Outcome::Ignored));
+        assert_eq!(outcome("Join").map(|o| o.0), Some(Outcome::Ignored));
+        assert_eq!(outcome("Orion gives"), Some((Outcome::Kept, Follow::Inventory(object))));
     }
 
     /// What leaves the list goes to the history with its outcome; a

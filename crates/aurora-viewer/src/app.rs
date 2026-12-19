@@ -16958,7 +16958,17 @@ impl App {
                     }
                 }
             }
-            if self.frame_count == crate::demo::notifs::LIST_AT && matches!(mode.as_str(), "list" | "history" | "dnd" | "legacy-history") {
+            // "Clear all" of the Firestorm-style list (#6326): every card
+            // leaves for the history, the offers unanswered
+            if self.frame_count == crate::demo::notifs::ANSWER_AT && mode == "legacy-cleared" {
+                self.world.notifications.clear_all();
+            }
+            if self.frame_count == crate::demo::notifs::LIST_AT
+                && matches!(
+                    mode.as_str(),
+                    "list" | "history" | "dnd" | "legacy-history" | "legacy-list" | "legacy-cleared"
+                )
+            {
                 self.notif_ui.open = true;
                 if mode.ends_with("history") {
                     self.notif_ui.center.tab = ui::notification_center::Tab::History;

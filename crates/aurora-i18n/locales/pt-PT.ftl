@@ -4013,7 +4013,6 @@ demo-aurora-viewer-developer = Programador do Aurora Viewer.
 common-water = Água
 world-inventory-preview-water-haze-density-refraction-wave-scale-normal-texture = { "Água\u000A\u000ADensidade da neblina: " }{ $value0 }{ "\u000ARefração: " }{ $value1 }{ "\u000AEscala das ondas: " }{ $value2 }{ "\u000ATextura normal: " }{ $value3 }
 demo-env-turquoise-water = Água turquesa
-ui-notifications-clear-notifications-that-are-not-awaiting-a-response = Limpar as notificações que não aguardam resposta
 common-clear = Limpar
 ui-places-clear-teleport-history = Limpar o histórico de teleportes
 ui-places-history-time-zone = Fuso horário

@@ -1252,10 +1252,9 @@ pub fn show(
                                     .color(p.ink),
                             );
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let any_info = list.list.iter().any(|n| !n.interactive());
                                 if ui
                                     .add_enabled(
-                                        any_info,
+                                        list.clearable(),
                                         egui::Button::new(
                                             RichText::new(aurora_i18n::tr!("ui-notifications-clear-all"))
                                                 .size(11.5)
@@ -1263,12 +1262,10 @@ pub fn show(
                                         )
                                         .frame(false),
                                     )
-                                    .on_hover_text(aurora_i18n::tr!(
-                                        "ui-notifications-clear-notifications-that-are-not-awaiting-a-response"
-                                    ))
+                                    .on_hover_text(aurora_i18n::tr!("ui-notifications-clear-all-tip"))
                                     .clicked()
                                 {
-                                    list.clear_info();
+                                    list.clear_all();
                                 }
                             });
                         });

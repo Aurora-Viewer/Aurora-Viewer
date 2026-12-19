@@ -3992,7 +3992,6 @@ demo-aurora-viewer-developer = Aurora Viewer geliştiricisi.
 common-water = Su
 world-inventory-preview-water-haze-density-refraction-wave-scale-normal-texture = { "Su\u000A\u000APus yoğunluğu: " }{ $value0 }{ "\u000AKırılma: " }{ $value1 }{ "\u000ADalga ölçeği: " }{ $value2 }{ "\u000ANormal doku: " }{ $value3 }
 demo-env-turquoise-water = Turkuaz su
-ui-notifications-clear-notifications-that-are-not-awaiting-a-response = Yanıt beklemeyen bildirimleri temizle
 common-clear = Temizle
 ui-places-clear-teleport-history = Işınlanma Geçmişini Temizle
 ui-places-history-time-zone = Zaman dilimi
