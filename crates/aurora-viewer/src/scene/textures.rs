@@ -47,6 +47,7 @@ use super::texture_load::{DecodeMeter, LoadTotals, LoadWatch};
 use aurora_assets::J2kInfo;
 use aurora_net::fetch::ByteRange;
 use aurora_net::{FetchRequest, FetchResult, Fetcher, Lane};
+use aurora_render::textures::ShrinkResult;
 use aurora_render::{MipLevel, Renderer, StagedTexture, StagingPool, TexelFormat, build_mips};
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -1681,6 +1682,8 @@ struct Reduction {
     keep: u8,
     held: u64,
     recovery: bool,
+    /// Once a page is requested, retry only against the original texels.
+    waiting_for: Option<u64>,
 }
 
 pub struct TextureStreamer {
@@ -1821,7 +1824,10 @@ pub struct TextureStreamer {
     /// Loaded textures to lower to a discard level, listed by the last
     /// pass (under pressure, or finer than the maximum resolution) and done
     /// a few per frame, the largest first: taken from the end.
-    reductions: Vec<Reduction>,
+    reductions: VecDeque<Reduction>,
+    /// A frame used its entire allowance without finding a destination.
+    /// Resume at the next candidate even if a wants pass reorders the queue.
+    reductions_blocked: bool,
     /// Bytes of textures the reductions should give back, from the last
     /// budget reading (texture_budget::lowering_goal); no limit until the
     /// first one.
@@ -2347,7 +2353,8 @@ impl TextureStreamer {
             target_ramp: Default::default(),
             last_budget: Instant::now(),
             passes_at_step: 0,
-            reductions: Vec::new(),
+            reductions: VecDeque::new(),
+            reductions_blocked: false,
             to_lower: u64::MAX,
             bytes_below: 0,
             full_resolution: false,
@@ -2870,6 +2877,7 @@ impl TextureStreamer {
         self.alpha_changes.clear();
         self.first_texels.clear();
         self.reductions.clear();
+        self.reductions_blocked = false;
         self.local_slots.clear();
         self.local_refused.clear();
         self.local_waiting.clear();
@@ -3912,6 +3920,7 @@ impl TextureStreamer {
             legacy_bump_entries,
             ..
         } = self;
+        let resume = reductions.back().filter(|_| self.reductions_blocked).copied();
         reductions.clear();
         let mut bytes_below = 0;
         let mut pending = 0;
@@ -3993,6 +4002,7 @@ impl TextureStreamer {
                         keep,
                         held: bytes_at(e, d, self.bc7),
                         recovery: false,
+                        waiting_for: None,
                     });
                 }
             }
@@ -4014,11 +4024,12 @@ impl TextureStreamer {
                     && (recovering || (step > 0 && (e.source == TexSource::Asset || drops_all)))
                     && !ui_wanted.contains(id)
                 {
-                    reductions.push(Reduction {
+                    reductions.push_back(Reduction {
                         id: *id,
                         keep,
                         held: bytes_at(e, d, self.bc7),
                         recovery: recovering,
+                        waiting_for: None,
                     });
                 }
             }
@@ -4057,11 +4068,11 @@ impl TextureStreamer {
         // (memory comes back soonest from the largest; the id settles ties,
         // the table has no order of its own)
         if stage == Recovery::Normal {
-            reductions.sort_unstable_by_key(|r| (r.held, r.id));
+            reductions.make_contiguous().sort_unstable_by_key(|r| (r.held, r.id));
         } else {
             // Pop the least visible layers first. Among visible ones keep
             // the scenery longest while it still needs its first pixels.
-            reductions.sort_by_cached_key(|r| {
+            reductions.make_contiguous().sort_by_cached_key(|r| {
                 let users = &entries[&r.id].users;
                 let seen = users.current | users.previous;
                 (seen == 0, self.reserve > 0 && seen & TextureUsers::SCENERY_FACE == 0, r.held, r.id)
@@ -4084,6 +4095,11 @@ impl TextureStreamer {
         // largest first, done before the rest
         over_max.sort_unstable_by_key(|r| (r.held, r.id));
         reductions.extend(over_max);
+        if let Some(next) = resume
+            && let Some(index) = reductions.iter().rposition(|r| r.id == next.id && r.keep == next.keep)
+        {
+            reductions.rotate_left(index + 1);
+        }
         self.bytes_below = bytes_below;
         self.pending_in_view = pending;
         self.pending_scenery = pending_scenery;
@@ -5321,7 +5337,12 @@ impl TextureStreamer {
     /// evicted at once 45 s after a teleport, that pass took 5 to 65 ms).
     pub fn maintain(&mut self, renderer: &mut Renderer, jobs: &Jobs, budget_bytes: u64, frame: Duration) {
         let now = Instant::now();
-        self.reduce(frame, |slot, levels| renderer.textures.shrink(slot, levels));
+        self.reduce(frame, |slot, levels, waiting_for| {
+            if waiting_for.is_some() && renderer.textures.revision_of(slot) != waiting_for {
+                return ShrinkResult::Invalid;
+            }
+            renderer.textures.try_shrink(&renderer.device, slot, levels)
+        });
         self.press(renderer, now, budget_bytes);
         let entries = &self.entries;
         // (under memory pressure, what nothing uses goes sooner)
@@ -5386,10 +5407,9 @@ impl TextureStreamer {
 
     /// Lower a few of the textures listed by the last pass (memory
     /// pressure, maximum resolution): the levels they keep are copied on
-    /// the GPU to a smaller layer (`TextureTable::shrink`), nothing is
-    /// decoded. Each is checked
-    /// again, the list may be a few frames old.
-    fn reduce(&mut self, frame: Duration, mut shrink: impl FnMut(u32, u32) -> u32) {
+    /// the GPU to a smaller layer (`TextureTable::try_shrink`). Recheck
+    /// each request while it waits for a destination layer.
+    fn reduce(&mut self, frame: Duration, mut shrink: impl FnMut(u32, u32, Option<u64>) -> ShrinkResult) {
         let most = if self.background.drops_all(self.stepped_back) {
             PAUSED_REDUCTIONS_PER_FRAME
         } else if self.in_crisis() {
@@ -5399,20 +5419,21 @@ impl TextureStreamer {
         } else {
             ((frame.as_secs_f32() * REDUCTIONS_PER_SECOND) as usize).clamp(*REDUCTIONS_PER_FRAME.start(), *REDUCTIONS_PER_FRAME.end())
         };
-        let mut done = 0;
-        while done < most {
-            let Some(Reduction { id, keep, recovery, .. }) = self.reductions.pop() else {
-                break;
-            };
+        // A full table must neither spin on one size nor starve other sizes.
+        // Count attempts against the frame budget and visit each at most once.
+        self.reductions_blocked = self.reductions.len() > most;
+        for _ in 0..most.min(self.reductions.len()) {
+            let Some(mut request) = self.reductions.pop_back() else { break };
+            let Reduction { id, keep, recovery, .. } = request;
             let Some(e) = self.entries.get_mut(&id) else {
                 continue;
             };
-            // A HUD or preview can start sharing the map after the last
-            // wants pass. Only the temporary reduction depends on this cap.
+            if e.keep_pixels || self.ui_wanted.contains(&id) {
+                continue;
+            }
             if recovery
                 && (self.foreground.stage == Recovery::Normal
                     || self.full_resolution
-                    || self.ui_wanted.contains(&id)
                     || e.loading_limit.is_none()
                     || !e.allows_recovery_limit())
             {
@@ -5421,14 +5442,27 @@ impl TextureStreamer {
             let Some(d) = e.decoded.filter(|&d| keep > d && e.refs > 0 && !e.decoding) else {
                 continue;
             };
-            let levels = shrink(e.slot, (keep - d) as u32) as u8;
-            if levels > 0 {
-                e.decoded = Some(d + levels);
-                e.gpu_size = ((e.gpu_size.0 >> levels).max(1), (e.gpu_size.1 >> levels).max(1));
-                Self::settle(&mut self.todo, &mut self.counts, id, e);
-                self.stats.reduced += 1;
-                done += 1;
+            // A HUD or preview can start sharing a texture that was also
+            // queued for an ordinary resolution or memory limit.
+            let levels = u32::from(keep - d);
+            let protected_px = if e.boosted { e.fixed_px.max(e.need_px) } else { e.fixed_px };
+            if protected_px > (e.gpu_size.0.max(e.gpu_size.1) >> levels) as f32 {
+                continue;
             }
+            let levels = match shrink(e.slot, levels, request.waiting_for) {
+                ShrinkResult::Wait(revision) => {
+                    request.waiting_for = Some(revision);
+                    self.reductions.push_front(request);
+                    continue;
+                }
+                ShrinkResult::Invalid => continue,
+                ShrinkResult::Applied(levels) => levels as u8,
+            };
+            e.decoded = Some(d + levels);
+            e.gpu_size = ((e.gpu_size.0 >> levels).max(1), (e.gpu_size.1 >> levels).max(1));
+            Self::settle(&mut self.todo, &mut self.counts, id, e);
+            self.stats.reduced += 1;
+            self.reductions_blocked = false;
         }
     }
 
@@ -8831,20 +8865,96 @@ mod tests {
     }
 
     #[test]
-    fn a_queued_recovery_shrink_spares_new_hud_and_preview_users() {
+    fn a_waiting_resolution_limit_rechecks_the_size_of_new_huds_and_previews() {
         let mut s = pressed(0, (1..=3).map(|i| (i, entry(Some(0), 1024.0))).collect());
         s.foreground.stage = Recovery::Guard;
+        s.set_max_resolution(512);
         for i in 1..=3 {
             s.note_scenery_usage(&id(i), 1024.0);
         }
         s.recompute_wants();
-        assert_eq!(s.reductions.len(), 3);
+        assert!(s.reductions.iter().any(|r| r.recovery));
+        assert!(s.reductions.iter().any(|r| !r.recovery));
+        let frame = Duration::from_millis(32);
+        s.reduce(frame, |_, _, _| ShrinkResult::Wait(42));
         s.note_usage_fixed(&id(1), 1024.0);
         s.note_usage_boosted(&id(2), 1024.0);
-        s.reduce(Duration::from_millis(32), |_, levels| levels);
+        s.note_usage_fixed(&id(3), 512.0);
+        s.reduce(frame, |_, levels, _| ShrinkResult::Applied(levels));
+        assert_eq!(s.entries[&id(1)].gpu_size, (1024, 1024));
+        assert_eq!(s.entries[&id(2)].gpu_size, (1024, 1024));
+        assert_eq!(s.entries[&id(3)].gpu_size, (512, 512));
+        assert!(s.reductions.is_empty());
+    }
+
+    #[test]
+    fn blocked_reductions_do_not_starve_smaller_pages_across_wants_passes() {
+        let most = *REDUCTIONS_PER_FRAME.start() as u128;
+        let mut s = pressed(0, (1..=most + 1).map(|i| (i, entry(Some(0), 1024.0))).collect());
+        s.set_max_resolution(512);
+        s.recompute_wants();
+        let mut attempts = 0;
+        s.reduce(Duration::ZERO, |_, _, _| {
+            attempts += 1;
+            ShrinkResult::Wait(42)
+        });
+        assert_eq!(attempts, most);
+        assert_eq!(s.reductions.back().unwrap().id, id(1));
+        s.recompute_wants();
+        assert_eq!(s.reductions.back().unwrap().id, id(1));
+        s.reduce(Duration::ZERO, |_, levels, _| ShrinkResult::Applied(levels));
+        assert_eq!(s.entries[&id(1)].gpu_size, (512, 512));
+    }
+
+    #[test]
+    fn a_recovery_shrink_waits_for_a_layer_and_rechecks_hud_and_preview_users() {
+        let mut s = pressed(
+            0,
+            (1..=4)
+                .map(|i| {
+                    (
+                        i,
+                        Entry {
+                            slot: i as u32 + 10,
+                            ..entry(Some(0), 1024.0)
+                        },
+                    )
+                })
+                .collect(),
+        );
+        s.foreground.stage = Recovery::Guard;
+        for i in 1..=4 {
+            s.note_scenery_usage(&id(i), 1024.0);
+        }
+        s.recompute_wants();
+        assert_eq!(s.reductions.len(), 4);
+        let frame = Duration::from_millis(32);
+        s.reduce(frame, |slot, levels, revision| {
+            assert_eq!(revision, None, "only one attempt per frame");
+            assert_eq!(levels, 2);
+            ShrinkResult::Wait(u64::from(slot) + 100)
+        });
+        assert_eq!(s.reductions.len(), 4);
+        assert_eq!(s.stats.reduced, 0);
+        for e in s.entries.values() {
+            assert_eq!((e.decoded, e.gpu_size), (Some(0), (1024, 1024)));
+        }
+        s.note_usage_fixed(&id(1), 1024.0);
+        s.note_usage_boosted(&id(2), 1024.0);
+        s.reduce(frame, |slot, levels, revision| {
+            assert_eq!(revision, Some(u64::from(slot) + 100));
+            match slot {
+                13 => ShrinkResult::Applied(levels),
+                14 => ShrinkResult::Invalid,
+                _ => panic!("a protected texture was retried"),
+            }
+        });
+        assert!(s.reductions.is_empty());
         assert_eq!(s.entries[&id(1)].decoded, Some(0));
         assert_eq!(s.entries[&id(2)].decoded, Some(0));
         assert_eq!(s.entries[&id(3)].decoded, Some(2));
+        assert_eq!(s.entries[&id(3)].gpu_size, (256, 256));
+        assert_eq!(s.entries[&id(4)].decoded, Some(0));
         assert_eq!(s.stats.reduced, 1);
     }
 

@@ -904,10 +904,6 @@ pub struct ObjectStore {
     /// Count here, not from packet totals (which include retransmissions)
     /// or the size of the store (which also reflects departures).
     additions: [u64; 2],
-    /// Only the current region needs a progress counter. Neighbour traffic
-    /// and draining the global profiling counters must not affect it.
-    watched_region: Option<RegionHandle>,
-    insertion_count: u64,
     /// Removed objects whose GPU resources must be released by the scene.
     pub graveyard: Vec<Object>,
     /// Their slot indices, in removal order (a slot may be reused since).
@@ -1571,14 +1567,6 @@ impl ObjectStore {
         std::mem::take(&mut self.additions)
     }
 
-    pub(crate) fn insertion_count(&mut self, region: Option<RegionHandle>) -> u64 {
-        if self.watched_region != region {
-            self.watched_region = region;
-            self.insertion_count = 0;
-        }
-        self.insertion_count
-    }
-
     pub fn get(&self, idx: usize) -> Option<&Object> {
         self.slots.get(idx).and_then(|o| o.as_ref())
     }
@@ -2158,9 +2146,6 @@ impl ObjectStore {
             return old;
         }
         let mut obj = Object::from_update(region, u);
-        if self.watched_region == Some(region) {
-            self.insertion_count = self.insertion_count.wrapping_add(1);
-        }
         self.additions[0] += 1;
         self.additions[1] += u64::from(obj.parent_id == 0 && !obj.is_avatar());
         if received.is_some() {
@@ -3112,21 +3097,12 @@ mod tests {
     fn additions_exclude_updates_and_renumbering_and_distinguish_scenery_roots() {
         let (mut s, ..) = dressed();
         assert_eq!(s.take_additions(), [3, 0]);
-        assert_eq!(s.insertion_count(Some(1)), 0);
         s.upsert(1, update(20, PRIM, ""));
         s.upsert(1, update(20, PRIM, ""));
         s.upsert(1, resent(21, 21, 20, PRIM));
-        assert_eq!(s.insertion_count(Some(1)), 2);
         s.upsert(2, resent(20, 42, 0, PRIM));
         assert_eq!(s.take_additions(), [2, 1]);
         assert_eq!(s.take_additions(), [0, 0]);
-        assert_eq!(s.insertion_count(Some(1)), 2);
-        assert_eq!(s.insertion_count(Some(2)), 0);
-        s.upsert(1, update(25, PRIM, ""));
-        assert_eq!(s.insertion_count(Some(2)), 0);
-        s.upsert(2, update(26, PRIM, ""));
-        assert_eq!(s.insertion_count(Some(2)), 1);
-        assert_eq!(s.insertion_count(None), 0);
     }
 
     #[test]

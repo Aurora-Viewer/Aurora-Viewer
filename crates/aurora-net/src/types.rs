@@ -2030,12 +2030,6 @@ pub enum NetCommand {
     /// previous ones put back: those with avatars left without what they
     /// wear. One whose capabilities have not come is told when they do.
     SetInterestListRegions(Vec<RegionHandle>),
-    /// Arrival hint from the scene. The viewer renews a positive hint
-    /// while outfits dominate and actual object insertions have stalled.
-    ScenerySparse {
-        handle: RegionHandle,
-        sparse: bool,
-    },
     /// Controls that changed enough to be sent now (`NetClient::set_controls`).
     /// Every change of the control flags comes through here, in order: a
     /// key tapped between two ticks of the session is not lost.

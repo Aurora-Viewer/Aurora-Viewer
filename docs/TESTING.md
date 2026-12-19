@@ -7230,9 +7230,11 @@ both open states and the selection count. Capture at frame 620.
   buffer the driver could not make used to be installed anyway, invalid,
   and every write into it was an error, every frame.
   With `AURORA_GPU_OOM=1,20,3`, `AURORA_DEMO_TEXTURES=3000` and
-  `AURORA_PROFILE=1`, watch the cubes still loading at 3 s. Those waiting
-  for a page stay grey during the 20 s shortage and should fill in once
-  allocations resume. Check which path handled the shortage.
+  `AURORA_PROFILE=1`, watch the cubes still loading at 3 s. During the
+  20 s shortage, a cube waiting for a page keeps its last uploaded level.
+  Only cubes with no uploaded level show the grey placeholder. Both
+  should gain detail when allocations resume. Check which path handled
+  the shortage.
   - If the page worker fails, look for `texture page … not made`. The
     upload stays queued with its pixels. Check that `upload_wait` falls
     in subsequent 10 s `asset summary` reports as the cubes fill in.
@@ -18467,26 +18469,6 @@ What the inventory must show with these scenarios:
   including welding. Compare on the same cold cache. Run
   `cargo test --workspace --locked large_mesh_` to check the queue
   limit and that a blocked level leaves the shared worker available.
-- **`AURORA_SCENERY_REFRESH=0`** disables the automatic scenery request.
-  It can run during the first five minutes after login or teleport.
-  Look for `scenery refresh` at `aurora_net::scenery_refresh=info`.
-  The viewer requires at least 12 avatars, at least 4,096 anchored parts
-  making up 70% or more of the objects, at most 2,048 other objects and
-  no more than 256 pending syncs. For 30 seconds no new objects may
-  enter the agent's region. A neighbour's arrivals, repeat updates and removals do not reset this
-  timer. Full updates must still be arriving on the main circuit and
-  the last compressed batch must be at least five seconds old. The total
-  compressed count is diagnostic only. Camera movement even during settling
-  delays the request for 20 seconds or stops one already in progress.
-  Cache announcements retire the watch. Existing outfit, photo and
-  search requests take priority. Look for `watch reason`, `requested`,
-  `360 confirmed` and `interest list: default confirmed`. Restoration starts
-  within five seconds of the automatic request. Confirmation can come
-  later or never. Only automatic returns get retries. A successful
-  post does not prove delivery. Compare new insertions and visible
-  counts with camera activity. Check the decision and the return to
-  normal mode offline with `cargo test --workspace --locked scenery_refresh`
-  and `cargo test --workspace --locked interest_list_tests`.
 - **`AURORA_MESH_ORDER=adaptive|baseline`** compares the default Windows
   x64 selector with the original Meshoptimizer call. The `p22` counter
   tracks the selected implementation including its P23 to P26 updates.

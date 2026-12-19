@@ -118,7 +118,6 @@ mod object_actions;
 mod object_cache;
 mod proxy;
 mod render_info_net;
-mod scenery_refresh;
 mod scripts;
 mod sim_requests;
 mod slm_net;
@@ -290,11 +289,10 @@ struct Sim {
     /// The interest list mode this region was last told
     /// (LLViewerRegion::mInterestListMode): the same one is not posted again.
     interest_list: InterestListMode,
-    /// One worker orders ordinary posts and reconciles automatic requests.
-    /// A locally cancelled POST may have reached the simulator.
-    interest_tx: Option<mpsc::UnboundedSender<InterestPost>>,
-    /// Armed only on login or teleport. Dropping it ends any temporary request.
-    scenery: Option<Box<scenery_refresh::Watch>>,
+    /// The queue of this region's InterestList posts: one task sends them
+    /// in order, so a slow `360` can never land after the `default` that
+    /// followed it.
+    interest_tx: Option<mpsc::UnboundedSender<(String, InterestListMode)>>,
 }
 
 impl Sim {
@@ -332,7 +330,6 @@ impl Sim {
             inventory_api_retry_at: None,
             interest_list: InterestListMode::Default,
             interest_tx: None,
-            scenery: None,
         }
     }
 
@@ -347,23 +344,6 @@ impl Sim {
             destination: self.bake_destination,
             caps: self.caps.clone(),
         }
-    }
-
-    /// Retarget a running worker even when the standing mode is unchanged.
-    /// A missing capability suspends reconciliation until a new seed arrives.
-    fn replace_caps(&mut self, caps: Arc<HashMap<String, String>>, mode: InterestListMode) {
-        let url = caps.get("InterestList");
-        if self.caps.get("InterestList") != url
-            && let Some(tx) = &self.interest_tx
-        {
-            self.interest_list = mode;
-            let _ = tx.send(InterestPost {
-                url: url.cloned(),
-                mode,
-                pulse: None,
-            });
-        }
-        self.caps = caps;
     }
 }
 
@@ -1102,9 +1082,6 @@ impl Session<'_> {
 
         let mut sim = Sim::new(addr, handle);
         sim.size = size;
-        if login {
-            sim.scenery = scenery_refresh::Watch::arrival();
-        }
         self.sims.insert(addr, sim);
         let m = self.use_circuit_code();
         if let Some(sim) = self.sims.get_mut(&addr) {
@@ -1199,10 +1176,7 @@ impl Session<'_> {
         if changed {
             sim.seed = Some(seed);
             sim.caps_requested = false;
-            sim.replace_caps(
-                Arc::default(),
-                interest_mode(self.interest_list, &self.interest_regions, sim.handle),
-            );
+            sim.caps = Arc::default();
             if let Some(old) = sim.caps_again_task.take() {
                 old.abort();
             }
@@ -1411,7 +1385,7 @@ impl Session<'_> {
                     ]
                     .iter()
                     .any(|name| sim.caps.get(*name) != caps.get(*name));
-                    sim.replace_caps(caps.clone(), interest_mode(self.interest_list, &self.interest_regions, sim.handle));
+                    sim.caps = caps.clone();
                     let handle = sim.handle;
                     let terrain_handle = (sim.handshake_seen && modify_new).then_some(handle);
                     if self.main == Some(addr) {
@@ -1484,7 +1458,7 @@ impl Session<'_> {
             )));
         }
         let caps = Arc::new(caps);
-        sim.replace_caps(caps.clone(), interest_mode(self.interest_list, &self.interest_regions, sim.handle));
+        sim.caps = caps.clone();
         let handle = sim.handle;
         let features = caps.get("SimulatorFeatures").cloned().map(|u| (handle, u));
         let terrain_handle = sim.handshake_seen.then_some(handle);
@@ -2191,7 +2165,6 @@ impl Session<'_> {
     fn maybe_send_agent_update(&mut self, now: Instant) {
         let mut c = *self.sh.controls.lock();
         c.control_flags = self.control_flags;
-        self.check_scenery(&c, now);
         self.send_agent_update_if_due(c, now);
     }
 
@@ -2300,7 +2273,6 @@ impl Session<'_> {
             }
             NetCommand::Logout => {
                 if self.logout_started.is_none() {
-                    self.stop_scenery_watch();
                     // LLAppViewer::requestQuit: a last report, then the logout
                     if self.agent_moved {
                         self.send_viewer_stats();
@@ -2449,14 +2421,6 @@ impl Session<'_> {
                     for addr in addrs {
                         self.post_interest_list(addr);
                     }
-                }
-            }
-            NetCommand::ScenerySparse { handle, sparse } => {
-                if let Some(sim) = self.main.and_then(|addr| self.sims.get_mut(&addr))
-                    && sim.handle == handle
-                    && let Some(watch) = &mut sim.scenery
-                {
-                    watch.sparse(sparse, Instant::now());
                 }
             }
             NetCommand::SetInterestListRegions(regions) => {
@@ -4350,23 +4314,18 @@ impl Session<'_> {
     /// LLViewerRegion::setInterestListMode: the mode posted to one region's
     /// InterestList capability, `{"mode": "360" | "default"}` (nothing
     /// without the capability, nothing to a region already in that mode);
-    /// the worker serializes all users of the capability.
+    /// the reply only logged.
     fn post_interest_list(&mut self, addr: SocketAddr) {
-        self.queue_interest_list(addr, None);
-    }
-
-    fn queue_interest_list(&mut self, addr: SocketAddr, pulse: Option<scenery_refresh::Pulse>) {
         let Some(sim) = self.sims.get_mut(&addr) else { return };
         let mode = interest_mode(self.interest_list, &self.interest_regions, sim.handle);
         // (a region whose capabilities have not come is left for their
         // arrival, as LLAgent::changeInterestListMode skips it)
         let Some(url) = sim.caps.get("InterestList").cloned() else { return };
-        if pulse.is_none() && sim.interest_list == mode {
+        if sim.interest_list == mode {
             return;
         }
-        // A temporary request never changes the ordinary holders' state.
-        // An arriving holder can therefore take over a pulse with no reset.
         sim.interest_list = mode;
+        let handle = sim.handle;
         let http = self.sh.caps_http.clone();
         let tx = sim.interest_tx.get_or_insert_with(|| {
             let (tx, rx) = mpsc::unbounded_channel();
@@ -4374,16 +4333,15 @@ impl Session<'_> {
                 let http = http.clone();
                 async move {
                     let body = caps::interest_list_body(mode);
-                    caps::post_llsd(&http, &url, &body).await.is_ok()
+                    match caps::post_llsd(&http, &url, &body).await {
+                        Ok(_) => log::info!("InterestList mode {} posted to region {handle}", mode.as_str()),
+                        Err(e) => log::warn!("InterestList mode {} not posted to region {handle}: {e}", mode.as_str()),
+                    }
                 }
             }));
             tx
         });
-        let _ = tx.send(InterestPost {
-            url: Some(url),
-            mode,
-            pulse,
-        });
+        let _ = tx.send((url, mode));
     }
 
     /// Only the current simulator may receive this round's bakes. The
@@ -5210,7 +5168,6 @@ impl Session<'_> {
             });
         }
         let previous = self.main.filter(|m| *m != addr);
-        self.stop_scenery_watch();
         if teleport && self.sims.contains_key(&addr) {
             self.use_circuit_again(addr, "TeleportFinish");
         } else {
@@ -5220,9 +5177,6 @@ impl Session<'_> {
             sim.handle = handle;
             sim.inventory_api_retries = 0;
             sim.inventory_api_retry_at = None;
-            if teleport {
-                sim.scenery = scenery_refresh::Watch::arrival();
-            }
         }
         self.agent_moved = false;
         // CompleteAgentMovement is queued first: the seed `set_main` takes
@@ -5384,9 +5338,6 @@ impl Session<'_> {
                 .observe(objects.iter().map(|o| o.name_values.as_str()), Instant::now());
             self.sh.stats.objects_full.fetch_add(objects.len() as u64, Ordering::Relaxed);
             crate::probe::objects(crate::probe::ObjectKind::Full, objects.len());
-            if let Some(watch) = self.sims.get_mut(&from).and_then(|sim| sim.scenery.as_mut()) {
-                watch.full(objects.len(), Instant::now());
-            }
             self.trace_read(from, crate::worn_trace::Form::Full, &objects);
             if !objects.is_empty() {
                 emit(
@@ -5425,12 +5376,6 @@ impl Session<'_> {
                 .observe(objects.iter().map(|o| o.name_values.as_str()), Instant::now());
             self.sh.stats.objects_full.fetch_add(objects.len() as u64, Ordering::Relaxed);
             crate::probe::objects(crate::probe::ObjectKind::Compressed, objects.len());
-            if let Some(sim) = self.sims.get_mut(&from)
-                && let Some(watch) = &mut sim.scenery
-                && !watch.compressed(objects.len(), Instant::now())
-            {
-                sim.scenery = None;
-            }
             for b in unread {
                 self.note_rejected_compressed(from, &b.data, b.update_flags);
             }
@@ -5464,12 +5409,6 @@ impl Session<'_> {
             }
         } else if id == ObjectUpdateCached::ID {
             let m: ObjectUpdateCached = pkt.decode()?;
-            if !m.object_data.is_empty()
-                && let Some(sim) = self.sims.get_mut(&from)
-                && let Some(mut watch) = sim.scenery.take()
-            {
-                watch.cached();
-            }
             self.set_time_dilation(from, m.region_data.time_dilation);
             if transition::running() && self.main == Some(from) {
                 transition::step_once("first objects", || {
@@ -6749,7 +6688,6 @@ impl Session<'_> {
                 return Ok(());
             }
             let m: TeleportLocal = pkt.decode()?;
-            self.stop_scenery_watch();
             transition::step(|| "TeleportLocal (inside the region)".to_string());
             transition::arrived(Duration::from_secs(2));
             // process_teleport_local: flying from the teleport flags, then an
@@ -6938,135 +6876,24 @@ fn interest_mode(all: InterestListMode, regions: &[RegionHandle], handle: Region
 /// must not hold the next mode (the closing `default`) for good.
 const INTEREST_LIST_TIMEOUT: Duration = Duration::from_secs(30);
 
-struct InterestPost {
-    url: Option<String>,
-    mode: InterestListMode,
-    pulse: Option<scenery_refresh::Pulse>,
-}
-
-/// Ordinary posts are serialized. While one is in flight, queued modes
-/// fold into the latest request. Automatic posts are interruptible. The
-/// simulator's application order after a timeout is not observable here.
-/// A temporary 360 request carries its own deadline and its return mode.
-/// A queued holder supersedes that return, including during a retry.
-async fn interest_list_worker<F, Fut>(mut rx: mpsc::UnboundedReceiver<InterestPost>, timeout: Duration, post: F)
+/// One region's InterestList posts, in the order asked and one at a time
+/// (the Legacy Viewer's posts are independent coroutines; a slow reply
+/// must not reorder the modes here). Modes queued while one is being
+/// posted are folded into the last, which is the one the region must end on.
+/// A post with no reply after `timeout` ([`INTEREST_LIST_TIMEOUT`]) is
+/// given up.
+async fn interest_list_worker<F, Fut>(mut rx: mpsc::UnboundedReceiver<(String, InterestListMode)>, timeout: Duration, post: F)
 where
     F: Fn(String, InterestListMode) -> Fut,
-    Fut: std::future::Future<Output = bool>,
+    Fut: std::future::Future<Output = ()>,
 {
-    let mut restore_due = false;
-    // A real holder owns its own release. Only an automatic request can
-    // leave us responsible for retrying a failed return to default.
-    let mut pulse_due = false;
     while let Some(mut latest) = rx.recv().await {
-        'latest: loop {
-            while let Ok(next) = rx.try_recv() {
-                latest = next;
-            }
-            let Some(url) = latest.url.as_ref() else { break };
-            // A capability update alone has nothing to restore on an idle
-            // circuit. It must still wake a worker with an uncertain return.
-            if latest.pulse.is_none() && latest.mode == InterestListMode::Default && !restore_due {
-                break;
-            }
-            if let Some(pulse) = &mut latest.pulse
-                && (Instant::now() >= pulse.until
-                    || !matches!(pulse.stop.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)))
-            {
-                // A cancelled pulse can have folded a pending default
-                // behind a slow 360. Keep that return in the queue.
-                if !restore_due {
-                    break;
-                }
-                latest.pulse = None;
-            }
-            if let Some(mut pulse) = latest.pulse.take() {
-                restore_due = true;
-                pulse_due = true;
-                let until = pulse.until.into();
-                // Cancelling the local future says nothing about whether
-                // the simulator already applied the mode.
-                let confirmed = tokio::select! {
-                    biased;
-                    Some(next) = rx.recv() => {
-                        latest = next;
-                        continue 'latest;
-                    }
-                    _ = &mut pulse.stop => false,
-                    sent = tokio::time::timeout_at(until, post(url.clone(), InterestListMode::Capture360)) => matches!(sent, Ok(true)),
-                };
-                if confirmed {
-                    log::info!(target: scenery_refresh::LOG, "scenery refresh: 360 confirmed");
-                    tokio::select! {
-                        biased;
-                        Some(next) = rx.recv() => {
-                            if next.mode == InterestListMode::Capture360 && next.url == latest.url {
-                                // The holder inherits the confirmed 360 mode.
-                                pulse_due = false;
-                                log::info!(target: scenery_refresh::LOG, "scenery refresh: 360 retained by another request");
-                                break 'latest;
-                            }
-                            latest = next;
-                            continue;
-                        }
-                        _ = pulse.stop => {}
-                        _ = tokio::time::sleep_until(until) => {}
-                    }
-                } else {
-                    // Even a lost response may mean the server applied 360.
-                    log::warn!(target: scenery_refresh::LOG, "scenery refresh: no confirmation of 360 mode");
-                }
-                log::info!(target: scenery_refresh::LOG, "scenery refresh: restoring interest list");
-            }
-            // Keep the obligation alive with progressively longer delays.
-            // Session deduplicates ordinary mode requests,
-            // so connectivity can recover without another change of mode.
-            let mut delay = 1;
-            loop {
-                if let Ok(next) = rx.try_recv() {
-                    latest = next;
-                    continue 'latest;
-                }
-                let restoring = pulse_due && latest.mode == InterestListMode::Default;
-                let result = tokio::select! {
-                    biased;
-                    Some(next) = rx.recv(), if restoring => {
-                        // Keep the obligation until either the new holder
-                        // or the return is confirmed, even across a reseed.
-                        latest = next;
-                        continue 'latest;
-                    }
-                    result = tokio::time::timeout(timeout, post(url.clone(), latest.mode)) => result,
-                };
-                if matches!(result, Ok(true)) {
-                    if restore_due && latest.mode == InterestListMode::Default {
-                        log::info!(target: scenery_refresh::LOG, "interest list: default confirmed");
-                    }
-                    restore_due = latest.mode == InterestListMode::Capture360;
-                    pulse_due = false;
-                    log::info!("InterestList mode {} posted", latest.mode.as_str());
-                    break;
-                }
-                restore_due |= latest.mode == InterestListMode::Capture360;
-                if !restoring {
-                    log::warn!("InterestList mode {} not confirmed", latest.mode.as_str());
-                    break;
-                }
-                if delay <= 4 {
-                    log::warn!(target: scenery_refresh::LOG, "interest list: default unconfirmed, retry in {delay}s");
-                }
-                tokio::select! {
-                    biased;
-                    next = rx.recv() => {
-                        let Some(next) = next else { return };
-                        latest = next;
-                        continue 'latest;
-                    }
-                    _ = tokio::time::sleep(Duration::from_secs(delay)) => {}
-                }
-                delay = (delay * 2).min(60);
-            }
-            break;
+        while let Ok(next) = rx.try_recv() {
+            latest = next;
+        }
+        let mode = latest.1;
+        if tokio::time::timeout(timeout, post(latest.0, mode)).await.is_err() {
+            log::warn!("InterestList mode {} had no reply in {timeout:?}: given up", mode.as_str());
         }
     }
 }
@@ -10543,228 +10370,6 @@ mod script_dialog_tests {
 mod interest_list_tests {
     use super::*;
 
-    fn request(mode: InterestListMode) -> InterestPost {
-        InterestPost {
-            url: Some("u".into()),
-            mode,
-            pulse: None,
-        }
-    }
-
-    fn pulse() -> (InterestPost, tokio::sync::oneshot::Sender<()>) {
-        let (stop, rx) = tokio::sync::oneshot::channel();
-        let until = Instant::now() + Duration::from_secs(5);
-        let mut post = request(InterestListMode::Default);
-        post.pulse = Some(scenery_refresh::Pulse { until, stop: rx });
-        (post, stop)
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_temporary_request_times_out_and_retries_a_failed_return() {
-        use InterestListMode::{Capture360, Default};
-        let (tx, rx) = mpsc::unbounded_channel();
-        let (temporary, _stop) = pulse();
-        tx.send(temporary).expect("queue");
-        let start = tokio::time::Instant::now();
-        let sent = Mutex::new(Vec::new());
-        let sender = Mutex::new(Some(tx));
-        interest_list_worker(rx, INTEREST_LIST_TIMEOUT, |_, mode| {
-            let mut list = sent.lock();
-            list.push(mode);
-            let count = list.len();
-            if count == 5 {
-                sender.lock().take();
-            }
-            async move {
-                if mode == Capture360 {
-                    std::future::pending::<()>().await;
-                }
-                count == 5
-            }
-        })
-        .await;
-        assert_eq!(*sent.lock(), [Capture360, Default, Default, Default, Default]);
-        assert_eq!(start.elapsed().as_secs(), 5 + 1 + 2 + 4);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn cancellation_during_the_360_post_returns_immediately_and_a_holder_supersedes_retries() {
-        use InterestListMode::{Capture360, Default};
-        let (tx, rx) = mpsc::unbounded_channel();
-        let (temporary, stop) = pulse();
-        tx.send(temporary).expect("queue");
-        let (report, mut seen) = mpsc::unbounded_channel();
-        let worker = tokio::spawn(interest_list_worker(rx, INTEREST_LIST_TIMEOUT, move |_, mode| {
-            report.send(mode).expect("report");
-            async move {
-                if mode == Capture360 {
-                    std::future::pending::<()>().await;
-                }
-                false
-            }
-        }));
-        let start = tokio::time::Instant::now();
-        assert_eq!(seen.recv().await, Some(Capture360));
-        drop(stop);
-        assert_eq!(seen.recv().await, Some(Default));
-        assert!(start.elapsed() < Duration::from_secs(1));
-        tx.send(request(Capture360)).expect("holder");
-        assert_eq!(seen.recv().await, Some(Capture360));
-        assert!(start.elapsed() < Duration::from_secs(1));
-        drop(tx);
-        worker.await.expect("worker");
-        assert_eq!(seen.recv().await, None);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_holder_interrupts_recovery_and_an_unconfirmed_handoff_keeps_the_return_due() {
-        use InterestListMode::{Capture360, Default};
-        let (tx, rx) = mpsc::unbounded_channel();
-        let (report, mut seen) = mpsc::unbounded_channel();
-        let worker = tokio::spawn(interest_list_worker(rx, INTEREST_LIST_TIMEOUT, move |_, mode| {
-            let (answer, reply) = tokio::sync::oneshot::channel();
-            report.send((mode, answer)).expect("report");
-            async move { reply.await.unwrap_or(false) }
-        }));
-        let (temporary, stop) = pulse();
-        tx.send(temporary).expect("pulse");
-        let (mode, answer) = seen.recv().await.expect("pulse");
-        assert_eq!(mode, Capture360);
-        answer.send(true).expect("confirm");
-        tokio::task::yield_now().await;
-        drop(stop);
-        let (mode, pending) = seen.recv().await.expect("restore");
-        assert_eq!(mode, Default);
-        let before = tokio::time::Instant::now();
-        tx.send(request(Capture360)).expect("holder");
-        let (mode, answer) = seen.recv().await.expect("holder");
-        assert_eq!(mode, Capture360);
-        assert!(pending.is_closed());
-        assert!(before.elapsed() < Duration::from_secs(1));
-        answer.send(false).expect("handoff failed");
-        tx.send(request(Default)).expect("release");
-        for confirmed in [false, true] {
-            let (mode, answer) = seen.recv().await.expect("return");
-            assert_eq!(mode, Default);
-            answer.send(confirmed).expect("answer");
-        }
-        drop(tx);
-        worker.await.expect("worker");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn recovery_waits_for_a_replacement_capability_and_does_not_post_to_a_retired_url() {
-        use InterestListMode::{Capture360, Default};
-        let mut sim = Sim::new("127.0.0.1:9000".parse().unwrap(), 1);
-        let caps = |url: &str| Arc::new(HashMap::from([("InterestList".to_owned(), url.to_owned())]));
-        sim.replace_caps(caps("u"), Default);
-        let (tx, rx) = mpsc::unbounded_channel();
-        let (temporary, stop) = pulse();
-        tx.send(temporary).expect("pulse");
-        sim.interest_tx = Some(tx);
-        let (report, mut seen) = mpsc::unbounded_channel();
-        let worker = tokio::spawn(interest_list_worker(rx, INTEREST_LIST_TIMEOUT, move |url, mode| {
-            let success = mode == Capture360 || url == "new";
-            report.send((url, mode)).expect("report");
-            std::future::ready(success)
-        }));
-        assert_eq!(seen.recv().await, Some(("u".into(), Capture360)));
-        drop(stop);
-        assert_eq!(seen.recv().await, Some(("u".into(), Default)));
-        sim.replace_caps(Arc::default(), Default);
-        tokio::time::sleep(Duration::from_secs(65)).await;
-        assert!(seen.try_recv().is_err());
-        sim.replace_caps(caps("new"), Default);
-        assert_eq!(seen.recv().await, Some(("new".into(), Default)));
-        sim.replace_caps(caps("idle"), Default);
-        drop(sim);
-        worker.await.expect("worker");
-        assert_eq!(seen.recv().await, None);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn an_ordinary_release_has_no_retry_even_when_it_fails() {
-        use InterestListMode::{Capture360, Default};
-        let (tx, rx) = mpsc::unbounded_channel();
-        let (report, mut seen) = mpsc::unbounded_channel();
-        let worker = tokio::spawn(interest_list_worker(rx, INTEREST_LIST_TIMEOUT, move |_, mode| {
-            report.send(mode).expect("report");
-            std::future::ready(mode == Capture360)
-        }));
-        for mode in [Capture360, Default] {
-            tx.send(request(mode)).expect("queue");
-            assert_eq!(seen.recv().await, Some(mode));
-        }
-        tokio::time::sleep(Duration::from_secs(3)).await;
-        tx.send(request(Capture360)).expect("reopen");
-        assert_eq!(seen.recv().await, Some(Capture360));
-        drop(tx);
-        worker.await.expect("worker");
-        assert_eq!(seen.recv().await, None);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn resumed_scenery_or_a_real_360_holder_ends_the_pulse() {
-        use InterestListMode::{Capture360, Default};
-        for takeover in [false, true] {
-            let (tx, rx) = mpsc::unbounded_channel();
-            let (temporary, stop) = pulse();
-            tx.send(temporary).expect("queue");
-            let (report, mut seen) = mpsc::unbounded_channel();
-            let worker = tokio::spawn(interest_list_worker(rx, INTEREST_LIST_TIMEOUT, move |_, mode| {
-                report.send(mode).expect("report");
-                std::future::ready(true)
-            }));
-            let start = tokio::time::Instant::now();
-            assert_eq!(seen.recv().await, Some(Capture360));
-            if takeover {
-                tx.send(request(Capture360)).expect("holder");
-            }
-            drop(stop);
-            drop(tx);
-            worker.await.expect("worker");
-            assert!(start.elapsed() < Duration::from_secs(5));
-            if !takeover {
-                assert_eq!(seen.recv().await, Some(Default));
-            }
-            assert_eq!(seen.recv().await, None);
-        }
-    }
-
-    #[tokio::test]
-    async fn a_superseded_arrival_never_starts_its_queued_pulse() {
-        let (tx, rx) = mpsc::unbounded_channel();
-        let (temporary, stop) = pulse();
-        tx.send(temporary).expect("queue");
-        drop(stop);
-        drop(tx);
-        interest_list_worker(rx, INTEREST_LIST_TIMEOUT, |_, _| -> std::future::Ready<bool> {
-            panic!("cancelled pulse")
-        })
-        .await;
-    }
-
-    #[tokio::test]
-    async fn cancelling_a_queued_pulse_preserves_the_previous_holders_return() {
-        use InterestListMode::{Capture360, Default};
-        let (tx, rx) = mpsc::unbounded_channel();
-        let (report, mut seen) = mpsc::unbounded_channel();
-        let worker = tokio::spawn(interest_list_worker(rx, INTEREST_LIST_TIMEOUT, move |_, mode| {
-            report.send(mode).expect("report");
-            std::future::ready(true)
-        }));
-        tx.send(request(Capture360)).expect("holder");
-        assert_eq!(seen.recv().await, Some(Capture360));
-        let (temporary, stop) = pulse();
-        drop(stop);
-        tx.send(request(Default)).expect("release");
-        tx.send(temporary).expect("cancelled pulse");
-        drop(tx);
-        worker.await.expect("worker");
-        assert_eq!(seen.recv().await, Some(Default));
-        assert_eq!(seen.recv().await, None);
-    }
-
     #[test]
     fn a_region_asked_for_everything_is_the_only_one() {
         use InterestListMode::{Capture360, Default};
@@ -10788,12 +10393,11 @@ mod interest_list_tests {
                     tokio::time::sleep(Duration::from_millis(60)).await;
                 }
                 seen.lock().push(mode);
-                true
             }
         }));
-        tx.send(request(InterestListMode::Capture360)).expect("queue");
+        tx.send(("u".into(), InterestListMode::Capture360)).expect("queue");
         tokio::time::sleep(Duration::from_millis(10)).await;
-        tx.send(request(InterestListMode::Default)).expect("queue");
+        tx.send(("u".into(), InterestListMode::Default)).expect("queue");
         drop(tx);
         worker.await.expect("worker");
         assert_eq!(*log.lock(), vec![InterestListMode::Capture360, InterestListMode::Default]);
@@ -10813,12 +10417,11 @@ mod interest_list_tests {
                     std::future::pending::<()>().await;
                 }
                 seen.lock().push(mode);
-                true
             }
         }));
-        tx.send(request(InterestListMode::Capture360)).expect("queue");
+        tx.send(("u".into(), InterestListMode::Capture360)).expect("queue");
         tokio::time::sleep(Duration::from_millis(10)).await;
-        tx.send(request(InterestListMode::Default)).expect("queue");
+        tx.send(("u".into(), InterestListMode::Default)).expect("queue");
         drop(tx);
         worker.await.expect("worker");
         assert_eq!(*log.lock(), vec![InterestListMode::Default]);
@@ -10833,17 +10436,14 @@ mod interest_list_tests {
             InterestListMode::Default,
             InterestListMode::Capture360,
         ] {
-            tx.send(request(mode)).expect("queue");
+            tx.send(("u".into(), mode)).expect("queue");
         }
         drop(tx);
         let log = Arc::new(Mutex::new(Vec::new()));
         let seen = log.clone();
         interest_list_worker(rx, INTEREST_LIST_TIMEOUT, move |_url, mode| {
             let seen = seen.clone();
-            async move {
-                seen.lock().push(mode);
-                true
-            }
+            async move { seen.lock().push(mode) }
         })
         .await;
         assert_eq!(*log.lock(), vec![InterestListMode::Capture360]);

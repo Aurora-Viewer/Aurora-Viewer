@@ -1474,58 +1474,84 @@ impl PageStore {
         self.set_loc(slot, WHITE_LOC);
     }
 
-    /// Drop the `levels` finest levels of `slot` to give memory back: the
-    /// levels it keeps are copied on the GPU to a layer of the smaller size
-    /// (nothing is decoded again, the texels already there are the ones a
-    /// lower resolution shows), then the old layer is freed. As for
-    /// compaction, the copies go to the upload encoder, submitted before
-    /// the frame that sees the new location. False when the slot has no
-    /// layer of its own, too few levels, or no page could be had.
+    /// Immediate path for the GPU round-trip tests of the store alone.
+    #[cfg(test)]
     fn shrink(&mut self, device: &wgpu::Device, uploads: &mut UploadQueue, slot: u32, levels: u32) -> bool {
-        if slot < RESERVED {
-            return false;
-        }
-        let Some((key, page, layer, placed, origin)) = self
+        let Some(source) = self
             .slots
             .get(slot as usize)
             .and_then(Option::as_ref)
-            .filter(|s| !s.shared)
-            .map(|s| (s.key, s.page, s.layer, s.placed, s.origin))
+            .filter(|s| slot >= RESERVED && !s.shared)
         else {
             return false;
         };
-        let Some(small) = shrunk_key(key, levels) else {
+        let revision = source.revision.load(Ordering::Relaxed);
+        let Some(target) = shrunk_key(source.key, levels) else {
             return false;
         };
-        let Some((dst, dst_layer)) = self.place(device, small, slot) else {
+        let Some(destination) = self.place(device, target, slot) else {
             return false;
         };
+        self.finish_shrink(
+            device,
+            uploads,
+            slot,
+            PendingShrink {
+                levels,
+                revision,
+                destination,
+            },
+        );
+        true
+    }
+
+    /// The destination layer is already reserved. A newer upload can
+    /// supersede the copy before the frame is submitted, even in place.
+    fn finish_shrink(&mut self, device: &wgpu::Device, uploads: &mut UploadQueue, slot: u32, request: PendingShrink) {
+        let PendingShrink {
+            levels,
+            revision,
+            destination: (dst, dst_layer),
+        } = request;
+        let Some(source) = self
+            .slots
+            .get(slot as usize)
+            .and_then(Option::as_ref)
+            .filter(|s| s.revision.load(Ordering::Relaxed) == revision)
+        else {
+            self.release(dst, dst_layer);
+            return;
+        };
+        let (key, page, layer, placed, origin) = (source.key, source.page, source.layer, source.placed, source.origin);
+        let (Some(s), Some(d)) = (self.page(page), self.page(dst)) else {
+            self.release(dst, dst_layer);
+            return;
+        };
+        let small = d.key;
         let encoder = uploads.encoder(device);
-        if let (Some(s), Some(d)) = (self.page(page), self.page(dst)) {
-            for level in 0..small.mips {
-                let (width, height) = small
-                    .format
-                    .copy_extent(level_dim(small.width, level), level_dim(small.height, level));
-                encoder.copy_texture_to_texture(
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &s.texture,
-                        mip_level: level + levels,
-                        origin: wgpu::Origin3d { x: 0, y: 0, z: layer },
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &d.texture,
-                        mip_level: level,
-                        origin: wgpu::Origin3d { x: 0, y: 0, z: dst_layer },
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    wgpu::Extent3d {
-                        width,
-                        height,
-                        depth_or_array_layers: 1,
-                    },
-                );
-            }
+        for level in 0..small.mips {
+            let (width, height) = small
+                .format
+                .copy_extent(level_dim(small.width, level), level_dim(small.height, level));
+            encoder.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &s.texture,
+                    mip_level: level + levels,
+                    origin: wgpu::Origin3d { x: 0, y: 0, z: layer },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyTextureInfo {
+                    texture: &d.texture,
+                    mip_level: level,
+                    origin: wgpu::Origin3d { x: 0, y: 0, z: dst_layer },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+            );
         }
         // (copied from the old layer: a lost write into it is lost in this
         // one too, so the slot keeps its `placed`)
@@ -1543,7 +1569,6 @@ impl PageStore {
         self.set_loc(slot, pack(dst, dst_layer));
         // (the last layer of a page drops it; the encoder keeps it alive)
         self.release(page, layer);
-        true
     }
 
     /// Empty one sparse page into the other pages of its size (GPU copies of
@@ -1624,10 +1649,21 @@ impl PageStore {
 /// A same-size replacement or slot reuse gets a new revision, while
 /// a failed replacement and a move during compaction keep the old one.
 struct PendingShrink {
-    slot: u32,
     levels: u32,
     revision: u64,
-    target: PageKey,
+    destination: (u32, u32),
+}
+
+/// Whether the caller can account for a reduction on the GPU.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub enum ShrinkResult {
+    /// A layer is reserved for this frame's copy. Levels dropped.
+    Applied(u32),
+    /// No layer available. Retry only while this revision still qualifies.
+    Wait(u64),
+    /// No reduction possible or already scheduled for this revision.
+    Invalid,
 }
 
 pub struct TextureTable {
@@ -1658,8 +1694,8 @@ pub struct TextureTable {
     /// Pages the streamed uploads wait for.
     requests: PageRequests,
     last_destroy: Instant,
-    /// Reductions waiting for a page, done in `maintain`.
-    shrinks: Vec<PendingShrink>,
+    /// Reserved reductions by slot, copied before compaction in `maintain`.
+    shrinks: HashMap<u32, PendingShrink>,
     /// The last eager compaction emptied a page: more may follow.
     compacting: bool,
 }
@@ -1781,7 +1817,7 @@ impl TextureTable {
             worker: PageWorker::new(device, integrated),
             requests: PageRequests::default(),
             last_destroy: Instant::now(),
-            shrinks: Vec::new(),
+            shrinks: HashMap::new(),
             compacting: false,
         }
     }
@@ -2173,15 +2209,11 @@ impl TextureTable {
         self.store.lost_in_frame(index, lost)
     }
 
-    /// Ask for the `levels` finest levels of a slot to be dropped (memory
-    /// budget): what it keeps is copied on the GPU to a smaller layer, see
-    /// `PageStore::shrink`. Done when the frame is handed to the render
-    /// thread, not here: the layer it leaves is free for others from then
-    /// on, and a texture written to it through the journal later in this
-    /// frame would land before the copy reads it. Returns the number of
-    /// levels scheduled to be dropped from this revision, zero if already
-    /// scheduled. Another upload supersedes the request.
-    pub fn shrink(&mut self, slot: u32, levels: u32) -> u32 {
+    /// Reserve a smaller layer before the streamer counts the reduction.
+    /// The streamer keeps requests waiting for a page and rechecks their
+    /// eligibility. Keep the source layer until `maintain`: journal writes
+    /// recorded later this frame land before the copy reads its texels.
+    pub fn try_shrink(&mut self, device: &wgpu::Device, slot: u32, levels: u32) -> ShrinkResult {
         let Some(source) = self
             .store
             .slots
@@ -2189,21 +2221,46 @@ impl TextureTable {
             .and_then(Option::as_ref)
             .filter(|s| slot >= RESERVED && !s.shared)
         else {
-            return 0;
+            return ShrinkResult::Invalid;
         };
         let levels = levels.min(source.key.mips - 1);
-        let Some(target) = shrunk_key(source.key, levels) else { return 0 };
+        let Some(target) = shrunk_key(source.key, levels) else {
+            return ShrinkResult::Invalid;
+        };
         let revision = source.revision.load(Ordering::Relaxed);
-        if self.shrinks.iter().any(|s| s.slot == slot && s.revision == revision) {
-            return 0;
+        if let std::collections::hash_map::Entry::Occupied(entry) = self.shrinks.entry(slot) {
+            if entry.get().revision == revision {
+                return ShrinkResult::Invalid;
+            }
+            // The slot was overwritten or reused before the frame ended.
+            let (page, layer) = entry.remove().destination;
+            self.store.release(page, layer);
         }
-        self.shrinks.push(PendingShrink {
+        let destination = if let Some(layer) = self.store.find_layer(target, slot, None) {
+            layer
+        } else {
+            if !self.store.has_page_room() {
+                return ShrinkResult::Wait(revision);
+            }
+            self.receive_pages();
+            if self.store.spare_layers(target) == 0 && self.ask_for_page(target) {
+                return ShrinkResult::Wait(revision);
+            }
+            // A spare, or the inline fallback if the worker has gone.
+            let Some(layer) = self.store.place(device, target, slot) else {
+                return ShrinkResult::Wait(revision);
+            };
+            layer
+        };
+        self.shrinks.insert(
             slot,
-            levels,
-            revision,
-            target,
-        });
-        levels
+            PendingShrink {
+                levels,
+                revision,
+                destination,
+            },
+        );
+        ShrinkResult::Applied(levels)
     }
 
     /// Memory pressure on or off: under pressure the pages are compacted
@@ -2234,24 +2291,10 @@ impl TextureTable {
             self.store.work.pages_freed_bytes += dead_page_bytes(&page);
             self.worker.destroy(page);
         }
-        // reductions: those that find a layer in a page of their new size
-        // are only copies; when none has room the page comes from the page
-        // thread, as for the streamed uploads (`prepare_page`), and the
-        // reduction waits for it (on the grid, thousands of textures
-        // lowered at once, their pages created here, made frames of 10 to
-        // 14 ms instead of 6)
-        for request in std::mem::take(&mut self.shrinks) {
-            // Validate here instead of scanning the queue on every upload.
-            if self.revision_of(request.slot) != Some(request.revision) {
-                continue;
-            }
-            let small = request.target;
-            let room = self.store.free_layers(small) + self.store.spare_layers(small) > 0;
-            if !room && self.store.has_page_room() && self.ask_for_page(small) {
-                self.shrinks.push(request);
-                continue;
-            }
-            self.store.shrink(device, uploads, request.slot, request.levels);
+        // Every queued reduction already owns a layer. No allocation or
+        // callback can fail between accepting and recording the copy.
+        for (slot, request) in self.shrinks.drain() {
+            self.store.finish_shrink(device, uploads, slot, request);
         }
         let eager = self.store.eager;
         if self.last_compact.elapsed() >= if eager { COMPACT_EAGER_INTERVAL } else { COMPACT_INTERVAL } {
@@ -4442,17 +4485,17 @@ mod tests {
         let mut table = TextureTable::new(&device, &mut writes, SLOTS, 512, 8);
         let chain = build_mips(64, 64, texels(0, 64, 64, 0), 7);
         let mips = mip_levels(&chain);
+        let small = PageKey::of_chain(TexelFormat::Rgba8, 16, 16, 5);
+        table.create(&device, &mut writes, &mips[2..]).expect("small page");
+        let free = table.store.free_layers(small);
         let [direct, staged, reused, refused] = std::array::from_fn(|_| {
             let slot = table.create(&device, &mut writes, &mips).expect("slot");
-            assert_eq!(table.shrink(slot, 2), 2);
-            assert_eq!(table.shrink(slot, 2), 0);
+            assert_eq!(table.try_shrink(&device, slot, 2), ShrinkResult::Applied(2));
+            assert_eq!(table.try_shrink(&device, slot, 2), ShrinkResult::Invalid);
             slot
         });
-        // Hold the 16×16 page back for one frame.
-        let small = PageKey::of_chain(TexelFormat::Rgba8, 16, 16, 5);
-        table.requests.asked.insert(small, (Instant::now(), false));
-        table.maintain(&device, &mut writes, &mut uploads, false);
         assert_eq!(table.shrinks.len(), 4);
+        assert_eq!(table.store.free_layers(small), free - 4);
 
         assert!(table.replace(&device, &mut writes, direct, &mips));
         let upload = StagedTexture::with_format(uploads.pool(), TexelFormat::Rgba8, &chain).unwrap();
@@ -4462,16 +4505,84 @@ mod tests {
         assert_eq!(table.create(&device, &mut writes, &mips), Some(reused));
         assert!(!table.replace(&device, &mut writes, refused, &[]));
 
-        // Once the target page has room, only the failed replacement
-        // should still have its original texels reduced.
-        table.requests.done(small);
-        table.create(&device, &mut writes, &mips[2..]).expect("small page");
+        // Only the failed replacement still needs its reserved layer.
         table.maintain(&device, &mut writes, &mut uploads, false);
         assert!(table.shrinks.is_empty());
+        assert_eq!(table.store.free_layers(small), free - 1);
         for slot in [direct, staged, reused] {
             assert_eq!(table.size_of(slot), Some((64, 64)));
         }
         assert_eq!(table.size_of(refused), Some((16, 16)));
+    }
+
+    #[test]
+    fn a_shrink_waits_for_a_free_binding_and_an_actual_layer() {
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, _queue)) = page_table_device() else { return };
+        let mut writes = GpuWrites::default();
+        let mut uploads = UploadQueue::new(&device, true);
+        // Two reserved pages, the source size and one other size.
+        let mut table = TextureTable::new(&device, &mut writes, SLOTS, 4, 8);
+        let chain = build_mips(64, 64, texels(0, 64, 64, 0), 7);
+        let mips = mip_levels(&chain);
+        let slot = table.create(&device, &mut writes, &mips).unwrap();
+        let protected = table.create(&device, &mut writes, &mips).unwrap();
+        let other = table.create(&device, &mut writes, &mips[1..]).unwrap();
+        let revision = table.revision_of(slot).unwrap();
+        assert!(!table.store.has_page_room());
+        assert_eq!(table.try_shrink(&device, slot, 2), ShrinkResult::Wait(revision));
+        assert!(table.requests.asked.is_empty());
+        assert!(!table.settling());
+
+        table.free(other);
+        // Hold the worker's reply back. Both textures keep their levels.
+        let small = PageKey::of_chain(TexelFormat::Rgba8, 16, 16, 5);
+        table.requests.asked.insert(small, (Instant::now(), false));
+        for id in [slot, protected] {
+            assert_eq!(table.try_shrink(&device, id, 2), ShrinkResult::Wait(table.revision_of(id).unwrap()));
+        }
+        // A different size takes the last binding before the reply.
+        // Even a ready spare cannot commit the reduction by itself.
+        let blocker = table.create(&device, &mut writes, &mips[1..]).unwrap();
+        let (texture, view) = make_page(&device, small, 2, false).unwrap();
+        table
+            .worker
+            .reply_tx
+            .send(PageReply::Made(MadePage {
+                key: small,
+                layers: 2,
+                texture,
+                view,
+                ms: 0.0,
+            }))
+            .unwrap();
+        table.maintain(&device, &mut writes, &mut uploads, false);
+        assert!(table.shrinks.is_empty());
+        assert_eq!(table.store.spare_layers(small), 2);
+        assert_eq!(table.try_shrink(&device, slot, 2), ShrinkResult::Wait(revision));
+        assert_eq!(table.store.expired_spares(Instant::now() + SPARE_TTL).len(), 1);
+        table.free(blocker);
+
+        // Even the inline fallback can fail. The wait stays with the
+        // caller, which can withdraw permission while the page is missing.
+        table.worker.tx = None;
+        table.store.page_backoff.failed(Instant::now());
+        let pages = table.pages_made().inline;
+        for _ in 0..3 {
+            assert_eq!(table.try_shrink(&device, slot, 2), ShrinkResult::Wait(revision));
+            assert_eq!(table.pages_made().inline, pages);
+            assert_eq!(table.revision_of(slot), Some(revision));
+            assert_eq!(table.size_of(slot), Some((64, 64)));
+            assert!(!table.settling());
+        }
+        table.store.page_backoff.succeeded();
+        assert_eq!(table.try_shrink(&device, slot, 2), ShrinkResult::Applied(2));
+        assert_eq!(table.size_of(slot), Some((64, 64)), "source held through the frame");
+        table.maintain(&device, &mut writes, &mut uploads, false);
+        assert_eq!(table.size_of(slot), Some((16, 16)));
+        assert_eq!(table.size_of(protected), Some((64, 64)));
+        assert_ne!(table.revision_of(slot), Some(revision));
+        assert!(!table.settling());
     }
 
     /// #4612, #4683: a page the page thread is late with (the driver slow

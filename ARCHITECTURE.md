@@ -3874,7 +3874,7 @@ Scripts use a shared editor (`ui/scripts.rs`, actions in `app/scripts.rs`) for i
 | `scene/meshes/admission.rs`, `scene/jobs.rs` | Keep excess cache reads and mesh builds in streamer order, where priorities can still change. Give every fourth batch to the oldest requests. On a busy pool of up to four workers a single background worker can take one texture decode within the streamer's existing limit. |
 | `scene/texture_importance.rs` | Size a face's textures are loaded for, as the Legacy Viewer computes it (LLViewerTextureList::updateImageDecodePriority, LLFace::calcPixelArea, calcImportanceToCamera): the circle around the object from its nearest point, boosted up to eight times in area near the camera and in the middle of the view (none while the camera moves fast or under memory pressure), divided by the repeats squared; the same size for every map of the face. `AURORA_TEXTURE_SIZING=screen` brings the former sizing back |
 | `scene/texture_ui.rs` | Bounded, revisioned worker decoding of interface thumbnails for assets already resident on the GPU or in the texture cache; retries missing progressive cache files with backoff. Reserved white/transparent textures supply their known pixels without a download |
-| `scene/texture_budget.rs` | Texture memory budget: current target (the setting, less when the rest of what the viewer holds on the card leaves less room under the budget that the driver grants it, `aurora-render/src/vram.rs`), and pressure level when the pages exceed it. Under pressure, `scene/textures.rs` shrinks the textures loaded more finely than their on-screen size, off-screen ones first, by copying their levels on the GPU (`TextureTable::shrink`), without decoding them again; the pages they leave are compacted without waiting. Override: `AURORA_TEXTURE_BUDGET_MB` |
+| `scene/texture_budget.rs` | The texture memory target accounts for other GPU allocations and the driver budget (`aurora-render/src/vram.rs`). Under pressure, `scene/textures.rs` reduces textures finer than their on-screen size, off-screen ones first. `TextureTable::try_shrink` reserves a smaller layer for the GPU copy. Until then the streamer retains the original dimensions and rechecks the texture revision and eligibility on retry. The GPU copies existing levels before compacting pages. `AURORA_TEXTURE_BUDGET_MB` overrides the budget. |
 | `scene/geometry_budget.rs` | Select the adaptive policy before growing the arena. Keep the ordinary wearer extent and revisit the previous and current camera targets on a focus change. The target's meshes request the source high level. `scene/impostors.rs` gives the target and ready people in view priority within the full-avatar setting. The camera picks visible impostors by the alpha mask of their card and the wearer's face record. |
 | `scene/geometry_cache.rs` | On a modest card the scene limits the time and space kept for geometry levels after their last user releases them. A rebind cancels the charge. Each class returns its oldest unused ranges to the shared arena. Ordinary ranges go first, then compact mesh levels, then small generated, reused or rebuilt levels. All share the same idle budget and give way to a refused allocation. Pace retries of refused levels, allowing more when ranges return. Under pressure, distant outfits behind cards and logos can use the medium level until promoted or focused. |
 | `scene/meshes/rebuilds.rs` | Count preparations by asset, level and variant. The scene tracks desired and substitute levels separately from draw references. Withdraw unstarted work after the last request goes away. Keep live requests across slow downloads. Within the existing idle budget, small rebuilt levels get extra time for reuse. |
@@ -5281,25 +5281,6 @@ GPU had queued (`Renderer::pick_world`), is now only used for comparison
 viewer closes cleanly.
 
 The interest list (`app/interest_list.rs`, LLAgent::changeInterestListMode) normally follows the camera. The 360° photo and Area Search share one request for everything around. For the first 30 s of Area Search a frame applies fewer network messages, unless they wait.
-
-Aurora also watches for a crowded arrival dominated by attachments.
-`app/interest_list.rs` tracks insertions in the agent's region, independently of
-profiling, retransmissions and departures. After 30 seconds with none it
-can send a short-lived hint if the scene has caught up. A large first batch
-of compressed updates does not prove that the simulator sent the scenery.
-`aurora-net/src/session/scenery_refresh.rs` checks the main circuit's
-object traffic, camera stability and existing interest list holders.
-Camera motion restarts the quiet time or ends an active request. At
-most once per login or teleport, the region worker can ask for 360°.
-Five seconds is the deadline to start restoring the ordinary mode.
-New compressed updates trigger an earlier return. The simulator may
-confirm it later or never. While the circuit is alive the worker retries
-an unconfirmed automatic return with exponential backoff up to one minute.
-The worker follows capability changes. An ordinary holder takes priority
-and assumes responsibility for the release once its mode is confirmed.
-The viewer cannot verify the order in which the simulator applies an
-interrupted POST and its replacement. This is a heuristic. The simulator
-does not give the viewer a count of all objects that should have arrived.
 
 Once a second, `app/worn_complete.rs` compares nearby avatars on every side with their simulator lists. Missing attachments can temporarily widen the interest list of the affected regions (`NetCommand::SetInterestListRegions`, with the same eased frames). "Reload avatar" makes the same request. A stalled first appearance in view can advance the request after arrival. This only happens when every affected region has a visible stalled outfit. The loading screen counts towards observation after arrival, but no request goes out until it lifts. With `AURORA_WORN_TRACE=1`, `aurora-net/src/worn_trace.rs` records what the regions sent of the worn objects and `app/worn_trace.rs` logs where the missing ones were lost.
 
