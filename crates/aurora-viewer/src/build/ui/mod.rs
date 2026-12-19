@@ -17,6 +17,9 @@
 //   newview/lltoolmgr.cpp, newview/llviewermenu.cpp
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kadah Coba (FS:KC, Copy Keys, toolbox expander), Cinder
+//     Roxley (FS:CR, root or prim keys) after a patch by Sei Lisa, and
+//     PanteraPolnocy (FS:PP, linkset cycle buttons)
 //   newview/skins/default/xui/en/floater_tools.xml,
 //   newview/skins/default/xui/en/menu_viewer.xml,
 //   newview/skins/default/xui/en/notifications.xml
@@ -324,6 +327,9 @@ pub struct FloaterState {
     /// where SLua runs, as LLPanelContents::getState resets it).
     pub new_script_lua: Option<bool>,
     pub contents_selection: contents_selection::Selection,
+    /// The Contents list's filtered, ordered rows, kept between frames
+    /// (build/ui/contents.rs).
+    pub contents_projection: contents::Projection,
     /// Whether the inventory held over the Contents tab may go in.
     pub contents_drop: crate::build::contents_drop::PlanCheck,
     /// Item being renamed in the Contents tab.

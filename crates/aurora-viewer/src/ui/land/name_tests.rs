@@ -1,4 +1,5 @@
-//! Parcel-name commits through the actual Aurora and classic windows.
+//! Parcel-name commits through the actual Aurora and classic windows, and
+//! what drawing a pane must never send.
 
 use super::*;
 use crate::world::land::powers;
@@ -15,13 +16,22 @@ struct Harness {
     time: f64,
     classic: bool,
     open: bool,
+    /// The saved music streams.
+    streams: Vec<String>,
 }
 impl Harness {
     fn new(classic: bool) -> Self {
         let ctx = egui::Context::default();
+        // the icon-only buttons ("View as") are found by their names
+        ctx.enable_accesskit();
         let theme = crate::theme::Theme::default();
         theme.apply(&ctx, 1.0);
         crate::ui::fonts::apply(&ctx, crate::ui::fonts::DEFAULT);
+        // the icon table is the process's: another test filling it between
+        // two frames would move the controls under a click. Filled before
+        // the first frame, the layout stays the same (the other tests only
+        // put the same icons back)
+        let _icons = crate::ui::icons::Icons::load(&ctx, None);
         let mut world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
         world.agent_id = Uuid::from_u128(1);
         world.main_region = Some(10);
@@ -43,6 +53,7 @@ impl Harness {
             time: 0.0,
             classic,
             open: true,
+            streams: Vec::new(),
         };
         for _ in 0..3 {
             harness.frame(vec![]);
@@ -67,7 +78,7 @@ impl Harness {
                     &HashMap::new(),
                     &HashMap::new(),
                     None,
-                    &mut Vec::new(),
+                    &mut self.streams,
                     true,
                     self.classic,
                     &mut self.open,
@@ -84,6 +95,20 @@ impl Harness {
             _ => None,
         }
     }
+    /// The button of that name, for the screen readers: an icon-only one
+    /// draws no text.
+    fn button_rect(output: &egui::FullOutput, label: &str) -> Option<egui::Rect> {
+        let update = output.platform_output.accesskit_update.as_ref()?;
+        update.nodes.iter().find_map(|(_, n)| {
+            let b = n
+                .bounds()
+                .filter(|_| n.role() == egui::accesskit::Role::Button && n.label() == Some(label))?;
+            Some(egui::Rect::from_min_max(
+                egui::pos2(b.x0 as f32, b.y0 as f32),
+                egui::pos2(b.x1 as f32, b.y1 as f32),
+            ))
+        })
+    }
     fn click(&mut self, label: &str) {
         let output = self.frame(vec![]);
         let pos = output
@@ -91,6 +116,7 @@ impl Harness {
             .iter()
             .rev()
             .find_map(|s| Self::label_rect(&s.shape, label))
+            .or_else(|| Self::button_rect(&output, label))
             .expect(label)
             .center();
         self.frame(vec![
@@ -276,4 +302,311 @@ fn parcel_rename_closing_keeps_valid_edits_in_both_layouts() {
             aurora_net::NetCommand::Land(LandCommand::Update { update, .. }) if update.name == RENAMED
         )));
     }
+}
+
+/// #5700: a media size set by script above the fields' 1024 (the server
+/// takes 2048) is neither sent nor staged by drawing the media fields.
+#[test]
+fn a_scripted_media_size_is_kept_by_both_layouts() {
+    for classic in [false, true] {
+        let mut harness = Harness::new(classic);
+        let p = harness.parcel();
+        p.media.mime = "text/html".into();
+        p.media.width = 2048;
+        p.media.height = 2048;
+        if classic {
+            harness.land.tab = Tab::Media;
+        } else {
+            harness.land.page = Page::Manage;
+            harness.land.manage_sec = manage::Section::Media;
+        }
+        for _ in 0..4 {
+            harness.frame(vec![]);
+        }
+        assert!(harness.land.stage.is_empty(), "nothing staged");
+        assert!(
+            !harness
+                .world
+                .land
+                .take_commands()
+                .iter()
+                .any(|c| matches!(c, aurora_net::NetCommand::Land(LandCommand::Update { .. }))),
+            "nothing sent"
+        );
+    }
+}
+
+/// "View as" shows the page as someone else; a purchase would still be
+/// ours: no Buy pass on our own land selling passes, previewed as a visitor.
+#[test]
+fn a_preview_offers_no_purchase() {
+    let mut harness = Harness::new(false);
+    harness.parcel().flags |= aurora_net::parcel_flags::USE_PASS_LIST | aurora_net::parcel_flags::FOR_SALE;
+    harness.parcel().sale_price = 10;
+    harness.land.view_as = Some(aurora::Preview::Visitor);
+    let output = harness.frame(vec![]);
+    for label in [aurora_i18n::tr!("ui-land-foot-buy-pass"), aurora_i18n::tr!("ui-land-foot-buy-land")] {
+        assert!(
+            !output.shapes.iter().any(|s| Harness::label_rect(&s.shape, label).is_some()),
+            "{label} while previewing"
+        );
+    }
+}
+
+/// A dialog of Manage confirmed on another page would go out unreviewed:
+/// a new page closes it.
+#[test]
+fn a_new_page_closes_the_dialogs() {
+    let mut harness = Harness::new(false);
+    harness.land.page = Page::Manage;
+    harness.frame(vec![]);
+    harness.land.dialog = Some(Dialog::MediaUrl("https://example.org".into()));
+    harness.frame(vec![]);
+    assert!(harness.land.dialog.is_some(), "open on Manage");
+    harness.click(aurora_i18n::tr!("ui-land-overview-tab"));
+    assert!(harness.land.dialog.is_none());
+}
+
+impl Harness {
+    /// Stage a description on Manage, as its field would.
+    fn stage_description(&mut self) {
+        self.land.page = Page::Manage;
+        self.frame(vec![]);
+        let real = self.world.land.sel.as_ref().and_then(|s| s.parcel.clone()).expect("parcel");
+        self.land.stage.follow(Some((10, 7)));
+        self.land.stage.update(&real, |u| u.desc = "Quiet".into());
+        self.frame(vec![]);
+    }
+
+    fn updates(&mut self) -> usize {
+        self.world
+            .land
+            .take_commands()
+            .iter()
+            .filter(|c| matches!(c, aurora_net::NetCommand::Land(LandCommand::Update { .. })))
+            .count()
+    }
+}
+
+/// Closed from the top bar or a menu with changes not saved: the review
+/// asks first, as for the title bar's close. The viewer's own close
+/// (RLVa) does not ask, and the changes wait.
+#[test]
+fn closing_with_changes_asks_first_whatever_closes_it() {
+    let mut harness = Harness::new(false);
+    harness.stage_description();
+    harness.close();
+    assert!(harness.open, "kept open for the review");
+    assert!(harness.land.review && harness.land.closing);
+    assert_eq!(harness.updates(), 0);
+    harness.land.review = false;
+    harness.land.closing = false;
+    harness.land.force_close(&mut harness.world, false);
+    harness.close();
+    assert!(!harness.open);
+    assert!(!harness.land.review);
+    assert_eq!(harness.updates(), 0);
+}
+
+/// A day change the region refuses is staged again, and the bottom bar
+/// does not call it saved; one for a parcel outside the agent's region is
+/// not sent.
+#[test]
+fn a_refused_day_change_stays_to_save() {
+    let mut harness = Harness::new(false);
+    harness.land.page = Page::Manage;
+    harness.frame(vec![]);
+    harness.land.stage.follow(Some((10, 7)));
+    harness.land.stage.set_day((24.0, 0.0), (6.0, 0.0));
+    harness.land.save_now = true;
+    harness.frame(vec![]);
+    assert!(harness.land.stage.day.is_none(), "sent");
+    assert!(harness.land.undo.is_some());
+    harness.world.land.sel.as_mut().expect("sel").env = crate::world::land::EnvState::Failed("no".into());
+    harness.frame(vec![]);
+    assert_eq!(harness.land.stage.day, Some(((24.0, 0.0), (6.0, 0.0))));
+    assert!(harness.land.undo.is_none(), "nothing else was saved");
+    // after a crossing the same parcel id is another region's
+    harness.world.main_region = Some(11);
+    harness.land.save_now = true;
+    harness.frame(vec![]);
+    assert!(harness.land.stage.day.is_some(), "kept, with the reason");
+    assert!(harness.land.save_refused);
+}
+
+/// A new environment source (the region's, or a setting applied) drops
+/// the day change staged for the old one.
+#[test]
+fn a_new_environment_source_drops_the_staged_day() {
+    let mut harness = Harness::new(false);
+    harness.land.page = Page::Manage;
+    harness.frame(vec![]);
+    harness.land.stage.follow(Some((10, 7)));
+    harness.land.stage.set_day((24.0, 0.0), (6.0, 0.0));
+    harness.frame(vec![]);
+    harness
+        .world
+        .land
+        .environment(Some(10), |local_id| LandCommand::EnvironmentReset { local_id });
+    harness.frame(vec![]);
+    assert!(harness.land.stage.day.is_none());
+}
+
+/// FIRE-29157's check (a stream the region answers with another URL
+/// leaves the saved streams) watches a music URL only once Save sent it.
+#[test]
+fn a_staged_stream_is_watched_only_once_saved() {
+    let mut harness = Harness::new(false);
+    harness.land.page = Page::Manage;
+    harness.frame(vec![]);
+    let real = harness.world.land.sel.as_ref().and_then(|s| s.parcel.clone()).expect("parcel");
+    harness.land.stage.follow(Some((10, 7)));
+    harness.land.stage.update(&real, |u| u.music_url = "http://radio.example/a".into());
+    harness.land.discard_now = true;
+    harness.frame(vec![]);
+    assert!(harness.land.last_music_url.is_none());
+    harness.land.stage.follow(Some((10, 7)));
+    harness.land.stage.update(&real, |u| u.music_url = "http://radio.example/a".into());
+    harness.land.save_now = true;
+    harness.frame(vec![]);
+    assert_eq!(harness.land.last_music_url, Some((7, "http://radio.example/a".into())));
+}
+
+/// The viewer's own close (RLVa) keeps a name being typed on Manage: it is
+/// staged with the other changes, not sent nor lost.
+#[test]
+fn a_forced_close_stages_the_name_typed() {
+    let mut harness = Harness::new(false);
+    harness.land.page = Page::Manage;
+    harness.frame(vec![]);
+    harness.land.name.text = RENAMED.into();
+    harness.land.force_close(&mut harness.world, false);
+    harness.close();
+    assert_eq!(harness.updates(), 0);
+    assert!(harness.land.stage.has(crate::world::land_stage::field::NAME, 0));
+}
+
+/// An undo the region check refuses stays, with the reason.
+#[test]
+fn a_refused_undo_stays() {
+    let mut harness = Harness::new(false);
+    harness.land.page = Page::Manage;
+    harness.frame(vec![]);
+    harness.land.stage.follow(Some((10, 7)));
+    harness.land.stage.set_day((24.0, 0.0), (6.0, 0.0));
+    harness.land.save_now = true;
+    harness.frame(vec![]);
+    // the region takes the day change
+    harness.world.land.sel.as_mut().expect("sel").env = crate::world::land::EnvState::Ready(crate::world::land::EnvSummary::default());
+    harness.frame(vec![]);
+    harness.world.main_region = Some(11);
+    harness.land.undo_now = true;
+    harness.frame(vec![]);
+    assert!(harness.land.undo.is_some());
+    assert!(harness.land.save_refused);
+    // the Undo button stays beside the reason
+    let undo = aurora_i18n::tr!("ui-land-m-undo");
+    let out = harness.frame(vec![]);
+    assert!(Harness::button_rect(&out, undo).is_some());
+    // back in the parcel's region, it goes
+    harness.world.main_region = Some(10);
+    harness.world.land.take_commands();
+    harness.land.undo_now = true;
+    harness.frame(vec![]);
+    assert!(harness.land.undo.is_none());
+    assert!(!harness.land.save_refused);
+    assert!(
+        harness
+            .world
+            .land
+            .take_commands()
+            .iter()
+            .any(|c| matches!(c, aurora_net::NetCommand::Land(LandCommand::EnvironmentUpdate { .. })))
+    );
+}
+
+/// A change sent at once from the header leaves the stage: "Save" does
+/// not put the staged name back over it.
+#[test]
+fn a_name_sent_from_the_header_leaves_the_stage() {
+    let mut harness = Harness::new(false);
+    harness.land.page = Page::Manage;
+    harness.frame(vec![]);
+    let real = harness.world.land.sel.as_ref().and_then(|s| s.parcel.clone()).expect("parcel");
+    harness.land.stage.follow(Some((10, 7)));
+    harness.land.stage.update(&real, |u| u.name = "Staged".into());
+    harness.land.page = Page::Overview;
+    harness.frame(vec![]);
+    harness.land.name.text = RENAMED.into();
+    harness.land.commit_name(&mut harness.world);
+    assert_eq!(harness.updates(), 1);
+    assert!(!harness.land.stage.has(crate::world::land_stage::field::NAME, 0));
+}
+
+/// After a Save with a day change, the bottom bar waits for the region's
+/// answer: no "Saved" and no Undo before it.
+#[test]
+fn a_day_change_is_saved_only_once_the_region_answers() {
+    let mut harness = Harness::new(false);
+    harness.land.page = Page::Manage;
+    harness.frame(vec![]);
+    harness.land.stage.follow(Some((10, 7)));
+    harness.land.stage.set_day((24.0, 0.0), (6.0, 0.0));
+    harness.land.save_now = true;
+    harness.frame(vec![]);
+    let undo = aurora_i18n::tr!("ui-land-m-undo");
+    let out = harness.frame(vec![]);
+    assert!(Harness::button_rect(&out, undo).is_none(), "no Undo before the answer");
+    harness.world.land.sel.as_mut().expect("sel").env = crate::world::land::EnvState::Ready(crate::world::land::EnvSummary::default());
+    harness.frame(vec![]);
+    let out = harness.frame(vec![]);
+    assert!(Harness::button_rect(&out, undo).is_some());
+}
+
+/// The rejected-stream watch waits for a ParcelProperties answer: an
+/// unrelated reply (dwell, lists) does not end it.
+#[test]
+fn the_stream_watch_waits_for_the_parcel_answer() {
+    let mut harness = Harness::new(false);
+    harness.land.page = Page::Manage;
+    harness.frame(vec![]);
+    let real = harness.world.land.sel.as_ref().and_then(|s| s.parcel.clone()).expect("parcel");
+    harness.land.stage.follow(Some((10, 7)));
+    harness.land.stage.update(&real, |u| u.music_url = "http://radio.example/a".into());
+    harness.land.save_now = true;
+    harness.frame(vec![]);
+    harness.land.page = Page::Manage;
+    harness.land.manage_sec = manage::Section::Media;
+    harness.world.land.sel.as_mut().expect("sel").revision += 1;
+    harness.frame(vec![]);
+    assert!(harness.land.last_music_url.is_some(), "still watched");
+    harness.world.land.sel.as_mut().expect("sel").properties += 1;
+    harness.frame(vec![]);
+    assert!(harness.land.last_music_url.is_none());
+}
+
+/// The rejected-stream check compares the region's answer, not the stage:
+/// a stream B staged after A was saved does not make A look rejected.
+#[test]
+fn a_stream_staged_after_save_does_not_reject_the_saved_one() {
+    let a = "http://radio.example/a";
+    let mut harness = Harness::new(false);
+    harness.streams = vec![a.into()];
+    harness.land.page = Page::Manage;
+    harness.land.manage_sec = manage::Section::Media;
+    harness.frame(vec![]);
+    let real = harness.world.land.sel.as_ref().and_then(|s| s.parcel.clone()).expect("parcel");
+    harness.land.stage.follow(Some((10, 7)));
+    harness.land.stage.update(&real, |u| u.music_url = a.into());
+    harness.land.save_now = true;
+    harness.frame(vec![]);
+    harness.land.stage.follow(Some((10, 7)));
+    harness.land.stage.update(&real, |u| u.music_url = "http://radio.example/b".into());
+    // the region takes A
+    let sel = harness.world.land.sel.as_mut().expect("sel");
+    Arc::make_mut(sel.parcel.as_mut().expect("parcel")).music_url = a.into();
+    sel.properties += 1;
+    harness.frame(vec![]);
+    assert!(harness.land.last_music_url.is_none(), "answered");
+    assert_eq!(harness.streams, vec![a.to_owned()]);
 }

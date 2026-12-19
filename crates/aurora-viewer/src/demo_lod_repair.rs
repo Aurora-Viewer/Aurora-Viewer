@@ -32,6 +32,17 @@
 //! `scene::high_band` has it drawn). The counts are written to the log at
 //! frames 420, 700 and 900 (`demo lod repair:`).
 //!
+//! The order of an arrival is written too (scene/lod_hold.rs): the objects
+//! are drawn as uploaded first, and their generated levels made once the
+//! scene has loaded. `demo lod repair: every object drawn` gives the time
+//! from the arrival of the objects to the frame each of them draws
+//! something, with how many draw the level as uploaded meanwhile and the
+//! meshes whose generated levels are held back; `demo lod repair: every
+//! object draws the geometry it asked for`, the time to the frame the
+//! generated levels are all drawn. `AURORA_LOD_AFTER_LOAD=off` is the order
+//! before: the two lines come together, the objects being drawn only once
+//! their levels are generated.
+//!
 //! `AURORA_DEMO_LOD_REPAIR=switch` also turns the two settings off at
 //! frame 600 and on again at frame 780, as the switches of
 //! `AURORA_LOD_REPAIR_BAR` do: at frame 700 the three repaired columns are
@@ -85,6 +96,59 @@ const WORN_SLOT: u32 = 61;
 const FIELD_SIZE: f32 = 1.5;
 const LOCAL_ID: u32 = 9_860;
 const ARRIVE_FRAME: u64 = 120;
+/// The arrival, for its report: when the objects came and how many, and
+/// which of its two lines are written.
+static ARRIVAL: std::sync::Mutex<Option<Arrival>> = std::sync::Mutex::new(None);
+
+struct Arrival {
+    at: std::time::Instant,
+    objects: usize,
+    meshes: Vec<Uuid>,
+    drawn: bool,
+}
+
+/// The objects came: their report starts.
+fn arrived(objects: usize, meshes: &[Uuid]) {
+    if let Ok(mut arrival) = ARRIVAL.lock() {
+        *arrival = Some(Arrival {
+            at: std::time::Instant::now(),
+            objects,
+            meshes: meshes.to_vec(),
+            drawn: false,
+        });
+    }
+}
+
+/// The order of the arrival (the module comment): one line when every
+/// object draws something, one when each draws the geometry it asked for.
+fn report_arrival(scene: &crate::scene::Scene, frame: u64) {
+    let Ok(mut state) = ARRIVAL.lock() else {
+        return;
+    };
+    let Some(arrival) = state.as_mut() else {
+        return;
+    };
+    let [objects, drawn, as_uploaded, settled] = scene.mesh_objects_shown(&arrival.meshes);
+    if objects < arrival.objects {
+        return;
+    }
+    let ms = arrival.at.elapsed().as_secs_f64() * 1e3;
+    if !arrival.drawn && drawn == objects {
+        arrival.drawn = true;
+        log::info!(
+            "demo lod repair: every object drawn {ms:.0} ms after the {objects} objects arrived (frame {frame}), \
+             {as_uploaded} of them as uploaded while their generated level is not made; \
+             the generated levels of {} meshes held back",
+            scene.meshes.held()
+        );
+    }
+    if settled == objects {
+        log::info!(
+            "demo lod repair: every object draws the geometry it asked for {ms:.0} ms after the {objects} objects arrived (frame {frame})"
+        );
+        *state = None;
+    }
+}
 const REPORT_FRAMES: [u64; 3] = [420, 700, 900];
 /// `switch`: the frames the setting is turned off, then on again.
 const SWITCH_FRAMES: [u64; 2] = [600, 780];
@@ -610,6 +674,7 @@ pub fn tick(world: &mut crate::world::World, scene: &mut crate::scene::Scene, fr
         );
     }
     if frame != ARRIVE_FRAME {
+        report_arrival(scene, frame);
         return;
     }
     let look = Vec3::new(forward.x, forward.y, 0.0).try_normalize().unwrap_or(Vec3::X);
@@ -625,6 +690,7 @@ pub fn tick(world: &mut crate::world::World, scene: &mut crate::scene::Scene, fr
                     "demo lod repair: frame {frame}, {n} avatars wearing a knot from {eye:.1?} ({:.0} ms to load)",
                     start.elapsed().as_secs_f64() * 1e3
                 );
+                arrived(n as usize, &[WORN]);
                 world.apply(NetEvent::ObjectUpdates {
                     handle: HANDLE,
                     objects: worn_objects(n),
@@ -643,6 +709,7 @@ pub fn tick(world: &mut crate::world::World, scene: &mut crate::scene::Scene, fr
                     FIELD_ROWS.len() * FIELD_COLUMNS,
                     start.elapsed().as_secs_f64() * 1e3
                 );
+                arrived(FIELD_ROWS.len() * FIELD_COLUMNS, &[FIELD]);
                 world.apply(NetEvent::ObjectUpdates {
                     handle: HANDLE,
                     objects: field_objects(size, eye, look),
@@ -660,10 +727,12 @@ pub fn tick(world: &mut crate::world::World, scene: &mut crate::scene::Scene, fr
         }
     };
     log::info!("demo lod repair: frame {frame}, rows at {ROWS:?} m from {eye:.1?}");
-    world.apply(NetEvent::ObjectUpdates {
-        handle: HANDLE,
-        objects: objects(size, eye, look),
-    });
+    let objects = objects(size, eye, look);
+    arrived(
+        objects.len(),
+        &[COLLAPSED_PLAIN, COLLAPSED, HEAVY_PLAIN, HEAVY, MISSHAPEN_PLAIN, MISSHAPEN],
+    );
+    world.apply(NetEvent::ObjectUpdates { handle: HANDLE, objects });
 }
 
 #[cfg(test)]

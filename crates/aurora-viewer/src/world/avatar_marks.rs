@@ -3,6 +3,7 @@
 //   newview/llnetmap.cpp, newview/llnetmap.h
 //     Copyright (C) 2001-2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, avatar marks)
 //   newview/skins/default/colors.xml,
 //   newview/skins/default/xui/en/menu_fs_radar.xml,
 //   newview/skins/default/xui/en/menu_mini_map.xml

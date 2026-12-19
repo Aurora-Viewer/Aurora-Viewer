@@ -9,6 +9,9 @@
 //   llprimitive/object_flags.h, newview/roles_constants.h
 //     Copyright (C) 2010-2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kadah Coba (FS:KC, Copy Keys button), Cinder Roxley
+//     (FS:CR, root or prim keys) and Ansariel Hiller (FS:Ansariel, Buy click
+//     action only when modifiable)
 //   newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.cpp,
 //   newview/rlvcommon.h
 //     Copyright (c) 2009-2020, Kitty Barnett

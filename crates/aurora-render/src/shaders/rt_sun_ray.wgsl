@@ -71,6 +71,7 @@ fn sun_ray(
     let curved = dot(n, dir) <= 0.0;
     // the faces turned from the sun let it through (#3895, rt_common.wgsl
     // `SHADOW_CULL`), but on a curved pixel, whose own mesh `shadows` sorts
+    // (and lets those faces through itself: `shadows_at`)
     let flags = select(SHADOW_CULL, RAY_FLAG_NONE, curved) | RAY_FLAG_TERMINATE_ON_FIRST_HIT
         | select(RAY_FLAG_NONE, RAY_FLAG_FORCE_NO_OPAQUE, curved);
     // The glass rides along (`sun_meets`): its panes are candidates the
@@ -93,6 +94,9 @@ fn sun_ray(
     let lying = lying_on(n, dir, dist);
     var shadow = 0.0;
     var glass = vec3<f32>(1.0);
+    if (curved) {
+        turned_ray_starts();
+    }
     // (one query for both levels: a pass pays for each query it holds)
     var rq: ray_query;
     rayQueryInitialize(&rq, scene_tlas, ray);
@@ -105,6 +109,7 @@ fn sun_ray(
     if (met.kind != RAY_QUERY_INTERSECTION_NONE) {
         shadow = 1.0;
         *stopped_at = met.t;
+        sun_ray_noted(met, false, curved, dist);
     } else if (posed) {
         rayQueryInitialize(&rq, posed_tlas, ray);
         while (rayQueryProceed(&rq)) {
@@ -116,6 +121,7 @@ fn sun_ray(
         if (worn.kind != RAY_QUERY_INTERSECTION_NONE) {
             shadow = 1.0;
             *stopped_at = worn.t;
+        sun_ray_noted(worn, true, curved, dist);
             *shift = max(*shift, caster_shift(worn.instance_custom_data, origin + dir * worn.t));
         }
     }
@@ -126,23 +132,27 @@ fn sun_ray(
         rayQueryInitialize(&rq, scene_tlas, pane);
         while (rayQueryProceed(&rq)) {
             let c = rayQueryGetCandidateIntersection(&rq);
-            if (!lies_on(c, false, dir, n, lying)) {
-                glass *= glass_passes(c, false, dir);
-            }
+            glass *= layer_passes(c, false, dir, n, lying).rgb;
         }
         // the moving faces are the posed level's (a pane being carried)
         if (posed) {
             rayQueryInitialize(&rq, posed_tlas, pane);
             while (rayQueryProceed(&rq)) {
                 let c = rayQueryGetCandidateIntersection(&rq);
-                if (!lies_on(c, true, dir, n, lying)) {
-                    glass *= glass_passes(c, true, dir);
-                }
+                glass *= layer_passes(c, true, dir, n, lying).rgb;
             }
         }
     }
+    turned_ray_ends();
     return vec4<f32>(select(glass, vec3<f32>(0.0), shadow > 0.5), 1.0 - shadow);
 }
+
+// `AURORA_RT_LIGHTS_DIAG=rays` (rt_shadows.rs `RAYS_NOTED`): what stopped
+// the sun's ray, how far and which object's face, and what `cs_trace`
+// writes of it beside the glass's colour. Nothing without it.
+var<private> ray_note: u32;
+fn sun_ray_noted(met: RayIntersection, posed: bool, curved: bool, dist: f32) {}
+fn ray_noted(counted: bool, sun: vec4<f32>, contact: f32) -> f32 { return 1.0; }
 
 // Whether a candidate of the sun's ray stops it: an opaque or masked face
 // as `shadows` says, but a layer lying on the pixel's surface
@@ -178,14 +188,20 @@ fn sun_meets(c: RayIntersection, posed: bool, dir: vec3<f32>, flat: vec3<f32>, l
     let h = hit_of(posed, c.instance_custom_data, c.geometry_index, c.primitive_index);
     let blended = (record_vec(h.record, RECORD_FLAGS).x & FLAG_ALPHA_BLEND) != 0u;
     if (blended && is_strand(h)) {
-        return strand_stops(c, h, lying);
-    }
-    if (lies_on(c, posed, dir, flat, lying)) {
-        return false;
+        let stops = strand_stops(c, h, lying);
+        if (stops) {
+            stop_note(5u);
+        }
+        return stops;
     }
     if (blended) {
-        *glass *= glass_passes(c, posed, dir);
-        glass_weighed += 1u;
+        // a pane near the pixel's surface casts a share of its shadow
+        let pane = layer_passes(c, posed, dir, flat, lying);
+        *glass *= pane.rgb;
+        glass_weighed += u32(pane.a > 0.0);
+        return false;
+    }
+    if (lies_on(c, posed, dir, flat, lying)) {
         return false;
     }
     if ((record_vec(h.record, RECORD_FLAGS).x & FLAG_ALPHA_MASK) != 0u) {

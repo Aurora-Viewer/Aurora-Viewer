@@ -807,7 +807,7 @@ fn restore_uses_the_root_for_a_folder_and_the_original_type_for_a_link() {
 fn ungroup_moves_contents_before_the_empty_folder_to_trash() {
     let mut inv = fixture();
     let old = inv.items[&id(8100)].asset_id;
-    let group = group(&inv, &[id(8100), id(8103)], &HashSet::new(), &HashSet::new()).expect("group");
+    let group = group(&inv, &[id(8100), id(8103)], &HashSet::new()).expect("group");
     let reply = demo_mutate(&mut inv, id(2), group).expect("group reply");
     let grouped = *reply.created.values().next().expect("folder");
     let ungroup = ungroup(&inv, grouped, &HashSet::new(), &HashSet::new()).expect("ungroup");
@@ -815,6 +815,32 @@ fn ungroup_moves_contents_before_the_empty_folder_to_trash() {
     assert_eq!(inv.items[&id(8100)].parent, id(8000));
     assert_eq!(inv.items[&id(8100)].asset_id, old);
     assert_eq!(inv.folders[&grouped].info.parent, system(&inv, 14).expect("trash"));
+}
+
+/// #5001: folder from selection takes worn items like any other, as the
+/// Legacy Viewer's `new_folder_from_selected` has no worn check: `group`
+/// no longer reads what is worn, and the items move (same ids, so they
+/// stay worn); a protected item is still refused.
+#[test]
+fn a_worn_item_can_be_grouped_into_a_new_folder() {
+    let mut inv = fixture();
+    // worn is kept by item id (the attachment / wearable records name the item)
+    let worn: HashSet<Uuid> = [id(8100)].into_iter().collect();
+    let before = inv.items[&id(8100)].parent;
+    assert!(worn_ancestors(&inv, &worn).contains(&before), "worn in its first folder");
+    let change = group(&inv, &[id(8100), id(8103)], &HashSet::new()).expect("grouped");
+    let reply = demo_mutate(&mut inv, id(2), change).expect("group reply");
+    let folder = *reply.created.values().next().expect("folder");
+    assert_eq!((inv.items[&id(8100)].parent, inv.items[&id(8103)].parent), (folder, folder));
+    // the same item moved, so it is still the worn one, now in the new folder
+    assert!(worn_ancestors(&inv, &worn).contains(&folder), "still worn, in the new folder");
+    let protected: HashSet<Uuid> = [id(8100)].into_iter().collect();
+    let (moved, other) = (id(8100), id(8103));
+    assert_eq!(
+        group(&inv, &[moved, other], &protected).err().as_deref(),
+        Some(aurora_i18n::tr!("world-inventory-actions-the-selection-contains-a-protected-item")),
+        "a protected item is still refused, and the message says so"
+    );
 }
 
 #[test]
@@ -973,6 +999,40 @@ fn names_are_trimmed_bounded_and_cannot_inject_legacy_asset_headers() {
     for name in ["Café", "桜", "龙", "Name 桜龙"] {
         assert_eq!(clean_name(name).expect("received name"), name);
     }
+}
+
+/// LLInvFVBridge::isClipboardPasteableAsLink: a copied link (item or
+/// folder link) is not pasted as a link; its original still is (#6028).
+#[test]
+fn a_copied_link_is_not_pasted_as_another_link() {
+    let mut inv = fixture();
+    let original = id(8109);
+    let link = |n: u128, asset_type: i32, asset_id: Uuid| InvItem {
+        id: id(n),
+        parent: id(8001),
+        asset_type,
+        asset_id,
+        ..Default::default()
+    };
+    inv.add_items(vec![link(9800, 24, original), link(9801, 25, id(8001))]);
+    let none = HashSet::new();
+    assert!(paste_allowed(&inv, &[original], id(8000), false, true, &none, &none));
+    for copied in [id(9800), id(9801)] {
+        assert!(!paste_allowed(&inv, &[copied], id(8000), false, true, &none, &none), "{copied}");
+        // a link with its original: the whole paste is refused, as in Firestorm
+        assert!(
+            !paste_allowed(&inv, &[original, copied], id(8000), false, true, &none, &none),
+            "{copied}"
+        );
+        // pasted or dropped as a link, the plan refuses it too
+        assert!(paste(&inv, &[copied], id(8000), false, true, &none, &none).is_err(), "{copied}");
+    }
+    assert!(paste(&inv, &[original], id(8000), false, true, &none, &none).is_ok());
+    // a folder with a link inside it, both selected: the plan checks every
+    // id as `paste_allowed` does, not only the selection's roots
+    let folder_and_link = [id(8001), id(9800)];
+    assert!(!paste_allowed(&inv, &folder_and_link, id(8000), false, true, &none, &none));
+    assert!(paste(&inv, &folder_and_link, id(8000), false, true, &none, &none).is_err());
 }
 
 #[test]

@@ -354,6 +354,7 @@ mod tests {
             viewer_stats: Default::default(),
             viewer_stats_posts: Default::default(),
             seen_avatars: Default::default(),
+            login_cancel: Default::default(),
         };
         let login = Arc::new(LoginResponse {
             agent_id: agent,
@@ -384,6 +385,7 @@ mod tests {
         let sim = Sim::new(address, 10);
         let mut session = Session {
             default_perms: Default::default(),
+            language_posted: Default::default(),
             asset_imports: Default::default(),
             sh: &sh,
             sock: std::sync::Arc::new(crate::circuit_socket::CircuitSocket::direct(sock.clone())),
