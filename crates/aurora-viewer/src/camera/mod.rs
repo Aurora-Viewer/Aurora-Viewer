@@ -448,9 +448,14 @@ pub struct Camera {
     target_distance: f32,
     current_distance: f32,
     /// Leaving mouselook restarts both distances at the minimum; until
-    /// the first third-person frame computes the real target distance
-    /// the view is not settled, however well the distances agree.
+    /// the boom reaches the target the first frame computes (or a sit
+    /// camera takes the view over) the view is not settled, however
+    /// well the distances agree at the minimum.
     distance_target_pending: bool,
+    /// Leaving mouselook into a scripted follow camera resets the
+    /// follow simulation at the mouselook eye; until its first update
+    /// the displayed eye is still travelling to the scripted pose.
+    follow_target_pending: bool,
     lag: Vec3,
     time_in_air: f32,
     collide_plane: Vec4,
@@ -601,6 +606,7 @@ impl Default for Camera {
             target_distance: distance,
             current_distance: distance,
             distance_target_pending: false,
+            follow_target_pending: false,
             lag: Vec3::ZERO,
             time_in_air: 0.0,
             collide_plane: Vec4::ZERO,
@@ -772,15 +778,18 @@ impl Camera {
     /// as unsettled), no pan, and no other camera (flycam, free camera, a
     /// track, an imposed fixed view) holding the view. Third
     /// person adds: no orbit or pitch, the settings' zoom framing and
-    /// the boom distance reached (it eases out of mouselook from
-    /// `MIN_CAMERA_DISTANCE` with no animation running, and until the
-    /// first third-person frame computes the real target distance both
-    /// distances sit at that minimum and would read settled). The
-    /// position smoothing's lag does not count: while the avatar turns
-    /// or moves the smoothed eye trails its goal by more than the
-    /// tolerance for as long as it turns, and that lag is tracking, not
-    /// a view offset a reset removes — gating on it would keep Escape
-    /// from cancelling a pilot whose whole job is turning the avatar.
+    /// the boom target from leaving mouselook reached (it eases out of
+    /// mouselook from `MIN_CAMERA_DISTANCE` with no animation running,
+    /// and until it is reached both distances sit at that minimum and
+    /// would read settled). Boom-distance lag behind a moving wall
+    /// clamp or a zoom ease does not count, and neither does the
+    /// position smoothing's lag: while the avatar turns or moves the
+    /// smoothed eye trails its goal by more than the tolerance for as
+    /// long as it turns, and both lags are tracking, not a view offset
+    /// a reset removes — gating on them would keep Escape from
+    /// cancelling a pilot whose whole job is turning the avatar.
+    /// Scripted follow likewise waits for its first update after
+    /// leaving mouselook (`follow_target_pending`).
     /// Scripted follow adds only that a scripted camera is available: the
     /// displayed eye is derived from the scripted one every frame through
     /// the same constraints (`calc_camera_target`'s draw-distance clamp
@@ -794,18 +803,21 @@ impl Camera {
     /// resetting. Escape uses this to choose between recentring the
     /// camera and cancelling a follow (`App::escape_reset_camera_view`).
     pub fn on_avatar(&self) -> bool {
-        self.anim.is_none()
-            && self.settled_except_animation()
-            && (self.mode != CameraMode::ThirdPerson || (self.current_distance - self.target_distance).abs() <= ON_AVATAR_TOLERANCE)
+        self.anim.is_none() && self.settled_except_animation()
+    }
+
+    /// A camera animation (a reset glide, a preset change) is running.
+    pub(crate) fn animation_running(&self) -> bool {
+        self.anim.is_some()
     }
 
     /// The pose configuration a reset leaves, without its running
     /// animation and without the boom distance and position smoothing
-    /// having caught up: a reset glide already running toward this pose
-    /// (or the boom still easing out of mouselook) is left to finish by
-    /// Escape instead of being restarted, which would prolong the very
-    /// state that blocks cancellation; once it lands and the boom has
-    /// reached its distance, `on_avatar` cancels the pilot.
+    /// having caught up (the pending boom/follow targets from leaving
+    /// mouselook still count): a reset glide already running toward
+    /// this pose is left to finish by Escape instead of being
+    /// restarted, which would prolong the very state that blocks
+    /// cancellation; once it lands, `on_avatar` cancels the pilot.
     pub(crate) fn settled_except_animation(&self) -> bool {
         let common = self.focus_on_avatar
             && self.roll == 0.0
@@ -825,7 +837,7 @@ impl Camera {
             CameraMode::ThirdPerson => {
                 !self.distance_target_pending && self.orbit_yaw == 0.0 && self.pitch == 0.0 && self.zoom_fraction == 1.0
             }
-            CameraMode::Follow => self.follow_available,
+            CameraMode::Follow => self.follow_available && !self.follow_target_pending,
             CameraMode::Mouselook => false,
         }
     }
@@ -1059,6 +1071,7 @@ impl Camera {
             return;
         }
         let animate = !self.mouselook();
+        self.follow_target_pending = self.mode == CameraMode::Mouselook;
         self.last_mode = self.mode;
         self.mode = CameraMode::Follow;
         self.fov_zoom = 0.0;
@@ -2813,6 +2826,7 @@ impl Camera {
                 }
                 self.follow
                     .update(params, self.avatar.follow_root, self.follow_rotation(&world.agent), dt);
+                self.follow_target_pending = false;
             } else {
                 self.change_to_third_person(&mut world.agent, s, true);
             }
@@ -3155,13 +3169,17 @@ impl Camera {
             }
         }
         self.target_distance = distance.max(MIN_CAMERA_DISTANCE);
-        self.distance_target_pending = false;
         self.boom_direction = Some(dir).filter(|d| *d != Vec3::ZERO);
         if self.vr_mode == Some(VrView::Avatar) && self.vr_native_pose.is_none() && !self.initialized {
             self.current_distance = self.target_distance;
         }
         if self.target_distance != self.current_distance {
             self.current_distance += (self.target_distance - self.current_distance) * interpolant(CAMERA_ZOOM_HALF_LIFE, dt);
+        }
+        // Leaving mouselook stays unsettled until the boom has reached
+        // the target it is easing out to (a sit camera clears it instead).
+        if (self.current_distance - self.target_distance).abs() <= ON_AVATAR_TOLERANCE {
+            self.distance_target_pending = false;
         }
         let camera = base + dir * self.current_distance;
         // lag behind the avatar while in the air (DynamicCameraStrength)
@@ -6032,6 +6050,28 @@ mod tests {
             "the displayed eye is displaced from the raw scripted one"
         );
         assert!(cam.on_avatar(), "settled at the constrained scripted pose");
+    }
+
+    #[test]
+    fn leaving_mouselook_into_follow_waits_for_the_first_follow_frame() {
+        let s = CameraSettings::default();
+        let mut w = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut cam = Camera::default();
+        settle(&mut cam, &mut w, &s);
+        cam.toggle_mouselook(&mut w.agent, &s);
+        settle(&mut cam, &mut w, &s);
+        assert!(cam.mouselook(), "in mouselook");
+        script(&mut w, Uuid::from_u128(123), vec![(12, 1.0), (7, 6.0)]);
+        settle(&mut cam, &mut w, &s);
+        // Leaving mouselook resets the follow simulation at the
+        // mouselook eye, with no animation running: until its first
+        // update has run, the displayed eye is still travelling to the
+        // scripted pose and the view is not settled.
+        cam.toggle_mouselook(&mut w.agent, &s);
+        assert_eq!(cam.mode, CameraMode::Follow, "the reset goes to the scripted camera");
+        assert!(!cam.on_avatar(), "the follow eye has not run yet");
+        settle(&mut cam, &mut w, &s);
+        assert!(cam.on_avatar(), "the follow update settled the pending target");
     }
 
     #[test]

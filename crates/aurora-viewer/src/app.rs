@@ -6230,14 +6230,15 @@ impl App {
     /// `stop_autopilot(true)`; the direct resets above still do, and the
     /// Escape key cancels it here independently of the pilot staging.
     ///
-    /// Pressed again while the recentring glide is still running — or
-    /// while the boom is still easing out of mouselook towards it —
-    /// Escape leaves the transition to finish rather than restarting
-    /// it: the pose is already the reset pose in every other respect
-    /// (`settled_except_animation`), and once it lands and the boom has
-    /// reached its distance the next Escape cancels the pilot.
-    /// Restarting it on every press would prolong exactly the state
-    /// that blocks cancellation.
+    /// Pressed again while the recentring glide is still running,
+    /// Escape leaves it to finish rather than restarting it: the pose
+    /// is already the reset pose in every other respect
+    /// (`settled_except_animation` with an animation running), and
+    /// once it lands the next Escape cancels the pilot. Restarting
+    /// it on every press would prolong exactly the state that blocks
+    /// cancellation. (While the boom is still easing out of mouselook
+    /// the pending target keeps the view unsettled, so Escape
+    /// recentres into the glide first.)
     fn escape_reset_camera_view(&mut self) {
         if self.vr_mode.is_none() {
             self.world.cancel_friend_join();
@@ -6248,11 +6249,14 @@ impl App {
                 }
                 if self.autopilot.as_ref().is_some_and(|ap| ap.on_arrival.is_some()) {
                     self.stop_autopilot(true);
-                } else if self.camera.settled_except_animation() {
+                } else if self.camera.animation_running() && self.camera.settled_except_animation() {
                     // A reset glide is still running toward the avatar:
                     // leave it to finish (the next Escape, once landed,
                     // cancels) instead of restarting it, which repeated
-                    // presses would prolong indefinitely.
+                    // presses would prolong indefinitely. Without an
+                    // animation running, a settled pose cancels above,
+                    // so a boom lagging a moving wall clamp cannot
+                    // defer the cancellation press after press.
                     return;
                 }
             }
