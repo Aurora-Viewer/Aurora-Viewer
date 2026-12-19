@@ -844,7 +844,7 @@ impl Camera {
     pub fn toggle_mouselook(&mut self, agent: &mut AgentState, s: &CameraSettings) {
         if self.mouselook() {
             self.change_to_default(agent, s);
-        } else if s.enable_mouselook {
+        } else if s.enable_mouselook && !self.rlva.no_mouselook {
             self.enter_mouselook(agent, s, true, s.over_the_shoulder);
         }
     }
