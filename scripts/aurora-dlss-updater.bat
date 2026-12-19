@@ -73,8 +73,8 @@ $viewerDir = Join-Path $dest 'viewer'
 $previousName = 'viewer-previous'
 $previousDir = Join-Path $dest $previousName
 # The two sides of an install while it swaps them (Complete-Swap).
-$newDir = Join-Path $dest 'viewer-new'
-$oldDir = Join-Path $dest 'viewer-old'
+$newDir = Join-Path $dest 'viewer-update-new'
+$oldDir = Join-Path $dest 'viewer-update-old'
 $shortcutName = 'Aurora Viewer (DLSS).lnk'
 $shortcutPath = Join-Path $dest $shortcutName
 # The shortcut's name before Stable and Dev, replaced at the next install.
@@ -1073,7 +1073,7 @@ function Assert-OwnFolders {
         throw "$dir is there already, and this .bat does not know it as its own. If it is left from a run of this .bat that was cut short, delete it yourself. Otherwise put the .bat in a new folder (for example an ""Aurora DLSS"" folder on the Desktop), then run it from there."
     }
 }
-# The version before, set aside as viewer-old, becomes the backup.
+# The version before, set aside as viewer-update-old, becomes the backup.
 function Save-Backup {
     if (Test-Path -LiteralPath $previousDir) {
         Invoke-Retry 'Deleting the old backup' { Remove-Item -LiteralPath $previousDir -Recurse -Force -ErrorAction Stop }
@@ -1083,6 +1083,8 @@ function Save-Backup {
 # An install cut short between two names is undone or finished.
 function Complete-Swap {
     if (-not (Test-Path -LiteralPath $oldDir)) { return }
+    # (an empty folder is no version before: the backup stays)
+    if (-not (Get-ChildItem -LiteralPath $oldDir -Force)) { Remove-Item -LiteralPath $oldDir -Force -ErrorAction Stop; return }
     if (Test-Path -LiteralPath $viewerDir) { Save-Backup; return }
     Invoke-Retry 'Putting the installed version back' { Rename-Item -LiteralPath $oldDir -NewName 'viewer' -ErrorAction Stop }
 }
@@ -1132,7 +1134,6 @@ function Invoke-Update {
     } catch {
         throw 'Another update is already running on this PC: wait for it to finish, then run this again.'
     }
-    Complete-Swap
     $readme = Join-Path $buildRoot 'README.txt'
     if (-not (Test-Path -LiteralPath $readme)) {
         [IO.File]::WriteAllText($readme, ($readmeText -replace "`r?`n", "`r`n"), [Text.UTF8Encoding]::new($false))
@@ -1158,6 +1159,7 @@ function Invoke-Update {
         $ctx.CanLaunch = $true
         return
     }
+    if (-not $Check) { Complete-Swap }
 
     # Stable or Dev: asked unless given (-Stable, -Dev); -Check looks at the
     # version installed.
@@ -1221,8 +1223,10 @@ function Invoke-Update {
         $sha = $release.Sha
         $ref = $release.Tag
     }
-    # (a download cut short, or half deleted, starts again)
-    $haveSources = (Test-Path -LiteralPath (Join-Path $srcDir '.git')) -and
+    # (a download cut short, or half deleted, starts again, and a link to a
+    # copy of yours is not touched)
+    $haveSources = -not (Get-Item -LiteralPath $srcDir -Force -ErrorAction SilentlyContinue).LinkType -and
+        (Test-Path -LiteralPath (Join-Path $srcDir '.git')) -and
         ("$(git -C $srcDir config --get remote.origin.url 2>$null)" -eq $repoUrl)
     $subject = ''
     $date = ''
@@ -1281,7 +1285,7 @@ function Invoke-Update {
     # tagged has not the release's version. From there on, the other channel.
     if ($upToDate -and $ctx.Channel -ne (Get-InstalledChannel)) {
         if ($ctx.Channel -eq 'stable' -and $installedVersion -ne $ref.Substring(1)) { $upToDate = $false }
-        elseif (-not $Check) {
+        elseif (-not $Check -and -not $Force) {
             @($notes | Where-Object { $_ -notmatch '^channel: ' }) + "channel: $($ctx.Channel)" |
                 Set-Content -LiteralPath $notesPath -Encoding UTF8
         }
@@ -1478,7 +1482,7 @@ function Invoke-Update {
     }
     catch { throw "The new viewer could not be copied ($($_.Exception.Message)): the installed viewer was not touched." }
     if (Test-Path -LiteralPath $viewerDir) {
-        Invoke-Retry 'Setting the installed version aside' { Rename-Item -LiteralPath $viewerDir -NewName 'viewer-old' -ErrorAction Stop }
+        Invoke-Retry 'Setting the installed version aside' { Rename-Item -LiteralPath $viewerDir -NewName 'viewer-update-old' -ErrorAction Stop }
     }
     try {
         Invoke-Retry 'Putting the new version in place' { Rename-Item -LiteralPath $newDir -NewName 'viewer' -ErrorAction Stop }
@@ -1492,7 +1496,7 @@ function Invoke-Update {
         try { Save-Backup } catch {
             $hadViewer = $false
             Show-Row 'warn' 'Backup' "$previousName\ could not be replaced" 'warn'
-            Show-Note "$($_.Exception.Message) Delete $previousName\ yourself. The version before is in viewer-old\."
+            Show-Note "$($_.Exception.Message) Delete $previousName\ yourself. The version before is in viewer-update-old\."
         }
     }
     if ($hadViewer) { Show-Row 'ok' 'Backup' "$previousName\ $($G.mid) the version before" }
