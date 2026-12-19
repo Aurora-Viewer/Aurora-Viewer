@@ -69,7 +69,7 @@ repository, no command to type. Save it in a folder of its own (for example
   the question.
 - **The tools:** it installs what the PC lacks (Git, the Visual Studio C++
   tools, Rust, CMake) through winget, once you say yes.
-- **The build:** 45 min to 1 h 30 the first time, usually 10 to 30 min for
+- **The build:** 20 min to 1 h the first time, usually 10 to 20 min for
   an update;
   15 to 25 GB of disk, in a `build` folder next to the .bat (safe to delete,
   or run it with `-Clean`).
