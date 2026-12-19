@@ -156,3 +156,152 @@ fn the_demo_coalesces_a_take_of_several_objects_into_one_item() {
         assert_eq!(one[0].flags & OBJECT_HAS_MULTIPLE_ITEMS, 0);
     }
 }
+
+fn take_fixture() -> (World, BuildTool, [ObjKey; 2]) {
+    let mut world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    for event in crate::demo::events()
+        .into_iter()
+        .chain(crate::demo::object_menu::events(Vec3::ZERO, Vec3::X))
+    {
+        world.apply(event);
+    }
+    let region = world.main_region.unwrap();
+    let keys = [crate::demo::object_menu::BELL, crate::demo::object_menu::CRATE].map(|local_id| ObjKey { region, local_id });
+    let tool = BuildTool {
+        selection: keys.to_vec(),
+        ..Default::default()
+    };
+    (world, tool, keys)
+}
+
+fn derez_commands(tool: &BuildTool) -> Vec<(Vec<u32>, u8, Uuid)> {
+    tool.out
+        .iter()
+        .filter_map(|cmd| match cmd {
+            NetCommand::Build(BuildCmd::DeRez {
+                local_ids,
+                destination,
+                destination_id,
+                ..
+            }) => Some((local_ids.clone(), *destination, *destination_id)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn locked_or_non_owned_take_waits_and_copy_does_not() {
+    use crate::ui::context::flags::*;
+    for separate in [false, true] {
+        for (locked, other) in [(false, false), (true, false), (false, true), (true, true)] {
+            let (mut world, mut tool, keys) = take_fixture();
+            let i = world.objects.index_of(&keys[0]).unwrap();
+            let o = world.objects.get_mut(i).unwrap();
+            if locked {
+                o.update_flags &= !OBJECT_MOVE;
+            }
+            if other {
+                o.update_flags &= !OBJECT_YOU_OWNER;
+                o.owner_id = crate::demo::DEMO_NOVA;
+            }
+            let pending = tool.request_take(&mut world, false, separate);
+            assert_eq!(pending.is_some(), locked || other);
+            if let Some(pending) = pending {
+                assert!(derez_commands(&tool).is_empty());
+                assert!(pending.warning.covers(o_flags(&world, keys[0])));
+                // Cancel drops the saved request, without sending anything.
+                drop(pending);
+                assert!(derez_commands(&tool).is_empty());
+                assert!(keys.iter().all(|key| world.objects.index_of(key).is_some()));
+            } else {
+                assert_eq!(derez_commands(&tool).len(), if separate { 2 } else { 1 });
+            }
+            tool.selection = keys.to_vec();
+            tool.out.clear();
+            assert!(tool.request_take(&mut world, true, separate).is_none());
+            let commands = derez_commands(&tool);
+            assert_eq!(commands.len(), if separate { 2 } else { 1 });
+            assert!(commands.iter().all(|(_, d, _)| *d == derez::ACQUIRE_TO_AGENT_INVENTORY));
+        }
+    }
+}
+
+fn o_flags(world: &World, key: ObjKey) -> u32 {
+    world.objects.get(world.objects.index_of(&key).unwrap()).unwrap().update_flags
+}
+
+#[test]
+fn confirmed_take_keeps_original_roots_destination_and_combined_or_separate_mode() {
+    use crate::ui::context::flags::*;
+    for separate in [false, true] {
+        for (locked, other) in [(true, false), (false, true), (true, true)] {
+            let (mut world, mut tool, keys) = take_fixture();
+            let i = world.objects.index_of(&keys[0]).unwrap();
+            let o = world.objects.get_mut(i).unwrap();
+            if locked {
+                o.update_flags &= !(OBJECT_MOVE | OBJECT_COPY);
+            }
+            if other {
+                o.update_flags &= !OBJECT_YOU_OWNER;
+                o.owner_id = crate::demo::DEMO_NOVA;
+            }
+            world.inventory = inventory();
+            let destination = Uuid::from_u128(2);
+            for key in keys {
+                let id = world.objects.get(world.objects.index_of(&key).unwrap()).unwrap().full_id;
+                tool.props.insert(
+                    id,
+                    ObjectProps {
+                        folder_id: destination,
+                        ..Default::default()
+                    },
+                );
+            }
+            let pending = tool.request_take(&mut world, false, separate).expect("warning required");
+            assert_eq!(pending.destination, destination);
+            assert!(derez_commands(&tool).is_empty());
+            // Closing a menu discards its temporary selection. An unrelated
+            // selection must not replace the confirmed roots.
+            let unrelated = ObjKey {
+                region: keys[0].region,
+                local_id: crate::demo::object_menu::SPARKLES,
+            };
+            tool.selection = vec![unrelated];
+            tool.confirm_take(&mut world, pending);
+            let commands = derez_commands(&tool);
+            assert_eq!(commands.len(), if separate { 2 } else { 1 });
+            assert!(
+                commands
+                    .iter()
+                    .all(|(_, d, folder)| *d == derez::TAKE_INTO_AGENT_INVENTORY && *folder == destination)
+            );
+            assert_eq!(
+                commands.iter().flat_map(|(ids, _, _)| ids.iter().copied()).collect::<Vec<_>>(),
+                keys.map(|key| key.local_id)
+            );
+            assert_eq!(tool.selection, vec![unrelated]);
+        }
+    }
+}
+
+#[test]
+fn a_stale_or_newly_restricted_take_confirmation_sends_nothing() {
+    use crate::ui::context::flags::*;
+    for changed in 0..5 {
+        let (mut world, mut tool, keys) = take_fixture();
+        let i = world.objects.index_of(&keys[0]).unwrap();
+        world.objects.get_mut(i).unwrap().update_flags &= !OBJECT_MOVE;
+        let mut pending = tool.request_take(&mut world, false, true).expect("locked root asks");
+        match changed {
+            0 => world.objects.remove(&keys[0]),
+            1 => pending.roots[0].1 = Uuid::nil(),
+            2 => world.main_region = None,
+            3 => world.objects.get_mut(i).unwrap().update_flags &= !(OBJECT_YOU_OWNER | OBJECT_TRANSFER),
+            // Still takeable, but the original warning did not cover a
+            // transfer from another owner.
+            _ => world.objects.get_mut(i).unwrap().update_flags &= !OBJECT_YOU_OWNER,
+        }
+        tool.confirm_take(&mut world, pending);
+        assert!(derez_commands(&tool).is_empty(), "changed={changed}");
+    }
+}
