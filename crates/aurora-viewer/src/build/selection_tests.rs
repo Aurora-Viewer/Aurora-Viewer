@@ -2077,6 +2077,8 @@ fn group_owned_objects_leave_only_the_rectangle_and_the_menu_round_trips() {
     let old: BuildSettings = serde_json::from_str("{}").unwrap();
     assert!(!old.select_locked_only && !old.select_copyable_only && old.select_group_owned);
     assert!(old.occlude_selection && !old.show_light_radius);
+    // SelectInvisibleObjects: on by default in the three reference viewers (#6696)
+    assert!(old.select_invisible && BuildSettings::default().select_invisible);
 }
 
 #[test]

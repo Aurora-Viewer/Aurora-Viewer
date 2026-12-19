@@ -11123,6 +11123,7 @@ build-selection-wireframe-unavailable = このグラフィックスデバイス�
 build-options-menu = オプション
 build-options-locked-only = ロックされたオブジェクトだけを選択する
 build-options-copyable-only = コピー可能なオブジェクトだけを選択する
+build-options-invisible = 非表示のオブジェクトを選択する
 build-options-group-owned = グループ所有のオブジェクトを含める
 build-options-hidden-selection = 隠れた選択部分を表示
 build-options-light-radius = 選択したライトの半径を表示

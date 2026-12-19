@@ -11258,6 +11258,7 @@ build-selection-wireframe-unavailable = This graphics device supports selection 
 build-options-menu = Options
 build-options-locked-only = Select only locked objects
 build-options-copyable-only = Select only copyable objects
+build-options-invisible = Select invisible objects
 build-options-group-owned = Include group-owned objects
 build-options-hidden-selection = Show hidden selection
 build-options-light-radius = Show light radius for selection

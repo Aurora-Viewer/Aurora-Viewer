@@ -11263,6 +11263,7 @@ build-selection-wireframe-unavailable = Cette carte graphique prend uniquement e
 build-options-menu = Options
 build-options-locked-only = Sélectionner les objets verrouillés uniquement
 build-options-copyable-only = Sélectionner les objets copiables uniquement
+build-options-invisible = Sélectionner les objets invisibles
 build-options-group-owned = Inclure les objets cédés à un groupe
 build-options-hidden-selection = Afficher la sélection cachée
 build-options-light-radius = Afficher la portée des lumières sélectionnées

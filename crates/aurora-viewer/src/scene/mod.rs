@@ -1402,6 +1402,9 @@ pub struct Scene {
     complexity_rules: u64,
     /// Debug "Show transparency": Some(rigged faces too).
     debug_alpha: Option<bool>,
+    /// The build tools' selection clicks take every face, invisible ones
+    /// and texture holes included (`picking.rs`, `set_pick_transparent`).
+    pick_transparent: bool,
     beacon_highlights: HashSet<usize>,
     pub beacon_markers: Vec<(Vec3, crate::world::beacons::Kind)>,
     /// The lights' boxes while Beacons > Bounding boxes for lights is on.
@@ -2522,6 +2525,7 @@ impl Scene {
             face_pattern: Default::default(),
             selection_changed: None,
             debug_alpha: None,
+            pick_transparent: false,
             beacon_highlights: Default::default(),
             beacon_markers: Vec::new(),
             light_boxes: Vec::new(),

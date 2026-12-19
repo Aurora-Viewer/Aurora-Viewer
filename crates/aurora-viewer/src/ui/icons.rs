@@ -382,6 +382,7 @@ const FILLED: &[(&str, &[u8])] = svg_list!(
     "gauge",
     "ghost",
     "ghost-2",
+    "ghost-3",
     "gift",
     "globe",
     "grid-pattern",

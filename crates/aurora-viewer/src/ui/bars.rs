@@ -2311,6 +2311,8 @@ fn build_options_menu(ui: &mut egui::Ui, p: &Palette, action: &mut BarAction, op
         aurora_i18n::tr!("build-options-copyable-only"),
         &mut o.copyable_only,
     );
+    // (menu_viewer.xml: Select Invisible Objects, then Select Reflection Probes)
+    menu::command(ui, p, "build-options-invisible").toggle("ghost-3-filled", aurora_i18n::tr!("build-options-invisible"), &mut o.invisible);
     menu::command(ui, p, "build-compact-probes").toggle("sphere", aurora_i18n::tr!("build-compact-probes"), &mut o.probes);
     menu::command(ui, p, "build-compact-surrounding").toggle("focus-2", aurora_i18n::tr!("build-compact-surrounding"), &mut o.surrounding);
     menu::command(ui, p, "build-options-group-owned").toggle(

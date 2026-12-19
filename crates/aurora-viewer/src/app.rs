@@ -10170,7 +10170,7 @@ impl App {
             let ray = surface_ray.unwrap_or(ray);
             match (self.build.tool, self.build.edit_mode, target) {
                 (crate::build::Tool::Edit, crate::build::EditMode::Face, Some(i)) => self.scene.edit_touch_surface(&self.world, i, ray),
-                (crate::build::Tool::Edit | crate::build::Tool::Grab, _, Some(i)) => self.scene.left_touch_surface(&self.world, i, ray),
+                (crate::build::Tool::Edit | crate::build::Tool::Grab, _, Some(i)) => self.scene.build_touch_surface(&self.world, i, ray),
                 _ => None,
             }
         };
@@ -13739,6 +13739,11 @@ impl App {
                 _ => None,
             };
             self.scene.set_debug_alpha(&mut self.world, debug_alpha);
+            // LLToolGrab::handleMouseDown always picks transparent ("scripters
+            // rely on this"), whatever Select invisible objects says
+            let select_invisible = self.settings.build.select_invisible && !(self.demo && world_click_demo::build_select_invisible_off());
+            self.scene
+                .set_pick_transparent(self.build.open && (select_invisible || self.build.tool == crate::build::Tool::Grab));
             self.scene.set_pass_view(&mut self.world, self.settings.debug.pass_view);
             // finished jobs only leave cheap work to the main thread (their
             // data is staged for the GPU by the jobs): a short budget is

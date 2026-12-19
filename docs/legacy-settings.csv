@@ -1976,7 +1976,7 @@ SearchFromAddressBar,Boolean,unreviewed,,,Can enter search queries into navigati
 SearchURL,String,unreviewed,,named in Aurora: aurora-viewer/src/world/search.rs:928,"URL for Search website, displayed in the Find floater"
 SearchURLDebug,String,unreviewed,,,Debug URL for Search website. Overrides any other search URL if DebugSearch is true. Displayed in the Find floater
 SearchURLOpenSim,String,unreviewed,,named in Aurora: aurora-viewer/src/grids.rs:345,Fallback URL for Search website if the loginservice doesn't provide a search URL. Displayed in the Find floater
-SelectInvisibleObjects,Boolean,unreviewed,,,Select invisible objects
+SelectInvisibleObjects,Boolean,unreviewed,,field `select_invisible`,Select invisible objects
 SelectMovableOnly,Boolean,unreviewed,,field `select_movable_only`,Select only objects you can move
 SelectOwnedOnly,Boolean,unreviewed,,field `select_owned_only`,Select only objects you own
 SelectReflectionProbes,Boolean,unreviewed,,field `select_probes`,Select reflection probes

@@ -23,6 +23,12 @@ fn mode() -> Option<&'static str> {
     MODE.get_or_init(|| std::env::var("AURORA_DEMO_WORLD_CLICKS").ok()).as_deref()
 }
 
+/// `build-zero-off`: the build click of `build-zero` with Select invisible
+/// objects off for this launch only, without touching the saved setting.
+pub(super) fn build_select_invisible_off() -> bool {
+    mode() == Some("build-zero-off")
+}
+
 impl App {
     pub(super) fn world_click_demo_steps(&mut self) {
         let Some(spec) = mode().filter(|_| self.demo) else { return };
@@ -68,6 +74,10 @@ impl App {
                 self.world_click_seat(mode);
             }
             self.world_click_fixture(mode);
+            if mode.starts_with("build-") {
+                // #6696: the press of frame 700 is a build selection click
+                self.build.open_build(crate::build::Tool::Edit);
+            }
             if moving
                 && let Some(o) = self
                     .world
@@ -250,6 +260,12 @@ impl App {
                 .and_then(|p| self.scene.pick_at(&self.world, p, Instant::now()))
                 .and_then(|idx| self.world.objects.get(idx))
                 .map(|o| o.key.local_id);
+            if mode.starts_with("build-") {
+                log::info!(
+                    "demo world click build: mode={mode}, selected={:?}",
+                    self.build.selection.iter().map(|k| k.local_id).collect::<Vec<_>>()
+                );
+            }
             log::info!(
                 "demo world click result: mode={mode}, focus={focus:?}, target={target:?}, held={}, steer={}, keep_orbit={}",
                 self.interactions.held.is_some(),
