@@ -107,6 +107,9 @@ impl Default for LodOptions {
 /// triangle stays as an empty face, so material slots keep their index).
 #[derive(Debug, Clone, Default)]
 pub struct LodLevel {
+    /// Source vertex of each output vertex, per face. Empty when simplification
+    /// was not possible and the input was returned unchanged.
+    pub source_vertices: Vec<Vec<u32>>,
     pub faces: Vec<MeshFace>,
     pub triangles: usize,
     /// Largest error of the collapses that led here, as a fraction of the
@@ -126,6 +129,7 @@ pub fn simplify(faces: &[MeshFace], targets: &[LodTarget], options: &LodOptions)
     let Some(mut work) = Work::build(faces, options) else {
         let level = LodLevel {
             faces: faces.to_vec(),
+            source_vertices: Vec::new(),
             triangles: faces.iter().map(|f| f.indices.len() / 3).sum(),
             error: 0.0,
         };
@@ -2058,6 +2062,7 @@ impl<'a> Work<'a> {
     fn snapshot(&self) -> LodLevel {
         let mut level = LodLevel {
             faces: Vec::with_capacity(self.faces.len()),
+            source_vertices: Vec::with_capacity(self.faces.len()),
             triangles: self.triangles(),
             error: self.max_err.sqrt(),
         };
@@ -2100,6 +2105,7 @@ impl<'a> Work<'a> {
                 face.weights = order.iter().map(|&i| source.weights[i as usize]).collect();
             }
             level.faces.push(face);
+            level.source_vertices.push(order);
         }
         level
     }
@@ -2558,11 +2564,32 @@ mod tests {
         let level = &simplify(&source, &[count_only(triangles(&source) / 6)], &LodOptions::default())[0];
         assert_well_formed(level, &source);
         let face = &level.faces[0];
+        assert_eq!(level.source_vertices.len(), 1);
+        assert_eq!(level.source_vertices[0].len(), face.positions.len());
         assert_eq!(face.joints.len(), face.positions.len());
         assert_eq!(face.weights.len(), face.positions.len());
-        for i in 0..face.positions.len() {
+        for (i, &number) in level.source_vertices[0].iter().enumerate() {
             assert!(known.contains(&vertex(face, i)), "vertex {i} is not one of the source");
+            assert_eq!(vertex(face, i), vertex(&source[0], number as usize));
         }
+    }
+
+    #[test]
+    fn source_numbers_are_local_to_each_material_even_across_an_empty_face() {
+        let faces = [plane(8), MeshFace::default(), sphere([3.0, 0.0, 0.0], 1.0, 24, 12)];
+        let levels = simplify(&faces, &[count_only(300), count_only(100)], &LodOptions::default());
+        for level in levels {
+            assert_eq!(level.source_vertices.len(), faces.len());
+            assert!(level.source_vertices[1].is_empty());
+            for ((face, order), source) in level.faces.iter().zip(&level.source_vertices).zip(&faces) {
+                assert_eq!(order.len(), face.positions.len());
+                for (i, &number) in order.iter().enumerate() {
+                    assert_eq!(bits(face.positions[i]), bits(source.positions[number as usize]));
+                }
+            }
+        }
+        let empty = simplify(&[MeshFace::default()], &[count_only(1)], &LodOptions::default());
+        assert!(empty[0].source_vertices.is_empty());
     }
 
     #[test]

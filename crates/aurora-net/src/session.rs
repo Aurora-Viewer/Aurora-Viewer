@@ -1,10 +1,11 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//   [Firestorm] newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
-//   newview/llagent.cpp, newview/llagent.h, newview/llagentlanguage.cpp,
+//   [Firestorm] newview/llagent.cpp, newview/llagent.h,
+//   newview/llagentlanguage.cpp,
 //   newview/llagentlanguage.h, newview/llappearancemgr.cpp,
 //   newview/llappearancemgr.h, newview/llappviewer.cpp, newview/llappviewer.h,
 //   llmessage/llassetstorage.cpp, llmessage/llassetstorage.h,
@@ -55,12 +56,20 @@
 //   llmessage/net.cpp
 //     Copyright (C) 2002-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (SL:KB, outfit version sync before a
+//     rebake), Ansariel Hiller (that sync as a coroutine; legacy baking
+//     and region sizes on OpenSim), Cinder Roxley (FS:CR, variable region
+//     sizes, after nhede Core and Revolution Smythe of the Angstrom Viewer)
+//     and PanteraPolnocy (FS:PP, only the agent's region)
 //   [Second Life viewer] llmessage/llmessagetemplate.cpp,
 //   llmessage/lltemplatemessagereader.cpp, llmessage/message.cpp,
 //   newview/llagent.cpp, newview/llagentlanguage.cpp, newview/llstartup.cpp,
 //   newview/llstatusbar.cpp, newview/llviewercamera.cpp,
 //   newview/llviewermessage.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llappviewer.cpp
+//     Copyright (C) 2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   [Second Life viewer] newview/llviewerregion.cpp
 //     Copyright (C) 2010-2013, Linden Research, Inc.
@@ -71,9 +80,11 @@
 //   [Second Life viewer] newview/llviewerinventory.cpp
 //     Copyright (C) 2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
+//   [Firestorm] newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
 //     Copyright (C) 2013 Liru Færs
 //     originally LGPL 2.1 or later
+//     with changes by Beq Janus (grid status feed) and Christopher Colosi
+//     (COLOSI, OpenSim currency)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -357,6 +368,8 @@ pub(crate) struct Shared {
     pub viewer_stats_posts: Arc<crate::viewer_stats::PostsInFlight>,
     /// The avatars the viewer sees (`NetClient::set_seen_avatars`).
     pub seen_avatars: Arc<Mutex<Vec<crate::render_info::SeenAvatar>>>,
+    /// The cancel of the login in progress (`NetClient::cancel_login`).
+    pub login_cancel: Arc<crate::login_cancel::LoginCancel>,
 }
 
 /// How long one appearance request may hold the queue.
@@ -645,7 +658,7 @@ fn ip_from_llsd(v: &Llsd) -> Option<Ipv4Addr> {
 }
 
 /// Run one complete session (login .. logout/disconnect).
-pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mpsc::UnboundedReceiver<NetCommand>) {
+pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, attempt: u64, cmd_rx: &mut mpsc::UnboundedReceiver<NetCommand>) {
     emit(
         sh,
         NetEvent::LoginProgress {
@@ -655,14 +668,26 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
     );
     // The proxy first (LLStartUp::startLLProxy, before the login): a proxy
     // that cannot be used stops here, before any request leaves.
-    let mut association = match proxy::start(sh).await {
+    // Both waits stop on a cancel by hand (#5035): nothing has been sent to
+    // the grid's simulators yet, and dropping the request ends it.
+    let Some(proxy) = sh.login_cancel.until(attempt, proxy::start(sh)).await else {
+        log::info!("login cancelled while starting the proxy");
+        emit(sh, NetEvent::LoginCanceled);
+        return;
+    };
+    let mut association = match proxy {
         Ok(association) => association,
         Err(error) => {
             emit(sh, login_failed(error));
             return;
         }
     };
-    let login = match login::login(&sh.login_http, &req).await {
+    let Some(answer) = sh.login_cancel.until(attempt, login::login(&sh.login_http, &req)).await else {
+        log::info!("login cancelled while waiting for the login server");
+        emit(sh, NetEvent::LoginCanceled);
+        return;
+    };
+    let login = match answer {
         Ok(l) => Arc::new(l),
         Err(e) => {
             let (mfa, tos) = (matches!(e, LoginError::MfaRequired(_)), matches!(e, LoginError::TosRequired(_)));
@@ -899,15 +924,7 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
     }
     s.object_cache.save();
     sh.stats.connectivity.observe(Instant::now(), None);
-    // Close every circuit politely.
-    for (addr, sim) in s.sims.iter_mut() {
-        let m = CloseCircuit::default();
-        let _ = sim.circuit.send(&s.sock, &s.sh.stats, &m, false);
-        log::debug!("closed circuit {addr}");
-    }
-    sh.stats.sim_count.store(0, Ordering::Relaxed);
-    *sh.stats.simulator_motion.lock() = Default::default();
-    sh.stats.simulators.lock().clear();
+    s.end(Instant::now());
     // The next session reads the files this one leaves.
     s.object_cache.flush().await;
 }
@@ -993,6 +1010,28 @@ impl Session<'_> {
         if let Some(a) = self.main {
             self.send(a, msg, reliable);
         }
+    }
+
+    /// Once the session's loop is over (logout, lost connection, login
+    /// abandoned, arrival timed out): the circuits end here. The Second Life
+    /// viewer never sends CloseCircuit (it only handles one, close_circuit
+    /// in llmessage/message.cpp): its quit relies on LogoutRequest and
+    /// LogoutReply (LLAppViewer::sendLogoutRequest, process_logout_reply's
+    /// forceQuit), and LLMessageSystem::disableCircuit forgets a circuit
+    /// locally. Aurora sent one on every circuit, which made a simulator
+    /// drop the agent or its child presence at once where it would have
+    /// timed them out (#5950). What it still sends is the last ack pass of
+    /// the frame that ended the session ([`Circuit::flush_collected_acks`]):
+    /// the acks that waited past the collection time at `now`, as
+    /// PacketAck.
+    fn end(&mut self, now: Instant) {
+        for (addr, sim) in &mut self.sims {
+            let acked = sim.circuit.flush_collected_acks(now, &self.sock, &self.sh.stats);
+            log::debug!("circuit {addr} ended{}", if acked { " (its last acks sent)" } else { "" });
+        }
+        self.sh.stats.sim_count.store(0, Ordering::Relaxed);
+        *self.sh.stats.simulator_motion.lock() = Default::default();
+        self.sh.stats.simulators.lock().clear();
     }
 
     /// LLAppViewer::sendLogoutRequest: the region ends this session.
@@ -2187,7 +2226,11 @@ impl Session<'_> {
             NetCommand::SimConsole(command) => self.send_sim_console(command),
             NetCommand::ModerateVoice { target, mute } => self.moderate_voice(target, mute),
             NetCommand::FetchLslSyntax { id, cache_dir } => self.fetch_lsl_syntax(id, cache_dir),
-            NetCommand::Login(_) => log::warn!("already logged in"),
+            NetCommand::Login(_) => {
+                // still numbered, so the logins after it keep their cancels
+                self.sh.login_cancel.next_attempt();
+                log::warn!("already logged in");
+            }
             NetCommand::Logout => {
                 if self.logout_started.is_none() {
                     // LLAppViewer::requestQuit: a last report, then the logout
@@ -7938,6 +7981,7 @@ mod event_queue_tests {
             viewer_stats: Default::default(),
             viewer_stats_posts: Default::default(),
             seen_avatars: Default::default(),
+            login_cancel: Default::default(),
         }
     }
 
@@ -9022,6 +9066,7 @@ mod script_dialog_tests {
             viewer_stats: Default::default(),
             viewer_stats_posts: Default::default(),
             seen_avatars: Default::default(),
+            login_cancel: Default::default(),
         }
     }
 
@@ -9352,6 +9397,85 @@ mod script_dialog_tests {
                 return packet.decode().expect("LogoutRequest");
             }
         }
+    }
+
+    /// #5950: a logout asks the agent's region with LogoutRequest; once its
+    /// LogoutReply ends the session, no region gets a CloseCircuit. The
+    /// last ack pass sends only the acks that waited past the collection
+    /// time (LLCircuit::sendAcks): the neighbour's old one goes out as a
+    /// PacketAck, the LogoutReply's own, just collected, does not.
+    #[tokio::test]
+    async fn the_end_of_a_session_sends_no_close_circuit() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main = UdpSocket::bind("127.0.0.1:0").await.expect("main simulator");
+        let neighbour = UdpSocket::bind("127.0.0.1:0").await.expect("neighbour simulator");
+        let (main_addr, neighbour_addr) = (main.local_addr().expect("main"), neighbour.local_addr().expect("neighbour"));
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = test_shared(events);
+        sock.writable().await.expect("socket ready");
+        /// What a region receives within a short wait: each packet's message
+        /// and the ids a PacketAck acknowledges.
+        async fn received_by(sim: &UdpSocket) -> Vec<(aurora_msg::MsgId, Vec<u32>)> {
+            let mut packets = Vec::new();
+            let mut datagram = [0; 1500];
+            while let Ok(Ok((size, _))) = tokio::time::timeout(Duration::from_millis(300), sim.recv_from(&mut datagram)).await {
+                let packet = parse_packet(&datagram[..size]).expect("datagram");
+                let acked = if packet.id == PacketAck::ID {
+                    packet
+                        .decode::<PacketAck>()
+                        .expect("PacketAck")
+                        .packets
+                        .iter()
+                        .map(|p| p.id)
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                packets.push((packet.id, acked));
+            }
+            packets
+        }
+        let sims = [(main_addr, Sim::new(main_addr, 10)), (neighbour_addr, Sim::new(neighbour_addr, 20))].into();
+        let mut session = test_session(&sh, sock.clone(), sims, main_addr);
+        session.sh.stats.sim_count.store(2, Ordering::Relaxed);
+        // a reliable message from the neighbour, acked long ago by now
+        let mut bytes = Vec::new();
+        aurora_msg::build_packet(&SimulatorViewerTimeMessage::default(), 41, true, false, &[], &mut bytes);
+        session.on_datagram(&bytes, neighbour_addr);
+        let neighbour_circuit = &mut session.sims.get_mut(&neighbour_addr).expect("neighbour").circuit;
+        assert_eq!(neighbour_circuit.pending_ack_count(), 1);
+        // one clock for the whole test: the end reads no time of its own
+        let now = Instant::now();
+        neighbour_circuit.date_acks(now.checked_sub(Duration::from_secs(1)).expect("uptime"));
+
+        session.on_command(NetCommand::Logout);
+        logout_request_from(&main).await;
+        let mut reply = LogoutReply::default();
+        reply.agent_data.agent_id = Uuid::from_u128(1);
+        reply.agent_data.session_id = Uuid::from_u128(2);
+        reply.inventory_data.push(Default::default());
+        let mut bytes = Vec::new();
+        aurora_msg::build_packet(&reply, 7, true, false, &[], &mut bytes);
+        session.on_datagram(&bytes, main_addr);
+        assert!(session.finished);
+        assert!(received.try_iter().any(|(_, event)| matches!(event, NetEvent::LoggedOut)));
+        let main_circuit = &mut session.sims.get_mut(&main_addr).expect("main").circuit;
+        assert_eq!(main_circuit.pending_ack_count(), 1, "the reply's ack waits");
+        // collected as the session ends, whatever time the test took
+        main_circuit.date_acks(now);
+        session.end(now);
+
+        let to_main = received_by(&main).await;
+        let to_neighbour = received_by(&neighbour).await;
+        for (name, packets) in [("main", &to_main), ("neighbour", &to_neighbour)] {
+            assert!(
+                packets.iter().all(|(id, _)| *id != CloseCircuit::ID && *id != LogoutRequest::ID),
+                "no CloseCircuit, no second LogoutRequest to the {name} region: {packets:?}"
+            );
+        }
+        assert!(to_main.is_empty(), "the LogoutReply's fresh ack goes with the circuit: {to_main:?}");
+        assert_eq!(to_neighbour, [(PacketAck::ID, vec![41])], "the neighbour's waited ack is sent");
+        assert_eq!(sh.stats.sim_count.load(Ordering::Relaxed), 0);
     }
 
     #[tokio::test]
@@ -9956,5 +10080,77 @@ mod interest_list_tests {
         })
         .await;
         assert_eq!(*log.lock(), vec![InterestListMode::Capture360]);
+    }
+}
+
+#[cfg(test)]
+mod login_cancel_tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// A login stuck on a server that never answers ends at once on a
+    /// cancel by hand (#5035): `LoginCanceled`, the request dropped, no
+    /// `LoginFailed` and no 90-second wait.
+    #[tokio::test]
+    async fn a_login_waiting_for_the_server_ends_on_a_cancel() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("listener");
+        let url = format!("http://{}/login", listener.local_addr().expect("address"));
+        let (held_tx, mut held_rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            // accept and hold the connections, never answering
+            while let Ok((socket, _)) = listener.accept().await {
+                if held_tx.send(socket).is_err() {
+                    return;
+                }
+            }
+        });
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let sh = super::script_dialog_tests::test_shared(tx);
+        let req = LoginRequest {
+            login_uri: url,
+            username: "synthetic".into(),
+            password: "x".into(),
+            start: login::StartLocation::Last,
+            agree_to_tos: false,
+            read_critical: false,
+            mfa_token: String::new(),
+            mfa_hash: String::new(),
+            mac: String::new(),
+            id0: String::new(),
+            last_exec: Default::default(),
+            platform: Default::default(),
+            accepted_next_servers: Vec::new(),
+            accepted_unencrypted: Vec::new(),
+        };
+        let (_cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        let started = Instant::now();
+        let attempt = sh.login_cancel.send();
+        assert_eq!(sh.login_cancel.next_attempt(), attempt);
+        let session = run_session(&sh, req, attempt, &mut cmd_rx);
+        let cancel = async {
+            // the request has reached the server: the session waits for it
+            let mut socket = held_rx.recv().await.expect("the login reached the server");
+            sh.login_cancel.cancel();
+            // the dropped request closes its connection
+            let mut buf = [0u8; 4096];
+            loop {
+                match tokio::io::AsyncReadExt::read(&mut socket, &mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+        };
+        let ((), ()) = tokio::time::timeout(Duration::from_secs(20), async { tokio::join!(session, cancel) })
+            .await
+            .expect("the cancel ends the session and its request");
+        assert!(started.elapsed() < Duration::from_secs(20));
+        let events: Vec<NetEvent> = rx.try_iter().map(|(_, e)| e).collect();
+        assert!(matches!(events.last(), Some(NetEvent::LoginCanceled)), "{events:?}");
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, NetEvent::LoginFailed { .. } | NetEvent::LoggedIn(_))),
+            "{events:?}"
+        );
     }
 }

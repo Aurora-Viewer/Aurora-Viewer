@@ -6,6 +6,7 @@
 //   newview/llpanelobjectinventory.cpp, newview/llpanelobjectinventory.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (RLVa:KB, contents locks and previews)
 //   newview/skins/default/xui/en/floater_tools.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
@@ -273,7 +274,7 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
             .map(|index| index + 1);
         let area = crate::ui::widgets::search_scroll_to_row(
             ui,
-            egui::ScrollArea::both()
+            crate::ui::scroll_area::ScrollArea::both()
                 .id_salt("task_contents_list")
                 .max_width(ui.available_width())
                 .max_height(height)

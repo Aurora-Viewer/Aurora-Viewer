@@ -9,9 +9,13 @@
 //   newview/llviewerwindow.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Rye (browser undo, redo and select all) and Zi Ree
+//     (Linux keyboard input of the browser plugin)
 //   llwindow/llkeyboardsdl2.cpp
 //     no copyright line in its header: the sources' authors
 //     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Nicky Dasmijn (SDL2 key mapping, most of the file)
+//     and Zi Ree (numpad keys for the browser)
 //   newview/skins/default/xui/en/menu_edit.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
@@ -238,9 +242,11 @@ fn cuts_on(linux: bool, wayland: bool) -> bool {
 }
 
 /// Run an Edit menu shortcut on a page instead of sending it the key: the
-/// command on the press (and on a repeat when it allows one). True when the
-/// key press is a shortcut, which the page then never gets, on every system;
-/// the release still goes to the page, as in the Legacy Viewer, whose menus
+/// command on the press (and on a repeat when it allows one). Some when the
+/// key press is a shortcut, which the page then never gets as a key, on every
+/// system: Some(true) when its command was sent (`command_sent`), Some(false)
+/// when the page got nothing; the release (None) still goes to the page, as
+/// in the Legacy Viewer, whose menus
 /// take only the key down (LLMenuItemCallGL::handleAcceleratorKey,
 /// indra/llui/llmenugl.cpp). Paste is `edit_paste` on every system, as in
 /// the Legacy Viewer (LLViewerMediaImpl::paste): the plugin pastes into the
@@ -250,17 +256,23 @@ fn cuts_on(linux: bool, wayland: bool) -> bool {
 /// screen, cannot read the system clipboard, so text copied in another
 /// program does not paste there, as in the Legacy Viewer; a page's own cut
 /// or copy still does.
-pub fn edit(p: &mut MediaPlugin, letter: Option<char>, code: KeyCode, pressed: bool, repeat: bool, mods: Modifiers) -> bool {
-    let Some(cmd) = edit_shortcut(letter, code, mods) else {
-        return false;
-    };
+pub fn edit(p: &mut MediaPlugin, letter: Option<char>, code: KeyCode, pressed: bool, repeat: bool, mods: Modifiers) -> Option<bool> {
+    let cmd = edit_shortcut(letter, code, mods)?;
     if !pressed {
-        return false;
+        return None;
     }
-    if (!repeat || edit_repeats(cmd)) && sent(cmd, page_cuts()) {
+    let sent = command_sent(cmd, repeat, page_cuts());
+    if sent {
         p.edit(cmd);
     }
-    true
+    Some(sent)
+}
+
+/// Whether a shortcut's press (`repeat`: a held key's) sends its command to
+/// the page (`edit`): a repeat only for the commands that allow one, Cut
+/// and Copy only where the page cuts (`sent`).
+fn command_sent(cmd: EditCommand, repeat: bool, cuts: bool) -> bool {
+    (!repeat || edit_repeats(cmd)) && sent(cmd, cuts)
 }
 
 /// Whether a shortcut's command goes to the page: Cut and Copy only where
@@ -650,6 +662,21 @@ mod tests {
         assert!(sent(EditCommand::Redo, false));
         assert!(sent(EditCommand::Cut, true));
         assert!(sent(EditCommand::Copy, true));
+    }
+
+    /// Review of PR #5705: `edit` says whether the page got the command, so
+    /// a Cut or a Copy it never got is no press on it (`WebView::key_sent`).
+    #[test]
+    fn an_edit_shortcut_says_whether_the_page_got_it() {
+        assert!(!command_sent(EditCommand::Copy, false, false), "X11: Copy is not sent");
+        assert!(!command_sent(EditCommand::Cut, false, false), "X11: Cut is not sent");
+        assert!(command_sent(EditCommand::Copy, false, true));
+        assert!(command_sent(EditCommand::Paste, false, false));
+        // a held key repeats only Undo, Redo and Paste (menu_edit.xml)
+        assert!(!command_sent(EditCommand::Copy, true, true));
+        assert!(!command_sent(EditCommand::SelectAll, true, true));
+        assert!(command_sent(EditCommand::Paste, true, false));
+        assert!(command_sent(EditCommand::Undo, true, false));
     }
 
     #[test]

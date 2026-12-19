@@ -410,7 +410,7 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, s: &mut LandUi, v: &View, w
             };
             let mut done = false;
             let open = window(ctx, p, title, 560.0, |ui| {
-                egui::ScrollArea::vertical().max_height(460.0).show(ui, |ui| {
+                crate::ui::scroll_area::ScrollArea::vertical().max_height(460.0).show(ui, |ui| {
                     // selectable, as Firestorm's read-only text editors are (#5416)
                     ui.add(
                         egui::Label::new(RichText::new(&text).size(13.0).color(p.ink))
@@ -495,7 +495,7 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, s: &mut LandUi, v: &View, w
                         .color(p.muted),
                 );
                 let groups = world.groups.sorted();
-                egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                crate::ui::scroll_area::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
                     if groups.is_empty() {
                         ui.label(
                             RichText::new(aurora_i18n::tr!("ui-land-dialogs-you-do-not-belong-to-any-groups"))
@@ -857,7 +857,7 @@ fn experience_picker(ui: &mut egui::Ui, p: &Palette, world: &mut World, f: &mut 
     });
     ui.add_space(4.0);
     let results = world.land.experience_search.clone();
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("land_xp_picker")
         .max_height(220.0)
         .min_scrolled_height(220.0)
@@ -925,7 +925,7 @@ fn environment_picker(ui: &mut egui::Ui, p: &Palette, world: &mut World, f: &mut
     ui.add_space(4.0);
     let needle = f.filter.trim().to_lowercase();
     let mut chosen = None;
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("land_env_picker")
         .max_height(240.0)
         .min_scrolled_height(240.0)

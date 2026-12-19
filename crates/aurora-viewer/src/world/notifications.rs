@@ -17,6 +17,7 @@
 //   llwindow/llwindowwin32.h
 //     Copyright (C) 2009-2018, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (RLVa:KB, @startim and @shownames checks)
 //   newview/skins/default/xui/en/notifications.xml,
 //   newview/skins/default/xui/en/panel_notify_textbox.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.

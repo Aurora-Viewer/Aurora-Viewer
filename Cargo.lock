@@ -519,7 +519,6 @@ dependencies = [
 name = "aurora-assets"
 version = "0.1.0"
 dependencies = [
- "aurora-j2k",
  "aurora-llsd",
  "base64 0.23.1",
  "cc",
@@ -589,15 +588,6 @@ dependencies = [
  "fluent-syntax",
  "log",
  "sys-locale",
-]
-
-[[package]]
-name = "aurora-j2k"
-version = "0.1.0"
-dependencies = [
- "openjpeg-sys",
- "pnj2k",
- "rayon",
 ]
 
 [[package]]
@@ -694,6 +684,7 @@ dependencies = [
  "aurora-llsd",
  "aurora-version",
  "bcdec_rs",
+ "block2 0.6.2",
  "bytemuck",
  "egui",
  "egui-wgpu",
@@ -704,8 +695,10 @@ dependencies = [
  "log",
  "naga",
  "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
  "objc2-metal 0.3.2",
  "objc2-metal-fx",
+ "objc2-quartz-core 0.3.2",
  "openxr",
  "parking_lot 0.13.0",
  "pollster 1.0.3",
@@ -4206,6 +4199,7 @@ dependencies = [
  "bitflags 2.13.2",
  "block2 0.6.2",
  "objc2 0.6.5",
+ "objc2-core-foundation",
  "objc2-foundation 0.3.2",
 ]
 

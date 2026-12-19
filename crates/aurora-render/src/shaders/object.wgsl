@@ -350,13 +350,18 @@ fn joint_matrix(rec: DrawRecord, j: u32) -> mat4x4<f32> {
     return palettes[rec.flags.y + b.joint.x] * b.inverse_bind;
 }
 
-// The first half holds this pose's products, the second the last pose's.
+// skin_products.wgsl writes three planes of matrices, in order: current
+// and previous eye poses, then the current pose for shadow projections.
+fn product_plane_size() -> u32 {
+    return arrayLength(&avatar_data.products) / 3u;
+}
+
 // A zero offset requests the direct path. Check even the unused indices
 // before fetching in pairs so a bad joint never reads another mesh.
 fn product_start(info: u32, j: vec4<u32>) -> u32 {
     let start = (info >> 1u) & 0x7ffffu;
     let count = info >> 20u;
-    let fits = (start - 1u + count <= arrayLength(&avatar_data.products) / 2u) & all(j < vec4<u32>(count));
+    let fits = (start - 1u + count <= product_plane_size()) & all(j < vec4<u32>(count));
     return select(0u, start, fits);
 }
 
@@ -381,8 +386,9 @@ fn weighted_products(base: u32, j: vec4<u32>, w: vec4<f32>, ws: f32) -> mat4x4<f
 fn skin_matrix(rec: DrawRecord, j: vec4<u32>, w: vec4<f32>, invariant_position: bool) -> mat4x4<f32> {
     let ws = max(w.x + w.y + w.z + w.w, 1e-4);
     let start = product_start(rec.identity.z, j);
-    if (invariant_position & (start != 0u)) {
-        return weighted_products(start - 1u, j, w, ws);
+    if (start != 0u) {
+        let offset = select(2u * product_plane_size(), 0u, invariant_position);
+        return weighted_products(start - 1u + offset, j, w, ws);
     }
     var m = joint_matrix(rec, j.x) * w.x;
     if (w.y > 0.0) { m += joint_matrix(rec, j.y) * w.y; }
@@ -430,7 +436,7 @@ fn prev_skin_matrix(rec: DrawRecord, j: vec4<u32>, w: vec4<f32>) -> mat4x4<f32> 
     let ws = max(w.x + w.y + w.z + w.w, 1e-4);
     let start = product_start(rec.identity.z, j);
     if (start != 0u) {
-        return weighted_products(start - 1u + arrayLength(&avatar_data.products) / 2u, j, w, ws);
+        return weighted_products(start - 1u + product_plane_size(), j, w, ws);
     }
     var m = prev_joint_matrix(rec, j.x) * w.x;
     if (w.y > 0.0) { m += prev_joint_matrix(rec, j.y) * w.y; }
@@ -467,7 +473,7 @@ fn motion_clips(rec: DrawRecord, in: VsIn, rest: vec4<f32>, ep: vec4<f32>) -> ma
 }
 
 // The world-space passes do not use @invariant. Their matrix products
-// may contract multiply-adds, so preserve the original operations there.
+// may contract multiply-adds, so never reuse the eye's rounded products.
 fn skinned_model(rec: DrawRecord, in: VsIn) -> mat4x4<f32> {
     return placed_model(rec, in, vec3<f32>(0.0), false);
 }
@@ -1636,10 +1642,17 @@ struct Material {
     // the face's normal without its normal map, which offsets the shadow
     // lookup (shadow_normal)
     geo_n: vec3<f32>,
-    // the material's roughness without what the specular anti-aliasing
-    // adds to it: the G-buffer's (`shade_material`)
+    // the roughness the reflections choose their rays by, the G-buffer's
+    // (`shade_material`): the material's, without what the specular
+    // anti-aliasing adds to it for the face's own turn, with what the grain
+    // of its normal map adds (`eval_material_base`)
     own_roughness: f32,
 };
+
+// The size of a texture's finest level here, in texels.
+fn tex_size(idx: u32) -> vec2<f32> {
+    return vec2<f32>(textureDimensions(tex_pages[texture_page_index(tex_loc.values[idx])]));
+}
 
 // The roughness a material's reflection of its surroundings is shaded with:
 // the one the lights' highlights take, widened by the specular
@@ -2507,7 +2520,56 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
     // geometric specular anti-aliasing (specular_aa_roughness): the normal's
     // variance read here, where the derivatives are still allowed
     let n_var = normal_variance(m.n) + toksvig_variance(select(length(nrm_s.xyz * 2.0 - 1.0), 1.0, rec.tex.y == 1u));
+    // The traced reflections' roughness. A normal map whose texels are no
+    // larger than a pixel (a glitter finish, a pebbled leather, a fine
+    // weave, seen from a few metres) gives each pixel a normal of its own:
+    // one mirror ray a pixel then shows a lamp in the few pixels whose ray
+    // meets it and the dark room in their neighbours, bright dots that
+    // change with every move of the eye (a polished frame in a dark room
+    // with light strips, under any anti-aliasing). Such a relief is a
+    // roughness the pixel cannot resolve: the variance of the map's normals
+    // within the pixel widens the roughness the reflections read, as it
+    // widens the highlights', and the pixel takes the glossy rays, which
+    // show it the room blurred (no further: `GRAIN_ROUGH_MAX`). Neither the
+    // face's own turn (a polished rim keeps its mirror ray, #5745) nor a
+    // relief drawn over several pixels (`GRAIN_TEXELS_FROM`: the far slope
+    // of a bump mirrors a whole image, AURORA_DEMO_GLOSSY_BUMPS) does.
+    // Whatever the specular anti-aliasing's setting: this chooses the
+    // reflection a pixel can show, not the width of a highlight.
+    //
+    // The variance is read from the map itself: the shortening of its
+    // normals (`toksvig_variance`) a level above the one whose texels are a
+    // pixel wide (`GRAIN_LOD`), at the point the pixel's centre shows
+    // without the anti-aliasing's jitter (`frame_jitter`). A still view then
+    // gives a pixel the same roughness at every frame. Measured between the
+    // frame's samples (the turn of the mapped normal from a pixel to the
+    // next), it followed the jitter: a pebble's flat top a pixel or two wide
+    // read as a mirror on the one frame in nine whose samples all fell on
+    // it, and as rough on the others, a flash at the jitter's pace that no
+    // history of the mirror rays could hold (the pixel had none on the
+    // other frames). The face's own turn has no part in it: the map knows
+    // nothing of the face. A grain tilted under some 10° shortens its
+    // normals less than an 8-bit map's rounding does (`toksvig_variance`'s
+    // floor): it keeps its mirror rays, and their memory steadies it
+    // (rt_reflect.wgsl `mirror_kept`).
+    //
+    // (a face without a normal map, a legacy material, and every pixel
+    // while the reflections are not traced: nothing read, the roughness
+    // kept to the bit. The slots and the mode are the draw's and the
+    // frame's: the four fragments that share their derivatives take the
+    // same branch.)
     m.own_roughness = m.roughness;
+    if (rec.tex.y != 1u && (rec.flags.x & FLAG_LEGACY_MAT) == 0u && traced_mode(TRACED_REFLECTIONS) && (frame_light_mode_w() & GRAIN_OWN_OFF) == 0u) {
+        let map_size = tex_size(rec.tex.y);
+        let across = dpdx(in.uv_n);
+        let down = dpdy(in.uv_n);
+        let texels = max(length(across * map_size), length(down * map_size));
+        let share = smoothstep(GRAIN_TEXELS_FROM, GRAIN_TEXELS_ALL, texels);
+        let still = in.uv_n + across * frame_jitter().x + down * frame_jitter().y;
+        let wide = sample_tex_level(rec.tex.y, still, log2(max(texels, GRAIN_TEXELS_FROM)) + GRAIN_LOD).xyz * 2.0 - 1.0;
+        let grain = toksvig_variance(length(wide)) * share;
+        m.own_roughness = max(m.roughness, min(specular_aa_roughness(m.roughness, grain), GRAIN_ROUGH_MAX));
+    }
     if ((frame_light_mode_z() & SPECULAR_AA) != 0u) {
         if ((rec.flags.x & FLAG_LEGACY_MAT) != 0u) {
             if (m.legacy_spec.a > 0.0) {
