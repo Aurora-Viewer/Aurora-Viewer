@@ -196,17 +196,26 @@ pub fn checks_enabled() -> bool {
 /// reports whether it was built with its updater (LL_VELOPACK in
 /// send_viewer_stats, indra/newview/llviewerstats.cpp), whatever the user
 /// chose: so the update mode does not count here, only what the viewer can
-/// do. Read once: neither changes while it runs.
+/// do. Package-manager and sandbox installs are excluded because they cannot
+/// replace themselves. Read once: neither changes while it runs.
 pub fn installs_updates() -> bool {
     static INSTALLS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *INSTALLS.get_or_init(|| has_updater(checks_enabled(), aurora_updater::installs_here(), packaged()))
+    *INSTALLS.get_or_init(|| {
+        has_updater(
+            checks_enabled(),
+            aurora_updater::installs_here(),
+            packaged(),
+            aurora_updater::install::sandboxed().is_some(),
+        )
+    })
 }
 
 /// A build that checks for releases (`checks_enabled`: a published one),
 /// on a system whose package it installs in place (`installs_here`: not
-/// macOS), and not left to a package manager (`packaged`).
-fn has_updater(checks: bool, installs_here: bool, packaged: bool) -> bool {
-    checks && installs_here && !packaged
+/// macOS), and not left to a package manager or sandbox (`packaged` or
+/// `sandboxed`).
+fn has_updater(checks: bool, installs_here: bool, packaged: bool, sandboxed: bool) -> bool {
+    checks && installs_here && !packaged && !sandboxed
 }
 
 /// A version the Release workflow published: a stable one, or a beta. A
@@ -825,14 +834,16 @@ mod tests {
     }
     #[test]
     fn only_a_published_build_that_installs_in_place_reports_an_updater() {
-        // (checks for releases, installs here, packaged) → has an updater
-        assert!(has_updater(true, true, false));
+        // (checks for releases, installs here, packaged, sandboxed) → has an updater
+        assert!(has_updater(true, true, false, false));
         // a development build, the demo
-        assert!(!has_updater(false, true, false));
+        assert!(!has_updater(false, true, false, false));
         // macOS: its bundle is replaced by hand
-        assert!(!has_updater(true, false, false));
+        assert!(!has_updater(true, false, false, false));
         // a package manager's viewer
-        assert!(!has_updater(true, true, true));
+        assert!(!has_updater(true, true, true, false));
+        // a sandbox's read-only package
+        assert!(!has_updater(true, true, false, true));
     }
 
     #[test]

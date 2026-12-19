@@ -91,6 +91,8 @@ pub struct ViewerSide {
     pub position_snaps: f64,
     /// The viewer installs its own updates (the report's `missing_updater`
     /// is its opposite; the Second Life viewer: built with Velopack).
+    /// Package-manager and sandbox installs are excluded because they cannot
+    /// replace themselves.
     pub installs_updates: bool,
 }
 
