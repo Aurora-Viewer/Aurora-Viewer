@@ -11,6 +11,9 @@
 //   [Alchemy] newview/llprofileimagectrl.cpp
 //     Copyright (C) 2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/floater_profile.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 //   newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1

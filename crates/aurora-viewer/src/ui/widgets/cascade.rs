@@ -4,11 +4,15 @@
 //   llui/llfloaterreg.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/llfloaterprofile.cpp
+//     Copyright (C) 2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
 //   newview/fsfloatergroup.cpp, newview/fsfloatergroup.h
 //     Copyright (c) 2012 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
 //   newview/skins/default/xui/en/floater_fs_nearby_chat.xml,
-//   newview/skins/default/xui/en/floater_fs_im_session.xml
+//   newview/skins/default/xui/en/floater_fs_im_session.xml,
+//   newview/skins/default/xui/en/floater_profile.xml
 //     no copyright line in its header: the sources' authors
 //     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
