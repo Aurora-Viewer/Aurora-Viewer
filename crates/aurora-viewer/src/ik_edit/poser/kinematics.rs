@@ -47,6 +47,22 @@ fn spine(name: &str) -> bool {
         "mPelvis" | "mTorso" | "mChest" | "mSpine1" | "mSpine2" | "mSpine3" | "mSpine4"
     )
 }
+/// A face joint (under mFaceRoot, ears and the face root included) or an
+/// eye. Their chains are a few centimetres long and end at the head: solved
+/// as a chain, a Position drag on an ear turns the whole head (#3972).
+pub(super) fn face(rig: &Rig, bone: usize) -> bool {
+    if matches!(rig.canonical_names[bone].as_str(), "mEyeLeft" | "mEyeRight") {
+        return true;
+    }
+    let mut joint = Some(bone);
+    while let Some(j) = joint {
+        if rig.canonical_names[j] == "mFaceRoot" {
+            return true;
+        }
+        joint = rig.parent[j];
+    }
+    false
+}
 /// Stop a poser chain before it can recruit the torso. The neck is not
 /// spine here: a head position drag bends the neck, as a shoulder bends its
 /// collar, and the neck itself still moves directly. Runtime IK keeps its
@@ -97,10 +113,12 @@ impl SubjectPose {
             rotations: self.rotations.clone(),
             positions: self.positions.clone(),
         };
-        let (root, mode) = if only {
-            // Legacy Viewer FSPoserAnimator::setJointPosition
+        let (root, mode) = if only || face(rig, bone) {
+            // Firestorm's FSPoserAnimator::setJointPosition
             // (indra/newview/fsposeranimator.cpp) uses its NONE style to set
-            // this joint directly, without solving an IK chain.
+            // this joint directly, without solving an IK chain. A face joint
+            // always moves so, as every joint does there: the chain bend is
+            // kept for the limbs, the neck and the head.
             (bone, Mode::Direct)
         } else {
             let root = poser_root(rig, bone);
@@ -147,14 +165,17 @@ impl SubjectPose {
         true
     }
     /// Retarget imported translations without changing the subject's shaped
-    /// parent offsets. Only an unparented root may translate freely.
+    /// parent offsets. Only an unparented root may translate freely, and the
+    /// face joints and eyes keep theirs: their Position moves them alone
+    /// (`move_joint`), so a saved face edit is a translation of its own, and
+    /// retargeted as a chain it would turn the head again on Load (#3972).
     pub(super) fn keep_offsets(&mut self, rig: &Rig, reference: &Self) {
         let requested = rig.world_with(&self.rotations, Vec3::ZERO, &self.positions, &self.scales);
         let translated: Vec<_> = rig
             .order
             .iter()
             .copied()
-            .filter(|b| rig.parent[*b].is_some() && self.positions[*b] != reference.positions[*b])
+            .filter(|b| rig.parent[*b].is_some() && !face(rig, *b) && self.positions[*b] != reference.positions[*b])
             .collect();
         for &bone in &translated {
             self.positions[bone] = reference.positions[bone];
