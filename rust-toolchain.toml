@@ -4,5 +4,5 @@
 # the CI does. A new stable release is taken by a pull request that changes
 # this line (Dependabot opens it, .github/dependabot.yml).
 [toolchain]
-channel = "1.100.0"
+channel = "1.100.1"
 components = ["rustfmt", "clippy"]
