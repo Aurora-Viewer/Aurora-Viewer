@@ -135,6 +135,8 @@ pub mod flags {
     pub const AFFECTS_NAVMESH: u32 = 1 << 12;
     pub const OBJECT_TRANSFER: u32 = 1 << 17;
     pub const OBJECT_GROUP_OWNED: u32 = 1 << 18;
+    /// FLAGS_SERVER_AUTOPILOT: the simulator turned our avatar (llSetAgentRot).
+    pub const SERVER_AUTOPILOT: u32 = 1 << 24;
 }
 
 #[derive(Debug, Clone)]

@@ -4133,6 +4133,7 @@ impl World {
                     let velocity = u.velocity;
                     let acceleration = u.acceleration;
                     let parent = u.parent_id;
+                    let autopilot_rotation = (u.update_flags & crate::ui::context::flags::SERVER_AUTOPILOT != 0).then_some(u.rotation);
                     if is_me {
                         self.on_seat_parent_change(handle, parent);
                     }
@@ -4151,6 +4152,10 @@ impl World {
                         let at = self.agent_report_time();
                         self.agent
                             .on_server_update_at(pos, velocity, acceleration, parent != 0, Some(handle) == self.main_region, at);
+                        if let Some(rotation) = autopilot_rotation {
+                            self.agent
+                                .on_server_autopilot(rotation, parent != 0, Some(handle) == self.main_region);
+                        }
                     }
                 }
                 self.move_rekeyed();
