@@ -22118,7 +22118,9 @@ impl App {
                     fps_limit: self.settings.fps_limit,
                     // vsync as the window presents, like the frame limiter:
                     // DLSS frame generation can present without it while the
-                    // setting is on (`presents_in_vsync`); the saved cap is
+                    // setting is on (`presents_in_vsync`), and with a headset on
+                    // the mode is the desktop mirror's, unpaced where the
+                    // surface offers it (`vr_mirror::Mirror`); the saved cap is
                     // no target while the headset paces the frames (`frame_cap`)
                     fps_target: ui::bars::fps_target(
                         self.settings.fps_cap && !renderer.vr_engaged(),

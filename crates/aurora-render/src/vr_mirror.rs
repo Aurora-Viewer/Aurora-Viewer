@@ -86,6 +86,11 @@ struct Vertex { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f3
     pub fn image_let_go(&mut self) {
         self.configured = false;
     }
+    /// The mode the window presents in while the mirror draws it: the
+    /// unpaced one chosen in `new`, or Fifo when the surface offers no other.
+    pub fn present_mode(&self) -> wgpu::PresentMode {
+        self.config.present_mode
+    }
     pub fn present(
         &mut self,
         device: &wgpu::Device,
