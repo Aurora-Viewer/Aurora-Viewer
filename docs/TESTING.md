@@ -12020,7 +12020,8 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   and names over the made-up tiles (a name only where it fits its sector,
   Bellisseria's parts under a small "Bellisseria"), `globe-zoom:-1` the
   regions' faint borders, the sectors' names faded out for the regions'
-  own (`scale:<px>` gives the flat map without the made-up tiles); hovering
+  own (`scale:<px>` loads no made-up tiles and leaves the Globe switch as
+  it is set, the globe by default); hovering
   the map, the sea too, puts the sector's name and reference in the
   tooltip. The Sectors pill turns them off, the layer options' Region
   borders the borders.

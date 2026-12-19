@@ -522,7 +522,9 @@ fn region_border_lines(visible: &[(u32, u32)], sims: &Sims) -> Vec<((f64, f64), 
 }
 
 /// The sectors' borders, and their names when `names` (not under RLVa
-/// `@showloc`), faded by the zoom (`scale`, pixels per region).
+/// `@showloc`), faded by the zoom (`scale`, pixels per region). The borders
+/// stay under `@showloc`, like the map's tiles: Firestorm's map hides the
+/// regions' names there (LLWorldMapView::draw, canShowLocation), not the map.
 pub fn paint_sectors(painter: &egui::Painter, proj: &Projection, rect: Rect, atlas: &Atlas, scale: f32, names: bool) {
     let Some([vx0, vy0, vx1, vy1]) = view_box(proj, rect) else {
         return;
