@@ -21,7 +21,7 @@
 #   bash aurora-dlss-updater.sh --stable    the same, Stable without asking
 #   bash aurora-dlss-updater.sh --dev       the same, Dev without asking
 #   bash aurora-dlss-updater.sh --check     only says where things stand,
-#                                           changes nothing
+#                                           installs nothing
 #   bash aurora-dlss-updater.sh --force     rebuilds and reinstalls even
 #                                           when up to date
 #   bash aurora-dlss-updater.sh --clean     deletes the build folder (frees
@@ -226,8 +226,9 @@ stop_step() {
     die "$1"
 }
 
-# Git's own background jobs must not keep the lock either.
-git() { GIT_TERMINAL_PROMPT=0 command git "$@" 9>&-; }
+# Git's own background jobs must not keep the lock either. In English:
+# parse_git and stop_step read what it says.
+git() { LC_ALL=C GIT_TERMINAL_PROMPT=0 command git "$@" 9>&-; }
 
 # --- Tools -------------------------------------------------------------------
 # What the build needs, and dlss-setup.sh after it (sl-ngx): a program, a
@@ -255,8 +256,12 @@ MISSING=() PACKAGES=() MANAGER=''
 
 # (a program, not the git function above)
 has() { type -P "$1" >/dev/null; }
-# A library the viewer opens when it runs: the loader's cache names it.
-has_so() { { ldconfig -p || /sbin/ldconfig -p; } 2>/dev/null | command grep -F -- "$1" >/dev/null; }
+# A library the viewer opens when it runs: the loader's cache names it (not
+# the 32-bit one, which Steam and Wine install).
+has_so() {
+    { ldconfig -p || /sbin/ldconfig -p; } 2>/dev/null \
+        | awk -v so="$1" '$1 == so && /x86-64/ { found = 1 } END { exit !found }'
+}
 add_package() { [[ " ${PACKAGES[*]-} " == *" $1 "* ]] || PACKAGES+=("$1"); }
 find_missing() {
     local need kind what arch debian found
@@ -278,12 +283,17 @@ find_missing() {
         esac
     done
 }
-# rustup's programs, in a terminal opened before it was installed.
+# rustup's cargo comes before a distribution's, which can be older, also in
+# a terminal opened before rustup was installed.
 find_cargo() {
-    local bin=${CARGO_HOME:-$HOME/.cargo}/bin
-    has cargo && return 0
-    [[ -x $bin/cargo ]] || return 1
-    PATH=$bin:$PATH
+    local bin
+    bin=$(type -P rustup) || bin=${CARGO_HOME:-$HOME/.cargo}/bin/rustup
+    bin=${bin%/*}
+    if [[ -x $bin/rustup && -x $bin/cargo && $(type -P cargo) != "$bin/cargo" ]]; then
+        PATH=$bin:$PATH
+        hash -r
+    fi
+    has cargo
 }
 rust_text() {
     if has rustup; then rustup --version 2>/dev/null | head -n 1 | cut -d' ' -f1,2
@@ -300,6 +310,22 @@ show_tools() {
         row ko Missing "${list%, }"
     fi
     find_cargo || row ko Missing Rust
+}
+# install_packages <package...>: with the distribution's manager.
+install_packages() {
+    local command=(apt-get install -y)
+    [[ $MANAGER == pacman ]] && command=(pacman -S --needed --noconfirm)
+    has sudo || die 'These packages are missing, and sudo, which would install them, is too.' \
+        "As root: ${command[*]} $*" 'Then run this again, as yourself.'
+    if [[ $MANAGER == pacman ]]; then
+        sudo "${command[@]}" "$@" 9>&- \
+            || die 'pacman could not install them (above).' \
+                'If a package was not found, update the system (sudo pacman -Syu), then run this again.'
+    else
+        { sudo apt-get update 9>&- && sudo env DEBIAN_FRONTEND=noninteractive "${command[@]}" "$@" 9>&-; } \
+            || die 'apt could not install them (above).'
+    fi
+    hash -r
 }
 # rustup from rustup.rs, for this account. Downloaded to a file first: piped
 # into sh, a download that fails is an empty script that succeeds.
@@ -337,18 +363,7 @@ install_tools() {
     note "To install: $list."
     confirm 'Install them now?' || die 'Nothing was installed: these tools are needed to build the viewer.'
     say
-    if ((${#PACKAGES[@]})); then
-        case $MANAGER in
-            pacman)
-                sudo pacman -S --needed --noconfirm "${PACKAGES[@]}" 9>&- \
-                    || die 'pacman could not install them (above).' \
-                        'If a package was not found, update the system (sudo pacman -Syu), then run this again.' ;;
-            apt)
-                { sudo apt-get update 9>&- && sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y "${PACKAGES[@]}" 9>&-; } \
-                    || die 'apt could not install them (above).' ;;
-        esac
-        hash -r
-    fi
+    ((${#PACKAGES[@]})) && install_packages "${PACKAGES[@]}"
     [[ $rustup_rs ]] && install_rustup
     find_missing
     find_cargo || MISSING+=(Rust)
@@ -360,8 +375,11 @@ install_tools() {
 # installs it; a Rust of the distribution's own serves when it is that
 # version or a later one.
 set_up_rust() {
-    local channel have
+    local channel have components list
     channel=$(sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "$SRC/rust-toolchain.toml" 2>/dev/null | head -n 1)
+    # (those it names too, or cargo stops to download them)
+    components=$(sed -nE 's/^[[:space:]]*components[[:space:]]*=[[:space:]]*\[([^]]*)\].*/\1/p' "$SRC/rust-toolchain.toml" 2>/dev/null | head -n 1)
+    components=${components//[\" ]/}
     if ! has rustup; then
         have=$(rustc --version 2>/dev/null | cut -d' ' -f2)
         if [[ -z $channel || $(printf '%s\n' "$channel" "$have" | sort -V | head -n 1) == "$channel" ]]; then
@@ -369,15 +387,18 @@ set_up_rust() {
             return
         fi
         row warn Rust "$have is older than the $channel the viewer needs"
-        if [[ $MANAGER == pacman ]]; then
-            die 'Update the system (sudo pacman -Syu), then run this again.'
+        if ! has curl && ! has wget; then
+            [[ $MANAGER ]] || die "Install Rust $channel from https://rustup.rs, then run this again."
+            list="curl from $MANAGER (sudo asks for your password), then "
         fi
-        confirm "Install Rust $channel from rustup.rs, for your account?" \
+        note "To install: ${list:-}Rust $channel from rustup.rs, for your account."
+        confirm "Install it now? Your distribution's Rust stays." \
             || die "Nothing was installed: the viewer needs Rust $channel."
+        [[ ${list:-} ]] && install_packages curl
         install_rustup
     fi
     if [[ $channel ]] && ! rustup toolchain list 2>/dev/null | command grep -q "^${channel//./\\.}-"; then
-        live "Rust $channel" rust parse_plain rustup toolchain install "$channel" --profile minimal --no-self-update \
+        live "Rust $channel" rust parse_plain rustup toolchain install "$channel" --profile minimal ${components:+--component "$components"} --no-self-update \
             || { row warn Rust "$channel $MID cargo will install it itself"; return; }
     fi
     row ok Rust "${channel:-stable}"
@@ -396,6 +417,8 @@ read_installed() {
         [[ $line =~ ^features:.*dlss ]] && HAS_DLSS=1
     done <"$VIEWER/version.txt"
     INSTALLED_CHANNEL=${channel:-stable}
+    # (without its program, nothing is installed)
+    [[ -x $VIEWER/$EXE ]] || INSTALLED='' INSTALLED_SHA='' HAS_DLSS=''
 }
 ask_channel() {
     local default=$1 answer
@@ -428,6 +451,7 @@ read_github() {
         [[ $tag ]] || die 'Could not read the releases on GitHub (internet connection?).'
         # An annotated tag's commit is on its ^{} line.
         SHA=$(awk -v t="refs/tags/$tag" '$2 == t { a = $1 } $2 == t "^{}" { b = $1 } END { print b ? b : a }' <<<"$refs")
+        [[ $SHA =~ ^[0-9a-f]{40}$ ]] || die 'Could not read the releases on GitHub (internet connection?).'
         REF=$tag
     fi
 }
@@ -447,11 +471,12 @@ make_package() {
     local out=$1 version=$2 dir license assets=$SRC/crates/aurora-viewer/assets
     rm -rf "$out"
     mkdir -p "$out/assets/emoji" "$out/assets/dictionaries" || return 1
-    install -m755 "$CACHE/release/$EXE" "$out/" || return 1
+    install -m755 "$BUILT" "$out/" || return 1
     install -m755 "$SRC/scripts/dlss-setup.sh" "$out/" || return 1
     install -m644 "$SRC/assets/emoji/LICENSE-OFL.txt" "$out/assets/emoji/" || return 1
     install -m644 "$assets/dictionaries/README.md" "$out/assets/dictionaries/" || return 1
     for license in "$assets"/dictionaries/*/LICENSE.txt; do
+        [[ -f $license ]] || continue
         dir=${license%/LICENSE.txt}
         install -m644 "$license" "$out/assets/dictionaries/${dir##*/}-LICENSE.txt" || return 1
     done
@@ -477,7 +502,7 @@ SWAPPING=
 roll_back() {
     [[ $SWAPPING ]] || return 0
     SWAPPING=
-    [[ -d $PREVIOUS ]] || return 0
+    [[ -e $PREVIOUS || -L $PREVIOUS ]] || return 0
     rm -rf "$VIEWER"
     mv "$PREVIOUS" "$VIEWER"
 }
@@ -599,7 +624,8 @@ demo() {
 
 # --- The run ---------------------------------------------------------------------
 check_folder() {
-    local dir folder
+    local dir folder home
+    home=$(realpath -m "$HOME")
     for dir in / "$HOME" "$HOME"/{Desktop,Documents,Downloads} DESKTOP DOCUMENTS DOWNLOAD; do
         folder=$dir
         # (the desktop's own names for them, translated)
@@ -611,7 +637,7 @@ check_folder() {
     done
     # (a home folder kept in Git for its settings is no copy of the repository)
     dir=$DEST
-    while [[ $dir && $dir != "$HOME" ]]; do
+    while [[ $dir && $dir != "$home" ]]; do
         if [[ -e $dir/.git ]]; then
             die "This script is inside a Git repository ($dir)." \
                 'Copy it into a folder of its own (for example ~/Aurora-DLSS), then run it from there.'
@@ -619,8 +645,25 @@ check_folder() {
         dir=${dir%/*}
     done
 }
+# This script deletes and replaces these three: one it did not make is
+# someone's own, and stops it.
+check_owned() {
+    local dir
+    for dir in "$BUILD" "$VIEWER" "$PREVIOUS"; do
+        [[ -e $dir ]] || continue
+        [[ -d $dir && -z $(ls -A "$dir" 2>/dev/null) ]] && continue
+        if [[ $dir == "$BUILD" ]]; then
+            # (take_lock's, always empty: the first file made, the last deleted)
+            [[ -f $dir/run.lock && ! -s $dir/run.lock ]] && continue
+        else
+            [[ -f $dir/$EXE || -f $dir/version.txt ]] && continue
+        fi
+        die "$dir is there already, and this script did not make it." \
+            'Put this script in a new folder of its own (for example ~/Aurora-DLSS), then run it from there.'
+    done
+}
 take_lock() {
-    mkdir -p "$BUILD" "$LOGS" || die "$DEST cannot be written to."
+    mkdir -p "$BUILD" || die "$DEST cannot be written to."
     exec 9>>"$BUILD/run.lock" || die "$DEST cannot be written to."
     has flock || return 0
     flock -n 9 || die 'Another update of this folder is already running: wait for it to finish, then run this again.'
@@ -672,22 +715,28 @@ main() {
     ((EUID != 0)) || die 'Run this as yourself, without sudo: it asks for your password when it needs it.'
     [[ $(uname -sm) == 'Linux x86_64' ]] || die 'DLSS is for Linux on x86-64 PCs (on Windows: aurora-dlss-updater.bat).'
     check_folder
+    check_owned
     # Settings of this terminal that would change what is built, or where.
     unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE AURORA_VERSION_TAG CARGO_BUILD_TARGET RUSTUP_TOOLCHAIN
 
     # --check in a folder where nothing was built writes nothing at all.
     [[ $check && ! -d $BUILD ]] || take_lock
     if [[ $clean ]]; then
-        rm -rf "$BUILD" || die "$BUILD could not be deleted entirely."
+        # (the lock last: a run started meanwhile waits for another time)
+        find "$BUILD/" -mindepth 1 -maxdepth 1 ! -name run.lock -exec rm -rf {} + \
+            || die "$BUILD could not be deleted entirely."
+        rm -f "$BUILD/run.lock"
+        rmdir "$BUILD" 2>/dev/null
         printf '\n   %s%s%s %sBuild folder deleted%s\n' "$GREEN" "$OK" "$C0" "$BOLD" "$C0"
         say '     The viewer is untouched; the next update rebuilds everything.'
         return
     fi
+    [[ -d $BUILD ]] && { mkdir -p "$LOGS" || die "$DEST cannot be written to."; }
     [[ $check ]] || cat >"$BUILD/README.txt" <<'EOF'
 The DLSS Compiler/Updater's work folder: the viewer's source, the build
 cache and the logs (about 4 GB).
 
-It is safe to delete (or run aurora-dlss-updater.sh --clean): the installed
+It is safe to delete (or run "bash aurora-dlss-updater.sh --clean"): the installed
 viewer does not use it. The next update then rebuilds everything.
 EOF
 
@@ -745,9 +794,16 @@ EOF
         fi
     fi
     [[ $INSTALLED_SHA == "$SHA" && $HAS_DLSS && -x $VIEWER/$EXE ]] && up_to_date=1
+    # The same commit, from Dev to Stable: one built before its release was
+    # tagged has not the release's version. From there on, the other channel.
+    if [[ $up_to_date && $CHANNEL != "$INSTALLED_CHANNEL" ]]; then
+        if [[ $CHANNEL == stable && $INSTALLED != "${REF#v}" ]]; then up_to_date=
+        elif [[ ! $check ]]; then sed -i "s/^channel: .*/channel: $CHANNEL/" "$VIEWER/version.txt"; fi
+    fi
     if [[ $up_to_date && ! $force ]]; then
         printf '\n   %s%s%s %sUp to date%s  %s  nothing to do\n' "$GREEN" "$OK" "$C0" "$BOLD" "$C0" "$MID"
-        [[ $check ]] || offer_start
+        # (the folder may have moved since)
+        [[ $check ]] || { set_menu_entry >/dev/null; offer_start; }
         return
     fi
     if [[ $check ]]; then
@@ -811,6 +867,9 @@ EOF
     # (the build folder too: a Cargo configuration may put it elsewhere,
     # and --clean would not find it)
     cd "$SRC" || die "$SRC is gone."
+    # A Cargo configuration that names a target puts the program one folder
+    # deeper. The old ones go first: the one there afterwards is this build's.
+    rm -f "$CACHE/release/$EXE" "$CACHE"/*/release/"$EXE"
     if ! live Building build parse_cargo env \
         CARGO_TARGET_DIR="$CACHE" CARGO_BUILD_BUILD_DIR="$CACHE" CARGO_PROFILE_RELEASE_STRIP=debuginfo \
         CARGO_TERM_PROGRESS_WHEN=always CARGO_TERM_PROGRESS_WIDTH=120 CARGO_TERM_COLOR=never \
@@ -827,7 +886,9 @@ EOF
     step 5
     row ok Built "in $(human "$total")"
     local reported version package=$BUILD/package had_viewer='' asked=''
-    reported=$("$CACHE/release/$EXE" --version 2>/dev/null)
+    for BUILT in "$CACHE/release/$EXE" "$CACHE"/*/release/"$EXE"; do [[ -f $BUILT ]] && break; done
+    # (in English, whatever the system's language)
+    reported=$("$BUILT" --version --language=en 2>/dev/null)
     [[ $reported =~ ^Aurora\ Viewer\ ([0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.+-]+)?)$ ]] \
         || die "The built viewer gave no valid version ('$reported'): the installed viewer was not touched."
     version=${BASH_REMATCH[1]}
@@ -848,7 +909,11 @@ EOF
     done
 
     # The old viewer becomes viewer-previous; the new one takes its place.
-    if [[ -e $VIEWER ]]; then
+    # A skins folder of yours follows the viewer.
+    if [[ -d $VIEWER/skins ]]; then
+        cp -a "$VIEWER/skins" "$package/" || die 'Your skins folder could not be copied: the installed viewer was not touched.'
+    fi
+    if [[ -e $VIEWER || -L $VIEWER ]]; then
         [[ -x $VIEWER/$EXE ]] && had_viewer=1
         rm -rf "$PREVIOUS" || die "The old backup $PREVIOUS could not be deleted."
         SWAPPING=1
@@ -859,8 +924,6 @@ EOF
         die 'The install failed: the version before is back in place.'
     fi
     SWAPPING=
-    # A skins folder of yours follows the viewer.
-    [[ $had_viewer && -d $PREVIOUS/skins ]] && cp -a "$PREVIOUS/skins" "$VIEWER/"
     row ok Viewer "Aurora $version"
     [[ $had_viewer ]] && row ok Backup "viewer-previous $MID the version before"
     set_menu_entry
