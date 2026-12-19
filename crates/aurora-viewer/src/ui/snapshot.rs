@@ -2002,6 +2002,8 @@ fn icon_image(ui: &mut egui::Ui, icon: &str, side: f32, tint: Color32) {
 /// Firestorm's panel_snapshot_local.xml ("Persist location and filename",
 /// "Include date/time in filename"). The folder's own row, with Change… and
 /// Open the folder, is Aurora's: Firestorm asks for it in Save As….
+/// Alchemy keeps the Second Life viewer's panel_snapshot_local.xml, without
+/// these two options: Firestorm followed.
 /// `names`: the file name and the date in it, which the 360° image does not
 /// take (`app::capture_360`, the region and the time).
 fn file_rows(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, view: &View, names: bool, out: &mut Vec<Action>) {
