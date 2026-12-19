@@ -6,6 +6,10 @@
 //     Copyright (C) 2010-2018, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by Kitty Barnett (RLVa:KB, @shownames on object names)
+//   [Firestorm] newview/fskeywords.cpp, newview/fskeywords.h
+//     Copyright (C) 2011, The Phoenix Firestorm Project, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Kadah Coba (FS:KC, keyword alerts)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -14,7 +18,8 @@
 
 //! #741: with the option on, the lines no person sent (objects, their IMs,
 //! the viewer's notices) neither count as unread nor ask for attention;
-//! people's lines still do. Off, everything counts as before.
+//! people's lines still do. Off, everything counts as before. A keyword
+//! alerts either way, as in Firestorm (#6291).
 
 use super::*;
 use aurora_net::{ChatMessage, ChatSourceType, InstantMessage, NetEvent};
@@ -113,6 +118,34 @@ fn without_the_option_every_line_counts_and_an_objects_im_flashes() {
     assert_eq!(w.chat_badge, 6);
     assert!(w.attention.iter().any(|a| a.cause == attention::Cause::ObjectIm));
     assert!(w.alerts(ChatKind::Object(ChatType::Normal)) && w.alerts(ChatKind::System));
+}
+
+/// #6291: a keyword alerts (sound, "Keyword alert") whoever says it, as in
+/// Firestorm (FSKeywords::notify from process_chat_from_simulator and
+/// processNewMessage): an object's line, its owner-say, its llRegionSayTo
+/// and its IM too, with the option on as off. The option still keeps the
+/// object's IM from flashing or being told as a message.
+#[test]
+fn a_keyword_alerts_from_an_object_with_the_option_on_or_off() {
+    crate::keywords::set_for_this_thread(Some(&crate::keywords::KeywordSettings {
+        on: true,
+        in_chat: true,
+        words: "hello, gift".into(),
+        play_sound: true,
+        ..Default::default()
+    }));
+    for quiet in [true, false] {
+        let mut w = world(quiet);
+        receive_all(&mut w);
+        let keywords = w.attention.iter().filter(|a| a.cause == attention::Cause::Keyword).count();
+        // the person, the object's three lines and its IM; not the notice
+        assert_eq!(keywords, 5, "quiet: {quiet}");
+        let object_im = w.attention.iter().any(|a| a.cause == attention::Cause::ObjectIm);
+        assert_eq!(object_im, !quiet, "quiet: {quiet}");
+        // the unread counts still leave the objects out with the option
+        assert_eq!(w.chat_badge, if quiet { 1 } else { 6 }, "quiet: {quiet}");
+    }
+    crate::keywords::set_for_this_thread(None);
 }
 
 /// The notice keeps the topic it was said with, for its icon.

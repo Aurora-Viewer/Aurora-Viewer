@@ -737,8 +737,9 @@ pub struct World {
     /// What the nearby chat's entry counts as unread: `chat_unread`, or only
     /// the people's lines while `quiet_automated_chat` is on.
     pub chat_badge: usize,
-    /// Lines not sent by a person neither count as unread nor alert
-    /// (Preferences › Chat, #741, off), given every frame by the app.
+    /// Lines not sent by a person neither count as unread nor alert, a
+    /// keyword aside (Preferences › Chat, #741, off), given every frame by
+    /// the app.
     pub quiet_automated_chat: bool,
     /// What becomes of a blocked resident's nearby chat (Preferences ›
     /// Chat, hidden by default), given every frame by the app.
@@ -2932,9 +2933,9 @@ impl World {
         self.chat_unread += 1;
     }
 
-    /// A line of this kind counts as unread and may alert (keyword sound,
-    /// flash, system notification): always, or only a person's while the
-    /// option asks for it (#741).
+    /// A line of this kind counts as unread and may alert (flash, system
+    /// notification): always, or only a person's while the option asks for
+    /// it (#741). A keyword alerts whoever says it, as in Firestorm (#6291).
     pub(crate) fn alerts(&self, kind: ChatKind) -> bool {
         !(self.quiet_automated_chat && kind.is_automated())
     }
@@ -5933,9 +5934,10 @@ impl World {
             self.ask_attention(attention::Cause::Mention, Some(notice));
         }
         // process_chat_from_simulator: every line but ours and the debug
-        // channel's (FSKeywords::chatContainsKeyword)
-        // (an object's line alerts no more while #741's option is on)
-        if !matches!(kind, ChatKind::Own(_) | ChatKind::Object(ChatType::Debug)) && self.alerts(kind) {
+        // channel's (FSKeywords::chatContainsKeyword), an object's too while
+        // #741's option keeps it quiet: a keyword is asked for by name, and
+        // its colour shows on the line anyway (#6291)
+        if !matches!(kind, ChatKind::Own(_) | ChatKind::Object(ChatType::Debug)) {
             self.keyword_alert(c.source_id, &from, &c.message, true, attention::Open::NearbyChat);
         }
         // a resident's line, not ours nor an object's: the Conversations
@@ -6241,11 +6243,11 @@ impl World {
                 open: attention::Open::NearbyChat,
             };
             self.ask_attention(cause, Some(notice));
-            // an object's IM is checked as nearby chat (processNewMessage,
-            // IM_FROM_TASK)
-            if im.dialog == 19 {
-                self.keyword_alert(im.from_agent_id, &from, &text, true, attention::Open::NearbyChat);
-            }
+        }
+        // an object's IM is checked as nearby chat (processNewMessage,
+        // IM_FROM_TASK), whatever #741's option says (#6291)
+        if im.dialog == 19 {
+            self.keyword_alert(im.from_agent_id, &from, &text, true, attention::Open::NearbyChat);
         }
         self.push_chat(ChatLine {
             time,
@@ -7119,11 +7121,9 @@ impl World {
             // asked for: the toast already says it
             if in_chat {
                 // checked as nearby chat (LLAvatarTracker::processNotify),
-                // unless notices are kept quiet (#741)
-                if self.alerts(ChatKind::System) {
-                    let from = self.social.name_in(names::NameScope::Roster, &id);
-                    self.keyword_alert(id, &from, &n, true, attention::Open::NearbyChat);
-                }
+                // even while #741's option keeps notices quiet (#6291)
+                let from = self.social.name_in(names::NameScope::Roster, &id);
+                self.keyword_alert(id, &from, &n, true, attention::Open::NearbyChat);
                 // the name is a link to the resident (social::online_chat_line)
                 self.system_notice(social::online_chat_line(id, online), notice_topics::Topic::Radar);
             }

@@ -143,7 +143,7 @@ pub fn page(cx: &mut Cx, tab: usize) {
                 // Legacy Viewer)
                 cx.toggle(
                     tr!("ui-options-compact-automated-chat"),
-                    tr!("ui-options-compact-automated-chat-hint"),
+                    tr!("ui-options-quiet-automated-chat-hint"),
                     &field!(compact_automated_chat),
                 );
                 // the conversations' system lines too, off (greyed without
