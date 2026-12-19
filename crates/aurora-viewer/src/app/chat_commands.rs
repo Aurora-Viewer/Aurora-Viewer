@@ -137,7 +137,7 @@ impl App {
     /// viewer's reports to the user's own scripts.
     pub(super) fn send_to_script_channel(&mut self, message: &str, channel: i32) {
         if let Some(command) = script_channel_chat(message, channel) {
-            self.net.send(command);
+            self.net.script_report(command);
         }
     }
 
@@ -318,12 +318,15 @@ impl App {
             }
             Command::OfferTeleport(to) => {
                 // "Join me!" stays in English: it is what the other avatar reads.
-                // cmd_line_chat sends its StartLure itself, past every RLVa
-                // check of the offer windows (canOfferTeleport, send_lures).
-                self.net.send(NetCommand::OfferTeleport {
+                // A shortcut must honour the same location policy as an offer window.
+                let offer = NetCommand::OfferTeleport {
                     to: vec![to],
                     message: aurora_i18n::tr!("extra-join-me").into(),
-                });
+                };
+                if !self.user_teleport_allowed(&offer) {
+                    return true;
+                }
+                self.send(offer);
                 let name = self.world.person_name(&to).unwrap_or_else(|| to.to_string());
                 self.report_command(aurora_i18n::tr!("app-chat-commands-teleport-offered-to", name = name.to_string()));
             }

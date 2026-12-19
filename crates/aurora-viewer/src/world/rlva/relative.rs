@@ -40,6 +40,10 @@ impl RelativeWear {
             });
         }
     }
+    pub(super) fn issuers(&self) -> impl Iterator<Item = Uuid> + '_ {
+        self.waiting.iter().map(|w| w.source)
+    }
+
     pub fn forget(&mut self, source: Uuid) {
         self.waiting.retain(|waiting| waiting.source != source);
     }

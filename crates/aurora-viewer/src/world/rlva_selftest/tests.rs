@@ -36,6 +36,7 @@ struct Host {
     refused: Vec<NetCommand>,
     /// The command being sent is one of the runner's probes.
     probing: bool,
+    replies: Vec<(i32, String)>,
     /// What the simulator never answers (a fault to inject).
     lost: Option<fn(&NetCommand) -> bool>,
     /// The arrivals and removals of objects the simulator answers a moment
@@ -114,6 +115,7 @@ impl Host {
             sent: Vec::new(),
             refused: Vec::new(),
             probing: false,
+            replies: Vec::new(),
             lost: None,
             late: Vec::new(),
             outfit: None,
@@ -220,7 +222,6 @@ impl Host {
 
     /// What `App::update_rlva` does each frame, for what the cases need.
     fn rlva(&mut self) {
-        use crate::world::rlva::Param;
         let now = self.now;
         let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.late).into_iter().partition(|(at, _)| *at <= now);
         self.late = later;
@@ -237,13 +238,18 @@ impl Host {
             self.send(command, actor);
         }
         self.world.rlva_movement_tick();
-        let commands = self.world.rlva_pending();
-        for (_, c) in std::mem::take(&mut self.world.rlva.viewer) {
-            if let Param::Reply(channel) = c.param
-                && let Some(text) = self.world.rlva.camera_reply(&c, 5.0, 0.8)
-            {
-                self.world.rlva.reply(channel, &c.behaviour, text);
-            }
+        let commands = self.world.rlva_pending_at(crate::world::rlva::Tick {
+            monotonic: now,
+            wall: std::time::SystemTime::UNIX_EPOCH,
+        });
+        for (actor, c) in std::mem::take(&mut self.world.rlva.viewer) {
+            let facts = crate::world::rlva::ViewerFacts {
+                aspect: 1.6,
+                distance: 5.0,
+                fov: 0.8,
+                pelvis: 1.0,
+            };
+            self.world.rlva_viewer_step(actor, &c, facts);
         }
         if !self.world.rlva.appearance_busy && self.outfit.is_none() && !self.world.rlva.appearance.is_empty() {
             let (actor, action) = self.world.rlva.appearance.remove(0);
@@ -256,6 +262,7 @@ impl Host {
         }
         for command in std::mem::take(&mut self.world.rlva.out) {
             if let NetCommand::ChatReply { channel, message } = &command {
+                self.replies.push((*channel, message.clone()));
                 self.runner.reply(*channel, message);
             }
         }
@@ -1160,4 +1167,92 @@ fn a_forced_replace_refuses_nothing_while_the_viewer_keeps_the_outfit_links() {
     assert!(t.in_outfit(t.shirt) && !t.in_outfit(t.own_shirt), "TestShirt replaced the shirt");
     assert!(t.worn(t.hud), "the locked HUD stays on");
     assert!(t.host.refused.is_empty(), "refused: {:#?}", t.host.refused);
+}
+
+#[test]
+fn rlva_version_viewer_order_and_issuer() {
+    use crate::world::rlva::Command;
+    let mut host = Host::new();
+    let legacy = Uuid::from_u128(0x726c7661);
+    let modern = Uuid::from_u128(0x726c7662);
+    host.world.rlva_demo_version_seed();
+    host.world.rlva.preferences.experimental_commands = true;
+    host.world.rlva.preferences.compatibility_list = format!("creator:{}", Uuid::from_u128(0x726c766163726561));
+    for (source_id, message) in [(legacy, "@getcam_avdist=41,VeRsIoNnUm=42"), (modern, "@versionnum=43")] {
+        host.receive(NetEvent::Chat(ChatMessage {
+            from_name: "Probe".into(),
+            source_id,
+            owner_id: host.world.agent_id,
+            source_type: ChatSourceType::Object,
+            chat_type: ChatType::OwnerSay,
+            region: host.world.main_region,
+            position: host.world.agent.position,
+            message: message.into(),
+        }));
+    }
+    assert_eq!(host.world.rlva.pending.len(), 3);
+    host.now += Duration::from_millis(50);
+    host.rlva();
+    // Before the shared drain the Host emitted only the camera reply.
+    assert_eq!(host.replies, [(41, "5.000".into()), (42, "2092800".into()), (43, "3040300".into())]);
+    assert_eq!(host.world.rlva.version.evaluations.load(std::sync::atomic::Ordering::Relaxed), 2);
+    for reverse in [false, true] {
+        host.replies.clear();
+        let mut batch = vec![
+            (modern, Command::parse("getcam_avdist=41").unwrap()),
+            (legacy, Command::parse("versionnum=42").unwrap()),
+        ];
+        if reverse {
+            batch.reverse();
+        }
+        host.world.rlva.viewer = batch;
+        assert_eq!(host.world.rlva.viewer.len(), 2);
+        host.now += Duration::from_millis(50);
+        host.rlva();
+        assert!(host.world.rlva.viewer.is_empty());
+        let mut expected = [(41, "5.000".into()), (42, "2092800".into())];
+        if reverse {
+            expected.reverse();
+        }
+        assert_eq!(host.replies, expected);
+        host.replies.clear();
+        let mut batch = vec![
+            (modern, Command::parse("getcam_avdist=41").unwrap()),
+            (legacy, Command::parse("versionnum=42").unwrap()),
+        ];
+        if reverse {
+            batch.reverse();
+        }
+        host.world.rlva.viewer = batch;
+        host.world.rlva.out.resize_with(65_535, || NetCommand::ChatReply {
+            channel: 1,
+            message: String::new(),
+        });
+        host.now += Duration::from_millis(50);
+        host.rlva();
+        assert_eq!(host.replies.len(), 65_536);
+        assert_eq!(host.replies.last(), Some(&expected[0]));
+    }
+}
+
+#[test]
+fn rlva_viewer_local_writes_precede_reads_in_one_tick() {
+    use crate::world::rlva::Command;
+    let mut host = Host::new();
+    let actor = Uuid::from_u128(101);
+    for text in [
+        "setdebug_renderresolutiondivisor:3=force",
+        "getdebug_renderresolutiondivisor=21",
+        "getcam_avdist=22",
+        "getdebug_aspectratio=23",
+        "versionnum=24",
+    ] {
+        host.world.rlva.viewer.push((actor, Command::parse(text).unwrap()));
+    }
+    host.now += Duration::from_millis(50);
+    host.rlva();
+    assert_eq!(
+        host.replies,
+        [(21, "3".into()), (22, "5.000".into()), (23, "1.600".into()), (24, "3040300".into())]
+    );
 }

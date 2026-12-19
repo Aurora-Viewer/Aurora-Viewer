@@ -162,7 +162,12 @@ use crate::frame_par::{self, Grain};
 use crate::world::World;
 use crate::world::objects::{Object, ObjectStore};
 use crate::world::terrain::{self, CHUNK_CELLS, Composition};
-use aurora_net::NetClient;
+/// Asset services available to scene streaming. No agent commands.
+pub(crate) struct StreamInputs<'a> {
+    pub fetcher: &'a aurora_net::Fetcher,
+    pub runtime: &'a tokio::runtime::Handle,
+    pub caps_http: reqwest::Client,
+}
 use aurora_prim::te::TextureFace;
 use aurora_render::gpu_cull::{CullFace, CullObject, FACE_FIRST, GpuCullView, NO_OBJECT, avatar_state, object_flags};
 use aurora_render::{DrawCmd, DrawLists, DrawRecord, MeshAlloc, OutlinePrims, Renderer, ShadowCaster, flags};
@@ -2883,7 +2888,12 @@ impl Scene {
 
     // ------------------------------------------------------------ results
 
-    pub fn process_results(&mut self, renderer: &mut Renderer, net: &NetClient, budget: std::time::Duration) {
+    pub fn process_results(
+        &mut self,
+        renderer: &mut Renderer,
+        results: &crossbeam_channel::Receiver<aurora_net::FetchResult>,
+        budget: std::time::Duration,
+    ) {
         use crate::frame_profile::Part;
         let t0 = Instant::now();
         // what the jobs staged so far becomes copyable (once a frame, before
@@ -2916,7 +2926,7 @@ impl Scene {
         let t = self.parts.lap(Part::Geometry, t0);
         let mut fetched = 0;
         while fetched == 0 || t0.elapsed() < budget * 3 / 4 {
-            let Ok(r) = net.fetch_results.try_recv() else {
+            let Ok(r) = results.try_recv() else {
                 break;
             };
             fetched += 1;
@@ -3601,6 +3611,17 @@ impl Scene {
     /// loses precision and couples the view to the renderer's pose timing.
     pub fn object_transform_unshifted(world: &World, idx: usize, now: Instant) -> Option<Xf> {
         Self::object_transform_raw(world, idx, now, 0, None)
+    }
+
+    /// Standing leg measurement from the same rest joints used for posing.
+    /// Seated transforms, animation and the current hover offset do not enter
+    /// the measurement. The caller supplies a fallback before the avatar arrives.
+    pub(crate) fn agent_pelvis_to_foot(&mut self, world: &World, now: Instant) -> Option<f32> {
+        let id = world.agent_id;
+        let idx = world.objects.index_of_uuid(&id)?;
+        world.objects.get(idx).filter(|object| object.is_avatar())?;
+        self.skeleton_of(world, id, idx, now);
+        self.pelvis_to_foot(&id)
     }
 
     /// An avatar's standing height from its shape, before mesh joint
@@ -7412,25 +7433,32 @@ impl Scene {
     }
 
     /// Per-frame streaming work.
-    pub fn stream(&mut self, renderer: &mut Renderer, net: &NetClient, world: &World, texture_budget: u64, frame: std::time::Duration) {
+    pub fn stream(
+        &mut self,
+        renderer: &mut Renderer,
+        net: StreamInputs<'_>,
+        world: &World,
+        texture_budget: u64,
+        frame: std::time::Duration,
+    ) {
         use crate::frame_profile::Part;
         let t = Instant::now();
         let va = world.viewer_asset_url();
         let va = va.as_deref();
         self.textures.set_agent(&world.agent_id);
-        self.textures.update(&self.jobs, &net.fetcher, va);
+        self.textures.update(&self.jobs, net.fetcher, va);
         let t = self.parts.lap(Part::TexUpdate, t);
         let rig = self.avatar_lib.rig.clone();
         self.meshes.repair = self.lod_repair;
         self.meshes.budgets = lod_error_budgets(self.lod_factor, self.screen_height);
         self.meshes.worn_budgets = worn_error_budgets(self.lod_factor, self.screen_height);
-        self.meshes.update(&self.jobs, &net.fetcher, va, &rig);
-        self.anims.update(&self.jobs, &net.fetcher, va, &rig);
-        self.sounds.fetch(&self.jobs, &net.fetcher, va);
-        self.materials.update(&self.jobs, &net.fetcher, va);
-        self.settings.update(&self.jobs, &net.fetcher, va);
+        self.meshes.update(&self.jobs, net.fetcher, va, &rig);
+        self.anims.update(&self.jobs, net.fetcher, va, &rig);
+        self.sounds.fetch(&self.jobs, net.fetcher, va);
+        self.materials.update(&self.jobs, net.fetcher, va);
+        self.settings.update(&self.jobs, net.fetcher, va);
         // (what arrived is counted by note_material_changes)
-        self.legacy_mats.update(net.runtime(), &net.caps_http());
+        self.legacy_mats.update(net.runtime, &net.caps_http);
         self.note_material_changes();
         // All the asset streamers get first use of the job pool.
         self.hold_generated_levels(Instant::now(), || renderer.settings_applied());
@@ -10370,6 +10398,37 @@ mod tests {
         camera.update(&mut world, &settings, &input);
         assert!(camera.position.abs_diff_eq(eyes, 2e-5));
         assert!(camera.forward().abs_diff_eq(aim, 2e-5));
+    }
+
+    #[test]
+    fn rlva_adjustheight_reads_the_current_leg_length_even_while_seated() {
+        let mut world = World::new(Arc::new(AvatarLibrary::load()));
+        world.agent_id = crate::demo::DEMO_AGENT;
+        let lib = world.avatar_lib.clone();
+        let mut scene = Scene::new(Default::default(), lib.clone());
+        let now = Instant::now();
+        let measure = |values: &[u8]| {
+            let shape = lib.shape_params.shape(values, &lib.rig);
+            shape::body_size(&lib.rig, &shape.local_pos, &shape.scale).0
+        };
+        assert_eq!(scene.agent_pelvis_to_foot(&world, now), None);
+        for frame in [250, 300] {
+            for event in crate::demo::sit_events(frame) {
+                world.apply(event);
+            }
+        }
+        let idx = world.objects.index_of_uuid(&world.agent_id).unwrap();
+        assert_ne!(world.objects.get(idx).unwrap().parent_id, 0);
+        let mut previous = None;
+        for height in [0.1, 0.9] {
+            let values = lib.shape_params.values_with(&[(33, height)]);
+            let expected = measure(&values);
+            world.preview_shape(Some(values));
+            let foot = scene.agent_pelvis_to_foot(&world, now).unwrap();
+            assert_eq!(foot, expected);
+            assert_ne!(previous, Some(foot));
+            previous = Some(foot);
+        }
     }
 
     #[test]

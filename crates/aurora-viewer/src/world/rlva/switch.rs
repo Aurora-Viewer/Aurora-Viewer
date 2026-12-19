@@ -15,19 +15,16 @@
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
 
-//! RLVa's global switch: whether RLVa runs in this start of the viewer,
+//! RLVa's global switch: whether RLVa runs in this login session,
 //! apart from the saved preference. Port of RlvHandler::setEnabled and
 //! canEnable (indra/newview/rlvhandler.cpp), its call at
 //! STATE_LOGIN_CLEANUP (LLStartUp::idle_startup, indra/newview/llstartup.cpp)
 //! and RlvSettings::onChangedSettingMain (indra/newview/rlvcommon.cpp),
 //! originally LGPL 2.1, Kitty Barnett.
 //!
-//! RLVa starts when a login starts with the preference on. Until then, on
-//! the login screen, the preference applies at once both ways (the Legacy
-//! quick toggle). Once RLVa runs it never stops before the viewer quits:
-//! turning the preference off only applies at the next start, so the
-//! restrictions an object holds stay for the whole session (issue #1866).
-//! Turning it on during a session waits for the next login too.
+//! Aurora samples the preference once per login (#5936). Unlike Firestorm's
+//! process-wide switch, both changes take effect at the next login. Objects
+//! keep their restrictions throughout the current session (#1866).
 
 /// What a change of the preference does (GenericAlert with
 /// RLVaToggleMessageLogin or RLVaToggleMessageRestart).
@@ -37,10 +34,10 @@ pub enum Notice {
     EnabledNow,
     /// "RLVa has been disabled (no restart required)".
     DisabledNow,
-    /// "RLVa will be enabled after you restart".
-    EnabledAfterRestart,
-    /// "RLVa will be disabled after you restart".
-    DisabledAfterRestart,
+    /// "RLVa will be enabled the next time you log in".
+    EnabledNextLogin,
+    /// "RLVa will be disabled the next time you log in".
+    DisabledNextLogin,
 }
 
 impl Notice {
@@ -49,8 +46,8 @@ impl Notice {
     pub fn text(self) -> Option<&'static str> {
         match self {
             Self::EnabledNow | Self::DisabledNow => None,
-            Self::EnabledAfterRestart => Some(aurora_i18n::tr!("rlva-toggle-enabled-restart")),
-            Self::DisabledAfterRestart => Some(aurora_i18n::tr!("rlva-toggle-disabled-restart")),
+            Self::EnabledNextLogin => Some(aurora_i18n::tr!("rlva-toggle-enabled-next-login")),
+            Self::DisabledNextLogin => Some(aurora_i18n::tr!("rlva-toggle-disabled-next-login")),
         }
     }
 }
@@ -79,10 +76,11 @@ impl Switch {
         self.running
     }
 
-    /// A login starts (STATE_LOGIN_CLEANUP): RLVa starts if the preference
-    /// is on, and runs until the viewer quits.
+    /// Sample before choosing the start location. The next frame must not
+    /// sample again if the preference changed while login was in progress.
     pub fn login_starts(&mut self, saved: bool) {
-        self.running |= saved;
+        self.running = saved;
+        self.could_enable = false;
     }
 
     /// The preference, every frame. `can_enable` is RlvHandler::canEnable:
@@ -90,7 +88,9 @@ impl Switch {
     /// login, or the demo's world); a change shows its alert once, like the
     /// setting's signal.
     pub fn follow(&mut self, saved: bool, can_enable: bool) -> Option<Notice> {
-        if self.could_enable && !can_enable {
+        if can_enable {
+            self.running = false;
+        } else if self.could_enable {
             self.login_starts(saved);
         }
         self.could_enable = can_enable;
@@ -98,25 +98,21 @@ impl Switch {
             return None;
         }
         self.seen = saved;
-        // onChangedSettingMain's quick toggle: RLVa not running yet and
-        // allowed to start; setEnabled(false) never stops it
-        Some(match (saved, !self.running && can_enable) {
+        Some(match (saved, can_enable || saved == self.running) {
             (true, true) => Notice::EnabledNow,
             (false, true) => Notice::DisabledNow,
-            (true, false) => Notice::EnabledAfterRestart,
-            (false, false) => Notice::DisabledAfterRestart,
+            (true, false) => Notice::EnabledNextLogin,
+            (false, false) => Notice::DisabledNextLogin,
         })
     }
 
-    /// The preference differs from what will run: on the login screen
-    /// before RLVa runs, nothing waits; otherwise a change waits for the
-    /// next start.
+    /// No pending change on the login screen or after undoing a toggle.
     pub fn waiting(&self, saved: bool, can_enable: bool) -> bool {
-        saved != self.running && !(can_enable && !self.running)
+        !can_enable && saved != self.running
     }
 
     /// A demo scenario starts or stops RLVa in the session, with the
-    /// preference set to match: it stands for the next start of the viewer.
+    /// preference set to match: it stands for the next login.
     pub fn demo_set(&mut self, on: bool) {
         self.running = on;
         self.seen = on;
@@ -155,30 +151,43 @@ mod tests {
     }
 
     #[test]
-    fn turning_rlva_off_waits_for_the_next_start() {
+    fn turning_rlva_off_waits_for_the_next_login() {
         let mut switch = Switch::new(true);
         switch.follow(true, false);
         assert!(switch.running());
-        assert_eq!(switch.follow(false, false), Some(Notice::DisabledAfterRestart));
+        assert_eq!(switch.follow(false, false), Some(Notice::DisabledNextLogin));
         assert!(switch.running());
         assert!(switch.waiting(false, false));
         // once per change
         assert_eq!(switch.follow(false, false), None);
-        // back on the login screen after a logout: still running
+        // Logout ends the session. The next login stays disabled.
         assert_eq!(switch.follow(false, true), None);
+        assert!(!switch.running());
+        assert!(!switch.waiting(false, true));
+        switch.login_starts(false);
+        switch.follow(false, false);
+        assert!(!switch.running());
+    }
+
+    #[test]
+    fn rlva_login_samples_once_even_without_an_intervening_login_frame() {
+        let mut switch = Switch::new(true);
+        switch.login_starts(true);
+        assert_eq!(switch.follow(false, false), Some(Notice::DisabledNextLogin));
         assert!(switch.running());
-        assert!(switch.waiting(false, true));
-        // turned back on: still running, nothing waits
-        assert_eq!(switch.follow(true, true), Some(Notice::EnabledAfterRestart));
-        assert!(switch.running());
+        assert_eq!(switch.follow(true, false).unwrap().text(), None);
         assert!(!switch.waiting(true, false));
+        switch.login_starts(false);
+        assert!(!switch.running());
+        switch.follow(false, false);
+        assert!(!switch.running());
     }
 
     #[test]
     fn turning_rlva_on_in_a_session_waits_for_the_next_login() {
         let mut switch = Switch::new(false);
         switch.follow(false, false);
-        assert_eq!(switch.follow(true, false), Some(Notice::EnabledAfterRestart));
+        assert_eq!(switch.follow(true, false), Some(Notice::EnabledNextLogin));
         assert!(!switch.running());
         assert!(switch.waiting(true, false));
         // logged out, then in again: the new login starts it

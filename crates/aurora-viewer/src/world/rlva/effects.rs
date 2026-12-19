@@ -29,23 +29,6 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 use uuid::Uuid;
 
-pub const MODIFIERS: &[&str] = &[
-    "setoverlay_alpha",
-    "setoverlay_texture",
-    "setoverlay_tint",
-    "setoverlay_tween",
-    "setsphere_mode",
-    "setsphere_origin",
-    "setsphere_color",
-    "setsphere_distmin",
-    "setsphere_distmax",
-    "setsphere_distextend",
-    "setsphere_param",
-    "setsphere_tween",
-    "setsphere_valuemin",
-    "setsphere_valuemax",
-];
-
 #[derive(Clone)]
 struct Tween<const N: usize> {
     from: [f32; N],
@@ -211,7 +194,60 @@ fn format_values(values: &[f32]) -> String {
     values.iter().map(|v| format!("{v:.6}")).collect::<Vec<_>>().join("/")
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Alpha {
+    Reset,
+    Value(f32),
+}
+
+impl Alpha {
+    pub(super) fn parse(option: &str) -> Option<Self> {
+        if option.is_empty() {
+            Some(Self::Reset)
+        } else {
+            scalar(option).map(Self::Value)
+        }
+    }
+}
+
+impl Overlay {
+    fn set_alpha(&mut self, value: Alpha, now: Instant) {
+        let alpha = match value {
+            Alpha::Reset => 1.0,
+            Alpha::Value(x) => x,
+        };
+        self.alpha.set([alpha], 0.0, now);
+    }
+}
+
 impl Visuals {
+    pub(super) fn tween(&mut self, source: Uuid, option: &str, now: Instant) -> Result<(), &'static str> {
+        let overlay = self.overlays.get_mut(&source).ok_or("base behaviour not held")?;
+        let mut parts = option.split(';');
+        let (Some(alpha), Some(tint), Some(duration), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
+            return Err("invalid option");
+        };
+        let duration = scalar(duration).ok_or("invalid option")?;
+        let alpha = scalar(alpha);
+        let tint = vector(tint);
+        if alpha.is_none() && tint.is_none() {
+            return Err("invalid option");
+        }
+        if let Some(value) = alpha {
+            overlay.alpha.set([value], duration, now);
+        }
+        if let Some(value) = tint {
+            overlay.tint.set(value, duration, now);
+        }
+        Ok(())
+    }
+
+    pub(super) fn set_alpha(&mut self, source: Uuid, value: Alpha, now: Instant) {
+        if let Some(overlay) = self.overlays.get_mut(&source) {
+            overlay.set_alpha(value, now);
+        }
+    }
+
     pub fn forget(&mut self, source: Uuid) {
         self.overlays.remove(&source);
         self.spheres.remove(&source);
@@ -253,18 +289,7 @@ impl Visuals {
             if query || !self.overlay_order.contains(&source) {
                 return None;
             }
-            let parts: Vec<_> = c.option.split(';').collect();
-            if let [alpha, tint, duration] = parts.as_slice()
-                && let Some(duration) = scalar(duration)
-            {
-                let overlay = self.overlays.get_mut(&source)?;
-                if let Some(alpha) = scalar(alpha) {
-                    overlay.alpha.set([alpha], duration, now);
-                }
-                if let Some(tint) = vector(tint) {
-                    overlay.tint.set(tint, duration, now);
-                }
-            }
+            let _ = self.tween(source, &c.option, now);
             return None;
         }
         // RlvBehaviourInfo::processModifier (rlvhelper.cpp): there is
@@ -290,8 +315,8 @@ impl Visuals {
                     if query {
                         return Some(format_values(&effect.alpha.to));
                     }
-                    if let Some(value) = or_default(&c.option, [1.0], |o| scalar(o).map(|v| [v])) {
-                        effect.alpha.set(value, 0.0, now);
+                    if let Some(value) = Alpha::parse(&c.option) {
+                        effect.set_alpha(value, now);
                     }
                 }
                 "tint" => {

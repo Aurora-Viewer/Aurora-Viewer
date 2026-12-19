@@ -48,9 +48,23 @@ pub struct CameraView {
     pub eye_offset_scale: Option<f32>,
     /// RlvActions::canChangeToMouselook refuses mouselook.
     pub no_mouselook: bool,
+    pub distance: Option<DistanceLimit>,
     /// RlvActions::isCameraPresetLocked: the user's offsets are not theirs
     /// to change for now.
     pub preset_locked: bool,
+}
+
+/// The single constraint used for both camera placement and zoom input.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DistanceLimit {
+    Avatar(f32, f32),
+    Origin(f32, f32),
+}
+
+impl CameraView {
+    pub fn pinned_to_head(&self) -> bool {
+        matches!(self.distance, Some(DistanceLimit::Avatar(_, 0.0)))
+    }
 }
 
 /// RlvForceHandler<RLV_BHVR_SETCAM_FOCUS>: a UUID defaults to its object's
@@ -142,19 +156,9 @@ impl Rlva {
     /// Some object holds the behaviour, whoever holds `@setcam`
     /// (RlvHandler::hasBehaviour).
     pub(super) fn camera_held(&self, name: &str) -> bool {
-        self.enabled() && self.rules.values().flatten().any(|r| super::canonical(&r.behaviour) == name)
+        self.enabled() && self.view().rules.values().flatten().any(|r| super::canonical(&r.behaviour) == name)
     }
 
-    /// RlvBehaviourModifier::addValue: the modifiers with no comparator keep
-    /// their values in the order added (eye offset, its scale, focus offset,
-    /// forced texture; addModifier, indra/newview/rlvhelper.cpp).
-    pub(super) fn note_modifier_added(&mut self, source: Uuid, rule: &super::Rule) {
-        if ORDERED_MODIFIERS.contains(&super::canonical(&rule.behaviour)) {
-            self.modifier_seq += 1;
-            self.modifier_order
-                .insert((source, rule.behaviour.clone(), rule.option.clone()), self.modifier_seq);
-        }
-    }
     pub fn camera_texture(&self) -> Option<Uuid> {
         self.camera_value("setcam_textures").and_then(|value| {
             if value.is_empty() {
@@ -252,20 +256,18 @@ impl Rlva {
         let owner = self.camera_owner();
         let name = super::canonical(name);
         let candidates = self
+            .view()
             .rules
             .iter()
             .filter(|(id, _)| self.enabled() && owner.is_none_or(|owner| owner == **id))
             .flat_map(|(id, rs)| rs.iter().map(move |r| (*id, r)))
             .filter(move |(_, r)| super::canonical(&r.behaviour) == name);
         if ORDERED_MODIFIERS.contains(&name) {
-            candidates
-                .min_by_key(|(id, r)| {
-                    self.modifier_order
-                        .get(&(*id, r.behaviour.clone(), r.option.clone()))
-                        .copied()
-                        .unwrap_or(u64::MAX)
-                })
-                .map(|(id, r)| (id, r.option.as_str()))
+            self.view()
+                .issued_order
+                .iter()
+                .find(|(id, r)| self.enabled() && owner.is_none_or(|owner| owner == *id) && super::canonical(&r.behaviour) == name)
+                .map(|(id, r)| (*id, r.option.as_str()))
         } else {
             candidates.map(|(id, r)| (id, r.option.as_str())).next()
         }
@@ -275,10 +277,21 @@ impl Rlva {
         self.camera_number(name, minimum).unwrap_or(default)
     }
 
+    /// Equal avatar limits win. Otherwise use the origin limits when present.
+    fn active_distance_limit(&self) -> Option<DistanceLimit> {
+        let avatar = self.camera_distance_limits("setcam_avdistmin", "setcam_avdistmax");
+        if !avatar.is_some_and(|(min, max)| min == max)
+            && let Some((min, max)) = self.camera_distance_limits("setcam_origindistmin", "setcam_origindistmax")
+        {
+            return Some(DistanceLimit::Origin(min, max));
+        }
+        avatar.map(|(min, max)| DistanceLimit::Avatar(min, max))
+    }
+
     /// RlvActions::getCameraAvatarDistanceLimits and
     /// getCameraOriginDistanceLimits (indra/newview/rlvactions.cpp): the two
     /// limits once one of them is set, the other at its default.
-    pub fn camera_distance_limits(&self, low: &str, high: &str) -> Option<(f32, f32)> {
+    fn camera_distance_limits(&self, low: &str, high: &str) -> Option<(f32, f32)> {
         let (min, max) = (self.camera_number(low, true), self.camera_number(high, false));
         (min.is_some() || max.is_some()).then(|| (min.unwrap_or(0.0), max.unwrap_or(f32::INFINITY)))
     }
@@ -290,6 +303,7 @@ impl Rlva {
     /// The limit that applies and the object that set it.
     pub(super) fn camera_winner(&self, name: &str, largest: bool) -> Option<(f32, Uuid)> {
         let values = self
+            .view()
             .rules
             .iter()
             .filter(|(id, _)| self.enabled() && self.camera_owner().is_none_or(|owner| **id == owner))
@@ -385,6 +399,7 @@ impl Rlva {
                 .camera_value("setcam_eyeoffsetscale")
                 .and_then(|v| numeric::finite(numeric::stof(v))),
             no_mouselook: !self.can_mouselook(),
+            distance: self.active_distance_limit(),
             preset_locked: self.camera_preset_locked(Uuid::nil()),
         }
     }

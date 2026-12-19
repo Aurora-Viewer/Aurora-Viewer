@@ -336,7 +336,7 @@ fn angles(direction: Vec3) -> (f32, f32) {
 }
 
 impl World {
-    pub fn rlva_environment_command(&mut self, source: Uuid, command: &Command) -> bool {
+    pub fn rlva_environment_command(&mut self, source: Uuid, command: &Command, wall: std::time::SystemTime) -> bool {
         let set = command.param == Param::Force;
         let Some(name) = command.behaviour.strip_prefix(if set { "setenv_" } else { "getenv_" }) else {
             return false;
@@ -348,7 +348,7 @@ impl World {
         // command came, the user's ENV_LOCAL otherwise
         let locked = command.environment_locked;
         if set && matches!(name, "asset" | "preset" | "daycycle") {
-            self.rlva.environment_request = Some((source, command.clone()));
+            self.rlva.environment_request.start(source, command.clone());
             return true;
         }
         if name == "daytime" {
@@ -389,7 +389,7 @@ impl World {
         // target of the moment it is asked
         let target_locked = if set { locked } else { self.rlva.has("setenv") };
         let mut sky = if target_locked {
-            self.rlva_environment_frames(self.eep.current()).0
+            self.rlva_environment_frames_at(self.eep.current(), wall).0
         } else {
             self.eep.rlva_target_sky()
         };
@@ -455,13 +455,18 @@ impl World {
         &self,
         base: (super::super::eep::SkyFrame, super::super::eep::WaterFrame),
     ) -> (super::super::eep::SkyFrame, super::super::eep::WaterFrame) {
+        self.rlva_environment_frames_at(base, std::time::SystemTime::now())
+    }
+    fn rlva_environment_frames_at(
+        &self,
+        base: (SkyFrame, super::super::eep::WaterFrame),
+        wall: std::time::SystemTime,
+    ) -> (SkyFrame, super::super::eep::WaterFrame) {
         if !self.rlva.enabled() {
             return base;
         }
         if let Some(day) = &self.rlva.environment_day {
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0.0, |d| d.as_secs_f64());
+            let now = wall.duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
             let length = if day.length > 0.0 {
                 day.length
             } else {
@@ -487,7 +492,7 @@ impl super::Rlva {
         self.environment_water = None;
         self.environment_day = None;
         self.environment_day_sky_fixed = false;
-        self.environment_request = None;
+        self.environment_request.clear();
     }
 }
 

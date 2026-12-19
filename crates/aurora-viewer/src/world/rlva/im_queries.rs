@@ -140,7 +140,7 @@ impl World {
     /// (RlvHandler::onIMQueryListResponse).
     fn rlva_im_list(&mut self, to: Uuid, exceptions: bool) {
         let mut message = format!("{VERSION}\n");
-        for (source, rules) in &self.rlva.issued {
+        for (source, rules) in &self.rlva.view().issued {
             message.push_str(&format!("\n{}:\n", self.rlva_object_label(*source)));
             for rule in rules {
                 if (!rule.option.is_empty() && exception(&rule.behaviour)) != exceptions {
