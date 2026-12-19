@@ -5,7 +5,8 @@
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
-//   newview/fschathistory.cpp
+//   newview/fschathistory.cpp, llui/lltexteditor.cpp,
+//   llui/llscrollcontainer.cpp, llui/llscrollbar.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -404,6 +405,56 @@ impl<'a> Grouping<'a> {
 /// space already there, so it changes none (#5335).
 fn height_look(look: Look) -> Look {
     Look { new: false, ..look }
+}
+
+/// The scroll that Page Up, Page Down, Home or End asks of the lines that
+/// have the keyboard (Aurora issue 6794), as egui's `scroll_with_delta`
+/// takes it (positive moves the content down, towards its top): the
+/// viewport spans `top..bottom` of content `height` points high. As in
+/// Firestorm, whose transcript is a read-only LLTextEditor that hands these
+/// keys to its LLScrollContainer: LLScrollbar::handleKeyHere goes to the
+/// top for Home and to the end for End, and pageUp(1) / pageDown(1) move a
+/// page less one pixel. None for another key, or when there is nowhere to
+/// go.
+pub(super) fn page_key_scroll(key: egui::Key, top: f32, bottom: f32, height: f32) -> Option<f32> {
+    let above = top.max(0.0);
+    let below = (height - bottom).max(0.0);
+    let page = (bottom - top - 1.0).max(1.0);
+    let delta = match key {
+        egui::Key::Home => above,
+        egui::Key::End => -below,
+        egui::Key::PageUp => page.min(above),
+        egui::Key::PageDown => -page.min(below),
+        _ => return None,
+    };
+    (delta != 0.0).then_some(delta)
+}
+
+/// Takes this frame's Page Up, Page Down, Home and End (no modifier) for
+/// the lines that have the keyboard, and returns the scroll they ask
+/// (`page_key_scroll`), the last one pressed counting from where the ones
+/// before it left the viewport.
+pub(super) fn take_page_keys(ui: &egui::Ui, viewport: egui::Rect, height: f32) -> Option<f32> {
+    let (mut top, mut bottom) = (viewport.top(), viewport.bottom());
+    let mut total = None;
+    ui.input_mut(|i| {
+        i.events.retain(|event| match event {
+            egui::Event::Key {
+                key: key @ (egui::Key::PageUp | egui::Key::PageDown | egui::Key::Home | egui::Key::End),
+                pressed,
+                modifiers,
+                ..
+            } if modifiers.is_none() => {
+                if *pressed && let Some(delta) = page_key_scroll(*key, top, bottom, height) {
+                    (top, bottom) = (top - delta, bottom - delta);
+                    *total.get_or_insert(0.0) += delta;
+                }
+                false
+            }
+            _ => true,
+        });
+    });
+    total
 }
 
 /// Height of a row before it is measured.
@@ -1004,6 +1055,26 @@ mod tests {
             speaker: Default::default(),
             private_history: false,
         }
+    }
+
+    /// Page Up and Page Down move a page less one pixel, Home and End go to
+    /// the ends, never past them (Aurora issue 6794).
+    #[test]
+    fn page_keys_scroll_the_lines_like_firestorms_transcript() {
+        use egui::Key::{End, Home, PageDown, PageUp};
+        // a 200-point viewport at 1000..1200 of 2000 points
+        assert_eq!(page_key_scroll(PageUp, 1000.0, 1200.0, 2000.0), Some(199.0));
+        assert_eq!(page_key_scroll(PageDown, 1000.0, 1200.0, 2000.0), Some(-199.0));
+        assert_eq!(page_key_scroll(Home, 1000.0, 1200.0, 2000.0), Some(1000.0));
+        assert_eq!(page_key_scroll(End, 1000.0, 1200.0, 2000.0), Some(-800.0));
+        // near the ends: only what is left
+        assert_eq!(page_key_scroll(PageUp, 50.0, 250.0, 2000.0), Some(50.0));
+        assert_eq!(page_key_scroll(PageDown, 1700.0, 1900.0, 2000.0), Some(-100.0));
+        // at the ends, or another key: nothing
+        assert_eq!(page_key_scroll(PageUp, 0.0, 200.0, 2000.0), None);
+        assert_eq!(page_key_scroll(Home, 0.0, 200.0, 2000.0), None);
+        assert_eq!(page_key_scroll(End, 1800.0, 2000.0, 2000.0), None);
+        assert_eq!(page_key_scroll(egui::Key::ArrowUp, 1000.0, 1200.0, 2000.0), None);
     }
 
     /// Nova, Violet three times, Nova, Violet, Nova (Violet blocked).
