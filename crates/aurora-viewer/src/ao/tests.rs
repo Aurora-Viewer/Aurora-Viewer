@@ -68,19 +68,15 @@ fn movement_defaults_stay_running_on_region_except_for_special_pose_owners() {
         State::Flying,
         State::FlyingSlow,
         State::Hovering,
+        State::TurningLeft,
+        State::TurningRight,
     ];
     let raw = [];
     let ordinary = frame(&raw);
     for state in movement {
         assert!(!runtime::stop_region_signal(state, &ordinary), "{state:?}");
     }
-    for state in [
-        State::Standing,
-        State::Sitting,
-        State::GroundSit,
-        State::Jumping,
-        State::TurningLeft,
-    ] {
+    for state in [State::Standing, State::Sitting, State::GroundSit, State::Jumping] {
         assert!(runtime::stop_region_signal(state, &ordinary), "{state:?}");
     }
 
@@ -1127,6 +1123,105 @@ fn ordinary_walk_and_run_overrides_leave_region_movement_running() {
             echo_simulator_commands(&mut raw, &commands, state, at);
         }
         assert!(!stopped_default);
+    }
+}
+
+#[test]
+fn a_turn_ends_with_the_regions_stock_turn_even_without_a_new_stand() {
+    // The stock turn stays on the region: when the region ends it, the AO
+    // turn ends too. The AO stopped the stock stand before the turn, and
+    // Second Life can end the turn without listing STAND again: the AO stand
+    // comes back either way.
+    let (_, set) = fixture();
+    let ao_stand = |pose: &[PlayingAnimation]| {
+        pose.iter().any(|animation| {
+            set.states[&State::Standing]
+                .steps
+                .iter()
+                .any(|step| step.members.iter().any(|member| member.asset == animation.id))
+        })
+    };
+    let now = Instant::now();
+    let at = |ms| now + Duration::from_millis(ms);
+    for state in [State::TurningLeft, State::TurningRight] {
+        for relisted in [false, true] {
+            let mut runtime = Runtime::default();
+            let (pose, commands) = runtime.update(Some(&set), frame(&[signal(State::Standing, now)]), now, |_| true, |_| 0);
+            assert!(ao_stand(&pose));
+            assert!(commands.contains(&(State::Standing.motion(), false)), "the replaced stand stops");
+            runtime.update(Some(&set), frame(&[]), at(100), |_| true, |_| 0);
+            assert_eq!(runtime.current, Some(State::Standing), "the stop's echo keeps the stand");
+
+            let raw = [signal(state, at(200))];
+            let (pose, commands) = runtime.update(Some(&set), frame(&raw), at(200), |_| true, |_| 0);
+            assert!(pose.iter().any(|animation| animation.id == step(&set, state, 0)));
+            assert!(
+                !pose.iter().any(|animation| animation.id == state.motion()),
+                "the local AO masks the stock turn"
+            );
+            assert!(!commands.contains(&(state.motion(), false)), "{state:?} stays on the region");
+
+            let stand = PlayingAnimation::from_signal(State::Standing.motion(), 2, at(700), None);
+            let raw: &[PlayingAnimation] = if relisted { &[stand] } else { &[] };
+            let (pose, commands) = runtime.update(Some(&set), frame(raw), at(700), |_| true, |_| 0);
+            assert_eq!(runtime.current, Some(State::Standing), "{state:?}, STAND listed again: {relisted}");
+            assert!(ao_stand(&pose), "{state:?}, STAND listed again: {relisted}");
+            assert!(!pose.iter().any(|animation| animation.id == step(&set, state, 0)));
+            assert!(commands.contains(&(step(&set, state, 0), false)), "the AO turn stops");
+            assert!(
+                !commands.contains(&(State::Standing.motion(), true)),
+                "the stock stand stays stopped"
+            );
+            assert_eq!(
+                commands.contains(&(State::Standing.motion(), false)),
+                relisted,
+                "a listed STAND is stopped again"
+            );
+
+            // The stand holds through the next empty list too.
+            let (pose, _) = runtime.update(Some(&set), frame(&[]), at(800), |_| true, |_| 0);
+            assert_eq!(runtime.current, Some(State::Standing));
+            assert!(ao_stand(&pose));
+        }
+    }
+}
+
+#[test]
+fn a_turn_goes_back_to_the_stopped_stand_after_a_pending_echo_or_a_walk() {
+    // The AO keeps the stand it stopped while the region still lists it
+    // before the stop's echo, and through ground movement before the turn,
+    // so a turn that ends without STAND still goes back to the AO stand.
+    let (_, set) = fixture();
+    let ao_stand = |pose: &[PlayingAnimation]| {
+        pose.iter().any(|animation| {
+            set.states[&State::Standing]
+                .steps
+                .iter()
+                .any(|step| step.members.iter().any(|member| member.asset == animation.id))
+        })
+    };
+    let now = Instant::now();
+    let at = |ms| now + Duration::from_millis(ms);
+    let stand = signal(State::Standing, now);
+    let walk = signal(State::Walking, at(100));
+    let turn = signal(State::TurningLeft, at(200));
+    let pending_echo: &[&[PlayingAnimation]] = &[&[stand], &[stand, turn], &[turn]];
+    let walk_first: &[&[PlayingAnimation]] = &[&[stand], &[], &[walk], &[turn]];
+    for (case, lists) in [("pending echo", pending_echo), ("walk first", walk_first)] {
+        let mut runtime = Runtime::default();
+        let mut sent = Vec::new();
+        for (index, raw) in lists.iter().enumerate() {
+            let (_, commands) = runtime.update(Some(&set), frame(raw), at(100 * index as u64), |_| true, |_| 0);
+            sent.extend(commands);
+        }
+        let (pose, commands) = runtime.update(Some(&set), frame(&[]), at(700), |_| true, |_| 0);
+        sent.extend(commands);
+        assert_eq!(runtime.current, Some(State::Standing), "{case}");
+        assert!(ao_stand(&pose), "{case}");
+        assert!(
+            !sent.contains(&(State::Standing.motion(), true)),
+            "{case}: the stock stand stays stopped"
+        );
     }
 }
 
