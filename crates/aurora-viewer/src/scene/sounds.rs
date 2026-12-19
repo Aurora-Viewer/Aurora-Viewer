@@ -442,9 +442,11 @@ pub struct SoundManager {
 }
 
 /// How often the mixer is told which world voices of the Sfx channel the
-/// sound manager still plays, so that it fades out any other (issue #6248:
-/// a detached attachment's loop sounding on, untracked, after its stop was
-/// lost). Every Sfx world voice is this manager's.
+/// sound manager still plays, so that it fades out any other loop (issue
+/// #6248: a detached attachment's loop sounding on, untracked). A safety
+/// net: the stops the full queue drops are already retried
+/// (`stops_retry`), and no path that loses a stop is reproduced yet. Every
+/// Sfx world voice is this manager's.
 const RETAIN_EVERY: Duration = Duration::from_secs(1);
 
 /// The disk cache file of sound `id` in the store `cache_dir`.
@@ -510,8 +512,8 @@ impl SoundManager {
     }
 
     /// Tell the mixer which Sfx world voices are still ours, at most every
-    /// [`RETAIN_EVERY`] unless `now_anyway`: any other fades out, so no
-    /// voice outlives the source that started it.
+    /// [`RETAIN_EVERY`] unless `now_anyway`: any other loop fades out, so
+    /// no loop outlives the source that started it.
     fn retain_owned(&mut self, engine: Option<&AudioEngine>, now: Instant, now_anyway: bool) {
         let Some(e) = engine else {
             return;
@@ -741,7 +743,7 @@ impl SoundManager {
         }
     }
 
-    /// Stop everything (region change, logout).
+    /// Stop everything (the session ends: logout or disconnect).
     pub fn clear(&mut self, engine: Option<&AudioEngine>) {
         self.stop_previews(engine);
         self.history.sync(std::iter::empty(), Instant::now());
@@ -758,7 +760,7 @@ impl SoundManager {
         self.sources.clear();
         self.triggered.clear();
         // and whatever Sfx voice was lost track of before: nothing of the
-        // session left sounds after a logout or a region change
+        // session left sounds once it has ended
         self.retained_at = None;
         self.retain_owned(engine, Instant::now(), true);
         self.radius.clear();
@@ -2029,7 +2031,7 @@ mod tests {
         let owned = sounds.owned_voices();
         assert!(!owned.contains(&detached), "{owned:?}");
         assert!(owned.contains(&kept), "{owned:?}");
-        // a logout or region change leaves none
+        // the end of the session leaves none
         sounds.clear(None);
         assert!(sounds.owned_voices().is_empty());
     }

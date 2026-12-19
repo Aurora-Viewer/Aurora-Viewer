@@ -2285,8 +2285,12 @@ fn world_press_stops_for_poser_subject(posing_self: bool, alt: bool, build_open:
 /// the stored sound (the deferred restore, the block-list recheck) would miss
 /// a per-owner block (a worn, rezzed or gesture sound block, a resident's
 /// sound mute) and restart the blocked sound. The Second Life viewer gives
-/// the sound the packet's owner (LLViewerObject::setAttachedSound, from
-/// process_attached_sound, indra/newview/llviewermessage.cpp).
+/// the sound the packet's owner: process_attached_sound
+/// (indra/newview/llviewermessage.cpp) calls LLViewerObject::setAttachedSound,
+/// whose LLViewerObject::getAudioSource (indra/newview/llviewerobject.cpp)
+/// creates the object's audio source with that owner when it has none. It
+/// keeps the owner on the audio source; Aurora keeps it on the object, and
+/// likewise only when none is stored.
 fn store_packet_sound(o: &mut crate::world::objects::Object, sound: uuid::Uuid, gain: f32, flags: u8, owner: uuid::Uuid) {
     o.sound.id = sound;
     o.sound.gain = gain;
@@ -28846,7 +28850,13 @@ impl ApplicationHandler for App {
                             .iter()
                             .find(|(_, o)| o.key.local_id == 9001)
                             .map(|(_, o)| o.full_id);
-                        wolf.map(|wolf| crate::demo::wolf_sound_events(id, wolf)).unwrap_or_default()
+                        match wolf {
+                            Some(wolf) => crate::demo::wolf_sound_events(id, wolf),
+                            None => {
+                                log::warn!("AURORA_DEMO_SOUND=wolf: no demo wolf (local id 9001) in the plaza");
+                                Vec::new()
+                            }
+                        }
                     }
                     _ => crate::demo::sound_events(id),
                 };

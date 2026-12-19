@@ -426,14 +426,17 @@ impl AudioEngine {
         self.inner.cmd_tx.try_send(Command::StopWorld(id)).is_ok()
     }
 
-    /// Fades out every world sound of `ch` whose id is not in `keep`: a
-    /// producer that owns a channel's world voices names those it still
-    /// plays, so a voice it lost track of (a stop the full queue dropped
-    /// before it was retried, a voice of an earlier session) cannot sound
-    /// on for good. The Second Life viewer's channels hold their source
-    /// (LLAudioChannel::mCurrentSourcep, cleaned up by LLAudioEngine::idle
-    /// when the source is gone), so a voice never outlives its source
-    /// there. False when the command was dropped (queue full): try again.
+    /// Fades out every looped world sound of `ch` whose id is not in `keep`:
+    /// a producer that owns a channel's world voices names those it still
+    /// plays, so a loop it lost track of (a voice of an earlier session, or
+    /// a stop lost on a path the stop retries do not cover) cannot sound on
+    /// for good. A safety net: the stops the full queue drops are already
+    /// retried. One-shots are left to end by themselves. The Second Life
+    /// viewer's channels hold their source (LLAudioChannel::mCurrentSourcep,
+    /// cleaned up by LLAudioEngine::idle when the source is gone, in
+    /// indra/llaudio/llaudioengine.cpp), so a voice never outlives its
+    /// source there. False when the command was dropped (queue full): try
+    /// again.
     pub fn retain_world(&self, ch: Channel, keep: &[u64]) -> bool {
         let mut keep: Box<[u64]> = keep.into();
         keep.sort_unstable();
