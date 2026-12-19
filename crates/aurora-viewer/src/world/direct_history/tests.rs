@@ -730,7 +730,8 @@ fn shared_legacy_folder_stitches_username_transcripts_after_async_placement() {
     w.chat_service_settle();
     let preview = w.chat_service.take_preview(JANE).expect("preview loaded");
     let preview_texts: Vec<&str> = preview.iter().map(|m| m.message.as_str()).collect();
-    assert_eq!(preview_texts, ["from username file", "from the service"]);
+    // The local IM logged after the archive's last row is also history.
+    assert_eq!(preview_texts, ["from username file", "from the service", "hello"]);
     clean(&w, &root);
 }
 
@@ -1103,7 +1104,7 @@ fn the_history_window_reads_offers_as_offers() {
         row_at(BASE + 2, "Busy", AUTO_RESPONSE),
     ]
     .iter()
-    .map(stitch::service_message)
+    .map(|row| stitch::service_message(row, ME, JANE))
     .collect();
     let entries = World::service_entries(&rows, ME, JANE);
     let shown: Vec<(&str, &str)> = entries.iter().map(|e| (e.from.as_str(), e.text.as_str())).collect();
@@ -1137,8 +1138,9 @@ fn an_offer_never_takes_a_typed_line_of_the_same_words() {
     w.on_im(offer_im(d::INVENTORY_OFFERED, "Club Notecard"));
     settle(&mut w);
     let live = lines(&w);
-    // (the offer's own logged notice comes back too: no archive yet, the
-    // transcript is read whole)
+    // The card covers its own logged notice even before the service row
+    // arrives, but not the ordinary IM with the same item name.
+    assert_eq!(live.len(), 2, "{live:?}");
     assert_eq!(live[0], ("Club Notecard".to_owned(), Origin::Log, ChatKind::Im), "{live:?}");
     assert!(
         matches!(live.last(), Some((_, Origin::Live, ChatKind::InventoryOffer(_)))),

@@ -26,17 +26,18 @@
 //! without its prefix. The LL viewer 26.5 shows that body as an ordinary
 //! IM (serviceMessage, llchatservicehistory.cpp). Aurora words such a row
 //! like the line it shows or logs for the live offer (`teleport_invites`,
-//! `inventory_offers`, `World::teleport_offer_sent`): the rows replace
-//! those plaintext lines for the period the archive covers, and would
-//! otherwise read as words the resident typed. Deliberately more than the
+//! `inventory_offers`, `World::teleport_offer_sent`): matched plaintext
+//! copies are reconciled individually (#5728), and otherwise the rows
+//! would read as words the resident typed. Deliberately more than the
 //! LL viewer shows. Ordinary IMs (dialog 0) and group invitations (3, from
 //! a group, not the resident) read as they are.
 
 use crate::world::chat_log::service::message::HistoryMessage;
-use crate::world::inventory_offers::item_label;
+use crate::world::inventory_offers::{item_label, kind_label};
 use crate::world::notifications::im;
 use crate::world::status::AUTO_RESPONSE;
 use crate::world::teleport_invites::agent_link;
+use aurora_net::chat_service::HistoryRow;
 use uuid::Uuid;
 
 /// How a stored row reads.
@@ -106,6 +107,65 @@ pub fn present(m: &HistoryMessage, agent: Uuid, peer: Option<Uuid>) -> Option<Pr
         _ => return None,
     };
     Some(Presented::Notice(text))
+}
+
+/// Exact local transcript forms of a stored offer or automatic response.
+/// The service keeps the wire body, not the notice logged by Aurora. Do
+/// not let an offer consume an ordinary IM with the same wire body.
+/// The received inventory notice includes its asset kind, which the
+/// service does not store; enumerate only the existing log formats.
+pub fn transcript_copies(row: &HistoryRow, agent: Uuid, peer: Uuid) -> Vec<(Uuid, String)> {
+    let Ok(dialog) = u8::try_from(row.dialog) else {
+        return Vec::new();
+    };
+    if dialog == AUTO_RESPONSE {
+        return vec![(
+            row.from_id,
+            aurora_i18n::tr!("world-status-auto-response", value0 = row.message.clone()),
+        )];
+    }
+    if !matches!(dialog, im::LURE_USER | im::TELEPORT_REQUEST | im::INVENTORY_OFFERED) {
+        return Vec::new();
+    }
+    let ours = row.from_id == agent;
+    let sender = Uuid::nil();
+    let message = row.message.replace('\r', "");
+    let notices = match (dialog, ours) {
+        (im::LURE_USER, true) => vec![aurora_i18n::tr!("common-teleport-offer-sent", name = agent_link(peer))],
+        (im::LURE_USER, false) => vec![aurora_i18n::tr!(
+            "world-teleport-invites-offer-received",
+            name = agent_link(row.from_id),
+            message = message
+        )],
+        (im::TELEPORT_REQUEST, false) => vec![aurora_i18n::tr!(
+            "world-teleport-invites-request-received",
+            name = agent_link(row.from_id),
+            message = message
+        )],
+        (im::INVENTORY_OFFERED, true) => {
+            let item = item_label(&row.message);
+            vec![
+                aurora_i18n::tr!("world-inventory-offers-item-sent", item = item.clone()),
+                aurora_i18n::tr!("world-inventory-offers-folder-sent", item = item),
+            ]
+        }
+        (im::INVENTORY_OFFERED, false) => [0, 1, 2, 3, 5, 6, 7, 8, 10, 13, 20, 21, 49, 56, 57, -1]
+            .into_iter()
+            .map(|kind| {
+                aurora_i18n::tr!(
+                    "world-inventory-offers-received",
+                    name = agent_link(row.from_id),
+                    kind = kind_label(kind).to_lowercase(),
+                    item = row.message.clone()
+                )
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    notices
+        .into_iter()
+        .map(|text| (sender, text.trim_end_matches('\n').to_owned()))
+        .collect()
 }
 
 /// A notice's title, then the resident's message on the lines below, as a

@@ -97,8 +97,12 @@ pub struct HistoryMessage {
     /// A service row's IM dialog (`HistoryRow::dialog`), by which an offer
     /// or an automatic response reads as one (`chat_service::offers`).
     /// Aurora keeps it where the LL viewer's serviceMessage drops it
-    /// (#4891); the stitcher never reads it.
+    /// (#4891); the stitcher also uses it to distinguish notices from IMs.
     pub dialog: Option<i32>,
+    /// Exact plaintext forms of this service or live occurrence when its
+    /// logged notice or automatic response differs from the wire body. Each
+    /// pair names the transcript sender (nil for a system line) and text.
+    pub legacy_copies: Vec<(Uuid, String)>,
     /// Every other key of the session model (notification ids, offer data),
     /// compared like the rest.
     pub extra: Map,
@@ -161,12 +165,4 @@ pub fn record_live_message(message: &mut HistoryMessage, context: &LiveContext, 
     if context.after_msg_id.is_some() {
         message.after_msg_id.clone_from(&context.after_msg_id);
     }
-}
-
-/// Whether a legacy line may come before the service archive's oldest
-/// row: its SLT wall time read at its earliest possible UTC (UTC-7, as no
-/// offset is stored), strictly before. Port of
-/// LLChatServiceHistoryCore::legacyWallMayPrecedeService.
-pub fn legacy_wall_may_precede_service(wall_epoch: f64, service_epoch: f64) -> bool {
-    wall_epoch + 7.0 * 3600.0 < service_epoch
 }
