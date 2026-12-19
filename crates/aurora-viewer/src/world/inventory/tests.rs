@@ -472,6 +472,98 @@ fn clipboard_refuses_no_copy_but_allows_a_link_without_changing_the_original() {
     );
 }
 
+/// Several folders chosen, then Ctrl+V: each gets a link to every entry
+/// copied; a copied link refuses them all, as in one folder (#6028).
+#[test]
+fn links_are_pasted_into_every_chosen_folder() {
+    let mut inv = fixture();
+    let none = HashSet::new();
+    let (object, texture) = (id(8100), id(8104));
+    let folders = [id(8000), id(8001)];
+
+    // a link to the texture: a link is not linked again
+    let plan = paste(&inv, &[texture], inv.root, false, true, &none, &none).expect("link");
+    demo_mutate(&mut inv, id(2), plan).expect("demo link");
+    let link = inv
+        .items
+        .values()
+        .find(|it| it.parent == inv.root && it.asset_type == 24 && it.asset_id == texture)
+        .expect("the link")
+        .id;
+
+    let links = |inv: &Inventory, folder: Uuid, original: Uuid| {
+        inv.items
+            .values()
+            .filter(|it| it.parent == folder && it.asset_type == 24 && it.asset_id == original)
+            .count()
+    };
+    let pairs = folders.map(|folder| [object, texture].map(|original| (folder, original)));
+    let before: Vec<usize> = pairs
+        .iter()
+        .flatten()
+        .map(|(folder, original)| links(&inv, *folder, *original))
+        .collect();
+
+    assert!(paste_links_into(&inv, &[object, link], &folders, &none, &none).is_err());
+
+    let plan = paste_links_into(&inv, &[object, texture], &folders, &none, &none).expect("links");
+    demo_mutate(&mut inv, id(2), plan).expect("demo links");
+
+    for ((folder, original), before) in pairs.iter().flatten().zip(before) {
+        assert_eq!(links(&inv, *folder, *original), before + 1, "{original} in {folder}");
+    }
+    assert_eq!(inv.items[&object].parent, fixture().items[&object].parent, "the original stays");
+
+    // one folder that refuses (the Trash) refuses them all
+    let trash = system(&inv, 14).expect("trash");
+    assert!(paste_links_into(&inv, &[object], &[id(8001), trash], &none, &none).is_err());
+    assert!(paste_links_into(&inv, &[object], &[], &none, &none).is_err());
+}
+
+/// An outfit among the chosen folders takes only what can be worn: a
+/// clipboard it would take in part is refused for every folder (#6429).
+#[test]
+fn links_an_outfit_would_take_in_part_are_refused() {
+    let mut inv = fixture();
+    let none = HashSet::new();
+    let (object, texture) = (id(8109), id(8104));
+    let outfit = id(9701);
+    inv.created_folders(vec![
+        InvFolder {
+            id: id(9700),
+            parent: inv.root,
+            name: "My Outfits".into(),
+            type_default: 48,
+            ..Default::default()
+        },
+        InvFolder {
+            id: outfit,
+            parent: id(9700),
+            name: "Outfit".into(),
+            type_default: 47,
+            ..Default::default()
+        },
+    ]);
+
+    assert!(paste_links_into(&inv, &[object, texture], &[id(8001), outfit], &none, &none).is_err());
+    assert!(paste_links_into(&inv, &[object], &[id(8001), outfit], &none, &none).is_ok());
+}
+
+/// A folder not read yet cannot tell its new links from what it held, so
+/// the paste could not be undone: it waits for the folder (#6429).
+#[test]
+fn links_into_a_folder_not_read_yet_are_refused() {
+    let mut inv = fixture();
+    let none = HashSet::new();
+    let folders = [id(8000), id(8001)];
+    assert!(paste_links_into(&inv, &[id(8100)], &folders, &none, &none).is_ok());
+
+    for state in [FetchState::Unknown, FetchState::Fetching, FetchState::Failed] {
+        inv.folders.get_mut(&id(8001)).expect("folder").state = state;
+        assert!(paste_links_into(&inv, &[id(8100)], &folders, &none, &none).is_err(), "{state:?}");
+    }
+}
+
 #[test]
 fn protected_system_worn_and_unknown_elements_cannot_be_deleted() {
     let inv = fixture();

@@ -497,6 +497,39 @@ pub(crate) fn paste_allowed(inv: &Inventory, st: &InventoryUi, to: Uuid, prefs: 
     }
 }
 
+/// From this many chosen folders on, Ctrl+V pastes links into each.
+const MANY_FOLDERS: usize = 2;
+
+/// The folders of the selection, in a steady order.
+fn chosen_folders(inv: &Inventory, st: &InventoryUi) -> Vec<Uuid> {
+    let mut folders: Vec<Uuid> = st.selection.iter().copied().filter(|id| inv.folders.contains_key(id)).collect();
+    folders.sort();
+
+    folders
+}
+
+/// Ctrl+V with several folders chosen (Aurora's own; the reference viewers
+/// paste into one folder): a copy cannot be in several places, so each
+/// folder gets a link to every entry of the clipboard, or to its original
+/// when the entry is a link. The clipboard stays, also after a cut.
+fn paste_links_many(
+    inv: &Inventory,
+    folders: &[Uuid],
+    st: &mut InventoryUi,
+    prefs: &InventoryPreferences,
+    facts: &Facts,
+    actions: &mut Vec<InvAction>,
+) {
+    match rules::paste_links_into(inv, &st.clipboard, folders, &prefs.protected, &facts.worn) {
+        Ok(change) => {
+            st.message.clear();
+            st.consume_clipboard = false;
+            actions.push(InvAction::Edit(change));
+        }
+        Err(reason) => st.message = reason,
+    }
+}
+
 pub(crate) fn paste(
     inv: &Inventory,
     to: Uuid,
@@ -673,6 +706,12 @@ pub(super) fn shortcuts(
             }
             egui::Event::Paste(text) => {
                 if !holds_marker(st, &text) {
+                    continue;
+                }
+                // several folders chosen: a link in each of them
+                let folders = chosen_folders(inv, st);
+                if folders.len() >= MANY_FOLDERS {
+                    paste_links_many(inv, &folders, st, prefs, facts, actions);
                     continue;
                 }
                 let to = st.selected.filter(|id| st.selection.contains(id)).map_or(root, |id| {
@@ -3017,6 +3056,42 @@ mod tests {
         // Worn already: nothing to paste, the menu entry stays off.
         st.clipboard = vec![id(710)];
         assert!(!paste_allowed(&inv, &st, cof, &prefs, &facts));
+    }
+
+    /// Ctrl+V with two folders chosen links the copied item into both, in
+    /// one change; with one folder it still pastes a copy there.
+    #[test]
+    fn paste_with_several_folders_chosen_links_into_each() {
+        use aurora_net::inventory::operations::Operation;
+
+        let mut h = Harness::new();
+        h.select(id(8100), false);
+        h.frame(vec![Event::Copy]);
+        h.select(id(8001), false);
+        h.select(id(8000), true);
+
+        let actions = h.paste();
+        let [InvAction::Edit(change)] = &actions[..] else {
+            panic!("one change for both folders")
+        };
+        let mut parents: Vec<Uuid> = change
+            .operations
+            .iter()
+            .map(|op| match op {
+                Operation::Links { parent, links } if links.len() == 1 && links[0].target == id(8100) => *parent,
+                other => panic!("a link to the item, not {other:?}"),
+            })
+            .collect();
+        parents.sort();
+        assert_eq!(parents, [id(8000), id(8001)]);
+        assert!(change.copies.is_empty() && !h.st.consume_clipboard);
+
+        h.select(id(8001), false);
+        let actions = h.paste();
+        assert!(
+            matches!(&actions[..], [InvAction::Edit(change)] if !change.operations.iter().any(|op| matches!(op, Operation::Links { .. }))),
+            "one folder: a copy, as before"
+        );
     }
 
     #[test]

@@ -931,6 +931,81 @@ pub fn paste(
     }
     Ok(change)
 }
+/// Moves links back into `to`, the folder a paste as link made them in
+/// (the history's redo). `move_selection` cannot: it keeps item drops out
+/// of My Outfits, where a paste as link is allowed (`link_destination`).
+pub(super) fn return_links(inv: &Inventory, ids: &[Uuid], to: Uuid, protected: &HashSet<Uuid>) -> Result<Mutation, String> {
+    let market = crate::world::marketplace::root(inv).is_some_and(|root| under(inv, to, root));
+    if !link_destination(inv, to) || market {
+        return Err(aurora_i18n::tr!("world-inventory-actions-this-folder-cannot-receive-the-selection").into());
+    }
+
+    let mut change = Mutation::default();
+    for id in ids {
+        let link = inv.items.get(id).is_some_and(|it| matches!(it.asset_type, 24 | 25));
+        if !link || !relocatable(inv, *id, protected) {
+            return Err(aurora_i18n::tr!("world-inventory-actions-the-selection-contains-a-protected-system-or-worn-item").into());
+        }
+        push_move(inv, *id, to, &mut change)?;
+    }
+
+    Ok(change)
+}
+
+/// Refuses a folder whose contents are not read: its new links could not
+/// be told from what it held, so the paste would leave no undo step
+/// (`undo::draft`). The reason names the folder and its state.
+fn unread(inv: &Inventory, folder: Uuid) -> Result<(), String> {
+    let Some(f) = inv.folders.get(&folder) else {
+        return Ok(());
+    };
+    let name = f.info.name.clone();
+
+    match f.state {
+        FetchState::Fetched => Ok(()),
+        FetchState::Failed => Err(aurora_i18n::tr!("ui-inventory-failed-2", name = name)),
+        FetchState::Unknown | FetchState::Fetching => Err(aurora_i18n::tr!("status-name-loading", name = name)),
+    }
+}
+
+/// Paste as link into every one of `folders`, as one change: each folder
+/// gets a link to each entry of `ids`, or to its original when the entry
+/// is itself a link (`paste`). One folder that refuses refuses them all,
+/// with its reason, so that no folder is left without its links.
+pub fn paste_links_into(
+    inv: &Inventory,
+    ids: &[Uuid],
+    folders: &[Uuid],
+    protected: &HashSet<Uuid>,
+    worn: &HashSet<Uuid>,
+) -> Result<Mutation, String> {
+    if folders.is_empty() {
+        return Err(aurora_i18n::tr!("world-inventory-actions-the-clipboard-is-empty-or-the-folder-is-protected").into());
+    }
+
+    let mut change = Mutation {
+        defer_folder_contents: true,
+        ..Default::default()
+    };
+    for folder in folders {
+        unread(inv, *folder)?;
+        // an outfit skips what cannot be worn (`paste`): here that would
+        // leave it short of the other folders' links
+        let partial = outfit_destination(inv, *folder)
+            && roots(inv, ids)
+                .into_iter()
+                .any(|id| original(inv, id).is_some_and(|id| !outfit_link_target(inv, id)));
+        if partial {
+            return Err(aurora_i18n::tr!("world-inventory-actions-this-item-type-cannot-be-linked").into());
+        }
+        let one = paste(inv, ids, *folder, false, true, protected, worn)?;
+        change.operations.extend(one.operations);
+        change.refresh.extend(one.refresh);
+    }
+
+    Ok(change)
+}
+
 /// Folder from selection: a new folder in the selection's folder, the
 /// selection moved into it. Port of `new_folder_from_selected`
 /// (indra/newview/llinventoryfunctions.cpp, LLInventoryAction::doToSelected):
