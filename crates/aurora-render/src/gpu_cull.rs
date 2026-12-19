@@ -958,6 +958,7 @@ impl DirtyChunks {
         self.any = true;
     }
 
+    #[cfg(test)]
     pub(crate) fn clear(&mut self) {
         self.spans.iter_mut().for_each(|s| *s = (0, 0));
         self.any = false;
@@ -1112,7 +1113,7 @@ impl<T: Pod + PartialEq> GpuTable<T> {
         wgpu::BufferDescriptor {
             label: Some(label),
             size: (cap * std::mem::size_of::<T>()) as u64,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         }
     }
@@ -1211,12 +1212,22 @@ impl<T: Pod + PartialEq> GpuTable<T> {
     pub fn flush(&mut self, device: &wgpu::Device, writes: &mut GpuWrites) {
         let size = std::mem::size_of::<T>();
         let needed = (self.mirror.len() * size) as u64;
-        if needed > self.buffer.size() && grow_upload_buffer(device, &mut self.buffer, &mut self.backoff, self.label, needed) {
-            self.generation += 1;
-            writes.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&self.mirror));
-            self.uploaded = needed;
-            self.dirty.clear();
-            return;
+        if needed > self.buffer.size() {
+            let old = self.buffer.clone();
+            let old_size = old.size();
+            if grow_upload_buffer(device, &mut self.buffer, &mut self.backoff, self.label, needed) {
+                self.generation += 1;
+                let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("grow culling table"),
+                });
+                enc.copy_buffer_to_buffer(&old, 0, &self.buffer, 0, old_size);
+                // Earlier journal writes reach the old buffer before the copy;
+                // this frame's dirty writes reach the new buffer after it.
+                writes.submit(vec![enc]);
+                // Failed growth may have consumed dirty marks beyond the old
+                // capacity. None of those entries were preserved by the copy.
+                self.dirty.mark_range(old_size as usize / size..self.mirror.len());
+            }
         }
         self.flush_existing(writes);
     }
@@ -1226,7 +1237,7 @@ impl<T: Pod + PartialEq> GpuTable<T> {
         let size = std::mem::size_of::<T>();
         self.uploaded = 0;
         // (while the buffer could not grow, what it has no room for waits:
-        // the growth writes the whole table)
+        // growth marks those entries dirty again)
         let fits = self.buffer.size() as usize / size;
         for r in self.dirty.take_ranges(self.mirror.len()) {
             let r = r.start.min(fits)..r.end.min(fits);
