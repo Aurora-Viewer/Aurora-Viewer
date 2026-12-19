@@ -414,15 +414,17 @@ fn height_look(look: Look) -> Look {
 /// Firestorm, whose transcript is a read-only LLTextEditor that hands these
 /// keys to its LLScrollContainer: LLScrollbar::handleKeyHere goes to the
 /// top for Home and to the end for End, and pageUp(1) / pageDown(1) move a
-/// page less one pixel. None for another key, or when there is nowhere to
-/// go.
+/// page less one pixel. Home and End ask a content's height more than the
+/// distance: the scroll area stops at the end it goes to, whatever the rows
+/// measured in the same frame add to the scroll (`show`'s correction).
+/// None for another key, or when there is nowhere to go.
 pub(super) fn page_key_scroll(key: egui::Key, top: f32, bottom: f32, height: f32) -> Option<f32> {
     let above = top.max(0.0);
     let below = (height - bottom).max(0.0);
     let page = (bottom - top - 1.0).max(1.0);
     let delta = match key {
-        egui::Key::Home => above,
-        egui::Key::End => -below,
+        egui::Key::Home if above > 0.0 => above + height,
+        egui::Key::End if below > 0.0 => -(below + height),
         egui::Key::PageUp => page.min(above),
         egui::Key::PageDown => -page.min(below),
         _ => return None,
@@ -1065,8 +1067,9 @@ mod tests {
         // a 200-point viewport at 1000..1200 of 2000 points
         assert_eq!(page_key_scroll(PageUp, 1000.0, 1200.0, 2000.0), Some(199.0));
         assert_eq!(page_key_scroll(PageDown, 1000.0, 1200.0, 2000.0), Some(-199.0));
-        assert_eq!(page_key_scroll(Home, 1000.0, 1200.0, 2000.0), Some(1000.0));
-        assert_eq!(page_key_scroll(End, 1000.0, 1200.0, 2000.0), Some(-800.0));
+        // (past the end: the scroll area stops at it)
+        assert_eq!(page_key_scroll(Home, 1000.0, 1200.0, 2000.0), Some(3000.0));
+        assert_eq!(page_key_scroll(End, 1000.0, 1200.0, 2000.0), Some(-2800.0));
         // near the ends: only what is left
         assert_eq!(page_key_scroll(PageUp, 50.0, 250.0, 2000.0), Some(50.0));
         assert_eq!(page_key_scroll(PageDown, 1700.0, 1900.0, 2000.0), Some(-100.0));
