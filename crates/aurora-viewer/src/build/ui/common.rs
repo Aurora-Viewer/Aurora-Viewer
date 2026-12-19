@@ -409,7 +409,9 @@ fn spinner(
     // parses its shown text, rounded to the field's decimals, and would send
     // that over the object's exact value, where LLSpinCtrl::onEditorLostFocus
     // (indra/llui/llspinctrl.cpp) commits only a dirty editor.
-    let clean = typing.is_none() && !edits_text(ui);
+    // (the entry kept, not `typing`: focus may have left before this pass,
+    // a press in the world surrendering it)
+    let clean = held.is_none() && !edits_text(ui);
     if step == 0
         && wheel.scaled == 0.0
         && !r.dragged()
