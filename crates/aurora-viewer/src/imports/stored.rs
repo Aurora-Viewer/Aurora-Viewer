@@ -10,6 +10,7 @@
 //! pixels either: it goes through the file names and decodes one at a time.
 
 use super::*;
+use std::time::Duration;
 
 /// The decoded bytes the rows of the queue keep between them: 16 images of
 /// 4096 × 4096, or 256 of 1024 × 1024.
@@ -64,56 +65,172 @@ impl Stored {
         }))
     }
 
-    /// Decodes the image again, on a worker. A file changed since the row
-    /// read it is an error: the row would otherwise go up as something its
-    /// preview never showed. Its pixels are compared too: a save can keep a
-    /// file's time and length.
-    pub(super) fn read(&self) -> Result<Arc<DecodedImage>, String> {
-        self.unchanged()?;
-        let pixels = match &self.recipe {
-            Recipe::File { path, hash } => {
-                let pixels = files::read(path)
-                    .and_then(|bytes| import_texture::decode(&bytes))
-                    .map_err(files::load_error)?;
-                if pixels_hash(&pixels) != *hash {
-                    return Err(self.changed());
-                }
-                Arc::new(pixels)
+    /// Decodes the image again, on a worker. Pixels that are not the row's
+    /// any more are an error: it would otherwise go up as something its
+    /// preview never showed. The pixels alone decide, not the files' times: a
+    /// copy or a backup can touch a file, and a save can keep its time.
+    pub(super) fn read(&self) -> Result<Arc<DecodedImage>, Unread> {
+        self.read_within(&mut WAITS.iter())
+    }
+
+    fn read_within(&self, waits: &mut std::slice::Iter<Duration>) -> Result<Arc<DecodedImage>, Unread> {
+        patiently(waits, || {
+            self.open()?;
+            self.decode()
+        })
+    }
+
+    /// Whether `read` would give the row's pixels, on a worker. Only a file
+    /// whose time or length moved is decoded for it.
+    fn check(&self, waits: &mut std::slice::Iter<Duration>) -> Result<(), Unread> {
+        patiently(waits, || {
+            self.open()?;
+            if self.moved().is_empty() { Ok(()) } else { self.decode().map(drop) }
+        })
+    }
+
+    /// Its files are there, and no other program keeps them from being read.
+    fn open(&self) -> Result<(), Unread> {
+        let mut held = Vec::new();
+        for (path, _) in &self.stamp {
+            match std::fs::File::open(path) {
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err(self.changed()),
+                Err(_) => held.push(path.clone()),
             }
-            Recipe::Group { maps, slot, key } => {
-                let entry = files::loose_material_slots(maps, Default::default(), std::array::from_fn(|wanted| wanted == *slot))?;
-                let Some(Source::Material { mut images, .. }) = entry.source else {
-                    return Err(self.changed());
-                };
-                images[*slot]
-                    .take()
-                    .filter(|image| image.key == *key)
-                    .map(|image| image.pixels)
-                    .ok_or_else(|| self.changed())?
+        }
+        if held.is_empty() { Ok(()) } else { Err(Unread::Held(held)) }
+    }
+
+    fn decode(&self) -> Result<Arc<DecodedImage>, Unread> {
+        // a file that was replaced may not be an image at all
+        let failed = |error: String| {
+            if self.moved().is_empty() {
+                Unread::Failed(error)
+            } else {
+                self.changed()
             }
         };
-        // saved while it was being read
-        self.unchanged()?;
+        let pixels = match &self.recipe {
+            Recipe::File { path, hash } => files::read(path)
+                .and_then(|bytes| import_texture::decode(&bytes))
+                .map(|pixels| (pixels_hash(&pixels) == *hash).then(|| Arc::new(pixels)))
+                .map_err(files::load_error),
+            Recipe::Group { maps, slot, key } => {
+                files::loose_material_slots(maps, Default::default(), std::array::from_fn(|wanted| wanted == *slot)).map(|entry| {
+                    let Some(Source::Material { mut images, .. }) = entry.source else {
+                        return None;
+                    };
+                    images[*slot].take().filter(|image| image.key == *key).map(|image| image.pixels)
+                })
+            }
+        };
         let size = |image: &DecodedImage| (image.width, image.height, image.components);
-        if size(&pixels) != size(&self.header) {
-            return Err(self.changed());
-        }
-        Ok(pixels)
+        pixels
+            .map_err(failed)?
+            .filter(|pixels| size(pixels) == size(&self.header))
+            .ok_or_else(|| self.changed())
     }
 
-    /// The error of pixels that are not the row's any more, with every file
-    /// they are made from: which of them was saved cannot be told.
-    fn changed(&self) -> String {
-        changed(self.stamp.iter().map(|(path, _)| path.as_path()))
-    }
-
-    fn unchanged(&self) -> Result<(), String> {
+    /// The files whose time or length is not the one the row read them with.
+    fn moved(&self) -> Vec<PathBuf> {
         let files: Vec<PathBuf> = self.stamp.iter().map(|(path, _)| path.clone()).collect();
         let now = local::stamp(&files);
-        match self.stamp.iter().zip(&now).find(|(before, now)| before != now) {
-            Some(((path, _), _)) => Err(changed(std::iter::once(path.as_path()))),
-            None => Ok(()),
+        let before = self.stamp.iter();
+        before
+            .zip(now)
+            .filter(|(before, now)| *before != now)
+            .map(|(_, (path, _))| path)
+            .collect()
+    }
+
+    /// The error of pixels that are not the row's any more: the files that
+    /// moved, or every file they are made from when none tells.
+    fn changed(&self) -> Unread {
+        let moved = self.moved();
+        Unread::Changed(if moved.is_empty() {
+            self.stamp.iter().map(|(path, _)| path.clone()).collect()
+        } else {
+            moved
+        })
+    }
+}
+
+/// The waits before a file is tried again: another program saving or
+/// scanning it is done by then.
+const WAITS: [Duration; 3] = [Duration::from_millis(100), Duration::from_millis(300), Duration::from_millis(600)];
+
+/// Tries again, after each of `waits`, what may work a moment later.
+fn patiently<T>(waits: &mut std::slice::Iter<Duration>, mut attempt: impl FnMut() -> Result<T, Unread>) -> Result<T, Unread> {
+    loop {
+        let result = attempt();
+        if !matches!(result, Err(Unread::Held(_) | Unread::Failed(_))) {
+            return result;
         }
+        let Some(wait) = waits.next() else {
+            return result;
+        };
+        std::thread::sleep(*wait);
+    }
+}
+
+/// Why the pixels a row let go of could not be made again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unread {
+    /// These files are gone, or are not what the row read any more.
+    Changed(Vec<PathBuf>),
+    /// These files are there, and cannot be opened now.
+    Held(Vec<PathBuf>),
+    /// Anything else, such as no memory left.
+    Failed(String),
+}
+
+impl Unread {
+    /// The error of two images of one row: the files of both to fix.
+    fn and(self, other: Self) -> Self {
+        let both = |mut files: Vec<PathBuf>, more: Vec<PathBuf>| {
+            for file in more {
+                if !files.contains(&file) {
+                    files.push(file);
+                }
+            }
+            files
+        };
+        match (self, other) {
+            (Self::Changed(files), Self::Changed(more)) => Self::Changed(both(files, more)),
+            (Self::Changed(files), _) | (_, Self::Changed(files)) => Self::Changed(files),
+            (Self::Held(files), Self::Held(more)) => Self::Held(both(files, more)),
+            (Self::Held(files), _) | (_, Self::Held(files)) => Self::Held(files),
+            (failed, _) => failed,
+        }
+    }
+
+    /// Tries `read` on every item, so that the error has all their files.
+    fn of_all<T>(items: impl Iterator<Item = T>, mut read: impl FnMut(T) -> Result<(), Self>) -> Result<(), Self> {
+        items.filter_map(|item| read(item).err()).reduce(Self::and).map_or(Ok(()), Err)
+    }
+}
+
+impl std::fmt::Display for Unread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names = |files: &[PathBuf]| {
+            let names: Vec<_> = files
+                .iter()
+                .map(|file| file.file_name().unwrap_or_default().to_string_lossy())
+                .collect();
+            names.join(" / ")
+        };
+        match self {
+            Self::Changed(files) => f.write_str(&aurora_i18n::tr!("import-file-changed", file = names(files))),
+            Self::Held(files) => f.write_str(&aurora_i18n::tr!("import-file-held", file = names(files))),
+            Self::Failed(error) => f.write_str(error),
+        }
+    }
+}
+
+impl From<Unread> for String {
+    fn from(error: Unread) -> Self {
+        error.to_string()
     }
 }
 
@@ -134,31 +251,34 @@ pub struct Fingerprint {
     hash: u64,
 }
 
-fn changed<'a>(files: impl Iterator<Item = &'a std::path::Path>) -> String {
-    let names: Vec<_> = files.map(|file| file.file_name().unwrap_or_default().to_string_lossy()).collect();
-    aurora_i18n::tr!("import-file-changed", file = names.join(" / "))
-}
-
 impl LocalImage {
     /// Its pixels, decoded again if the row let go of them (on a worker).
-    pub(super) fn loaded(&self) -> Result<Arc<DecodedImage>, String> {
-        self.stored.as_ref().map_or_else(|| Ok(self.pixels.clone()), |stored| stored.read())
+    pub(super) fn loaded(&self) -> Result<Arc<DecodedImage>, Unread> {
+        self.loaded_within(&mut WAITS.iter())
+    }
+
+    fn loaded_within(&self, waits: &mut std::slice::Iter<Duration>) -> Result<Arc<DecodedImage>, Unread> {
+        match &self.stored {
+            Some(stored) => stored.read_within(waits),
+            None => Ok(self.pixels.clone()),
+        }
     }
 }
 
 impl Source {
     /// Decodes again every image this copy of a row's source let go of, on
     /// the worker that needs them.
-    pub(super) fn load_pixels(&mut self) -> Result<(), String> {
-        let load = |image: &mut LocalImage| -> Result<(), String> {
-            image.pixels = image.loaded()?;
+    pub(super) fn load_pixels(&mut self) -> Result<(), Unread> {
+        let mut waits = WAITS.iter();
+        let load = |image: &mut LocalImage| -> Result<(), Unread> {
+            image.pixels = image.loaded_within(&mut waits)?;
             image.stored = None;
             Ok(())
         };
         match self {
             Self::Stored(_, stored) => *self = Self::Texture(stored.read()?),
-            Self::Material { images, .. } => images.iter_mut().flatten().try_for_each(load)?,
-            Self::Mesh(draft) => draft.images.values_mut().try_for_each(load)?,
+            Self::Material { images, .. } => Unread::of_all(images.iter_mut().flatten(), load)?,
+            Self::Mesh(draft) => Unread::of_all(draft.images.values_mut(), load)?,
             Self::Texture(_) | Self::Sound(_) | Self::Animation { .. } => {}
         }
         Ok(())
@@ -248,6 +368,11 @@ impl Budget {
         Self { limit, kept: 0 }
     }
 
+    /// The budget of a batch that joins rows keeping `kept` bytes already.
+    pub(super) fn after(self, kept: usize) -> Self {
+        Self { kept, ..self }
+    }
+
     /// Counts a row just loaded. Past the limit it lets go of its pixels,
     /// returned for the caller to free. The first row keeps its own whatever
     /// its size: one large image alone previews as fast as it always did.
@@ -262,6 +387,46 @@ impl Budget {
         }
         self.kept += bytes;
         None
+    }
+}
+
+/// The look at the files of an upload before its first step.
+#[derive(Default)]
+pub(super) enum Check {
+    #[default]
+    Done,
+    /// `Imports::start` made the steps; the next `poll` looks.
+    Due,
+    Running(Uuid),
+}
+
+/// The turn of a preview that decodes a row's files again: given back, and
+/// the next one asked for, once its pixels are gone.
+pub(super) struct Turn {
+    held: Option<Arc<()>>,
+    wake: egui::Context,
+}
+impl Drop for Turn {
+    fn drop(&mut self) {
+        if self.held.take().is_some() {
+            self.wake.request_repaint();
+        }
+    }
+}
+
+impl Source {
+    /// The images of this row that were let go of, with their material slot.
+    fn stored(&self) -> Vec<(usize, &LocalImage, &Arc<Stored>)> {
+        match self {
+            Self::Material { images, .. } => map_images(images)
+                .filter_map(|(slot, image)| image.stored.as_ref().map(|stored| (slot, image, stored)))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub(super) fn lets_go(&self) -> bool {
+        matches!(self, Self::Stored(..)) || !self.stored().is_empty()
     }
 }
 
@@ -284,11 +449,15 @@ impl Entry {
 impl Imports {
     /// What a worker found when it read again the files of the row `id`, or
     /// of the row it is the twin of: the twin's source is the row's, so the
-    /// row has the error as well, until it is loaded again.
-    pub(super) fn unreadable(&mut self, id: Uuid, generation: u64, error: String) {
+    /// row has the error as well, until it is loaded again. A file that is
+    /// only held by another program fails the preview alone: the upload looks
+    /// at it again before it pays for anything.
+    pub(super) fn unreadable(&mut self, id: Uuid, generation: u64, error: Unread) {
         let Some(entry) = self.entries.iter_mut().find(|e| e.id == id && e.preview_generation == generation) else {
             return;
         };
+        let changed = matches!(error, Unread::Changed(_));
+        let error = error.to_string();
         entry.preview_pending = false;
         entry.preview_not_before = None;
         let mut from = id;
@@ -297,27 +466,143 @@ impl Imports {
             let synced = entry.twin_synced;
             // loaded again since, the row has another source to give
             if let Some(row) = self.entries.iter_mut().find(|e| e.id == row && e.preview_generation == synced) {
-                row.unreadable(&error);
+                if changed {
+                    row.unreadable(&error);
+                }
                 from = row.id;
             }
-        } else {
+        } else if changed {
             entry.unreadable(&error);
+        } else {
+            entry.preview_error = Some(error.clone());
         }
         self.message_preview = Some((from, error.clone()));
         self.message = error;
     }
 
+    /// Whether the steps of an upload may go on: before the first one, a
+    /// worker looks at the files its rows will be decoded from again. A file
+    /// found changed at its own step would be found once the rows before it
+    /// are paid for. Rows that keep their pixels wait for nothing.
+    pub(super) fn files_checked(&mut self, jobs: &crate::scene::jobs::Jobs, ctx: &egui::Context) -> bool {
+        match self.check {
+            Check::Done => return true,
+            Check::Running(_) => return false,
+            Check::Due => {}
+        }
+        let mut rows = Vec::new();
+        for entry in self.entries.iter().filter(|entry| matches!(entry.status, Status::Preparing)) {
+            let files: Vec<Arc<Stored>> = match &entry.source {
+                Some(Source::Stored(_, stored)) => vec![stored.clone()],
+                Some(source) => source
+                    .stored()
+                    .into_iter()
+                    // a map sent by an earlier upload is not read again
+                    .filter(|(slot, image, _)| {
+                        let key = image.upload_key(map_options(self.options(entry), *slot));
+                        !self.uploaded.contains_key(&key)
+                    })
+                    .map(|(_, _, stored)| stored.clone())
+                    .collect(),
+                None => Vec::new(),
+            };
+            if !files.is_empty() {
+                rows.push((entry.id, files));
+            }
+        }
+        if rows.is_empty() {
+            self.check = Check::Done;
+            return true;
+        }
+        let request = Uuid::new_v4();
+        self.check = Check::Running(request);
+        let tx = self.tx.clone();
+        let wake = ctx.clone();
+        jobs.execute(move || {
+            // one patience for them all: a whole folder can be held
+            let mut waits = WAITS.iter();
+            let failed = rows
+                .into_iter()
+                .filter_map(|(id, files)| {
+                    let read = Unread::of_all(files.iter(), |stored| stored.check(&mut waits));
+                    read.err().map(|error| (id, error))
+                })
+                .collect();
+            let _ = tx.send(Worker::Checked(request, failed));
+            wake.request_repaint();
+        });
+        false
+    }
+
+    /// The answer of that look. With a file to fix nothing is sent or paid
+    /// for, and the other rows are as they were before Upload.
+    pub(super) fn checked(&mut self, request: Uuid, failed: Vec<(Uuid, Unread)>) {
+        if !matches!(self.check, Check::Running(id) if id == request) {
+            return;
+        }
+        self.check = Check::Done;
+        let Some((first, error)) = failed.first() else {
+            return;
+        };
+        let message = error.to_string();
+        log::warn!("import: nothing uploaded, {} rows cannot be read again: {message}", failed.len());
+        self.message_preview = Some((*first, message.clone()));
+        self.message = message;
+        for entry in &mut self.entries {
+            if !matches!(entry.status, Status::Preparing) {
+                continue;
+            }
+            if let Some((_, error @ Unread::Changed(_))) = failed.iter().find(|(id, _)| *id == entry.id) {
+                entry.unreadable(&error.to_string());
+            }
+            entry.status = entry.unreadable.take().map_or(Status::Ready, Status::Error);
+        }
+        self.cancel_remaining();
+    }
+
+    /// The turn of a preview of `source`, or None while another one decodes a
+    /// row again: going quickly through a queue would decode all the rows
+    /// passed at once. A row that keeps its pixels never waits.
+    pub(super) fn preview_turn(&self, source: &Source, ctx: &egui::Context) -> Option<Turn> {
+        let lets_go = source.lets_go();
+        (!lets_go || Arc::strong_count(&self.reading) == 1).then(|| Turn {
+            held: lets_go.then(|| self.reading.clone()),
+            wake: ctx.clone(),
+        })
+    }
+
+    /// The decoded bytes the rows of the queue keep (`release_past`).
+    fn kept(&self) -> usize {
+        let rows = self.entries.iter().filter(|entry| !entry.local);
+        rows.filter_map(|entry| entry.source.as_ref()).map(Source::retained_bytes).sum()
+    }
+
+    /// The budget of a batch about to be loaded: what the queue leaves of it.
+    pub(super) fn batch_budget(&self) -> Budget {
+        Budget::default().after(self.kept())
+    }
+
     /// Keeps the whole queue within the budget once a batch has joined it or
-    /// a row was loaded again: each batch is loaded on its own, with no count
-    /// of the rows already there.
-    pub(super) fn release_pixels(&mut self, jobs: &crate::scene::jobs::Jobs) {
+    /// a row was loaded again or staged.
+    pub fn release_pixels(&mut self, jobs: &crate::scene::jobs::Jobs) {
         self.release_past(Budget::default(), jobs);
     }
 
     fn release_past(&mut self, mut budget: Budget, jobs: &crate::scene::jobs::Jobs) {
+        let mut rows = HashMap::new();
         for entry in self.entries.iter_mut().filter(|entry| !entry.local) {
             if let Some(released) = budget.admit(entry) {
                 jobs.discard(released);
+                rows.insert(entry.id, (entry.preview_generation, entry.source.clone()));
+            }
+        }
+        // a twin has its row's source, and would keep the pixels for it; a
+        // staged one is a local preview of its own
+        for twin in self.entries.iter_mut().filter(|entry| !entry.staged) {
+            if let Some((generation, Some(source))) = twin.twin_of.and_then(|row| rows.get(&row))
+                && twin.twin_synced == *generation
+            {
+                jobs.discard(twin.source.replace(source.clone()));
             }
         }
     }

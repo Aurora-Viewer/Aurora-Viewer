@@ -312,14 +312,18 @@ acceptance. `imports/stored.rs` bounds what the queue keeps, never what it
 accepts: past 1 GB of decoded images between its rows, a texture or a loose
 material lets go of its original pixels as it is loaded (`Source::Stored`,
 `LocalImage::stored`), and each preview, upload step or twin decodes them again
-on its worker, from the files and in the version the row read: the `read_stamp`
-of the files that image is made from, and the hash of its pixels, taken by the
-worker that loaded them. A file changed since, found by the row's preview or
-its twin's, fails the row (`Imports::unreadable`), and the queue has no price
-until the row is loaded again or left out. Local previews, glTF materials and
-meshes keep theirs. Resource-size errors report measured and
-allowed bytes; filesystem reads check external sizes before allocating and
-again after reading.
+on its worker, one preview at a time. The hash of the pixels, taken by the
+worker that loaded them, tells whether they are still the row's; the files'
+times (`read_stamp`) only tell which file to name, and which to look at. Before
+the first step of an upload `Imports::files_checked` looks at the files of its
+rows on a worker, so that a changed one is found while nothing is paid for. A
+changed file, found there or by the preview of the row or of its twin, fails
+the row (`Imports::unreadable`), and the queue has no price until the row is
+loaded again or left out; one that another program holds only fails that
+preview or that upload. A new batch is loaded within what the queue leaves of
+the limit. Local previews, glTF materials and meshes keep theirs. Resource-size
+errors report measured and allowed bytes; filesystem reads check external sizes
+before allocating and again after reading.
 
 `aurora-assets/src/import_mesh/process/adaptive.rs` simplifies default collision
 hulls by adding their worst-approximated point until the extra distance error

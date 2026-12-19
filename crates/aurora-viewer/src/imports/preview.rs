@@ -704,6 +704,8 @@ impl Imports {
         }
         entry.material_large_pending[slot] = true;
         let image = image.clone();
+        // asked for by hand, it never waits; previews wait for it
+        let turn = image.stored.is_some().then(|| self.reading.clone());
         let options = if image.asset.is_none() {
             entry.options
         } else {
@@ -735,6 +737,7 @@ impl Imports {
                 let rgba = crate::scene::jobs::to_rgba(pixels.components, &pixels.data, pixels.width as usize * pixels.height as usize);
                 egui::ColorImage::from_rgba_unmultiplied([pixels.width as usize, pixels.height as usize], &rgba)
             });
+            drop(turn);
             let _ = tx.send(Worker::MaterialLargePreview(id, generation, slot, image.key, pixels));
             wake.request_repaint();
         });
@@ -770,6 +773,13 @@ impl Imports {
             entry.preview_error = None;
             return;
         }
+        let Some(turn) = self.preview_turn(&source, ctx) else {
+            // the window asks again for a model of another generation
+            let entry = self.entries.iter_mut().find(|e| e.id == id).expect("entry exists");
+            entry.preview_error = None;
+            entry.model_generation = None;
+            return;
+        };
         let options = self.options(entry);
         let target = entry.texture_target;
         let shape = entry.material_shape;
@@ -783,6 +793,7 @@ impl Imports {
         self.clear_preview_message(id);
         jobs.execute(move || {
             if let Err(error) = source.load_pixels() {
+                drop(turn);
                 let _ = tx.send(Worker::Unreadable(id, generation, error));
                 wake.request_repaint();
                 return;

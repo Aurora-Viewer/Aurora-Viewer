@@ -225,9 +225,10 @@ impl Imports {
             // a file its preview could not read again: the window says why
             let asked = quick.ids.iter().flatten();
             let failed = |id: &Uuid| {
-                self.entries
-                    .iter()
-                    .any(|entry| entry.id == *id && matches!(entry.status, Status::Error(_)))
+                self.entries.iter().any(|entry| {
+                    let unread = entry.preview_error.is_some() && entry.source.as_ref().is_some_and(Source::lets_go);
+                    entry.id == *id && (unread || matches!(entry.status, Status::Error(_)))
+                })
             };
             if asked.into_iter().any(failed) {
                 self.quick_to_window(ctx);

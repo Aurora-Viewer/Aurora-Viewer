@@ -211,8 +211,8 @@ fn a_material_fails_when_one_of_its_files_changed() {
     std::fs::remove_file(&paths[8]).expect("remove");
     let mut source = entries.remove(1).source.expect("source");
     assert_eq!(
-        source.load_pixels().expect_err("changed"),
-        aurora_i18n::tr!("import-file-changed", file = "Rock_Metallic.png")
+        source.load_pixels().expect_err("changed").to_string(),
+        file_changed("Rock_Metallic.png")
     );
 }
 
@@ -335,6 +335,85 @@ fn file_changed(name: &str) -> String {
     aurora_i18n::tr!("import-file-changed", file = name)
 }
 
+fn gone(name: &str) -> Unread {
+    Unread::Changed(vec![name.into()])
+}
+
+/// Saves the file with another time, its bytes the same.
+fn touch(path: &std::path::Path) {
+    let file = std::fs::File::options().write(true).open(path).expect("file");
+    file.set_modified(std::time::SystemTime::now() + Duration::from_secs(60))
+        .expect("date");
+}
+
+/// Keeps every read of a file out, as a program that holds it does on
+/// Windows, until it is dropped.
+struct Held {
+    #[cfg(windows)]
+    _file: std::fs::File,
+    #[cfg(unix)]
+    path: PathBuf,
+}
+impl Held {
+    #[cfg(windows)]
+    fn new(path: &std::path::Path) -> Self {
+        use std::os::windows::fs::OpenOptionsExt;
+        let file = std::fs::File::options().read(true).share_mode(0).open(path).expect("file");
+        Self { _file: file }
+    }
+    #[cfg(unix)]
+    fn new(path: &std::path::Path) -> Self {
+        Self::mode(path, 0o000);
+        assert!(std::fs::File::open(path).is_err(), "run as root, every file can be read");
+        Self { path: path.to_owned() }
+    }
+    #[cfg(unix)]
+    fn mode(path: &std::path::Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("mode");
+    }
+}
+#[cfg(unix)]
+impl Drop for Held {
+    fn drop(&mut self) {
+        Self::mode(&self.path, 0o644);
+    }
+}
+
+/// A world to upload in, with the rows of `imports` going to its root.
+fn upload_world(imports: &mut Imports) -> crate::world::World {
+    let mut world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    world.balance = Some(1000);
+    world.inventory.root = Uuid::from_u128(1);
+    world.inventory.created_folders(vec![aurora_net::inventory::InvFolder {
+        id: world.inventory.root,
+        name: "Inventory".into(),
+        type_default: 8,
+        ..Default::default()
+    }]);
+    for entry in &mut imports.entries {
+        entry.folder = world.inventory.root;
+    }
+    world
+}
+
+/// What Upload sends first, or None when it ends with nothing sent.
+fn first_upload(imports: &mut Imports, jobs: &crate::scene::jobs::Jobs) -> Option<aurora_net::NetCommand> {
+    let world = upload_world(imports);
+    imports.start(&world, &Default::default(), &Default::default(), &PRICES);
+    assert!(imports.busy(), "{}", imports.message);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while imports.busy() {
+        assert!(std::time::Instant::now() < deadline, "worker completed");
+        let sent = imports.poll(&egui::Context::default(), jobs, &world, &Default::default()).pop();
+        if sent.is_some() {
+            return sent;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    None
+}
+
 #[test]
 fn a_save_that_keeps_the_time_and_the_length_is_told_by_its_pixels() {
     let folder = Folder::new();
@@ -386,7 +465,7 @@ fn a_map_asks_only_about_the_files_it_is_made_from() {
         _ => panic!("material"),
     };
     std::fs::remove_file(&paths[10]).expect("remove");
-    assert_eq!(stored(2).read().expect_err("changed"), file_changed("Rock_AO.png"));
+    assert_eq!(stored(2).read().expect_err("changed").to_string(), file_changed("Rock_AO.png"));
     assert!(stored(0).read().is_ok());
 }
 
@@ -539,7 +618,7 @@ fn a_twin_of_the_source_a_row_had_before_leaves_the_row_alone() {
     let twin = imports.ensure_twin(imports.entries[1].id).expect("twin");
     let generation = imports.entries[2].preview_generation;
     imports.entries[1].preview_generation += 1;
-    imports.unreadable(twin, generation, "changed".into());
+    imports.unreadable(twin, generation, gone("1.png"));
     assert!(matches!(imports.entries[1].status, Status::Ready));
     assert!(imports.entries[1].preview_error.is_none());
 }
@@ -553,13 +632,13 @@ fn a_changed_file_is_not_resumed_after_a_cancelled_upload() {
         ..Default::default()
     };
     let check = |imports: &Imports| {
-        assert!(matches!(&imports.entries[2].status, Status::Error(reason) if reason == "changed"));
+        assert!(matches!(&imports.entries[2].status, Status::Error(reason) if *reason == file_changed("1.png")));
         assert!(matches!(imports.entries[1].status, Status::Cancelled), "the others can be resumed");
         assert_eq!(imports.total(&PRICES), None);
     };
     let found = |imports: &mut Imports| {
         let (id, generation) = (imports.entries[2].id, imports.entries[2].preview_generation);
-        imports.unreadable(id, generation, "changed".into());
+        imports.unreadable(id, generation, gone("1.png"));
     };
     // found while the row waited for its turn, then cancelled
     let mut imports = load();
@@ -585,18 +664,7 @@ fn a_changed_file_is_not_resumed_after_a_cancelled_upload() {
     // owes nothing to it
     let mut imports = load();
     imports.entries[2].unreadable = Some("changed".into());
-    let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
-    world.balance = Some(100);
-    world.inventory.root = Uuid::from_u128(1);
-    world.inventory.created_folders(vec![aurora_net::inventory::InvFolder {
-        id: world.inventory.root,
-        name: "Inventory".into(),
-        type_default: 8,
-        ..Default::default()
-    }]);
-    for entry in &mut imports.entries {
-        entry.folder = world.inventory.root;
-    }
+    let world = upload_world(&mut imports);
     imports.start(&world, &Default::default(), &Default::default(), &PRICES);
     assert!(imports.message.is_empty(), "{}", imports.message);
     assert!(matches!(imports.entries[2].status, Status::Preparing));
@@ -647,7 +715,7 @@ fn a_changed_packed_map_names_every_file_it_is_made_from() {
     let file = std::fs::File::options().write(true).open(&paths[2]).expect("file");
     file.set_modified(before.modified().expect("date")).expect("date");
     let mut source = entry.source.take().expect("source");
-    let error = source.load_pixels().expect_err("changed");
+    let error = source.load_pixels().expect_err("changed").to_string();
     for map in ["Roughness", "Metallic"] {
         assert!(error.contains(&name(map)), "{map}: {error}");
     }
@@ -663,8 +731,292 @@ fn the_footer_forgets_a_file_whose_row_was_taken_out() {
         ..Default::default()
     };
     let (id, generation) = (imports.entries[1].id, imports.entries[1].preview_generation);
-    imports.unreadable(id, generation, "changed".into());
+    imports.unreadable(id, generation, gone("1.png"));
     imports.entries.remove(1);
     settle(&mut imports, &jobs, |imports| imports.message_preview.is_none());
     assert!(imports.message.is_empty());
+}
+
+#[test]
+fn a_changed_file_is_found_before_anything_is_paid_for() {
+    let folder = Folder::new();
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let ctx = egui::Context::default();
+    let paths = folder.images(4);
+    let mut imports = Imports {
+        entries: load(paths.clone(), false, IMAGE),
+        choice: Choice::Bulk,
+        ..Default::default()
+    };
+    // the last of the batch, and never previewed
+    let saved = std::fs::read(&paths[3]).expect("file");
+    folder.image("3.png", 200);
+    touch(&paths[3]);
+    assert!(first_upload(&mut imports, &jobs).is_none(), "nothing is sent");
+    let error = file_changed("3.png");
+    assert!(matches!(&imports.entries[3].status, Status::Error(reason) if *reason == error));
+    assert_eq!(imports.message, error);
+    for entry in &imports.entries[..3] {
+        assert!(matches!(entry.status, Status::Ready), "as before Upload");
+    }
+    assert_eq!((imports.spent, imports.total(&PRICES)), (0, None));
+
+    std::fs::write(&paths[3], saved).expect("write");
+    assert!(imports.reload(imports.entries[3].id, &jobs, &ctx));
+    settle(&mut imports, &jobs, |imports| !imports.entries[3].reloading);
+    assert!(imports.message.is_empty());
+    assert!(first_upload(&mut imports, &jobs).is_some());
+}
+
+#[test]
+fn a_material_with_changed_files_names_them_all_before_any_map_is_paid_for() {
+    let folder = Folder::new();
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let mut paths = folder.material("Crate", 10);
+    paths.extend(folder.material("Rock", 60));
+    let mut imports = Imports {
+        entries: load(paths.clone(), false, 1),
+        choice: Choice::Bulk,
+        ..Default::default()
+    };
+    // the base colour, and one of the two files of the packed map
+    std::fs::remove_file(&paths[5]).expect("remove");
+    std::fs::remove_file(&paths[8]).expect("remove");
+    assert!(first_upload(&mut imports, &jobs).is_none());
+    let error = file_changed("Rock_BaseColor.png / Rock_Metallic.png");
+    assert!(matches!(&imports.entries[1].status, Status::Error(reason) if *reason == error));
+    assert!(matches!(imports.entries[0].status, Status::Ready));
+}
+
+#[test]
+fn a_packed_map_names_each_of_its_files_that_moved() {
+    let folder = Folder::new();
+    let paths = folder.material("Crate", 10);
+    let mut entry = load(paths.clone(), false, KEPT_BYTES).remove(0);
+    assert!(entry.store_pixels().is_some());
+    for (index, name) in [(2, "Crate_Roughness.png"), (3, "Crate_Metallic.png")] {
+        folder.map(name, 200);
+        touch(&paths[index]);
+    }
+    let error = entry.source.take().expect("source").load_pixels().expect_err("changed");
+    let Unread::Changed(files) = error else { panic!("{error}") };
+    assert_eq!(files.len(), 2, "{files:?}");
+    assert!(files.contains(&paths[2]) && files.contains(&paths[3]));
+}
+
+#[test]
+fn a_map_already_uploaded_is_not_read_again() {
+    let folder = Folder::new();
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let paths = folder.material("Crate", 10);
+    let mut imports = Imports {
+        entries: load(paths.clone(), false, KEPT_BYTES),
+        choice: Choice::Bulk,
+        ..Default::default()
+    };
+    assert!(imports.entries[0].store_pixels().is_some());
+    let entry = &imports.entries[0];
+    let Some(Source::Material { images, .. }) = &entry.source else {
+        panic!("material")
+    };
+    let key = images[0].as_ref().expect("map").upload_key(map_options(imports.options(entry), 0));
+    let receipt = Receipt {
+        item: aurora_net::inventory::InvItem {
+            asset_id: Uuid::new_v4(),
+            ..Default::default()
+        },
+        cost: 10,
+    };
+    imports.uploaded.insert(key, receipt);
+    std::fs::remove_file(&paths[0]).expect("remove");
+    assert!(first_upload(&mut imports, &jobs).is_some(), "{}", imports.message);
+}
+
+#[test]
+fn rows_that_keep_their_pixels_upload_with_no_look_at_their_files() {
+    let folder = Folder::new();
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let paths = folder.images(2);
+    let mut imports = Imports {
+        entries: load(paths.clone(), false, KEPT_BYTES),
+        choice: Choice::Bulk,
+        ..Default::default()
+    };
+    for path in &paths {
+        std::fs::remove_file(path).expect("remove");
+    }
+    let world = upload_world(&mut imports);
+    imports.start(&world, &Default::default(), &Default::default(), &PRICES);
+    imports.poll(&egui::Context::default(), &jobs, &world, &Default::default());
+    assert!(imports.current.is_some(), "the first step starts in the first frame");
+}
+
+#[test]
+fn an_upload_cancelled_while_its_files_are_looked_at_ignores_the_answer() {
+    let folder = Folder::new();
+    let mut imports = Imports {
+        entries: load(folder.images(2), false, IMAGE),
+        choice: Choice::Bulk,
+        ..Default::default()
+    };
+    let request = Uuid::new_v4();
+    imports.check = Check::Running(request);
+    for entry in &mut imports.entries {
+        entry.status = Status::Preparing;
+    }
+    imports.cancel_remaining();
+    let id = imports.entries[1].id;
+    imports.checked(request, vec![(id, gone("1.png"))]);
+    assert!(imports.message.is_empty());
+    assert!(imports.entries.iter().all(|entry| matches!(entry.status, Status::Cancelled)));
+}
+
+#[test]
+fn a_file_whose_time_alone_changed_is_still_the_rows() {
+    let folder = Folder::new();
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let mut paths = folder.images(2);
+    let expected = encoded(&load(paths.clone(), false, KEPT_BYTES)[1]).expect("upload");
+    paths.extend(folder.material("Crate", 10));
+    let mut imports = Imports {
+        entries: load(paths.clone(), false, 1),
+        choice: Choice::Bulk,
+        ..Default::default()
+    };
+    for path in &paths {
+        touch(path);
+    }
+    let textures: Vec<_> = imports.entries.iter().filter(|entry| entry.path == paths[1]).collect();
+    assert!(stored(textures[0]));
+    assert_eq!(encoded(textures[0]).expect("the same pixels"), expected);
+    let material = imports.entries.iter().find(|entry| !entry.loose_maps.is_empty()).expect("material");
+    assert!(maps(material).iter().all(Option::is_some));
+    assert!(first_upload(&mut imports, &jobs).is_some(), "{}", imports.message);
+}
+
+#[test]
+fn a_file_held_for_a_moment_is_read_once_it_is_free() {
+    let folder = Folder::new();
+    let paths = folder.images(2);
+    let entries = load(paths.clone(), false, IMAGE);
+    let held = Held::new(&paths[1]);
+    let free = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(150));
+        drop(held);
+    });
+    assert!(encoded(&entries[1]).is_ok());
+    free.join().expect("free");
+}
+
+#[test]
+fn a_held_file_fails_its_preview_and_no_row() {
+    let folder = Folder::new();
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let ctx = egui::Context::default();
+    let paths = folder.images(2);
+    let mut imports = Imports {
+        entries: load(paths.clone(), false, IMAGE),
+        choice: Choice::Bulk,
+        ..Default::default()
+    };
+    let id = imports.entries[1].id;
+    let error = aurora_i18n::tr!("import-file-held", file = "1.png");
+    let held = Held::new(&paths[1]);
+    imports.request_preview(id, &jobs, &ctx);
+    settle(&mut imports, &jobs, |imports| !imports.entries[1].preview_pending);
+    assert_eq!(imports.message, error);
+    assert_eq!(imports.entries[1].preview_error.as_ref(), Some(&error));
+    assert!(matches!(imports.entries[1].status, Status::Ready));
+    assert_eq!(imports.total(&PRICES), Some(20));
+    // an upload tried meanwhile sends nothing
+    assert!(first_upload(&mut imports, &jobs).is_none());
+    assert_eq!(imports.message, error);
+    assert!(imports.entries.iter().all(|entry| matches!(entry.status, Status::Ready)));
+    // free again, the row goes up as it is
+    drop(held);
+    assert!(first_upload(&mut imports, &jobs).is_some(), "{}", imports.message);
+}
+
+#[test]
+fn a_twin_lets_go_of_the_pixels_with_its_row() {
+    let folder = Folder::new();
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let mut imports = Imports {
+        entries: load(folder.images(2), false, KEPT_BYTES),
+        ..Default::default()
+    };
+    let Some(Source::Texture(pixels)) = &imports.entries[1].source else {
+        panic!("kept")
+    };
+    let pixels = Arc::downgrade(pixels);
+    let twin = imports.ensure_twin(imports.entries[1].id).expect("twin");
+    let generation = imports.entries[2].preview_generation;
+    imports.release_past(Budget::of(IMAGE), &jobs);
+    assert!(stored(&imports.entries[1]));
+    let shown = imports.entries.iter().find(|entry| entry.id == twin).expect("twin");
+    assert!(stored(shown));
+    assert_eq!(shown.preview_generation, generation, "not shown again for it");
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while pixels.strong_count() > 0 {
+        assert!(std::time::Instant::now() < deadline, "the pixels are freed");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn a_batch_counts_what_the_queue_keeps_already() {
+    let folder = Folder::new();
+    let mut imports = Imports {
+        entries: load(folder.images(3), false, KEPT_BYTES),
+        ..Default::default()
+    };
+    imports.entries.extend(load(vec![folder.image("local.png", 200)], true, KEPT_BYTES));
+    let budget = imports.batch_budget();
+    assert_eq!((budget.limit, budget.kept), (KEPT_BYTES, 3 * IMAGE), "without the local preview");
+    let prefs = Preferences::default();
+    let second = files::load_paths_within(
+        folder.images(3),
+        Choice::Bulk,
+        prefs.texture(),
+        30,
+        &prefs,
+        false,
+        [true; 5],
+        Budget::of(4 * IMAGE).after(budget.kept),
+    );
+    assert_eq!(second.iter().map(stored).collect::<Vec<_>>(), [false, true, true]);
+}
+
+#[test]
+fn previews_decode_one_row_at_a_time() {
+    let folder = Folder::new();
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let ctx = egui::Context::default();
+    let mut paths = folder.images(3);
+    paths.extend(folder.material("Crate", 10));
+    let mut imports = Imports {
+        entries: load(paths, false, 1),
+        ..Default::default()
+    };
+    let textures: Vec<usize> = (0..imports.entries.len())
+        .filter(|index| imports.entries[*index].loose_maps.is_empty())
+        .collect();
+    let waiting = textures[1];
+    let id = imports.entries[waiting].id;
+    // another row is being read
+    let source = imports.entries[textures[2]].source.clone().expect("source");
+    let turn = imports.preview_turn(&source, &ctx).expect("the first");
+    imports.request_preview(id, &jobs, &ctx);
+    assert!(!imports.entries[waiting].preview_pending, "asked again later");
+    // a row that keeps its pixels does not wait for it
+    let kept = load(vec![folder.image("kept.png", 9)], false, KEPT_BYTES).remove(0);
+    let kept_id = kept.id;
+    imports.entries.push(kept);
+    imports.request_preview(kept_id, &jobs, &ctx);
+    assert!(imports.entries.last().expect("row").preview_pending);
+    drop(turn);
+    imports.request_preview(id, &jobs, &ctx);
+    assert!(imports.entries[waiting].preview_pending);
+    settle(&mut imports, &jobs, |imports| imports.entries[waiting].preview.is_some());
+    assert!(imports.preview_turn(&source, &ctx).is_some(), "given back");
 }

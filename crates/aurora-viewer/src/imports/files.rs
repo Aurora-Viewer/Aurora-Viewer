@@ -31,7 +31,6 @@ pub(crate) mod lods;
 mod loose_material;
 pub(super) mod texture_names;
 pub(super) use folder::load as load_folder;
-#[cfg(test)]
 pub(super) use folder::load_within as load_folder_within;
 
 enum Selection {
@@ -1254,6 +1253,7 @@ impl Imports {
         let sound_limit = self.sound_limit;
         let prefs = self.load_preferences.clone();
         let filters = self.type_filters;
+        let budget = self.batch_budget();
         let tx = self.tx.clone();
         let wake = ctx.clone();
         let work = move || {
@@ -1276,9 +1276,9 @@ impl Imports {
                 }
             };
             if paths.len() == 1 && paths[0].is_dir() {
-                return load_folder(&paths[0], &prefs, options, sound_limit);
+                return load_folder_within(&paths[0], &prefs, options, sound_limit, budget);
             }
-            load_paths(paths, choice, options, sound_limit, &prefs, local, filters)
+            load_paths_within(paths, choice, options, sound_limit, &prefs, local, filters, budget)
         };
         if native {
             file_picker::spawn(request, tx, wake, work);
@@ -1292,6 +1292,7 @@ impl Imports {
 /// each selected document. A decoded-memory budget must not reject valid files
 /// after their images have already been allocated (#4211): past it, rows let go
 /// of pixels they can decode again (`stored`).
+#[cfg(test)]
 pub(super) fn load_paths(
     paths: Vec<PathBuf>,
     choice: Choice,

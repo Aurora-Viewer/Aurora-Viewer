@@ -618,15 +618,16 @@ fn a_file_the_preview_cannot_read_again_opens_the_window() {
     f.frame();
     assert!(f.ask().is_some(), "the question stays while its files are good");
     let generation = f.imports.entries[0].preview_generation;
+    let changed = stored::Unread::Changed(vec!["a.png".into()]);
     f.imports
         .tx
-        .send(Worker::Unreadable(picked[0], generation, "changed".into()))
+        .send(Worker::Unreadable(picked[0], generation, changed.clone()))
         .expect("reply");
     f.frame();
     assert!(f.imports.quick.is_none(), "no question without a price");
     assert!(f.imports.open);
     assert_eq!(f.imports.entries.len(), 2, "both stay in the list");
-    assert_eq!(f.imports.message, "changed");
+    assert_eq!(f.imports.message, changed.to_string());
 }
 
 #[test]
@@ -635,8 +636,9 @@ fn the_footer_forgets_a_file_taken_out_with_the_question() {
     f.prefs.quick_preview = true;
     let picked = f.pick(Choice::Texture, vec![texture("a.png", 16)]);
     let generation = f.imports.entries[0].preview_generation;
-    f.imports.unreadable(picked[0], generation, "changed".into());
-    assert_eq!(f.imports.message, "changed");
+    let changed = stored::Unread::Changed(vec!["a.png".into()]);
+    f.imports.unreadable(picked[0], generation, changed.clone());
+    assert_eq!(f.imports.message, changed.to_string());
     f.answer(Answer::Cancel);
     f.frame();
     assert!(f.imports.entries.is_empty());

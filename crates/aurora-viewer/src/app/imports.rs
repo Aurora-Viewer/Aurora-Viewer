@@ -737,6 +737,7 @@ impl App {
                 Action::StageLocal(id) => {
                     self.imports
                         .stage_local_entry(id, &self.world, &self.settings.inventory, &self.settings.imports);
+                    self.imports.release_pixels(&self.scene.jobs);
                 }
                 Action::AskLive(source) => self.imports.want_live(source),
                 Action::MapFile(id, slot) => self.imports.map_file(id, slot, &self.scene.jobs, ctx),

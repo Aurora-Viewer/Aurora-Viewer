@@ -697,10 +697,13 @@ pub(super) enum Worker {
     MaterialPreviews(Uuid, u64, [Option<(Uuid, egui::ColorImage)>; 4]),
     MaterialLargePreview(Uuid, u64, usize, Uuid, Option<egui::ColorImage>),
     PreviewFailed(Uuid, u64, String),
-    /// The files of a row that let go of its pixels changed or are gone
-    /// (`stored`): found by the preview of this generation, its own or its
-    /// twin's.
-    Unreadable(Uuid, u64, String),
+    /// The files of a row that let go of its pixels changed, are gone or
+    /// cannot be opened (`stored`): found by the preview of this generation,
+    /// its own or its twin's.
+    Unreadable(Uuid, u64, stored::Unread),
+    /// The rows of an upload whose files cannot be read again, found before
+    /// its first step (`Imports::files_checked`).
+    Checked(Uuid, Vec<(Uuid, stored::Unread)>),
     MeshPrepared(
         Uuid,
         Uuid,
@@ -835,6 +838,10 @@ pub struct Imports {
     /// back before it ended: applied to the draft the reset installs.
     after_reset: Vec<Worker>,
     queue: VecDeque<Step>,
+    /// Whether the files of the queue's rows were looked at (`stored`).
+    check: stored::Check,
+    /// Held by the preview that decodes a row's files again (`stored::Turn`).
+    reading: Arc<()>,
     current: Option<(Uuid, Step)>,
     pending_confirmed: Option<automatic::Confirmed>,
     /// The toolbar's quick import under way (`quick`).
@@ -937,6 +944,8 @@ impl Default for Imports {
             reset_cutoffs: HashMap::new(),
             after_reset: Vec::new(),
             queue: VecDeque::new(),
+            check: Default::default(),
+            reading: Default::default(),
             current: None,
             pending_confirmed: None,
             quick: None,
@@ -1466,6 +1475,7 @@ impl Imports {
                 }
             }
         }
+        self.check = stored::Check::Due;
         self.confirm = false;
         self.spent = 0;
         self.message.clear();
@@ -1474,6 +1484,7 @@ impl Imports {
         self.pending_confirmed = None;
         self.folders.cancel();
         self.queue.clear();
+        self.check = stored::Check::Done;
         for entry in &mut self.entries {
             if matches!(entry.status, Status::Preparing) {
                 entry.status = entry.unreadable.take().map_or(Status::Cancelled, Status::Error);
@@ -1987,6 +1998,7 @@ impl Imports {
                     }
                 }
                 Worker::Unreadable(id, generation, error) => self.unreadable(id, generation, error),
+                Worker::Checked(request, failed) => self.checked(request, failed),
                 Worker::PreviewFailed(id, generation, error) => {
                     if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id && e.preview_generation == generation) {
                         entry.preview_pending = false;
@@ -2289,6 +2301,7 @@ impl Imports {
         self.restore_animation_model(jobs, ctx, world.avatar_lib.clone());
         self.sync_animation_models();
         if self.current.is_none()
+            && self.files_checked(jobs, ctx)
             && let Some(mut step) = self.queue.pop_front()
         {
             if let Source::Mesh(draft) = &step.source {
@@ -2354,9 +2367,13 @@ impl Imports {
         let Some(entry) = self.entries.iter().find(|e| e.id == id) else {
             return;
         };
-        let source = match &entry.source {
-            Some(Source::Texture(pixels)) => Ok(pixels.clone()),
-            Some(Source::Stored(_, stored)) => Err(stored.clone()),
+        let Some(source @ (Source::Texture(_) | Source::Stored(..))) = &entry.source else {
+            return;
+        };
+        let turn = self.preview_turn(source, ctx);
+        let source = match source {
+            Source::Stored(_, stored) => Err(stored.clone()),
+            Source::Texture(pixels) => Ok(pixels.clone()),
             _ => return,
         };
         let options = self.options(entry);
@@ -2364,9 +2381,15 @@ impl Imports {
         let wake = ctx.clone();
         let generation = entry.preview_generation;
         let entry = self.entries.iter_mut().find(|e| e.id == id).expect("entry exists");
+        entry.preview_error = None;
+        let Some(turn) = turn else {
+            // the window asks again for a row with no preview
+            entry.preview = None;
+            entry.preview_alpha = None;
+            return;
+        };
         entry.preview_pending = true;
         entry.preview_job_generation = generation;
-        entry.preview_error = None;
         self.clear_preview_message(id);
         jobs.execute(move || {
             let reply = match source.or_else(|stored| stored.read()) {
@@ -2382,6 +2405,7 @@ impl Imports {
                     }
                 },
             };
+            drop(turn);
             let _ = tx.send(reply);
             wake.request_repaint();
         });
