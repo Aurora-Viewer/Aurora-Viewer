@@ -137,14 +137,7 @@ impl Manager {
                     self.result = None;
                     match result {
                         Ok(grid) => {
-                            // the fields typed by hand are kept only for the same grid:
-                            // another address typed over a saved grid starts afresh
-                            let other = self.previous.as_deref().is_some_and(|previous| previous != grid.service);
-                            self.draft = if other {
-                                grid
-                            } else {
-                                std::mem::take(&mut self.draft).refreshed(grid)
-                            };
+                            self.draft = answered(std::mem::take(&mut self.draft), self.previous.as_deref(), grid);
                             self.error = None;
                         }
                         Err(error) => self.error = Some(error),
@@ -446,9 +439,35 @@ fn web_edit(ui: &mut egui::Ui, p: &Palette, label: &str, value: &mut String, edi
     });
 }
 
+/// Retrieve's answer laid over the window's draft. The fields typed by hand
+/// are kept only for the same grid: another address typed over a saved grid
+/// starts afresh. The same grid is the same host and port, whatever its
+/// scheme: a saved `https://host:8002` corrected to `http://host:8002` so
+/// that Retrieve can reach it is still that grid, and keeps the login typed
+/// for it.
+fn answered(draft: Grid, previous: Option<&str>, grid: Grid) -> Grid {
+    let other = previous.is_some_and(|previous| grids::authority(previous) != grids::authority(&grid.service));
+    if other { grid } else { draft.refreshed(grid) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retrieve_keeps_the_login_typed_when_only_the_scheme_of_the_address_changed() {
+        let saved = Grid::manual("https://grid.example:8002").expect("a valid address");
+        let mut draft = Grid::manual("http://grid.example:8002").expect("a valid address");
+        draft.login = "https://grid.example/".into();
+        let mut answer = Grid::manual("http://grid.example:8002").expect("a valid address");
+        answer.login = "http://grid.example:8002/".into();
+        let kept = answered(draft.clone(), Some(&saved.service), answer.clone());
+        assert_eq!(kept.login, "https://grid.example/", "same host and port: the same grid");
+
+        let other = Grid::manual("https://other.example:8002").expect("a valid address");
+        let fresh = answered(draft, Some(&other.service), answer);
+        assert_eq!(fresh.login, "http://grid.example:8002/", "another grid starts afresh");
+    }
 
     #[test]
     fn an_unknown_grid_from_a_link_opens_as_a_new_grid_with_its_address() {
