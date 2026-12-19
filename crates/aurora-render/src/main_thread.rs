@@ -347,6 +347,7 @@ fn scene_gpu(
         joint_boxes: cull.boxes.buffer().clone(),
         record_slots,
         textures: textures.bind_group.clone(),
+        hud_textures: textures.hud_bind_group().clone(),
         vertices: geometry.vertex_buffer.clone(),
         skin: geometry.skin_buffer.clone(),
         indices: geometry.index_buffer.clone(),
