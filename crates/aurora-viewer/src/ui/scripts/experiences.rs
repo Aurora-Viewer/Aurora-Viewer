@@ -24,6 +24,8 @@ pub(super) struct State {
     pub loading: Option<Uuid>,
     choices: Vec<ScriptExperience>,
     errors: Vec<String>,
+    /// Picker rect from the last frame, for tests to click and measure.
+    pub combo_rect: Option<egui::Rect>,
 }
 
 impl State {
@@ -72,7 +74,15 @@ impl State {
         }
     }
 
+    /// The widgets lay out inline in the caller's row: the picker, a
+    /// fixed-height button that fits its text, and a retry when errors
+    /// are present. With no experience the picker shows "No experience"
+    /// in the muted tone, like a placeholder: it has no label, and no
+    /// other control looks like that. The button is drawn by hand
+    /// because `ComboBox` takes its height from the theme and cannot
+    /// match the toolbar's 24pt controls; the popup stays `egui`'s own.
     pub fn show(&mut self, ui: &mut egui::Ui, p: &Palette, editable: bool) -> bool {
+        let none = matches!(self.selected, Some(id) if id.is_nil());
         let name = match self.selected {
             Some(id) if id.is_nil() => aurora_i18n::tr!("script-experience-none").to_owned(),
             Some(id) => self
@@ -84,26 +94,91 @@ impl State {
             None if self.loading.is_some() => aurora_i18n::tr!("common-loading-2").to_owned(),
             None => aurora_i18n::tr!("script-experience-choose").to_owned(),
         };
-        let mut retry = false;
-        ui.horizontal(|ui| {
-            ui.label(aurora_i18n::tr!("script-experience"));
+        // Text and chevron kept tight and a touch smaller than the toolbar
+        // buttons: a small side padding and a narrow gap to the chevron.
+        let font = crate::ui::widgets::control_font(ui, 12.0);
+        let ink = if none { p.muted } else { p.ink };
+        // Room for the longest entry, so the popup's rows stay on one
+        // line instead of wrapping under a short selection.
+        let mut widest = ui
+            .painter()
+            .layout_no_wrap(name.clone(), font.clone(), egui::Color32::PLACEHOLDER)
+            .size()
+            .x
+            .max(
+                ui.painter()
+                    .layout_no_wrap(
+                        aurora_i18n::tr!("script-experience-none").to_owned(),
+                        font.clone(),
+                        egui::Color32::PLACEHOLDER,
+                    )
+                    .size()
+                    .x,
+            );
+        for choice in &self.choices {
+            widest = widest.max(
+                ui.painter()
+                    .layout_no_wrap(choice.name.clone(), font.clone(), egui::Color32::PLACEHOLDER)
+                    .size()
+                    .x,
+            );
+        }
+        let galley = ui.painter().layout_no_wrap(name, font, ink);
+        let text_w = galley.size().x;
+        let label = galley.text().to_owned();
+        let width = (widest + 4.0 + 13.0 + 12.0).clamp(96.0, 240.0);
+        let enabled = editable && ui.is_enabled();
+        let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
+        // The toolbar's script controls stand 24 points tall.
+        let (rect, response) = ui.allocate_exact_size(egui::Vec2::new(width, 24.0), sense);
+        self.combo_rect = Some(rect);
+        let fade = if enabled { 1.0 } else { 0.45 };
+        let hot = enabled && response.hovered();
+        let fill = if hot { p.raised.lerp_to_gamma(p.ink, 0.16) } else { p.raised };
+        ui.painter()
+            .rect_filled(rect, ui.visuals().widgets.inactive.corner_radius, fill.gamma_multiply(fade));
+        let left = rect.left() + 6.0;
+        ui.painter().galley(
+            egui::pos2(left, rect.center().y - galley.size().y / 2.0),
+            galley,
+            ink.gamma_multiply(fade),
+        );
+        if let Some(chevron) = crate::ui::icons::global("chevron-down") {
+            let at = egui::pos2(left + text_w + 4.0 + 13.0 / 2.0, rect.center().y);
+            ui.painter().image(
+                chevron.id(),
+                egui::Rect::from_center_size(at, egui::Vec2::splat(13.0)),
+                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                ink.gamma_multiply(fade),
+            );
+        }
+        if hot {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        let popup_id = egui::Popup::default_response_id(&response);
+        if egui::Popup::is_id_open(ui.ctx(), popup_id) {
+            ui.painter().rect_stroke(
+                rect,
+                ui.visuals().widgets.inactive.corner_radius,
+                egui::Stroke::new(1.0, p.violet_light.gamma_multiply(0.5)),
+                egui::StrokeKind::Inside,
+            );
+        }
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, label.as_str()));
+        egui::Popup::menu(&response).width(rect.width()).show(|ui| {
             ui.add_enabled_ui(editable, |ui| {
-                egui::ComboBox::from_id_salt("experience")
-                    .width(270.0)
-                    .selected_text(name)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.selected, Some(Uuid::nil()), aurora_i18n::tr!("script-experience-none"));
-                        for choice in &self.choices {
-                            ui.add_enabled_ui(choice.selectable, |ui| {
-                                ui.selectable_value(&mut self.selected, Some(choice.id), &choice.name);
-                            });
-                        }
+                ui.selectable_value(&mut self.selected, Some(Uuid::nil()), aurora_i18n::tr!("script-experience-none"));
+                for choice in &self.choices {
+                    ui.add_enabled_ui(choice.selectable, |ui| {
+                        ui.selectable_value(&mut self.selected, Some(choice.id), &choice.name);
                     });
+                }
             });
-            if !self.errors.is_empty() && self.loading.is_none() {
-                retry = flat_button(ui, p, aurora_i18n::tr!("script-retry")).clicked();
-            }
         });
+        let mut retry = false;
+        if !self.errors.is_empty() && self.loading.is_none() {
+            retry = flat_button(ui, p, aurora_i18n::tr!("script-retry")).clicked();
+        }
         for error in &self.errors {
             ui.label(egui::RichText::new(error).color(p.warn));
         }
