@@ -6300,6 +6300,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_WET_LAYER=1` | Three spheres under transparent shells, two with a shiny blended legacy material: the wet layers of mesh bodies (#1420) |
 | `AURORA_DEMO_MIRROR=1` | A closed room with a mirror, our avatar facing it, lace, red glass and a black shiny ball between them (#3479) |
 | `AURORA_DEMO_MIRROR_METAL=1` | With `AURORA_DEMO_MIRROR`: the mirror's panel in polished PBR metal, 5 cm thin (its face 2.5 cm off the probe's plane); with SSR on, the mirror must still show our avatar's front, not SSR's copy of its back (#3375) |
+| `AURORA_DEMO_MIRROR_RECOLOR=1` | With `AURORA_DEMO_MIRROR`: in the place of the red glass, a box of two materials whose colour a script changes every other frame; its image in the mirror must hold still |
 | `AURORA_DEMO_LASHES=1` | With `AURORA_DEMO_HAIR`: a red ball worn inside our hair, as eyelashes behind a fringe |
 | `AURORA_DEMO_HAIR_CARDS=<n>[,layered[,outer]][,long]` | Our avatar wears one face of `n` soft strand cards, overlapping in a shuffled order, or layered as a hair is made (#935); `long`: down to the waist |
 | `AURORA_DEMO_SHEER=1\|skin\|skin254\|skinsolid` | Our avatar wears a sheer knit dress over a red layer drawn after it (#1300); or a skin-toned shell alone, for the shadows on an avatar's skin |
@@ -16212,6 +16213,15 @@ What the inventory must show with these scenarios:
     mirror (the demos of `AURORA_DEMO_GLITTER`, `large` for the
     outlines). MetalFX with its reactive mask takes the same copy and
     the same switch; nothing changes under another anti-aliasing.
+  - `records`: an object's faces built again (a change of material or
+    of geometry) keep the records they had (the scene's `rebuild_faces`,
+    `RecordStore::renew`); then freed and handed out anew, as before: the
+    faces of an object swapped their records at each change, and the ray
+    tracer, which follows a still face by its record, shaded each with
+    another's material until its still faces were built again. The
+    reflections of an object a script recolours several times a second
+    flashed between two pictures (the demo of
+    `AURORA_DEMO_MIRROR_RECOLOR=1`).
 
   `AURORA_RT_AB=both+turned+beside+own+glow+crease,8` alternates all of them. A
   later change to these passes that needs the same comparison takes a
@@ -18515,6 +18525,21 @@ What the inventory must show with these scenarios:
   #3479 the mirror had neither the lace nor the glass, and lit its image
   by the sky and the sun through the roof: a pale grey avatar and a navy
   blue ball.
+- **`AURORA_DEMO_MIRROR_RECOLOR=1`** (with `AURORA_DEMO_MIRROR=1`;
+  `demo_mirror.rs` `tick`): in the place of the red glass, a tilted box
+  whose faces are in turn polished PBR metal and a matte material. Every
+  other frame the simulator's update of the box comes again in another
+  colour, as for a prim a script recolours several times a second; its
+  materials leave the colour out, so nothing is to change on the screen.
+  With the traced reflections (`AURORA_SHADOWS=3 AURORA_SSR=1
+  AURORA_RT_SHADOWS=1 AURORA_RT_REFLECTIONS=1`, and
+  `AURORA_DEMO_MIRROR_METAL=1` for a mirror that shows them), capture
+  consecutive frames (`AURORA_CAPTURE_FRAMES=700,701,702,703`): the box's
+  image in the mirror is the same in all of them, and with
+  `AURORA_PROFILE=1` the `rt shadows:` line says `the still ones' level
+  built 0 times`. With `AURORA_RT_AB=records,off` its metal and matte
+  faces change places from one frame to the next, and that level is built
+  again and again for `other geometry`.
 - **`AURORA_DEMO_BLEND_AO=1`**: a flat face 4 m ahead of the start
   position (`AURORA_DEMO_POS`) and 1.6 m to its left, above our avatar's
   head, turned towards the camera: two halves alike, the left one blended
