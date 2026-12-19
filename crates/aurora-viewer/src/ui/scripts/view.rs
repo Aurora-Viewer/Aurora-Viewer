@@ -976,10 +976,20 @@ fn minimap<R>(
         }
         .min(galley.rows.len().saturating_sub(1));
         // The clicked row's own text position, so wrapped rows after the
-        // first are reachable: the char under the row's middle.
+        // first are reachable. The char offset comes from the row index
+        // itself (preceding rows including their newlines), not through
+        // the row's y coordinate: folded rows share one y and would
+        // resolve to the first of them. Affinity matches what
+        // `cursor_from_pos` returns at a row's start, so the caret and
+        // the scroll target stay on the clicked row.
         if let Some(row) = galley.rows.get(row_index) {
-            let at = galley.cursor_from_pos(egui::vec2(0.0, row.pos.y + row.height() / 2.0)).index.0;
-            editing::select(ui.ctx(), id, at..at, true);
+            let mut at = egui::text::CharIndex::ZERO;
+            for preceding in &galley.rows[..row_index] {
+                at += preceding.char_count_including_newline();
+            }
+            let mut cursor = egui::text::CCursor::new(at.0);
+            cursor.prefer_next_row = row.char_count_excluding_newline().0 > 0;
+            editing::select_cursor(ui.ctx(), id, cursor, true);
             e.tools.scroll_to_cursor = true;
             ui.ctx().request_repaint();
         }
