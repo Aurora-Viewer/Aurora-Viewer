@@ -14,10 +14,12 @@
 use std::io::Cursor;
 use std::sync::Arc;
 
-use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
+use symphonia::core::audio::{Channels, Position};
+use symphonia::core::codecs::audio::well_known::CODEC_ID_MP3;
+use symphonia::core::codecs::audio::{AudioCodecId, AudioCodecParameters, AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::probe::Hint;
-use symphonia::core::formats::well_known::{FORMAT_ID_MP3, FORMAT_ID_OGG};
+use symphonia::core::formats::well_known::{FORMAT_ID_MP1, FORMAT_ID_MP2, FORMAT_ID_MP3, FORMAT_ID_OGG};
 use symphonia::core::formats::{FormatOptions, FormatReader, TrackType};
 use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::{MetadataOptions, StandardTag};
@@ -61,12 +63,23 @@ pub(crate) const LEGACY_ASSET_RATE: u32 = 44_100;
 /// initDecode refuses any other count as a bad asset.
 const LEGACY_ASSET_MAX_CHANNELS: usize = 2;
 
+/// Sample rate, channel count and codec of one MPEG audio frame.
+type MpegSpec = (u32, usize, AudioCodecId);
+
 /// A demuxer + decoder pair reading from any (possibly non-seekable) source.
 pub(crate) struct DecodeStream {
     format: Box<dyn FormatReader>,
     decoder: Box<dyn AudioDecoder>,
     track_id: u32,
     layout: Layout,
+    /// Gapless trim of encoder delay and padding. Local files keep it; a
+    /// radio stream does not, because an Icecast mount can splice a finite
+    /// intro onto a live broadcast.
+    gapless: bool,
+    /// MPEG audio: a later frame may change rate or channels at a splice.
+    mpeg: bool,
+    /// Parameters of the MPEG decoder currently in use.
+    mpeg_spec: Option<MpegSpec>,
     /// Interleaved samples of the last decoded packet (reused between packets).
     samples: Vec<f32>,
 }
@@ -91,12 +104,27 @@ fn check_rate(rate: u32) -> Result<(), AudioError> {
 
 impl DecodeStream {
     /// `ext` is a file-extension style hint ("mp3", "aac", "ogg", "wav").
+    /// Local files and sound assets keep gapless trim.
     pub(crate) fn open(source: Box<dyn MediaSource>, ext: Option<&str>) -> Result<Self, AudioError> {
         Self::open_as(source, ext, Layout::Declared)
     }
 
+    /// Parcel music and other live radio: the first MPEG file on an Icecast
+    /// mount is often a short intro with a Xing/Info length. Symphonia then
+    /// marks every later packet as past that length, and gapless decode
+    /// yields no samples, so playback stops while the HTTP body stays open.
+    /// Radio therefore decodes without gapless trim, and rebuilds the MPEG
+    /// decoder when a later frame changes sample rate or channels.
+    pub(crate) fn open_stream(source: Box<dyn MediaSource>, ext: Option<&str>) -> Result<Self, AudioError> {
+        Self::open_with(source, ext, Layout::Declared, false)
+    }
+
     /// [`DecodeStream::open`], reading the samples with `layout`.
     pub(crate) fn open_as(source: Box<dyn MediaSource>, ext: Option<&str>, layout: Layout) -> Result<Self, AudioError> {
+        Self::open_with(source, ext, layout, true)
+    }
+
+    fn open_with(source: Box<dyn MediaSource>, ext: Option<&str>, layout: Layout, gapless: bool) -> Result<Self, AudioError> {
         let mss = MediaSourceStream::new(source, Default::default());
         let mut hint = Hint::new();
         if let Some(ext) = ext {
@@ -105,12 +133,17 @@ impl DecodeStream {
         let format = symphonia::default::get_probe()
             .probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())
             .map_err(dec_err)?;
-        let (decoder, track_id) = make_decoder(format.as_ref(), layout)?;
+        let (decoder, track_id) = make_decoder(format.as_ref(), layout, gapless)?;
+        let mpeg = is_mpeg_format(format.as_ref());
+        let mpeg_spec = mpeg.then(|| track_mpeg_spec(format.as_ref(), track_id)).flatten();
         Ok(Self {
             format,
             decoder,
             track_id,
             layout,
+            gapless,
+            mpeg,
+            mpeg_spec,
             samples: Vec::new(),
         })
     }
@@ -142,15 +175,20 @@ impl DecodeStream {
                 }
                 Err(SymError::ResetRequired) => {
                     // Chained Ogg stream (new song on Icecast): new decoder.
-                    let (decoder, track_id) = make_decoder(self.format.as_ref(), self.layout)?;
+                    let (decoder, track_id) = make_decoder(self.format.as_ref(), self.layout, self.gapless)?;
                     self.decoder = decoder;
                     self.track_id = track_id;
+                    self.mpeg = is_mpeg_format(self.format.as_ref());
+                    self.mpeg_spec = self.mpeg.then(|| track_mpeg_spec(self.format.as_ref(), self.track_id)).flatten();
                     continue;
                 }
                 Err(e) => return Err(dec_err(e)),
             };
             if packet.track_id != self.track_id {
                 continue;
+            }
+            if self.mpeg {
+                self.follow_mpeg_spec(&packet.data)?;
             }
             match self.decoder.decode(&packet) {
                 Ok(buf) => {
@@ -216,9 +254,28 @@ impl DecodeStream {
             _ => None,
         }
     }
+
+    /// The MP3 decoder keeps the first frame's sample rate and channels.
+    /// An Icecast intro and the live broadcast that follows it can differ,
+    /// and the decoder then rejects every later packet. Rebuild it from the
+    /// new frame header and decode that packet with the new decoder.
+    fn follow_mpeg_spec(&mut self, data: &[u8]) -> Result<(), AudioError> {
+        let Some(spec) = mpeg_packet_spec(data) else {
+            return Ok(());
+        };
+        if self.mpeg_spec == Some(spec) {
+            return Ok(());
+        }
+        if self.mpeg_spec.is_some() {
+            log::debug!("parcel music MPEG parameters changed to {} Hz, {} channels", spec.0, spec.1);
+            self.decoder = make_mpeg_decoder(spec, self.gapless)?;
+        }
+        self.mpeg_spec = Some(spec);
+        Ok(())
+    }
 }
 
-fn make_decoder(format: &dyn FormatReader, layout: Layout) -> Result<(Box<dyn AudioDecoder>, u32), AudioError> {
+fn make_decoder(format: &dyn FormatReader, layout: Layout, gapless: bool) -> Result<(Box<dyn AudioDecoder>, u32), AudioError> {
     let no_track = || AudioError::Decode("no audio track".into());
     let track = format.first_track_known_codec(TrackType::Audio).ok_or_else(no_track)?;
     let params = track.codec_params.as_ref().and_then(|p| p.audio()).ok_or_else(no_track)?;
@@ -238,9 +295,74 @@ fn make_decoder(format: &dyn FormatReader, layout: Layout) -> Result<(Box<dyn Au
         }
     }
     let decoder = symphonia::default::get_codecs()
-        .make_audio_decoder(params, &AudioDecoderOptions::default())
+        .make_audio_decoder(params, &AudioDecoderOptions::default().gapless(gapless))
         .map_err(dec_err)?;
     Ok((decoder, track.id))
+}
+
+fn is_mpeg_format(format: &dyn FormatReader) -> bool {
+    matches!(format.format_info().format, FORMAT_ID_MP1 | FORMAT_ID_MP2 | FORMAT_ID_MP3)
+}
+
+fn track_mpeg_spec(format: &dyn FormatReader, track_id: u32) -> Option<MpegSpec> {
+    let track = format.tracks().iter().find(|t| t.id == track_id)?;
+    let params = track.codec_params.as_ref()?.audio()?;
+    let rate = params.sample_rate?;
+    let channels = params.channels.as_ref()?.count();
+    Some((rate, channels, params.codec))
+}
+
+fn make_mpeg_decoder(spec: MpegSpec, gapless: bool) -> Result<Box<dyn AudioDecoder>, AudioError> {
+    let (rate, channels, codec) = spec;
+    check_rate(rate)?;
+    let mut params = AudioCodecParameters::new();
+    params.for_codec(codec).with_sample_rate(rate);
+    let map = match channels {
+        1 => Channels::Positioned(Position::FRONT_LEFT),
+        2 => Channels::Positioned(Position::FRONT_LEFT | Position::FRONT_RIGHT),
+        n => Channels::Discrete(n as u16),
+    };
+    params.with_channels(map);
+    symphonia::default::get_codecs()
+        .make_audio_decoder(&params, &AudioDecoderOptions::default().gapless(gapless))
+        .map_err(dec_err)
+}
+
+/// Sample rate, channels and codec of an MPEG audio frame header.
+/// Layer III is the codec parcel radio uses; other layers are ignored here
+/// because this crate enables the MP3 decoder only.
+fn mpeg_packet_spec(data: &[u8]) -> Option<MpegSpec> {
+    if data.len() < 4 {
+        return None;
+    }
+    let header = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
+    if header & 0xffe0_0000 != 0xffe0_0000 {
+        return None;
+    }
+    let version = (header >> 19) & 0b11;
+    let layer = (header >> 17) & 0b11;
+    let bitrate = (header >> 12) & 0b1111;
+    let rate_idx = (header >> 10) & 0b11;
+    let mode = (header >> 6) & 0b11;
+    // Layer III is 0b01. Version 0b01, reserved rates and free-format
+    // bitrates are not a frame we can rebuild a decoder from.
+    if version == 0b01 || layer != 0b01 || bitrate == 0 || bitrate == 0b1111 || rate_idx == 0b11 {
+        return None;
+    }
+    let rate = match (version, rate_idx) {
+        (0b11, 0) => 44_100,
+        (0b11, 1) => 48_000,
+        (0b11, 2) => 32_000,
+        (0b10, 0) => 22_050,
+        (0b10, 1) => 24_000,
+        (0b10, 2) => 16_000,
+        (0b00, 0) => 11_025,
+        (0b00, 1) => 12_000,
+        (0b00, 2) => 8_000,
+        _ => return None,
+    };
+    let channels = if mode == 0b11 { 1 } else { 2 };
+    Some((rate, channels, CODEC_ID_MP3))
 }
 
 /// Decode a selected MP3 as 44.1 kHz mono PCM, for the sound import editor.
@@ -954,5 +1076,130 @@ pub(crate) mod tests {
         assert_eq!(hint_for_content_type("text/html"), None);
         assert_eq!(hint_for_path("/live/stream.MP3"), Some("mp3"));
         assert_eq!(hint_for_path("/live"), None);
+    }
+
+    const ICECAST_INTRO: &[u8] = include_bytes!("../tests/data/icecast-intro.mp3");
+    const ICECAST_INTRO_ID3V1: &[u8] = include_bytes!("../tests/data/icecast-intro-id3v1.mp3");
+    const ICECAST_INTRO_NOXING: &[u8] = include_bytes!("../tests/data/icecast-intro-noxing.mp3");
+    const ICECAST_LIVE: &[u8] = include_bytes!("../tests/data/icecast-live.mp3");
+    const ICECAST_LIVE_48K: &[u8] = include_bytes!("../tests/data/icecast-live-48k.mp3");
+
+    struct DecodedRadio {
+        frames: usize,
+        specs: Vec<(u32, usize)>,
+        ended: bool,
+    }
+
+    fn concat_mp3(parts: &[&[u8]]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for part in parts {
+            bytes.extend_from_slice(part);
+        }
+        bytes
+    }
+
+    fn decode_radio(bytes: &[u8]) -> DecodedRadio {
+        let source = symphonia::core::io::ReadOnlySource::new(Cursor::new(bytes.to_vec()));
+        let mut stream = DecodeStream::open_stream(Box::new(source), Some("mp3")).unwrap();
+        decode_until_end(&mut stream)
+    }
+
+    fn decode_file(bytes: &[u8]) -> DecodedRadio {
+        let source = symphonia::core::io::ReadOnlySource::new(Cursor::new(bytes.to_vec()));
+        let mut stream = DecodeStream::open(Box::new(source), Some("mp3")).unwrap();
+        decode_until_end(&mut stream)
+    }
+
+    fn decode_until_end(stream: &mut DecodeStream) -> DecodedRadio {
+        let mut frames = 0usize;
+        let mut specs = Vec::new();
+        let mut chunks = 0usize;
+        loop {
+            match stream.next_chunk().unwrap() {
+                Some(chunk) => {
+                    frames += chunk.samples.len() / chunk.channels.max(1);
+                    let spec = (chunk.rate, chunk.channels);
+                    if specs.last() != Some(&spec) {
+                        specs.push(spec);
+                    }
+                    chunks += 1;
+                    assert!(chunks < 10_000, "decoder did not reach the end of the fixture");
+                }
+                None => {
+                    return DecodedRadio {
+                        frames,
+                        specs,
+                        ended: true,
+                    };
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mpeg_packet_spec_reads_rate_and_channels() {
+        // MPEG-1 Layer III, 128 kbit/s, 44.1 kHz, mono.
+        assert_eq!(mpeg_packet_spec(&[0xFF, 0xFB, 0x90, 0xC0]), Some((44_100, 1, CODEC_ID_MP3)));
+        // MPEG-1 Layer III, 128 kbit/s, 48 kHz, stereo.
+        assert_eq!(mpeg_packet_spec(&[0xFF, 0xFB, 0x94, 0x00]), Some((48_000, 2, CODEC_ID_MP3)));
+        assert_eq!(mpeg_packet_spec(&[0x00, 0x00, 0x00, 0x00]), None);
+        assert_eq!(mpeg_packet_spec(&[0xFF, 0xFB]), None);
+    }
+
+    #[test]
+    fn radio_decode_of_a_finite_xing_intro_still_ends() {
+        let decoded = decode_radio(ICECAST_INTRO);
+        assert!(decoded.ended);
+        assert!(decoded.frames > 0, "{}", decoded.frames);
+        assert_eq!(decoded.specs, vec![(44_100, 1)]);
+    }
+
+    #[test]
+    fn radio_decode_continues_from_a_xing_intro_into_the_live_mp3() {
+        let intro = decode_radio(ICECAST_INTRO);
+        let live = decode_radio(ICECAST_LIVE);
+        let both = decode_radio(&concat_mp3(&[ICECAST_INTRO, ICECAST_LIVE]));
+        assert!(both.ended);
+        assert_eq!(both.specs, vec![(44_100, 1)]);
+        assert_eq!(both.frames, intro.frames + live.frames);
+        assert!(both.frames > intro.frames);
+    }
+
+    #[test]
+    fn radio_decode_resyncs_after_an_id3v1_tag_between_intro_and_live() {
+        let intro = decode_radio(ICECAST_INTRO_ID3V1);
+        let live = decode_radio(ICECAST_LIVE);
+        let both = decode_radio(&concat_mp3(&[ICECAST_INTRO_ID3V1, ICECAST_LIVE]));
+        assert!(both.ended);
+        assert_eq!(both.frames, intro.frames + live.frames);
+    }
+
+    #[test]
+    fn radio_decode_follows_a_sample_rate_change_after_the_intro() {
+        let intro = decode_radio(ICECAST_INTRO);
+        let live = decode_radio(ICECAST_LIVE_48K);
+        let both = decode_radio(&concat_mp3(&[ICECAST_INTRO, ICECAST_LIVE_48K]));
+        assert!(both.ended);
+        assert_eq!(both.specs, vec![(44_100, 1), (48_000, 2)]);
+        assert_eq!(both.frames, intro.frames + live.frames);
+    }
+
+    #[test]
+    fn radio_decode_of_an_intro_without_xing_already_continues() {
+        let intro = decode_radio(ICECAST_INTRO_NOXING);
+        let live = decode_radio(ICECAST_LIVE);
+        let both = decode_radio(&concat_mp3(&[ICECAST_INTRO_NOXING, ICECAST_LIVE]));
+        assert!(both.ended);
+        assert_eq!(both.frames, intro.frames + live.frames);
+    }
+
+    #[test]
+    fn file_decode_keeps_gapless_trim_and_the_xing_length() {
+        let intro = decode_file(ICECAST_INTRO);
+        let radio = decode_radio(ICECAST_INTRO);
+        let concat = decode_file(&concat_mp3(&[ICECAST_INTRO, ICECAST_LIVE]));
+        assert!(intro.ended && concat.ended);
+        assert!(intro.frames < radio.frames, "gapless trim: {} vs {}", intro.frames, radio.frames);
+        assert_eq!(concat.frames, intro.frames);
     }
 }
