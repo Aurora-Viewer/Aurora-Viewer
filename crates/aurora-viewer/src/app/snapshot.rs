@@ -288,6 +288,59 @@ impl Failures {
     }
 }
 
+/// The window that asked for one of the photo window's file dialogs: a
+/// refusal is said there, and an imported table goes to its looks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Asker {
+    Photo,
+    /// The Director's Filters tab.
+    Director,
+    /// The World filters window.
+    World,
+}
+
+/// The file dialog that is open, if one is: the photo window's own (Save
+/// as or the folder: `photo`), the 360° Save as (`pano`), then the LUT
+/// import (`lut`). They open one at a time (`App::photo_dialog_busy`).
+fn open_dialog(photo: Option<&'static str>, pano: Option<&'static str>, lut: Option<&'static str>) -> Option<&'static str> {
+    photo.or(pano).or(lut)
+}
+
+/// The message line shows a notice (`Snapshots::notice`), not a result: it
+/// offers no Show in inventory, View or Open of an earlier photo. A result
+/// said since replaces the text, and its action comes back.
+/// The refusal said in the Photo window's message line goes with its
+/// dialog, unless the line says something else since (a result, an error).
+fn clear_refusal(message: &mut Option<(String, bool)>, refusal: Option<String>) {
+    if let Some(refusal) = refusal
+        && message.as_ref().is_some_and(|(text, _)| *text == refusal)
+    {
+        *message = None;
+    }
+}
+
+/// The refusal said in a looks editor's note goes with its dialog too, but
+/// only while the note still says it: an import's result or error said
+/// there since stays.
+fn clear_note(note: &mut Option<String>, refusal: &str) {
+    if note.as_deref() == Some(refusal) {
+        *note = None;
+    }
+}
+
+type Refusal = (Asker, String, bool);
+
+/// The refusals that end once no photo dialog is open, and those kept: a
+/// dialog's refusal ends then, "the tables are still being read" only once
+/// `read`.
+fn refusals_ending(refusals: Vec<Refusal>, read: bool) -> (Vec<Refusal>, Vec<Refusal>) {
+    refusals.into_iter().partition(|(_, _, reading)| read || !reading)
+}
+
+fn message_is_notice(message: Option<&(String, bool)>, notice: Option<&String>) -> bool {
+    message.zip(notice).is_some_and(|((text, _), notice)| text == notice)
+}
+
 pub(super) struct Snapshots {
     pub ui: crate::ui::snapshot::SnapshotUi,
     job: Option<Job>,
@@ -322,15 +375,40 @@ pub(super) struct Snapshots {
     held: Option<Held>,
     held_view: Option<crossbeam_channel::Receiver<(u32, u32, Vec<u8>)>>,
     dialog: Option<crossbeam_channel::Receiver<(bool, Option<PathBuf>)>>,
+    /// The title of that dialog (Save as or the folder), to find it again
+    /// (`photo_dialog_busy`).
+    dialog_title: &'static str,
+    /// The photos' folder as the Disk rows show it, kept with the setting
+    /// it was written from (`photo_folder_text`): not formatted every frame.
+    folder_text: Option<(Option<PathBuf>, String)>,
     /// The user's 3D tables for the photo's look, opened the first time
     /// they are needed (`luts`).
     luts: Option<LutLibrary>,
     /// A table being imported (its file chosen, read and copied on a
     /// worker; None: the dialog was closed).
     pub(super) lut_import: Option<crossbeam_channel::Receiver<Option<Vec<Imported>>>>,
-    /// The import was asked from the Director's Filters tab: its editor
-    /// takes the first table (with its own Replace).
-    lut_import_director: bool,
+    /// Whether that import's file dialog is still open: once it closes, the
+    /// worker may still be reading the chosen files.
+    lut_picking: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The refusals said (`photo_dialog_refused`), each with the window
+    /// it was said in: they go once no photo file dialog is open any more,
+    /// each only where its window still says it (`clear_refusal`,
+    /// `clear_note`), so that a result or an error said since stays. The
+    /// viewfinder's lines are not kept: they go on their own after their
+    /// time.
+    /// The last of each: true for "the tables chosen are still being
+    /// read" (`photo-lut-importing`), which stays until the reading ends,
+    /// where a dialog's refusal goes as soon as no dialog is open.
+    refusals: Vec<Refusal>,
+    /// The LUT import's dialog title, as it was when that dialog opened: a
+    /// language changed since does not change the window's title, which
+    /// `raise_dialog` looks for.
+    lut_dialog_title: &'static str,
+    /// The window that asked for that import: its editor takes the first
+    /// table (with its own Replace); the World filters window's goes into
+    /// the world's stack. Set only once the import's dialog opens
+    /// (`lut_import_ask`), never by a refused one.
+    lut_import_for: Asker,
     /// The focus distance of the depth of field last frame, for the depth
     /// looks (None: off, the middle of the photo then).
     pub look_focus: Option<f32>,
@@ -356,6 +434,10 @@ pub(super) struct Snapshots {
     pub(super) message_item: Option<Uuid>,
     /// The message tells of a post to the profile feed ("View").
     pub(super) message_profile: bool,
+    /// The text of the last notice said in the message line (a refused
+    /// dialog, an import in progress or done): while the message is that
+    /// text, it offers no earlier result's action (`message_is_notice`).
+    notice: Option<String>,
     /// The photo quality waits since then for the textures in view.
     detail_wait: Option<Instant>,
     /// The wait is over: the next "Take" goes ahead.
@@ -681,6 +763,19 @@ impl Snapshots {
     pub(super) fn gallery_reread(&mut self) {
         self.gallery_folder = None;
     }
+
+    /// A LUT import asked by `asker`, `open` being the file dialog already
+    /// open (`App::photo_open_dialog`): refused with that dialog's title, or
+    /// with `None` while the tables chosen are still being read, nothing
+    /// recorded either way, so the import under way still brings its table
+    /// where it was asked; else the table goes to `asker`'s looks.
+    fn lut_import_ask(&mut self, asker: Asker, open: Option<&'static str>) -> Result<(), Option<&'static str>> {
+        if open.is_some() || self.lut_import.is_some() {
+            return Err(open);
+        }
+        self.lut_import_for = asker;
+        Ok(())
+    }
 }
 
 impl Default for Snapshots {
@@ -708,9 +803,14 @@ impl Default for Snapshots {
             held: None,
             held_view: None,
             dialog: None,
+            dialog_title: "",
+            folder_text: None,
             luts: None,
             lut_import: None,
-            lut_import_director: false,
+            lut_picking: Default::default(),
+            refusals: Vec::new(),
+            lut_dialog_title: "",
+            lut_import_for: Asker::Photo,
             look_focus: None,
             world_ui: Default::default(),
             look_thumbs: Default::default(),
@@ -722,6 +822,7 @@ impl Default for Snapshots {
             upload: None,
             message_item: None,
             message_profile: false,
+            notice: None,
             detail_wait: None,
             detail_ready: false,
             fit: None,
@@ -1766,6 +1867,97 @@ impl App {
         self.photo_shutter();
     }
 
+    /// The title of the photo window's file dialog that is open, if one is:
+    /// Save as, the photos' folder, the 360° Save as or the LUT import.
+    fn photo_open_dialog(&self) -> Option<&'static str> {
+        open_dialog(
+            self.snapshots.dialog.is_some().then_some(self.snapshots.dialog_title),
+            self.capture_360.open_dialog_title(),
+            (self.snapshots.lut_import.is_some() && self.snapshots.lut_picking.load(std::sync::atomic::Ordering::Relaxed))
+                .then_some(self.snapshots.lut_dialog_title),
+        )
+    }
+
+    /// A file dialog asked by `asker` while another of the photo window's is
+    /// open (#5871): one at a time, as Firestorm's pickers are modal, but the
+    /// click is not dropped in silence. The dialogs run on their own thread
+    /// with no parent, so the open one may sit behind the viewer: it comes
+    /// back to the front (Windows), and the window that asked says which
+    /// one is open. True: a dialog is open, do not open another.
+    pub(super) fn photo_dialog_busy(&mut self, asker: Asker) -> bool {
+        let Some(title) = self.photo_open_dialog() else {
+            return false;
+        };
+        self.photo_dialog_refused(asker, title);
+        true
+    }
+
+    /// `title` being open, the dialog `asker` asked for does not open: the
+    /// open one comes to the front and `asker` says so.
+    fn photo_dialog_refused(&mut self, asker: Asker, title: &'static str) {
+        let raised = raise_dialog(title);
+        log::info!("photo: a file dialog is already open ({title}), raised: {raised}");
+        let text = aurora_i18n::tr!("photo-dialog-already-open", dialog = title).to_owned();
+        self.photo_refuse(asker, text, false);
+    }
+
+    /// A refusal said in `asker` until the photo window's open dialog
+    /// closes, or with `reading`, until the LUT import's tables are read
+    /// (`photo_refusals_end`).
+    fn photo_refuse(&mut self, asker: Asker, text: String, reading: bool) {
+        // (the viewfinder's line goes on its own after its time)
+        // (each kept once, however often the click is repeated)
+        let refusal = (asker, text.clone(), reading);
+        if (asker != Asker::Photo || !self.viewfinder_on()) && !self.snapshots.refusals.contains(&refusal) {
+            self.snapshots.refusals.push(refusal);
+        }
+        self.photo_say_to(asker, text, false);
+    }
+
+    /// No photo dialog is open: the dialogs' refusals go, and with
+    /// `read`, the LUT import's "still being read" too; each from the looks
+    /// editor's note or the Photo window's line only while it still says
+    /// it, so that a result or an error said since stays.
+    fn photo_refusals_end(&mut self, read: bool) {
+        let (ended, kept) = refusals_ending(std::mem::take(&mut self.snapshots.refusals), read);
+        self.snapshots.refusals = kept;
+        for (asker, text, _) in ended {
+            match asker {
+                Asker::Photo => clear_refusal(&mut self.snapshots.message, Some(text)),
+                Asker::Director => clear_note(&mut self.director.looks.note, &text),
+                Asker::World => clear_note(&mut self.snapshots.world_ui.looks.note, &text),
+            }
+        }
+    }
+
+    /// `text` in the window `asker`: the Photo window's message line (the
+    /// viewfinder's while it shows: its Filters panel draws no message), or
+    /// the note of the Director's or the World filters' looks editor.
+    fn photo_say_to(&mut self, asker: Asker, text: String, error: bool) {
+        match asker {
+            Asker::Photo if self.viewfinder_on() => {
+                let now = self.egui_ctx.input(|i| i.time);
+                self.snapshots.vf.say(text, error, now);
+            }
+            Asker::Photo => {
+                self.snapshots.notice = Some(text.clone());
+                self.snapshots.say(text, error);
+            }
+            Asker::Director => self.director.looks.note = Some(text),
+            Asker::World => self.snapshots.world_ui.looks.note = Some(text),
+        }
+    }
+
+    /// The photos' folder as the Disk rows show it, written again only when
+    /// the setting changes.
+    fn photo_folder_text(&mut self) {
+        let set = &self.settings.snapshot.folder;
+        if self.snapshots.folder_text.as_ref().is_none_or(|(was, _)| was != set) {
+            let text = self.settings.snapshot.folder().display().to_string();
+            self.snapshots.folder_text = Some((set.clone(), text));
+        }
+    }
+
     /// A photo is being taken, saved or uploaded.
     pub(super) fn photo_busy(&self) -> bool {
         let s = &self.snapshots;
@@ -2195,12 +2387,18 @@ impl App {
                 held.texture = Some(self.egui_ctx.load_texture("photo_held", image, egui::TextureOptions::LINEAR));
             }
         }
-        // a file dialog's answer: (Save as, the path)
-        if let Some(rx) = &s.dialog
-            && let Ok((save_as, path)) = rx.try_recv()
+        // a file dialog's answer: (Save as, the path). A thread that ended
+        // without one (a panic) ends the dialog too, as the 360° Save as
+        // does, or every photo file dialog would stay refused
+        let answer = s.dialog.as_ref().map(|rx| rx.try_recv());
+        if let Some(answer) = answer
+            && !matches!(answer, Err(crossbeam_channel::TryRecvError::Empty))
         {
             s.dialog = None;
-            if let Some(path) = path {
+            if answer.is_err() {
+                log::warn!("photo: the file dialog's thread ended without an answer");
+            }
+            if let Ok((save_as, Some(path))) = answer {
                 if save_as {
                     if let Some(folder) = path.parent() {
                         self.settings.snapshot.folder = Some(folder.to_path_buf());
@@ -2350,34 +2548,47 @@ impl App {
             }
             Action::SaveAs if self.snapshots.ui.pano => self.capture_360_ask_path(renderer),
             Action::SaveAs | Action::ChooseFolder => {
-                if self.snapshots.dialog.is_some() {
+                if self.photo_dialog_busy(Asker::Photo) {
                     return;
                 }
                 let save_as = action == Action::SaveAs;
+                self.snapshots.dialog_title = if save_as {
+                    aurora_i18n::tr!("photo-save-dialog")
+                } else {
+                    aurora_i18n::tr!("photo-folder-dialog")
+                };
                 let s = &self.settings.snapshot;
                 let folder = s.folder();
                 let _ = std::fs::create_dir_all(&folder);
                 let stamp = s.timestamp_names.then(snapshot::local_stamp);
                 let name = snapshot::free_path(&folder, &s.base_name, stamp.as_deref(), s.format);
                 let name = name.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let title = self.snapshots.dialog_title;
                 let (tx, rx) = crossbeam_channel::bounded(1);
                 std::thread::spawn(move || {
-                    let dialog = rfd::FileDialog::new().set_directory(&folder);
+                    let dialog = rfd::FileDialog::new().set_directory(&folder).set_title(title);
                     let path = if save_as {
                         dialog
-                            .set_title(aurora_i18n::tr!("photo-save-dialog"))
                             .set_file_name(name)
                             .add_filter(aurora_i18n::tr!("photo-images"), &["png", "jpg", "jpeg", "bmp"])
                             .save_file()
                     } else {
-                        dialog.set_title(aurora_i18n::tr!("photo-folder-dialog")).pick_folder()
+                        dialog.pick_folder()
                     };
                     let _ = tx.send((save_as, path));
                 });
                 self.snapshots.dialog = Some(rx);
             }
             Action::OpenFolder => {
-                gallery::reveal(&self.settings.snapshot.folder(), self.snapshots.last_saved.as_deref());
+                // the folder shown, its last photo selected only when it
+                // is in it (a photo saved before the folder changed is not)
+                let folder = self.settings.snapshot.folder();
+                let last = self
+                    .snapshots
+                    .last_saved
+                    .as_deref()
+                    .filter(|f| f.parent() == Some(folder.as_path()));
+                gallery::reveal(&folder, last);
             }
             Action::OpenPhoto(path) => gallery::open(&path),
             Action::Freeze(on) => {
@@ -2396,28 +2607,43 @@ impl App {
                 self.settings.save();
             }
             Action::Saved => self.settings.save(),
-            Action::ImportLut | Action::RemoveLut(_) | Action::OpenLutFolder => self.photo_lut_action(action, false),
+            Action::ImportLut | Action::RemoveLut(_) | Action::OpenLutFolder => self.photo_lut_action(action, Asker::Photo),
             Action::Reel(a) => self.photo_reel_action(a, renderer),
         }
     }
 
     /// The LUTs' actions of the looks editor: import, remove, open their
-    /// folder (the Photo window's, or the Director's Filters tab:
-    /// `director`).
-    pub(super) fn photo_lut_action(&mut self, action: Action, director: bool) {
+    /// folder (the Photo window's, the Director's Filters tab or the World
+    /// filters window: `asker`).
+    pub(super) fn photo_lut_action(&mut self, action: Action, asker: Asker) {
         match action {
             Action::ImportLut => {
-                if self.snapshots.lut_import.is_some() {
-                    return;
+                let open = self.photo_open_dialog();
+                match self.snapshots.lut_import_ask(asker, open) {
+                    Ok(()) => {}
+                    Err(Some(title)) => {
+                        self.photo_dialog_refused(asker, title);
+                        return;
+                    }
+                    // the dialog closed, the tables it chose still being
+                    // read: one import at a time, and it says so
+                    Err(None) => {
+                        self.photo_refuse(asker, aurora_i18n::tr!("photo-lut-importing").to_owned(), true);
+                        return;
+                    }
                 }
-                self.snapshots.lut_import_director = director;
                 let dir = self.photo_luts().dir().to_path_buf();
                 let (tx, rx) = crossbeam_channel::bounded(1);
+                let picking = self.snapshots.lut_picking.clone();
+                picking.store(true, std::sync::atomic::Ordering::Relaxed);
+                let title = aurora_i18n::tr!("photo-lut-dialog");
+                self.snapshots.lut_dialog_title = title;
                 std::thread::spawn(move || {
                     let picked = rfd::FileDialog::new()
-                        .set_title(aurora_i18n::tr!("photo-lut-dialog"))
+                        .set_title(title)
                         .add_filter(aurora_i18n::tr!("photo-lut-files"), &["cube", "CUBE"])
                         .pick_files();
+                    picking.store(false, std::sync::atomic::Ordering::Relaxed);
                     let _ = tx.send(picked.map(|paths| LutLibrary::import_all(&dir, &paths)));
                 });
                 self.snapshots.lut_import = Some(rx);
@@ -2457,10 +2683,39 @@ impl App {
         if self.snapshots.ui.lut_names != names {
             self.snapshots.ui.lut_names = names;
         }
+        // a dialog's refusal is said until no dialog is open (the LUT
+        // picker closed, its tables still being read, included); "still
+        // being read" until they are
+        if !self.snapshots.refusals.is_empty() && self.photo_open_dialog().is_none() {
+            let read = self.snapshots.lut_import.is_none();
+            self.photo_refusals_end(read);
+        }
         let Some(rx) = &self.snapshots.lut_import else { return };
-        let Ok(result) = rx.try_recv() else { return };
+        let result = match rx.try_recv() {
+            Ok(result) => result,
+            Err(crossbeam_channel::TryRecvError::Empty) => return,
+            // the dialog's thread ended without an answer (a panic): the
+            // import is over, or every photo file dialog would stay refused
+            Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                log::warn!("photo LUT import: the dialog's thread ended without an answer");
+                self.snapshots.lut_import = None;
+                self.snapshots.lut_picking.store(false, std::sync::atomic::Ordering::Relaxed);
+                // the refusals said while it was open go next frame, once no
+                // other photo dialog is open (above); the error is said in
+                // the window that asked, and kept
+                let text = aurora_i18n::tr!("photo-lut-import-stopped");
+                let asker = self.snapshots.lut_import_for;
+                self.photo_say_to(asker, text.to_owned(), true);
+                self.photo_vf_error(text);
+                return;
+            }
+        };
         self.snapshots.lut_import = None;
-        let to_world = std::mem::take(&mut self.snapshots.world_ui.importing);
+        // (the refusals said while its dialog was open go next frame, once
+        // no other photo dialog is open, and leave its outcome where it is
+        // said)
+        let asker = self.snapshots.lut_import_for;
+        let to_world = asker == Asker::World;
         let Some(results) = result else { return };
         // the tables kept, the first one chosen; the failures said together
         let mut first = None;
@@ -2494,21 +2749,31 @@ impl App {
                 );
                 world.on = true;
             } else {
-                let editor = match self.snapshots.lut_import_director {
-                    true => &mut self.director.looks,
-                    false => &mut self.snapshots.ui.looks,
+                let editor = match self.snapshots.lut_import_for {
+                    Asker::Director => &mut self.director.looks,
+                    _ => &mut self.snapshots.ui.looks,
                 };
                 editor.pick(&mut crate::ui::looks_editor::Stack::photo(&mut self.settings.snapshot), &id);
             }
             self.settings.save();
-            self.snapshots.say(text.clone(), false);
-            let now = self.egui_ctx.input(|i| i.time);
-            self.snapshots.vf.say(text, false, now);
+            // the outcome is said in the window that asked, like a refusal
+            if asker == Asker::Photo {
+                self.snapshots.notice = Some(text.clone());
+                self.snapshots.say(text.clone(), false);
+                let now = self.egui_ctx.input(|i| i.time);
+                self.snapshots.vf.say(text, false, now);
+            } else {
+                self.photo_say_to(asker, text, false);
+            }
         }
         if !failures.is_empty() {
             let text = aurora_i18n::tr!("photo-lut-failed", error = failures.join("; "));
-            self.snapshots.say(text.clone(), true);
-            self.photo_vf_error(&text);
+            if asker == Asker::Photo {
+                self.snapshots.say(text.clone(), true);
+                self.photo_vf_error(&text);
+            } else {
+                self.photo_say_to(asker, text, true);
+            }
         }
     }
 
@@ -2784,7 +3049,7 @@ LUT_3D_SIZE {n}
             let busy = self.photo_busy_line();
             if let Some((_, what)) = &busy {
                 let now = ctx.input(|i| i.time);
-                self.snapshots.vf.message = Some((what.clone(), false, now + 0.3));
+                self.snapshots.vf.busy(what, now);
             } else if quality_note {
                 // the photo quality lowered for the video memory: said once
                 let now = ctx.input(|i| i.time);
@@ -2794,6 +3059,8 @@ LUT_3D_SIZE {n}
             let message = self.snapshots.message.clone();
             let last_saved = self.snapshots.last_saved.clone();
             let gallery = self.snapshots.gallery.clone();
+            self.photo_folder_text();
+            let folder_text = self.snapshots.folder_text.take();
             // (lent to the light panel while the viewfinder draws)
             self.photo_env_lists(ctx);
             let env_ui = std::mem::take(&mut self.env_ui);
@@ -2809,9 +3076,10 @@ LUT_3D_SIZE {n}
                 gallery: &gallery,
                 // (the dock has the reel's stack)
                 reel: None,
-                folder: self.settings.snapshot.folder(),
+                folder: folder_text.as_ref().map_or("", |(_, text)| text),
                 inventory,
                 item_saved: self.snapshots.message_item.is_some(),
+                notice: message_is_notice(self.snapshots.message.as_ref(), self.snapshots.notice.as_ref()),
                 profile,
                 profile_posted: self.snapshots.message_profile,
                 email,
@@ -2838,6 +3106,7 @@ LUT_3D_SIZE {n}
             }
             self.outfit_photo_mode_ui(ctx, p);
             drop(view);
+            self.snapshots.folder_text = folder_text;
             self.env_ui = env_ui;
         } else if self.snapshots.ui.full_frame && self.panels.snapshot {
             actions.extend(self.snapshots.ui.full_frame(
@@ -2854,6 +3123,7 @@ LUT_3D_SIZE {n}
             let email = (self.snapshots.ui.destination == Destination::Email).then(|| self.photo_email_view(window));
             let mut state = std::mem::take(&mut self.snapshots.ui);
             let tiles = self.photo_tiles(renderer, photo).len();
+            self.photo_folder_text();
             let s = &self.snapshots;
             let busy = if let Some(line) = self.capture_360.busy_line() {
                 Some(line)
@@ -2899,9 +3169,10 @@ LUT_3D_SIZE {n}
                 last_saved: s.last_saved.as_deref(),
                 gallery: &gallery,
                 reel: (!classic).then(|| s.reel.view(&[], &no_time)),
-                folder: self.settings.snapshot.folder(),
+                folder: s.folder_text.as_ref().map_or("", |(_, text)| text),
                 inventory,
                 item_saved: s.message_item.is_some(),
+                notice: message_is_notice(s.message.as_ref(), s.notice.as_ref()),
                 profile,
                 profile_posted: s.message_profile,
                 email,
@@ -3963,6 +4234,54 @@ impl AsRef<[u8]> for SharedRgba {
     }
 }
 
+/// Brings this process's open file dialog with that title to the front
+/// (`photo_dialog_busy`): the common item dialog rfd opens is a top-level
+/// "#32770" window with no owner. True when one was found.
+#[cfg(windows)]
+fn raise_dialog(title: &str) -> bool {
+    use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        FindWindowExW, GetWindowThreadProcessId, IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow,
+    };
+    let class: Vec<u16> = "#32770".encode_utf16().chain(Some(0)).collect();
+    let title: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: reads the id of the calling process.
+    let me = unsafe { GetCurrentProcessId() };
+    let mut after = std::ptr::null_mut();
+    loop {
+        // SAFETY: a search of the top-level windows with two NUL-terminated
+        // UTF-16 strings that outlive the call.
+        let hwnd = unsafe { FindWindowExW(std::ptr::null_mut(), after, class.as_ptr(), title.as_ptr()) };
+        if hwnd.is_null() {
+            return false;
+        }
+        let mut pid = 0;
+        // SAFETY: a read-only query on a window handle just returned, with a
+        // valid out pointer.
+        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        if pid == me {
+            // SAFETY: window manager calls on this process's own dialog; the
+            // viewer is in front (the click that asked for it), so Windows
+            // lets it hand the foreground over.
+            unsafe {
+                if IsIconic(hwnd) != 0 {
+                    ShowWindow(hwnd, SW_RESTORE);
+                }
+                SetForegroundWindow(hwnd);
+            }
+            return true;
+        }
+        after = hwnd;
+    }
+}
+
+/// Elsewhere the dialog is left where it is: the window that asked says
+/// it is open.
+#[cfg(not(windows))]
+fn raise_dialog(_title: &str) -> bool {
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4019,6 +4338,97 @@ mod tests {
             s.draw_failures.of(&Purpose::Outfit(Uuid::from_u128(20 + Failures::KEPT as u128))),
             Some(DrawFailure::Late)
         );
+    }
+
+    /// One file dialog at a time (#5871): whichever is open counts, the
+    /// photo window's own first, then the 360° Save as, then the LUT import.
+    #[test]
+    fn one_file_dialog_at_a_time() {
+        assert_eq!(open_dialog(None, None, None), None);
+        assert_eq!(open_dialog(Some("save"), None, None), Some("save"));
+        assert_eq!(open_dialog(None, Some("360"), None), Some("360"));
+        assert_eq!(open_dialog(None, None, Some("lut")), Some("lut"));
+        assert_eq!(open_dialog(Some("folder"), Some("360"), Some("lut")), Some("folder"));
+        assert_eq!(open_dialog(None, Some("360"), Some("lut")), Some("360"));
+    }
+
+    /// A refusal said after an upload offers no Show in inventory of that
+    /// upload; a result said since gets its action back.
+    #[test]
+    fn a_refusal_goes_with_its_dialog_but_a_later_line_stays() {
+        let refusal = "A file window is already open".to_owned();
+        let mut message = Some((refusal.clone(), false));
+        clear_refusal(&mut message, Some(refusal.clone()));
+        assert_eq!(message, None);
+        let saved = Some(("Photo saved".to_owned(), false));
+        let mut message = saved.clone();
+        clear_refusal(&mut message, Some(refusal.clone()));
+        assert_eq!(message, saved, "a result said since stays");
+        let mut message = Some((refusal.clone(), false));
+        clear_refusal(&mut message, None);
+        assert!(message.is_some(), "no refusal recorded: the line is left alone");
+        // a looks editor's note: the refusal goes, an import's error stays
+        let mut note = Some(refusal.clone());
+        clear_note(&mut note, &refusal);
+        assert_eq!(note, None);
+        let failed = Some("LUT not imported".to_owned());
+        let mut note = failed.clone();
+        clear_note(&mut note, &refusal);
+        assert_eq!(note, failed, "an import's outcome said since stays");
+    }
+
+    /// The LUT picker closed, its tables still being read: the refusal
+    /// naming the picker goes, "still being read" waits for the reading.
+    #[test]
+    fn a_dialog_refusal_ends_with_the_dialog_and_a_reading_one_with_the_reading() {
+        let dialog = (Asker::Director, "Import LUTs is open".to_owned(), false);
+        let reading = (Asker::World, "Still reading".to_owned(), true);
+        let (ended, kept) = refusals_ending(vec![dialog.clone(), reading.clone()], false);
+        assert_eq!(ended, vec![dialog.clone()]);
+        assert_eq!(kept, vec![reading.clone()]);
+        let (ended, kept) = refusals_ending(vec![dialog.clone(), reading.clone()], true);
+        assert_eq!(ended, vec![dialog, reading]);
+        assert!(kept.is_empty());
+    }
+
+    #[test]
+    fn a_notice_offers_no_earlier_result_action() {
+        let refused = ("A file dialog is already open".to_owned(), false);
+        let uploaded = ("Saved to the inventory".to_owned(), false);
+        let notice = Some(refused.0.clone());
+        assert!(message_is_notice(Some(&refused), notice.as_ref()));
+        assert!(!message_is_notice(Some(&uploaded), notice.as_ref()));
+        assert!(!message_is_notice(Some(&uploaded), None));
+        assert!(!message_is_notice(None, notice.as_ref()));
+    }
+
+    /// A LUT import refused because another dialog is open names that
+    /// dialog and records nothing: the World filters window refused while
+    /// the photo window's Save as is open does not send the photo window's
+    /// next import into the world's stack; an import let through takes the
+    /// window that asked.
+    #[test]
+    fn refused_lut_import_keeps_where_the_open_one_goes() {
+        let mut s = Snapshots::default();
+        assert_eq!(s.lut_import_ask(Asker::World, Some("Save the photo")), Err(Some("Save the photo")));
+        assert_eq!(s.lut_import_for, Asker::Photo);
+        assert_eq!(s.lut_import_ask(Asker::Photo, None), Ok(()));
+        assert_eq!(s.lut_import_for, Asker::Photo);
+
+        // the Director's import is open: the World filters' is refused
+        assert_eq!(s.lut_import_ask(Asker::Director, None), Ok(()));
+        assert_eq!(s.lut_import_ask(Asker::World, Some("Import LUTs")), Err(Some("Import LUTs")));
+        assert_eq!(s.lut_import_for, Asker::Director);
+        // its picker closed, its tables still being read: refused too, and
+        // the Director's tables still go to the Director
+        let (_tx, rx) = crossbeam_channel::bounded(1);
+        s.lut_import = Some(rx);
+        assert_eq!(s.lut_import_ask(Asker::World, None), Err(None));
+        assert_eq!(s.lut_import_for, Asker::Director);
+        s.lut_import = None;
+
+        assert_eq!(s.lut_import_ask(Asker::World, None), Ok(()));
+        assert_eq!(s.lut_import_for, Asker::World);
     }
 
     /// Ctrl+Shift+S opens the windowed photo styles and keeps them open

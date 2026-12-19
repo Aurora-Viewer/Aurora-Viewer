@@ -92,6 +92,9 @@ pub struct Viewfinder {
     histogram: Vec<f32>,
     /// A line at the top: (text, is an error, until).
     pub message: Option<(String, bool, f64)>,
+    /// Until when the line said last (`say`) keeps the top over a work in
+    /// progress (`busy`).
+    said_until: f64,
     /// The shutter button is held by the mouse.
     mouse_down: bool,
     /// AE-L: the automatic exposure held.
@@ -533,7 +536,19 @@ fn on_off(on: bool, yes: &'static str, no: &'static str) -> &'static str {
 impl Viewfinder {
     /// The line at the top for a few seconds.
     pub fn say(&mut self, text: impl Into<String>, error: bool, now: f64) {
-        self.message = Some((text.into(), error, now + 2.6));
+        let until = now + 2.6;
+        self.message = Some((text.into(), error, until));
+        self.said_until = until;
+    }
+
+    /// A work in progress (saving, uploading…) on the line at the top, written
+    /// again each frame: it waits while a line said (`say`) is still shown, so
+    /// a refusal or an error said during an upload is read before the
+    /// progress comes back.
+    pub fn busy(&mut self, text: &str, now: f64) {
+        if now >= self.said_until {
+            self.message = Some((text.to_owned(), false, now + 0.3));
+        }
     }
 
     /// The whole viewfinder for this frame; `fov` is the camera's vertical
