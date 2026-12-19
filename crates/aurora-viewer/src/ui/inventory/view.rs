@@ -2027,7 +2027,7 @@ impl ViewCache {
                     std::borrow::Cow::Owned(label)
                 };
                 match query.field {
-                    SearchField::Name => matches_text(&name(), &query.text, true),
+                    SearchField::Name => matches_name_label(&name(), e.name.len(), &query.text),
                     SearchField::Description => matches_text(&e.desc, &query.text, false),
                     SearchField::Creator => matches_text(&creator(), &query.text, false),
                     SearchField::Uuid => matches_text(&e.id.to_string(), &query.text, false),
@@ -2448,12 +2448,25 @@ fn rights_rank(inv: &Inventory, id: Uuid) -> u32 {
 
 /// Inventory text matching on a label and query already folded to the same case.
 pub(crate) fn matches_text(value: &str, query: &str, preserve_spaces: bool) -> bool {
-    if let Some(exact) = query.strip_prefix('"').and_then(|q| q.strip_suffix('"')) {
+    if let Some(exact) = query.trim_end().strip_prefix('"').and_then(|q| q.strip_suffix('"')) {
         return value.split_whitespace().any(|word| word == exact);
     }
     query
         .split('+')
         .all(|token| value.contains(if preserve_spaces { token } else { token.trim() }))
+}
+
+/// Preserve literal name spaces, but allow padded + terms to match generated label tags.
+fn matches_name_label(value: &str, name_len: usize, query: &str) -> bool {
+    let trimmed = query.trim_end();
+    if !query.contains('+') || (trimmed.starts_with('"') && trimmed.ends_with('"')) {
+        return matches_text(value, query, true);
+    }
+    let suffix = &value[name_len..];
+    query.split('+').all(|token| {
+        let tag = token.trim();
+        value.contains(token) || (!tag.is_empty() && suffix.contains(tag))
+    })
 }
 
 #[cfg(test)]
@@ -2591,6 +2604,8 @@ mod tests {
         assert!(matches_text("teegle horse", "teegle + horse", true));
         assert!(matches_text("teegle horse", "horse+teegle", true));
         assert!(matches_text("teegle horse", "\"teegle\"", true));
+        assert!(matches_text("teegle horse", "\"teegle\" ", true));
+        assert!(!matches_text("teeglepet horse", "\"teegle\" ", true));
         assert!(!matches_text("teeglepet horse", "\"teegle\"", true));
         let (mut inv, facts) = fixture();
         let mut entry = item(91, id(2), "Teeglepet", 100);
@@ -2635,6 +2650,11 @@ mod tests {
             };
             // The jacket, its link and the item with the tag in its name.
             assert_eq!(search(&facts, &jacket_query), [id(20), id(22), id(23)], "{field:?}");
+            if field == SearchField::Name {
+                assert_eq!(search(&facts, &format!("jacket + {worn}")), [id(20), id(23)]);
+                assert_eq!(search(&facts, &format!("jacket +{worn} ")), [id(20), id(23)]);
+                assert_eq!(search(&facts, &format!("jacket + {link_tag}")), [id(23)]);
+            }
             assert_eq!(search(&facts, &format!("{jacket_query}+{link_tag}")), [id(23)], "{field:?}");
             assert_eq!(search(&facts, "ring+worn on left hand"), [id(24)], "{field:?}");
             assert_eq!(search(&facts, &format!("wave+{active}")), [id(25)], "{field:?}");
