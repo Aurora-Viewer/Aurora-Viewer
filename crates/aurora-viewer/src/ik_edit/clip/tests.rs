@@ -2816,11 +2816,11 @@ fn a_joint_switched_to_fk_stays_fk_after_it_is_keyed() {
     assert_eq!(editor.mode, Mode::Direct, "the FK choice survives the key");
     assert!(editor.pole.is_none());
 
-    // another joint starts in its chain, and the wrist is IK again after it
+    // another joint starts in its chain, and the wrist keeps its FK choice
     editor.select(head, &rig, &original);
     assert_eq!(editor.mode, Mode::Ik);
     editor.select(wrist, &rig, &original);
-    assert_eq!(editor.mode, Mode::Ik);
+    assert_eq!(editor.mode, Mode::Direct, "the FK choice is kept per joint");
 
     // choosing IK again forgets the FK choice
     editor.set_chain_ik(false, &rig, &original);
@@ -2828,6 +2828,51 @@ fn a_joint_switched_to_fk_stays_fk_after_it_is_keyed() {
     editor.goals.retain(|g| g.bone != wrist);
     editor.select(wrist, &rig, &original);
     assert_eq!(editor.mode, Mode::Ik);
+}
+
+#[test]
+fn each_joint_keeps_its_fk_choice_while_others_are_selected() {
+    let lib = Arc::new(AvatarLibrary::load());
+    let rig = lib.rig.clone();
+    let original = frame(&lib, &rig.local_rot, &rig.local_pos, &rig.scale);
+    let (wrist, elbow, head) = (rig.names["mWristLeft"], rig.names["mElbowLeft"], rig.names["mHead"]);
+    let mut editor = Editor::default();
+    editor.toggle();
+    editor.clip.active = true;
+    editor.clip.rig = Some(rig.clone());
+    editor.clip.document = Some(Arc::new(Document::new()));
+    // wrist, then elbow, each switched to FK (#5358)
+    editor.select(wrist, &rig, &original);
+    editor.set_chain_ik(false, &rig, &original);
+    assert_eq!(editor.mode, Mode::Direct);
+    editor.select(elbow, &rig, &original);
+    assert_eq!(editor.mode, Mode::Ik, "a joint not switched starts in its chain");
+    editor.set_chain_ik(false, &rig, &original);
+    assert_eq!(editor.mode, Mode::Direct);
+    // keys bake both goals into the clip: from here on only the FK choices
+    // say how each joint is picked again (#5358)
+    editor.goals.clear();
+    // back to the wrist, through a joint that was never switched
+    editor.select(head, &rig, &original);
+    assert_eq!(editor.mode, Mode::Ik);
+    editor.select(wrist, &rig, &original);
+    assert_eq!(editor.mode, Mode::Direct, "the wrist kept its FK choice");
+    editor.select(elbow, &rig, &original);
+    assert_eq!(editor.mode, Mode::Direct, "the elbow kept its FK choice");
+
+    // IK asked for on the elbow ends its choice only
+    editor.set_chain_ik(true, &rig, &original);
+    editor.goals.retain(|g| g.bone != elbow);
+    editor.select(wrist, &rig, &original);
+    assert_eq!(editor.mode, Mode::Direct, "the wrist is still FK");
+    editor.select(elbow, &rig, &original);
+    assert_eq!(editor.mode, Mode::Ik, "the elbow is back in its chain");
+
+    // the limb's checkbox ends the wrist's choice
+    editor.enable_limb(wrist, true, &rig, &original);
+    editor.goals.retain(|g| g.bone != wrist);
+    editor.select(wrist, &rig, &original);
+    assert_eq!(editor.mode, Mode::Ik, "the checkbox put the wrist back in its chain");
 }
 
 #[test]

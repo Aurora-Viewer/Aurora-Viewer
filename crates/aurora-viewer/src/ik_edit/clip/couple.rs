@@ -644,9 +644,9 @@ impl Editor {
         self.gizmo.cancel();
         self.pole = None;
         self.pole_orbit = None;
-        // the FK choice names a joint of the rig both people share: it was
+        // the FK choices name joints of the rig both people share: they were
         // made on the person set aside, never on this one (#5358)
-        self.chosen_fk = None;
+        self.chosen_fk.clear();
         self.refresh = true;
     }
 }

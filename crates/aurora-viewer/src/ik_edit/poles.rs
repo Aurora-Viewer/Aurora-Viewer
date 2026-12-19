@@ -105,7 +105,7 @@ impl Editor {
                 }
                 self.control = Control::Pole;
                 self.mode = Mode::Ik;
-                self.chosen_fk = None;
+                self.chosen_fk.remove(&limb.end);
                 if !ik::supports_pole(rig, limb.end, self.root) {
                     self.root = ik::extended_root(rig, limb.end).unwrap_or(limb.root);
                 }

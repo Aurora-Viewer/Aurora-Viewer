@@ -63,10 +63,14 @@ pub struct Editor {
     selected: Option<usize>,
     root: usize,
     mode: Mode,
-    /// The joint the user last switched to FK (Detach, or FK on the Pose
-    /// page): picking it again, as a key or a seek does once its goal is
-    /// baked, keeps it out of its IK chain instead of going back to IK (#5358).
-    chosen_fk: Option<usize>,
+    /// The joints the user switched to FK (Detach, or FK on the Pose page),
+    /// for the person being edited: picking one again, after selecting
+    /// another joint or as a key or a seek does once its goal is baked, keeps
+    /// it out of its IK chain instead of going back to IK (#5358). A joint
+    /// leaves the set only when IK is asked for on it (`set_chain_ik`, the
+    /// limb's checkbox, its pole), and the set is emptied when the edited
+    /// person changes (`swap_person`).
+    chosen_fk: std::collections::HashSet<usize>,
     position: Vec3,
     degrees: Vec3,
     contact: Vec3,
@@ -624,14 +628,11 @@ impl Editor {
         self.mode = if rig.parent[bone].is_none() {
             // The skeleton root has no parent or segment to preserve.
             Mode::Direct
-        } else if self.chosen_fk == Some(bone) {
+        } else if self.chosen_fk.contains(&bone) {
             Mode::Direct
         } else {
             Mode::Ik
         };
-        if self.chosen_fk != Some(bone) {
-            self.chosen_fk = None;
-        }
         self.contact = Vec3::ZERO;
         self.orient = false;
         let local = frame.model.inverse() * frame.joints[bone];
