@@ -463,14 +463,11 @@ pub struct Camera {
     /// in the avatar's frame (the tracking-lag path out of pending).
     follow_prev: Option<(Vec3, Vec3, Vec3, Quat)>,
     follow_still_frames: u32,
-    /// Subject point/rotation timestamped over the last second of
-    /// Follow updates: the still stretch only counts as tracking lag
-    /// if the subject has actually moved within that recent window (a
-    /// stationary avatar's creeping eye must wait for real
-    /// convergence). Time-based, so slow steady motion counts at any
-    /// frame rate, not just displacement per frame.
-    follow_subject_hist: std::collections::VecDeque<(f32, Vec3, Quat)>,
-    follow_time: f32,
+    /// (The still stretch counts only frames where the subject is
+    /// moving *now* — per-frame subject step above 5 mm/s — so slow
+    /// steady tracking counts at any frame rate, movement that has
+    /// ended does not, and a stationary avatar's creeping eye waits
+    /// for real convergence.)
     /// Displayed eye/at step lengths over the last 60 Follow frames:
     /// a truly stopped displayed pose (cumulative step ~0), as opposed
     /// to a creeping one, settles even if a pull residual stays open
@@ -630,8 +627,7 @@ impl Default for Camera {
             follow_target_pending: false,
             follow_prev: None,
             follow_still_frames: 0,
-            follow_subject_hist: Default::default(),
-            follow_time: 0.0,
+
             follow_step_hist: Default::default(),
             lag: Vec3::ZERO,
             time_in_air: 0.0,
@@ -1101,8 +1097,6 @@ impl Camera {
         self.follow_target_pending = true;
         self.follow_prev = None;
         self.follow_still_frames = 0;
-        self.follow_subject_hist.clear();
-        self.follow_time = 0.0;
         self.follow_step_hist.clear();
         self.last_mode = self.mode;
         self.mode = CameraMode::Follow;
@@ -2860,8 +2854,6 @@ impl Camera {
                     self.follow_target_pending = true;
                     self.follow_prev = None;
                     self.follow_still_frames = 0;
-                    self.follow_subject_hist.clear();
-                    self.follow_time = 0.0;
                     self.follow_step_hist.clear();
                 }
                 let rotation = self.follow_rotation(&world.agent);
@@ -2882,7 +2874,7 @@ impl Camera {
                     self.follow_target_pending = false;
                 }
                 let subject = self.avatar.follow_root;
-                let steps = match self.follow_prev {
+                let (eye_step, at_step, subject_moving) = match self.follow_prev {
                     Some((eye, at, subj, rot)) => {
                         let inv = rot.inverse();
                         let prev_eye = if self.follow.position_locked {
@@ -2895,46 +2887,33 @@ impl Camera {
                         } else {
                             subject + rotation * (inv * (at - subj))
                         };
-                        ((prev_eye - self.follow.eye).length(), (prev_at - self.follow.at).length())
+                        // The subject moving *now*, judged as a speed
+                        // (5 mm/s, 5 mrad/s) so slow steady tracking
+                        // counts at any frame rate while movement that
+                        // has ended does not extend the still stretch.
+                        let moving = (subject - subj).length() > 0.005 * dt
+                            || 2.0 * (rot.inverse() * rotation).w.abs().clamp(0.0, 1.0).acos() > 0.005 * dt;
+                        ((prev_eye - self.follow.eye).length(), (prev_at - self.follow.at).length(), moving)
                     }
-                    None => (f32::INFINITY, f32::INFINITY),
+                    None => (f32::INFINITY, f32::INFINITY, false),
                 };
-                let still = steps.0 <= ON_AVATAR_TOLERANCE && steps.1 <= ON_AVATAR_TOLERANCE;
-                self.follow_still_frames = if still { self.follow_still_frames + 1 } else { 0 };
-                self.follow_step_hist.push_back(steps.0.max(steps.1));
+                let still = eye_step <= ON_AVATAR_TOLERANCE && at_step <= ON_AVATAR_TOLERANCE;
+                // Only frames that are still *while the subject moves*
+                // count toward the tracking exit; a subject that stops
+                // resets the count, leaving stationary convergence to
+                // the pull bands above.
+                self.follow_still_frames = if still && subject_moving { self.follow_still_frames + 1 } else { 0 };
+                self.follow_step_hist.push_back(eye_step.max(at_step));
                 if self.follow_step_hist.len() > 60 {
                     self.follow_step_hist.pop_front();
                 }
-                // Recent subject movement over the last quarter second
-                // (a rolling, time-based window, not a latched anchor
-                // and not a frame count), judged as a speed so slow
-                // steady motion counts at any frame rate while motion
-                // that ended before the window no longer counts.
-                self.follow_time += dt;
-                self.follow_subject_hist.push_back((self.follow_time, subject, rotation));
-                while self.follow_subject_hist.len() > 1
-                    && self
-                        .follow_subject_hist
-                        .front()
-                        .is_some_and(|(t, _, _)| self.follow_time - *t > 0.25)
-                {
-                    self.follow_subject_hist.pop_front();
-                }
-                let subject_moved = match self.follow_subject_hist.front() {
-                    Some((t0, subj0, rot0)) => {
-                        let span = (self.follow_time - *t0).max(0.0);
-                        span > 0.0
-                            && ((subject - *subj0).length() > 0.005 * span
-                                || 2.0 * (rot0.inverse() * rotation).w.abs().clamp(0.0, 1.0).acos() > 0.005 * span)
-                    }
-                    None => false,
-                };
                 // A truly stopped displayed pose (cumulative movement
                 // over the still stretch ~0, unlike a creeping eye)
                 // settles even with a pull residual held open by a
                 // conflicting scripted constraint.
-                let truly_still = self.follow_still_frames >= 60 && self.follow_step_hist.iter().sum::<f32>() <= ON_AVATAR_TOLERANCE * 0.1;
-                if truly_still || (self.follow_still_frames >= 60 && subject_moved) {
+                let truly_still =
+                    still && self.follow_step_hist.len() >= 60 && self.follow_step_hist.iter().sum::<f32>() <= ON_AVATAR_TOLERANCE * 0.1;
+                if truly_still || self.follow_still_frames >= 60 {
                     self.follow_target_pending = false;
                 }
                 self.follow_prev = Some((self.follow.eye, self.follow.at, subject, rotation));
