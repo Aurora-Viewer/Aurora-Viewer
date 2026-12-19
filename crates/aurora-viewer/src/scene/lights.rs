@@ -21,8 +21,11 @@
 //! mTargetShadowSpotLight), extended to an adjustable budget in Aurora.
 //!
 //! The Legacy Viewer keeps the 256 nearest lights within the draw distance
-//! (RenderLocalLightCount) and draws those in the camera's frustum. The
-//! shaders here hold 64 (one bit each in the light sets of `light_tiles`):
+//! (RenderLocalLightCount) and draws those in the camera's frustum. Aurora
+//! drops the draw-distance limit for lighting: only the shadow maps of
+//! projectors stay within it (traced, the head of the list casts). The
+//! shaders here hold 256, as many (one bit each in the light sets of
+//! `light_tiles`):
 //! the lights whose sphere reaches the frustum come first, nearest first,
 //! then the others while room is left. Nearest by distance alone, the worn
 //! lights of a crowd around and behind the camera filled the list and the
@@ -38,7 +41,7 @@ use uuid::Uuid;
 
 /// Size of the frame's light list (`MAX_LIGHTS` of the shaders), and the
 /// top of Preferences › Graphics › "Maximum nearby lights".
-pub(crate) const MAX_LIGHTS: usize = 64;
+pub(crate) const MAX_LIGHTS: usize = aurora_render::light_tiles::LIGHTS;
 /// Pixels asked of a projected texture: LL keeps it at full size while its
 /// light is drawn; the beam of a light spreads it over whole walls.
 const PROJECTED_PIXELS: f32 = 512.0;
@@ -54,8 +57,11 @@ pub struct LightView {
     pub forward: Vec3,
     /// The main view's frustum: the lights that reach it come first.
     pub frustum: CullView,
-    /// The draw distance: lights whose sphere starts beyond it are left out
-    /// (calcNearbyLights' max_dist, RenderFarClip).
+    /// The draw distance (calcNearbyLights' max_dist, RenderFarClip): only
+    /// projectors whose sphere starts within it cast shadow maps; every light
+    /// enters the list, whatever its distance. Traced projector shadows
+    /// (rt_lights.wgsl) take every projector of the traced head of the list,
+    /// beyond it too.
     pub range: f32,
     /// Seconds since the previous frame.
     pub dt: f32,
@@ -273,10 +279,10 @@ impl Scene {
             if filtered && !light_visible(worn(world, o), world.agent_id, photo_attached, view.others_attached_lights) {
                 continue;
             }
+            // no draw-distance cutoff here (beyond the Legacy Viewer's
+            // calcNearbyLights): far lights stay in the list while room is
+            // left, only shadow-casting projectors keep the limit (below)
             let dist = light_dist(center, l.radius, eye);
-            if dist >= view.range {
-                continue;
-            }
             // deferred SL lights reach 1.5x their radius with half the
             // falloff (pipeline.cpp: getLightRadius() * 1.5,
             // getLightFalloff(DEFERRED_LIGHT_FALLOFF = 0.5))
@@ -334,6 +340,7 @@ impl Scene {
         if view.projector_shadows {
             let mut ranked: Vec<(f32, usize)> = lights
                 .iter()
+                .filter(|c| c.dist < view.range)
                 .filter_map(|Candidate { idx, light: l, .. }| {
                     let p = l.projector?;
                     let ahead = view.forward.dot(l.position - eye) > -l.radius;
@@ -356,7 +363,11 @@ impl Scene {
         let slots = &self.spot_shadows;
         let shadows = std::array::from_fn(|k| {
             let idx = slots.lights.get(k).copied().flatten()?;
-            let light = lights.iter().position(|c| c.idx == idx && c.light.projector.is_some())?;
+            // an owner the draw distance left behind (shortened since) loses
+            // its map at once, as it did when it left the list
+            let light = lights
+                .iter()
+                .position(|c| c.idx == idx && c.light.projector.is_some() && c.dist < view.range)?;
             Some(SpotShadow {
                 light: light as u32,
                 fade: slots.fade[k],
@@ -602,22 +613,22 @@ mod tests {
             let view = camera(Vec3::new(128.0, 128.0, 25.0), forward);
             let side = forward.cross(Vec3::Z).normalize_or(Vec3::Y);
             let mut lights = Vec::new();
-            // 80 small worn lights within 4 m behind the camera
-            for i in 0..80 {
+            // 300 small worn lights within 4 m behind the camera
+            for i in 0..300 {
                 let p = view.eye - forward * (3.0 + (i % 8) as f32 * 0.1) + side * ((i / 8) as f32 * 0.3 - 1.5);
                 lights.push(candidate(&view, i, p, 0.5));
             }
             // 10 lights 5 to 20 m in front of it
             for i in 0..10 {
                 let p = view.eye + forward * (5.0 + i as f32 * 1.5) + side * (i as f32 - 5.0) * 0.5;
-                lights.push(candidate(&view, 100 + i, p, 3.0));
+                lights.push(candidate(&view, 1000 + i, p, 3.0));
             }
             select(&mut lights, MAX_LIGHTS);
             assert_eq!(lights.len(), MAX_LIGHTS);
             let kept: Vec<usize> = lights.iter().map(|c| c.idx).collect();
-            assert_eq!(kept[..10], (100..110).collect::<Vec<_>>(), "looking along {forward}");
+            assert_eq!(kept[..10], (1000..1010).collect::<Vec<_>>(), "looking along {forward}");
             // the room left goes to the nearest of the others
-            assert!(lights[10..].iter().all(|c| !c.in_view && c.idx < 100));
+            assert!(lights[10..].iter().all(|c| !c.in_view && c.idx < 1000));
             assert!(lights[10..].windows(2).all(|w| w[0].dist <= w[1].dist));
         }
     }
@@ -635,7 +646,7 @@ mod tests {
             // a nearer light behind the camera, out of the view
             lights.push(candidate(&view, 50, view.eye - Vec3::X * 4.0, 0.5));
             // and more than the shaders hold beyond them
-            lights.extend((0..80).map(|i| candidate(&view, 100 + i, view.eye + Vec3::X * (40.0 + i as f32), 1.0)));
+            lights.extend((0..MAX_LIGHTS).map(|i| candidate(&view, 100 + i, view.eye + Vec3::X * (40.0 + i as f32), 1.0)));
             lights
         };
         let mut lights = all();
