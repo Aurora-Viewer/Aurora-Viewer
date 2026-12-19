@@ -1397,15 +1397,20 @@ pub struct FrameProfile {
         Option<crate::profile_trace::Recorder>,
         bool,
     )>,
-    /// Dump sequence: each writer stamps its outcome with the next
-    /// number. A writer left detached at the exit bound can finish
-    /// after a newer dump's outcome already settled the retry
-    /// state; only an outcome newer than everything settled may
-    /// replace or clear `trace_snapshot`, so the older writer's
-    /// late success is reported but cannot discard the newer
-    /// capture's retry.
+    /// Capture sequence: each capture stamps its dump outcomes
+    /// with its number, and a retry of a kept capture reuses it. A
+    /// writer left detached at the exit bound can finish after a
+    /// newer capture's outcome already settled the retry state;
+    /// only an outcome of a capture at least as new as everything
+    /// settled may replace or clear `trace_snapshot`, so neither
+    /// the older writer's late success nor its retry can discard
+    /// the newer capture's retry.
     trace_dump_seq: u64,
     trace_settled_seq: u64,
+    /// The sequence of the capture `trace_snapshot` keeps (0 when it
+    /// keeps none): a retry dump reuses it, so the retry's outcome
+    /// settles as that capture's, not as a newer capture's.
+    trace_snapshot_seq: u64,
     /// A recording whose write failed, kept whole for a retry (the
     /// next dump, manual or at exit, writes it instead of refusing
     /// "not recording"). A new recording supersedes it.
@@ -1707,6 +1712,7 @@ impl FrameProfile {
             trace_results: std::collections::VecDeque::new(),
             trace_dump_seq: 0,
             trace_settled_seq: 0,
+            trace_snapshot_seq: 0,
             trace_snapshot: None,
             net_pending: std::collections::VecDeque::new(),
             net_seen: crate::profile_trace::NetArrivalSeen::default(),
@@ -1960,10 +1966,17 @@ impl FrameProfile {
             None => dir.join(format!("aurora-trace-{stamp}.json.gz")),
         };
         let frames = rec.frame_count();
-        // this dump's sequence stamp, carried by its outcome back
-        // to the retry settlement (see `trace_dump_seq`)
-        self.trace_dump_seq += 1;
-        let dump_seq = self.trace_dump_seq;
+        // this capture's sequence stamp, carried by its outcome
+        // back to the retry settlement (see `trace_dump_seq`): a
+        // fresh capture takes the next number, a retry of the kept
+        // capture reuses its own, so an older capture's retry can
+        // never settle as newer than a capture taken after it
+        let dump_seq = if from_snapshot && self.trace_snapshot_seq > 0 {
+            self.trace_snapshot_seq
+        } else {
+            self.trace_dump_seq += 1;
+            self.trace_dump_seq
+        };
         // receiver first: the recorder crosses only once the thread
         // exists, so a spawn failure leaves it here for a retry (or
         // the exit dump) instead of dropping the ring
@@ -2093,7 +2106,14 @@ impl FrameProfile {
         // settled by `apply_trace_results` when a dump or the exit
         // path got here first: then the kept recording is gone)
         if !applied {
-            Self::settle_retry(&mut self.trace_snapshot, &mut self.trace_settled_seq, seq, &result, &mut kept);
+            Self::settle_retry(
+                &mut self.trace_snapshot,
+                &mut self.trace_snapshot_seq,
+                &mut self.trace_settled_seq,
+                seq,
+                &result,
+                &mut kept,
+            );
         }
         Some(result)
     }
@@ -2111,31 +2131,46 @@ impl FrameProfile {
                 continue;
             }
             *applied = true;
-            Self::settle_retry(&mut self.trace_snapshot, &mut self.trace_settled_seq, *seq, result, kept);
+            Self::settle_retry(
+                &mut self.trace_snapshot,
+                &mut self.trace_snapshot_seq,
+                &mut self.trace_settled_seq,
+                *seq,
+                result,
+                kept,
+            );
         }
     }
 
-    /// One dump outcome into the retry state, unless a newer dump
-    /// already settled it: a detached older writer finishing late
-    /// (its success, or its kept recording) must not clear or
-    /// replace the newer dump's retry candidate. The result itself
-    /// is still reported by the poll either way. A panicked writer
-    /// carries sequence 0 and settles nothing.
+    /// One dump outcome into the retry state, unless a newer
+    /// capture already settled it: a detached older writer
+    /// finishing late (its success, or its kept recording) must not
+    /// clear or replace the newer capture's retry candidate, and
+    /// neither may an older capture's later retry (it settles under
+    /// its own capture sequence, below the newer one's). The
+    /// result itself is still reported by the poll either way. An
+    /// outcome of the capture already settled — its retry — does
+    /// settle: refreshing or clearing its own candidate is its
+    /// business, nobody else's. A panicked writer carries sequence
+    /// 0 and, with nothing kept, changes nothing.
     fn settle_retry(
         snapshot: &mut Option<crate::profile_trace::Recorder>,
+        snapshot_seq: &mut u64,
         settled: &mut u64,
         seq: u64,
         result: &Result<(usize, std::path::PathBuf), String>,
         kept: &mut Option<crate::profile_trace::Recorder>,
     ) {
-        if seq <= *settled {
+        if seq < *settled {
             return;
         }
-        *settled = seq;
+        *settled = (*settled).max(seq);
         if let Some(rec) = kept.take() {
             *snapshot = Some(rec);
+            *snapshot_seq = seq;
         } else if result.is_ok() {
             *snapshot = None;
+            *snapshot_seq = 0;
         }
     }
 
@@ -2275,6 +2310,7 @@ impl FrameProfile {
         // keep their stamps against the same settled mark
         self.trace_dump_seq = other.trace_dump_seq;
         self.trace_settled_seq = other.trace_settled_seq;
+        self.trace_snapshot_seq = other.trace_snapshot_seq;
         self.trace_snapshot = other.trace_snapshot.take();
         // the queued network milestones and what the arrival
         // already reported cross with the recording
@@ -3964,6 +4000,44 @@ mod tests {
             "the older success is still reported"
         );
         assert!(p.trace_snapshot.is_some(), "reporting it does not clear the retry either");
+    }
+
+    #[test]
+    fn a_retried_captures_outcome_keeps_its_original_sequence() {
+        // capture A (1) failed and is kept; capture B (2) failed
+        // and settled after it; A's retry then succeeds under A's
+        // reused sequence: B's candidate must survive. B's own
+        // retry (same sequence) still settles its candidate.
+        let mut snapshot: Option<crate::profile_trace::Recorder> = None;
+        let mut snapshot_seq = 0u64;
+        let mut settled = 0u64;
+        let failed = Err("writing failed".to_string());
+        let ok = Ok((0, std::path::PathBuf::new()));
+        let rec = |snapshot: &mut Option<crate::profile_trace::Recorder>,
+                   snapshot_seq: &mut u64,
+                   settled: &mut u64,
+                   seq: u64,
+                   result: &Result<(usize, std::path::PathBuf), String>| {
+            let mut kept = if result.is_ok() {
+                None
+            } else {
+                Some(crate::profile_trace::Recorder::default())
+            };
+            FrameProfile::settle_retry(snapshot, snapshot_seq, settled, seq, result, &mut kept);
+        };
+        rec(&mut snapshot, &mut snapshot_seq, &mut settled, 1, &failed);
+        assert_eq!((snapshot_seq, settled), (1, 1));
+        rec(&mut snapshot, &mut snapshot_seq, &mut settled, 2, &failed);
+        assert_eq!((snapshot_seq, settled), (2, 2));
+        rec(&mut snapshot, &mut snapshot_seq, &mut settled, 1, &ok);
+        assert!(snapshot.is_some(), "A's retry success leaves B eligible for retry");
+        assert_eq!(snapshot_seq, 2);
+        rec(&mut snapshot, &mut snapshot_seq, &mut settled, 2, &failed);
+        assert!(snapshot.is_some(), "B's own retry refreshes its candidate");
+        assert_eq!(snapshot_seq, 2);
+        rec(&mut snapshot, &mut snapshot_seq, &mut settled, 2, &ok);
+        assert!(snapshot.is_none(), "B's successful retry clears its candidate");
+        assert_eq!(snapshot_seq, 0);
     }
 
     #[test]
