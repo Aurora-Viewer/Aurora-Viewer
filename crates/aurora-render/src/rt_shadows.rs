@@ -361,6 +361,12 @@ pub struct Faces {
     /// one for other faces: an allocation and a build from scratch on the
     /// render thread), and their triangles.
     pub made: (u64, u64),
+    /// The index ranges of the meshes freed since the last frame (sorted,
+    /// merged), or all of them, more than were kept
+    /// (`GeometryArena::take_freed`): the placed faces' levels built from
+    /// them are let go of.
+    pub freed: Vec<std::ops::Range<u32>>,
+    pub freed_all: bool,
     /// The frames the one of them that waited longest has waited.
     pub waited: u32,
     /// How far from the eye the nearest of them that has a level stands
@@ -466,17 +472,21 @@ impl Faces {
 /// ([`pose_budget`]).
 const REBUILD_TRIANGLES: u64 = 1 << 19;
 /// Frames a skeleton's faces must stay the same before a level is made for
-/// them, when it has one of earlier faces that shares a face with them:
-/// that one stands meanwhile, placed where its anchor goes. An avatar that
+/// them, when it has a level of earlier faces that all stand among them,
+/// unchanged (pieces only came): that one stands meanwhile, placed where
+/// its anchor goes. An avatar that
 /// loads near the eye changed its faces nearly every frame (each piece it
 /// wears arriving, each level of detail as the camera zooms), and each
 /// change made it a level anew, a fresh allocation of 100 MB or more for a
 /// heavy one, built from scratch: the frames of a busy place fell to 5 for
 /// seconds, all of it in the levels' build, and each submit waited 130 ms
 /// off the processor (grid log of 2026-12-02, a 1.4 million triangle
-/// avatar). One with no level yet, or whose faces are all new (its palette
-/// handed to another avatar), has its level at once. Once its faces settle
-/// the level is theirs, as before.
+/// avatar). One with no level yet, or that lost a face of its level or saw
+/// one change (a piece taken off, another level of detail, its palette
+/// handed to another avatar), has its level at once: a hit on the old
+/// level reads its face's record (rt_common.wgsl `surface_at`), which a
+/// face gone hands on to other geometry. Once its faces settle the level
+/// is theirs, as before.
 const SETTLE_FRAMES: u32 = 30;
 /// Frames a skeleton whose faces keep changing keeps a level of other faces
 /// at most: past it, the level is made for its faces of the moment.
@@ -486,6 +496,10 @@ const SETTLE_MOST: u32 = 120;
 /// makes each one's level at once, as before, to measure the difference
 /// (`AURORA_DEMO_RT_DRESS`). The picture once settled is the same.
 fn settling() -> bool {
+    // (the tests choose as a launch does, whatever their shell sets)
+    if cfg!(test) {
+        return true;
+    }
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var("AURORA_RT_SETTLE").map_or(true, |v| v.trim() != "0"))
 }
@@ -1598,9 +1612,8 @@ struct Skeleton {
     level: bool,
     quiet: u32,
     stale: u32,
-    /// The records of the faces its level was last built for, in order
-    /// (`faces` are read in the order of `ids`, sorted).
-    built_ids: Vec<u32>,
+    /// The faces its level was last built for, by record.
+    built_faces: Vec<Posed>,
     /// Where it stood when its level was built ([`Skeleton::origin`]), and
     /// its anchor then ([`Skeleton::anchor`]).
     built_at: glam::Vec3,
@@ -2563,16 +2576,21 @@ pub(crate) fn merge(ranges: &mut Vec<std::ops::Range<usize>>) {
     ranges.truncate(kept + 1);
 }
 
-/// Whether a sorted run of records has one of `b` (sorted).
-fn shares(a: impl Iterator<Item = u32>, b: &[u32]) -> bool {
-    let mut b = b.iter().copied().peekable();
-    for x in a {
-        while b.next_if(|&y| y < x).is_some() {}
-        if b.peek() == Some(&x) {
-            return true;
-        }
-    }
-    false
+/// Whether the indices `range` meet one of `freed` (sorted by start, none
+/// overlapping: `GeometryArena::take_freed`).
+fn in_freed(freed: &[std::ops::Range<u32>], range: std::ops::Range<u32>) -> bool {
+    let i = freed.partition_point(|f| f.end <= range.start);
+    freed.get(i).is_some_and(|f| f.start < range.end)
+}
+
+/// Whether every face of a level built for `built` (sorted by record)
+/// stands among `now` as it was: the level's hits still read their own
+/// faces' records ([`SETTLE_FRAMES`]).
+fn keeps_all(built: &[Posed], now: &[Posed]) -> bool {
+    !built.is_empty()
+        && built
+            .iter()
+            .all(|b| now.binary_search_by_key(&b.record, |f| f.record).is_ok_and(|i| now[i] == *b))
 }
 
 /// How pressing an avatar's new levels are: more the longer it waited, and
@@ -2647,13 +2665,11 @@ fn choose_rebuilds(
         // stands in for it
         s.quiet = s.quiet.saturating_add(1);
         s.stale = if s.built { 0 } else { s.stale.saturating_add(1) };
-        if settling()
-            && !s.built
-            && s.level
-            && s.quiet <= SETTLE_FRAMES
-            && s.stale <= SETTLE_MOST
-            && shares(s.faces.iter().map(|f| f.record), &s.built_ids)
-        {
+        if settling() && !s.built && s.level && s.quiet <= SETTLE_FRAMES && s.stale <= SETTLE_MOST && {
+            let mut now = s.faces.clone();
+            now.sort_unstable_by_key(|f| f.record);
+            keeps_all(&s.built_faces, &now)
+        } {
             continue;
         }
         if s.joints.len() != joints.len() {
@@ -2765,8 +2781,8 @@ fn choose_rebuilds(
             }
             s.built = true;
             (s.level, s.stale) = (true, 0);
-            s.built_ids.clear();
-            s.built_ids.extend(s.faces.iter().map(|f| f.record));
+            s.built_faces.clone_from(&s.faces);
+            s.built_faces.sort_unstable_by_key(|f| f.record);
             s.joints.clear();
             s.joints.extend_from_slice(joints_of(key));
             s.built_models.clone_from(&s.models);
@@ -3019,6 +3035,9 @@ struct Poser {
     /// fault of the card and the device lost (`AURORA_DEMO_RT_DRESS` with
     /// `AURORA_RT_SETTLE=0`, three runs in three).
     retired: VecDeque<(u64, wgpu::Blas)>,
+    /// The ray tracer's frame ([`RtShadows::release`] counts their age
+    /// with it, also on the frames this one builds nothing).
+    now: u64,
     /// What the skeletons' levels cost in video memory, with
     /// `AURORA_PROFILE` ([`Memory`]).
     memory: Option<Memory>,
@@ -5198,6 +5217,7 @@ impl Poser {
             heavy: 0,
             made: (0, 0),
             retired: VecDeque::new(),
+            now: 0,
             memory: crate::renderer::profile().then(Memory::default),
         }
     }
@@ -5329,11 +5349,8 @@ impl Poser {
         movers: &[Mover<'_>],
         making: &mut crate::rt_levels::Making,
     ) -> (usize, usize) {
-        let frame = self.frame;
+        let (frame, now) = (self.frame, self.now);
         self.made = (0, 0);
-        while self.retired.front().is_some_and(|&(at, _)| frame >= at + RETIRE_FRAMES) {
-            self.retired.pop_front();
-        }
         // a level made for each skeleton built with faces its level was
         // not made for
         for &(g, _) in &self.offsets {
@@ -5380,7 +5397,7 @@ impl Poser {
                 // its level of other faces built from these, and it is
                 // posed again for a later try
                 self.retired
-                    .extend(self.levels.remove(&group.key).into_iter().flat_map(|l| l.retire(frame)));
+                    .extend(self.levels.remove(&group.key).into_iter().flat_map(|l| l.retire(now)));
                 crate::rt_levels::lose_skeleton(group.key);
                 continue;
             };
@@ -5397,7 +5414,7 @@ impl Poser {
                     used: frame,
                 },
             );
-            self.retired.extend(before.into_iter().flat_map(|l| l.retire(frame)));
+            self.retired.extend(before.into_iter().flat_map(|l| l.retire(now)));
         }
         for group in &faces.groups {
             if let Some(level) = self.levels.get_mut(&group.key) {
@@ -5405,7 +5422,7 @@ impl Poser {
             }
         }
         let gone = self.levels.extract_if(|_, l| l.used != frame);
-        self.retired.extend(gone.flat_map(|(_, l)| l.retire(frame)));
+        self.retired.extend(gone.flat_map(|(_, l)| l.retire(now)));
         let held = || faces.groups.iter().filter(|g| self.levels.contains_key(&g.key));
         let placed: Vec<(u32, [f32; 12])> = held().map(|g| (g.key, g.place)).collect();
         // the faces' records, each skeleton's where its instance says, then
@@ -5444,7 +5461,7 @@ impl Poser {
                 for &(g, _) in &self.offsets {
                     let key = faces.groups[g].key;
                     self.retired
-                        .extend(self.levels.remove(&key).into_iter().flat_map(|l| l.retire(frame)));
+                        .extend(self.levels.remove(&key).into_iter().flat_map(|l| l.retire(now)));
                     crate::rt_levels::lose_skeleton(key);
                 }
                 self.tlas = None;
@@ -5548,8 +5565,8 @@ impl Poser {
 
     /// Every level let go of, to be made again ([`RtShadows::start_afresh`]).
     fn start_afresh(&mut self) {
-        let frame = self.frame;
-        self.retired.extend(self.levels.drain().flat_map(|(_, l)| l.retire(frame)));
+        let now = self.now;
+        self.retired.extend(self.levels.drain().flat_map(|(_, l)| l.retire(now)));
         self.tlas = None;
         self.placed.clear();
         self.movers = 0;
@@ -6136,6 +6153,8 @@ impl RtShadows {
         let (vertices, indices) = (&scene.vertices, &scene.indices);
         self.frame += 1;
         let frame = self.frame;
+        self.poser.now = frame;
+        self.release(frame);
         self.left_waiting = (self.left_waiting.0.max(faces.waiting), self.left_waiting.1.max(faces.behind));
         self.waited = self.waited.max(faces.waited);
         self.late = ray_late(self.late, faces.late);
@@ -6392,7 +6411,24 @@ impl RtShadows {
         };
         // a new still set (or a new arena): the bottom levels it holds,
         // and the geometries it has none for yet
-        let fresh = new_set || !same_arena || self.tlas.is_none();
+        // the levels of meshes freed since last frame: another mesh may
+        // take their place in the arena, with the same counts (their key)
+        // and other triangles
+        let mut dropped = false;
+        if faces.freed_all {
+            dropped = !self.bottoms.is_empty();
+            self.retired.extend(self.bottoms.drain().map(|(_, b)| (frame, b.blas)));
+        } else if !faces.freed.is_empty() {
+            let freed = &faces.freed;
+            let gone = self
+                .bottoms
+                .extract_if(|key, _| in_freed(freed, key.first_index..key.first_index + key.index_count));
+            for (_, b) in gone {
+                dropped |= b.held;
+                self.retired.push_back((frame, b.blas));
+            }
+        }
+        let fresh = new_set || !same_arena || self.tlas.is_none() || dropped;
         if fresh {
             for b in self.bottoms.values_mut() {
                 b.held = false;
@@ -6664,10 +6700,6 @@ impl RtShadows {
             let old = self.merged.extract_if(|_, m| !m.held && frame - m.used > KEEP_FRAMES);
             self.retired.extend(old.map(|(_, m)| (frame, m.blas)));
         }
-        let releasing = std::time::Instant::now();
-        while self.retired.front().is_some_and(|&(at, _)| frame >= at + RETIRE_FRAMES) && releasing.elapsed() < RELEASE_TIME {
-            self.retired.pop_front();
-        }
         part(2);
         // the moving faces, placed with the skeletons: after the bottom
         // levels' build, which theirs may be part of
@@ -6753,6 +6785,20 @@ impl RtShadows {
         if new_set {
             self.cpu.sets += 1;
             self.cpu.set_us += us;
+        }
+    }
+
+    /// The bottom levels retired a while ago ([`RETIRE_FRAMES`]), the
+    /// skeletons' with the placed faces', released within the frame's time
+    /// for it ([`RELEASE_TIME`]). First thing in a frame: one that stops
+    /// early, its top level refused for want of memory (rt_levels.rs), may
+    /// need what they hold.
+    fn release(&mut self, frame: u64) {
+        let releasing = std::time::Instant::now();
+        for retired in [&mut self.retired, &mut self.poser.retired] {
+            while retired.front().is_some_and(|&(at, _)| frame >= at + RETIRE_FRAMES) && releasing.elapsed() < RELEASE_TIME {
+                retired.pop_front();
+            }
         }
     }
 
@@ -10946,8 +10992,7 @@ mod tests {
         assert_eq!(choose(&mut t), vec![(0, false)]);
     }
 
-    /// Faces that change at every frame (levels of detail flickering, a
-    /// script swapping prims) still have their level after
+    /// Pieces that keep coming at every frame still have their level after
     /// [`SETTLE_MOST`] frames, and again after as many.
     #[test]
     fn rt_shadows_a_skeleton_whose_faces_keep_changing_is_built_now_and_then() {
@@ -10956,7 +11001,7 @@ mod tests {
         assert_eq!(choose(&mut t), vec![(0, true)]);
         let mut built = Vec::new();
         for frame in 1..=2 * (SETTLE_MOST + 1) {
-            read(&mut t, 0, &[1, 1 + frame], 300, 2.0);
+            read(&mut t, 0, &(1..=1 + frame).collect::<Vec<_>>(), 300, 2.0);
             if choose(&mut t) == vec![(0, true)] {
                 built.push(frame);
             }
@@ -10964,27 +11009,57 @@ mod tests {
         assert_eq!(built, vec![SETTLE_MOST + 1, 2 * (SETTLE_MOST + 1)]);
     }
 
-    /// A skeleton whose faces are all new (its palette handed to another
-    /// avatar) has its level at once: the old one would draw the other
-    /// avatar's shadow in its place.
+    /// A skeleton that lost a face of its level, or saw one change, has its
+    /// new level at once: a hit on the old one reads its faces' records,
+    /// which a face gone hands on to other geometry. Its faces all new (its
+    /// palette handed to another avatar) the same.
     #[test]
-    fn rt_shadows_a_skeleton_whose_faces_are_all_new_is_built_at_once() {
+    fn rt_shadows_a_skeleton_that_lost_or_changed_a_face_is_built_at_once() {
         let mut t = BTreeMap::new();
         read(&mut t, 0, &[1, 2], 300, 2.0);
         assert_eq!(choose(&mut t), vec![(0, true)]);
+        // all new
         read(&mut t, 0, &[7, 8], 300, 2.0);
         assert_eq!(choose(&mut t), vec![(0, true)]);
-        // (one face in common: the set settles first)
-        read(&mut t, 0, &[7, 9], 300, 2.0);
+        // a piece more: the set settles first
+        read(&mut t, 0, &[7, 8, 9], 300, 2.0);
         assert_eq!(choose(&mut t), vec![(0, false)]);
+        // one taken off (8, of the level built): at once
+        read(&mut t, 0, &[7, 9], 300, 2.0);
+        assert_eq!(choose(&mut t), vec![(0, true)]);
+        // another level of detail of a face of it: at once
+        read(&mut t, 0, &[7, 9], 600, 2.0);
+        assert_eq!(choose(&mut t), vec![(0, true)]);
     }
 
     #[test]
-    fn rt_shadows_records_in_common_are_found() {
-        assert!(shares([1, 4, 9].into_iter(), &[2, 4]));
-        assert!(!shares([1, 3, 5].into_iter(), &[2, 4, 6]));
-        assert!(!shares(std::iter::empty(), &[1]));
-        assert!(!shares([3].into_iter(), &[]));
+    fn rt_shadows_a_level_keeps_its_faces_only_when_all_stand_unchanged() {
+        let face = |record: u32, index_count: u32| Posed {
+            record,
+            base_vertex: 0,
+            first_index: 0,
+            index_count,
+            opaque: true,
+            strands: false,
+        };
+        let built = [face(1, 30), face(4, 30)];
+        // (sorted by record, as `choose_rebuilds` sorts them)
+        assert!(keeps_all(&built, &[face(1, 30), face(2, 30), face(4, 30)]));
+        assert!(!keeps_all(&built, &[face(1, 30), face(2, 30)]));
+        assert!(!keeps_all(&built, &[face(1, 30), face(4, 60)]));
+        assert!(!keeps_all(&[], &[face(1, 30)]));
+    }
+
+    #[test]
+    fn rt_shadows_freed_index_ranges_are_met() {
+        let freed = [0..6, 10..20, 40..42];
+        assert!(in_freed(&freed, 0..3));
+        assert!(in_freed(&freed, 18..30));
+        assert!(in_freed(&freed, 41..44));
+        assert!(!in_freed(&freed, 6..10));
+        assert!(!in_freed(&freed, 20..40));
+        assert!(!in_freed(&freed, 42..50));
+        assert!(!in_freed(&[], 0..3));
     }
 
     /// A skeleton whose level the render thread lost has its new one at

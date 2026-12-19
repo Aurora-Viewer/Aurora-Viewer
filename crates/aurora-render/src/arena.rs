@@ -203,7 +203,16 @@ pub struct GeometryArena {
     /// Bytes of the buffers made larger since the last
     /// [`Self::take_grown`] (AURORA_PROFILE): fresh video memory.
     grown: u64,
+    /// The index ranges freed since the last [`Self::take_freed`], and
+    /// whether more were freed than it keeps ([`FREED_KEPT`]).
+    freed: Vec<std::ops::Range<u32>>,
+    freed_all: bool,
 }
+
+/// Freed index ranges [`GeometryArena`] keeps for the ray tracer: past
+/// them, all its placed levels are let go of (a ray tracer off while a
+/// region went by).
+const FREED_KEPT: usize = 1 << 14;
 
 const VERTEX_SIZE: u64 = std::mem::size_of::<Vertex>() as u64;
 const SKIN_SIZE: u64 = std::mem::size_of::<SkinVertex>() as u64;
@@ -222,12 +231,35 @@ impl GeometryArena {
             full: false,
             backoff: Backoff::default(),
             grown: 0,
+            freed: Vec::new(),
+            freed_all: false,
         }
     }
 
     /// Bytes of the buffers made larger since the last call (AURORA_PROFILE).
     pub fn take_grown(&mut self) -> u64 {
         std::mem::take(&mut self.grown)
+    }
+
+    /// The index ranges of the meshes freed since the last call, sorted and
+    /// merged, or `true` when more were freed than are kept: the ray
+    /// tracer's level of a placed face is known by its counts and its
+    /// place in the arena (rt_shadows.rs `Key`), which another mesh may
+    /// take with other triangles.
+    pub fn take_freed(&mut self) -> (Vec<std::ops::Range<u32>>, bool) {
+        let mut freed = std::mem::take(&mut self.freed);
+        freed.sort_unstable_by_key(|r| r.start);
+        let mut kept = 0;
+        for i in 1..freed.len() {
+            if freed[i].start <= freed[kept].end {
+                freed[kept].end = freed[kept].end.max(freed[i].end);
+            } else {
+                kept += 1;
+                freed[kept] = freed[i].clone();
+            }
+        }
+        freed.truncate(if freed.is_empty() { 0 } else { kept + 1 });
+        (freed, std::mem::take(&mut self.freed_all))
     }
 
     fn make(device: &wgpu::Device, label: &str, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
@@ -541,6 +573,11 @@ impl GeometryArena {
     pub fn free(&mut self, m: MeshAlloc) {
         self.vertices.free(m.vertex_offset, m.vertex_count);
         self.indices.free(m.index_offset, m.index_alloc_len());
+        if self.freed.len() < FREED_KEPT {
+            self.freed.push(m.index_offset..m.index_offset + m.index_alloc_len());
+        } else {
+            self.freed_all = true;
+        }
     }
 }
 

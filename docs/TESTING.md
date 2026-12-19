@@ -5798,16 +5798,18 @@ both open states and the selection count. Capture at frame 620.
 - **`AURORA_DEMO_RT_DRESS=<pieces>[,<frames>]`**: with
   `AURORA_DEMO_ANIMESH=1`, `AURORA_DEMO_ANIMESH_TRIS=315000` and the ray
   tracing on (`AURORA_GRAPHICS_PRESET=deluxe`, `AURORA_RT_SHADOWS=1`,
-  `AURORA_RT_LIGHTS=1`, `AURORA_RT_GI=1`), from frame 700 our avatar, the
-  nearest skeleton to the camera, puts on `pieces` copies of the rigged
-  demo mesh (12 by default, about 315,000 triangles each), one every
-  `frames` frames (8 by default), as a heavy avatar's pieces arrive one
+  `AURORA_RT_LIGHTS=1`, `AURORA_RT_GI=1`), from frame 700 (or once the
+  world shows) our avatar, the nearest skeleton to the camera, puts on
+  `pieces` copies of the rigged demo mesh (12 by default, 64 at most, about
+  315,000 triangles each), one every `frames` frames (8 by default, 600 at
+  most), as a heavy avatar's pieces arrive one
   after the other on the grid (a dense fur bodysuit, then its tail…).
   240 frames after the last one the log says `demo rt dress: 12 pieces put
-  on, one every 8 frames; the ray tracer made 1 avatar levels anew from
-  the first one on, 3.79 million triangles built from scratch`: each level
-  made anew is an allocation and a build from scratch on the render
-  thread. With `AURORA_RT_SETTLE=0` (each new face set has its level at
+  on, one every 8 frames; the ray tracer was asked for 1 avatar levels
+  anew from the first one on, 3.79 million triangles built from scratch`:
+  each level made anew is an allocation and a build from scratch on the
+  render thread (one the memory refuses is asked again, and counts again).
+  A renderer made again during the run (a lost device) gives no count. With `AURORA_RT_SETTLE=0` (each new face set has its level at
   once, as before) the same run made 12 levels, 24.68 million triangles.
   Before the avatar's replaced levels were held for a few frames
   (rt_shadows.rs `Poser::retired`), that run lost the GPU device at its

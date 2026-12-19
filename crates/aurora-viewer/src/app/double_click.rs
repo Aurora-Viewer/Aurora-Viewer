@@ -23,11 +23,15 @@
 use super::*;
 use crate::autopilot::{self, AutoPilot, DoubleClick, Finish};
 
-/// AURORA_DEMO_RT_DRESS: the ray tracer's avatar levels made anew (and
-/// their triangles) when the first piece came.
+/// AURORA_DEMO_RT_DRESS: the frame the first piece came, the renderer
+/// then and its avatar levels asked anew (and their triangles), the pieces
+/// put on, and whether the run is over.
 #[derive(Default)]
 pub(super) struct RtDressDemo {
-    made: (u64, u64),
+    started: Option<u64>,
+    made: (u64, (u64, u64)),
+    put_on: u32,
+    done: bool,
 }
 
 /// AURORA_DEMO_RT_WALK: where the walk began; the frames in which our
@@ -529,31 +533,38 @@ impl App {
     }
 
     /// AURORA_DEMO_RT_DRESS=<pieces>[,<frames>]: our avatar puts on dense
-    /// rigged pieces one after the other from frame 700
-    /// (`demo::rt_dress_piece`), and 240 frames after the last one the log
-    /// says how many avatar levels the ray tracer made anew meanwhile, each
-    /// an allocation and a build from scratch, and their triangles
-    /// (`Renderer::rt_levels_made`). Compare with `AURORA_RT_SETTLE=0`.
+    /// rigged pieces one after the other, from frame 700 or once the world
+    /// shows (`demo::rt_dress_piece`), and 240 frames after the last one
+    /// the log says how many avatar levels the ray tracer was asked to make
+    /// anew meanwhile, each an allocation and a build from scratch, and
+    /// their triangles (`Renderer::rt_levels_made`). Compare with
+    /// `AURORA_RT_SETTLE=0`.
     pub(super) fn demo_rt_dress_steps(&mut self) {
         const START: u64 = 700;
         let Some((pieces, every)) = crate::demo::rt_dress() else {
             return;
         };
-        let end = START + pieces as u64 * every + 240;
-        if !(START..=end).contains(&self.frame_count) || !matches!(self.screen, Screen::World) {
+        if self.rt_dress_demo.done || self.frame_count < START || !matches!(self.screen, Screen::World) {
             return;
         }
         let Some(made) = self.gfx.as_ref().map(|g| g.renderer.rt_levels_made()) else {
             return;
         };
-        if self.frame_count == START {
-            self.rt_dress_demo = RtDressDemo { made };
-            // (the profile's seconds before this line are the baseline)
-            log::info!("demo rt dress: the first piece is put on");
-        }
-        let since = self.frame_count - START;
-        if since.is_multiple_of(every)
-            && since / every < pieces as u64
+        let started = match self.rt_dress_demo.started {
+            Some(started) => started,
+            None => {
+                self.rt_dress_demo.started = Some(self.frame_count);
+                self.rt_dress_demo.made = made;
+                // (the profile's seconds before this line are the baseline)
+                log::info!("demo rt dress: the first piece is put on");
+                self.frame_count
+            }
+        };
+        // each piece once, in turn, at its frame or as soon after it as the
+        // world shows
+        let put_on = self.rt_dress_demo.put_on;
+        if put_on < pieces
+            && self.frame_count >= started + u64::from(put_on) * every
             && let Some(wearer) = self
                 .world
                 .objects
@@ -561,15 +572,21 @@ impl App {
                 .and_then(|i| self.world.objects.get(i))
                 .map(|o| o.key.local_id)
         {
-            self.world.apply(crate::demo::rt_dress_piece(wearer, (since / every) as u32));
+            self.world.apply(crate::demo::rt_dress_piece(wearer, put_on));
+            self.rt_dress_demo.put_on += 1;
         }
-        if self.frame_count == end {
-            let before = self.rt_dress_demo.made;
+        let last = started + u64::from(pieces - 1) * every;
+        if self.rt_dress_demo.put_on == pieces && self.frame_count >= last + 240 {
+            self.rt_dress_demo.done = true;
+            let (serial, before) = self.rt_dress_demo.made;
+            if made.0 != serial {
+                log::info!("demo rt dress: the renderer was made again during the run (a lost device): no count");
+                return;
+            }
             log::info!(
-                "demo rt dress: {pieces} pieces put on, one every {every} frames; the ray tracer made {} avatar levels anew from the first one on, {:.2} million triangles built from scratch",
-                // (a renderer made again after a lost device counts from 0)
-                made.0.saturating_sub(before.0),
-                made.1.saturating_sub(before.1) as f64 / 1e6,
+                "demo rt dress: {pieces} pieces put on, one every {every} frames; the ray tracer was asked for {} avatar levels anew from the first one on, {:.2} million triangles built from scratch",
+                made.1.0 - before.0,
+                (made.1.1 - before.1) as f64 / 1e6,
             );
         }
     }

@@ -9074,9 +9074,10 @@ pub fn rt_walk_events(wearer: u32) -> Vec<NetEvent> {
     vec![NetEvent::ObjectUpdates { handle: HANDLE, objects }]
 }
 
-/// AURORA_DEMO_RT_DRESS=<pieces>[,<frames>]: from frame 700, our avatar (the
-/// nearest skeleton to the camera) puts on `pieces` copies of the rigged
-/// demo mesh (12 by default), one every `frames` frames (8 by default), as
+/// AURORA_DEMO_RT_DRESS=<pieces>[,<frames>]: from frame 700, or once the
+/// world shows, our avatar (the nearest skeleton to the camera) puts on
+/// `pieces` copies of the rigged demo mesh (12 by default, 64 at most), one
+/// every `frames` frames (8 by default, 600 at most), as
 /// a heavy avatar's pieces arrive one after the other on the grid (a dense
 /// fur bodysuit, then its tail…): each one changes the faces of its
 /// skeleton for the ray tracer (app/double_click.rs `demo_rt_dress_steps`).
@@ -9085,7 +9086,7 @@ pub fn rt_dress() -> Option<(u32, u64)> {
     let v = std::env::var("AURORA_DEMO_RT_DRESS").ok()?;
     let mut parts = v.split(',').map(str::trim);
     let pieces = parts.next().and_then(|p| p.parse().ok()).unwrap_or(12u32).clamp(1, 64);
-    let every = parts.next().and_then(|p| p.parse().ok()).unwrap_or(8u64).max(1);
+    let every = parts.next().and_then(|p| p.parse().ok()).unwrap_or(8u64).clamp(1, 600);
     Some((pieces, every))
 }
 
