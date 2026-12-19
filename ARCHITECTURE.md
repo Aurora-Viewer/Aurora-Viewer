@@ -3435,7 +3435,11 @@ parsed once by `lsl_keywords::lua`.
 The lexical analysis and the formats stay cached per document as long as the
 source, the theme, the font and that catalogue do not change; the
 source sent to the simulator keeps its bytes exactly when the preprocessor is
-disabled.
+disabled. `ui/scripts/arg_pills.rs` finds each call's arguments (in code
+tokens only, LSL `<...>` literals counting as one argument) and resolves
+their names from the catalogue signatures or the script's own declarations;
+`view.rs` reserves each pill's room as leading space in the layout job being
+built and paints the pills into it, so the text itself never changes.
 
 `editor_sync.rs` (tests in `editor_sync/tests.rs`) is the viewer's side of
 the external script editor sync (`aurora-editor-sync`): the server started

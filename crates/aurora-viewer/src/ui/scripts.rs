@@ -20,6 +20,7 @@ use aurora_net::scripts::{CompileTarget, MAX_SOURCE, ScriptOptions, ScriptSaved,
 use egui::Vec2;
 use uuid::Uuid;
 
+mod arg_pills;
 pub mod backup;
 mod colors;
 mod debug;

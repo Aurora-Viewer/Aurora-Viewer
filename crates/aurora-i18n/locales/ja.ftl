@@ -10901,6 +10901,7 @@ script-preferences-minimap = ミニマップを表示
 script-preferences-minimap-width = 幅
 script-preferences-minimap-opacity = 不透明度
 script-preferences-word-wrap = 長い行を折り返す
+script-preferences-param-pills = パラメーター名を表示
 script-preferences-search-left = 検索を左側に表示
 script-preferences-search-inline = エディタが十分に広いときは検索を埋め込む
 script-preferences-convert-tabs = ファイルのタブをスペースに変換

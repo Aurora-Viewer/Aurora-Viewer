@@ -11032,6 +11032,7 @@ script-preferences-minimap = Afficher la minicarte
 script-preferences-minimap-width = Largeur
 script-preferences-minimap-opacity = Opacité
 script-preferences-word-wrap = Retour automatique à la ligne
+script-preferences-param-pills = Afficher les noms des paramètres
 script-preferences-search-left = Préférer la recherche à gauche
 script-preferences-search-inline = Intégrer la recherche si l’éditeur est assez large
 script-preferences-convert-tabs = Remplacer les tabulations des fichiers par des espaces

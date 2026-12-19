@@ -11027,6 +11027,7 @@ script-preferences-minimap = Show minimap
 script-preferences-minimap-width = Width
 script-preferences-minimap-opacity = Opacity
 script-preferences-word-wrap = Wrap long lines
+script-preferences-param-pills = Show parameter names
 script-preferences-search-left = Prefer search on the left
 script-preferences-search-inline = Embed search when the editor is wide enough
 script-preferences-convert-tabs = Convert tabs from files to spaces

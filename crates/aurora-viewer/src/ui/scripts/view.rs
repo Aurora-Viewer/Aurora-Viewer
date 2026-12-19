@@ -74,6 +74,7 @@ pub(super) struct Tools {
     #[cfg(test)]
     pub(super) overview_rect: Option<egui::Rect>,
     minimap_cache: Option<(String, bool, u64, Vec<(Option<(usize, usize)>, ColorRole)>)>,
+    pill_cache: super::arg_pills::TagCache,
     pub revert: bool,
     pub file_job: Option<files::Job>,
     pub file_snapshot: String,
@@ -925,6 +926,26 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                             );
                                             // panel_script_ed.xml enables wrapping; only the visual rows change.
                                             job.wrap.max_width = if settings.word_wrap { wrap } else { f32::INFINITY };
+                                            if settings.param_pills && e.loaded && !e.tools.processed {
+                                                let small = super::arg_pills::pill_font(&font);
+                                                let marks: Vec<(usize, f32)> = {
+                                                    let mut measure = |name: &str| {
+                                                        ui.fonts_mut(|fonts| {
+                                                            fonts
+                                                                .layout_no_wrap(name.to_owned(), small.clone(), egui::Color32::PLACEHOLDER)
+                                                                .size()
+                                                                .x
+                                                        })
+                                                    };
+                                                    e.tools
+                                                        .pill_cache
+                                                        .resolve(text.as_str(), lua, &font, crate::lsl_keywords::generation(), &mut measure)
+                                                        .iter()
+                                                        .map(|tag| (tag.at, tag.room))
+                                                        .collect()
+                                                };
+                                                super::arg_pills::reserve_room(&mut job, &marks);
+                                            }
                                             e.folding.sync(text.as_str());
                                             e.folding.layout(&mut job);
                                             ui.fonts_mut(|f| f.layout_job(job))
@@ -967,6 +988,10 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                             e.status = aurora_i18n::tr!("script-selection-edit-failed").into();
                                         }
                                         e.colors.draw(ui, p, text, &output, &e.highlighter.colors, color_editable);
+                                        if settings.param_pills && e.loaded && !e.tools.processed && !ui.is_sizing_pass() {
+                                            let tags = e.tools.pill_cache.cached(text);
+                                            super::arg_pills::paint_tags(ui, p, text, &output, tags, &e.highlighter.colors, &font);
+                                        }
                                         // The script highlighter already paints every result a subtle amber.
                                         // Make only the active Find result prominent, even while the Find
                                         // floater owns the keyboard focus. Match notecard search styling.
