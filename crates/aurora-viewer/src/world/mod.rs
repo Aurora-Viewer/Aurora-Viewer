@@ -7772,7 +7772,8 @@ impl World {
     }
 
     /// LLViewerObjectList::killObjects of a region we leave
-    /// (indra/newview/llviewerobjectlist.cpp, originally LGPL 2.1): the seat
+    /// (Second Life viewer, indra/newview/llviewerobjectlist.cpp and
+    /// llviewerobject.cpp, originally LGPL 2.1): the seat
     /// we still sit on dies with it, and LLViewerObject::markDead gets us off
     /// it first (LLVOAvatar::getOffObject), which releases the seat's
     /// motions (LLVOAvatarSelf::stopMotionFromSource) while the seat is
