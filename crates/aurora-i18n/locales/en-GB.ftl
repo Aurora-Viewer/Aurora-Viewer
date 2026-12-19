@@ -789,6 +789,7 @@ wearable-param-715 = Nail polish colour
 about-tab-licences = Licences
 
 about-licence-title = Aurora Viewer’s licence
+about-credits-authors-intro = Aurora Viewer ports the code of the Second Life viewer, Firestorm and Alchemy. Those who wrote or changed the code it follows, as its licences credit them:
 
 particle-editor-start-color = Start colour
 

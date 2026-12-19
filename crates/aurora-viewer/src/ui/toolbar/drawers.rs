@@ -1096,7 +1096,7 @@ pub fn show(
                 ui.set_width(width);
                 let mut action = bars::BarAction::None;
                 let mut rects = Vec::new();
-                let scroll = egui::ScrollArea::new([!vertical, vertical])
+                let scroll = crate::ui::scroll_area::ScrollArea::new([!vertical, vertical])
                     .id_salt(("drawer_scroll", &button.command))
                     .max_height(content_height)
                     .max_width(width)

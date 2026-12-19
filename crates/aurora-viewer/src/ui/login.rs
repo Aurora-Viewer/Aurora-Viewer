@@ -1510,7 +1510,7 @@ fn news_reader(ui: &mut egui::Ui, p: &Palette, icons: &Icons, info: &LoginInfo, 
     // reader could never grow to its news.
     let room = egui::Rect::from_min_size(ui.cursor().min, size);
     ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("login_news_reader")
             .max_height(size.y)
             .auto_shrink([false, true])
@@ -1820,7 +1820,7 @@ pub fn show(
                     ui.add_space(8.0);
                     widgets::divider(ui, p);
                     ui.label(RichText::new(aurora_i18n::tr!("ui-login-terms-of-service")).strong().color(p.amber));
-                    egui::ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
+                    crate::ui::scroll_area::ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
                         ui.label(RichText::new(&msg).size(12.0).color(p.muted));
                     });
                     if let Some(url) = terms_url(&msg, &settings.login_uri()) {
@@ -1844,7 +1844,7 @@ pub fn show(
                     ui.add_space(8.0);
                     widgets::divider(ui, p);
                     ui.label(RichText::new(aurora_i18n::tr!("ui-login-critical-message")).strong().color(p.amber));
-                    egui::ScrollArea::vertical()
+                    crate::ui::scroll_area::ScrollArea::vertical()
                         .id_salt("critical_message")
                         .max_height(120.0)
                         .show(ui, |ui| {

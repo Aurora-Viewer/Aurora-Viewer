@@ -19,7 +19,9 @@
 //! fragment pass (see `shaders/fsr/common.wgsl` for the differences from
 //! the SDK). The reactive mask is generated from the scene before and after
 //! the blended faces, the particles and the water (FSR's autogen reactive
-//! pass, `AURORA_FSR_REACTIVE=0` turns it off). The transparency and
+//! pass, `AURORA_FSR_REACTIVE=0` turns it off): the scene before them has
+//! the reflections of its opaque faces, which are not theirs
+//! (`Fsr::before_blend`). The transparency and
 //! composition mask marks the faces with a running texture animation, read
 //! from the prepass's normals (`NORMAL_COMPOSITION` in common.wgsl,
 //! `AURORA_FSR_COMPOSITION=0` turns it off). The exposure is 1 (FSR's tone
@@ -90,7 +92,7 @@ pub(crate) fn render_size(display: (u32, u32), ratio: f32) -> (u32, u32) {
 }
 
 /// `AURORA_FSR_REACTIVE=0`: no generated reactive mask (read once).
-fn reactive_on() -> bool {
+pub(crate) fn reactive_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("AURORA_FSR_REACTIVE").map_or(true, |v| v.trim() != "0"))
 }
@@ -159,6 +161,9 @@ pub(crate) struct FrameInputs {
     pub motion_on: bool,
     /// RCAS's strength (0..1), none without RCAS.
     pub sharpness: Option<f32>,
+    /// The renderer filled [`Fsr::before_blend`] this frame: the generated
+    /// reactive mask compares it, in the scene copy's place.
+    pub before_blend: bool,
 }
 
 /// The shared inputs, made by the renderer.
@@ -167,7 +172,8 @@ pub(crate) struct Inputs<'a> {
     pub depth: &'a wgpu::TextureView,
     pub motion: &'a wgpu::TextureView,
     /// The scene after the opaque faces only (the refraction's copy):
-    /// with `color`, what the generated reactive mask compares.
+    /// with `color`, what the generated reactive mask compares on a frame
+    /// that draws no reflection over them (`Fsr::before_blend` otherwise).
     pub opaque: &'a wgpu::TextureView,
 }
 
@@ -188,7 +194,9 @@ struct Pipelines {
 /// One frame parity's bind groups (`[w]` writes the textures of parity w
 /// and reads those of 1 - w).
 struct Groups {
-    autogen_reactive: wgpu::BindGroup,
+    /// The generated reactive mask's: the final colour against the scene
+    /// copy, or against `Fsr::before_blend` on a frame that fills it.
+    autogen_reactive: [wgpu::BindGroup; 2],
     prepare: wgpu::BindGroup,
     farthest_mip1: wgpu::BindGroup,
     shading_change_mip0: wgpu::BindGroup,
@@ -600,10 +608,20 @@ impl Fsr {
             view(device, "fsr accumulation", size, ACCUMULATION_FORMAT),
             view(device, "fsr accumulation", size, ACCUMULATION_FORMAT),
         ];
-        let luma_history = [
-            view(device, "fsr luma history", size, COLOR_FORMAT),
-            view(device, "fsr luma history", size, COLOR_FORMAT),
-        ];
+        // (the renderer copies the scene into the one a frame writes last:
+        // `before_blend`)
+        let luma_history = [0, 1].map(|_| {
+            crate::renderer::make_view(
+                device,
+                "fsr luma history",
+                size.0,
+                size.1,
+                COLOR_FORMAT,
+                1,
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            )
+            .1
+        });
         let instability = view(device, "fsr luma instability", size, LUMA_FORMAT);
         let internal = [
             view(device, "fsr internal colour", display, COLOR_FORMAT),
@@ -629,11 +647,13 @@ impl Fsr {
         let groups = [0usize, 1].map(|w| {
             let r = 1 - w;
             Groups {
-                autogen_reactive: common(
-                    &l_tex3,
-                    "fsr autogen reactive",
-                    &[entry_tex(2, inputs.opaque), entry_tex(3, inputs.color), entry_tex(4, inputs.color)],
-                ),
+                autogen_reactive: [inputs.opaque, &luma_history[w]].map(|before| {
+                    common(
+                        &l_tex3,
+                        "fsr autogen reactive",
+                        &[entry_tex(2, before), entry_tex(3, inputs.color), entry_tex(4, inputs.color)],
+                    )
+                }),
                 prepare: common(
                     &l_prepare,
                     "fsr prepare inputs",
@@ -796,18 +816,31 @@ impl Fsr {
     }
 
     /// Only the generated reactive mask, for a frame MetalFX draws with
-    /// its reactive mask on (metalfx.rs): the scene copy against the
-    /// composited colour, as [`Self::encode`] makes it. MetalFX's own
-    /// setting turns it on, whatever `AURORA_FSR_REACTIVE` says for FSR.
-    pub(crate) fn encode_reactive(&mut self, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder) {
+    /// its reactive mask on (metalfx.rs): the scene before the blended
+    /// faces (`before_blend`: the renderer filled [`Self::before_blend`]
+    /// this frame) against the composited colour, as [`Self::encode`] makes
+    /// it. MetalFX's own setting turns it on, whatever
+    /// `AURORA_FSR_REACTIVE` says for FSR.
+    pub(crate) fn encode_reactive(&mut self, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, before_blend: bool) {
         queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&self.side_uniforms(1.0)));
         run(
             encoder,
             "fsr autogen reactive",
             &[&self.reactive],
             &self.pipelines.autogen_reactive,
-            &self.groups[self.parity].autogen_reactive,
+            &self.groups[self.parity].autogen_reactive[usize::from(before_blend)],
         );
+    }
+
+    /// Where the renderer copies the scene once its opaque faces have their
+    /// reflections and the wet ground, before the water, the blended faces
+    /// and the particles are drawn over it: what the generated reactive
+    /// mask compares with the final colour on a frame that draws them
+    /// (`FrameInputs::before_blend`). It is the luma history this frame's
+    /// passes write last ("fsr luma instability"), free until then: the
+    /// copy takes no texture of its own.
+    pub(crate) fn before_blend(&self) -> &wgpu::Texture {
+        self.luma_history[self.parity].texture()
     }
 
     /// The generated reactive mask (R8Unorm, the render size): 0 where FSR
@@ -895,7 +928,7 @@ impl Fsr {
             "fsr autogen reactive",
             &[&self.reactive],
             &p.autogen_reactive,
-            &g.autogen_reactive,
+            &g.autogen_reactive[usize::from(f.before_blend)],
         );
         run(
             encoder,
@@ -1180,6 +1213,131 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
             let error = (Vec2::from_array(sample.result) - expected) * Vec2::new(1920.0, 1080.0);
             assert!(error.length() < 0.01, "camera motion error in display pixels: {error:?}");
         }
+    }
+
+    /// The generated reactive mask marks what the blended faces, the
+    /// particles and the water changed, and not what the reflections of the
+    /// opaque faces did. It compared the final colour with the scene copy,
+    /// taken before the reflections: a mirror showing a lamp counted as a
+    /// blended face, FSR kept no history there and the jitter of each frame
+    /// showed as sparkles. On a frame that draws reflections the renderer
+    /// copies the scene after them (`before_blend`), and the mask compares
+    /// that copy.
+    #[test]
+    fn the_reactive_mask_leaves_out_what_the_reflections_changed() {
+        const SIZE: u32 = 8;
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("FSR test device");
+        let made = |label, format, usage| crate::renderer::make_view(&device, label, SIZE, SIZE, format, 1, usage);
+        let read = wgpu::TextureUsages::TEXTURE_BINDING;
+        let (opaque_tex, opaque) = made("scene copy", COLOR_FORMAT, read | wgpu::TextureUsages::COPY_DST);
+        let (color_tex, color) = made("colour", COLOR_FORMAT, read | wgpu::TextureUsages::COPY_DST);
+        let (_, depth) = made("depth", wgpu::TextureFormat::Depth32Float, read);
+        let (_, motion) = made("motion", MOTION_FORMAT, read);
+        let mut fsr = Fsr::new(
+            &device,
+            (SIZE, SIZE),
+            (SIZE, SIZE),
+            wgpu::TextureFormat::Depth32Float,
+            &Inputs {
+                color: &color,
+                depth: &depth,
+                motion: &motion,
+                opaque: &opaque,
+            },
+        );
+        // (half floats: 0 and 1)
+        let fill = |texture: &wgpu::Texture, left: bool, right: bool| {
+            let pixel = |lit: bool| if lit { [0x3C00u16; 4] } else { [0, 0, 0, 0x3C00] };
+            let pixels: Vec<[u16; 4]> = (0..SIZE * SIZE)
+                .map(|i| pixel(if i % SIZE < SIZE / 2 { left } else { right }))
+                .collect();
+            queue.write_texture(
+                texture.as_image_copy(),
+                bytemuck::cast_slice(&pixels),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(SIZE * 8),
+                    rows_per_image: None,
+                },
+                texture.size(),
+            );
+        };
+        // a dark scene; a mirror's reflection lights its left half, then a
+        // blended face its right half
+        fill(&opaque_tex, false, false);
+        fill(fsr.before_blend(), true, false);
+        fill(&color_tex, true, true);
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl(
+                r#"
+@group(0) @binding(0) var mask: texture_2d<f32>;
+@group(0) @binding(1) var<storage, read_write> marked: array<f32>;
+@compute @workgroup_size(1)
+fn read(@builtin(global_invocation_id) id: vec3<u32>) {
+    marked[id.y * textureDimensions(mask).x + id.x] = textureLoad(mask, vec2<i32>(id.xy), 0).x;
+}"#
+                .into(),
+            ),
+        });
+        let pipeline = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+            label: None,
+            layout: None,
+            module: &module,
+            entry_point: Some("read"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        // the mask's left and right halves, each marked or not
+        let mut halves = |before_blend: bool| {
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: u64::from(SIZE * SIZE) * 4,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            });
+            let mut encoder = device.create_command_encoder(&Default::default());
+            fsr.encode_reactive(&queue, &mut encoder, before_blend);
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &[entry_tex(0, &fsr.reactive), entry_buf(1, &buffer)],
+            });
+            {
+                let mut pass = encoder.begin_compute_pass(&Default::default());
+                pass.set_pipeline(&pipeline);
+                pass.set_bind_group(0, &group, &[]);
+                pass.dispatch_workgroups(SIZE, SIZE, 1);
+            }
+            queue.submit([encoder.finish()]);
+            let (send, recv) = std::sync::mpsc::channel();
+            wgpu::util::DownloadBuffer::read_buffer(&device, &queue, &buffer.slice(..), move |r| send.send(r).unwrap());
+            device.poll(wgpu::PollType::wait_indefinitely()).expect("FSR readback");
+            let data = recv.recv().unwrap().expect("FSR reactive mask");
+            let marked: &[f32] = bytemuck::cast_slice(&data);
+            let half = |right: bool| {
+                let of: Vec<bool> = (0..SIZE * SIZE)
+                    .filter(|i| (i % SIZE >= SIZE / 2) == right)
+                    .map(|i| marked[i as usize] > 0.5)
+                    .collect();
+                assert!(of.iter().all(|&m| m == of[0]), "one half of the mask is all marked or all clear");
+                of[0]
+            };
+            (half(false), half(true))
+        };
+        assert_eq!(
+            halves(true),
+            (false, true),
+            "the blended face alone is marked, the reflection is the scene's own"
+        );
+        // a frame without reflections: the scene copy is the scene before
+        // the blended faces, as it was
+        assert_eq!(halves(false), (true, true));
     }
 
     #[test]
