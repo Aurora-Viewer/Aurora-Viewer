@@ -2328,9 +2328,10 @@ impl KeyBindings {
     /// on Windows. A first press, or the repeat of a key the viewer does not
     /// hold (the R of a held Ctrl+R), still reaches the shortcuts. Only a key
     /// held for a world control counts, not one held only for the HUD drag.
-    /// A field that reads the keyboard (`field_keys`, in the window the key
-    /// came from) owns the key, as LLViewerWindow::handleKey gives it to the
-    /// focused field first: there the repeat types, also when the viewer
+    /// A text field, web page or media page that has the keyboard
+    /// (`field_keys`, in the window the key came from) owns the key, as
+    /// LLViewerWindow::handleKey gives it to the focused element first: there
+    /// the repeat types, also when the viewer
     /// holds the key for a HUD drag (bound to Shift+W, a W typed in a field
     /// is held too, and W walks).
     pub fn held_repeat(&self, repeat: bool, input: &Input, down: &HashSet<Input>, field_keys: bool) -> bool {
