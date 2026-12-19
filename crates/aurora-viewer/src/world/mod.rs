@@ -3901,7 +3901,9 @@ impl World {
                 group_chat_post_links,
                 game_control,
             } => {
-                self.grid_named |= !opensim.grid_url.is_empty();
+                // (a GridURL that names a grid, as `App::grid_said` reads the
+                // region's: one that is blank or does not read names none)
+                self.grid_named |= crate::grids::names_grid(Some(&opensim));
                 let r = self.ensure_region(handle, (256, 256));
                 r.features_known = true;
                 r.animated_object_max_tris = animated_object_max_tris;

@@ -747,6 +747,7 @@ mod tests {
         for (url, named) in [
             ("http://other.example:8002/", true),
             ("", false),
+            ("  ", false),
             ("http://", false),
             ("ftp://other.example/", false),
         ] {
