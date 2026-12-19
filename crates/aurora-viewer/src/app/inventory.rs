@@ -1434,7 +1434,19 @@ impl App {
         }
         if let crate::world::appearance::Action::Category(id, update) = action {
             self.appearance_ui.saved_new = false;
-            let plan = if matches!(update, aurora_net::outfits::categories::Update::Trash(_)) && !self.world.rlva_outfit_removable(id) {
+            // An old-style outfit holds originals, not links: like
+            // LLAppearanceMgr::getCanRemoveOutfit (Second Life viewer,
+            // indra/newview/llappearancemgr.cpp) it stays while one of them
+            // is worn, an attachment worn before its COF link included, or
+            // (Firestorm, RlvFolderLocks::canRemoveFolder) while RLVa locks it.
+            // Outfit folders hold links, which are always removable.
+            let blocked = matches!(update, aurora_net::outfits::categories::Update::Trash(_))
+                && crate::world::outfit_folders::old_style_outfit(&self.world.inventory, id)
+                && (!self.world.rlva_outfit_removable(id) || {
+                    let worn = crate::ui::appearance::items::worn_items(&self.world);
+                    crate::world::appearance::folder_originals(&self.world.inventory, id).any(|item| worn.contains(&item))
+                });
+            let plan = if blocked {
                 Err(aurora_i18n::tr!("world-appearance-an-outfit-holding-worn-or-locked-items-cannot-be-deleted").into())
             } else {
                 crate::world::appearance::category_plan(&self.world.inventory, id, update)
