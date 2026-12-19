@@ -52,14 +52,21 @@ impl FollowUi {
                     .suffix(" m"),
             );
             actions.changed |= slider.changed();
+            // Drawn off where the region holds it (the reason on hover): the
+            // saved choice waits for a region that allows it, and nothing
+            // suggests the recovery will happen here.
+            let mut on = settings.teleport_if_stuck && teleport_allowed;
             let toggle = ui
                 .add_enabled_ui(teleport_allowed, |ui| {
-                    widgets::switch_labeled(ui, p, &mut settings.teleport_if_stuck, aurora_i18n::tr!("follow-teleport-if-stuck"))
+                    widgets::switch_labeled(ui, p, &mut on, aurora_i18n::tr!("follow-teleport-if-stuck"))
                 })
                 .inner
                 .on_hover_text(aurora_i18n::tr!("follow-teleport-if-stuck-tip"))
                 .on_disabled_hover_text(aurora_i18n::tr!("follow-teleport-if-stuck-blocked"));
-            actions.changed |= toggle.changed();
+            if toggle.changed() {
+                settings.teleport_if_stuck = on;
+                actions.changed = true;
+            }
             if recovering {
                 ui.label(egui::RichText::new(aurora_i18n::tr!("follow-recovering")).color(p.muted));
             }
@@ -155,13 +162,19 @@ mod tests {
             open: true,
             ..Default::default()
         };
-        let mut settings = FollowSettings::default();
+        let mut settings = FollowSettings {
+            teleport_if_stuck: true,
+            ..Default::default()
+        };
         for _ in 0..3 {
             frame(&ctx, &mut panel, &mut settings, false, Vec::new());
         }
         let toggle = panel.rects[1].center();
         assert!(!click(&ctx, &mut panel, &mut settings, false, toggle).changed);
-        assert!(!settings.teleport_if_stuck, "a click on the disabled switch changes nothing");
+        assert!(
+            settings.teleport_if_stuck,
+            "the switch is drawn off but the saved choice waits for a region that allows it"
+        );
     }
 
     #[test]
