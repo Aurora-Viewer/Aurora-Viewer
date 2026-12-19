@@ -778,6 +778,9 @@ pub struct App {
     interface: ui::interface::Interface,
     /// The block notes' "Why?" / "Edit note…" dialog (#6782).
     block_note: Option<ui::block_note::Dialog>,
+    /// `AURORA_BLOCK_NOTES`: the block notes on or off for this launch, over
+    /// the `block_notes` setting, which it never changes (so it is not saved).
+    block_notes_launch: Option<bool>,
     /// AURORA_PROFILE: frame laps and the summary line in the log.
     frame_profile: FrameProfile,
     /// What the network did each second: Performance window, and the
@@ -2033,6 +2036,12 @@ fn wanted_title_buttons(settings: &Settings) -> ui::widgets::title_buttons::Titl
     settings.title_buttons.clone()
 }
 
+/// `AURORA_BLOCK_NOTES=1`: the block notes on (any other value: off) for this
+/// launch; unset: the setting decides.
+fn block_notes_launch(var: Option<&str>) -> Option<bool> {
+    var.map(|v| v.trim() == "1")
+}
+
 /// Test overrides of the settings (used by automated captures): the
 /// graphics level first, so that the single settings after it still change
 /// it. Applied at start, and again after a new profile's level is chosen.
@@ -2082,10 +2091,6 @@ fn apply_test_overrides(settings: &mut Settings) {
     if let Some(v) = std::env::var("AURORA_RENDER_SCALE").ok().and_then(|v| v.parse::<u32>().ok()) {
         settings.render_scale_auto = false;
         settings.render_scale_percent = v.clamp(50, 100);
-    }
-    // AURORA_BLOCK_NOTES=1: the block notes on (0: off) for this launch
-    if let Ok(v) = std::env::var("AURORA_BLOCK_NOTES") {
-        settings.block_notes = v.trim() == "1";
     }
     if let Some(v) = std::env::var("AURORA_TEXTURE_BUDGET_MB").ok().and_then(|v| v.parse::<u32>().ok()) {
         settings.texture_budget_auto = false;
@@ -2543,6 +2548,7 @@ impl App {
             monitor_feed: monitor::MonitorFeed::default(),
             interface: Default::default(),
             block_note: None,
+            block_notes_launch: block_notes_launch(std::env::var("AURORA_BLOCK_NOTES").ok().as_deref()),
             frame_profile: FrameProfile::default(),
             net_profile: crate::net_profile::NetProfile::default(),
             deep_profile: crate::deep_profile::DeepProfile::default(),
@@ -4418,6 +4424,7 @@ impl App {
         self.god_kick_ask = None;
         self.group_chat_confirm = None;
         self.unblock_link_ask = None;
+        self.block_note = None;
         self.object_menu = Default::default();
         self.place_confirm = None;
         self.places_ui.forget_question();
@@ -8622,6 +8629,8 @@ impl App {
         self.world.chat_log.save_conversations(true);
         self.world.chat_log.flush(Duration::from_secs(2));
         self.world.flush_social_history();
+        // a block note saved just before, which the social poll had not written yet
+        self.world.block_notes.flush(self.world.cache_dir.as_deref());
         // the recent emojis of a message sent just before
         self.chat_ui.recent_emojis.finish(Duration::from_secs(1));
         // and the files handed to the save threads theirs (the settings, the
@@ -12815,6 +12824,10 @@ impl App {
         self.poll_ao();
         self.sync_static_eyes();
         self.world.omnifilter_frame(self.settings.omnifilter, Instant::now());
+        // every frame, not with the social poll below: a block made right
+        // after the setting changes is dated and asked about (or not) by the
+        // new value
+        self.world.block_notes.enabled = self.block_notes_launch.unwrap_or(self.settings.block_notes);
         if self.in_world() {
             self.sync_friends_only();
             self.step_gestures();
@@ -12875,7 +12888,6 @@ impl App {
             self.world.groups.mute_all_groups = self.settings.mute_all_groups;
             self.world.groups.mute_when_notices_off = self.settings.mute_groups_without_notices;
             self.world.groups.report_blocks = self.settings.report_blocks;
-            self.world.block_notes.enabled = self.settings.block_notes;
             self.world.groups.show_joined_invitations = self.settings.show_joined_group_invitations;
             self.world.groups.notices_in_chat = crate::world::groups::NoticesInChat {
                 on: self.settings.group_notices_in_chat,
