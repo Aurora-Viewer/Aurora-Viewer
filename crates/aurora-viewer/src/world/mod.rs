@@ -2179,6 +2179,31 @@ impl World {
         self.main_region.and_then(|h| self.regions.get(&h))
     }
 
+    /// LLViewerRegion::canManageEstate (Second Life viewer,
+    /// indra/newview/llviewerregion.cpp): a god, an estate manager of the
+    /// region or its owner.
+    pub fn can_manage_estate(&self, h: RegionHandle) -> bool {
+        self.god_level > 0
+            || self
+                .regions
+                .get(&h)
+                .and_then(|r| r.info.as_ref())
+                .is_some_and(|i| i.is_estate_manager || i.owner == self.agent_id)
+    }
+
+    /// Whether a teleport to coordinates in that region lands where asked:
+    /// its REGION_FLAGS_ALLOW_DIRECT_TELEPORT (Second Life viewer,
+    /// indra/llmessage/llregionflags.h), or an estate manager's override.
+    /// A region whose handshake has not come yet is left to the simulator.
+    pub fn allows_direct_teleport(&self, h: RegionHandle) -> bool {
+        let flags = self.regions.get(&h).and_then(|r| r.info.as_ref()).map(|i| i.region_flags);
+        Self::direct_teleport_allowed(flags, self.can_manage_estate(h))
+    }
+
+    fn direct_teleport_allowed(region_flags: Option<u32>, manages_estate: bool) -> bool {
+        manages_estate || region_flags.is_none_or(|f| f & aurora_net::region_flags::ALLOW_DIRECT_TELEPORT != 0)
+    }
+
     /// Cached inventory can precede arrival and the login seed's services.
     /// Match Session::EditInventory's metadata-write/readback preconditions:
     /// the fetch service alone, as a grid without AIS edits over the circuit.
@@ -12201,5 +12226,24 @@ mod region_size_order_tests {
         assert_eq!(edges.east[256], Some(5.0));
         assert!(world.regions[&here].dirty_chunks.contains(&56));
         assert!(world.regions[&here].dirty_chunks.contains(&63));
+    }
+}
+
+#[cfg(test)]
+mod direct_teleport_tests {
+    use super::*;
+
+    /// REGION_FLAGS_ALLOW_DIRECT_TELEPORT of the destination, with the
+    /// estate manager's override of LLViewerRegion::canManageEstate.
+    #[test]
+    fn direct_teleport_needs_the_region_flag_unless_we_manage_its_estate() {
+        let allow = aurora_net::region_flags::ALLOW_DIRECT_TELEPORT;
+        assert!(World::direct_teleport_allowed(Some(allow), false));
+        assert!(!World::direct_teleport_allowed(Some(0), false));
+        assert!(World::direct_teleport_allowed(Some(0), true));
+        assert!(
+            World::direct_teleport_allowed(None, false),
+            "no handshake yet: the simulator decides"
+        );
     }
 }

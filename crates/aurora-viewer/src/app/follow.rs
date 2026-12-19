@@ -34,9 +34,25 @@ impl App {
             .world
             .person_name(&id)
             .unwrap_or_else(|| aurora_i18n::tr!("common-follow").into());
-        let actions = self
-            .follow_ui
-            .show(ctx, p, &name, self.follow_recovery.is_some(), &mut self.settings.follow);
+        // The region a recovery teleport would land in: the leader's, or ours
+        // while it is out of view. Direct teleport must be allowed there for
+        // the switch to mean anything.
+        let region = self
+            .world
+            .objects
+            .index_of_uuid(&id)
+            .and_then(|i| self.world.objects.get(i))
+            .map(|o| o.key.region)
+            .or(self.world.main_region);
+        let teleport_allowed = region.is_none_or(|h| self.world.allows_direct_teleport(h));
+        let actions = self.follow_ui.show(
+            ctx,
+            p,
+            &name,
+            self.follow_recovery.is_some(),
+            teleport_allowed,
+            &mut self.settings.follow,
+        );
         if actions.stop {
             self.stop_autopilot(true);
         } else if actions.changed
@@ -71,6 +87,10 @@ impl App {
         let (slot, position) = autopilot::teleport_destination(origin, size, destination, 0.0);
         let here = slot == origin;
         let handle = if here { main } else { aurora_net::origin_to_handle(slot.0, slot.1) };
+        if !self.world.allows_direct_teleport(handle) {
+            log::info!("follow recovery: direct teleport is off at the destination and we cannot manage its estate");
+            return false;
+        }
         if !self.request_user_teleport(
             NetCommand::TeleportTo {
                 handle,
