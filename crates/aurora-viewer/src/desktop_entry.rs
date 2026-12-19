@@ -120,13 +120,13 @@ fn sandboxed() -> bool {
 /// the window maps then finds it. A start with everything in place only
 /// reads two small files and looks for a package's entry; the first start,
 /// or one after the folder moved, writes them (a few milliseconds). Not in
-/// demo mode (the agents' and testers' runs leave the desktop as it is) nor
-/// in a sandbox.
+/// demo mode (the agents' and testers' runs leave the desktop as it is), an
+/// isolated update test, nor in a sandbox.
 ///
 /// Runs before the log is set up: what it did comes back as lines for
 /// [`report`].
 pub fn install() -> Result<Vec<String>, String> {
-    if sandboxed() || std::env::var_os("AURORA_DEMO").is_some() {
+    if sandboxed() || std::env::var_os("AURORA_DEMO").is_some() || std::env::var_os("AURORA_UPDATE_TEST_ROOT").is_some() {
         return Ok(Vec::new());
     }
     install_now()
@@ -162,7 +162,11 @@ fn apply(data: &Path, exe: &Path, system: bool, release: bool) -> Result<Vec<Str
     let mut done = Vec::new();
     let wanted = entry_for(&exe.to_string_lossy());
     let path = data.join("applications").join(format!("{}.desktop", crate::cli::DESKTOP_ID));
-    let user = std::fs::read_to_string(&path).ok();
+    let user = match std::fs::read_to_string(&path) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    };
     let recorded_exists = user
         .as_deref()
         .and_then(recorded_program)
@@ -188,8 +192,14 @@ fn apply(data: &Path, exe: &Path, system: bool, release: bool) -> Result<Vec<Str
     let icon = data
         .join("icons/hicolor/scalable/apps")
         .join(format!("{}.svg", crate::cli::DESKTOP_ID));
-    if std::fs::read(&icon).ok().as_deref() != Some(ICON) {
+    let icon_current = match std::fs::read(&icon) {
+        Ok(bytes) => bytes.as_slice() == ICON,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(format!("{}: {error}", icon.display())),
+    };
+    if !icon_current {
         write(&icon, ICON)?;
+        touch_theme_dir(data)?;
         done.push(format!("icon {} written", icon.display()));
     }
     if plan == Plan::Write {
@@ -204,6 +214,15 @@ fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     crate::atomic_file::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The icon theme specification uses the theme directory's modification time
+/// to invalidate desktop caches after an icon changes.
+fn touch_theme_dir(data: &Path) -> Result<(), String> {
+    let dir = data.join("icons/hicolor");
+    let file = std::fs::File::open(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    file.set_modified(std::time::SystemTime::now())
+        .map_err(|e| format!("{}: {e}", dir.display()))
 }
 
 #[cfg(test)]
@@ -358,6 +377,40 @@ mod tests {
         assert!(apply(&data, &exe, false, true).unwrap().is_empty());
         assert_eq!(std::fs::read_to_string(&entry).unwrap(), own);
         assert!(!icon.exists());
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn an_unreadable_entry_is_not_replaced() {
+        let data = std::env::temp_dir().join(format!("aurora-desktop-entry-unreadable-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let exe = data.join("aurora-viewer");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, b"").unwrap();
+        let entry = data.join("applications/aurora-viewer.desktop");
+        std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+        let unreadable = [0xff, 0xfe];
+        std::fs::write(&entry, unreadable).unwrap();
+        assert!(apply(&data, &exe, false, true).is_err());
+        assert_eq!(std::fs::read(&entry).unwrap(), unreadable);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn an_icon_write_touches_the_theme_directory() {
+        let data = std::env::temp_dir().join(format!("aurora-desktop-entry-theme-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let exe = data.join("aurora-viewer");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, b"").unwrap();
+        let theme = data.join("icons/hicolor");
+        std::fs::create_dir_all(theme.join("scalable/apps")).unwrap();
+        std::fs::File::open(&theme)
+            .unwrap()
+            .set_modified(std::time::SystemTime::UNIX_EPOCH)
+            .unwrap();
+        apply(&data, &exe, false, true).unwrap();
+        assert!(theme.metadata().unwrap().modified().unwrap() > std::time::SystemTime::UNIX_EPOCH);
         let _ = std::fs::remove_dir_all(&data);
     }
 
