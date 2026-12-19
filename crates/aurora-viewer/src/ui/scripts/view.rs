@@ -837,7 +837,9 @@ fn minimap<R>(
         e.tools.overview_rect = Some(rect);
     }
     let painter = ui.painter().with_clip_rect(rect);
-    let step = (rect.height() / lines.len().max(1) as f32).clamp(1.0, 3.0);
+    // Every line fits the map, however long the script: one scale for the
+    // bars, the diagnostics, the viewport highlight and click navigation.
+    let step = (rect.height() / lines.len().max(1) as f32).min(3.0);
     let opacity = f32::from(settings.minimap_opacity.clamp(10, 100)) / 100.0;
     let mut line = 0usize;
     let mut first = None;
