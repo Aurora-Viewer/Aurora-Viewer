@@ -2908,10 +2908,12 @@ pub(crate) fn bare_window(
         // size and its place in one go. Not kept in reach this frame: egui
         // does it with the last frame's size, and a window left larger than
         // its default was pushed off its default place by that excess, a
-        // second reset needed (as `Floater::show`'s reset_size); the default
-        // rect lies within the work area.
+        // second reset needed (as `Floater::show`'s reset_size). Only while
+        // the default rect lies within the viewer's window, as it does but
+        // in a very small one: there the bound stays, the frame included.
         super::layout::reanchor(ctx, window_id);
-        w = w.current_pos(default.min).fixed_size(default.size()).constrain(false);
+        let fits = ctx.content_rect().contains_rect(default);
+        w = w.current_pos(default.min).fixed_size(default.size()).constrain(!fits);
     } else if let Some(pos) = slot.pos {
         w = w.current_pos(pos);
     }
