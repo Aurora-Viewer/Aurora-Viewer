@@ -771,12 +771,16 @@ impl Camera {
     /// roll or lens-zoom offset (the lens zoom itself still easing counts
     /// as unsettled), no pan, and no other camera (flycam, free camera, a
     /// track, an imposed fixed view) holding the view. Third
-    /// person adds: no orbit or pitch, the settings' zoom framing, the
-    /// boom distance reached (it eases out of mouselook from
+    /// person adds: no orbit or pitch, the settings' zoom framing and
+    /// the boom distance reached (it eases out of mouselook from
     /// `MIN_CAMERA_DISTANCE` with no animation running, and until the
     /// first third-person frame computes the real target distance both
-    /// distances sit at that minimum and would read settled) and the
-    /// position smoothing caught up with its goal.
+    /// distances sit at that minimum and would read settled). The
+    /// position smoothing's lag does not count: while the avatar turns
+    /// or moves the smoothed eye trails its goal by more than the
+    /// tolerance for as long as it turns, and that lag is tracking, not
+    /// a view offset a reset removes — gating on it would keep Escape
+    /// from cancelling a pilot whose whole job is turning the avatar.
     /// Scripted follow adds only that a scripted camera is available: the
     /// displayed eye is derived from the scripted one every frame through
     /// the same constraints (`calc_camera_target`'s draw-distance clamp
@@ -790,14 +794,18 @@ impl Camera {
     /// resetting. Escape uses this to choose between recentring the
     /// camera and cancelling a follow (`App::escape_reset_camera_view`).
     pub fn on_avatar(&self) -> bool {
-        self.anim.is_none() && self.settled_except_animation()
+        self.anim.is_none()
+            && self.settled_except_animation()
+            && (self.mode != CameraMode::ThirdPerson || (self.current_distance - self.target_distance).abs() <= ON_AVATAR_TOLERANCE)
     }
 
-    /// `on_avatar` without the animation condition: a reset glide already
-    /// running toward this pose is settled in every other respect. Escape
-    /// uses it to leave such a glide to finish instead of restarting it
-    /// (which would prolong the very state that blocks cancellation);
-    /// once it lands, `on_avatar` cancels the pilot.
+    /// The pose configuration a reset leaves, without its running
+    /// animation and without the boom distance and position smoothing
+    /// having caught up: a reset glide already running toward this pose
+    /// (or the boom still easing out of mouselook) is left to finish by
+    /// Escape instead of being restarted, which would prolong the very
+    /// state that blocks cancellation; once it lands and the boom has
+    /// reached its distance, `on_avatar` cancels the pilot.
     pub(crate) fn settled_except_animation(&self) -> bool {
         let common = self.focus_on_avatar
             && self.roll == 0.0
@@ -815,12 +823,7 @@ impl Camera {
         }
         match self.mode {
             CameraMode::ThirdPerson => {
-                !self.distance_target_pending
-                    && self.orbit_yaw == 0.0
-                    && self.pitch == 0.0
-                    && self.zoom_fraction == 1.0
-                    && (self.current_distance - self.target_distance).abs() <= ON_AVATAR_TOLERANCE
-                    && (self.smoothing_last_agent - self.smoothing_goal_agent).length() <= f64::from(ON_AVATAR_TOLERANCE)
+                !self.distance_target_pending && self.orbit_yaw == 0.0 && self.pitch == 0.0 && self.zoom_fraction == 1.0
             }
             CameraMode::Follow => self.follow_available,
             CameraMode::Mouselook => false,
@@ -5936,6 +5939,23 @@ mod tests {
     }
 
     #[test]
+    fn the_view_is_on_the_avatar_while_the_avatar_turns() {
+        let s = CameraSettings::default();
+        let mut w = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut cam = Camera::default();
+        settle(&mut cam, &mut w, &s);
+        assert!(cam.on_avatar(), "settled behind the avatar");
+        // A pilot turns the avatar continuously; the smoothed eye trails
+        // the turning goal by more than the tolerance, but the view is
+        // still the settled one behind the avatar, so Escape can cancel.
+        for _ in 0..120 {
+            w.agent.yaw += 0.03;
+            cam.update(&mut w, &s, &frame(1.0 / 60.0));
+            assert!(cam.on_avatar(), "still on the avatar while it turns");
+        }
+    }
+
+    #[test]
     fn a_sit_camera_clears_the_pending_distance_from_leaving_mouselook() {
         let s = CameraSettings::default();
         let mut w = hover_world(true);
@@ -5966,9 +5986,10 @@ mod tests {
         settle(&mut cam, &mut w, &s);
         cam.handle_reset_view(&mut w.agent, &s);
         assert!(!cam.on_avatar(), "the reset glide is running");
-        // Within a few frames the distance and smoothing have caught up
-        // while the glide itself is still running: settled in every
-        // respect but the animation, which Escape must not restart.
+        // The pose configuration is already the reset pose while the
+        // glide (and the boom/smoothing catch-up behind it) is still
+        // running: settled except for the transition, which Escape must
+        // not restart.
         let mut gliding = false;
         for _ in 0..60 {
             cam.update(&mut w, &s, &frame(1.0 / 60.0));
