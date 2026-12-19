@@ -1959,6 +1959,27 @@ impl InventoryUi {
         (parent.unwrap_or(root), true)
     }
 
+    /// The root, when the "+" menu offers it beside New Folder's `target`
+    /// (`new_folder_target`): in the tree, with a row selected. A list
+    /// that fills its window leaves no empty space to click the selection
+    /// away (`clipboard::blank_click`), and the tree has no row for the
+    /// root as Firestorm's My Inventory (#5827). A folder window's `root` is its
+    /// folder, not My inventory: no entry there.
+    fn top_folder_target(&self, inv: &Inventory, root: Uuid, target: (Uuid, bool)) -> Option<Uuid> {
+        let (to, in_all) = target;
+        if root != inv.root || !in_all || to == root || self.pending.is_some() || !rules::destination(inv, root) {
+            return None;
+        }
+
+        // the only selected row Ctrl-clicked away leaves `selected` set:
+        // nothing is selected, so no root entry
+        if self.selection.is_empty() {
+            return None;
+        }
+
+        Some(root)
+    }
+
     /// Whether `change`'s first new folder is a New Folder's (`new_folders`),
     /// its mark taken whether the change is then sent or not: a second New
     /// Folder before the first one is sent, or another change sent while a
@@ -3117,11 +3138,13 @@ fn status(
     };
     ui.horizontal(|ui| {
         let (to, in_all) = st.new_folder_target(inv, root, None);
+        let top = st.top_folder_target(inv, root, (to, in_all));
         super::widgets::icon_menu(ui, p, "plus", aurora_i18n::tr!("common-new-folder"), |ui| {
             context::new_menu(
                 ui,
                 p,
                 to,
+                top,
                 st.pending.is_none() && rules::destination(inv, to),
                 in_all,
                 st,

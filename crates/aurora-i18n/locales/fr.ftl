@@ -6324,6 +6324,7 @@ ui-contacts-new-contact-set-2 = Nouveau cercle de contacts
 ui-inventory-context-new-sky = Nouveau ciel
 ui-inventory-context-new-day-cycle = Nouveau cycle du jour
 common-new-folder = Nouveau dossier
+inventory-new-folder-top = Nouveau dossier dans Mon inventaire
 ui-inventory-context-new-tank-top = Nouveau débardeur
 ui-inventory-context-new-gesture = Nouveau geste
 ui-inventory-context-new-alpha-mask = Nouveau masque alpha

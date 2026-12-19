@@ -6315,6 +6315,7 @@ ui-contacts-new-contact-set-2 = New contact set
 ui-inventory-context-new-sky = New sky
 ui-inventory-context-new-day-cycle = New day cycle
 common-new-folder = New folder
+inventory-new-folder-top = New folder in My inventory
 ui-inventory-context-new-tank-top = New tank top
 ui-inventory-context-new-gesture = New gesture
 ui-inventory-context-new-alpha-mask = New alpha mask

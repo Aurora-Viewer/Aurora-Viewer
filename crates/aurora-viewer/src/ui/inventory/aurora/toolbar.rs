@@ -284,8 +284,9 @@ fn new_menu(
 ) {
     let (to, in_all) = st.new_folder_target(inv, super::base(inv, st), Some(layout));
     let enabled = st.pending.is_none() && rules::destination(inv, to);
+    let top = st.top_folder_target(inv, super::base(inv, st), (to, in_all));
     // outside the explorer, its new folder on the All tab, as doCreate
-    context::new_menu(ui, p, to, enabled, in_all, st, prefs, actions);
+    context::new_menu(ui, p, to, top, enabled, in_all, st, prefs, actions);
 }
 
 /// The "Sort" menu: the order, Collapse / Expand for the tree, what the
@@ -1220,6 +1221,7 @@ mod tests {
         let mut st = InventoryUi {
             browse: Uuid::from_u128(2),
             selected: Some(Uuid::from_u128(3)),
+            selection: [Uuid::from_u128(3)].into(),
             ..Default::default()
         };
         assert_eq!(st.new_folder_target(&inv, inv.root, Some(Layout::Wide)), (st.browse, false));
@@ -1227,8 +1229,28 @@ mod tests {
             st.new_folder_target(&inv, inv.root, Some(Layout::Compact)),
             (Uuid::from_u128(3), true)
         );
+        // a folder selected in the tree: the "+" also offers the root, which
+        // a list with no empty space left gives no other way to reach (#5827)
+        let chosen = st.new_folder_target(&inv, inv.root, Some(Layout::Compact));
+        assert_eq!(st.top_folder_target(&inv, inv.root, chosen), Some(inv.root));
+
+        // the only selected row Ctrl-clicked away: nothing is selected, so
+        // no root entry beside New folder
+        st.selection.clear();
+        assert_eq!(st.top_folder_target(&inv, inv.root, chosen), None);
+        st.selection.insert(Uuid::from_u128(3));
+
+        // the explorer creates in the folder it shows: no second entry
+        let shown = st.new_folder_target(&inv, inv.root, Some(Layout::Wide));
+        assert_eq!(st.top_folder_target(&inv, inv.root, shown), None);
+        // a folder window's folder is not My inventory: no second entry
+        let (window, inside) = (Uuid::from_u128(2), Uuid::from_u128(3));
+        assert!(rules::destination(&inv, window) && inv.folders.contains_key(&inside));
+        assert_eq!(st.top_folder_target(&inv, window, (inside, true)), None);
         st.selected = None;
         assert_eq!(st.new_folder_target(&inv, inv.root, Some(Layout::Compact)), (inv.root, true));
+        // nothing selected: New folder already goes to the root
+        assert_eq!(st.top_folder_target(&inv, inv.root, (inv.root, true)), None);
         st.single_folder = Some(single_folder::Nav::at(st.browse));
         st.selected = Some(Uuid::from_u128(3));
         for layout in [None, Some(Layout::Compact), Some(Layout::Wide)] {

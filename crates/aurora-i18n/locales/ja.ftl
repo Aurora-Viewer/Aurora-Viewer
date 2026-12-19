@@ -6220,6 +6220,7 @@ ui-contacts-new-contact-set-2 = 新しいコンタクトセット
 ui-inventory-context-new-sky = 新しい空
 ui-inventory-context-new-day-cycle = 新しいデイサイクル
 common-new-folder = 新しいフォルダ
+inventory-new-folder-top = 自分の持ち物に新しいフォルダ
 ui-inventory-context-new-tank-top = 新しいタンクトップ
 ui-inventory-context-new-gesture = 新しいジェスチャー
 ui-inventory-context-new-alpha-mask = 新しいアルファマスク
