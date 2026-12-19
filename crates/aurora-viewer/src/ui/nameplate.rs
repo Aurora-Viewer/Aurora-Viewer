@@ -33,6 +33,7 @@ use uuid::Uuid;
 
 pub(crate) mod aurora;
 pub(crate) mod combo;
+pub(super) mod declutter;
 mod fidget;
 mod linden;
 pub(crate) mod mark;
@@ -150,6 +151,11 @@ pub fn hover_holds(seen: f64, now: f64) -> bool {
 
 /// Seconds the light of a hovered plate takes to come and to go.
 pub const HOVER_EASE: f64 = 0.12;
+
+/// Seconds a plate takes to slide to where the others leave it room
+/// (`declutter`): Firestorm damps its tags' position the same way
+/// (`POSITION_DAMPING_TC`, indra/newview/llhudnametag.cpp).
+pub const LIFT_EASE: f32 = 0.12;
 /// Seconds of the bounce of a plate the pointer reaches (#473), and the
 /// points its surface grows on each side at most: a plate already full
 /// answers the pointer too.
@@ -391,6 +397,7 @@ pub fn preview(ui: &mut egui::Ui, p: &Palette, appearance: std::sync::Arc<crate:
         voice: None,
         loading: None,
         picture: Picture::None,
+        bubble: None,
     };
     let icons = crate::ui::icons::Icons::default();
     let env = paint::Env::new(ui.painter(), p, &icons, ui.input(|i| i.time));
@@ -404,6 +411,7 @@ pub fn preview(ui: &mut egui::Ui, p: &Palette, appearance: std::sync::Arc<crate:
         hover: 0.0,
         grow: Vec2::ZERO,
         still: false,
+        lift: 0.0,
     };
     paint::plate(&env, &tag, &state, &mut paint::Cache::default());
 }
@@ -856,6 +864,9 @@ pub struct Tag<'a> {
     /// Still loading: progress 0..1.
     pub loading: Option<f32>,
     pub picture: Picture<'a>,
+    /// The size of the chat bubble hanging under the plate, which moves with
+    /// it.
+    pub bubble: Option<Vec2>,
 }
 
 /// What a plate keeps of its avatar between two frames.
@@ -877,6 +888,11 @@ struct Entry {
     combo: combo::Combo,
     picture_asked: bool,
     seen: f64,
+    /// How far it is lifted off its avatar to keep clear of the plates
+    /// around it (eased; negative: lowered), and where it would stand
+    /// without that, relative to its anchor, for `declutter`.
+    lift: f32,
+    natural: Option<Rect>,
     /// Its geometry, kept while its state does not change.
     cache: paint::Cache,
 }
@@ -916,6 +932,10 @@ pub struct Plates {
     levels: Vec<Level>,
     glass: Vec<bool>,
     waiting: Vec<Uuid>,
+    /// Where each plate would stand on its avatar, nearest first, and how far
+    /// `declutter` lifts it.
+    natural: Vec<Option<declutter::Card>>,
+    lifts: Vec<f32>,
     /// Preferences › Aurora › "Full plates for friends only".
     pub friends_only_full: bool,
     /// Preferences › Avatars › "Tint friends’ plates": the friends' color
@@ -1016,9 +1036,27 @@ impl Plates {
                 glass[i] = true;
             }
         }
+        // plates on top of each other slide apart (Firestorm: LLHUDNameTag::updateAll)
+        let mut natural = std::mem::take(&mut self.natural);
+        natural.clear();
+        // from the plates' sizes of the last frame, put on the anchors of this
+        // one: an avatar that moved is judged where it stands now
+        natural.extend(tags.iter().rev().map(|t| {
+            let rect = self.entries.get(&t.id).and_then(|e| e.natural)?;
+            Some(declutter::Card {
+                rect: rect.translate(t.anchor.to_vec2()),
+                bubble: t.bubble,
+            })
+        }));
+        let pinned = hover.and_then(|id| {
+            let nearest_first = tags.iter().rev().position(|t| t.id == id)?;
+            Some((nearest_first, self.entries.get(&id)?.lift))
+        });
+        let mut lifts = std::mem::take(&mut self.lifts);
+        declutter::separate(&natural, pinned, painter.clip_rect(), &mut lifts);
         let mut waiting = std::mem::take(&mut self.waiting);
         waiting.clear();
-        for ((tag, glass), level) in tags.iter().zip(glass.iter().copied()).zip(levels.iter().copied()) {
+        for (i, ((tag, glass), level)) in tags.iter().zip(glass.iter().copied()).zip(levels.iter().copied()).enumerate() {
             let entry = self.entries.entry(tag.id).or_insert_with(|| Entry {
                 level,
                 from: level,
@@ -1032,6 +1070,8 @@ impl Plates {
                 combo: combo::Combo::default(),
                 picture_asked: false,
                 seen: now,
+                lift: 0.0,
+                natural: None,
                 cache: paint::Cache::default(),
             });
             let dt = (now - entry.seen).clamp(0.0, 0.25) as f32;
@@ -1068,6 +1108,13 @@ impl Plates {
             } else {
                 (entry.glass - step).max(0.0)
             };
+            // slides to the place the plates around it leave it
+            let target = lifts[tags.len() - 1 - i];
+            entry.lift = if self.still || (target - entry.lift).abs() < 0.05 {
+                target
+            } else {
+                entry.lift + (target - entry.lift) * (1.0 - (-dt / LIFT_EASE).exp())
+            };
             let hovered = hover == Some(tag.id);
             // a jiggly plate has its jelly instead of the bounce
             if hovered && !entry.hovered && !self.still && !jiggle {
@@ -1103,9 +1150,18 @@ impl Plates {
                 hover: entry.hover * entry.hover * (3.0 - 2.0 * entry.hover),
                 grow,
                 still: self.still,
+                lift: entry.lift,
             };
             aurora_render::world_label_at(painter.ctx(), Some(tag.at));
             let (rect, surface, slot) = paint::plate(&env, tag, &state, &mut entry.cache);
+            // where it stands on its avatar, relative to the anchor and not
+            // from the pixel-rounded rectangle: that one would drift a
+            // fraction of a point each frame, and with it the way
+            // `declutter` pushes
+            entry.natural = Some(Rect::from_min_size(
+                Pos2::new(rect.min.x - tag.anchor.x, -rect.height()),
+                rect.size(),
+            ));
             placed(tag.id, rect, tag.at, slot);
             if self.click_combo && entry.combo.busy(now) {
                 combo::paint(&env, surface, &entry.combo, self.tally.get(tag.id), tag.fade, self.still);
@@ -1125,6 +1181,7 @@ impl Plates {
             }
         }
         (self.levels, self.glass, self.waiting) = (levels, glass, waiting);
+        (self.natural, self.lifts) = (natural, lifts);
         // avatars that left the screen
         self.entries.retain(|_, e| now - e.seen < 5.0);
         self.tally.save_when_idle(now);

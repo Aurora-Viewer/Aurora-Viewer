@@ -299,6 +299,37 @@ pub fn draw_attachments(ctx: &egui::Context, world: &World, scene: &Scene) {
     }
 }
 
+/// How far each classic tag rises (negative: drops) so that tags which would
+/// cover each other slide apart, the nearer one staying on its avatar: the
+/// plates' rule (`nameplate::declutter`). `tags` come far first, as drawn, and
+/// the answer is in the same order.
+fn classic_apart<'a>(
+    bounds: egui::Rect,
+    ctx: &egui::Context,
+    tags: impl DoubleEndedIterator<Item = (Pos2, &'a [(String, Color32, f32)], Option<egui::Vec2>)>,
+) -> Vec<f32> {
+    let natural: Vec<Option<super::nameplate::declutter::Card>> = tags
+        .rev()
+        .map(|(sp, lines, bubble)| {
+            let (mut h, mut wide) = (0.0f32, 0.0f32);
+            for (t, c, s) in lines {
+                let g = super::bidi::no_wrap(ctx, t.clone(), FontId::proportional(*s), *c);
+                h += g.size().y;
+                wide = wide.max(g.size().x);
+            }
+            let w = wide + 12.0 + super::voice_tag::TAG_EXTRA_WIDTH;
+            Some(super::nameplate::declutter::Card {
+                rect: egui::Rect::from_min_size(Pos2::new(sp.x - w * 0.5, sp.y - h - 3.0), egui::vec2(w, h + 6.0)),
+                bubble,
+            })
+        })
+        .collect();
+    let mut lifts = Vec::new();
+    super::nameplate::declutter::separate(&natural, None, bounds, &mut lifts);
+    lifts.reverse();
+    lifts
+}
+
 /// The name plate style of the avatar tags (`ui::nameplate`): what the
 /// plates remember and what they read besides the world.
 pub struct PlateFrame<'a> {
@@ -837,6 +868,7 @@ pub fn draw(
                     None if world.profiles.get(&id).is_some_and(|pr| pr.sl_image.is_nil()) => Picture::None,
                     None => Picture::Wanted,
                 };
+                let bubble_size = bubble.as_ref().map(|b| b.size);
                 if let Some(bubble) = bubble {
                     plate_bubbles.insert(id, bubble);
                 }
@@ -863,6 +895,7 @@ pub fn draw(
                     voice: in_voice.filter(|_| audio.world_voice_visualizer(id == world.agent_id, world.calls.active.is_some(), false)),
                     loading: loading.and_then(|l| l.get(&id).copied()),
                     picture,
+                    bubble: bubble_size,
                 });
                 continue;
             }
@@ -1056,7 +1089,14 @@ pub fn draw(
     // far first so near tags draw on top
     tags.sort_by(|a, b| b.0.total_cmp(&a.0));
     let opacity = bubbles.as_ref().map_or(0.0, |b| b.opacity);
-    for (d, sp, lines, in_voice, progress, avatar, at, alpha, bubble) in tags {
+    // tags that would cover each other slide apart, the nearer one staying on
+    // its avatar (the plates' rule, `nameplate::declutter`)
+    let apart = classic_apart(
+        painter.clip_rect(),
+        painter.ctx(),
+        tags.iter().map(|t| (t.1, t.2.as_slice(), t.8.as_ref().map(|b| b.size))),
+    );
+    for (i, (d, sp, lines, in_voice, progress, avatar, at, alpha, bubble)) in tags.into_iter().enumerate() {
         // the scene hides what it has in front of this point
         aurora_render::world_label_at(ctx, Some(at));
         let fade = (1.0 - (d - 40.0) / 24.0).clamp(0.35, 1.0) * alpha;
@@ -1068,7 +1108,7 @@ pub fn draw(
             .collect();
         let total_h: f32 = galleys.iter().map(|g| g.size().y).sum();
         let max_w = galleys.iter().map(|g| g.size().x).fold(0.0, f32::max);
-        y -= total_h;
+        y -= total_h + apart.get(i).copied().unwrap_or(0.0);
         let visualizer = audio.world_voice_visualizer(avatar == Some(world.agent_id), world.calls.active.is_some(), false);
         let no_voice = visualizer && in_voice.is_none();
         let voice_w = if no_voice { super::voice_tag::ICON_WIDTH } else { 0.0 };
@@ -1180,6 +1220,36 @@ pub fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two classic tags on one spot: the nearer stays, the farther rises over
+    /// it; tags apart do not move (the plates' rule, in the classic style).
+    #[test]
+    fn classic_tags_on_one_spot_slide_apart() {
+        let ctx = egui::Context::default();
+        let lines = vec![("Eden".to_string(), Color32::WHITE, 13.0)];
+        let spot = Pos2::new(400.0, 300.0);
+        let aside = Pos2::new(900.0, 300.0);
+        let screen = egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1600.0, 900.0));
+        let (mut together, mut apart) = (Vec::new(), Vec::new());
+        // (fonts exist only inside a frame)
+        crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |ui| {
+            // far first, as drawn
+            together = classic_apart(
+                screen,
+                ui.ctx(),
+                [(spot, lines.as_slice(), None), (spot, lines.as_slice(), None)].into_iter(),
+            );
+            apart = classic_apart(
+                screen,
+                ui.ctx(),
+                [(aside, lines.as_slice(), None), (spot, lines.as_slice(), None)].into_iter(),
+            );
+        }));
+        assert_eq!(together.len(), 2);
+        assert!(together[0] > 10.0, "the far tag rises: {together:?}");
+        assert_eq!(together[1], 0.0, "the near tag stays: {together:?}");
+        assert_eq!(apart, [0.0, 0.0]);
+    }
 
     /// Hide name tags keeps the chat bubbles, as the Legacy Viewer does with
     /// its names off; immersive mode keeps its own switch, which hides both.
@@ -1664,11 +1734,12 @@ mod tests {
             }
             let near: HashSet<_> = all.keys().copied().filter(|id| distance(id) < 45.0).collect();
             assert!(!near.is_empty() && near.len() < all.len(), "fixture: near and far residents");
-            // the tags rise above their bubbles
+            // the tag rises above its bubble. Only the nearest is measured: it
+            // is placed first by the rule that keeps tags apart, which moves
+            // the others up or down as their neighbours need
             let raised = frame(&settings, Some(&chat), 1.0);
-            for id in &near {
-                assert!(raised[id].bottom() < all[id].bottom() - 10.0, "classic={classic}");
-            }
+            let nearest = near.iter().min_by(|a, b| distance(a).total_cmp(&distance(b))).expect("a near tag");
+            assert!(raised[nearest].bottom() < all[nearest].bottom() - 10.0, "classic={classic}");
             // the name tags off, then near enough only, then expired
             settings.show_own_name_tag = false;
             settings.show_friend_name_tags = false;

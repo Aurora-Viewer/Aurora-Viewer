@@ -142,6 +142,7 @@ fn tag(n: u128, distance: f32, content: Content) -> Tag<'static> {
         voice: None,
         loading: None,
         picture: Picture::None,
+        bubble: None,
     }
 }
 
@@ -1485,4 +1486,100 @@ fn the_distance_follows_the_name_on_every_level_and_colors_it() {
         ..Default::default()
     });
     assert!(!galley_colors(set).contains(&p.success));
+}
+
+/// Two avatars on one spot: the nearer plate stays on its avatar, the
+/// farther slides up above it, and the click rectangle follows the plate
+/// (Firestorm: LLHUDNameTag::updateAll pushes overlapping tags apart).
+#[test]
+fn plates_on_one_spot_slide_apart() {
+    let ctx = egui::Context::default();
+    let mut plates = Plates::default();
+    // far first, the nearest last
+    let tags = [tag(1, 12.0, content()), tag(2, 6.0, content())];
+    let mut rects = Vec::new();
+    for step in 0..180 {
+        rects = frame(&ctx, &mut plates, &tags, 1.0 + f64::from(step) * 0.016).0;
+    }
+    let rect = |n: u128| rects.iter().find(|(id, _)| *id == Uuid::from_u128(n)).expect("plate").1;
+    let (far, near) = (rect(1), rect(2));
+    assert!(!far.intersects(near), "{far:?} {near:?}");
+    assert_eq!(near.center_bottom().y.round(), 300.0, "the nearer stays on its avatar");
+    assert!(far.bottom() < near.top(), "the farther is above");
+}
+
+/// Plates that do not meet stay on their avatars.
+#[test]
+fn plates_apart_stay_on_their_avatars() {
+    let ctx = egui::Context::default();
+    let mut plates = Plates::default();
+    let mut other = tag(1, 12.0, content());
+    other.anchor = Pos2::new(700.0, 300.0);
+    let tags = [other, tag(2, 6.0, content())];
+    let mut rects = Vec::new();
+    for step in 0..60 {
+        rects = frame(&ctx, &mut plates, &tags, 1.0 + f64::from(step) * 0.016).0;
+    }
+    assert!(rects.iter().all(|(_, r)| r.center_bottom().y.round() == 300.0), "{rects:?}");
+}
+
+/// "Reduce animations": the plate goes to its place at once.
+#[test]
+fn plates_slide_apart_at_once_when_animations_are_reduced() {
+    let ctx = egui::Context::default();
+    let mut plates = Plates {
+        still: true,
+        ..Plates::default()
+    };
+    let tags = [tag(1, 12.0, content()), tag(2, 6.0, content())];
+    frame(&ctx, &mut plates, &tags, 1.0);
+    let rects = frame(&ctx, &mut plates, &tags, 1.016).0;
+    assert!(!rects[0].1.intersects(rects[1].1), "{rects:?}");
+}
+
+/// An avatar that walks away from the one it was hiding goes back to its own
+/// place in that very frame, not one frame later: the rule is applied to the
+/// anchors of the frame, with the plates' sizes of the last one.
+#[test]
+fn a_plate_whose_avatar_moved_away_is_judged_where_it_stands_now() {
+    let ctx = egui::Context::default();
+    let mut plates = Plates {
+        still: true,
+        ..Plates::default()
+    };
+    let together = [tag(1, 12.0, content()), tag(2, 6.0, content())];
+    frame(&ctx, &mut plates, &together, 1.0);
+    let rects = frame(&ctx, &mut plates, &together, 1.016).0;
+    assert!(rects[0].1.min.y < rects[1].1.min.y - 10.0, "the far plate is lifted: {rects:?}");
+    // the far avatar now stands well below the near one
+    let apart = [
+        Tag {
+            anchor: Pos2::new(400.0, 700.0),
+            ..tag(1, 12.0, content())
+        },
+        tag(2, 6.0, content()),
+    ];
+    let rects = frame(&ctx, &mut plates, &apart, 1.032).0;
+    let far = rects.iter().find(|(id, _)| *id == Uuid::from_u128(1)).expect("far plate").1;
+    assert!((far.max.y - 700.0).abs() < 2.0, "it stands on its own avatar at once: {far:?}");
+}
+
+/// A plate near the top edge goes down rather than out of the screen.
+#[test]
+fn a_plate_near_the_top_edge_does_not_leave_the_screen() {
+    let ctx = egui::Context::default();
+    let mut plates = Plates {
+        still: true,
+        ..Plates::default()
+    };
+    let high = |n: u128, distance: f32| Tag {
+        anchor: Pos2::new(400.0, 70.0),
+        ..tag(n, distance, content())
+    };
+    let tags = [high(1, 12.0), high(2, 6.0)];
+    frame(&ctx, &mut plates, &tags, 1.0);
+    let rects = frame(&ctx, &mut plates, &tags, 1.016).0;
+    for (_, rect) in &rects {
+        assert!(rect.min.y >= 0.0, "{rects:?}");
+    }
 }
