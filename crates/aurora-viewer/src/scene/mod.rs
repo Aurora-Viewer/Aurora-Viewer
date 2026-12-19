@@ -7037,7 +7037,6 @@ impl Scene {
             }
         }
         t_stage = self.parts.lap(Part::ListsAvatars, t_stage);
-        let hidden_loading = if self.hide_loading { Some(&self.loading.indices) } else { None };
         let reflections = self.reflections;
         let refl_dist = dd.min(128.0);
 
