@@ -1258,6 +1258,8 @@ function Invoke-Update {
         Show-Note "$commit $($G.mid) $what"
     } elseif ($installed) {
         Show-Row '' 'Installed' 'unknown version' 'warn'
+    } elseif (Test-Path -LiteralPath $oldDir) {
+        Show-Row '' 'Installed' 'an install was cut short: an update puts the viewer back first' 'warn'
     } else {
         Show-Row '' 'Installed' 'nothing yet' 'dim'
     }
