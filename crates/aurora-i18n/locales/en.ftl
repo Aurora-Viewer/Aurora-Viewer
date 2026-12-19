@@ -7801,6 +7801,7 @@ follow-distance = Target distance
 follow-teleport-if-stuck = Teleport if stuck
 follow-teleport-if-stuck-tip = When blocked, teleport beside the target and resume following. When off, stop following instead.
 follow-teleport-if-stuck-blocked = Direct teleport is disabled in this region.
+follow-teleport-if-stuck-stopped = Follow stopped: direct teleport is disabled in this region.
 follow-recovering = Resuming after teleport…
 ui-context-go-to-avatar = Go to
 ui-context-stop-following = Stop following

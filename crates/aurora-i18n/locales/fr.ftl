@@ -7812,6 +7812,7 @@ follow-distance = Distance de suivi
 follow-teleport-if-stuck = Se téléporter en cas de blocage
 follow-teleport-if-stuck-tip = En cas de blocage, se téléporter près de la cible et reprendre le suivi. Sinon, arrêter le suivi.
 follow-teleport-if-stuck-blocked = La téléportation directe est désactivée dans cette région.
+follow-teleport-if-stuck-stopped = Suivi arrêté : la téléportation directe est désactivée dans cette région.
 follow-recovering = Reprise après téléportation…
 ui-context-go-to-avatar = Rejoindre
 ui-context-stop-following = Arrêter de suivre

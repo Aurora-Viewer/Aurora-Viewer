@@ -89,6 +89,10 @@ impl App {
         let handle = if here { main } else { aurora_net::origin_to_handle(slot.0, slot.1) };
         if !self.world.allows_direct_teleport(handle) {
             log::info!("follow recovery: direct teleport is off at the destination and we cannot manage its estate");
+            self.world.system_notice(
+                aurora_i18n::tr!("follow-teleport-if-stuck-stopped"),
+                crate::world::notice_topics::Topic::Warning,
+            );
             return false;
         }
         if !self.request_user_teleport(

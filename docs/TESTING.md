@@ -1381,7 +1381,8 @@ when unfocused") is ignored during a screenshot.
   must stop without teleporting. With `AURORA_DEMO_NO_DIRECT_TELEPORT=1` the
   region forbids direct teleport: `stuck-teleport` then shows the switch held
   (greyed, its reason on hover) and stops the follow instead of teleporting,
-  unless `AURORA_DEMO_REGION=manage:people:manager` makes us an estate
+  with a nearby-chat notice saying why, unless
+  `AURORA_DEMO_REGION=manage:people:manager` makes us an estate
   manager of it. A failed teleport cancels recovery; a successful
   arrival that is still blocked cannot request another teleport until the
   follower has actually travelled at least 1 m. Recovery waits at most 30 s
