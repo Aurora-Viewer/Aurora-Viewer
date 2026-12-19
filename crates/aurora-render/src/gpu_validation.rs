@@ -63,6 +63,13 @@ impl Validation {
         (!self.features.is_empty()).then(|| vk::ValidationFeaturesEXT::default().enabled_validation_features(&self.features))
     }
 
+    /// The layer's extension to enable beside the others when
+    /// [`features`](Self::features) are chained: Vulkan wants it listed
+    /// (VUID-VkInstanceCreateInfo-pNext-10243). wgpu-hal's own list never has it.
+    pub(crate) fn extension(&self) -> Option<&'static CStr> {
+        (!self.features.is_empty()).then_some(ext::validation_features::NAME)
+    }
+
     /// The messenger to chain on the create info of an instance made with
     /// `extensions`, so that the layer's messages while the instance is made
     /// and destroyed reach the log too (wgpu-hal chains one). `None` without
@@ -310,6 +317,22 @@ mod tests {
             [F::SYNCHRONIZATION_VALIDATION, F::GPU_ASSISTED, F::GPU_ASSISTED_RESERVE_BINDING_SLOT]
         );
         assert!(features(false, true).is_empty());
+    }
+
+    /// The features are chained with their extension enabled, or neither is.
+    #[test]
+    fn features_come_with_their_extension() {
+        for (offered, gpu) in [(true, false), (true, true), (false, false), (false, true)] {
+            let validation = Validation {
+                features: features(offered, gpu),
+                muted: Box::new(Muted {
+                    label_range: false,
+                    obs: false,
+                }),
+            };
+            assert_eq!(validation.features().is_some(), offered);
+            assert_eq!(validation.extension(), offered.then_some(c"VK_EXT_validation_features"));
+        }
     }
 
     /// Errors always; warnings, information and verbose messages as far as

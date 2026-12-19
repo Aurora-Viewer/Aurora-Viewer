@@ -134,8 +134,10 @@ impl Graphics {
         } else {
             crate::gpu_validation::Validation::wanted(&vk_entry, flags)
         };
+        let offered = validation.is_some();
         let create_instance = |names: &[&std::ffi::CStr], validation: Option<&crate::gpu_validation::Validation>| -> Result<_> {
-            let pointers: Vec<_> = names.iter().map(|s| s.as_ptr()).collect();
+            let layer_extension = validation.and_then(crate::gpu_validation::Validation::extension);
+            let pointers: Vec<_> = names.iter().copied().chain(layer_extension).map(|s| s.as_ptr()).collect();
             let layers = validation.map_or_else(Vec::new, crate::gpu_validation::Validation::layers);
             let mut features = validation.and_then(crate::gpu_validation::Validation::features);
             let mut messenger = validation.and_then(|validation| validation.messenger_info(names));
@@ -194,10 +196,19 @@ impl Graphics {
         };
         // SAFETY: The runtime returned a valid instance from this loader.
         let raw_instance = unsafe { ash::Instance::load(vk_entry.static_fn(), vk::Instance::from_raw(raw as _)) };
-        let physical = vk::PhysicalDevice::from_raw(unsafe {
-            // SAFETY: Querying the runtime-selected device for the live instance.
-            xr.vulkan_graphics_device(system, raw_instance.handle().as_raw() as _)? as _
-        });
+        // SAFETY: Querying the runtime-selected device for the live instance.
+        let physical = match unsafe { xr.vulkan_graphics_device(system, raw_instance.handle().as_raw() as _) } {
+            Ok(physical) => vk::PhysicalDevice::from_raw(physical as _),
+            Err(e) => {
+                // the messenger chained on a checked instance reads `validation`,
+                // which goes with this function: so does that instance
+                if validation.is_some() {
+                    // SAFETY: nothing was made from the instance, and nothing uses it after
+                    unsafe { raw_instance.destroy_instance(None) };
+                }
+                return Err(e.into());
+            }
+        };
         let checked = validation.is_some();
         // SAFETY: the instance was made from `vk_entry` with this
         // validation and wgpu's desired extensions (which have
@@ -225,10 +236,12 @@ impl Graphics {
         let (unchecked, instead) = if through_streamline {
             (
                 "the VR runtime's Vulkan instance, made through Streamline for DLSS,",
-                "start with AURORA_DLSS=0 or without VR",
+                "start with AURORA_DLSS=0",
             )
-        } else {
+        } else if offered {
             ("the VR runtime's Vulkan instance", "start without VR")
+        } else {
+            ("the VR runtime's Vulkan instance", "install the Khronos validation layer")
         };
         if !checked && let Some(text) = crate::main_thread::validation_unreached(flags, unchecked, instead) {
             log::warn!("{text}");
