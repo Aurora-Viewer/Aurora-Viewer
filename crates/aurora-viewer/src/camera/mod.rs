@@ -1774,6 +1774,13 @@ impl Camera {
         scripted || self.sit_camera.is_some() || self.mode == CameraMode::Follow
     }
 
+    /// Saved photographic framing replaces previous object and flycam zoom.
+    pub(crate) fn reset_photo_framing_lens(&mut self) {
+        self.fov_zoom = 0.0;
+        self.current_fov_zoom = 0.0;
+        self.flycam_lens = None;
+    }
+
     /// Whether a joystick flycam currently owns the photo mode's view.
     pub fn photo_camera_flycam(&self) -> bool {
         self.flycam.is_some()
@@ -4843,6 +4850,41 @@ mod tests {
         assert!(!cam.frame_poser_joint(joint, PoserFraming::Joint, &mut w.agent, &s));
         assert!(cam.mouselook());
         assert_eq!((cam.focus_target, cam.focus_offset_target), before);
+    }
+
+    #[test]
+    fn restored_photo_framing_discards_previous_lens_corrections() {
+        let s = CameraSettings {
+            smoothing: 0.0,
+            ..Default::default()
+        };
+        for free in [false, true] {
+            let mut w = world_at(Vec3::new(128.0, 128.0, 25.0));
+            let mut cam = Camera::default();
+            settle(&mut cam, &mut w, &s);
+            let eye = Vec3::new(140.0, 135.0, 35.0);
+            let at = Vec3::new(128.0, 128.0, 26.0);
+
+            if free {
+                cam.start_free(&mut w.agent, &s);
+            }
+            cam.fov_zoom = 0.7;
+            cam.current_fov_zoom = 0.7;
+            cam.flycam_lens = Some((s.fov, s.fov * 0.5));
+
+            match cam.free_mut() {
+                Some(camera) => *camera = FreeCamera::from_view(eye, at),
+                None => cam.set_view(eye, at, &mut w.agent, &s),
+            }
+            cam.reset_photo_framing_lens();
+            settle(&mut cam, &mut w, &s);
+
+            assert_eq!(cam.fov_zoom, 0.0);
+            assert_eq!(cam.current_fov_zoom, 0.0);
+            assert!(cam.flycam_lens.is_none());
+            assert_eq!(cam.base_fov(&s), s.fov);
+            assert!(cam.position.distance(eye) < 0.01);
+        }
     }
 
     /// #5098: Escape after a photo left the free camera on the last shot.

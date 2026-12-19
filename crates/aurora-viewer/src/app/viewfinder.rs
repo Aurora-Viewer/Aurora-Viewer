@@ -121,6 +121,7 @@ impl App {
             None if shown => {}
             None => self.camera.set_view(eye, at, &mut self.world.agent, &self.settings.camera),
         }
+        self.camera.reset_photo_framing_lens();
         log::info!(
             "viewfinder: view back at {eye:.1?}{}",
             if self.camera.free().is_some() { " (free camera)" } else { "" }
