@@ -2562,7 +2562,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 54;
+const SETTINGS_VERSION: u32 = 55;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -4401,7 +4401,7 @@ impl Settings {
             // the compositor reports first (`keybinds::LayoutWatch`)
             self.defaults_follow_reported_layout = true;
         }
-        if self.settings_version < 54 {
+        if self.settings_version < 55 {
             // the world map's globe is on by default since the sectors came
             // (a human choice, 2026-12-18): every earlier file wrote the
             // former "off", which almost nobody chose, so it turns on once,
@@ -5248,7 +5248,7 @@ pub struct MapSettings {
     pub world_keep_place_on_teleport: bool,
     /// The world map as a globe at every zoom (its Globe switch; not in
     /// Firestorm), on by default since the sectors came (a human choice,
-    /// 2026-12-18; earlier files turn it on once, settings version 54). Off,
+    /// 2026-12-18; earlier files turn it on once, settings version 55). Off,
     /// the flat map, whose widest view goes on to the globe.
     pub world_globe: bool,
     /// The sectors of Second Life's main grid on the world map: named areas
@@ -7214,14 +7214,14 @@ mod tests {
         assert!(chosen.pay_contactless);
     }
 
-    /// The world map's globe is on by default since version 54: an earlier
+    /// The world map's globe is on by default since version 55: an earlier
     /// file, which wrote the former "off", turns it on once; one saved since
     /// keeps its choice.
     #[test]
     fn the_world_map_globe_turns_on_once() {
         let read = |file: serde_json::Value| serde_json::from_value::<Settings>(file).expect("read settings").sanitized();
         assert!(Settings::default().sanitized().maps.world_globe);
-        for version in [0, 52, 53] {
+        for version in [0, 53, 54] {
             let former = read(serde_json::json!({ "settings_version": version, "maps": { "world_globe": false } }));
             assert!(former.maps.world_globe, "version {version}");
         }

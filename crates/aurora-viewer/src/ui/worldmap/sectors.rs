@@ -464,8 +464,7 @@ fn view_box(proj: &Projection, rect: Rect) -> Option<[f64; 4]> {
 }
 
 /// The borders of the regions in view (`visible`, by their corner), very
-/// faint: each region's west and south sides, and its east and north ones
-/// where no region of `sims` goes on.
+/// faint.
 pub fn paint_region_borders(painter: &egui::Painter, proj: &Projection, visible: &[(u32, u32)], sims: &Sims, scale: f32) {
     let alpha = ramp(scale, REGION_BORDERS) * REGION_BORDER_ALPHA;
     if alpha <= 0.004 {
@@ -473,6 +472,37 @@ pub fn paint_region_borders(painter: &egui::Painter, proj: &Projection, visible:
     }
     let color = Color32::from_white_alpha((alpha * 255.0) as u8);
     let mut mesh = Mesh::default();
+    for (a, b) in region_border_lines(visible, sims) {
+        line(&mut mesh, proj, a, b, scale, color);
+    }
+    if !mesh.is_empty() {
+        painter.add(mesh);
+    }
+}
+
+/// The lines of the regions' borders, in regions: each region's west and
+/// south sides whole, and the stretches of its east and north sides where
+/// no region lies beyond (that region draws them as its own west or south
+/// side). Cell by cell, so that a large OpenSim region beside a smaller
+/// one keeps the stretch of its side the smaller one does not reach.
+fn region_border_lines(visible: &[(u32, u32)], sims: &Sims) -> Vec<((f64, f64), (f64, f64))> {
+    let mut lines = Vec::new();
+    // the runs of cells along a side with nothing beyond, as lines
+    let mut open_runs = |cells: u32, beyond: &dyn Fn(u32) -> bool, at: &dyn Fn(u32) -> (f64, f64)| {
+        let mut start = None;
+        for k in 0..=cells {
+            let open = k < cells && !beyond(k);
+            match (open, start) {
+                (true, None) => start = Some(k),
+                (false, Some(s)) => {
+                    lines.push((at(s), at(k)));
+                    start = None;
+                }
+                _ => {}
+            }
+        }
+    };
+    let mut sides = Vec::new();
     for &(x, y) in visible {
         let Some(s) = sims.get(&(x, y)) else {
             continue;
@@ -480,18 +510,15 @@ pub fn paint_region_borders(painter: &egui::Painter, proj: &Projection, visible:
         let (w, h) = ((s.size_x / 256).max(1), (s.size_y / 256).max(1));
         let (x0, y0) = (f64::from(x), f64::from(y));
         let (x1, y1) = (x0 + f64::from(w), y0 + f64::from(h));
-        line(&mut mesh, proj, (x0, y0), (x0, y1), scale, color);
-        line(&mut mesh, proj, (x0, y0), (x1, y0), scale, color);
-        if !sims.contains_key(&(x.saturating_add(w), y)) {
-            line(&mut mesh, proj, (x1, y0), (x1, y1), scale, color);
-        }
-        if !sims.contains_key(&(x, y.saturating_add(h))) {
-            line(&mut mesh, proj, (x0, y1), (x1, y1), scale, color);
-        }
+        sides.push(((x0, y0), (x0, y1)));
+        sides.push(((x0, y0), (x1, y0)));
+        let east = x.saturating_add(w);
+        open_runs(h, &|k| sims.at(east, y.saturating_add(k)).is_some(), &|k| (x1, y0 + f64::from(k)));
+        let north = y.saturating_add(h);
+        open_runs(w, &|k| sims.at(x.saturating_add(k), north).is_some(), &|k| (x0 + f64::from(k), y1));
     }
-    if !mesh.is_empty() {
-        painter.add(mesh);
-    }
+    lines.extend(sides);
+    lines
 }
 
 /// The sectors' borders, and their names when `names` (not under RLVa
@@ -732,5 +759,38 @@ mod tests {
             count += 1;
         }
         assert_eq!((count, seen.len()), (417, 394));
+    }
+
+    /// The regions' borders: each side drawn once, and a large OpenSim
+    /// region beside smaller ones keeps the stretches of its east and north
+    /// sides that they do not reach.
+    #[test]
+    fn region_borders_keep_the_stretches_no_neighbour_draws() {
+        let sim = |cells: u32| crate::world::worldmap::SimInfo {
+            name: String::new(),
+            access: 13,
+            flags: 0,
+            image: uuid::Uuid::nil(),
+            size_x: cells * 256,
+            size_y: cells * 256,
+        };
+        let mut sims = Sims::default();
+        sims.insert((10, 10), sim(4));
+        sims.insert((14, 10), sim(1));
+        sims.insert((10, 14), sim(1));
+        let lines = region_border_lines(&[(10, 10), (14, 10), (10, 14)], &sims);
+        // the small regions' west and south sides take the first cell of
+        // the large one's east and north sides; the other three cells stay
+        assert!(lines.contains(&((14.0, 10.0), (14.0, 11.0))), "{lines:?}");
+        assert!(lines.contains(&((14.0, 11.0), (14.0, 14.0))), "{lines:?}");
+        assert!(lines.contains(&((10.0, 14.0), (11.0, 14.0))), "{lines:?}");
+        assert!(lines.contains(&((11.0, 14.0), (14.0, 14.0))), "{lines:?}");
+        assert!(!lines.contains(&((14.0, 10.0), (14.0, 14.0))), "{lines:?}");
+        // a small region with nothing beyond draws its east and north sides
+        assert!(lines.contains(&((15.0, 10.0), (15.0, 11.0))), "{lines:?}");
+        assert!(lines.contains(&((14.0, 11.0), (15.0, 11.0))), "{lines:?}");
+        // 3 regions: 2 sides each, the large one's 2 open runs, the small
+        // ones' 2 sides each
+        assert_eq!(lines.len(), 3 * 2 + 2 + 2 * 2, "{lines:?}");
     }
 }

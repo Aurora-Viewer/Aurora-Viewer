@@ -1839,11 +1839,15 @@ impl WorldMapUi {
     /// Bottom, beside the zoom buttons: the scale, a bar and the round
     /// length it stands for (human request, 2026-12-19; Aurora's own, the
     /// reference viewers' world maps show none, the mini-map's style). On
-    /// the globe it holds at the middle of the view, where a region is as
-    /// many pixels as on the flat map. Left out where it would run into the
-    /// place card.
+    /// the globe it holds across the middle of the view, measured on the
+    /// globe as it is turned. Left out where it would run into the place
+    /// card.
     fn scale_bar(&mut self, ui: &mut egui::Ui, p: &Palette, map: Rect, nav: Rect, card: Option<Rect>, fade: f32) {
-        let ppm = self.zoom.exp2();
+        let flat = self.zoom.exp2();
+        let ppm = match &self.globe {
+            Some(g) => g.view(map, self.zoom).points_per_metre_across(map.center()).unwrap_or(flat),
+            None => flat,
+        };
         let Some(metres) = scale_bar_metres(ppm, SCALE_BAR_MAX) else {
             return;
         };
@@ -1860,12 +1864,15 @@ impl WorldMapUi {
         if right - width < map.left() + EDGE || card.is_some_and(|c| c.right() + GAP > right - width) {
             return;
         }
+        // anchored by its left edge at the width of this frame: a right
+        // anchor aligns with the size of the frame before, which shifts the
+        // panel for a frame when the bar's length changes
         let mut panel = self.ov.open(
             ui,
             p,
             "scale",
-            pos2(right, map.bottom() - EDGE),
-            Align2::RIGHT_BOTTOM,
+            pos2(right - width, map.bottom() - EDGE),
+            Align2::LEFT_BOTTOM,
             Some(width),
             fade,
         );

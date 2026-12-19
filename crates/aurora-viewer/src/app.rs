@@ -20657,8 +20657,9 @@ impl App {
     }
 
     /// The session's grid is Second Life's main grid (Agni): Second Life's,
-    /// and neither the beta grid nor a typed Aditi address. The demo counts
-    /// as Agni, as for `second_life`, so that its map shows the sectors.
+    /// and neither the beta grid nor a typed Aditi address. The demo follows
+    /// the grid chosen, as for `second_life`: on Agni (the default) its map
+    /// shows the sectors, and `--grid aditi` shows their pill greyed.
     fn agni(&self) -> bool {
         self.second_life()
             && self.settings.grid != crate::settings::GridChoice::SecondLifeBeta

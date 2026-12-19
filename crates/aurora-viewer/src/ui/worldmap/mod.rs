@@ -114,6 +114,10 @@ pub struct WorldMapUi {
     /// A drag let go fast, still going: points a second, slowing down
     /// (FLING_TAU); it slides the flat map or turns the globe.
     fling: Vec2,
+    /// The map's body was drawn this frame: a fling stops when it was not
+    /// (the map minimized or hidden with the interface), so that it does not
+    /// carry on when the map shows again.
+    body_drawn: bool,
     /// The global position the pan is relative to (the camera's) last
     /// frame, while the map is open (`keep_place`).
     anchor: Option<(f64, f64)>,
@@ -188,6 +192,7 @@ impl Default for WorldMapUi {
             target_pan: Vec2::ZERO,
             pan_tau: PAN_TAU,
             fling: Vec2::ZERO,
+            body_drawn: false,
             anchor: None,
             teleports_seen: 0,
             settling: 0,
@@ -516,14 +521,17 @@ impl WorldMapUi {
                 "ui-worldmap-click-place-marker-double-click-teleport-wheel-zoom-drag"
             ));
             floater.min_size = vec2(330.0, 300.0);
+            self.body_drawn = false;
             floater.show(ctx, p, open, |ui| {
                 self.full_frame(ui, p, world, tiles, cam, opts, pictures, &mut actions);
             });
+            self.stop_fling_unless_drawn();
             return actions;
         }
         let default_pos = pos2((screen.width() - 700.0).max(0.0) * 0.5, 60.0);
         let mut floater = Floater::new("worldmap", aurora_i18n::tr!("common-world-map"), default_pos, vec2(700.0, 600.0));
         floater.min_size = side_panel_min_size(ctx);
+        self.body_drawn = false;
         floater
             .help(aurora_i18n::tr!(
                 "ui-worldmap-click-place-marker-double-click-teleport-wheel-zoom-drag"
@@ -563,7 +571,17 @@ impl WorldMapUi {
                     });
                 });
             });
+        self.stop_fling_unless_drawn();
         actions
+    }
+
+    /// A fling stops on a frame the map's body was not drawn (the map
+    /// minimized, or hidden with the interface): `map` slows it down only
+    /// while it draws, and it would carry on when the map shows again.
+    fn stop_fling_unless_drawn(&mut self) {
+        if !self.body_drawn {
+            self.fling = Vec2::ZERO;
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -582,6 +600,7 @@ impl WorldMapUi {
         let aurora = full_frame.is_some();
         let pins = full_frame.unwrap_or(&[]);
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
+        self.body_drawn = true;
         let painter = ui.painter_at(rect);
         let dt = ui.input(|i| i.stable_dt).min(0.1);
         // "Reduce animations" (`theme::apply_motion`): no fade in time, no fling
@@ -3346,5 +3365,22 @@ mod fluid_tests {
         assert!((run - expected).abs() < 0.05 * expected, "{run} points");
         assert!(frames as f32 * dt < 2.0, "{frames} frames");
         assert_eq!(fling_after(vec2(FLING_STOP * 0.9, 0.0), dt), Vec2::ZERO);
+    }
+
+    /// A fling stops on a frame the map's body is not drawn (the map
+    /// minimized during it), instead of carrying on when the map shows
+    /// again; it goes on while the body draws.
+    #[test]
+    fn a_fling_stops_when_the_map_is_not_drawn() {
+        let mut map = WorldMapUi {
+            fling: vec2(800.0, 0.0),
+            body_drawn: true,
+            ..Default::default()
+        };
+        map.stop_fling_unless_drawn();
+        assert_eq!(map.fling, vec2(800.0, 0.0));
+        map.body_drawn = false;
+        map.stop_fling_unless_drawn();
+        assert_eq!(map.fling, Vec2::ZERO);
     }
 }
