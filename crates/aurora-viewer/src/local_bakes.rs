@@ -44,7 +44,7 @@ use crate::wearable_editor::bake;
 use crate::world::World;
 use aurora_assets::wearable::Wearable;
 use aurora_net::NetCommand;
-use aurora_net::local_bakes::{AVATAR_FACES, Appearance, BAKES, Destination, Dispatch, UNIVERSAL, cache_id};
+use aurora_net::local_bakes::{AVATAR_FACES, Appearance, BAKES, Destination, Dispatch, Round, UNIVERSAL, cache_id};
 use aurora_render::Renderer;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -127,7 +127,7 @@ pub struct LocalBakes {
     current: Option<Destination>,
     /// Main region and teleport count when this round was last active.
     /// A Hypergrid teleport can land on the same region handle.
-    destination: Option<(Arc<Destination>, u64)>,
+    destination: Option<(Round, u64)>,
     /// The network thread confirms dispatch to the intended circuit.
     dispatched: Option<crossbeam_channel::Receiver<Dispatch>>,
     /// Faces already available for this outfit here (cached, uploaded or invisible).
@@ -378,7 +378,7 @@ impl LocalBakes {
             // Only the last arrival is classified. A local teleport can
             // hide a Hypergrid arrival while we wait for capabilities.
             let arrivals = world.teleports_finished.wrapping_sub(*teleports);
-            **previous != current || arrivals > 1 || (arrivals == 1 && !world.arrived_by_local_teleport)
+            previous.destination() != current || arrivals > 1 || (arrivals == 1 && !world.arrived_by_local_teleport)
         }) {
             self.restart();
             // Ask the destination what it can serve, except on a forced rebake.
@@ -387,7 +387,7 @@ impl LocalBakes {
         }
         let (_, teleports) = self
             .destination
-            .get_or_insert_with(|| (Arc::new(current), world.teleports_finished));
+            .get_or_insert_with(|| (Round::new(current), world.teleports_finished));
         *teleports = world.teleports_finished;
         if let Some(receipt) = &self.dispatched {
             match receipt.try_recv() {
@@ -483,7 +483,7 @@ impl LocalBakes {
                 self.serial = self.serial.wrapping_add(1);
                 self.query = Some((self.serial, now));
                 commands.push(NetCommand::QueryCachedBakes {
-                    destination: Arc::downgrade(destination),
+                    permit: destination.permit(),
                     serial: self.serial,
                     keys,
                 });
@@ -581,7 +581,7 @@ impl LocalBakes {
                     let request = Uuid::new_v4();
                     self.uploads.insert(request, te);
                     commands.push(NetCommand::UploadBake {
-                        destination: Arc::downgrade(destination),
+                        permit: destination.permit(),
                         request,
                         j2c,
                     });
@@ -616,7 +616,7 @@ impl LocalBakes {
         {
             let (dispatched, receipt) = crossbeam_channel::bounded(1);
             commands.push(NetCommand::SetAppearance {
-                destination: Arc::downgrade(destination),
+                permit: destination.permit(),
                 appearance: Box::new(self.appearance(params.clone(), *height)),
                 dispatched,
             });
@@ -1222,6 +1222,33 @@ mod tests {
     }
 
     #[test]
+    fn a_replacement_seed_waits_for_its_capabilities_then_queries_once() {
+        use aurora_net::NetEvent;
+        let now = Instant::now();
+        let (mut world, mut scene, mut bakes, _) = local_outfit(now);
+        let handle = world.main_region.unwrap();
+        let caps = world.regions[&handle].caps.clone();
+        let replacement = Destination::new(handle);
+        let event = NetEvent::BakeDestination {
+            destination: replacement,
+            caps: Arc::default(),
+        };
+        let Some(NetEvent::BakeDestination { destination, .. }) = world.apply(event) else {
+            panic!("the viewer needs the replacement destination");
+        };
+        bakes.set_destination(destination, now);
+        assert!(!world.bakes_locally());
+        assert!(bakes.update(&world, &mut scene).is_empty());
+        assert!(!bakes.queried && bakes.query.is_none());
+        world.apply(NetEvent::Capabilities { handle, caps });
+        assert!(world.bakes_locally());
+        let ready = now + SETTLE + QUERY_WAIT;
+        let commands = bakes.update_at(&world, &mut scene, ready);
+        assert!(matches!(commands.as_slice(), [NetCommand::QueryCachedBakes { permit, .. }] if permit.destination() == Some(replacement)));
+        assert!(bakes.update_at(&world, &mut scene, ready).is_empty());
+    }
+
+    #[test]
     fn a_handoff_before_dispatch_invalidates_the_queued_command_and_its_receipt() {
         let _inline = crate::scene::jobs::execute_inline_on_this_thread();
         let now = Instant::now();
@@ -1229,19 +1256,14 @@ mod tests {
         bakes.baked.insert(11, Uuid::from_u128(123));
         assert!(bakes.update_at(&world, &mut scene, now).is_empty());
         let commands = bakes.update_at(&world, &mut scene, now);
-        let [
-            NetCommand::SetAppearance {
-                destination, dispatched, ..
-            },
-        ] = commands.as_slice()
-        else {
+        let [NetCommand::SetAppearance { permit, dispatched, .. }] = commands.as_slice() else {
             panic!("expected an appearance");
         };
         let previous = bakes.current.unwrap();
         bakes.set_destination(previous, now);
-        assert!(destination.upgrade().is_some(), "a repeated seed keeps the round");
+        assert!(permit.destination().is_some(), "a repeated seed keeps the round");
         bakes.set_destination(Destination::new(previous.handle), now);
-        assert!(destination.upgrade().is_none());
+        assert!(permit.destination().is_none());
         assert!(dispatched.send(Dispatch::Sent).is_err());
         let next = bakes.update_at(&world, &mut scene, now);
         assert!(matches!(next.as_slice(), [NetCommand::QueryCachedBakes { .. }]));

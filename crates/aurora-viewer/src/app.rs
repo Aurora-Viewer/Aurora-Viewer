@@ -4916,7 +4916,7 @@ impl App {
             self.inventory_result(request, result);
             return;
         }
-        if let NetEvent::BakeDestination(destination) = &ev {
+        if let NetEvent::BakeDestination { destination, .. } = &ev {
             self.local_bakes.set_destination(*destination, Instant::now());
             return;
         }

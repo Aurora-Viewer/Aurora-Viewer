@@ -106,7 +106,7 @@ impl OfferReceipt {
 /// Cache queries and appearances are revocable until the first socket
 /// write succeeds. Only an appearance needs to report that write.
 struct BakeReceipt {
-    destination: std::sync::Weak<Destination>,
+    permit: std::sync::Arc<crate::local_bakes::Permit>,
     dispatched: Option<crossbeam_channel::Sender<Dispatch>>,
 }
 
@@ -131,7 +131,21 @@ enum Receipt {
 }
 
 impl Receipt {
-    fn transmitted(receipt: &mut Option<Self>) {
+    /// False means the bake was cancelled before this attempt. A socket
+    /// error keeps the receipt for the next reliable send.
+    fn attempt(receipt: &mut Option<Self>, send: impl FnOnce() -> bool) -> bool {
+        let sent = if let Some(Self::Bake(bake)) = receipt {
+            let Some(sent) = bake.permit.write(send) else {
+                bake.finish(Dispatch::Stale);
+                return false;
+            };
+            sent
+        } else {
+            send()
+        };
+        if !sent {
+            return true;
+        }
         match receipt {
             Some(Self::Offer(offer)) => offer.transmitted(),
             Some(Self::Bake(bake)) => {
@@ -141,6 +155,7 @@ impl Receipt {
             }
             None => {}
         }
+        true
     }
 }
 
@@ -240,15 +255,15 @@ impl Circuit {
         }
     }
 
-    fn raw_send(&self, sock: &impl DatagramOut, stats: &NetStats) -> bool {
-        match sock.try_send_to(&self.buf, self.addr) {
+    fn raw_send(sock: &impl DatagramOut, stats: &NetStats, buf: &[u8], addr: SocketAddr) -> bool {
+        match sock.try_send_to(buf, addr) {
             Ok(n) => {
                 stats.packets_out.fetch_add(1, Ordering::Relaxed);
                 stats.bytes_out.fetch_add(n as u64, Ordering::Relaxed);
                 true
             }
             Err(e) => {
-                log::trace!("udp send to {} failed: {e}", self.addr);
+                log::trace!("udp send to {addr} failed: {e}");
                 stats.send_errors.fetch_add(1, Ordering::Relaxed);
                 false
             }
@@ -284,10 +299,10 @@ impl Circuit {
         sock: &impl DatagramOut,
         stats: &NetStats,
         msg: &M,
-        destination: std::sync::Weak<Destination>,
+        permit: std::sync::Arc<crate::local_bakes::Permit>,
         dispatched: Option<crossbeam_channel::Sender<Dispatch>>,
     ) -> u32 {
-        let bake = BakeReceipt { destination, dispatched };
+        let bake = BakeReceipt { permit, dispatched };
         self.send_with(sock, stats, msg, Some(Resend::DEFAULT), Some(Receipt::Bake(bake)))
     }
 
@@ -308,12 +323,12 @@ impl Circuit {
         self.next_seq = self.next_seq.wrapping_add(1);
         let mut buf = std::mem::take(&mut self.buf);
         let n = build_raw(&payload, zerocoded, seq, reliable.is_some(), false, &self.pending_acks, &mut buf);
-        self.pending_acks.drain(..n);
-        crate::probe::message_out(&payload, buf.len());
         self.buf = buf;
-        if self.raw_send(sock, stats) {
-            Receipt::transmitted(&mut receipt);
+        if !Receipt::attempt(&mut receipt, || Self::raw_send(sock, stats, &self.buf, self.addr)) {
+            return seq;
         }
+        self.pending_acks.drain(..n);
+        crate::probe::message_out(&payload, self.buf.len());
         if let Some(policy) = reliable {
             let now = Instant::now();
             // `sendReliable`: the expiry is fixed now, from the ping known now.
@@ -434,7 +449,12 @@ impl Circuit {
             }
         }
         for seq in to_drop {
-            self.unacked.remove(&seq);
+            if let Some(mut packet) = self.unacked.remove(&seq)
+                && let Some(Receipt::Bake(bake)) = &mut packet.receipt
+                && bake.permit.destination().is_none_or(|owner| !can_dispatch(owner))
+            {
+                bake.finish(Dispatch::Stale);
+            }
             self.dropped.push(seq);
             stats.dropped_reliable.fetch_add(1, Ordering::Relaxed);
         }
@@ -445,7 +465,7 @@ impl Circuit {
             // A first write on a retry still belongs to the original
             // outfit and main circuit. After it, normal reliability applies.
             if let Some(Receipt::Bake(bake)) = &mut u.receipt
-                && bake.destination.upgrade().is_none_or(|owner| !can_dispatch(*owner))
+                && bake.permit.destination().is_none_or(|owner| !can_dispatch(owner))
             {
                 bake.finish(Dispatch::Stale);
                 self.unacked.remove(&seq);
@@ -457,15 +477,12 @@ impl Circuit {
             u.wait = u.policy.timeout.unwrap_or(ping_timeout);
             let mut buf = std::mem::take(&mut self.buf);
             build_raw(&u.payload, u.zerocoded, seq, true, true, &[], &mut buf);
-            crate::probe::message_out(&u.payload, buf.len());
             self.buf = buf;
-            let has_receipt = u.receipt.is_some();
-            if self.raw_send(sock, stats)
-                && has_receipt
-                && let Some(packet) = self.unacked.get_mut(&seq)
-            {
-                Receipt::transmitted(&mut packet.receipt);
+            if !Receipt::attempt(&mut u.receipt, || Self::raw_send(sock, stats, &self.buf, self.addr)) {
+                self.unacked.remove(&seq);
+                continue;
             }
+            crate::probe::message_out(&u.payload, self.buf.len());
             stats.resent.fetch_add(1, Ordering::Relaxed);
         }
         if !self.pending_acks.is_empty() && now.duration_since(self.last_ack_flush) >= ACK_FLUSH_INTERVAL {
@@ -518,7 +535,7 @@ impl Circuit {
             build_raw(&w.buf, false, seq, false, false, &[], &mut buf);
             crate::probe::message_out(&w.buf, buf.len());
             self.buf = buf;
-            sent &= self.raw_send(sock, stats);
+            sent &= Self::raw_send(sock, stats, &self.buf, self.addr);
         }
         sent
     }
@@ -608,6 +625,7 @@ pub(crate) fn rewind(c: &mut Circuit, age: Duration) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::local_bakes::Round;
     use tokio::net::UdpSocket;
 
     const RELIABLE: u8 = PacketFlags::RELIABLE;
@@ -629,14 +647,10 @@ mod tests {
         }
     }
 
-    fn blocked_appearance(
-        c: &mut Circuit,
-        stats: &NetStats,
-        owner: &std::sync::Arc<Destination>,
-    ) -> (u32, crossbeam_channel::Receiver<Dispatch>) {
+    fn blocked_appearance(c: &mut Circuit, stats: &NetStats, owner: &Round) -> (u32, crossbeam_channel::Receiver<Dispatch>) {
         let (send, receipt) = crossbeam_channel::bounded(1);
         let message = aurora_msg::msgs::AgentSetAppearance::default();
-        let seq = c.send_bake(&Writable(false), stats, &message, std::sync::Arc::downgrade(owner), Some(send));
+        let seq = c.send_bake(&Writable(false), stats, &message, owner.permit(), Some(send));
         assert_eq!(receipt.try_recv(), Err(crossbeam_channel::TryRecvError::Empty));
         (seq, receipt)
     }
@@ -645,10 +659,10 @@ mod tests {
     fn an_appearance_reports_only_the_first_successful_write_even_on_a_resend() {
         let mut c = circuit();
         let stats = NetStats::default();
-        let owner = std::sync::Arc::new(Destination::new(1));
+        let owner = Round::new(Destination::new(1));
         let (seq, receipt) = blocked_appearance(&mut c, &stats, &owner);
         rewind(&mut c, Duration::from_secs(6));
-        c.tick_with_bakes(&Writable(true), &stats, |destination| destination == *owner);
+        c.tick_with_bakes(&Writable(true), &stats, |destination| destination == owner.destination());
         assert_eq!(receipt.try_recv(), Ok(Dispatch::Sent));
         assert!(c.is_unacked(seq));
         // The viewer releases the round on success. Reliability continues.
@@ -661,9 +675,53 @@ mod tests {
     }
 
     #[test]
+    fn a_cancelled_bake_cannot_start_after_admission_or_after_the_retry_check() {
+        let mut c = circuit();
+        let stats = NetStats::default();
+        let owner = Round::new(Destination::new(1));
+        let permit = owner.permit();
+        drop(owner);
+        let (send, receipt) = crossbeam_channel::bounded(1);
+        let message = aurora_msg::msgs::AgentSetAppearance::default();
+        let seq = c.send_bake(&Writable(true), &stats, &message, permit, Some(send));
+        assert_eq!(receipt.try_recv(), Ok(Dispatch::Stale));
+        assert!(!c.is_unacked(seq));
+
+        let owner = Round::new(Destination::new(1));
+        let (seq, receipt) = blocked_appearance(&mut c, &stats, &owner);
+        let round = std::cell::Cell::new(Some(owner));
+        rewind(&mut c, Duration::from_secs(6));
+        c.tick_with_bakes(&Writable(true), &stats, |_| {
+            drop(round.take());
+            true
+        });
+        assert_eq!(receipt.try_recv(), Ok(Dispatch::Stale));
+        assert!(!c.is_unacked(seq));
+        assert_eq!(stats.packets_out.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn a_handoff_after_the_last_failed_bake_write_expires_as_stale() {
+        let mut c = circuit();
+        let stats = NetStats::default();
+        let owner = Round::new(Destination::new(1));
+        let (seq, receipt) = blocked_appearance(&mut c, &stats, &owner);
+        for _ in 0..MAX_RESENDS {
+            rewind(&mut c, Duration::from_secs(6));
+            c.tick_with_bakes(&Writable(false), &stats, |_| true);
+        }
+        assert_eq!(receipt.try_recv(), Err(crossbeam_channel::TryRecvError::Empty));
+        rewind(&mut c, Duration::from_secs(6));
+        c.tick_with_bakes(&Writable(true), &stats, |_| false);
+        assert_eq!(receipt.try_recv(), Ok(Dispatch::Stale));
+        assert_eq!(c.take_dropped(), [seq]);
+        assert_eq!(stats.packets_out.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
     fn an_unwritten_appearance_fails_on_expiry_circuit_removal_or_an_ack() {
         let stats = NetStats::default();
-        let owner = std::sync::Arc::new(Destination::new(1));
+        let owner = Round::new(Destination::new(1));
         let mut c = circuit();
         let (seq, expiry) = blocked_appearance(&mut c, &stats, &owner);
         for _ in 0..=MAX_RESENDS {
@@ -685,7 +743,7 @@ mod tests {
     fn an_unwritten_appearance_cannot_start_after_a_handoff_or_outfit_change() {
         let mut c = circuit();
         let stats = NetStats::default();
-        let owner = std::sync::Arc::new(Destination::new(1));
+        let owner = Round::new(Destination::new(1));
         let replacement = Destination::new(1);
         let (_, handoff) = blocked_appearance(&mut c, &stats, &owner);
         rewind(&mut c, Duration::from_secs(6));

@@ -338,6 +338,13 @@ impl Sim {
             is_main && self.bake_destination == destination && crate::local_bakes::supported(&self.caps)
         });
     }
+
+    fn bake_event(&self) -> NetEvent {
+        NetEvent::BakeDestination {
+            destination: self.bake_destination,
+            caps: self.caps.clone(),
+        }
+    }
 }
 
 impl Drop for Sim {
@@ -1165,22 +1172,21 @@ impl Session<'_> {
         if sim.bake_destination.handle != sim.handle || sim.seed.as_ref().is_some_and(|old| old != &seed) {
             sim.bake_destination = crate::local_bakes::Destination::new(sim.handle);
         }
-        if self.main == Some(addr) {
-            emit(self.sh, NetEvent::BakeDestination(sim.bake_destination));
-        }
-        if sim.seed.as_deref() == Some(seed.as_str()) {
-            self.ask_seed(addr);
-            return;
-        }
-        sim.seed = Some(seed);
-        sim.caps_requested = false;
-        sim.caps = Arc::default();
-        if let Some(old) = sim.caps_again_task.take() {
-            old.abort();
+        let changed = sim.seed.as_ref() != Some(&seed);
+        if changed {
+            sim.seed = Some(seed);
+            sim.caps_requested = false;
+            sim.caps = Arc::default();
+            if let Some(old) = sim.caps_again_task.take() {
+                old.abort();
+            }
         }
         if self.main == Some(addr) {
-            self.inventory_folder_scope = Arc::default();
-            self.sync_inventory_reader(false);
+            emit(self.sh, sim.bake_event());
+            if changed {
+                self.inventory_folder_scope = Arc::default();
+                self.sync_inventory_reader(false);
+            }
         }
         self.ask_seed(addr);
     }
@@ -1330,6 +1336,13 @@ impl Session<'_> {
         sim.caps_again_task = Some(tokio::spawn(resolve_seed_task(http, tx, addr, seed, self.second_life)));
     }
 
+    // The viewer keys regions by handle. A previous simulator retained
+    // as a neighbour must not replace or remove the current region's map.
+    fn shadows_main(&self, addr: SocketAddr, handle: RegionHandle) -> bool {
+        self.main
+            .is_some_and(|main| main != addr && self.sims.get(&main).is_some_and(|sim| sim.handle == handle))
+    }
+
     fn on_caps(&mut self, addr: SocketAddr, seed: &str, r: Result<HashMap<String, String>, String>) {
         // the region has another seed since: the answer of a stale request
         // (mHttpResponderID in LLViewerRegionImpl::requestBaseCapabilitiesCoro)
@@ -1381,7 +1394,9 @@ impl Session<'_> {
                         }
                         self.sync_inventory_reader(true);
                     }
-                    emit(self.sh, NetEvent::Capabilities { handle, caps });
+                    if !self.shadows_main(addr, handle) {
+                        emit(self.sh, NetEvent::Capabilities { handle, caps });
+                    }
                     if let Some(handle) = terrain_handle {
                         self.request_terrain_transforms(handle);
                     }
@@ -1450,7 +1465,9 @@ impl Session<'_> {
         if self.main == Some(addr) {
             self.sync_inventory_reader(true);
         }
-        emit(self.sh, NetEvent::Capabilities { handle, caps });
+        if !self.shadows_main(addr, handle) {
+            emit(self.sh, NetEvent::Capabilities { handle, caps });
+        }
         // LLAvatarRenderInfoAccountant::scanNewRegion (setCapabilitiesReceived)
         self.render_info.new_region(handle, Instant::now());
         if let Some(handle) = terrain_handle {
@@ -1858,9 +1875,11 @@ impl Session<'_> {
                     sim.ucc_sent_at.elapsed().as_secs_f32()
                 )
             });
-            emit(self.sh, NetEvent::RegionRemoved { handle: sim.handle });
-            if crate::worn_trace::enabled() {
-                self.sh.stats.worn.lock().region_gone(sim.handle);
+            if !self.shadows_main(addr, sim.handle) {
+                emit(self.sh, NetEvent::RegionRemoved { handle: sim.handle });
+                if crate::worn_trace::enabled() {
+                    self.sh.stats.worn.lock().region_gone(sim.handle);
+                }
             }
         }
         if self.main == Some(addr) {
@@ -3675,9 +3694,9 @@ impl Session<'_> {
                     let _ = events.send(NetEvent::OutfitUpdated { request, result });
                 });
             }
-            NetCommand::UploadBake { destination, request, j2c } => {
+            NetCommand::UploadBake { permit, request, j2c } => {
                 let Some(cap) = self
-                    .bake_region(&destination)
+                    .bake_region(&permit)
                     .and_then(|addr| self.sims.get(&addr)?.caps.get("UploadBakedTexture").cloned())
                 else {
                     emit(
@@ -3692,7 +3711,7 @@ impl Session<'_> {
                 let http = self.sh.caps_http.clone();
                 let events = self.sh.events.clone();
                 tokio::spawn(async move {
-                    let result = crate::local_bakes::upload(&http, &cap, j2c).await;
+                    let result = crate::local_bakes::upload(&http, &cap, j2c, &permit).await;
                     if let Err(e) = &result {
                         log::warn!("local bake: {e}");
                     }
@@ -3700,29 +3719,29 @@ impl Session<'_> {
                 });
             }
             NetCommand::SetAppearance {
-                destination,
+                permit,
                 appearance,
                 dispatched,
             } => {
                 let agent = self.agent_id();
                 let session = self.session_id();
-                let Some(sim) = self.bake_region(&destination).and_then(|addr| self.sims.get_mut(&addr)) else {
+                let Some(sim) = self.bake_region(&permit).and_then(|addr| self.sims.get_mut(&addr)) else {
                     let _ = dispatched.try_send(crate::local_bakes::Dispatch::Stale);
                     return;
                 };
                 // pre-incremented: the first is 1 (LLAgent::sendAgentSetAppearance)
                 self.appearance_serial = self.appearance_serial.wrapping_add(1);
                 let m = crate::local_bakes::agent_set_appearance(agent, session, self.appearance_serial, &appearance);
-                sim.circuit.send_bake(&self.sock, &self.sh.stats, &m, destination, Some(dispatched));
+                sim.circuit.send_bake(&self.sock, &self.sh.stats, &m, permit, Some(dispatched));
             }
-            NetCommand::QueryCachedBakes { destination, serial, keys } => {
+            NetCommand::QueryCachedBakes { permit, serial, keys } => {
                 let agent = self.agent_id();
                 let session = self.session_id();
-                let Some(sim) = self.bake_region(&destination).and_then(|addr| self.sims.get_mut(&addr)) else {
+                let Some(sim) = self.bake_region(&permit).and_then(|addr| self.sims.get_mut(&addr)) else {
                     return;
                 };
                 let m = crate::local_bakes::agent_cached_texture(agent, session, serial, &keys);
-                sim.circuit.send_bake(&self.sock, &self.sh.stats, &m, destination, None);
+                sim.circuit.send_bake(&self.sock, &self.sh.stats, &m, permit, None);
             }
             NetCommand::RequestServerAppearance { cof_version } => self.request_server_appearance(cof_version),
             NetCommand::IncrementCofVersion => self.increment_cof_version(),
@@ -4326,11 +4345,11 @@ impl Session<'_> {
     }
 
     /// Only the current simulator may receive this round's bakes. The
-    /// viewer drops its strong reference when it cancels the round.
-    fn bake_region(&self, destination: &std::sync::Weak<crate::local_bakes::Destination>) -> Option<SocketAddr> {
+    /// viewer revokes the permit when it cancels the round.
+    fn bake_region(&self, permit: &crate::local_bakes::Permit) -> Option<SocketAddr> {
         let addr = self.main?;
         let sim = self.sims.get(&addr)?;
-        (*destination.upgrade()? == sim.bake_destination && crate::local_bakes::supported(&sim.caps)).then_some(addr)
+        (permit.destination()? == sim.bake_destination && crate::local_bakes::supported(&sim.caps)).then_some(addr)
     }
 
     /// The capability of the agent's region (cloned for a request task).
@@ -5916,7 +5935,7 @@ impl Session<'_> {
                 if sim.handle != m.data.region_handle {
                     sim.handle = m.data.region_handle;
                     sim.bake_destination = crate::local_bakes::Destination::new(sim.handle);
-                    emit(self.sh, NetEvent::BakeDestination(sim.bake_destination));
+                    emit(self.sh, sim.bake_event());
                 }
                 sim.arrived_at.get_or_insert_with(Instant::now);
             }
@@ -8026,7 +8045,7 @@ mod event_queue_tests {
         let destination = session.sims[&here].bake_destination;
         assert_eq!(destination.handle, 33);
         let mut updates = received.try_iter().filter_map(|(_, event)| match event {
-            NetEvent::BakeDestination(d) => Some(d),
+            NetEvent::BakeDestination { destination: d, .. } => Some(d),
             _ => None,
         });
         assert_eq!(updates.next(), Some(destination));
@@ -8048,9 +8067,9 @@ mod event_queue_tests {
         ]));
     }
 
-    fn bake_query(round: &Arc<crate::local_bakes::Destination>, serial: i32) -> NetCommand {
+    fn bake_query(round: &crate::local_bakes::Round, serial: i32) -> NetCommand {
         NetCommand::QueryCachedBakes {
-            destination: Arc::downgrade(round),
+            permit: round.permit(),
             serial,
             keys: vec![(Uuid::from_u128(42), 11)],
         }
@@ -8060,6 +8079,43 @@ mod event_queue_tests {
         let sim = session.sims.get_mut(&addr).unwrap();
         crate::circuit::rewind(&mut sim.circuit, Duration::from_secs(6));
         sim.tick_circuit(&session.sock, &session.sh.stats, session.main == Some(addr));
+    }
+
+    #[tokio::test]
+    async fn a_bake_destination_publishes_only_its_own_seed_capabilities() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let (here, old) = ("127.0.0.1:9001".parse().unwrap(), "127.0.0.1:9002".parse().unwrap());
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock, here, old);
+        let seed = "http://127.0.0.1:9/seed".to_owned();
+        let sim = session.sims.get_mut(&here).unwrap();
+        sim.pending_cam = true;
+        sim.seed = Some(seed.clone());
+        enable_local_bakes(sim);
+        let previous = sim.bake_destination;
+        session.set_seed(here, seed.clone());
+        assert!(received.try_iter().any(|(_, ev)| matches!(ev,
+            NetEvent::BakeDestination { destination, caps } if destination == previous && crate::local_bakes::supported(&caps))));
+        session.set_seed(here, "http://127.0.0.1:9/replacement".to_owned());
+        assert!(received.try_iter().any(|(_, ev)| matches!(ev,
+            NetEvent::BakeDestination { destination, caps } if destination != previous && caps.is_empty())));
+
+        // The previous simulator still answers its seed on the same handle.
+        let mut neighbour = Sim::new(old, previous.handle);
+        neighbour.seed = Some(seed.clone());
+        session.sims.insert(old, neighbour);
+        let mut caps = HashMap::from([("UpdateAvatarAppearance".to_owned(), "https://cap.invalid/".to_owned())]);
+        session.on_caps(old, &seed, Ok(caps.clone()));
+        caps.insert("ViewerAsset".to_owned(), "https://cap.invalid/".to_owned());
+        session.on_caps(old, &seed, Ok(caps));
+        assert_eq!(session.sims[&old].caps.len(), 2);
+        session.remove_sim(old);
+        assert!(
+            !received
+                .try_iter()
+                .any(|(_, ev)| matches!(ev, NetEvent::Capabilities { .. } | NetEvent::RegionRemoved { .. }))
+        );
     }
 
     #[tokio::test]
@@ -8076,8 +8132,8 @@ mod event_queue_tests {
         // The IPv4 socket cannot write to an IPv6 peer. Queue two rounds
         // before restoring the socket, then cancel just the first one.
         sim.circuit.addr = "[::1]:9".parse().unwrap();
-        let old = Arc::new(sim.bake_destination);
-        let current = Arc::new(sim.bake_destination);
+        let old = crate::local_bakes::Round::new(sim.bake_destination);
+        let current = crate::local_bakes::Round::new(sim.bake_destination);
         session.on_command(bake_query(&old, 1));
         session.on_command(bake_query(&current, 2));
         assert_eq!(sh.stats.packets_out.load(Ordering::Relaxed), 0);
@@ -8112,7 +8168,7 @@ mod event_queue_tests {
         let sim = session.sims.get_mut(&here).unwrap();
         enable_local_bakes(sim);
         sim.circuit.addr = "[::1]:9".parse().unwrap();
-        let old = Arc::new(sim.bake_destination);
+        let old = crate::local_bakes::Round::new(sim.bake_destination);
         session.set_main(here, seed.clone());
         session.on_command(bake_query(&old, 1));
         assert_eq!(session.sims[&here].circuit.unacked_count(), 1, "duplicate seed");
@@ -8120,12 +8176,12 @@ mod event_queue_tests {
         session.set_main(there, seed.clone());
         session.set_main(here, seed);
         // The viewer still owns the old round until it drains the events.
-        let current = Arc::new(session.sims[&here].bake_destination);
-        assert_ne!(*old, *current);
+        let current = crate::local_bakes::Round::new(session.sims[&here].bake_destination);
+        assert_ne!(old.destination(), current.destination());
         assert!(
             received
                 .try_iter()
-                .any(|(_, ev)| matches!(ev, NetEvent::BakeDestination(d) if d == *current))
+                .any(|(_, ev)| matches!(ev, NetEvent::BakeDestination { destination: d, .. } if d == current.destination()))
         );
         retry_bake_queries(&mut session, here);
         assert_eq!(sh.stats.packets_out.load(Ordering::Relaxed), 0, "queued before handoff");
@@ -8153,12 +8209,12 @@ mod event_queue_tests {
         for sim in session.sims.values_mut() {
             enable_local_bakes(sim);
         }
-        let round = Arc::new(session.sims[&here].bake_destination);
-        let target = Arc::downgrade(&round);
+        let round = crate::local_bakes::Round::new(session.sims[&here].bake_destination);
+        let target = round.permit();
         let queue = |session: &mut Session<'_>| {
             let (dispatched, receipt) = crossbeam_channel::bounded(1);
             session.on_command(NetCommand::SetAppearance {
-                destination: target.clone(),
+                permit: target.clone(),
                 appearance: Box::new(Appearance {
                     size: Vec3::ONE,
                     cache: vec![],
@@ -8633,7 +8689,7 @@ mod event_queue_tests {
         assert!(
             received
                 .try_iter()
-                .any(|(_, ev)| matches!(ev, NetEvent::BakeDestination(d) if d == destination))
+                .any(|(_, ev)| matches!(ev, NetEvent::BakeDestination { destination: d, .. } if d == destination))
         );
         // asked again once CompleteAgentMovement has gone to the region
         assert!(session.sims[&neighbour_addr].caps_again_task.is_none());

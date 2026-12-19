@@ -1606,7 +1606,10 @@ pub enum NetEvent {
         coalesced: bool,
     },
     /// The main circuit, including changes that reuse a region handle.
-    BakeDestination(crate::local_bakes::Destination),
+    BakeDestination {
+        destination: crate::local_bakes::Destination,
+        caps: Arc<HashMap<String, String>>,
+    },
     /// Answer to `UploadBake`: the new texture.
     BakeUploaded {
         request: Uuid,
@@ -2747,21 +2750,21 @@ pub enum NetCommand {
     /// Upload one of our own bakes, on a grid that does not bake
     /// (`UploadBakedTexture`): answered by `BakeUploaded`.
     UploadBake {
-        destination: std::sync::Weak<crate::local_bakes::Destination>,
+        permit: Arc<crate::local_bakes::Permit>,
         request: Uuid,
         j2c: Vec<u8>,
     },
     /// Send our appearance with our own bakes (AgentSetAppearance). Report
     /// the first successful socket write or the reason it never went out.
     SetAppearance {
-        destination: std::sync::Weak<crate::local_bakes::Destination>,
+        permit: Arc<crate::local_bakes::Permit>,
         appearance: Box<crate::local_bakes::Appearance>,
         dispatched: crossbeam_channel::Sender<crate::local_bakes::Dispatch>,
     },
     /// Ask the region for the bakes it keeps, by (cache key, face):
     /// answered by `CachedBakes`.
     QueryCachedBakes {
-        destination: std::sync::Weak<crate::local_bakes::Destination>,
+        permit: Arc<crate::local_bakes::Permit>,
         serial: i32,
         keys: Vec<(Uuid, u8)>,
     },
