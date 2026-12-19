@@ -51,7 +51,7 @@ use aurora_render::{MipLevel, Renderer, StagedTexture, StagingPool, TexelFormat,
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -1503,6 +1503,7 @@ fn set_slot_alpha(alpha: &mut Vec<AlphaKind>, generation: &mut u64, changes: &mu
 
 pub struct TextureStreamer {
     entries: HashMap<Uuid, Entry>,
+    bake_watch: Option<Weak<BakeWatch>>,
     /// Uploads can outlive eviction. A newly acquired entry must not
     /// accept the previous occupant's data after a texture refresh.
     asset_epoch: u32,
@@ -1729,6 +1730,31 @@ pub struct TextureStreamer {
     meter: Arc<DecodeMeter>,
     load: LoadTotals,
     watch: LoadWatch,
+}
+
+/// One wake-up for a local bake that released its missing textures.
+/// A reply can bring bytes after the last user left. The bake must
+/// acquire the texture again for the streamer to decode them.
+pub(crate) struct BakeWatch {
+    ids: HashSet<Uuid>,
+    changed: AtomicBool,
+}
+
+impl BakeWatch {
+    pub(crate) fn changed(&self) -> bool {
+        self.changed.load(AtomicOrdering::Relaxed)
+    }
+
+    fn notify(watch: &mut Option<Weak<Self>>, id: &Uuid) {
+        let Some(weak) = watch else { return };
+        if let Some(active) = weak.upgrade() {
+            if !active.ids.contains(id) {
+                return;
+            }
+            active.changed.store(true, AtomicOrdering::Relaxed);
+        }
+        *watch = None;
+    }
 }
 
 /// Shared image sources for an isolated appearance preview, decoded on a worker.
@@ -2066,6 +2092,7 @@ impl TextureStreamer {
             // (room for a busy region, ~14,000 textures at BackBone: a
             // table of that size growing moves every entry in one frame)
             entries: HashMap::with_capacity(28_000),
+            bake_watch: None,
             asset_epoch: 0,
             todo: Vec::new(),
             counts: Counts::default(),
@@ -2227,6 +2254,21 @@ impl TextureStreamer {
     /// on the frame thread. A cache-only load must also invalidate hints.
     pub fn preview_source(&self, id: &Uuid) -> PreviewSource {
         self.preview_source_unnamed(id).with_files(&self.cache_dir, id)
+    }
+
+    pub(crate) fn bake_retry_at(&self, id: &Uuid) -> Option<Instant> {
+        self.entries.get(id)?.retry_at
+    }
+
+    /// Dropping the handle cancels the watch. A notification only means
+    /// to check again: the usual bake source guards still apply.
+    pub(crate) fn watch_bake_sources(&mut self, ids: HashSet<Uuid>) -> Arc<BakeWatch> {
+        let watch = Arc::new(BakeWatch {
+            ids,
+            changed: AtomicBool::new(false),
+        });
+        self.bake_watch = Some(Arc::downgrade(&watch));
+        watch
     }
 
     pub(crate) fn bake_source(&self, id: &Uuid) -> BakeSource {
@@ -3125,6 +3167,7 @@ impl TextureStreamer {
 
     pub fn set_local_pixels(&mut self, id: Uuid, image: Arc<aurora_render::preview::Image>) {
         self.local_images.insert(id, image);
+        BakeWatch::notify(&mut self.bake_watch, &id);
     }
     pub fn register_local_image(&mut self, id: Uuid, slot: u32, alpha: AlphaKind, has_alpha: bool) {
         set_slot_alpha(&mut self.alpha_by_slot, &mut self.generation, &mut self.alpha_changes, slot, alpha);
@@ -3775,6 +3818,7 @@ impl TextureStreamer {
         }
         let TextureStreamer {
             entries,
+            bake_watch,
             by_fetch_key,
             next_key,
             cache_dir,
@@ -3803,7 +3847,7 @@ impl TextureStreamer {
             // (without its thread, the cache is only read)
         }
         let (bc7, bc7_cache) = (*bc7, *bc7_cache);
-        cache_writes.retire_invalidations();
+        cache_writes.retire_invalidations_with(|id| BakeWatch::notify(bake_watch, id));
         // first disk reads of the new textures, queued in one go
         let mut cache_reads = Vec::new();
         // what waits for a decode slot (rank, texture, level)
@@ -4217,6 +4261,9 @@ impl TextureStreamer {
         };
         match outcome {
             Ok(()) => {
+                if !e.refresh {
+                    BakeWatch::notify(&mut self.bake_watch, &id);
+                }
                 if e.info.is_none() {
                     e.info = aurora_assets::j2k_info(&e.data);
                     e.want_for_its_size();
@@ -4330,6 +4377,9 @@ impl TextureStreamer {
                         e.source_changed();
                         e.data = Arc::new(d);
                         e.complete = complete;
+                        if !e.refresh {
+                            BakeWatch::notify(&mut self.bake_watch, &id);
+                        }
                         if e.last_error.take().is_some() {
                             e.failures = 0;
                             e.retry_at = None;
@@ -4562,6 +4612,11 @@ impl TextureStreamer {
         self.entries.insert(id, e);
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_bake_backoff(&mut self, id: Uuid, until: Instant) {
+        self.entries.get_mut(&id).unwrap().retry_at = Some(until);
+    }
+
     /// For the tests of its users: an interface image streamed with the
     /// UI's interest (as `want_ui_image` leaves it), its header known or not.
     #[cfg(test)]
@@ -4737,6 +4792,8 @@ impl TextureStreamer {
                 u.retire(&mut self.trash);
                 continue;
             }
+            // Both paths below make this level available to bake_source.
+            BakeWatch::notify(&mut self.bake_watch, &u.id);
             if !accepted {
                 // keep the current texels, and do not decode it again in a loop
                 if placed {
@@ -5954,9 +6011,20 @@ impl CacheWrites {
         Ok(active)
     }
 
+    #[cfg(test)]
     fn retire_invalidations(&mut self) {
+        self.retire_invalidations_with(|_| {});
+    }
+
+    fn retire_invalidations_with(&mut self, mut retired: impl FnMut(&Uuid)) {
         if !self.invalidating.is_empty() {
-            self.invalidating.retain(|_, pending| !pending.done.load(AtomicOrdering::Acquire));
+            self.invalidating.retain(|id, pending| {
+                let done = pending.done.load(AtomicOrdering::Acquire);
+                if done {
+                    retired(id);
+                }
+                !done
+            });
         }
     }
 
@@ -7654,6 +7722,34 @@ mod tests {
         let e = &s.entries[&Uuid::from_u128(2)];
         assert!(!e.fetching && !e.cancelled && e.failures == 0 && e.last_error.is_none());
         assert!(!s.by_fetch_key.contains_key(&12));
+    }
+
+    #[test]
+    fn a_released_bake_source_wakes_only_on_its_own_reply() {
+        let waiting = |key| {
+            let mut e = entry(None, 100.0);
+            e.fetching = true;
+            e.fetch_key = key;
+            e
+        };
+        let mut s = pressed(0, vec![(1, waiting(11)), (2, waiting(12))]);
+        s.by_fetch_key.extend([(11, id(1)), (12, id(2))]);
+        let watch = s.watch_bake_sources(HashSet::from([id(1)]));
+        s.release(&id(1));
+        let reply = |key| FetchResult {
+            key,
+            status: 200,
+            complete: true,
+            offset: 0,
+            data: Ok(vec![7; 600]),
+            cancelled: false,
+        };
+        s.on_fetch(reply(12));
+        assert!(!watch.changed());
+        s.on_fetch(reply(11));
+        assert!(watch.changed());
+        assert!(s.bake_watch.is_none());
+        assert_eq!(s.entries[&id(1)].refs, 0);
     }
 
     #[test]
