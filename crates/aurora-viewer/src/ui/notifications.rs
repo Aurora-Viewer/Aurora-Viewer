@@ -1254,7 +1254,9 @@ pub fn show(
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui
                                     .add_enabled(
-                                        list.clearable(),
+                                        // To do's button: on History it would
+                                        // clear a list out of sight
+                                        nui.center.tab == super::notification_center::Tab::ToDo && list.clearable(),
                                         egui::Button::new(
                                             RichText::new(aurora_i18n::tr!("ui-notifications-clear-all"))
                                                 .size(11.5)

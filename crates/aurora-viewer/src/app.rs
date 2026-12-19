@@ -16958,8 +16958,8 @@ impl App {
                     }
                 }
             }
-            // "Clear all" of the Firestorm-style list (#6326): every card
-            // leaves for the history, the offers unanswered
+            // "Clear all" of the Firestorm-style list (#6326): what the
+            // notification well holds leaves for the history
             if self.frame_count == crate::demo::notifs::ANSWER_AT && mode == "legacy-cleared" {
                 self.world.notifications.clear_all();
             }

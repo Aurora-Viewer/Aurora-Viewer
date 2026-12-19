@@ -10019,10 +10019,10 @@ Viewer's upload window.
   Firestorm's toasts (Preferences › Aurora › Notifications), for this
   session only; `legacy-history` opens its list on the History tab like
   `history`; `legacy-list` opens it on To do at 2700, and
-  `legacy-cleared` presses its "Clear all" at 2650 first (#6326): To do is
-  empty, the teleport and inventory offers are in History unanswered
-  ("Ignored", the inventory offer "Kept"), and a script menu
-  (`AURORA_DEMO_DIALOG=12` with it) stays. A script menu (`AURORA_DEMO_DIALOG=12`) stays rolled out
+  `legacy-cleared` presses its "Clear all" at 2650 first (#6326): the
+  information leaves for History, while the teleport and inventory offers
+  (answered from the conversation, as in Firestorm's well) and a script
+  menu (`AURORA_DEMO_DIALOG=12` with it) stay in To do. A script menu (`AURORA_DEMO_DIALOG=12`) stays rolled out
   until answered. Hover the cards to see them pause. The history is kept in
   memory in demo; on the grid it is saved per account.
 - **`AURORA_DEMO_OBJECT_IM=off|region|parcel|strict[,returns]`**: the filter of
