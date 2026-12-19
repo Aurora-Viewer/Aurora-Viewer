@@ -2010,6 +2010,7 @@ pub struct RenderSettings {
     /// Reflection probe cube slots, the default probe included
     /// (RenderReflectionProbeCount; 1..=probes::MAX_PROBES).
     pub probe_slots: u32,
+    pub probe_resolution: u32,
     /// GPU occlusion culling (UseOcclusion).
     pub occlusion: bool,
     /// The stochastic transparency (oit_stochastic.rs), the "Stochastic"
@@ -2099,6 +2100,7 @@ impl Default for RenderSettings {
             rain_surfaces: false,
             anisotropy: 8,
             probe_slots: 32,
+            probe_resolution: crate::probes::PROBE_RES,
             occlusion: true,
             oit: false,
         }

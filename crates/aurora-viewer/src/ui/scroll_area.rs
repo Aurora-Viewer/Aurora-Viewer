@@ -331,38 +331,6 @@ impl ScrollArea {
     }
 }
 
-/// The offset part of the builder, for helpers that take egui's
-/// `ScrollArea` or this one while some windows still use egui's.
-pub trait Offsets: Sized {
-    fn animated(self, animated: bool) -> Self;
-    fn vertical_scroll_offset(self, offset: f32) -> Self;
-    fn horizontal_scroll_offset(self, offset: f32) -> Self;
-}
-
-impl Offsets for ScrollArea {
-    fn animated(self, animated: bool) -> Self {
-        ScrollArea::animated(self, animated)
-    }
-    fn vertical_scroll_offset(self, offset: f32) -> Self {
-        ScrollArea::vertical_scroll_offset(self, offset)
-    }
-    fn horizontal_scroll_offset(self, offset: f32) -> Self {
-        ScrollArea::horizontal_scroll_offset(self, offset)
-    }
-}
-
-impl Offsets for egui::ScrollArea {
-    fn animated(self, animated: bool) -> Self {
-        egui::ScrollArea::animated(self, animated)
-    }
-    fn vertical_scroll_offset(self, offset: f32) -> Self {
-        egui::ScrollArea::vertical_scroll_offset(self, offset)
-    }
-    fn horizontal_scroll_offset(self, offset: f32) -> Self {
-        egui::ScrollArea::horizontal_scroll_offset(self, offset)
-    }
-}
-
 /// What a scroll area's pass carries from `prepare` to `finish`.
 struct Prepared {
     id: Id,

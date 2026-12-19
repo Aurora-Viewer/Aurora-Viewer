@@ -278,6 +278,15 @@ impl PerfData {
         (self.cpu_shown, self.gpu_shown)
     }
 
+    /// Clear retained GPU timings when the renderer instance is replaced.
+    pub fn reset_gpu(&mut self) {
+        self.gpu = None;
+        self.gpu_shown = None;
+        self.gpu_total = None;
+        self.gpu_total_shown = None;
+        self.gpu_by_pass = false;
+    }
+
     /// The frame's whole GPU time (ms): the elements' sum, or the frame's
     /// own timing where the GPU cannot time its elements.
     pub fn gpu_total(&self) -> Option<f32> {

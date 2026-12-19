@@ -151,13 +151,13 @@ pub(crate) fn open_with_present_queue(
         log::info!("frame gen: the graphics family has {count} queue(s), the presents share wgpu's");
         return None;
     }
-    let mut fault_feature = fault.feature();
+    let mut fault_feature = fault.features();
     // SAFETY: the callback only raises the first family's queue count to
     // two, which the family offers, and adds the driver's fault report
     // where it is offered (its feature outliving the call); it removes
     // nothing. A refusal is wgpu-hal's panic, taken as the error while the
-    // fault report is asked for (gpu_diagnostics::refusal_as_error).
-    let opened = crate::gpu_diagnostics::refusal_as_error(fault.enabled, || unsafe {
+    // fault report or the markers are asked for (gpu_diagnostics::refusal_as_error).
+    let opened = crate::gpu_diagnostics::refusal_as_error(fault.asks(), || unsafe {
         hal_adapter.open_with_callback(
             descriptor.required_features,
             &descriptor.required_limits,

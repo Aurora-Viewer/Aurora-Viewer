@@ -715,7 +715,7 @@ impl DayEditorUi {
                 if items.is_empty() {
                     ui.label(RichText::new(aurora_i18n::tr!("ui-day-editor-no-days")).size(12.0).color(p.muted));
                 }
-                egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                crate::ui::scroll_area::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                     for (id, name) in items {
                         if super::menu::item(ui, p, "sunset-2-filled", &name) {
                             out.push(DayAction::LoadTrack(id));
@@ -804,7 +804,7 @@ impl DayEditorUi {
                 if items.is_empty() {
                     ui.label(RichText::new(aurora_i18n::tr!("ui-env-editor-no-items")).size(12.0).color(p.muted));
                 }
-                egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                crate::ui::scroll_area::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                     for (id, name) in items {
                         let icon = if water { "droplet-filled" } else { "sun-filled" };
                         if super::menu::item(ui, p, icon, &name) {

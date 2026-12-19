@@ -1079,10 +1079,11 @@ pub struct Settings {
     /// A window whose title bar is dragged past the viewer's edge becomes a
     /// window of its own, outside the viewer's (`outside.rs`); off, it
     /// slides off the screen as in Firestorm, where a floater never leaves
-    /// the viewer. Aurora's own, on: what a drag past the edge always did
-    /// before the switch (human request of 2026-12-03, Firestorm's way is
-    /// the user's choice). The title bar's button sends a window outside
-    /// either way.
+    /// the viewer. Aurora's own; off by default since 2026-12-15 (human
+    /// request: Firestorm's way unless the user turns it on; it was on from
+    /// the switch of 2026-12-03 until then). Every earlier file turns it off
+    /// once (settings version 54), a choice made since stays. The title
+    /// bar's button sends a window outside either way.
     pub windows_tear_off: bool,
     /// Performance opens with the session (Preferences › General, off):
     /// the user's choice only, not the window's state at exit. Off, the
@@ -2567,7 +2568,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 53;
+const SETTINGS_VERSION: u32 = 54;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -3074,7 +3075,7 @@ impl Default for Settings {
             windows_stop_right: false,
             windows_stop_bottom: false,
             title_buttons: Default::default(),
-            windows_tear_off: true,
+            windows_tear_off: false,
             // First launch (no settings file): the radar (People on its
             // first tab, top left), the mini-map (top right) and
             // Conversations (bottom right) are open, as asked by the human;
@@ -4393,6 +4394,13 @@ impl Settings {
             // takes it once; another value chosen in the preferences
             // stays, and so does 4,000 picked again since
             self.bandwidth_kbps = aurora_net::throttle::DEFAULT_KBPS as u32;
+        }
+        if self.settings_version < 54 {
+            // dragging a window past the viewer's edge no longer sends it
+            // outside by default (#6606): every earlier file wrote the
+            // former "on", which cannot be told from a choice, so it goes
+            // off once, and a choice made since stays
+            self.windows_tear_off = false;
         }
         if !self.audio.enabled[VOICE_CHANNEL] {
             // this box used to switch a mixer channel of its own, leaving
@@ -7253,14 +7261,16 @@ mod tests {
         assert_eq!((lost.ui_scale, lost.bar_scale), (1.0, 1.0));
     }
 
-    /// The window drag keeps what Aurora did before its switches: a file
-    /// keeps its edge stops, and a drag past the edge still sends a window
-    /// outside, in a file written before the switch too.
+    /// The window drag options: a file keeps its edge stops, and a drag past
+    /// the edge sends a window outside only once the user turns it on (off
+    /// by default, as Firestorm keeps a floater inside). Every file written
+    /// before version 54 held the former default "on", so it goes off once;
+    /// turned on since, it stays.
     #[test]
-    fn window_drag_options_keep_the_former_behaviour() {
+    fn window_drag_options_defaults_and_saved_choices() {
         let read = |file: serde_json::Value| serde_json::from_value::<Settings>(file).expect("read settings").sanitized();
         let stops = |s: &Settings| (s.windows_stop_left, s.windows_stop_right, s.windows_stop_bottom);
-        assert!(Settings::default().windows_tear_off);
+        assert!(!Settings::default().windows_tear_off);
         let all = serde_json::json!({
             "settings_version": 49,
             "windows_stop_left": true,
@@ -7269,11 +7279,30 @@ mod tests {
         });
         let kept = read(all);
         assert_eq!(stops(&kept), (true, true, true));
-        assert!(kept.windows_tear_off);
+        assert!(!kept.windows_tear_off);
         let one = serde_json::json!({ "settings_version": 49, "windows_stop_right": true });
-        assert_eq!(stops(&read(one)), (false, true, false));
+        let one = read(one);
+        assert_eq!(stops(&one), (false, true, false));
+        // a file without the field (never rewritten since the switch came)
+        // takes the new default
+        assert!(!one.windows_tear_off);
         let off = serde_json::json!({ "settings_version": 49, "windows_tear_off": false });
         assert!(!read(off).windows_tear_off);
+        for version in [49, 53] {
+            let former = serde_json::json!({ "settings_version": version, "windows_tear_off": true });
+            let former = read(former);
+            assert!(!former.windows_tear_off, "version {version}: the former default goes off once");
+            assert_eq!(former.settings_version, SETTINGS_VERSION);
+        }
+        let chosen = serde_json::json!({ "settings_version": SETTINGS_VERSION, "windows_tear_off": true });
+        assert!(read(chosen).windows_tear_off, "a choice made since stays");
+        let chosen = Settings {
+            windows_tear_off: true,
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&chosen).expect("save settings");
+        let reloaded = serde_json::from_str::<Settings>(&json).expect("reload settings").sanitized();
+        assert!(reloaded.windows_tear_off, "a choice made since stays after a save and reload");
     }
 
     /// "Hide the chat bar when not in use" became the "Chat bar" choice

@@ -1497,10 +1497,17 @@ struct Material {
     // the face's normal without its normal map, which offsets the shadow
     // lookup (shadow_normal)
     geo_n: vec3<f32>,
-    // the material's roughness without what the specular anti-aliasing
-    // adds to it: the G-buffer's (`shade_material`)
+    // the roughness the reflections choose their rays by, the G-buffer's
+    // (`shade_material`): the material's, without what the specular
+    // anti-aliasing adds to it for the face's own turn, with what the grain
+    // of its normal map adds (`eval_material_base`)
     own_roughness: f32,
 };
+
+// The size of a texture's finest level here, in texels.
+fn tex_size(idx: u32) -> vec2<f32> {
+    return vec2<f32>(textureDimensions(tex_pages[texture_page_index(tex_loc.values[idx])]));
+}
 
 // The roughness a material's reflection of its surroundings is shaded with:
 // the one the lights' highlights take, widened by the specular
@@ -2375,7 +2382,56 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
     // geometric specular anti-aliasing (specular_aa_roughness): the normal's
     // variance read here, where the derivatives are still allowed
     let n_var = normal_variance(m.n) + toksvig_variance(select(length(nrm_s.xyz * 2.0 - 1.0), 1.0, rec.tex.y == 1u));
+    // The traced reflections' roughness. A normal map whose texels are no
+    // larger than a pixel (a glitter finish, a pebbled leather, a fine
+    // weave, seen from a few metres) gives each pixel a normal of its own:
+    // one mirror ray a pixel then shows a lamp in the few pixels whose ray
+    // meets it and the dark room in their neighbours, bright dots that
+    // change with every move of the eye (a polished frame in a dark room
+    // with light strips, under any anti-aliasing). Such a relief is a
+    // roughness the pixel cannot resolve: the variance of the map's normals
+    // within the pixel widens the roughness the reflections read, as it
+    // widens the highlights', and the pixel takes the glossy rays, which
+    // show it the room blurred (no further: `GRAIN_ROUGH_MAX`). Neither the
+    // face's own turn (a polished rim keeps its mirror ray, #5745) nor a
+    // relief drawn over several pixels (`GRAIN_TEXELS_FROM`: the far slope
+    // of a bump mirrors a whole image, AURORA_DEMO_GLOSSY_BUMPS) does.
+    // Whatever the specular anti-aliasing's setting: this chooses the
+    // reflection a pixel can show, not the width of a highlight.
+    //
+    // The variance is read from the map itself: the shortening of its
+    // normals (`toksvig_variance`) a level above the one whose texels are a
+    // pixel wide (`GRAIN_LOD`), at the point the pixel's centre shows
+    // without the anti-aliasing's jitter (`frame_jitter`). A still view then
+    // gives a pixel the same roughness at every frame. Measured between the
+    // frame's samples (the turn of the mapped normal from a pixel to the
+    // next), it followed the jitter: a pebble's flat top a pixel or two wide
+    // read as a mirror on the one frame in nine whose samples all fell on
+    // it, and as rough on the others, a flash at the jitter's pace that no
+    // history of the mirror rays could hold (the pixel had none on the
+    // other frames). The face's own turn has no part in it: the map knows
+    // nothing of the face. A grain tilted under some 10° shortens its
+    // normals less than an 8-bit map's rounding does (`toksvig_variance`'s
+    // floor): it keeps its mirror rays, and their memory steadies it
+    // (rt_reflect.wgsl `mirror_kept`).
+    //
+    // (a face without a normal map, a legacy material, and every pixel
+    // while the reflections are not traced: nothing read, the roughness
+    // kept to the bit. The slots and the mode are the draw's and the
+    // frame's: the four fragments that share their derivatives take the
+    // same branch.)
     m.own_roughness = m.roughness;
+    if (rec.tex.y != 1u && (rec.flags.x & FLAG_LEGACY_MAT) == 0u && traced_mode(TRACED_REFLECTIONS) && (frame_light_mode_w() & GRAIN_OWN_OFF) == 0u) {
+        let map_size = tex_size(rec.tex.y);
+        let across = dpdx(in.uv_n);
+        let down = dpdy(in.uv_n);
+        let texels = max(length(across * map_size), length(down * map_size));
+        let share = smoothstep(GRAIN_TEXELS_FROM, GRAIN_TEXELS_ALL, texels);
+        let still = in.uv_n + across * frame_jitter().x + down * frame_jitter().y;
+        let wide = sample_tex_level(rec.tex.y, still, log2(max(texels, GRAIN_TEXELS_FROM)) + GRAIN_LOD).xyz * 2.0 - 1.0;
+        let grain = toksvig_variance(length(wide)) * share;
+        m.own_roughness = max(m.roughness, min(specular_aa_roughness(m.roughness, grain), GRAIN_ROUGH_MAX));
+    }
     if (!wboit_fast && (frame_light_mode_z() & SPECULAR_AA) != 0u) {
         if ((rec.flags.x & FLAG_LEGACY_MAT) != 0u) {
             if (m.legacy_spec.a > 0.0) {
@@ -4009,7 +4065,7 @@ fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
         glare = m.color.a < 0.004 && legacy_may_glare(rec, m, in.world_pos, in.clip.xy);
     }
     let is_mirror_mat = rec.legacy.w > 0.0 || (rec.flags.x & FLAG_PBR) != 0u;
-    let alpha_floor = select(0.004, select(0.025, 0.045, in.view_depth > 4.0), WBOIT_MACOS && !is_mirror_mat);
+    let alpha_floor = select(0.004, 0.025, WBOIT_MACOS && !is_mirror_mat);
     var a8 = u32(clamp(a, 0.0, 1.0) * 255.0 + 0.5);
     let shows = (a >= alpha_floor && a8 != 0u) || glare;
     // its glow (LLDrawPoolAlpha's emissives): what is in front of it dims
@@ -4069,7 +4125,7 @@ fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
                     b_col = b_col + m.emissive;
                 }
                 b_col = apply_fog(b_col, in.world_pos);
-                light = b_col * lit;
+                light = rain_veiled(b_col, in.world_pos) * lit;
                 a8 = u32(lit * 255.0 + 0.5);
             } else if (((rec.flags.x & FLAG_PBR) != 0u || rec.legacy.w > 0.0 || m.legacy_spec.a > 0.0 || glare) && in.view_depth < 12.0) {
                 let c = shade_material(in, m).color;
@@ -4106,9 +4162,11 @@ fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
         light = blend_finite(light);
         let cover = clamp(f32(a8) / 255.0, 0.0, 1.0);
         let d_norm = max(in.view_depth, 0.0) / 12.0;
-        let z_w = select(0.0, cover / (1.0 + d_norm * d_norm * d_norm), cover > 0.0);
+        let glow_val = select(0.0, glow, glow8 != 0u);
+        let eff_cover = max(cover, clamp(glow_val, 0.0, 1.0));
+        let z_w = select(0.0, eff_cover / (1.0 + d_norm * d_norm * d_norm), eff_cover > 0.0);
         out.haze = vec4<f32>(min(light * z_w, vec3<f32>(HDR_MAX)), cover * z_w);
-        out.range = vec4<f32>(select(0.0, glow, glow8 != 0u), 0.0, 0.0, cover);
+        out.range = vec4<f32>(glow_val * z_w, z_w, 0.0, cover);
         return out;
     }
     let pixel = blend_pixel(in.clip);
@@ -4132,7 +4190,7 @@ fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
             in_blend_shade = true;
             let c = shade_material(in, m).color;
             let lit = clamp(c.a * rez, 0.0, 1.0);
-            light = c.rgb * lit;
+            light = rain_veiled(c.rgb, in.world_pos) * lit;
             a8 = u32(lit * 255.0 + 0.5);
         }
     }
@@ -4552,11 +4610,582 @@ fn blend_walk(pixel: u32, head: vec4<u32>, mixed: vec4<f32>, range: vec4<f32>, l
     return out;
 }
 
-// With only the pixel's own slots there are no page addresses to keep.
-// Pack the slot in the sort key itself. Later slots at the same place
-// still come first, even if some slots are hidden by the cut. In the
-// absence of haze, every intervening slab transmits exactly one.
-fn blend_short(pixel: u32, head: vec4<u32>, count: u32, lit: bool) -> BlendPixel {
+// Sort a pixel's own six slots, nearest first, with zeroes for empty
+// slots. Five parallel stages of compare-exchanges (indices start at 0).
+// No variable-indexed scratch arrays on the common path.
+fn blend_sort_six(a: vec4<u32>, b: vec2<u32>) -> array<vec3<u32>, 2> {
+    let other = vec3<u32>(b.y, a.w, b.x);
+    let hi = max(a.xyz, other); // 0,1,2
+    let lo = min(a.xyz, other); // 5,3,4
+    let x = vec3<u32>(hi.xy, lo.y);
+    let y = vec3<u32>(hi.z, lo.z, lo.x);
+    let upper = max(x, y); // 0,1,3
+    let lower = min(x, y); // 2,4,5
+    let even = vec3<u32>(upper.x, lower.xy);
+    let odd = vec3<u32>(upper.yz, lower.z);
+    let e = max(even, odd); // 0,2,4
+    let o = min(even, odd); // 1,3,5
+    let left = max(o.xy, e.yz); // 1,3
+    let right = min(o.xy, e.yz); // 2,4
+    return array<vec3<u32>, 2>(
+        vec3<u32>(e.x, left.x, max(right.x, left.y)),
+        vec3<u32>(min(right.x, left.y), right.y, o.z));
+}
+
+// `sample_tex` with the derivatives of `uv` given: the texture is read
+// after the fragments under the cut left, and a fragment that left gives
+// its neighbours no derivative.
+fn blend_sample(idx: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
+    let loc = tex_loc.values[idx];
+    let bias = exp2(frame_tex_lod_x());
+    return textureSampleGrad(tex_pages[texture_page_index(loc)], tex_sampler, uv, loc & 0xffffu, dx * bias, dy * bias);
+}
+
+// The glow of a blended fragment (`glow_amount`, which leaves where this
+// gives 0).
+fn blend_glow(in: VsOut, dx: vec2<f32>, dy: vec2<f32>) -> f32 {
+    let rec = records[in.record];
+    if ((rec.flags.x & FLAG_PORTAL_EFFECT) != 0u) {
+        let portal_aa = max(length(abs(dx) + abs(dy)) * 2.0 * PORTAL_SURFACE_SCALE, 0.001);
+        return max(portal_surface(rec, in.uv, portal_aa).glow, 0.0);
+    }
+    var a = 0.0;
+    if (rec.emissive.w > 0.0) {
+        if ((rec.flags.x & FLAG_PBR) != 0u) {
+            let e = rec.emissive.rgb * srgb_to_linear(sample_tex(rec.tex.w, in.uv_e).rgb);
+            a = max(e.r, max(e.g, e.b)) * rec.emissive.w;
+        } else {
+            a = blend_sample(rec.tex.x, in.uv, dx, dy).a * rec.emissive.w;
+        }
+    }
+    return max(max(a, rez_glow(rec, in)), 0.0);
+}
+
+// What the pass of the blended faces draws, of the fragments that take no
+// slot, the haze of each pixel: their light, summed, each for what it
+// stops (rgb), and their glow, summed (a); and what they stop, summed (a),
+// under the nearest and the farthest of them, the greatest of their places
+// and of the reverse of their places (r, g).
+struct BlendOnce {
+    @location(0) haze: vec4<f32>,
+    @location(1) range: vec4<f32>,
+};
+
+// The one pass of the blended faces. The depth test comes first (`force`):
+// only what the opaque scene leaves visible is lit and filed.
+@fragment
+@early_depth_test(force)
+fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
+    // (a fragment that leaves says so and returns: `discard` alone lets the
+    // rest of the shader run, for nothing)
+    var out: BlendOnce;
+    out.haze = vec4<f32>(0.0);
+    out.range = vec4<f32>(0.0);
+    let dx = dpdx(in.uv);
+    let dy = dpdy(in.uv);
+    rez_fw = fwidth(in.world_pos);
+    let rec = records[in.record];
+    // (the batch mixes material sidedness)
+    if (!front && (rec.flags.x & FLAG_DOUBLE_SIDED) == 0u) {
+        discard;
+        return out;
+    }
+    // its material and its alpha, as fs_blend: an empty texel, which most
+    // are, leaves here unless it may glare or glow
+    let portal = (rec.flags.x & FLAG_PORTAL_EFFECT) != 0u;
+    var m: Material;
+    var a: f32;
+    var glare = false;
+    let rez = rez_alpha(rec, in);
+    if (portal) {
+        let portal_aa = max(length(abs(dx) + abs(dy)) * 2.0 * PORTAL_SURFACE_SCALE, 0.001);
+        a = portal_surface(rec, in.uv, portal_aa).alpha;
+    } else {
+        water_clip(in.world_pos);
+        m = eval_material(in, front);
+        if ((rec.flags.x & FLAG_ALPHA_MASK) != 0u && m.color.a < rec.params.w) {
+            discard;
+            return out;
+        }
+        a = m.color.a * rez;
+        glare = m.color.a < 0.004 && legacy_may_glare(rec, m, in.world_pos, in.clip.xy);
+    }
+    var a8 = u32(clamp(a, 0.0, 1.0) * 255.0 + 0.5);
+    let shows = (a >= 0.004 && a8 != 0u) || glare;
+    // its glow (LLDrawPoolAlpha's emissives): what is in front of it dims
+    // it, its own alpha does not
+    var glow = 0.0;
+    if (rec.emissive.w > 0.0 || (rec.rez.y & 0xffu) != 0u || portal) {
+        glow = blend_finite1(blend_glow(in, dx, dy));
+    }
+    let glow8 = blend_glow_pack(glow);
+    if (!shows) {
+        if (glow8 == 0u) {
+            discard;
+            return out;
+        }
+        // (a glow alone: it stops nothing)
+        a8 = 0u;
+    }
+    let pixel = blend_pixel(in.clip);
+    let head = pixel * 4u;
+    let place = blend_place(rec, in.clip.z);
+    let key = place << 8u;
+    // Ignore the count under the cut, including on an exact depth tie.
+    if (place < (atomicLoad(&blend_front[head + BLEND_HEAD_CUT]) >> 8u)) {
+        // under the cut: nothing of it shows
+        discard;
+        return out;
+    }
+    // its light: its colour by the alpha its lighting gives it, which is
+    // what it covers too (the glare of a legacy material adds to it)
+    var light = vec3<f32>(0.0);
+    if (shows) {
+        if (portal) {
+            let portal_aa = max(length(abs(dx) + abs(dy)) * 2.0 * PORTAL_SURFACE_SCALE, 0.001);
+            let surface = portal_surface(rec, in.uv, portal_aa);
+            light = rain_veiled(apply_fog(surface.color * frame.sky_cloud_pd2.w, in.world_pos), in.world_pos) * surface.alpha;
+        } else {
+            let c = shade_material(in, m).color;
+            let lit = clamp(c.a * rez, 0.0, 1.0);
+            light = rain_veiled(c.rgb, in.world_pos) * lit;
+            a8 = u32(lit * 255.0 + 0.5);
+        }
+    }
+    light = blend_finite(light);
+    let cover = f32(a8) / 255.0;
+    if (shows && 1.0 - cover < BLEND_CULL && atomicLoad(&blend_front[head + BLEND_HEAD_CUT]) < key) {
+        // opaque: it hides all that lies under it
+        atomicMax(&blend_front[head + BLEND_HEAD_CUT], key);
+    }
+    // of the front: one that shows enough or glows (a halo is a glow with
+    // next to no alpha). Its slot is that of its rank of arrival: one of
+    // the pixel's own, then of its pages.
+    if ((shows && a8 > max(blend_order.faint, BLEND_FAINT)) || glow8 > BLEND_FAINT_GLOW) {
+        let rank = atomicAdd(&blend_front[head + BLEND_HEAD_COUNT], 1u) & BLEND_COUNT_MASK;
+        // (a place of 0 is a slot of a page that no fragment took)
+        let filed = max(key | a8, 1u);
+        if (rank < BLEND_SLOTS) {
+            let at = blend_slot(pixel, rank);
+            if (glow8 != 0u) {
+                if (rank < 4u) {
+                    atomicOr(&blend_front[head + BLEND_HEAD_GLOWS], glow8 << (8u * rank));
+                } else {
+                    atomicOr(&blend_front[head + BLEND_HEAD_COUNT], glow8 << (8u * rank - 16u));
+                }
+            }
+            atomicStore(&blend_front[at + blend_slot_light(rank)], blend_pack(light));
+            atomicStore(&blend_front[at], filed);
+            discard;
+            return out;
+        }
+        let page = blend_page(head, rank / BLEND_SLOTS - 1u, rank % BLEND_SLOTS == 0u);
+        if (page != 0u) {
+            let slot = rank % BLEND_SLOTS;
+            if (glow8 != 0u) {
+                atomicOr(&blend_front[page + BLEND_PAGE_GLOWS + (slot >> 2u)], glow8 << (8u * (slot & 3u)));
+            }
+            atomicStore(&blend_front[page + BLEND_PAGE_LIGHTS + slot], blend_pack(light));
+            atomicStore(&blend_front[page + slot], filed);
+            discard;
+            return out;
+        }
+        // (no page was left for it: of the haze, as the faint ones)
+    }
+    // of the haze: its light for what it stops (the pass over the screen
+    // dims it by the front), its glow; what it stops, and where it lies
+    // and the reverse of it, of which the blend keeps the greatest
+    let stops = blend_stops(cover);
+    // (one that covers nothing adds its light as it is)
+    var share = 1.0;
+    if (a8 != 0u) {
+        share = stops / cover;
+    }
+    // (no more than the target holds: past it the sum would be infinite)
+    out.haze = vec4<f32>(min(light * share, vec3<f32>(HDR_MAX)), select(0.0, glow, glow8 != 0u));
+    out.range = vec4<f32>(f32(place >> blend_order.shift), f32((0x00ffffffu - place) >> blend_order.shift), 0.0, stops);
+    return out;
+}
+
+// Keep the multiplication order of the scalar walk, including across
+// pages: rounding at BLEND_CULL can change the depth we write.
+fn blend_through_six(t: f32, a: vec4<u32>, b: vec2<u32>) -> f32 {
+    let ta = 1.0 - vec4<f32>(a & vec4<u32>(255u)) / 255.0;
+    let tb = 1.0 - vec2<f32>(b & vec2<u32>(255u)) / 255.0;
+    return t * ta.x * ta.y * ta.z * ta.w * tb.x * tb.y;
+}
+
+// The cut of a pixel with pages, raised from `cut` to where its fragments
+// let nothing through (`fs_blend_cut`): those of its own slots and of its
+// newest pages. (Of a pixel with more pages than that, some of its
+// fragments only: its cut is then no nearer than it should be.)
+fn blend_cut_deep(pixel: u32, head: u32, cut: u32) -> u32 {
+    // the places of its fragments, and what they let through together
+    var keys: array<u32, 42>;
+    var word = atomicLoad(&blend_front[head + BLEND_HEAD_PAGE]);
+    let have = min(word >> BLEND_LINK_BITS, BLEND_PAGES);
+    let n = (have + 1u) * BLEND_SLOTS;
+    var through = 1.0;
+    // Issue all six loads and the link together. Empty page slots have
+    // key zero: they transmit one and sort after every real fragment.
+    for (var b = 0u; b <= have; b++) {
+        var at = blend_slot(pixel, 0u);
+        var extra = blend_slot(pixel, 4u);
+        if (b != 0u) {
+            at = blend_page_at(word & BLEND_LINK_MASK);
+            extra = at + 4u;
+            word = atomicLoad(&blend_front[at + BLEND_PAGE_NEXT]);
+        }
+        let a = vec4<u32>(atomicLoad(&blend_front[at]), atomicLoad(&blend_front[at + 1u]),
+                          atomicLoad(&blend_front[at + 2u]), atomicLoad(&blend_front[at + 3u]));
+        let z = vec2<u32>(atomicLoad(&blend_front[extra]), atomicLoad(&blend_front[extra + 1u]));
+        let offset = b * BLEND_SLOTS;
+        keys[offset] = a.x;
+        keys[offset + 1u] = a.y;
+        keys[offset + 2u] = a.z;
+        keys[offset + 3u] = a.w;
+        keys[offset + 4u] = z.x;
+        keys[offset + 5u] = z.y;
+        through = blend_through_six(through, a, z);
+    }
+    if (through >= BLEND_CULL) {
+        return cut;
+    }
+    var t = 1.0;
+    for (var left = n; left > 0u; left--) {
+        var best = 0u;
+        var at = 0u;
+        for (var i = 0u; i < left; i++) {
+            if (keys[i] > best) {
+                best = keys[i];
+                at = i;
+            }
+        }
+        if ((best & 0xffffff00u) <= cut) { return cut; }
+        keys[at] = keys[left - 1u];
+        t *= 1.0 - f32(best & 0xffu) / 255.0;
+        if (t < BLEND_CULL) {
+            return best & 0xffffff00u;
+        }
+    }
+    return cut;
+}
+
+// The cut of each pixel into the depth of the pass, between runs of blended
+// faces: raised to where the fragments filed so far let nothing through,
+// then written as a depth, so that the fragments of the next runs that lie
+// under it are left out by the depth test, before their shader. (A
+// fragment that leaves in its shader keeps its place among those the
+// device lights together; one the depth test leaves out gives it up.) No
+// fragment of a face is lit meanwhile: the slots of a pixel are all
+// written.
+@fragment
+fn fs_blend_cut(@builtin(position) clip: vec4<f32>) -> @builtin(frag_depth) f32 {
+    let pixel = blend_pixel(clip);
+    let head = pixel * 4u;
+    let count = atomicLoad(&blend_front[head + BLEND_HEAD_COUNT]) & BLEND_COUNT_MASK;
+    let previous = atomicLoad(&blend_front[head + BLEND_HEAD_CUT]);
+    // Slots are append-only and the depth attachment survives all runs.
+    // No new slot since the last cut means the same depth is already there.
+    // A nearer opaque fragment resets the low byte with its atomicMax.
+    if (count == (previous & 0xffu) || (count <= 1u && previous == 0u)) {
+        discard;
+        return 0.0;
+    }
+    let was = previous & 0xffffff00u;
+    var cut = was;
+    if (count > BLEND_SLOTS) {
+        cut = blend_cut_deep(pixel, head, cut);
+    } else if (count > 1u) {
+        // the places of its fragments, and what they let through together
+        let at = blend_slot(pixel, 0u);
+        var a = vec4<u32>(atomicLoad(&blend_front[at]), atomicLoad(&blend_front[at + 1u]), 0u, 0u);
+        var b = vec2<u32>(0u);
+        if (count > 2u) { a.z = atomicLoad(&blend_front[at + 2u]); }
+        if (count > 3u) { a.w = atomicLoad(&blend_front[at + 3u]); }
+        if (count > 4u) {
+            let extra = blend_slot(pixel, 4u);
+            b.x = atomicLoad(&blend_front[extra]);
+            if (count > 5u) { b.y = atomicLoad(&blend_front[extra + 1u]); }
+        }
+        if (blend_through_six(1.0, a, b) < BLEND_CULL) {
+            // from the nearest, until they let nothing through: all that
+            // lies under the last of them is hidden
+            let sorted = blend_sort_six(a, b);
+            var t = 1.0;
+            for (var step = 0u; step < count; step++) {
+                let best = select(sorted[0], sorted[1], step >= 3u)[step % 3u];
+                t *= 1.0 - f32(best & 0xffu) / 255.0;
+                if (t < BLEND_CULL) {
+                    cut = max(cut, best & 0xffffff00u);
+                    break;
+                }
+            }
+        }
+    }
+    // Saturate, never wrap: a longer stack always gets a fresh scan.
+    let saved = cut | min(count, 255u);
+    if (saved != previous) {
+        atomicMax(&blend_front[head + BLEND_HEAD_CUT], saved);
+    }
+    cut = cut >> 8u;
+    if (cut == 0u) {
+        discard;
+        return 0.0;
+    }
+    // the far end of its place (`blend_place`)
+    return bitcast<f32>((((cut >> 19u) + 96u) << 23u) | (((cut >> 3u) & 0xffffu) << 7u));
+}
+
+// What a layer that stops `stops` in all lets out of the part of its depth
+// from `x0` to `x1` (of 0 to 1), for each neper it stops: the sum of
+// exp(-stops x) over it.
+fn blend_slab(stops: f32, x0: f32, x1: f32) -> f32 {
+    if (stops > 1.0e-4) {
+        return (exp(-stops * x0) - exp(-stops * x1)) / stops;
+    }
+    return x1 - x0;
+}
+
+// The blended fragments of a pixel, composed: the light of its front and
+// of its haze, each dimmed by what is before it; their glow, dimmed the
+// same; and what they let through together.
+struct BlendPixel {
+    light: vec3<f32>,
+    glow: f32,
+    through: f32,
+};
+
+// A word of the fronts.
+fn blend_word(at: u32) -> u32 {
+    return blend_front_r[at >> 2u][at & 3u];
+}
+
+// A fragment of a pixel by its code: the slot it has of the pixel's own
+// (under `BLEND_SLOTS`), or the word of its place in a page. Its place and
+// alpha, its light (`lit`), the byte of its glow.
+fn blend_kept(pixel: u32, code: u32, lit: bool) -> vec3<u32> {
+    var at = code;
+    var light_at = 0u;
+    var glow_at = 0u;
+    var shift = 0u;
+    if (code < BLEND_SLOTS) {
+        at = blend_slot(pixel, code);
+        light_at = at + blend_slot_light(code);
+        glow_at = pixel * 4u + BLEND_HEAD_GLOWS;
+        shift = 8u * code;
+        if (code >= 4u) {
+            glow_at = pixel * 4u + BLEND_HEAD_COUNT;
+            shift = 8u * code - 16u;
+        }
+    } else {
+        let slot = (code - blend_order.pool) & (BLEND_PAGE_WORDS - 1u);
+        let page = code - slot;
+        light_at = page + BLEND_PAGE_LIGHTS + slot;
+        glow_at = page + BLEND_PAGE_GLOWS + (slot >> 2u);
+        shift = 8u * (slot & 3u);
+    }
+    var packed = 0u;
+    if (lit) {
+        packed = blend_word(light_at);
+    }
+    return vec3<u32>(blend_word(at), packed, (blend_word(glow_at) >> shift) & 0xffu);
+}
+
+// As blend_kept, but from the pixel's own planes already in registers.
+fn blend_own(code: u32, head: vec4<u32>, k: vec4<u32>, l: vec4<u32>, more: vec4<u32>) -> vec3<u32> {
+    if (code < 4u) {
+        return vec3<u32>(k[code], l[code], head.z >> (code * 8u));
+    }
+    return vec3<u32>(more[code - 4u], more[code - 2u], head.x >> (code * 8u - 16u));
+}
+
+// The fragments of a pixel that has some, composed with its haze `mixed`
+// (`blend_compose`, with the `range` of the haze). The nearest of them, as
+// many as the view keeps
+// (`most`), each in its place; the others are the tail of the pixel, one
+// layer behind those and the haze in which they are mixed: their light,
+// each for what it stops, and what they stop in all. Which are kept is
+// read here, a pixel at a time, from all of them: the same whatever order
+// they came in. Only fronts that may need pages or a tail take this path.
+fn blend_walk(pixel: u32, head: vec4<u32>, mixed: vec4<f32>, range: vec4<f32>, lit: bool) -> BlendPixel {
+    let pixels = blend_order.width * blend_order.height;
+    let most = clamp(blend_order.most, 1u, BLEND_MOST);
+    // the fragments kept, from the nearest to the farthest, a word each:
+    // its place over its rank in `codes`, which holds its code. Each is put
+    // in its place as it is read: the faces are drawn nearest first, their
+    // fragments come nearly sorted, and few move.
+    var sorted: array<u32, 42>;
+    var codes: array<u32, 42>;
+    var n = 0u;
+    var tail_light = vec3<f32>(0.0);
+    var tail_glow = 0.0;
+    var tail_stops = 0.0;
+    // the cut of the pixel: a fragment under it is hidden
+    let under = head.y >> 8u;
+    let own = min(head.x & BLEND_COUNT_MASK, BLEND_SLOTS);
+    let k = blend_front_r[pixels + pixel];
+    var l = vec4<u32>(0u);
+    if (lit) {
+        l = blend_front_r[3u * pixels + pixel];
+    }
+    var more = vec4<u32>(0u);
+    if (own > 4u) {
+        more = blend_front_r[2u * pixels + pixel];
+    }
+    // its own slots, then its pages from the newest
+    var link = head.w;
+    let have = link >> BLEND_LINK_BITS;
+    for (var g = 0u; g <= have; g++) {
+        var keys = array<u32, 6>(k.x, k.y, k.z, k.w, more.x, more.y);
+        var base = 0u;
+        var slots = own;
+        if (g != 0u) {
+            let page = blend_page_at(link & BLEND_LINK_MASK);
+            let p0 = blend_front_r[page >> 2u];
+            let p1 = blend_front_r[(page >> 2u) + 1u];
+            keys = array<u32, 6>(p0.x, p0.y, p0.z, p0.w, p1.x, p1.y);
+            base = page;
+            slots = BLEND_SLOTS;
+            link = blend_front_r[(page >> 2u) + 3u].z;
+        }
+        for (var i = 0u; i < slots; i++) {
+            let key = keys[i];
+            let place = key >> 8u;
+            // (a slot no fragment took has no place)
+            if (key == 0u || place < under) {
+                continue;
+            }
+            var j = n;
+            if (n == most) {
+                // one more than are kept: the farthest of them all is of
+                // the tail, this one or the last of those kept
+                var left = base + i;
+                j = 64u;
+                let farthest = sorted[n - 1u];
+                if (place > (farthest >> 6u)) {
+                    j = farthest & 63u;
+                    left = codes[j];
+                    n--;
+                }
+                let f = blend_kept(pixel, left, lit);
+                let cover = f32(f.x & 0xffu) / 255.0;
+                var share = 1.0;
+                if (cover > 0.0) {
+                    let stops = blend_stops(cover);
+                    tail_stops += stops;
+                    share = stops / cover;
+                }
+                tail_light += blend_unpack(f.y) * share;
+                tail_glow += blend_glow_unpack(f.z);
+                if (j == 64u) {
+                    continue;
+                }
+            }
+            codes[j] = base + i;
+            let word = (place << 6u) | j;
+            var at = n;
+            for (; at > 0u; at--) {
+                let above = sorted[at - 1u];
+                if (above >= word) {
+                    break;
+                }
+                sorted[at] = above;
+            }
+            sorted[at] = word;
+            n++;
+        }
+    }
+    // the haze: a layer from its nearest fragment to its farthest, in which
+    // its fragments are mixed; it lets light out of its depth x as exp(-x)
+    // (places: whole numbers under 2^24, which a float holds)
+    // (the range of a pixel without a haze is all of them: it stops
+    // nothing)
+    let stops = range.w;
+    let step = f32(1u << blend_order.shift);
+    let near = (range.x + 1.0) * step - 1.0;
+    let far = 16777216.0 - (range.y + 1.0) * step;
+    let width = max(near - far, 1.0);
+    var out: BlendPixel;
+    out.light = vec3<f32>(0.0);
+    out.glow = 0.0;
+    var t = 1.0;
+    // what the haze lets out of itself: the sum, over its depth x from 0
+    // to 1, of exp(-stops x) by what the front before x lets through
+    var shown = 0.0;
+    var done = 0.0;
+    // the fragments lying at one place, one or several on one another:
+    // together they let `tie_t` through, their alphas sum to `tie_a`; they
+    // share the light they stop together
+    var place = 0xfffffffeu;
+    var tie_t = 1.0;
+    var tie_a = 0.0;
+    var sum = vec3<f32>(0.0);
+    var glow = 0.0;
+    for (var i = 0u; i <= n; i++) {
+        // (past the last: no place)
+        var word = 0u;
+        var here = 0xffffffffu;
+        if (i < n) {
+            word = sorted[i];
+            here = word >> 6u;
+        }
+        if (here != place) {
+            if (i != 0u) {
+                // those of the place before: dimmed by the fragments before
+                // them and by the part of the haze before them
+                let upto = clamp((near - f32(place)) / width, 0.0, 1.0);
+                shown += t * blend_slab(stops, done, upto);
+                done = upto;
+                let before = t * exp(-stops * upto);
+                out.light += sum * (before * (1.0 - tie_t) / max(tie_a, 1.0e-6));
+                out.glow += glow * before;
+                t *= tie_t;
+                if (t < BLEND_CULL) {
+                    // (nothing shows of what lies under them: the cut)
+                    break;
+                }
+            }
+            if (here == 0xffffffffu) {
+                break;
+            }
+            place = here;
+            tie_t = 1.0;
+            tie_a = 0.0;
+            sum = vec3<f32>(0.0);
+            glow = 0.0;
+        }
+        // the fragment: its alpha, its light, its glow
+        let code = codes[word & 63u];
+        var f: vec3<u32>;
+        if (code < BLEND_SLOTS) {
+            f = blend_own(code, head, k, l, more);
+        } else {
+            f = blend_kept(pixel, code, lit);
+        }
+        let a = f32(f.x & 0xffu) / 255.0;
+        tie_t *= 1.0 - a;
+        tie_a += a;
+        sum += blend_unpack(f.y);
+        glow += blend_glow_unpack(f.z);
+    }
+    shown += t * blend_slab(stops, done, 1.0);
+    out.light += mixed.rgb * shown;
+    // (the glows mixed with the haze: each dimmed by what is before it)
+    out.glow += mixed.a * shown;
+    // the tail: one layer behind all of them
+    let through = t * exp(-stops);
+    let tail_shown = through * blend_slab(tail_stops, 0.0, 1.0);
+    out.light += tail_light * tail_shown;
+    out.glow += tail_glow * tail_shown;
+    out.through = through * exp(-tail_stops);
+    return out;
+}
+
+// Without a page the whole front fits in registers. The low
+// bits break depth ties in the same order as blend_walk (last slot first).
+// Use one-based indices so even place zero sorts above the stale slots.
+fn blend_local(pixel: u32, head: vec4<u32>, count: u32, lit: bool, mixed: vec4<f32>, range: vec4<f32>) -> BlendPixel {
     let pixels = blend_order.width * blend_order.height;
     let k = blend_front_r[pixels + pixel];
     var l = vec4<u32>(0u);
@@ -4567,55 +5196,57 @@ fn blend_short(pixel: u32, head: vec4<u32>, count: u32, lit: bool) -> BlendPixel
     if (count > 4u) {
         more = blend_front_r[2u * pixels + pixel];
     }
-    let keys = array<u32, 6>(k.x, k.y, k.z, k.w, more.x, more.y);
-    var sorted: array<u32, 6>;
-    var n = 0u;
+    let first = vec4<u32>(1u, 2u, 3u, 4u);
+    let last = vec2<u32>(5u, 6u);
+    let a = select(vec4<u32>(0u), (k & vec4<u32>(0xffffff00u)) | first, first <= vec4<u32>(count));
+    let b = select(vec2<u32>(0u), (more.xy & vec2<u32>(0xffffff00u)) | last, last <= vec2<u32>(count));
+    let six = blend_sort_six(a, b);
+    let hazy = range.x + range.y != 0.0;
+    let step = f32(1u << blend_order.shift);
+    let near = (range.x + 1.0) * step - 1.0;
+    let far = 16777216.0 - (range.y + 1.0) * step;
+    let width = max(near - far, 1.0);
+    var shown = 0.0;
+    var done = 0.0;
+    var out = BlendPixel(vec3<f32>(0.0), 0.0, 1.0);
+    var tie_t = 1.0;
+    var tie_a = 0.0;
+    var sum = vec3<f32>(0.0);
+    var glow = 0.0;
     for (var i = 0u; i < count; i++) {
-        let place = keys[i] >> 8u;
-        if (keys[i] == 0u || place < (head.y >> 8u)) {
-            continue;
+        let word = select(six[0], six[1], i >= 3u)[i % 3u];
+        if ((word >> 8u) < (head.y >> 8u)) { break; }
+        let code = (word & 7u) - 1u;
+        let f = blend_own(code, head, k, l, more);
+        let cover = f32(f.x & 0xffu) / 255.0;
+        tie_t *= 1.0 - cover;
+        tie_a += cover;
+        sum += blend_unpack(f.y);
+        glow += blend_glow_unpack(f.z);
+        let next = select(six[0], six[1], i >= 2u)[(i + 1u) % 3u];
+        if (i + 1u == count || (next >> 8u) != (word >> 8u)) {
+            var before = out.through;
+            if (hazy) {
+                let upto = clamp((near - f32(word >> 8u)) / width, 0.0, 1.0);
+                shown += out.through * blend_slab(range.w, done, upto);
+                done = upto;
+                before *= exp(-range.w * upto);
+            }
+            out.light += sum * (before * (1.0 - tie_t) / max(tie_a, 1.0e-6));
+            out.glow += glow * before;
+            out.through *= tie_t;
+            if (out.through < BLEND_CULL) { break; }
+            tie_t = 1.0;
+            tie_a = 0.0;
+            sum = vec3<f32>(0.0);
+            glow = 0.0;
         }
-        let word = (place << 3u) | i;
-        var at = n;
-        for (; at > 0u && sorted[at - 1u] < word; at--) {
-            sorted[at] = sorted[at - 1u];
-        }
-        sorted[at] = word;
-        n++;
     }
-    var out: BlendPixel;
-    out.through = 1.0;
-    var at = 0u;
-    while (at < n) {
-        let place = sorted[at] >> 3u;
-        var tie_t = 1.0;
-        var tie_a = 0.0;
-        var sum = vec3<f32>(0.0);
-        var glow = 0.0;
-        // Tied slots share the light stopped by all of them together.
-        loop {
-            let code = sorted[at] & 7u;
-            let a = f32(keys[code] & 0xffu) / 255.0;
-            tie_t *= 1.0 - a;
-            tie_a += a;
-            if (code < 4u) {
-                sum += blend_unpack(l[code]);
-                glow += blend_glow_unpack(head.z >> (code * 8u));
-            } else {
-                sum += blend_unpack(more[code - 2u]);
-                glow += blend_glow_unpack(head.x >> (code * 8u - 16u));
-            }
-            at++;
-            if (at == n || (sorted[at] >> 3u) != place) {
-                break;
-            }
-        }
-        out.light += sum * (out.through * (1.0 - tie_t) / max(tie_a, 1.0e-6));
-        out.glow += glow * out.through;
-        out.through *= tie_t;
-        if (out.through < BLEND_CULL) {
-            break;
-        }
+    if (hazy) {
+        shown += out.through * blend_slab(range.w, done, 1.0);
+        out.light += mixed.rgb * shown;
+        out.glow += mixed.a * shown;
+        out.through *= exp(-range.w);
     }
     return out;
 }
@@ -4630,7 +5261,9 @@ fn blend_compose(clip: vec4<f32>, lit: bool) -> BlendPixel {
         out.through = 1.0;
         let range = textureLoad(blend_range, vec2<i32>(clip.xy), 0);
         let cover = clamp(blend_finite1(range.w), 0.0, 1.0);
-        let glow = blend_finite1(range.r);
+        let glow_w = blend_finite1(range.r);
+        let glow_z = blend_finite1(range.g);
+        let glow = select(0.0, glow_w / max(glow_z, 1e-4), glow_w > 1e-4 && glow_z > 1e-4);
         if (cover <= 1e-4 && glow <= 1e-4) {
             return out;
         }
@@ -5570,7 +6203,7 @@ fn fs_particle(in: PartOut) -> @location(0) vec4<f32> {
         tex = vec4<f32>(srgb_to_linear(ts.rgb), ts.a);
     }
     var alpha = tex.a * in.color.a;
-    if (alpha < 0.015) {
+    if (alpha < 0.002) {
         discard;
     }
     var col = tex.rgb * in.color.rgb;
@@ -5586,9 +6219,6 @@ fn fs_particle(in: PartOut) -> @location(0) vec4<f32> {
         col = apply_fog_additive(col, in.world_pos, in_water);
     } else {
         col = apply_fog_known(col, in.world_pos, in_water);
-    }
-    if (alpha < 0.002) {
-        discard;
     }
     if (additive) {
         // premultiplied blend with zero alpha = additive

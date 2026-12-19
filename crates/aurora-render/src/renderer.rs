@@ -335,6 +335,8 @@ struct FrameU {
     photo: [f32; 4],
     /// x: the material textures' mip bias (main view under FSR drawing the
     /// world smaller, [`crate::fsr::mip_bias`]); 0 in every other pass.
+    /// y: 1 when the objects fade at the edge of the draw distance.
+    /// zw: this frame's jitter in pixels, y down (`taa_jitter`).
     tex_lod: [f32; 4],
     /// x: 1 when the shading reads the soft shadows' mask (main view only);
     /// y: the share of the light the sun's shadows let through
@@ -1243,9 +1245,76 @@ fn frame_gen_depth<'a, T>(own: Option<&'a T>, occlusion: Option<&'a T>, prepass:
 /// The replay of a frame's write journal is logged over this (ms).
 const SLOW_WRITES_MS: f32 = 4.0;
 
+/// An encoder of the frame, or with the GPU pass markers on, its parts
+/// between markers (gpu_diagnostics `FrameMarkers`), in order.
+enum FrameCommands<T> {
+    One(T),
+    Parts(Vec<T>),
+}
+
+impl FrameCommands<wgpu::CommandEncoder> {
+    /// `encoder`, with the parts the markers split from it before.
+    fn of(encoder: wgpu::CommandEncoder, markers: Option<&crate::gpu_diagnostics::FrameMarkers>) -> Self {
+        match markers {
+            Some(markers) => Self::Parts(markers.take(encoder)),
+            None => Self::One(encoder),
+        }
+    }
+
+    fn finish(self) -> FrameCommands<wgpu::CommandBuffer> {
+        match self {
+            Self::One(encoder) => FrameCommands::One(encoder.finish()),
+            Self::Parts(parts) => FrameCommands::Parts(parts.into_iter().map(wgpu::CommandEncoder::finish).collect()),
+        }
+    }
+}
+
+impl<T> FrameCommands<T> {
+    fn append_to(self, list: &mut Vec<T>) {
+        match self {
+            Self::One(one) => list.push(one),
+            Self::Parts(parts) => list.extend(parts),
+        }
+    }
+}
+
 /// Work of the helper threads (`Backend::finishers`).
-fn finish_encoder(encoder: wgpu::CommandEncoder) -> wgpu::CommandBuffer {
+fn finish_encoder(encoder: FrameCommands<wgpu::CommandEncoder>) -> FrameCommands<wgpu::CommandBuffer> {
     encoder.finish()
+}
+
+/// The GPU pass markers (gpu_diagnostics, `AURORA_GPU_MARKERS=1`): the
+/// timer's marks at which a pass of the crash report's list ends. The
+/// marks between passes only, each written once a frame; with the
+/// markers' own at the start of the post encoder and the frame's end.
+const GPU_PASS_ENDS: [(u32, usize); 19] = {
+    use crate::gpu_diagnostics::pass;
+    [
+        (MARK_SHADOW_BEGIN, pass("frame-start")),
+        (MARK_SHADOWS_END, pass("shadows")),
+        (MARK_WEATHER_MEMORY_END, pass("weather-memory")),
+        (MARK_DEPTH_END, pass("depth")),
+        (MARK_SSAO_END, pass("ssao")),
+        (MARK_TRACE_BEGIN, pass("contact")),
+        (MARK_CONTACT_END, pass("ray-traced")),
+        (MARK_SOFT_END, pass("soft-shadows")),
+        (MARK_WATER_AIR_BEGIN, pass("planar-reflections")),
+        (MARK_REFL_END, pass("probe")),
+        (MARK_SCENE_BEGIN, pass("impostors")),
+        (MARK_DEPTH_MSAA_END, pass("msaa-depth")),
+        (MARK_CLOUDS_END, pass("sky-maps")),
+        (MARK_FOG_END, pass("weather-volumes")),
+        (MARK_SCENE_A_END, pass("scene-a")),
+        (MARK_SNOW_END, pass("snow")),
+        (MARK_COPY_END, pass("scene-copy")),
+        (MARK_SCENE_END, pass("scene-b")),
+        (MARK_BLOOM_END, pass("bloom")),
+    ]
+};
+
+/// The pass of [`GPU_PASS_ENDS`] that ends at the timer's mark `mark`.
+fn gpu_pass_ending(mark: u32) -> Option<usize> {
+    GPU_PASS_ENDS.iter().find(|(m, _)| *m == mark).map(|(_, pass)| *pass)
 }
 
 /// View-projection matrix for positions given relative to `eye`, a point
@@ -3228,7 +3297,9 @@ pub(crate) struct Backend {
     /// `CullCounts::seq` of the last counts read for the probe's statistics.
     probe_counts_seq: u64,
     groups: FrameGroups,
-    gbuf_group: Option<wgpu::BindGroup>,
+    /// The G-buffer with the traced reflections' images, one for each of the
+    /// mirror rays' two (`ReflectTargets::sharp`).
+    gbuf_group: Option<[wgpu::BindGroup; 2]>,
     ssao_groups: Option<(wgpu::BindGroup, wgpu::BindGroup)>,
     dummies: Dummies,
     lin_clamp: wgpu::Sampler,
@@ -3369,7 +3440,7 @@ pub(crate) struct Backend {
     particle_backoff: crate::gpu_alloc::Backoff,
     timer: Option<GpuTimer>,
     /// Two threads that finish command encoders beside this one.
-    finishers: Helpers<wgpu::CommandEncoder, wgpu::CommandBuffer>,
+    finishers: Helpers<FrameCommands<wgpu::CommandEncoder>, FrameCommands<wgpu::CommandBuffer>>,
     msaa_samples: u32,
     /// The optional paths the scene's pipelines were compiled with
     /// (shader_paths.rs): a feature is drawn only while its path is in (the
@@ -7251,7 +7322,7 @@ impl Backend {
             mk_frame_buffer("probe irradiance capture uniforms"),
             mk_frame_buffer("far survey uniforms"),
         ];
-        let probes = crate::probes::Probes::new(&device, RenderSettings::default().probe_slots);
+        let probes = crate::probes::Probes::new(&device, RenderSettings::default().probe_slots, RenderSettings::default().probe_resolution);
 
         let shadow_size = 2048u32;
         let shadow_view = Self::make_shadow_atlas(&device, shadow_size, crate::projector_shadows::atlas_maps(2, 2));
@@ -9396,7 +9467,7 @@ impl Backend {
                 samples: 1,
                 format: None,
                 depth_compare: wgpu::CompareFunction::Greater,
-                constants: &[("DEPTH_FACE_CULL", 1.0), ("LAYER_BEHIND", 2.0)],
+                constants: &[("DEPTH_FACE_CULL", 1.0)],
                 ..base("prepass contact", depth_vs, "fs_opaque")
             })
         });
@@ -9411,7 +9482,6 @@ impl Backend {
                     ("DEPTH_CONTACT_ALPHA", SCREEN_SOLID_ALPHA),
                     ("TRACE_RECEIVER_PASS", 1.0),
                     ("DEPTH_FACE_CULL", 1.0),
-                    ("LAYER_BEHIND", 1.0),
                 ],
                 ..base("prepass solid", depth_vs, "fs_opaque")
             })
@@ -9490,7 +9560,6 @@ impl Backend {
                     ("DEPTH_CONTACT_ALPHA", SCREEN_BLEND_ALPHA),
                     ("TRACE_RECEIVER_PASS", 1.0),
                     ("DEPTH_FACE_CULL", 1.0),
-                    ("LAYER_BEHIND", 2.0),
                 ],
                 ..base("prepass contact normals", depth_normal_vs, "fs_depth_contact_normal")
             })
@@ -9521,7 +9590,6 @@ impl Backend {
                     ("DEPTH_CONTACT_ALPHA", SCREEN_SOLID_ALPHA),
                     ("TRACE_RECEIVER_PASS", 1.0),
                     ("DEPTH_FACE_CULL", 1.0),
-                    ("LAYER_BEHIND", 1.0),
                 ],
                 ..base("prepass solid normals", depth_normal_vs, "fs_depth_contact_normal")
             })
@@ -10968,22 +11036,24 @@ impl Backend {
         self.gbuf_group = self.targets.gbuf.as_ref().map(|g| {
             let traced = self.targets.rt.as_ref().and_then(|t| t.reflect.as_ref());
             let black = &self.dummies.black;
-            let views = [
-                g,
-                traced.map_or(black, |t| &t.sharp),
-                traced.map_or(black, |t| &t.gloss),
-                traced.map_or(black, |t| &t.base),
-            ];
-            let entries = views.map(wgpu::BindingResource::TextureView);
-            let entries: Vec<wgpu::BindGroupEntry<'_>> = entries
-                .into_iter()
-                .zip(0..)
-                .map(|(resource, binding)| wgpu::BindGroupEntry { binding, resource })
-                .collect();
-            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("gbuffer"),
-                layout: &self.gbuf_layout,
-                entries: &entries,
+            [0, 1].map(|which| {
+                let views = [
+                    g,
+                    traced.map_or(black, |t| &t.sharp[which]),
+                    traced.map_or(black, |t| &t.gloss),
+                    traced.map_or(black, |t| &t.base),
+                ];
+                let entries = views.map(wgpu::BindingResource::TextureView);
+                let entries: Vec<wgpu::BindGroupEntry<'_>> = entries
+                    .into_iter()
+                    .zip(0..)
+                    .map(|(resource, binding)| wgpu::BindGroupEntry { binding, resource })
+                    .collect();
+                self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("gbuffer"),
+                    layout: &self.gbuf_layout,
+                    entries: &entries,
+                })
             })
         });
         self.ssao_groups = self.targets.ao.as_ref().map(|(raw, _, _, _)| {
@@ -12148,9 +12218,10 @@ impl Backend {
             self.impostors.set_pipelines(impostors);
         }
         let slots = crate::probes::Probes::fitted_slots(&self.device, s.probe_slots);
-        let probes_dirty = slots != self.probes.slots;
+        let probe_res = crate::probes::Probes::normalize_resolution(s.probe_resolution);
+        let probes_dirty = slots != self.probes.slots || probe_res != self.probes.res();
         if probes_dirty {
-            self.probes = crate::probes::Probes::new(&self.device, slots);
+            self.probes = crate::probes::Probes::new(&self.device, slots, probe_res);
         }
         // the atlas is two tiles wide
         // (off, only the weather's shelter map is drawn in it)
@@ -15810,6 +15881,10 @@ impl Backend {
         if self.taa.as_ref().is_some_and(|t| t.fsr.is_some()) {
             main.tex_lod[0] = crate::fsr::mip_bias(world_size.0, post_size.0);
         }
+        // where the jitter moved the image, for what must not follow it (the
+        // grain of a normal map, object.wgsl `eval_material_base`)
+        main.tex_lod[2] = self.taa_jitter.x;
+        main.tex_lod[3] = self.taa_jitter.y;
         // the objects fade at the edge of the draw distance: only where the
         // GPU culls them, which says how much of each goes
         if lists.gpu.is_some_and(|g| g.edge[0] > 0.0) {
@@ -16043,6 +16118,12 @@ impl Backend {
         // (common.wgsl LAYER_LYING_OFF, object.wgsl `texel_lies`)
         if crate::rt_shadows::ab_lying_off() {
             main.light_sets.mode[3] |= 0x8000;
+        }
+        // `AURORA_RT_AB`'s `grain` taken out: the reflections' roughness is
+        // the material's own on a normal map's grain too, as it was
+        // (common.wgsl GRAIN_OWN_OFF, object.wgsl `eval_material_base`)
+        if crate::rt_shadows::ab_grain_off() {
+            main.light_sets.mode[3] |= 0x10000;
         }
         // the traced reflections take the place of the shading's reflection
         // this frame (common.wgsl TRACED_REFLECTIONS, the condition of
@@ -16467,7 +16548,7 @@ impl Backend {
                 u.cascade_splits = [range, range, range, 1.0];
                 u.params[2] = 1.0;
             }
-            let r = crate::probes::CAPTURE_RES as f32;
+            let r = self.probes.capture_res() as f32;
             u.screen = [r, r, 1.0 / r, 1.0 / r];
             paths |= paths_used(&u);
             self.queue.write_buffer(&self.refl_buffers[2], 0, bytemuck::bytes_of(&u));
@@ -16477,7 +16558,7 @@ impl Backend {
             if irr_capture && c.pass.irradiance() {
                 irradiance_pass_uniforms(&mut u, c.light_scale, f.lights.len().min(MAX_LIGHTS));
                 u.light_sets.mode[2] |= irradiance_bits;
-                let r = crate::probes::IRR_CAPTURE_RES as f32;
+                let r = self.probes.irr_capture_res() as f32;
                 u.screen = [r, r, 1.0 / r, 1.0 / r];
                 paths |= paths_used(&u);
                 self.queue.write_buffer(&self.refl_buffers[8], 0, bytemuck::bytes_of(&u));
@@ -17672,10 +17753,24 @@ impl Backend {
         // the marks written (bits; 0 and 1 are passes'): without the marks
         // inside passes, those take the one before them
         let marks_written = std::cell::Cell::new(0b11u64);
+        // the GPU pass markers at the marks that end a pass, timer or not
+        // (gpu_diagnostics, AURORA_GPU_MARKERS=1); the window's frames only,
+        // not photos, the second camera or the headset's eyes, which share
+        // the device
+        let pass_markers = if window_frame {
+            self.lost.gpu_markers().and_then(|r| r.frame())
+        } else {
+            None
+        };
         let mark = |encoder: &mut wgpu::CommandEncoder, i: u32| {
             if let Some(q) = marks {
                 encoder.write_timestamp(q, i);
                 marks_written.set(marks_written.get() | 1 << i);
+            }
+            if let Some(markers) = &pass_markers
+                && let Some(pass) = gpu_pass_ending(i)
+            {
+                markers.mark(encoder, pass);
             }
         };
         let pass_mark = |pass: &mut wgpu::RenderPass, i: u32| {
@@ -19286,6 +19381,7 @@ impl Backend {
                 label: Some("frame scene"),
             }),
         );
+        let enc_pre = FrameCommands::of(enc_pre, pass_markers.as_ref());
         mark(&mut encoder, MARK_SCENE_BEGIN);
         // Keep water and exclusion depths separate from opaque objects. The
         // same mask removes surface shading and above-water haze through a face.
@@ -20484,6 +20580,8 @@ impl Backend {
         }
         water_over_wet &= self.groups.b_water.is_some();
         let exact_glow = glow_on && glow_skip & 8 == 0;
+        // (the frame filled `Fsr::before_blend`, below)
+        let fsr_before_blend;
         {
             // deep snow without its prepass (AURORA_SNOW_DEPTH=0, or no
             // mark for it): its surface whole, after the copy and before
@@ -20509,17 +20607,51 @@ impl Backend {
                 .filter(|_| water_over_wet && rain_wet && rg.water.1 > 0);
             // (multisampled, that part resolves straight into the copy)
             let into = water_copy.map(|(_, (_, copy))| copy);
+            let ssr_pipe = if rt_reflect { &self.pipelines.ssr_rt } else { &self.pipelines.ssr };
+            // (the mirror rays' image this frame wrote)
+            let gbuf_group = self
+                .gbuf_group
+                .as_ref()
+                .map(|g| &g[self.rt.as_ref().map_or(0, |rt| rt.mirror_written())]);
+            let reflections = match (self.settings.ssr, ssr_pipe, gbuf_group) {
+                (true, Some(ssr), Some(gbg)) => Some((ssr, gbg)),
+                _ => None,
+            };
+            // FSR's generated reactive mask marks what the water, the
+            // blended faces and the particles changed: where it does, FSR
+            // keeps little of its history. It compared the final colour
+            // with `scene_copy`, taken before the reflections and the wet
+            // ground drawn here: a polished face showing a lamp was marked
+            // like a blended one, so each frame's jitter showed on it, as
+            // sparkles on a grained mirror and a crawl along a reflection's
+            // outline. On a frame that draws them and the mask, the mask's
+            // copy is taken after them (`Fsr::before_blend`: a texture FSR
+            // has free until its own passes).
+            let mask_copy = self.taa.as_ref().and_then(|taa| {
+                let (fsr, _) = taa.fsr.as_ref()?;
+                let dlss = taa.dlss.as_ref().is_some_and(|(dlss, _)| dlss.on());
+                let drawn = match &taa.metalfx {
+                    Some((metalfx, _)) => metalfx.reads_reactive(),
+                    None => crate::fsr::reactive_on(),
+                };
+                let copy = fsr.before_blend();
+                let fits = self.targets.color_msaa.is_none() && copy.size() == self.targets.color_tex.size();
+                // (AURORA_RT_AB's `mask`: the scene copy, as before)
+                let wanted = (reflections.is_some() || rain_wet) && !crate::rt_shadows::ab_mask_off();
+                (drawn && !dlss && fits && wanted).then_some(copy)
+            });
+            fsr_before_blend = mask_copy.is_some();
+            let whole = water_copy.is_none() && mask_copy.is_none();
             let mut pass = begin_scene_b_into(
                 &mut encoder,
                 &self.targets,
                 "scene b",
-                last && water_copy.is_none(),
+                last && whole,
                 into,
                 ts_span(&self.timer, Some(MARK_GLOW_END), (!split && !st_on).then_some(MARK_BLEND_END)),
             );
             bind_mesh(&mut pass, &self.groups.b);
-            let ssr_pipe = if rt_reflect { &self.pipelines.ssr_rt } else { &self.pipelines.ssr };
-            if let (true, Some(ssr), Some(gbg)) = (self.settings.ssr, ssr_pipe, &self.gbuf_group) {
+            if let Some((ssr, gbg)) = reflections {
                 pass.set_pipeline(ssr);
                 pass.set_bind_group(3, gbg, &[]);
                 pass.draw(0..3, 0..1);
@@ -20528,7 +20660,7 @@ impl Backend {
             // things drawn after
             pass_mark(&mut pass, MARK_WET_BEGIN);
             if rain_wet {
-                match (&self.pipelines.rain_wet_g, &self.gbuf_group) {
+                match (&self.pipelines.rain_wet_g, gbuf_group) {
                     (Some(pipe), Some(gbg)) => {
                         pass.set_pipeline(pipe);
                         pass.set_bind_group(3, gbg, &[]);
@@ -20539,17 +20671,25 @@ impl Backend {
             }
             // (the wet ground's time ends here: the copy is the water's)
             pass_mark(&mut pass, MARK_SSR_END);
-            if let Some((water_group, (copy_tex, _))) = water_copy {
+            if !whole {
                 drop(pass);
-                if self.targets.color_msaa.is_none() {
+                if let Some(copy) = mask_copy {
+                    encoder.copy_texture_to_texture(self.targets.color_tex.as_image_copy(), copy.as_image_copy(), copy.size());
+                }
+                if let Some((_, (copy_tex, _))) = water_copy.filter(|_| self.targets.color_msaa.is_none()) {
                     encoder.copy_texture_to_texture(
                         self.targets.color_tex.as_image_copy(),
                         copy_tex.as_image_copy(),
                         self.targets.scene_copy_tex.size(),
                     );
                 }
-                pass = begin_scene_b(&mut encoder, &self.targets, "scene b, water on", last, false);
-                bind_mesh(&mut pass, water_group);
+                let label = if water_copy.is_some() {
+                    "scene b, water on"
+                } else {
+                    "scene b, reflections on"
+                };
+                pass = begin_scene_b(&mut encoder, &self.targets, label, last, false);
+                bind_mesh(&mut pass, water_copy.map_or(&self.groups.b, |(water_group, _)| water_group));
             }
             let (water_pipe, water_unclipped) = match &folded_water {
                 Some(set) => (&set.water, set.unclipped.as_ref()),
@@ -20990,6 +21130,12 @@ impl Backend {
             self.device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame post") }),
         );
+        let enc_scene = FrameCommands::of(enc_scene, pass_markers.as_ref());
+        // (the cursor's depth picks and DLSS or MetalFX, submitted between
+        // the scene and the post, end here)
+        if let Some(markers) = &pass_markers {
+            markers.mark(&mut encoder, const { crate::gpu_diagnostics::pass("upscaling") });
+        }
         // ---- temporal anti-aliasing
         let mut post_bg = &self.targets.post_bind_group;
         let mut post_src = &self.targets.color;
@@ -21053,7 +21199,7 @@ impl Backend {
                     (None, Some((metalfx, _))) => {
                         fsr.encode_depth(&self.queue, &mut encoder);
                         if metalfx.reads_reactive() {
-                            fsr.encode_reactive(&self.queue, &mut encoder);
+                            fsr.encode_reactive(&self.queue, &mut encoder, fsr_before_blend);
                         }
                         let frame = crate::metalfx::Frame {
                             motion_reproj: main.motion_reproj,
@@ -21125,6 +21271,7 @@ impl Backend {
                             reset: reset || was_on,
                             motion_on: taa_motion_now(),
                             sharpness: self.settings.fsr_sharpness,
+                            before_blend: fsr_before_blend,
                         },
                     );
                 }
@@ -22558,17 +22705,22 @@ impl Backend {
             encoder.copy_buffer_to_buffer(&t.fg_resolve, 0, &t.readback[slot].0, GPU_TIMESTAMPS as u64 * 8, 16);
             fg_cmds.push(encoder.finish());
         }
-        let (pre, post, scene) = self.finishers.pair(enc_pre, encoder, move || enc_scene.finish());
+        if let Some(markers) = &pass_markers {
+            markers.mark(&mut encoder, const { crate::gpu_diagnostics::pass("post") });
+        }
+        let enc_post = FrameCommands::of(encoder, pass_markers.as_ref());
+        let (pre, post, scene) = self.finishers.pair(enc_pre, enc_post, move || enc_scene.finish());
         match (pre, post) {
             (Some(pre), Some(post)) => {
-                extra_cmds.extend([pre, scene]);
+                pre.append_to(&mut extra_cmds);
+                scene.append_to(&mut extra_cmds);
                 if let Some((inputs, commands)) = dlss_cmds {
                     extra_cmds.extend([inputs.finish(), commands]);
                 }
                 if let Some((inputs, commands)) = metalfx_cmds {
                     extra_cmds.extend([inputs.finish(), commands]);
                 }
-                extra_cmds.push(post);
+                post.append_to(&mut extra_cmds);
                 extra_cmds.extend(fg_cmds);
                 // MetalFX's frame between this one and the last, after
                 // every pass of the frame (metalfx_fg.rs)
@@ -22613,6 +22765,10 @@ impl Backend {
         // (a rejected submit ran none of the frame's passes, its copy included)
         let rejected = crate::device_lost::gpu_errors() != errors;
         self.gpu_frames.submitted(index, submission);
+        // the markers' buffer lives until the GPU is through this frame
+        if let Some(markers) = pass_markers {
+            markers.submitted(&self.queue);
+        }
         #[cfg(windows)]
         if !self.external
             && let Some((dlss, _)) = self.taa.as_mut().and_then(|t| t.dlss.as_mut())
@@ -25215,6 +25371,63 @@ mod tests {
         // (every kind of face is on screen: well over a tenth of the samples)
         assert!(drawn > SIZE * SIZE * SAMPLES / 10, "{drawn} samples drawn");
         assert_eq!(differ, 0, "samples whose scene depth is not the prepass depth, of {drawn} drawn");
+    }
+
+    /// A normal map's grain no larger than a pixel widens the roughness the
+    /// traced reflections choose their rays by; the face's own turn and a
+    /// relief drawn over several pixels do not: a polished grained panel
+    /// takes no mirror ray a pixel, a polished rim and a polished bump keep
+    /// theirs (#5745). The grain is read from the map, a level above the
+    /// one a pixel resolves, at the point the pixel's centre shows without
+    /// the anti-aliasing's jitter: the same answer at every frame of a still
+    /// view. Measured between the frame's jittered samples it changed with
+    /// each, and a polished pebbled frame took a mirror ray on one frame in
+    /// nine: flashes at the jitter's pace. The widened roughness stays one
+    /// the glossy rays take whole: past it the probes' image, which is not
+    /// the room's own, showed a grained panel paler than the dark room
+    /// around it. `AURORA_RT_AB`'s `grain` takes it out again.
+    #[test]
+    fn a_normal_maps_grain_widens_the_roughness_the_reflections_read() {
+        let object = crate::object_wgsl();
+        let common = crate::common_wgsl();
+        assert!(common.contains("const GRAIN_OWN_OFF: u32 = 0x10000u;"));
+        // (a relief drawn over two pixels a texel or more is no grain)
+        assert!(common.contains("const GRAIN_TEXELS_FROM: f32 = 0.5;"));
+        assert!(common.contains("const GRAIN_TEXELS_ALL: f32 = 1.0;"));
+        assert!(common.contains("const GRAIN_LOD: f32 = 1.0;"));
+        // (the grain leaves the face to the glossy rays, which show the room:
+        // no further than the roughness their share is whole to)
+        assert!(common.contains("const GRAIN_ROUGH_MAX: f32 = 0.45;"));
+        assert!(include_str!("shaders/ssr.wgsl").contains("(1.0 - smoothstep(0.45, 0.6, roughness))"));
+        assert!(common.contains("fn frame_jitter() -> vec2<f32> {"));
+        assert!(common.contains("return frame.tex_lod.zw;"));
+        for line in [
+            "if (rec.tex.y != 1u && (rec.flags.x & FLAG_LEGACY_MAT) == 0u && traced_mode(TRACED_REFLECTIONS) && (frame_light_mode_w() & GRAIN_OWN_OFF) == 0u) {",
+            "let texels = max(length(across * map_size), length(down * map_size));",
+            "let share = smoothstep(GRAIN_TEXELS_FROM, GRAIN_TEXELS_ALL, texels);",
+            "let still = in.uv_n + across * frame_jitter().x + down * frame_jitter().y;",
+            "let wide = sample_tex_level(rec.tex.y, still, log2(max(texels, GRAIN_TEXELS_FROM)) + GRAIN_LOD).xyz * 2.0 - 1.0;",
+            "let grain = toksvig_variance(length(wide)) * share;",
+            "m.own_roughness = max(m.roughness, min(specular_aa_roughness(m.roughness, grain), GRAIN_ROUGH_MAX));",
+        ] {
+            assert!(object.contains(line), "object.wgsl lacks `{line}`");
+        }
+        // (nothing of it is measured between two of the frame's samples)
+        assert!(!object.contains("face_turn"));
+        // (the reflections' roughness is set before the highlights' widens
+        // the material's)
+        let own = object
+            .find("m.own_roughness = max(m.roughness, min(specular_aa_roughness(m.roughness, grain), GRAIN_ROUGH_MAX));")
+            .expect("the grain's line");
+        let highlights = object
+            .find("m.roughness = specular_aa_roughness(m.roughness, n_var);")
+            .expect("the highlights' line");
+        assert!(own < highlights);
+        let renderer = include_str!("renderer.rs");
+        assert!(renderer.contains("if crate::rt_shadows::ab_grain_off() {"));
+        assert!(renderer.contains("main.light_sets.mode[3] |= 0x10000;"));
+        assert!(renderer.contains("main.tex_lod[2] = self.taa_jitter.x;"));
+        assert!(renderer.contains("main.tex_lod[3] = self.taa_jitter.y;"));
     }
 
     /// The traced reflections take the shading's reflection out of the lit

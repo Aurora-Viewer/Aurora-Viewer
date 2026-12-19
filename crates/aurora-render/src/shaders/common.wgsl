@@ -225,7 +225,7 @@ struct Frame {
     lightning: vec4<f32>,       // the lightning's glow: xy the way to it, z its height (sine), w how bright
     aurora: vec4<f32>,          // the aurora: x how bright (0: none), y its heading (rad, clockwise from north), z its foot's height (0..1), w colours (0 green, 1 violet, 2 red)
     photo: vec4<f32>,           // the main view of a photo tile: its part of the photo (left, top, width, height); zero otherwise
-    tex_lod: vec4<f32>,         // x: the material textures' mip bias (FSR drawing the world smaller than the window, fsr.rs mip_bias); 0 otherwise. y: 1 = the objects fade at the draw distance (object.wgsl edge_gone; main view)
+    tex_lod: vec4<f32>,         // x: the material textures' mip bias (FSR drawing the world smaller than the window, fsr.rs mip_bias); 0 otherwise. y: 1 = the objects fade at the draw distance (object.wgsl edge_gone; main view). zw: this frame's anti-aliasing jitter in pixels, x right and y down (frame_jitter)
     soft: vec4<f32>,            // x: 1 = the soft shadows' mask is read (main view), y: share of the light the sun's shadows let through (1 - intensity), z: projectors' light size in metres (0: the 5-tap filter), main view only; w: skip Ignore Object in the narrowed pick view
     snow_stamp_z: array<vec4<f32>, 4>, // the soles' heights of snow_stamps (m), four to a vec4
     snow_far: vec4<f32>,        // x how far the snow lying is drawn (m), whatever falls (while it snows and while it melts); y the rough snow texture's slot (0: none); zw the corner of deep snow's base map (snow_base)
@@ -483,6 +483,13 @@ fn frame_fog_mode() -> f32 {
 fn frame_sky_obj_light_w() -> f32 {
     if ((FOLD_MORE & MORE_VALUES) != 0u) { return FOLD_SKY_OBJ_LIGHT_W; }
     return frame.sky_obj_light.w;
+}
+
+// This frame's anti-aliasing jitter in pixels (x right, y down): where it
+// moved the image. What a pixel's centre shows this frame is drawn that far
+// from it without the jitter. Zero without a jittered anti-aliasing.
+fn frame_jitter() -> vec2<f32> {
+    return frame.tex_lod.zw;
 }
 
 // (the mip bias: 0 unless FSR draws the world smaller than the window)
@@ -2195,6 +2202,11 @@ const READ_SKIP_OFF: u32 = 0x2000u;
 // (`AURORA_RT_AB`'s `lying`, rt_shadows.rs `ab_lying_off`; object.wgsl
 // `texel_lies`)
 const LAYER_LYING_OFF: u32 = 0x8000u;
+// frame.light_mode.w, main view only: the reflections' roughness is the
+// material's own on a normal map's fine grain too, as it was
+// (`AURORA_RT_AB`'s `grain`, rt_shadows.rs `ab_grain_off`; object.wgsl
+// `eval_material_base`)
+const GRAIN_OWN_OFF: u32 = 0x10000u;
 // frame.light_mode.w, main view only: the traced reflections take the
 // place of the reflection the shading gives a pixel (ssr.wgsl `fs_ssr_rt`),
 // which works it out again from the G-buffer's roughness (object.wgsl
@@ -2264,6 +2276,26 @@ fn toksvig_variance(map_len: f32) -> f32 {
     let len = clamp(map_len, 1e-3, 1.0);
     return max(SPECULAR_AA_TOKSVIG_FROM - len, 0.0) / len;
 }
+
+// How many texels of its normal map a pixel covers along its longer side,
+// from which the map's relief counts as a grain the pixel cannot resolve,
+// and from which all of it does (object.wgsl `eval_material_base`). Under
+// half a texel a pixel the relief is drawn over several pixels: a mirror
+// shows it whole.
+const GRAIN_TEXELS_FROM: f32 = 0.5;
+const GRAIN_TEXELS_ALL: f32 = 1.0;
+// The level of the map the grain is read from, above the one whose texels
+// are a pixel wide: texels of two pixels, which hold the pixel, what the
+// jitter adds around it and its neighbours' share, and whose filtered read
+// changes smoothly from a pixel to the next (no dot of mirror in a grained
+// face, no dot of grain in a mirror).
+const GRAIN_LOD: f32 = 1.0;
+// The widest roughness a grain gives the reflections: the one to which the
+// glossy rays' share is whole (ssr.wgsl `gloss_share`). A polished face with
+// a grain then reflects, blurred, the room its rays meet. Past it the
+// probes' image takes over, which is not the room's own: a grained panel
+// showed paler than the dark room around it.
+const GRAIN_ROUGH_MAX: f32 = 0.45;
 
 // Perceptual roughness widened by the normal's variance.
 fn specular_aa_roughness(perceptual: f32, variance: f32) -> f32 {
@@ -2346,7 +2378,7 @@ fn cascade_shadow(world_pos: vec3<f32>, n: vec3<f32>, cascade: u32) -> f32 {
     if ((frame_light_mode_z() & SHADOW_BIAS_LEGACY) != 0u) {
         receiver_bias = 0.0005;
     }
-    if (in_blend_shade) {
+    if (in_blend_shade && WBOIT_MACOS && !in_reflection_pass()) {
         let t = clamp(uv, vec2<f32>(0.5 * texel), vec2<f32>(1.0 - 0.5 * texel));
         return textureSampleCompareLevel(shadow_map, shadow_sampler, (t + tile) * tile_scale, ndc.z - receiver_bias);
     }
@@ -3319,25 +3351,26 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
         let dist2 = dot(to_l, to_l);
         if (dist2 < radius * radius) {
             let dist = sqrt(dist2);
-            let ll_h = hv3(to_l / max(dist, 1e-4));
-            let lnl_h = max(dot(n_h, ll_h), hf(0.0));
-            if (lnl_h > hf(0.0)) {
-                let atten_h = hf(ll_light_atten(dist / radius, lt.color_falloff.w));
-                if (atten_h < select(hf(0.04), hf(0.055), WBOIT_MACOS)) { continue; }
+            let ll_f = to_l / max(dist, 1e-4);
+            let lnl_f = max(dot(n, ll_f), 0.0);
+            if (lnl_f > 0.0) {
+                let atten_f = ll_light_atten(dist / radius, lt.color_falloff.w);
+                if (atten_f < select(0.04, 0.055, WBOIT_MACOS)) { continue; }
                 let lcol_f = min(lt.color_falloff.rgb, vec3<f32>(65000.0));
                 if (fast_matte) {
+                    let ll_h = hv3(ll_f);
+                    let lnl_h = max(dot(n_h, ll_h), hf(0.0));
+                    let atten_h = hf(atten_f);
                     blend_lights_done += 1u;
                     local += vec3<f32>(diff_pi_h + f0_h * hf(0.12)) * lcol_f * (f32(lnl_h) * f32(atten_h));
                 } else {
-                    let ll_f = vec3<f32>(ll_h);
                     let h_f = normalize(ll_f + v);
                     let nh_f = max(dot(n, h_f), 0.0);
                     let vh_f = max(dot(v, h_f), 0.0);
                     let f_f = f_schlick(f0, vh_f);
-                    let spec_f = d_ggx(nh_f, a) * v_smith(nv, f32(lnl_h), a) * f_f;
+                    let spec_f = d_ggx(nh_f, a) * v_smith(nv, lnl_f, a) * f_f;
                     let kd_f = (vec3<f32>(1.0) - f_f) * diffuse_color * (1.0 / PI);
-                    let lcol_f = min(lt.color_falloff.rgb, vec3<f32>(65000.0));
-                    local += (kd_f + spec_f) * lcol_f * (f32(lnl_h) * f32(atten_h));
+                    local += (kd_f + spec_f) * lcol_f * (lnl_f * atten_f);
                 }
             }
         }
@@ -3382,7 +3415,7 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
     // the sky's reflection, where no reflection probe gives the place's,
     // takes the traced probes' sight of the sky as the ambient does
     var env_of_sky = true;
-    if (probes_on() && (!in_blend_shade || in_reflection_pass())) {
+    if (probes_on()) {
         // non classic skies: ambient from the probes' irradiance along the
         // normal, each probe mixed with the sky ambient by its ambiance
         // (sampleProbeAmbient), and pbrIbl radiance from the probes (ambient

@@ -825,7 +825,7 @@ mod tests {
         (
             "shaders/object.wgsl",
             "for (; at > 0u; at--)",
-            1,
+            2,
             "an insertion sort's step: `at` goes down by one at each pass, to 0 at most",
         ),
         (

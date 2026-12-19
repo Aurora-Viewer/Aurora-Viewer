@@ -3020,7 +3020,7 @@ fn open_device(
         let descriptor = descriptor(features);
         let asked = *fault;
         let two = match crate::frame_gen_present::open_with_present_queue(adapter, &descriptor, fault) {
-            Some(Err(e)) if fault.enabled => {
+            Some(Err(e)) if fault.asks() => {
                 fault.refused(&e);
                 crate::frame_gen_present::open_with_present_queue(adapter, &descriptor, fault)
             }

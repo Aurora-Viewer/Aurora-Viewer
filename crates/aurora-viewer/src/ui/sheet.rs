@@ -542,6 +542,12 @@ pub struct RowText<'a> {
 /// `srow` with a lock after the name and a link after the explanation; true
 /// when the link is clicked.
 pub fn srow_ext(ui: &mut egui::Ui, p: &Palette, text: &RowText<'_>, controls_w: f32, controls: impl FnOnce(&mut egui::Ui)) -> bool {
+    srow_dyn(ui, p, text, controls_w, &mut crate::ui::widgets::dyn_once(controls))
+}
+
+/// `srow_ext` for every row: one copy, not one per control
+/// (`widgets::dyn_body`).
+fn srow_dyn(ui: &mut egui::Ui, p: &Palette, text: &RowText<'_>, controls_w: f32, controls: &mut dyn FnMut(&mut egui::Ui)) -> bool {
     const PAD: f32 = 7.0;
     const GAP: f32 = 14.0;
     let width = ui.available_width();

@@ -475,6 +475,12 @@ impl Rows<'_> {
     /// changed and its risk under them; the control at the right, under
     /// the words only when the row leaves them less than `TEXT_MIN`.
     pub(super) fn row(&mut self, e: &Env, line: Line, control: impl FnOnce(&mut egui::Ui)) {
+        self.row_dyn(e, line, &mut crate::ui::widgets::dyn_once(control));
+    }
+
+    /// `row` for every setting: one copy, not one per control
+    /// (`widgets::dyn_body`).
+    fn row_dyn(&mut self, e: &Env, line: Line, control: &mut dyn FnMut(&mut egui::Ui)) {
         let p = e.p;
         self.divider(p);
         let ui = &mut *self.ui;

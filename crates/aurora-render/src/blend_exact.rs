@@ -654,7 +654,10 @@ mod tests {
             "the pass of the blended faces alone"
         );
         #[cfg(not(target_os = "macos"))]
-        assert_eq!(crate::object_shader_source(EARLY_TEST), source);
+        assert_eq!(
+            crate::object_shader_source(EARLY_TEST),
+            source.replace("instance_records[in.instance]", "in.instance")
+        );
         #[cfg(target_os = "macos")]
         assert_eq!(
             crate::object_shader_source(EARLY_TEST),
@@ -671,7 +674,13 @@ mod tests {
             "deep snow's surface alone: whole, and its two depth prepass entries"
         );
         assert_eq!(env.matches("@early_depth_test").count(), 3);
+        #[cfg(target_os = "macos")]
         assert_eq!(crate::env_shader_source(EARLY_TEST), env);
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(
+            crate::env_shader_source(EARLY_TEST),
+            env.replace("instance_records[in.instance]", "in.instance")
+        );
         assert!(!crate::env_shader_source(wgpu::Features::empty()).contains("@early_depth_test"));
         // the one draw over the screen, and what it needs of the device
         let two = scene_source(source.to_string(), TWO_SOURCES);

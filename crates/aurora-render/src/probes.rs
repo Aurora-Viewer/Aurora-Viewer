@@ -35,10 +35,12 @@ use crate::light_tiles::{self, SLICES, TILES};
 use crate::renderer::make_view;
 use crate::types::{ProbeFaceTimes, ProbeGpu};
 
-/// RenderReflectionProbeResolution.
-pub const PROBE_RES: u32 = 128;
-/// Mips 128 .. 2 (LL: log2(resolution)); the shaders use max lod 6.
-pub const PROBE_MIPS: u32 = 7;
+/// Default RenderReflectionProbeResolution (128, 256, or 512 px).
+pub const PROBE_RES: u32 = 256;
+/// Supported RenderReflectionProbeResolution choices.
+pub const PROBE_RESOLUTIONS: [u32; 3] = [128, PROBE_RES, 512];
+/// Mips res .. 2 (LL: log2(resolution)) for the default resolution.
+pub const PROBE_MIPS: u32 = 8;
 /// Probes the shaders can see per frame (the default probe included):
 /// RenderReflectionProbeCount's maximum. Must match `MAX_PROBES` in
 /// common.wgsl.
@@ -49,7 +51,6 @@ pub const PROBE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// Faces are captured at twice the probe resolution and downsampled (LL
 /// super-samples x4 and blurs before its mip chain).
 pub const CAPTURE_RES: u32 = PROBE_RES * 2;
-const CAPTURE_MIPS: u32 = PROBE_MIPS + 1;
 /// LL_IRRADIANCE_MAP_RESOLUTION.
 pub const IRRADIANCE_RES: u32 = 16;
 /// The irradiance capture of a sky with a probe ambiance (its own pass, as
@@ -60,7 +61,6 @@ pub const IRRADIANCE_RES: u32 = 16;
 /// chain has as many steps down to 2 x 2 as the Legacy Viewer's (a capture
 /// at 512 filtered into mips 128 .. 2).
 pub const IRR_CAPTURE_RES: u32 = CAPTURE_RES >> 1;
-const IRR_CAPTURE_MIPS: u32 = CAPTURE_MIPS - 1;
 /// `@workgroup_size` of the filter shader, in x and y.
 const WORKGROUP: u32 = 8;
 
@@ -330,6 +330,10 @@ pub fn box_mask(probes: &[ProbeGpu]) -> [u32; WORDS] {
 pub(crate) struct Probes {
     pub slots: u32,
     /// Cube array view sampled by the scene shaders.
+    /// Face resolution in pixels (128, 256, or 512).
+    res: u32,
+    /// Mip levels (`res.ilog2()`, mips `res .. 2`).
+    mips: u32,
     pub array_view: wgpu::TextureView,
     /// Irradiance cubes (ambient of non classic skies), same slots.
     pub irradiance_view: wgpu::TextureView,
@@ -383,8 +387,22 @@ impl Probes {
         slots.clamp(1, MAX_PROBES as u32).min(fit)
     }
 
-    pub fn new(device: &wgpu::Device, slots: u32) -> Probes {
+    pub fn normalize_resolution(res: u32) -> u32 {
+        PROBE_RESOLUTIONS.into_iter().rev().find(|&c| c <= res).unwrap_or(PROBE_RESOLUTIONS[0])
+    }
+
+    pub fn res(&self) -> u32 { self.res }
+    pub fn capture_res(&self) -> u32 { self.res * 2 }
+    pub fn irr_capture_res(&self) -> u32 { self.res }
+
+    pub fn new(device: &wgpu::Device, slots: u32, res: u32) -> Probes {
         let slots = Self::fitted_slots(device, slots);
+        let res = Self::normalize_resolution(res);
+        let mips = res.ilog2();
+        let capture_res = res * 2;
+        let capture_mips = mips + 1;
+        let irr_capture_res = capture_res >> 1;
+        let irr_capture_mips = capture_mips - 1;
         let mk_cubes = |label: &str, layers: u32, res: u32, mips: u32, usage: wgpu::TextureUsages| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
@@ -406,7 +424,7 @@ impl Probes {
         if cfg!(test) {
             filtered |= wgpu::TextureUsages::COPY_SRC;
         }
-        let array = mk_cubes("reflection probes", slots * 6, PROBE_RES, PROBE_MIPS, filtered);
+        let array = mk_cubes("reflection probes", slots * 6, res, mips, filtered);
         let irradiance = mk_cubes("reflection probe irradiance", slots * 6, IRRADIANCE_RES, 1, filtered);
         let irradiance_view = irradiance.create_view(&wgpu::TextureViewDescriptor {
             label: Some("reflection probe irradiance"),
@@ -421,15 +439,15 @@ impl Probes {
         let scratch = mk_cubes(
             "reflection probe capture",
             6,
-            CAPTURE_RES,
-            CAPTURE_MIPS,
+            capture_res,
+            capture_mips,
             wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
         );
         let irr_scratch = mk_cubes(
             "reflection probe irradiance capture",
             6,
-            IRR_CAPTURE_RES,
-            IRR_CAPTURE_MIPS,
+            irr_capture_res,
+            irr_capture_mips,
             wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
         );
         let face_targets = |texture: &wgpu::Texture| -> Vec<wgpu::TextureView> {
@@ -461,8 +479,8 @@ impl Probes {
             )
             .1
         };
-        let depth = depth_of("probe capture depth", CAPTURE_RES);
-        let irr_depth = depth_of("probe irradiance capture depth", IRR_CAPTURE_RES);
+        let depth = depth_of("probe capture depth", capture_res);
+        let irr_depth = depth_of("probe irradiance capture depth", irr_capture_res);
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("reflection probe list"),
             size: (std::mem::size_of::<ProbeHeader>() + MAX_PROBES * std::mem::size_of::<ProbeGpu>()) as u64,
@@ -530,6 +548,8 @@ impl Probes {
                     constants: &[
                         ("LEGACY_FORMAT", flag(store == Store::Legacy)),
                         ("LDR_FORMAT", flag(store == Store::Ldr)),
+                        ("MAX_PROBE_LOD", f64::from(mips - 1)),
+                        ("PROBE_RES", f64::from(res)),
                     ],
                     ..Default::default()
                 },
@@ -582,8 +602,8 @@ impl Probes {
                 })
                 .collect()
         };
-        let mip_bgs = mip_chain(&scratch, CAPTURE_MIPS);
-        let irr_mip_bgs = mip_chain(&irr_scratch, IRR_CAPTURE_MIPS);
+        let mip_bgs = mip_chain(&scratch, capture_mips);
+        let irr_mip_bgs = mip_chain(&irr_scratch, irr_capture_mips);
         let cube_of = |texture: &wgpu::Texture| {
             texture.create_view(&wgpu::TextureViewDescriptor {
                 label: Some("probe capture cube"),
@@ -595,7 +615,7 @@ impl Probes {
         let irr_cube = cube_of(&irr_scratch);
         let radiance_bgs = (0..slots)
             .map(|slot| {
-                (0..PROBE_MIPS)
+                (0..mips)
                     .map(|mip| {
                         let target = faces(&array, "probe radiance target", mip, slot * 6);
                         group(&radiance_layout, "probe radiance", (1, &cube), &target)
@@ -615,6 +635,8 @@ impl Probes {
         let irr_source_bgs = irradiance_from(&irr_cube);
         Probes {
             slots,
+            res,
+            mips,
             array_view,
             irradiance_view,
             capture_targets,
@@ -646,7 +668,7 @@ impl Probes {
     /// when they are already shared or the slots differ (settings not yet
     /// applied to this renderer).
     pub(crate) fn share_cubes(&mut self, from: &Probes) -> bool {
-        if self.slots != from.slots || (self.array_view == from.array_view && self.irradiance_view == from.irradiance_view) {
+        if self.slots != from.slots || self.res != from.res || (self.array_view == from.array_view && self.irradiance_view == from.irradiance_view) {
             return false;
         }
         self.array_view = from.array_view.clone();
@@ -671,7 +693,7 @@ impl Probes {
         let n = probes.len().min(MAX_PROBES);
         let header = ProbeHeader {
             count: n as u32,
-            max_lod: (PROBE_MIPS - 1) as f32,
+            max_lod: (self.mips - 1) as f32,
             enabled: enabled_word(enabled, probes.len()),
             _pad: 0,
             boxes: box_mask(&probes[..n]),
@@ -721,17 +743,17 @@ impl Probes {
                 dispatch(&mut pass, bg, res >> mip);
             }
         };
-        mip_chain(encoder, &self.mip_bgs, CAPTURE_RES);
+        mip_chain(encoder, &self.mip_bgs, self.capture_res());
         if irr_capture {
-            mip_chain(encoder, &self.irr_mip_bgs, IRR_CAPTURE_RES);
+            mip_chain(encoder, &self.irr_mip_bgs, self.irr_capture_res());
         }
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("probe filter"),
             timestamp_writes: None,
         });
         pass.set_pipeline(&self.radiance_pipeline[store as usize]);
-        for (mip, bg) in (0..PROBE_MIPS).zip(&self.radiance_bgs[slot]) {
-            dispatch(&mut pass, bg, PROBE_RES >> mip);
+        for (mip, bg) in (0..self.mips).zip(&self.radiance_bgs[slot]) {
+            dispatch(&mut pass, bg, self.res >> mip);
         }
         if irr_capture {
             pass.set_pipeline(&self.irr_source_pipeline[ldr]);
@@ -1211,8 +1233,8 @@ mod tests {
     #[test]
     fn shader_constants_match() {
         let src = include_str!("shaders/probe_filter.wgsl");
-        assert!(src.contains(&format!("const PROBE_RES: u32 = {PROBE_RES}u;")));
-        assert!(src.contains(&format!("const MAX_PROBE_LOD: f32 = {}.0;", PROBE_MIPS - 1)));
+        assert!(src.contains(&format!("override PROBE_RES: u32 = {PROBE_RES}u;")));
+        assert!(src.contains(&format!("override MAX_PROBE_LOD: f32 = {}.0;", PROBE_MIPS - 1)));
         // CAPTURE_LOD_OFFSET: mip 1 of the capture is mip 0 of the probe
         assert_eq!(CAPTURE_RES, PROBE_RES * 2);
         // IRR_CAPTURE_LOD_OFFSET: mip m of the irradiance capture is mip m + 1 of the capture
@@ -1344,7 +1366,7 @@ mod tests {
         let Some((device, queue)) = device() else {
             return;
         };
-        let probes = Probes::new(&device, 8);
+        let probes = Probes::new(&device, 8, PROBE_RES);
         let close = |a: [f32; 4], b: [f64; 3]| (0..3).all(|k| (a[k] - b[k] as f32).abs() <= 2e-3 * (1.0 + b[k] as f32)) && a[3] == 1.0;
         // a cube of one color stays that color at every roughness
         let plain = [0.5, 2.0, 0.125];
