@@ -673,10 +673,21 @@ impl App {
             o.velocity = Vec3::ZERO;
             o.acceleration = Vec3::ZERO;
         }
+        if frame == 1400 && mode == "escape" {
+            // Camming round: the camera leaves the avatar, so the first
+            // Escape below only recentres it and the follow stays.
+            self.camera.orbit_yaw = 1.2;
+        }
         if frame == 1500 {
             match mode.as_str() {
                 "stop" => self.on_ctx_action(ui::context::CtxAction::StopFollowing),
-                "escape" => self.reset_camera_view(),
+                // Press Escape itself, through `on_input` as a real key
+                // press is: the scenario must fail if the ResetCamera
+                // action is ever unwired from the staged reset again.
+                "escape" => {
+                    self.on_input(Input::key(KeyCode::Escape), true);
+                    self.on_input(Input::key(KeyCode::Escape), false);
+                }
                 "manual" => self.controls_held.push(Action::Forward),
                 "lost" => {
                     if let Some(idx) = self.world.objects.index_of_uuid(&id) {
@@ -688,6 +699,13 @@ impl App {
         }
         if frame == 1502 && mode == "manual" {
             self.controls_held.retain(|a| *a != Action::Forward);
+        }
+        if frame == 2650 && mode == "escape" {
+            // The camera is back on the avatar by now: Escape has nothing
+            // to reset, so it cancels the follow instead. Pressed through
+            // `on_input`, as above.
+            self.on_input(Input::key(KeyCode::Escape), true);
+            self.on_input(Input::key(KeyCode::Escape), false);
         }
         if matches!(
             frame,
