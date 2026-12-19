@@ -10,6 +10,14 @@ impl Editor {
     }
 
     pub(super) fn enable_limb(&mut self, bone: usize, enabled: bool, rig: &Rig, frame: &Frame) {
+        // IK turned on for the limb ends an FK choice made on its joint, as
+        // choosing IK does (`set_chain_ik`): picked again after a key, it
+        // stays in its chain (#5358). Only this joint: the checkbox turns IK
+        // on per limb even with symmetry on (`enable`), so the mirror joint
+        // keeps its mode and its choice.
+        if enabled {
+            self.chosen_fk.remove(&bone);
+        }
         self.enable(bone, enabled, rig, frame);
         if !enabled {
             return;
