@@ -239,9 +239,9 @@ fn row(ui: &mut egui::Ui, c: &mut Ctx, st: &mut PeopleUi, m: &Mute, all: &[Mute]
         None => m.kind.label().to_owned(),
     };
     rows::names(ui, p, rect, left, end.names_right, name, p.ink, &second, None, None);
-    let resp = match note {
-        Some(n) if !n.text.is_empty() => resp.on_hover_text(n.text.as_str()),
-        _ => resp,
+    let resp = match note.and_then(crate::ui::block_note::tooltip) {
+        Some(tip) => resp.on_hover_text(tip),
+        None => resp,
     };
     super::keep_row_menu(st, id, menu_open);
     if !clicked_inside && resp.clicked() {
@@ -277,6 +277,7 @@ fn row(ui: &mut egui::Ui, c: &mut Ctx, st: &mut PeopleUi, m: &Mute, all: &[Mute]
                 c.actions.push(PeopleAction::EditBlockNote {
                     key: Key::of_mute(m),
                     name: name.to_owned(),
+                    object: matches!(m.kind, MuteType::Object | MuteType::ByName),
                 });
             }
         }
@@ -294,12 +295,13 @@ pub(super) fn note_of<'a>(world: &'a crate::world::World, m: &Mute) -> Option<&'
 }
 
 /// A row's second line with the block notes on: what it is, its date, and
-/// its note on one line.
+/// its reason and note on one line.
 pub(super) fn second_line(kind: &str, note: &Note) -> String {
     let mut s = format!("{kind} · {}", crate::ui::block_note::date_line(note));
-    if !note.text.is_empty() {
+    let summary = crate::ui::block_note::summary(note);
+    if !summary.is_empty() {
         s.push_str(" · ");
-        s.push_str(&crate::ui::block_note::one_line(&note.text));
+        s.push_str(&summary);
     }
     s
 }

@@ -23155,8 +23155,10 @@ impl App {
                 if let Some(dialog) = &mut self.block_note
                     && let Some(outcome) = dialog.show(&ctx, &p)
                 {
-                    if let ui::block_note::Outcome::Save(key, text) = outcome {
-                        self.world.block_notes.set_text(key, &text, crate::world::block_notes::now());
+                    if let ui::block_note::Outcome::Save(key, reason, text) = outcome {
+                        self.world
+                            .block_notes
+                            .set_note(key, reason, &text, crate::world::block_notes::now());
                     }
                     self.block_note = None;
                 }
@@ -23792,9 +23794,9 @@ impl App {
                             ui::widgets::toggle_floater(&ctx, ui::conversation_log::WINDOW, &mut self.panels.conversation_log)
                         }
                         ui::people::PeopleAction::Unblock(id, name) => self.world.unblock(id, &name, 0),
-                        ui::people::PeopleAction::EditBlockNote { key, name } => {
-                            let text = self.world.block_notes.get(&key).map(|n| n.text.clone()).unwrap_or_default();
-                            self.block_note = Some(ui::block_note::Dialog::edit(key, name, text));
+                        ui::people::PeopleAction::EditBlockNote { key, name, object } => {
+                            let note = self.world.block_notes.get(&key);
+                            self.block_note = Some(ui::block_note::Dialog::edit(key, name, object, note));
                         }
                         ui::people::PeopleAction::BlockByName(name) => {
                             if let Err(e) = self.world.block(uuid::Uuid::nil(), &name, crate::world::mutes::MuteType::ByName) {

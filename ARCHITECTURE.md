@@ -700,7 +700,7 @@ and dispatch, including self/Linden protection and existing complete blocks.
 `world/block_notes.rs` keeps Aurora's block notes (#6782, the `block_notes`
 setting, off by default): per block list entry, keyed by id or by name for a
 by-name block, the date it was blocked from Aurora (or first seen by Aurora)
-and an optional note, in `<agent>.block_notes` next to `<agent>.cached_mute`,
+and an optional note (a reason from a short list, kept as a code, and a text), in `<agent>.block_notes` next to `<agent>.cached_mute`,
 published whole. Local only: nothing of it reaches the server or an entry's
 name. `World::block_with` dates a new entry and asks for its note; the
 omnifilter's automatic blocks (`block_unasked`) are dated without asking. The
