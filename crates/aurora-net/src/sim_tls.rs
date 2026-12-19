@@ -65,7 +65,9 @@
 //!   connection, since webpki never reads a trust anchor's: an authority
 //!   that expires during a session stops being trusted then, one that
 //!   becomes valid starts then, and the Preferences, which check them when
-//!   they show the list, agree with the verifier at any moment. Aurora is
+//!   they show the list, agree with the verifier at any moment. A client
+//!   that takes extra anchors resumes no TLS session (`config`): a resumed
+//!   session would skip the verifier, and these dates with it. Aurora is
 //!   stricter in two ways: it checks keyUsage on every extra anchor, where the
 //!   Second Life viewer and Firestorm check it only for an anchor the server
 //!   sends in its chain,
@@ -141,12 +143,21 @@ pub(crate) fn web_client_config() -> Result<rustls::ClientConfig, Error> {
 
 fn config(verifier: Arc<SimulatorVerifier>) -> Result<rustls::ClientConfig, Error> {
     let provider = provider();
+    // A resumed session keeps the trust of the handshake it resumes: rustls
+    // does not call the verifier again. An extra anchor is trusted only
+    // while its dates contain the time of the connection, so a client that
+    // takes any resumes nothing, and each of its connections is verified.
+    // Without extra anchors the sessions are resumed as before.
+    let resumes = verifier.extra.is_empty();
     let mut config = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()?
         .dangerous()
         .with_custom_certificate_verifier(verifier)
         .with_no_client_auth();
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    if !resumes {
+        config.resumption = rustls::client::Resumption::disabled();
+    }
     Ok(config)
 }
 
@@ -2729,5 +2740,125 @@ mod tests {
         });
         let described = describe(&whole);
         assert_eq!((described.anchors.len(), described.refused_entries()), (1, 0), "{described:?}");
+    }
+
+    /// A clock the test sets, for both ends of a connection.
+    #[derive(Debug)]
+    struct Clock(std::sync::atomic::AtomicU64);
+
+    impl Clock {
+        fn set(&self, unix_seconds: u64) {
+            self.0.store(unix_seconds, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    impl rustls::time_provider::TimeProvider for Clock {
+        fn current_time(&self) -> Option<UnixTime> {
+            Some(at(self.0.load(std::sync::atomic::Ordering::Relaxed)))
+        }
+    }
+
+    /// A server for "sim.grid.example" with a certificate `issuer` signed,
+    /// which keeps the sessions it hands out (rustls's default), in TLS
+    /// `version` only.
+    fn server_of(
+        issuer: &CertifiedIssuer<'static, KeyPair>,
+        version: &'static rustls::SupportedProtocolVersion,
+        clock: &Arc<Clock>,
+    ) -> Arc<rustls::ServerConfig> {
+        let key = KeyPair::generate().unwrap();
+        let params = CertificateParams::new(vec!["sim.grid.example".to_owned()]).unwrap();
+        let leaf = params.signed_by(&key, issuer).unwrap().der().clone();
+        let key = rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der());
+        let mut server = rustls::ServerConfig::builder_with_provider(provider())
+            .with_protocol_versions(&[version])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![leaf], key.into())
+            .unwrap();
+        server.time_provider = clock.clone();
+        Arc::new(server)
+    }
+
+    /// The client configuration of `verifier`, on the test's clock.
+    fn client_of(verifier: SimulatorVerifier, clock: &Arc<Clock>) -> Arc<rustls::ClientConfig> {
+        let mut client = config(Arc::new(verifier)).unwrap();
+        client.time_provider = clock.clone();
+        Arc::new(client)
+    }
+
+    /// One connection of `client` to `server`, in memory: how its handshake
+    /// went, or why the client refused it. It goes on a few turns past the
+    /// handshake, since the TLS 1.3 tickets follow it.
+    fn connect(client: &Arc<rustls::ClientConfig>, server: &Arc<rustls::ServerConfig>) -> Result<rustls::HandshakeKind, Error> {
+        let name = ServerName::try_from("sim.grid.example").unwrap();
+        let mut client = rustls::ClientConnection::new(client.clone(), name).unwrap();
+        let mut server = rustls::ServerConnection::new(server.clone()).unwrap();
+        for _ in 0..8 {
+            let mut wire = Vec::new();
+            while client.wants_write() {
+                client.write_tls(&mut wire).unwrap();
+            }
+            let mut rest = &wire[..];
+            while !rest.is_empty() {
+                server.read_tls(&mut rest).unwrap();
+                server.process_new_packets().unwrap();
+            }
+            let mut wire = Vec::new();
+            while server.wants_write() {
+                server.write_tls(&mut wire).unwrap();
+            }
+            let mut rest = &wire[..];
+            while !rest.is_empty() {
+                client.read_tls(&mut rest).unwrap();
+                client.process_new_packets()?;
+            }
+        }
+        assert!(!client.is_handshaking() && !server.is_handshaking());
+        Ok(client.handshake_kind().unwrap())
+    }
+
+    #[test]
+    fn extra_anchor_that_expires_is_not_trusted_through_a_resumed_session() {
+        let end = rcgen::date_time_ymd(2028, 1, 1).unix_timestamp() as u64;
+        for version in [&rustls::version::TLS13, &rustls::version::TLS12] {
+            let clock = Arc::new(Clock(std::sync::atomic::AtomicU64::new(end - 3600)));
+            // an hour before the authority's end: verified and accepted,
+            // and again at the next connection instead of resuming
+            let root = dated_root(KeyPair::generate().unwrap(), (2026, 1, 1), (2028, 1, 1));
+            let server = server_of(&root, version, &clock);
+            let client = client_of(installed_verifier(&root.pem(), at(end - 3600)), &clock);
+            assert_eq!(connect(&client, &server), Ok(rustls::HandshakeKind::Full), "{version:?}");
+            assert_eq!(connect(&client, &server), Ok(rustls::HandshakeKind::Full), "{version:?}");
+            // an hour after it: refused as expired, where a resumed session
+            // would have gone through without the verifier
+            clock.set(end + 3600);
+            let later = connect(&client, &server);
+            assert!(
+                matches!(
+                    later,
+                    Err(Error::InvalidCertificate(
+                        CertificateError::Expired | CertificateError::ExpiredContext { .. }
+                    ))
+                ),
+                "{version:?}: {later:?}"
+            );
+
+            // the same two hours without extra anchors: the session is
+            // resumed, as it was before (and as this test would see it)
+            clock.set(end - 3600);
+            let public = Ca::new("Test public authority");
+            let server = server_of(&public.issuer, version, &clock);
+            let verifier = SimulatorVerifier::new(
+                Ca::new("Test Linden authority").store(),
+                public.store(),
+                ExtraStore::default(),
+                provider().signature_verification_algorithms,
+            );
+            let client = client_of(verifier, &clock);
+            assert_eq!(connect(&client, &server), Ok(rustls::HandshakeKind::Full), "{version:?}");
+            clock.set(end + 3600);
+            assert_eq!(connect(&client, &server), Ok(rustls::HandshakeKind::Resumed), "{version:?}");
+        }
     }
 }
