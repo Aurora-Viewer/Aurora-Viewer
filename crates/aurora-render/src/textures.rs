@@ -625,6 +625,14 @@ fn wants_spare(free: u32, spare: u32, queued: u32) -> bool {
     spare_left == 0 && queued > (free + spare).saturating_sub(1)
 }
 
+/// Whether `prepare_page` asks for a spare page. `speculate` is false
+/// for held-class uploads while the pages are at or above their target:
+/// the upload may still take an existing free layer or an already-created
+/// spare, but it must not grow the pages with another one.
+fn asks_spare(free: u32, spare: u32, queued: u32, speculate: bool) -> bool {
+    speculate && wants_spare(free, spare, queued)
+}
+
 /// Layers of a new page of a size whose pages already hold `allocated`
 /// bytes.
 fn page_layers(layer_bytes: u64, allocated: u64, max_layers: u32) -> u32 {
@@ -1890,7 +1898,22 @@ impl TextureTable {
     /// (#4612). One the page thread could not make (video memory full) is
     /// asked from it again a little later (`PageRequests::failed`); the
     /// uploads wait meanwhile, with their texels.
-    pub fn prepare_page(&mut self, slot: u32, (format, width, height, levels): (TexelFormat, u32, u32, u32), queued: u32) -> bool {
+    pub fn prepare_page(&mut self, slot: u32, chain: (TexelFormat, u32, u32, u32), queued: u32) -> bool {
+        self.prepare_page_ahead(slot, chain, queued, true)
+    }
+
+    /// As [`Self::prepare_page`]. `speculate`: whether to ask for a spare
+    /// page when the queued uploads of this size would fill the layers
+    /// left. False while the pages are over their target for an upload
+    /// that would be held if it needed a new page: a free layer or an
+    /// already-created spare still lets it go, without growing the pages.
+    pub fn prepare_page_ahead(
+        &mut self,
+        slot: u32,
+        (format, width, height, levels): (TexelFormat, u32, u32, u32),
+        queued: u32,
+        speculate: bool,
+    ) -> bool {
         self.receive_pages();
         let key = PageKey::of_chain(format, width, height, levels);
         if self.store.holds(slot, key) || !self.store.has_page_room() {
@@ -1902,7 +1925,7 @@ impl TextureTable {
         }
         // this upload takes a layer (of the spare page when the others are
         // full, which then joins the table)
-        if wants_spare(free, spare, queued) {
+        if asks_spare(free, spare, queued, speculate) {
             self.ask_for_page(key);
         }
         true
@@ -3092,6 +3115,17 @@ mod tests {
         // a page of one layer (2048²): one ahead as long as uploads wait
         assert!(wants_spare(0, 1, 1));
         assert!(!wants_spare(0, 1, 0));
+    }
+
+    #[test]
+    fn held_class_uploads_do_not_ask_for_a_speculative_spare() {
+        // one free layer, uploads queued behind: a spare would normally be asked
+        assert!(asks_spare(1, 0, 1, true));
+        // over the target, a held-class upload uses the free layer and asks for none
+        assert!(!asks_spare(1, 0, 1, false));
+        // an already-created spare is still used (asks_spare only decides the request)
+        assert!(!asks_spare(0, 1, 1, false));
+        assert!(wants_spare(0, 1, 1), "without the budget gate the spare is asked");
     }
 
     #[test]

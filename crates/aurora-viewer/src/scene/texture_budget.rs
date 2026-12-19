@@ -159,6 +159,42 @@ pub fn holds_new_page(used: u64, target: u64, upload_bytes: u64, essential: bool
     !essential && upload_bytes > SMALL_UPLOAD_BYTES && used >= target
 }
 
+/// A held upload finer than the level the texture wants now cannot go
+/// (it needs a new page while the pages are over the target) and would
+/// keep the streamer from decoding the coarser level: the waiting upload
+/// covers that coarser want. Drop it so the coarser decode can proceed.
+/// An upload that still fits a free layer is not held and still goes,
+/// even when the want has become coarser.
+pub fn held_upload_obsolete(discard: u8, want: u8) -> bool {
+    discard < want
+}
+
+/// Held-by-budget uploads wait for lowering to free layers, not for a
+/// page the page thread is making. Counting them as page waits would
+/// stop the upload walk after a few sizes and starve essential uploads
+/// behind them (bakes, the interface, boosted and urgent textures).
+pub fn held_upload_counts_as_page_wait() -> bool {
+    false
+}
+
+/// Whether an upload that would be held if it needed a new page may
+/// still ask for a spare page. Over the target, a free matching layer
+/// lets the upload go, but a speculative spare would grow the pages
+/// past the budget. Existing free layers and already-created spares
+/// stay usable.
+pub fn speculate_spare_page(held_class: bool) -> bool {
+    !held_class
+}
+
+/// The viewer's own memory is over its budget as of the last budget
+/// pass: past the driver's budget, or the pages over their target.
+/// The highest pressure step can stay after the pages fall back under
+/// the target (the step comes down only under 90 % of it); that retained
+/// pressure is not a current overage.
+pub fn memory_over_budget(crowded: bool, used: u64, target: u64) -> bool {
+    crowded || used > target
+}
+
 /// Bytes the pages would hold one step below ([`Reading::below`]): the
 /// textures' bytes there (`bytes_below`, each between the level it would be
 /// lowered to and the one it would load) with the free room the pages have
@@ -680,6 +716,41 @@ mod tests {
         assert!(!holds_new_page(8126 * MB, 5787 * MB, big, true));
         // lowering brings the pages under the target: the waiting uploads go
         assert!(!holds_new_page(5786 * MB, 5787 * MB, big, false));
+    }
+
+    #[test]
+    fn a_held_upload_finer_than_the_want_is_obsolete() {
+        // discard 0 waiting, want now 2: the held fine upload is obsolete
+        assert!(held_upload_obsolete(0, 2));
+        assert!(held_upload_obsolete(1, 2));
+        // still the wanted level, or coarser: keep it
+        assert!(!held_upload_obsolete(2, 2));
+        assert!(!held_upload_obsolete(3, 2));
+    }
+
+    #[test]
+    fn held_uploads_do_not_count_as_page_waits() {
+        // 16 distinct held sizes would otherwise exhaust PAGE_WAITS and
+        // stop the walk before essential uploads behind them
+        assert!(!held_upload_counts_as_page_wait());
+    }
+
+    #[test]
+    fn speculative_spare_pages_wait_with_held_class_uploads() {
+        assert!(speculate_spare_page(false), "under the target, ask ahead as before");
+        assert!(!speculate_spare_page(true), "over the target, no speculative spare");
+    }
+
+    #[test]
+    fn memory_over_budget_follows_the_current_reading_not_retained_pressure() {
+        let target = 1000 * MB;
+        // pages over the target, or the driver over its budget
+        assert!(memory_over_budget(false, target + 1, target));
+        assert!(memory_over_budget(true, target - 1, target));
+        // 95 % of the target: the highest step can still be held, but the
+        // memory is not over budget
+        assert!(!memory_over_budget(false, target / 100 * 95, target));
+        assert!(!memory_over_budget(false, target, target));
     }
 
     #[test]

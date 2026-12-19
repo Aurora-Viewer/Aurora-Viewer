@@ -4633,23 +4633,42 @@ impl TextureStreamer {
             // over the target, an upload that would grow the pages waits for
             // lowering to free layers (texture_budget::holds_new_page)
             let essential = e.urgent || e.boosted || e.fixed_px > 0.0 || e.source != TexSource::Asset || self.ui_wanted.contains(&u.id);
-            let held = placed
-                && u.chain().is_some_and(|chain| {
-                    texture_budget::holds_new_page(renderer.textures.page_bytes(), self.page_limit, bytes, essential)
-                        && renderer.textures.needs_new_page(e.slot, chain)
-                });
+            let held_class = placed
+                && u.chain().is_some()
+                && texture_budget::holds_new_page(renderer.textures.page_bytes(), self.page_limit, bytes, essential);
+            let held = held_class && u.chain().is_some_and(|chain| renderer.textures.needs_new_page(e.slot, chain));
             if held {
-                waiting_sizes.extend(u.chain());
+                // A finer held upload covers a coarser want (`covers`) and
+                // would keep that coarser decode from being scheduled. Drop
+                // it so the texture can load at the level it wants now.
+                if texture_budget::held_upload_obsolete(u.discard, e.want) {
+                    let id = u.id;
+                    u.retire(&mut self.trash);
+                    Self::settle(&mut self.todo, &mut self.counts, id, e);
+                    continue;
+                }
+                let chain = u.chain();
                 waiting.push(u);
-                let walk = *walk_started.get_or_insert_with(Instant::now);
-                if waiting_sizes.len() >= PAGE_WAITS || walk.elapsed() >= PAGE_WAIT_WALK {
-                    break;
+                // Held uploads wait for lowering, not for a page being
+                // made: they do not count toward PAGE_WAITS, so essential
+                // uploads behind them still get a turn this frame.
+                if texture_budget::held_upload_counts_as_page_wait() {
+                    waiting_sizes.extend(chain);
+                    let walk = *walk_started.get_or_insert_with(Instant::now);
+                    if waiting_sizes.len() >= PAGE_WAITS || walk.elapsed() >= PAGE_WAIT_WALK {
+                        break;
+                    }
                 }
                 continue;
             }
             if placed
                 && let Some(chain) = u.chain()
-                && !renderer.textures.prepare_page(e.slot, chain, queued.queued(chain))
+                && !renderer.textures.prepare_page_ahead(
+                    e.slot,
+                    chain,
+                    queued.queued(chain),
+                    texture_budget::speculate_spare_page(held_class),
+                )
             {
                 waiting_sizes.insert(chain);
                 waiting.push(u);
@@ -4966,9 +4985,10 @@ impl TextureStreamer {
     }
 
     /// The viewer's own memory is over its budget as of the last budget
-    /// pass: past the driver's budget, the pages over their target, or the
-    /// highest pressure step in front. Slow GPU frames then may come from
-    /// the viewer's own spill rather than from another program.
+    /// pass: past the driver's budget, or the pages over their target.
+    /// Slow GPU frames then may come from the viewer's own spill rather
+    /// than from another program. Retained pressure after the pages fall
+    /// back under the target is not counted (`texture_budget::memory_over_budget`).
     pub fn memory_over_budget(&self) -> bool {
         self.over_budget
     }
@@ -5096,7 +5116,7 @@ impl TextureStreamer {
                 target >> 20,
             );
         }
-        self.over_budget = crowded || used > target || (step == texture_budget::MAX_PRESSURE && !self.pressure.held());
+        self.over_budget = texture_budget::memory_over_budget(crowded, used, target);
         self.stats.target_bytes = target;
         self.page_limit = if self.pressure.held() { u64::MAX } else { target };
         self.stats.pressure = step;
@@ -8885,6 +8905,26 @@ mod tests {
         // once it left for the GPU, the texture's `decoded` level takes over
         assert!(q.pop(&mut trash).is_some());
         assert!(!q.covers(&id(1), 0, 5));
+    }
+
+    #[test]
+    fn a_held_fine_upload_retired_for_a_coarser_want_no_longer_covers_it() {
+        let mut q = PendingUploads::default();
+        let mut trash = Trash::default();
+        q.push(pending(1, 0), true, 100.0);
+        // while the fine upload waits, a coarser want is covered and no
+        // smaller decode is scheduled
+        assert!(q.covers(&id(1), 0, 2));
+        assert!(texture_budget::held_upload_obsolete(0, 2));
+        // retired because it cannot take a new page: the coarser decode can go
+        let held = q.pop(&mut trash).expect("held upload");
+        held.retire(&mut trash);
+        assert!(!q.covers(&id(1), 0, 2));
+        // an upload that still fits the budget is kept even if the want
+        // became coarser: it is not obsolete until it is held
+        q.push(pending(1, 0), true, 100.0);
+        assert!(q.covers(&id(1), 0, 2));
+        assert!(!texture_budget::held_upload_obsolete(2, 2));
     }
 
     #[test]

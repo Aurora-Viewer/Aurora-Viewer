@@ -76,7 +76,9 @@ impl BusyPause {
 /// What the log says when the pause starts. The card is only called busy
 /// with another program while the viewer's own memory is within its budget:
 /// over it, the slow frames may be the viewer's own spill into system
-/// memory (`Textures::memory_over_budget`).
+/// memory (`Textures::memory_over_budget`). The flag is the current
+/// reading, not a pressure step still held after the pages came back
+/// under the target.
 fn pause_warning(gpu_ms: f32, over_budget: bool) -> String {
     if over_budget {
         format!("render paused behind: the GPU frames take {gpu_ms:.0} ms while the video memory is over its budget")
@@ -245,5 +247,9 @@ mod tests {
         let over = pause_warning(400.0, true);
         assert!(over.contains("400 ms") && over.contains("over its budget"));
         assert!(!over.contains("another program"));
+        // pages at 95 % of the target: retained pressure is not an overage
+        let under = pause_warning(400.0, crate::scene::texture_budget::memory_over_budget(false, 95, 100));
+        assert!(under.contains("another program"));
+        assert!(!under.contains("over its budget"));
     }
 }
