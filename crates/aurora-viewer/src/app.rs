@@ -1130,7 +1130,7 @@ pub struct App {
     focused: bool,
     /// A `Focused(true)` came for the main window: `focused` starts `true`
     /// before any, and Windows sends none to a window that opens behind
-    /// another (keep_awake::main_in_front).
+    /// another (keep_awake::wanted).
     focus_heard: bool,
     /// The display kept awake while a viewer window is in front (#5698).
     keep_awake: crate::keep_awake::KeepAwake,
@@ -28801,7 +28801,10 @@ impl ApplicationHandler for App {
         // presented: its redraws and sizes are not the new renderer's
         if self.retired_window.as_ref().is_some_and(|w| w.id() == id) && !matches!(&event, WindowEvent::CloseRequested) {
             if let WindowEvent::Focused(focused) = &event {
-                let (focused, focus_heard) = crate::keep_awake::focus_after_window_event(*focused, false);
+                let (focused, focus_heard) = crate::keep_awake::focus_after_window_event(
+                    self.current_window.upgrade().is_some_and(|window| window.has_focus()),
+                    *focused,
+                );
                 self.focused = focused;
                 self.focus_heard = focus_heard;
                 self.keep_awake.update(

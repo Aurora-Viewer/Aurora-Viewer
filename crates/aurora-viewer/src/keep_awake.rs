@@ -645,9 +645,21 @@ mod tests {
 
     #[test]
     fn replacement_focus_clears_stale_focus_only_when_neither_window_has_it() {
-        assert_eq!(focus_after_window_event(false, false), (false, false));
-        assert_eq!(focus_after_window_event(true, false), (true, true));
-        assert_eq!(focus_after_window_event(false, true), (true, true));
+        assert_eq!(
+            focus_after_window_event(false, false),
+            (false, false),
+            "both unfocused: stale focus clears"
+        );
+        assert_eq!(
+            focus_after_window_event(true, false),
+            (true, true),
+            "the replacement keeps its focus when the retired window blurs"
+        );
+        assert_eq!(
+            focus_after_window_event(false, true),
+            (true, true),
+            "the retired window's focus still counts"
+        );
         assert_eq!(focus_after_window_event(true, true), (true, true));
     }
 }
