@@ -203,8 +203,96 @@ pub struct Welded {
     pub sources: Vec<u16>,
 }
 
+mod p16;
+
+/// Keep the generator and the disk cache key in agreement for the whole
+/// process. The original implementation remains selectable for comparison.
+pub(super) fn p16_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("AURORA_TANGENT_PROTOTYPE").as_deref() != Ok("0"))
+}
+
+pub(crate) fn generator_name() -> &'static str {
+    if !p16_enabled() {
+        return "reference";
+    }
+    #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
+    if std::is_x86_feature_detected!("avx2") {
+        return "p16-avx2";
+    }
+    "p16-portable"
+}
+
 pub(super) fn generate(f: &aurora_assets::MeshFace, vertices: &mut [Vertex], bind: Option<glam::Mat4>) -> Option<Welded> {
+    let start = crate::deep_profile::timer();
     let scale = Vec3::from_array(f.normalized_scale.unwrap_or([1.0; 3]));
+    let rejection = if p16_enabled() {
+        match p16::attempt(f, vertices, bind, scale) {
+            Ok(result) => {
+                crate::deep_profile::tangents_generated(start, true, f.indices.len());
+                if let Some(start) = start {
+                    slow_face(f, "accepted", start.elapsed(), std::time::Duration::ZERO);
+                }
+                return Some(result);
+            }
+            Err(reason) => reason,
+        }
+    } else {
+        0
+    };
+    // P16 only borrows its inputs. Even a late rejection preserves the
+    // exact inputs and the volume fallback of the reference generator.
+    let attempt = start.map(|t| t.elapsed());
+    let result = reference(f, vertices, bind, scale);
+    crate::deep_profile::tangents_generated(start, false, f.indices.len());
+    if let (Some(start), Some(attempt)) = (start, attempt) {
+        slow_face(f, rejection_name(rejection), attempt, start.elapsed().saturating_sub(attempt));
+    }
+    result
+}
+
+fn rejection_name(reason: usize) -> &'static str {
+    match reason {
+        0 => "disabled",
+        1 => "attributes_or_transform",
+        2 => "component_range",
+        3 => "index_range",
+        4 => "degenerate_triangle",
+        5 => "uv_area",
+        6 => "tiny_derivative",
+        7 => "fan_over_48",
+        8 => "corner_step",
+        9 => "grid_pole",
+        10 => "repeated_edge",
+        12 => "normal_mismatch",
+        13 => "weld_collisions",
+        14 => "split_limit",
+        15 => "ambiguous_seam",
+        _ => "other",
+    }
+}
+
+/// One reference call can span several profile windows. Keep the first
+/// examples and occasional totals, without logging any mesh identifiers.
+fn slow_face(face: &aurora_assets::MeshFace, reason: &str, attempt: std::time::Duration, reference: std::time::Duration) {
+    if attempt + reference < std::time::Duration::from_millis(500) || !super::jobs::mesh_profile_log() {
+        return;
+    }
+    static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if n <= 16 || n.is_power_of_two() {
+        let isolated = super::jobs::on_large_mesh_worker();
+        log::info!(
+            "slow mesh tangents: count={n} isolated={isolated} vertices={} corners={} p16={reason} attempt_ms={:.1} reference_ms={:.1}",
+            face.positions.len(),
+            face.indices.len(),
+            attempt.as_secs_f64() * 1000.,
+            reference.as_secs_f64() * 1000.
+        );
+    }
+}
+
+fn reference(f: &aurora_assets::MeshFace, vertices: &mut [Vertex], bind: Option<glam::Mat4>, scale: Vec3) -> Option<Welded> {
     let corners = mesh_corner_tangents(&f.positions, &f.normals, &f.uvs, &f.indices, scale)?;
     let result = weld(vertices, &f.indices, &corners, bind);
     if result.is_none() {
