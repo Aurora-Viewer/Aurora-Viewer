@@ -2319,8 +2319,10 @@ impl KeyBindings {
     /// for Ctrl+R) is no shortcut press: it keeps its hold, as
     /// LLViewerInput::scanKey (indra/newview/llviewerinput.cpp) keeps a
     /// binding's level on repeats. Wayland repeats W with Ctrl down; Windows
-    /// repeats Ctrl instead. The window event handler gives such a repeat to
-    /// nothing else, egui included (its Undo, gestures, Close Window): Aurora's
+    /// repeats Ctrl instead. The window event handlers (the viewer's own
+    /// window, and the windows outside: `App::outside_window_event`) give
+    /// such a repeat to nothing else, egui included (its Undo, gestures,
+    /// Close Window): Aurora's
     /// own, since the Second Life viewer and Firestorm do not shield a held key
     /// from accelerators on repeat (`mKeyHandledByUI`) and never get that repeat
     /// on Windows. A first press, or the repeat of a key the viewer does not
