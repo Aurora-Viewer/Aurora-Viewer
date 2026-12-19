@@ -15,7 +15,9 @@
 //! same mesh worn by our avatar. The rezzed one is a static mesh filling its
 //! object box (LLVolumeGeometryManager::rebuildGeom draws a skinned mesh
 //! rigged only when worn or a playing animated object); the worn one hangs
-//! down our back.
+//! down our back. With AURORA_DEMO_RIGGED_PROP=<file>.mesh the chain's mesh
+//! asset is also written to that file, a rigged mesh of our own making for
+//! AURORA_DEMO_WEAR.
 
 use super::*;
 use crate::scene::avatar::AvatarLibrary;
@@ -92,9 +94,9 @@ fn model(lib: &AvatarLibrary) -> Option<Model> {
     })
 }
 
-/// The mesh asset in the scene's mesh cache; the size the upload gives the
-/// object.
-fn install(lib: &AvatarLibrary, scene: &mut crate::scene::Scene) -> Result<Vec3, aurora_assets::AssetError> {
+/// The chain's mesh asset, with its skin or without, and the size the upload
+/// gives the object.
+pub(super) fn asset(lib: &AvatarLibrary, skin: bool) -> Result<(Vec<u8>, Vec3), aurora_assets::AssetError> {
     let mut model = model(lib).ok_or_else(|| aurora_assets::AssetError::invalid("no mChest joint"))?;
     model.normalize()?;
     let size = model.size;
@@ -103,10 +105,29 @@ fn install(lib: &AvatarLibrary, scene: &mut crate::scene::Scene) -> Result<Vec3,
         None,
         &import_mesh::process::Physics::default(),
         encode::Options {
-            skin: true,
+            skin,
             ..Default::default()
         },
     )?;
+    Ok((data, size))
+}
+
+/// The file the chain is written to, when the variable names one.
+fn saved_to() -> Option<std::path::PathBuf> {
+    std::env::var_os("AURORA_DEMO_RIGGED_PROP")
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.extension().is_some_and(|e| e == "mesh"))
+}
+
+/// The mesh asset in the scene's mesh cache; the size of its object.
+fn install(lib: &AvatarLibrary, scene: &mut crate::scene::Scene) -> Result<Vec3, aurora_assets::AssetError> {
+    let (data, size) = asset(lib, true)?;
+    if let Some(path) = saved_to() {
+        match std::fs::write(&path, &data) {
+            Ok(()) => log::info!("demo rigged prop: mesh asset written, {} bytes", data.len()),
+            Err(e) => log::warn!("demo rigged prop: mesh asset not written: {e}"),
+        }
+    }
     let header = aurora_assets::parse_mesh_header(&data)?;
     let skin = header
         .skin
