@@ -62,11 +62,12 @@ pub fn tick(world: &mut crate::world::World, frame: u64) {
         return;
     };
     // only the colour changes: the box stays where an edit in the demo put
-    // it, and stays deleted once deleted (an update would bring it back)
+    // it (linked to another object or not), and stays deleted once deleted
+    // (an update would bring it back)
     let Some(now) = world.objects.index_of_uuid(&b.full_id).and_then(|at| world.objects.get(at)) else {
         return;
     };
-    (b.position, b.rotation, b.scale) = (now.position, now.rotation, now.scale);
+    (b.parent_id, b.position, b.rotation, b.scale) = (now.parent_id, now.position, now.rotation, now.scale);
     world.apply(aurora_net::NetEvent::ObjectUpdates {
         handle: super::HANDLE,
         objects: vec![b],
