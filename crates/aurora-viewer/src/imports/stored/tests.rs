@@ -296,3 +296,25 @@ fn try_it_on_shows_a_texture_that_let_go_of_its_pixels() {
         _ => panic!("another reply"),
     }
 }
+
+#[test]
+fn a_texture_that_let_go_of_its_pixels_fills_a_material_map() {
+    let folder = Folder::new();
+    let mut imports = Imports {
+        entries: load(folder.images(2), false, 1),
+        ..Default::default()
+    };
+    let pixels = match &imports.entries[1].source {
+        Some(Source::Stored(_, stored)) => stored.read().expect("pixels"),
+        _ => panic!("kept"),
+    };
+    let twin = imports.ensure_twin(imports.entries[1].id).expect("twin");
+    let material = load(folder.material("Crate", 10), false, KEPT_BYTES).remove(0);
+    let row = material.id;
+    imports.entries.push(material);
+    imports.select_map(row, 3, twin);
+    let material = imports.entries.iter().find(|entry| entry.id == row).expect("material");
+    let chosen = maps(material)[3].clone().expect("map");
+    assert!(!chosen.1.is_empty());
+    assert_eq!(chosen.1, pixels.data, "the map is the image, decoded again");
+}
