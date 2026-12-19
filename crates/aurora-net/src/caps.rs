@@ -664,11 +664,11 @@ async fn send_llsd(req: reqwest::RequestBuilder, kind: HttpKind) -> Result<Llsd,
         }
     };
     finish(timed, status.as_u16(), bytes.len(), true);
+    let received = bytes.len();
+    let bytes = http_body::gunzip(bytes, limit).map_err(|e| CapsError::Http(e.to_string()))?;
     if bytes.is_empty() {
         return Ok(Llsd::Undef);
     }
-    let received = bytes.len();
-    let bytes = http_body::gunzip(bytes, limit).map_err(|e| CapsError::Http(e.to_string()))?;
     // (neither line names the URL: it is a capability)
     let (format, _) = aurora_llsd::detect::detect(&bytes);
     match aurora_llsd::deserialize(&bytes) {

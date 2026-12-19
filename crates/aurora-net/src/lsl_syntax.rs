@@ -423,6 +423,16 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_empty_reply_is_undefined_gzipped_or_not() {
+        for body in [Vec::new(), crate::http_body::gzip(b"")] {
+            let (url, server) = serve_once(body).await;
+            let reply = crate::caps::get_llsd(&crate::test_http_client(), &url).await;
+            server.await.expect("server");
+            assert!(reply.expect("reply").is_undef());
+        }
+    }
+
+    #[tokio::test]
     async fn a_reply_that_is_no_llsd_is_an_error() {
         let (url, server) = serve_once(b"Service unavailable".to_vec()).await;
         let dir = std::env::temp_dir().join(format!("aurora-defs-{}", Uuid::new_v4()));
