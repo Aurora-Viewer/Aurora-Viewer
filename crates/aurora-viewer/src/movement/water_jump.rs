@@ -1,6 +1,9 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   llcharacter/llkeyframemotion.cpp, llcharacter/llkeyframemotion.h
+//   [Firestorm] llcharacter/llkeyframemotion.cpp, llcharacter/llkeyframemotion.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llagent.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -138,7 +141,6 @@ enum Phase {
         action: u32,
         descended: bool,
         until: Instant,
-        flight_released: bool,
     },
     Entry {
         started: Instant,
@@ -242,22 +244,12 @@ impl Runtime {
             self.recent_jump = None;
         }
         if frame.flying {
+            // Flight ends every water jump: Down in flight is the reference
+            // viewers' "fly down" (AGENT_CONTROL_UP_NEG), never a fall.
             self.recent_jump = None;
+            self.phase = None;
         } else if jump_edge || (up_edge && frame.on_ground) {
             self.recent_jump = Some(now);
-        }
-        if frame.flying
-            && self.phase.is_some_and(|p| {
-                !matches!(
-                    p,
-                    Phase::Air {
-                        kind: Kind::Cannonball,
-                        ..
-                    }
-                )
-            })
-        {
-            self.phase = None;
         }
         let Some(water) = frame.water.filter(|w| w.is_finite()) else {
             self.phase = None;
@@ -282,8 +274,16 @@ impl Runtime {
         let above = contact.z > water + 0.03;
         let water_below = frame.ground.is_none_or(|ground| ground.is_finite() && water - ground > 0.06);
         let was_armed = self.phase.is_some();
-        if !was_armed && above && down_edge && (!frame.on_ground || frame.jumping || frame.flying) {
-            let kind = if !frame.flying && self.recent_jump.is_some() && landing.is_some() && clips.dive {
+        // A water jump starts from a Down tap in the air, during a jump or a
+        // fall, never in flight (issue #4476): Firestorm and Alchemy have no
+        // such move, and their Down while flying only flies down
+        // (LLAgent::moveUp, llagent.cpp: AGENT_CONTROL_UP_NEG, the same in
+        // the Second Life viewer they share it with; landing on
+        // contact when automatic landing is on). A tap of "fly down" over water
+        // dropped the avatar out of the sky instead. To cannonball from
+        // flight, leave it (Fly, or Home), then tap Down while falling.
+        if !was_armed && above && down_edge && !frame.flying && (!frame.on_ground || frame.jumping) {
+            let kind = if self.recent_jump.is_some() && landing.is_some() && clips.dive {
                 Some(Kind::Dive)
             } else if water_below && clips.cannonball {
                 Some(Kind::Cannonball)
@@ -300,7 +300,6 @@ impl Runtime {
                     action,
                     descended: false,
                     until: air_deadline(kind, frame, now),
-                    flight_released: !frame.flying,
                 });
             }
         }
@@ -313,9 +312,8 @@ impl Runtime {
                 action,
                 mut descended,
                 mut until,
-                mut flight_released,
             }) => {
-                if now >= until || (water - origin_water).abs() > 0.5 || (frame.flying && (kind == Kind::Dive || flight_released)) {
+                if now >= until || (water - origin_water).abs() > 0.5 {
                     self.phase = None;
                     return;
                 }
@@ -324,7 +322,6 @@ impl Runtime {
                     pose_started = now;
                     until = air_deadline(kind, frame, now);
                 }
-                flight_released |= !frame.flying;
                 descended |= frame.velocity.z < -0.4;
                 if !above && descended && frame.ground.is_some_and(|g| water - g > frame.height * 0.55) && !frame.on_ground {
                     let speed = (-frame.velocity.z).max(-last_velocity.z).clamp(0.0, 30.0);
@@ -363,7 +360,6 @@ impl Runtime {
                         action,
                         descended,
                         until,
-                        flight_released,
                     });
                 }
             }
@@ -553,8 +549,62 @@ mod tests {
         assert_eq!(r.pose(), Some(State::WaterCannonball));
     }
 
+    /// Issue #4476: "fly down" over water flies down, tapped or held, with
+    /// every water jump clip available; it never tucks nor drops the avatar.
     #[test]
-    fn cannonball_starts_from_flight_without_a_jump_or_predicted_landing() {
+    fn down_in_flight_over_water_never_starts_a_water_jump() {
+        let now = Instant::now();
+        let mut r = Runtime::default();
+        let mut f = frame();
+        f.position.z = 150.0;
+        f.on_ground = false;
+        f.flying = true;
+        f.velocity = Vec3::new(3.0, 0.0, -4.0);
+        let down = MoveInput {
+            down: true,
+            ..Default::default()
+        };
+        for tap in 0..4u64 {
+            let at = now + Duration::from_millis(tap * 200);
+            r.update(true, clips(), &f, &down, landing(), at);
+            assert!(!r.busy() && !r.cannonball() && r.pose().is_none(), "tap {tap}");
+            assert!(r.observer(f.height).is_none() && r.take_impact().is_none());
+            // held
+            r.update(true, clips(), &f, &down, landing(), at + Duration::from_millis(50));
+            assert!(!r.busy(), "held {tap}");
+            r.update(true, clips(), &f, &MoveInput::default(), landing(), at + Duration::from_millis(100));
+        }
+        // just above the waves, as a flight down ends (a fresh runtime: the
+        // jump from 150 m would read as a teleport and cancel on its own)
+        let mut r = Runtime::default();
+        f.position.z = 21.2;
+        r.update(true, clips(), &f, &MoveInput::default(), landing(), now);
+        for step in 1..=5u64 {
+            // still descending, Down tapped on every other frame
+            f.position.z -= 0.05;
+            let input = if step % 2 == 1 { down } else { MoveInput::default() };
+            r.update(true, clips(), &f, &input, landing(), now + Duration::from_millis(step * 16));
+            assert!(!r.busy(), "step {step}");
+        }
+        // the same tap out of flight does start the cannonball: the guard,
+        // not the height, kept it off above
+        f.flying = false;
+        r.update(
+            true,
+            clips(),
+            &f,
+            &MoveInput::default(),
+            landing(),
+            now + Duration::from_millis(100),
+        );
+        r.update(true, clips(), &f, &down, landing(), now + Duration::from_millis(116));
+        assert!(r.cannonball());
+    }
+
+    /// The cannonball from the sky: out of flight first, then a Down tap
+    /// while falling, with no jump or predicted landing.
+    #[test]
+    fn cannonball_starts_after_leaving_flight_without_a_jump_or_predicted_landing() {
         let now = Instant::now();
         let mut r = Runtime::default();
         let mut f = frame();
@@ -566,15 +616,15 @@ mod tests {
             down: true,
             ..Default::default()
         };
-        r.update(true, c, &f, &input, None, now);
+        r.update(true, c, &f, &MoveInput::default(), None, now);
+        f.flying = false;
+        f.velocity.z = -2.0;
+        r.update(true, c, &f, &input, None, now + Duration::from_millis(50));
         assert_eq!(r.pose(), Some(State::WaterCannonball));
         assert_eq!(r.observer(f.height).unwrap().mode, 12);
         let action = r.observer(f.height).unwrap().action;
-        // An initial server flight echo is allowed; genuine flight resumption
-        // after the viewer's release cancels the action.
         r.update(true, c, &f, &input, None, now + Duration::from_millis(100));
         assert!(r.cannonball());
-        f.flying = false;
         f.velocity.z = -20.0;
         for second in 1..=6 {
             f.position.z -= 20.0;
@@ -701,12 +751,13 @@ mod tests {
     fn a_dive_requires_a_fresh_early_down_edge_and_an_available_safe_dive() {
         let now = Instant::now();
         for (delay, flying, predicted, dive, expected) in [
-            (100, false, true, true, State::WaterDiveJump),
-            (450, false, true, true, State::WaterDiveJump),
-            (451, false, true, true, State::WaterCannonball),
-            (100, true, true, true, State::WaterCannonball),
-            (100, false, false, true, State::WaterCannonball),
-            (100, false, true, false, State::WaterCannonball),
+            (100, false, true, true, Some(State::WaterDiveJump)),
+            (450, false, true, true, Some(State::WaterDiveJump)),
+            (451, false, true, true, Some(State::WaterCannonball)),
+            // in flight, Down flies down (#4476)
+            (100, true, true, true, None),
+            (100, false, false, true, Some(State::WaterCannonball)),
+            (100, false, true, false, Some(State::WaterCannonball)),
         ] {
             let mut r = Runtime::default();
             let mut f = frame();
@@ -742,11 +793,11 @@ mod tests {
             );
             assert_eq!(
                 r.pose(),
-                Some(expected),
+                expected,
                 "delay {delay}, flight {flying}, predicted {predicted}, clip {dive}"
             );
             r.update(true, clips, &f, &input, landing(), now + Duration::from_millis(delay + 20));
-            assert_eq!(r.pose(), Some(expected), "holding Down must not count as a second tap");
+            assert_eq!(r.pose(), expected, "holding Down must not count as a second tap");
         }
     }
 

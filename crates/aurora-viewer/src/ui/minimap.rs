@@ -1,23 +1,27 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   llmessage/llavatarnamecache.cpp, llmessage/llavatarnamecache.h,
-//   newview/lldrawpoolavatar.cpp, newview/lldrawpoolavatar.h,
-//   newview/llfloatermap.cpp, newview/llfloatermap.h, newview/llnetmap.cpp,
-//   newview/llnetmap.h, newview/llpanelpeople.cpp, newview/llpanelpeople.h,
-//   newview/lltracker.cpp, newview/lltracker.h,
-//   newview/llviewerobjectlist.cpp, newview/llviewerobjectlist.h,
-//   newview/llviewerregion.cpp, newview/llworld.cpp, newview/llworld.h,
-//   newview/llworldmapview.cpp, newview/llworldmapview.h,
-//   llprimitive/object_flags.h
+// Firestorm sources (indra/):
+//   [Firestorm] llmessage/llavatarnamecache.cpp,
+//   llmessage/llavatarnamecache.h, newview/lldrawpoolavatar.cpp,
+//   newview/lldrawpoolavatar.h, newview/llfloatermap.cpp,
+//   newview/llfloatermap.h, newview/llnetmap.cpp, newview/llnetmap.h,
+//   newview/llpanelpeople.cpp, newview/llpanelpeople.h,
+//   newview/lltracker.cpp, newview/lltracker.h, newview/llviewerregion.cpp,
+//   newview/llworld.cpp, newview/llworld.h, newview/llworldmapview.cpp,
+//   newview/llworldmapview.h
 //     Copyright (C) 2001-2013, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/fspanelradar.cpp, newview/fspanelradar.h
+//     with changes by Liny Odell (FS:LO, minimap chat range rings), Ansariel
+//     Hiller (FS:Ansariel, mini-map dragging, avatar markers, mini-map opacity,
+//     pick radius and double-click action), Kitty Barnett (SL:KB, mini-map
+//     avatar menus), Cinder Roxley (FS:CR, contact set dot colours) and
+//     Hecklezz (FIRE-35147, map tiles of regions over 256 m)
+//   [Firestorm] newview/fspanelradar.cpp, newview/fspanelradar.h
 //     Copyright (c) 2013 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
-//   newview/rlvactions.cpp, newview/rlvactions.h
+//   [Firestorm] newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
-//   newview/llnetmap.cpp, newview/llviewerregion.cpp
+//   [Firestorm] newview/llnetmap.cpp, newview/llviewerregion.cpp
 //     [SL:KB] World-MinimapOverlay patch by Kitty Barnett (Catznip)
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -27,17 +31,17 @@
 // See NOTICE.md.
 
 //! Mini-map (LLNetMap): the map server tile under each connected region,
-//! rasterized objects and parcel lines refreshed a few times a second,
-//! avatars with above / below chevrons, the camera cone, chat rings,
-//! tracking beacon and cardinal letters; wheel zoom, drag pan with
+//! the prims as the ground they cover (`prims`), parcel lines rasterized
+//! when they change, avatars with above / below chevrons, the camera cone,
+//! chat rings, tracking beacon and cardinal letters; wheel zoom, drag pan with
 //! auto-centering, north-up or camera-up rotation, double-click teleport
 //! and the Legacy Viewer's context menu. Of our own: a position lock, the
 //! map centred on our avatar while the camera stays with it (on the camera,
 //! marked by its icon, once it has left), our heading on our mark, a scale
 //! bar and four buttons under the pointer.
 //!
-//! Ported from Firestorm's llnetmap.cpp, llfloatermap.cpp and
-//! LLViewerObjectList::renderObjectsForMap (originally LGPL 2.1, Linden Research, Inc.).
+//! Ported from Firestorm's llnetmap.cpp and llfloatermap.cpp (originally
+//! LGPL 2.1, Linden Research, Inc.).
 
 use super::context::{self, AvatarList, CtxAction};
 use super::map_tiles::MapTiles;
@@ -46,6 +50,7 @@ use crate::scene::Scene;
 use crate::settings::{MapSettings, MiniAvatarNameFormat};
 use crate::theme::Palette;
 use crate::world::World;
+use crate::world::worldmap::{Refusal, WorldMap};
 use aurora_net::RegionHandle;
 use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2, pos2, vec2};
 use glam::Vec3;
@@ -53,6 +58,9 @@ use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
+
+mod prims;
+pub use prims::alternate as alternate_prims;
 
 /// The window before the user moves or resizes it: the 200 x 200 map of
 /// floater_map.xml in the top right corner of the work area
@@ -75,31 +83,22 @@ const MIN_DOT_RADIUS: f32 = 3.5;
 const DOT_SCALE: f32 = 0.75;
 /// FSMinimapPickScale.
 const PICK_SCALE: f32 = 3.0;
-/// MiniMapPrimMaxRadius / MiniMapPrimMaxVertDistance.
-const PRIM_MAX_RADIUS: f32 = 16.0;
-const PRIM_MAX_VERT_DISTANCE: f32 = 256.0;
 /// Above / below markers past this height difference (LLWorldMapView::drawAvatar).
 const HEIGHT_THRESHOLD: f32 = 7.0;
-/// Objects image refresh period; parcel image re-centered past 3 m.
-const OBJECTS_REFRESH: Duration = Duration::from_millis(500);
+/// The parcel image is re-centered past 3 m.
 const PARCEL_RECENTER_M: f64 = 3.0;
 /// Coarse locations at this height or above are unknown (COARSEUPDATE_MAX_Z).
 const COARSE_MAX_Z: f32 = 1020.0;
+/// The dot of an avatar known by its coarse location glides to each new
+/// place in about this many seconds (`Glide`), and is put there at once
+/// past this many metres: a teleport, not a walk.
+const GLIDE_TIME: f32 = 0.4;
+const GLIDE_MAX: f32 = 24.0;
+/// The ring of an avatar that speaks in voice: its gap from the dot and
+/// its width, when silent and what the loudest voice adds.
+const VOICE_GAP: (f32, f32) = (1.5, 3.0);
+const VOICE_WIDTH: (f32, f32) = (1.0, 1.0);
 
-// object colors (colors.xml, Firestorm Aurora theme; unset ones use the
-// code defaults of renderObjectsForMap)
-const OTHER_ABOVE: Color32 = Color32::from_rgb(61, 61, 61);
-const OTHER_BELOW: Color32 = Color32::from_rgb(31, 31, 31);
-const YOU_ABOVE: Color32 = Color32::from_rgb(0, 255, 255);
-const YOU_BELOW: Color32 = Color32::from_rgb(0, 199, 199);
-const GROUP_ABOVE: Color32 = Color32::from_rgb(255, 0, 255);
-const GROUP_BELOW: Color32 = Color32::from_rgb(199, 0, 199);
-const SCRIPTED: Color32 = Color32::from_rgb(255, 128, 0);
-const TEMP_ON_REZ: Color32 = Color32::from_rgb(255, 128, 0);
-const YOU_PHYSICAL: Color32 = Color32::from_rgb(255, 0, 0);
-const OTHER_PHYSICAL: Color32 = Color32::from_rgb(0, 255, 0);
-/// FSNetMapPhantomOpacity (used as a raw alpha byte).
-const PHANTOM_ALPHA: u8 = 90;
 /// MapTrackColor (Red).
 pub const TRACK_COLOR: Color32 = Color32::from_rgb(186, 0, 31);
 /// MapFrustumColor (White_10): the pick disk under the pointer. The camera
@@ -134,16 +133,15 @@ const SCALE_BAR_MAX: f32 = 36.0;
 const BUTTON_ZOOM_FACTOR: f32 = 1.5;
 const PARCEL_FOR_SALE: [u8; 4] = [255, 255, 128, 192];
 const PARCEL_AUCTION: [u8; 4] = [128, 0, 255, 102];
-/// Cells of the collision parcel (ban lines), MiniMapCollisionParcels.
-const PARCEL_COLLISION: [u8; 4] = [255, 128, 128, 192];
-
-// object flags (object_flags.h)
-const FLAGS_USE_PHYSICS: u32 = 1 << 0;
-const FLAGS_OBJECT_YOU_OWNER: u32 = 1 << 5;
-const FLAGS_SCRIPTED: u32 = 1 << 6;
-const FLAGS_PHANTOM: u32 = 1 << 10;
-const FLAGS_OBJECT_GROUP_OWNED: u32 = 1 << 18;
-const FLAGS_TEMPORARY_ON_REZ: u32 = 1 << 29;
+/// The cells of the collision parcel (ban lines, MiniMapCollisionParcels)
+/// take the color of its refusal (`Refusal::color`, the ban walls' too) at
+/// the opacity Firestorm gives them. Deliberate difference:
+/// LLNetMap::renderPropertyLinesForRegion fills them with one light red,
+/// (255, 128, 128, 192), whatever the reason.
+const COLLISION_ALPHA: u8 = 192;
+/// The radius of the collision parcel's mark and the side of its icon.
+const REFUSAL_RADIUS: f32 = 9.0;
+const REFUSAL_ICON_SIDE: f32 = 13.0;
 
 /// Camera seen by the maps (render space).
 pub struct MapCamera {
@@ -182,7 +180,7 @@ pub enum MiniMapAction {
     Close,
 }
 
-/// A CPU raster drawn as a rotated quad (objects, parcel lines).
+/// A CPU raster drawn as a rotated quad (parcel lines).
 struct Raster {
     tex: egui::TextureHandle,
     /// Global position of the image center.
@@ -190,7 +188,6 @@ struct Raster {
     /// Texels per meter and image side.
     tpm: f32,
     size: usize,
-    built: Instant,
     scale: f32,
     generation: u64,
 }
@@ -211,8 +208,10 @@ pub struct MiniMap {
     /// What the map is centred on: 0 our avatar, 1 the camera once it has
     /// left the avatar, gliding between the two.
     follow: f32,
-    objects: Option<Raster>,
+    prims: prims::Prims,
     parcels: Option<Raster>,
+    /// What `parcels` was drawn with: Show › Land for sale, Banned parcels.
+    parcels_filled: (bool, bool),
     terrain: HashMap<RegionHandle, LocalTerrain>,
     /// Right click: global position and avatars under the pointer.
     popup: Option<((f64, f64), Vec<Uuid>)>,
@@ -221,7 +220,27 @@ pub struct MiniMap {
     /// Avatars ringed as selected: the People window's map only
     /// (LLNetMap::setSelected), the floater never sets them.
     selected: Vec<Uuid>,
+    /// The collision parcel's mark (`refusal_mark`), found for the parcels
+    /// of this generation (`WorldMap::overlay_generation`).
+    refused: Option<(u64, Option<RefusalMark>)>,
+    /// The icon of that mark, drawn for this refusal at this many pixels
+    /// (`refusal_icon`).
+    refusal_icon: Option<(Refusal, u32, egui::TextureHandle)>,
+    /// Where the dots of the avatars that are not loaded are drawn.
+    glide: Glide,
+    /// The avatars that speak in voice, for the ring of their dot, and the
+    /// time of the levels they were last given (`hear`).
+    voices: HashMap<Uuid, super::nameplate::VoiceEnvelope>,
+    heard: Option<f64>,
+    /// AURORA_DEMO_MAP's `zoom:<px>`: the zoom of this launch, in pixels
+    /// per region. The wheel and the buttons change it; the saved zoom,
+    /// which every viewer of the PC shares, is left alone.
+    pub demo_zoom: Option<f32>,
 }
+
+/// Where the mark of the collision parcel goes (global metres), and its
+/// refusal.
+type RefusalMark = ((f64, f64), Refusal);
 
 /// Map frame: global meters <-> screen points around `origin`, the place of
 /// the world drawn at `center`.
@@ -284,9 +303,10 @@ pub fn textured_quad(painter: &egui::Painter, tex: egui::TextureId, corners: [Po
     painter.add(egui::Shape::mesh(m));
 }
 
-/// Avatars to show: loaded ones at their exact place, the others from the
-/// coarse locations. (id, render position, height known).
-pub fn avatars(world: &World) -> Vec<(Uuid, Vec3, bool)> {
+/// Avatars to show: loaded ones at their exact place, then the others from
+/// the coarse locations (id, render position, height known), and how many
+/// are loaded.
+fn avatars(world: &World) -> (Vec<(Uuid, Vec3, bool)>, usize) {
     let now = Instant::now();
     let mut out: Vec<(Uuid, Vec3, bool)> = Vec::new();
     for (idx, o) in world.objects.avatars() {
@@ -297,19 +317,90 @@ pub fn avatars(world: &World) -> Vec<(Uuid, Vec3, bool)> {
             out.push((o.full_id, p, true));
         }
     }
+    let loaded = out.len();
+    // AURORA_UI_STEADY=0|alt: the list walked for each coarse place, to compare
+    let old = crate::ui_steady::old();
+    let mut listed: std::collections::HashSet<Uuid> = if old {
+        Default::default()
+    } else {
+        out.iter().map(|e| e.0).collect()
+    };
     for (h, list) in &world.coarse {
         let Some(off) = world.region_offset(*h) else {
             continue;
         };
         for (id, p) in list {
-            if *id == world.agent_id || out.iter().any(|e| e.0 == *id) {
+            let twice = if old { out.iter().any(|e| e.0 == *id) } else { !listed.insert(*id) };
+            if *id == world.agent_id || twice {
                 continue;
             }
             let known = p.z > 0.0 && p.z < COARSE_MAX_Z;
             out.push((*id, off + *p, known));
         }
     }
-    out
+    (out, loaded)
+}
+
+/// The avatars of this pass (`avatars`) as the mini-map and People's map
+/// both draw them: the second map drawn takes those of the first. The pass
+/// is the main window's; a map in a window drawn outside gathers its own.
+type PassAvatars = (egui::ViewportId, u64, std::sync::Arc<Vec<(Uuid, Vec3, bool)>>, usize);
+
+/// `avatars`, gathered once a pass for every map that draws them.
+fn avatars_of_pass(ctx: &egui::Context, world: &World) -> (Vec<(Uuid, Vec3, bool)>, usize) {
+    // AURORA_UI_STEADY=0|alt: each map gathers them for itself, to compare
+    if crate::ui_steady::old() {
+        return avatars(world);
+    }
+    let id = egui::Id::unique("minimap_avatars_of_pass");
+    let (viewport, pass) = (ctx.viewport_id(), ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT));
+    if let Some((v, p, dots, loaded)) = ctx.data(|d| d.get_temp::<PassAvatars>(id))
+        && (v, p) == (viewport, pass)
+    {
+        return (dots.to_vec(), loaded);
+    }
+    let (dots, loaded) = avatars(world);
+    let shared: PassAvatars = (viewport, pass, std::sync::Arc::new(dots.clone()), loaded);
+    ctx.data_mut(|d| d.insert_temp(id, shared));
+    (dots, loaded)
+}
+
+/// Where the dots of the avatars known only by their coarse location are
+/// drawn. The simulator sends those places in whole metres, a few seconds
+/// apart: drawn as they come, as the reference viewers do, a dot jumps
+/// from one to the next. Here it glides there (ours).
+#[derive(Default)]
+struct Glide {
+    shown: HashMap<Uuid, Vec3>,
+    at: Option<Instant>,
+}
+
+impl Glide {
+    /// One frame later: move the dot of each of `dots` towards its place,
+    /// and put where it is drawn in its stead. A dot seen for the first
+    /// time is at its place, and so is one sent further than `GLIDE_MAX`.
+    fn step(&mut self, dots: &mut [(Uuid, Vec3, bool)], now: Instant) {
+        let dt = self.at.replace(now).map_or(0.0, |t| now.duration_since(t).as_secs_f32());
+        if dots.is_empty() {
+            self.shown.clear();
+            return;
+        }
+        let share = 1.0 - (-dt.min(0.25) / GLIDE_TIME).exp();
+        for (id, place, _) in dots.iter_mut() {
+            let shown = self.shown.entry(*id).or_insert(*place);
+            let gap = *place - *shown;
+            // the last centimetre is not worth a frame
+            if gap.length_squared() > GLIDE_MAX * GLIDE_MAX || gap.length_squared() < 1e-4 {
+                *shown = *place;
+            } else {
+                *shown += gap * share;
+            }
+            *place = *shown;
+        }
+        if self.shown.len() > dots.len() {
+            self.shown.retain(|id, _| dots.iter().any(|dot| dot.0 == *id));
+        }
+    }
 }
 
 fn formatted_avatar_name(
@@ -365,7 +456,11 @@ fn fallback_name(world: &World, id: &Uuid) -> Option<String> {
 /// does (stricter there: the Legacy Viewer's hitbox does not ask RLVa).
 pub(crate) fn avatar_color(world: &World, id: &Uuid) -> Color32 {
     if names_allowed(world, id) {
-        super::colors::map_color(world, id, &fallback_name(world, id).unwrap_or_default())
+        // AURORA_UI_STEADY=0|alt: the name made for every dot, to compare
+        if crate::ui_steady::old() {
+            return super::colors::map_color(world, id, &fallback_name(world, id).unwrap_or_default());
+        }
+        super::colors::map_color_by(world, id, || fallback_name(world, id).unwrap_or_default())
     } else {
         super::colors::c(super::colors::get().map_other)
     }
@@ -720,10 +815,11 @@ mod name_format_tests {
 /// LLWorldMapView::drawAvatar: a dot, or a chevron pointing up / down when
 /// the avatar is more than 7 m higher / lower than the camera (the Second
 /// Life viewer's map_avatar_above_32 / map_avatar_below_32 images, the same
-/// in Firestorm and Alchemy). Aurora draws the chevron as the V of drawDot,
-/// without a dot under it: at the smallest dot size the former dot with a
-/// cap read as a blob. Every mark has a light ring and a dark rim
-/// (`MARK_RING`).
+/// in Firestorm and Alchemy), drawn in the dot's own square. Aurora draws
+/// the chevron as the V of drawDot, without a dot under it: at the smallest
+/// dot size the former dot with a cap read as a blob. It spans a little more
+/// than the dot's width (`CHEVRON_SCALE`). Every mark has a light ring and a
+/// dark rim (`MARK_RING`).
 pub fn draw_avatar(painter: &egui::Painter, c: Pos2, r: f32, color: Color32, dz: Option<f32>) {
     match dz {
         Some(d) if d > HEIGHT_THRESHOLD => draw_chevron(painter, c, r, color, true),
@@ -741,12 +837,26 @@ fn draw_dot(painter: &egui::Painter, c: Pos2, r: f32, fill: Color32, ring: Color
     painter.circle(c, r + RING_WIDTH * 0.5, fill, Stroke::new(RING_WIDTH, ring));
 }
 
+/// The ring and the rim of a chevron, thinner than a dot's: the V is a thin
+/// stroke, and inside the dot's outlines too little of its colour would
+/// show. The human chose it between two mock-ups on 2026-12-15.
+const CHEVRON_RING: f32 = 1.0;
+const CHEVRON_RIM: f32 = 0.7;
+
+/// How much wider than a dot a chevron is, outlines included. Deliberate
+/// difference: the reference viewers' above / below images fill the dot's
+/// square with a thick arrowhead. A thin V of the dot's own width read
+/// smaller than the dot beside it, a thick one as a diamond, and the former
+/// 1.7 times as too large: the human chose this size with a real-size
+/// mock-up on 2026-12-15.
+const CHEVRON_SCALE: f32 = 1.3;
+
 /// The V of an avatar above (`up`) or below the camera, in three strokes:
 /// the rim, the ring and the colour. The two under it run past its ends, so
 /// that they outline them too.
 fn draw_chevron(painter: &egui::Painter, c: Pos2, r: f32, color: Color32, up: bool) {
-    let width = (r * 0.8).max(2.6);
-    for (extra, col) in [(RING_WIDTH + RIM_WIDTH, MARK_RIM), (RING_WIDTH, MARK_RING), (0.0, color)] {
+    let width = chevron_width(r);
+    for (extra, col) in [(CHEVRON_RING + CHEVRON_RIM, MARK_RIM), (CHEVRON_RING, MARK_RING), (0.0, color)] {
         painter.add(egui::Shape::line(
             chevron(c, r, up, extra).to_vec(),
             Stroke::new(width + extra * 2.0, col),
@@ -754,13 +864,33 @@ fn draw_chevron(painter: &egui::Painter, c: Pos2, r: f32, color: Color32, up: bo
     }
 }
 
-/// The points of the V around `c` for a dot of radius `r`: its tip towards
-/// the top of the map when `up`, its arms `extend` longer.
+/// The width of a chevron's coloured stroke for a dot of radius `r`.
+fn chevron_width(r: f32) -> f32 {
+    (r * 0.6).max(2.2)
+}
+
+/// How far a chevron's outlines reach on either side of its centre, for a
+/// dot of radius `r`.
+fn chevron_reach(r: f32) -> f32 {
+    (r + RING_WIDTH + RIM_WIDTH) * CHEVRON_SCALE
+}
+
+/// The points of the V around `c` for a dot of radius `r`: a right angle
+/// whose outlines reach `chevron_reach` to either side, centred on `c` from
+/// the tip of its rim to the end of its arms; its tip towards the top of the
+/// map when `up`, its arms `extend` longer.
 fn chevron(c: Pos2, r: f32, up: bool, extend: f32) -> [Pos2; 3] {
+    let reach = chevron_reach(r);
+    let outline = CHEVRON_RING + CHEVRON_RIM;
+    // half the width of the rim's stroke, and how far the arms spread
+    let half = chevron_width(r) * 0.5 + outline;
+    let spread = reach - (outline + half) / std::f32::consts::SQRT_2;
+    // the rim's miter rises half · √2 over the tip
+    let rise = (reach - half * std::f32::consts::SQRT_2) * 0.5;
     let s = if up { -1.0 } else { 1.0 };
-    let tip = pos2(c.x, c.y + s * r * 0.95);
+    let tip = pos2(c.x, c.y + s * rise);
     let arm = |side: f32| {
-        let end = pos2(c.x + side * r * 1.6, c.y - s * r * 0.75);
+        let end = pos2(c.x + side * spread, tip.y - s * spread);
         end + (end - tip).normalized() * extend
     };
     [arm(-1.0), tip, arm(1.0)]
@@ -864,14 +994,38 @@ fn avatar_mark(frame: Rect, at: Pos2, r: f32, selected: bool) -> Option<Mark> {
 
 /// The halo of a selected avatar (LLWorldMapView::drawTrackingDot at
 /// relative z 0), in its own colour, drawn under its dot or its above /
-/// below chevron (`draw_avatar`). It grows with the dot: the Legacy Viewer's
-/// fixed-size ring vanishes into a dot of the same colour when the map is
-/// zoomed in.
+/// below chevron (`draw_avatar`). It grows with the dot: the Legacy
+/// Viewer's fixed-size ring vanishes into a dot of the same colour when the
+/// map is zoomed in.
 fn draw_selected(painter: &egui::Painter, c: Pos2, r: f32, color: Color32, dz: Option<f32>) {
-    let chevron = dz.is_some_and(|d| d.abs() > HEIGHT_THRESHOLD);
-    let radius = if chevron { r * 2.0 } else { r + RING_WIDTH + RIM_WIDTH } + 3.5;
+    let radius = selection_radius(r, dz);
     painter.circle_stroke(c, radius, Stroke::new(3.5, MARK_RIM));
     painter.circle(c, radius, color.gamma_multiply(0.22), Stroke::new(1.5, color));
+}
+
+/// The radius of the selection halo around the mark of a dot of radius `r`,
+/// `dz` metres over the camera: clear of the chevron, which is wider.
+fn selection_radius(r: f32, dz: Option<f32>) -> f32 {
+    let chevron = dz.is_some_and(|d| d.abs() > HEIGHT_THRESHOLD);
+    let reach = if chevron { chevron_reach(r) } else { r + RING_WIDTH + RIM_WIDTH };
+    reach + 3.5
+}
+
+/// The ring of an avatar that speaks in voice, around its mark of radius
+/// `r` and under it: the colours of its name tag's ring (green, then amber
+/// and red past the overdriven level), wider and further out as the voice
+/// rises, over a dark rim so that it reads on any tile.
+fn draw_voice(painter: &egui::Painter, p: &Palette, c: Pos2, r: f32, halo: super::nameplate::Halo) {
+    let level = halo.level.clamp(0.0, 1.0);
+    let radius = r + RING_WIDTH + RIM_WIDTH + VOICE_GAP.0 + VOICE_GAP.1 * level;
+    let width = VOICE_WIDTH.0 + VOICE_WIDTH.1 * level;
+    let color = halo.ring_color(p);
+    painter.circle_stroke(
+        c,
+        radius,
+        Stroke::new(width + RIM_WIDTH * 2.0, MARK_RIM.gamma_multiply(color.a() as f32 / 255.0)),
+    );
+    painter.circle_stroke(c, radius, Stroke::new(width, color));
 }
 
 /// White label with a drop shadow (map labels).
@@ -891,6 +1045,14 @@ pub fn draw_directions(painter: &egui::Painter, rect: Rect, rot: f32) {
 /// Move labels inwards along their bearing until they clear a map overlay.
 pub(super) fn draw_directions_avoiding(painter: &egui::Painter, rect: Rect, rot: f32, font_size: f32, blocked: impl Fn(Rect) -> bool) {
     draw_directions_styled(painter, rect, rot, font_size, &Directions::PLAIN, blocked);
+}
+
+/// The four major letters alone, north up, clear of the map's overlays: the
+/// world map's full-frame layout. Its panels hold the corners, where the
+/// Second Life viewer puts the minor ones (LLWorldMapView::updateDirections);
+/// pushed inwards off them, NE or SW floated over the middle of the map.
+pub(super) fn draw_major_directions_avoiding(painter: &egui::Painter, rect: Rect, font_size: f32, blocked: impl Fn(Rect) -> bool) {
+    draw_directions_styled(painter, rect, 0.0, font_size, &Directions::MAJOR, blocked);
 }
 
 /// The look of the cardinal letters.
@@ -916,6 +1078,12 @@ impl Directions {
         minor: LETTERS,
         shadow: false,
         minor_from: None,
+    };
+
+    /// The world map's letters without the minor directions.
+    const MAJOR: Directions = Directions {
+        minor_from: Some(f32::INFINITY),
+        ..Directions::PLAIN
     };
 }
 
@@ -1072,6 +1240,37 @@ fn draw_camera(painter: &egui::Painter, p: &Palette, c: Pos2, opacity: f32) {
     }
 }
 
+/// Where the mark of the collision parcel goes, with its refusal: on the
+/// parcel (`Collision::anchor`), in a region whose parcel cells are known,
+/// as its fill (`rasterize_parcels`).
+fn refusal_mark(map: &WorldMap) -> Option<RefusalMark> {
+    let c = map.collision.as_ref()?;
+    let (per_edge, ..) = map.overlays.get(&c.handle)?;
+    let (x, y) = c.anchor(*per_edge)?;
+    let (ox, oy) = aurora_net::handle_to_origin(c.handle);
+    Some(((f64::from(ox) + f64::from(x), f64::from(oy) + f64::from(y)), c.refusal()))
+}
+
+/// The mark of the collision parcel: the icon of its refusal in the dark
+/// ink of the ban walls' ribbon, on a disc of its color ringed like the
+/// other marks. Ours: Firestorm only fills the parcel's cells. `icon` is
+/// drawn at its own pixels (`MiniMap::refusal_icon`), so the mark stands on
+/// whole pixels.
+fn draw_refusal(painter: &egui::Painter, c: Pos2, refusal: Refusal, icon: Option<&egui::TextureHandle>) {
+    let scale = painter.pixels_per_point();
+    let side = icon.map_or(REFUSAL_ICON_SIDE, |icon| icon.size()[0] as f32 / scale);
+    let corner = egui::emath::GuiRounding::round_to_pixels(c - Vec2::splat(side * 0.5), scale);
+    let place = Rect::from_min_size(corner, Vec2::splat(side));
+    let [r, g, b] = refusal.color();
+    draw_dot(painter, place.center(), REFUSAL_RADIUS, Color32::from_rgb(r, g, b), MARK_RING);
+    if let Some(icon) = icon {
+        let [r, g, b] = Refusal::INK;
+        let mut mesh = egui::Mesh::with_texture(icon.id());
+        mesh.add_rect_with_uv(place, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::from_rgb(r, g, b));
+        painter.add(egui::Shape::mesh(mesh));
+    }
+}
+
 /// The margin of the scale and of the buttons in their corner of the map.
 const CHIP_MARGIN: f32 = 6.0;
 const BUTTON_SIDE: f32 = 18.0;
@@ -1152,6 +1351,32 @@ impl MiniMap {
         self.selected.extend(ids);
     }
 
+    /// The voice levels of this frame (`Voice::levels`: the raw level and
+    /// whether the avatar speaks) at `time` seconds, given before each
+    /// frame of the map: the dot of an avatar that speaks gets the ring of
+    /// its name tag (ours; the reference viewers' maps show no voice).
+    pub fn hear(&mut self, levels: &HashMap<Uuid, (f32, bool)>, time: f64) {
+        let dt = self
+            .heard
+            .replace(time)
+            .map_or(0.0, |before| (time - before).clamp(0.0, 0.1) as f32);
+        if levels.is_empty() && self.voices.is_empty() {
+            return;
+        }
+        for (id, (raw, speaking)) in levels {
+            if *speaking || self.voices.contains_key(id) {
+                self.voices.entry(*id).or_default().update_raw(*raw, *speaking, dt);
+            }
+        }
+        // one that left the channel fades like one that fell silent
+        self.voices.retain(|id, voice| {
+            if !levels.contains_key(id) {
+                voice.update_raw(0.0, false, dt);
+            }
+            voice.halo().is_some()
+        });
+    }
+
     /// The floater (Ctrl+Shift+M).
     #[allow(clippy::too_many_arguments)]
     pub fn window(
@@ -1218,6 +1443,29 @@ impl MiniMap {
     /// Draw the map in `size` (`interactive`: wheel, drag, menus).
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        world: &World,
+        tiles: &mut MapTiles,
+        cam: &MapCamera,
+        opts: &mut MapSettings,
+        size: Vec2,
+        interactive: bool,
+    ) -> Vec<MiniMapAction> {
+        let Some(zoom) = self.demo_zoom else {
+            return self.paint(ui, p, world, tiles, cam, opts, size, interactive);
+        };
+        // the demo's own zoom for the time of the frame: what the wheel
+        // makes of it stays here, the saved one comes back as it was
+        let saved = std::mem::replace(&mut opts.mini_scale, zoom);
+        let actions = self.paint(ui, p, world, tiles, cam, opts, size, interactive);
+        self.demo_zoom = Some(std::mem::replace(&mut opts.mini_scale, saved));
+        actions
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint(
         &mut self,
         ui: &mut egui::Ui,
         p: &Palette,
@@ -1340,45 +1588,31 @@ impl MiniMap {
             }
         }
 
-        // --- objects and parcel lines (CPU rasters, drawn rotated) ---
+        // --- the prims, as the ground they cover ---
+        if opts.mini_objects {
+            self.prims.draw(ui, rect, &view, world, opts, now);
+        } else {
+            self.prims = prims::Prims::default();
+        }
+
+        // --- parcel lines (a CPU raster, drawn rotated) ---
         let diag = rect.width().hypot(rect.height());
         let img = ((diag * 0.5).max(1.0).log2().ceil().exp2() as usize).clamp(64, 512);
         let cam_g = view.to_global(rect.center());
-        if opts.mini_objects {
-            let stale = self
-                .objects
-                .as_ref()
-                .is_none_or(|r| r.scale != scale || r.size != img || now.duration_since(r.built) >= OBJECTS_REFRESH);
-            if stale {
-                let tpm = img as f32 / (diag / ppm);
-                let ci = rasterize_objects(world, cam_g, img, tpm, opts);
-                self.objects = Some(store_raster(
-                    ui.ctx(),
-                    self.objects.take(),
-                    "minimap-objects",
-                    ci,
-                    cam_g,
-                    tpm,
-                    img,
-                    scale,
-                    0,
-                ));
-            }
-            if let Some(r) = &self.objects {
-                draw_raster(&painter, &view, r);
-            }
-        } else {
-            self.objects = None;
-        }
         if opts.mini_property_lines {
             let overlay_gen = world.map.overlay_generation;
-            let stale = self.parcels.as_ref().is_none_or(|r| {
-                r.scale != scale
-                    || r.size != img
-                    || r.generation != overlay_gen
-                    || (r.center.0 - cam_g.0).hypot(r.center.1 - cam_g.1) > PARCEL_RECENTER_M
-            });
+            // (drawn again at once when Show changes what fills the cells,
+            // as the collision parcel's mark comes and goes)
+            let filled = (opts.mini_for_sale, opts.mini_collision);
+            let stale = self.parcels_filled != filled
+                || self.parcels.as_ref().is_none_or(|r| {
+                    r.scale != scale
+                        || r.size != img
+                        || r.generation != overlay_gen
+                        || (r.center.0 - cam_g.0).hypot(r.center.1 - cam_g.1) > PARCEL_RECENTER_M
+                });
             if stale {
+                self.parcels_filled = filled;
                 let tpm = img as f32 / (diag / ppm);
                 let ci = rasterize_parcels(world, cam_g, img, tpm, opts.mini_for_sale, opts.mini_collision);
                 self.parcels = Some(store_raster(
@@ -1399,6 +1633,10 @@ impl MiniMap {
         } else {
             self.parcels = None;
         }
+        // (the collision parcel's mark goes with its filled cells)
+        let refused = (opts.mini_property_lines && opts.mini_collision)
+            .then(|| self.refusal_mark(world))
+            .flatten();
 
         let k = super::colors::get();
         let own = super::colors::c(k.map_me);
@@ -1413,12 +1651,23 @@ impl MiniMap {
             draw_camera(&painter, p, apex, self.follow);
         }
 
+        // --- the collision parcel's mark, under the avatars ---
+        if let Some(((gx, gy), refusal)) = refused {
+            let at = view.to_screen(gx, gy);
+            if rect.expand(REFUSAL_RADIUS).contains(at) {
+                let icon = self.refusal_icon(ui.ctx(), refusal);
+                draw_refusal(&painter, at, refusal, icon.as_ref());
+            }
+        }
+
         // --- avatars ---
         let dot_r = (DOT_SCALE * ppm).max(MIN_DOT_RADIUS);
         let pointer = resp.hover_pos();
         let mut closest: Option<(f32, Uuid, Vec3, bool)> = None;
         let mut under: Vec<Uuid> = Vec::new();
-        for (id, pos, known) in avatars(world) {
+        let (mut dots, loaded) = avatars_of_pass(ui.ctx(), world);
+        self.glide.step(&mut dots[loaded..], now);
+        for (id, pos, known) in dots {
             let g = to_global(world, pos);
             let sp = view.to_screen(g.0, g.1);
             // the avatars selected in People › Near you (LLNetMap::draw,
@@ -1450,6 +1699,9 @@ impl MiniMap {
                 Mark::Dot { ring } => {
                     if ring {
                         draw_selected(&painter, sp, dot_r, col, dz);
+                    }
+                    if let Some(halo) = self.voices.get(&id).and_then(|voice| voice.halo()) {
+                        draw_voice(&painter, p, sp, dot_r, halo);
                     }
                     draw_avatar(&painter, sp, dot_r, col, dz);
                 }
@@ -1494,6 +1746,9 @@ impl MiniMap {
         if self.follow > 0.0 && !rect.expand(dot_r).contains(me_at) {
             draw_tracking(&painter, rect, me_at, own, 0.0, None);
         } else {
+            if let Some(halo) = self.voices.get(&world.agent_id).and_then(|voice| voice.halo()) {
+                draw_voice(&painter, p, me_at, dot_r + 1.0, halo);
+            }
             let facing = world.agent.forward();
             draw_self_heading(&painter, me_at, dot_r + 1.0, own, view.dir_to_screen(facing.x, facing.y));
         }
@@ -1976,6 +2231,30 @@ impl MiniMap {
     pub fn prune(&mut self, world: &World) {
         self.terrain.retain(|h, _| world.regions.contains_key(h));
     }
+
+    /// The icon of the collision parcel's mark, drawn at the pixels it
+    /// shows at: the interface's own raster is 64 pixels wide, and the UI
+    /// renderer, which has no mipmaps, shrinks it to a blur at this size.
+    fn refusal_icon(&mut self, ctx: &egui::Context, refusal: Refusal) -> Option<egui::TextureHandle> {
+        let pixels = (REFUSAL_ICON_SIDE * ctx.pixels_per_point()).round().max(1.0) as u32;
+        if self.refusal_icon.as_ref().is_none_or(|(of, at, _)| (*of, *at) != (refusal, pixels)) {
+            let image = super::icons::raster(refusal.icon(), pixels)?;
+            let texture = ctx.load_texture("minimap-refusal", image, egui::TextureOptions::LINEAR);
+            self.refusal_icon = Some((refusal, pixels, texture));
+        }
+        self.refusal_icon.as_ref().map(|(.., texture)| texture.clone())
+    }
+
+    /// The mark of the collision parcel, while its region is there. Found
+    /// again when the parcels change, not at every frame.
+    fn refusal_mark(&mut self, world: &World) -> Option<RefusalMark> {
+        let generation = world.map.overlay_generation;
+        if self.refused.is_none_or(|(of, _)| of != generation) {
+            self.refused = Some((generation, refusal_mark(&world.map)));
+        }
+        let (_, mark) = self.refused?;
+        mark.filter(|_| world.map.collision.as_ref().is_some_and(|c| world.regions.contains_key(&c.handle)))
+    }
 }
 
 /// The map image of the About Land and Region headers, an Aurora-only
@@ -2031,7 +2310,6 @@ fn store_raster(
         center,
         tpm,
         size,
-        built: Instant::now(),
         scale,
         generation,
     }
@@ -2047,101 +2325,6 @@ fn draw_raster(painter: &egui::Painter, view: &View, r: &Raster) {
         view.to_screen(cx - half, cy - half),
     ];
     textured_quad(painter, r.tex.id(), corners, Color32::WHITE);
-}
-
-/// LLViewerObjectList::renderObjectsForMap into a `size`² image centered on
-/// `center` (global), `tpm` texels per meter.
-fn rasterize_objects(world: &World, center: (f64, f64), size: usize, tpm: f32, opts: &MapSettings) -> egui::ColorImage {
-    let mut img = egui::ColorImage::filled([size, size], Color32::TRANSPARENT);
-    let Some((ox, oy)) = world.main_origin() else {
-        return img;
-    };
-    let agent_z = world.agent.position.z;
-    let water: HashMap<RegionHandle, f32> = world
-        .regions
-        .iter()
-        .map(|(h, r)| (*h, r.info.as_ref().map(|i| i.water_height).unwrap_or(20.0)))
-        .collect();
-    let half_m = size as f64 / tpm as f64 * 0.5;
-    for (_, o) in world.objects.iter() {
-        if o.pcode != aurora_prim::params::LL_PCODE_VOLUME {
-            continue;
-        }
-        let f = o.update_flags;
-        let you = f & FLAGS_OBJECT_YOU_OWNER != 0;
-        let physical = f & FLAGS_USE_PHYSICS != 0;
-        let scripted = f & FLAGS_SCRIPTED != 0;
-        let temp = f & FLAGS_TEMPORARY_ON_REZ != 0;
-        let accent = (opts.mini_physical && physical) || (opts.mini_scripted && scripted) || (opts.mini_temp_on_rez && temp);
-        // mMapObjects: own objects, big ones, highlighted kinds
-        if !(you || o.scale.length() > 7.5 || accent) {
-            continue;
-        }
-        // children follow their root; attachments are left out
-        let mut local = o.position;
-        if o.parent_id != 0 {
-            let Some(par) = world.objects.parent_of(o).and_then(|i| world.objects.get(i)) else {
-                continue;
-            };
-            if par.is_avatar() || par.parent_id != 0 {
-                continue;
-            }
-            local = par.position + par.rotation * o.position;
-        }
-        if (local.z - agent_z).abs() > PRIM_MAX_VERT_DISTANCE {
-            continue;
-        }
-        let Some(off) = world.region_offset(o.key.region) else {
-            continue;
-        };
-        let gx = ox as f64 + (off.x + local.x) as f64;
-        let gy = oy as f64 + (off.y + local.y) as f64;
-        if (gx - center.0).abs() > half_m + 16.0 || (gy - center.1).abs() > half_m + 16.0 {
-            continue;
-        }
-        let mut r = ((o.scale.x + o.scale.y) * 0.5 * 0.5 * 1.3).min(PRIM_MAX_RADIUS);
-        if you || accent {
-            r = r.max(2.0);
-        }
-        let below = local.z < water.get(&o.key.region).copied().unwrap_or(20.0);
-        let mut col = if you {
-            if f & FLAGS_OBJECT_GROUP_OWNED != 0 {
-                if below { GROUP_BELOW } else { GROUP_ABOVE }
-            } else if below {
-                YOU_BELOW
-            } else {
-                YOU_ABOVE
-            }
-        } else if below {
-            OTHER_BELOW
-        } else {
-            OTHER_ABOVE
-        };
-        if opts.mini_scripted && scripted {
-            col = SCRIPTED;
-        }
-        if opts.mini_physical && physical {
-            col = if you { YOU_PHYSICAL } else { OTHER_PHYSICAL };
-        }
-        if opts.mini_temp_on_rez && temp {
-            col = TEMP_ON_REZ;
-        }
-        if f & FLAGS_PHANTOM != 0 {
-            col = Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), PHANTOM_ALPHA);
-        }
-        // renderPoint: a filled square of round(2 r tpm) texels
-        let d = ((2.0 * r * tpm).round() as i64).max(1);
-        let tx = ((gx - center.0) * tpm as f64 + size as f64 * 0.5) as i64;
-        let ty = (size as f64 * 0.5 - (gy - center.1) * tpm as f64) as i64;
-        let (neg, pos) = (d / 2, d - d / 2);
-        let n = size as i64;
-        for y in (ty - neg).max(0)..(ty + pos).min(n) {
-            for x in (tx - neg).max(0)..(tx + pos).min(n) {
-                img.pixels[(y * n + x) as usize] = col;
-            }
-        }
-    }
-    img
 }
 
 /// LLNetMap::renderPropertyLinesForRegion: south / west parcel lines of
@@ -2169,6 +2352,10 @@ fn rasterize_parcels(world: &World, center: (f64, f64), size: usize, tpm: f32, f
             continue;
         }
         let banned = world.map.collision.as_ref().filter(|c| collision && c.handle == *h);
+        let refused = banned.map(|c| {
+            let [r, g, b] = c.refusal().color();
+            [r, g, b, COLLISION_ALPHA]
+        });
         if let Some((cx, cy, data)) = world.map.overlays.get(h) {
             for j in 0..*cy {
                 for i in 0..*cx {
@@ -2182,12 +2369,12 @@ fn rasterize_parcels(world: &World, center: (f64, f64), size: usize, tpm: f32, f
                     let (bx, by) = to_tex(gx + 4.0, gy);
                     let kind = b & 0x07;
                     let sale = for_sale && (kind == 4 || kind == 5);
-                    if sale || banned.is_some_and(|c| c.cell(i, j, *cx)) {
-                        let c = match kind {
-                            4 if sale => PARCEL_FOR_SALE,
-                            5 if sale => PARCEL_AUCTION,
-                            _ => PARCEL_COLLISION,
-                        };
+                    let fill = match kind {
+                        4 if sale => Some(PARCEL_FOR_SALE),
+                        5 if sale => Some(PARCEL_AUCTION),
+                        _ => refused.filter(|_| banned.is_some_and(|c| c.cell(i, j, *cx))),
+                    };
+                    if let Some(c) = fill {
                         for y in ay..by {
                             for x in ax..bx {
                                 put(x, y, c);
@@ -2435,6 +2622,170 @@ mod dot_tests {
             "an exception keeps its mark"
         );
     }
+
+    #[test]
+    fn a_far_dot_glides_to_its_new_place_and_a_teleport_does_not() {
+        let (walker, hopper) = (Uuid::from_u128(7), Uuid::from_u128(8));
+        let start = Instant::now();
+        let at = |ms: u64| start + std::time::Duration::from_millis(ms);
+        let mut glide = Glide::default();
+        let step = |glide: &mut Glide, walker_x: f32, hopper_x: f32, ms: u64| {
+            let mut dots = [
+                (walker, Vec3::new(walker_x, 50.0, 22.0), true),
+                (hopper, Vec3::new(hopper_x, 80.0, 22.0), true),
+            ];
+            glide.step(&mut dots, at(ms));
+            (dots[0].1.x, dots[1].1.x)
+        };
+        // seen for the first time: where the simulator says
+        assert_eq!(step(&mut glide, 10.0, 10.0, 0), (10.0, 10.0));
+        // one walks two metres, the other is sent across the region
+        let (walked, hopped) = step(&mut glide, 12.0, 200.0, 16);
+        assert!(walked > 10.0 && walked < 10.2, "{walked}");
+        assert_eq!(hopped, 200.0);
+        // nearly there after a second, and there for good soon after
+        let mut walked = walked;
+        for frame in 2..=60 {
+            let before = walked;
+            walked = step(&mut glide, 12.0, 200.0, frame * 16).0;
+            assert!(walked >= before && walked <= 12.0);
+        }
+        assert!(walked > 11.7, "{walked}");
+        for frame in 61..=200 {
+            walked = step(&mut glide, 12.0, 200.0, frame * 16).0;
+        }
+        assert_eq!(walked, 12.0);
+        // one that left is forgotten: back, it is where it is said to be
+        let mut alone = [(walker, Vec3::new(12.0, 50.0, 22.0), true)];
+        glide.step(&mut alone, at(3_216));
+        assert_eq!(glide.shown.len(), 1);
+        assert_eq!(step(&mut glide, 12.0, 90.0, 3_232).1, 90.0);
+        glide.step(&mut [], at(3_248));
+        assert!(glide.shown.is_empty());
+    }
+
+    #[test]
+    fn the_ring_of_a_voice_rises_with_it_and_fades_when_it_stops() {
+        let (speaker, listener) = (Uuid::from_u128(7), Uuid::from_u128(8));
+        let mut map = MiniMap::default();
+        let loud = super::super::voice_tag::LEVEL_MAX;
+        let levels = |speaking: bool| HashMap::from([(speaker, (loud, speaking)), (listener, (0.0, false))]);
+        // someone in the channel who says nothing has no ring
+        map.hear(&levels(false), 0.0);
+        assert!(map.voices.is_empty());
+        // the speaker's ring opens in a few frames
+        for frame in 1..=12 {
+            map.hear(&levels(true), frame as f64 / 60.0);
+        }
+        let halo = map.voices[&speaker].halo().unwrap();
+        assert!(halo.gate > 0.9 && halo.level > 0.9, "{halo:?}");
+        assert!(!map.voices.contains_key(&listener));
+        // it closes once they stop, and so does the ring of one who left
+        for frame in 13..=120 {
+            map.hear(&levels(false), frame as f64 / 60.0);
+        }
+        assert!(map.voices.is_empty());
+        for frame in 121..=132 {
+            map.hear(&levels(true), frame as f64 / 60.0);
+        }
+        for frame in 133..=240 {
+            map.hear(&HashMap::new(), frame as f64 / 60.0);
+        }
+        assert!(map.voices.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+
+    const REASONS: [(&str, Refusal); 4] = [
+        ("1", Refusal::Banned),
+        ("group", Refusal::Group),
+        ("list", Refusal::List),
+        ("pass", Refusal::Pass),
+    ];
+
+    /// The demo's world with the parcel that refuses our avatar
+    /// (AURORA_DEMO_BAN: the 64 m at the south-east corner of the region),
+    /// its region's parcel cells known and plain.
+    fn refused(mode: &str) -> (World, RegionHandle) {
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        for event in crate::demo::events() {
+            world.apply(event);
+        }
+        world.apply(crate::demo::ban_collision(mode));
+        let handle = world.map.collision.as_ref().expect("a collision parcel").handle;
+        for sequence in 0..4 {
+            world.map.apply_overlay(handle, (256, 256), sequence, &[0; 1024]);
+        }
+        (world, handle)
+    }
+
+    #[test]
+    fn the_cells_of_the_collision_parcel_take_the_color_of_its_refusal() {
+        for (mode, refusal) in REASONS {
+            let (world, handle) = refused(mode);
+            let (ox, oy) = aurora_net::handle_to_origin(handle);
+            // 128 texels of one metre around the middle of the parcel
+            let middle = (f64::from(ox) + 224.0, f64::from(oy) + 32.0);
+            let at = |image: &egui::ColorImage, east: i32, north: i32| image.pixels[((64 - north) * 128 + 64 + east) as usize];
+            let shown = rasterize_parcels(&world, middle, 128, 1.0, false, true);
+            let [r, g, b] = refusal.color();
+            let color = Color32::from_rgba_unmultiplied(r, g, b, COLLISION_ALPHA);
+            assert_eq!(at(&shown, 0, 0), color, "{mode}");
+            assert_eq!(at(&shown, 20, -20), color, "{mode}");
+            // the cells west and north of the parcel are left alone
+            assert_eq!(at(&shown, -40, 0), Color32::TRANSPARENT, "{mode}");
+            assert_eq!(at(&shown, 0, 40), Color32::TRANSPARENT, "{mode}");
+            // Show › Banned parcels off: no fill
+            let hidden = rasterize_parcels(&world, middle, 128, 1.0, false, false);
+            assert_eq!(at(&hidden, 0, 0), Color32::TRANSPARENT, "{mode}");
+        }
+    }
+
+    #[test]
+    fn the_collision_parcel_is_marked_at_its_middle_with_its_refusal() {
+        for (mode, refusal) in REASONS {
+            let (world, handle) = refused(mode);
+            let (ox, oy) = aurora_net::handle_to_origin(handle);
+            let middle = (f64::from(ox) + 224.0, f64::from(oy) + 32.0);
+            assert_eq!(refusal_mark(&world.map), Some((middle, refusal)));
+            // the map keeps it for these parcels
+            let mut map = MiniMap::default();
+            assert_eq!(map.refusal_mark(&world), Some((middle, refusal)));
+            assert_eq!(map.refused, Some((world.map.overlay_generation, Some((middle, refusal)))));
+        }
+        // no parcel cells known for its region: no fill, so no mark
+        let mut bare = WorldMap::default();
+        bare.apply_collision(1, 1, false, vec![0xFF; 512]);
+        assert_eq!(refusal_mark(&bare), None);
+        assert_eq!(refusal_mark(&WorldMap::default()), None);
+    }
+
+    #[test]
+    fn the_icon_of_every_refusal_is_drawn_at_the_pixels_of_its_mark() {
+        for (_, refusal) in REASONS {
+            // (the mark's icon at 100 %, 150 % and 200 %)
+            for pixels in [13, 20, 26] {
+                let image = crate::ui::icons::raster(refusal.icon(), pixels).expect("an icon");
+                assert_eq!(image.size, [pixels as usize; 2]);
+                // a mask that shows something, clear in its corner
+                assert!(image.pixels.iter().any(|p| p.a() > 200), "{refusal:?}");
+                assert_eq!(image.pixels[0].a(), 0, "{refusal:?}");
+            }
+        }
+        assert!(crate::ui::icons::raster("no-such-icon", 13).is_none());
+    }
+
+    #[test]
+    fn the_mark_goes_with_the_region_of_its_parcel() {
+        let (mut world, handle) = refused("group");
+        let mut map = MiniMap::default();
+        assert!(map.refusal_mark(&world).is_some());
+        world.regions.remove(&handle);
+        assert_eq!(map.refusal_mark(&world), None);
+    }
 }
 
 #[cfg(test)]
@@ -2611,6 +2962,44 @@ mod mark_tests {
         assert!((long_left.distance(tip) - left.distance(tip) - 2.0).abs() < 1e-3);
     }
 
+    /// A chevron, outlines included, is `CHEVRON_SCALE` times as wide as a
+    /// dot and no taller, centred, at any zoom; the selection halo clears it.
+    #[test]
+    fn a_chevron_is_a_little_wider_than_a_dot() {
+        let c = pos2(50.0, 50.0);
+        let outline = CHEVRON_RING + CHEVRON_RIM;
+        for r in [MIN_DOT_RADIUS, 6.0, 12.0] {
+            let reach = (r + RING_WIDTH + RIM_WIDTH) * CHEVRON_SCALE;
+            for up in [true, false] {
+                // the rim, the widest stroke: its four corners on each arm
+                // and its miter over the tip
+                let [left, tip, right] = chevron(c, r, up, outline);
+                let half = chevron_width(r) * 0.5 + outline;
+                let mut corners = vec![tip + (tip - pos2(c.x, left.y)).normalized() * half * std::f32::consts::SQRT_2];
+                for end in [left, right] {
+                    let along = (end - tip).normalized();
+                    let across = vec2(-along.y, along.x) * half;
+                    corners.extend([tip + across, tip - across, end + across, end - across]);
+                }
+                let (lo, hi) = corners.iter().fold((c, c), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+                assert!((hi.x - lo.x - 2.0 * reach).abs() < 0.05, "r {r}: {lo:?} {hi:?}");
+                assert!(hi.y - lo.y <= 2.0 * reach, "r {r}: {lo:?} {hi:?}");
+                assert!(((hi.y + lo.y) * 0.5 - c.y).abs() < 0.05, "r {r}: centred");
+                // the halo's dark stroke (3.5 wide) passes outside every corner
+                let dz = Some(if up { 10.0 } else { -10.0 });
+                let far = corners.iter().map(|p| p.distance(c)).fold(0.0, f32::max);
+                assert!(far < selection_radius(r, dz) - 1.75, "r {r}: the halo crosses the chevron");
+                // the colour stays a V: the inner corner of its left arm's
+                // end stops short of the middle
+                let [end, tip, _] = chevron(c, r, up, 0.0);
+                let along = (end - tip).normalized();
+                let across = vec2(-along.y, along.x) * chevron_width(r) * 0.5;
+                let inner = (end + across).x.max((end - across).x);
+                assert!(inner < c.x - 0.5, "r {r}: the notch closed at {inner}");
+            }
+        }
+    }
+
     /// The nose of our mark turns with the map like the points drawn on it.
     #[test]
     fn the_nose_of_our_mark_points_where_the_avatar_faces() {
@@ -2696,5 +3085,41 @@ mod mark_tests {
         let buttons = buttons_rect(map);
         assert!(buttons.left() > map.center().x + 6.0, "{buttons:?}");
         assert!(map.contains_rect(buttons));
+    }
+
+    /// AURORA_DEMO_MAP's `zoom:<px>` is the zoom the map is drawn at (the
+    /// frame brings it within the map's limits) and the saved one, which
+    /// every viewer of the PC shares, stays as it was.
+    #[test]
+    fn the_demo_zoom_is_drawn_and_the_saved_one_is_left_alone() {
+        let world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let p = crate::theme::Theme::default().palette();
+        let cam = MapCamera {
+            pos: Vec3::ZERO,
+            dir: Vec3::Y,
+            hfov: 1.0,
+            far: 128.0,
+            detached: false,
+        };
+        let mut tiles = MapTiles::new();
+        let mut options = MapSettings::default();
+        let saved = options.mini_scale;
+        let mut map = MiniMap {
+            demo_zoom: Some(1e6),
+            ..Default::default()
+        };
+        let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+        frames.run(Vec::new(), |ui| {
+            map.draw(ui, &p, &world, &mut tiles, &cam, &mut options, vec2(200.0, 200.0), true);
+        });
+        assert_eq!(options.mini_scale, saved);
+        assert_eq!(map.demo_zoom, Some(MAP_SCALE_MAX));
+        // without it, the saved zoom is the one drawn and limited
+        map.demo_zoom = None;
+        options.mini_scale = 1e6;
+        frames.run(Vec::new(), |ui| {
+            map.draw(ui, &p, &world, &mut tiles, &cam, &mut options, vec2(200.0, 200.0), true);
+        });
+        assert_eq!((options.mini_scale, map.demo_zoom), (MAP_SCALE_MAX, None));
     }
 }
