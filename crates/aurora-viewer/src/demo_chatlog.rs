@@ -22,6 +22,8 @@
 //! - `restore`: saved private and group conversations, reopened without
 //!   an incoming message, including the old untyped file format; `restore:slow`
 //!   holds the mute reply until frame 1100 to check immediate display;
+//!   `restore:echo` then gives the reopened group chat one message both as
+//!   IM_SESSION_SEND and in an invitation (#6319), then a sentence sent twice;
 //! - `import`: the import window of Preferences › Chat over a synthetic
 //!   Legacy Viewer folder (`import:run` imports and shows the merged
 //!   History, `import:again` imports twice, `import:login` as the import at
@@ -99,6 +101,7 @@ pub fn mode() -> Option<Mode> {
             on: arg.split(':').any(|part| part == "on"),
             log: arg.split(':').any(|part| part == "log"),
         },
+        // `restore:slow` and `restore:echo` are the same scenario, timed
         "restore" => Mode::Restore,
         "import" => Mode::Import(match arg {
             "run" => ImportStage::Run,
@@ -150,6 +153,82 @@ pub fn skewed_live_message(agent: Uuid) -> NetEvent {
     new_message(agent)
 }
 
+/// `service:recvim` (#5246): `service` under RLVa's `@recvim=n`. Nova sends
+/// an IM before the restriction, then a burst the viewer masks, and the
+/// demo service keeps them as the grid does: their real text, and our busy
+/// reply (dialog 20) to each masked one.
+pub fn service_recvim() -> bool {
+    std::env::var("AURORA_DEMO_CHATLOG").is_ok_and(|value| value == "service:recvim")
+}
+
+/// A live row the demo service keeps: grid seconds, sender, name, body,
+/// dialog.
+type LiveRow = (u64, Uuid, String, String, i32);
+
+/// `service:recvim`'s live traffic with Nova, oldest first.
+static LIVE_ROWS: std::sync::Mutex<Vec<LiveRow>> = std::sync::Mutex::new(Vec::new());
+
+fn keep_live_row(from: Uuid, name: String, text: String, dialog: i32) {
+    let now = u64::try_from(crate::ui::bars::clock::now_unix()).unwrap_or(0);
+    if let Ok(mut rows) = LIVE_ROWS.lock() {
+        rows.push((now, from, name, text, dialog));
+    }
+}
+
+/// A live IM of Nova's, kept by the demo service with its real text when
+/// it is sent.
+fn live_message(agent: Uuid, text: &str) -> NetEvent {
+    keep_live_row(PEER, peer_name(), text.to_owned(), 0);
+    im(agent, text, false, 0)
+}
+
+/// `service:recvim`: Nova's IM before the restriction, shown as sent.
+pub fn recvim_before(agent: Uuid) -> NetEvent {
+    if let Ok(mut start) = RECVIM_START.lock() {
+        *start = Some(std::time::Instant::now());
+    }
+    live_message(agent, sentences()[1])
+}
+
+/// When `service:recvim`'s first IM was sent; the burst follows it.
+static RECVIM_START: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+/// The burst's IMs sent so far.
+static RECVIM_SENT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// `service:recvim`'s burst under `@recvim=n`, one IM at a time when it is
+/// due: three IMs 2 s apart, 8 s after the first one, as the grid test of
+/// #5246 sent them (the last one showed while the earlier IM took the first
+/// mask).
+pub fn recvim_burst(agent: Uuid) -> Option<NetEvent> {
+    use std::sync::atomic::Ordering;
+    let start = (*RECVIM_START.lock().ok()?)?;
+    let sent = RECVIM_SENT.load(Ordering::Relaxed);
+    let s = sentences();
+    let text = [s[2], s[3], s[4]].get(sent).copied()?;
+    if start.elapsed() < Duration::from_secs(8 + 2 * sent as u64) {
+        return None;
+    }
+    RECVIM_SENT.store(sent + 1, Ordering::Relaxed);
+    Some(live_message(agent, text))
+}
+
+/// `service:recvim`: an IM we send Nova is kept by the demo service too,
+/// the RLVa busy reply (dialog 20) included, as the grid keeps it.
+pub fn keep_sent(command: &aurora_net::NetCommand) {
+    if !service_recvim() {
+        return;
+    }
+    if let aurora_net::NetCommand::SendImDialog {
+        to: PEER,
+        dialog: dialog @ (0 | 20),
+        message,
+        ..
+    } = command
+    {
+        keep_live_row(super::DEMO_AGENT, "Aurora Demo".to_owned(), message.clone(), i32::from(*dialog));
+    }
+}
+
 static DELAYED_MUTES: std::sync::Mutex<Option<NetEvent>> = std::sync::Mutex::new(None);
 
 fn slow_restore() -> bool {
@@ -173,6 +252,127 @@ pub fn delayed_mute_list(frame: u64) -> Option<NetEvent> {
         return None;
     }
     DELAYED_MUTES.lock().ok()?.take()
+}
+
+/// `restore:echo` (#6319): `restore`, then the reopened group chat gets
+/// Nova's message both as IM_SESSION_SEND and, half a second later, in a
+/// ChatterBoxInvitation, as the grid sent it to a chat rejoined at login;
+/// then Nova sends one sentence twice, both shown.
+pub fn restore_echo() -> bool {
+    std::env::var("AURORA_DEMO_CHATLOG").is_ok_and(|value| value == "restore:echo")
+}
+
+/// `restore:echo` starts its group chat's transcript empty at each run: the
+/// lines the last run wrote would come back as history (greyed) and blur
+/// what the run shows.
+pub fn clear_restore_echo(dir: &Path, agent: Uuid) {
+    if restore_echo() {
+        let own = demo_transcripts_dir(&crate::settings::accounts_dir(), agent);
+        clear_echo_group_transcript(dir, &own);
+    }
+}
+
+/// Remove the demo group chat's transcripts from `dir`, the undated one and
+/// the dated ones ("Date in file names" writes `…-YYYY-MM.txt`, and the
+/// history reads the newest of them), only when `dir` is the demo account's
+/// own folder `own`. Transcripts anywhere else (a folder picked in
+/// Preferences, a shared Legacy Viewer folder) are never removed: a warning
+/// is logged and the files are kept. Returns how many files were removed.
+fn clear_echo_group_transcript(dir: &Path, own: &Path) -> usize {
+    if !is_own_demo_folder(dir, own) {
+        log::warn!(
+            "restore:echo: transcripts in {}, not the demo account's own {}: the group transcripts are kept",
+            dir.display(),
+            own.display()
+        );
+        return 0;
+    }
+    let stem = names::group(aurora_i18n::tr!("demo-northern-wolves"));
+    let mut removed = 0;
+    for path in names::all_files_for_stem(dir, &stem) {
+        if path.parent() != Some(dir) || !path.is_file() {
+            continue;
+        }
+        match std::fs::remove_file(&path) {
+            Ok(()) => {
+                log::info!("restore:echo: removed {}", path.display());
+                removed += 1;
+            }
+            Err(e) => log::warn!("restore:echo: {} not removed: {e}", path.display()),
+        }
+    }
+    removed
+}
+
+/// The demo account's own transcripts folder,
+/// `<accounts>\<demo account uuid>\chat_logs\demo` (docs/TESTING.md).
+fn demo_transcripts_dir(accounts: &Path, agent: Uuid) -> PathBuf {
+    store::folder(
+        accounts,
+        &store::Identity {
+            grid: crate::world::chat_log::grid_name(&crate::settings::GridChoice::SecondLife, "", true),
+            agent,
+        },
+    )
+}
+
+/// Whether `dir` is the demo account's own folder `own`: the same path, or
+/// the same folder once both are resolved (case, `..`, links).
+fn is_own_demo_folder(dir: &Path, own: &Path) -> bool {
+    if dir == own {
+        return true;
+    }
+    match (std::fs::canonicalize(dir), std::fs::canonicalize(own)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// `restore:echo`'s steps sent so far.
+static ECHO_SENT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// `restore:echo`'s next step once the group chat has rejoined (from frame
+/// 600), one per call: the social poll calls every half second, so the
+/// invitation's copy comes about 0.5 s after the IM, well within the
+/// minute the fix compares (`session_echo::WINDOW`).
+pub fn restore_echo_events(frame: u64, agent: Uuid) -> Vec<NetEvent> {
+    if !restore_echo() {
+        return Vec::new();
+    }
+    let group = super::DEMO_GROUP2;
+    let s = sentences();
+    let send = |text: &str| {
+        NetEvent::InstantMessage(InstantMessage {
+            from_agent_id: PEER,
+            from_name: peer_name(),
+            to_agent_id: agent,
+            dialog: crate::world::groups::dialog::SESSION_SEND,
+            session_id: group,
+            message: text.to_owned(),
+            offline: false,
+            from_group: false,
+            binary_bucket: Vec::new(),
+            timestamp: 0,
+        })
+    };
+    use std::sync::atomic::Ordering;
+    if frame < 600 || ECHO_SENT.load(Ordering::Relaxed) >= 4 {
+        return Vec::new();
+    }
+    match ECHO_SENT.fetch_add(1, Ordering::Relaxed) {
+        0 => vec![send(s[2])],
+        1 => vec![NetEvent::SessionInvite(aurora_net::SessionInvite {
+            session: group,
+            from: PEER,
+            from_name: peer_name(),
+            message: s[2].to_owned(),
+            session_name: aurora_i18n::tr!("demo-northern-wolves").to_owned(),
+            offline: false,
+            timestamp: 0,
+        })],
+        2 | 3 => vec![send(s[3])],
+        _ => Vec::new(),
+    }
 }
 
 /// Exercise the actual account-file reader and login restoration path.
@@ -595,6 +795,13 @@ fn service_history(agent: Uuid, resident: Uuid) -> Vec<aurora_net::chat_service:
             let text = aurora_i18n::tr!("demo-chatlog-new");
             rows.push(service_row_at(agent, resident, PEER, &peer, Duration::from_secs(at), text, n));
         }
+        // service:recvim's live traffic, as the grid keeps it
+        for (at, from, name, text, dialog) in LIVE_ROWS.lock().map(|rows| rows.clone()).unwrap_or_default() {
+            n += 1;
+            let mut row = service_row_at(agent, resident, from, &name, Duration::from_secs(at), &text, n);
+            row.dialog = dialog;
+            rows.push(row);
+        }
     } else if resident == ORION {
         let name = format!("Orion {}", aurora_i18n::tr!("demo-example"));
         add(&mut rows, ORION, &name, day * 3, s[2]);
@@ -685,6 +892,52 @@ pub fn service_reply(agent: Uuid, id: u64, url: &str, body: Option<&aurora_llsd:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `restore:echo` empties its group's transcripts, undated and dated,
+    /// only in the demo account's own folder: the other conversations there
+    /// and every transcript in any other folder (a folder picked in
+    /// Preferences, a shared Legacy Viewer one) are kept.
+    #[test]
+    fn restore_echo_never_removes_a_transcript_outside_the_demo_folder() {
+        let root = std::env::temp_dir().join(format!("aurora-echo-clear-{}", Uuid::new_v4()));
+        let agent = Uuid::from_u128(0xdec0);
+        let own = demo_transcripts_dir(&root.join("accounts"), agent);
+        assert!(own.ends_with(std::path::Path::new(&agent.to_string()).join("chat_logs").join("demo")));
+        let stem = names::group(aurora_i18n::tr!("demo-northern-wolves"));
+        let other = names::group("Builders");
+        let shared = root.join("my chat logs");
+        // per folder: the group's undated file, two dated ones, another group
+        let mut files = Vec::new();
+        for dir in [&own, &shared] {
+            std::fs::create_dir_all(dir).expect("test folder");
+            let paths = [
+                names::file_path(dir, &stem, None),
+                names::file_path(dir, &stem, Some((2026, 11, 30))),
+                names::file_path(dir, &stem, Some((2026, 12, 11))),
+                names::file_path(dir, &other, Some((2026, 12, 11))),
+            ];
+            for path in paths {
+                let path = path.expect("group file name");
+                std::fs::write(&path, "[2026/12/11 10:00] Nova: kept\r\n").expect("test transcript");
+                files.push(path);
+            }
+        }
+        let (own_files, shared_files) = files.split_at(4);
+        assert!(own_files[1].to_string_lossy().ends_with("-2026-11.txt"), "{:?}", own_files[1]);
+        // the transcripts are elsewhere: refused, every file is kept
+        assert_eq!(clear_echo_group_transcript(&shared, &own), 0);
+        assert!(shared_files.iter().all(|f| f.is_file()));
+        // a folder that only looks like the demo's, elsewhere: refused too
+        let lookalike = root.join("elsewhere").join(agent.to_string()).join("chat_logs").join("demo");
+        assert_eq!(clear_echo_group_transcript(&lookalike, &own), 0);
+        // the demo account's own folder: the group's three files go, the
+        // other group's stays
+        assert_eq!(clear_echo_group_transcript(&own, &own), 3);
+        assert!(own_files[..3].iter().all(|f| !f.exists()), "{own_files:?}");
+        assert!(own_files[3].is_file());
+        assert!(shared_files.iter().all(|f| f.is_file()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     /// Each offline message's sent time is its service row's to the second,
     /// and the service answers the same rows every time: the history then

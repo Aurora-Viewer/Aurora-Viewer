@@ -7,7 +7,7 @@ The Animation editor has its own window: the animation's name with the
 drafts beside it (the list shows every draft at a fixed place, the open one
 ticked), then four pages:
 
-- **Bone**: a clickable skeleton to pick a bone, then the selected bone's
+- **Joint**: a clickable skeleton to pick a bone, then the selected bone's
   IK/FK mode, position and rotation, its track's interpolation and priority,
   and the resets. The constraint switch and strength, orientation, contact
   point, limb constraints, world/local gizmo space and symmetry are in its
@@ -32,7 +32,7 @@ One toolbar sits above the tracks and stays in place while they scroll:
   from joint to joint), **IK** or **FK** for the selected bone (IK moves
   its chain, FK edits the joint alone), **Mirror** for symmetric edits, and the
   hand/foot limb handles.
-- **Keying**: **Key** records the selected bone (K); auto-key shows its step
+- **Keying**: **Add keyframe** records the selected bone (K); auto-key shows its step
   while it is on.
 - **Edit**: undo, redo, copy and paste (the frame's pose, or the picked keys
   when several are picked), delete the picked keys or the selected bone's key
@@ -77,8 +77,8 @@ editor over the Studio avatar; the existing orbit, pan, focus and zoom controls
 remain available. A left drag turns around the avatar and, up or down, tilts
 the view to see it from above or from below (never from under the stage's
 floor); **Reset** returns to the default view. Create an animation or resume the current draft in the
-Animations tab. Pose with the existing bone handles, then use **Key this bone**,
-**Key changes**, **Key full pose**, or auto-key to record the edit. Auto-key
+Animations tab. Pose with the existing bone handles, then use **Keyframe joint**,
+**Keyframe changes**, **Keyframe full pose**, or auto-key to record the edit. Auto-key
 records when you finish moving a bone, then advances the playhead by the chosen
 step (0.5 seconds by default) so you can edit the next pose without selecting a
 new time first. Adjust the step beside the toggle, or turn auto-key off for
@@ -104,14 +104,14 @@ Zoom and pan there to work on closely spaced keys in a long clip, or choose
 editable draft; **Save .anim** and **Prepare upload** produce the native clip,
 and **Export .bvh** writes it for Blender and the other BVH tools.
 When **mPelvis** is selected in the Animation Editor, **Root height** on the
-Bone page adjusts
+Joint page adjusts
 its vertical translation relative to the avatar's rest position. Key the
 takeoff, apex and landing at separate times to create a jump; the pelvis
 translation carries the avatar's skeleton in preview and in the exported
 animation. It does not move the avatar's simulator position. The selected
 bone's Avatar Frame values stay stable while paused and refresh on selection,
 scrubbing or playback, instead of tracking unrelated live idle motion.
-In animation mode, the Bone page exposes rotation and position only because native
+In animation mode, the Joint page exposes rotation and position only because native
 Second Life animation files cannot store joint scale. Entering the editor
 temporarily switches a scale-mode Poser to rotation and restores the selected
 Poser tool when you return to posing.
@@ -131,11 +131,11 @@ it, and while creating, the avatar shows the rest skeleton and your keys. Manual
 joint edits made in IK Edit stay there; pose them here. Choose a
 frame in the timeline, pick a bone, pose the avatar, then record it:
 
-- **Key this bone** records the selected joint. When its IK chain is being
+- **Keyframe joint** records the selected joint. When its IK chain is being
   edited, the affected ancestors are recorded too; symmetry includes the
   edited counterpart.
-- **Key changes** records the joints affected by the staged pose edits.
-- **Key full pose** records the real skeletal joints in the displayed pose.
+- **Keyframe changes** records the joints affected by the staged pose edits.
+- **Keyframe full pose** records the real skeletal joints in the displayed pose.
 
 Recording is applied after the pose has been evaluated. The temporary pose
 correction is removed when its new sampled keys are ready, so influence
@@ -153,7 +153,7 @@ rest-pose baseline of a fresh draft in place.
 
 ## Pick a bone
 
-The Bone page's skeleton is drawn from the avatar's own rest skeleton, seen
+The Joint page's skeleton is drawn from the avatar's own rest skeleton, seen
 from the front (its left side on the right, marked R and L). Choose **Body**
 for the pelvis, spine, neck, head, arms and legs, **Hands** for the finger
 joints of both hands (seen from above, each hand in its own half) or
@@ -167,7 +167,7 @@ handle or its bone on the avatar, its dot in the skeleton, its row in Tracks)
 adds it to the selected joint, or takes it out; a plain click selects one
 joint again. The joints added are ringed in teal and get the selected joint's
 change on top of their own pose (the same turn in their own frame, the same
-offset for a move), and **Key this bone** keys them with it. The Bone page
+offset for a move), and **Keyframe joint** keys them with it. The Joint page
 says how many follow, with **Only this one** to drop them.
 
 In the Avatar Studio timeline, zoom in around the current frame to place or
@@ -186,7 +186,7 @@ per axis. An invalid capture reports an error without writing a partial key.
 
 ## Set priorities and playback
 
-**Tracks** enables each track and sets its priority independently; the Bone
+**Tracks** enables each track and sets its priority independently; the Joint
 page sets the selected bone's priority and interpolation too.
 `-1` inherits the global animation priority. Disabling a track excludes it
 from preview/export while keeping its keys in the draft. Turning off the final
@@ -313,7 +313,7 @@ among the drafts.
 ## Offline validation
 
 `AURORA_DEMO_IK_EDIT=clip` creates head rotation and pelvis position keys at
-frames 0, 30 and 60, then displays frame 15 on the Bone page, the head
+frames 0, 30 and 60, then displays frame 15 on the Joint page, the head
 selected in the picker. `clip-frame` displays frame 45;
 `clip-priority` shows the per-bone priorities on Tracks;
 `clip-settings` displays loop/ease metadata on Clip; `clip-crop` trims frames 15–45;

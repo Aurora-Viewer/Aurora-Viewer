@@ -1,10 +1,11 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//   [Firestorm] newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
-//   newview/llagent.cpp, newview/llagent.h, newview/llagentlanguage.cpp,
+//   [Firestorm] newview/llagent.cpp, newview/llagent.h,
+//   newview/llagentlanguage.cpp,
 //   newview/llagentlanguage.h, newview/llappearancemgr.cpp,
 //   newview/llappearancemgr.h, newview/llappviewer.cpp, newview/llappviewer.h,
 //   llmessage/llassetstorage.cpp, llmessage/llassetstorage.h,
@@ -55,9 +56,35 @@
 //   llmessage/net.cpp
 //     Copyright (C) 2002-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
+//     with changes by Kitty Barnett (SL:KB, outfit version sync before a
+//     rebake), Ansariel Hiller (that sync as a coroutine; legacy baking
+//     and region sizes on OpenSim), Cinder Roxley (FS:CR, variable region
+//     sizes, after nhede Core and Revolution Smythe of the Angstrom Viewer)
+//     and PanteraPolnocy (FS:PP, only the agent's region)
+//   [Second Life viewer] llmessage/llmessagetemplate.cpp,
+//   llmessage/lltemplatemessagereader.cpp, llmessage/message.cpp,
+//   newview/llagent.cpp, newview/llagentlanguage.cpp, newview/llstartup.cpp,
+//   newview/llstatusbar.cpp, newview/llviewercamera.cpp,
+//   newview/llviewermessage.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llappviewer.cpp
+//     Copyright (C) 2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llviewerregion.cpp
+//     Copyright (C) 2010-2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llaisapi.cpp
+//     Copyright (C) 2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llviewerinventory.cpp
+//     Copyright (C) 2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
 //     Copyright (C) 2013 Liru Færs
 //     originally LGPL 2.1 or later
+//     with changes by Beq Janus (grid status feed) and Christopher Colosi
+//     (COLOSI, OpenSim currency)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -163,6 +190,10 @@ const LOGIN_ARRIVAL_TIMEOUT: Duration = Duration::from_secs(240);
 /// DEFAULT_FIELD_OF_VIEW (60°): the camera's angle until the viewer gives its own.
 const DEFAULT_FOV: f32 = std::f32::consts::FRAC_PI_3;
 const PING_INTERVAL: Duration = Duration::from_secs(5);
+/// How long after an answer that leaves the agent's region without the
+/// inventory API its seed is asked again (`schedule_inventory_api_retry`):
+/// at once the first time, then spaced out, and no more after the last.
+const INVENTORY_API_RETRIES: [Duration; 3] = [Duration::ZERO, Duration::from_secs(2), Duration::from_secs(5)];
 /// LL_SIM_STAT_FPS (llviewerstats.h): the SimStats stat of the frame rate.
 const SIM_STAT_FPS: u32 = 1;
 
@@ -246,6 +277,14 @@ struct Sim {
     link_up: bool,
     /// When the seed capability was last asked for (timelines).
     caps_asked_at: Option<Instant>,
+    /// A seed set while CompleteAgentMovement waits to go to this region
+    /// (`switch_region`): asked once that message is sent.
+    seed_after_cam: bool,
+    /// Seed requests made since the agent entered this region because its
+    /// answer lacked the inventory API (`INVENTORY_API_RETRIES`).
+    inventory_api_retries: usize,
+    /// When the next of them goes out.
+    inventory_api_retry_at: Option<Instant>,
     /// The interest list mode this region was last told
     /// (LLViewerRegion::mInterestListMode): the same one is not posted again.
     interest_list: InterestListMode,
@@ -284,6 +323,9 @@ impl Sim {
             decode_failures: 0,
             link_up: false,
             caps_asked_at: None,
+            seed_after_cam: false,
+            inventory_api_retries: 0,
+            inventory_api_retry_at: None,
             interest_list: InterestListMode::Default,
             interest_tx: None,
         }
@@ -326,6 +368,8 @@ pub(crate) struct Shared {
     pub viewer_stats_posts: Arc<crate::viewer_stats::PostsInFlight>,
     /// The avatars the viewer sees (`NetClient::set_seen_avatars`).
     pub seen_avatars: Arc<Mutex<Vec<crate::render_info::SeenAvatar>>>,
+    /// The cancel of the login in progress (`NetClient::cancel_login`).
+    pub login_cancel: Arc<crate::login_cancel::LoginCancel>,
 }
 
 /// How long one appearance request may hold the queue.
@@ -382,10 +426,41 @@ struct DefaultPerms {
     sent: Arc<std::sync::atomic::AtomicBool>,
 }
 
+/// apply_udp_blacklist (indra/newview/llstartup.cpp),
+/// LLMessageSystem::banUdpMessage (indra/llmessage/message.cpp) and
+/// LLMessageTemplate::banUdp (indra/llmessage/llmessagetemplate.cpp): the
+/// login reply's `udp_blacklist`, message names separated by commas. A name
+/// the template does not know is logged and skipped, and a message the
+/// template marks Deprecated stays as it is.
+fn udp_banned(csv: &str) -> std::collections::HashSet<aurora_msg::MsgId> {
+    if !csv.trim().is_empty() {
+        log::info!("udp_blacklist: {csv}");
+    }
+    csv.split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .filter_map(|name| {
+            let Some(id) = aurora_msg::message_id(name) else {
+                log::warn!("udp_blacklist names an unknown message: {name}");
+                return None;
+            };
+            if aurora_msg::message_info(id).is_some_and(|i| i.deprecated) {
+                log::info!("udp_blacklist: {name} is already Deprecated, left as it is");
+                return None;
+            }
+            Some(id)
+        })
+        .collect()
+}
+
 struct Session<'a> {
     sh: &'a Shared,
     sock: Arc<CircuitSocket>,
     login: Arc<LoginResponse>,
+    /// The login is Linden Lab's (`login::is_linden_login`): the seed
+    /// request carries the Second Life viewer's list exactly
+    /// (`caps::requested_caps`).
+    second_life: bool,
     sims: HashMap<SocketAddr, Sim>,
     main: Option<SocketAddr>,
     last_run_sent: Option<(SocketAddr, bool)>,
@@ -426,6 +501,9 @@ struct Session<'a> {
     /// LLFloaterPermsDefault for this session: the default object
     /// permissions to post, and whether a post succeeded (sCapSent).
     default_perms: DefaultPerms,
+    /// LLAgentLanguage::update for this session: a post has left and has not
+    /// failed. Shared with the post's task, which clears it on a failure.
+    language_posted: Arc<std::sync::atomic::AtomicBool>,
     logout_started: Option<Instant>,
     finished: bool,
     agent_moved: bool,
@@ -459,6 +537,11 @@ struct Session<'a> {
     terrain_raw: terrain_raw::RawXfers,
     /// Decode failures per message name, to rate-limit their warnings.
     decode_failures: HashMap<&'static str, u64>,
+    /// Messages the login reply's `udp_blacklist` names: dropped when they
+    /// come by UDP (`udp_banned`).
+    udp_banned: std::collections::HashSet<aurora_msg::MsgId>,
+    /// Those received by UDP, per name, to rate-limit their warnings.
+    udp_banned_seen: HashMap<&'static str, u64>,
     /// ObjectUpdate blocks `objects::parse_full` did not read, by simulator
     /// and size: warned once each (issue #2747).
     rejected_full: std::collections::HashSet<(SocketAddr, usize)>,
@@ -466,6 +549,7 @@ struct Session<'a> {
     asset_imports: asset_imports::Imports,
     inventory_previews: inventory_preview::Previews,
     inventory_reads: Option<inventory_reads::Reader>,
+    inventory_folder_scope: Arc<()>,
     script_transfers: scripts::ScriptTransfers,
     inventory_callbacks: HashMap<u32, (Instant, bool)>,
     inventory_copies: inventory_copies::Pending,
@@ -535,12 +619,33 @@ fn send_item_reads(events: &crate::EventSender, reads: crate::inventory::ais::It
 type CapsSender = mpsc::UnboundedSender<(SocketAddr, String, Result<HashMap<String, String>, String>)>;
 
 /// One request of a seed capability, answered on the session loop (on_caps).
-async fn resolve_seed_task(http: reqwest::Client, tx: CapsSender, addr: SocketAddr, seed: String) {
+async fn resolve_seed_task(http: reqwest::Client, tx: CapsSender, addr: SocketAddr, seed: String, second_life: bool) {
     let alive = tx.clone();
-    let r = caps::resolve_seed(&http, &seed, caps::SeedRetry::FIRESTORM, move || !alive.is_closed())
+    let r = caps::resolve_seed(&http, &seed, second_life, caps::SeedRetry::FIRESTORM, move || !alive.is_closed())
         .await
         .map_err(|e| e.to_string());
     let _ = tx.send((addr, seed, r));
+}
+
+/// The names of the capabilities `new` grants and `old` did not, for the
+/// log: the names only (a capability's URL is a secret), a dozen at most,
+/// and none that is not written like a capability name.
+fn new_capability_names(old: &HashMap<String, String>, new: &HashMap<String, String>) -> String {
+    const SHOWN: usize = 12;
+    let gained: Vec<&str> = new.keys().filter(|name| !old.contains_key(*name)).map(String::as_str).collect();
+    let mut names: Vec<&str> = gained
+        .iter()
+        .copied()
+        .filter(|name| name.len() <= 64 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        .collect();
+    names.sort_unstable();
+    names.truncate(SHOWN);
+    let gained = gained.len();
+    match (names.is_empty(), gained - names.len()) {
+        (_, 0) => names.join(", "),
+        (true, more) => format!("{more} more"),
+        (false, more) => format!("{} and {more} more", names.join(", ")),
+    }
 }
 
 fn ip_from_llsd(v: &Llsd) -> Option<Ipv4Addr> {
@@ -553,7 +658,7 @@ fn ip_from_llsd(v: &Llsd) -> Option<Ipv4Addr> {
 }
 
 /// Run one complete session (login .. logout/disconnect).
-pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mpsc::UnboundedReceiver<NetCommand>) {
+pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, attempt: u64, cmd_rx: &mut mpsc::UnboundedReceiver<NetCommand>) {
     emit(
         sh,
         NetEvent::LoginProgress {
@@ -563,14 +668,26 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
     );
     // The proxy first (LLStartUp::startLLProxy, before the login): a proxy
     // that cannot be used stops here, before any request leaves.
-    let mut association = match proxy::start(sh).await {
+    // Both waits stop on a cancel by hand (#5035): nothing has been sent to
+    // the grid's simulators yet, and dropping the request ends it.
+    let Some(proxy) = sh.login_cancel.until(attempt, proxy::start(sh)).await else {
+        log::info!("login cancelled while starting the proxy");
+        emit(sh, NetEvent::LoginCanceled);
+        return;
+    };
+    let mut association = match proxy {
         Ok(association) => association,
         Err(error) => {
             emit(sh, login_failed(error));
             return;
         }
     };
-    let login = match login::login(&sh.login_http, &req).await {
+    let Some(answer) = sh.login_cancel.until(attempt, login::login(&sh.login_http, &req)).await else {
+        log::info!("login cancelled while waiting for the login server");
+        emit(sh, NetEvent::LoginCanceled);
+        return;
+    };
+    let login = match answer {
         Ok(l) => Arc::new(l),
         Err(e) => {
             let (mfa, tos) = (matches!(e, LoginError::MfaRequired(_)), matches!(e, LoginError::TosRequired(_)));
@@ -660,6 +777,7 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
         sh,
         sock: sock.clone(),
         login: login.clone(),
+        second_life: login::is_linden_login(&req.login_uri),
         sims: HashMap::new(),
         main: None,
         last_run_sent: None,
@@ -675,6 +793,7 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
         interest_list: InterestListMode::Default,
         interest_regions: Vec::new(),
         default_perms: DefaultPerms::default(),
+        language_posted: Arc::default(),
         logout_started: None,
         finished: false,
         agent_moved: false,
@@ -693,11 +812,14 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
         estate_invoice: Uuid::nil(),
         terrain_raw: Default::default(),
         decode_failures: HashMap::new(),
+        udp_banned: udp_banned(login.raw["udp_blacklist"].as_str()),
+        udp_banned_seen: HashMap::new(),
         rejected_full: Default::default(),
         inventory_uploads: Default::default(),
         asset_imports: Default::default(),
         inventory_previews: Default::default(),
         inventory_reads: None,
+        inventory_folder_scope: Arc::default(),
         script_transfers: Default::default(),
         inventory_callbacks: HashMap::new(),
         inventory_copies: inventory_copies::Pending::default(),
@@ -801,15 +923,8 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
         sh.stats.loop_busy(woke);
     }
     s.object_cache.save();
-    // Close every circuit politely.
-    for (addr, sim) in s.sims.iter_mut() {
-        let m = CloseCircuit::default();
-        let _ = sim.circuit.send(&s.sock, &s.sh.stats, &m, false);
-        log::debug!("closed circuit {addr}");
-    }
-    sh.stats.sim_count.store(0, Ordering::Relaxed);
-    *sh.stats.simulator_motion.lock() = Default::default();
-    sh.stats.simulators.lock().clear();
+    sh.stats.connectivity.observe(Instant::now(), None);
+    s.end(Instant::now());
     // The next session reads the files this one leaves.
     s.object_cache.flush().await;
 }
@@ -867,10 +982,56 @@ impl Session<'_> {
         self.send(to, &fov, true);
     }
 
+    /// What the Second Life viewer asks once the login region confirmed the
+    /// arrival, and never again at a teleport or a crossing
+    /// (process_agent_movement_complete sends none of it): the L$ balance and
+    /// the groups (llstartup.cpp, STATE_INVENTORY_SEND:
+    /// LLStatusBar::sendMoneyBalanceRequest,
+    /// LLAgent::sendAgentDataUpdateRequest). The economy data only off Second
+    /// Life, as Firestorm (llstartup.cpp, "OpenSim legacy economy support"):
+    /// the Second Life viewer never asks for it. The viewing angle is not
+    /// here: AgentFOV goes to the agent's region when the angle changes and
+    /// at no other time (LLViewerCamera::setView, `NetCommand::SetFov`).
+    fn send_login_requests(&mut self, to: SocketAddr) {
+        let mut balance = MoneyBalanceRequest::default();
+        balance.agent_data.agent_id = self.agent_id();
+        balance.agent_data.session_id = self.session_id();
+        self.send(to, &balance, true);
+        let mut groups = AgentDataUpdateRequest::default();
+        groups.agent_data.agent_id = self.agent_id();
+        groups.agent_data.session_id = self.session_id();
+        self.send(to, &groups, true);
+        if !self.second_life {
+            self.send(to, &EconomyDataRequest::default(), true);
+        }
+    }
+
     fn send_main<M: Msg>(&mut self, msg: &M, reliable: bool) {
         if let Some(a) = self.main {
             self.send(a, msg, reliable);
         }
+    }
+
+    /// Once the session's loop is over (logout, lost connection, login
+    /// abandoned, arrival timed out): the circuits end here. The Second Life
+    /// viewer never sends CloseCircuit (it only handles one, close_circuit
+    /// in llmessage/message.cpp): its quit relies on LogoutRequest and
+    /// LogoutReply (LLAppViewer::sendLogoutRequest, process_logout_reply's
+    /// forceQuit), and LLMessageSystem::disableCircuit forgets a circuit
+    /// locally. Aurora sent one on every circuit, which made a simulator
+    /// drop the agent or its child presence at once where it would have
+    /// timed them out (#5950). What it still sends is the last ack pass of
+    /// the frame that ended the session ([`Circuit::flush_collected_acks`]):
+    /// the acks that waited past the collection time at `now`, as
+    /// PacketAck.
+    fn end(&mut self, now: Instant) {
+        for (addr, sim) in &mut self.sims {
+            let acked = sim.circuit.flush_collected_acks(now, &self.sock, &self.sh.stats);
+            log::debug!("circuit {addr} ended{}", if acked { " (its last acks sent)" } else { "" });
+        }
+        self.sh.stats.sim_count.store(0, Ordering::Relaxed);
+        *self.sh.stats.simulator_motion.lock() = Default::default();
+        self.sh.stats.simulators.lock().clear();
     }
 
     /// LLAppViewer::sendLogoutRequest: the region ends this session.
@@ -887,6 +1048,23 @@ impl Session<'_> {
         if self.sims.contains_key(&addr) {
             return;
         }
+
+        // LLWorld::addRegion (Second Life viewer, indra/newview/llworld.cpp):
+        // a region known on another host is removed before the new one is
+        // created, e.g. a neighbour restarted on another simulator. Its old
+        // circuit and event queue would otherwise stay until they time out,
+        // and `sim_for_handle` could answer with the dead one. The agent's
+        // own region is left alone (there removeRegion disconnects).
+        let replaced = self
+            .sims
+            .iter()
+            .find(|(old, sim)| sim.handle == handle && self.main != Some(**old))
+            .map(|(old, _)| *old);
+        if let Some(old) = replaced {
+            log::warn!("region {handle:x} announced on {addr}: its circuit to {old} is closed");
+            self.remove_sim(old);
+        }
+
         let mut sim = Sim::new(addr, handle);
         sim.size = size;
         self.sims.insert(addr, sim);
@@ -934,6 +1112,9 @@ impl Session<'_> {
 
     fn set_main(&mut self, addr: SocketAddr, seed: String) {
         let changed = self.main != Some(addr);
+        if changed {
+            self.inventory_folder_scope = Arc::default();
+        }
         self.main = Some(addr);
         self.set_seed(addr, seed);
         if changed {
@@ -944,7 +1125,6 @@ impl Session<'_> {
             }
             // capabilities of a neighbour we already know: no new caps event
             if self.sims.get(&addr).is_some_and(|s| !s.caps.is_empty()) {
-                self.update_agent_language();
                 self.request_environment(None);
             }
         }
@@ -968,12 +1148,7 @@ impl Session<'_> {
         };
         let seed = crate::curl_url::ensure_scheme_owned(seed);
         if sim.seed.as_deref() == Some(seed.as_str()) {
-            if sim.caps_requested {
-                self.request_caps_again(addr);
-            } else {
-                // given up before: asked again from the start
-                self.request_caps(addr);
-            }
+            self.ask_seed(addr);
             return;
         }
         sim.seed = Some(seed);
@@ -983,9 +1158,36 @@ impl Session<'_> {
             old.abort();
         }
         if self.main == Some(addr) {
+            self.inventory_folder_scope = Arc::default();
             self.sync_inventory_reader(false);
         }
-        self.request_caps(addr);
+        self.ask_seed(addr);
+    }
+
+    /// The request of the seed `set_seed` just took: the first one, or the
+    /// same seed again when it was asked before. While CompleteAgentMovement
+    /// waits to go to that region the request waits with it, and
+    /// `send_complete_agent_movement` starts it: process_crossed_region and
+    /// process_teleport_finish (Second Life viewer,
+    /// indra/newview/llviewermessage.cpp, originally LGPL 2.1) call
+    /// send_complete_agent_movement, then setSeedCapability. A seed that
+    /// reaches the region before it has taken the agent in is answered as a
+    /// neighbour's, without the inventory API (#5740).
+    fn ask_seed(&mut self, addr: SocketAddr) {
+        let Some(sim) = self.sims.get_mut(&addr) else {
+            return;
+        };
+        if sim.pending_cam {
+            sim.seed_after_cam = true;
+            return;
+        }
+        sim.seed_after_cam = false;
+        if sim.caps_requested {
+            self.request_caps_again(addr);
+        } else {
+            // never asked, or given up before: asked from the start
+            self.request_caps(addr);
+        }
     }
 
     /// Queue CompleteAgentMovement until UseCircuitCode is acknowledged
@@ -1016,6 +1218,11 @@ impl Session<'_> {
         hw.height_width_block.height = 1080;
         hw.height_width_block.width = 1920;
         self.send(addr, &hw, true);
+
+        // the seed that waited for this message (`ask_seed`)
+        if self.sims.get(&addr).is_some_and(|sim| sim.seed_after_cam) {
+            self.ask_seed(addr);
+        }
     }
 
     /// AgentThrottle: what this simulator may send per second on each
@@ -1081,7 +1288,7 @@ impl Session<'_> {
         if let Some(old) = sim.features_task.take() {
             old.abort();
         }
-        sim.caps_task = Some(tokio::spawn(resolve_seed_task(http, tx, addr, seed)));
+        sim.caps_task = Some(tokio::spawn(resolve_seed_task(http, tx, addr, seed, self.second_life)));
     }
 
     /// The seed the region already had, asked again beside the first
@@ -1099,7 +1306,7 @@ impl Session<'_> {
         if let Some(old) = sim.caps_again_task.take() {
             old.abort();
         }
-        sim.caps_again_task = Some(tokio::spawn(resolve_seed_task(http, tx, addr, seed)));
+        sim.caps_again_task = Some(tokio::spawn(resolve_seed_task(http, tx, addr, seed, self.second_life)));
     }
 
     fn on_caps(&mut self, addr: SocketAddr, seed: &str, r: Result<HashMap<String, String>, String>) {
@@ -1118,11 +1325,12 @@ impl Session<'_> {
             match r {
                 Ok(caps) if caps.len() > sim.caps.len() => {
                     log::info!(
-                        "{} capabilities for {} ({}) asked again, {} before",
+                        "{} capabilities for {} ({}) asked again, {} before; new: {}",
                         caps.len(),
                         addr,
                         sim.name,
-                        sim.caps.len()
+                        sim.caps.len(),
+                        new_capability_names(&sim.caps, &caps)
                     );
                     transition::step(|| {
                         format!(
@@ -1135,10 +1343,21 @@ impl Session<'_> {
                     // ModifyRegion granted only now: the handshake could not ask it
                     let modify_new = !sim.caps.contains_key("ModifyRegion") && caps.contains_key("ModifyRegion");
                     let caps = Arc::new(caps);
+                    let inventory_cap_changed = [
+                        "InventoryAPIv3",
+                        "LibraryAPIv3",
+                        "FetchInventoryDescendents2",
+                        "FetchLibDescendents2",
+                    ]
+                    .iter()
+                    .any(|name| sim.caps.get(*name) != caps.get(*name));
                     sim.caps = caps.clone();
                     let handle = sim.handle;
                     let terrain_handle = (sim.handshake_seen && modify_new).then_some(handle);
                     if self.main == Some(addr) {
+                        if inventory_cap_changed {
+                            self.inventory_folder_scope = Arc::default();
+                        }
                         self.sync_inventory_reader(true);
                     }
                     emit(self.sh, NetEvent::Capabilities { handle, caps });
@@ -1149,6 +1368,7 @@ impl Session<'_> {
                 Ok(caps) => log::info!("{} capabilities for {addr} asked again, {} kept", caps.len(), sim.caps.len()),
                 Err(e) => log::warn!("capabilities for {addr} asked again failed, {} kept: {e}", sim.caps.len()),
             }
+            self.schedule_inventory_api_retry(addr);
             return;
         }
         let caps = match r {
@@ -1222,7 +1442,7 @@ impl Session<'_> {
             self.post_interest_list(addr);
         }
         if self.main == Some(addr) {
-            self.update_agent_language();
+            self.post_agent_language_once();
             // LLViewerRegion::setCapabilitiesReceived: sendInitialPerms,
             // until one post has succeeded this session
             if self.default_perms.masks.is_some() && !self.default_perms.sent.load(Ordering::Relaxed) {
@@ -1240,6 +1460,69 @@ impl Session<'_> {
                 self.on_command(NetCommand::RequestInventoryMerchant);
             }
         }
+        self.schedule_inventory_api_retry(addr);
+    }
+
+    /// Second Life grants the inventory API (AIS) to the region the agent is
+    /// in: an answer without it was given as to a neighbour, the seed having
+    /// reached the region before it took the agent in (#5740). No inventory
+    /// change can be sent until it comes (`fetch_without_ais`), so the seed
+    /// is asked again, a few times at most (`INVENTORY_API_RETRIES`). The
+    /// Second Life viewer asks a repeated seed once
+    /// (LLViewerRegionImpl::requestBaseCapabilitiesCompleteCoro,
+    /// indra/newview/llviewerregion.cpp) and keeps what it has: these extra
+    /// requests are Aurora's, made only where its inventory would stay
+    /// unavailable for the whole stay in the region.
+    fn schedule_inventory_api_retry(&mut self, addr: SocketAddr) {
+        if !self.second_life || self.main != Some(addr) {
+            return;
+        }
+        let Some(sim) = self.sims.get_mut(&addr) else {
+            return;
+        };
+        if sim.caps.is_empty() || sim.caps.contains_key("InventoryAPIv3") {
+            sim.inventory_api_retry_at = None;
+            return;
+        }
+        match INVENTORY_API_RETRIES.get(sim.inventory_api_retries) {
+            Some(delay) => sim.inventory_api_retry_at = Some(Instant::now() + *delay),
+            None => log::warn!(
+                "capabilities for {addr} ({}): no inventory API after {} more requests, inventory changes stay unavailable there",
+                sim.name,
+                sim.inventory_api_retries
+            ),
+        }
+    }
+
+    /// The request `schedule_inventory_api_retry` planned, once the region
+    /// has confirmed the arrival (AgentMovementComplete): asked before, the
+    /// seed would be answered as to a neighbour again.
+    fn retry_inventory_api(&mut self, now: Instant) {
+        if !self.agent_moved {
+            return;
+        }
+        let Some(addr) = self.main else {
+            return;
+        };
+        let Some(sim) = self.sims.get_mut(&addr) else {
+            return;
+        };
+        if sim.pending_cam || sim.seed_after_cam || sim.inventory_api_retry_at.is_none_or(|at| now < at) {
+            return;
+        }
+        // a request still out: its answer decides
+        if sim.caps_again_task.as_ref().is_some_and(|task| !task.is_finished()) {
+            return;
+        }
+        sim.inventory_api_retry_at = None;
+        sim.inventory_api_retries += 1;
+        log::info!(
+            "capabilities for {addr} ({}): no inventory API in the answer, seed asked again ({} of {})",
+            sim.name,
+            sim.inventory_api_retries,
+            INVENTORY_API_RETRIES.len()
+        );
+        self.request_caps_again(addr);
     }
 
     /// SimulatorFeatures (LLViewerRegion::requestSimulatorFeatures): the voice
@@ -1561,6 +1844,7 @@ impl Session<'_> {
         }
         if self.main == Some(addr) {
             self.main = None;
+            self.inventory_folder_scope = Arc::default();
             self.sync_inventory_reader(false);
         }
         self.sh.stats.sim_count.store(self.sims.len() as u32, Ordering::Relaxed);
@@ -1596,6 +1880,22 @@ impl Session<'_> {
     }
 
     // ----------------------------------------------------------------- tick
+
+    fn observe_connectivity(&self, now: Instant) {
+        // last_recv is initialized when a circuit is created. During a
+        // handoff agent_moved resets, but monitoring continues after the
+        // first login arrival. Only an actual packet ends an interruption.
+        if !self.login_arrival
+            && let Some(last) = self
+                .sims
+                .values()
+                .filter(|sim| sim.packets_in > 0)
+                .map(|sim| sim.circuit.last_recv)
+                .max()
+        {
+            self.sh.stats.connectivity.observe(now, Some(now.saturating_duration_since(last)));
+        }
+    }
 
     fn tick(&mut self) {
         if self.logout_started.is_none() && self.viewer_stats.due(Instant::now(), self.agent_moved) {
@@ -1706,6 +2006,7 @@ impl Session<'_> {
             }
             self.send_complete_agent_movement(addr);
         }
+        self.retry_inventory_api(now);
         self.check_region_handshake();
         transition::tick(&self.sh.stats);
         if let Some(t) = self.cam_requested_at {
@@ -1731,6 +2032,7 @@ impl Session<'_> {
                 return;
             }
         }
+        self.observe_connectivity(now);
         let mut unacked = 0;
         let mut ping_targets = Vec::new();
         let mut dead = Vec::new();
@@ -1901,7 +2203,10 @@ impl Session<'_> {
             return;
         }
         match c {
-            NetCommand::UpdateAgentLanguage => self.update_agent_language(),
+            NetCommand::UpdateAgentLanguage => {
+                self.language_posted.store(false, Ordering::Relaxed);
+                self.post_agent_language_once();
+            }
             NetCommand::SetHoverHeight { region, request, value } => self.set_hover_height(region, request, value),
             NetCommand::SetDefaultObjectPerms { masks, initial } => {
                 self.default_perms.masks = Some(masks);
@@ -1921,7 +2226,11 @@ impl Session<'_> {
             NetCommand::SimConsole(command) => self.send_sim_console(command),
             NetCommand::ModerateVoice { target, mute } => self.moderate_voice(target, mute),
             NetCommand::FetchLslSyntax { id, cache_dir } => self.fetch_lsl_syntax(id, cache_dir),
-            NetCommand::Login(_) => log::warn!("already logged in"),
+            NetCommand::Login(_) => {
+                // still numbered, so the logins after it keep their cancels
+                self.sh.login_cancel.next_attempt();
+                log::warn!("already logged in");
+            }
             NetCommand::Logout => {
                 if self.logout_started.is_none() {
                     // LLAppViewer::requestQuit: a last report, then the logout
@@ -1936,6 +2245,7 @@ impl Session<'_> {
                 log::warn!("no AgentMovementComplete in time: agent updates resume, session kept");
                 self.agent_moved = true;
                 self.cam_requested_at = None;
+                self.post_agent_language_once();
             }
             NetCommand::Chat {
                 message,
@@ -3716,6 +4026,7 @@ impl Session<'_> {
     }
 
     fn fetch_inventory(&mut self, folders: Vec<uuid::Uuid>, owner: uuid::Uuid, library: bool) {
+        let scope = Arc::downgrade(&self.inventory_folder_scope);
         if !library && let Some(cap) = self.main_cap("InventoryAPIv3") {
             let http = self.sh.caps_http.clone();
             let events = self.sh.events.clone();
@@ -3729,7 +4040,9 @@ impl Session<'_> {
                         // one alone, so that only the folder the server
                         // refuses by itself is over the limit
                         // (BGFolderHttpHandler::processFailure splits a 403).
-                        Err(error) if error.kind == crate::inventory::ais::FetchFailure::TooBig && chunk.len() > 1 => {
+                        Err(error)
+                            if error.kind == crate::inventory::ais::FetchFailure::TooBig && chunk.len() > 1 && scope.strong_count() > 0 =>
+                        {
                             for id in chunk {
                                 match crate::inventory::ais::fetch_folders(&http, &cap, owner, std::slice::from_ref(id)).await {
                                     Ok(contents) => {
@@ -3741,6 +4054,7 @@ impl Session<'_> {
                                             folders: vec![*id],
                                             too_big: error.kind == crate::inventory::ais::FetchFailure::TooBig,
                                             status: error.status,
+                                            read_scope: Some(scope.clone()),
                                         });
                                     }
                                 }
@@ -3753,6 +4067,7 @@ impl Session<'_> {
                                 folders: chunk.to_vec(),
                                 too_big,
                                 status: error.status,
+                                read_scope: Some(scope.clone()),
                             });
                         }
                     }
@@ -3776,6 +4091,7 @@ impl Session<'_> {
                     folders,
                     too_big: false,
                     status: None,
+                    read_scope: None,
                 },
             );
             return;
@@ -3785,7 +4101,8 @@ impl Session<'_> {
         tokio::spawn(async move {
             // BGFolderHttpHandler::processFailure: a batch refused with 403 is
             // too large and split; only a folder refused alone is over the
-            // limit (InventoryLimitReachedAIS).
+            // limit (InventoryLimitReachedAIS). A superseded capability's
+            // refusal is handed back for retry on the current region.
             let mut batches: Vec<Vec<uuid::Uuid>> = folders.chunks(16).rev().map(<[uuid::Uuid]>::to_vec).collect();
             while let Some(chunk) = batches.pop() {
                 let body = crate::inventory::fetch_request_body(&chunk, owner);
@@ -3794,7 +4111,7 @@ impl Session<'_> {
                         let contents = crate::inventory::parse_fetch_response(&v);
                         let _ = events.send(NetEvent::InventoryContents(contents));
                     }
-                    Err(caps::CapsError::Status(403)) if chunk.len() > 1 => {
+                    Err(caps::CapsError::Status(403)) if chunk.len() > 1 && scope.strong_count() > 0 => {
                         let (first, second) = chunk.split_at(chunk.len() / 2);
                         batches.push(second.to_vec());
                         batches.push(first.to_vec());
@@ -3809,6 +4126,7 @@ impl Session<'_> {
                             too_big: status == Some(403),
                             folders: chunk,
                             status,
+                            read_scope: Some(scope.clone()),
                         });
                     }
                 }
@@ -3834,6 +4152,7 @@ impl Session<'_> {
         } else {
             "FetchInventoryDescendents2"
         });
+        let read_scope = (ais.is_some() || legacy.is_some()).then(|| Arc::downgrade(&self.inventory_folder_scope));
         let http = self.sh.caps_http.clone();
         let events = self.sh.events.clone();
         tokio::spawn(async move {
@@ -3856,20 +4175,47 @@ impl Session<'_> {
             if let Err(error) = result {
                 log::warn!("background inventory fetch of {parent} failed ({count} folders, depth {depth}): {error}");
             }
-            let _ = events.send(NetEvent::InventoryTreeFetched { request, result });
+            let _ = events.send(NetEvent::InventoryTreeFetched {
+                request,
+                result,
+                read_scope,
+            });
         });
     }
 
-    /// LLAgentLanguage::update (indra/newview/llagentlanguage.cpp).
-    /// Repeat after entering a region and after language/privacy changes.
-    fn update_agent_language(&self) {
+    /// LLAgentLanguage::update (indra/newview/llagentlanguage.cpp): the
+    /// interface language and whether scripts may read it, to the agent
+    /// region's UpdateAgentLanguage. The Second Life viewer posts it once a
+    /// session, at login once the region has confirmed the arrival
+    /// (llstartup.cpp, STATE_INVENTORY_SEND), and at no region change: the
+    /// simulator hands it to the next region. Firestorm posts it again when
+    /// LanguageIsPublic changes (LLAgentLanguage::init); here a language or
+    /// privacy change does (`NetCommand::UpdateAgentLanguage`), the language
+    /// changing without a restart.
+    ///
+    /// Called when the arrival is confirmed and when the agent region's
+    /// capabilities come, whichever is last; a change made during a region
+    /// change waits for the arrival the same way. Posted at CrossedRegion or
+    /// TeleportFinish, before AgentMovementComplete, it was refused about
+    /// once in two (grid reading of 2026-12-11: 5 refusals in 12 region
+    /// changes, HTTP 4xx). One difference on purpose: a post that failed is
+    /// tried again at the next arrival, where the Second Life viewer leaves
+    /// the session without a language.
+    fn post_agent_language_once(&self) {
+        if !self.agent_moved || self.language_posted.load(Ordering::Relaxed) {
+            return;
+        }
         let Some(url) = self.main_cap("UpdateAgentLanguage") else { return };
+        self.language_posted.store(true, Ordering::Relaxed);
         let (language, public) = self.sh.agent_language.lock().clone();
         let body = caps::agent_language_body(&language, public);
         let http = self.sh.caps_http.clone();
+        let posted = self.language_posted.clone();
         tokio::spawn(async move {
-            if caps::post_llsd(&http, &url, &body).await.is_err() {
-                log::warn!("Could not update agent language");
+            // (the error never holds the capability URL)
+            if let Err(e) = caps::post_llsd(&http, &url, &body).await {
+                posted.store(false, Ordering::Relaxed);
+                log::warn!("Could not update agent language: {e}");
             }
         });
     }
@@ -4116,17 +4462,27 @@ impl Session<'_> {
         let http = self.sh.caps_http.clone();
         let events = self.sh.events.clone();
         tokio::spawn(async move {
-            let success = if let (Some(url), Some(body)) = (url, body) {
-                tokio::time::timeout(std::time::Duration::from_secs(20), caps::post_llsd(&http, &url, &body))
-                    .await
-                    .is_ok_and(|result| result.is_ok())
-            } else {
-                false
+            // (neither reason holds the capability URL)
+            let result = match (url, body) {
+                (Some(url), Some(body)) => {
+                    let post = caps::post_llsd(&http, &url, &body);
+                    match tokio::time::timeout(Duration::from_secs(20), post).await {
+                        Ok(Ok(_)) => Ok(()),
+                        Ok(Err(e)) => Err(e.to_string()),
+                        Err(_) => Err("timeout".to_owned()),
+                    }
+                }
+                (None, _) => Err("the agent's region changed, or it has no AgentPreferences capability".to_owned()),
+                (_, None) => Err("not a number".to_owned()),
             };
-            if !success {
-                log::warn!("Could not update avatar hover height");
+            if let Err(reason) = &result {
+                log::warn!("Could not update avatar hover height: {reason}");
             }
-            let _ = events.send(NetEvent::HoverHeightUpdated { region, request, success });
+            let _ = events.send(NetEvent::HoverHeightUpdated {
+                region,
+                request,
+                success: result.is_ok(),
+            });
         });
     }
 
@@ -4593,6 +4949,11 @@ impl Session<'_> {
             }
             "TeleportFinish" => {
                 let info = &b["Info"][0];
+                // process_teleport_finish: only our own agent's
+                if info["AgentID"].as_uuid() != self.login.agent_id {
+                    log::warn!("TeleportFinish for another agent ({}): ignored", info["AgentID"].as_uuid());
+                    return;
+                }
                 transition::step(|| {
                     format!(
                         "TeleportFinish to region {}, flags {:#x}",
@@ -4624,6 +4985,12 @@ impl Session<'_> {
             }
             "CrossedRegion" => {
                 let rd = &b["RegionData"][0];
+                // process_crossed_region: only our own agent and session
+                let agent = &b["AgentData"][0];
+                if agent["AgentID"].as_uuid() != self.login.agent_id || agent["SessionID"].as_uuid() != self.login.session_id {
+                    log::warn!("CrossedRegion with another agent or session id: ignored");
+                    return;
+                }
                 transition::begin(
                     transition::Kind::Crossing,
                     || format!("CrossedRegion to region {}", transition::grid(rd["RegionHandle"].as_u64())),
@@ -4742,13 +5109,17 @@ impl Session<'_> {
         }
         if let Some(sim) = self.sims.get_mut(&addr) {
             sim.handle = handle;
+            sim.inventory_api_retries = 0;
+            sim.inventory_api_retry_at = None;
         }
         self.agent_moved = false;
+        // CompleteAgentMovement is queued first: the seed `set_main` takes
+        // is asked once it has gone (`ask_seed`)
+        self.complete_agent_movement(addr);
         self.set_main(addr, seed);
         if let Some(previous) = previous.filter(|p| self.sims.contains_key(p)) {
             transition::step(|| format!("previous region {} kept as a neighbour", transition::grid(self.handle_of(previous))));
         }
-        self.complete_agent_movement(addr);
     }
 
     // ------------------------------------------------------------- packets
@@ -4788,6 +5159,19 @@ impl Session<'_> {
                 crate::viewer_stats::Download::Object => stats.object_bytes.fetch_add(bytes, Ordering::Relaxed),
                 crate::viewer_stats::Download::World => stats.world_bytes.fetch_add(bytes, Ordering::Relaxed),
             };
+        }
+        // LLTemplateMessageReader::validateMessage: a message the template
+        // marks UDPBlackListed, or the login reply's udp_blacklist names,
+        // comes through the event queue only. One that arrives by UDP is
+        // neither read nor acked (LLMessageSystem::checkMessages).
+        if aurora_msg::message_info(pkt.id).is_some_and(|i| i.udp_blacklisted) || self.udp_banned.contains(&pkt.id) {
+            let name = aurora_msg::message_info(pkt.id).map(|i| i.name).unwrap_or("?");
+            let n = self.udp_banned_seen.entry(name).or_default();
+            *n += 1;
+            if *n <= 3 || n.is_multiple_of(100) {
+                log::warn!("received {name} by UDP from {from}, which the grid sends only through the event queue: ignored (#{n})");
+            }
+            return;
         }
         match self.dispatch(from, &pkt) {
             // ack only now (the handler may also have removed the circuit)
@@ -5059,6 +5443,12 @@ impl Session<'_> {
         } else if id == KillObject::ID {
             let m: KillObject = pkt.decode()?;
             crate::probe::objects(crate::probe::ObjectKind::Killed, m.object_data.len());
+            let local_ids: Vec<u32> = m.object_data.iter().map(|o| o.id).collect();
+            // gone from the region: out of its cache too, overrides included
+            // (LLViewerRegion::killCacheEntry, #4994)
+            if let Some(c) = self.object_cache.get_mut(from) {
+                c.kill(&local_ids);
+            }
             if crate::worn_trace::enabled() {
                 let handle = self.handle_of(from);
                 let ids = m.object_data.iter().map(|o| o.id);
@@ -5068,7 +5458,7 @@ impl Session<'_> {
                 self.sh,
                 NetEvent::ObjectsKilled {
                     handle: self.handle_of(from),
-                    local_ids: m.object_data.iter().map(|o| o.id).collect(),
+                    local_ids,
                 },
             );
         } else if id == LayerData::ID {
@@ -5443,6 +5833,7 @@ impl Session<'_> {
                 _ => Duration::from_secs(20),
             });
             self.agent_moved = true;
+            let first_arrival = self.regions_visited.is_empty();
             self.regions_visited.insert(m.data.region_handle);
             self.cam_requested_at = None;
             self.far.movement_complete(self.login_arrival, Instant::now());
@@ -5468,16 +5859,10 @@ impl Session<'_> {
                     look_at: m.data.look_at,
                 },
             );
-            let mut r = AgentDataUpdateRequest::default();
-            r.agent_data.agent_id = self.agent_id();
-            r.agent_data.session_id = self.session_id();
-            self.send(from, &r, true);
-            self.send_fov(from);
-            let mut mb = MoneyBalanceRequest::default();
-            mb.agent_data.agent_id = self.agent_id();
-            mb.agent_data.session_id = self.session_id();
-            self.send(from, &mb, true);
-            self.send(from, &EconomyDataRequest::default(), true);
+            if first_arrival {
+                self.send_login_requests(from);
+            }
+            self.post_agent_language_once();
             self.maybe_send_agent_update(Instant::now());
         } else if id == ChatFromSimulator::ID {
             let m: ChatFromSimulator = pkt.decode()?;
@@ -6274,7 +6659,12 @@ impl Session<'_> {
             sim_access: r.sim_access,
             region_flags: r.region_flags,
             terrain_base: [r.terrain_base0, r.terrain_base1, r.terrain_base2, r.terrain_base3],
-            terrain_detail: [r.terrain_detail0, r.terrain_detail1, r.terrain_detail2, r.terrain_detail3],
+            terrain_detail: crate::types::terrain_detail_or_default([
+                r.terrain_detail0,
+                r.terrain_detail1,
+                r.terrain_detail2,
+                r.terrain_detail3,
+            ]),
             terrain_start_height: [
                 r.terrain_start_height00,
                 r.terrain_start_height01,
@@ -6826,7 +7216,20 @@ mod reset_skeleton_tests {
 impl Session<'_> {
     /// The fetch service, on a grid that has it and no AIS (OpenSim). `None`
     /// on a grid with AIS, and until the region's capabilities have come.
+    ///
+    /// Never on Second Life, where every region has AIS for its own agent:
+    /// one that lacks it answered its seed as to a neighbour (#5740), and
+    /// that answer does carry the fetch service. The changes then wait
+    /// for AIS (`schedule_inventory_api_retry`) instead of going over the
+    /// circuit: the Second Life viewer's link_inventory_array
+    /// (indra/newview/llviewerinventory.cpp, originally LGPL 2.1) has no
+    /// message path, AISAPI::CreateInventory (indra/newview/llaisapi.cpp)
+    /// gives up without the capability, and the grid answers a
+    /// LinkInventoryItem with the alert "Cannot create requested inventory.".
     fn fetch_without_ais(&self) -> Option<String> {
+        if self.second_life {
+            return None;
+        }
         self.main_cap("FetchInventoryDescendents2")
             .filter(|_| self.main_cap("InventoryAPIv3").is_none())
     }
@@ -6959,6 +7362,38 @@ mod event_queue_tests {
             assert!(received.is_empty(), "identical voice notification preserves live caches");
             assert!(Arc::ptr_eq(session.agent_parcel.as_ref().unwrap(), &updated));
         }
+    }
+
+    #[tokio::test]
+    async fn a_null_ground_layer_of_the_handshake_keeps_its_default_texture() {
+        use crate::types::DEFAULT_TERRAIN_DETAIL;
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main = "127.0.0.1:13001".parse().unwrap();
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock, main, "127.0.0.1:13002".parse().unwrap());
+        let mut ground = |ids: [Uuid; 4]| {
+            let mut handshake = RegionHandshake::default();
+            let r = &mut handshake.region_info;
+            (r.terrain_detail0, r.terrain_detail1, r.terrain_detail2, r.terrain_detail3) = (ids[0], ids[1], ids[2], ids[3]);
+            received.try_iter().for_each(drop);
+            session.on_region_handshake(main, handshake);
+            received
+                .try_iter()
+                .find_map(|(_, e)| match e {
+                    NetEvent::RegionHandshake(info) => Some(info.terrain_detail),
+                    _ => None,
+                })
+                .expect("the handshake reaches the world")
+        };
+        // some mainland regions: four null ids, the default ground in the Second Life viewer
+        assert_eq!(ground([Uuid::nil(); 4]), DEFAULT_TERRAIN_DETAIL);
+        let own = Uuid::from_u128(0x7e44);
+        assert_eq!(
+            ground([Uuid::nil(), own, Uuid::nil(), own]),
+            [DEFAULT_TERRAIN_DETAIL[0], own, DEFAULT_TERRAIN_DETAIL[2], own]
+        );
+        assert_eq!(ground([own; 4]), [own; 4], "a region's own ground is kept");
     }
 
     #[tokio::test]
@@ -7476,7 +7911,8 @@ mod event_queue_tests {
                 body: aurora_llsd::llsd_map! {
                     "Info" => Llsd::Array(vec![aurora_llsd::llsd_map! {
                         "RegionHandle" => 10,
-                        "TeleportFlags" => flags
+                        "TeleportFlags" => flags,
+                        "AgentID" => session.agent_id()
                     }])
                 },
             });
@@ -7545,6 +7981,7 @@ mod event_queue_tests {
             viewer_stats: Default::default(),
             viewer_stats_posts: Default::default(),
             seen_avatars: Default::default(),
+            login_cancel: Default::default(),
         }
     }
 
@@ -7580,6 +8017,7 @@ mod event_queue_tests {
             sh,
             sock: std::sync::Arc::new(crate::circuit_socket::CircuitSocket::direct(sock)),
             login,
+            second_life: false,
             sims: [(main_addr, Sim::new(main_addr, 10)), (neighbour_addr, Sim::new(neighbour_addr, 20))].into(),
             main: Some(main_addr),
             last_run_sent: None,
@@ -7603,6 +8041,7 @@ mod event_queue_tests {
             interest_list: InterestListMode::Default,
             interest_regions: Vec::new(),
             default_perms: DefaultPerms::default(),
+            language_posted: Arc::default(),
             logout_started: None,
             finished: false,
             agent_moved: false,
@@ -7621,11 +8060,14 @@ mod event_queue_tests {
             estate_invoice: Uuid::nil(),
             terrain_raw: Default::default(),
             decode_failures: HashMap::new(),
+            udp_banned: Default::default(),
+            udp_banned_seen: HashMap::new(),
             rejected_full: Default::default(),
             inventory_uploads: Default::default(),
             asset_imports: Default::default(),
             inventory_previews: Default::default(),
             inventory_reads: None,
+            inventory_folder_scope: Arc::default(),
             script_transfers: Default::default(),
             inventory_callbacks: HashMap::new(),
             inventory_copies: inventory_copies::Pending::default(),
@@ -7633,6 +8075,32 @@ mod event_queue_tests {
             inventory_merchant_pending: false,
             next_inventory_callback: 0,
         }
+    }
+
+    #[tokio::test]
+    async fn only_live_circuits_can_end_an_outage_during_handoff() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let main = "127.0.0.1:13001".parse().unwrap();
+        let other = "127.0.0.1:13002".parse().unwrap();
+        let (events, _received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock, main, other);
+        session.agent_moved = false;
+        session.login_arrival = true;
+        let now = Instant::now();
+        let region = session.sims.get_mut(&main).unwrap();
+        region.packets_in = 1;
+        region.circuit.last_recv = now - Duration::from_secs(12);
+        session.observe_connectivity(now);
+        assert!(!sh.stats.connectivity.interrupted(), "initial login is still pending");
+        session.login_arrival = false;
+        session.observe_connectivity(now - Duration::from_millis(1));
+        assert!(!sh.stats.connectivity.interrupted());
+        session.observe_connectivity(now);
+        assert!(sh.stats.connectivity.interrupted());
+        session.sims.get_mut(&other).unwrap().packets_in = 1;
+        session.observe_connectivity(now);
+        assert!(!sh.stats.connectivity.interrupted());
     }
 
     #[tokio::test]
@@ -7839,10 +8307,16 @@ mod event_queue_tests {
         };
 
         // EstablishAgentCommunication: the neighbour's seed, its first answer
+        let previous_read = Arc::downgrade(&session.inventory_folder_scope);
         session.set_seed(neighbour_addr, seed.clone());
         assert!(session.sims[&neighbour_addr].caps_requested);
         session.on_caps(neighbour_addr, &seed, Ok(child.clone()));
         assert_eq!(caps_events(&received), [(20, 2)]);
+        assert_eq!(
+            previous_read.strong_count(),
+            1,
+            "a neighbour's seed does not invalidate the main region"
+        );
 
         // the crossing gives the same seed: its capabilities stay meanwhile
         session.switch_region(
@@ -7854,6 +8328,10 @@ mod event_queue_tests {
             false,
         );
         assert_eq!(session.main, Some(neighbour_addr));
+        assert_eq!(previous_read.strong_count(), 0, "the old region's folder read expired");
+        // asked again once CompleteAgentMovement has gone to the region
+        assert!(session.sims[&neighbour_addr].caps_again_task.is_none());
+        session.tick();
         assert!(session.sims[&neighbour_addr].caps_again_task.is_some());
         assert_eq!(session.main_cap("ViewerAsset").as_deref(), Some("http://127.0.0.1:9/ViewerAsset"));
         assert_eq!(session.main_cap("InventoryAPIv3"), None);
@@ -7872,8 +8350,14 @@ mod event_queue_tests {
 
         // a new seed drops them until its own answer comes; the answer to
         // the old seed still on its way is ignored
+        let active_read = Arc::downgrade(&session.inventory_folder_scope);
         let new_seed = "http://127.0.0.1:9/new-seed".to_owned();
         session.set_seed(neighbour_addr, new_seed.clone());
+        assert_eq!(
+            active_read.strong_count(),
+            0,
+            "replacing the active seed invalidates its folder reads"
+        );
         assert!(session.sims[&neighbour_addr].caps.is_empty());
         assert!(session.sims[&neighbour_addr].caps_again_task.is_none());
         session.on_caps(neighbour_addr, &seed, Ok(agent.clone()));
@@ -7914,7 +8398,373 @@ mod event_queue_tests {
         );
         assert_eq!(session.main, Some(neighbour_addr));
         assert_eq!(session.sims[&neighbour_addr].caps.len(), 1);
+        // (the request waits for CompleteAgentMovement, sent by the tick)
+        assert!(session.sims[&neighbour_addr].seed_after_cam);
+        session.tick();
         assert!(session.sims[&neighbour_addr].caps_again_task.is_some());
+    }
+
+    /// process_crossed_region and process_teleport_finish (Second Life
+    /// viewer, indra/newview/llviewermessage.cpp) send CompleteAgentMovement
+    /// to the region, then set its seed: nothing is asked of it before, a
+    /// seed it gave as a neighbour (the crossing) like a new one (the
+    /// teleport). A seed outside a region change is asked at once.
+    #[tokio::test]
+    async fn a_region_change_asks_the_seed_once_complete_agent_movement_has_gone() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main = UdpSocket::bind("127.0.0.1:0").await.expect("simulator");
+        let neighbour = UdpSocket::bind("127.0.0.1:0").await.expect("neighbour simulator");
+        let main_addr = main.local_addr().expect("simulator address");
+        let neighbour_addr = neighbour.local_addr().expect("neighbour address");
+        let (events, _received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock.clone(), main_addr, neighbour_addr);
+        sock.writable().await.expect("socket ready");
+
+        // EstablishAgentCommunication: the neighbour's seed (`region_change`'s)
+        let seed = "http://127.0.0.1:9/seed".to_owned();
+        session.set_seed(neighbour_addr, seed.clone());
+        assert!(session.sims[&neighbour_addr].caps_requested);
+        let caps = HashMap::from([("ViewerAsset".to_owned(), "http://127.0.0.1:9/ViewerAsset".to_owned())]);
+        session.on_caps(neighbour_addr, &seed, Ok(caps));
+
+        // the crossing repeats it: asked again after CompleteAgentMovement
+        session.on_eq_event(region_change(main_addr, "CrossedRegion", "RegionData", neighbour_addr, 20));
+        assert_eq!(session.main, Some(neighbour_addr));
+        let sim = &session.sims[&neighbour_addr];
+        assert!(sim.pending_cam && sim.seed_after_cam);
+        assert!(sim.caps_again_task.is_none());
+        let got = messages_at(&neighbour).await;
+        assert!(!got.contains(&"CompleteAgentMovement"), "{got:?}");
+        session.tick();
+        let got = messages_at(&neighbour).await;
+        assert!(got.contains(&"CompleteAgentMovement"), "{got:?}");
+        let sim = &session.sims[&neighbour_addr];
+        assert!(!sim.pending_cam && !sim.seed_after_cam);
+        assert!(sim.caps_again_task.is_some());
+
+        // a teleport with a seed the region never gave: its first request
+        // waits the same way
+        session.on_eq_event(region_change(neighbour_addr, "TeleportFinish", "Info", main_addr, 10));
+        assert_eq!(session.main, Some(main_addr));
+        let sim = &session.sims[&main_addr];
+        assert_eq!(sim.seed.as_deref(), Some(seed.as_str()));
+        assert!(sim.seed_after_cam && !sim.caps_requested);
+        session.tick();
+        let got = messages_at(&main).await;
+        assert!(got.contains(&"CompleteAgentMovement"), "{got:?}");
+        let sim = &session.sims[&main_addr];
+        assert!(sim.caps_requested && !sim.seed_after_cam);
+    }
+
+    /// LLAgentLanguage::update: the language goes to the region once a
+    /// session, when the arrival is confirmed and the capabilities are known
+    /// (llstartup.cpp, STATE_INVENTORY_SEND). A region change posts nothing.
+    /// A language or privacy change posts again, after the arrival when it
+    /// is made during a region change, and a post the region refused is
+    /// tried again at the next arrival.
+    #[tokio::test]
+    async fn the_agent_language_is_posted_at_login_and_on_a_change_not_at_each_region() {
+        /// The next post to the language capability, answered with `status`.
+        async fn language_post(server: &tokio::net::TcpListener, status: &str) {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut stream, _) = tokio::time::timeout(Duration::from_secs(5), server.accept())
+                .await
+                .expect("a language post")
+                .expect("connection");
+            let mut request = vec![0; 4096];
+            let size = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut request))
+                .await
+                .expect("request")
+                .expect("request read");
+            assert!(String::from_utf8_lossy(&request[..size]).starts_with("POST /language "));
+            stream
+                .write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes())
+                .await
+                .expect("answer");
+            crate::test_http::finish(stream);
+        }
+        async fn no_post(server: &tokio::net::TcpListener, why: &str) {
+            assert!(
+                tokio::time::timeout(Duration::from_millis(200), server.accept()).await.is_err(),
+                "{why}"
+            );
+        }
+        /// AgentMovementComplete from `from`.
+        fn arrival(session: &mut Session<'_>, from: SocketAddr, sequence: u32) {
+            let mut complete = AgentMovementComplete::default();
+            complete.data.region_handle = session.sims[&from].handle;
+            let mut bytes = Vec::new();
+            aurora_msg::build_packet(&complete, sequence, true, false, &[], &mut bytes);
+            session.dispatch(from, &parse_packet(&bytes).expect("packet")).expect("dispatch");
+        }
+
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main: SocketAddr = "127.0.0.1:13001".parse().expect("address");
+        let neighbour: SocketAddr = "127.0.0.1:13002".parse().expect("address");
+        let (events, _received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock.clone(), main, neighbour);
+        sock.writable().await.expect("socket ready");
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("server");
+        let caps = HashMap::from([(
+            "UpdateAgentLanguage".to_owned(),
+            format!("http://{}/language", server.local_addr().expect("server address")),
+        )]);
+        // (the seed of `region_change`'s events: the regions keep their capabilities)
+        let seed = "http://127.0.0.1:9/seed".to_owned();
+        let posted = session.language_posted.clone();
+
+        // login: the capabilities first, nothing before the arrival is confirmed
+        session.set_seed(main, seed.clone());
+        session.on_caps(main, &seed, Ok(caps.clone()));
+        no_post(&server, "not before AgentMovementComplete").await;
+        assert!(!posted.load(Ordering::Relaxed));
+        arrival(&mut session, main, 1);
+        language_post(&server, "200 OK").await;
+        assert!(posted.load(Ordering::Relaxed));
+
+        // a crossing into a neighbour whose capabilities are known: nothing
+        session.set_seed(neighbour, seed.clone());
+        session.on_caps(neighbour, &seed, Ok(caps.clone()));
+        session.on_eq_event(region_change(main, "CrossedRegion", "RegionData", neighbour, 20));
+        assert_eq!(session.main, Some(neighbour));
+        session.tick();
+        arrival(&mut session, neighbour, 2);
+        no_post(&server, "the simulator hands the language to the next region").await;
+
+        // changed during a teleport: posted once the arrival is confirmed
+        session.on_eq_event(region_change(neighbour, "TeleportFinish", "Info", main, 10));
+        assert_eq!(session.main, Some(main));
+        session.on_command(NetCommand::UpdateAgentLanguage);
+        no_post(&server, "not before AgentMovementComplete").await;
+        session.tick();
+        arrival(&mut session, main, 3);
+        // refused: the next arrival tries again
+        language_post(&server, "403 Forbidden").await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while posted.load(Ordering::Relaxed) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the refusal is taken");
+        session.on_eq_event(region_change(main, "CrossedRegion", "RegionData", neighbour, 20));
+        session.tick();
+        arrival(&mut session, neighbour, 4);
+        language_post(&server, "200 OK").await;
+
+        // a change with the agent in its region: posted at once
+        session.on_command(NetCommand::UpdateAgentLanguage);
+        language_post(&server, "200 OK").await;
+        assert!(posted.load(Ordering::Relaxed));
+    }
+
+    /// #5740: on Second Life a region entered while it still answers its
+    /// seed as to a neighbour has the fetch service and no inventory API.
+    /// That is no grid without AIS: nothing is edited over the circuit
+    /// (the grid answers a LinkInventoryItem with "Cannot create requested
+    /// inventory."), and the seed is asked again once the region has
+    /// confirmed the arrival. Another grid keeps its circuit path.
+    #[tokio::test]
+    async fn on_second_life_a_region_without_the_inventory_api_is_asked_again() {
+        let caps = |names: &[&str]| -> HashMap<String, String> {
+            names.iter().map(|n| (n.to_string(), format!("http://127.0.0.1:9/{n}"))).collect()
+        };
+        // what the grid grants to a neighbour, and to the agent's region
+        let child = caps(&["GetTexture", "FetchInventory2", "FetchInventoryDescendents2"]); // gitleaks:allow -- public capability names
+        let agent = caps(&["GetTexture", "FetchInventory2", "FetchInventoryDescendents2", "InventoryAPIv3"]); // gitleaks:allow -- public capability names
+        let seed = "http://127.0.0.1:9/neighbour-seed".to_owned();
+        let later = |seconds: u64| Instant::now() + Duration::from_secs(seconds);
+
+        for second_life in [true, false] {
+            let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+            let main_addr: SocketAddr = "127.0.0.1:13021".parse().expect("address");
+            let neighbour_addr: SocketAddr = "127.0.0.1:13022".parse().expect("address");
+            let (events, received) = crossbeam_channel::unbounded();
+            let sh = shared(crate::EventSender(events));
+            let mut session = two_regions(&sh, sock, main_addr, neighbour_addr);
+            session.second_life = second_life;
+
+            // a neighbour without the inventory API is as it should be
+            session.set_seed(neighbour_addr, seed.clone());
+            session.on_caps(neighbour_addr, &seed, Ok(child.clone()));
+            assert!(session.sims[&neighbour_addr].inventory_api_retry_at.is_none());
+
+            // the crossing: the seed asked again is answered as before
+            session.switch_region(
+                20,
+                Some(Ipv4Addr::LOCALHOST),
+                neighbour_addr.port(),
+                seed.clone(),
+                (256, 256),
+                false,
+            );
+            session.tick();
+            seed_answered(&mut session, neighbour_addr, &seed, child.clone()).await;
+            assert!(session.main_cap("FetchInventoryDescendents2").is_some());
+            assert_eq!(session.main_cap("InventoryAPIv3"), None);
+
+            if !second_life {
+                // OpenSim: the fetch service alone is a grid without AIS
+                assert!(session.fetch_without_ais().is_some());
+                assert!(session.sims[&neighbour_addr].inventory_api_retry_at.is_none());
+                session.agent_moved = true;
+                session.retry_inventory_api(later(60));
+                assert_eq!(session.sims[&neighbour_addr].inventory_api_retries, 0);
+                continue;
+            }
+
+            // a link waits for AIS instead of going over the circuit
+            assert_eq!(session.fetch_without_ais(), None);
+            let cof = Uuid::from_u128(3);
+            session.on_command(NetCommand::EditInventory {
+                request: Uuid::from_u128(7),
+                change: crate::inventory::operations::Mutation {
+                    operations: vec![crate::inventory::operations::Operation::Links {
+                        parent: cof,
+                        links: Vec::new(),
+                    }],
+                    refresh: vec![cof],
+                    ..Default::default()
+                },
+            });
+            let refused = received.try_iter().find_map(|(_, event)| match event {
+                NetEvent::InventoryEdited { result, .. } => Some(result.err()),
+                _ => None,
+            });
+            assert_eq!(
+                refused,
+                Some(Some(
+                    aurora_i18n::tr!("session-the-inventory-server-is-not-available-yet").to_string()
+                ))
+            );
+
+            // asked again, but not before the region has confirmed the arrival
+            assert!(session.sims[&neighbour_addr].inventory_api_retry_at.is_some());
+            session.retry_inventory_api(later(60));
+            assert_eq!(session.sims[&neighbour_addr].inventory_api_retries, 0);
+            session.agent_moved = true;
+            session.retry_inventory_api(Instant::now());
+            let sim = &session.sims[&neighbour_addr];
+            assert_eq!(sim.inventory_api_retries, 1);
+            assert!(sim.inventory_api_retry_at.is_none());
+
+            // that answer has the inventory API: nothing more is asked
+            seed_answered(&mut session, neighbour_addr, &seed, agent.clone()).await;
+            assert!(session.main_cap("InventoryAPIv3").is_some());
+            assert!(session.sims[&neighbour_addr].inventory_api_retry_at.is_none());
+            session.retry_inventory_api(later(60));
+            assert_eq!(session.sims[&neighbour_addr].inventory_api_retries, 1);
+        }
+    }
+
+    /// A region that keeps answering without the inventory API is asked a
+    /// few more times, further and further apart, then left alone; the next
+    /// time the agent enters it the count starts again.
+    #[tokio::test]
+    async fn the_seed_of_a_region_without_the_inventory_api_is_asked_a_few_times_only() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main_addr: SocketAddr = "127.0.0.1:13031".parse().expect("address");
+        let neighbour_addr: SocketAddr = "127.0.0.1:13032".parse().expect("address");
+        let (events, _received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock, main_addr, neighbour_addr);
+        session.second_life = true;
+        let seed = "http://127.0.0.1:9/neighbour-seed".to_owned();
+        let child = HashMap::from([(
+            "FetchInventoryDescendents2".to_owned(), // gitleaks:allow -- public capability name
+            "http://127.0.0.1:9/fetch".to_owned(),
+        )]);
+        let later = |seconds: u64| Instant::now() + Duration::from_secs(seconds);
+        let retries = |session: &Session<'_>| session.sims[&neighbour_addr].inventory_api_retries;
+
+        session.set_seed(neighbour_addr, seed.clone());
+        session.on_caps(neighbour_addr, &seed, Ok(child.clone()));
+        let enter = |session: &mut Session<'_>| {
+            session.switch_region(
+                20,
+                Some(Ipv4Addr::LOCALHOST),
+                neighbour_addr.port(),
+                seed.clone(),
+                (256, 256),
+                false,
+            );
+            session.tick();
+            session.agent_moved = true;
+        };
+        enter(&mut session);
+
+        // at once, then 2 s and 5 s after the answers that follow
+        seed_answered(&mut session, neighbour_addr, &seed, child.clone()).await;
+        session.retry_inventory_api(Instant::now());
+        assert_eq!(retries(&session), 1);
+        seed_answered(&mut session, neighbour_addr, &seed, child.clone()).await;
+        session.retry_inventory_api(Instant::now());
+        assert_eq!(retries(&session), 1);
+        session.retry_inventory_api(later(3));
+        assert_eq!(retries(&session), 2);
+        seed_answered(&mut session, neighbour_addr, &seed, child.clone()).await;
+        session.retry_inventory_api(later(3));
+        assert_eq!(retries(&session), 2);
+        session.retry_inventory_api(later(6));
+        assert_eq!(retries(&session), INVENTORY_API_RETRIES.len());
+
+        // no more after the last
+        seed_answered(&mut session, neighbour_addr, &seed, child.clone()).await;
+        assert!(session.sims[&neighbour_addr].inventory_api_retry_at.is_none());
+        session.retry_inventory_api(later(60));
+        assert_eq!(retries(&session), INVENTORY_API_RETRIES.len());
+
+        // a request still out decides: none is added beside it
+        enter(&mut session);
+        assert_eq!(retries(&session), 0);
+        session.on_caps(neighbour_addr, &seed, Ok(child.clone()));
+        let sim = session.sims.get_mut(&neighbour_addr).expect("simulator");
+        if let Some(out) = sim.caps_again_task.replace(tokio::spawn(std::future::pending())) {
+            out.abort();
+        }
+        session.retry_inventory_api(later(60));
+        assert_eq!(retries(&session), 0);
+        seed_answered(&mut session, neighbour_addr, &seed, child).await;
+        session.retry_inventory_api(later(60));
+        assert_eq!(retries(&session), 1);
+    }
+
+    /// The seed request that was out for `addr` has ended, with this answer.
+    async fn seed_answered(session: &mut Session<'_>, addr: SocketAddr, seed: &str, caps: HashMap<String, String>) {
+        let ended = finished_task().await;
+        if let Some(out) = session.sims.get_mut(&addr).expect("simulator").caps_again_task.replace(ended) {
+            out.abort();
+        }
+        session.on_caps(addr, seed, Ok(caps));
+    }
+
+    #[test]
+    fn the_new_capabilities_are_named_without_their_urls() {
+        let caps = |names: &[&str]| -> HashMap<String, String> {
+            names
+                .iter()
+                .map(|n| (n.to_string(), format!("https://sim.example/cap/{n}")))
+                .collect()
+        };
+        let old = caps(&["GetTexture", "ViewerAsset"]);
+        let new = caps(&["ViewerAsset", "GetTexture", "LibraryAPIv3", "InventoryAPIv3"]); // gitleaks:allow -- public capability names
+        assert_eq!(new_capability_names(&old, &new), "InventoryAPIv3, LibraryAPIv3"); // gitleaks:allow -- public capability names
+        assert_eq!(new_capability_names(&new, &old), "");
+        // a name that is no capability name is counted, not written
+        let mut odd = new.clone();
+        odd.insert("two words\n".to_owned(), String::new());
+        assert_eq!(new_capability_names(&new, &odd), "1 more");
+        assert_eq!(new_capability_names(&old, &odd), "InventoryAPIv3, LibraryAPIv3 and 1 more"); // gitleaks:allow -- public capability names
+        // a dozen at most
+        let many: Vec<String> = (0..20).map(|n| format!("Cap{n:02}")).collect();
+        let many = caps(&many.iter().map(String::as_str).collect::<Vec<_>>());
+        let listed = new_capability_names(&HashMap::new(), &many);
+        assert!(
+            listed.starts_with("Cap00, Cap01, ") && listed.ends_with("Cap11 and 8 more"),
+            "{listed}"
+        );
     }
 
     /// The names of the messages a simulator has received so far.
@@ -7939,6 +8789,11 @@ mod event_queue_tests {
     }
 
     fn region_change(sim: SocketAddr, message: &str, block: &str, to: SocketAddr, handle: u64) -> EqEvent {
+        // the agent and session of `two_regions`' login
+        region_change_as(sim, message, block, to, handle, Uuid::from_u128(1), Uuid::from_u128(2))
+    }
+
+    fn region_change_as(sim: SocketAddr, message: &str, block: &str, to: SocketAddr, handle: u64, agent: Uuid, session: Uuid) -> EqEvent {
         let SocketAddr::V4(to) = to else {
             panic!("an IPv4 simulator");
         };
@@ -7957,9 +8812,191 @@ mod event_queue_tests {
                     ip_key => Llsd::Binary(to.ip().octets().to_vec()),
                     port_key => i32::from(to.port()),
                     "SeedCapability" => "http://127.0.0.1:9/seed",
-                    "TeleportFlags" => 0x2010
+                    "TeleportFlags" => 0x2010,
+                    "AgentID" => agent
+                }]),
+                "AgentData" => Llsd::Array(vec![aurora_llsd::llsd_map! {
+                    "AgentID" => agent,
+                    "SessionID" => session
                 }])
             },
+        }
+    }
+
+    /// process_teleport_finish and process_crossed_region
+    /// (indra/newview/llviewermessage.cpp) act only on our own agent's ids.
+    #[tokio::test]
+    async fn a_region_change_for_another_agent_or_session_is_ignored() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main = UdpSocket::bind("127.0.0.1:0").await.expect("simulator");
+        let neighbour = UdpSocket::bind("127.0.0.1:0").await.expect("neighbour simulator");
+        let main_addr = main.local_addr().expect("simulator address");
+        let neighbour_addr = neighbour.local_addr().expect("neighbour address");
+        let (events, _received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock, main_addr, neighbour_addr);
+
+        let (us, our_session, other) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(9));
+        session.on_eq_event(region_change_as(
+            main_addr,
+            "TeleportFinish",
+            "Info",
+            neighbour_addr,
+            20,
+            other,
+            our_session,
+        ));
+        assert_eq!(session.main, Some(main_addr));
+        session.on_eq_event(region_change_as(
+            main_addr,
+            "CrossedRegion",
+            "RegionData",
+            neighbour_addr,
+            20,
+            us,
+            other,
+        ));
+        assert_eq!(session.main, Some(main_addr));
+        session.on_eq_event(region_change_as(
+            main_addr,
+            "CrossedRegion",
+            "RegionData",
+            neighbour_addr,
+            20,
+            Uuid::nil(),
+            Uuid::nil(),
+        ));
+        assert_eq!(session.main, Some(main_addr));
+
+        session.on_eq_event(region_change(main_addr, "CrossedRegion", "RegionData", neighbour_addr, 20));
+        assert_eq!(session.main, Some(neighbour_addr));
+    }
+
+    /// apply_udp_blacklist (indra/newview/llstartup.cpp): names separated
+    /// by commas; LLMessageSystem::banUdpMessage skips unknown names.
+    #[test]
+    fn the_login_udp_list_is_read_by_name() {
+        let banned = udp_banned("ChatFromSimulator, NoSuchMessage,,ImprovedInstantMessage,ObjectScale");
+        // ObjectScale is Deprecated in the template: LLMessageTemplate::banUdp leaves it
+        assert_eq!(banned.len(), 2);
+        assert!(banned.contains(&ChatFromSimulator::ID));
+        assert!(banned.contains(&ImprovedInstantMessage::ID));
+        assert!(udp_banned("").is_empty());
+    }
+
+    /// LLTemplateMessageReader::validateMessage: a message the login reply
+    /// bans from UDP is neither read nor acked when it comes that way.
+    #[tokio::test]
+    async fn a_message_banned_from_udp_is_ignored_when_it_comes_by_udp() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main = UdpSocket::bind("127.0.0.1:0").await.expect("simulator");
+        let neighbour = UdpSocket::bind("127.0.0.1:0").await.expect("neighbour simulator");
+        let main_addr = main.local_addr().expect("simulator address");
+        let neighbour_addr = neighbour.local_addr().expect("neighbour address");
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock, main_addr, neighbour_addr);
+        let mut chat = ChatFromSimulator::default();
+        chat.chat_data.chat_type = 1;
+        chat.chat_data.audible = 1;
+        chat.chat_data.message = b"hello\0".to_vec();
+        let mut bytes = Vec::new();
+
+        let acks = |session: &Session<'_>| session.sims[&main_addr].circuit.pending_ack_count();
+        assert_eq!(acks(&session), 0);
+
+        // named by the login reply: not read, not acked, and its resend neither
+        session.udp_banned = udp_banned("ChatFromSimulator");
+        aurora_msg::build_packet(&chat, 1, true, false, &[], &mut bytes);
+        session.on_datagram(&bytes, main_addr);
+        bytes.clear();
+        aurora_msg::build_packet(&chat, 1, true, true, &[], &mut bytes);
+        session.on_datagram(&bytes, main_addr);
+        assert!(received.try_iter().next().is_none());
+        assert_eq!(acks(&session), 0);
+
+        // marked UDPBlackListed in the template: the same, with no login list
+        session.udp_banned.clear();
+        let finish = TeleportFinish::default();
+        bytes.clear();
+        aurora_msg::build_packet(&finish, 2, true, false, &[], &mut bytes);
+        session.on_datagram(&bytes, main_addr);
+        assert_eq!(session.main, Some(main_addr));
+        assert_eq!(acks(&session), 0);
+
+        // allowed: read and acked
+        bytes.clear();
+        aurora_msg::build_packet(&chat, 3, true, false, &[], &mut bytes);
+        session.on_datagram(&bytes, main_addr);
+        assert!(received.try_iter().next().is_some());
+        assert_eq!(acks(&session), 1);
+    }
+
+    /// #5949: the balance and group requests go out once, at the login
+    /// arrival, as the Second Life viewer's STATE_INVENTORY_SEND; a teleport
+    /// or crossing sends none of them, nor AgentFOV. The economy data is asked
+    /// only off Second Life (Firestorm), and only at login.
+    #[tokio::test]
+    async fn the_login_requests_go_out_at_the_first_arrival_only() {
+        // the ids of the messages that reach a simulator within a short wait
+        async fn sent_to(sim: &UdpSocket) -> Vec<aurora_msg::MsgId> {
+            let mut ids = Vec::new();
+            let mut datagram = [0; 1500];
+            while let Ok(Ok((size, _))) = tokio::time::timeout(Duration::from_millis(200), sim.recv_from(&mut datagram)).await {
+                ids.push(parse_packet(&datagram[..size]).expect("datagram").id);
+            }
+            ids
+        }
+        let login_requests = [
+            MoneyBalanceRequest::ID,
+            AgentDataUpdateRequest::ID,
+            EconomyDataRequest::ID,
+            AgentFOV::ID,
+        ];
+        let count = |ids: &[aurora_msg::MsgId], id: aurora_msg::MsgId| ids.iter().filter(|&&sent| sent == id).count();
+        for second_life in [true, false] {
+            let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+            let main = UdpSocket::bind("127.0.0.1:0").await.expect("simulator");
+            let neighbour = UdpSocket::bind("127.0.0.1:0").await.expect("neighbour simulator");
+            let main_addr = main.local_addr().expect("simulator address");
+            let neighbour_addr = neighbour.local_addr().expect("neighbour address");
+            sock.writable().await.expect("socket ready");
+            let (events, _received) = crossbeam_channel::unbounded();
+            let sh = shared(crate::EventSender(events));
+            let mut session = two_regions(&sh, sock, main_addr, neighbour_addr);
+            session.second_life = second_life;
+            let mut bytes = Vec::new();
+            let mut arrive = |session: &mut Session<'_>, from: SocketAddr, handle: u64, sequence: u32| {
+                let mut arrival = AgentMovementComplete::default();
+                arrival.agent_data.agent_id = session.agent_id();
+                arrival.agent_data.session_id = session.session_id();
+                arrival.data.region_handle = handle;
+                bytes.clear();
+                aurora_msg::build_packet(&arrival, sequence, true, false, &[], &mut bytes);
+                session.on_datagram(&bytes, from);
+            };
+
+            // the login arrival: balance and groups, the economy off Second Life
+            arrive(&mut session, main_addr, 10, 1);
+            let login = sent_to(&main).await;
+            assert_eq!(count(&login, MoneyBalanceRequest::ID), 1, "second_life {second_life}");
+            assert_eq!(count(&login, AgentDataUpdateRequest::ID), 1, "second_life {second_life}");
+            assert_eq!(
+                count(&login, EconomyDataRequest::ID),
+                usize::from(!second_life),
+                "second_life {second_life}"
+            );
+            assert_eq!(count(&login, AgentFOV::ID), 0, "second_life {second_life}");
+
+            // a crossing, then a return to the first region: none of them
+            session.set_main(neighbour_addr, String::new());
+            arrive(&mut session, neighbour_addr, 20, 1);
+            session.set_main(main_addr, String::new());
+            arrive(&mut session, main_addr, 10, 2);
+            let later = [sent_to(&neighbour).await, sent_to(&main).await].concat();
+            for id in login_requests {
+                assert_eq!(count(&later, id), 0, "{id:?} after a crossing, second_life {second_life}");
+            }
         }
     }
 
@@ -8029,6 +9066,7 @@ mod script_dialog_tests {
             viewer_stats: Default::default(),
             viewer_stats_posts: Default::default(),
             seen_avatars: Default::default(),
+            login_cancel: Default::default(),
         }
     }
 
@@ -8056,6 +9094,69 @@ mod script_dialog_tests {
         })
     }
 
+    #[tokio::test]
+    async fn a_legacy_inventory_batch_refused_after_crossing_is_not_split_on_the_old_capability() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let old_addr = server.local_addr().unwrap();
+        let mut old_sim = Sim::new(old_addr, 10);
+        old_sim.caps = Arc::new([("FetchInventoryDescendents2".into(), format!("http://{old_addr}/inventory"))].into());
+        let neighbour = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let new_addr = neighbour.local_addr().unwrap();
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = test_shared(events);
+        let sims = [(old_addr, old_sim), (new_addr, Sim::new(new_addr, 20))].into();
+        let mut session = test_session(&sh, sock, sims, old_addr);
+        let folders = vec![Uuid::from_u128(3), Uuid::from_u128(4)];
+        session.fetch_inventory(folders.clone(), Uuid::from_u128(1), false);
+
+        let (stream, _) = tokio::time::timeout(Duration::from_secs(5), server.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut stream = BufReader::new(stream);
+        let mut request_line = String::new();
+        tokio::time::timeout(Duration::from_secs(5), stream.read_line(&mut request_line))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(request_line.starts_with("POST /inventory "));
+        session.set_main(new_addr, String::new());
+        stream
+            .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        crate::test_http::finish(stream.into_inner());
+
+        let failed = tokio::task::spawn_blocking(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while let Ok((_, event)) = received.recv_deadline(deadline) {
+                if let NetEvent::InventoryFetchFailed {
+                    folders,
+                    too_big,
+                    status,
+                    read_scope,
+                } = event
+                {
+                    return Some((folders, too_big, status, read_scope));
+                }
+            }
+            None
+        });
+        tokio::select! {
+            next = server.accept() => panic!("the expired capability received another request: {}", next.is_ok()),
+            result = failed => {
+                let (failed_folders, too_big, status, scope) = result.unwrap().expect("failure event for the original batch");
+                assert_eq!(failed_folders, folders);
+                assert!(too_big);
+                assert_eq!(status, Some(403));
+                assert_eq!(scope.expect("source capability lifetime").strong_count(), 0);
+            }
+        }
+    }
+
     pub(in crate::session) fn test_session<'a>(
         sh: &'a Shared,
         sock: Arc<UdpSocket>,
@@ -8071,6 +9172,7 @@ mod script_dialog_tests {
             sh,
             sock: std::sync::Arc::new(crate::circuit_socket::CircuitSocket::direct(sock)),
             login: test_login(main.port()),
+            second_life: false,
             sims,
             main: Some(main),
             last_run_sent: None,
@@ -8094,6 +9196,7 @@ mod script_dialog_tests {
             interest_list: InterestListMode::Default,
             interest_regions: Vec::new(),
             default_perms: DefaultPerms::default(),
+            language_posted: Arc::default(),
             logout_started: None,
             finished: false,
             agent_moved: false,
@@ -8112,11 +9215,14 @@ mod script_dialog_tests {
             estate_invoice: uuid::Uuid::nil(),
             terrain_raw: Default::default(),
             decode_failures: HashMap::new(),
+            udp_banned: Default::default(),
+            udp_banned_seen: HashMap::new(),
             rejected_full: Default::default(),
             inventory_uploads: Default::default(),
             asset_imports: Default::default(),
             inventory_previews: Default::default(),
             inventory_reads: None,
+            inventory_folder_scope: Arc::default(),
             script_transfers: Default::default(),
             inventory_callbacks: HashMap::new(),
             inventory_copies: super::inventory_copies::Pending::default(),
@@ -8203,6 +9309,41 @@ mod script_dialog_tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_region_announced_on_a_new_host_replaces_the_old_one() {
+        const HERE: RegionHandle = 10;
+        const NEIGHBOUR: RegionHandle = 20;
+        const SIZE: (u32, u32) = (256, 256);
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let hosts = [
+            UdpSocket::bind("127.0.0.1:0").await.expect("the agent's simulator"),
+            UdpSocket::bind("127.0.0.1:0").await.expect("the neighbour's old host"),
+            UdpSocket::bind("127.0.0.1:0").await.expect("the neighbour's new host"),
+            UdpSocket::bind("127.0.0.1:0").await.expect("another host"),
+        ];
+        let [main_addr, old_addr, new_addr, other_addr] = hosts.each_ref().map(|host| host.local_addr().expect("address"));
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = test_shared(events);
+        let sims = [(main_addr, Sim::new(main_addr, HERE)), (old_addr, Sim::new(old_addr, NEIGHBOUR))].into();
+        let mut session = test_session(&sh, sock.clone(), sims, main_addr);
+        sock.writable().await.expect("socket ready");
+
+        // the neighbour restarted on another host: one circuit for its handle
+        session.add_sim(new_addr, NEIGHBOUR, SIZE, false);
+        assert!(!session.sims.contains_key(&old_addr), "the old host's circuit is closed");
+        assert_eq!(session.sim_for_handle(NEIGHBOUR), Some(new_addr));
+        assert!(
+            received
+                .try_iter()
+                .any(|(_, event)| matches!(event, NetEvent::RegionRemoved { handle: NEIGHBOUR }))
+        );
+
+        // the agent's own region is never closed this way
+        session.add_sim(other_addr, HERE, SIZE, false);
+        assert!(session.sims.contains_key(&main_addr));
+        assert_eq!(session.main, Some(main_addr));
+    }
+
     /// #2810: AgentUpdate's Far is the draw distance of the viewer's
     /// controls (the simulator connects the neighbours within it), not a
     /// value of the session's own that stayed at 128 m.
@@ -8256,6 +9397,85 @@ mod script_dialog_tests {
                 return packet.decode().expect("LogoutRequest");
             }
         }
+    }
+
+    /// #5950: a logout asks the agent's region with LogoutRequest; once its
+    /// LogoutReply ends the session, no region gets a CloseCircuit. The
+    /// last ack pass sends only the acks that waited past the collection
+    /// time (LLCircuit::sendAcks): the neighbour's old one goes out as a
+    /// PacketAck, the LogoutReply's own, just collected, does not.
+    #[tokio::test]
+    async fn the_end_of_a_session_sends_no_close_circuit() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main = UdpSocket::bind("127.0.0.1:0").await.expect("main simulator");
+        let neighbour = UdpSocket::bind("127.0.0.1:0").await.expect("neighbour simulator");
+        let (main_addr, neighbour_addr) = (main.local_addr().expect("main"), neighbour.local_addr().expect("neighbour"));
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = test_shared(events);
+        sock.writable().await.expect("socket ready");
+        /// What a region receives within a short wait: each packet's message
+        /// and the ids a PacketAck acknowledges.
+        async fn received_by(sim: &UdpSocket) -> Vec<(aurora_msg::MsgId, Vec<u32>)> {
+            let mut packets = Vec::new();
+            let mut datagram = [0; 1500];
+            while let Ok(Ok((size, _))) = tokio::time::timeout(Duration::from_millis(300), sim.recv_from(&mut datagram)).await {
+                let packet = parse_packet(&datagram[..size]).expect("datagram");
+                let acked = if packet.id == PacketAck::ID {
+                    packet
+                        .decode::<PacketAck>()
+                        .expect("PacketAck")
+                        .packets
+                        .iter()
+                        .map(|p| p.id)
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                packets.push((packet.id, acked));
+            }
+            packets
+        }
+        let sims = [(main_addr, Sim::new(main_addr, 10)), (neighbour_addr, Sim::new(neighbour_addr, 20))].into();
+        let mut session = test_session(&sh, sock.clone(), sims, main_addr);
+        session.sh.stats.sim_count.store(2, Ordering::Relaxed);
+        // a reliable message from the neighbour, acked long ago by now
+        let mut bytes = Vec::new();
+        aurora_msg::build_packet(&SimulatorViewerTimeMessage::default(), 41, true, false, &[], &mut bytes);
+        session.on_datagram(&bytes, neighbour_addr);
+        let neighbour_circuit = &mut session.sims.get_mut(&neighbour_addr).expect("neighbour").circuit;
+        assert_eq!(neighbour_circuit.pending_ack_count(), 1);
+        // one clock for the whole test: the end reads no time of its own
+        let now = Instant::now();
+        neighbour_circuit.date_acks(now.checked_sub(Duration::from_secs(1)).expect("uptime"));
+
+        session.on_command(NetCommand::Logout);
+        logout_request_from(&main).await;
+        let mut reply = LogoutReply::default();
+        reply.agent_data.agent_id = Uuid::from_u128(1);
+        reply.agent_data.session_id = Uuid::from_u128(2);
+        reply.inventory_data.push(Default::default());
+        let mut bytes = Vec::new();
+        aurora_msg::build_packet(&reply, 7, true, false, &[], &mut bytes);
+        session.on_datagram(&bytes, main_addr);
+        assert!(session.finished);
+        assert!(received.try_iter().any(|(_, event)| matches!(event, NetEvent::LoggedOut)));
+        let main_circuit = &mut session.sims.get_mut(&main_addr).expect("main").circuit;
+        assert_eq!(main_circuit.pending_ack_count(), 1, "the reply's ack waits");
+        // collected as the session ends, whatever time the test took
+        main_circuit.date_acks(now);
+        session.end(now);
+
+        let to_main = received_by(&main).await;
+        let to_neighbour = received_by(&neighbour).await;
+        for (name, packets) in [("main", &to_main), ("neighbour", &to_neighbour)] {
+            assert!(
+                packets.iter().all(|(id, _)| *id != CloseCircuit::ID && *id != LogoutRequest::ID),
+                "no CloseCircuit, no second LogoutRequest to the {name} region: {packets:?}"
+            );
+        }
+        assert!(to_main.is_empty(), "the LogoutReply's fresh ack goes with the circuit: {to_main:?}");
+        assert_eq!(to_neighbour, [(PacketAck::ID, vec![41])], "the neighbour's waited ack is sent");
+        assert_eq!(sh.stats.sim_count.load(Ordering::Relaxed), 0);
     }
 
     #[tokio::test]
@@ -8860,5 +10080,77 @@ mod interest_list_tests {
         })
         .await;
         assert_eq!(*log.lock(), vec![InterestListMode::Capture360]);
+    }
+}
+
+#[cfg(test)]
+mod login_cancel_tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// A login stuck on a server that never answers ends at once on a
+    /// cancel by hand (#5035): `LoginCanceled`, the request dropped, no
+    /// `LoginFailed` and no 90-second wait.
+    #[tokio::test]
+    async fn a_login_waiting_for_the_server_ends_on_a_cancel() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("listener");
+        let url = format!("http://{}/login", listener.local_addr().expect("address"));
+        let (held_tx, mut held_rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            // accept and hold the connections, never answering
+            while let Ok((socket, _)) = listener.accept().await {
+                if held_tx.send(socket).is_err() {
+                    return;
+                }
+            }
+        });
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let sh = super::script_dialog_tests::test_shared(tx);
+        let req = LoginRequest {
+            login_uri: url,
+            username: "synthetic".into(),
+            password: "x".into(),
+            start: login::StartLocation::Last,
+            agree_to_tos: false,
+            read_critical: false,
+            mfa_token: String::new(),
+            mfa_hash: String::new(),
+            mac: String::new(),
+            id0: String::new(),
+            last_exec: Default::default(),
+            platform: Default::default(),
+            accepted_next_servers: Vec::new(),
+            accepted_unencrypted: Vec::new(),
+        };
+        let (_cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        let started = Instant::now();
+        let attempt = sh.login_cancel.send();
+        assert_eq!(sh.login_cancel.next_attempt(), attempt);
+        let session = run_session(&sh, req, attempt, &mut cmd_rx);
+        let cancel = async {
+            // the request has reached the server: the session waits for it
+            let mut socket = held_rx.recv().await.expect("the login reached the server");
+            sh.login_cancel.cancel();
+            // the dropped request closes its connection
+            let mut buf = [0u8; 4096];
+            loop {
+                match tokio::io::AsyncReadExt::read(&mut socket, &mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+        };
+        let ((), ()) = tokio::time::timeout(Duration::from_secs(20), async { tokio::join!(session, cancel) })
+            .await
+            .expect("the cancel ends the session and its request");
+        assert!(started.elapsed() < Duration::from_secs(20));
+        let events: Vec<NetEvent> = rx.try_iter().map(|(_, e)| e).collect();
+        assert!(matches!(events.last(), Some(NetEvent::LoginCanceled)), "{events:?}");
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, NetEvent::LoginFailed { .. } | NetEvent::LoggedIn(_))),
+            "{events:?}"
+        );
     }
 }

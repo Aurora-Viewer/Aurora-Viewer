@@ -18,6 +18,7 @@ pub mod builtins;
 pub mod keys;
 #[cfg(test)]
 mod tests;
+pub mod voice_level;
 #[cfg(windows)]
 mod windows;
 

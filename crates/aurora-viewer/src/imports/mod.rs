@@ -3,7 +3,8 @@
 //   newview/llfloaterbvhpreview.cpp, newview/llfloaterimagepreview.cpp,
 //   newview/llinventorymodel.cpp, newview/llinventorymodel.h,
 //   newview/lllocalbitmaps.cpp, newview/llmaterialeditor.cpp,
-//   newview/llviewermenufile.cpp
+//   newview/llviewermenufile.cpp; and the Alchemy viewer's
+//   newview/llmaterialeditor.cpp (https://github.com/AlchemyViewer/Alchemy)
 //     Copyright (C) 2010-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -21,10 +22,12 @@ pub mod animation;
 pub mod animation_model;
 mod attachments;
 mod automatic;
+pub mod checks;
 pub mod demo;
 mod file_picker;
 pub mod files;
 pub mod folders;
+pub mod land_impact;
 mod live;
 pub mod local;
 pub mod maps;
@@ -36,7 +39,8 @@ pub mod quick;
 pub mod sound;
 mod stage;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
+pub mod try_on;
 pub mod ui;
 pub mod windows;
 
@@ -62,6 +66,19 @@ pub enum Choice {
     Local,
 }
 impl Choice {
+    /// The loader an entry is read again with: its own type's (a row of
+    /// the queue keeps its type whatever category is shown), else the one
+    /// it was loaded with.
+    pub fn of(entry: &Entry) -> Option<Self> {
+        match entry.source.as_ref().map(Source::kind) {
+            Some(Kind::Texture) => Some(Self::Texture),
+            Some(Kind::Sound) => Some(Self::Sound),
+            Some(Kind::Animation) => Some(Self::Animation),
+            Some(Kind::Material) => Some(Self::Material),
+            Some(Kind::Mesh) => Some(Self::Mesh),
+            Some(_) | None => entry.load_choice,
+        }
+    }
     pub fn accepts(self, entry: &Entry) -> bool {
         if self == Self::Local {
             return entry.local;
@@ -95,19 +112,6 @@ impl Choice {
             Self::Local => aurora_i18n::tr!("import-local"),
         }
     }
-
-    /// The full uploader and each quick-import type retain independent geometry.
-    pub fn window_id(self) -> &'static str {
-        match self {
-            Self::Texture => "import_textures",
-            Self::Sound => "import_sounds",
-            Self::Animation => "import_animations",
-            Self::Material => "import_materials",
-            Self::Mesh => "import_meshes",
-            Self::Local => "import_local",
-            Self::Bulk => ui::WINDOW,
-        }
-    }
 }
 
 /// An individual file may override the shared image limit in either direction.
@@ -117,6 +121,9 @@ pub enum ImageSizeLimit {
     Default,
     Size1024,
     Size2048,
+    /// An Aurora addition (the import window's size tiles): smaller than
+    /// any of the Second Life viewer's choices, never larger.
+    Size512,
 }
 impl ImageSizeLimit {
     pub fn maximum(self, limit_texture_size: bool) -> u32 {
@@ -124,6 +131,7 @@ impl ImageSizeLimit {
             Self::Default if limit_texture_size => 1024,
             Self::Default | Self::Size2048 => 2048,
             Self::Size1024 => 1024,
+            Self::Size512 => 512,
         }
     }
 }
@@ -145,11 +153,29 @@ pub struct Preferences {
     /// The toolbar's quick import sends free images at 2048 × 2048 without
     /// asking the size (human request, 2026-11-25; off by default).
     pub quick_free_full_size: bool,
+    /// "Import textures" opens the image preview (`quick::Ask::Preview`)
+    /// before every upload, free ones too (human request, 2026-12-03; off by
+    /// default, the maintainers' choice: off, free images go up at once).
+    pub quick_preview: bool,
+    /// The import window's preview column; hidden, the window is narrower
+    /// (human request, 2026-12-05; shown by default).
+    pub show_preview: bool,
+    /// Files come from the floating import bar: the import window has no
+    /// Add files and Folder buttons (Preferences › Build, human request,
+    /// 2026-12-05; off by default).
+    pub use_import_bar: bool,
     pub use_default_folders: bool,
     pub include_source_folder: bool,
     pub batch_folder: Uuid,
     pub folder_layout: Option<folders::Layout>,
+    /// Preview in-world: our avatar in the world plays the animation being
+    /// imported too, in this viewer only (forced on while the preview column
+    /// is hidden).
     pub preview_on_avatar: bool,
+    /// The animation preview shows our own avatar, in what it wears (human
+    /// request, 2026-12-05; on by default). Off, the chosen model (Standard
+    /// or a saved one).
+    pub animation_own_avatar: bool,
     #[serde(deserialize_with = "animation_model::deserialize_local_models")]
     pub animation_models: Vec<animation_model::Saved>,
     pub animation_model_last: Option<Uuid>,
@@ -183,11 +209,15 @@ impl Default for Preferences {
             permissions_by_type: Default::default(),
             show_payment: true,
             quick_free_full_size: false,
+            quick_preview: false,
+            show_preview: true,
+            use_import_bar: false,
             use_default_folders: true,
             include_source_folder: true,
             batch_folder: Uuid::nil(),
             folder_layout: None,
             preview_on_avatar: false,
+            animation_own_avatar: true,
             animation_models: Vec::new(),
             animation_model_last: None,
             mesh_auto_weights: true,
@@ -210,6 +240,19 @@ impl Default for Preferences {
     }
 }
 impl Preferences {
+    /// Whether the import window shows its preview column
+    /// (`AURORA_DEMO_IMPORT_PREVIEW=0` hides it in a demo).
+    pub fn preview_column(&self, demo: bool) -> bool {
+        self.show_preview && !(demo && std::env::var("AURORA_DEMO_IMPORT_PREVIEW").is_ok_and(|w| w.trim() == "0"))
+    }
+
+    /// Whether our avatar in the world plays the previewed animation: the
+    /// user's choice, and always while the preview column is hidden (nothing
+    /// else then shows it; human decision, 2026-12-05).
+    pub fn preview_in_world(&self, demo: bool) -> bool {
+        self.preview_on_avatar || !self.preview_column(demo)
+    }
+
     pub fn texture(&self) -> import_texture::Options {
         let maximum = ImageSizeLimit::Default.maximum(self.limit_texture_size);
         import_texture::Options {
@@ -217,6 +260,7 @@ impl Preferences {
             max_height: maximum,
             lossless_small: self.lossless_small,
             strip_alpha: true,
+            ..Default::default()
         }
     }
     pub fn permissions(&self) -> Permissions {
@@ -244,8 +288,32 @@ pub struct LocalImage {
     pub pixels: Arc<DecodedImage>,
     pub asset: Option<Uuid>,
     pub empty_alpha: bool,
+    /// One of a loose material's own maps, as its group built it (packed or
+    /// converted): saved as the group's, never as a raw file.
+    pub from_group: bool,
 }
 impl LocalImage {
+    /// The local preview texture this image becomes once prepared with
+    /// `options` (`import_texture::prepare`): its size, its alpha kept or
+    /// stripped, its kind. Rows that prepare it alike share one texture; a
+    /// row limited otherwise has its own, never drawing over the other's.
+    pub fn local_key(&self, options: import_texture::Options) -> Uuid {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        hash.update(self.key.as_bytes());
+        hash.update(b"local-texture");
+        let (w, h) = import_texture::dimensions(self.pixels.width, self.pixels.height, options);
+        hash.update(w.to_le_bytes());
+        hash.update(h.to_le_bytes());
+        hash.update([
+            u8::from(self.pixels.components == 3 || (options.strip_alpha && self.empty_alpha)),
+            options.content as u8,
+        ]);
+        let digest = hash.finalize();
+        let mut bytes = [0u8; 16];
+        bytes.copy_from_slice(&digest[..16]);
+        Uuid::from_bytes(bytes)
+    }
     fn upload_key(&self, options: import_texture::Options) -> Uuid {
         use sha2::{Digest, Sha256};
         let mut hash = Sha256::new();
@@ -254,8 +322,9 @@ impl LocalImage {
         hash.update(w.to_le_bytes());
         hash.update(h.to_le_bytes());
         hash.update([
-            u8::from(options.lossless_small && w * h <= 128 * 128),
+            u8::from(import_texture::lossless(w, h, options)),
             u8::from(options.strip_alpha && self.empty_alpha),
+            options.content as u8,
         ]);
         let digest = hash.finalize();
         let mut bytes = [0u8; 16];
@@ -280,7 +349,6 @@ pub enum Source {
 }
 #[derive(Clone, Copy)]
 pub struct BvhInfo {
-    pub frames: usize,
     pub frame_time: f32,
 }
 impl Source {
@@ -343,6 +411,13 @@ pub struct Entry {
     pub id: Uuid,
     pub path: PathBuf,
     pub from_live: bool,
+    /// The LiveMesh object a row came from, and the digest of what Blender
+    /// sent for it when its levels were prepared: the row follows the object
+    /// until the price confirmation appears (`live::Follow`).
+    pub live_source: Option<Uuid>,
+    pub live_digest: u64,
+    /// Follow Blender: on by default; off, later changes stay out.
+    pub live_follow: bool,
     pub name: String,
     pub description: String,
     pub folder: Uuid,
@@ -356,6 +431,13 @@ pub struct Entry {
     pub options: import_texture::Options,
     pub image_size_limit: ImageSizeLimit,
     pub preview: Option<egui::TextureHandle>,
+    /// A texture's alpha channel as a grey picture, for the preview's Alpha
+    /// view; None when the image has no alpha channel.
+    pub preview_alpha: Option<egui::TextureHandle>,
+    /// The texture preview's view: as uploaded, tiled, or its alpha.
+    pub texture_view: usize,
+    /// Its answers to "Checked for you": left as they are, or fixed.
+    pub checks: checks::Tracker,
     pub preview_generation: u64,
     pub model_generation: Option<u64>,
     pub preview_not_before: Option<std::time::Instant>,
@@ -382,17 +464,53 @@ pub struct Entry {
     pub local_failed_generation: Option<u64>,
     pub local_slots: HashMap<Uuid, u32>,
     pub local_mesh_ids: Vec<Uuid>,
+    /// A local mesh's faces' two looks (`local::UPLOAD_LOOK`, `FULL_LOOK`):
+    /// a local material each per material of the scene, by its index, then
+    /// a plain one for a face without a material.
+    pub local_mesh_materials: Vec<Option<[Uuid; 2]>>,
+    /// Which look a tried mesh shows: the file's whole materials (true) or
+    /// what the mesh upload keeps (human request, 2026-12-04). A twin takes
+    /// its row's.
+    pub full_look: bool,
     pub local_model: usize,
     pub local_use_scale: bool,
     pub local_scene: bool,
     pub local_scene_size: Option<glam::Vec3>,
     pub watch: Option<local::Watch>,
+    /// The files its source was made from as they were read (taken on the
+    /// worker, the row's own file before its read): what a watch built on
+    /// the frame loop starts from, so a save made since is still noticed
+    /// and no file is asked about there (`local::Watch::new`).
+    pub read_stamp: local::Stamp,
+    /// The load preferences a mesh of the queue was first loaded with
+    /// (level file endings, model limit, weights, Reliable): what Reset
+    /// settings loads it with again, whatever they are now.
+    pub loaded_with: Option<Arc<Preferences>>,
+    /// Reset settings is loading this mesh again: its cards wait, since the
+    /// draft they edit is about to be replaced.
+    pub resetting: bool,
+    /// The other files its source reads (a glTF material's maps and
+    /// buffers): watched with it once a refresh is asked (`files::watch_paths`).
+    pub dependencies: Vec<std::path::PathBuf>,
     pub material_index: usize,
     pub empty_alpha: bool,
     pub local_live: bool,
     pub local_assume_meters: bool,
     pub local_restore_active: bool,
     pub local_saved: Option<persistence::Asset>,
+    /// A queue row's own local preview for Try it on (`try_on`): the row it
+    /// shows, hidden from the queue. None for every row of the queue.
+    pub twin_of: Option<Uuid>,
+    /// A twin that was a local preview of its own before "Add to the
+    /// upload" (`stage`): it goes back to "Only in your viewer" when its row
+    /// leaves the queue, instead of leaving with it.
+    pub staged: bool,
+    /// The map files a material was made of (`files::loose_material`): its
+    /// own path is only its base colour, so Reload and a saved local preview
+    /// build it again from these. Empty for every other row.
+    pub loose_maps: Vec<PathBuf>,
+    /// The row's `preview_generation` this twin last took its source from.
+    pub twin_synced: u64,
     pub status: Status,
 }
 #[derive(Clone)]
@@ -431,6 +549,7 @@ impl Entry {
         // Unlike the 3D model cache, 2D previews have no generation alongside
         // their handle: clearing it schedules the replacement automatically.
         self.preview = None;
+        self.preview_alpha = None;
         if let Some(Source::Mesh(draft)) = &mut self.source
             && (draft.options.textures || draft.pending.is_some())
         {
@@ -470,6 +589,9 @@ impl Entry {
             name: crate::text_validation::generated_name(&path.file_stem().unwrap_or_default().to_string_lossy(), 63),
             path,
             from_live: false,
+            live_source: None,
+            live_digest: 0,
+            live_follow: true,
             description: String::new(),
             folder: Uuid::nil(),
             source_folders: Vec::new(),
@@ -483,6 +605,9 @@ impl Entry {
             options,
             image_size_limit: ImageSizeLimit::Default,
             preview: None,
+            preview_alpha: None,
+            texture_view: 0,
+            checks: Default::default(),
             preview_generation: 0,
             model_generation: None,
             preview_not_before: None,
@@ -508,16 +633,26 @@ impl Entry {
             local_failed_generation: None,
             local_slots: HashMap::new(),
             local_mesh_ids: Vec::new(),
+            local_mesh_materials: Vec::new(),
+            full_look: true,
             local_model: 0,
             local_use_scale: false,
             local_scene,
             local_scene_size: None,
             watch: None,
+            read_stamp: Vec::new(),
+            loaded_with: None,
+            resetting: false,
+            dependencies: Vec::new(),
             material_index: 0,
             local_live: true,
             local_assume_meters: false,
             local_restore_active: false,
             local_saved: None,
+            twin_of: None,
+            staged: false,
+            loose_maps: Vec::new(),
+            twin_synced: 0,
             status,
         }
     }
@@ -527,28 +662,57 @@ pub(super) enum Worker {
     AnimationModel(u64, Option<Result<Arc<animation_model::Model>, String>>),
     Loaded(Uuid, Vec<Entry>),
     Reloaded(Uuid, Result<Vec<Entry>, String>),
+    /// A LiveMesh row's new levels, with the digest they were asked at.
+    /// A row's new levels from Blender: the row, the object, the levels,
+    /// their digest, and whether a person asked for them.
+    LiveUpdated(Uuid, Uuid, Box<Entry>, u64, bool),
     Encoded(Uuid, Result<Vec<u8>, String>),
-    Preview(Uuid, u64, egui::ColorImage),
-    Model(Uuid, u64, Arc<aurora_render::preview::Model>, Option<Arc<mesh::Prepared>>),
+    Preview(Uuid, u64, egui::ColorImage, Option<egui::ColorImage>),
+    /// A preview model made, with its floor as the worker measured it
+    /// (`ui::preview_column::lowest`).
+    Model(Uuid, u64, Arc<aurora_render::preview::Model>, Option<Arc<mesh::Prepared>>, f32),
     MaterialPreviews(Uuid, u64, [Option<(Uuid, egui::ColorImage)>; 4]),
     MaterialLargePreview(Uuid, u64, usize, Uuid, Option<egui::ColorImage>),
     PreviewFailed(Uuid, u64, String),
     MeshPrepared(
         Uuid,
         Uuid,
-        u64,
         Result<(Arc<mesh::Prepared>, Option<aurora_net::inventory::mesh_upload::Request>), String>,
     ),
+    /// A file read for a level or the physics shape: the draft, its level,
+    /// the request's number (`mesh::Draft::takes_file`) and the file.
     MeshFile(
         Uuid,
         usize,
-        Result<(Arc<aurora_assets::import_mesh::Scene>, HashMap<usize, LocalImage>, PathBuf), String>,
+        u64,
+        Result<
+            (
+                Arc<aurora_assets::import_mesh::Scene>,
+                HashMap<usize, LocalImage>,
+                PathBuf,
+                local::Stamp,
+            ),
+            String,
+        >,
     ),
+    /// The file saved as My preset was not there when its load ran: the
+    /// draft and the request's number. Nothing loads, as Firestorm's user
+    /// preset, with no error line.
+    PresetMissing(Uuid, u64),
+    /// A file was chosen in the picker for a level or the collision shape:
+    /// the draft, the level and the number of its request, sent before its
+    /// reply, so that the draft knows it is asked (a reply to an earlier
+    /// pick is then left, and a reset carries a collision file's shape).
+    FileAsked(Uuid, usize, u64),
     Local(Uuid, u64, Result<local::Prepared, String>),
     Watch(Uuid, local::Stamp),
-    Map(Uuid, Uuid, usize, Result<Option<LocalImage>, String>),
+    /// A map file read for a material slot: the draft, the request, the
+    /// slot, the image, and the file's stamp from before its read.
+    Map(Uuid, Uuid, usize, Result<Option<LocalImage>, String>, local::Stamp),
     Remote(Uuid, LocalImage),
     Audio(Uuid, Uuid, aurora_audio::SoundClip, f32),
+    /// A sound preview that could not be made: Play is free again.
+    AudioFailed(Uuid, Uuid),
     Animation(Uuid, Uuid, Arc<crate::scene::anim::BoundAnim>),
 }
 pub enum Playback {
@@ -573,6 +737,31 @@ struct Step {
     permissions: Permissions,
 }
 
+/// The maps of a material still to upload, with their slot (base colour,
+/// normal, metallic-roughness, emissive: `files::texture_names::SLOT_TYPES`).
+fn map_images(images: &[Option<LocalImage>; 4]) -> impl Iterator<Item = (usize, &LocalImage)> {
+    images
+        .iter()
+        .enumerate()
+        .filter_map(|(slot, image)| image.as_ref().filter(|image| image.asset.is_none()).map(|image| (slot, image)))
+}
+
+/// The upload options of a material's map in `slot`: what it holds, which
+/// the upload is resized and encoded by, as the Alchemy viewer's
+/// `LLMaterialEditor` passes it (`convertToUploadFile(normal_img,
+/// EJ2CContent::Normal, …)` and `(mr_img, EJ2CContent::Data)`,
+/// llmaterialeditor.cpp there): the normal map as a normal map, coded
+/// lossless as every Second Life viewer uploads it (`force_lossless`); the
+/// metallic-roughness map as data; base colour and emissive as colour.
+fn map_options(mut options: import_texture::Options, slot: usize) -> import_texture::Options {
+    options.content = match slot {
+        1 => aurora_assets::j2k::TextureContent::Normal,
+        2 => aurora_assets::j2k::TextureContent::Data,
+        _ => aurora_assets::j2k::TextureContent::Colour,
+    };
+    options
+}
+
 /// The window id that keeps the quick import bar's place on the screen.
 pub const LAUNCHER_WINDOW: &str = "import_launcher";
 
@@ -584,10 +773,8 @@ struct Estimate {
 pub struct Imports {
     pub open: bool,
     pub launcher_open: bool,
-    pub windows: [windows::Window; 6],
-    window_scope: Option<Choice>,
     pub tab: ui::Tab,
-    pub preview_zoom: Option<(Uuid, Option<usize>)>,
+    pub preview_zoom: Option<(Uuid, usize)>,
     pub mesh_permission_account: Uuid,
     pub mesh_permission_denied: bool,
     pub choice: Choice,
@@ -596,8 +783,14 @@ pub struct Imports {
     pub folders: folders::Folders,
     pub active: Option<Uuid>,
     pub message: String,
+    /// The entry whose failed preview wrote `message`, and that message: the
+    /// next preview of that entry takes it away, since its settings changed.
+    pub message_preview: Option<(Uuid, String)>,
     pub confirm: bool,
-    pub confirm_choice: Option<Choice>,
+    /// Whether the window showed at the end of the last frame: a close by
+    /// its button or Ctrl+U (`toggle_window`) happens outside the window's
+    /// frame, and the app still owes it its closing work.
+    pub shown_last_frame: bool,
     pub pending_files: Option<Uuid>,
     pending_picker: Option<file_picker::Pending>,
     pending_file_choice: Option<Choice>,
@@ -605,6 +798,15 @@ pub struct Imports {
     pub picker_files: bool,
     pub(super) tx: Sender<Worker>,
     rx: Receiver<Worker>,
+    /// Numbers the file requests of every draft (`Worker::MeshFile`).
+    file_requests: Arc<std::sync::atomic::AtomicU64>,
+    /// For each row being reset (Reset settings), the last file request
+    /// numbered when the reset started: a reply to one of those, still on
+    /// its way, is dropped by the draft the reset installs.
+    reset_cutoffs: HashMap<Uuid, u64>,
+    /// Level and collision file replies asked after a reset started and
+    /// back before it ended: applied to the draft the reset installs.
+    after_reset: Vec<Worker>,
     queue: VecDeque<Step>,
     current: Option<(Uuid, Step)>,
     pending_confirmed: Option<automatic::Confirmed>,
@@ -615,23 +817,38 @@ pub struct Imports {
     only: Option<Vec<Uuid>>,
     uploaded: HashMap<Uuid, Receipt>,
     pub play_request: Option<Uuid>,
+    /// The row `play_request` was made for: while its bind runs the row's
+    /// player does not hold the request yet, and Stop still cancels it.
+    pub play_owner: Option<Uuid>,
     pub sound_playing: Option<Uuid>,
     pub playback: Vec<Playback>,
     pub local_uploads: Vec<local::Prepared>,
     pub sound_limit: u32,
     pub map_picker: crate::ui::texture_picker::TexturePicker,
-    destination: ui::destination::Picker,
     pub map_target: Option<(Uuid, usize)>,
     map_before: Option<(Option<Uuid>, Option<LocalImage>)>,
     pub pending_remote: HashSet<Uuid>,
     pub demo_started: bool,
     pub demo_mode: String,
     pub demo_local_applied: bool,
+    /// `AURORA_DEMO_IMPORTS=live`: a streamed object was added.
+    pub demo_live_added: bool,
     pub demo_upload_started: bool,
     /// `bulk-failed` has answered its one failure.
     pub demo_upload_failed: bool,
     pub demo_animation_positioned: bool,
     pub own_avatar_preview: Option<Uuid>,
+    /// The animation preview's stage of our own outfit (Inspect's 3D view,
+    /// posed by the import copy, world/ao_preview.rs).
+    pub own_stage: crate::ui::object_stage::StageUi,
+    /// The animation whose preview drew `own_stage` this frame: the app
+    /// keeps the copy and the stage only then (taken each frame).
+    pub own_stage_wanted: Option<Uuid>,
+    /// Our avatar is in the world: the own stage can be made (else the
+    /// chosen model stands in). Set by the app each frame.
+    pub own_stage_possible: bool,
+    /// The animation the own stage's copy put in the scene's store.
+    pub own_stage_bound: Option<Uuid>,
     pub animation_model_cache: HashMap<Uuid, std::sync::Weak<animation_model::Model>>,
     animation_model_selection: animation_model::Selection,
     pub animation_models_dirty: bool,
@@ -643,8 +860,26 @@ pub struct Imports {
     pub local_appearance_targets: HashMap<(Uuid, Option<u8>), crate::world::objects::LocalAppearance>,
     pub retired_local_slots: Vec<(Uuid, u32)>,
     pub local_rez: Option<local::Rez>,
+    /// Preview anchors sent and then dropped, and the prims that answered
+    /// them: never taken by a later placement.
+    pub anchors_dropped: Vec<local::Unclaimed>,
+    /// A preview placement refused because an earlier prim could still come
+    /// there (`BuildTool::late_unsure_near`): when and where, for the click
+    /// that confirms it.
+    pub anchor_confirm: Option<(std::time::Instant, glam::Vec3)>,
+    /// The world frame's origin the anchors' places above are in
+    /// (`crate::build::follow_origin`).
+    pub anchor_frame: Option<(u32, u32)>,
+    pub anchors_claimed: HashSet<Uuid>,
     pub persistence: persistence::State,
     pub local_status: ui::local_status::State,
+    /// What the build selection offers Try it on, set by the app each frame.
+    pub try_context: try_on::Context,
+    /// The toolbar's local preview asked for files: the window asks for
+    /// them as local previews when it is next drawn.
+    pub pick_local: bool,
+    /// The objects LiveMesh streams and the levels asked of Blender.
+    pub live: live::Follow,
 }
 impl Default for Imports {
     fn default() -> Self {
@@ -652,8 +887,6 @@ impl Default for Imports {
         Self {
             open: false,
             launcher_open: false,
-            windows: std::array::from_fn(|_| Default::default()),
-            window_scope: None,
             tab: Default::default(),
             preview_zoom: None,
             mesh_permission_account: Uuid::nil(),
@@ -664,14 +897,18 @@ impl Default for Imports {
             folders: Default::default(),
             active: None,
             message: String::new(),
+            message_preview: None,
             confirm: false,
-            confirm_choice: None,
+            shown_last_frame: false,
             pending_files: None,
             pending_picker: None,
             pending_file_choice: None,
             picker_files: false,
             tx,
             rx,
+            file_requests: Default::default(),
+            reset_cutoffs: HashMap::new(),
+            after_reset: Vec::new(),
             queue: VecDeque::new(),
             current: None,
             pending_confirmed: None,
@@ -679,22 +916,27 @@ impl Default for Imports {
             only: None,
             uploaded: HashMap::new(),
             play_request: None,
+            play_owner: None,
             sound_playing: None,
             playback: Vec::new(),
             local_uploads: Vec::new(),
             sound_limit: 30,
             map_picker: Default::default(),
-            destination: Default::default(),
             map_target: None,
             map_before: None,
             pending_remote: HashSet::new(),
             demo_started: false,
             demo_mode: String::new(),
             demo_local_applied: false,
+            demo_live_added: false,
             demo_upload_started: false,
             demo_upload_failed: false,
             demo_animation_positioned: false,
             own_avatar_preview: None,
+            own_stage: Default::default(),
+            own_stage_wanted: None,
+            own_stage_possible: false,
+            own_stage_bound: None,
             animation_model_cache: HashMap::new(),
             animation_model_selection: Default::default(),
             animation_models_dirty: false,
@@ -706,8 +948,15 @@ impl Default for Imports {
             local_appearance_targets: HashMap::new(),
             retired_local_slots: Vec::new(),
             local_rez: None,
+            anchors_dropped: Vec::new(),
+            anchor_confirm: None,
+            anchor_frame: None,
+            anchors_claimed: HashSet::new(),
             persistence: Default::default(),
             local_status: Default::default(),
+            try_context: Default::default(),
+            pick_local: false,
+            live: Default::default(),
         }
     }
 }
@@ -739,8 +988,40 @@ impl Imports {
     /// Import (Build › Import, its shortcut, the toolbar's "Import"): the
     /// import window. The quick import bar it could open is the import
     /// floating block now, with its own Ctrl+U (human request, 2026-11-25).
-    pub fn toggle_import(&mut self, ctx: &egui::Context) {
+    /// With `with_bar` (files come from the floating bar, Preferences ›
+    /// Build), the bar comes with it, the window having no Add files of its
+    /// own: an empty queue shows or hides the bar alone, and with items the
+    /// bar follows the window, shown while it is open and hidden when it
+    /// closes (human request, round 14 grid test).
+    pub fn toggle_import(&mut self, ctx: &egui::Context, with_bar: bool) {
+        if !with_bar {
+            self.toggle_window(ctx);
+            return;
+        }
+        if self.entries.is_empty() && !self.open {
+            self.toggle_bar(ctx);
+            return;
+        }
         self.toggle_window(ctx);
+        if self.open {
+            crate::ui::widgets::open_floater(ctx, ui::launcher::WINDOW, &mut self.launcher_open);
+        } else {
+            self.launcher_open = false;
+        }
+    }
+
+    /// The import block's button and its shortcut (Ctrl+U by default,
+    /// `ui::toolbar::drawers::ensure_import_bar`). With the window's own Add
+    /// files, the window alone, the bar of type buttons put away (human
+    /// request, 2026-11-29: files are dropped on the window or added from
+    /// its buttons); with files coming from the floating bar, as Import
+    /// ([`Self::toggle_import`]): the bar alone for an empty queue, the
+    /// window and the bar with items (human request, round 14 grid test).
+    pub fn import_block_pressed(&mut self, ctx: &egui::Context, with_bar: bool) {
+        if !with_bar {
+            self.launcher_open = false;
+        }
+        self.toggle_import(ctx, with_bar);
     }
 
     /// The import floating block, shown or hidden (its button, its Ctrl+U).
@@ -749,9 +1030,9 @@ impl Imports {
     }
 
     /// The quick import bar's Folder and the toolbar's "Advanced import": the
-    /// import window on its batch, for files of every type. True when a
-    /// folder may be chosen now (nothing being read, sent or waiting for a
-    /// confirmation).
+    /// import window on its batch, for files of every type. True when files
+    /// or a folder may be chosen now (nothing being read, sent or waiting for
+    /// a confirmation): Advanced import then opens the chooser of every type.
     pub fn open_folder_import(&mut self, ctx: &egui::Context) -> bool {
         let free = !self.busy() && self.pending_files.is_none() && !self.confirm;
         if free {
@@ -763,11 +1044,47 @@ impl Imports {
         free
     }
 
+    /// "Advanced import" (the toolbar, the import menu): every type at once,
+    /// as Firestorm's File › Upload › Bulk (LLFileUploadBulk,
+    /// llviewermenufile.cpp: FFLOAD_ALL, several files): the window on every
+    /// type and its file chooser, which the floating bar's setting leaves the
+    /// window without (human request, round 14 grid test).
+    pub fn advanced_import(&mut self, jobs: &crate::scene::jobs::Jobs, ctx: &egui::Context, options: import_texture::Options) {
+        if self.open_folder_import(ctx) {
+            self.choose_type_files(jobs, ctx, options, Choice::Bulk);
+        }
+    }
+
     /// The quick import bar's Settings: the import window on its
     /// permissions and options.
     pub fn open_import_settings(&mut self, ctx: &egui::Context) {
         self.tab = ui::Tab::Permissions;
         self.open_window(ctx);
+    }
+
+    /// What closing the window ends, however it closes (title bar, Esc, its
+    /// button, Ctrl+U). The window's own pickers are cancelled: its Add
+    /// files, its typed buttons, a material map's upload. A quick import's
+    /// picker (the toolbar's typed button) does not belong to the window,
+    /// nor does the texture picker's Local tab's (no owner). The paid
+    /// confirmation lives in the footer: closing is Not now, as the old
+    /// dialog could not be left open behind it (a waiting confirmation holds
+    /// Live rows, Add to the upload and folders).
+    pub fn window_closed(&mut self) {
+        let quick = self.quick.as_ref().is_some_and(|quick| self.pending_files == Some(quick.request()));
+        if !quick && let Some(owner) = self.pending_picker.as_ref().and_then(|picker| picker.owner) {
+            self.cancel_file_picker(owner);
+        }
+        self.confirm = false;
+        // a preview ready to be placed is not placed by a click once the
+        // window is gone; one already sent is still awaited
+        if self
+            .local_rez
+            .as_ref()
+            .is_some_and(|rez| matches!(rez.anchor, Some(local::Anchor::Armed)))
+        {
+            self.local_rez = None;
+        }
     }
 
     /// Open the queue without requesting a native file picker.
@@ -805,10 +1122,6 @@ impl Imports {
         self.select_type(choice);
     }
 
-    pub fn window_choice(&self) -> Choice {
-        self.window_scope.unwrap_or(Choice::Bulk)
-    }
-
     /// External editors may request a type; all paid assets share one queue.
     pub fn select_type(&mut self, choice: Choice) {
         self.choice = if choice == Choice::Local { Choice::Local } else { Choice::Bulk };
@@ -840,16 +1153,37 @@ impl Imports {
         }
     }
 
+    /// The rows shown. The import window's one queue lists the local
+    /// previews of their own beside the uploads (human design, 2026-12-04;
+    /// they used to have a category of their own); a row's Try it on twin
+    /// is never listed (`try_on`).
     pub fn visible_indices(&self) -> Vec<usize> {
-        let local = self.choice == Choice::Local;
         self.entries
             .iter()
             .enumerate()
             .filter_map(|(i, e)| {
-                (e.local == local && self.choice.accepts(e) && Self::type_index(Self::type_choice(e)).is_none_or(|i| self.type_filters[i]))
-                    .then_some(i)
+                (self.in_queue(e) && Self::type_index(Self::type_choice(e)).is_none_or(|i| self.type_filters[i])).then_some(i)
             })
             .collect()
+    }
+
+    /// A row of the queue, whether the category strip shows it or not, local
+    /// previews included (one queue, human design of 2026-12-04).
+    pub fn in_queue(&self, entry: &Entry) -> bool {
+        Imports::listed(entry)
+            && if self.choice == Choice::Local {
+                entry.local
+            } else {
+                self.choice.accepts(entry) || (self.choice == Choice::Bulk && entry.local)
+            }
+    }
+
+    /// What Clear queue takes: every upload row, unchecked and filtered-out
+    /// ones included, never a local preview. Removing a local preview takes
+    /// it off the objects and the avatar that show it, so it leaves by its
+    /// own row's menu or the texture picker's Local tab, as before.
+    pub fn cleared_by_clear(&self, entry: &Entry) -> bool {
+        self.in_queue(entry) && !entry.local
     }
 
     pub fn reconcile_active(&mut self) {
@@ -885,10 +1219,12 @@ impl Imports {
         }
         actions::system(&world.inventory, kind.asset_type()).unwrap_or(world.inventory.root)
     }
-    /// The demo server's upload prices. `texture-free` plays an account whose
-    /// benefits make every upload free (L$0).
+    /// The demo server's upload prices. `texture-free` and the quick imports'
+    /// `quick-texture…-free` play an account whose benefits make every upload
+    /// free (L$0).
     pub fn demo_prices(&self) -> Prices {
-        let (price, large) = if self.demo_mode == "texture-free" { (0, 0) } else { (10, 40) };
+        let free = self.demo_mode == "texture-free" || (self.demo_mode.starts_with("quick-texture") && self.demo_mode.ends_with("-free"));
+        let (price, large) = if free { (0, 0) } else { (10, 40) };
         Prices {
             texture: Some(price),
             large_texture: Some(large),
@@ -901,10 +1237,13 @@ impl Imports {
     }
 
     fn estimate(&self, prices: &Prices) -> Option<Estimate> {
+        // a checked draft that failed, or that is being read again (a save
+        // its watch noticed): no price until it settles, so Pay never
+        // leaves it out
         if self
             .entries
             .iter()
-            .any(|e| self.choice.accepts(e) && e.selected && matches!(e.status, Status::Error(_)))
+            .any(|e| self.choice.accepts(e) && e.selected && (matches!(e.status, Status::Error(_)) || e.reloading))
         {
             return None;
         }
@@ -935,7 +1274,8 @@ impl Imports {
                 _ => self.price(prices, source.kind(), source.dimensions(options))?,
             })?)?;
             if let Source::Material { images: textures, .. } = source {
-                for image in textures.iter().flatten().filter(|i| i.asset.is_none()) {
+                for (slot, image) in map_images(textures) {
+                    let options = map_options(options, slot);
                     let key = image.upload_key(options);
                     if images.insert(key) && !self.uploaded.contains_key(&key) {
                         total = total.checked_add(self.price(
@@ -962,8 +1302,8 @@ impl Imports {
                     return false;
                 };
                 let options = self.options(entry);
-                textures.iter().flatten().filter(|image| image.asset.is_none()).any(|image| {
-                    let key = image.upload_key(options);
+                map_images(textures).any(|(slot, image)| {
+                    let key = image.upload_key(map_options(options, slot));
                     !images.insert(key) || self.uploaded.contains_key(&key)
                 })
             })
@@ -1020,7 +1360,8 @@ impl Imports {
             };
             let options = self.options(entry);
             if let Source::Material { images: textures, .. } = source {
-                for image in textures.iter().flatten().filter(|i| i.asset.is_none()) {
+                for (slot, image) in map_images(textures) {
+                    let options = map_options(options, slot);
                     let key = image.upload_key(options);
                     if images.insert(key) && !self.uploaded.contains_key(&key) {
                         self.queue.push_back(Step {
@@ -1172,6 +1513,31 @@ impl Imports {
             .filter(|(id, _)| *id == request)
             .and_then(|(_, step)| step.entry)
     }
+    /// One entry's own fee, for its queue row: a mesh's quoted cost (None
+    /// until calculated), the pieces of a cut sound, a material's maps not
+    /// uploaded yet. Shared maps are counted once only in `total`.
+    pub fn entry_cost(&self, entry: &Entry, prices: &Prices) -> Option<i32> {
+        let source = entry.source.as_ref()?;
+        let options = self.options(entry);
+        let count = if let Source::Sound(sound) = source {
+            i32::try_from(entry.sound.pending(sound).ok()?).ok()?
+        } else {
+            1
+        };
+        let mut cost = count.checked_mul(match source {
+            Source::Mesh(draft) => draft.quote.as_ref()?.cost,
+            _ => self.price(prices, source.kind(), source.dimensions(options))?,
+        })?;
+        if let Source::Material { images, .. } = source {
+            for image in images.iter().flatten().filter(|i| i.asset.is_none()) {
+                if !self.uploaded.contains_key(&image.upload_key(options)) {
+                    let size = import_texture::dimensions(image.pixels.width, image.pixels.height, options);
+                    cost = cost.checked_add(self.price(prices, Kind::Texture, size)?)?;
+                }
+            }
+        }
+        Some(cost)
+    }
     fn price(&self, prices: &Prices, kind: Kind, dimensions: (u32, u32)) -> Option<i32> {
         self.cost_overrides
             .get(&(kind, u64::from(dimensions.0) * u64::from(dimensions.1) > 1024 * 1024))
@@ -1244,7 +1610,7 @@ impl Imports {
                     let depends_on_failed_texture = matches!(
                         &entry.source,
                         Some(Source::Material { images, .. })
-                            if images.iter().flatten().any(|image| image.asset.is_none() && image.upload_key(options) == step.key)
+                            if map_images(images).any(|(slot, image)| image.upload_key(map_options(options, slot)) == step.key)
                     );
                     depends_on_failed_texture.then_some(entry.id)
                 })
@@ -1283,6 +1649,8 @@ impl Imports {
         if self.active.is_some_and(|id| self.entries.iter().all(|entry| entry.id != id)) {
             self.active = self.entries.iter().find(|entry| self.choice.accepts(entry)).map(|entry| entry.id);
         }
+        // animations bound with a timing changed meanwhile, bound again below
+        let mut rebind = Vec::new();
         while let Ok(worker) = self.rx.try_recv() {
             match worker {
                 Worker::Loaded(request, mut entries) if self.pending_files == Some(request) => {
@@ -1318,18 +1686,51 @@ impl Imports {
                         .flatten();
                     self.quick_loaded(request, &entries);
                     self.entries.extend(entries);
-                    if let Some(choice) = loaded_choice {
-                        self.reconcile_window(choice);
-                    }
                     self.sync_folder_plan(world);
+                    demo::apply_quotes(ctx, &mut self.entries);
                     if let Some(id) = failed {
                         self.open(Choice::Local);
                         self.active = Some(id);
                     }
                 }
+                Worker::LiveUpdated(id, source, updated, digest, explicit) => {
+                    self.live.applying.remove(&source);
+                    let held = self.entries.iter().find(|e| e.id == id).is_some_and(|e| self.live_held(e));
+                    // Import in the LiveMesh window takes them even when
+                    // the row does not follow on its own; never a row now
+                    // detached from that object
+                    if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id)
+                        && !held
+                        && entry.live_source == Some(source)
+                        && (entry.live_follow || explicit)
+                    {
+                        live::follow(entry, *updated, digest, &mut self.discarded_quotes, jobs);
+                    } else {
+                        // left: what these levels were read from is no
+                        // longer awaited for the row, nor held unverified
+                        self.live.awaiting.remove(&source);
+                        self.live.unverified.remove(&source);
+                    }
+                }
                 Worker::Reloaded(id, result) => {
+                    let cutoff = self.reset_cutoffs.remove(&id);
+                    // the files chosen during the reset, for the new draft
+                    let (replay, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.after_reset)
+                        .into_iter()
+                        .partition(|reply| matches!(reply, Worker::MeshFile(row, ..) if *row == id));
+                    self.after_reset = kept;
                     if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id) {
+                        entry.resetting = false;
                         entry.reloading = false;
+                        // the files asked before the reset stay left, on the
+                        // draft it installs and on the one kept when it fails
+                        if let Some(cutoff) = cutoff
+                            && let Some(Source::Mesh(draft)) = &mut entry.source
+                        {
+                            for done in &mut draft.file_done {
+                                *done = (*done).max(cutoff);
+                            }
+                        }
                         // a reload the watch started (not the Reload button)
                         let auto = entry.watch.as_mut().is_some_and(|watch| std::mem::take(&mut watch.auto));
                         match result {
@@ -1340,12 +1741,53 @@ impl Imports {
                                     entry.material_index
                                 };
                                 let mut updated = loaded.remove(index);
+                                // the file requests the old draft numbered go
+                                // on in the new one: a reply it would have
+                                // dropped stays dropped, and after a reset so
+                                // does every reply asked before it
+                                let mut counters = None;
+                                let mut shape = None;
                                 if let Some(Source::Mesh(draft)) = &mut entry.source {
                                     draft.invalidate_quote();
                                     self.discarded_quotes.append(&mut draft.discarded_quotes);
+                                    counters = Some((draft.file_asked, draft.file_done));
+                                    // a collision file chosen during the reset
+                                    // brings its shape to the new draft (it has
+                                    // the default one), whether its reply came
+                                    // already, comes later or fails; another
+                                    // shape chosen since leaves it behind
+                                    let slot = mesh::Draft::file_slot(4);
+                                    if cutoff.is_some_and(|cutoff| draft.file_asked[slot] > cutoff)
+                                        && matches!(draft.options.physics_source, 5 | 8)
+                                    {
+                                        shape = Some(draft.options.physics_source);
+                                    }
+                                }
+                                if let Some(Source::Mesh(draft)) = &mut updated.source {
+                                    if let Some((asked, done)) = counters {
+                                        for slot in 0..asked.len() {
+                                            draft.file_asked[slot] = draft.file_asked[slot].max(asked[slot]);
+                                            draft.file_done[slot] = draft.file_done[slot].max(done[slot]);
+                                        }
+                                    }
+                                    if let Some(cutoff) = cutoff {
+                                        for done in &mut draft.file_done {
+                                            *done = (*done).max(cutoff);
+                                        }
+                                    }
+                                    if let Some(shape) = shape {
+                                        draft.options.physics_source = shape;
+                                    }
                                 }
                                 jobs.discard(entry.source.take());
                                 entry.source = updated.source.take();
+                                // a row whose first load failed takes the
+                                // preferences of its first good one for
+                                // Reset settings; a row loaded before keeps
+                                // its own
+                                if entry.loaded_with.is_none() {
+                                    entry.loaded_with = updated.loaded_with.take();
+                                }
                                 entry.material_map_requests = [None; 4];
                                 entry.sound = std::mem::take(&mut updated.sound);
                                 entry.status = Status::Ready;
@@ -1356,14 +1798,33 @@ impl Imports {
                                 entry.model = None;
                                 entry.player = Default::default();
                                 entry.empty_alpha = updated.empty_alpha;
-                                let seen = entry.watch.take().map(|watch| watch.stamp);
-                                entry.watch = updated.watch.take();
-                                // A manual reload keeps the stamp taken when
-                                // the files were read: the one the watch held
-                                // is the previous load's, and would reload
-                                // the same file again at the next check.
-                                if auto && let (Some(watch), Some(seen)) = (&mut entry.watch, &seen) {
-                                    watch.reloaded(seen);
+                                // the files the source reads now (a map
+                                // renamed in the document)
+                                entry.dependencies = std::mem::take(&mut updated.dependencies);
+                                // what it was made from, stamped on the
+                                // worker before the read
+                                entry.read_stamp = std::mem::take(&mut updated.read_stamp);
+                                let old = entry.watch.take();
+                                // A watched reload keeps the stamp it noticed,
+                                // a manual one the stamp taken before its
+                                // files were read: never one taken after,
+                                // which would hide a save made meanwhile. A
+                                // file found while reading has a stamp only
+                                // if saved well before the read
+                                // (`local::stamp_since`), else the next check
+                                // loads it again. Nothing is asked of the disk
+                                // here.
+                                let kept = match &old {
+                                    Some(watch) if auto => watch.stamp.clone(),
+                                    _ => entry.read_stamp.clone(),
+                                };
+                                // an ordinary row's loader gives no watch:
+                                // Refresh keeps one, over the files the
+                                // reloaded source reads
+                                let paths = files::watch_paths(entry);
+                                entry.watch = updated.watch.take().or_else(|| old.map(|_| local::Watch::new(paths, &kept)));
+                                if let Some(watch) = &mut entry.watch {
+                                    watch.baseline(&kept);
                                 }
                                 entry.sync_image_size(self.load_preferences.limit_texture_size);
                             }
@@ -1385,14 +1846,19 @@ impl Imports {
                             Err(error) => entry.status = Status::Error(error),
                         }
                     }
+                    for reply in replay {
+                        let _ = self.tx.send(reply);
+                    }
                 }
                 Worker::Encoded(request, result) if self.current.as_ref().is_some_and(|(id, _)| *id == request) => {
                     commands.extend(self.encoded(result));
                 }
-                Worker::Preview(id, generation, pixels) => {
+                Worker::Preview(id, generation, pixels, alpha) => {
                     if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id && e.preview_generation == generation) {
                         entry.preview_pending = false;
                         entry.preview = Some(ctx.load_texture(format!("import_{id}"), pixels, egui::TextureOptions::LINEAR));
+                        entry.preview_alpha =
+                            alpha.map(|alpha| ctx.load_texture(format!("import_alpha_{id}"), alpha, egui::TextureOptions::LINEAR));
                     }
                 }
                 Worker::MaterialPreviews(id, generation, previews) => {
@@ -1418,7 +1884,7 @@ impl Imports {
                 Worker::MaterialLargePreview(id, generation, slot, key, pixels) => {
                     if let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) {
                         entry.material_large_pending[slot] = false;
-                        if self.preview_zoom == Some((id, Some(slot)))
+                        if self.preview_zoom == Some((id, slot))
                             && entry.preview_generation == generation
                             && matches!(&entry.source, Some(Source::Material { images, .. }) if images[slot].as_ref().is_some_and(|image| image.key == key))
                             && let Some(pixels) = pixels
@@ -1438,8 +1904,9 @@ impl Imports {
                 Worker::AnimationModel(generation, result) => {
                     self.complete_animation_model(generation, result);
                 }
-                Worker::Model(id, generation, model, prepared) => {
+                Worker::Model(id, generation, model, prepared, floor) => {
                     if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id && e.preview_generation == generation) {
+                        ui::remember_floor(ctx, &model, floor);
                         entry.preview_pending = false;
                         entry.model = Some(model);
                         entry.model_generation = Some(generation);
@@ -1462,6 +1929,7 @@ impl Imports {
                             draft.inspector.push(&error, true);
                         }
                         entry.preview_error = Some(error.clone());
+                        self.message_preview = Some((id, error.clone()));
                         self.message = error;
                     }
                 }
@@ -1487,7 +1955,10 @@ impl Imports {
                         && let Some(watch) = &mut entry.watch
                     {
                         watch.pending = false;
-                        changed = stamp != watch.stamp || (entry.source.is_none() && stamp.iter().all(|(_, value)| value.is_some()));
+                        // Refresh automatically turned off while the check
+                        // ran: nothing reloads (Reload still does)
+                        changed = entry.local_live
+                            && (stamp != watch.stamp || (entry.source.is_none() && stamp.iter().all(|(_, value)| value.is_some())));
                     }
                     // A change whose reload cannot start now (one already
                     // running) stays unseen and is noticed again at the next
@@ -1506,7 +1977,7 @@ impl Imports {
                     }
                 }
                 Worker::Remote(asset, image) => self.cached_map(asset, image),
-                Worker::Map(id, request, slot, result) => {
+                Worker::Map(id, request, slot, result, read) => {
                     if let Some(entry) = self
                         .entries
                         .iter_mut()
@@ -1519,12 +1990,14 @@ impl Imports {
                         };
                         match result {
                             Ok(Some(image)) => {
-                                if entry.local
-                                    && let Some(path) = &image.path
-                                {
-                                    let mut paths = entry.watch.take().map_or_else(Vec::new, |watch| watch.paths);
-                                    paths.push(path.clone());
-                                    entry.watch = Some(local::Watch::new(paths));
+                                if let Some(path) = &image.path {
+                                    // a row of the queue keeps what it read,
+                                    // for Refresh turned on later
+                                    if entry.local || entry.watch.is_some() {
+                                        local::Watch::add(&mut entry.watch, &mut entry.read_stamp, path.clone(), &read);
+                                    } else {
+                                        entry.read_stamp = local::merge(&read, &entry.read_stamp);
+                                    }
                                 }
                                 images[slot] = Some(image);
                                 maps::set(value, slot, None);
@@ -1537,11 +2010,26 @@ impl Imports {
                         }
                     }
                 }
-                Worker::MeshPrepared(id, request, generation, result) => {
-                    if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id && e.preview_generation == generation)
+                Worker::MeshPrepared(id, request, result) => {
+                    // the request alone says the reply is still wanted: every
+                    // change to what is sent retires it (invalidate_quote),
+                    // while a change of view only (a level, the physics or
+                    // weights shown) starts a new preview generation and
+                    // must not leave the fee asking for ever (round 14 grid
+                    // test: the land impact stayed on "Asking")
+                    if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id)
                         && let Some(Source::Mesh(draft)) = &mut entry.source
-                        && draft.pending == Some((request, generation))
+                        && draft.pending == Some(request)
                     {
+                        log::info!(
+                            "import fee: {} prepared ({request}): {}",
+                            entry.name,
+                            match &result {
+                                Ok((_, Some(_))) => "sent to Second Life",
+                                Ok((_, None)) => "degenerate triangles, not sent",
+                                Err(_) => "failed",
+                            }
+                        );
                         match result {
                             Ok((prepared, upload)) => {
                                 draft.inspector.prepared(&prepared);
@@ -1556,17 +2044,42 @@ impl Imports {
                             Err(error) => {
                                 draft.pending = None;
                                 draft.inspector.push(&error, true);
+                                draft.quote_error = Some(error.clone());
                                 self.message = error;
                             }
                         }
                     }
                 }
-                Worker::MeshFile(id, level, result) => {
+                Worker::MeshFile(id, level, request, result) => {
+                    // while a reset runs, a file asked before it is left (it
+                    // would change the draft about to be replaced, its path
+                    // included) and one asked since waits for the draft it
+                    // installs
+                    if let Some(cutoff) = self.reset_cutoffs.get(&id).copied() {
+                        if request > cutoff {
+                            self.after_reset.push(Worker::MeshFile(id, level, request, result));
+                        } else {
+                            log::info!("import: a file asked before Reset settings dropped");
+                        }
+                        continue;
+                    }
                     if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id)
                         && let Some(Source::Mesh(draft)) = &mut entry.source
                     {
+                        if !draft.takes_file(level, request) {
+                            // a newer file was asked for or came back first
+                            log::info!("import: an earlier file's reply dropped, a newer one was asked");
+                            continue;
+                        }
                         match result {
-                            Ok((scene, images, path)) => {
+                            // another collision shape chosen while the file
+                            // loaded (Hull meanwhile): the late file is left,
+                            // and so is its failure, which is about a shape
+                            // no longer used
+                            _ if level >= 4 && draft.options.physics_source != if level == 8 { 8 } else { 5 } => {
+                                log::info!("import: collision file reply dropped, another shape is chosen now");
+                            }
+                            Ok((scene, images, path, read)) => {
                                 draft.invalidate();
                                 if level == 3 {
                                     let triangles = scene.models.iter().map(aurora_assets::import_mesh::Model::triangles).sum::<usize>();
@@ -1588,6 +2101,12 @@ impl Imports {
                                     draft.images = images;
                                     entry.path = path;
                                     entry.from_live = false;
+                                    // a file of the person's own for High: the row
+                                    // leaves its Blender object, so a stream or a
+                                    // reply already on its way never puts the
+                                    // object back over the file
+                                    entry.live_source = None;
+                                    entry.live_follow = false;
                                 } else if level < 4 {
                                     draft
                                         .inspector
@@ -1596,9 +2115,13 @@ impl Imports {
                                     draft.lods[level].file = Some(scene);
                                     draft.lods[level].path = Some(path);
                                     draft.lods[level].source = mesh::LodSource::File;
+                                    // its file's triangles are a ceiling for
+                                    // the levels under it
+                                    draft.fit_lod_targets();
                                 } else {
                                     draft.physics_file = Some(scene);
                                     draft.physics_path = Some(path);
+                                    draft.physics_preset = level == 8;
                                     draft.options.physics_source = if level == 8 { 8 } else { 5 };
                                 }
                                 if let Some(error) = entry.invalidate_preview()
@@ -1606,24 +2129,85 @@ impl Imports {
                                 {
                                     self.message.clear();
                                 }
+                                // the new file as it was before its read, and
+                                // the files it reads in turn; one the row also
+                                // read with another stamp is held in two
+                                // versions (`local::merge`)
+                                entry.read_stamp = local::merge(&entry.read_stamp, &read);
                                 if entry.local {
                                     let live = entry.local_live;
+                                    let kept = entry.watch.as_ref().map(|watch| watch.stamp.clone());
                                     files::localize(std::slice::from_mut(entry), &self.load_preferences);
                                     entry.local_live = live;
+                                    // the files watched before keep their
+                                    // stamps, the new one the stamp taken
+                                    // before its read
+                                    if let (Some(watch), Some(kept)) = (&mut entry.watch, kept) {
+                                        watch.baseline(&local::merge(&kept, &read));
+                                    }
+                                } else {
+                                    // a queued row's Refresh watches the new file too
+                                    files::rewatch(entry, &read);
                                 }
                             }
-                            Err(error) => self.message = error,
+                            Err(error) => {
+                                // a preset that did not load: My preset has
+                                // no file of its own
+                                if level == 8 {
+                                    draft.physics_preset = false;
+                                }
+                                self.message = error;
+                            }
                         }
+                    }
+                }
+                Worker::FileAsked(id, level, request) => {
+                    if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id)
+                        && let Some(Source::Mesh(draft)) = &mut entry.source
+                    {
+                        let slot = mesh::Draft::file_slot(level);
+                        draft.file_asked[slot] = draft.file_asked[slot].max(request);
+                    }
+                }
+                Worker::PresetMissing(id, request) => {
+                    if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id)
+                        && let Some(Source::Mesh(draft)) = &mut entry.source
+                        && draft.takes_file(8, request)
+                    {
+                        // the file kept (one loaded before) is not My
+                        // preset's: it was retired when the load was asked
+                        log::info!("import: no file saved as My preset to load");
+                        draft.physics_preset = false;
                     }
                 }
                 Worker::Audio(request, entry, clip, duration) if self.play_request == Some(request) => {
                     self.playback.push(Playback::Audio { entry, clip, duration })
                 }
+                Worker::AudioFailed(request, id) if self.play_request == Some(request) => {
+                    self.play_request = None;
+                    if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id) {
+                        entry.sound.preparing = false;
+                    }
+                }
+                // bound with a timing the row no longer has (a loop end or a
+                // ramp dragged while the bind ran): bound again with the
+                // timing it has now, never played with the old one
+                Worker::Animation(request, id, animation)
+                    if self.play_request == Some(request)
+                        && self.entries.iter().any(|e| {
+                            e.id == id
+                                && matches!(&e.source, Some(Source::Animation { animation: now, .. })
+                                    if animation::metadata(now) != animation::metadata(&animation.anim))
+                        }) =>
+                {
+                    rebind.push(id);
+                }
                 Worker::Animation(request, id, animation) if self.play_request == Some(request) => {
                     if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id) {
                         entry.player.request = Some(request);
                         entry.player.bound = Some(animation);
-                        entry.player.seek(0.0);
+                        let at = entry.player.resume_at.take().unwrap_or(0.0);
+                        entry.player.seek(at);
                         entry.player.playing = true;
                     }
                 }
@@ -1632,6 +2216,9 @@ impl Imports {
                 Worker::Loaded(_, entries) => jobs.discard(entries),
                 _ => {}
             }
+        }
+        for id in rebind {
+            self.play(id, jobs, ctx, world.avatar_lib.rig.clone());
         }
         self.restore_animation_model(jobs, ctx, world.avatar_lib.clone());
         self.sync_animation_models();
@@ -1665,7 +2252,7 @@ impl Imports {
                     if let Some(image) = image
                         && image.asset.is_none()
                     {
-                        let Some(receipt) = self.uploaded.get(&image.upload_key(step.options)) else {
+                        let Some(receipt) = self.uploaded.get(&image.upload_key(map_options(step.options, slot))) else {
                             let reason = aurora_i18n::tr!("import-unverified").into();
                             if step.cost == 0 {
                                 self.fail_material_batch_step(&step, reason);
@@ -1716,8 +2303,10 @@ impl Imports {
         jobs.execute(move || match import_texture::prepare(&source, options) {
             Ok(image) => {
                 let rgba = crate::scene::jobs::to_rgba(image.components, &image.data, image.width as usize * image.height as usize);
-                let pixels = egui::ColorImage::from_rgba_unmultiplied([image.width as usize, image.height as usize], &rgba);
-                let _ = tx.send(Worker::Preview(id, generation, pixels));
+                let size = [image.width as usize, image.height as usize];
+                let pixels = egui::ColorImage::from_rgba_unmultiplied(size, &rgba);
+                let alpha = matches!(image.components, 2 | 4).then(|| alpha_picture(size, &rgba));
+                let _ = tx.send(Worker::Preview(id, generation, pixels, alpha));
                 wake.request_repaint();
             }
             Err(error) => {
@@ -1731,17 +2320,26 @@ impl Imports {
             return;
         };
         let request = Uuid::new_v4();
+        // the piece shown, or the whole part kept
         let sound_options = self
             .entries
             .iter()
             .find(|entry| entry.id == id)
-            .map(|entry| entry.sound.options)
+            .map(|entry| match &source {
+                Source::Sound(sound) => entry.sound.preview_options(sound),
+                _ => entry.sound.options,
+            })
             .unwrap_or_default();
         if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id) {
             entry.player.started = true;
             entry.sound.preparing = matches!(source, Source::Sound(_));
         }
+        // a row whose rebinding this request replaces starts over next time
+        for entry in self.entries.iter_mut().filter(|entry| entry.id != id) {
+            entry.player.resume_at = None;
+        }
         self.play_request = Some(request);
+        self.play_owner = Some(id);
         if let Some(entry) = self.entries.iter().find(|entry| entry.id == id)
             && let (Some(Source::Animation { animation, .. }), Some(bound)) = (&entry.source, &entry.player.bound)
             && animation::metadata(animation) == animation::metadata(&bound.anim)
@@ -1754,9 +2352,8 @@ impl Imports {
         let wake = ctx.clone();
         jobs.execute(move || {
             match source {
-                Source::Sound(sound) => {
-                    let preview = sound_options.render(&sound);
-                    if let Ok(preview) = preview {
+                Source::Sound(sound) => match sound_options.render(&sound) {
+                    Ok(preview) => {
                         let duration = preview.duration();
                         let _ = tx.send(Worker::Audio(
                             request,
@@ -1765,7 +2362,11 @@ impl Imports {
                             duration,
                         ));
                     }
-                }
+                    Err(error) => {
+                        log::warn!("import: no sound preview: {error}");
+                        let _ = tx.send(Worker::AudioFailed(request, id));
+                    }
+                },
                 Source::Animation { animation, .. } => {
                     let _ = tx.send(Worker::Animation(
                         request,
@@ -1778,4 +2379,11 @@ impl Imports {
             wake.request_repaint();
         });
     }
+}
+
+/// The alpha channel of straight RGBA pixels as an opaque grey picture:
+/// white where the image is solid, black where it is clear.
+fn alpha_picture(size: [usize; 2], rgba: &[u8]) -> egui::ColorImage {
+    let grey: Vec<u8> = rgba.as_chunks::<4>().0.iter().map(|pixel| pixel[3]).collect();
+    egui::ColorImage::from_gray(size, &grey)
 }
