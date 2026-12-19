@@ -188,6 +188,12 @@ pub(super) struct Simulation {
     pub position_locked: bool,
     pub eye: Vec3,
     pub at: Vec3,
+    /// The pulled position reached the ideal point's rest band
+    /// (`position_threshold`, plus the settled tolerance); a locked
+    /// eye counts as settled when it stops moving in world space.
+    pub settled_position: bool,
+    /// As `settled_position`, for the look-at point.
+    pub settled_focus: bool,
 }
 
 impl Default for Simulation {
@@ -204,6 +210,8 @@ impl Default for Simulation {
             position_locked: false,
             eye: Vec3::ZERO,
             at: Vec3::ZERO,
+            settled_position: false,
+            settled_focus: false,
         }
     }
 }
@@ -218,6 +226,8 @@ impl Simulation {
         self.relative_focus = rotation.inverse() * (at - subject);
         self.eye = eye;
         self.at = at;
+        self.settled_position = false;
+        self.settled_focus = false;
     }
 
     pub fn shift(&mut self, delta: Vec3) {
@@ -247,6 +257,11 @@ impl Simulation {
     }
 
     pub fn update(&mut self, p: &Params, subject: Vec3, rotation: Quat, dt: f32) {
+        let tol = super::ON_AVATAR_TOLERANCE;
+        let prev_eye = self.eye;
+        let prev_at = self.at;
+        let mut position_residual = None;
+        let mut focus_residual = None;
         self.position_locked = p.position_locked;
         if p.distance != self.last_distance {
             self.last_distance = p.distance;
@@ -273,6 +288,7 @@ impl Simulation {
             self.relative_focus = inverse * (self.focus - subject);
         } else {
             self.focus = pull(self.focus, desired_focus, p.focus_threshold, p.focus_lag, dt);
+            focus_residual = Some((self.focus - desired_focus).length());
             self.relative_focus = self.relative_focus.lerp_monotonic(inverse * (self.focus - subject), relative_lerp);
         }
 
@@ -284,6 +300,7 @@ impl Simulation {
             let (sin, cos) = p.pitch.to_radians().sin_cos();
             let offset = Vec3::new(direction.x * cos, direction.y * cos, -sin) * self.distance;
             self.position = pull(self.position, desired_focus - offset, p.position_threshold, p.position_lag, dt);
+            position_residual = Some((self.position - (desired_focus - offset)).length());
             let distance = to_subject.length();
             if distance > MAX_DISTANCE {
                 self.position = desired_focus - to_subject * (MAX_DISTANCE / distance);
@@ -318,6 +335,18 @@ impl Simulation {
             self.focus
         } else {
             subject + rotation * self.relative_focus
+        };
+        // Settled = converged on the pulled pose, not merely moving by
+        // less than the tolerance this frame (a long lag creeps under
+        // the tolerance metres from the pose). A locked point has no
+        // pull residual: it settles when it stops moving in world space.
+        self.settled_position = match position_residual {
+            Some(r) => r <= p.position_threshold + tol,
+            None => (self.eye - prev_eye).length() <= tol,
+        };
+        self.settled_focus = match focus_residual {
+            Some(r) => r <= p.focus_threshold + tol,
+            None => (self.at - prev_at).length() <= tol,
         };
     }
 }
