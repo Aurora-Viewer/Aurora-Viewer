@@ -130,9 +130,9 @@ impl Dialog {
     }
 }
 
-/// An entry's date line in People › Blocked: "Blocked 12 Dec 2026", or
-/// "First seen by Aurora 12 Dec 2026" for an entry Aurora found already
-/// blocked; in local time.
+/// An entry's date in People › Blocked ("12 Dec 2026"), in local time.
+/// The tab says what it is; an entry Aurora found already blocked says so
+/// in its tooltip (`tooltip`).
 pub fn date_line(note: &Note) -> String {
     use chrono::{Offset, TimeZone};
     let offset = chrono::Local
@@ -140,17 +140,12 @@ pub fn date_line(note: &Note) -> String {
         .single()
         .map_or(0, |t| i64::from(t.offset().fix().local_minus_utc()));
     let (y, m, d, ..) = crate::ui::land::parts_at(note.date, offset);
-    let date = aurora_i18n::tr!(
+    aurora_i18n::tr!(
         "ui-block-note-date",
         day = d.to_string(),
         month = crate::ui::land::months()[m - 1],
         year = y.to_string()
-    );
-    if note.first_seen {
-        aurora_i18n::tr!("ui-block-note-first-seen", date = date)
-    } else {
-        aurora_i18n::tr!("ui-block-note-blocked-on", date = date)
-    }
+    )
 }
 
 /// A reason as the interface says it.
@@ -173,10 +168,19 @@ pub fn summary(note: &Note) -> String {
     note_text(note, one_line(&note.text))
 }
 
-/// The whole note, for a row's tooltip (none when there is no note).
+/// A row's tooltip: "First seen by Aurora …" for an entry blocked before
+/// (its date is not the block's), then the whole note; none when there is
+/// neither.
 pub fn tooltip(note: &Note) -> Option<String> {
-    let s = note_text(note, note.text.clone());
-    (!s.is_empty()).then_some(s)
+    let mut lines = Vec::new();
+    if note.first_seen {
+        lines.push(aurora_i18n::tr!("ui-block-note-first-seen", date = date_line(note)));
+    }
+    let text = note_text(note, note.text.clone());
+    if !text.is_empty() {
+        lines.push(text);
+    }
+    (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
 fn note_text(note: &Note, text: String) -> String {
@@ -225,7 +229,7 @@ mod tests {
     }
 
     #[test]
-    fn the_date_line_says_blocked_or_first_seen() {
+    fn the_row_shows_the_date_alone_and_the_tooltip_says_first_seen() {
         let blocked = Note {
             date: 1_765_000_000,
             first_seen: false,
@@ -237,7 +241,10 @@ mod tests {
             ..blocked.clone()
         };
         let (b, s) = (date_line(&blocked), date_line(&seen));
-        assert_ne!(b, s);
-        assert!(b.contains("2025") && s.contains("2025"), "{b} / {s}");
+        assert_eq!(b, s, "the same date, no wording around it");
+        assert!(b.contains("2025"), "{b}");
+        assert_eq!(tooltip(&blocked), None);
+        let tip = tooltip(&seen).expect("first seen is said");
+        assert!(tip.contains(&b) && tip != b, "{tip}");
     }
 }
