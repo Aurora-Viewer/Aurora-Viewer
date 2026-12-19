@@ -30,6 +30,7 @@ use super::super::{OptionsUi, SLIDER_W};
 use crate::settings::Settings;
 use crate::theme::Palette;
 use crate::ui::widgets::{self, ActionKind, action_button};
+use aurora_net::{AnchorSubject, ExtraAnchors};
 use aurora_proxy::{Endpoint, HttpProxyType, SocksAuth};
 use egui::{RichText, Vec2};
 
@@ -48,6 +49,10 @@ pub struct ProxyPage {
     forget_on_close: bool,
     /// New credentials were saved: they apply at the next start.
     credentials_saved: bool,
+    /// The extra trust anchors, read from the PEM they were described from:
+    /// parsing and hashing the certificates is not free, so it is redone
+    /// only when the value differs (`described`).
+    extra_ca: Option<(String, ExtraAnchors)>,
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -241,7 +246,112 @@ pub fn group(cx: &mut Cx) {
             ],
             &field!(proxy.direct_media),
         );
+        // not about a proxy: the greying above stops here
+        cx.greyed(false);
+        extra_anchors(cx);
     });
+}
+
+/// The extra simulator trust anchors a companion program added
+/// (`proxy.extra_ca_pem`), read-only, with one button that removes them all.
+/// The row exists only while there is something to show: the viewer never
+/// adds an anchor itself, and the program can add them again. A value with
+/// neither an anchor nor an ignored entry (only comment lines, such as the
+/// fences a program left) has none. The setting stays declared when the row
+/// is off, so the search, the reset and the coverage test still see it.
+fn extra_anchors(cx: &mut Cx) {
+    use aurora_i18n::tr;
+    let p = cx.p;
+    let nothing = cx.s.proxy.extra_ca_pem.trim().is_empty() || !worth_a_row(described(&mut cx.st.proxy.extra_ca, &cx.s.proxy.extra_ca_pem));
+    if nothing {
+        cx.track(&field!(proxy.extra_ca_pem));
+        return;
+    }
+    cx.below().keywords("proxy certificate authority tls ca trust").row_with(
+        tr!("ui-options-proxy-extra-ca"),
+        tr!("ui-options-proxy-extra-ca-help"),
+        &field!(proxy.extra_ca_pem),
+        |ui, s, st, _| {
+            let found = described(&mut st.proxy.extra_ca, &s.proxy.extra_ca_pem);
+            let mut remove = false;
+            ui.vertical(|ui| {
+                for anchor in &found.anchors {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(subject_label(&anchor.subject)).size(12.5).color(p.ink));
+                        // the full SHA-256 is what a user compares with the
+                        // companion program's own display
+                        ui.label(
+                            RichText::new(short_fingerprint(&anchor.sha256))
+                                .monospace()
+                                .size(11.5)
+                                .color(p.muted),
+                        )
+                        .on_hover_text(tr!("ui-options-proxy-extra-ca-fingerprint", fingerprint = anchor.sha256.as_str()));
+                    });
+                }
+                // the entries themselves, not the log's summary lines
+                let refused = found.refused_entries();
+                if refused > 0 {
+                    ui.label(
+                        RichText::new(tr!("ui-options-proxy-extra-ca-refused", count = refused))
+                            .size(11.5)
+                            .color(p.warn),
+                    );
+                }
+                ui.add_space(2.0);
+                remove = action_button(
+                    ui,
+                    &p,
+                    "trash-filled",
+                    tr!("ui-options-proxy-extra-ca-remove"),
+                    ActionKind::FlatDanger,
+                    Vec2::new(0.0, 26.0),
+                )
+                .clicked();
+            });
+            // applies at the next start, like the rest of the page: the
+            // note at the top says so once the value differs from the one in use
+            if remove {
+                s.proxy.extra_ca_pem.clear();
+            }
+            remove
+        },
+    );
+}
+
+/// The anchors of `pem`, described again only when it is not the value they
+/// were last described from.
+fn described<'a>(slot: &'a mut Option<(String, ExtraAnchors)>, pem: &str) -> &'a ExtraAnchors {
+    if slot.as_ref().is_none_or(|(from, _)| from != pem) {
+        *slot = Some((pem.to_owned(), aurora_net::describe_extra_anchors(pem)));
+    }
+    &slot.get_or_insert_with(Default::default).1
+}
+
+/// Whether the value holds an anchor to show or an entry to report.
+fn worth_a_row(found: &ExtraAnchors) -> bool {
+    !found.anchors.is_empty() || found.refused_entries() > 0
+}
+
+/// An anchor's subject in the user's language: the reader's English
+/// placeholders are for the log only.
+fn subject_label(subject: &AnchorSubject) -> &str {
+    use aurora_i18n::tr;
+    match subject {
+        AnchorSubject::Named(name) => name,
+        AnchorSubject::NoName => tr!("ui-options-proxy-extra-ca-no-name"),
+        AnchorSubject::Unreadable => tr!("ui-options-proxy-extra-ca-unreadable"),
+    }
+}
+
+/// The first four pairs of a SHA-256 ("AB:CD:EF:01:…"): enough to tell the
+/// anchors apart in a line, the whole value being on hover.
+fn short_fingerprint(sha256: &str) -> String {
+    const PAIRS: usize = 4;
+    let mut pairs = sha256.split(':');
+    let head: Vec<&str> = pairs.by_ref().take(PAIRS).collect();
+    let cut = pairs.next().is_some();
+    format!("{}{}", head.join(":"), if cut { "…" } else { "" })
 }
 
 /// A switch that lets `direct` connect around the proxy: turned off at once,
@@ -420,5 +530,69 @@ fn direct_modal(ctx: &egui::Context, p: &Palette, s: &mut Settings, st: &mut Opt
     });
     if modal.should_close() {
         st.proxy.confirm = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_fingerprint_is_cut_after_four_pairs() {
+        let full = (0..32).map(|i| format!("{:02X}", i * 7)).collect::<Vec<_>>().join(":");
+        assert_eq!(short_fingerprint(&full), "00:07:0E:15…");
+        assert_eq!(short_fingerprint("AB:CD:EF:01"), "AB:CD:EF:01");
+        assert_eq!(short_fingerprint(""), "");
+    }
+
+    #[test]
+    fn the_anchors_are_described_again_only_when_the_value_changes() {
+        let mut slot = None;
+        assert!(described(&mut slot, "no certificate here").anchors.is_empty());
+        // the same value: the stored description, not a new one
+        let kept = aurora_net::Refusal {
+            reason: "kept".to_owned(),
+            entries: 1,
+        };
+        slot.as_mut().expect("described").1.refused.push(kept.clone());
+        assert!(described(&mut slot, "no certificate here").refused.contains(&kept));
+        // another value: described again
+        let broken = "-----BEGIN CERTIFICATE-----
+AAAA
+-----END CERTIFICATE-----
+";
+        assert!(!described(&mut slot, broken).refused.is_empty());
+        assert!(!described(&mut slot, broken).refused.contains(&kept));
+        assert_eq!(slot.as_ref().map(|(from, _)| from.as_str()), Some(broken));
+    }
+
+    #[test]
+    fn extra_ca_row_only_for_an_anchor_or_an_ignored_entry() {
+        // the fences a companion program left once its block was removed
+        let fences = "# ---- companion proxy: added automatically ----\n# ---- end companion proxy ----\n";
+        assert!(!worth_a_row(&aurora_net::describe_extra_anchors(fences)));
+        assert!(!worth_a_row(&aurora_net::describe_extra_anchors("")));
+        // something to report
+        assert!(worth_a_row(&aurora_net::describe_extra_anchors("not a certificate")));
+        let broken = "-----BEGIN CERTIFICATE-----\n!\n-----END CERTIFICATE-----\n".repeat(100);
+        let found = aurora_net::describe_extra_anchors(&broken);
+        assert!(worth_a_row(&found));
+        // the count shown is the entries, not the log's summary lines
+        assert_eq!(found.refused_entries(), 100);
+        assert!(found.refused.len() < 100);
+    }
+
+    #[test]
+    fn extra_ca_placeholder_subjects_are_translated() {
+        assert_eq!(subject_label(&AnchorSubject::Named("CN=Proxy".into())), "CN=Proxy");
+        assert_eq!(
+            subject_label(&AnchorSubject::NoName),
+            aurora_i18n::tr!("ui-options-proxy-extra-ca-no-name")
+        );
+        assert_eq!(
+            subject_label(&AnchorSubject::Unreadable),
+            aurora_i18n::tr!("ui-options-proxy-extra-ca-unreadable")
+        );
+        assert_ne!(subject_label(&AnchorSubject::NoName), subject_label(&AnchorSubject::Unreadable));
     }
 }
