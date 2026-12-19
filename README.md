@@ -809,10 +809,12 @@ Some grids also offer an encrypted address, such as `https://<host>/`,
 usually without a port. Use it exactly as the grid gives it:
 
 - `https://` with the plain port (`https://<host>:8002/`) never works: that
-  port does not speak https. The viewer stops and says so, and nothing is
-  sent.
-- An `https://` login URI you typed yourself stays when you retrieve the
-  grid's details again, even if the grid publishes only its `http://` one.
+  port does not speak https. When it answers in plain http, the viewer stops
+  and says so, and nothing is sent; Retrieve puts back the login the grid
+  publishes.
+- An `https://` login URI you typed yourself, on the grid's own host, stays
+  when you retrieve that grid's details again, even if it publishes only its
+  `http://` one (Firestorm takes the published one).
 
 ### Language
 

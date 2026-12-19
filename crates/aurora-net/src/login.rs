@@ -264,10 +264,12 @@ pub enum LoginError {
     /// never the parser's words; the parser's error goes to the log.
     #[error("{}", aurora_i18n::tr!("login-not-a-login-server"))]
     NotALoginServer,
-    /// An `https://` login reached a port that answers in plain http (the
-    /// grid's usual `http://host:8002/` written with `https://`): the TLS
-    /// handshake fails before any request, which reqwest only calls "error
-    /// sending request". Nothing was sent. The cause goes to the log.
+    /// An `https://` login reached a port that answered the TLS hello in
+    /// plain http (the grid's usual `http://host:8002/` written with
+    /// `https://`): the handshake fails before any request, which reqwest
+    /// only calls "error sending request". Told only for the first request
+    /// of the login, before any redirect, so nothing was sent. The cause goes
+    /// to the log.
     #[error("{}", aurora_i18n::tr!("login-not-https"))]
     NotHttps,
     #[error("login refused ({reason}): {message}")]
@@ -686,19 +688,32 @@ fn read_failure(error: &http_body::BodyError, limit: usize) -> String {
 /// reqwest's own text alone does not tell a refused connection from a
 /// certificate or a proxy failure. A cause that repeats the text before it
 /// is left out, and addresses keep only their host (`fetch::redact_urls`).
-/// A plain-http answer to the TLS handshake, or a connection dropped during
-/// it on an https address with a port of its own, is told as
-/// [`LoginError::NotHttps`].
-fn transport_error(uri: &str, e: reqwest::Error) -> LoginError {
-    let connecting = e.is_connect();
+///
+/// A plain-http answer to the TLS hello is told as [`LoginError::NotHttps`]
+/// only when it is certain that nothing was sent: the login's first request
+/// (`first`: no login-level redirect before it), failing at the `https://`
+/// address asked (no redirect of the client's own before it either). A
+/// connection dropped or reset during the hello is not told that way: a
+/// firewall or a TLS server can do it too, so its cause is shown like any
+/// other failure's.
+///
+/// Firestorm shows its own texts for a few curl codes, a host it cannot
+/// resolve and certificate or SSL failures (`couldnt_resolve_host`,
+/// `ssl_peer_certificate`, `ssl_connect_error`), and `server_is_down` for
+/// anything else, the curl code going to the log
+/// (LLXMLRPCTransaction::Impl::setHttpStatus and setStatus,
+/// indra/newview/llxmlrpctransaction.cpp). Showing the cause itself, and
+/// naming the https-on-a-plain-port mistake, is a deliberate difference: a
+/// grid owner or a user can tell the failures apart.
+fn transport_error(uri: &str, first: bool, e: reqwest::Error) -> LoginError {
+    let asked = reqwest::Url::parse(uri).ok().filter(|url| url.scheme() == "https");
+    let at_asked = first && asked.is_some() && e.url() == asked.as_ref();
     let e = e.without_url();
     let mut text = e.to_string();
     let mut plain_http = false;
-    let mut dropped = false;
     let mut source = std::error::Error::source(&e);
     while let Some(cause) = source {
         plain_http |= answered_in_plain_http(cause);
-        dropped |= dropped_connection(cause);
         let cause_text = cause.to_string();
         if !text.ends_with(&cause_text) {
             text.push_str(": ");
@@ -707,11 +722,8 @@ fn transport_error(uri: &str, e: reqwest::Error) -> LoginError {
         source = cause.source();
     }
     let text = crate::fetch::redact_urls(&text);
-    // a plain-http server may instead drop the connection on the TLS hello:
-    // on an https address with a port of its own (`:8002`), told the same way
-    let own_port = reqwest::Url::parse(uri).is_ok_and(|url| url.scheme() == "https" && url.port().is_some_and(|port| port != 443));
-    if plain_http || (connecting && dropped && own_port) {
-        log::warn!("login: the server answered the TLS handshake in plain http ({text})");
+    if plain_http && at_asked {
+        log::warn!("login: the server answered the TLS hello in plain http, nothing sent ({text})");
         return LoginError::NotHttps;
     }
     LoginError::Http(text)
@@ -724,16 +736,6 @@ fn answered_in_plain_http(cause: &(dyn std::error::Error + 'static)) -> bool {
         wrapped::<rustls::Error>(cause),
         Some(rustls::Error::InvalidMessage(rustls::InvalidMessage::InvalidContentType))
     )
-}
-
-/// The connection was closed or reset under the handshake.
-fn dropped_connection(cause: &(dyn std::error::Error + 'static)) -> bool {
-    wrapped::<std::io::Error>(cause).is_some_and(|io| {
-        matches!(
-            io.kind(),
-            std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted | std::io::ErrorKind::UnexpectedEof
-        )
-    })
 }
 
 /// `cause` as a `T`, also inside `io::Error`s (the connector nests them:
@@ -768,7 +770,8 @@ async fn login_within(http: &reqwest::Client, req: &LoginRequest, limits: ReplyL
     let mut uri = req.login_uri.clone();
     let mut method = "login_to_simulator".to_owned();
     let accepted = &req.accepted_next_servers;
-    for _attempt in 0..5 {
+    for attempt in 0..5 {
+        let first = attempt == 0;
         // the first request as the next ones: nothing goes out over plain
         // http to a server the user has not agreed to (the client's own
         // redirects stay on this server, or move to https)
@@ -786,7 +789,7 @@ async fn login_within(http: &reqwest::Client, req: &LoginRequest, limits: ReplyL
         let exchange = async {
             let resp = crate::caps::send_timed(req, crate::caps::GridReply::Login)
                 .await
-                .map_err(|e| transport_error(&uri, e))?;
+                .map_err(|e| transport_error(&uri, first, e))?;
             let status = resp.status();
             // where the client's own redirects (same server) ended
             let at = resp.url().clone();
@@ -1330,14 +1333,7 @@ mod tests {
                 let mut hello = [0u8; 512];
                 let _ = socket.read(&mut hello).await;
                 if answer {
-                    let _ = socket
-                        .write_all(
-                            b"HTTP/1.1 400 Bad Request
-Content-Length: 0
-
-",
-                        )
-                        .await;
+                    let _ = socket.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n").await;
                     // until the client gives up
                     while matches!(socket.read(&mut hello).await, Ok(n) if n > 0) {}
                 }
@@ -1356,7 +1352,16 @@ Content-Length: 0
         for answer in [true, false] {
             let port = plain_http_port(answer).await;
             let failed = login(&http, &synthetic_request(&format!("https://127.0.0.1:{port}/"), &[])).await;
-            assert!(matches!(failed, Err(LoginError::NotHttps)), "answer {answer}: {failed:?}");
+            if answer {
+                assert!(matches!(failed, Err(LoginError::NotHttps)), "{failed:?}");
+            } else {
+                // a dropped hello may be a firewall or a TLS server: its cause
+                // is shown, not "does not use https"
+                let Err(LoginError::Http(text)) = &failed else {
+                    panic!("{failed:?}")
+                };
+                assert!(text.starts_with("error sending request: "), "{text}");
+            }
         }
     }
 

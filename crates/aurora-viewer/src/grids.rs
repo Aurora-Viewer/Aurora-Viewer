@@ -188,10 +188,29 @@ impl Grid {
                 *field = mine;
             }
         }
-        // an encrypted login the user set is never traded for the plain one
-        // the grid publishes (most grids publish only http://host:8002/)
-        let encrypted = |login: &str| web_url(login).is_some_and(|url| url.scheme() == "https");
-        if encrypted(&self.login) && !encrypted(&retrieved.login) {
+        // An encrypted login the user set for this grid is not traded for the
+        // plain one it publishes (most grids publish only
+        // http://host:8002/). Firestorm always takes the published `login`
+        // (LLGridManager::gridInfoResponderCB, indra/newview/fsgridhandler.cpp):
+        // keeping the user's https is a deliberate difference, which saves
+        // their login from going out unencrypted. Only for the same grid,
+        // and on its own host (the host of the login it publishes or of its
+        // address): a new grid's draft keeps the address the user typed, so
+        // a grid retrieved again after its address changed is told apart by
+        // the login's host and takes its own login. Never the mixed form
+        // `https://host:8002/` on the published plain login's own host and
+        // port, which never works: Retrieve repairs it.
+        let host = |uri: &str| web_url(uri).and_then(|url| url.host_str().map(str::to_owned));
+        let host_port = |uri: &str| web_url(uri).map(|url| (url.host_str().map(str::to_owned), url.port_or_known_default()));
+        let encrypted = |uri: &str| web_url(uri).is_some_and(|url| url.scheme() == "https");
+        let same_grid = authority(&self.service).is_some() && authority(&self.service) == authority(&retrieved.service);
+        let own_host = host(&self.login).is_some_and(|mine| {
+            [&retrieved.login, &retrieved.service]
+                .into_iter()
+                .any(|uri| host(uri).as_ref() == Some(&mine))
+        });
+        let mixed = host_port(&self.login).is_some() && host_port(&self.login) == host_port(&retrieved.login);
+        if same_grid && own_host && encrypted(&self.login) && !encrypted(&retrieved.login) && !mixed {
             retrieved.login = self.login;
         }
         retrieved
@@ -662,7 +681,23 @@ mod tests {
         assert_eq!(plain.refreshed(retrieved).login, "http://grid.example:8002/");
         let mut secure = Grid::manual("http://grid.example:8002").expect("grid");
         secure.login = "https://other.example/".into();
-        assert_eq!(mine.refreshed(secure).login, "https://other.example/");
+        assert_eq!(mine.clone().refreshed(secure).login, "https://other.example/");
+        // another grid's answer brings its own login: a new grid's draft
+        // retrieved from one grid, then from another address typed over it
+        // (the grid window keeps the typed address in the draft)
+        let mut draft = mine.clone();
+        draft.service = "http://other.example:8002".into();
+        let other = Grid::manual("http://other.example:8002").expect("grid");
+        assert_eq!(draft.refreshed(other).login, "http://other.example:8002/");
+        // and a saved grid's answer for another address too
+        let other = Grid::manual("http://other.example:8002").expect("grid");
+        assert_eq!(mine.clone().refreshed(other).login, "http://other.example:8002/");
+        // the mixed form https://host:8002/ on the published login's host and
+        // port never works: Retrieve repairs it
+        let mut mixed = Grid::manual("http://grid.example:8002").expect("grid");
+        mixed.login = "https://grid.example:8002/".into();
+        let retrieved = Grid::manual("http://grid.example:8002").expect("grid");
+        assert_eq!(mixed.refreshed(retrieved).login, "http://grid.example:8002/");
     }
 
     /// The login grid (with a gatekeeper) and a second saved grid, logged in
