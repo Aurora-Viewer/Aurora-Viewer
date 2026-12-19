@@ -119,6 +119,7 @@ pub const AUTHORS: &[&str] = &[
     "Latif Khalifa",
     "Liny Odell",
     "Liru Færs",
+    "Linden Research",
     "LordGregGreg Back",
     "Manami Hokkigai",
     "Matthew Beardmore",

@@ -316,7 +316,7 @@ impl App {
 
     /// After a GPU device loss: a new window and renderer, the session and
     /// the world kept, the scene reloaded on the new device. The old window
-    /// stays on screen until the new one has presented (`retired_window`).
+    /// stays on screen until the new one has presented (`retired_windows`).
     /// False when no new renderer could be made: the caller closes as before.
     pub(super) fn recover_from_gpu_loss(&mut self, event_loop: &ActiveEventLoop, safe: bool) -> bool {
         let Some(started) = self.replace_renderer(event_loop, safe) else {
@@ -498,11 +498,20 @@ impl App {
         // the lost renderer first: its surface is made from this window's
         // handles (Renderer::new's contract)
         drop(renderer);
-        self.retired_window = Some(window);
+        self.retired_window_ids.push(window.id());
+        self.retired_windows.push(window);
         if safe {
             self.safe_graphics_after_losses();
         }
         let (window, mut renderer) = self.open_renderer_after_loss(event_loop, &plan)?;
+        let (focused, focus_heard) =
+            crate::keep_awake::focus_after_window_event(window.has_focus(), self.retired_windows.iter().any(|old| old.has_focus()));
+        self.focused = focused;
+        self.focus_heard = focus_heard;
+        self.keep_awake.update(
+            crate::keep_awake::wanted(self.exit_windows_hidden, self.focus_heard, self.focused, self.outside.focused()),
+            Instant::now(),
+        );
         renderer.apply_settings(self.photo_render_settings());
         self.adopt_gpu_scene(&mut renderer);
         self.note_gpus(&renderer);
