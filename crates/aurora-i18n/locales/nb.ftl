@@ -1,3 +1,11 @@
+### Messages that follow the Second Life viewer's and Firestorm's interface are
+### translated here from their English text, taken from those viewers'
+### indra/newview/skins/default/xui/en/ files (neither viewer has a translation
+### in this language) (Copyright (C) Linden
+### Research, Inc. and The Phoenix Firestorm Project, Inc.; no notice in those
+### files: originally the sources' LICENSE, LGPL 2.1), distributed here under
+### GPL-3.0-or-later. See NOTICE.md.
+
 ## Norwegian Bokmål localization, translated from English.
 
 language-name = Norsk bokmål
@@ -1040,57 +1048,30 @@ login-accounts-forget-password = Glem passord
 login-accounts-remove = Fjern konto
 login-accounts-confirm = Dette gjelder bare { $name }. Bekrefte?
 import-title = Importer ressurser
-import-type-title = Import — { $type }
 import-open-inventory = Vis i beholdningen
 import-lod-high = Høy
 import-lod-medium = Middels
 import-lod-low = Lav
 import-lod-lowest = Lavest
-import-source-file = Fil
-import-lod-auto = Automatisk generering
-import-lod-reliable = Pålitelig generering
-import-lod-above = LOD over
-import-mesh-info = { $models } { $models ->
-    [one] modell
-    *[other] modeller
-    } · { $instances } { $instances ->
-    [one] forekomst
-    *[other] forekomster
-    } · { $triangles } { $triangles ->
-    [one] trekant
-    *[other] trekanter
-    }
 import-lods = Detaljnivåer (LOD)
 import-browse = Bla gjennom…
-import-error-threshold = Feilterskel
 import-lod-result-help = Dette detaljnivået beholder { $remaining } % av den opprinnelige modellens { $original } trekanter.
-import-error-threshold-help = Begrenser det geometriske avviket som en prosentandel av modellens størrelse. Lavere verdier beholder flere detaljer; høyere verdier tillater mer forenkling. Sømmer og flategrenser kan hindre ytterligere reduksjon.
-import-triangles = Trekanter:
-import-generate-normals = Generer normaler
 import-crease-angle = Brettevinkel
-import-convex-only = Bare konvekst hylster
 import-bounding-box = Avgrensningsboks
-import-decompose = Analyser konvekse hylstre
-import-retain = Kollisjonstrekanter som skal beholdes
 import-fill-surface = Bare overflate
 import-fill-flood = Flomfylling
 import-fill-raycast = Strålekastfylling
 import-physics-cube = Kube
 import-physics-hex = Sekskant
 import-user-physics = Eget fysikkforhåndsvalg
-import-generated-model-limit = Ekstra modeller som genereres ved oppdeling
-import-mesh-upload-timeout = Tidsavbrudd for mesh-overføring (sekunder)
 import-load-preset = Last inn forhåndsvalg
 import-save-preset = Lagre som forhåndsvalg
-import-analysis-progress = Analyse: { $percent } %
-import-animation-settings = Animasjonsinnstillinger
 import-gltf-resource-limit = Ekstern glTF-ressurs er for stor: { $bytes } byte; høyst { $limit } byte per ressurs.
 import-mesh-fee-required = Beregn gebyret før opplasting.
 import-hands-spread-right = Høyre hånd spredt
 import-local-mesh-selection = Velg en prim eller et mesh i verden før du bruker denne lokale forhåndsvisningen.
 import-local-mesh-scale = Bruk importerte dimensjoner i forhåndsvisningen
 import-local-meters = Anta at enhetene er meter
-import-local-mesh-rez-hint = Klikk i verden for å opprette primen som skal vise denne lokale forhåndsvisningen.
 import-voxel-resolution = Oppløsning
 import-physics-resolution-low = Lav
 import-physics-resolution-normal = Normal
@@ -1103,30 +1084,19 @@ import-physics-resolution-help = Presisjonen til 3D-rutenettet som brukes til å
 import-max-hulls = Maks. antall hylstre
 import-hull-vertices = Hjørnepunkter per hylster
 import-error-tolerance = Feiltoleranse
-import-modifiers = Modifikatorer
 import-scale = Importskala
 import-include-textures = Ta med teksturer
-import-rigging = Rigging
 import-include-weights = Ta med hudvekter
 import-include-joints = Ta med leddposisjoner
 import-lock-scale = Lås skala for flyttede ledd
 import-pelvis-offset = Z-forskyvning (hev/senk avataren)
-import-calculate-fee = Beregn gebyrer
 import-land-impact = Landpåvirkning
-import-streaming-cost = Nedlasting
-import-server-cost = Server
-import-physics-cost = Fysikk
 import-physics = Fysikk
 import-textures = Teksturer
 import-edges = Kanter
 import-uv-guide = UV-guide
 import-pause = Pause / fortsett
-import-preview-own-avatar = Spill også av på avataren min
 import-local = Lokale forhåndsvisninger
-import-load-settings = Last inn innstillinger
-import-auto-weights = Aktiver vekter automatisk
-import-auto-preview-weights = Forhåndsvis vekter automatisk
-import-default-reliable = Bruk pålitelig generering som standard
 import-suffix-sl = SL-standard
 import-suffix-games = Spillmotorstandard
 import-suffix-words = Beskrivende suffikser
@@ -1136,7 +1106,6 @@ import-preview-joints = Ledd
 import-preview-overrides = Importerte leddposisjoner
 import-explode-hulls = Spre hylstrene
 import-local-free = Frigi lokal forhåndsvisning
-import-local-apply = Bruk på utvalget
 import-local-images-only = Velg en tekstur eller et materiale for den lokale forhåndsvisningen.
 import-base-standing = Stående
 import-base-walking = Gående
@@ -1149,31 +1118,14 @@ import-animation-model-remove = Fjern { $name } fra listen
 import-animation-model-kept = Den forrige forhåndsvisningen beholdes.
 import-animation-model-help = Legg til lokale riggede DAE-, glTF- eller GLB-modeller én gang, og velg dem deretter fra denne lagrede listen. Valget gjelder for alle animasjoner i køen og huskes for fremtidige importer. Modellene må bruke Second Life-knokler, inkludert Bento. Når en oppføring fjernes, beholdes filen. Modellene brukes bare til forhåndsvisninger og lastes ikke opp.
 import-animation-model-rigged = Velg en modell som er vektet til Second Life-skjelettet.
-import-animation-base = Grunnanimasjon for forhåndsvisning
 import-animation-base-help = Animasjon som spilles av på forhåndsvisningsdukken sammen med den valgte filen. Dette valget endrer ikke den importerte filen.
-import-mesh-choose-high = Last inn modeller for HØY…
-import-mesh-section-lods = LOD
-import-mesh-section-physics = Kollisjoner
-import-mesh-section-upload = Alternativer
-import-lods-help = Detaljnivåer reduserer detaljene med avstanden: Høy for nærbilder, Lavest for fjerne visninger. Bruk dine egne filer eller generer nivåene.
 import-lod-preview-help = Vis dette nivået i forhåndsvisningen.
-import-lod-count = { $count } trekanter
-import-lod-level = LOD { $level }
-import-source = Kilde
-import-triangle-target = Mål for trekanter
-import-physics-source = Kollisjonsform
-import-physics-help = Definerer modellens faste overflater. Bruk en forenklet fil, et detaljnivå eller en forhåndsdefinert form.
-import-choose-physics = Velg kollisjonsfil…
 import-no-source-file = Ingen fil valgt
-import-upload-options-help = Angi dimensjonene og teksturene før opplasting.
 import-physics-preview = Kollisjoner
-import-physics-preview-help = Vis kollisjonsformen i forhåndsvisningen.
 import-preview-camera-help = Dra: kretse · Shift + dra eller midtre knapp: panorere · Hjul: zoome · Dobbeltklikk: tilbakestille
 import-preview-reset-view = Tilbakestill visning
-import-preview-model = Forhåndsvisningsmodell
 import-preview-sphere = Kule
 import-preview-cube = Kube
-import-preview-aurora = Aurora 3D
 import-no-map = Ingen
 keybinds-import-files = Åpne importvinduet
 keybinds-hide-interface = Skjul / vis grensesnittet
@@ -1186,11 +1138,8 @@ keybinds-look-at-last-chatter = Se på den som snakket sist
 keybinds-mute-all-sound = Demp / opphev demping av all lyd
 keybinds-double-click-teleport = Teleport ved dobbeltklikk av / på
 keybinds-selection-outlines = Vis / skjul konturer rundt utvalget
-import-preview-tools = Verktøy for forhåndsvisning
 import-local-mesh-instance = Modell som skal brukes
 import-local-mesh-scene = Alle deler (tilpasset primen)
-import-suffix-help = Disse innstillingene gjelder for neste innlasting. Last inn modellen på nytt etter at du har gjort endringer.
-import-file-associations = Filgjenkjenning
 import-emote-none = Ingen ansiktsuttrykk
 import-emote-open-mouth = Åpen munn
 import-emote-afraid = Redd
@@ -1225,24 +1174,12 @@ import-hands-salute = Honnør med høyre
 import-hands-typing = Skriver
 import-hands-peace = Fredstegn med høyre
 import-menu = Import
-import-settings-title = Importinnstillinger
 import-texture = Tekstur
 import-sound = Lyd
-import-sound-volume = Importvolum
-import-sound-split = Del opp i biter
-import-sound-piece-max = Maks.
-import-sound-pieces = { $count } biter · { $first } … { $last }
 import-sound-too-long = Grense: { $limit } s per import. Klipp til eller del opp utvalget.
-import-sound-clipping = Oransje topper overstiger taket og vil bli klippet.
-import-sound-start = Start
-import-sound-end = Slutt
-import-sound-selection = Utvalg: { $duration } s
-import-sound-crop-help = Dra start- og sluttmarkørene for å klippe til lyden.
 import-sound-edit-invalid = Velg et gyldig lydintervall som ikke er tomt.
 import-animation-hands = Håndstilling
 import-animation-expression = Ansiktsuttrykk
-import-animation-seconds = Sekunder
-import-animation-frame = Bilde
 import-animation = Animasjon
 import-material = PBR-materiale
 import-mesh = Mesh
@@ -1250,8 +1187,6 @@ import-bulk = Flere
 import-choose-files = Legg til filer…
 import-loading = Leser filer…
 import-files = Filer
-import-destination = Mål
-import-no-folder = Ingen mappe tilgjengelig
 import-empty = Velg filer for å vise forhåndsvisningene og innstillingene deres.
 import-ready = Klar
 import-restore-draft = Fortsett dette utkastet
@@ -1272,8 +1207,6 @@ import-everyone-copy = Alle kan kopiere
 import-total = Total kostnad: L$ { $cost }
 import-upload = Importer
 import-cancel-remaining = Avbryt resten
-import-confirm-title = Bekreft import
-import-confirm-price = Disse importene koster L$ { $cost }.
 import-confirm-shared-textures = Delte teksturer lastes bare opp én gang.
 import-price-unavailable = Prisen er ikke tilgjengelig; logg inn før du laster opp.
 import-insufficient-balance = Saldoen din er ikke stor nok til denne importen.
@@ -1294,13 +1227,10 @@ import-unverified = Opplastingen er fullført, men gjenstanden kunne ikke kontro
 import-price-changed = Prisen er endret. Kontroller den nye prisen før du bekrefter igjen.
 import-new-price = Prisen er nå L$ { $cost }. Last inn filen på nytt og bekreft den nye prisen.
 import-resume = Fortsett med de gjenværende filene
-import-paid = Betaling for opplasting: L$ { $cost }.
 import-local-live = Oppdater automatisk
-import-log = Logg og advarsler
 import-preview = Forhåndsvisning
 import-preview-colors = Farger i forhåndsvisningen
 import-reset-settings = Tilbakestill parametere
-import-dimensions = Dimensjoner: { $x } × { $y } × { $z } m
 import-preview-background = Bakgrunn
 import-preview-physics-fill = Fysikkfyll
 import-preview-physics-edges = Fysikkanter
@@ -1310,7 +1240,6 @@ import-degenerate-physics = { $count ->
     [one] Fysikken må repareres: { $count } trekant er for liten, smal eller sammenfalt for kollisjon.
    *[other] Fysikken må repareres: { $count } trekanter er for små, smale eller sammenfalte for kollisjon.
     }
-import-physics-convex-repair = Opprett konvekse kollisjonshylstre
 import-physics-convex-help = Konvekse hylstre tilnærmer kollisjonsformen og kan fylle åpninger. De visuelle detaljnivåene forblir uendret. Kontroller fysikkforhåndsvisningen før du ber om et pristilbud.
 import-texture-size = Opplastingsstørrelse: { $width } × { $height } px
 import-lossless = Tapsfri komprimering
@@ -1321,7 +1250,6 @@ import-animation-info = { $duration } s · { $joints } { $joints ->
     [one] ledd
     *[other] ledd
     }
-import-animation-frames = { $frames } bilder · { $rate } fps
 import-priority = Prioritet
 import-loop = Gjenta
 import-loop-in = Start på gjentakelse
@@ -1342,7 +1270,6 @@ import-alpha-blend = Blanding
 import-alpha-mask = Maske
 import-alpha-cutoff = Alfagrense
 import-double-sided = Tosidig
-import-no-local-image = Ingen lokalt bilde
 import-preview-image = Bilde
 import-preview-hair = Hår
 import-preview-female-head = Kvinnehode
@@ -2540,16 +2467,14 @@ splash-update-installing = Installerer oppdateringen…
 splash-update-cache = Tømmer hurtigbufferen…
 splash-update-launching = Starter den nye versjonen…
 app-aurora-viewer-unable-to-initialize-metal = { "Aurora Viewer: kan ikke initialisere Metal: " }{ $e }
-app-graphics-start-memory-full =
+app-graphics-start-memory-full-advice =
     Grafikkortet har ikke mer videominne igjen til Aurora Viewer: et annet program bruker det.
 
     Dette kan du prøve:
     • lukk programmene som bruker grafikkortet (en annen viewer, et spill, et video- eller 3D-redigeringsprogram), og start Aurora Viewer på nytt;
     • på en bærbar PC med to grafikkort: sjekk hvilket Aurora Viewer kjører på.
-
-    Loggen for denne oppstarten: { $log }
 app-graphics-start-failed-title = Aurora Viewer kan ikke starte
-app-graphics-start-failed =
+app-graphics-start-failed-advice =
     Aurora Viewer kunne ikke åpne et grafikkort for å tegne vinduet sitt.
 
     Dette kan du prøve:
@@ -2559,8 +2484,7 @@ app-graphics-start-failed =
     • start PC-en på nytt.
 
     Detaljer: { $e }
-
-    Loggen for denne oppstarten: { $log }
+app-graphics-start-log = Loggen for denne oppstarten: { $log }
 app-gpu-stall-title = Aurora Viewer: grafikkortet svarer ikke
 app-gpu-stall =
     Grafikkortet har ikke gjort ferdig et bilde på { $seconds } sekunder. Aurora fungerer fortsatt (verden, lyden og chatten fortsetter), men ingenting kan tegnes før kortet svarer igjen.
@@ -6344,7 +6268,6 @@ ui-options-private-edit-beam = Skjul redigeringsstråle
 ui-options-private-edit-beam-help = Skjuler strålen helt mens du redigerer eller griper objekter, både på din skjerm og for andre. Valgmålhint og stråler ved overlevering eller slipp påvirkes ikke.
 ui-options-private-look-at-help = Andre ser at du ser rett frem i stedet for dit du ser
 ui-options-private-local-look-at = Ikke send noe mål i det hele tatt, heller ikke til meg
-ui-options-private-local-look-at-help = Hodet og øynene til avataren din ser rett frem i stedet for mot det du ser på, også i din egen visning. Med innstillingen over sendes ingenting i det hele tatt
 ui-options-limit-look-at-distance = Begrens avstanden fra hodet
 ui-options-head-follows-mouse = Hodet følger musen
 ui-options-head-vertical-range = Vertikalt utslag
@@ -7589,7 +7512,6 @@ login-camera-limits-title = Kameragrensene er på igjen
 login-camera-limits = Som i Legacy Viewer holder kameraet seg igjen innenfor visningsavstanden og stopper foran vegger og objekter. For å slå dette av igjen: Innstillinger › Kamera › Atferd, «Ubegrenset kamera» og «Slå av kamerakollisjoner».
 login-camera-limits-ok = OK
 login-camera-limits-preferences = Kamerainnstillinger
-ui-perf-downloaded = Lastet ned
 common-teleport-2 = Teleporter
 common-teleport-accepted = Teleport godtatt…
 world-mod-teleporting = Teleporterer…
@@ -7682,7 +7604,6 @@ common-empty-trash = Tøm papirkurven
 ui-options-clear-cache = Tøm hurtigbufferen
 ui-options-cache-folder = Plassering
 ui-options-cache-folder-help = Mappen for hurtigbufferen. En ny mappe tas i bruk ved neste oppstart; hurtigbufferen i den gamle fjernes da og lastes ned på nytt etter behov.
-ui-options-cache-folder-next-start = Ved neste oppstart: { $path } (den nåværende hurtigbufferen fjernes)
 ui-options-change-folder = Bytt mappe
 ui-options-default-folder = Standardmappe
 ui-profile-real-life = Det virkelige liv
@@ -8873,7 +8794,6 @@ ui-bars-conversations-open = Åpne samtaler
 ui-bars-conversations-no-nearby-flash = Ikke blink for chat i nærheten
 ui-bars-unread = { $value0 }{ " (" }{ $unread }{ " uleste)" }
 ui-options-mb-of-video-memory-detected = { $value0 }{ " MB videominne oppdaget" }
-ui-perf-active-queued = { $value0 }{ " aktive · " }{ $value1 }{ " i kø" }
 ui-environment-skies-waters-day-cycles = { $value0 }{ " himler · " }{ $value1 }{ " vann · " }{ $value2 }{ " døgnsykluser" }
 ui-land-access-entries-imported = { $value0 }{ " oppføringer importert." }
 build-mod-object-s-sent-to-trash = { $value0 }{ " objekt(er) sendt til papirkurven" }
@@ -10384,8 +10304,6 @@ workspace-outfit-items =
 ui-inventory-received-purchases = Mottatte gjenstander
 ui-inventory-no-received-purchases = Ingen mottatte gjenstander ennå.
 import-local-settings = Innstillinger for innlasting av mesh
-import-local-clear = Fjern fra utvalget
-import-local-rez = Plasser en prim for denne forhåndsvisningen
 ui-context-sit-stand = Sitt / reis deg
 ui-context-save-backup = Sikkerhetskopi
 ui-context-save-collada = Collada
@@ -12466,8 +12384,6 @@ demo-buy-land-plan-annual = Premium, US$ 99,00/år, faktureres årlig
 demo-buy-land-land-use-up = Øk de månedlige landavgiftene dine til US$ 15,00/måned.
 demo-buy-land-land-use-same = Landavgiftene dine endres ikke.
 demo-buy-land-bought = Simulert landkjøp: parsellen er din (demo).
-import-permissions-tab = Tillatelser
-import-permissions-help = Disse innstillingene gjelder for opplastede teksturer, lyder, animasjoner, materialer og mesh.
 import-permissions-sharing = Deling
 import-preview-enlarge = Forstørr forhåndsvisning
 import-preview-enlarged = Forstørret forhåndsvisning — { $name }
@@ -12476,9 +12392,6 @@ import-permissions-basic-help = Angi tillatelsene for hver type. De lagres autom
 import-permissions-type = Importtype
 import-permissions-fair-use = Overføring er fortsatt påkrevd når kopiering er slått av.
 import-alpha-cutoff-short = Terskel
-import-triangles-unit = trekanter
-import-lod-count-short = { $count } trekanter
-import-lod-retained = { $percent } % beholdt
 import-mesh-account-denied = Denne kontoen har ikke tillatelse til å laste opp mesh.
 import-fix-errors-before-upload = Rett feilene i filen før du laster opp.
 import-price-pending = Opplastingsprisen er ikke tilgjengelig for denne ressurstypen.
@@ -13268,11 +13181,6 @@ texture-library-open-hint = Dobbeltklikk for å åpne. Dra inn i objektinnholdet
 import-preview-settings = Alternativer for forhåndsvisning
 import-section-avatar = Avatar
 import-section-journal = Logg
-import-collision-step-source = Detaljnivå
-import-collision-step-hulls = Opprett konvekse skall
-import-collision-use-triangles = Bruk trekantmesh
-import-collision-results = Resultater — Trekanter: { $triangles } · Hjørner: { $vertices } · Skall: { $hulls }
-import-collision-results-pending = Resultater — Trekanter: I/T · Hjørner: I/T · Skall: I/T
 import-avatar-joints = Ledd:
 import-avatar-model = Modell
 import-avatar-positions = Posisjonsoverstyringer for leddet «{ $joint }»:
@@ -13293,7 +13201,6 @@ import-log-loaded = { $models ->
 import-log-calculating = Beregner modelldata.
 import-log-lod-ready = LOD{ $level }: { $triangles } trekanter klargjort.
 import-log-model-detail = Modell { $model }, LOD{ $level }: { $vertices } hjørner, { $faces } flater.
-import-collision-analyze = Analyser
 import-collision-analyzing = Analyserer…
 import-fill-mode = Fyllmodus
 poser-title = Posering
@@ -14123,10 +14030,7 @@ blender-live-title = LiveMesh
 blender-live-invalid-source = Ugyldig eller duplisert identifikator for liveobjekt.
 blender-live-connection = Tilkobling
 blender-live-objects = Objekter
-blender-live-plugins = Programtillegg
-blender-shape-send = Legg til et skjelett med figuren min
 import-preview-bend = Testbøying (°)
-blender-shape-apply = Bruk figuren min på det valgte skjelettet
 blender-shape-missing = Figuren du har på, og tillatelsene for den i beholdningen må lastes inn først.
 blender-shape-no-modify = Denne figuren kan ikke endres i Second Life. Overføring er ikke tilgjengelig.
 blender-shape-sending = Overfører figur…
@@ -14134,9 +14038,7 @@ blender-shape-changed = Figuren du har på, eller endretillatelsen for den, er e
 blender-shape-failed = Overføringen av figuren mislyktes: { $error }
 blender-shape-invalid = Denne figuren inneholder ikke en gyldig, brukbar avatardefinisjon.
 blender-shape-too-large = Denne figuren overskrider overføringsgrensen på 8 MiB.
-blender-live-bundled-version = Aurora LiveMesh { $version }
 blender-live-detect = Søk etter Blender
-blender-live-choose-blender = Installer i Blender…
 blender-live-choose-executable = Velg den kjørbare Blender-filen for å installere programtillegget
 blender-live-choosing = Velg den kjørbare Blender-filen…
 blender-live-checking = Kontrollerer den valgte Blender-installasjonen…
@@ -14161,7 +14063,6 @@ blender-live-invalid-executable = Velg den kjørbare Blender-filen (blender.exe 
 blender-live-installer-timeout = Blender ble ikke ferdig i tide. Prøv operasjonen på nytt. Tidligere filer sikkerhetskopieres under installasjonen.
 blender-live-installer-no-report = Blender kunne ikke fullføre denne operasjonen. Kontroller at denne kjørbare filen starter normalt, og prøv igjen.
 blender-live-empty = Ingen objekter i denne forhåndsvisningen.
-blender-live-visible = Vis dette objektet på avataren min
 blender-live-upload = Importer
 blender-live-restore = Gjenopprett fjernede objekter
 blender-live-upload-frozen = Øyeblikksbilde fra LiveMesh. Senere endringer i sanntid endrer ikke dette utkastet. Bruk «Importer» igjen for et nytt øyeblikksbilde.
@@ -14188,7 +14089,6 @@ blender-live-invalid-color = Tom flate eller ugyldig materialfarge.
 blender-live-invalid-weights = Hjørnepunkt uten vekt, ugyldig normal eller ugyldig leddindeks.
 blender-live-invalid-revision = Revisjonene må øke innenfor en tilkobling.
 blender-live-port = Port
-blender-live-addon-outdated = Blender-programtillegget er utdatert og kan ikke koble til. Oppdater det i fanen «Programtillegg», og start Blender på nytt.
 blender-live-stopped = Forhåndsvisning deaktivert
 blender-live-start = Aktiver forhåndsvisning
 blender-live-stop = Stopp og fjern
@@ -14201,7 +14101,6 @@ blender-live-counts =
         [one] { $triangles } trekant
        *[other] { $triangles } trekanter
     }
-blender-live-revision = Revisjon { $revision }
 blender-live-error = Forhåndsvisning: { $error }
 blender-live-no-avatar = Avataren din er ikke tilgjengelig ennå. Send på nytt når den har dukket opp.
 blender-live-instructions = I Blender installerer du Aurora LiveMesh, velger meshene dine og åpner deretter Sidebar › Aurora › Connect to Aurora.
@@ -14265,17 +14164,6 @@ blender-live-invalid-link = Ugyldig hierarki for liveobjekt.
 blender-object-root = { $name } (rot)
 blender-object-child = { $name } — koblet til { $root }
 blender-object-child-frame = Posisjon og rotasjon i forhold til roten: { $root }
-blender-live-linkset-counts =
-    { $objects ->
-        [one] { $objects } objekt
-       *[other] { $objects } objekter
-    } · { $prims ->
-        [one] { $prims } prim
-       *[other] { $prims } primer
-    } · { $triangles ->
-        [one] { $triangles } trekant
-       *[other] { $triangles } trekanter
-    }
 blender-object-linkset = { $name } — rot #1 · { $prims } primer
 blender-object-linked-prim = #{ $number } · { $name }
 inventory-bulk-permissions = Massetillatelser
@@ -14803,21 +14691,11 @@ local-appearance-library = Åpne lokale forhåndsvisninger
 local-appearance-remove = Fjern alle lokale teksturer / materialer…
 local-appearance-confirm-title = Vil du fjerne lokale teksturer og materialer?
 local-appearance-confirm-body = Gjenoppretter serverutseendet for de lagrede objektene i denne kontoen og dette gridet (totalt: { $count }), også objekter som ikke er til stede nå. Disse påføringene gjenopprettes ikke lenger etter at du har koblet til igjen. De lokale filene dine, forhåndsvisningsbiblioteket og mesh-forhåndsvisningene beholdes.
-import-folders = Mapper
 import-choose-folder = Legg til mappe…
-import-folders-enable = Organiser opplastingsmapper
 import-folders-arrange = Struktur
 import-folders-mirror = Speil kildemappene
 import-folders-type = Grupper etter type
 import-folders-flat = Ett mål
-import-folders-preview = Forhåndsvisning av beholdningen
-import-folders-path = Mappesti
-import-folders-path-help = Relative mapper atskilt med /. La feltet stå tomt for å bruke selve målet.
-import-folders-edit-help = Rediger dette målet i fanen «Mapper».
-import-folders-summary = { $folders } mapper · { $files } valgte filer
-import-folders-create = Opprett mapper
-import-folders-ready = Målene er klare. Gå gjennom filene og bekreft opplastingen nedenfor.
-import-folders-prepare-first = Opprett de planlagte mappene før du beregner gebyrer eller laster opp.
 import-folders-invalid-path = Bruk mappenavn som ikke er tomme, på høyst 63 byte, atskilt med /. Kontrolltegn, |, . og .. er ikke tillatt.
 import-folders-failed = Opprettingen av mapper mislyktes. Bekreftede mapper beholdes; kontroller målet før du prøver igjen. Ingen opplasting ble startet.
 import-folders-empty = Denne mappen inneholder ingen filer som støttes for masseopplasting.
@@ -14830,22 +14708,14 @@ import-folders-materials = Materialer
 import-folders-meshes = Mesh
 import-folders-other = Annet
 import-window-title = Import
-import-queue = Importkø
 import-queue-empty = Ingen synlige filer i køen.
 import-queue-clear = Tøm køen
-import-queue-resize = Dra for å endre størrelsen på fillisten. Dobbeltklikk for å tilbakestille bredden.
-import-tab-batch = Filer
-import-tab-folder = Forhåndsvisning av mappe
-import-tab-permissions = Tillatelser
-import-use-default-folders = Bruk standardmapper
 import-folders-auto-create = Manglende målmapper opprettes etter at du har bekreftet opplastingen.
 import-include-source-folder = Ta med kildemappen
 import-create-folder = Opprett mappe
 import-create-folder-help = Legg filer som er lagt til direkte, i en ny mappe under det valgte målet. Mappen opprettes etter at du har bekreftet importen.
 import-folder-name = Mappenavn
 import-source-folder-name-help = Navnet på beholdningsmappen for { $source }. Mappen på datamaskinen din endres ikke.
-import-local-stage-upload = Legg til i opplasting ({ $count })
-import-local-stage-upload-help = Behold de lokale forhåndsvisningene og forbered opplasting av de avkryssede filene, også skjulte filer. Opplastingsgebyrer bekreftes separat.
 vr-view = VR-visning
 vr-unavailable = VR er ikke tilgjengelig. Kontroller at en OpenXR-kjøretid og et hodesett er tilkoblet.
 vr-restart-title = Hodesett tilkoblet
@@ -15119,7 +14989,6 @@ debug-settings-warning-ignore = Ikke vis denne advarselen igjen
 debug-settings-type-color = Farge
 ui-options-trees = Trær
 ui-options-trees-hint = Detaljnivå for Linden-trær på avstand (0,5 som standard). Ved 0 tegnes ikke trær og gress.
-ui-options-about-build = Hva en prim som lages med verktøyet «Opprett», starter som.
 ui-options-build-new-objects = Nye objekter
 ui-options-build-new-objects-note = En prim som lages med verktøyet «Opprett», får disse innstillingene når den dukker opp.
 ui-options-build-size-hint = Bredde, dybde og høyde i meter (0,01 til 10)

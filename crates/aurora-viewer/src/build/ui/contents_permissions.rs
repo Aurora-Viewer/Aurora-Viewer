@@ -234,7 +234,7 @@ pub(crate) fn controls(
     // status needs more room. Measure the footer and scroll only the options
     // above it, so neither can overlap the other.
     let (mut body, footer) = widgets::above_footer(ui);
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("bulk_permission_options")
         .show(&mut body, |ui| {
             // The running job owns a snapshot of these choices. Keep the shown

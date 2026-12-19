@@ -15,11 +15,14 @@
 //   newview/llviewerwindow.h
 //     Copyright (C) 2010-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Zi Ree (FS:Zi, Shift+Esc resets camera angles)
 //   newview/fsnearbychatcontrol.cpp, newview/fsnearbychatcontrol.h,
 //   newview/fsnearbychathub.cpp, newview/fsnearbychathub.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (chat type key options) and Greatfox
+//     Snowpaw (patch provided, one option per key)
 //   newview/app_settings/key_bindings.xml,
 //   newview/skins/default/xui/en/menu_edit.xml,
 //   newview/skins/default/xui/en/menu_viewer.xml

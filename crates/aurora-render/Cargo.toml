@@ -38,9 +38,12 @@ ash = "0.38"
 # Metal under wgpu: memory budget and size of the device (vram.rs); the
 # version and the feature wgpu-hal uses
 [target.'cfg(target_os = "macos")'.dependencies]
+block2 = { version = "0.6.2", default-features = false, features = ["std"] }
 objc2 = "0.6.5"
-objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "MTLDevice", "MTLCommandQueue", "MTLTexture", "MTLPixelFormat"] }
-objc2-metal-fx = { version = "0.3.2", default-features = false, features = ["std", "MTLFXTemporalScaler"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSError"] }
+objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "MTLDevice", "MTLCommandQueue", "MTLTexture", "MTLPixelFormat", "MTLCommandBuffer", "MTLCommandEncoder", "MTLRenderCommandEncoder", "MTLRenderPass", "MTLRenderPipeline", "MTLLibrary", "MTLDrawable", "MTLAllocation", "block2", "objc2-core-foundation"] }
+objc2-metal-fx = { version = "0.3.2", default-features = false, features = ["std", "MTLFXTemporalScaler", "MTLFXFrameInterpolator"] }
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CALayer", "CAMetalLayer", "objc2-metal"] }
 # OpenXR's Metal path (xr_metal.rs) loads the installed loader
 # (`AURORA_OPENXR_LOADER`): not validated yet, the built-in loader comes with
 # that.

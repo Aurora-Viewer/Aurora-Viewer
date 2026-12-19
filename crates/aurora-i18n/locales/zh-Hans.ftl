@@ -1,3 +1,10 @@
+### Messages that follow the Second Life viewer's and Firestorm's interface take
+### their text, in English and in its translations, from those viewers'
+### indra/newview/skins/default/xui/<lang>/ files (Copyright (C) Linden
+### Research, Inc. and The Phoenix Firestorm Project, Inc.; no notice in those
+### files: originally the sources' LICENSE, LGPL 2.1), distributed here under
+### GPL-3.0-or-later. See NOTICE.md.
+
 ## Unofficial Aurora Viewer translation preview.
 ## Adapted from Aurora Viewer PR #2678 (bd3265a400b51f26d2ab75c1136c1511379b0b08).
 ## Missing messages use the viewer's English catalog.
@@ -1034,57 +1041,30 @@ login-accounts-forget-password = 忘记密码
 login-accounts-remove = 移除账号
 login-accounts-confirm = 仅影响 { $name }。确认？
 import-title = 导入资产
-import-type-title = 导入 — { $type }
 import-open-inventory = 在库存中显示
 import-lod-high = 高
 import-lod-medium = 中
 import-lod-low = 低
 import-lod-lowest = 最低
-import-source-file = 文件
-import-lod-auto = 自动生成
-import-lod-reliable = 可靠生成
-import-lod-above = 高精度 LOD
-import-mesh-info = { $models } { $models ->
-    [one] 个模型
-    *[other] 个模型
-    } · { $instances } { $instances ->
-    [one] 个实例
-    *[other] 个实例
-    } · { $triangles } { $triangles ->
-    [one] 个三角面
-    *[other] 个三角面
-    }
 import-lods = 细节层次（LOD）
 import-browse = 浏览…
-import-error-threshold = 误差阈值
 import-lod-result-help = 此 LOD 保留原始模型 { $original } 个三角面中的 { $remaining }%。
-import-error-threshold-help = 以模型尺寸的百分比限制几何偏差。值越小保留细节越多；值越大简化程度越高。接缝与面边界可能阻止进一步减少。
-import-triangles = 三角面：
-import-generate-normals = 生成法线
 import-crease-angle = 平滑角度
-import-convex-only = 仅凸包
 import-bounding-box = 包围盒
-import-decompose = 分析凸包
-import-retain = 保留的碰撞三角面
 import-fill-surface = 仅表面
 import-fill-flood = 泛洪填充
 import-fill-raycast = 射线投射填充
 import-physics-cube = 立方体
 import-physics-hex = 六边形
 import-user-physics = 用户物理预设
-import-generated-model-limit = 拆分时额外生成的模型
-import-mesh-upload-timeout = 网格模型传输超时（秒）
 import-load-preset = 载入预设
 import-save-preset = 另存为预设
-import-analysis-progress = 分析：{ $percent }%
-import-animation-settings = 动画设置
 import-gltf-resource-limit = 外部 glTF 资源过大：{ $bytes } 字节；每个资源最多 { $limit } 字节。
 import-mesh-fee-required = 上传前请先计算费用。
 import-hands-spread-right = 右手张开
 import-local-mesh-selection = 应用此本地预览前，请先在场景中选择一个基本体或网格模型。
 import-local-mesh-scale = 预览中使用导入的尺寸
 import-local-meters = 假定单位为米
-import-local-mesh-rez-hint = 在场景中单击以创建用于显示此本地预览的基本体。
 import-voxel-resolution = 精度
 import-physics-resolution-low = 低
 import-physics-resolution-normal = 普通
@@ -1097,30 +1077,19 @@ import-physics-resolution-help = 用于分析碰撞的 3D 网格精度（{ $voxe
 import-max-hulls = 最大凸包数
 import-hull-vertices = 每个凸包的顶点数
 import-error-tolerance = 误差容限
-import-modifiers = 修改器
 import-scale = 导入缩放
 import-include-textures = 包含纹理
-import-rigging = 骨骼绑定
 import-include-weights = 包含蒙皮权重
 import-include-joints = 包含关节位置
 import-lock-scale = 为重定位的关节锁定缩放
 import-pelvis-offset = Z 偏移（升高/降低化身）
-import-calculate-fee = 计算费用
 import-land-impact = 土地占用量
-import-streaming-cost = 下载
-import-server-cost = 服务器
-import-physics-cost = 物理
 import-physics = 物理
 import-textures = 纹理
 import-edges = 边
 import-uv-guide = UV 参考线
 import-pause = 暂停/继续
-import-preview-own-avatar = 也在我的化身上播放
 import-local = 本地预览
-import-load-settings = 载入设置
-import-auto-weights = 自动启用权重
-import-auto-preview-weights = 自动预览权重
-import-default-reliable = 默认使用可靠生成
 import-suffix-sl = SL 标准
 import-suffix-games = 游戏引擎标准
 import-suffix-words = 描述性后缀
@@ -1130,7 +1099,6 @@ import-preview-joints = 关节
 import-preview-overrides = 导入的关节位置
 import-explode-hulls = 展开凸包
 import-local-free = 免费本地预览
-import-local-apply = 应用到所选
 import-local-images-only = 为本地预览选择纹理或材质。
 import-base-standing = 站立
 import-base-walking = 行走
@@ -1143,31 +1111,14 @@ import-animation-model-remove = 从列表移除 { $name }
 import-animation-model-kept = 保留上一次的预览。
 import-animation-model-help = 一次添加本地绑定的 DAE、glTF 或 GLB 模型，之后从这份保存的列表中选择。该选择会应用于所有排队的动画，并在以后导入时记住。模型必须使用 Second Life 骨骼（含 Bento）。移除条目时不会删除其文件。模型仅用于预览，不会上传。
 import-animation-model-rigged = 选择已绑定到 Second Life 骨架的模型。
-import-animation-base = 预览基础动画
 import-animation-base-help = 在预览人偶上与所选文件一起播放的动画。此选择不会修改导入的文件。
-import-mesh-choose-high = 载入高精度模型…
-import-mesh-section-lods = LOD
-import-mesh-section-physics = 碰撞
-import-mesh-section-upload = 选项
-import-lods-help = LOD 随距离降低细节：近处用“高”，远处用“最低”。可使用自己的文件或生成各层级。
 import-lod-preview-help = 在预览中显示此层级。
-import-lod-count = { $count } 个三角面
-import-lod-level = LOD { $level }
-import-source = 来源
-import-triangle-target = 目标三角面数
-import-physics-source = 碰撞形状
-import-physics-help = 定义模型的实体表面。可使用简化文件、某个 LOD 或预设形状。
-import-choose-physics = 选择碰撞文件…
 import-no-source-file = 未选择文件
-import-upload-options-help = 上传前请设置尺寸与纹理。
 import-physics-preview = 碰撞
-import-physics-preview-help = 在预览中显示碰撞形状。
 import-preview-camera-help = 拖动：环绕 · Shift + 拖动或中键：平移 · 滚轮：缩放 · 双击：重置
 import-preview-reset-view = 重置视角
-import-preview-model = 预览模型
 import-preview-sphere = 球体
 import-preview-cube = 立方体
-import-preview-aurora = Aurora 3D
 import-no-map = 无
 keybinds-import-files = 打开导入窗口
 keybinds-hide-interface = 隐藏/显示界面
@@ -1180,11 +1131,8 @@ keybinds-look-at-last-chatter = 看向最近说话者
 keybinds-mute-all-sound = 静音 / 取消静音全部声音
 keybinds-double-click-teleport = 开启 / 关闭双击瞬间传送
 keybinds-selection-outlines = 显示 / 隐藏选择轮廓
-import-preview-tools = 预览工具
 import-local-mesh-instance = 要应用的模型
 import-local-mesh-scene = 所有部件（适配基本体）
-import-suffix-help = 这些设置在下一次载入时生效。更改后请重新加载模型。
-import-file-associations = 文件匹配
 import-emote-none = 无表情
 import-emote-open-mouth = 张嘴
 import-emote-afraid = 害怕
@@ -1219,24 +1167,12 @@ import-hands-salute = 右手敬礼
 import-hands-typing = 打字
 import-hands-peace = 右手比耶
 import-menu = 导入
-import-settings-title = 导入设置
 import-texture = 纹理
 import-sound = 声音
-import-sound-volume = 导入音量
-import-sound-split = 分割为片段
-import-sound-piece-max = 最大
-import-sound-pieces = { $count } 个片段 · { $first } … { $last }
 import-sound-too-long = 上限：每次导入 { $limit } 秒。请裁剪或分割所选内容。
-import-sound-clipping = 橙色峰值超出上限，将被削波。
-import-sound-start = 起始
-import-sound-end = 结束
-import-sound-selection = 所选：{ $duration } 秒
-import-sound-crop-help = 拖动起始与结束标记以裁剪声音。
 import-sound-edit-invalid = 请选择有效且非空的声音区间。
 import-animation-hands = 手部姿势
 import-animation-expression = 表情
-import-animation-seconds = 秒
-import-animation-frame = 帧
 import-animation = 动画
 import-material = PBR 材质
 import-mesh = 网格模型
@@ -1244,8 +1180,6 @@ import-bulk = 多个
 import-choose-files = 添加文件…
 import-loading = 正在读取文件…
 import-files = 文件
-import-destination = 目标位置
-import-no-folder = 无可用文件夹
 import-empty = 选择文件以显示其预览与设置。
 import-ready = 就绪
 import-restore-draft = 继续此草稿
@@ -1266,8 +1200,6 @@ import-everyone-copy = 所有人可复制
 import-total = 总费用：L${ $cost }
 import-upload = 导入
 import-cancel-remaining = 取消剩余
-import-confirm-title = 确认导入
-import-confirm-price = 这些导入将花费 L${ $cost }。
 import-confirm-shared-textures = 共享纹理只会被上传一次。
 import-price-unavailable = 价格不可用；请先登录再上传。
 import-insufficient-balance = 您的余额不足以完成此导入。
@@ -1288,13 +1220,10 @@ import-unverified = 上传已完成，但无法校验该项目。重试前请刷
 import-price-changed = 价格已变更。再次确认前请检查新价格。
 import-new-price = 价格现为 L${ $cost }。请重新加载文件并确认此新价格。
 import-resume = 继续处理剩余文件
-import-paid = 上传费用：L${ $cost }。
 import-local-live = 自动刷新
-import-log = 日志与警告
 import-preview = 预览
 import-preview-colors = 预览颜色
 import-reset-settings = 重置参数
-import-dimensions = 尺寸：{ $x } × { $y } × { $z } 米
 import-preview-background = 背景
 import-preview-physics-fill = 物理填充
 import-preview-physics-edges = 物理边线
@@ -1304,7 +1233,6 @@ import-degenerate-physics = { $count ->
     [one] 物理需要修复：{ $count } 个三角面对碰撞来说过小、过窄或已塌陷。
    *[other] 物理需要修复：{ $count } 个三角面对碰撞来说过小、过窄或已塌陷。
     }
-import-physics-convex-repair = 创建凸形碰撞外壳
 import-physics-convex-help = 凸包会近似碰撞形状，可能填满开口。视觉 LOD 保持不变。请先查看物理预览再获取报价。
 import-texture-size = 上传尺寸：{ $width } × { $height } 像素
 import-lossless = 无损压缩
@@ -1315,7 +1243,6 @@ import-animation-info = { $duration } 秒 · { $joints } { $joints ->
     [one] 个关节
     *[other] 个关节
     }
-import-animation-frames = { $frames } 帧 · { $rate } fps
 import-priority = 优先级
 import-loop = 循环
 import-loop-in = 循环起点
@@ -1336,7 +1263,6 @@ import-alpha-blend = 混合
 import-alpha-mask = 遮罩
 import-alpha-cutoff = 透明度阈值
 import-double-sided = 双面
-import-no-local-image = 无本地图像
 import-preview-image = 图像
 import-preview-hair = 头发
 import-preview-female-head = 女性头部
@@ -2526,16 +2452,14 @@ splash-update-installing = 正在安装更新…
 splash-update-cache = 正在清理缓存…
 splash-update-launching = 正在启动新版本…
 app-aurora-viewer-unable-to-initialize-metal = { "Aurora Viewer：无法初始化 Metal：" }{ $e }
-app-graphics-start-memory-full =
+app-graphics-start-memory-full-advice =
     显卡没有可供 Aurora Viewer 使用的显存了。另一个程序正在占用显存。
 
     可以尝试：
     • 关闭正在使用显卡的程序（例如其他查看器、游戏、视频编辑器或 3D 编辑器），再启动 Aurora Viewer。
     • 如果笔记本电脑有两块显卡，请检查 Aurora Viewer 正在使用哪一块。
-
-    本次启动的日志：{ $log }
 app-graphics-start-failed-title = Aurora Viewer 无法启动
-app-graphics-start-failed =
+app-graphics-start-failed-advice =
     Aurora Viewer 无法初始化用于绘制窗口的显卡。
 
     可以尝试以下方法：
@@ -2545,8 +2469,7 @@ app-graphics-start-failed =
     • 重启电脑。
 
     详细信息：{ $e }
-
-    本次启动的日志：{ $log }
+app-graphics-start-log = 本次启动的日志：{ $log }
 app-gpu-stall-title = Aurora Viewer：显卡无响应
 app-gpu-stall =
     显卡已持续 { $seconds } 秒未能完成一帧画面。Aurora 仍在工作（世界、声音、聊天照常），但在显卡重新响应前无法绘制任何内容。
@@ -6329,7 +6252,6 @@ ui-options-private-edit-beam = 隐藏编辑光束
 ui-options-private-edit-beam-help = 编辑或抓取物体时彻底隐藏编辑光束，自己和其他人都看不到，也不会发送。不影响选择目标提示以及给予或放下物品时的光束。
 ui-options-private-look-at-help = 他人看到您直视前方，而非看您所看之处
 ui-options-private-local-look-at = 完全不发送注视目标，连我自己也不例外
-ui-options-private-local-look-at-help = 在您自己的视图中，化身的头和眼睛也直视前方，而不朝向您注视的对象。配合上方设置，将完全不发送任何注视目标
 ui-options-limit-look-at-distance = 限制距头部距离
 ui-options-head-follows-mouse = 头部跟随鼠标
 ui-options-head-vertical-range = 垂直范围
@@ -7574,7 +7496,6 @@ login-camera-limits-title = 相机限制已恢复
 login-camera-limits = 与传统查看器一样，相机再次限制在绘制距离内，并会在墙壁与物件前停下。若要再次关闭：偏好设置 › 相机 › 行为，“相机无限制”与“禁用相机碰撞”。
 login-camera-limits-ok = 确定
 login-camera-limits-preferences = 相机偏好设置
-ui-perf-downloaded = 已下载
 common-teleport-2 = 瞬间传送
 common-teleport-accepted = 已接受瞬间传送…
 world-mod-teleporting = 正在瞬间传送…
@@ -7667,7 +7588,6 @@ common-empty-trash = 清空垃圾桶
 ui-options-clear-cache = 清除缓存
 ui-options-cache-folder = 位置
 ui-options-cache-folder-help = 缓存所在的文件夹。新文件夹在下次启动时生效；旧文件夹中的缓存随后被删除，并按需重新下载。
-ui-options-cache-folder-next-start = 下次启动时：{ $path }（当前缓存将被删除）
 ui-options-change-folder = 更改文件夹
 ui-options-default-folder = 默认文件夹
 ui-profile-real-life = 现实生活
@@ -8858,7 +8778,6 @@ ui-bars-conversations-open = 打开对话
 ui-bars-conversations-no-nearby-flash = 附近聊天不闪烁
 ui-bars-unread = { $value0 }{ "（" }{ $unread }{ " 条未读）" }
 ui-options-mb-of-video-memory-detected = 检测到 { $value0 } MB 显存
-ui-perf-active-queued = { $value0 } 进行中 · { $value1 } 等待
 ui-environment-skies-waters-day-cycles = { $value0 }{ " 天空 · " }{ $value1 }{ " 水体 · " }{ $value2 }{ " 昼夜循环" }
 ui-land-access-entries-imported = { $value0 }{ " 条项目已导入。" }
 build-mod-object-s-sent-to-trash = { $value0 }{ " 个物件已送入垃圾桶" }
@@ -10357,8 +10276,6 @@ workspace-outfit-items =
 ui-inventory-received-purchases = 已收项目
 ui-inventory-no-received-purchases = 尚无已收项目。
 import-local-settings = 网格模型加载设置
-import-local-clear = 从选择中移除
-import-local-rez = 为此预览生成一个基本体
 ui-context-sit-stand = 坐下 / 起立
 ui-context-save-backup = 备份
 ui-context-save-collada = Collada
@@ -12435,8 +12352,6 @@ demo-buy-land-plan-annual = 高级会员，US$ 99.00/年，按年计费
 demo-buy-land-land-use-up = 将您的每月土地使用费提高至 US$ 15.00/月。
 demo-buy-land-land-use-same = 您的土地使用费不变。
 demo-buy-land-bought = 模拟的土地购买：地块归您所有（演示）。
-import-permissions-tab = 权限
-import-permissions-help = 这些设置适用于上传的纹理、声音、动画、材质和网格模型。
 import-permissions-sharing = 分享
 import-preview-enlarge = 放大预览
 import-preview-enlarged = 放大预览 — { $name }
@@ -12445,9 +12360,6 @@ import-permissions-basic-help = 设置各类型的权限。将自动保存。
 import-permissions-type = 导入类型
 import-permissions-fair-use = 禁用复制权限时，必须保留转让权限。
 import-alpha-cutoff-short = 截断值
-import-triangles-unit = 三角面
-import-lod-count-short = { $count } 个三角面
-import-lod-retained = 保留 { $percent } %
 import-mesh-account-denied = 此账号无权上传网格模型。
 import-fix-errors-before-upload = 上传前请先修复文件错误。
 import-price-pending = 此资源类型暂无上传价格。
@@ -13237,11 +13149,6 @@ texture-library-open-hint = 双击打开。拖入物件内容物，或按住 Ctr
 import-preview-settings = 预览选项
 import-section-avatar = 化身
 import-section-journal = 日志
-import-collision-step-source = 细节层次
-import-collision-step-hulls = 创建凸包
-import-collision-use-triangles = 使用三角形网格
-import-collision-results = 结果 — 三角面：{ $triangles } · 顶点：{ $vertices } · 凸包：{ $hulls }
-import-collision-results-pending = 结果 — 三角面：N/A · 顶点：N/A · 凸包：N/A
 import-avatar-joints = 关节：
 import-avatar-model = 模型
 import-avatar-positions = 关节“{ $joint }”的位置覆盖：
@@ -13262,7 +13169,6 @@ import-log-loaded = { $models ->
 import-log-calculating = 正在计算模型数据。
 import-log-lod-ready = LOD{ $level }：已准备 { $triangles } 个三角面。
 import-log-model-detail = 模型 { $model }，LOD{ $level }：{ $vertices } 个顶点，{ $faces } 个面。
-import-collision-analyze = 分析
 import-collision-analyzing = 分析中…
 import-fill-mode = 填充模式
 poser-title = 姿势器
@@ -14089,10 +13995,7 @@ blender-live-title = 实时模型预览
 blender-live-invalid-source = 实时物件标识符无效或重复。
 blender-live-connection = 连接
 blender-live-objects = 物件
-blender-live-plugins = 插件
-blender-shape-send = 以我的身形添加骨架
 import-preview-bend = 测试弯曲（°）
-blender-shape-apply = 将我的身形应用到所选骨架
 blender-shape-missing = 必须先加载所穿戴的身形及其库存权限。
 blender-shape-no-modify = 此身形在 Second Life 中无法修改。无法传输。
 blender-shape-sending = 正在传输身形…
@@ -14100,9 +14003,7 @@ blender-shape-changed = 所穿戴的身形或其修改权限已改变。传输�
 blender-shape-failed = 身形传输失败：{ $error }
 blender-shape-invalid = 此身形不含有效可用的化身定义。
 blender-shape-too-large = 此身形超出 8 MiB 传输上限。
-blender-live-bundled-version = Aurora LiveMesh { $version }
 blender-live-detect = 搜索 Blender
-blender-live-choose-blender = 安装到 Blender…
 blender-live-choose-executable = 选择要安装插件的 Blender 可执行文件
 blender-live-choosing = 正在选择 Blender 可执行文件…
 blender-live-checking = 正在检查所选的 Blender…
@@ -14127,7 +14028,6 @@ blender-live-invalid-executable = 请选择 Blender 可执行文件（Windows �
 blender-live-installer-timeout = Blender 未能及时完成。请重试。安装时之前的文件会被备份。
 blender-live-installer-no-report = Blender 无法完成此操作。请确认该可执行文件能正常启动后重试。
 blender-live-empty = 此预览中没有物件。
-blender-live-visible = 在我的化身上显示此物件
 blender-live-upload = 导入
 blender-live-restore = 恢复已移除的物件
 blender-live-upload-frozen = 实时模型快照。后续实时编辑不会改变此草稿。再次导入可生成新快照。
@@ -14154,7 +14054,6 @@ blender-live-invalid-color = 表面为空或材质颜色无效。
 blender-live-invalid-weights = 顶点未加权、法线无效或关节索引无效。
 blender-live-invalid-revision = 同一次连接内修订号必须递增。
 blender-live-port = 端口
-blender-live-addon-outdated = Blender 插件已过时，无法连接。请在“插件”标签页更新，然后重启 Blender。
 blender-live-stopped = 预览已禁用
 blender-live-start = 启用预览
 blender-live-stop = 停止并移除
@@ -14167,7 +14066,6 @@ blender-live-counts =
         [one] { $triangles } 个三角面
        *[other] { $triangles } 个三角面
     }
-blender-live-revision = 修订 { $revision }
 blender-live-error = 预览：{ $error }
 blender-live-no-avatar = 您的化身尚不可用。请等其出现后重新发送。
 blender-live-instructions = 在 Blender 中安装 Aurora LiveMesh，选择网格模型，然后打开侧边栏 › Aurora › Connect to Aurora。
@@ -14231,17 +14129,6 @@ blender-live-invalid-link = 实时物件的父子关系无效。
 blender-object-root = { $name }（根）
 blender-object-child = { $name } — 联结到 { $root }
 blender-object-child-frame = 相对根部的位置与旋转：{ $root }
-blender-live-linkset-counts =
-    { $objects ->
-        [one] { $objects } 个物件
-       *[other] { $objects } 个物件
-    } · { $prims ->
-        [one] { $prims } 个基本体
-       *[other] { $prims } 个基本体
-    } · { $triangles ->
-        [one] { $triangles } 个三角面
-       *[other] { $triangles } 个三角面
-    }
 blender-object-linkset = { $name } — 根部 #1 · { $prims } 个基本体
 blender-object-linked-prim = #{ $number } · { $name }
 inventory-bulk-permissions = 批量权限
@@ -14769,21 +14656,11 @@ local-appearance-library = 打开本地预览
 local-appearance-remove = 移除所有本地纹理/材质…
 local-appearance-confirm-title = 移除本地纹理与材质？
 local-appearance-confirm-body = 为此账号与此服务器中被记住的物件（共 { $count } 个）恢复服务器端外观，包括当前不在场的物件。重新连接后将不再恢复这些已应用的效果。您的本地文件、预览库与网格预览会保留。
-import-folders = 文件夹
 import-choose-folder = 添加文件夹…
-import-folders-enable = 整理上传文件夹
 import-folders-arrange = 结构
 import-folders-mirror = 镜像源文件夹
 import-folders-type = 按类型分组
 import-folders-flat = 单一目标
-import-folders-preview = 库存预览
-import-folders-path = 文件夹路径
-import-folders-path-help = 以 / 分隔的相对文件夹。留空则使用目标本身。
-import-folders-edit-help = 在“文件夹”标签页中编辑此目标。
-import-folders-summary = { $folders } 个文件夹 · { $files } 个所选文件
-import-folders-create = 创建文件夹
-import-folders-ready = 目标已就绪。请在下方检查文件并确认上传。
-import-folders-prepare-first = 计算费用或上传前，请先创建计划中的文件夹。
 import-folders-invalid-path = 请使用非空、最多 63 字节的文件夹名，以 / 分隔。不允许控制字符、|、. 与 ..。
 import-folders-failed = 创建文件夹失败。已确认的文件夹会保留；请检查目标后再试。未开始上传。
 import-folders-empty = 此文件夹中没有受支持的批量上传文件。
@@ -14796,22 +14673,14 @@ import-folders-materials = 材质
 import-folders-meshes = 网格模型
 import-folders-other = 其他
 import-window-title = 导入
-import-queue = 导入队列
 import-queue-empty = 队列中没有可见文件。
 import-queue-clear = 清空队列
-import-queue-resize = 拖动以调整文件列表的宽度。双击可恢复其宽度。
-import-tab-batch = 文件
-import-tab-folder = 文件夹预览
-import-tab-permissions = 权限
-import-use-default-folders = 使用默认文件夹
 import-folders-auto-create = 确认上传后将创建缺失的目标文件夹。
 import-include-source-folder = 包含源文件夹
 import-create-folder = 创建文件夹
 import-create-folder-help = 把直接添加的文件放入所选目标下的新文件夹。该文件夹在确认导入后创建。
 import-folder-name = 文件夹名称
 import-source-folder-name-help = 为 { $source } 创建的库存文件夹名称。您电脑上的文件夹不会改变。
-import-local-stage-upload = 加入上传（{ $count }）
-import-local-stage-upload-help = 保留本地预览，并准备上传勾选的文件（包括隐藏文件）。上传费用另行确认。
 vr-view = VR 视图
 vr-unavailable = VR 不可用。请检查 OpenXR 运行时与头显是否已连接。
 vr-restart-title = 头显已连接
@@ -15085,7 +14954,6 @@ debug-settings-warning-ignore = 不再显示此警告
 debug-settings-type-color = 颜色
 ui-options-trees = 树木
 ui-options-trees-hint = 距离较远时林登树木的细节度（默认为 0.5）。设置为 0 时，将不绘制树木和草地。
-ui-options-about-build = 使用“创建”工具制作的基本体的初始设置。
 ui-options-build-new-objects = 新物件
 ui-options-build-new-objects-note = 使用“创建”工具制作的基本体生成时会应用这些设置。
 ui-options-build-size-hint = 宽度、深度与高度（单位：米，范围 0.01 至 10）

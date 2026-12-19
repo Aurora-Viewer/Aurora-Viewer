@@ -201,8 +201,10 @@ fn folder_target(
     menu::context_menu(response, p, |ui| context::show(ui, p, inv, id, st, prefs, facts, actions));
 }
 
-/// Show the explorer in `folder`.
+/// Show the explorer in `folder`: the user's own move, which a copied
+/// folder still waiting does not undo (`InventoryUi::view_changed`).
 fn browse(st: &mut InventoryUi, prefs: &InventoryPreferences, folder: Uuid) {
+    st.view_changed();
     set_tab(st, prefs, 0);
     st.search.clear();
     st.browse = folder;
@@ -561,7 +563,7 @@ pub(super) fn show(
     // Keep show_rows' virtual pitch identical to the rows laid out below.
     let spacing = ui.spacing().item_spacing.y;
     ui.spacing_mut().item_spacing.y = 0.0;
-    let mut area = egui::ScrollArea::vertical()
+    let mut area = crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("aurora_inventory_side_folders")
         .max_height(height)
         .auto_shrink([false, false]);
