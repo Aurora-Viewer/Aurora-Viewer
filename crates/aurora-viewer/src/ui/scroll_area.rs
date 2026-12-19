@@ -977,8 +977,11 @@ pub fn stop_autoscroll(ctx: &egui::Context) {
 fn autoscroll_velocity(ui: &Ui, id: Id, bar: &Bar) -> Option<Vec2> {
     let ctx = ui.ctx();
     let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
+    // (as in `stop_autoscroll`: a second read while another thread waits to
+    // write never returns)
+    let key = autoscroll_key(ctx.viewport_id());
     let run = ctx
-        .data(|d| d.get_temp::<Autoscroll>(autoscroll_key(ctx.viewport_id())))
+        .data(|d| d.get_temp::<Autoscroll>(key))
         .filter(|a| !a.ended_by_input)
         .and_then(|a| a.run)
         .filter(|r| r.area == id && r.seen + 1 >= pass)?;
