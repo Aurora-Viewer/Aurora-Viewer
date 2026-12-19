@@ -125,7 +125,10 @@ pub(super) fn paint(
     let pixel = 1.0 / ppp;
     let shadow = (shadow > 0.0).then(|| (egui::vec2(pixel, pixel), Color32::from_black_alpha((a as f32 * shadow) as u8)));
     if let Some(emoji) = emoji {
-        emoji.paint_galley_shadowed(painter, origin, galley, size, color, 1.0, shadow);
+        // the pictures fade with the text: llSetText's alpha and the
+        // distance fade both live in the colour's alpha
+        let alpha = color.a() as f32 / 255.0;
+        emoji.paint_galley_shadowed(painter, origin, galley, size, color, alpha, shadow);
         return;
     }
     if let Some((offset, shade)) = shadow {
