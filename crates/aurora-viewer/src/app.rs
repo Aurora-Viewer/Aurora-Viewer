@@ -4395,8 +4395,10 @@ impl App {
         self.options_ui.chat_log_share_offer = None;
         self.follow_ui = Default::default();
         self.portal_ui = Default::default();
+        // A preview can already own large buffered downloads.
+        self.scene.jobs.discard(std::mem::take(&mut self.object_export_job));
         self.object_export = Default::default();
-        self.object_export_job = Default::default();
+        self.cancel_unused_originals();
         self.particle_editor = Default::default();
         self.particle_inject = Default::default();
         self.portal_drop = None;

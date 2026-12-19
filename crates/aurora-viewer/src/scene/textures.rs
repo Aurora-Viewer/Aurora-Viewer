@@ -50,12 +50,74 @@ use aurora_net::{FetchRequest, FetchResult, Fetcher, Lane};
 use aurora_render::{MipLevel, Renderer, StagedTexture, StagingPool, TexelFormat, build_mips};
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 pub const FETCH_KIND_TEXTURE: u64 = 1 << 60;
+
+pub(crate) use aurora_net::fetch::FETCH_KIND_EXPORT;
+pub(crate) const EXPORT_TRANSFERS: usize = 3;
+
+/// Object Export shares the paced asset queue but must never append an
+/// original to a resident prefix or change the displayed texture on failure.
+#[derive(Default)]
+pub(crate) struct ExportOriginals {
+    /// An abandoned transfer keeps its slot but loses its recipient.
+    pending: HashMap<u64, Option<crossbeam_channel::Sender<Vec<u8>>>>,
+}
+
+impl ExportOriginals {
+    pub(crate) fn request(&mut self, base: &str, id: Uuid) -> Option<(FetchRequest, crossbeam_channel::Receiver<Vec<u8>>)> {
+        if self.pending.len() >= EXPORT_TRANSFERS {
+            return None;
+        }
+        // A late reply can outlive the scene that issued the request.
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let key = FETCH_KIND_EXPORT | NEXT.fetch_add(1, AtomicOrdering::Relaxed);
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        self.pending.insert(key, Some(tx));
+        let request = FetchRequest {
+            key,
+            url: asset_url(base, "texture_id", &id),
+            // An open-ended range can return a prefix with an unknown total.
+            range: None,
+            priority: fetch_priority::texture(0.0, true),
+            lane: Lane::Bulk,
+            accept: "image/x-j2c",
+        };
+        Some((request, rx))
+    }
+
+    /// Queued requests get a cancellation reply. An attempt already on the
+    /// wire finishes without further retries. Count both until
+    /// on_fetch receives the final result, even after the window closes.
+    pub(crate) fn cancel_unused(&mut self, needed: impl Fn(u64) -> bool, mut cancel: impl FnMut(u64)) {
+        for (&key, recipient) in &mut self.pending {
+            if recipient.is_some() && !needed(key) {
+                *recipient = None;
+                cancel(key);
+            }
+        }
+    }
+
+    /// Return rejected or abandoned data for disposal off the frame thread.
+    pub(super) fn on_fetch(&mut self, r: FetchResult) -> Option<Vec<u8>> {
+        let recipient = self.pending.remove(&r.key).flatten();
+        let data = r.data.ok()?;
+        if let Some(tx) = recipient
+            && r.complete
+            && r.offset == 0
+            && r.status == 200
+            && !r.cancelled
+            && !data.is_empty()
+        {
+            return tx.try_send(data).err().map(|error| error.into_inner());
+        }
+        Some(data)
+    }
+}
 
 /// ViewerAsset URL as built by LL: `cap + "/?<kind>=<uuid>"`.
 pub fn asset_url(base: &str, kind: &str, id: &Uuid) -> String {
@@ -2208,6 +2270,13 @@ impl TextureStreamer {
             .0
             .filter(|e| !e.data.is_empty() || (e.decoded.is_some() && (e.failures < 2 || e.info.is_some())))
             .map(|e| e.epoch)
+    }
+
+    /// Only Object Export needs the original even when the GPU already
+    /// has discard zero from BC7. A partial download can supply a comment
+    /// for the window, but never the file or a sculpt's geometry.
+    pub(crate) fn export_complete(&self, id: &Uuid) -> bool {
+        self.preview_entry(id).0.is_some_and(|e| e.complete && !e.data.is_empty())
     }
 
     /// [`Self::preview_source`] without its files, for a background job to
@@ -8778,6 +8847,138 @@ mod tests {
         // either budget spent stops the frame's uploads
         assert!(!b.allows(1, 1000, Duration::ZERO));
         assert!(!b.allows(1, 10, Duration::from_millis(1)));
+    }
+
+    #[test]
+    fn abandoned_preview_requests_keep_their_slots_until_the_fetcher_replies() {
+        let mut originals = ExportOriginals::default();
+        let base = "https://example.invalid/";
+        let id = Uuid::new_v4();
+        let (stale, abandoned) = originals.request(base, id).unwrap();
+        let (live, rx) = originals.request(base, id).unwrap();
+        let (queued, _) = originals.request(base, id).unwrap();
+        let mut cancelled = HashSet::new();
+        originals.cancel_unused(
+            |key| key == live.key,
+            |key| {
+                cancelled.insert(key);
+            },
+        );
+        assert_eq!(cancelled, HashSet::from([stale.key, queued.key]));
+        originals.cancel_unused(|key| key == live.key, |_| panic!("already cancelled"));
+        assert_eq!(abandoned.try_recv(), Err(crossbeam_channel::TryRecvError::Disconnected));
+        assert!(originals.request(base, id).is_none());
+        originals.on_fetch(FetchResult {
+            key: queued.key,
+            status: 0,
+            offset: 0,
+            complete: false,
+            data: Err("cancelled".into()),
+            cancelled: true,
+        });
+        let (save, result) = originals.request(base, id).unwrap();
+        assert_ne!(save.key, stale.key);
+        assert!(originals.request(base, id).is_none());
+        let rejected = originals.on_fetch(FetchResult {
+            key: stale.key,
+            status: 200,
+            offset: 0,
+            complete: true,
+            data: Ok(vec![1]),
+            cancelled: false,
+        });
+        assert_eq!(rejected, Some(vec![1]));
+        assert!(rx.is_empty() && result.is_empty());
+        assert!(originals.request(base, id).is_some());
+        assert!(originals.request(base, id).is_none());
+    }
+
+    #[test]
+    fn terminal_worker_failures_return_all_original_slots_even_after_cancellation() {
+        let mut originals = ExportOriginals::default();
+        let base = "https://example.invalid/";
+        let id = Uuid::new_v4();
+        for cancel in [false, true] {
+            let requests: Vec<_> = (0..EXPORT_TRANSFERS).map(|_| originals.request(base, id).unwrap()).collect();
+            if cancel {
+                originals.cancel_unused(|_| false, |_| {});
+            }
+            assert!(originals.request(base, id).is_none());
+            for (request, reply) in requests {
+                originals.on_fetch(FetchResult {
+                    key: request.key,
+                    status: 0,
+                    complete: false,
+                    offset: 0,
+                    data: Err("worker stopped".into()),
+                    cancelled: false,
+                });
+                assert_eq!(reply.try_recv(), Err(crossbeam_channel::TryRecvError::Disconnected));
+            }
+            assert!(originals.pending.is_empty());
+        }
+        assert!(originals.request(base, id).is_some());
+    }
+
+    #[test]
+    fn logout_drops_every_export_recipient_and_late_data_cannot_reach_the_next_login() {
+        let mut originals = ExportOriginals::default();
+        let base = "https://example.invalid/";
+        let id = Uuid::new_v4();
+        let (old, dropped) = originals.request(base, id).unwrap();
+        let mut cancelled = Vec::new();
+        originals.cancel_unused(|_| false, |key| cancelled.push(key));
+        assert_eq!(cancelled, [old.key]);
+        assert_eq!(dropped.try_recv(), Err(crossbeam_channel::TryRecvError::Disconnected));
+        let (new, reply) = originals.request(base, id).unwrap();
+        let answer = |key, value| FetchResult {
+            key,
+            status: 200,
+            offset: 0,
+            complete: true,
+            data: Ok(vec![value]),
+            cancelled: false,
+        };
+        assert_eq!(originals.on_fetch(answer(old.key, 1)), Some(vec![1]));
+        assert!(reply.is_empty());
+        assert_eq!(originals.on_fetch(answer(new.key, 2)), None);
+        assert_eq!(reply.try_recv().unwrap(), vec![2]);
+        assert!(originals.pending.is_empty());
+    }
+
+    #[test]
+    fn export_originals_are_bounded_complete_and_routed_to_their_own_request() {
+        let id = Uuid::new_v4();
+        let base = "https://example.invalid/";
+        for (status, offset, complete) in [(206, 0, true), (200, 12, true), (200, 0, false), (416, 0, true)] {
+            let mut originals = ExportOriginals::default();
+            let (request, rx) = originals.request(base, id).unwrap();
+            assert_eq!(request.range, None);
+            assert_eq!(request.accept, "image/x-j2c");
+            let answer = FetchResult {
+                key: request.key,
+                status,
+                offset,
+                complete,
+                data: Ok(vec![1]),
+                cancelled: false,
+            };
+            let (_, other) = originals.request(base, id).unwrap();
+            let (fresh, ready) = originals.request(base, id).unwrap();
+            assert!(originals.request(base, id).is_none());
+            assert_eq!(originals.on_fetch(answer), Some(vec![1]));
+            assert!(rx.try_recv().is_err());
+            originals.on_fetch(FetchResult {
+                key: fresh.key,
+                status: 200,
+                offset: 0,
+                complete: true,
+                data: Ok(vec![2]),
+                cancelled: false,
+            });
+            assert_eq!(ready.try_recv().unwrap(), vec![2]);
+            assert!(other.is_empty());
+        }
     }
 
     #[test]

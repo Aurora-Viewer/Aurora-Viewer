@@ -1462,6 +1462,7 @@ pub struct Scene {
     /// Landmark asset fetches done, for `World::landmarks` (the app passes
     /// them on).
     pub landmark_results: Vec<aurora_net::FetchResult>,
+    pub(crate) export_originals: textures::ExportOriginals,
     palette_slots: FastMap<Uuid, u32>,
     palette_free: Vec<u32>,
     /// Once after a skeleton leaves, clear its weather marks if the
@@ -2510,6 +2511,7 @@ impl Scene {
             sound_reverb: Default::default(),
             settings: settings::SettingsStreamer::new(cache_dir_anim.clone()),
             landmark_results: Vec::new(),
+            export_originals: textures::ExportOriginals::default(),
             anims,
             object_signals: Default::default(),
             palette_slots: Default::default(),
@@ -2934,6 +2936,10 @@ impl Scene {
                 self.settings.on_fetch(r, &self.jobs);
             } else if kind == crate::world::landmarks::FETCH_KIND_LANDMARK {
                 self.landmark_results.push(r);
+            } else if kind == textures::FETCH_KIND_EXPORT
+                && let Some(unused) = self.export_originals.on_fetch(r)
+            {
+                self.jobs.discard(unused);
             }
         }
         let mut t = self.parts.lap(Part::Fetched, t);

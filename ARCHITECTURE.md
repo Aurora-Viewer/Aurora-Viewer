@@ -5067,6 +5067,28 @@ simulates and prepares frame N+1 while the render thread draws frame N.
 
 What passes from one thread to the other:
 
+- **Object export** (`app/object_export.rs`). A missing preview can first
+  request the texture through normal streaming. A worker checks the disk
+  original if only GPU blocks are resident. When an uploader check needs
+  a whole original that is still missing, `ExportOriginals` requests it
+  through the bulk queue. Up to three transfers can be outstanding, including
+  cancellations awaiting a result. A cancelled transfer finishes its current
+  attempt without retrying. Direct downloads never update the displayed texture.
+  The menu records each prim's UUID and local key. Save checks the uploader
+  again after the dialog and captures volume parameters with the face entries.
+  Verification waits up to 30 seconds for originals and eligible mesh headers.
+  Already delivered originals and running checks get up to 15 more seconds.
+  Up to three verification workers read originals of at most 32 MiB each.
+  The verified originals and decoded sculpt pixels share 128 MiB of retained
+  buffers per export (`build/export/storage.rs`). Workers spill any excess
+  to one private temporary file, with a separate key per record and a 2 GiB
+  file limit. A failed append rolls back or disables further appends. The last
+  handle releases the file. Workers use the snapshots even if the cache changes.
+  A failed shape is skipped individually. The model writer waits off the frame
+  thread for texture results and references only files saved by this export.
+  Only textures used by final materials are written. Images and OBJ material
+  files get fresh names on collision and never replace earlier files.
+  The completion notice counts omitted prims and textures offered by the window.
 - **Write log** (`writes.rs`). `Queue::write_*` takes effect at the next
   `submit`, whichever thread calls it: a write made directly by the main
   thread for frame N+1 would leave with frame N still in progress.

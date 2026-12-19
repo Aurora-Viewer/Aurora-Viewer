@@ -1,12 +1,12 @@
-//! Bounded reads of the XML, LLSD and XML-RPC replies of grids.
+//! Bounded reads of XML, LLSD and XML-RPC replies and Object Export originals.
 //!
 //! `reqwest::Response::bytes` keeps whatever the server sends, for as long as
 //! it sends it: a grid that is hostile (or a plain-http one with someone in
 //! the middle) can answer a capability, the event queue or the login with an
 //! endless body and the viewer would grow until the system gave up. Every
 //! reply that is parsed as XML goes through [`read`] instead, which stops at
-//! a limit chosen for what the reply is. The binary asset paths (textures,
-//! meshes, sounds) have their own budgets and do not use it.
+//! a limit chosen for what the reply is. Of the binary asset paths only
+//! direct downloads for Object Export use this reader.
 //!
 //! The limits below are generous: a real reply stays far under them, and a
 //! reply over one is refused with a clear error. The decoded size is counted,
