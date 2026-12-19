@@ -66,26 +66,31 @@ fn wheel_targets(ui: &egui::Ui, r: &egui::Response) -> (bool, bool) {
         ui.data_mut(|d| d.remove::<bool>(typed_id));
         return (false, false);
     }
-    let typed = ui.data(|d| d.get_temp::<bool>(typed_id)).unwrap_or(false)
-        || ui.input(|i| {
-            i.events.iter().any(|e| {
-                matches!(
-                    e,
-                    egui::Event::Text(_)
-                        | egui::Event::Paste(_)
-                        | egui::Event::Cut
-                        | egui::Event::Key {
-                            key: egui::Key::Backspace | egui::Key::Delete,
-                            pressed: true,
-                            ..
-                        }
-                )
-            })
-        });
+    let typed = ui.data(|d| d.get_temp::<bool>(typed_id)).unwrap_or(false) || edits_text(ui);
     if typed {
         ui.data_mut(|d| d.insert_temp(typed_id, true));
     }
     (true, typed)
+}
+
+/// Whether this pass brings a key that edits a field's text: typed text, a
+/// paste, a cut, Backspace or Delete.
+fn edits_text(ui: &egui::Ui) -> bool {
+    ui.input(|i| {
+        i.events.iter().any(|e| {
+            matches!(
+                e,
+                egui::Event::Text(_)
+                    | egui::Event::Paste(_)
+                    | egui::Event::Cut
+                    | egui::Event::Key {
+                        key: egui::Key::Backspace | egui::Key::Delete,
+                        pressed: true,
+                        ..
+                    }
+            )
+        })
+    })
 }
 
 /// How a build field's keyboard entry stands this pass.
@@ -156,6 +161,13 @@ struct SpinnerDrag {
     widget: egui::Id,
     value: f32,
     changed: bool,
+}
+
+/// The value a number field being typed in shows underneath its text.
+#[derive(Clone, Copy)]
+struct SpinnerTyping {
+    widget: egui::Id,
+    value: f32,
 }
 
 /// Reads a Build number field like LLLineEditor::evaluateFloat
@@ -313,6 +325,20 @@ fn spinner(
             draft
         })
         .filter(|draft| ui.is_enabled() && (ui.ctx().is_being_dragged(draft.widget) || ui.ctx().drag_stopped_id() == Some(draft.widget)));
+    // LLSpinCtrl::setValue (indra/llui/llspinctrl.cpp) leaves the text of a
+    // field being typed in alone when its value changes underneath
+    // (`if (!mEditor->hasFocus()) updateEditor()`). DragValue drops a typed
+    // text as soon as the value it was typed over changes, and the keys
+    // typed next land in the new value's text: an object update arriving
+    // mid-entry (the simulator's report of the field just committed) mixed
+    // digits into the number being typed (#6641). Keep the value the entry
+    // started over until it ends.
+    let typing_id = ui.next_auto_id().with("build_spinner_typing");
+    let held = ui.data(|data| data.get_temp::<SpinnerTyping>(typing_id));
+    let typing = held.filter(|typing| ui.is_enabled() && ui.ctx().memory(|m| m.has_focus(typing.widget)));
+    if let Some(typing) = typing {
+        *v = typing.value;
+    }
     if let Some(draft) = draft {
         *v = draft.value;
     }
@@ -353,6 +379,19 @@ fn spinner(
     });
     let row_rect = row.response.rect;
     let (r, step) = row.inner;
+    // the value underneath the entry, once DragValue and the steps below
+    // have written theirs (written at the end of this function)
+    // Only once something is typed: a field merely focused (clicked or
+    // tabbed through) shows the newer value, as LLSpinCtrl::onEditorLostFocus
+    // reverts a clean editor to it, so leaving it sends nothing old.
+    let keep_typing = |ui: &egui::Ui, value: f32| {
+        // read before `data_mut`: `has_focus` takes the memory lock it holds
+        if r.has_focus() && (typing.is_some() || edits_text(ui)) {
+            ui.data_mut(|data| data.insert_temp(typing_id, SpinnerTyping { widget: r.id, value }));
+        } else if held.is_some() {
+            ui.data_mut(|data| data.remove::<SpinnerTyping>(typing_id));
+        }
+    };
     // A typed draft and a drag keep the number they already own. The wheel
     // over the row is still eaten, so the panel does not jump underneath.
     // Deliberate difference: LLSpinCtrl::handleScrollWheel calls onUpBtn /
@@ -366,14 +405,19 @@ fn spinner(
     let wheel = crate::ui::widgets::spin_wheel(ui, row_rect, r.id, take, !protect);
     // A spin click or a drag is not a typed entry; otherwise an abandoned
     // or already ended entry writes nothing, even if DragValue parsed its
-    // text again.
+    // text again. Nor does a field left with nothing typed in it: DragValue
+    // parses its shown text, rounded to the field's decimals, and would send
+    // that over the object's exact value, where LLSpinCtrl::onEditorLostFocus
+    // (indra/llui/llspinctrl.cpp) commits only a dirty editor.
+    let clean = typing.is_none() && !edits_text(ui);
     if step == 0
         && wheel.scaled == 0.0
         && !r.dragged()
         && !r.drag_stopped()
-        && matches!(field_end(ui, &r), FieldEnd::Revert | FieldEnd::Repeat)
+        && (matches!(field_end(ui, &r), FieldEnd::Revert | FieldEnd::Repeat) || (clean && r.lost_focus()))
     {
         *v = before;
+        keep_typing(ui, *v);
         return Edit::default();
     }
     let stepped = step != 0 || wheel.scaled != 0.0;
@@ -424,6 +468,7 @@ fn spinner(
         e.commit = true;
         e.typed_over_mixed = true;
     }
+    keep_typing(ui, *v);
     e
 }
 

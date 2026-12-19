@@ -312,6 +312,10 @@ pub struct FloaterState {
     pub shape_clipboard: Option<ShapeClip>,
     /// Position, size, rotation (degrees) copied with "C".
     pub vec_clipboard: [Option<Vec3>; 3],
+    /// The rotation angles (degrees) last typed, dragged or pasted, and the
+    /// object they were given to: shown while it keeps that rotation
+    /// (`geom::euler_degrees_kept`, #6659).
+    pub kept_rotation: Option<(uuid::Uuid, [f32; 3])>,
     pub features_clipboard: Option<FeaturesClip>,
     /// Text being typed (field id -> text) until Enter / focus lost.
     pub edits: HashMap<&'static str, String>,

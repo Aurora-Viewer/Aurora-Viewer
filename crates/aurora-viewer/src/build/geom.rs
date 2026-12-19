@@ -356,6 +356,45 @@ pub fn euler_degrees_shown(q: Quat) -> [f32; 3] {
         .map(|a| (ll_round(a.to_degrees(), 0.05) + 360.0).rem_euclid(360.0))
 }
 
+/// The angles the rotation fields show, keeping the ones last typed while
+/// the object still has the rotation they make.
+///
+/// LLPanelObject::sendRotation (Second Life viewer, Firestorm and Alchemy,
+/// indra/newview/llpanelobject.cpp) keeps the typed angles in
+/// `mCurEulerDegrees`, but getState overwrites them from
+/// LLQuaternion::getEulerAngles at the next refresh. One rotation has several
+/// Euler triples, and that read picks one: at Y = 90° (gimbal lock) it always
+/// reads X = 0 and folds the typed X into Z, and Y = 180° reads back as
+/// <X + 180, 0, Z + 180>. A typed X then seems to be refused, and every later
+/// edit starts from angles the user never typed (#6659). A deliberate Aurora
+/// difference: the typed triple stays while it still makes the object's
+/// rotation, to within the quantisation of a terse update. Any other change
+/// of the rotation (the Rotate tool, a script, another resident) shows the
+/// reference viewers' angles again. The rotation sent is the same as theirs.
+pub fn euler_degrees_kept(q: Quat, kept: Option<[f32; 3]>) -> [f32; 3] {
+    match kept {
+        Some(degrees) if same_rotation(q, rotation_from_typed_degrees(Vec3::from_array(degrees))) => degrees,
+        _ => euler_degrees_shown(q),
+    }
+}
+
+/// The angles to keep after typing `degrees`: rounded to 0.05° as
+/// LLPanelObject::sendRotation rounds them, then on [0, 360) as
+/// LLPanelObject::getState shows them.
+pub fn euler_degrees_typed(degrees: Vec3) -> [f32; 3] {
+    degrees
+        .to_array()
+        .map(|a| (ll_round(a.clamp(-9999.0, 9999.0), 0.05) + 360.0).rem_euclid(360.0))
+}
+
+/// Whether two unit quaternions are the same rotation (`q` and `-q` are),
+/// within about 0.025°, half the fields' 0.05° step. A terse object update
+/// quantises each component to 16 bits (about 3e-5).
+fn same_rotation(a: Quat, b: Quat) -> bool {
+    const TOLERANCE: f32 = 2.2e-4; // |a - b| is about half the angle between them
+    (a - b).length().min((a + b).length()) < TOLERANCE
+}
+
 /// The Rotate manipulator's readout, in degrees: LLManipRotate::render puts
 /// each angle on [0, 360) first and rounds it after
 /// (`ll_round(fmodf(deg + 360, 360), 0.05)`), so it may read 360.
@@ -578,6 +617,39 @@ mod tests {
             assert!((e.y.to_degrees() - pitch).abs() < 1e-4);
             assert!(rotation_from_euler(e).dot(q).abs() > 1.0 - 1e-5, "{pitch}");
         }
+    }
+
+    /// #6659: at Y = 90°, 180° or 270° the typed X and Z stay in their
+    /// fields while the object keeps the rotation they make, also through a
+    /// negated quaternion and the 16-bit quantisation of a terse update.
+    #[test]
+    fn typed_angles_stay_while_the_rotation_is_theirs() {
+        for typed in [[30.0f32, 90.0, 10.0], [45.0, 180.0, 20.0], [15.0, 270.0, 300.0], [0.0, 90.0, 0.0]] {
+            let kept = euler_degrees_typed(Vec3::from_array(typed));
+            assert_eq!(kept, typed);
+            let q = rotation_from_typed_degrees(Vec3::from_array(typed));
+            assert_eq!(euler_degrees_kept(q, Some(kept)), typed, "{typed:?}");
+            assert_eq!(euler_degrees_kept(-q, Some(kept)), typed, "{typed:?} negated");
+            let quantised = Quat::from_array(q.to_array().map(|c| ((c + 1.0) * 32767.5).round() / 32767.5 - 1.0)).normalize();
+            assert_eq!(euler_degrees_kept(quantised, Some(kept)), typed, "{typed:?} terse");
+            // the reference viewers' read gives other angles for the same
+            // rotation, except where the typed X is already 0
+            assert_eq!(euler_degrees_shown(q) == typed, typed[0] == 0.0, "{typed:?}");
+        }
+        // typed angles are kept as the fields show them: rounded, on [0, 360)
+        assert_eq!(euler_degrees_typed(Vec3::new(-30.0, 90.02, 370.0)), [330.0, 90.0, 10.0]);
+    }
+
+    /// #6659: a rotation changed another way (the Rotate tool, a script)
+    /// reads the reference viewers' angles again, even by a tenth of a degree.
+    #[test]
+    fn another_rotation_drops_the_typed_angles() {
+        let kept = Some([30.0, 90.0, 10.0]);
+        let turned = rotation_from_typed_degrees(Vec3::new(30.0, 89.9, 10.0));
+        assert_eq!(euler_degrees_kept(turned, kept), euler_degrees_shown(turned));
+        let q = rotation_from_typed_degrees(Vec3::new(10.0, 20.0, 30.0));
+        assert_eq!(euler_degrees_kept(q, kept), [10.0, 20.0, 30.0]);
+        assert_eq!(euler_degrees_kept(q, None), [10.0, 20.0, 30.0]);
     }
 
     #[test]
