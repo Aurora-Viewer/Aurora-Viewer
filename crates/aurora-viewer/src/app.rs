@@ -28812,18 +28812,18 @@ impl ApplicationHandler for App {
         if crate::keep_awake::retired_event_is_filtered(&self.retired_window_ids, id, live)
             && !matches!(&event, WindowEvent::CloseRequested)
         {
-            if let WindowEvent::Focused(_) = &event {
-                if let Some((focused, focus_heard, wanted)) = crate::keep_awake::retired_focus_update_if_present(
+            if let WindowEvent::Focused(_) = &event
+                && let Some((focused, focus_heard, wanted)) = crate::keep_awake::retired_focus_update_if_present(
                     !self.retired_windows.is_empty(),
                     self.current_window.upgrade().is_some_and(|window| window.has_focus()),
                     self.retired_windows.iter().any(|old| old.has_focus()),
                     self.exit_windows_hidden,
                     self.outside.focused(),
-                ) {
-                    self.focused = focused;
-                    self.focus_heard = focus_heard;
-                    self.keep_awake.update(wanted, Instant::now());
-                }
+                )
+            {
+                self.focused = focused;
+                self.focus_heard = focus_heard;
+                self.keep_awake.update(wanted, Instant::now());
             }
             return;
         }
