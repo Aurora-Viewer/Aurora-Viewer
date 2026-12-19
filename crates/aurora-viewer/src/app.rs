@@ -28945,13 +28945,15 @@ impl ApplicationHandler for App {
             },
             _ => None,
         };
-        // W held for walking, then Ctrl+R: W's repeat keeps its hold and
-        // reaches neither egui nor a shortcut (KeyBindings::held_repeat)
-        let held_repeat = matches!(&event, WindowEvent::KeyboardInput { event: ke, .. }
-            if bound_key.is_some_and(|code| self.settings.keybinds.held_repeat(ke.repeat, &Input::key(code), &self.down)));
         // a movement key the chat bar hands to the avatar never reaches its
         // text (LLViewerWindow::handleKey returns before the focused field)
         let chat_pass = matches!(bound_key, Some(code) if self.chat_bar_passes_key(code));
+        // W held for walking, then Ctrl+R: W's repeat keeps its hold and
+        // reaches neither egui nor a shortcut (KeyBindings::held_repeat);
+        // a field that reads the keyboard keeps its own keys' repeats
+        let field_keys = !chat_pass && ui::web_view::keyboard_taken(&self.egui_ctx);
+        let held_repeat = matches!(&event, WindowEvent::KeyboardInput { event: ke, .. }
+            if bound_key.is_some_and(|code| self.settings.keybinds.held_repeat(ke.repeat, &Input::key(code), &self.down, field_keys)));
         // Keep a lens shortcut out of egui: Ctrl+0 otherwise also resets
         // the interface scale at the end of the frame.
         let key_mods = match &event {

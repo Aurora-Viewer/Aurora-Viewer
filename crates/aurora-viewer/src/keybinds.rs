@@ -2325,10 +2325,14 @@ impl KeyBindings {
     /// from accelerators on repeat (`mKeyHandledByUI`) and never get that repeat
     /// on Windows. A first press, or the repeat of a key the viewer does not
     /// hold (the R of a held Ctrl+R), still reaches the shortcuts. Only a key
-    /// held for a world control counts, not one held only for the HUD drag:
-    /// the viewer holds that key in a text field too, where its repeat types.
-    pub fn held_repeat(&self, repeat: bool, input: &Input, down: &HashSet<Input>) -> bool {
-        repeat && down.contains(input) && self.held_actions_of(input).iter().any(|a| *a != Action::HudDrag)
+    /// held for a world control counts, not one held only for the HUD drag.
+    /// A field that reads the keyboard (`field_keys`, in the window the key
+    /// came from) owns the key, as LLViewerWindow::handleKey gives it to the
+    /// focused field first: there the repeat types, also when the viewer
+    /// holds the key for a HUD drag (bound to Shift+W, a W typed in a field
+    /// is held too, and W walks).
+    pub fn held_repeat(&self, repeat: bool, input: &Input, down: &HashSet<Input>, field_keys: bool) -> bool {
+        repeat && !field_keys && down.contains(input) && self.held_actions_of(input).iter().any(|a| *a != Action::HudDrag)
     }
 }
 
@@ -2347,12 +2351,14 @@ mod tests {
         let (w, r, b) = (Input::key(KeyCode::KeyW), Input::key(KeyCode::KeyR), Input::key(KeyCode::KeyB));
         kb.set(Action::HudDrag, 0, Some(Binding::plain(b.clone())));
         let mut down = HashSet::from([w.clone(), b.clone()]);
-        assert!(kb.held_repeat(true, &w, &down), "W repeating while walking");
-        assert!(!kb.held_repeat(false, &w, &down), "a press is no repeat");
-        assert!(!kb.held_repeat(true, &r, &down), "the R of a held Ctrl+R is not held");
-        assert!(!kb.held_repeat(true, &b, &down), "B held for the HUD drag types in a text field");
+        assert!(kb.held_repeat(true, &w, &down, false), "W repeating while walking");
+        assert!(!kb.held_repeat(false, &w, &down, false), "a press is no repeat");
+        assert!(!kb.held_repeat(true, &r, &down, false), "the R of a held Ctrl+R is not held");
+        assert!(!kb.held_repeat(true, &b, &down, false), "B held only for the HUD drag");
+        // a HUD drag on Shift+W holds a W typed in a field: the field owns it
+        assert!(!kb.held_repeat(true, &w, &down, true), "W held in a text field types");
         down.clear();
-        assert!(!kb.held_repeat(true, &w, &down), "a key the viewer does not hold");
+        assert!(!kb.held_repeat(true, &w, &down, false), "a key the viewer does not hold");
     }
 
     #[test]
