@@ -1188,6 +1188,51 @@ mod tests {
         );
     }
 
+    #[test]
+    fn minimap_click_reaches_wrapped_rows_of_a_long_line() {
+        let ctx = egui::Context::default();
+        let mut editors = Editors::default();
+        let target = target(33);
+        let source = format!("llSay(0, \"{}\");\n", "word ".repeat(150));
+        let request = editors.open(target, "Wrapped".into(), true, true, 0).unwrap();
+        editors.loaded(request, target, Ok(source));
+        let mut settings = settings::ScriptSettings::default();
+        assert!(settings.word_wrap, "the long line wraps");
+        for _ in 0..3 {
+            frame_settings(&ctx, &mut editors, &mut settings, vec![]);
+        }
+        let rect = editors.documents[0].tools.overview_rect.expect("minimap");
+        // A few points into the map: inside the wrapped line's band,
+        // past its first row (each row is at most 3 points tall here).
+        let end = egui::pos2(rect.center().x, rect.top() + 6.0);
+        for events in [
+            vec![
+                egui::Event::PointerMoved(end),
+                egui::Event::PointerButton {
+                    pos: end,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            vec![egui::Event::PointerButton {
+                pos: end,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            vec![],
+        ] {
+            frame_settings(&ctx, &mut editors, &mut settings, events);
+        }
+        assert_eq!(editors.documents[0].tools.position.0, 0, "still the one logical line");
+        assert!(
+            editors.documents[0].tools.position.1 > 60,
+            "the click lands past the first wrapped row, got column {}",
+            editors.documents[0].tools.position.1
+        );
+    }
+
     fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
         egui::Event::Key {
             key,

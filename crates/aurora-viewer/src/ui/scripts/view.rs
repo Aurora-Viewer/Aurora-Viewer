@@ -837,26 +837,30 @@ fn minimap<R>(
         e.tools.overview_rect = Some(rect);
     }
     let painter = ui.painter().with_clip_rect(rect);
-    // Every line fits the map, however long the script: one scale for the
+    // Every row fits the map, however long the script: one scale for the
     // bars, the diagnostics, the viewport highlight and click navigation.
-    let step = (rect.height() / lines.len().max(1) as f32).min(3.0);
+    // Rows, not logical lines, so a wrapped line resolves by its display
+    // rows in both the highlight and the click target.
+    let step = (rect.height() / galley.rows.len().max(1) as f32).min(3.0);
     let opacity = f32::from(settings.minimap_opacity.clamp(10, 100)) / 100.0;
+    let mut row_line: Vec<usize> = Vec::with_capacity(galley.rows.len());
     let mut line = 0usize;
     let mut first = None;
     let mut last = 0;
     let top = scroll.state.clamped_offset().y;
     let bottom = top + scroll.inner_rect.height();
-    for row in &galley.rows {
+    for (row_index, row) in galley.rows.iter().enumerate() {
+        row_line.push(line);
         if row.pos.y + row.height() >= top && row.pos.y <= bottom {
-            first.get_or_insert(line);
-            last = line;
+            first.get_or_insert(row_index);
+            last = row_index;
         }
         if row.ends_with_newline {
             line += 1;
         }
     }
     if let Some(first) = first
-        && last.saturating_sub(first) + 1 < lines.len()
+        && last.saturating_sub(first) + 1 < galley.rows.len()
     {
         let highlight = egui::Rect::from_min_max(
             egui::pos2(rect.left(), rect.top() + first as f32 * step),
@@ -882,13 +886,13 @@ fn minimap<R>(
         .collect();
     let bar_width = (rect.width() - 4.0).max(0.0);
     let edge = rect.left() + bar_width;
-    // One shape per display row: when lines outnumber points (step < 1)
+    // One shape per display row: when rows outnumber points (step < 1)
     // a pixel row's bars merge into a single rect — the widest span, the
     // first bar's colour, any diagnostic on its lines — so painting stays
     // bounded by the map's height however long the script is. Click and
-    // drag still address logical lines through `step` below.
+    // drag still resolve through `step` below.
     let mut rows: Vec<(f32, Option<(f32, f32, egui::Color32)>, bool)> = Vec::new();
-    for (index, (bar, role)) in lines.iter().enumerate() {
+    for (index, &line_index) in row_line.iter().enumerate() {
         let y = rect.top() + index as f32 * step;
         if y >= rect.bottom() {
             break;
@@ -896,7 +900,7 @@ fn minimap<R>(
         let bucket = if step < 1.0 { (index as f32 * step).floor() } else { index as f32 };
         let mut span = None;
         if settings.minimap
-            && let Some((start, end)) = bar
+            && let Some((Some((start, end)), role)) = lines.get(line_index)
         {
             let x = rect.left() + *start as f32 * bar_width / 80.0;
             let right = (rect.left() + *end as f32 * bar_width / 80.0).min(edge);
@@ -905,7 +909,7 @@ fn minimap<R>(
             let (x, right) = if x < right { (x, right) } else { (edge - 2.0, edge) };
             span = Some((x, right, settings.color(*role, p).gamma_multiply(0.92 * opacity)));
         }
-        let error = errors.contains(&index);
+        let error = errors.contains(&line_index);
         if let Some(last) = rows.last_mut()
             && last.0 == bucket
         {
@@ -915,7 +919,7 @@ fn minimap<R>(
                         *min_x = min_x.min(x);
                         *max_right = max_right.max(right);
                     }
-                    none @ None => *none = Some((x, right, settings.color(*role, p).gamma_multiply(0.92 * opacity))),
+                    none @ None => *none = span,
                 }
             }
             last.2 |= error;
@@ -949,11 +953,10 @@ fn minimap<R>(
     {
         let offset = (pos.y - rect.top()).max(0.0);
         let direct = (offset / step) as usize;
-        // With step < 1 several lines share a display row: keep the
-        // clicked line inside the bucket the pointer is in, instead of
-        // the raw projection (which can land on a line painted in the
-        // row above the clicked one).
-        let line = if step < 1.0 {
+        // With step < 1 several rows share a pixel row: keep the clicked
+        // row inside the bucket the pointer is in, instead of the raw
+        // projection (which can land on a row painted above the click).
+        let row_index = if step < 1.0 {
             let bucket = offset.floor();
             let mut first = (bucket / step).ceil() as usize;
             while first > 0 && ((first - 1) as f32 * step).floor() >= bucket {
@@ -963,19 +966,23 @@ fn minimap<R>(
                 first += 1;
             }
             let mut last = first;
-            while last + 1 < lines.len() && ((last + 1) as f32 * step).floor() == bucket {
+            while last + 1 < galley.rows.len() && ((last + 1) as f32 * step).floor() == bucket {
                 last += 1;
             }
-            let hi = last.min(lines.len().saturating_sub(1));
+            let hi = last.min(galley.rows.len().saturating_sub(1));
             if first > hi { hi } else { direct.clamp(first, hi) }
         } else {
             direct
         }
-        .min(lines.len().saturating_sub(1));
-        let at = editing::line_cursor(text, line, 0);
-        editing::select(ui.ctx(), id, at..at, true);
-        e.tools.scroll_to_cursor = true;
-        ui.ctx().request_repaint();
+        .min(galley.rows.len().saturating_sub(1));
+        // The clicked row's own text position, so wrapped rows after the
+        // first are reachable: the char under the row's middle.
+        if let Some(row) = galley.rows.get(row_index) {
+            let at = galley.cursor_from_pos(egui::vec2(0.0, row.pos.y + row.height() / 2.0)).index.0;
+            editing::select(ui.ctx(), id, at..at, true);
+            e.tools.scroll_to_cursor = true;
+            ui.ctx().request_repaint();
+        }
     }
 }
 
