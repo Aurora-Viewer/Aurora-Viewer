@@ -55,7 +55,7 @@ fn confirm(ctx: &egui::Context, p: &Palette, st: &mut UninstallUi, actions: &mut
                 .selectable(true),
         );
         ui.add_space(8.0);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .max_height(280.0)
             .auto_shrink([false, true])
             .show(ui, |ui| {
@@ -124,7 +124,7 @@ fn result(ctx: &egui::Context, p: &Palette, st: &mut UninstallUi, actions: &mut 
     .show(ctx, p, &mut open, |ui| {
         let (mut list, footer) = widgets::above_footer(ui);
         let outer = ui;
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(&mut list, |ui| match report {
                 None => {

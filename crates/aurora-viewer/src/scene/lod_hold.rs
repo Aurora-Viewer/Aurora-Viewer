@@ -25,6 +25,12 @@
 //! would hold each other back; the downloads and jobs of the generated
 //! levels are left out of `MeshStreamer::loading` for the same reason.
 //!
+//! A short idle interval can serve a few requested levels whose blocks
+//! are already in memory. Only static meshes qualify: their jobs cannot
+//! recruit extra workers to process faces. Arrival, the visible textures,
+//! pending uploads, pipeline builds and other jobs take priority. Neither the usual
+//! two-second hold nor the maximum wait of the remaining meshes changes.
+//!
 //! **Never for ever.** A busy region may never stop streaming (avatars
 //! come and go, the camera turns). The levels of a mesh held for `LONGEST`
 //! (30 s, or the seconds of `AURORA_LOD_AFTER_LOAD`) are let go although
@@ -65,6 +71,12 @@ pub(super) const TEXTURES_QUIET: usize = 8;
 /// Time without loading after which the scene is calm.
 const QUIET: Duration = Duration::from_secs(2);
 
+/// Uninterrupted idle time before each small batch already in memory.
+const LOCAL_QUIET: Duration = Duration::from_millis(250);
+
+/// Bound the number of mesh entries checked as well as the jobs started.
+pub(super) const LOCAL_BATCH: usize = 4;
+
 /// The longest a generated level is held back while the scene loads.
 const LONGEST: Duration = Duration::from_secs(30);
 
@@ -95,6 +107,7 @@ const TOLD_EVERY: Duration = Duration::from_secs(10);
 pub(super) struct LodHold {
     /// Since when nothing loads.
     quiet_since: Option<Instant>,
+    idle_since: Option<Instant>,
     longest: Duration,
     /// Meshes let go while the scene loads that the log has not told of
     /// yet, and since when.
@@ -110,6 +123,7 @@ impl LodHold {
     fn lasting(longest: Duration) -> Self {
         LodHold {
             quiet_since: None,
+            idle_since: None,
             longest,
             untold: 0,
             untold_since: None,
@@ -124,6 +138,25 @@ impl LodHold {
             self.quiet_since = Some(now);
         }
         self.quiet_since.is_some_and(|t| now.saturating_duration_since(t) >= QUIET)
+    }
+
+    /// At most half the workers. Reserve the entire pool on a small CPU
+    /// with a single background worker, and restart the clock between batches.
+    fn local_room(&mut self, now: Instant, workers: usize, pipelines_ready: impl FnOnce() -> bool) -> usize {
+        if workers < 2 {
+            self.idle_since = None;
+            return 0;
+        }
+        if now.saturating_duration_since(*self.idle_since.get_or_insert(now)) < LOCAL_QUIET {
+            return 0;
+        }
+        self.idle_since = None;
+        // Check the last completed frame only when a batch is due. A pipeline
+        // build gets the CPU until the next opportunity or the usual release.
+        if !pipelines_ready() {
+            return 0;
+        }
+        (workers / 2).min(LOCAL_BATCH)
     }
 
     /// While the scene loads: the levels held since this time or before
@@ -155,9 +188,9 @@ impl LodHold {
 
 impl Scene {
     /// Once a frame, after the mesh streamer's visit: the generated levels
-    /// are held back while the scene loads (the module comment). Those let
-    /// go are asked for at its next visit.
-    pub(super) fn hold_generated_levels(&mut self, now: Instant) {
+    /// are held back while the scene loads (the module comment). Except for
+    /// the in-memory batch, those let go are asked for at its next visit.
+    pub(super) fn hold_generated_levels(&mut self, now: Instant, pipelines_ready: impl FnOnce() -> bool) {
         let textures = self.textures.stats.fetching + self.textures.stats.decoding;
         let busy = self.meshes.loading() || textures > TEXTURES_QUIET;
         let calm = self.lod_hold.step(now, busy);
@@ -175,6 +208,18 @@ impl Scene {
         } else if let Some(limit) = self.lod_hold.limit(now) {
             long_held = self.meshes.release_held_since(limit);
         }
+        let workers = if !calm && !busy && long_held == 0 && self.meshes.held() > 0 {
+            self.local_lod_workers()
+        } else {
+            0
+        };
+        let room = self.lod_hold.local_room(now, workers, pipelines_ready);
+        if room > 0 {
+            let levels = self.meshes.build_held_local(&self.jobs, &self.avatar_lib.rig, room);
+            if levels > 0 && crate::frame_profile::collecting() {
+                log::info!("generated levels of detail: {levels} started from memory while idle");
+            }
+        }
         if let Some(meshes) = self.lod_hold.tell(now, long_held, calm) {
             log::info!(
                 "generated levels of detail: those of {meshes} meshes let go after {:.1} s each (held long enough, the scene still loads)",
@@ -182,6 +227,27 @@ impl Scene {
             );
         }
         self.meshes.set_hold(!calm, now);
+    }
+
+    /// No work still to upload or apply. `stats.listed` includes missing
+    /// textures on a long retry timer. Only count reachable ones in view.
+    fn local_lod_workers(&self) -> usize {
+        let workers = self.jobs.idle_workers();
+        let t = &self.textures.stats;
+        if workers == 0
+            || t.fetching != 0
+            || t.decoding != 0
+            || t.pending_upload != 0
+            || self.textures.pending_in_view() != 0
+            || !self.geom_waiting.is_empty()
+            || !self.geom_delayed.is_empty()
+            || !self.sets.arrivals.is_empty()
+            || !self.sets.backlog.is_empty()
+            || !self.job_rx.is_empty()
+        {
+            return 0;
+        }
+        workers
     }
 
     /// The geometry an object draws while `wanted`, a generated level of a
@@ -192,6 +258,16 @@ impl Scene {
         let GeomKey::Mesh { id, lod, alt } = wanted else {
             return None;
         };
+        // Generated crowd shirts have no backing asset to fetch again.
+        // Use the nearest complete level after a failed arena upload.
+        if id == crate::demo::CROWD_DENSE_MESH && self.geom_failed(&wanted) {
+            let key = |lod| GeomKey::Mesh { id, lod, alt: 0 };
+            return (0_u8..4)
+                .rev()
+                .filter(|&level| self.geom_drawn(&key(level)))
+                .min_by_key(|&level| lod.abs_diff(level))
+                .map(key);
+        }
         if !self.meshes.after_load {
             return None;
         }
@@ -418,6 +494,58 @@ mod tests {
         assert!(!hold.step(t + QUIET - secs(0.1), false));
         assert!(hold.step(t + QUIET, false));
         assert!(hold.step(t + QUIET + secs(60.0), false));
+    }
+
+    #[test]
+    fn local_work_needs_an_uninterrupted_idle_interval_for_every_batch() {
+        let t = Instant::now();
+        let mut hold = LodHold::lasting(LONGEST);
+        assert_eq!(hold.local_room(t, 24, || true), 0);
+        assert_eq!(hold.local_room(t + secs(0.2), 0, || true), 0);
+        let t = t + secs(0.3);
+        assert_eq!(hold.local_room(t, 24, || true), 0);
+        assert_eq!(hold.local_room(t + LOCAL_QUIET - Duration::from_millis(1), 24, || true), 0);
+        assert_eq!(hold.local_room(t + LOCAL_QUIET, 24, || true), 4);
+        assert_eq!(hold.local_room(t + secs(0.5), 5, || true), 0);
+        assert_eq!(hold.local_room(t + secs(1.0), 5, || true), 2);
+        assert_eq!(hold.local_room(t + secs(1.5), 1, || true), 0);
+        assert_eq!(hold.local_room(t + secs(2.0), 1, || true), 0);
+    }
+
+    #[test]
+    fn pipeline_builds_defer_only_the_optional_batch() {
+        let t = Instant::now();
+        let mut hold = LodHold::lasting(LONGEST);
+        assert!(!hold.step(t, false));
+        assert_eq!(hold.local_room(t, 24, || panic!("too early")), 0);
+        assert_eq!(hold.local_room(t + LOCAL_QUIET, 24, || false), 0);
+        let next = t + LOCAL_QUIET + Duration::from_millis(10);
+        assert_eq!(hold.local_room(next, 24, || panic!("too early")), 0);
+        assert_eq!(hold.local_room(next + LOCAL_QUIET, 24, || true), 4);
+        assert!(hold.step(t + QUIET, false));
+    }
+
+    #[test]
+    fn optional_levels_yield_to_texture_work_and_unapplied_results() {
+        let mut scene = scene();
+        scene.textures.stats.fetching = 1;
+        assert_eq!(scene.local_lod_workers(), 0);
+        scene.textures.stats.fetching = 0;
+        scene.textures.stats.decoding = 1;
+        assert_eq!(scene.local_lod_workers(), 0);
+        scene.textures.stats.decoding = 0;
+        scene.textures.stats.pending_upload = 1;
+        assert_eq!(scene.local_lod_workers(), 0);
+        scene.textures.stats.pending_upload = 0;
+        // A newly arrived object can still be waiting for its first sync
+        // even when all assets are cached and the update backlog is empty.
+        assert!(scene.sets.arrivals.push(1));
+        assert!(scene.sets.backlog.is_empty());
+        assert_eq!(scene.local_lod_workers(), 0);
+        assert_eq!(scene.sets.arrivals.pop(), Some(1));
+        assert_eq!(scene.local_lod_workers(), scene.jobs.workers());
+        scene.jobs.spawn(|| crate::scene::jobs::JobResult::Done);
+        assert_eq!(scene.local_lod_workers(), 0);
     }
 
     #[test]

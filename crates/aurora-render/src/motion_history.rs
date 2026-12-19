@@ -95,10 +95,12 @@ impl MotionHistory {
             pass.set_bind_group(0, bg, &[]);
             pass.dispatch_workgroups(groups, 1, 1);
         }
-        // (the previous palettes are smaller only when video memory was
-        // full as they grew)
-        let bytes = scene.palettes.size().min(scene.prev_palettes.size());
-        encoder.copy_buffer_to_buffer(&scene.palettes, 0, &scene.prev_palettes, 0, bytes);
+        // While a history allocation is pending both bindings use the
+        // current pose. A copy to the very same buffer is invalid.
+        if scene.palettes != scene.prev_palettes {
+            let bytes = scene.palettes.size().min(scene.prev_palettes.size());
+            encoder.copy_buffer_to_buffer(&scene.palettes, 0, &scene.prev_palettes, 0, bytes);
+        }
     }
 }
 

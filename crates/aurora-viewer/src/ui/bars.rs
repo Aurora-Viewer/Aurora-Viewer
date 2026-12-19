@@ -19,9 +19,16 @@
 //   llui/llurlregistry.h, newview/llviewermenu.cpp
 //     Copyright (C) 2010-2017, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Liny Odell (Phoenix, quickjump) and Arrehn Oberlander
+//     (fly override)
 //   newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
+//   newview/skins/default/xui/en/menu_viewer.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Tonya Souther (auto reply modes) and PanteraPolnocy
+//     (refusal modes, ad-hoc conference options)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -4167,6 +4174,24 @@ pub(crate) fn toolbar_row(
     row: &Row,
     action: &mut BarAction,
 ) -> Vec<egui::Rect> {
+    toolbar_row_dyn(ui, p, icons, buttons, &look, toolbar, panels, mic, row, action)
+}
+
+/// `toolbar_row` for every bar: one copy, not one per `look`
+/// (`widgets::dyn_body`).
+#[allow(clippy::too_many_arguments)]
+fn toolbar_row_dyn(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    icons: &Icons,
+    buttons: &[crate::ui::skin::ToolButton],
+    look: &dyn Fn(&crate::ui::skin::ToolButton) -> ButtonLook,
+    toolbar: &mut super::toolbar::ToolbarUi,
+    panels: &mut Panels,
+    mic: &mut MicButton,
+    row: &Row,
+    action: &mut BarAction,
+) -> Vec<egui::Rect> {
     let ctx = ui.ctx().clone();
     let look = |button: &super::skin::ToolButton| {
         let mut resolved = look(button);
@@ -4814,7 +4839,7 @@ pub fn bottom_bar(
                 let target = ui.interact(zone, egui::Id::unique("toolbar_background"), egui::Sense::click());
                 toolbar.context(&target, p, bar, style, None, toolbar_settings.locked);
                 let mut rects = Vec::new();
-                egui::ScrollArea::horizontal()
+                crate::ui::scroll_area::ScrollArea::horizontal()
                     .id_salt("toolbar_scroll")
                     .auto_shrink([false, false])
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)

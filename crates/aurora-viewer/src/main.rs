@@ -121,6 +121,8 @@ mod overlay_hooks;
 mod own_motion;
 mod physics_editor;
 mod pose_stand;
+mod power_saving;
+mod power_state;
 mod proxy;
 mod raw_mouse;
 mod recorder;
@@ -132,6 +134,7 @@ mod screen_info;
 #[cfg(any(target_os = "linux", test))]
 mod screen_power;
 mod screen_rate;
+mod scroll_bars;
 #[cfg(target_os = "linux")]
 mod session_lock;
 mod settings;
@@ -151,6 +154,7 @@ mod theme;
 mod tolerant;
 mod ui;
 mod ui_sound;
+mod ui_steady;
 mod uninstall;
 mod updater;
 mod url_scheme;
@@ -370,6 +374,9 @@ fn run_viewer() -> anyhow::Result<()> {
     // the frame's threads one step above normal (frame_priority.rs)
     use aurora_render::frame_priority::{PriorityMode, set_raised};
     set_raised(PriorityMode::from_env() != PriorityMode::Normal);
+    // the main and render threads on the cores kept for them on a hybrid
+    // processor (sys_probe/cores.rs)
+    aurora_render::frame_priority::set_frame_thread_turn(sys_probe::cores::frame_thread_turn);
     let _ = rayon::ThreadPoolBuilder::new()
         .num_threads(threads.saturating_sub(1).max(2))
         .thread_name(|i| format!("aurora-worker-{i}"))
@@ -420,7 +427,7 @@ fn run_viewer() -> anyhow::Result<()> {
     // a save asked on a way out other than `shutdown` (saves.rs)
     saves::wait(std::time::Duration::from_secs(5));
     // the browsers stop with the app; their private profiles are removed
-    // while the plugins let go of their files
+    // once the plugins have ended (no wait without a private browser)
     let restart_vr = app.requested_vr_restart();
     let restart = app.requested_restart();
     app.leak_session_at_exit();

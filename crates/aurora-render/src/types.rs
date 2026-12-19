@@ -62,11 +62,24 @@ pub fn pack_snorm(v: f32) -> i8 {
     if !v.is_finite() {
         return 0;
     }
-    (v.clamp(-1.0, 1.0) * 127.0).round() as i8
+    // Keep the half step as in pack_skin_weight. Arithmetic right shift
+    // already rounds odd negative values away from zero.
+    let twice = (v.clamp(-1.0, 1.0) * 254.0) as i32;
+    ((twice + i32::from(twice >= 0)) >> 1) as i8
 }
 
 /// Steps of a packed tangent's angle around its normal.
 const TANGENT_STEPS: f32 = 127.0;
+
+#[inline]
+fn tangent_step(angle: f32) -> i32 {
+    // atan2 lies in [-PI, PI]. A single addition wraps a negative
+    // angle. Keep the original division and round the nonnegative
+    // step at the same half threshold as pack_skin_weight.
+    let turn = if angle < 0.0 { angle + std::f32::consts::TAU } else { angle };
+    let twice = (turn / std::f32::consts::TAU * (2.0 * TANGENT_STEPS)) as i32;
+    ((twice + 1) >> 1) % TANGENT_STEPS as i32
+}
 
 /// The normal a vertex shader reads from a snorm8 normal, unit length.
 fn unpacked_normal(normal: [i8; 4]) -> Option<Vec3> {
@@ -105,8 +118,7 @@ pub fn pack_tangent(normal: [i8; 4], t: [f32; 3], hand: f32) -> i8 {
     let (b1, b2) = tangent_basis(n);
     let (x, y) = (t.dot(b1), t.dot(b2));
     let angle = if x * x + y * y > 1e-12 { y.atan2(x) } else { 0.0 };
-    let step = (angle.rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU * TANGENT_STEPS).round() as i32 % TANGENT_STEPS as i32;
-    let code = (step + 1) as i8;
+    let code = (tangent_step(angle) + 1) as i8;
     if hand < 0.0 { -code } else { code }
 }
 
@@ -141,7 +153,10 @@ pub struct SkinVertex {
 
 /// The packed weight of a joint influence, 0.0..=1.0 in 65535 steps.
 pub fn pack_skin_weight(w: f32) -> u16 {
-    (w.clamp(0.0, 1.0) * 65535.0).round() as u16
+    // Double the scale exactly so the truncated integer retains the
+    // half-step bit. Rounding the shift then matches f32::round, ties up.
+    let twice = (w.clamp(0.0, 1.0) * (2.0 * 65535.0)) as i32;
+    ((twice + 1) >> 1) as u16
 }
 
 /// Terrain has no skeleton: its parallel stream holds octahedral
@@ -410,7 +425,8 @@ pub struct DrawRecord {
     /// same on every launch; the stochastic masks are seeded by it and the
     /// triangle, oit_stochastic.rs). y: the prim's scene index plus one,
     /// shared by all its faces in the selection outline (zero is background).
-    /// z: marks ([`DrawRecord::FOLIAGE`]). w: its part in a change of its
+    /// z: [`DrawRecord::FOLIAGE`] and a rigged face's product range
+    /// (skin_products.rs). w: its part in a change of its
     /// object's level of detail ([`lod_fade_value`], 0: none).
     pub identity: [u32; 4],
 }
@@ -715,6 +731,47 @@ impl BlendPrecision {
     }
 }
 
+/// Bounds on raw texture alpha times base alpha in the rigged passes.
+/// `Half` and `Opaque` are upper bounds only. Even `Opaque` can have
+/// holes. The uniform variants also exclude every texel below 0.5.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RiggedCoverage {
+    Fringe,
+    Half,
+    Opaque,
+    UniformHalf,
+    UniformOpaque,
+}
+
+impl RiggedCoverage {
+    /// Only these fixed slot numbers have a permanent one-texel texture
+    /// with full alpha. A streaming slot may point at such a layer for
+    /// one frame and change without any write to the draw record.
+    pub(crate) fn fixed_alpha(slot: u32) -> bool {
+        use crate::textures::{BLACK, FLAT_NORMAL, MISSING, PLACEHOLDER, WHITE};
+        matches!(slot, WHITE | FLAT_NORMAL | BLACK | PLACEHOLDER | MISSING)
+    }
+
+    pub(crate) fn of(record: &DrawRecord) -> Self {
+        let alpha = record.base_color[3];
+        // depth_contact gives the solid core of a portal full coverage.
+        // fs_blend handles its surface before testing the split.
+        if record.flags[0] & flags::PORTAL_EFFECT != 0 || !alpha.is_finite() {
+            return Self::Opaque;
+        }
+        // UNORM texture alpha is at most one. Leave equality to the shader.
+        if alpha < 0.5 {
+            return Self::Fringe;
+        }
+        match (Self::fixed_alpha(record.tex[0]), alpha < 0.95) {
+            (false, true) => Self::Half,
+            (false, false) => Self::Opaque,
+            (true, true) => Self::UniformHalf,
+            (true, false) => Self::UniformOpaque,
+        }
+    }
+}
+
 /// How the blended faces of rigged meshes (`DrawLists::blend_depth`) write
 /// depth.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -853,6 +910,9 @@ pub struct DrawLists {
     /// behind it (eyelashes) whatever the order of the two objects
     /// (LLDrawPoolAlpha::render: forwardRender(true) first, depth written).
     pub blend_depth: usize,
+    /// Filled at packet submission from this frame's draw records, in
+    /// the order of the rigged prefix. Missing entries keep every face.
+    pub blend_coverage: Vec<RiggedCoverage>,
     /// How those rigged faces write their depth.
     pub blend_depth_mode: RiggedBlendDepth,
     /// `RiggedBlendDepth::Exact`: from which alpha a fragment is composed
@@ -1075,6 +1135,7 @@ impl DrawLists {
         self.blend_double_sided.clone_from(&src.blend_double_sided);
         self.blend_under_double_sided.clone_from(&src.blend_under_double_sided);
         self.blend_depth = src.blend_depth;
+        self.blend_coverage.clone_from(&src.blend_coverage);
         self.blend_depth_mode = src.blend_depth_mode;
         self.blend_precision = src.blend_precision;
         self.blend_depth_runs.clone_from(&src.blend_depth_runs);
@@ -1148,6 +1209,7 @@ impl DrawLists {
         self.blend.clear();
         self.blend_under_water.clear();
         self.blend_depth = 0;
+        self.blend_coverage.clear();
         self.blend_depth_mode = RiggedBlendDepth::default();
         self.blend_precision = BlendPrecision::default();
         self.blend_depth_runs.clear();
@@ -1756,7 +1818,8 @@ impl DlssReflex {
 }
 
 /// Whether Apple MetalFX can draw (metalfx.rs): what Preferences › Graphics ›
-/// Anti-aliasing shows of it.
+/// Anti-aliasing shows of it. Its frame interpolation answers with the same
+/// (metalfx_fg.rs, macOS 26 and later), for the generated frames.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum MetalFxSupport {
     /// The device has MetalFX's temporal upscaler: the setting applies at once.
@@ -1765,7 +1828,8 @@ pub enum MetalFxSupport {
     NoDevice,
     /// MetalFX would not make a scaler for the window's size, or the video
     /// memory refused its textures: FSR draws, and the log says why. Ready
-    /// again once a scaler is made (a new size, a new quality mode).
+    /// again once a scaler is made (a new size, a new quality mode). The
+    /// frame interpolation: no frame is generated.
     Failed,
     /// Not macOS: MetalFX is Apple's.
     #[default]
@@ -1888,6 +1952,9 @@ pub struct RenderSettings {
     pub dlss_rr_model: DlssRrModel,
     /// Frame generation (frame_gen.rs): with TAA or FSR, on Vulkan.
     pub fsr_fg: bool,
+    /// Frame generation by Apple MetalFX's frame interpolator
+    /// (metalfx_fg.rs): with any anti-aliasing, on macOS 26 and later.
+    pub metalfx_fg: bool,
     pub tonemapper: Tonemapper,
     /// "HDR and Emissive" (RenderDisableVintageMode, which drives
     /// RenderHDREnabled and RenderEnableEmissiveBuffer). Off, the Legacy
@@ -2010,6 +2077,7 @@ impl Default for RenderSettings {
             dlss_model: DlssModel::Default,
             dlss_rr_model: DlssRrModel::Default,
             fsr_fg: false,
+            metalfx_fg: false,
             tonemapper: Tonemapper::KhronosNeutral,
             hdr: true,
             shadow_resolution: 2048,
@@ -2226,6 +2294,17 @@ pub struct RainLook {
     pub wind: [f32; 2],
     /// How far the wind has carried the drops so far (m).
     pub drift: [f32; 2],
+    /// How far the wind has blown along its own way so far (m: its speed
+    /// summed over time; the sand snakes drift by it).
+    pub run: f32,
+    /// The way the wind blows, steady (unit; zero: `wind`'s): without the
+    /// swing of its gusts, which turned the sand snakes about the region's
+    /// corner and swept them from side to side.
+    pub heading: [f32; 2],
+    /// The sand snakes' wind frame's offset (m, `WindFrame::step` along
+    /// `heading_angle`): one for every view (the VR eyes, a second window),
+    /// turned about the one camera, so that they all draw the same sand.
+    pub wind_frame: [f32; 2],
     /// How much of the weather is drawn: 0 low, 1 medium, 2 high (the
     /// drops and splashes, the distant rain's layers, the puddles' ring
     /// layers and their reflections).
@@ -2311,6 +2390,12 @@ pub struct RainLook {
     /// Sand blowing (the debris' sand, 0..1): it gathers in drifts as snow
     /// does (sand-coloured, the snow's tint), and snakes along the ground.
     pub sand: f32,
+    /// How much of what falls the camera sees (0..1): 1 near my avatar,
+    /// fading to 0 as the camera goes far above it or far away (the
+    /// viewer's `weather::fall_seen`). The drops, the flakes and the
+    /// distant rain fade with it and are not drawn at 0; what lies on the
+    /// ground and the wetness memory go on as they were.
+    pub fall_seen: f32,
 }
 
 /// The colour and opacity of the rain and the snow (Aurora Weather's tint),
@@ -2360,6 +2445,54 @@ impl Default for WeatherTint {
 /// The most feet set down in the snow in one frame.
 pub const SNOW_STAMPS: usize = 16;
 
+/// A pattern drawn in the wind's own frame (stretched along it: the sand
+/// snakes, the sea's whitecap patches and foam streaks) lies at `R·p + c`,
+/// `R` turning a place `p` (m) into the wind's frame (along it, across it:
+/// `dir`, then `dir.perp()`). A turn of the wind turns it about the camera,
+/// where it is seen, not about the region's corner, where a wind that kept
+/// turning swept it sideways by metres a second; the camera moving leaves it
+/// where it lies.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct WindFrame {
+    /// The camera it last turned about (m) and the frame's coordinates
+    /// there; none before the first step.
+    pivot: Option<(glam::DVec2, glam::DVec2)>,
+}
+
+impl WindFrame {
+    /// Moved on to the camera at `camera` (m) under a wind blowing toward
+    /// `dir`: the offset `c` (m) of `R·p + c`.
+    pub fn step(&mut self, camera: glam::Vec2, dir: glam::Vec2) -> [f32; 2] {
+        let dir = dir.try_normalize().unwrap_or(glam::Vec2::X).as_dvec2();
+        let to = |v: glam::DVec2| glam::DVec2::new(v.dot(dir), v.dot(dir.perp()));
+        let camera = if camera.is_finite() {
+            camera.as_dvec2()
+        } else {
+            self.pivot.map_or(glam::DVec2::ZERO, |p| p.0)
+        };
+        // the frame's coordinates at the camera: turned about the camera
+        // before (they stay), then carried with its step
+        let at = match self.pivot {
+            Some((was, at)) => at + to(camera - was),
+            None => to(camera),
+        };
+        self.pivot = Some((camera, at));
+        (at - to(camera)).as_vec2().to_array()
+    }
+}
+
+impl RainLook {
+    /// The angle of the wind's steady way (rad, from +x; `heading`, else
+    /// `wind`'s, else 0), as the frame's `weather_tint[3].w` gives it.
+    pub fn heading_angle(&self) -> f32 {
+        let pick = |v: [f32; 2]| {
+            let v = glam::Vec2::from(v);
+            (v.is_finite() && v.length_squared() > 1e-6).then(|| v.to_angle())
+        };
+        pick(self.heading).or_else(|| pick(self.wind)).unwrap_or(0.0)
+    }
+}
+
 impl Default for RainLook {
     fn default() -> Self {
         Self {
@@ -2367,6 +2500,9 @@ impl Default for RainLook {
             distance: 38.0,
             wind: [0.0; 2],
             drift: [0.0; 2],
+            run: 0.0,
+            heading: [0.0; 2],
+            wind_frame: [0.0; 2],
             quality: 2,
             snow: 0.0,
             snow_detail: 0,
@@ -2395,6 +2531,7 @@ impl Default for RainLook {
             flutter: 1.0,
             fall_melts: true,
             sand: 0.0,
+            fall_seen: 1.0,
         }
     }
 }
@@ -2536,6 +2673,17 @@ pub enum PhotoContext {
     Use,
 }
 
+/// A photo drawn in parts (`FrameParams::photo_job`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PhotoJob {
+    /// Another for each photo: two of one size may follow each other with
+    /// no frame between them.
+    pub id: u64,
+    /// The pixels of its largest part, its tiles' context included until
+    /// it is drawn: what the video memory has to hold.
+    pub pixels: u64,
+}
+
 /// Camera and environment for one frame.
 #[derive(Debug, Clone)]
 pub struct FrameParams {
@@ -2597,7 +2745,12 @@ pub struct FrameParams {
     /// first part asked to its last taken), the frames between its parts
     /// included: the renderer keeps the pipelines and the captures'
     /// Ray Reconstruction state it began with until it is over.
-    pub photo_job: bool,
+    pub photo_job: Option<PhotoJob>,
+    /// The Director renders a film offline, the window's frames between
+    /// the film's included: one capture from its first frame to its last
+    /// for the captures' Ray Reconstruction (`dlss::snapshot_begins`). Its
+    /// number, another for each film.
+    pub film_job: Option<u64>,
     pub camera_pos: Vec3,
     pub near: f32,
     pub far: f32,
@@ -3207,6 +3360,10 @@ pub struct RenderStats {
     /// The render targets could not be made: video memory is full, the
     /// frame shows the interface alone, and they are tried again.
     pub video_memory_full: bool,
+    /// wgpu refused to show the window again after DLSS frame generation,
+    /// try after try (renderer.rs `configure_first`): nothing more can be
+    /// drawn to it, the viewer closes.
+    pub window_refused: bool,
     /// Main thread: the sleep the frame pacing asks before the next frame
     /// reads its input (pacing.rs, ms).
     pub pace_ms: f32,
@@ -3295,8 +3452,10 @@ impl MemoryWork {
 }
 
 /// Steps of the renderer's frame (`Backend::render`), in frame order
-/// (AURORA_PROFILE).
-pub const RENDER_PHASES: [&str; 17] = [
+/// (AURORA_PROFILE). `poll` is the device's poll after the present, where
+/// wgpu cleans up the frames the GPU finished: the texture pages emptied
+/// meanwhile give their memory back to the driver there (dedicated.rs).
+pub const RENDER_PHASES: [&str; 18] = [
     "acquire",
     "tessellate",
     "resources",
@@ -3314,6 +3473,7 @@ pub const RENDER_PHASES: [&str; 17] = [
     "finish",
     "submit",
     "present",
+    "poll",
 ];
 
 /// What the GPU time of a frame goes to (performance panel). Each one
@@ -3369,6 +3529,55 @@ impl GpuElement {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_wind_frame_turns_about_the_camera_and_stays_put_as_it_moves() {
+        use super::WindFrame;
+        use glam::Vec2;
+        let place = |c: [f32; 2], dir: Vec2, p: Vec2| {
+            let dir = dir.normalize();
+            Vec2::new(p.dot(dir), p.dot(dir.perp())) + Vec2::from(c)
+        };
+        let mut frame = WindFrame::default();
+        let east = Vec2::new(1.0, 0.2);
+        let p = Vec2::new(200.0, 150.0);
+        let first = frame.step(Vec2::new(30.0, 40.0), east);
+        // the camera walks: the pattern stays where it lies
+        let walked = frame.step(Vec2::new(180.0, 120.0), east);
+        assert!((place(first, east, p) - place(walked, east, p)).length() < 1e-3);
+        // the wind turns a quarter round: the pattern under the camera
+        // stays, one 50 m off moves 50 m · the angle, not the region's
+        // corner's 220 m
+        let cam = Vec2::new(180.0, 120.0);
+        let north = east.perp();
+        let turned = frame.step(cam, north);
+        assert!((place(walked, east, cam) - place(turned, north, cam)).length() < 1e-3);
+        let near = cam + Vec2::new(30.0, 40.0);
+        let moved = (place(turned, north, near) - place(walked, east, near)).length();
+        assert!(moved < 50.0 * std::f32::consts::SQRT_2 + 1e-3, "{moved}");
+        // a camera that is not finite changes nothing
+        assert_eq!(frame.step(Vec2::NAN, north), turned);
+    }
+
+    #[test]
+    fn the_sand_snakes_follow_the_steady_wind_not_its_swing() {
+        use super::RainLook;
+        let look = |heading: [f32; 2], wind: [f32; 2]| {
+            RainLook {
+                heading,
+                wind,
+                ..RainLook::default()
+            }
+            .heading_angle()
+        };
+        let swung = glam::Vec2::from_angle(0.18).rotate(glam::Vec2::Y) * 12.0;
+        // the steady way, whatever the gust's swing
+        assert!((look([0.0, 1.0], swung.into()) - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
+        // none known: the wind's own; nothing at all: along +x
+        assert!((look([0.0; 2], [-3.0, 0.0]) - std::f32::consts::PI).abs() < 1e-6);
+        assert_eq!(look([0.0; 2], [0.0; 2]), 0.0);
+        assert_eq!(look([f32::NAN, 1.0], [0.0; 2]), 0.0);
+    }
+
     /// The line of a long GPU wait names only what a frame did.
     #[test]
     fn memory_work_names_what_the_frame_did() {
@@ -3477,6 +3686,60 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn tangent_codes_match_float_round_across_zero_and_at_every_half_step() {
+        use std::f32::consts::{PI, TAU};
+        let check = |a: f32| {
+            let expected = (a.rem_euclid(TAU) / TAU * TANGENT_STEPS).round() as i32 % TANGENT_STEPS as i32;
+            assert_eq!(tangent_step(a), expected, "{a:?}");
+        };
+        for i in 0..127 {
+            let tie = (i as f32 + 0.5) / TANGENT_STEPS * TAU;
+            let a = if tie > PI { tie - TAU } else { tie };
+            for angle in [a.next_down(), a, a.next_up()] {
+                check(angle);
+            }
+        }
+        for angle in [-PI, -f32::from_bits(1), -0.0, 0.0, f32::from_bits(1), PI] {
+            check(angle);
+        }
+    }
+
+    #[test]
+    fn packed_normals_match_float_round_at_every_signed_half_step() {
+        let check = |v: f32| {
+            let expected = if v.is_finite() {
+                (v.clamp(-1.0, 1.0) * 127.0).round() as i8
+            } else {
+                0
+            };
+            assert_eq!(pack_snorm(v), expected, "{v:?}");
+        };
+        for step in -127..127 {
+            let tie = (step as f32 + 0.5) / 127.0;
+            for v in [tie.next_down(), tie, tie.next_up()] {
+                check(v);
+            }
+        }
+        for v in [-1.0, 1.0, -0.0, 0.0, -1.5, 1.5, f32::NEG_INFINITY, f32::INFINITY, f32::NAN] {
+            check(v);
+        }
+    }
+
+    #[test]
+    fn packed_skin_weights_match_float_round_at_every_half_step() {
+        let check = |w: f32| assert_eq!(pack_skin_weight(w), (w.clamp(0.0, 1.0) * 65535.0).round() as u16, "{w:?}");
+        for step in 0..u16::MAX {
+            let tie = (f32::from(step) + 0.5) / 65535.0;
+            for w in [tie.next_down(), tie, tie.next_up()] {
+                check(w);
+            }
+        }
+        for w in [0.0, 1.0, -0.5, 1.5, f32::NEG_INFINITY, f32::INFINITY, f32::NAN] {
+            check(w);
+        }
+    }
 
     #[test]
     fn small_weights_on_long_bone_offsets_deform_smoothly() {
@@ -3649,6 +3912,7 @@ mod tests {
         scene.blend_glow.extend([false, true, false]);
         scene.blend_double_sided.extend([true, false, true]);
         scene.blend_depth = 1;
+        scene.blend_coverage.push(RiggedCoverage::Half);
         scene.glow.push(cmd(4));
         scene.selection_occlusion = true;
         scene.select_root.push(cmd(5));
@@ -3712,6 +3976,7 @@ mod tests {
         assert_eq!(packet.blend_glow, [false, true, false]);
         assert_eq!(packet.blend_double_sided, [true, false, true]);
         assert_eq!(packet.blend_depth, 1);
+        assert_eq!(packet.blend_coverage, [RiggedCoverage::Half]);
         assert_eq!((packet.terrain.len(), packet.glow.len(), packet.select_root.len()), (1, 1, 1));
         assert!(packet.selection_occlusion);
         assert_eq!((packet.hud_select_root[0].record, packet.hud_select_child[0].record), (38, 39));

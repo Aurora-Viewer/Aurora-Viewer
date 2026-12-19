@@ -271,6 +271,7 @@ impl Settings {
         self.new_profile = current.new_profile;
         self.camera_limits_restored = current.camera_limits_restored;
         self.mfa_hash = current.mfa_hash.clone();
+        self.mfa_hash_for = current.mfa_hash_for.clone();
         self.build.select_probes = current.build.select_probes;
         self.radar.alert_sounds = current.radar.alert_sounds;
         self.world_overlays.land_owners = current.world_overlays.land_owners;

@@ -39,6 +39,7 @@
 //   newview/rlvhelper.cpp
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
+//     with changes by Trish (FS:Trish, @tplocal distance)
 //   newview/rlvextensions.cpp, newview/rlvui.cpp
 //     Copyright (c) 2009-2011, Kitty Barnett
 //     originally LGPL 2.1

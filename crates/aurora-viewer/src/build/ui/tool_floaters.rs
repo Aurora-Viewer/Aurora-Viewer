@@ -91,7 +91,7 @@ pub(super) fn show(
             // panel that grows taller as it narrows would make it come and
             // go (#1092)
             let width = widgets::scrolled_width(ui).max(1.0);
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt(("build_tool_window", id))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {

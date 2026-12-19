@@ -158,7 +158,7 @@ impl App {
             || !self.settings.show_huds
             || self.camera.mouselook()
             || self.mouse_mode != MouseMode::None
-            || ctx.is_pointer_over_egui()
+            || self.interface_under_cursor()
             || ctx.egui_wants_pointer_input()
         {
             return;
