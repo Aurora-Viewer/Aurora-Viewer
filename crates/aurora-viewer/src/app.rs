@@ -626,9 +626,12 @@ pub struct App {
     fullscreen_applied: bool,
     /// The start waits for its splash to be on the screen (macOS, `resumed`).
     start_waits: bool,
-    /// The window of a lost GPU device, kept on screen until the new one has
+    /// Windows of lost GPU devices, kept on screen until the new one has
     /// presented its first image (gpu_recovery.rs).
-    retired_window: Option<Arc<Window>>,
+    retired_windows: Vec<Arc<Window>>,
+    /// Retired window IDs, kept after the windows are hidden so their late
+    /// focus events cannot reach the replacement's handlers.
+    retired_window_ids: Vec<WindowId>,
     /// The staging memory of the renderers a GPU recovery replaced, while a
     /// job may still hold it (a cache read started before the loss): a quit
     /// whose wait for the jobs runs out leaves what is still alive of it to
@@ -2442,7 +2445,8 @@ impl App {
             fullscreen_restore: None,
             fullscreen_applied: false,
             start_waits: false,
-            retired_window: None,
+            retired_windows: Vec::new(),
+            retired_window_ids: Vec::new(),
             retired_staging: Vec::new(),
             current_window: Weak::new(),
             exit_windows_hidden: false,
@@ -8673,7 +8677,7 @@ impl App {
             }
             window.set_visible(false);
         }
-        if let Some(window) = &self.retired_window {
+        for window in &self.retired_windows {
             window.set_visible(false);
         }
     }
@@ -16300,9 +16304,14 @@ impl App {
             // a recovery's old window goes once its successor is on screen;
             // hidden first, as a render thread left behind in the driver
             // keeps it (`Renderer::new`)
-            if let Some(old) = self.retired_window.take() {
+            for old in self.retired_windows.drain(..) {
                 old.set_visible(false);
             }
+            let (focused, focus_heard, wanted) =
+                crate::keep_awake::retired_focus_update(gfx.window.has_focus(), false, self.exit_windows_hidden, self.outside.focused());
+            self.focused = focused;
+            self.focus_heard = focus_heard;
+            self.keep_awake.update(wanted, Instant::now());
             crate::splash::shown();
             crate::crash::watch_window(&gfx.window);
             crate::crash::demo_freeze();
@@ -28799,17 +28808,19 @@ impl ApplicationHandler for App {
         crate::wide_chars::attach(id, &mut event);
         // the window of a lost device, on screen until its successor has
         // presented: its redraws and sizes are not the new renderer's
-        if self.retired_window.as_ref().is_some_and(|w| w.id() == id) && !matches!(&event, WindowEvent::CloseRequested) {
-            if let WindowEvent::Focused(focused) = &event {
-                let (focused, focus_heard, wanted) = crate::keep_awake::retired_focus_update(
+        if self.retired_window_ids.contains(&id) && !matches!(&event, WindowEvent::CloseRequested) {
+            if let WindowEvent::Focused(_) = &event {
+                if let Some((focused, focus_heard, wanted)) = crate::keep_awake::retired_focus_update_if_present(
+                    !self.retired_windows.is_empty(),
                     self.current_window.upgrade().is_some_and(|window| window.has_focus()),
-                    *focused,
+                    self.retired_windows.iter().any(|old| old.has_focus()),
                     self.exit_windows_hidden,
                     self.outside.focused(),
-                );
-                self.focused = focused;
-                self.focus_heard = focus_heard;
-                self.keep_awake.update(wanted, Instant::now());
+                ) {
+                    self.focused = focused;
+                    self.focus_heard = focus_heard;
+                    self.keep_awake.update(wanted, Instant::now());
+                }
             }
             return;
         }

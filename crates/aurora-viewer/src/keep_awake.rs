@@ -122,6 +122,18 @@ pub(crate) fn retired_focus_update(
     (focused, focus_heard, wanted(quit_hidden, focus_heard, focused, outside_focused))
 }
 
+/// The same update only while the retired window still exists. Late events of
+/// a hidden retired window are a no-op.
+pub(crate) fn retired_focus_update_if_present(
+    retired_present: bool,
+    current_focused: bool,
+    retired_focused: bool,
+    quit_hidden: bool,
+    outside_focused: bool,
+) -> Option<(bool, bool, bool)> {
+    retired_present.then(|| retired_focus_update(current_focused, retired_focused, quit_hidden, outside_focused))
+}
+
 /// What to ask the system: `Some(true)` to keep the display awake,
 /// `Some(false)` to let it sleep, `None` when nothing is to ask. What was
 /// asked and not done (a hold not held, a release with the display still
@@ -690,6 +702,22 @@ mod tests {
             retired_focus_update(false, false, false, true),
             (false, false, true),
             "an outside window keeps it awake"
+        );
+    }
+
+    #[test]
+    fn late_retired_events_are_ignored_after_the_window_is_gone() {
+        let mut present = true;
+        assert_eq!(
+            retired_focus_update_if_present(present, false, true, false, false),
+            Some((true, true, true))
+        );
+        present = false;
+        assert_eq!(retired_focus_update_if_present(present, false, true, false, false), None);
+        present = true;
+        assert_eq!(
+            retired_focus_update_if_present(present, false, false, false, false),
+            Some((false, false, false))
         );
     }
 }
