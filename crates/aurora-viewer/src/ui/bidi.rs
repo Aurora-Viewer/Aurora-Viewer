@@ -1027,10 +1027,12 @@ mod tests {
         let cut = text(&rows[0]);
         // (a right-to-left row: its overflow character is on its left)
         assert!(first.ends_with(cut.trim_start_matches('…')), "{first:?} / {cut:?}");
-        // every character is still placed once, shown or hidden
+        // every character is still placed once, shown or hidden (the
+        // overflow character is at none)
         let mut seen: Vec<usize> = rows
             .iter()
             .flat_map(|r| r.segments.iter().flat_map(|s| s.at.clone()).chain(r.hidden.clone()))
+            .filter(|&at| at != usize::MAX)
             .collect();
         seen.sort_unstable();
         seen.dedup();
