@@ -3,6 +3,9 @@
 //   [Firestorm] newview/fschathistory.cpp, newview/fsfloaterim.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Liny Odell (FS:LO, faded IM text in nearby chat), Holy
+//     Gavenkrantz (FS:HG, moderator name and text styles), Ansariel Hiller (the
+//     (You) label), Cinder Roxley (FS:CR, chat history format options)
 //   [Firestorm] newview/fsfloaternearbychat.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
