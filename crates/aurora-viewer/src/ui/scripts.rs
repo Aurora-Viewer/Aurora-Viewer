@@ -1731,7 +1731,9 @@ mod tests {
         assert_eq!(ctx.read_response(query_id).unwrap().layer_id.id, search_id);
         editing::select(&ctx, query_id, 2..2, true);
         // Wide cases must fit every inline control, including Whole words.
-        for (width, expected_inline) in [(1000.0, true), (1250.0, true), (660.0, false), (1000.0, true)] {
+        // The header measure includes the far-end controls (picker,
+        // pause, reset, save), so the wide windows grew with them.
+        for (width, expected_inline) in [(1350.0, true), (1450.0, true), (660.0, false), (1350.0, true)] {
             super::super::widgets::place_floater(&ctx, &window(target), egui::pos2(100.0, 120.0), Vec2::new(width, 650.0));
             settings.search_inline = false;
             for _ in 0..4 {

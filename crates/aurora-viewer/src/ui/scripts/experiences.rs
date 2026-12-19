@@ -123,10 +123,23 @@ impl State {
                     .x,
             );
         }
-        let galley = ui.painter().layout_no_wrap(name, font, ink);
-        let text_w = galley.size().x;
-        let label = galley.text().to_owned();
+        let label = name.clone();
         let width = (widest + 4.0 + 13.0 + 12.0).clamp(96.0, 240.0);
+        // The name truncates with an ellipsis inside the capped width,
+        // chevron space reserved, so a long experience name cannot paint
+        // over the toolbar controls after the picker.
+        let mut job = egui::text::LayoutJob::single_section(
+            name,
+            egui::TextFormat {
+                font_id: font,
+                color: ink,
+                ..Default::default()
+            },
+        );
+        job.wrap.max_width = (width - 29.0).max(0.0);
+        job.wrap.max_rows = 1;
+        job.wrap.overflow_character = Some('…');
+        let galley = ui.painter().layout_job(job);
         let enabled = editable && ui.is_enabled();
         let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
         // The toolbar's script controls stand 24 points tall.
@@ -138,14 +151,15 @@ impl State {
         ui.painter()
             .rect_filled(rect, ui.visuals().widgets.inactive.corner_radius, fill.gamma_multiply(fade));
         let left = rect.left() + 6.0;
-        ui.painter().galley(
+        let painter = ui.painter().with_clip_rect(rect);
+        painter.galley(
             egui::pos2(left, rect.center().y - galley.size().y / 2.0),
             galley,
             ink.gamma_multiply(fade),
         );
         if let Some(chevron) = crate::ui::icons::global("chevron-down") {
-            let at = egui::pos2(left + text_w + 4.0 + 13.0 / 2.0, rect.center().y);
-            ui.painter().image(
+            let at = egui::pos2(rect.right() - 6.0 - 13.0 / 2.0, rect.center().y);
+            painter.image(
                 chevron.id(),
                 egui::Rect::from_center_size(at, egui::Vec2::splat(13.0)),
                 egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
@@ -166,14 +180,21 @@ impl State {
         }
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, label.as_str()));
         egui::Popup::menu(&response).width(rect.width()).show(|ui| {
-            ui.add_enabled_ui(editable, |ui| {
-                ui.selectable_value(&mut self.selected, Some(Uuid::nil()), aurora_i18n::tr!("script-experience-none"));
-                for choice in &self.choices {
-                    ui.add_enabled_ui(choice.selectable, |ui| {
-                        ui.selectable_value(&mut self.selected, Some(choice.id), &choice.name);
+            // Aurora's scroll area (the theme guard keeps egui's own out):
+            // a long list stays reachable instead of clipping at the
+            // screen edge, as the old ComboBox bounded it.
+            crate::ui::scroll_area::ScrollArea::vertical()
+                .max_height(ui.spacing().combo_height)
+                .show(ui, |ui| {
+                    ui.add_enabled_ui(editable, |ui| {
+                        ui.selectable_value(&mut self.selected, Some(Uuid::nil()), aurora_i18n::tr!("script-experience-none"));
+                        for choice in &self.choices {
+                            ui.add_enabled_ui(choice.selectable, |ui| {
+                                ui.selectable_value(&mut self.selected, Some(choice.id), &choice.name);
+                            });
+                        }
                     });
-                }
-            });
+                });
         });
         let mut retry = false;
         if !self.errors.is_empty() && self.loading.is_none() {

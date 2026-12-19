@@ -296,6 +296,7 @@ pub(super) fn body(
         && e.tools.header_width > 0.0
         && e.tools.header_height >= Search::inline_min_height(ui)
         && ui.available_width() >= e.tools.header_width + gap + search_width;
+
     if inline {
         let left = ui.available_width() - gap - search_width;
         ui.horizontal_top(|ui| {
@@ -422,8 +423,11 @@ fn header(
             settings.minimap = !settings.minimap;
             actions.push(Action::SettingsChanged);
         }
-        e.tools.header_width = ui.cursor().left() - left;
-        controls(ui, p, e, actions);
+        let icons_right = ui.cursor().left();
+        let controls_left = controls(ui, p, e, actions);
+        // The whole row counts towards the inline Find check: the icon
+        // group plus the far-end controls (picker, pause, reset, save).
+        e.tools.header_width = (icons_right - left) + (ui.max_rect().right() - controls_left);
     });
     if let Some(command) = chosen {
         run(command, e, &ctx, id, settings, prefs, actions);
@@ -518,7 +522,9 @@ fn save_button(ui: &mut egui::Ui, p: &Palette, label: &str, saving: bool) -> egu
 /// LLLiveLSLEditor::onReset (indra/newview/llpreviewscript.cpp), so it
 /// needs neither source permissions nor running info; the running icon
 /// pauses a running script and resumes a stopped one.
-fn controls(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, actions: &mut Vec<Action>) {
+/// The left edge of the painted controls, for the header width measure.
+fn controls(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, actions: &mut Vec<Action>) -> f32 {
+    let mut leftmost = ui.cursor().right();
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         // Right to left, so the first widget lands far right: save, reset,
         // pause, and the experience picker left of them.
@@ -528,6 +534,7 @@ fn controls(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, actions: &mut Vec<Ac
         let save = ui.add_enabled_ui(saveable, |ui| save_button(ui, p, &save_label, saving));
         // The inner response is the button's own, exact rect.
         e.tools.control_save = Some(save.inner.rect);
+        leftmost = save.inner.rect.left();
         if save.inner.clicked() && saveable {
             actions.extend(e.save());
         }
@@ -563,7 +570,9 @@ fn controls(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, actions: &mut Vec<Ac
         {
             actions.push(Action::Experiences { request, target: e.target });
         }
+        leftmost = ui.cursor().left();
     });
+    leftmost
 }
 
 /// The height of `status_bar`: its row and the room its face keeps around it.
@@ -1386,6 +1395,9 @@ fn show_docs(
         egui::Align2::RIGHT_BOTTOM
     };
     egui::Area::new(area)
+        // Display only: the panel must never take the hover from the
+        // pointer (source text or Insert row) that keeps it open.
+        .interactable(false)
         .fade_in(false)
         .order(egui::Order::Foreground)
         .pivot(pivot)
@@ -1409,78 +1421,85 @@ fn insertion(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &
     ui.add_enabled_ui(
         e.loaded && e.can_edit && e.saving.is_none() && !e.tools.processed && !e.colors.active(),
         |ui| {
-            let popup = ui.menu_button(aurora_i18n::tr!("script-menu-insert"), |ui| {
-                super::focus::claim(ui.ctx(), ui.layer_id(), id);
-                let field = crate::ui::widgets::search_text_edit(ui, p, &mut e.tools.insert_filter, |edit| {
-                    edit.id(id.with("insert_filter"))
-                        .desired_width(260.0)
-                        .hint_text(aurora_i18n::tr!("script-insert-filter"))
-                });
-                if !e.tools.insertion_open {
-                    field.request_focus();
-                }
-                crate::ui::widgets::divider(ui, p);
-                // Only the results scroll, keeping the search field visible.
-                let mut results = crate::ui::scroll_area::ScrollArea::vertical()
-                    .id_salt((id, "insert_results"))
-                    .max_height(220.0);
-                if field.changed() {
-                    results = results.vertical_scroll_offset(0.0);
-                }
-                let filter = e.tools.insert_filter.trim().to_lowercase();
-                let mut hovered: Option<(&str, &str, egui::Rect)> = None;
-                let mut hovering = false;
-                results.show(ui, |ui| {
-                    let mut found = false;
-                    for entry in reference::all(lua)
-                        .iter()
-                        .filter(|e| e.group == "functions" && e.name.to_lowercase().contains(&filter))
-                    {
-                        let first = !found;
-                        found = true;
-                        let row = ui.selectable_label(false, &entry.name);
-                        if first {
-                            e.tools.insert_first_row = Some(row.rect);
-                        }
-                        if row.hovered() {
-                            hovering = true;
-                            if hover_settled(&mut e.tools.insert_hover, ui.ctx(), Some(entry.name.as_str())) {
-                                hovered = Some((entry.signature.as_str(), entry.tooltip.as_str(), row.rect));
+            // CloseOnClickOutside, like the old combo box: clicking into
+            // the filter field places the caret instead of closing the
+            // menu; picking a row still closes it explicitly below.
+            let mut insert_config = egui::containers::menu::MenuConfig::default();
+            insert_config.close_behavior = egui::PopupCloseBehavior::CloseOnClickOutside;
+            let (button_response, popup_inner) = egui::containers::menu::MenuButton::new(aurora_i18n::tr!("script-menu-insert"))
+                .config(insert_config)
+                .ui(ui, |ui| {
+                    super::focus::claim(ui.ctx(), ui.layer_id(), id);
+                    let field = crate::ui::widgets::search_text_edit(ui, p, &mut e.tools.insert_filter, |edit| {
+                        edit.id(id.with("insert_filter"))
+                            .desired_width(260.0)
+                            .hint_text(aurora_i18n::tr!("script-insert-filter"))
+                    });
+                    if !e.tools.insertion_open {
+                        field.request_focus();
+                    }
+                    crate::ui::widgets::divider(ui, p);
+                    // Only the results scroll, keeping the search field visible.
+                    let mut results = crate::ui::scroll_area::ScrollArea::vertical()
+                        .id_salt((id, "insert_results"))
+                        .max_height(220.0);
+                    if field.changed() {
+                        results = results.vertical_scroll_offset(0.0);
+                    }
+                    let filter = e.tools.insert_filter.trim().to_lowercase();
+                    let mut hovered: Option<(&str, &str, egui::Rect)> = None;
+                    let mut hovering = false;
+                    results.show(ui, |ui| {
+                        let mut found = false;
+                        for entry in reference::all(lua)
+                            .iter()
+                            .filter(|e| e.group == "functions" && e.name.to_lowercase().contains(&filter))
+                        {
+                            let first = !found;
+                            found = true;
+                            let row = ui.selectable_label(false, &entry.name);
+                            if first {
+                                e.tools.insert_first_row = Some(row.rect);
+                            }
+                            if row.hovered() {
+                                hovering = true;
+                                if hover_settled(&mut e.tools.insert_hover, ui.ctx(), Some(entry.name.as_str())) {
+                                    hovered = Some((entry.signature.as_str(), entry.tooltip.as_str(), row.rect));
+                                }
+                            }
+                            if row.clicked() {
+                                chosen = Some(entry.name.clone());
+                                ui.close();
                             }
                         }
-                        if row.clicked() {
-                            chosen = Some(entry.name.clone());
-                            ui.close();
+                        if !found {
+                            ui.label(RichText::new(aurora_i18n::tr!("script-insert-empty")).color(p.muted));
                         }
+                    });
+                    if !hovering {
+                        hover_settled(&mut e.tools.insert_hover, ui.ctx(), None);
                     }
-                    if !found {
-                        ui.label(RichText::new(aurora_i18n::tr!("script-insert-empty")).color(p.muted));
+                    // Each hovered function shows its docs beside the menu, like
+                    // a submenu: the default tooltip opens far from the cursor.
+                    if let Some((signature, tooltip, row)) = hovered {
+                        // The docs hang off the menu's outer edge, aligned with
+                        // the row, like a submenu.
+                        let menu = ui.min_rect();
+                        let screen = ui.ctx().content_rect();
+                        let right = menu.right() + 6.0 + 300.0 <= screen.right();
+                        let anchor = egui::pos2(if right { menu.right() + 6.0 } else { menu.left() - 6.0 }, row.top());
+                        show_docs(
+                            ui.ctx(),
+                            p,
+                            id.with("insert_docs"),
+                            anchor,
+                            if right { egui::Align::LEFT } else { egui::Align::RIGHT },
+                            highlight_signature(&mut e.tools.docs_highlight, p, settings, signature, lua),
+                            tooltip,
+                        );
                     }
                 });
-                if !hovering {
-                    hover_settled(&mut e.tools.insert_hover, ui.ctx(), None);
-                }
-                // Each hovered function shows its docs beside the menu, like
-                // a submenu: the default tooltip opens far from the cursor.
-                if let Some((signature, tooltip, row)) = hovered {
-                    // The docs hang off the menu's outer edge, aligned with
-                    // the row, like a submenu.
-                    let menu = ui.min_rect();
-                    let screen = ui.ctx().content_rect();
-                    let right = menu.right() + 6.0 + 300.0 <= screen.right();
-                    let anchor = egui::pos2(if right { menu.right() + 6.0 } else { menu.left() - 6.0 }, row.top());
-                    show_docs(
-                        ui.ctx(),
-                        p,
-                        id.with("insert_docs"),
-                        anchor,
-                        if right { egui::Align::LEFT } else { egui::Align::RIGHT },
-                        highlight_signature(&mut e.tools.docs_highlight, p, settings, signature, lua),
-                        tooltip,
-                    );
-                }
-            });
-            e.tools.insertion_open = popup.inner.is_some();
+            e.tools.insertion_open = popup_inner.is_some();
             // Demo screenshots: open the menu directly. The automated
             // pointer cannot reliably land a click through the loading
             // overlay and the window's opening frames. Forcing the popup
@@ -1489,7 +1508,7 @@ fn insertion(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &
                 && std::env::var("AURORA_DEMO_SCRIPTS")
                     .is_ok_and(|m| matches!(m.as_str(), "insert-filter" | "insert-empty" | "insert-docs"))
             {
-                egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&popup.response));
+                egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&button_response));
             }
         },
     );
@@ -2018,17 +2037,29 @@ mod tests {
         };
         // Closed menus show no rows.
         let (shapes, _) = run_header(&ctx, &p, e, &mut settings, &mut prefs, id, Vec::new());
-        assert!(text_center(&shapes, "Wrap long lines").is_none(), "format shut");
+        assert!(
+            text_center(&shapes, aurora_i18n::tr!("script-preferences-word-wrap")).is_none(),
+            "format shut"
+        );
         // The moved commands live in Format now.
-        let pos = text_center(&shapes, "Format").expect("format menu");
+        let pos = text_center(&shapes, aurora_i18n::tr!("script-menu-format")).expect("format menu");
         run_header(&ctx, &p, e, &mut settings, &mut prefs, id, click(true, pos));
         run_header(&ctx, &p, e, &mut settings, &mut prefs, id, click(false, pos));
         let (shapes, _) = run_header(&ctx, &p, e, &mut settings, &mut prefs, id, Vec::new());
-        assert!(text_center(&shapes, "Increase indentation").is_some(), "indent moved");
-        assert!(text_center(&shapes, "Toggle line comments").is_some(), "comments moved");
-        assert!(text_center(&shapes, "Wrap long lines").is_some(), "wrap listed");
+        assert!(
+            text_center(&shapes, aurora_i18n::tr!("script-edit-indent")).is_some(),
+            "indent moved"
+        );
+        assert!(
+            text_center(&shapes, aurora_i18n::tr!("script-edit-line-comment")).is_some(),
+            "comments moved"
+        );
+        assert!(
+            text_center(&shapes, aurora_i18n::tr!("script-preferences-word-wrap")).is_some(),
+            "wrap listed"
+        );
         // The toggle flips the setting and persists it like Preferences.
-        let pos = text_center(&shapes, "Wrap long lines").expect("wrap row");
+        let pos = text_center(&shapes, aurora_i18n::tr!("script-preferences-word-wrap")).expect("wrap row");
         run_header(&ctx, &p, e, &mut settings, &mut prefs, id, click(true, pos));
         let (_, actions) = run_header(&ctx, &p, e, &mut settings, &mut prefs, id, click(false, pos));
         assert!(!settings.word_wrap, "wrap toggled off");
@@ -2038,12 +2069,15 @@ mod tests {
         );
         // Edit kept its rows but lost the moved ones.
         let (shapes, _) = run_header(&ctx, &p, e, &mut settings, &mut prefs, id, Vec::new());
-        let pos = text_center(&shapes, "Edit").expect("edit menu");
+        let pos = text_center(&shapes, aurora_i18n::tr!("script-menu-edit")).expect("edit menu");
         run_header(&ctx, &p, e, &mut settings, &mut prefs, id, click(true, pos));
         run_header(&ctx, &p, e, &mut settings, &mut prefs, id, click(false, pos));
         let (shapes, _) = run_header(&ctx, &p, e, &mut settings, &mut prefs, id, Vec::new());
-        assert!(text_center(&shapes, "Collapse all").is_some(), "fold stayed");
-        assert!(text_center(&shapes, "Increase indentation").is_none(), "indent gone from edit");
+        assert!(text_center(&shapes, aurora_i18n::tr!("script-fold-all")).is_some(), "fold stayed");
+        assert!(
+            text_center(&shapes, aurora_i18n::tr!("script-edit-indent")).is_none(),
+            "indent gone from edit"
+        );
     }
 
     #[test]
@@ -2145,7 +2179,9 @@ mod tests {
                 events,
                 ..Default::default()
             },
-            |ui| controls(ui, p, e, &mut actions),
+            |ui| {
+                controls(ui, p, e, &mut actions);
+            },
         );
         let shapes = std::mem::take(&mut output.shapes);
         output.textures_delta.clear();
