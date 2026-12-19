@@ -1233,3 +1233,13 @@ fn who_it_is_never_runs_under_the_header_buttons() {
     // a narrow window puts the status under the birth date
     assert!(two_lines, "the status never went under the birth date");
 }
+
+#[test]
+fn birth_and_status_share_a_line_only_while_both_fit() {
+    // both whole, with the gap between them
+    assert!(meta_fits_one_line(100.0, 150.0, 100.0 + META_GAP + 150.0));
+    assert!(!meta_fits_one_line(100.0, 150.0, 100.0 + META_GAP + 149.0));
+    // one of them missing: the other has the line to itself
+    assert!(meta_fits_one_line(0.0, 900.0, 200.0));
+    assert!(meta_fits_one_line(900.0, 0.0, 200.0));
+}

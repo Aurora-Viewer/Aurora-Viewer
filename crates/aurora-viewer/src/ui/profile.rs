@@ -879,7 +879,11 @@ impl ProfileUi {
         for w in self.windows.iter_mut() {
             if !world.rlva_shows_name(w.scope, w.id) {
                 // back where it was once the restriction lifts
-                let win_id = if classic { format!("profile-{}", w.id) } else { aurora::window_id(w.id) };
+                let win_id = if classic {
+                    format!("profile-{}", w.id)
+                } else {
+                    aurora::window_id(w.id)
+                };
                 widgets::floater_held(ctx, &win_id);
                 continue;
             }
