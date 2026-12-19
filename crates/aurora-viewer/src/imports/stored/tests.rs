@@ -581,6 +581,27 @@ fn a_changed_file_is_not_resumed_after_a_cancelled_upload() {
     imports.cancel_remaining();
     found(&mut imports);
     check(&imports);
+    // found in an upload the row got past, then loaded again: the next upload
+    // owes nothing to it
+    let mut imports = load();
+    imports.entries[2].unreadable = Some("changed".into());
+    let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    world.balance = Some(100);
+    world.inventory.root = Uuid::from_u128(1);
+    world.inventory.created_folders(vec![aurora_net::inventory::InvFolder {
+        id: world.inventory.root,
+        name: "Inventory".into(),
+        type_default: 8,
+        ..Default::default()
+    }]);
+    for entry in &mut imports.entries {
+        entry.folder = world.inventory.root;
+    }
+    imports.start(&world, &Default::default(), &Default::default(), &PRICES);
+    assert!(imports.message.is_empty(), "{}", imports.message);
+    assert!(matches!(imports.entries[2].status, Status::Preparing));
+    imports.cancel_remaining();
+    assert!(matches!(imports.entries[2].status, Status::Cancelled));
 }
 
 #[test]
