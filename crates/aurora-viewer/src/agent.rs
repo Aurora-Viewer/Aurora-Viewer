@@ -757,6 +757,22 @@ impl AgentState {
         }
     }
 
+    /// An update of our avatar that carries FLAGS_SERVER_AUTOPILOT
+    /// (llSetAgentRot, and the simulator's other turns of the agent):
+    /// LLViewerObject::processUpdateMessage takes the new rotation as the
+    /// heading (resetAxes, then rotate) instead of sending the old one back.
+    /// Seated, the rotation is relative to the parent and the sit decides
+    /// the facing, so it is left alone.
+    pub fn on_server_autopilot(&mut self, rotation: Quat, seated: bool, in_main_region: bool) {
+        if seated || !in_main_region || !rotation.is_finite() || rotation.length_squared() < 1e-6 {
+            return;
+        }
+        let forward = rotation.normalize() * Vec3::X;
+        if forward.truncate().length_squared() > 1e-6 {
+            self.yaw = forward.y.atan2(forward.x);
+        }
+    }
+
     /// Advance smoothing and turning. The yaw flags are sent whether or not
     /// a script took yaw (`control_flags`).
     pub fn update(&mut self, input: &MoveInput, mouselook: bool, dt: f32, camera_distance: f32) {
@@ -949,6 +965,25 @@ impl AgentState {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_server_autopilot_update_turns_the_agent() {
+        let mut a = AgentState::default();
+        a.on_server_autopilot(Quat::from_rotation_z(1.2), false, true);
+        assert!((a.yaw - 1.2).abs() < 1e-5);
+        assert!((a.body_rotation().angle_between(Quat::from_rotation_z(1.2))).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_server_autopilot_update_is_ignored_seated_or_off_region() {
+        let mut a = AgentState::default();
+        a.yaw = 0.3;
+        a.on_server_autopilot(Quat::from_rotation_z(1.2), true, true);
+        a.on_server_autopilot(Quat::from_rotation_z(1.2), false, false);
+        a.on_server_autopilot(Quat::from_xyzw(f32::NAN, 0.0, 0.0, 1.0), false, true);
+        a.on_server_autopilot(Quat::from_xyzw(0.0, 0.0, 0.0, 0.0), false, true);
+        assert_eq!(a.yaw, 0.3);
+    }
+
     #[test]
     fn automatic_landing_preference_keeps_demo_descent_and_ascent_available() {
         let down = MoveInput {
