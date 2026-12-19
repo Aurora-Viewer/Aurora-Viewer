@@ -60,6 +60,10 @@ const ASKED_AT_ONCE: usize = 4;
 /// the existing upload backoff (4, 8, 16 seconds), like Firestorm's growing
 /// delay for final uploads in LLViewerTexLayerSetBuffer::isReadyToUpload.
 const RETRIES: u32 = 3;
+/// During a retry, allow time for a slow texture fetch (up to 60 s per
+/// request) and a subsequent fetch. Only check again once a second.
+const SOURCE_WAIT: Duration = Duration::from_secs(120);
+const SOURCE_POLL: Duration = Duration::from_secs(1);
 /// Reads of a worn wearable before the bake goes without it.
 const WEARABLE_TRIES: u32 = 3;
 /// Least time between two rebakes the region or the outfit sync asks for.
@@ -101,8 +105,10 @@ pub struct LocalBakes {
     /// The worn wearables' (type, asset), for the cache keys.
     worn_kinds: Vec<(u8, Uuid)>,
     generation: Arc<AtomicU64>,
-    /// Earliest start after settling or a failure. None while running or idle.
+    /// Earliest start or next source check. None while running or idle.
     dirty: Option<Instant>,
+    /// Fixed on the first unready source after the backoff and pending uploads.
+    source_deadline: Option<Instant>,
     job: Option<crossbeam_channel::Receiver<Reply>>,
     /// Textures the job reads, held while it may.
     wanted: HashSet<Uuid>,
@@ -264,6 +270,13 @@ impl LocalBakes {
         self.expected.clear();
         self.wanted.clear();
         self.dirty = None;
+        self.source_deadline = None;
+    }
+
+    fn give_up(&mut self) {
+        self.cancel();
+        // A later RebakeAvatarTextures may start over past the cooldown.
+        self.rebake_pending = false;
     }
 
     fn retry(&mut self, now: Instant, failure: Failure) {
@@ -273,9 +286,7 @@ impl LocalBakes {
         };
         if *retries == RETRIES {
             log::warn!("local bake: retry limit reached");
-            self.cancel();
-            // A later RebakeAvatarTextures may start over past the cooldown.
-            self.rebake_pending = false;
+            self.give_up();
             return;
         }
         *retries += 1;
@@ -432,9 +443,15 @@ impl LocalBakes {
             sources.insert(texture, source);
         }
         if !ready && retrying {
-            // A refresh can make a previously resident source unready. Do
-            // not poll it every frame forever after a failed attempt.
-            self.retry(now, Failure::Composition);
+            // A refresh can still be loading. Keep the textures held, but
+            // take fresh snapshots at the next check without spending a retry.
+            let deadline = *self.source_deadline.get_or_insert_with(|| now + SOURCE_WAIT);
+            if now >= deadline {
+                log::warn!("local bake: timed out waiting for retry textures");
+                self.give_up();
+            } else {
+                self.dirty = Some((now + SOURCE_POLL).min(deadline));
+            }
             return commands;
         }
         if !ready || now < start {
@@ -449,6 +466,7 @@ impl LocalBakes {
         self.job = Some(rx);
         self.upload_failed = false;
         self.dirty = None;
+        self.source_deadline = None;
         log::info!(
             "local bake: {} wearables into {} bakes, {} already available",
             values.len(),
@@ -693,6 +711,24 @@ mod tests {
         *request
     }
 
+    fn supply_pixels(scene: &mut Scene, texture: Uuid) {
+        scene.textures.set_local_pixels(
+            texture,
+            Arc::new(aurora_render::preview::Image {
+                size: [1, 1],
+                rgba: vec![255; 4].into(),
+            }),
+        );
+    }
+
+    fn fail_eye_upload(bakes: &mut LocalBakes) -> Instant {
+        let request = Uuid::from_u128(17);
+        bakes.dirty = None;
+        bakes.uploads.insert(request, 11);
+        assert!(bakes.uploaded(request, &Err("failed".into())));
+        bakes.dirty.unwrap()
+    }
+
     #[test]
     fn a_failed_worker_retries_the_same_outfit() {
         let _inline = crate::scene::jobs::execute_inline_on_this_thread();
@@ -705,13 +741,7 @@ mod tests {
         assert_eq!(bakes.dirty, Some(retry));
         assert!(bakes.job.is_none());
         bakes.refresh();
-        scene.textures.set_local_pixels(
-            texture,
-            Arc::new(aurora_render::preview::Image {
-                size: [1, 1],
-                rgba: vec![255; 4].into(),
-            }),
-        );
+        supply_pixels(&mut scene, texture);
         assert!(bakes.update_at(&world, &mut scene, retry - Duration::from_millis(1)).is_empty());
         assert!(bakes.job.is_none());
         assert!(bakes.update_at(&world, &mut scene, retry).is_empty());
@@ -733,10 +763,41 @@ mod tests {
     }
 
     #[test]
+    fn a_slow_texture_recovers_after_an_upload_failure_without_spending_composition_retries() {
+        let _inline = crate::scene::jobs::execute_inline_on_this_thread();
+        let (world, mut scene, mut bakes, texture) = local_outfit(Instant::now());
+        let retry = fail_eye_upload(&mut bakes);
+        scene.textures.test_used(texture, 1, None);
+        // The old schedule counted these four readiness checks as failures.
+        for elapsed in [0, 4, 12, 28] {
+            assert!(bakes.update_at(&world, &mut scene, retry + Duration::from_secs(elapsed)).is_empty());
+            assert!(bakes.job.is_none());
+            assert!(bakes.wanted.contains(&texture));
+        }
+        let ready = retry + Duration::from_secs(40);
+        assert!(bakes.update_at(&world, &mut scene, ready - SOURCE_POLL).is_empty());
+        supply_pixels(&mut scene, texture);
+        // Even fresh pixels wait for the next poll.
+        assert!(bakes.update_at(&world, &mut scene, ready - Duration::from_millis(1)).is_empty());
+        assert!(bakes.job.is_none());
+        assert!(bakes.update_at(&world, &mut scene, ready).is_empty());
+        assert!(bakes.job.is_some(), "the retry must still run once the texture is ready");
+        assert!(bakes.source_deadline.is_none());
+        assert_eq!((bakes.compose_retries, bakes.upload_retries), (0, 1));
+        let next = upload(&bakes.update_at(&world, &mut scene, ready));
+        assert!(bakes.uploaded(next, &Ok(Uuid::from_u128(123))));
+        assert!(matches!(
+            bakes.update_at(&world, &mut scene, ready).as_slice(),
+            [NetCommand::SetAppearance(_)]
+        ));
+        assert!(bakes.update_at(&world, &mut scene, ready).is_empty());
+    }
+
+    #[test]
     fn a_persistently_missing_source_stops_and_allows_a_later_region_request() {
         let _inline = crate::scene::jobs::execute_inline_on_this_thread();
         let now = Instant::now();
-        let (world, mut scene, mut bakes, texture) = local_outfit(now);
+        let (world, mut scene, mut bakes, _) = local_outfit(now);
         assert!(bakes.rebake(now));
         assert!(bakes.update_at(&world, &mut scene, now).is_empty());
         assert!(bakes.update_at(&world, &mut scene, now).is_empty());
@@ -757,15 +818,49 @@ mod tests {
         assert!(bakes.rebake(later));
         assert_eq!(bakes.compose_retries, 0);
         assert!(bakes.queried && bakes.baked.is_empty());
-        // A refresh may also make the texture unready between attempts.
-        assert!(bakes.update_at(&world, &mut scene, later).is_empty());
-        assert!(bakes.update_at(&world, &mut scene, later).is_empty());
+    }
+
+    #[test]
+    fn a_source_wait_expires_once_and_releases_a_forced_rebake() {
+        let _inline = crate::scene::jobs::execute_inline_on_this_thread();
+        let now = Instant::now();
+        let (world, mut scene, mut bakes, texture) = local_outfit(now);
+        assert!(bakes.rebake(now));
+        assert!(bakes.update_at(&world, &mut scene, now).is_empty());
+        assert!(bakes.update_at(&world, &mut scene, now).is_empty());
         scene.textures.test_used(texture, 1, None);
-        for elapsed in [4, 12, 28] {
-            assert!(bakes.update_at(&world, &mut scene, later + Duration::from_secs(elapsed)).is_empty());
-            assert!(bakes.job.is_none());
-        }
+        let retry = now + Duration::from_secs(4);
+        let deadline = retry + SOURCE_WAIT;
+        assert!(bakes.update_at(&world, &mut scene, retry).is_empty());
+        assert_eq!(bakes.dirty, Some(retry + SOURCE_POLL));
+        assert!(bakes.update_at(&world, &mut scene, deadline - Duration::from_millis(1)).is_empty());
+        assert_eq!(bakes.dirty, Some(deadline));
+        assert!(!bakes.rebake(deadline), "still pending despite the elapsed cooldown");
+        assert!(bakes.update_at(&world, &mut scene, deadline).is_empty());
+        assert_eq!((bakes.compose_retries, bakes.upload_retries), (1, 0));
         assert!(bakes.dirty.is_none() && !bakes.rebake_pending && bakes.wanted.is_empty());
+        supply_pixels(&mut scene, texture);
+        assert!(bakes.update_at(&world, &mut scene, deadline + SOURCE_POLL).is_empty());
+        assert!(bakes.job.is_none() && bakes.source_deadline.is_none());
+        assert!(bakes.rebake(deadline + SOURCE_POLL));
+    }
+
+    #[test]
+    fn changing_outfits_cancels_a_source_wait_before_the_next_poll() {
+        let (mut world, mut scene, mut bakes, texture) = local_outfit(Instant::now());
+        let retry = fail_eye_upload(&mut bakes);
+        scene.textures.test_used(texture, 1, None);
+        assert!(bakes.update_at(&world, &mut scene, retry).is_empty());
+        assert!(bakes.source_deadline.is_some());
+        let cof = crate::world::appearance::cof(&world.inventory).unwrap();
+        world.inventory.folders.get_mut(&cof).unwrap().items.clear();
+        let change = retry + Duration::from_millis(1);
+        supply_pixels(&mut scene, texture);
+        assert!(bakes.update_at(&world, &mut scene, change).is_empty());
+        assert!(bakes.source_deadline.is_none() && bakes.wanted.is_empty());
+        assert_eq!(bakes.dirty, Some(change + SETTLE));
+        assert_eq!((bakes.compose_retries, bakes.upload_retries), (0, 0));
+        assert!(bakes.job.is_none() && bakes.baked.is_empty());
     }
 
     #[test]
@@ -845,18 +940,8 @@ mod tests {
         let data = format!("LLWearable version 22\nAlpha\n\ntype 13\nparameters 0\ntextures 3\n22 {upper}\n21 {lower}\n24 {eyes}\n");
         bakes.assets.insert(key, Wearable::parse(data.as_bytes()).unwrap());
         scene.textures.test_used(lower, 1, Some(0));
-        scene.textures.set_local_pixels(
-            eyes,
-            Arc::new(aurora_render::preview::Image {
-                size: [1, 1],
-                rgba: vec![255; 4].into(),
-            }),
-        );
-        let request = Uuid::from_u128(17);
-        bakes.dirty = None;
-        bakes.uploads.insert(request, 11);
-        assert!(bakes.uploaded(request, &Err("failed".into())));
-        let retry = bakes.dirty.unwrap();
+        supply_pixels(&mut scene, eyes);
+        let retry = fail_eye_upload(&mut bakes);
         assert!(bakes.update_at(&world, &mut scene, retry).is_empty());
         assert_eq!(bakes.wanted, HashSet::from([eyes]));
         let next = upload(&bakes.update_at(&world, &mut scene, retry));
