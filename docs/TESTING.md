@@ -1178,6 +1178,7 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_FIDGET=1` | The stock stand signalled, so the standing avatar's variants start |
 | `AURORA_DEMO_URL_FLOATER=1` | The simulator asks for a web window (llOpenFloater) |
 | `AURORA_DEMO_AVATAR_TRAVEL=<mode>` | Avatar navigation menu, approach, persistent follow and automatic flight |
+| `AURORA_DEMO_NO_DIRECT_TELEPORT=1` | The region forbids direct teleport (the follow's teleport recovery is held unless we manage its estate) |
 | `AURORA_DEMO_AVATAR_ALIGN=nearest\|full\|mini` | Face nearest avatar and the Compass window turn the avatar (see Details) |
 | `AURORA_DEMO_RCLICK="x,y"` or `tag` | Right click (context menu) |
 | `AURORA_DEMO_PIE=1` | Right-click pie menu |
@@ -1377,7 +1378,13 @@ when unfocused") is ignored during a screenshot.
   `stuck-denied` hold our body still to simulate an obstacle: capture at 1200
   or later. The first ends the follow, the second teleports beside the precise
   target and resumes, and the third enables RLVa teleport restrictions and
-  must stop without teleporting. A failed teleport cancels recovery; a successful
+  must stop without teleporting. With `AURORA_DEMO_NO_DIRECT_TELEPORT=1` the
+  region forbids direct teleport: `stuck-teleport` then holds the switch
+  (greyed and drawn off, its reason on hover; capture at 650 to see it) and
+  stops the follow instead of teleporting, with a nearby-chat notice saying
+  why (capture at 1200 or later), unless
+  `AURORA_DEMO_REGION=manage:people:manager` makes us an estate
+  manager of it. A failed teleport cancels recovery; a successful
   arrival that is still blocked cannot request another teleport until the
   follower has actually travelled at least 1 m. Recovery waits at most 30 s
   for arrival/target loading, and movement, Escape, Stop or closing cancels it.
