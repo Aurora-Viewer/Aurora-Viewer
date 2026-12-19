@@ -287,7 +287,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
                         .avatar_lib
                         .shape_params
                         .weights_with(world.server_visual_params(), &draft.edited.params);
-                    let shape = world.avatar_lib.shape_params.shape_weights(weights, &world.avatar_lib.rig);
+                    let shape = world.avatar_lib.shape_params.shape_weights(&weights, &world.avatar_lib.rig);
                     let (_, height) = crate::scene::shape::body_size(&world.avatar_lib.rig, &shape.local_pos, &shape.scale);
                     // LLPanelEditWearable::updateTypeSpecificControls adds 0.195 m
                     // to the server collision height for the displayed stature.
@@ -450,7 +450,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
                 .min((available - 80.0).clamp(64.0, 128.0));
             let row_height = if st.hints { image_size + 80.0 } else { 67.0 };
             let mut hint_views: Vec<_> = Vec::new();
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt(("shape_parameters", st.group, st.hints))
                 .max_height(available)
                 .auto_shrink([false, false])

@@ -277,7 +277,7 @@ impl App {
                 self.snapshots.vf.af.manual(d);
             }
             PhotoFocus::Pointer => {
-                let over_ui = self.egui_ctx.is_pointer_over_egui();
+                let over_ui = self.interface_under_cursor();
                 let (x, y) = if self.camera.mouselook() {
                     let (w, h) = renderer.size();
                     (w as f32 * 0.5, h as f32 * 0.5)

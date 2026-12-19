@@ -58,6 +58,9 @@ pub(super) struct Films {
     /// size known).
     render_request: bool,
     job: Option<RenderJob>,
+    /// The renders started so far: the number of the one under way
+    /// (`FrameParams::film_job`).
+    jobs: u64,
     /// The render whose files are being finished.
     finishing: Option<Finishing>,
     /// The live film's frame asked of the renderer, and when.
@@ -101,6 +104,11 @@ impl App {
     /// A render is under way.
     pub(super) fn director_rendering(&self) -> bool {
         self.director.films.job.is_some()
+    }
+
+    /// The number of the render under way (`FrameParams::film_job`).
+    pub(super) fn director_film_job(&self) -> Option<u64> {
+        self.director_rendering().then_some(self.director.films.jobs)
     }
 
     /// A film's files are being finished (the render's, the sound added).
@@ -264,6 +272,7 @@ impl App {
         self.director.d.scrub(0.0);
         self.director.film = None;
         let job = RenderJob::new(writer, size, schedule, base, out, huds);
+        self.director.films.jobs += 1;
         self.director.films.job = Some(match shutter {
             Some((open, count)) => job.with_shutter(open, count),
             None => job,
