@@ -21,10 +21,13 @@ author's own acceptance test of the data (`ATLAS_Recette_XY_v1.0.csv` of the
 ATLAS Aurora kit 1.0, unchanged, its column names in French): 417 positions,
 every sector, the atlas's edges and both sides of a border.
 
-On 2026-12-18 Veyrn Ashrynthal authorized Aurora Viewer to use these sectors
-on the viewer ("I authorize Aurora Viewer to use my world map sectors on their
-viewer"), credited under the avatar name Veyrn Ashrynthal. The author remains
-their owner.
+Both files are under the Creative Commons Attribution 4.0 licence
+(https://creativecommons.org/licenses/by/4.0/), as their author published them
+on 2026-12-19: "I publish ATLAS Agni 1.0 (ATLAS_394_v1.0.json and its test file
+ATLAS_Recette_XY_v1.0.csv) under CC BY 4.0, credited to Veyrn Ashrynthal." The
+author remains their owner. A version of the viewer that keeps or changes them
+keeps this credit and the licence's link, and says what it changed.
 
 A new edition of the atlas replaces the file as published, with its new name,
-digest and acceptance cases, after a review of the three together.
+digest and acceptance cases, after a review of the three together, and once its
+author has said its licence: the words above name the edition 1.0 only.

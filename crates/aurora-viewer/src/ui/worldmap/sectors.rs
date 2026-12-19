@@ -4,8 +4,8 @@
 //! **Sectors** are named areas of Second Life's main grid (Agni): its
 //! continents (Sansara, Heterocera, Bellisseria's parts…) and the named
 //! stretches of sea and estates between them. They come from the community
-//! atlas of Veyrn Ashrynthal (ATLAS Agni 1.0, used with the author's
-//! permission, see NOTICE.md), bundled as it was published
+//! atlas of Veyrn Ashrynthal (ATLAS Agni 1.0, under CC BY 4.0, see
+//! NOTICE.md), bundled as it was published
 //! (`assets/worldmap/atlas-agni-1.0.json`). The atlas covers its bounds with
 //! no gap and no overlap; each sector is a closed polygon on the region grid
 //! (a region is in it when its middle is) or rows of regions. Nothing of it
