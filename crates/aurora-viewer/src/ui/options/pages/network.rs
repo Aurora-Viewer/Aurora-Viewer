@@ -1,10 +1,22 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/skins/default/xui/en/panel_preferences_setup.xml
-//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
-//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm and Alchemy sources (indra/):
+//   [Firestorm] newview/skins/default/xui/en/panel_preferences_setup.xml
+//     no copyright line in its header: the sources' authors
+//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Liny Odell (FS:LO, browser home page)
+//   [Firestorm] newview/app_settings/settings.xml
+//     no copyright line in its header: the sources' authors
+//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
+//     with changes by PanteraPolnocy (no neighbour region connections)
+//   [Firestorm] newview/llfloaterpreference.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Alchemy] newview/llfloaterpreference.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
-// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
+// Viewer Project. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
@@ -25,12 +37,13 @@ pub fn page(cx: &mut Cx) {
     use aurora_i18n::tr;
     let p = cx.p;
     cx.group(tr!("grids-list"), |cx| {
-        cx.row(tr!("grids-manage"), tr!("grids-description"), &Nothing, |ui, _| {
-            if ui.button(tr!("grids-manage")).clicked() {
-                crate::ui::grids::request_open(ui.ctx());
-            }
-            false
-        });
+        cx.link_as("network.grids")
+            .row(tr!("grids-manage"), tr!("grids-description"), &Nothing, |ui, _| {
+                if ui.button(tr!("grids-manage")).clicked() {
+                    crate::ui::grids::request_open(ui.ctx());
+                }
+                false
+            });
     });
     cx.group(tr!("ui-options-network"), |cx| {
         // (the step of the Legacy Viewer's slider, panel_preferences_setup.xml,
@@ -41,7 +54,7 @@ pub fn page(cx: &mut Cx) {
             &field!(bandwidth_kbps),
             |ui, s| {
                 ui.add(
-                    egui::Slider::new(&mut s.bandwidth_kbps, 50..=aurora_net::throttle::DEFAULT_KBPS as u32)
+                    egui::Slider::new(&mut s.bandwidth_kbps, 50..=aurora_net::throttle::MAX_SETTING_KBPS as u32)
                         .custom_parser(aurora_i18n::parse_number)
                         .step_by(50.0)
                         .suffix(tr!("bandwidth-kbps-suffix"))
@@ -90,7 +103,7 @@ pub fn page(cx: &mut Cx) {
                 .changed()
             },
         );
-        cx.row_with(
+        cx.link_as("network.cache_usage").row_with(
             tr!("ui-options-usage"),
             tr!("ui-options-least-recently-used-files-are-removed-when-the-limit"),
             &Nothing,
@@ -107,11 +120,29 @@ pub fn page(cx: &mut Cx) {
             tr!("ui-options-cache-folder"),
             tr!("ui-options-cache-folder-help"),
             &fields!(cache_location),
-            |ui, s, _, r| {
+            |ui, s, st, r| {
                 let mut changed = false;
                 ui.vertical(|ui| {
-                    let next = crate::cache_location::root_for(&s.cache_location);
-                    path_label(ui, &p, &crate::settings::cache_dir(), ui.available_width());
+                    // The folder chosen is shown at once, marked as waiting
+                    // for the restart with the one still in use, so that the
+                    // row never reads as gone back. Firestorm and Alchemy
+                    // keep the folder in use in their field and say the move
+                    // in an alert (LLFloaterPreference::changeCachePath).
+                    let in_use = crate::settings::cache_dir();
+                    match crate::cache_location::pending(&s.cache_location) {
+                        Some(next) => {
+                            path_label(ui, &p, &next, ui.available_width());
+                            ui.label(
+                                RichText::new(tr!(
+                                    "ui-options-cache-folder-pending",
+                                    path = crate::cache_location::display(&in_use)
+                                ))
+                                .size(11.5)
+                                .color(p.warn),
+                            );
+                        }
+                        None => path_label(ui, &p, &in_use, ui.available_width()),
+                    }
                     ui.horizontal(|ui| {
                         let size = Vec2::new(0.0, 24.0);
                         if action_button(ui, &p, "folder-filled", tr!("ui-options-change-folder"), ActionKind::Flat, size).clicked() {
@@ -121,22 +152,18 @@ pub fn page(cx: &mut Cx) {
                             && action_button(ui, &p, "restore", tr!("ui-options-default-folder"), ActionKind::Flat, size).clicked()
                         {
                             s.cache_location.clear();
+                            crate::cache_location::picked("", true);
+                            // onClickResetCache: the alert, unless the
+                            // default folder is the one in use
+                            st.cache_move_notice = crate::cache_location::pending("");
                             changed = true;
                         }
                     });
-                    if next.as_deref() != crate::cache_location::chosen() {
-                        let shown = next.unwrap_or_else(crate::settings::default_cache_root);
-                        ui.label(
-                            RichText::new(tr!("ui-options-cache-folder-next-start", path = shown.display().to_string()))
-                                .size(11.5)
-                                .color(p.muted),
-                        );
-                    }
                 });
                 changed
             },
         );
-        cx.row_with(
+        cx.link_as("network.clear_cache").row_with(
             tr!("ui-options-clear-cache"),
             tr!("ui-options-everything-will-be-downloaded-again-as-needed"),
             &Nothing,
@@ -208,7 +235,7 @@ pub fn page(cx: &mut Cx) {
     });
     super::proxy::group(cx);
     cx.group(tr!("ui-options-logs-and-tools"), |cx| {
-        cx.row(
+        cx.link_as("network.session_log").row(
             tr!("ui-options-session-log"),
             tr!("ui-options-aurora-log-previous-session-aurora-previous-log"),
             &Nothing,
@@ -229,7 +256,7 @@ pub fn page(cx: &mut Cx) {
             },
         );
         // the former Debug page of the window
-        cx.row_with(
+        cx.link_as("network.debug_tools").row_with(
             tr!("ui-options-debug-tools"),
             tr!("ui-options-debug-tools-help"),
             &Nothing,

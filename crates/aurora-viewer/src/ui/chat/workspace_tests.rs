@@ -655,6 +655,38 @@ fn closing_a_conversation_with_ctrl_w_closes_its_picker() {
     }
 }
 
+/// Ctrl+W on the last conversation of the window, with the nearby chat torn
+/// off into its own window and put away: that window stays put away, and
+/// its unread lines stay unread (the window never shows the nearby chat for
+/// a pass, #6327), in both styles of the list.
+#[test]
+fn closing_the_last_conversation_keeps_a_hidden_nearby_chat_unread() {
+    for style in [ChatStyle::Legacy, ChatStyle::Aurora] {
+        let mut h = Harness::new(style);
+        h.st.close_im(&mut h.world, BOB);
+        h.st.popped.pop_out(None, false, false, false);
+        assert!(h.st.popped.set_hidden(None, true), "{style:?}: the nearby chat put away");
+        h.world.chat_unread = 2;
+        h.world.chat_badge = 2;
+        h.st.select_tab(Some(JANE));
+        h.st.conv_focus_request = true;
+        h.settle();
+        assert_eq!(h.st.selected, Some(JANE), "{style:?}");
+        assert_eq!(h.world.chat_unread, 2, "{style:?}: unread before the close");
+        h.frame(key(egui::Key::W, egui::Modifiers::COMMAND));
+        assert!(
+            h.actions.iter().any(|a| matches!(a, ConvAction::Close(id) if *id == JANE)),
+            "{style:?}: Ctrl+W closes Jane's conversation"
+        );
+        // as the app does with the action
+        h.st.close_im(&mut h.world, JANE);
+        h.settle();
+        assert_eq!(h.world.chat_unread, 2, "{style:?}: the nearby lines stay unread");
+        assert_eq!(h.world.chat_badge, 2, "{style:?}: the nearby badge stays");
+        assert!(!h.st.popped.shown(None), "{style:?}: the nearby chat stays put away");
+    }
+}
+
 /// The kinds of the column's sections.
 #[test]
 fn sessions_fall_in_their_sections() {

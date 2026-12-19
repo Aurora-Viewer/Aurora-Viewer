@@ -75,7 +75,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, m: &mut Monitor, s: &Snapshot
             },
         ),
     ];
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("monitor-region")
         .auto_shrink([false, false])
         .show(ui, |ui| {
