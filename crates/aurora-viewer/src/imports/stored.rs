@@ -156,15 +156,15 @@ impl Stored {
     }
 }
 
-/// The waits before a file is tried again: another program saving or
-/// scanning it is done by then.
+/// The waits before a file another program holds is tried again: most are
+/// done with it by then.
 const WAITS: [Duration; 3] = [Duration::from_millis(100), Duration::from_millis(300), Duration::from_millis(600)];
 
-/// Tries again, after each of `waits`, what may work a moment later.
+/// Tries again, after each of `waits`, while a file is held.
 fn patiently<T>(waits: &mut std::slice::Iter<Duration>, mut attempt: impl FnMut() -> Result<T, Unread>) -> Result<T, Unread> {
     loop {
         let result = attempt();
-        if !matches!(result, Err(Unread::Held(_) | Unread::Failed(_))) {
+        if !matches!(result, Err(Unread::Held(_))) {
             return result;
         }
         let Some(wait) = waits.next() else {

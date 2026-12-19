@@ -644,3 +644,66 @@ fn the_footer_forgets_a_file_taken_out_with_the_question() {
     assert!(f.imports.entries.is_empty());
     assert!(f.imports.message.is_empty() && f.imports.message_preview.is_none());
 }
+
+#[test]
+fn an_upload_stopped_by_a_file_before_it_is_paid_for_opens_the_window() {
+    let root = std::env::temp_dir().join(format!("aurora-import-quick-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&root).expect("folder");
+    for held in [false, true] {
+        let mut f = fixture(10);
+        let paths: Vec<_> = (0..3u8)
+            .map(|index| {
+                let path = root.join(format!("{index}.png"));
+                image::RgbImage::from_pixel(16, 16, image::Rgb([index, 0, 0]))
+                    .save(&path)
+                    .expect("image");
+                path
+            })
+            .collect();
+        let prefs = Preferences::default();
+        let budget = stored::Budget::of(1);
+        let entries = files::load_paths_within(
+            paths.clone(),
+            Choice::Texture,
+            prefs.texture(),
+            30,
+            &prefs,
+            false,
+            [true; 5],
+            budget,
+        );
+        assert!(matches!(entries[2].source, Some(Source::Stored(..))));
+        let picked = f.pick(Choice::Texture, entries);
+        f.answer(Answer::Upload(None));
+        let error = if held {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while !matches!(f.imports.check, stored::Check::Running(_)) {
+                assert!(std::time::Instant::now() < deadline, "the files are looked at");
+                f.imports.poll(&f.ctx, &f.jobs, &f.world, &f.inventory);
+            }
+            let stored::Check::Running(request) = f.imports.check else {
+                unreachable!()
+            };
+            let error = stored::Unread::Held(vec![paths[2].clone()]);
+            f.imports.checked(request, vec![(picked[2], error.clone())]);
+            error
+        } else {
+            std::fs::remove_file(&paths[2]).expect("remove");
+            stored::Unread::Changed(vec![paths[2].clone()])
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while f.imports.quick.is_some() {
+            assert!(std::time::Instant::now() < deadline, "the window opens");
+            f.frame();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(f.imports.open, "held: {held}");
+        assert_eq!(f.imports.message, error.to_string());
+        assert_eq!(f.imports.spent, 0);
+        let listed: Vec<_> = f.imports.entries.iter().map(|entry| entry.id).collect();
+        assert_eq!(listed, picked, "all stay in the list");
+        let failed = matches!(f.imports.entries[2].status, Status::Error(_));
+        assert_eq!(failed, !held, "a held file can go up once it is free");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}

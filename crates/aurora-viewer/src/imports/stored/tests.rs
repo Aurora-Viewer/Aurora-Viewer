@@ -356,16 +356,17 @@ struct Held {
 }
 impl Held {
     #[cfg(windows)]
-    fn new(path: &std::path::Path) -> Self {
+    fn new(path: &std::path::Path) -> Option<Self> {
         use std::os::windows::fs::OpenOptionsExt;
         let file = std::fs::File::options().read(true).share_mode(0).open(path).expect("file");
-        Self { _file: file }
+        Some(Self { _file: file })
     }
+    /// None for root, who can read every file.
     #[cfg(unix)]
-    fn new(path: &std::path::Path) -> Self {
+    fn new(path: &std::path::Path) -> Option<Self> {
         Self::mode(path, 0o000);
-        assert!(std::fs::File::open(path).is_err(), "run as root, every file can be read");
-        Self { path: path.to_owned() }
+        let held = Self { path: path.to_owned() };
+        std::fs::File::open(path).is_err().then_some(held)
     }
     #[cfg(unix)]
     fn mode(path: &std::path::Path, mode: u32) {
@@ -899,7 +900,7 @@ fn a_file_held_for_a_moment_is_read_once_it_is_free() {
     let folder = Folder::new();
     let paths = folder.images(2);
     let entries = load(paths.clone(), false, IMAGE);
-    let held = Held::new(&paths[1]);
+    let Some(held) = Held::new(&paths[1]) else { return };
     let free = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(150));
         drop(held);
@@ -921,7 +922,7 @@ fn a_held_file_fails_its_preview_and_no_row() {
     };
     let id = imports.entries[1].id;
     let error = aurora_i18n::tr!("import-file-held", file = "1.png");
-    let held = Held::new(&paths[1]);
+    let Some(held) = Held::new(&paths[1]) else { return };
     imports.request_preview(id, &jobs, &ctx);
     settle(&mut imports, &jobs, |imports| !imports.entries[1].preview_pending);
     assert_eq!(imports.message, error);
@@ -1019,4 +1020,72 @@ fn previews_decode_one_row_at_a_time() {
     assert!(imports.entries[waiting].preview_pending);
     settle(&mut imports, &jobs, |imports| imports.entries[waiting].preview.is_some());
     assert!(imports.preview_turn(&source, &ctx).is_some(), "given back");
+}
+
+/// Whether the window asks for its picture again, as `App` does each frame.
+fn asked_again(entry: &Entry) -> bool {
+    entry.preview_error.is_none() && (!entry.preview_pending || entry.preview_job_generation != entry.preview_generation)
+}
+
+#[test]
+fn a_setting_changed_while_a_released_row_is_read_is_shown_after_it() {
+    let folder = Folder::new();
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let ctx = egui::Context::default();
+    let avatars = Arc::new(crate::scene::avatar::AvatarLibrary::load());
+    let mut paths = folder.images(2);
+    paths.extend(folder.material("Crate", 10));
+    let mut imports = Imports {
+        entries: load(paths, false, KEPT_BYTES),
+        ..Default::default()
+    };
+    for entry in &mut imports.entries {
+        assert!(entry.store_pixels().is_some());
+    }
+    let texture = imports.entries.iter().position(stored).expect("texture");
+    let material = imports
+        .entries
+        .iter()
+        .position(|entry| !entry.loose_maps.is_empty())
+        .expect("material");
+    for index in [texture, material] {
+        let id = imports.entries[index].id;
+        let ask = |imports: &mut Imports| {
+            if index == texture {
+                imports.request_preview(id, &jobs, &ctx);
+            } else {
+                imports.request_model(id, &jobs, &ctx, avatars.clone());
+            }
+        };
+        ask(&mut imports);
+        assert!(imports.entries[index].preview_pending);
+        assert!(!asked_again(&imports.entries[index]));
+        // its own read is still under way
+        let turn = imports.reading.clone();
+        imports.entries[index].preview_generation += 1;
+        let generation = imports.entries[index].preview_generation;
+        ask(&mut imports);
+        assert_ne!(imports.entries[index].preview_job_generation, generation, "it waits");
+        assert!(asked_again(&imports.entries[index]));
+        drop(turn);
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            assert!(std::time::Instant::now() < deadline, "shown");
+            let _ = imports.poll(&ctx, &jobs, &crate::world::World::new(avatars.clone()), &Default::default());
+            let entry = &imports.entries[index];
+            let shown = if index == texture {
+                entry.preview.is_some()
+            } else {
+                entry.model.is_some() && entry.model_generation == Some(generation)
+            };
+            if shown {
+                break;
+            }
+            if asked_again(entry) {
+                ask(&mut imports);
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(imports.entries[index].preview_job_generation, generation);
+    }
 }
