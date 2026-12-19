@@ -423,6 +423,20 @@ impl AudioEngine {
         self.inner.cmd_tx.try_send(Command::StopWorld(id)).is_ok()
     }
 
+    /// Fades out every world sound of `ch` whose id is not in `keep`: a
+    /// producer that owns a channel's world voices names those it still
+    /// plays, so a voice it lost track of (a stop the full queue dropped
+    /// before it was retried, a voice of an earlier session) cannot sound
+    /// on for good. The Second Life viewer's channels hold their source
+    /// (LLAudioChannel::mCurrentSourcep, cleaned up by LLAudioEngine::idle
+    /// when the source is gone), so a voice never outlives its source
+    /// there. False when the command was dropped (queue full): try again.
+    pub fn retain_world(&self, ch: Channel, keep: &[u64]) -> bool {
+        let mut keep: Box<[u64]> = keep.into();
+        keep.sort_unstable();
+        self.inner.cmd_tx.try_send(Command::RetainWorld(ch, keep)).is_ok()
+    }
+
     /// World voices the mixer dropped at its voice cap since the last call,
     /// by id: a `play_world` the command queue accepted but the mixer had
     /// no room for. None of them sounds, so a caller that recorded one as

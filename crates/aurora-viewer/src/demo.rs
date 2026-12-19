@@ -8737,6 +8737,20 @@ pub fn sound_events(chime: Uuid) -> Vec<NetEvent> {
     ]
 }
 
+/// AURORA_DEMO_SOUND=wolf: Violet Wolf's hat loops the chime by an
+/// AttachedSound packet alone, as a resident's worn music player does: the
+/// hat's own update names no owner, the packet names the wolf (`wolf`), so
+/// Block worn sounds on the wolf silences it (issue #6689).
+pub fn wolf_sound_events(chime: Uuid, wolf: Uuid) -> Vec<NetEvent> {
+    vec![NetEvent::AttachedSound {
+        object: wolf_hat(),
+        sound: chime,
+        owner: wolf,
+        gain: 0.6,
+        flags: 1,
+    }]
+}
+
 pub fn idle_animation() -> aurora_assets::Animation {
     use aurora_assets::anim::{JointMotion, RotKey};
     use glam::Quat;

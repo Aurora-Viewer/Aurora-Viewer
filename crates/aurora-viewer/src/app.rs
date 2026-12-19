@@ -2278,6 +2278,24 @@ fn world_press_stops_for_poser_subject(posing_self: bool, alt: bool, build_open:
     posing_self && !alt && !build_open && on_own_body
 }
 
+/// The object's stored sound takes an AttachedSound packet (the object's
+/// latest sound intent), with the packet's owner when none is stored (issue
+/// #6689): an ObjectUpdate carries the owner only with a sound, so an object
+/// whose sound came by the packet alone has none, and every later check of
+/// the stored sound (the deferred restore, the block-list recheck) would miss
+/// a per-owner block (a worn, rezzed or gesture sound block, a resident's
+/// sound mute) and restart the blocked sound. The Second Life viewer gives
+/// the sound the packet's owner (LLViewerObject::setAttachedSound, from
+/// process_attached_sound, indra/newview/llviewermessage.cpp).
+fn store_packet_sound(o: &mut crate::world::objects::Object, sound: uuid::Uuid, gain: f32, flags: u8, owner: uuid::Uuid) {
+    o.sound.id = sound;
+    o.sound.gain = gain;
+    o.sound.flags = flags;
+    if o.owner_id.is_nil() {
+        o.owner_id = owner;
+    }
+}
+
 /// Restore sounds suppressed for a block that no longer applies.
 /// An ancestry unresolved while a sound was suppressed (a parent or
 /// wearer not in the store yet at a crossing) can since have
@@ -5776,9 +5794,7 @@ impl App {
                 if let Some(idx) = self.world.objects.index_of_uuid(&object)
                     && let Some(o) = self.world.objects.get_mut_untracked(idx)
                 {
-                    o.sound.id = sound;
-                    o.sound.gain = gain;
-                    o.sound.flags = flags;
+                    store_packet_sound(o, sound, gain, flags, owner);
                     retained = true;
                 }
                 if !sound.is_nil() && (self.world.sound_blocked(&object, &owner) || self.world.sound_blacklisted(sound, object, owner)) {
@@ -28807,8 +28823,8 @@ impl ApplicationHandler for App {
                 self.panels.chat = true;
             }
             // AURORA_DEMO_SOUND=1: a looped chime in the world; =hud:
-            // on a linked HUD prim. Interface sounds are enabled too; =ui:
-            // them alone, with no chime.
+            // on a linked HUD prim; =wolf: on Violet Wolf's hat. Interface
+            // sounds are enabled too; =ui: them alone, with no chime.
             if std::env::var_os("AURORA_DEMO_SOUND").is_some() {
                 let (id, clip) = crate::demo::chime();
                 self.scene.sounds.insert(id, clip);
@@ -28823,6 +28839,15 @@ impl ApplicationHandler for App {
                         crate::demo::sound_parcels::events(id, &mode)
                     }
                     "ui" => Vec::new(),
+                    "wolf" => {
+                        let wolf = self
+                            .world
+                            .objects
+                            .iter()
+                            .find(|(_, o)| o.key.local_id == 9001)
+                            .map(|(_, o)| o.full_id);
+                        wolf.map(|wolf| crate::demo::wolf_sound_events(id, wolf)).unwrap_or_default()
+                    }
                     _ => crate::demo::sound_events(id),
                 };
                 for ev in events {
@@ -30506,7 +30531,7 @@ mod tests {
     use super::{
         RightGesture, UiActions, WindowedGeometry, capture_files, drawn_cap, exit_prompt_key, exit_prompt_modifiers, frame_cap,
         frame_generation_allowed, fullscreen_shortcut, paced_by_vsync, presents_in_vsync, restore_suppressed_sounds, shown_per_drawn,
-        shown_rate,
+        shown_rate, store_packet_sound,
     };
     use crate::keybinds::Mods;
     use crate::settings::Settings;
@@ -30610,6 +30635,52 @@ mod tests {
             std::time::Instant::now() + std::time::Duration::from_millis(10),
         );
         assert_eq!(sounds.voices(), 0, "the stopped loop is not resurrected");
+    }
+
+    /// Issue #6689: a sound that came by an AttachedSound packet alone, on
+    /// an object whose updates carried no owner, takes the packet's owner,
+    /// so a per-owner sound block keeps it suppressed instead of the
+    /// deferred restore starting it again on the next frame.
+    #[test]
+    fn a_packet_sound_without_a_known_owner_stays_blocked() {
+        use crate::scene::sounds::SoundManager;
+        use crate::world::World;
+        use crate::world::derender::{Entry, Kind};
+        use std::collections::HashSet;
+        use std::sync::Arc;
+        use uuid::Uuid;
+        let mut world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        for event in crate::demo::events() {
+            world.apply(event);
+        }
+        let hat = crate::demo::wolf_hat();
+        let idx = world.objects.index_of_uuid(&hat).unwrap();
+        let wolf = Uuid::from_u128(0x6689);
+        let asset = Uuid::from_u128(81);
+        world.derender.add_sound(
+            wolf,
+            Entry {
+                name: String::new(),
+                region: String::new(),
+                kind: Kind::Sound(1),
+                date: 0,
+                permanent: false,
+            },
+        );
+        let o = world.objects.get_mut_untracked(idx).unwrap();
+        o.owner_id = Uuid::nil();
+        o.sound_update = false;
+        store_packet_sound(o, asset, 0.5, 1, wolf);
+        assert_eq!(world.objects.get(idx).unwrap().owner_id, wolf, "the packet's owner is kept");
+        assert!(world.sound_blacklisted(asset, hat, wolf), "a worn sound of the blocked owner");
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-owner-tests"));
+        let mut suppressed: HashSet<Uuid> = HashSet::from([hat]);
+        restore_suppressed_sounds(&world, &mut suppressed, &mut sounds, None);
+        assert!(suppressed.contains(&hat), "the blocked sound stays suppressed");
+        // a known owner is never replaced by a packet's
+        let other = Uuid::from_u128(0x6690);
+        store_packet_sound(world.objects.get_mut_untracked(idx).unwrap(), asset, 0.5, 1, other);
+        assert_eq!(world.objects.get(idx).unwrap().owner_id, wolf);
     }
 
     #[test]
