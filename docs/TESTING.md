@@ -12331,9 +12331,10 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   `emptymutelist` generic message, and the tab shows an empty list with no
   "loading" nor "server did not respond" line. With
   `AURORA_BLOCK_NOTES=1`, `blocked` shows the block notes (#6782): Zed
-  "Blocked" with a date, the reason "Spam or advertising" and details
-  (hover the row for the whole note), Kael "First seen by Aurora" with a
-  date, the seller "Blocked" as a noisy object; right-click › Edit note…
+  with a date, the reason "Spam or advertising" and details (hover the
+  row for the whole note), Kael with a date only (hover: "First seen by
+  Aurora", blocked before), the seller with a date and "Noisy or laggy
+  object"; right-click › Edit note…
   opens the editor, its reason list and its text. `blocked-why` (with
   `AURORA_BLOCK_NOTES=1`) opens the "Why did you block …?" dialog over
   the same tab, as after a block: a resident's list of reasons, Other…
