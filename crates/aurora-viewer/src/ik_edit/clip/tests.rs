@@ -2876,6 +2876,93 @@ fn each_joint_keeps_its_fk_choice_while_others_are_selected() {
 }
 
 #[test]
+fn the_mirror_joint_keeps_the_fk_choice_made_with_symmetry_on() {
+    let lib = Arc::new(AvatarLibrary::load());
+    let rig = lib.rig.clone();
+    let original = frame(&lib, &rig.local_rot, &rig.local_pos, &rig.scale);
+    let (left, right) = (rig.names["mWristLeft"], rig.names["mWristRight"]);
+    let mut editor = Editor::default();
+    editor.toggle();
+    editor.clip.active = true;
+    editor.clip.rig = Some(rig.clone());
+    editor.clip.document = Some(Arc::new(Document::new()));
+    editor.symmetry = true;
+    editor.select(left, &rig, &original);
+    editor.set_chain_ik(false, &rig, &original);
+    assert!(
+        editor.goals.iter().any(|g| g.bone == right && g.mode == Mode::Direct),
+        "symmetry gives the mirror wrist the FK goal too"
+    );
+    // a key bakes both goals into the clip: the mirror wrist picked again
+    // shows the mode its keyed pose was made in (#5358)
+    editor.goals.clear();
+    editor.select(right, &rig, &original);
+    assert_eq!(editor.mode, Mode::Direct, "the mirror wrist kept the FK choice");
+
+    // IK asked for on the mirror wrist ends the choice on both sides
+    editor.set_chain_ik(true, &rig, &original);
+    editor.goals.clear();
+    editor.select(left, &rig, &original);
+    assert_eq!(editor.mode, Mode::Ik, "the left wrist is back in its chain");
+    editor.select(right, &rig, &original);
+    assert_eq!(editor.mode, Mode::Ik, "the right wrist is back in its chain");
+
+    // with symmetry off the other side keeps its own choice
+    editor.symmetry = false;
+    editor.set_chain_ik(false, &rig, &original);
+    editor.goals.clear();
+    editor.select(left, &rig, &original);
+    assert_eq!(editor.mode, Mode::Ik, "symmetry off leaves the left wrist alone");
+}
+
+#[test]
+fn a_joint_picked_with_the_selected_one_remembers_the_mode_it_was_edited_in() {
+    let lib = Arc::new(AvatarLibrary::load());
+    let rig = lib.rig.clone();
+    let original = frame(&lib, &rig.local_rot, &rig.local_pos, &rig.scale);
+    let (left, right) = (rig.names["mShoulderLeft"], rig.names["mShoulderRight"]);
+    let mut editor = Editor::default();
+    editor.toggle();
+    editor.clip.active = true;
+    editor.clip.rig = Some(rig.clone());
+    editor.clip.document = Some(Arc::new(Document::new()));
+    // the right shoulder was switched to FK earlier and keyed
+    editor.select(right, &rig, &original);
+    editor.set_chain_ik(false, &rig, &original);
+    editor.goals.clear();
+    editor.authoring = Default::default();
+
+    // the left shoulder, in its chain, leads the right one picked with it
+    editor.clip_click_bone(left, &rig, &original, false);
+    assert_eq!(editor.mode, Mode::Ik);
+    editor.clip_click_bone(right, &rig, &original, true);
+    editor.orient = true;
+    editor.degrees.x += 40.0;
+    editor.commit_manipulation(&rig, &original, true);
+    assert!(
+        editor.goals.iter().any(|g| g.bone == right && g.mode == Mode::Ik),
+        "the follower takes the leader's mode"
+    );
+    // a key bakes the goals: the follower picked again shows that mode, not
+    // the FK choice made before the edit (#5358)
+    editor.goals.clear();
+    editor.clip_click_bone(right, &rig, &original, false);
+    assert_eq!(editor.mode, Mode::Ik, "the grouped IK edit ended the follower's FK choice");
+
+    // and a leader in FK gives its followers the FK choice
+    editor.authoring = Default::default();
+    editor.clip_click_bone(left, &rig, &original, false);
+    editor.set_chain_ik(false, &rig, &original);
+    editor.clip_click_bone(right, &rig, &original, true);
+    editor.orient = true;
+    editor.degrees.x += 20.0;
+    editor.commit_manipulation(&rig, &original, true);
+    editor.goals.clear();
+    editor.clip_click_bone(right, &rig, &original, false);
+    assert_eq!(editor.mode, Mode::Direct, "the grouped FK edit is remembered for the follower");
+}
+
+#[test]
 fn ik_turned_on_by_the_limb_checkbox_ends_the_fk_choice() {
     let lib = Arc::new(AvatarLibrary::load());
     let rig = lib.rig.clone();

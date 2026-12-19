@@ -106,6 +106,13 @@ impl Editor {
                 self.control = Control::Pole;
                 self.mode = Mode::Ik;
                 self.chosen_fk.remove(&limb.end);
+                // the commit below mirrors the IK goal with symmetry on: the
+                // mirror joint's FK choice ends with it
+                if self.symmetry
+                    && let Some(other) = self.mirrors.counterpart(limb.end)
+                {
+                    self.chosen_fk.remove(&other);
+                }
                 if !ik::supports_pole(rig, limb.end, self.root) {
                     self.root = ik::extended_root(rig, limb.end).unwrap_or(limb.root);
                 }

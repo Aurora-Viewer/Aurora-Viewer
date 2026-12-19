@@ -328,10 +328,16 @@ impl Editor {
             return;
         }
         self.mode = if ik { Mode::Ik } else { Mode::Direct };
-        if ik {
-            self.chosen_fk.remove(&bone);
-        } else {
-            self.chosen_fk.insert(bone);
+        // with symmetry on, the commit below gives the mirror joint the same
+        // mode: its choice is remembered with this one's, so that picked
+        // again after a key it shows the mode its keyed pose was made in
+        let mirror = self.symmetry.then(|| self.mirrors.counterpart(bone)).flatten();
+        for joint in std::iter::once(bone).chain(mirror) {
+            if ik {
+                self.chosen_fk.remove(&joint);
+            } else {
+                self.chosen_fk.insert(joint);
+            }
         }
         if ik {
             // Direct bindings resolve with root == bone. Returning to IK must
