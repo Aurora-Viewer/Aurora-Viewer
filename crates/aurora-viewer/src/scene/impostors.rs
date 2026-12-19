@@ -96,8 +96,36 @@ pub struct Far {
     pub silhouette: bool,
 }
 
+/// Orders `avatars` (distance, slot) for `in_full`: those `in_view` first,
+/// then those out of the view, each group by distance. Like the Second Life
+/// viewer and Firestorm (LLVOAvatar::cullAvatarsByPixelArea sorts the visible
+/// avatars first and gives a rank only to those whose drawable is visible),
+/// an avatar behind the camera takes no place among the fully rendered ones.
+/// Ours has a negative distance and is passed as in view: it stays first.
+pub fn rank(avatars: &mut [(f32, usize)], in_view: impl Fn(usize) -> bool) {
+    avatars.sort_by_cached_key(|&(d, i)| (!in_view(i), OrderedDistance(d)));
+}
+
+/// A distance with a total order, for `rank`'s sort key.
+#[derive(Clone, Copy, PartialEq)]
+struct OrderedDistance(f32);
+
+impl Eq for OrderedDistance {}
+
+impl PartialOrd for OrderedDistance {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for OrderedDistance {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.total_cmp(&other.0)
+    }
+}
+
 /// The avatars drawn in full, by slot (`len` slots): the `max` nearest of
-/// `ranked` (sorted by distance, ours first), and, while Autotune holds
+/// `ranked` (ordered by `rank`: ours, those in view, then the others), and, while Autotune holds
 /// `max` under the user's limit `keep_within`, the avatars of `keep` (set to
 /// always render fully, friends when friends are always shown fully) among
 /// the `keep_within` nearest: Autotune never makes them impostors, as the
@@ -452,6 +480,28 @@ mod tests {
         // at least ours, whatever the limit; a slot out of range is ignored
         let full = in_full(&[(-1.0, 0), (1.0, 7)], 3, 0, &none, 0);
         assert_eq!(full, vec![true, false, false]);
+    }
+
+    #[test]
+    fn avatars_behind_the_camera_take_no_place_among_the_fully_rendered() {
+        // Aurora issue 5184: ours (slot 0), two near avatars behind the
+        // camera (slots 1 and 2), then three farther ones in view
+        let mut avatars = vec![(5.0, 4), (1.0, 1), (-1.0, 0), (2.0, 2), (4.0, 3), (6.0, 5)];
+        let behind = [1usize, 2];
+        rank(&mut avatars, |i| !behind.contains(&i));
+        assert_eq!(
+            avatars.iter().map(|a| a.1).collect::<Vec<_>>(),
+            vec![0, 3, 4, 5, 1, 2],
+            "ours, then the visible ones by distance, then those behind"
+        );
+        // a limit of 3: ours and the two nearest in view, not the two
+        // nearer ones behind the camera
+        let full = in_full(&avatars, 6, 3, &HashSet::new(), 0);
+        assert_eq!(full, vec![true, false, false, true, true, false]);
+        // with all in view, the order is by distance as before
+        let mut all = vec![(5.0, 4), (1.0, 1), (-1.0, 0), (2.0, 2)];
+        rank(&mut all, |_| true);
+        assert_eq!(all.iter().map(|a| a.1).collect::<Vec<_>>(), vec![0, 1, 2, 4]);
     }
 
     fn far(idx: usize, silhouette: bool) -> Far {
