@@ -223,14 +223,16 @@ impl Imports {
         let Some(quick) = &self.quick else { return };
         if quick.ask.is_some() {
             // a file its preview could not read again: the window says why
-            let asked = quick.ids.iter().flatten();
-            let failed = |id: &Uuid| {
-                self.entries.iter().any(|entry| {
+            let failed: HashSet<Uuid> = self
+                .entries
+                .iter()
+                .filter(|entry| {
                     let unread = entry.preview_error.is_some() && entry.source.as_ref().is_some_and(Source::lets_go);
-                    entry.id == *id && (unread || matches!(entry.status, Status::Error(_)))
+                    unread || matches!(entry.status, Status::Error(_))
                 })
-            };
-            if asked.into_iter().any(failed) {
+                .map(|entry| entry.id)
+                .collect();
+            if quick.ids.iter().flatten().any(|id| failed.contains(id)) {
                 self.quick_to_window(ctx);
             }
             return;

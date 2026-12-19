@@ -548,11 +548,12 @@ impl Imports {
         log::warn!("import: nothing uploaded, {} rows cannot be read again: {message}", failed.len());
         self.message_preview = Some((*first, message.clone()));
         self.message = message;
+        let failed: HashMap<Uuid, Unread> = failed.into_iter().collect();
         for entry in &mut self.entries {
             if !matches!(entry.status, Status::Preparing) {
                 continue;
             }
-            if let Some((_, error @ Unread::Changed(_))) = failed.iter().find(|(id, _)| *id == entry.id) {
+            if let Some(error @ Unread::Changed(_)) = failed.get(&entry.id) {
                 entry.unreadable(&error.to_string());
             }
             entry.status = entry.unreadable.take().map_or(Status::Ready, Status::Error);

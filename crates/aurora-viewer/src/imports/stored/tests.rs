@@ -1089,3 +1089,17 @@ fn a_setting_changed_while_a_released_row_is_read_is_shown_after_it() {
         assert_eq!(imports.entries[index].preview_job_generation, generation);
     }
 }
+
+#[test]
+fn a_buffer_larger_than_its_pixels_is_counted_whole() {
+    let mut data = Vec::with_capacity(2 * IMAGE);
+    data.resize(IMAGE, 0);
+    let image = DecodedImage {
+        width: 32,
+        height: 32,
+        components: 4,
+        data,
+        discard: 0,
+    };
+    assert!(Source::Texture(Arc::new(image)).retained_bytes() >= 2 * IMAGE);
+}

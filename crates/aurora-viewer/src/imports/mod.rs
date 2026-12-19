@@ -359,7 +359,8 @@ pub struct BvhInfo {
     pub frame_time: f32,
 }
 impl Source {
-    /// Conservative size of retained input; shared maps may be counted twice.
+    /// Conservative size of retained input: the buffers of the images, not
+    /// their pixels alone. Shared maps may be counted twice.
     pub fn retained_bytes(&self) -> usize {
         let model = |model: &aurora_assets::import_mesh::Model| {
             model
@@ -369,7 +370,7 @@ impl Source {
                 .sum::<usize>()
         };
         match self {
-            Self::Texture(image) | Self::Stored(image, _) => image.data.len(),
+            Self::Texture(image) | Self::Stored(image, _) => image.data.capacity(),
             Self::Sound(sound) => sound.mono.len() * 4,
             Self::Animation { bytes, animation, .. } => {
                 bytes.len()
@@ -382,10 +383,10 @@ impl Source {
                         })
                         .sum::<usize>()
             }
-            Self::Material { images, .. } => images.iter().flatten().map(|i| i.pixels.data.len()).sum(),
+            Self::Material { images, .. } => images.iter().flatten().map(|i| i.pixels.data.capacity()).sum(),
             Self::Mesh(draft) => {
                 draft.scene.models.iter().map(model).sum::<usize>()
-                    + draft.images.values().map(|i| i.pixels.data.len()).sum::<usize>()
+                    + draft.images.values().map(|i| i.pixels.data.capacity()).sum::<usize>()
                     + draft
                         .lods
                         .iter()

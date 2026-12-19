@@ -1958,7 +1958,7 @@ fn a_row_shown_in_the_world_carries_its_dot_in_the_queue() {
 
 #[test]
 fn the_footers_message_never_runs_under_its_price_or_its_button() {
-    let error = "photo 023.png changed or is no longer there since it was imported. Reload the file before uploading it.";
+    let error = &*aurora_i18n::tr!("import-file-changed", file = "photo 023.png");
     let least = super::studio::MIN_SIZE.x;
     for failed in [true, false] {
         for width in [least, 980.0, 1340.0] {

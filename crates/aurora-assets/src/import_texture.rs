@@ -175,7 +175,7 @@ fn decode_inner(bytes: &[u8], maps: bool) -> Result<DecodedImage, AssetError> {
         discard: 0,
     };
     expand_luminance(&mut image)?;
-    trim(&mut image)?;
+    trim(&mut image);
     validate(&image)?;
     Ok(image)
 }
@@ -183,16 +183,16 @@ fn decode_inner(bytes: &[u8], maps: bool) -> Result<DecodedImage, AssetError> {
 /// Gives back what a 16-bit source's buffer has over its 8-bit pixels: an
 /// import keeps them for as long as its row. Into a buffer of their own, since
 /// mimalloc leaves a block shrunk to its half as large as it was
-/// (`_mi_heap_realloc_zero`).
-fn trim(image: &mut DecodedImage) -> Result<(), AssetError> {
+/// (`_mi_heap_realloc_zero`). With no memory for that one, the image keeps
+/// the buffer it has.
+fn trim(image: &mut DecodedImage) {
     if image.data.capacity() > image.data.len() {
         let mut data = Vec::new();
-        data.try_reserve_exact(image.data.len())
-            .map_err(|_| AssetError::invalid("not enough memory to decode texture"))?;
-        data.extend_from_slice(&image.data);
-        image.data = data;
+        if data.try_reserve_exact(image.data.len()).is_ok() {
+            data.extend_from_slice(&image.data);
+            image.data = data;
+        }
     }
-    Ok(())
 }
 
 /// LLPngWrapper::normalizeImage expands gray to RGB before upload validation.
