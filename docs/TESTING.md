@@ -13066,9 +13066,11 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   **New…** on our classic Picks tab, beside our two picks: the new pick's
   form shows, selected at the end of the list (#4685).
   Click a picture to check its read-only enlarged preview. `:compact` gives the
-  window the width of the compact layout (380 px). `:narrow` gives it its
-  least width (660 px, 500 px with `:classic`): in the header the status
-  ("Online · region") goes under the birth date, cut with "…" when even
+  window the width of the compact layout (380 px). `:narrow` gives it the
+  narrowest width that keeps the full header, just above the compact layout
+  (660 px; 500 px, the classic window's least width, with `:classic`, which
+  must name the look: the Preferences style alone does not place it): in the
+  header the status ("Online · region") goes under the birth date, cut with "…" when even
   that is too long, never under the Conversation button (#6729). `:stack`
   opens the other demo residents' profiles too: each opens a step down and
   right from the one before, as Firestorm's do (#6658). With this variable the

@@ -4,6 +4,11 @@
 //   llui/llfloaterreg.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, later windows of a group
+//     opened at the stored size)
+//   [Second Life viewer] newview/llviewerfloaterreg.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 //   [Second Life viewer] newview/llfloaterprofile.cpp
 //     Copyright (C) 2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -55,9 +60,15 @@ pub(crate) enum Group {
     /// (`saved_id` hashes the variant's position).
     Nearby,
     /// A person's profile (LLFloaterProfile, floater_profile.xml: one
-    /// "profile" instance per avatar, save_rect="true", in the Second Life
-    /// viewer, Firestorm and Alchemy alike), in the classic or the Aurora
-    /// look: their sizes differ. After Nearby for the same reason (#6658).
+    /// "profile" instance per avatar, its own group as
+    /// newview/llviewerfloaterreg.cpp registers it without a group name,
+    /// save_rect="true"), in the classic or the Aurora look: their sizes
+    /// differ. The stacking is the same in the Second Life viewer, Firestorm
+    /// and Alchemy; the later windows take the saved size as Firestorm's do
+    /// (its FS:Ansariel change of LLFloater::applyRectControl,
+    /// llui/llfloater.cpp; the other two open them at the XUI size): a
+    /// profile the user widened opens as wide again. After Nearby for the
+    /// same reason (#6658).
     Person {
         classic: bool,
     },

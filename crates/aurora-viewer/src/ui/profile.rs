@@ -813,8 +813,10 @@ impl ProfileUi {
                     let pos = ctx.content_rect().center() - size * 0.5;
                     widgets::place_floater(ctx, &aurora::window_id(id), pos, size);
                 }
-                // the least width of the window, where the header's status
-                // line had to go under the birth date (#6729)
+                // the narrowest window that keeps the full header (just
+                // above `COMPACT_W`; the classic window's least width), where
+                // the header's status line has to go under the birth date
+                // (#6729)
                 "narrow" => {
                     let (win, size) = if classic {
                         (format!("profile-{id}"), Vec2::new(500.0, 650.0))
@@ -876,6 +878,9 @@ impl ProfileUi {
         let mut pick_picture: Option<(PictureSlot, Uuid)> = None;
         for w in self.windows.iter_mut() {
             if !world.rlva_shows_name(w.scope, w.id) {
+                // back where it was once the restriction lifts
+                let win_id = if classic { format!("profile-{}", w.id) } else { aurora::window_id(w.id) };
+                widgets::floater_held(ctx, &win_id);
                 continue;
             }
             // Done and the close confirmation also work from other tabs. Merge

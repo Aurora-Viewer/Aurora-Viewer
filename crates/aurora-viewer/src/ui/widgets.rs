@@ -1447,6 +1447,10 @@ impl<'a> Floater<'a> {
         let expanded = ctx.data_mut(|d| d.get_persisted::<Vec2>(expanded_id)).unwrap_or(self.default_size);
         let restore = ctx.data_mut(|d| d.remove_temp::<bool>(restore_id)).unwrap_or(false) || (reset && self.resizable);
         let resizable = self.resizable && !minimized;
+        // `place_floater` asked a position and a size this frame: they beat
+        // the rect a cascade group remembers, as its position already does
+        // (`cascade::placed`), or a demo shows the size another run left
+        let placed = restore && !reset && ctx.data(|d| d.get_temp::<egui::Pos2>(window_id.with(PLACE_POS)).is_some());
         // The windows live between the bars (`layout::work_area`): none
         // opens larger than that room, nor outside it.
         let work = super::layout::work_area(ctx);
@@ -1553,7 +1557,7 @@ impl<'a> Floater<'a> {
         } else if let Some(size) = opening
             .as_ref()
             .and_then(|o| o.size)
-            .filter(|_| !self.auto_height && self.resizable)
+            .filter(|_| !self.auto_height && self.resizable && !placed)
         {
             // a stacked window made smaller to keep its step
             // (`cascade::Group::keeps_step`) stops at its least size. A
@@ -3516,6 +3520,14 @@ fn apply_floater_front(ctx: &egui::Context, layer: egui::LayerId) {
         // override a subsequent mouse click with a retry on a later frame.
         clear_front_activation(ctx, layer.id);
     }
+}
+
+/// The open floater `id` is not drawn this frame for a reason of its own
+/// (an RLVa restriction hides it): its cascade group keeps its place, as
+/// for a hidden interface, so it comes back where it was rather than one
+/// step past its group's last window.
+pub fn floater_held(ctx: &egui::Context, id: &str) {
+    cascade::hidden(ctx, egui::Id::unique(id));
 }
 
 /// Is the floater `id` reduced to its title bar?
