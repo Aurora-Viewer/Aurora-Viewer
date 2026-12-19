@@ -229,9 +229,14 @@ impl App {
         &mut self,
         object: uuid::Uuid,
         ids: &[uuid::Uuid],
-    ) -> Result<(), crate::build::ui::contents_delete::CantModify> {
-        let open = self.interactions.contents.as_mut();
-        if crate::build::ui::contents_delete::delete_open_now(&mut self.build, &self.world, open, object, ids)? {
+    ) -> Result<(), String> {
+        let mut open = self.interactions.contents.as_mut();
+        let done = crate::build::ui::contents_delete::delete_open_now(&mut self.build, &self.world, open.as_deref_mut(), object, ids)
+            .map_err(|refused| refused.text().to_owned())?;
+        if !done && open.as_ref().is_some_and(|contents| !matches!(&contents.result, Some(Ok(_)))) {
+            return Err(aurora_i18n::tr!("build-contents-delete-unavailable").to_owned());
+        }
+        if done {
             ui::object_actions::contents_deselect(&self.egui_ctx, object);
             self.flush_build();
         }
@@ -258,16 +263,18 @@ impl App {
         let done = if delete.open_window {
             self.remove_open_contents(delete.object, &delete.items)
         } else {
-            let done = contents_delete::delete_now(&mut self.build, &self.world, delete.object, &delete.items);
+            let done = contents_delete::delete_now(&mut self.build, &self.world, delete.object, &delete.items)
+                .map_err(|refused| refused.text().to_owned());
             self.flush_build();
             done
         };
-        if let Err(refused) = done {
-            self.contents_copy_alert(refused.text().to_owned());
+        if let Err(reason) = done {
+            self.contents_copy_alert(reason);
         }
     }
 
     pub(super) fn apply_contents_action(&mut self, action: ui::object_actions::ContentsAction) {
+        self.build.confirm_contents_delete = self.settings.inventory.confirm_delete;
         use ui::object_actions::ContentsAction;
         match action {
             ContentsAction::Script(object, item) => self.open_script(aurora_net::scripts::ScriptTarget { object, item }),
@@ -301,7 +308,9 @@ impl App {
                 let delete = crate::build::ui::contents_delete::ContentsDelete::new(object, ids, name, true);
                 if let Some(now) = crate::build::ui::contents_delete::ask(&mut self.build, delete) {
                     // checked above: the object can be modified
-                    let _ = self.remove_open_contents(now.object, &now.items);
+                    if let Err(reason) = self.remove_open_contents(now.object, &now.items) {
+                        self.contents_copy_alert(reason);
+                    }
                 }
             }
             ContentsAction::Drop(object, ids, ctrl) => {

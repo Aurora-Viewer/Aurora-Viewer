@@ -220,7 +220,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool) -> Option<Co
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // notifications.xml DeleteItems: OK is default="true", Enter clicks it
                 let delete = aurora_i18n::tr!("common-delete");
-                if crate::ui::widgets::default_button_sized(ui, p, delete, Vec2::new(110.0, 28.0)).clicked() {
+                if crate::ui::widgets::danger_button_sized(ui, p, delete, Vec2::new(110.0, 28.0)).clicked() {
                     answer = Some(true);
                 }
                 let cancel = aurora_i18n::tr!("common-cancel");

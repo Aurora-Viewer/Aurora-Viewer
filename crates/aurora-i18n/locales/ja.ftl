@@ -6883,6 +6883,7 @@ build-ui-contents-filters = 中身のフィルター
 build-ui-contents-next-owner-permissions = 次の所有者の権限
 build-contents-create-failed = オブジェクト内にアイテムを作成できませんでした：{ $message }
 build-contents-cant-modify-content = このオブジェクトの中身を編集する権限がありません。
+build-contents-delete-unavailable = 削除されませんでした。オブジェクトの中身を更新して、もう一度お試しください。
 build-ui-tools-random = ランダム
 keybinds-zoom-camera-in = カメラをズームイン
 ui-contacts-attach-to-conversations = 会話に結合

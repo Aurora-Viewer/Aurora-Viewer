@@ -22643,6 +22643,7 @@ impl App {
                             &self.world,
                             &self.build,
                         ));
+                        self.build.confirm_contents_delete = self.settings.inventory.confirm_delete;
                         crate::build::ui::shortcuts(&ctx, &mut self.build, &mut self.world, &mut self.settings.build);
                     }
                     self.build

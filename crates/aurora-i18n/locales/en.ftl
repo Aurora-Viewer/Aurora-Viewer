@@ -6978,6 +6978,7 @@ build-ui-contents-filters = Contents filters
 build-ui-contents-next-owner-permissions = Next owner permissions
 build-contents-create-failed = Could not create the item in the object: { $message }
 build-contents-cant-modify-content = You don't have permission to modify the contents of this object.
+build-contents-delete-unavailable = Nothing was deleted. Refresh the object's contents and try again.
 build-ui-tools-random = Random
 keybinds-zoom-camera-in = Zoom camera in
 ui-contacts-attach-to-conversations = Attach to Conversations
