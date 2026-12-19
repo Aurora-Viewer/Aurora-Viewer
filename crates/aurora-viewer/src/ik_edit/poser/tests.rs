@@ -789,6 +789,38 @@ fn a_moved_face_joint_stays_where_it_was_put_after_save_and_load() {
     }
 }
 
+/// A face joint under a parent with a mirrored (negative) scale lands on
+/// its Position target: the solver no longer reads the parent's rotation
+/// back from a matrix whose mirrored scale glam decomposes on another axis,
+/// with a half turn (#3972).
+#[test]
+fn a_face_joint_under_a_mirrored_parent_reaches_its_position_target() {
+    let (world, editor) = fixture();
+    let rig = &world.avatar_lib.rig;
+    let base = editor.poser.sessions[&world.agent_id].base.clone();
+    let (head, ear_base, ear_tip) = (rig.names["mHead"], rig.names["mFaceEar1Left"], rig.names["mFaceEar2Left"]);
+    assert_eq!(rig.parent[ear_tip], Some(ear_base));
+    for mirror in [Vec3::new(1.0, -1.0, 1.0), Vec3::new(-1.0, 1.0, 1.0), Vec3::new(1.0, 1.0, -1.0)] {
+        for turn in [Quat::IDENTITY, Quat::from_euler(EulerRot::XYZ, 0.3, -0.4, 0.5)] {
+            let mut pose = (*base).clone();
+            pose.scales[ear_base] *= mirror;
+            pose.rotations[head] = (pose.rotations[head] * turn).normalize();
+            pose.rotations[ear_base] = (pose.rotations[ear_base] * Quat::from_rotation_z(0.6)).normalize();
+            let before = pose.clone();
+            let placed = pose.matrices(rig, Mat4::IDENTITY);
+            let target = placed[ear_tip].w_axis.truncate() + Vec3::new(0.012, -0.007, 0.009);
+            assert!(pose.move_joint(rig, ear_tip, target, false), "{mirror} {turn}");
+            let moved = pose.matrices(rig, Mat4::IDENTITY)[ear_tip].w_axis.truncate();
+            assert!(
+                moved.abs_diff_eq(target, 1e-4),
+                "scale {mirror}, head turn {turn}: the ear tip reaches the drag: {moved} vs {target}"
+            );
+            assert_eq!(pose.rotations, before.rotations, "{mirror} {turn}: no joint turns");
+            assert_eq!(pose.scales, before.scales, "{mirror} {turn}: the signed scale is kept");
+        }
+    }
+}
+
 #[test]
 fn poser_joint_only_setting_defaults_off_and_persists() {
     let default = Config::default();

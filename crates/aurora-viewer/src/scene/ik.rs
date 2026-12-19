@@ -410,6 +410,18 @@ pub fn apply_goal(rig: &Rig, pose: &mut LocalPose, pelvis: Vec3, scale: &[Vec3],
     true
 }
 
+/// A joint's world rotation as `Rig::world_with` chains it: its parents'
+/// local rotations and its own, with no scale in it.
+fn world_rotation(rig: &Rig, rotations: &[Quat], bone: usize) -> Quat {
+    let mut q = rotations[bone];
+    let mut joint = bone;
+    while let Some(parent) = rig.parent[joint] {
+        q = rotations[parent] * q;
+        joint = parent;
+    }
+    q.normalize()
+}
+
 fn solve_goal(rig: &Rig, pose: &mut LocalPose, pelvis: Vec3, scale: &[Vec3], goal: &Goal) -> bool {
     if goal.bone >= rig.len()
         || !goal.position.is_finite()
@@ -428,11 +440,20 @@ fn solve_goal(rig: &Rig, pose: &mut LocalPose, pelvis: Vec3, scale: &[Vec3], goa
         return false;
     }
     if goal.mode == Mode::Direct {
+        // The inverse of `Rig::world_with`, which places a joint with its
+        // parent's chained rotation and the parent's signed scale. A matrix
+        // with a mirrored (negative) scale does not decompose back to them:
+        // glam moves the sign to X and turns the rotation to match, so a
+        // scale of (1, -1, 1) comes back as (-1, 1, 1) with a half turn about
+        // Z, and the joint lands reflected. The rotations are chained from
+        // the pose instead, as `world_with` builds them.
+        let current_q = world_rotation(rig, &pose.rotations, goal.bone);
         let (parent_p, parent_q, parent_scale) = match rig.parent[goal.bone] {
-            Some(parent) => {
-                let (_, q, p) = matrices[parent].to_scale_rotation_translation();
-                (p, q, scale.get(parent).copied().unwrap_or(rig.scale[parent]))
-            }
+            Some(parent) => (
+                matrices[parent].w_axis.truncate(),
+                world_rotation(rig, &pose.rotations, parent),
+                scale.get(parent).copied().unwrap_or(rig.scale[parent]),
+            ),
             None => (Vec3::ZERO, Quat::IDENTITY, rig.parent_scale[goal.bone]),
         };
         if parent_scale.abs().min_element() < 0.00001 || !parent_q.is_finite() {
