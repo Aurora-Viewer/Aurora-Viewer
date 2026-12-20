@@ -342,6 +342,8 @@ pub(super) struct Row {
     pub id: Uuid,
     pub name: String,
     pub friend: bool,
+    /// A friend who is our Second Life partner.
+    pub partner: bool,
     pub muted: bool,
     /// In the voice channel: speaking or not.
     pub voice: Option<bool>,
@@ -473,6 +475,7 @@ pub(super) fn rows(world: &World, data: &RadarData, filter: &str) -> Vec<Row> {
                 id: e.id,
                 name,
                 friend: !anonymous && world.social.is_friend(&e.id),
+                partner: !anonymous && world.social.is_friend(&e.id) && world.is_partner(&e.id),
                 muted,
                 // a blocked resident shows no voice state (FSRadarEntry)
                 voice: data.voice.get(&e.id).filter(|_| !muted).map(|(_, speaking)| *speaking),
