@@ -1055,6 +1055,16 @@ impl Notifications {
     /// unanswered (the history says "Ignored"). What `kept_by_clear_all`
     /// names stays, and a toast-only question too.
     pub fn clear_all(&mut self) {
+        // a notice that arrived in this frame is not in `seen` yet, and
+        // take_departures only collects what it has seen: snapshot it now
+        // so it still reaches the history
+        let fresh: Vec<_> = self
+            .listed()
+            .filter(|n| !n.kept_by_clear_all() && !script_prompt(&n.data))
+            .filter(|n| !self.seen.iter().any(|(seen, _)| *seen == n.id))
+            .map(|n| (n.id, self.departure_entry(n)))
+            .collect();
+        self.seen.extend(fresh);
         self.list.retain(|n| n.kept_by_clear_all() || (n.transient && n.interactive()));
     }
 
@@ -1139,18 +1149,23 @@ impl Notifications {
             // llDialog and llTextBox are temporary in-world prompts, not
             // notifications the resident needs to search after answering them
             .filter(|n| !script_prompt(&n.data))
-            .map(|n| {
-                let mut e = n.history_entry(if n.interactive() { Outcome::Ignored } else { Outcome::Read });
-                e.named = self.named.contains(&n.id);
-                if let Data::Inventory { object, .. } = n.data
-                    && !object.is_nil()
-                {
-                    e.follow = Follow::Inventory(object);
-                }
-                (n.id, e)
-            })
+            .map(|n| (n.id, self.departure_entry(n)))
             .collect();
         gone
+    }
+
+    /// The history entry of a listed notification, should it leave without
+    /// a recorded answer: information read, an offer left unanswered
+    /// ignored.
+    fn departure_entry(&self, n: &Notification) -> Entry {
+        let mut e = n.history_entry(if n.interactive() { Outcome::Ignored } else { Outcome::Read });
+        e.named = self.named.contains(&n.id);
+        if let Data::Inventory { object, .. } = n.data
+            && !object.is_nil()
+        {
+            e.follow = Follow::Inventory(object);
+        }
+        e
     }
 
     /// Apply an answer: returns the messages to send and an URL to open.
@@ -1788,6 +1803,32 @@ mod tests {
         assert_eq!(outcome("Lune"), Some(Outcome::Read));
         assert_eq!(outcome("Join"), Some(Outcome::Ignored));
         assert_eq!(outcome("Notice"), Some(Outcome::Ignored));
+    }
+
+    #[test]
+    fn clear_all_keeps_the_history_of_a_notice_from_the_same_frame() {
+        // the invitation arrives in the frame of the click: take_departures
+        // has not seen it yet, and it must still reach the history
+        let mut n = Notifications::default();
+        n.push(
+            Kind::Group,
+            "Join Aurora Builders",
+            "",
+            Data::Group {
+                group: Uuid::from_u128(4),
+                tx: Uuid::from_u128(2),
+                offline: false,
+                fee: 0,
+                confirming: false,
+            },
+        );
+        n.push(Kind::Info, "Lune paid you L$50", "", Data::None);
+        n.clear_all();
+        assert!(n.list.is_empty());
+        let gone = n.take_departures();
+        let outcome = |title: &str| gone.iter().find(|e| e.title.starts_with(title)).map(|e| e.outcome);
+        assert_eq!(outcome("Join"), Some(Outcome::Ignored));
+        assert_eq!(outcome("Lune"), Some(Outcome::Read));
     }
 
     /// What leaves the list goes to the history with its outcome; a
