@@ -2536,6 +2536,10 @@ fn avatar_snow_on(m_in: Material, in: VsOut, front: bool, d: SnowDerivs) -> Mate
     m.legacy_env *= 1.0 - cover;
     m.unlit *= 1.0 - cover;
     m.emissive *= 1.0 - cover;
+    // and the wet look's local highlights, which shade_material adds later
+    wet_lobes.sheen *= 1.0 - cover;
+    wet_lobes.bead *= 1.0 - cover;
+    wet_lobes.meniscus *= 1.0 - cover;
     // the glints: a point somewhere in a cell of 1.7 cm, in about one cell
     // of five up close (the face cuts the cells: fewer meet a point than on
     // the flat ground), no smaller than a pixel and as much light whatever
