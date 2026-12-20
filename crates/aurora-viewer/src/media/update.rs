@@ -916,6 +916,15 @@ impl MediaManager {
             let (mw, mh) = (frame.media_width.min(tw), frame.media_height.min(th));
             let stride = frame.texture_width as usize;
             let bottom_up = frame.bottom_up;
+            // A web page's alpha is real: the CEF plugin's canvas is
+            // transparent where the page paints no background, so the
+            // texture keeps the page alpha and the face blends (its
+            // registration below), as LLViewerMediaImpl::updateMediaImage
+            // and LLPipeline do in Second Life viewer PR #6015 by
+            // shadoskill (indra/newview/llviewermedia.cpp, pipeline.cpp,
+            // originally LGPL 2.1 only). A video plugin's fourth byte is
+            // no alpha: video stays opaque.
+            let preserve_alpha = p.plugin_name == "media_plugin_cef";
             let rect = match (fresh, p.dirty()) {
                 (false, Some(r)) => (
                     (r.left.max(0) as u32).min(mw),
@@ -935,11 +944,15 @@ impl MediaManager {
                 continue;
             }
             if fresh {
-                let black: Vec<u8> = [0u8, 0, 0, 255].repeat((tw * th) as usize);
+                let clear: Vec<u8> = if preserve_alpha {
+                    [255u8, 255, 255, 0].repeat((tw * th) as usize)
+                } else {
+                    [0u8, 0, 0, 255].repeat((tw * th) as usize)
+                };
                 let level = [MipLevel {
                     width: tw,
                     height: th,
-                    data: &black,
+                    data: &clear,
                 }];
                 let slot = if m.texture.slot == 0 {
                     renderer.create_texture(&level)
@@ -960,7 +973,11 @@ impl MediaManager {
                 m.texture.retry_at = None;
                 m.texture.slot = slot;
                 m.texture.size = (tw, th);
-                textures.register_local(m.texture.id, slot);
+                if preserve_alpha {
+                    textures.register_local_image(m.texture.id, slot, crate::scene::jobs::AlphaKind::Blend, true);
+                } else {
+                    textures.register_local(m.texture.id, slot);
+                }
             }
             if w > 0 && h > 0 {
                 let data = frame.data;
@@ -981,7 +998,7 @@ impl MediaManager {
                         d[0] = s[2];
                         d[1] = s[1];
                         d[2] = s[0];
-                        d[3] = 255;
+                        d[3] = if preserve_alpha { s[3] } else { 255 };
                     }
                 }
                 if ok {

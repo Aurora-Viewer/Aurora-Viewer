@@ -223,6 +223,27 @@ pub struct Frame<'a> {
     pub data: &'a [u8],
 }
 
+/// True when the media pixel at browser coordinates (`x`, `y` from the
+/// top) is fully transparent (alpha exactly 0: a partly transparent
+/// pixel still belongs to the page). Outside the media is not
+/// transparent: the texture padding around it is not page either.
+/// Port of the sampling of LLViewerMediaImpl::isTransparentAt
+/// (Second Life viewer PR #6015 by shadoskill, indra/newview/
+/// llviewermedia.cpp, originally LGPL 2.1 only), with the row flip of
+/// OpenGL-coordinate plugins (rows bottom-up in the shared buffer).
+pub fn frame_transparent(frame: &Frame<'_>, x: i32, y: i32) -> bool {
+    if x < 0 || y < 0 || x as u32 >= frame.media_width || y as u32 >= frame.media_height {
+        return false;
+    }
+    let row = if frame.bottom_up {
+        frame.media_height - 1 - y as u32
+    } else {
+        y as u32
+    };
+    let idx = (row * frame.texture_width + x as u32) as usize * 4 + 3;
+    frame.data.get(idx).is_some_and(|&a| a == 0)
+}
+
 pub fn next_power_of_2(v: i32) -> i32 {
     if v <= 1 {
         return 1;
@@ -736,6 +757,13 @@ impl MediaPlugin {
     /// Plugin pixel format is BGRA (GL_BGRA / GL_BGRA_EXT).
     pub fn is_bgra(&self) -> bool {
         self.format == 0x80E1
+    }
+
+    /// Fully transparent page pixel at browser coordinates (x, y from
+    /// the top). Only the CEF browser's alpha may be trusted: a video
+    /// plugin's fourth byte is not a page alpha. False without a frame.
+    pub fn is_transparent_at(&self, x: i32, y: i32) -> bool {
+        self.plugin_name == "media_plugin_cef" && self.frame().is_some_and(|f| frame_transparent(&f, x, y))
     }
 
     // ---------------------------------------------------------------- input
@@ -1270,5 +1298,43 @@ mod tests {
                 .get("event_chars")
                 .is_undef()
         );
+    }
+
+    #[test]
+    fn a_fully_transparent_page_pixel_passes_and_a_partly_one_does_not() {
+        // 4x3 media in a 5x4 texture (padding right and bottom), BGRA
+        // rows; alpha set per pixel through (buffer row, x).
+        fn frame<'a>(data: &'a [u8], bottom_up: bool) -> Frame<'a> {
+            Frame {
+                media_width: 4,
+                media_height: 3,
+                texture_width: 5,
+                texture_height: 4,
+                bottom_up,
+                data,
+            }
+        }
+        let set_alpha = |data: &mut [u8], row: usize, x: usize, a: u8| data[(row * 5 + x) * 4 + 3] = a;
+        // top-down rows: transparent everywhere except (1, 0) opaque and (2, 0) half
+        let mut data = vec![0u8; 5 * 4 * 4];
+        set_alpha(&mut data, 0, 1, 255);
+        set_alpha(&mut data, 0, 2, 128);
+        let f = frame(&data, false);
+        assert!(frame_transparent(&f, 0, 0));
+        assert!(!frame_transparent(&f, 1, 0));
+        assert!(!frame_transparent(&f, 2, 0), "only a fully transparent pixel passes");
+        assert!(frame_transparent(&f, 3, 2));
+        // outside the media (texture padding, negative, past the edges)
+        assert!(!frame_transparent(&f, 4, 0));
+        assert!(!frame_transparent(&f, 0, 3));
+        assert!(!frame_transparent(&f, -1, 0));
+        assert!(!frame_transparent(&f, 0, -1));
+        // bottom-up rows (OpenGL coordinates): browser row 0 is the last
+        // media row of the buffer
+        let mut up = vec![0u8; 5 * 4 * 4];
+        set_alpha(&mut up, 2, 0, 255);
+        let f = frame(&up, true);
+        assert!(!frame_transparent(&f, 0, 0));
+        assert!(frame_transparent(&f, 0, 2), "the browser's bottom row is buffer row 0");
     }
 }

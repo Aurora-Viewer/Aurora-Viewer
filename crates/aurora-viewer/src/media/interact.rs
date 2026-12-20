@@ -124,6 +124,11 @@ impl MediaManager {
     /// picked depth).
     /// `picked`: the object the click's own pick found (a HUD's): only its
     /// faces count, as LLToolPie::handleMediaClick looks at mPick's face.
+    /// A hit on a fully transparent page pixel is skipped for the next
+    /// media face behind it: the page painted nothing there, so the
+    /// press belongs to the world behind (LLToolPie::handleMediaClick
+    /// defers likewise in Second Life viewer PR #6015 by shadoskill,
+    /// indra/newview/lltoolpie.cpp, originally LGPL 2.1 only).
     pub fn hit_test(
         &mut self,
         world: &World,
@@ -154,7 +159,7 @@ impl MediaManager {
                 ))
             })
             .collect();
-        let mut best: Option<MediaHit> = None;
+        let mut hits: Vec<MediaHit> = Vec::new();
         for (id, idx, with_media) in candidates {
             let Some(o) = world.objects.get(idx) else {
                 continue;
@@ -195,37 +200,44 @@ impl MediaManager {
             // still reaches the hidden face.
             let special_cursor = crate::interaction::special_hover_cursor(o);
             let shown = |fi: usize| self.build_mode || (hud && special_cursor) || o.te.as_ref().is_none_or(|te| te.face(fi).color[3] > 0.0);
-            let tris = faces.iter().enumerate().filter_map(|(fi, f)| {
-                let f = f.as_ref()?;
-                (with_media.get(fi).copied().unwrap_or(false) && shown(fi)).then_some(FaceTris {
-                    face: fi,
-                    positions: &f.positions,
-                    uvs: &f.uvs,
-                    indices: &f.indices,
-                    accel: None,
-                })
-            });
-            let Some(hit) = pick::ray_faces_with_sidedness(tris, model, origin, dir, |face| scene.face_double_sided(world, o, face)) else {
-                continue;
-            };
-            if best.is_some_and(|b| hit.t >= b.t) {
-                continue;
-            }
-            let tf = o.te.as_ref().map(|te| *te.face(hit.face)).unwrap_or_default();
-            let st = pick::te_transform(hit.uv, [tf.scale_s, tf.scale_t], [tf.offset_s, tf.offset_t], tf.rotation);
-            best = Some(MediaHit {
-                key: MediaKey::Prim {
+            // The raycast finds this object's nearest media face; a
+            // fully transparent pixel there passes to this object's
+            // next face behind it, so cast again without that face.
+            let mut passed: Vec<usize> = Vec::new();
+            loop {
+                let tris = faces.iter().enumerate().filter_map(|(fi, f)| {
+                    let f = f.as_ref()?;
+                    (with_media.get(fi).copied().unwrap_or(false) && shown(fi) && !passed.contains(&fi)).then_some(FaceTris {
+                        face: fi,
+                        positions: &f.positions,
+                        uvs: &f.uvs,
+                        indices: &f.indices,
+                        accel: None,
+                    })
+                });
+                let Some(hit) = pick::ray_faces_with_sidedness(tris, model, origin, dir, |face| scene.face_double_sided(world, o, face))
+                else {
+                    break;
+                };
+                let tf = o.te.as_ref().map(|te| *te.face(hit.face)).unwrap_or_default();
+                let st = pick::te_transform(hit.uv, [tf.scale_s, tf.scale_t], [tf.offset_s, tf.offset_t], tf.rotation);
+                let key = MediaKey::Prim {
                     object: id,
                     face: hit.face as u8,
-                },
-                st,
-                t: hit.t,
-            });
+                };
+                if self.is_transparent_at(&key, st) {
+                    passed.push(hit.face);
+                    continue;
+                }
+                hits.push(MediaHit { key, st, t: hit.t });
+                break;
+            }
         }
-        // hidden behind something closer
-        match (best, depth_t) {
-            (Some(b), Some(d)) if d < b.t - 0.15 => None,
-            (b, _) => b,
+        hits.sort_by(|a, b| a.t.total_cmp(&b.t));
+        match hits.into_iter().next() {
+            // hidden behind something closer
+            Some(hit) if depth_t.is_some_and(|d| d < hit.t - 0.15) => None,
+            first => first,
         }
     }
 
@@ -239,6 +251,25 @@ impl MediaManager {
             return None;
         }
         Some(pick::media_pixel(st, tex, media))
+    }
+
+    /// The media pixel under texture coordinates is fully transparent
+    /// (the page painted no background there), so the click, hover and
+    /// wheel belong to whatever is behind the face. Port of
+    /// LLViewerMediaImpl::isTransparentAt (Second Life viewer PR #6015
+    /// by shadoskill, indra/newview/llviewermedia.cpp, originally
+    /// LGPL 2.1 only); only the CEF browser reports a page alpha.
+    fn is_transparent_at(&self, key: &MediaKey, st: Vec2) -> bool {
+        #[cfg(test)]
+        if self.transparent_faces.contains(key) {
+            return true;
+        }
+        let Some((x, y)) = self.pixel(key, st) else {
+            return false;
+        };
+        self.find(key)
+            .and_then(|m| m.plugin.as_ref())
+            .is_some_and(|p| p.is_transparent_at(x, y))
     }
 
     /// May the agent click this face (RLVa)? perms_interact is not checked
@@ -860,6 +891,75 @@ mod tests {
             .hit_test(&world, &scene, Vec3::ZERO, Vec3::X, None, false, None)
             .expect("the same face takes the click once it is visible");
         assert!(matches!(hit.key, MediaKey::Prim { face: 0, .. }));
+    }
+
+    /// A fully transparent page pixel (the page painted no background
+    /// there) is not a media hit, even on a visible, touchable face:
+    /// the hit goes to the media face behind it, and with every face
+    /// transparent there, to the world (on_click then unfocuses and
+    /// lets the press fall through). `transparent_faces` stands in for
+    /// the running page's alpha.
+    #[test]
+    fn a_fully_transparent_page_pixel_lets_the_hit_through_to_the_face_behind() {
+        let library = Arc::new(crate::scene::avatar::AvatarLibrary::load());
+        let mut world = World::new(library.clone());
+        for event in crate::demo::events().into_iter().chain(crate::demo::action_events()) {
+            world.apply(event);
+        }
+        let idx = world.objects.index_of_uuid(&crate::demo::action_id(970)).unwrap();
+        let object = world.objects.get_mut(idx).unwrap();
+        object.position = Vec3::X * 3.0;
+        object.rotation = glam::Quat::from_rotation_z(std::f32::consts::PI);
+        object.scale = Vec3::ONE;
+        object.click_action = 0;
+        object.update_flags = crate::ui::context::flags::HANDLE_TOUCH;
+        let id = object.full_id;
+        let cache_key = object.visual_volume().cache_key() ^ (3u64 << 60);
+        let scene = Scene::new(std::path::PathBuf::new(), library);
+        let entry = || {
+            Some(MediaEntry {
+                current_url: "https://example.invalid/media".into(),
+                ..Default::default()
+            })
+        };
+        let mut media = MediaManager::default();
+        media.objects.insert(
+            id,
+            ObjMedia {
+                idx,
+                data: Some(ObjectMediaData {
+                    faces: vec![entry(), entry()],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        let quad = |x: f32| {
+            Some(CpuFace {
+                positions: vec![[x, -0.5, -0.5], [x, 0.5, -0.5], [x, 0.5, 0.5], [x, -0.5, 0.5]],
+                uvs: vec![[0.0; 2]; 4],
+                indices: vec![0, 1, 2, 0, 2, 3],
+            })
+        };
+        // local +X, after the half turn, is toward the ray's origin:
+        // face 0 is the nearer media face, face 1 behind it
+        media.pick_cache.insert(id, (cache_key, Arc::new(vec![quad(0.25), quad(0.0)])));
+        let front = MediaKey::Prim { object: id, face: 0 };
+        let back = MediaKey::Prim { object: id, face: 1 };
+        // both faces opaque: the front one takes the hit
+        let hit = media
+            .hit_test(&world, &scene, Vec3::ZERO, Vec3::X, None, false, None)
+            .expect("the front face takes the hit");
+        assert_eq!(hit.key, front);
+        // the front page transparent at the pixel: the face behind takes it
+        media.transparent_faces.insert(front);
+        let hit = media
+            .hit_test(&world, &scene, Vec3::ZERO, Vec3::X, None, false, None)
+            .expect("the face behind takes the hit through the transparent pixel");
+        assert_eq!(hit.key, back);
+        // every face transparent there: no media hit at all
+        media.transparent_faces.insert(back);
+        assert!(media.hit_test(&world, &scene, Vec3::ZERO, Vec3::X, None, false, None).is_none());
     }
 
     #[test]

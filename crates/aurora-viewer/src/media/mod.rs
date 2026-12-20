@@ -75,6 +75,8 @@ use aurora_render::{MipLevel, Renderer};
 use entry::{MINI_CONTROLS, MediaDataClient, MediaEntry, ObjectMediaData};
 use glam::{Mat4, Vec2, Vec3};
 use std::collections::HashMap;
+#[cfg(test)]
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -534,6 +536,10 @@ pub struct MediaManager {
     last_diag: Instant,
     /// Picking geometry of media objects (shape key, faces).
     pick_cache: HashMap<Uuid, (u64, std::sync::Arc<Vec<Option<interact::CpuFace>>>)>,
+    /// Tests only: faces whose page pixels read as fully transparent
+    /// (`is_transparent_at`), standing in for a running page.
+    #[cfg(test)]
+    transparent_faces: HashSet<MediaKey>,
     /// Last media pixel under the cursor (focused media).
     last_pixel: Option<(i32, i32)>,
     last_surface: Option<Vec3>,
@@ -577,6 +583,8 @@ impl Default for MediaManager {
             force_autoplay: false,
             last_diag: Instant::now() - Duration::from_secs(15),
             pick_cache: HashMap::new(),
+            #[cfg(test)]
+            transparent_faces: HashSet::new(),
             last_pixel: None,
             last_surface: None,
             openid: openid::OpenId::default(),
