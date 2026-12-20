@@ -102,8 +102,35 @@ fn skin_dirs(name: &str) -> Vec<PathBuf> {
     if let Some(exe) = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)) {
         v.push(exe.join("skins").join(name));
     }
-    v.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("skins").join(name));
+    if let Some(dir) = checkout_skins() {
+        v.push(dir.join(name));
+    }
     v
+}
+
+/// The `skins` folder of the checkout this viewer was built from, found at
+/// run time above the executable (`<checkout>/target/<profile>/`) or the
+/// working directory. Not `env!("CARGO_MANIFEST_DIR")`: a path baked into
+/// this crate would make each checkout compile it again, and a build cache
+/// could not share it between two checkouts of the same commit.
+fn checkout_skins() -> Option<PathBuf> {
+    static FOLDER: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    FOLDER
+        .get_or_init(|| {
+            let starts = [std::env::current_exe().ok(), std::env::current_dir().ok()];
+            find_checkout_skins(starts.iter().flatten().map(PathBuf::as_path), |dir| dir.is_dir())
+        })
+        .clone()
+}
+
+/// The first `crates/aurora-viewer/skins` above one of `starts`.
+fn find_checkout_skins<'a>(starts: impl IntoIterator<Item = &'a Path>, is_dir: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    let relative = Path::new("crates/aurora-viewer/skins");
+    starts
+        .into_iter()
+        .flat_map(Path::ancestors)
+        .map(|dir| dir.join(relative))
+        .find(|dir| is_dir(dir))
 }
 
 /// Read the theme before graphics startup so early crashes use the same skin.
@@ -218,6 +245,20 @@ mod tests {
         assert_eq!(theme.violet, "#123456");
         assert_eq!(theme.panel_alpha, Theme::default().panel_alpha);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_checkout_skins_are_found_above_the_executable_or_the_working_directory() {
+        let skins = Path::new("/co/crates/aurora-viewer/skins");
+        let exists = |dir: &Path| dir == skins;
+        let exe = Path::new("/co/target/debug/aurora-viewer.exe");
+        assert_eq!(find_checkout_skins([exe], exists).as_deref(), Some(skins));
+        // an executable outside the checkout: the working directory decides
+        let elsewhere = Path::new("/apps/aurora-viewer.exe");
+        let package = Path::new("/co/crates/aurora-viewer");
+        assert_eq!(find_checkout_skins([elsewhere, package], exists).as_deref(), Some(skins));
+        // no checkout: only the user's and the executable's skins folders
+        assert_eq!(find_checkout_skins([elsewhere], exists), None);
     }
 
     #[test]
