@@ -342,18 +342,19 @@ mod tests {
         let (mut world, mut scene) = arrived();
         let folder = new_folder();
         let (file, data) = (folder.join("body.mesh"), chain(true));
-        let deadline = std::time::Duration::from_secs(60);
         let (release, released) = channel::<()>();
         let saving = std::thread::spawn(move || {
-            let _ = released.recv_timeout(deadline);
-            std::fs::write(file, data).expect("file");
+            // (the test has failed if it is gone: nothing to write)
+            if released.recv().is_ok() {
+                std::fs::write(file, data).expect("file");
+            }
         });
         let loading = start(folder.clone(), Some(saving)).expect("a thread");
         // (time for a load that does not wait to show itself)
         let early = loading.recv_timeout(std::time::Duration::from_millis(200));
         assert!(early.is_err(), "nothing is loaded before the file is written");
         release.send(()).expect("the file is not written yet");
-        let outfit = loading.recv_timeout(deadline).expect("loaded");
+        let outfit = loading.recv_timeout(std::time::Duration::from_secs(60)).expect("loaded");
         let _ = std::fs::remove_dir_all(&folder);
         wear(&mut world, &mut scene, outfit);
         assert_eq!(worn_files(&world), [0]);
