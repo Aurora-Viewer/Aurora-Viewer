@@ -28,9 +28,11 @@ use super::*;
 /// The queue column, the least the middle keeps, and the preview's default
 /// and least width.
 const QUEUE: f32 = 272.0;
-/// The width of the footer's summary of the queue while the queue is
-/// folded to its rail; otherwise it is as wide as the queue's content.
-const COMPOSITION: f32 = 200.0;
+/// The width of the footer's Options button while the queue is folded to
+/// its rail (the word whole in the largest letters, the rest of a short row
+/// left to the message and the price); otherwise it is as wide as the
+/// queue's content.
+const COMPOSITION: f32 = 144.0;
 const MIDDLE_LEAST: f32 = 460.0;
 pub(super) const PREVIEW: f32 = 430.0;
 const PREVIEW_LEAST: f32 = 240.0;
@@ -261,7 +263,7 @@ pub(super) fn show(
             .then(|| imports.active.and_then(|id| imports.entries.iter().find(|e| e.id == id)))
             .flatten()
             .map(|entry| figures(imports, entry, prices));
-        // the summary under the queue, as wide as the queue's content
+        // Options under the queue, as wide as the queue's content
         // (human request, 2026-12-05); its own width while it is a rail
         let (footer_margin, summary_width) = if queue_target <= QUEUE_RAIL {
             (egui::Margin::symmetric(16, 10), COMPOSITION)
@@ -2810,7 +2812,7 @@ fn footer_bar(
                 None => vec![(price_label(imports, prices, connected, world.agent_id), body.clone(), p.muted)],
             };
             let Some(message) = message else {
-                price_block(ui, lines, size.y);
+                price_block(ui, lines, size.y, ui.available_width());
                 // the preview's three figures while it is hidden, when the row
                 // has room for them beside the queue's summary
                 if let Some(figures) = figures {
@@ -2822,13 +2824,22 @@ fn footer_bar(
             // the row has no room for beside it
             let wide = |text: &str, font: &egui::FontId| ui.painter().layout_no_wrap(text.to_owned(), font.clone(), p.ink).size().x;
             let needed = lines.iter().map(|(text, font, _)| wide(text, font)).fold(0.0, f32::max) + wide(&message, &body);
+            // the message's sign, where the row has no room for its words
+            let sign = 18.0;
+            let words = wide("nnnnnnnn", &body);
             if total.is_some() || needed + 2.0 * ui.spacing().item_spacing.x < ui.available_width() {
-                price_block(ui, lines, size.y);
+                let room = ui.available_width() - sign - ui.spacing().item_spacing.x;
+                price_block(ui, lines, size.y, room.max(0.0));
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                let label = egui::Label::new(RichText::new(&message).color(p.danger)).truncate();
-                // (egui shows a shortened label whole under the pointer)
-                let label = ui.add(label);
+                let label = if ui.available_width() < words {
+                    let (rect, response) = ui.allocate_exact_size(Vec2::splat(sign), egui::Sense::hover());
+                    paint_icon(ui, "alert-triangle-filled", rect, p.danger);
+                    response.on_hover_text(&message)
+                } else {
+                    // (egui shows a shortened label whole under the pointer)
+                    ui.add(egui::Label::new(RichText::new(&message).color(p.danger)).truncate())
+                };
                 #[cfg(test)]
                 ui.ctx()
                     .data_mut(|data| data.insert_temp(egui::Id::unique("import_footer_message"), label.rect));
@@ -2840,11 +2851,10 @@ fn footer_bar(
 }
 
 /// Lines right-aligned and centred together on a row of `height`, the
-/// strong line's capitals and the small line's tight under it. A line the
-/// row has no room for is cut short, and whole under the pointer.
-fn price_block(ui: &mut egui::Ui, lines: Vec<(String, egui::FontId, egui::Color32)>, height: f32) {
+/// strong line's capitals and the small line's tight under it. A line wider
+/// than `room` is cut short, and whole under the pointer.
+fn price_block(ui: &mut egui::Ui, lines: Vec<(String, egui::FontId, egui::Color32)>, height: f32, room: f32) {
     let gap = 1.0;
-    let room = ui.available_width();
     let galleys: Vec<_> = lines
         .into_iter()
         .map(|(text, font, color)| {

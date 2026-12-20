@@ -2031,3 +2031,70 @@ fn the_footers_shortened_message_shows_whole_once_under_the_pointer() {
     assert_eq!(drawn(true), 1, "cut short in the footer");
     assert_eq!(drawn(false), 1, "whole, in one tip");
 }
+
+#[test]
+fn the_footers_message_keeps_a_sign_beside_the_price_in_a_short_row() {
+    let error = "photo 023.png changed or is no longer there since it was imported. Reload the file before uploading it.";
+    // letters, price, the message as its sign, the price whole
+    let cases = [
+        (1.0, 960, false, true),
+        (1.6, 960, false, true),
+        (2.0, 20_000, true, true),
+        (2.0, 1_000_000, true, false),
+    ];
+    for (letters, cost, sign, whole) in cases {
+        let mut f = Fixture::new();
+        f.theme.apply(&f.ctx, letters);
+        f.ctx.all_styles_mut(|style| {
+            style.interaction.tooltip_delay = 0.0;
+            style.interaction.show_tooltips_only_when_still = false;
+        });
+        // the queue folded to its rail: the shortest row
+        f.ctx
+            .data_mut(|d| d.insert_persisted(egui::Id::unique("import_queue_width"), 64.0_f32));
+        f.imports.demo_started = true;
+        f.world.balance = Some(1_000_000);
+        f.imports.entries.remove(0);
+        f.imports.active = Some(f.imports.entries[0].id);
+        f.imports.message = error.into();
+        for large in [false, true] {
+            f.imports.cost_overrides.insert((Kind::Texture, large), cost);
+        }
+        f.settle();
+        widgets::size_floater(&f.ctx, WINDOW, Vec2::new(super::studio::MIN_SIZE.x, 700.0));
+        f.settle();
+        let (options, message, price) = (
+            f.rect("import_options_button"),
+            f.rect("import_footer_message"),
+            f.rect("import_footer_price"),
+        );
+        let case = format!("{letters}, L$ {cost}: {options:?}, {message:?}, {price:?}");
+        assert!(
+            message.left() >= options.right() && message.right() <= price.left(),
+            "clear of both: {case}"
+        );
+        assert_eq!(message.width() <= 18.0, sign, "words, or their sign: {case}");
+        f.frame(vec![egui::Event::PointerMoved(message.center())]);
+        let output = f.settle();
+        let texts: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t),
+                _ => None,
+            })
+            .collect();
+        let tips = texts.iter().filter(|t| t.galley.text() == error && !t.galley.elided).count();
+        assert_eq!(tips, 1, "the whole message, once: {case}");
+        let priced = texts
+            .iter()
+            .find(|t| t.galley.text() == format!("L$ {cost}") && price.contains(t.visual_bounding_rect().center()))
+            .expect("the price");
+        assert_eq!(!priced.galley.elided, whole, "the price whole: {case}");
+        let word = aurora_i18n::tr!("import-options");
+        assert!(
+            texts.iter().all(|t| t.galley.text() != word || !t.galley.elided),
+            "Options whole: {case}"
+        );
+    }
+}
