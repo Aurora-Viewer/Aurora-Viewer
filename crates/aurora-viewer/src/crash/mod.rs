@@ -1266,15 +1266,24 @@ fn demo_end(code: u32) -> ! {
 /// the report named a native exception in place of the loss. Which work the
 /// compiler still held there is not known: a lost renderer is let go of
 /// without waiting for its pipeline workers (`Renderer`'s drop), and the
-/// failed recovery had built a renderer on a device lost again. Elsewhere,
-/// and on Windows after a session the card never troubled, the result goes
-/// back to `main`.
+/// failed recovery had built a renderer on a device lost again.
+///
+/// The same on Windows once a lost device of Virtual Desktop's OpenXR
+/// runtime was kept (`aurora_render::runtime_device_kept`, #5440): a close
+/// after a recovered loss ended with a fast fail (0xC0000409) in
+/// virtualdesktop-openxr.dll, the session already closed, as when the
+/// viewer itself let go of that device. The libraries' detach, skipped
+/// here, is where the runtime can still tear the device and its
+/// instances down.
+///
+/// Elsewhere, and on Windows after a session the card never troubled, the
+/// result goes back to `main`.
 pub fn end_process(result: anyhow::Result<()>) -> anyhow::Result<()> {
     report_loss_only_the_renderer_saw();
     #[cfg(target_os = "linux")]
     end_at_once(exit_code(&result));
     #[cfg(windows)]
-    if CARD_TROUBLED.load(Ordering::Relaxed) || aurora_render::ever_lost() {
+    if CARD_TROUBLED.load(Ordering::Relaxed) || aurora_render::ever_lost() || aurora_render::runtime_device_kept() {
         end_at_once(exit_code(&result));
     }
     #[allow(unreachable_code)]

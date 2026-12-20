@@ -711,9 +711,9 @@ pub struct App {
     /// otherwise the restart dialog explains that VR is set up only once
     /// used.
     vr_set_up: bool,
-    /// The VR runtime closed during this run (SteamVR quit): the renderer
-    /// was made again without it, and VR waits for the next start
-    /// (`reopen_without_vr`).
+    /// The VR runtime closed during this run (SteamVR quit), or a device
+    /// it made was lost: the renderer was made again without it, and VR
+    /// waits for the next start (`reopen_without_vr`, `gpu_stall_frame`).
     vr_runtime_gone: bool,
     /// This run opened without the VR runtime after the last start ended
     /// in its VR step (`app/vr_start.rs`): the VR button offers the restart
@@ -16177,7 +16177,13 @@ impl App {
             self.vr_toggle = false;
             // (after a VR start that crashed, the runtime is not loaded
             // again in this run, not even to look for a headset)
-            if self.vr_start_crashed || aurora_render::vr_headset_ready() {
+            if self.vr_runtime_gone {
+                // the runtime closed, or lost a device it made that is kept
+                // (#5440): it is not loaded again in this run, not even for
+                // the headset probe
+                self.world
+                    .system_notice(aurora_i18n::tr!("vr-next-start"), crate::world::notice_topics::Topic::Warning);
+            } else if self.vr_start_crashed || aurora_render::vr_headset_ready() {
                 self.vr_restart_offer = true;
             } else {
                 self.world
