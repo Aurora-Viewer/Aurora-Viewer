@@ -83,8 +83,8 @@ pub struct LodWatch {
     travelled: f64,
     eye: Option<Vec3>,
     /// The second camera's eye, `SecondView::lod_scale` and lens
-    /// (`SecondView::cos_half_fov`), last frame.
-    second: Option<(Vec3, f32, f32)>,
+    /// (`SecondView::lens`), last frame.
+    second: Option<(Vec3, f32, [f32; 2])>,
     /// (lod factor, field of view) the slacks were computed with.
     settings: Option<(f32, f32, f32)>,
     /// (travel at which the object is due, object, stamp), soonest first.
@@ -108,8 +108,7 @@ impl LodWatch {
     /// camera moved, or the settings changed, since the last frame.
     ///
     /// `second`: the second camera's eye, `SecondView::lod_scale` and lens
-    /// (`SecondView::cos_half_fov`, which follows the shape of its picture
-    /// too). What it sees takes the nearer of the two distances
+    /// (`SecondView::lens`: its field and the shape of its picture). What it sees takes the nearer of the two distances
     /// (`scene::detail_distance`), which changes by no more than the sum of
     /// the two travels, the second's times its scale. Its window opened or
     /// closed, its framing changed or its picture reshaped (a wider view
@@ -117,7 +116,7 @@ impl LodWatch {
     /// enters its view as its eye moves waits for the travel its slack
     /// asks for, as one the main camera turns to does, or for the slice of
     /// every object in turn.
-    pub fn advance(&mut self, eye: Vec3, second: Option<(Vec3, f32, f32)>, lod_factor: f32, fov_y: f32, tree_factor: f32) -> bool {
+    pub fn advance(&mut self, eye: Vec3, second: Option<(Vec3, f32, [f32; 2])>, lod_factor: f32, fov_y: f32, tree_factor: f32) -> bool {
         let mut moved = false;
         if eye.is_finite() {
             if let Some(last) = self.eye {
@@ -126,7 +125,7 @@ impl LodWatch {
             }
             self.eye = Some(eye);
         }
-        let second = second.filter(|(e, s, l)| e.is_finite() && s.is_finite() && l.is_finite());
+        let second = second.filter(|(e, s, l)| e.is_finite() && s.is_finite() && l.iter().all(|v| v.is_finite()));
         match (self.second, second) {
             (Some((last, last_scale, last_lens)), Some((now, scale, lens))) if (last_scale, last_lens) == (scale, lens) => {
                 self.travelled += (last.distance(now) * scale) as f64;
@@ -417,22 +416,22 @@ mod tests {
         w.advance(Vec3::ZERO, None, 2.0, 1.0, 0.5);
         w.watch(3, 1.0);
         // the window opens: everything is due
-        assert!(w.advance(Vec3::ZERO, Some((Vec3::X, 0.5, 0.9)), 2.0, 1.0, 0.5));
+        assert!(w.advance(Vec3::ZERO, Some((Vec3::X, 0.5, [0.27, 0.75])), 2.0, 1.0, 0.5));
         assert_eq!(w.pop_due(), Some(3));
         w.watch(3, 1.0);
         // its eye travels 1.5 m at half scale: 0.75 m, not yet
-        assert!(w.advance(Vec3::ZERO, Some((Vec3::X * 2.5, 0.5, 0.9)), 2.0, 1.0, 0.5));
+        assert!(w.advance(Vec3::ZERO, Some((Vec3::X * 2.5, 0.5, [0.27, 0.75])), 2.0, 1.0, 0.5));
         assert_eq!(w.pop_due(), None);
         // the main camera's travel adds to it
-        w.advance(Vec3::X * 0.3, Some((Vec3::X * 2.5, 0.5, 0.9)), 2.0, 1.0, 0.5);
+        w.advance(Vec3::X * 0.3, Some((Vec3::X * 2.5, 0.5, [0.27, 0.75])), 2.0, 1.0, 0.5);
         assert_eq!(w.pop_due(), Some(3));
         w.watch(3, 1.0);
         // another lens, a reshaped picture, then the window closed:
         // everything is due each time
-        w.advance(Vec3::X * 0.3, Some((Vec3::X * 2.5, 0.4, 0.9)), 2.0, 1.0, 0.5);
+        w.advance(Vec3::X * 0.3, Some((Vec3::X * 2.5, 0.4, [0.27, 0.75])), 2.0, 1.0, 0.5);
         assert_eq!(w.pop_due(), Some(3));
         w.watch(3, 1.0);
-        w.advance(Vec3::X * 0.3, Some((Vec3::X * 2.5, 0.4, 0.8)), 2.0, 1.0, 0.5);
+        w.advance(Vec3::X * 0.3, Some((Vec3::X * 2.5, 0.4, [0.27, 0.95])), 2.0, 1.0, 0.5);
         assert_eq!(w.pop_due(), Some(3));
         w.watch(3, 1.0);
         assert!(w.advance(Vec3::X * 0.3, None, 2.0, 1.0, 0.5));
