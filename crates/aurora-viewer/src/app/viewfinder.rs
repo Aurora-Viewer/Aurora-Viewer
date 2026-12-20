@@ -84,7 +84,8 @@ impl App {
     /// holds the camera (as for a preset), nor past the draw distance (as
     /// for a place preset), nor once the avatar has moved away from where
     /// it stood (#4604, `vf::KEPT_VIEW_MOVE_MAX`), nor when a vehicle or
-    /// script locks the camera (#5098). Ordinary camera movement does not
+    /// script locks the camera (#5098), or while Director owns the view.
+    /// Ordinary camera movement does not
     /// discard kept framing (#6239, #6185). Returns whether the
     /// view was restored (its tilt follows it: `vf::tilt_back`).
     fn vf_view_back(&mut self) -> bool {
@@ -99,7 +100,9 @@ impl App {
         };
         let reach = self.settings.draw_distance.max(64.0);
         let open = vf::OpenView {
-            locked: self.camera.photo_camera_locked(self.world.scripted_camera.has_active()),
+            locked: self.camera.photo_camera_locked(self.world.scripted_camera.has_active())
+                || self.director.free
+                || self.director_playing(),
             flycam: self.camera.photo_camera_flycam(),
         };
         let Some((eye, at)) = kept.restore(origin, self.world.agent.position, reach, open) else {
