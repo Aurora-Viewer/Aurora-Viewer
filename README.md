@@ -135,8 +135,9 @@ while rethinking the user interface.
     <td valign="top">
       <h3>New maps and windows</h3>
       A mini-map that draws buildings as the ground they cover, a globe for
-      the world map, About Land in three pages, one Import window for every
-      type of file, vehicle instruments and a new login screen.
+      the world map, About Land in three pages, one Import window for
+      meshes, textures, materials, sounds and animations, vehicle
+      instruments and a new login screen.
     </td>
     <td valign="top">
       <h3>For every graphics card</h3>

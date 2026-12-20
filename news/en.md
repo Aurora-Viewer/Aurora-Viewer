@@ -34,7 +34,7 @@ More than 500 changes since 0.9.14, most of them to make Aurora steadier and fas
 Grass and foliage cost the graphics card up to 75 % less, transparent faces up to a third less, and textures decode about 2.5 times faster with pnj2k, the codec Rye wrote for the Alchemy viewer. The first start takes 9 to 16 seconds on a fast PC, instead of up to 48. Integrated graphics gain about 20 % more frames per second, and Macs get Apple MetalFX upscaling. Frame generation with FSR or MetalFX is a new experimental option. If a setting leaves the window black, start Aurora with --safe.
 
 ## 2026-12-20 — A new mini-map, About Land and Import window
-The mini-map draws buildings as the ground they cover, friends in gold, and arrows for who is above or below you. About Land has three pages, one Import window takes every type of file, and vehicles get instruments for sailing, flying and driving. Objects can speak in chat bubbles, and a sound behind a wall comes through the open door. On Windows, the DLSS Compiler/Updater builds your own viewer with NVIDIA DLSS.
+The mini-map draws buildings as the ground they cover, friends in gold, and arrows for who is above or below you. About Land has three pages, one Import window takes meshes, textures, materials, sounds and animations, and vehicles get instruments for sailing, flying and driving. Objects can speak in chat bubbles, and a sound behind a wall comes through the open door. On Windows, the DLSS Compiler/Updater builds your own viewer with NVIDIA DLSS.
 [DLSS guide](https://github.com/Aurora-Viewer/Aurora-Viewer/blob/main/docs/DLSS.md)
 
 ## 2026-12-20 — Thank you
