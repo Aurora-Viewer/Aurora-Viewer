@@ -61,31 +61,35 @@ thread_local! {
 }
 
 /// The folder of the shaders in the checkout this viewer was built from,
-/// found at run time above the executable (`<checkout>/target/<profile>/`)
-/// or the working directory. Not `env!("CARGO_MANIFEST_DIR")`: a path baked
-/// into this crate would make each checkout compile it again, and a build
-/// cache could not share it between two checkouts of the same commit.
+/// found at run time: above the package `cargo run` names in the
+/// environment (`CARGO_MANIFEST_DIR`, read when the viewer starts, so the
+/// checkout that ran it even when two checkouts share a `target`), else
+/// above the executable (`<checkout>/target/<profile>/`), else above the
+/// working directory. Not `env!("CARGO_MANIFEST_DIR")`: a path baked into
+/// this crate would make each checkout compile it again, and a build cache
+/// could not share it between two checkouts of the same commit.
 fn folder() -> std::path::PathBuf {
     static FOLDER: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     FOLDER
         .get_or_init(|| {
-            let starts = [std::env::current_exe().ok(), std::env::current_dir().ok()];
+            let starts = [cargo_run_package(), std::env::current_exe().ok(), std::env::current_dir().ok()];
             find_checkout(starts.iter().flatten().map(std::path::PathBuf::as_path), |dir| dir.is_dir()).unwrap_or_else(|| SHADERS.into())
         })
         .clone()
 }
 
 /// The shader folder the offline demo's `AURORA_DEMO_WATER_SHADERS=1` reads:
-/// only the checkout above the executable, the one the viewer was built
-/// from, never one the working directory happens to be in. None (the demo
+/// only the checkout the viewer was built in (the one `cargo run` names,
+/// else the one above the executable), never one the working directory
+/// happens to be in. None (the demo
 /// keeps its baked shaders) for an executable outside its checkout. Logged
 /// once either way, so a shader A/B run states what it drew with.
 pub(crate) fn demo_folder() -> Option<&'static std::path::Path> {
     static FOLDER: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
     FOLDER
         .get_or_init(|| {
-            let exe = std::env::current_exe().ok();
-            let found = find_checkout(exe.as_deref(), |dir| dir.is_dir());
+            let starts = [cargo_run_package(), std::env::current_exe().ok()];
+            let found = find_checkout(starts.iter().flatten().map(std::path::PathBuf::as_path), |dir| dir.is_dir());
             match &found {
                 Some(dir) => log::info!("demo water shaders: WGSL from {}", dir.display()),
                 None => log::warn!("demo water shaders: no source checkout above the executable; using baked source"),
@@ -93,6 +97,12 @@ pub(crate) fn demo_folder() -> Option<&'static std::path::Path> {
             found
         })
         .as_deref()
+}
+
+/// The package folder `cargo run` (and `cargo test`) gives the program it
+/// starts, read from the environment at run time.
+fn cargo_run_package() -> Option<std::path::PathBuf> {
+    std::env::var_os("CARGO_MANIFEST_DIR").map(std::path::PathBuf::from)
 }
 
 /// The shaders' folder inside a checkout.
@@ -406,6 +416,11 @@ mod tests {
         assert_eq!(find_checkout([elsewhere, package], exists).as_deref(), Some(shaders));
         // the demo looks above the executable alone: nothing, so baked shaders
         assert_eq!(find_checkout([elsewhere], exists), None);
+        // two checkouts sharing one target: the package `cargo run` names wins
+        let other = Path::new("/other/crates/aurora-render/src/shaders");
+        let both = |dir: &Path| dir == shaders || dir == other;
+        let run_from = Path::new("/other/crates/aurora-viewer");
+        assert_eq!(find_checkout([run_from, exe], both).as_deref(), Some(other));
     }
 
     #[test]
