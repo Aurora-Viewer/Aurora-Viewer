@@ -435,10 +435,6 @@ fn header(
                 chosen = Some(command);
             }
         }
-        if crate::ui::widgets::icon_toggle(ui, p, "map", aurora_i18n::tr!("script-preferences-minimap"), settings.minimap) {
-            settings.minimap = !settings.minimap;
-            actions.push(Action::SettingsChanged);
-        }
         let icons_right = ui.cursor().left();
         let controls_left = controls(ui, p, e, actions);
         // The whole row counts towards the inline Find check: the icon
@@ -739,9 +735,17 @@ fn zoom_unit(ui: &mut egui::Ui, p: &Palette, settings: &mut ScriptSettings, acti
         settings.font_size = points as f32;
         actions.push(Action::SettingsChanged);
     }
+    // A fixed 52x20 slot like the steppers, so the number stays centred
+    // on the bar whatever its digits.
     let response = ui
-        .allocate_ui_with_layout(Vec2::new(52.0, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.add(egui::DragValue::new(&mut points).range(8..=32).suffix(" pt"))
+        .scope(|ui| {
+            ui.spacing_mut().button_padding.y = 2.0;
+            ui.add(
+                egui::DragValue::new(&mut points)
+                    .range(8..=32)
+                    .suffix(" pt")
+                    .min_size(Vec2::new(52.0, 20.0)),
+            )
         })
         .inner
         .on_hover_text(aurora_i18n::tr!("script-status-font-size"));
@@ -1073,51 +1077,82 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                         // surrender or move its focus before they are taken.
                                         let capture_keys = e.tools.popup.is_some() || e.tools.snippet.is_some();
                                         let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap: f32| {
-                                            let mut job = e.highlighter.custom(
-                                                text.as_str(),
-                                                p,
-                                                font.clone(),
-                                                settings,
-                                                &query,
-                                                insensitive,
-                                                whole_words,
-                                                lua,
-                                            );
-                                            // panel_script_ed.xml enables wrapping; only the visual rows change.
-                                            job.wrap.max_width = if settings.word_wrap { wrap } else { f32::INFINITY };
-                                            if settings.param_pills && e.loaded && !e.tools.processed {
-                                                let small = super::arg_pills::pill_font(&font);
-                                                let marks: Vec<(usize, f32)> = {
-                                                    let mut measure = |name: &str| {
-                                                        ui.fonts_mut(|fonts| {
-                                                            fonts
-                                                                .layout_no_wrap(name.to_owned(), small.clone(), egui::Color32::PLACEHOLDER)
-                                                                .size()
-                                                                .x
-                                                        })
+                                            let aids_on = e.loaded && !ui.is_sizing_pass();
+                                            let mut build_job = |source_text: &str| {
+                                                let mut job = e.highlighter.custom(
+                                                    source_text,
+                                                    p,
+                                                    font.clone(),
+                                                    settings,
+                                                    &query,
+                                                    insensitive,
+                                                    whole_words,
+                                                    lua,
+                                                );
+                                                // panel_script_ed.xml enables wrapping; only the visual rows change.
+                                                job.wrap.max_width = if settings.word_wrap { wrap } else { f32::INFINITY };
+                                                if settings.param_pills && e.loaded && !e.tools.processed {
+                                                    let small = super::arg_pills::pill_font(&font);
+                                                    let marks: Vec<(usize, f32)> = {
+                                                        let mut measure = |name: &str| {
+                                                            ui.fonts_mut(|fonts| {
+                                                                fonts
+                                                                    .layout_no_wrap(
+                                                                        name.to_owned(),
+                                                                        small.clone(),
+                                                                        egui::Color32::PLACEHOLDER,
+                                                                    )
+                                                                    .size()
+                                                                    .x
+                                                            })
+                                                        };
+                                                        let ctx = ui.ctx();
+                                                        e.tools
+                                                            .pill_cache
+                                                            .resolve(
+                                                                source_text,
+                                                                lua,
+                                                                &font,
+                                                                crate::lsl_keywords::generation(),
+                                                                ctx.pixels_per_point().to_bits(),
+                                                                ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT),
+                                                                crate::ui::fonts::installed_at(ctx),
+                                                                &mut measure,
+                                                            )
+                                                            .iter()
+                                                            .map(|tag| (tag.at, tag.room))
+                                                            .collect()
                                                     };
-                                                    let ctx = ui.ctx();
-                                                    e.tools
-                                                        .pill_cache
-                                                        .resolve(
-                                                            text.as_str(),
-                                                            lua,
-                                                            &font,
-                                                            crate::lsl_keywords::generation(),
-                                                            ctx.pixels_per_point().to_bits(),
-                                                            ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT),
-                                                            crate::ui::fonts::installed_at(ctx),
-                                                            &mut measure,
-                                                        )
-                                                        .iter()
-                                                        .map(|tag| (tag.at, tag.room))
-                                                        .collect()
-                                                };
-                                                super::arg_pills::reserve_room(&mut job, &marks);
+                                                    super::arg_pills::reserve_room(&mut job, &marks);
+                                                }
+                                                e.folding.sync(source_text);
+                                                e.folding.layout(&mut job);
+                                                job
+                                            };
+                                            let source_text = text.as_str();
+                                            let caret = editing::cursor(ui.ctx(), id).primary.index.0;
+                                            let bracket = if aids_on && settings.highlight_bracket {
+                                                editing::bracket_match(source_text, caret, lua)
+                                                    .or_else(|| lua.then(|| editing::lua_block_match(source_text, caret)).flatten())
+                                            } else {
+                                                None
+                                            };
+                                            let mut job = build_job(source_text);
+                                            if aids_on {
+                                                paint_job_backgrounds(&mut job, source_text, caret, lua, settings, p, bracket.as_ref());
                                             }
-                                            e.folding.sync(text.as_str());
-                                            e.folding.layout(&mut job);
-                                            ui.fonts_mut(|f| f.layout_job(job))
+                                            let mut galley = ui.fonts_mut(|f| f.layout_job(job));
+                                            // A bracket mark split over wrapped rows is skipped.
+                                            if let Some(pair) = &bracket
+                                                && pair.iter().any(|range| {
+                                                    crate::ui::chat::range_rects(&galley, egui::Pos2::ZERO, range.clone()).len() != 1
+                                                })
+                                            {
+                                                let mut job = build_job(source_text);
+                                                paint_job_backgrounds(&mut job, source_text, caret, lua, settings, p, None);
+                                                galley = ui.fonts_mut(|f| f.layout_job(job));
+                                            }
+                                            galley
                                         };
                                         let mut show = |ui: &mut egui::Ui, buffer: &mut dyn egui::TextBuffer| {
                                             egui::TextEdit::multiline(buffer)
@@ -1238,7 +1273,6 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                             paint_aids(
                                                 ui,
                                                 p,
-                                                e,
                                                 settings,
                                                 &output,
                                                 if e.tools.processed { &e.tools.processed_source } else { &e.source },
@@ -1508,27 +1542,103 @@ fn accept_candidate(ctx: &egui::Context, e: &mut Editor, id: Id, lua: bool, cand
     false
 }
 
-/// The reading aids, painted over the editor background clipped to the
-/// text area: tinged at three strengths of the raised face.
+/// Back the current line, the word's other occurrences and a bracket
+/// pair with section backgrounds, which egui paints behind the glyphs.
+/// Strengths rise with priority: line, occurrences, brackets.
+fn paint_job_backgrounds(
+    job: &mut egui::text::LayoutJob,
+    source: &str,
+    caret: usize,
+    lua: bool,
+    settings: &ScriptSettings,
+    p: &Palette,
+    bracket: Option<&[std::ops::Range<usize>; 2]>,
+) {
+    use egui::TextBuffer as _;
+    let to_bytes = |range: &std::ops::Range<usize>| {
+        source.byte_index_from_char_index(egui::text::CharIndex(range.start)).0
+            ..source.byte_index_from_char_index(egui::text::CharIndex(range.end)).0
+    };
+    let mut aids: Vec<(std::ops::Range<usize>, egui::Color32, u8)> = Vec::new();
+    if settings.highlight_current_line {
+        let caret_byte = source.byte_index_from_char_index(egui::text::CharIndex(caret)).0.min(source.len());
+        let start = source[..caret_byte].rfind('\n').map_or(0, |i| i + 1);
+        let end = source[caret_byte..].find('\n').map_or(source.len(), |i| caret_byte + i);
+        if end > start {
+            aids.push((start..end, p.raised.gamma_multiply(0.38), 1));
+        }
+    }
+    if settings.highlight_word {
+        for range in editing::word_occurrences(source, caret, lua, |name| super::syntax::catalog(lua).word(name).is_some()) {
+            aids.push((to_bytes(&range), p.raised.gamma_multiply(0.30), 2));
+        }
+    }
+    if let Some(pair) = bracket {
+        for range in pair {
+            aids.push((to_bytes(range), p.raised.gamma_multiply(0.55), 3));
+        }
+    }
+    if aids.is_empty() {
+        return;
+    }
+    let cuts: Vec<usize> = aids.iter().flat_map(|(range, _, _)| [range.start, range.end]).collect();
+    let mut sections = Vec::new();
+    for section in job.sections.drain(..) {
+        let start = section.byte_range.start.0;
+        let end = section.byte_range.end.0;
+        let mut points: Vec<usize> = cuts.iter().copied().filter(|c| *c > start && *c < end).collect();
+        points.push(end);
+        points.sort_unstable();
+        points.dedup();
+        let mut at = start;
+        for point in points {
+            let mut format = section.format.clone();
+            let mut best: Option<(u8, egui::Color32)> = None;
+            for (range, color, priority) in &aids {
+                if range.start <= at && point <= range.end && best.is_none_or(|(bp, _)| *priority > bp) {
+                    best = Some((*priority, *color));
+                }
+            }
+            if let Some((_, color)) = best {
+                format.background = color;
+            }
+            sections.push(egui::text::LayoutSection {
+                leading_space: if at == start { section.leading_space } else { 0.0 },
+                byte_range: at.into()..point.into(),
+                format,
+            });
+            at = point;
+        }
+    }
+    job.sections = sections;
+}
+
+/// The reading aids painted over the background only: the indent guides
+/// and the current line's empty remainder past its last glyph (the text
+/// itself is backed by `paint_job_backgrounds`, behind the glyphs).
 fn paint_aids(
     ui: &mut egui::Ui,
     p: &Palette,
-    e: &Editor,
     settings: &ScriptSettings,
     output: &egui::text_edit::TextEditOutput,
     text: &str,
     font: &egui::FontId,
 ) {
     let Some(range) = output.cursor_range else { return };
-    let caret = range.primary.index.0;
-    let lua = e.lua();
     let clip = output.text_clip_rect;
     let painter = ui.painter().with_clip_rect(clip);
-    let radius = ui.visuals().widgets.inactive.corner_radius;
     if settings.highlight_current_line {
-        let rect = output.galley.pos_from_cursor(range.primary).translate(output.galley_pos.to_vec2());
+        let rect = output.galley.pos_from_cursor(range.primary);
         if rect.height() >= 1.0 {
-            let band = egui::Rect::from_min_max(egui::pos2(clip.left(), rect.min.y), egui::pos2(clip.right(), rect.max.y)).intersect(clip);
+            let y = output.galley_pos.y + rect.min.y;
+            let row_end = output
+                .galley
+                .rows
+                .iter()
+                .find(|row| (row.pos.y - rect.min.y).abs() < 0.5)
+                .map_or(clip.left(), |row| output.galley_pos.x + row.rect().max.x);
+            let band = egui::Rect::from_min_max(egui::pos2(row_end.max(clip.left()), y), egui::pos2(clip.right(), y + rect.height()))
+                .intersect(clip);
             if band.width() > 0.0 && band.height() >= 1.0 {
                 painter.rect_filled(band, 0.0, p.raised.gamma_multiply(0.38));
             }
@@ -1571,30 +1681,6 @@ fn paint_aids(
                     line += 1;
                 }
                 first = row.ends_with_newline;
-            }
-        }
-    }
-    if settings.highlight_word {
-        for occurrence in editing::word_occurrences(text, caret, lua, |name| super::syntax::catalog(lua).word(name).is_some()) {
-            for rect in crate::ui::chat::range_rects(&output.galley, output.galley_pos, occurrence) {
-                let rect = rect.intersect(clip);
-                if rect.width() > 0.0 && rect.height() > 0.0 {
-                    painter.rect_filled(rect, radius, p.raised.gamma_multiply(0.30));
-                }
-            }
-        }
-    }
-    if settings.highlight_bracket {
-        let pair = editing::bracket_match(text, caret, lua).or_else(|| lua.then(|| editing::lua_block_match(text, caret)).flatten());
-        if let Some(pair) = pair {
-            for range in pair {
-                let rects = crate::ui::chat::range_rects(&output.galley, output.galley_pos, range);
-                if rects.len() == 1 {
-                    let rect = rects[0].intersect(clip);
-                    if rect.width() > 0.0 && rect.height() > 0.0 {
-                        painter.rect_filled(rect, radius, p.raised.gamma_multiply(0.55));
-                    }
-                }
             }
         }
     }
@@ -3227,6 +3313,39 @@ mod tests {
     }
 
     #[test]
+    fn job_backgrounds_back_the_line_occurrences_and_brackets_behind_the_glyphs() {
+        let p = crate::theme::Theme::default().palette();
+        let settings = ScriptSettings::default();
+        let format = egui::TextFormat::simple(egui::FontId::monospace(13.0), egui::Color32::WHITE);
+        let backgrounds = |job: &egui::text::LayoutJob| {
+            job.sections
+                .iter()
+                .map(|s| (s.byte_range.start.0..s.byte_range.end.0, s.format.background))
+                .collect::<Vec<_>>()
+        };
+        // the caret's line is backed, and the other occurrence stronger
+        let source = "count count";
+        let mut job = egui::text::LayoutJob::default();
+        job.append(source, 0.0, format.clone());
+        paint_job_backgrounds(&mut job, source, 1, false, &settings, &p, None);
+        let backed = backgrounds(&job);
+        assert_eq!(
+            backed,
+            vec![(0..6, p.raised.gamma_multiply(0.38)), (6..11, p.raised.gamma_multiply(0.30))],
+            "the caret's line is backed, its other occurrence stronger"
+        );
+        // brackets outrank both
+        let source = "(count) count";
+        let mut job = egui::text::LayoutJob::default();
+        job.append(source, 0.0, format);
+        let bracket = editing::bracket_match(source, 1, false).expect("bracket pair");
+        paint_job_backgrounds(&mut job, source, 1, false, &settings, &p, Some(&bracket));
+        let backed = backgrounds(&job);
+        assert!(backed.contains(&(0..1, p.raised.gamma_multiply(0.55))));
+        assert!(backed.contains(&(6..7, p.raised.gamma_multiply(0.55))));
+    }
+
+    #[test]
     fn status_bar_zoom_and_toggles_write_the_shared_settings() {
         use aurora_net::scripts::ScriptTarget;
         use uuid::Uuid;
@@ -3288,6 +3407,18 @@ mod tests {
         assert!(buttons.len() >= 4, "zoom and toggle buttons painted: {buttons:?}");
         let minus = buttons[0].center();
         let plus = buttons[1].center();
+        let zoom_box = shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Rect(rect) if rect.rect.width() == 52.0 && rect.rect.height() == 20.0 => Some(rect.rect),
+                _ => None,
+            })
+            .expect("the zoom number has its fixed slot");
+        assert!(
+            (zoom_box.center().y - minus.y).abs() < 0.6,
+            "the zoom number centres on the steppers: {} vs {minus:?}",
+            zoom_box.center().y
+        );
         let wrap_icon = buttons[2].center();
         let minimap_icon = buttons[3].center();
         let drag_center = shapes
