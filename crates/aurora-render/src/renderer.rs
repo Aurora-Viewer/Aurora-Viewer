@@ -98,6 +98,12 @@ const XR_IDLE_POLL: std::time::Duration = std::time::Duration::from_millis(250);
 /// export asks for it again within a frame or two.
 const DLSS_ASIDE: std::time::Duration = std::time::Duration::from_secs(2);
 const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// A frame this slow on this thread (`Backend::last_frame_ms`) means the
+/// GPU is already struggling: a whole renderer made on this thread (the
+/// second camera's first one, a remake) compiles every pipeline in a batch,
+/// and that batch is what hung the driver in #6856. Such builds wait for a
+/// frame under this, which the request retries next frame anyway.
+const SLOW_FRAME_MS: f32 = 50.0;
 /// `Targets::snow_mask`: one bit a pixel is all it holds.
 const SNOW_MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 /// The G-buffer at the Standard precision: 8 bits per channel.
@@ -3054,6 +3060,13 @@ pub(crate) struct Backend {
     /// (`second_view::Budget`): kept through a remake, given back once the
     /// view has idled (window closed or paused).
     second_budget: crate::second_view::Budget,
+    /// How long the last `render_frame` took on this thread, in ms: the
+    /// renderer's own work, not the GPU's. A whole renderer made on this
+    /// thread (the second camera's first one, a remake) compiles every
+    /// pipeline in a batch; made while frames already run slow, that batch
+    /// is what hung the driver in #6856. `frame_slow` defers those builds
+    /// until a frame comes back under `SLOW_FRAME_MS`.
+    last_frame_ms: f32,
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     vr: Arc<crate::vr_control::Control>,
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -7664,6 +7677,7 @@ impl Backend {
             second_seed,
             second: None,
             second_budget: Default::default(),
+            last_frame_ms: 0.0,
             #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
             vr,
             #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -14354,6 +14368,13 @@ impl Backend {
     /// Draw the second camera's view after the window's frame, into its
     /// texture: the renderer is made the first time (as VR's eyes are, on
     /// this thread), and let go once the view is no longer asked for.
+    /// The last frame took too long on this thread to make a whole renderer
+    /// now: its pipeline batch is what hung the driver in #6856, made while
+    /// frames already ran slow.
+    fn frame_slow(&self) -> bool {
+        self.last_frame_ms > SLOW_FRAME_MS
+    }
+
     fn render_second_view(&mut self, packet: Option<FramePacket>) {
         let Some(mut packet) = packet else {
             if let Some(second) = &mut self.second {
@@ -14372,6 +14393,16 @@ impl Backend {
             return;
         };
         if self.second.is_none() {
+            // (the first one compiles every pipeline on this thread: made
+            // while frames already run slow, that batch hung the driver in
+            // #6856. The picture is asked for again next frame.)
+            if self.frame_slow() {
+                log::debug!(
+                    "second camera: renderer not made yet, the last frame took {:.0} ms",
+                    self.last_frame_ms
+                );
+                return;
+            }
             let Some(seed) = self.second_seed.as_ref() else {
                 return;
             };
@@ -14579,9 +14610,22 @@ impl Backend {
     }
 
     fn render_view(&mut self, packet: FramePacket) -> FrameResult {
+        // (timed here, not in `render`: the second camera's and the VR
+        // eyes' backends call this directly, and their `last_frame_ms` is
+        // what `frame_slow` reads for their own builds)
+        let started = std::time::Instant::now();
+        let result = self.render_view_inner(packet);
+        self.last_frame_ms = started.elapsed().as_secs_f32() * 1000.0;
+        result
+    }
+
+    fn render_view_inner(&mut self, packet: FramePacket) -> FrameResult {
         // (here, not in `render`: the eyes' backends of VR are made, and
         // can be refused, like the window's)
-        if self.remake && self.oom.targets_due(Instant::now()) {
+        // (the remake makes a whole renderer on this thread, pipelines
+        // included: while frames already run slow it waits, as the second
+        // camera's first one does, #6856)
+        if self.remake && self.oom.targets_due(Instant::now()) && !self.frame_slow() {
             self.remake_refused(&packet.scene, packet.settings);
         }
         self.prepare_aurora(&packet.params);
