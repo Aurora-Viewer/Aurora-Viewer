@@ -91,14 +91,15 @@ step() { printf '\n%s[%s/5]%s %s%s%s\n' "$VIOLET" "$1" "$C0" "$BOLD" "${STEPS[$1
 
 # Keys typed before a question do not answer it.
 drain() { while read -rt 0.01 -n 10000 _; do :; done; }
-# Confirm with Enter; no terminal to answer from is a no.
+# Yes is Enter, y or yes: any other answer is a no, and so is no terminal to
+# answer from.
 confirm() {
     local answer
     [[ -t 0 ]] || return 1
     drain
     printf '\n   %s?%s %s%s%s (%sY%s/n) ' "$VIOLET" "$C0" "$BOLD" "$1" "$C0" "$BOLD" "$C0"
     read -r answer || return 1
-    [[ ! $answer =~ ^[[:space:]]*[nN] ]]
+    [[ ${answer,,} =~ ^[[:space:]]*(y|yes)?[[:space:]]*$ ]]
 }
 
 # 42 s, 12 min, 1 h 05
@@ -640,6 +641,9 @@ demo() {
 # --- The run ---------------------------------------------------------------------
 check_folder() {
     local dir folder home
+    # (it separates folders in lists: Cargo and Git would take it for two)
+    [[ $DEST != *:* ]] || die "The folder's path has a : in it ($DEST)." \
+        'Cargo cannot build there: rename the folder, or put this script in another, then run it from there.'
     home=$(realpath -m "$HOME")
     for dir in / "$HOME" "$HOME"/{Desktop,Documents,Downloads} DESKTOP DOCUMENTS DOWNLOAD; do
         folder=$dir
@@ -666,7 +670,7 @@ check_owned() {
     local dir
     for dir in "$BUILD" "$VIEWER" "$PREVIOUS" "$NEW" "$OLD"; do
         [[ -e $dir ]] || continue
-        [[ -d $dir && -z $(ls -A "$dir" 2>/dev/null) ]] && continue
+        [[ -d $dir && -r $dir && -z $(ls -A "$dir" 2>/dev/null) ]] && continue
         if [[ $dir == "$BUILD" ]]; then
             # (take_lock's, always empty: the first file made, the last deleted)
             [[ -f $dir/run.lock && ! -s $dir/run.lock ]] && continue
@@ -716,7 +720,8 @@ main() {
         esac
     done
 
-    DEST=$(dirname "$SELF")
+    # (not dirname: $() would cut a line end off the folder's name)
+    DEST=${SELF%/*} DEST=${DEST:-/}
     VIEWER=$DEST/viewer PREVIOUS=$DEST/viewer-previous BUILD=$DEST/build
     # (the two sides of an install while it swaps them: complete_swap)
     NEW=$DEST/viewer-update-new OLD=$DEST/viewer-update-old
@@ -770,7 +775,8 @@ EOF
     # --- 1. Tools
     step 1
     row '' Version "$(channel_text)"
-    if has pacman; then MANAGER=pacman; elif has apt-get; then MANAGER=apt; fi
+    # (Debian and Ubuntu have a game, and a package, with a program of that name)
+    if has pacman && [[ ! -e /etc/debian_version ]]; then MANAGER=pacman; elif has apt-get; then MANAGER=apt; fi
     find_missing
     show_tools
     if ((${#MISSING[@]})) || ! find_cargo; then
@@ -845,7 +851,7 @@ EOF
         rm -rf "$SRC"
         # Without the old versions of the files, but with the history: the
         # viewer's version number comes from git describe.
-        live Downloading git-clone parse_git git clone --progress --filter=blob:none --no-checkout "$REPO_URL" "$SRC" \
+        live Downloading git-clone parse_git git clone --progress --origin origin --filter=blob:none --no-checkout "$REPO_URL" "$SRC" \
             || stop_step 'Downloading the source failed.'
     fi
     # (left by a run that was killed: the lock above says none is going on)
