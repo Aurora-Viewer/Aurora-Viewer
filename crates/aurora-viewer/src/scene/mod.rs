@@ -11799,7 +11799,7 @@ mod tests {
             &[aurora_render::shadow_cull::CASTER_PLANES_ALL; 3],
             0.0,
             [Mat4::IDENTITY; 3],
-            [None; aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS],
+            [None; aurora_render::projector_shadows::LEGACY_PROJECTOR_SHADOWS],
             None,
             flags,
         );

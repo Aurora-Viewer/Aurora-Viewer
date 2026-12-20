@@ -3,6 +3,32 @@
 //! and without what the shortcuts leave out.
 use crate::blend_tests::{evaluate, frame_accessors, shader_function};
 
+#[test]
+fn all_256_light_bits_walk_in_order_in_raster_and_ray_tracing() {
+    for shader in [crate::common_wgsl().to_string(), include_str!("shaders/rt_lights.wgsl").to_string()] {
+        let shader = shader.replace("\r\n", "\n");
+        let mut source = String::from("const MAX_LIGHTS: u32 = 256u;\n");
+        source += &shader_struct(&shader, "LightMask");
+        for name in ["mask_word", "mask_first", "mask_next"] {
+            source += &shader_function(&shader, name, &[]);
+        }
+        source += r#"
+fn rule(v: vec4<f32>) -> f32 {
+    let count = u32(v.x);
+    var mask = mask_first(count);
+    for (var i = 0u; i < count; i++) {
+        if (mask_next(&mask) != i) { return 1.0; }
+    }
+    return select(1.0, 0.0, mask_next(&mask) == 256u);
+}
+"#;
+        let inputs: Vec<_> = (0..=256).map(|n| [n as f32, 0.0, 0.0, 0.0]).collect();
+        if let Some(results) = evaluate(&source, &inputs) {
+            assert!(results.iter().all(|&v| v == 0.0), "light mask walks: {results:?}");
+        }
+    }
+}
+
 /// The source of the shader struct `name`.
 fn shader_struct(shader: &str, name: &str) -> String {
     let start = shader
@@ -37,14 +63,15 @@ var<private> sky_reads: u32 = 0u;
 var<private> ray_reads: u32 = 0u;
 var<private> reflection_probe: bool = false;
 const PI: f32 = 3.14159265359;
+const MAX_LIGHTS: u32 = 256u;
 ",
     );
-    for name in ["Light", "LightWalk", "LightAt", "ProbeLookup", "ProbePair", "LLAtmos"] {
+    for name in ["Light", "LightMask", "LightWalk", "LightAt", "ProbeLookup", "ProbePair", "LLAtmos"] {
         source += &shader_struct(common, name);
     }
     source += "
 fn light_walk(world_pos: vec3<f32>, frag: vec2<f32>) -> LightWalk {
-    return LightWalk(vec2<u32>(1u, 0u), vec2<u32>(2u, 0u));
+    return LightWalk(LightMask(vec4<u32>(1u, 0u, 0u, 0u), vec4<u32>(0u)), LightMask(vec4<u32>(2u, 0u, 0u, 0u), vec4<u32>(0u)));
 }
 fn local_share(frag: vec2<f32>) -> vec3<f32> { return vec3<f32>(1.0); }
 fn shared_light(i: i32, share: vec3<f32>) -> Light {
@@ -96,6 +123,9 @@ fn same(a: vec3<f32>, b: vec3<f32>) -> bool {
 }
 ";
     for name in [
+        "mask_word",
+        "mask_first",
+        "mask_next",
         "projector_walk",
         "next_light",
         "ll_light_atten",

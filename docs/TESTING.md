@@ -194,7 +194,8 @@ Actual grid login and teleporting are performed by the human.
 | `AURORA_SHADOWS=0..4` | Override the shadow quality, the Shadows switch with it (details below) |
 | `AURORA_BLEND_ORDER=<0..5>` | Override the order of transparent surfaces: 0 sorted (Standard), 1 to 4 exact, from fast to full, 5 stochastic |
 | `AURORA_LOCAL_LIGHTS=0..64` | Overrides "Maximum nearby lights" (Graphics › Light) |
-| `AURORA_PROJECTOR_SHADOW_LIMIT=1..16` | Override the projector shadow budget (default 2) |
+| `AURORA_PROJECTOR_SHADOW_LIMIT=1..256` | Override the projector shadow budget (default 2) |
+| `AURORA_RT_SHADOW_LAMPS=1..256` | Override the traced-light budget for this launch |
 | `AURORA_HDR=0\|1` | Overrides "HDR and Emissive" (Graphics › Image) |
 | `AURORA_SSR=0\|1` | Overrides the screen-space reflections |
 | `AURORA_CAMERA_LIMITS=0\|1` | The camera's limits lifted (`0`) or kept (`1`) for this launch, whatever "Unrestricted camera" says (Preferences › Camera › Behavior): without them the camera goes under the ground |
@@ -5389,7 +5390,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_SHIMMER=1` | A long glossy plate with a fine repeated normal map (specular anti-aliasing) |
 | `AURORA_DEMO_TEXANIM=1` | Texture animations (llSetTextureAnim) |
 | `AURORA_DEMO_GLOW_LAYERS=1` or `shell` | Transparent glowing layer over a glowing skin |
-| `AURORA_DEMO_PROJECTOR=1`, `point`, `cluster`, `cluster-orbit`, `cluster-scan` or `cluster-bench` | Projectors and overlapping shadow-map transitions |
+| `AURORA_DEMO_PROJECTOR=1`, `point`, `cluster`, `cluster:<n>`, `cluster-orbit`, `cluster-scan` or `cluster-bench` | Projectors and overlapping shadow-map transitions |
 | `AURORA_DEMO_SKY=<gamma>[,<haze>[,<ambient>[,<probe ambiance>]]]\|midday` | EEP sky with this gamma, classic unless it has a probe ambiance; or the library Midday |
 | `AURORA_DEMO_WATER_EEP=<fresnel offset>,<fresnel scale>,<blur>,<normal scale>[,<fog r,g,b>[,<fog density>]]` | Water of the `AURORA_DEMO_SKY` day with these values, out-of-range ones included |
 | `AURORA_DEMO_SKY_FLAGS=<flags>\|none` | Settings flags of the `AURORA_DEMO_SKY` day (rights of the sky and water snapshots) |
@@ -6048,6 +6049,16 @@ both open states and the selection count. Capture at frame 620.
   `projector shadow budget` line for map and atlas dimensions. Increasing
   the budget grows the atlas without reducing the per-map resolution;
   the device texture-size limit may reduce the effective budget.
+  `cluster:<n>` creates 1–256 projectors and blockers; the original
+  `cluster` keeps twelve. Budgets above sixteen allocate depth-array maps,
+  retaining per-map resolution and a separate rain-shelter atlas. Test the
+  16/17 boundary and 64, 65, 96, 128, 192, 255 and 256. Use
+  `AURORA_SHADOWS=1` for a modest memory footprint, then check higher
+  resolutions explicitly. The `extended projector shadow maps active` log
+  reports actual occupancy; ordinary selection may keep fewer maps than the
+  configured budget. Exercise rain, transparent faces, camera motion,
+  reflections, DLSS and Ray Reconstruction. Ordinary point lights still
+  require ray tracing to cast shadows.
 - **`AURORA_DEMO_GLOW_LAYERS=1|shell`**: two "skin" panels (the first
   with a glow of 0.02, the second without) and, 1 cm in front of their lower
   half, a transparent pink layer (alpha from 0 to 1) with a glow of 0.02, like
@@ -6475,6 +6486,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_BLEND_SHADOWS=1`, `behind`, `heads`, `heads-opaque` or `dense` | Alpha-blended panels in the sun (greenhouse pane, face and texture alpha), a nearly opaque pane before a shadow, heads with a blended or opaque cheek, or 400 greenhouse panes |
 | `AURORA_DEMO_FEET=opaque` or `blend` | A shoe on each foot of our avatar and of the crowd, and two blocks on the ground (contact shadows) |
 | `AURORA_DEMO_LIGHTS=<n>` | Local light load: n small lights in the crowd |
+| `AURORA_LOCAL_LIGHT_COUNT=<n>` | Per-launch nearby-light budget, 0–256 |
 | `AURORA_DEMO_LAMP_BLINK=<frames>` | A lamp ahead of the start view, switched off and on every `frames` frames |
 | `AURORA_DEMO_LAMP_MOVE=<frames>[,<stop>]` | The same lamp carried from side to side behind a post, a crossing every `frames` frames |
 | `AURORA_DEMO_LAMP_ROWS=1` | 64 small lamps in an 8 × 8 grid over a pale plate with seven low walls, ahead of the start view and seen from above it: a still, mostly shadowed floor that about twenty traced lamps reach |
@@ -7309,20 +7321,29 @@ both open states and the selection count. Capture at frame 620.
   Combine with a load scene (`AURORA_DEMO_ARRIVAL`, `AURORA_DEMO_CROWD`,
   `AURORA_DEMO_STREAM`) and `AURORA_PROFILE=1`, and read the worst frame
   of each second (`max=`, `max:`, `ft=`).
+- **`AURORA_LOCAL_LIGHT_COUNT=<n>`**: overrides the saved nearby-light budget for this launch only, clamped to 0–256; invalid values use the saved budget. Pair with `AURORA_DEMO_LIGHTS=256` to compare 64, 96, 128, 192 and 256 without editing shared settings. The `lights=` render statistic reports the actual selected lights; Preferences still displays the saved value. This override does not change either shadow budget.
 - **`AURORA_DEMO_LIGHTS=<n>`**: n small local lights (64 if the value
   is not a number, 256 at most), glowing spheres of 6 cm at
   head height, spaced 1.6 m apart on the crowd's plaza and beyond,
   with a 3 m radius (4.5 m once extended like Firestorm's deferred
   lights): the "face lights" of a crowd and the lamps of a club. The
-  renderer takes 64 (`lights=` in `perf summary`): those that reach the
+  renderer takes the selected budget, 64 by default and up to 256 in the
+  selected list (`lights=` in `perf summary`): those that reach the
   view first, nearest first, then the nearest of the others. With
   `AURORA_DEMO_POS="129,134"` they are in front of the camera, 9 m away and
   more; with `"140,134"`, the camera is in the middle of them. Used to measure
   `AURORA_LIGHT_TILES`. With 150 and `"147,144"` (at night,
   `AURORA_DEMO_TOD=4`), the camera stands in the grid and about 100 of them
-  reach the view: the list holds 64 of those (#1032: the 64 nearest all
+  reach the view: at the default budget the list holds 64 of those (#1032: the 64 nearest all
   around the camera held only 50, and the pools of light halfway across
   the ground went out).
+- **`AURORA_RT_SHADOW_LAMPS=1..256`**: overrides the traced-light budget
+  for this launch only; invalid values keep the saved value and numeric values
+  clamp to 1–256. The default remains 64. Compare existing settings against
+  an unpatched executable with the same revision, features, profile and launch
+  overrides using `RUST_LOG=info AURORA_PROFILE=1`. Allow pipeline compilation
+  to settle, verify actual traced work/counts, and compare steady-state CPU/GPU
+  times. Do not change shared preferences for measurements.
 - **`AURORA_DEMO_LAMP_BLINK=<frames>`**: a lamp 6 m ahead of the start
   view and 2.5 m up, lit for `frames` frames (240 if the value is not a
   number), dark for as many, and so on from the first frame; the log line

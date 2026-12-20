@@ -1972,7 +1972,9 @@ pub struct RenderSettings {
     /// made for (twice its side; 0: the smallest): deep snow is shaped by it.
     pub shelter_resolution: u32,
     /// Maximum simultaneous projector shadow maps (0 disables them).
-    pub projector_shadow_limit: u8,
+    pub projector_shadow_limit: u16,
+    /// Configured local light capacity; extended shader paths stay off at 64.
+    pub local_light_limit: u32,
     /// Screen-space ambient occlusion: 0 off, 1 low, 2 high.
     pub ssao: u8,
     /// How the occlusion `ssao` turns on is computed.
@@ -2087,6 +2089,7 @@ impl Default for RenderSettings {
             shadow_resolution: 2048,
             shelter_resolution: 0,
             projector_shadow_limit: 2,
+            local_light_limit: 64,
             ssao: 1,
             ao_method: AoMethod::Legacy,
             screen_indirect: false,

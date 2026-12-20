@@ -2551,6 +2551,21 @@ aurora-viewer ──► aurora-net ──► aurora-msg, aurora-llsd
       └──► aurora-proxy (also used by aurora-net, aurora-audio, aurora-updater)
 ```
 
+### Local lighting budgets
+
+The frame holds up to 256 selected local lights. Tile and projector masks use
+eight 32-bit words in CPU frame/RT uniforms and two vec4 values in WGSL.
+Presets and new settings retain 64 nearby lights, 64 traced lights and two
+projector maps. Normal scene and RT shaders specialize their walk to 64 lights;
+larger active budgets select the extended variants. RT variants compile on the
+existing ray-tracer worker, with the current effective budget retained until
+the replacement arrives.
+
+`renderer/high_projectors.rs` allocates depth-array maps only above the
+original 16-map budget and reuses the original GPU culler in batches of 16.
+Each batch has an immutable uniform snapshot. Sun and weather keep their
+original atlas, so the extra projector layers do not displace rain shelter.
+
 ### Experimental VR render output
 
 `stereo_view.rs` holds runtime-independent camera anchoring and asymmetric

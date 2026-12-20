@@ -1,6 +1,6 @@
 //! Local lights by screen tile and depth.
 //!
-//! Every lit fragment used to walk the frame's whole light list (up to 64
+//! Every lit fragment used to walk the frame's whole light list (up to 256
 //! lights: the face lights of a crowd fill it) to find the two or three
 //! whose sphere holds it. The main view is cut in `TILES` columns, `TILES`
 //! rows and `SLICES` slices of depth; a light, seen from the camera, covers
@@ -33,7 +33,9 @@ pub const SLICES: usize = 32;
 pub const SLICE_NEAR: f32 = 0.25;
 pub const SLICES_PER_OCTAVE: f32 = 3.0;
 /// Lights a set can hold: the frame's light list (`MAX_LIGHTS`).
-pub const LIGHTS: usize = 64;
+pub const LIGHTS: usize = 256;
+/// 32-bit words in each light mask, shared with both lighting shaders.
+pub const WORDS: usize = LIGHTS / 32;
 /// Pixels added around a light's rectangle: a fragment is lit at the centre
 /// of its pixel, and the column and row of a pixel are found in single
 /// precision.
@@ -71,9 +73,9 @@ impl LightCulling {
 }
 
 /// The light sets of a view, as the frame uniforms hold them (`Frame` in
-/// common.wgsl). A set is two words, the low then the high 32 lights (bit
-/// `i`: light `i` of the frame's list); the columns, rows and slices hold
-/// two sets per element.
+/// common.wgsl). A set is eight words (light `i`: bit `i % 32` of word
+/// `i / 32`); the columns, rows and slices hold
+/// one set per element.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct LightSets {
@@ -86,9 +88,9 @@ pub struct LightSets {
     /// light after the other, as before); y: 1 to check them
     /// ([`LightCulling::Check`]).
     pub mode: [u32; 4],
-    pub columns: [[u32; 4]; TILES / 2],
-    pub rows: [[u32; 4]; TILES / 2],
-    pub slices: [[u32; 4]; SLICES / 2],
+    pub columns: [[u32; WORDS]; TILES],
+    pub rows: [[u32; WORDS]; TILES],
+    pub slices: [[u32; WORDS]; SLICES],
 }
 
 impl LightSets {
@@ -101,10 +103,9 @@ impl LightSets {
     /// extent says.
     #[cfg(test)]
     fn hold_everywhere(&mut self, i: usize) {
-        let (word, bit) = (i / 32 % 2, 1u32 << (i % 32));
+        let (word, bit) = (i / 32, 1u32 << (i % 32));
         for pair in self.columns.iter_mut().chain(&mut self.rows).chain(&mut self.slices) {
             pair[word] |= bit;
-            pair[2 + word] |= bit;
         }
     }
 
@@ -115,22 +116,10 @@ impl LightSets {
         if self.mode[0] == 0 {
             return u64::MAX;
         }
-        let set = |table: &[[u32; 4]], i: usize| {
-            let pair = table[i / 2];
-            let (lo, hi) = if i.is_multiple_of(2) {
-                (pair[0], pair[1])
-            } else {
-                (pair[2], pair[3])
-            };
-            lo as u64 | (hi as u64) << 32
-        };
+        let set = |table: &[[u32; WORDS]], i: usize| table[i][0] as u64 | (table[i][1] as u64) << 32;
         let tile = |px: f32, per_px: f32| ((px * per_px) as usize).min(TILES - 1);
         set(&self.columns, tile(x, self.grid[0])) & set(&self.rows, tile(y, self.grid[1])) & set(&self.slices, slice_of(depth))
     }
-}
-
-fn words(set: u64) -> [u32; 2] {
-    [set as u32, (set >> 32) as u32]
 }
 
 /// The slice of a depth, as `light_walk` finds it in the shaders.
@@ -237,30 +226,24 @@ pub(crate) fn reach(view: Mat4, proj: Mat4, eye: Vec3, forward: Vec3, size: [f32
 pub fn bin(view: Mat4, proj: Mat4, eye: Vec3, size: [u32; 2], lights: &[PointLight]) -> LightSets {
     let size = [size[0].max(1) as f32, size[1].max(1) as f32];
     let forward = view_forward(view);
-    let (mut columns, mut rows, mut slices) = ([0u64; TILES], [0u64; TILES], [0u64; SLICES]);
+    let (mut columns, mut rows, mut slices) = ([[0u32; WORDS]; TILES], [[0u32; WORDS]; TILES], [[0u32; WORDS]; SLICES]);
     for (i, light) in lights.iter().take(LIGHTS).enumerate() {
         let Some(reach) = reach(view, proj, eye, forward, size, light.position, light.radius) else {
             continue;
         };
         for (sets, [from, to]) in [(&mut columns[..], reach.x), (&mut rows[..], reach.y), (&mut slices[..], reach.z)] {
             for set in &mut sets[from..=to] {
-                *set |= 1 << i;
+                set[i / 32] |= 1 << (i % 32);
             }
         }
     }
-    let pack = |sets: &[u64]| -> [[u32; 4]; TILES / 2] {
-        std::array::from_fn(|i| {
-            let ([a, b], [c, d]) = (words(sets[2 * i]), words(sets[2 * i + 1]));
-            [a, b, c, d]
-        })
-    };
     let mut out = LightSets::whole();
     out.mode[0] = 1;
     out.grid = [TILES as f32 / size[0], TILES as f32 / size[1], 0.0, 0.0];
     out.forward = forward.extend(0.0).to_array();
-    out.columns = pack(&columns);
-    out.rows = pack(&rows);
-    out.slices = pack(&slices);
+    out.columns = columns;
+    out.rows = rows;
+    out.slices = slices;
     out
 }
 
@@ -297,14 +280,8 @@ mod tests {
         }
     }
 
-    fn set(table: &[[u32; 4]], i: usize) -> u64 {
-        let pair = table[i / 2];
-        let (lo, hi) = if i.is_multiple_of(2) {
-            (pair[0], pair[1])
-        } else {
-            (pair[2], pair[3])
-        };
-        lo as u64 | (hi as u64) << 32
+    fn set(table: &[[u32; WORDS]], i: usize) -> u64 {
+        table[i][0] as u64 | (table[i][1] as u64) << 32
     }
 
     /// The lights of a fragment at pixel (`x`, `y`) and `depth`, as
@@ -331,7 +308,7 @@ mod tests {
             seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
             (seed >> 8) as f32 / (1 << 24) as f32
         };
-        (0..LIGHTS)
+        (0..64)
             .map(|_| {
                 let p = Vec3::new(rnd() * 60.0 - 15.0, rnd() * 40.0 - 20.0, rnd() * 20.0 - 10.0);
                 light(p, 0.2 + rnd() * rnd() * 12.0)
@@ -393,7 +370,7 @@ mod tests {
         assert_eq!(set_at(&sets, centre.0, centre.1, 40.0), 0);
         assert_eq!(set_at(&sets, 10.0, 10.0, 20.0), 0);
         assert_eq!(set_at(&sets, SIZE[0] as f32 - 10.0, centre.1, 20.0), 0);
-        let held = |table: &[[u32; 4]]| (0..TILES).filter(|&i| set(table, i) != 0).count();
+        let held = |table: &[[u32; WORDS]]| (0..TILES).filter(|&i| set(table, i) != 0).count();
         assert!((2..=6).contains(&held(&sets.columns)), "{} columns", held(&sets.columns));
         assert!((2..=6).contains(&held(&sets.rows)), "{} rows", held(&sets.rows));
         assert!((1..=2).contains(&held(&sets.slices)), "{} slices", held(&sets.slices));
@@ -433,6 +410,22 @@ mod tests {
         // nothing narrows it: any fragment walks the whole list
         assert_eq!(LightSets::whole().mode[0], 0);
         assert_eq!(set_at(&LightSets::whole(), 500.0, 300.0, 7.0), u64::MAX);
+    }
+
+    #[test]
+    fn every_word_retains_its_light_without_aliasing() {
+        let (view, proj) = camera();
+        for index in [0, 31, 32, 63, 64, 95, 96, 127, 128, 159, 160, 191, 192, 223, 224, 255] {
+            let mut lights = vec![light(Vec3::new(-10.0, 0.0, 0.0), 1.0); LIGHTS];
+            lights[index] = light(Vec3::new(20.0, 0.0, 0.0), 1.0);
+            let sets = bin(view, proj, Vec3::ZERO, SIZE, &lights);
+            let slice = slice_of(20.0);
+            for word in 0..WORDS {
+                let found = sets.columns[TILES / 2][word] & sets.rows[TILES / 2][word] & sets.slices[slice][word];
+                let expected = if word == index / 32 { 1 << (index % 32) } else { 0 };
+                assert_eq!(found, expected, "light {index}, word {word}");
+            }
+        }
     }
 
     /// A list longer than the sets can hold is cut like the frame's.

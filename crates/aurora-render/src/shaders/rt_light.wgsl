@@ -109,7 +109,7 @@ struct Lamps {
     chance: f32,
 };
 
-const HIT_LIGHTS: u32 = 64u;
+const HIT_LIGHTS: u32 = 256u;
 const LAMP_RAYS: u32 = 4u;
 const LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
 

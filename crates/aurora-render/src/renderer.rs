@@ -48,6 +48,9 @@
 //! (main_thread.rs): the backend only sees the handles a packet carries,
 //! and it alone uses the queue.
 
+mod high_projectors;
+use high_projectors::HighProjectors;
+
 use crate::curvature::Curvature;
 use crate::gpu_cull::{
     BIN_PROBE, BIN_PROBE_SHADOW, BIN_REFL_MIRROR, BIN_REFL_WATER, BIN_SHADOW, BIN_SHADOW_ALPHA, BIN_SPOT, BIN_WATER_EXCLUSION, COUNT_PRE1,
@@ -69,7 +72,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 pub const CASCADES: usize = 3;
-const MAX_LIGHTS: usize = 64;
+const MAX_LIGHTS: usize = crate::light_tiles::LIGHTS;
 /// Index in `FrameU::features` of the face-select pattern's texture slot
 /// (common.wgsl FEATURE_FACE_SELECT_SLOT).
 const FEATURE_FACE_SELECT_SLOT: usize = 2;
@@ -276,8 +279,8 @@ struct FrameU {
     light_sets: LightSets,
     /// Projector of light `i`, for the lights of `light_projectors`.
     projectors: [ProjectorU; MAX_LIGHTS],
-    /// Bit `i` (low word, then high word): light `i` is a projector.
-    light_projectors: [u32; 4],
+    /// Light `i` is a projector: bit `i % 32` of word `i / 32`.
+    light_projectors: [u32; crate::light_tiles::WORDS],
     /// World to the clip space of each projector shadow map.
     spot_vp: [[[f32; 4]; 4]; SPOT_SHADOWS],
     /// Light of each projector shadow map (-1: none).
@@ -2935,6 +2938,7 @@ struct Dummies {
     white: wgpu::TextureView,
     black: wgpu::TextureView,
     depth: wgpu::TextureView,
+    depth_array: wgpu::TextureView,
     /// A 1^3 fog volume that lets everything through (0, 0, 0, 1).
     volume: wgpu::TextureView,
     /// A 1 x 1 fog ground (never read: `fog_look[6]` says none).
@@ -3265,6 +3269,7 @@ pub(crate) struct Backend {
     masks_made: u64,
     /// Shadow atlas: one tile per cascade (see `make_shadow_atlas`).
     shadow_view: wgpu::TextureView,
+    high_projectors: Option<HighProjectors>,
     /// The shadow map of the probe being captured, its matrix for the shaders
     /// (drawn at the capture's first face, read by its six) and its group.
     probe_shadow_view: wgpu::TextureView,
@@ -4350,6 +4355,12 @@ fn soft_wanted(s: &RenderSettings) -> bool {
 /// the new one is ready.
 fn paths_of(traced: RayTracing, s: &RenderSettings) -> ShaderPaths {
     ShaderPaths::PROBE
+        .with(
+            ShaderPaths::EXTENDED,
+            s.local_light_limit > 64
+                || traced_path(traced, s) && traced.lights && s.rt_tuning.lamps > 64
+                || s.shadow_resolution > 0 && s.projector_shadow_limit > 16,
+        )
         .with(ShaderPaths::SOFT, soft_path(s))
         .with(ShaderPaths::TRACED, traced_path(traced, s))
         .with(ShaderPaths::SHADOW, s.shadow_resolution > 0)
@@ -5121,7 +5132,11 @@ impl Backend {
             && tuning.projectors
             && self.rt.as_ref().is_some_and(|r| r.traces_lights())
             && self.targets.rt.as_ref().is_some_and(|t| t.lights.is_some());
-        if traced { crate::rt_shadows::traced_count(tuning) } else { 0 }
+        if traced {
+            self.rt.as_ref().map_or(0, |r| r.traced_limit(tuning))
+        } else {
+            0
+        }
     }
 
     /// The projector map the shelter is drawn into this frame, if it is,
@@ -7137,6 +7152,26 @@ impl Backend {
                 },
                 count: None,
             },
+            wgpu::BindGroupLayoutEntry {
+                binding: 47,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 48,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+                count: None,
+            },
         ];
         let frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("frame"),
@@ -7419,6 +7454,7 @@ impl Backend {
                 })
                 .create_view(&Default::default());
             Dummies {
+                depth_array: high_projectors::array_view(&device, 1, 1).1,
                 white,
                 black,
                 depth,
@@ -7512,7 +7548,7 @@ impl Backend {
                 "pipelines with the shader paths {} failed to compile at the start: every path kept from now on",
                 shader_paths.names()
             );
-            shader_paths = ShaderPaths::ALL;
+            shader_paths = ShaderPaths::ALL | (shader_paths & ShaderPaths::EXTENDED);
             (pipelines, impostor_pipelines) = make(shader_paths);
         }
         let ssao = Self::make_ssao(&device);
@@ -7618,6 +7654,7 @@ impl Backend {
             &water_effects,
             &stars,
             &milky_way,
+            None,
             None,
             None,
             None,
@@ -7776,6 +7813,7 @@ impl Backend {
             records_key: scene.records_key,
             masks_made: cull.masks().1,
             shadow_view,
+            high_projectors: None,
             shadow_buffers,
             probe_shadow_view,
             probe_shadow_vp: Mat4::IDENTITY,
@@ -10289,6 +10327,7 @@ impl Backend {
         fog_volume: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
         fog_ground: Option<&wgpu::TextureView>,
         aurora_map: Option<&wgpu::TextureView>,
+        high: Option<&HighProjectors>,
     ) -> FrameGroups {
         let mk = |label: &str,
                   buffer: &wgpu::Buffer,
@@ -10310,6 +10349,14 @@ impl Backend {
                 label: Some(label),
                 layout,
                 entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 47,
+                        resource: high.map_or(&probes.buffer, |h| &h.metadata).as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 48,
+                        resource: wgpu::BindingResource::TextureView(high.map_or(&dummies.depth_array, |h| &h.view)),
+                    },
                     wgpu::BindGroupEntry {
                         binding: 23,
                         resource: wgpu::BindingResource::TextureView(if sample_mask { &t.water_mask } else { &dummies.white }),
@@ -10939,6 +10986,7 @@ impl Backend {
             self.fog.as_ref().and_then(|f| f.volume().map(|v| (v, f.flow_view()))),
             self.fog.as_ref().map(|f| f.ground_view()),
             self.aurora_map.as_ref().map(|m| &m.view),
+            self.high_projectors.as_ref(),
         );
     }
 
@@ -12160,6 +12208,36 @@ impl Backend {
         }
         // (the model alone makes only the DLSS feature again, below: the
         // sizes and the targets do not change with it)
+        let extended = s.shadow_resolution > 0 && s.projector_shadow_limit > 16;
+        if !extended {
+            if self.high_projectors.take().is_some() {
+                self.remake_frame_groups();
+            }
+        } else if let Some(high) = &mut self.high_projectors
+            && high.size == res / 2
+            && high.capacity >= s.projector_shadow_limit
+        {
+            high.count = s.projector_shadow_limit;
+        } else if self.oom.extras_ready(Instant::now()) {
+            let made = HighProjectors::new(
+                &self.device,
+                &self.shadow_layout,
+                &self.lin_clamp,
+                s.projector_shadow_limit,
+                res / 2,
+            );
+            self.oom.extra(made.is_none(), Instant::now());
+            if let Some(high) = made {
+                self.high_projectors = Some(high);
+                self.remake_frame_groups();
+            } else {
+                log::error!(
+                    "projector shadow request {} not applied: keeping the previous allocation (effective budget {})",
+                    s.projector_shadow_limit,
+                    self.high_projectors.as_ref().map_or(u16::from(self.shadow_count), |h| h.count)
+                );
+            }
+        }
         let model_changed = (s.dlss_model, s.dlss_rr_model) != (self.settings.dlss_model, self.settings.dlss_rr_model);
         let rr_model_changed = s.dlss_rr_model != self.settings.dlss_rr_model;
         self.settings = s;
@@ -12309,6 +12387,7 @@ impl Backend {
     /// would hold the picture and likely stop there too.
     fn follow_ray_tracing(&mut self) {
         let options = crate::rt_shadows::traced(&self.device, self.external, self.settings.ray_tracing);
+        let lamps = self.settings.rt_tuning.lamps;
         if !options.shadows {
             // (one still being made is dropped as its worker ends)
             self.rt_build = None;
@@ -12345,9 +12424,13 @@ impl Backend {
         let make: Box<dyn FnOnce() -> RtMade + Send> = match &self.rt {
             None => {
                 let (device, queue, textures) = (self.device.clone(), self.queue.clone(), self.tex_layout.clone());
-                Box::new(move || RtMade::Tracer(Box::new(crate::rt_shadows::RtShadows::new(&device, &queue, &textures, options))))
+                Box::new(move || {
+                    RtMade::Tracer(Box::new(crate::rt_shadows::RtShadows::new(
+                        &device, &queue, &textures, options, lamps,
+                    )))
+                })
             }
-            Some(rt) => match rt.parts_maker(&self.device, &self.queue, &self.tex_layout, options) {
+            Some(rt) => match rt.parts_maker(&self.device, &self.queue, &self.tex_layout, options, lamps) {
                 Some(parts) => Box::new(move || RtMade::Parts(Box::new(parts()))),
                 None => return,
             },
@@ -12368,7 +12451,13 @@ impl Backend {
                 // (what is made depends on the options alone: a tracer made
                 // for some, then its parts for others, leaves the cache what a
                 // tracer made for the others at once needs)
-                let set = crate::pipeline_cache::set_key(&format!("ray tracer|{options:?}"));
+                let capacity = crate::rt_shadows::lights_capacity(lamps, options.lights);
+                let key = if capacity > 64 {
+                    format!("ray tracer|{options:?}|lights={capacity}")
+                } else {
+                    format!("ray tracer|{options:?}")
+                };
+                let set = crate::pipeline_cache::set_key(&key);
                 let cached = crate::pipeline_cache::set_known(set);
                 self.rt_build = Some(RtBuild {
                     set,
@@ -13672,6 +13761,22 @@ impl Backend {
             if let Some(p) = u.projectors.get_mut(spot.light as usize) {
                 p.tex[1] = k as u32 + 1;
             }
+        }
+        if self.shader_paths.contains(ShaderPaths::EXTENDED) {
+            if let Some(high) = &self.high_projectors {
+                u.light_sets.mode[0] |= 0x40000;
+                for (slot, spot) in f.spot_shadows.iter().take(usize::from(high.count)).enumerate() {
+                    if let Some(spot) = spot
+                        && f.shadows
+                        && projector_map_drawn(spot.light, self.traced_projectors())
+                        && let Some(projector) = u.projectors.get_mut(spot.light as usize)
+                    {
+                        projector.tex[1] = slot as u32 + 1;
+                    }
+                }
+            }
+        } else {
+            u.params[3] = u.params[3].min(64.0);
         }
         u
     }
@@ -15747,6 +15852,16 @@ impl Backend {
         }
         let mut main = self.frame_uniforms(fu, fu.view, Some(fu.camera_pos), &cascades, &splits);
         main.cam_up[3] = camera_water_level;
+        let traced_projectors = self.traced_projectors();
+        if let Some(high) = &mut self.high_projectors {
+            high.upload(
+                &self.queue,
+                fu,
+                self.anim_now,
+                self.shadow_path & crate::shadow_cull::path::SIDES != 0,
+                traced_projectors,
+            );
+        }
         // the optional shader paths the passes below take (`paths_used`);
         // Aurora Weather's fog kept while it is on, under the water too
         let mut paths = ShaderPaths::NONE.with(ShaderPaths::WEATHER, f.fog.is_some());
@@ -16100,11 +16215,19 @@ impl Backend {
         // (common.wgsl LOCAL_TRACED, TRACED_LIGHTS_SHIFT, PROJECTORS_TRACED)
         if rt_lights_now {
             let tuning = self.settings.rt_tuning;
-            let lights = crate::rt_shadows::traced_count(tuning) as u32;
-            main.light_sets.mode[2] |= 0x100_0000 | (lights - 1) << 25;
+            let lights = self.rt.as_ref().map_or(1, |r| r.traced_limit(tuning)) as u32;
+            if lights <= 64 {
+                main.light_sets.mode[2] |= 0x100_0000 | (lights - 1) << 25;
+            } else {
+                main.light_sets.mode[2] |= 0x100_0000;
+                main.light_sets.mode[0] |= 0x20000 | (lights - 1) << 8;
+            }
             if tuning.projectors {
                 main.light_sets.mode[2] |= 0x8000_0000;
             }
+        }
+        if self.high_projectors.is_some() && self.shader_paths.contains(ShaderPaths::EXTENDED) {
+            main.light_sets.mode[0] |= 0x40000;
         }
         // (common.wgsl SPECULAR_AA)
         if specular_aa_now(self.settings.specular_aa) {
@@ -16520,8 +16643,13 @@ impl Backend {
         let shadow_sides = self.shadow_path & crate::shadow_cull::path::SIDES != 0;
         // projector shadow maps of the frame (none without shadows)
         let shelter_map = self.rain_shelter_map(f);
+        let legacy_count = if self.high_projectors.is_some() && self.shader_paths.contains(ShaderPaths::EXTENDED) {
+            0 // The array draws these maps; the legacy atlas still supplies rain shelter.
+        } else {
+            self.shadow_count as usize
+        };
         let spot_vp: [Option<Mat4>; SPOT_SHADOWS] =
-            spot_shadow_views(f, self.shadow_count as usize, shelter_map, self.traced_projectors()).map(|v| v.map(|(_, m)| m));
+            spot_shadow_views(f, legacy_count, shelter_map, traced_projectors).map(|v| v.map(|(_, m)| m));
         for (i, m) in cascades.iter().copied().map(Some).chain(spot_vp).enumerate() {
             let Some(m) = m else { continue };
             let u = ShadowU {
@@ -16911,6 +17039,7 @@ impl Backend {
             );
             self.cull_cpu = cull;
         }
+        let mut high_cull_frame = None;
         if let Some(g) = &gpu {
             let probe = capture.filter(|c| !c.sky_only);
             let mut flags = 0;
@@ -16955,8 +17084,10 @@ impl Backend {
                 frame.dist[1] = frame.dist[1].max(g.draw_distance.min(200.0));
             }
             // the same limit as the CPU-built lists' bound (`push`)
-            self.cull
-                .prepare(&self.device, &self.queue, scene.face_count, scene.object_count, index_limit, frame);
+            high_cull_frame = Some(
+                self.cull
+                    .prepare(&self.device, &self.queue, scene.face_count, scene.object_count, index_limit, frame),
+            );
         }
         let cpu = &mut self.indirect_cpu;
         let hud_opaque_range = push(cpu, &lists.hud_opaque);
@@ -17478,6 +17609,23 @@ impl Backend {
             }
         };
         // ---- shadows
+        if f.shadows
+            && let Some(high) = &mut self.high_projectors
+        {
+            high.encode(
+                &self.device,
+                &self.queue,
+                &mut encoder,
+                f,
+                &scene,
+                high_cull_frame,
+                self.occlusion.visibility(),
+                &self.records_bind_group,
+                &self.pipelines,
+                &lists.shadow_casters,
+                &lists.terrain_shadow_casters,
+            );
+        }
         mark(&mut encoder, MARK_SHADOW_BEGIN);
         if !f.shadows {
             mark(&mut encoder, MARK_SHADOW_C0_END);
@@ -20230,6 +20378,7 @@ impl Backend {
                 self.fog.as_ref().and_then(|f| f.volume().map(|v| (v, f.flow_view()))),
                 self.fog.as_ref().map(|f| f.ground_view()),
                 self.aurora_map.as_ref().map(|m| &m.view),
+                self.high_projectors.as_ref(),
             )
         };
         if water_over_wet {
@@ -24577,6 +24726,32 @@ mod tests {
     #[test]
     fn frame_uniform_layout_is_16_byte_aligned() {
         assert_eq!(std::mem::size_of::<FrameU>() % 16, 0);
+        assert!(std::mem::size_of::<FrameU>() <= 65536, "frame fits the uniform buffer limit");
+    }
+
+    #[test]
+    fn larger_light_paths_are_opt_in_and_preserve_the_defaults() {
+        let defaults = RenderSettings::default();
+        assert_eq!(
+            (
+                defaults.local_light_limit,
+                defaults.rt_tuning.lamps,
+                defaults.projector_shadow_limit
+            ),
+            (64, 64, 2)
+        );
+        assert!(!paths_of(RayTracing::default(), &defaults).contains(ShaderPaths::EXTENDED));
+        let normal = common_shader_for(ShaderPaths::NONE);
+        assert!(normal.contains("const MAX_LIGHTS: u32 = 64u;"));
+        let extended = common_shader_for(ShaderPaths::NONE | ShaderPaths::EXTENDED);
+        assert!(extended.contains("const MAX_LIGHTS: u32 = 256u;"));
+        for count in 65..=256 {
+            let settings = RenderSettings {
+                local_light_limit: count,
+                ..defaults
+            };
+            assert!(paths_of(RayTracing::default(), &settings).contains(ShaderPaths::EXTENDED));
+        }
     }
 
     /// The scene pass tests its vertices against the depth the prepasses
