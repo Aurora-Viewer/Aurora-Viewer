@@ -7558,8 +7558,7 @@ impl App {
             self.settings.compact_automated_chat || (self.demo && (crate::demo::object_chat::on() || crate::demo::keywords::quiet()));
         // a keyword in those lines still alerts (#6291; AURORA_DEMO_KEYWORDS=
         // quiet-alerts for the run)
-        w.compact_keyword_alerts =
-            self.settings.compact_keyword_alerts || (self.demo && crate::demo::keywords::quiet_alerts());
+        w.compact_keyword_alerts = self.settings.compact_keyword_alerts || (self.demo && crate::demo::keywords::quiet_alerts());
         // FSShowMutedChatHistory (AURORA_DEMO_MUTED_CHAT=…:<mode>: for the run)
         w.blocked_chat = match crate::demo::muted_chat::scene() {
             Some((_, Some(mode))) if self.demo => mode,
