@@ -41,7 +41,7 @@ this for you.
 ```powershell
 git clone https://github.com/Aurora-Viewer/Aurora-Viewer aurora-viewer
 cd aurora-viewer
-git checkout v0.9.14
+git checkout v0.9.15
 cargo build --release -p aurora-viewer --features aurora-viewer/dlss
 ./target/release/aurora-viewer.exe
 ```
