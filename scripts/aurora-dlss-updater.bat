@@ -1076,15 +1076,24 @@ function Assert-OwnFolders {
         throw "$dir is there already, and this .bat does not know it as its own. If it is left from a run of this .bat that was cut short, delete it yourself. Otherwise put the .bat in a new folder (for example an ""Aurora DLSS"" folder on the Desktop), then run it from there."
     }
 }
+# Deletes a viewer folder, what Assert-OwnFolders knows it by last: one that
+# could only be deleted in part is still this .bat's own at the next run.
+function Remove-Viewer([string]$Dir) {
+    if (-not (Get-Item -LiteralPath $Dir -Force -ErrorAction Stop).LinkType) {
+        @(Get-ChildItem -LiteralPath $Dir -Force -ErrorAction Stop) | Where-Object { $exeName, 'aurora-install.json' -notcontains $_.Name } |
+            ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction Stop }
+    }
+    Remove-Item -LiteralPath $Dir -Recurse -Force -ErrorAction Stop
+}
 # The version before, set aside as viewer-update-old, becomes the backup.
 function Save-Backup {
     if (Test-Path -LiteralPath $previousDir) {
         # (without its exe it is no version before: the backup stays)
         if (-not (Test-Path -LiteralPath (Join-Path $oldDir $exeName))) {
-            Invoke-Retry 'Deleting an incomplete viewer' { Remove-Item -LiteralPath $oldDir -Recurse -Force -ErrorAction Stop }
+            Invoke-Retry 'Deleting an incomplete viewer' { Remove-Viewer $oldDir }
             return
         }
-        Invoke-Retry 'Deleting the old backup' { Remove-Item -LiteralPath $previousDir -Recurse -Force -ErrorAction Stop }
+        Invoke-Retry 'Deleting the old backup' { Remove-Viewer $previousDir }
     }
     Invoke-Retry 'Keeping the version before' { Rename-Item -LiteralPath $oldDir -NewName $previousName -ErrorAction Stop }
 }
@@ -1488,7 +1497,7 @@ function Invoke-Update {
     }
     # The new one is copied whole next to it first: after that, only names
     # change, and the old backup goes last.
-    if (Test-Path -LiteralPath $newDir) { Remove-Item -LiteralPath $newDir -Recurse -Force -ErrorAction Stop }
+    if (Test-Path -LiteralPath $newDir) { Remove-Viewer $newDir }
     try {
         # (first the file this .bat knows its folders by: one cut short is its own)
         New-Item -ItemType Directory -Path $newDir -ErrorAction Stop | Out-Null
