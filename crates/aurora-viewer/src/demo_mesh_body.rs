@@ -12,6 +12,8 @@
 //! mesh that nothing moves: its image once the view has stopped is the one
 //! each frame of a turn round it should show. `side=<m>`: how far to our
 //! avatar's left it stands (0.9 by default; negative, to its right).
+//! `masked`: the skin alpha-masked, as a mesh body's is under its bakes: the
+//! tracer weighs each of its faces itself where it commits an opaque one.
 
 use super::*;
 use crate::scene::avatar::AvatarLibrary;
@@ -42,6 +44,10 @@ fn value() -> Option<String> {
 
 fn rezzed(value: &str) -> bool {
     value.split(',').any(|w| w.trim().eq_ignore_ascii_case("rezzed"))
+}
+
+fn masked(value: &str) -> bool {
+    value.split(',').any(|w| w.trim().eq_ignore_ascii_case("masked"))
 }
 
 /// `side=<m>` of the variable's value.
@@ -250,10 +256,14 @@ fn install(lib: &AvatarLibrary, scene: &mut crate::scene::Scene) -> Result<Vec3,
 }
 
 /// The body, pale skin and dark stockings: worn by `wearer`, or (`at`)
-/// standing in the world.
-fn body(size: Vec3, wearer: u32, at: Option<(Vec3, Quat)>) -> ObjectUpdate {
+/// standing in the world. `masked`: the skin under an alpha mask that cuts
+/// nothing out of its plain texture.
+fn body(size: Vec3, wearer: u32, at: Option<(Vec3, Quat)>, masked: bool) -> ObjectUpdate {
     let mut entry = (*te([0.0, 0.0, 0.0, 0.0], 0, false, 0.0)).clone();
     entry.faces[0].color = [0.95, 0.8, 0.72, 1.0];
+    if masked {
+        entry.faces[0].material_id = MAT_MASK;
+    }
     entry.faces[1].color = [0.12, 0.1, 0.12, 1.0];
     let sculpt = SculptParams {
         texture: MESH,
@@ -321,10 +331,15 @@ pub fn tick(world: &mut crate::world::World, scene: &mut crate::scene::Scene, fr
         let at = stands + facing * Vec3::new(0.0, side(&value), 0.0);
         (Vec3::new(at.x, at.y, floor_at(at.x, at.y) + 0.04 + size.z * 0.5), facing)
     });
-    log::info!("demo mesh body: {size:.3?}, {}", if at.is_some() { "rezzed" } else { "worn" });
+    let masked = masked(&value);
+    log::info!(
+        "demo mesh body: {size:.3?}, {}{}",
+        if at.is_some() { "rezzed" } else { "worn" },
+        if masked { ", masked skin" } else { "" }
+    );
     world.apply(NetEvent::ObjectUpdates {
         handle: HANDLE,
-        objects: vec![body(size, wearer, at)],
+        objects: vec![body(size, wearer, at, masked)],
     });
 }
 
@@ -340,6 +355,19 @@ mod tests {
         assert_eq!(side("rezzed,side=-1.2"), -1.2);
         assert_eq!(side("side=40"), 5.0);
         assert_eq!(side("side=left"), BESIDE.y);
+    }
+
+    #[test]
+    fn the_value_says_whether_the_skin_is_alpha_masked() {
+        assert!(!masked("1") && !masked("rezzed,side=2"));
+        assert!(masked("masked") && masked("rezzed, Masked ,side=2"));
+        let skin = |value: &str| {
+            body(Vec3::ONE, 1, None, masked(value))
+                .texture_entry
+                .map(|te| te.faces[0].material_id)
+        };
+        assert_eq!(skin("1"), Some(Uuid::nil()));
+        assert_eq!(skin("1,masked"), Some(MAT_MASK));
     }
 
     #[test]

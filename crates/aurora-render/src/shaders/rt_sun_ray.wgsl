@@ -92,6 +92,7 @@ fn sun_ray(
     // nothing on it, as in the shadow maps (rt_view.wgsl `lies_on`); none
     // for a curved pixel, turned from the sun
     let lying = lying_on(n, dir, dist);
+    lain = 0.0;
     var shadow = 0.0;
     var glass = vec3<f32>(1.0);
     if (curved) {
@@ -105,7 +106,28 @@ fn sun_ray(
             rayQueryConfirmIntersection(&rq);
         }
     }
-    let met = rayQueryGetCommittedIntersection(&rq);
+    var met = rayQueryGetCommittedIntersection(&rq);
+    // This level's faces turned from the sun are culled (`SHADOW_CULL`): of
+    // what a ray crosses, it is shown the far side it leaves by and never
+    // the front it entered by, and the far side of a masked swell of the
+    // pixel's own mesh, near and turned like the pixel, passed for a layer
+    // lying on it (rt_view.wgsl `lies_on`: the posed level, which is not
+    // culled, stops at the front by itself). So a ray that let a layer by
+    // and that nothing stopped asks for those fronts up to that layer, with
+    // the same query: no ray pays for it but those.
+    if (met.kind == RAY_QUERY_INTERSECTION_NONE && lain > 0.0) {
+        rayQueryInitialize(
+            &rq,
+            scene_tlas,
+            RayDesc(RAY_FLAG_CULL_BACK_FACING | RAY_FLAG_FORCE_NO_OPAQUE | RAY_FLAG_TERMINATE_ON_FIRST_HIT, SOLID, 0.0, lain, origin, dir),
+        );
+        while (rayQueryProceed(&rq)) {
+            if (way_in(rayQueryGetCandidateIntersection(&rq), dir)) {
+                rayQueryConfirmIntersection(&rq);
+            }
+        }
+        met = rayQueryGetCommittedIntersection(&rq);
+    }
     if (met.kind != RAY_QUERY_INTERSECTION_NONE) {
         shadow = 1.0;
         *stopped_at = met.t;
@@ -181,6 +203,26 @@ fn glass_tile_counts(id: vec2<u32>, frame: u32) -> bool {
     return (((tile.x * 0x9E3779B1u) ^ (tile.y * 0x85EBCA77u) ^ (frame * 0xC2B2AE3Du)) >> 26u) == 0u;
 }
 
+// How far along a sun ray the furthest layer it let by lies (m), on the
+// level whose faces turned from the sun are culled: 0 for none (`sun_ray`).
+var<private> lain: f32;
+
+// Whether candidate `c`, a face turned from the sun on the culled level, is
+// a way into what it closes: an alpha-masked face drawn from one side, where
+// its texture leaves it. The opaque ones are let through as ever (#3895).
+fn way_in(c: RayIntersection, dir: vec3<f32>) -> bool {
+    if (c.kind != RAY_QUERY_INTERSECTION_TRIANGLE) {
+        return false;
+    }
+    let h = hit_of(false, c.instance_custom_data, c.geometry_index, c.primitive_index);
+    let flags = record_vec(h.record, RECORD_FLAGS).x;
+    if ((flags & FLAG_ALPHA_MASK) == 0u || (flags & FLAG_ALPHA_BLEND) != 0u || two_sided(h.record)) {
+        return false;
+    }
+    let s = surface_at(h.record, h.primitive, c.barycentrics, dir);
+    return !masked_out(h.record, s.uv);
+}
+
 fn sun_meets(c: RayIntersection, posed: bool, dir: vec3<f32>, flat: vec3<f32>, lying: f32, curved: bool, glass: ptr<function, vec3<f32>>) -> bool {
     if (c.kind != RAY_QUERY_INTERSECTION_TRIANGLE) {
         return false;
@@ -202,6 +244,11 @@ fn sun_meets(c: RayIntersection, posed: bool, dir: vec3<f32>, flat: vec3<f32>, l
         return false;
     }
     if (lies_on(c, posed, dir, flat, lying)) {
+        // (`sun_ray` asks for the front this ray entered by, which the
+        // culling left out; not with `AURORA_RT_AB`'s `fold` taken out)
+        if (!posed && cull_leaves_out(true) && !two_sided(h.record) && (tex_clock.w & 16u) == 0u) {
+            lain = max(lain, c.t);
+        }
         return false;
     }
     if ((record_vec(h.record, RECORD_FLAGS).x & FLAG_ALPHA_MASK) != 0u) {

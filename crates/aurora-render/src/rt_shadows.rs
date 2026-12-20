@@ -3137,6 +3137,9 @@ struct Ab {
     /// `facet`: what a turned face's ray makes of the faces the culling
     /// leaves out.
     facet: bool,
+    /// `fold`: whether an alpha-masked face met from its front lies on the
+    /// surface under it.
+    fold: bool,
     /// `normal`: how a hit's normal is placed in the world.
     normal: bool,
     /// `layer`: the shadow of a pane of glass near the surface it shades.
@@ -3182,6 +3185,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
         beside: false,
         march: false,
         facet: false,
+        fold: false,
         normal: false,
         layer: false,
         lying: false,
@@ -3207,6 +3211,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
             "beside" => ab.beside = true,
             "march" => ab.march = true,
             "facet" => ab.facet = true,
+            "fold" => ab.fold = true,
             "normal" => ab.normal = true,
             "layer" => ab.layer = true,
             "lying" => ab.lying = true,
@@ -3366,6 +3371,13 @@ fn ab_own_off() -> bool {
 /// `shadows_at`).
 fn ab_facet_off() -> bool {
     ab_out().is_some_and(|ab| ab.facet)
+}
+
+/// Whether `fold` is taken out this frame: an alpha-masked face near a
+/// surface is then a layer lying on it from whichever side the ray meets
+/// it, as it was (rt_view.wgsl `lies_on`).
+fn ab_fold_off() -> bool {
+    ab_out().is_some_and(|ab| ab.fold)
 }
 
 /// Whether `normal` is taken out this frame: a hit's normal is then placed
@@ -5958,16 +5970,17 @@ impl RtShadows {
         if ab_lift() == Some(false) {
             late = [0.0, 0.0];
         }
-        // `AURORA_RT_AB`'s `own`, `facet`, `normal` and `layer` taken out,
-        // in the four low bits of the last word (a distance in metres,
-        // which they do not move)
+        // `AURORA_RT_AB`'s `own`, `facet`, `normal`, `layer` and `fold`
+        // taken out, in the five low bits of the last word (a distance in
+        // metres, which they do not move)
         let words = [
             late[0].to_bits(),
-            (late[1].to_bits() & !15)
+            (late[1].to_bits() & !31)
                 | u32::from(ab_own_off())
                 | (u32::from(ab_facet_off()) << 1)
                 | (u32::from(ab_normal_off()) << 2)
-                | (u32::from(ab_layer_off()) << 3),
+                | (u32::from(ab_layer_off()) << 3)
+                | (u32::from(ab_fold_off()) << 4),
         ];
         queue.write_buffer(&self.tex_clock, 8, bytemuck::cast_slice(&words));
         self.fibers.clone_from(&faces.fibers);
@@ -10120,6 +10133,61 @@ mod tests {
         assert_eq!(ab_of("layer").map(|ab| (ab.layer, ab.facet)), Ok((true, false)));
     }
 
+    // A layer lying on a surface is met from behind by the ray that leaves
+    // the surface: a sheet of foam on the sand, a stocking on a leg. A face
+    // drawn from one side and met from its front is a way into what it
+    // closes, and casts. Taken for a layer from either side, the skin of a
+    // worn mesh body (alpha-masked under its bakes, and met from both sides)
+    // let a grazing ray through the low swell of skin it crossed, as far as
+    // that skin was turned like the facet the ray left: pale wedges with
+    // straight edges in the creases of the hips (2026-12-18, grid).
+    // `AURORA_RT_AB`'s `fold` puts either side back.
+    #[test]
+    fn a_masked_face_met_from_its_front_is_no_layer_lying_on_the_surface() {
+        let view = include_str!("shaders/rt_view.wgsl");
+        // (a face drawn from both sides has no front to enter by, and the
+        // rule is asked before the face's surface is read)
+        assert!(view.contains(
+            "    if (c.front_face && !two_sided(h.record) && (tex_clock.w & 16u) == 0u) {\n        return false;\n    }\n    let s = surface_at("
+        ));
+        assert!(view.contains("return abs(dot(s.normal, flat)) > LAYER_TURN;"));
+        // (the sun's rays alone weigh the masked faces by it)
+        assert_eq!(
+            include_str!("shaders/rt_sun_ray.wgsl")
+                .matches("lies_on(c, posed, dir, flat, lying)")
+                .count(),
+            1
+        );
+        assert_eq!(ab_of("fold").map(|ab| (ab.fold, ab.layer)), Ok((true, false)));
+        assert_eq!(ab_of("fold+layer").map(|ab| (ab.fold, ab.layer)), Ok((true, true)));
+    }
+
+    // The level whose faces turned from the sun are culled never shows a ray
+    // the front it entered by, only the far side it leaves by, and that side
+    // of a masked swell passed for a layer lying on the pixel: the same pale
+    // wedges on a masked mesh standing in the world (the demo's rezzed body).
+    // Where such a ray let a layer by and nothing stopped it, it asks for the
+    // fronts the culling left out, up to that layer.
+    #[test]
+    fn a_culled_ray_that_let_a_layer_by_asks_for_the_front_it_entered_by() {
+        let sun = include_str!("shaders/rt_sun_ray.wgsl");
+        assert!(sun.contains("var<private> lain: f32;"));
+        assert!(sun.contains("    lain = 0.0;\n"));
+        assert!(
+            sun.contains("if (!posed && cull_leaves_out(true) && !two_sided(h.record) && (tex_clock.w & 16u) == 0u) {\n            lain = max(lain, c.t);")
+        );
+        // (the same query again, as the posed level's: a pass pays for each
+        // query it holds; only the masked faces drawn from one side, which
+        // the posed level stops at by itself)
+        assert!(sun.contains("if (met.kind == RAY_QUERY_INTERSECTION_NONE && lain > 0.0) {"));
+        assert!(sun.contains(
+            "RayDesc(RAY_FLAG_CULL_BACK_FACING | RAY_FLAG_FORCE_NO_OPAQUE | RAY_FLAG_TERMINATE_ON_FIRST_HIT, SOLID, 0.0, lain, origin, dir)"
+        ));
+        assert!(sun.contains("fn way_in(c: RayIntersection, dir: vec3<f32>) -> bool {"));
+        assert!(sun.contains("if ((flags & FLAG_ALPHA_MASK) == 0u || (flags & FLAG_ALPHA_BLEND) != 0u || two_sided(h.record)) {"));
+        assert_eq!(sun.matches("var rq: ray_query;").count(), 1);
+    }
+
     // `AURORA_RT_AB`'s value: every name, the seconds of each half, and a
     // name that is none of them, which stops the whole alternation.
     #[test]
@@ -10133,6 +10201,7 @@ mod tests {
             beside: false,
             march: false,
             facet: false,
+            fold: false,
             normal: false,
             layer: false,
             lying: false,
@@ -10163,6 +10232,7 @@ mod tests {
         assert_eq!(ab_of("beside"), Ok(Ab { beside: true, ..none }));
         assert_eq!(ab_of("march"), Ok(Ab { march: true, ..none }));
         assert_eq!(ab_of("facet"), Ok(Ab { facet: true, ..none }));
+        assert_eq!(ab_of("fold"), Ok(Ab { fold: true, ..none }));
         assert_eq!(ab_of("strands"), Ok(Ab { strands: true, ..none }));
         assert_eq!(ab_of("hair"), Ok(Ab { hair: true, ..none }));
         assert_eq!(ab_of("glowmap"), Ok(Ab { glow_map: true, ..none }));
@@ -10182,6 +10252,7 @@ mod tests {
                 beside: true,
                 march: false,
                 facet: false,
+                fold: false,
                 normal: false,
                 layer: false,
                 lying: false,

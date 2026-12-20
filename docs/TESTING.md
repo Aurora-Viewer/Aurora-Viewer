@@ -6469,7 +6469,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_MASK_255=<alpha>` | A texture of flat alpha 250-254 on two panels; the one with a Mask of cutoff 255 is hidden; 255: no alpha channel, shown whole (#2276) |
 | `AURORA_DEMO_RIGGED_PROP=1` | A rigged mesh chain rezzed on a cube ahead of the start position, and the same chain worn by our avatar |
 | `AURORA_DEMO_COPLANAR_LAYERS=1` | A worn dark layer lying exactly on a worn skin, in eight strips behind our avatar; `aux`: a blended bake over an add-on's own opaque face |
-| `AURORA_DEMO_MESH_BODY=1` or `rezzed[,side=<m>]` | A smooth rigged mesh body with stockings, worn beside our avatar's own; `rezzed`: the same mesh standing still in the world |
+| `AURORA_DEMO_MESH_BODY=1` or `rezzed[,side=<m>]`, with `,masked` | A smooth rigged mesh body with stockings, worn beside our avatar's own; `rezzed`: the same mesh standing still in the world; `masked`: its skin alpha-masked |
 | `AURORA_DEMO_VEILS=<n>[,<strings>[,<gap cm>]]` | A hall hung with `n` lace curtains, some crossing the others, and glowing strings among them: order and cost of many blended layers |
 | `AURORA_DEMO_COPLANAR_DECAL=1`, `mask`, `blend` or `layers` | Two dirt strips blended over a grass face of the same static mesh, 9 m along the start view (#3059); `layers`: three blended faces on it and on one another |
 | `AURORA_DEMO_LOD_REPAIR=1`, `switch`, `field` or `worn` | A mesh with collapsed levels of detail, one with heavy levels and one whose levels have the wrong shape, as uploaded and repaired, in rows at 6.5, 10, 36 and 71 m along the start view; `switch`: the two settings go off, then on again; `field`: one dense mesh in rows from 2.5 to 14 m, through the lighter versions of its high level; `worn`: the avatars of `AURORA_DEMO_CROWD` wear a dense rigged knot, through the lighter versions of what an avatar wears |
@@ -6917,7 +6917,11 @@ both open states and the selection count. Capture at frame 620.
   2 mm over the legs. It moves with our avatar's animation, as a mesh body
   does. `rezzed`: the same mesh standing in the world instead, a static
   mesh that nothing moves, `side=<m>` to our avatar's left (0.9 by
-  default; negative, to its right).
+  default; negative, to its right). `masked`: the skin takes an alpha mask
+  that cuts nothing out of its plain texture, as a mesh body's skin does
+  under its bakes: the traced rays weigh each of its faces themselves,
+  where the traversal commits an opaque one (the log says
+  `demo mesh body: …, masked skin`).
   - For the traced light's histories under a view that turns round a body
     (`AURORA_RT_SHADOWS=1`, `AURORA_RT_GI=1`): long smooth curves turn to
     the eye, which the system body's facets and the room's ball show less.
@@ -16318,6 +16322,18 @@ What the inventory must show with these scenarios:
     dome's wall turned from the sun dark whole, with a stepped edge, where
     the light fades out over several of them (the demo under
     `AURORA_DEMO_DOME=500`).
+  - `fold`: an alpha-masked face drawn from one side, near a surface and
+    met from its front, stops the sun's ray as the way into what it closes;
+    only one met from behind is a layer lying on the surface (rt_view.wgsl
+    `lies_on`). Where the faces turned from the sun are culled (what is not
+    worn), a ray that let a layer by asks for the fronts it crossed before
+    it (rt_sun_ray.wgsl `way_in`). Then from either side as before: pale
+    wedges with straight edges where the skin of a mesh body folds, along
+    the creases of the hips, a grazing ray crossing the swell of skin
+    before it (the demo under `AURORA_DEMO_MESH_BODY=1,masked`, or
+    `rezzed,masked`, with `AURORA_DEMO_SUN=180,82` and
+    `AURORA_DEMO_SKY=midday`: the edge of the shadow down the body's side
+    is saw-toothed, and straight as on the unmasked body with the rule).
   - `lying` (ray tracing or not): a blended layer lying on the surface
     behind it (within 3 cm or a hundredth of its distance, turned as the
     surface, its texture not opaque throughout; never a rigged face, which
