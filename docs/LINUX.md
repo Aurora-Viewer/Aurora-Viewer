@@ -77,7 +77,9 @@ writes them again. To keep it out, put your own entry in place, which the
 viewer never touches:
 
 ```bash
-printf '[Desktop Entry]\nType=Application\nName=Aurora Viewer\nHidden=true\n' > ~/.local/share/applications/aurora-viewer.desktop
+data="${XDG_DATA_HOME:-$HOME/.local/share}"
+mkdir -p "$data/applications"
+printf '[Desktop Entry]\nType=Application\nName=Aurora Viewer\nHidden=true\n' > "$data/applications/aurora-viewer.desktop"
 ```
 
 Avoid a `%` in the folder's path: GNOME and other GLib desktops refuse such

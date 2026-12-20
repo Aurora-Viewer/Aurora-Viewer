@@ -149,9 +149,12 @@ fn install_now() -> Result<Vec<String>, String> {
         exe,
     );
     let id = format!("{}.desktop", crate::cli::DESKTOP_ID);
+    // only the user's own applications folder is ours: a folder under
+    // `data` (an `XDG_DATA_DIRS` entry such as `$data/vendor/share`) is a
+    // package's, and its entry must count as a package's
     let system = crate::url_scheme::application_dirs()
         .into_iter()
-        .filter(|dir| !dir.starts_with(&data))
+        .filter(|dir| *dir != data.join("applications"))
         .any(|dir| dir.join(&id).is_file());
     apply(&data, &exe, system, env!("AURORA_BUILD_PROFILE") == "release")
 }
