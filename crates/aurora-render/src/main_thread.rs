@@ -798,7 +798,13 @@ impl Renderer {
                 "DLSS: NVIDIA's Streamline opens no device on {}: the Vulkan instance is made again without it, FSR draws",
                 listing.candidates[first].name
             );
-            let chosen = listing.adapters[first].get_info();
+            // the plan's cards, in its order, to be found again in the new
+            // list, whatever their numbers there
+            let identity = |a: &wgpu::Adapter| {
+                let info = a.get_info();
+                (info.vendor, info.device, info.device_pci_bus_id, info.name)
+            };
+            let planned: Vec<_> = plan.order.iter().map(|&i| identity(&listing.adapters[i])).collect();
             let reason = plan.reason;
             // (the surface and the adapters go before their instance)
             drop(listing);
@@ -807,24 +813,26 @@ impl Renderer {
             let adapters = pollster::block_on(instance.enumerate_adapters(crate::BACKENDS));
             // SAFETY: as above
             listing = unsafe { Listing::of(&instance, adapters, &*window) }?;
-            plan = crate::adapter_choice::plan(&listing.candidates, &wanted);
-            // the same card first, whatever its number in the new list, for
-            // the same reason
-            let same = |a: &wgpu::Adapter| {
-                let info = a.get_info();
-                (info.vendor, info.device, &info.device_pci_bus_id, &info.name)
-                    == (chosen.vendor, chosen.device, &chosen.device_pci_bus_id, &chosen.name)
-            };
-            match listing.adapters.iter().position(same) {
-                Some(i) if listing.candidates[i].surface => {
-                    plan.order.retain(|&j| j != i);
-                    plan.order.insert(0, i);
-                    plan.reason = reason;
-                }
-                _ => log::warn!(
-                    "DLSS: {} is not in the list without Streamline: the adapter choice is made again",
-                    chosen.name
-                ),
+            // (each card of the new list matched once: two of one model
+            // may give no bus id)
+            let mut ids: Vec<_> = listing.adapters.iter().map(|a| Some(identity(a))).collect();
+            let order: Vec<usize> = planned
+                .iter()
+                .filter_map(|id| {
+                    let i = ids.iter().position(|other| other.as_ref() == Some(id))?;
+                    ids[i] = None;
+                    Some(i)
+                })
+                .filter(|&i| listing.candidates[i].surface)
+                .collect();
+            if order.len() == planned.len() {
+                // the same cards in the same order, for the same reason: a card
+                // refused before the first that opens is still tried and
+                // counted as it was
+                plan = crate::adapter_choice::Plan { order, reason };
+            } else {
+                log::warn!("DLSS: the cards listed without Streamline are not the same: the adapter choice is made again");
+                plan = crate::adapter_choice::plan(&listing.candidates, &wanted);
             }
         }
         let Listing {
