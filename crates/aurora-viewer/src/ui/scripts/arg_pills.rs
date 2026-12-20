@@ -215,7 +215,9 @@ impl Scan<'_> {
             let prev = cp - 1;
             let ends_value = match self.lex[self.code[prev]].kind {
                 Lex::Atom => true,
-                Lex::Punct => matches!(self.text(prev), ")" | "]" | "}"),
+                // a `<` that opens nothing is the first half of a `<<` shift:
+                // what follows it is an operand, not a literal's first element
+                Lex::Punct => matches!(self.text(prev), ")" | "]" | "}") || (self.text(prev) == "<" && self.opener_at(prev).is_none()),
                 Lex::Word => self.word(prev) != Some("return"),
                 _ => false,
             };
@@ -1338,6 +1340,15 @@ mod tests {
     #[test]
     fn lsl_comparison_after_a_value_is_no_literal_opener() {
         let source = "llSay(1 < 2, \"x\");";
+        assert_eq!(
+            found(source, false),
+            vec![("Channel".to_owned(), at(source, "1 <")), ("Text".to_owned(), at(source, "\"x\"")),]
+        );
+    }
+
+    #[test]
+    fn lsl_left_shift_keeps_the_following_argument_its_own_segment() {
+        let source = "llSay(1 << 2, \"x\");";
         assert_eq!(
             found(source, false),
             vec![("Channel".to_owned(), at(source, "1 <")), ("Text".to_owned(), at(source, "\"x\"")),]
