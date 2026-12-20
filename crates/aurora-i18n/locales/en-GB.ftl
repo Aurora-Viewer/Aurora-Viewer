@@ -18,9 +18,9 @@ joystick-center-hint = Centre the controls and release all buttons after changin
 
 joystick-zoom = Zoom (analogue axis)
 
-joystick-zoom-hold-hint = Assign a button or trigger, then hold it while moving the zoom axis. Other camera actions on that axis pause; centre it after release to resume them. In relative mode, release keeps the zoom and a quick double-press resets it to the reference field of view.
+joystick-zoom-hold-hint = Assign a button or trigger, then hold it while moving the zoom axis. Other camera actions on that axis pause. Centre the axis after release to resume them. In relative mode, the zoom does not change on release, and a quick double-press resets it to the reference field of view.
 
-joystick-axis-hint = Click to assign, then move an axis. The dominant movement is selected; release and try again if the gesture stays diagonal. None disables it; Esc cancels. Invert reverses direction for both Avatar and Camera. Each keeps its own gain (0 disables it) and dead zone around the centre (0 to 1).
+joystick-axis-hint = Click to assign, then move an axis. The dominant movement is selected. If the gesture remains diagonal, release and try again. Choose None to disable the axis, or press Esc to cancel. Invert reverses the direction for both Avatar and Camera. Each has its own gain (0 disables it) and dead zone around the centre (0 to 1).
 
 toolbar-seg-middle = Centre
 
@@ -36,7 +36,7 @@ build-create-center-on-prim = Centre on prim
 
 director-key-time-tip = Set when the camera reaches this keyframe. Changing this time moves only this keyframe, within the range set by its neighbours.
 
-director-lock-on-tip = Keep the target in the centre of the view wherever you move the camera, with no keyframe needed. A keyframe added while the view is locked is locked on this target, even if you choose another one afterwards; each keyframe keeps its own lock, set in its row of the Track tab.
+director-lock-on-tip = Keep the target in the centre of the view wherever you move the camera, without keyframes. A keyframe added while the view is locked is locked on this target, even if you choose another target later. Each keyframe has its own lock, set in its row on the Track tab.
 
 director-key-color = Background colour
 
@@ -44,7 +44,7 @@ director-key-color-tip = Fill the empty background with one flat colour, green a
 
 director-shot-orbit-tip = Move the camera around the centre, looking at it, from where it is now.
 
-director-shot-dolly-zoom-tip = Move the camera closer to the centre (or farther away) while widening (or narrowing) the lens: the subject keeps its size, the background stretches or closes in. The vertigo effect.
+director-shot-dolly-zoom-tip = Move the camera closer to the centre (or farther away) while widening (or narrowing) the lens. The subject remains the same size while the background stretches or closes in. This is the vertigo effect.
 
 director-shot-crane-tip = Raise the camera straight up, still looking at the centre.
 
@@ -52,7 +52,7 @@ director-shot-push-in-tip = Move the camera forward along the view, never past t
 
 director-shot-fly-over-tip = Fly the camera over the centre and on to its other side, looking ahead and down.
 
-director-shot-arc-tip = Set how far around the centre the camera goes: 360° is one turn.
+director-shot-arc-tip = Set how far around the centre the camera goes. 360° is one full turn.
 
 director-shot-distance-tip = Set how many metres the camera travels.
 
@@ -64,11 +64,11 @@ director-shot-around = Centre
 
 director-shot-no-room = No room for this shot from here: the camera is on its centre, or the lens is already at its limit.
 
-director-shot-radius-tip = Set the orbit’s distance from the centre in metres. Live: the camera’s own distance, so that the orbit starts where it is.
+director-shot-radius-tip = Set the orbit distance from the centre in metres. Live uses the current distance of the camera, so the orbit starts where the camera is.
 
-director-shot-height-tip = Set the orbit’s height over the centre in metres. Live: the camera’s own height.
+director-shot-height-tip = Set the orbit height above the centre in metres. Live uses the current height of the camera.
 
-director-shot-climb-tip = Set how many metres the camera climbs (or comes down) from the orbit’s start to its end: a spiral.
+director-shot-climb-tip = Set how many metres the camera climbs (or descends) from the start of the orbit to its end, making a spiral.
 
 director-output-format-tip = Choose the format the film is written as. A format this ffmpeg does not support is greyed out.
 
@@ -76,7 +76,7 @@ director-title-centre = Centre
 
 director-title-color = Colour
 
-director-title-color-tip = Change the title’s colour.
+director-title-color-tip = Change the title colour.
 
 login-accounts-confirm-mfa = Forget the 30-day 2FA authorisation for { $name }? A new code will be requested at the next login.
 
@@ -128,19 +128,19 @@ ui-options-favorites-access = Favourites access
 
 ui-options-favorites-access-help = Choose where to access favourites: from a button and menu in the place island, a favourites bar below the top bar or a button and grid in the dock.
 
-ui-options-traffic-indicator-help = Show a small curve of the network traffic in the system island, coloured by the losses, like the Legacy Viewer’s indicator. A click opens Performance › Network.
+ui-options-traffic-indicator-help = Show a small curve of network traffic in the system island, coloured by losses, like the indicator in the Legacy Viewer. Click it to open Performance › Network.
 
 favorites-filter = Filter favourites
 
 favorites-empty-title = No favourites yet
 
-favorites-empty-text = Favourites are the landmarks of your inventory’s Favorites folder, as in the Legacy Viewer. The star at the end of the place island adds where you are.
+favorites-empty-text = Favourites are the landmarks in the Favorites folder of your inventory, as in the Legacy Viewer. Click the star at the end of the place island to add your current location.
 
 favorites-add-here = Add this place to favourites
 
 favorites-already-there = already in your favourites
 
-favorites-row-empty = No favourites yet: drag a landmark here, or click the star to add this place.
+favorites-row-empty = No favourites. Drag a landmark here, or click the star to add this place.
 
 favorites-row-fold = Collapse favourites bar
 
@@ -152,7 +152,7 @@ bug-demo-title = Example: a texture stays grey
 
 bug-demo-actual = A panel stays grey. This is a sample report, not a real bug.
 
-language-file-help = Use a Fluent (.ftl) translation file in place of the selected language. The file must use the viewer’s catalogue format. The viewer loads it at startup and displays missing messages in English.
+language-file-help = Use a Fluent (.ftl) translation file in place of the selected language. The file must use the catalogue format of the viewer. The viewer loads it at startup and displays missing messages in English.
 
 common-add-to-favorites = Add to favourites
 
@@ -162,11 +162,11 @@ ui-place-details-add-to-favorites-bar = Add to favourites bar
 
 ui-options-synchronizes-frames-with-the-monitor-refresh-rate-no-tearing = Synchronise frames with the monitor refresh rate (no tearing, slightly higher latency). Default is off.
 
-ui-options-blend-order-help = Choose how to sort transparent surfaces. Standard sorts them object by object, as the Legacy Viewer does: surfaces that cross or sit inside one another can show in the wrong order. Exact composes them in their true order at each pixel, whatever the object, for more time on the GPU and more video memory. Its levels set how faint a layer must be to be mixed with its neighbours instead of placed one by one: Full places every layer, Fast costs the least. Stochastic estimates that order from 8 random samples per pixel averaged over the frames: close to Exact when still, with a faint grain and a softer image in motion; the only one of the two that also works with MSAA. Standard is used in place of Exact with MSAA.
+ui-options-blend-order-help = Choose how to sort transparent surfaces. Standard sorts them object by object, as the Legacy Viewer does, so surfaces that cross or sit inside one another can appear in the wrong order. Exact composes them in their true order at each pixel, regardless of object, at a cost in GPU time and video memory. Its levels set how faint a layer must be to be blended with its neighbours instead of placed individually. Full places every layer, and Fast costs the least. Stochastic estimates that order from 8 random samples per pixel, averaged over frames. It is close to Exact when still, with faint grain and a softer image in motion, and it is the only one of the two that also works with MSAA. With MSAA, Standard is used in place of Exact.
 
-ui-options-dlss-update-licence = sl-ngx was not updated: NVIDIA’s DLSS licence changed since it was installed. Run { $script } to read it and update.
+ui-options-dlss-update-licence = sl-ngx was not updated because NVIDIA’s DLSS licence changed after it was installed. Run { $script } to read the licence and update.
 
-ui-options-dlss-not-installed = NVIDIA’s DLSS files are not installed yet. Install NVIDIA DLSS below downloads them from NVIDIA once you accept NVIDIA’s licence. Restart the viewer to start DLSS. The files go in { $folder }.
+ui-options-dlss-not-installed = NVIDIA’s DLSS files are not installed. Click Install NVIDIA DLSS below to download them from NVIDIA after you accept NVIDIA’s licence. Restart the viewer to start DLSS. The files are saved in { $folder }.
 
 ui-options-dlss-install-help = Download DLSS from NVIDIA and set it up after you accept NVIDIA’s licence.
 
@@ -180,11 +180,11 @@ ui-options-colored-sky-ambient = Coloured sky ambient
 
 ui-options-pbr-rendering-hint = Turn this off to save video memory. Aurora keeps the base colour and transparency (alpha) of objects and terrain and skips the secondary PBR texture maps.
 
-ui-options-colored-sky-ambient-help = Light with the sky’s ambient colour at full strength, as the first PBR viewers did, instead of a softened ambient that linear and HDR skies turn grey: warm or tinted skies colour the interiors again. Classic skies keep their colour either way and only get a little brighter. Differs from the Legacy Viewer.
+ui-options-colored-sky-ambient-help = Light with the full-strength ambient colour of the sky, as the first PBR viewers did, instead of a softened ambient that linear and HDR skies turn grey. Warm or tinted skies colour the interiors again. Classic skies have the same colour either way and are only slightly brighter. Differs from the Legacy Viewer.
 
-ui-options-planet-curvature-help = Draw the world on a round planet: open water falls away to a real horizon instead of running out to eye level, with the sky below it. Only the view changes: regions, physics and what others see stay flat. On the Earth the drop within the draw distance is a few centimetres; it shows on the far sea. Differs from the Legacy Viewer.
+ui-options-planet-curvature-help = Draw the world on a round planet. Open water falls away to a real horizon instead of extending to eye level, with the sky below it. Only the view changes. Regions, physics and what others see remain flat. On Earth, the drop within the draw distance is a few centimetres and is visible on the far sea. Differs from the Legacy Viewer.
 
-ui-options-planet-radius-help = Adjust the radius of the planet drawn, in kilometres. The Earth’s is 6,371 km: from 10 m up, the sea ends about 11 km away. A smaller planet brings the horizon closer.
+ui-options-planet-radius-help = Adjust the radius of the drawn planet, in kilometres. The radius of the Earth is 6,371 km, so from 10 m up the sea ends about 11 km away. A smaller planet brings the horizon closer.
 
 ui-options-far-terrain-distance-help = How far the distant land goes, in kilometres. 0.25 km fills in about one region around you. With planet curvature it ends at the horizon
 
@@ -204,7 +204,7 @@ demo-land-welcome-to-the-aurora-demo-estate-by-buying-land = { "Welcome to the A
 
 color-picker-title = Colour picker
 
-color-picker-help = Choose a colour using RGB, LSL, hexadecimal or hue / saturation / lightness. The eyedropper samples an object face’s tint. Drag the current colour onto a slot to save it. Cancel reverts to the original colours.
+color-picker-help = Choose a colour using RGB, LSL, hexadecimal or hue / saturation / lightness. Use the eyedropper to sample the tint of an object face. Drag the current colour onto a slot to save it. Click Cancel to revert to the original colours.
 
 color-picker-original = Original colour
 
@@ -212,7 +212,7 @@ color-picker-mixed = Mixed colours
 
 color-picker-current = Current colour
 
-color-picker-original-mixed = The faces have different colours; Cancel reverts each face to its original colour.
+color-picker-original-mixed = The faces have different colours. Click Cancel to revert each face to its original colour.
 
 color-picker-save-hint = Drag the current colour onto a slot to save it.
 
@@ -242,7 +242,7 @@ ui-options-object-chat-bubbles-hint = Show what objects say nearby above them, f
 
 ui-options-names-by-distance = Names coloured by distance
 
-ui-options-names-by-distance-help = Colour names by range: within chat, within a shout, farther, as in the radar; a name coloured by relation or by a contact set keeps its colour.
+ui-options-names-by-distance-help = Colour names by range (within chat range, within shout range, or farther), as in the radar. Names coloured by relationship or by a contact set are not affected.
 
 common-behavior = Behaviour
 
@@ -250,9 +250,9 @@ app-login-canceled = Login cancelled.
 
 ui-options-blocked-chat-greyed = Greyed
 
-ui-options-unread-mark-hint = How the Conversations list marks a conversation with unread messages: a tick at its left edge, a grey pulse behind the entry, or a grey glow around its image. The pulse and the glow move when a message arrives, then stay faint until the conversation is read.
+ui-options-unread-mark-hint = How the Conversations list marks a conversation with unread messages: a tick at its left edge, a grey pulse behind the entry, or a grey glow around its image. The pulse and glow animate when a message arrives, then remain faint until the conversation is read.
 
-ui-options-flash-conversations-button-hint = Flash the Conversations button softly in violet when a message arrives with the window closed, then keep it coloured until the window is opened. Minimised, the window’s bar flashes instead, then stays coloured while messages wait unread.
+ui-options-flash-conversations-button-hint = Softly flash the Conversations button in violet when a message arrives while the window is closed, then leave it coloured until the window is opened. When the window is minimised, its bar flashes instead and remains coloured while messages are unread.
 
 common-color = Colour
 
@@ -283,7 +283,7 @@ ui-login-favorites = Favourites
 
 app-destination-not-recognized = Destination not recognised.
 
-ui-options-backup-save-help = Save the settings, the colours, the shortcuts, the bars, the windows’ layout, the skin and each account’s settings files (contact sets, voice volumes, blocked assets…) to one file, to restore them after a reset or on another computer. Nothing of the login goes in it, nor your GIF service keys.
+ui-options-backup-save-help = Save the settings, colours, shortcuts, bars, window layout, skin and the settings files of each account (contact sets, voice volumes, blocked assets…) to one file, to restore them after a reset or on another computer. Login details and your GIF service keys are not included.
 
 ui-options-backup-part-settings = Settings, with the colours, shortcuts and bars
 
@@ -291,9 +291,9 @@ uninstall-second-factor = Second-factor authorisation of { $user } ({ $grid }), 
 
 uninstall-crash-reports = GitHub authorisation of crash reports, in the credential store
 
-ui-options-toast-friends-seconds-aurora = For toasts in Legacy style (Preferences › Aurora › Notifications): Aurora’s notification centre keeps its own timing.
+ui-options-toast-friends-seconds-aurora = For toasts in Legacy style (Preferences › Aurora › Notifications). The Aurora notification centre uses its own timing.
 
-ui-options-ims-in-notification-center-hint = Keep message toasts in the notification centre until their conversation is read. Off, as in the Legacy Viewer: the Conversations window keeps them.
+ui-options-ims-in-notification-center-hint = Keep message toasts in the notification centre until their conversation is read. When off, as in the Legacy Viewer, they are only in the Conversations window.
 
 ui-options-keywords-on-hint = Colours the messages that hold one of your words and plays a sound when they arrive.
 
@@ -329,13 +329,13 @@ ui-options-always-show-teleport-cancel-help = Shows Cancel on the teleport scree
 
 ui-options-pointer-look-help = Shape used when no special action cursor is active. The theme arrow uses the active theme’s colours.
 
-ui-options-high-contrast-help = For poor vision: white text on opaque black surfaces, one light accent and a visible border around buttons, fields and windows, instead of the skin’s colours. Every text reaches at least 7:1 against its background.
+ui-options-high-contrast-help = For low vision: white text on opaque black surfaces, one light accent and a visible border around buttons, fields and windows, instead of the skin colours. All text has a contrast of at least 7:1 against its background.
 
-ui-options-high-contrast-skin = While high contrast is on (Accessibility), it replaces the skin’s colours.
+ui-options-high-contrast-skin = While high contrast is on (Accessibility), it replaces the skin colours.
 
 ui-options-interface-colors = Interface colours
 
-ui-options-interface-colors-high-contrast = High contrast is on: it keeps its own colours. These come back when it is disabled.
+ui-options-interface-colors-high-contrast = High contrast is on and uses its own colours. These colours return when it is disabled.
 
 ui-options-accent-color = Accent colour
 
@@ -343,11 +343,11 @@ ui-options-all-interface-colors = Every interface colour
 
 ui-options-color-blindness = Colour blindness
 
-ui-options-color-blindness-help = The interface’s colours adapt to your colour vision: what is told apart by colour (online, away, busy, success, warnings, errors…) stays easy to tell apart. The status dots also differ by their shape.
+ui-options-color-blindness-help = The interface colours adapt to your colour vision. Information shown by colour (online, away, busy, success, warnings, errors…) remains easy to distinguish. Status dots also differ in shape.
 
 ui-options-color-blindness-strength-help = 100% for a full deficiency (-anopia), less for a milder one (-anomaly) that still sees some of the colour.
 
-colorblind-off-help = The interface’s usual colours.
+colorblind-off-help = The usual interface colours.
 
 colorblind-mono = Achromatopsia (no colours)
 
@@ -355,14 +355,13 @@ colorblind-mono-help = Everything in shades of grey, the meaningful colours at c
 
 ui-appearance-portrait-grey = Grey
 
-ui-options-night-sky-brightness-help = How bright the real stars are, from half to four times the catalogue’s. Default is twice the catalogue’s brightness, so they show over a night sky that is not quite black.
+ui-options-night-sky-brightness-help = How bright the real stars are, from half to four times the catalogue brightness. Default is twice the catalogue brightness, so they are visible over a night sky that is not quite black.
 
 ui-options-probe-influence-turquoise-for-automatic-purple-for-manual-gray = Probe influence: turquoise for automatic, purple for manual, grey for not yet captured
 
 build-ui-floaters-intersections-up-to-meters = Intersections up to (metres)
 
 build-mesh-behavior = Object LOD behaviour
-
 
 ui-bars-customize-bars = Customise interface
 
@@ -380,7 +379,7 @@ ui-appearance-favorites-to-top = Favourites to top
 
 ui-options-screen-indirect-intensity-help = How much light the surfaces around bounce: 1 is a physical bounce, higher shows the colours more.
 
-ui-options-screen-indirect-light-help = Light bounced by the surfaces around (a lit wall colours the floor beside it), added on top of the GTAO occlusion, which stays the same; about a tenth of a millisecond more on the graphics card.
+ui-options-screen-indirect-light-help = Light bounced by the surrounding surfaces (a lit wall colours the floor beside it), added on top of the GTAO occlusion, which does not change. Costs about a tenth of a millisecond more on the graphics card.
 
 ui-inventory-controls-favorites-tab = Favourites tab
 
@@ -424,7 +423,7 @@ report-abuse-category-55 = Harassment > Targeted behaviour intended to disrupt
 
 ui-options-below-the-name-from-green-to-red-based-on-2 = Below the name, from green to red based on the complexity limit (like the Legacy Viewer); grey for yourself
 
-ui-options-each-object-s-tested-sphere-green-drawn-red-outside = Each object’s tested sphere: green drawn, red outside view, orange too far, grey too small
+ui-options-each-object-s-tested-sphere-green-drawn-red-outside = Sphere tested for each object: green drawn, red outside view, orange too far, grey too small
 
 ui-profile-delete-this-favorite = Delete this favourite?
 
@@ -464,7 +463,7 @@ ui-options-color-vision = Colour vision
 
 session-object-actions-inventory-transfer-canceled-by-the-simulator = Inventory transfer cancelled by the server.
 
-login-camera-limits = As in the Legacy Viewer, the camera stays within the draw distance again and stops in front of walls and objects. To disable these limits again, enable “Unrestricted camera” and “Disable camera collisions” in Preferences › Camera › Behaviour.
+login-camera-limits = As in the Legacy Viewer, the camera is again limited to the draw distance and stops in front of walls and objects. To disable these limits again, enable “Unrestricted camera” and “Disable camera collisions” in Preferences › Camera › Behaviour.
 
 build-ui-floaters-unit-meters = Unit (metres)
 
@@ -488,7 +487,7 @@ photo-looks-replace-tip = Replace: a click in the catalogue swaps the chosen car
 
 photo-looks-favorites = Favourites: every filter you starred
 
-photo-looks-favorites-empty = No favourite yet. Point at a filter and click its star: it shows first in its list, and here.
+photo-looks-favorites-empty = No favourite filters. Point at a filter and click its star to show it first in its list, and here.
 
 photo-looks-favorite = Add to favourites
 
@@ -546,7 +545,7 @@ ui-places-add-favorite = Add to favourites
 
 ui-places-remove-favorite = Remove from favourites
 
-ui-places-no-favorites = Click a landmark’s star to add it to your favourites.
+ui-places-no-favorites = Click the star of a landmark to add it to your favourites.
 
 ui-bars-open-favorites = Open Places › Favourites
 
@@ -611,15 +610,15 @@ ui-options-aurora-rez-effect-help = An object or avatar appearing while you watc
 
 ui-options-aurora-rez-effect-classic = Grey (Legacy)
 
-ui-options-aurora-ground-feet-help = Replace Legacy Viewer-style foot placement with Aurora’s adaptation to slopes and individual steps. Foot lifts and high-priority poses keep control. When off, native standing, crouching and recovery animations use the standard behaviour. The two corrections never accumulate.
+ui-options-aurora-ground-feet-help = Replace Legacy Viewer-style foot placement with Aurora’s adaptation to slopes and individual steps. Foot lifts and high-priority poses still take precedence. When off, native standing, crouching and recovery animations use the standard behaviour. The two corrections never accumulate.
 
 ui-options-aurora-animation-clock-experimental = Experimental: synchronised playback is still being validated on the grid for avatars and Animesh. Legacy remains the default.
 
-ui-options-aurora-animation-clock-help = Avatars and Animesh: the synchronised clock follows elapsed time from the first received signal, including after late loading or editing. Legacy starts at loading and resumes from the paused pose after editing.
+ui-options-aurora-animation-clock-help = Avatars and Animesh. The synchronised clock follows elapsed time from the first received signal, including after late loading or editing. Legacy starts at loading and resumes from the paused pose after editing.
 
 ui-options-aurora-animation-clock-synchronized = Synchronised clock
 
-ui-options-plates-friend-tint-help = Use a light shade of the friends’ colour (Name colours) to spot them in a crowd. A contact set’s background takes precedence.
+ui-options-plates-friend-tint-help = Use a light shade of the friends’ colour (Name colours) to spot them in a crowd. The background of a contact set takes precedence.
 
 ui-options-plate-shift-click-help = Independent action with Shift held on someone’s plate. Alt and Ctrl+Shift keep their usual behaviour.
 
@@ -635,13 +634,11 @@ marketplace-listings-initializing-title = Initialising Marketplace.
 
 search-group-enrollment = Enrolment
 
-region-int-delay-cap = Other: from 15 seconds to 1 hour. The restart can be cancelled until the end, here or from the header’s pill.
-
+region-int-delay-cap = Other: from 15 seconds to 1 hour. The restart can be cancelled until the end, here or from the pill in the header.
 
 region-terrain-heights-desc = Low: highest point of texture 1. High: lowest point of texture 4. In metres.
 
 ui-land-manage-see-avatars = See and talk from the neighbouring parcels
-
 
 ui-group-create-cost-to-join-tip = Choose whether new members must pay an enrolment fee.
 
@@ -677,14 +674,14 @@ water-effects-absorption = Depth colour and underwater haze
 
 import-collision-analyzing = Analysing…
 
-poser-bridge-disabled = Requests go through the Aurora bridge. The bridge is disabled in Preferences › Aurora › Behaviour.
+poser-bridge-disabled = Requests are sent through the Aurora bridge. The bridge is disabled in Preferences › Aurora › Behaviour.
 
 poser-hint-position = metres, avatar axes · the chain follows
 poser-hint-position-only = metres, avatar axes · this joint only
 
 poser-hint-scale = factors · centre cube = uniform
 
-poser-ball-scale = Cubes in-world: one axis · centre: uniform
+poser-ball-scale = Cubes in-world: one axis, centre: uniform
 
 poser-bone-forehead-center = Forehead centre
 
@@ -813,7 +810,7 @@ inventory-favorites-show-parent-folders-help = Show favourites in their original
 
 inventory-folder-colors = Folder colours
 
-inventory-folder-colors-help = Add “Folder colour…” to a folder’s menu, to give its icon a colour of your choice. The colours are kept in this viewer only: nobody else sees them.
+inventory-folder-colors-help = Add “Folder colour…” to the menu of a folder, to give its icon a colour of your choice. The colours are saved in this viewer only, and nobody else sees them.
 
 inventory-folder-color = Folder colour…
 
@@ -829,9 +826,9 @@ ui-weather-northern-lights-colours = Colours
 
 ui-weather-fog-follow-sky = Colour of the sky’s light
 
-ui-weather-fog-follow-sky-tip = The fog takes the colour of the sky’s light, as the haze does; off, it takes its own colour.
+ui-weather-fog-follow-sky-tip = The fog takes the colour of the sky light, as the haze does. When off, it has its own colour.
 
-ui-weather-fog-colour-tip = The fog’s own colour.
+ui-weather-fog-colour-tip = Colour of the fog.
 ui-weather-tint = Colour
 ui-weather-rain-colour = Rain colour
 ui-weather-snow-colour = Snow colour
@@ -857,7 +854,7 @@ wearable-favorites-delete-folder-tip = Delete selected favourites folder
 
 wearable-favorites-import = Import favourites from the Legacy Viewer
 
-wearable-favorites-import-tip = Link the wearables favourited in the Legacy Viewer into these favourites, with their folders. Nothing is copied or moved, and the Legacy Viewer’s favourites stay as they are.
+wearable-favorites-import-tip = Link the wearables favourited in the Legacy Viewer into these favourites, with their folders. Items are not copied or moved, and the favourites in the Legacy Viewer are not changed.
 
 wearable-favorites-options-tip = Wearable favourites options
 
@@ -876,7 +873,7 @@ ui-options-build-beam-color = Beam colour
 
 ui-options-build-beam-color-hint = The colour of your beams, as the others see them too.
 
-photo-looks-not-in-360 = Not drawn in a 360° photo: only the colour filters are.
+photo-looks-not-in-360 = Not drawn in a 360° photo. Only the colour filters are.
 
 app-mac-minimize = Minimise
 
@@ -903,14 +900,13 @@ notecard-lsl-demo =
     { "}" }
     ```
 
-
 toolbar-title = Customise interface
 favorites-access-row = Favourites bar below the top bar
-ui-options-dlss-fg-help = DLSS makes a frame between each two the viewer draws and shows it, for smoother motion at the same cost of drawing. The screen paces the frames: the viewer draws at half its refresh rate and shows every refresh, with vertical synchronisation on and the frame rate limit set aside while it runs. Adds a little input latency. Experimental, off by default.
-ui-options-flash-unread-hint = Flash a conversation’s entry softly in violet when it receives a message while you read another one, then keep it coloured until it is read.
-graphics-saved-help = Select a preset to apply it. Save updates that preset; Save as… stores the current rendering quality under another name. Frame rate limits, vertical synchronisation, hardware and environment stay unchanged.
-ui-options-dlss-fg-help-windows = DLSS makes a frame between each two the viewer draws and shows it, for smoother motion at the same cost of drawing. NVIDIA’s library presents the frames itself, with Reflex to keep input latency down; vertical synchronisation is not applied while it runs. Turning it on takes effect after a restart; turning it off stops it at once, and NVIDIA’s library lets go of the window at the next restart. Needs Windows 10 (20H1) or later with hardware-accelerated GPU scheduling on. Experimental, off by default.
-ui-options-dlss-reflex-help = Enable NVIDIA Reflex to shorten the time between your input and the screen by keeping the graphics card from queueing up frames. On + Boost also keeps the card’s clocks up while the processor holds it back, using more power. Frame generation keeps Reflex at least On, as NVIDIA requires. On Windows, restart the viewer to apply the change when you enable Reflex from Off, unless frame generation was on at the start. On Linux, sl-ngx’s presenter runs it on a swapchain of its own, which presents under vertical synchronisation whatever that setting, with a copy of each frame. Experimental, off by default.
+ui-options-dlss-fg-help = DLSS generates a frame between every two frames the viewer draws, for smoother motion at the same drawing cost. The screen paces the frames. The viewer draws at half the refresh rate and a frame is shown on every refresh, with vertical synchronisation on and the frame rate limit ignored while it runs. Adds a little input latency. Experimental, off by default.
+ui-options-flash-unread-hint = Softly flash the entry of a conversation in violet when it receives a message while you read another one, then leave it coloured until it is read.
+graphics-saved-help = Select a preset to apply it. Click Save to update that preset, or Save as… to store the current rendering quality under another name. Frame rate limits, vertical synchronisation, hardware and environment are not changed.
+ui-options-dlss-fg-help-windows = DLSS generates a frame between every two frames the viewer draws, for smoother motion at the same drawing cost. NVIDIA’s library presents the frames itself and uses Reflex to reduce input latency. Vertical synchronisation is not applied while it runs. Enabling it takes effect after a restart. Disabling it takes effect immediately, and NVIDIA’s library releases the window at the next restart. Requires Windows 10 (20H1) or later with hardware-accelerated GPU scheduling enabled. Experimental, off by default.
+ui-options-dlss-reflex-help = Enable NVIDIA Reflex to shorten the time between your input and the screen by preventing the graphics card from queueing frames. On + Boost also prevents the card from lowering its clocks while the processor limits it, using more power. With frame generation, Reflex is at least On, as NVIDIA requires. On Windows, when you enable Reflex from Off, restart the viewer to apply the change unless frame generation was on at startup. On Linux, the sl-ngx presenter runs Reflex on its own swapchain, which always presents with vertical synchronisation, whatever that setting, and copies each frame. Experimental, off by default.
 ui-options-plates-friend-tint = Colour friends’ plate backgrounds
 ui-options-spelling-extra-hint = Words in these dictionaries are also recognised as correctly spelled.
 director-shot-ccw = Anticlockwise
