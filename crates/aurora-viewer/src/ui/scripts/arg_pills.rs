@@ -168,6 +168,42 @@ struct Scan<'a> {
     /// bodies among them; filled in by `lua_spans` for a Lua scan.
     blocks: Vec<(usize, usize)>,
     functions: Vec<(usize, usize)>,
+    /// Whether each `<` code position opens a vector literal, classified
+    /// once in a forward pass by `angle_openers`.
+    angle_open: Vec<bool>,
+}
+
+/// Which `<` tokens open a vector literal, in one forward pass. In LSL a
+/// `<` opens a literal only where a value is expected; after a value it
+/// compares. A run of `<` shares one classification: each follows its
+/// predecessor, so a `<<` shift after a value opens nothing while nested
+/// literals (`<<1, 2, 3>, ...>`) keep opening.
+fn angle_openers(src: &str, lex: &[Lexed], code: &[usize], lua: bool) -> Vec<bool> {
+    let mut open = vec![false; code.len()];
+    if lua {
+        return open;
+    }
+    let text = |cp: usize| &src[lex[code[cp]].bytes.clone()];
+    for cp in 0..code.len() {
+        if text(cp) != "<" {
+            continue;
+        }
+        open[cp] = if cp == 0 {
+            true
+        } else if text(cp - 1) == "<" {
+            open[cp - 1]
+        } else {
+            let prev = code[cp - 1];
+            let ends_value = match lex[prev].kind {
+                Lex::Atom => true,
+                Lex::Punct => matches!(&src[lex[prev].bytes.clone()], ")" | "]" | "}"),
+                Lex::Word => &src[lex[prev].bytes.clone()] != "return",
+                _ => false,
+            };
+            !ends_value
+        };
+    }
+    open
 }
 
 impl Scan<'_> {
@@ -209,19 +245,7 @@ impl Scan<'_> {
     /// literal only where a value is expected; after a value it compares.
     fn opener_at(&self, cp: usize) -> Option<Bracket> {
         if self.text(cp) == "<" && !self.lua {
-            if cp == 0 {
-                return Some(Bracket::Angle);
-            }
-            let prev = cp - 1;
-            let ends_value = match self.lex[self.code[prev]].kind {
-                Lex::Atom => true,
-                // a `<` that opens nothing is the first half of a `<<` shift:
-                // what follows it is an operand, not a literal's first element
-                Lex::Punct => matches!(self.text(prev), ")" | "]" | "}") || (self.text(prev) == "<" && self.opener_at(prev).is_none()),
-                Lex::Word => self.word(prev) != Some("return"),
-                _ => false,
-            };
-            return (!ends_value).then_some(Bracket::Angle);
+            return self.angle_open[cp].then_some(Bracket::Angle);
         }
         opener_of(self.text(cp), self.lua)
     }
@@ -761,6 +785,7 @@ pub(super) fn scan_tags(source: &str, lua: bool) -> Vec<Tag> {
         lua,
         blocks: Vec::new(),
         functions: Vec::new(),
+        angle_open: angle_openers(source, &lex, &code, lua),
     };
     if lua {
         let (blocks, functions) = lua_spans(&scan);
