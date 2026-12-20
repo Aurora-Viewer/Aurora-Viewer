@@ -5059,6 +5059,7 @@ impl App {
                 match result {
                     Ok(contents) => {
                         self.world.inventory.apply(contents);
+                        self.outfit_batch_answered(request);
                         self.appearance_ui.message.clear();
                         self.appearance_ui.save_as = None;
                         if self.appearance_ui.saved_new {

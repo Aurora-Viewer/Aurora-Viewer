@@ -8,7 +8,7 @@
 //   newview/llviewerinventory.cpp, newview/llviewerinventory.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/rlvui.cpp
+//   newview/rlvlocks.cpp, newview/rlvlocks.h, newview/rlvui.cpp
 //     Copyright (c) 2009-2011, Kitty Barnett
 //     originally LGPL 2.1
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm

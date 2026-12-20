@@ -147,6 +147,11 @@ pub(super) struct Batch {
     /// An old-style outfit has no base link to tell it is worn: the Current
     /// Outfit's link targets as its own wear left them (`old_style_worn`).
     old_style_worn: Option<(Uuid, Vec<Uuid>)>,
+    /// The request of the batch's last wear, and whether its own answer came
+    /// back without an error (`outfit_batch_answered`): only that answer
+    /// may record `old_style_worn`.
+    wear_request: Option<Uuid>,
+    wear_answered: bool,
     /// The loading's signals last read.
     checked: Option<Instant>,
     open: bool,
@@ -384,6 +389,8 @@ impl App {
             start_parts: Vec::new(),
             last_wear: None,
             old_style_worn: None,
+            wear_request: None,
+            wear_answered: false,
             checked: None,
             open: true,
             hd_confirm: None,
@@ -488,6 +495,17 @@ impl App {
     }
 
     /// Every frame, before the auto portrait's: the batch's next step.
+    /// The answer of an outfit change without an error: marks the batch's
+    /// own wear answered, so that an old-style outfit's record
+    /// (`old_style_worn`) is never taken from another request's answer.
+    pub(super) fn outfit_batch_answered(&mut self, request: Uuid) {
+        if let Some(b) = &mut self.outfit_batch
+            && b.wear_request == Some(request)
+        {
+            b.wear_answered = true;
+        }
+    }
+
     pub(super) fn outfit_batch_frame(&mut self) {
         let Some(b) = &self.outfit_batch else {
             return;
@@ -579,7 +597,7 @@ impl App {
                                 outfit,
                                 &items,
                                 cof_targets(inv),
-                                wore && self.appearance_ui.pending.is_none() && self.appearance_ui.message.is_empty(),
+                                wore && b.wear_answered && !self.world.attachment_inventory.linking(),
                             )
                         }));
                 let signals = Signals {
@@ -752,21 +770,27 @@ impl App {
         self.appearance_ui.message.clear();
         if let Some(b) = &mut self.outfit_batch {
             b.old_style_worn = None;
+            b.wear_request = None;
+            b.wear_answered = false;
         }
         self.apply_appearance_action(model::Action::Wear(outfit, false));
+        let request = self.appearance_ui.pending.map(|(id, _)| id);
+        let refused = request.is_none() && !self.appearance_ui.message.is_empty();
         if let Some(b) = &mut self.outfit_batch {
             b.last_wear = Some(now);
+            b.wear_request = request;
+            // the demo answers a wear at once, before `pending` is read
+            b.wear_answered = request.is_none() && !refused;
         }
         // the demo answers a wear at once: an old-style outfit, which gets
         // no base link, is worn when its items are linked without an error
         let inv = &self.world.inventory;
-        let answered = self.appearance_ui.pending.is_none()
-            && self.appearance_ui.message.is_empty()
-            && crate::world::outfit_folders::old_style_outfit(inv, outfit)
-            && self
-                .outfit_batch
-                .as_mut()
-                .is_some_and(|b| old_style_worn(&mut b.old_style_worn, outfit, &wearables(inv, outfit), cof_targets(inv), true));
+        let linking = self.world.attachment_inventory.linking();
+        let answered = crate::world::outfit_folders::old_style_outfit(inv, outfit)
+            && self.outfit_batch.as_mut().is_some_and(|b| {
+                let done = b.wear_answered && !linking;
+                old_style_worn(&mut b.old_style_worn, outfit, &wearables(inv, outfit), cof_targets(inv), done)
+            });
         if answered || self.appearance_ui.pending.is_some() || model::base(&self.world.inventory) == Some(outfit) {
             return Some(loading(true, true, cof));
         }
