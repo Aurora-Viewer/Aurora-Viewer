@@ -24074,6 +24074,7 @@ impl Backend {
         if let Some(i) = phase("resources") {
             stats.cpu_phases[i] = writes_ms;
         }
+        stats.writes_ms = writes_ms;
         for (step, ms, waited) in prof.steps() {
             if let Some(i) = phase(step) {
                 stats.cpu_phases[i] += ms;

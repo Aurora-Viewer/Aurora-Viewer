@@ -3320,6 +3320,12 @@ pub struct RenderStats {
     /// waiting for a lock, or for a core. Measured with AURORA_PROFILE,
     /// where the thread's CPU time is known (thread_cpu.rs); 0 otherwise.
     pub cpu_waits: [f32; RENDER_PHASES.len()],
+    /// The journal writes' time (ms) included in the `resources`
+    /// phase above: measured before the acquire step this packet's
+    /// `render_started` stamps, so the profile timeline lays it
+    /// there (before acquire) instead of inside `resources`. The
+    /// phase itself keeps the inclusive aggregate for summaries.
+    pub writes_ms: f32,
     /// Interface: egui shapes of the frame, the meshes tessellated from
     /// them (one draw each) and their vertices.
     pub ui_shapes: u32,

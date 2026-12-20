@@ -231,7 +231,7 @@ pub struct Recorder {
     net_milestones: std::collections::VecDeque<(Instant, String, String)>,
     /// Page-fault counter at the previous probe sample (the rate is
     /// the difference over the interval).
-    last_page_faults: Option<u32>,
+    last_page_faults: Option<(u32, Instant)>,
     /// GPU name for the trace header marker, once the app names it.
     header_gpu: Option<String>,
     /// Frame generation as reported with the header, and whether it
@@ -606,6 +606,15 @@ fn worker_events(sample: &WorkerSample) -> u64 {
     8 + if sample.power.is_some() { 2 } else { 0 }
 }
 
+/// Page faults per second between the last successful memory
+/// reading and this one: the span runs between the two readings,
+/// however many failed probes fell between them (dividing by the
+/// latest probe interval alone would overstate the rate after a
+/// failed sample).
+fn faults_per_sec(previous: (u32, Instant), current: u32, at: Instant) -> f64 {
+    current.wrapping_sub(previous.0) as f64 / at.saturating_duration_since(previous.1).as_secs_f64().max(0.001)
+}
+
 fn us(ms: f32) -> u64 {
     if ms.is_finite() && ms > 0.0 {
         // clamp to an hour: a huge finite value would saturate the
@@ -715,7 +724,7 @@ impl Recorder {
         let Some(rx) = &self.worker_rx else {
             return;
         };
-        while let Ok((at, interval, group_interval, groups, memory, power)) = rx.try_recv() {
+        while let Ok((at, _interval, group_interval, groups, memory, power)) = rx.try_recv() {
             // a failed thread snapshot reads as no groups: not an
             // exit wave, just no group reading this sample (the
             // memory counters below still ride it)
@@ -738,10 +747,10 @@ impl Recorder {
                 .collect();
             let memory_mb = memory.map(|m| {
                 let faults_per_sec = match self.last_page_faults {
-                    Some(previous) => m.page_faults.wrapping_sub(previous) as f64 / interval.as_secs_f64().max(0.001),
+                    Some(previous) => faults_per_sec(previous, m.page_faults, at),
                     None => 0.0,
                 };
-                self.last_page_faults = Some(m.page_faults);
+                self.last_page_faults = Some((m.page_faults, at));
                 (
                     m.working_set as f64 / 1_048_576.0,
                     m.private as f64 / 1_048_576.0,
@@ -923,11 +932,26 @@ impl Recorder {
         }
         self.seen_renders_order.push_back((stats.generation, index));
         self.note_presentation(started, stats.presented, index, stats.draws);
+        // the journal replay counted in `resources` ran before the
+        // acquire step this packet is anchored to (`render_started`):
+        // laid as its own first slice (also named `resources`, so
+        // the replay's nested buffer/texture parts keep nesting in
+        // it), with the `resources` phase keeping only its own
+        // later work; the sample start shifts back by the replay,
+        // so later phases keep their actual offsets
+        let writes = stats.writes_ms.max(0.0);
         let mut phases = Vec::new();
         let mut submit_us = None;
-        let mut cursor = 0.0f32;
+        let mut cursor = writes;
         for (i, &name) in RENDER_PHASES.iter().enumerate() {
-            let ms = stats.cpu_phases[i];
+            if name == "acquire" && us(writes) > 0 {
+                phases.push(("resources", writes, 0.0));
+            }
+            let ms = if name == "resources" {
+                (stats.cpu_phases[i] - writes).max(0.0)
+            } else {
+                stats.cpu_phases[i]
+            };
             // a nested part (`finish_own` in `finish`, and the
             // other parents' parts) is recorded, but does not
             // advance the packet's running cursor: its parent,
@@ -948,7 +972,7 @@ impl Recorder {
         let sample = RenderSample {
             generation: stats.generation,
             index,
-            start_us: self.at(started),
+            start_us: self.at(started).saturating_sub(us(writes)),
             phases,
             submit_us: submit_us.unwrap_or(u64::MAX),
             submit_at: stats.submit_instant,
@@ -1184,10 +1208,14 @@ impl Recorder {
     /// Drop scalar records recorded before `before_us`, oldest
     /// first (the order queue): a record re-recorded under the same
     /// key keeps its newer time and survives its stale queue entry.
+    /// A scalar whose render sample is still retained stays with
+    /// it (its render start can be after the cutoff its recording
+    /// time fell behind): the render sample's own drop removes it
+    /// below, so the export never reads zeroes for a kept packet.
     fn expire_scalars(&mut self, before_us: u64) {
         while self.scalars_order.front().is_some_and(|&(_, at_us)| at_us < before_us) {
             let (key, at_us) = self.scalars_order.pop_front().expect("checked");
-            if self.scalars.get(&key).is_some_and(|&(at, _)| at == at_us) {
+            if self.scalars.get(&key).is_some_and(|&(at, _)| at == at_us) && !self.seen_renders.contains(&key) {
                 self.scalars.remove(&key);
                 self.event_estimate = self.event_estimate.saturating_sub(1);
             }
@@ -1241,6 +1269,9 @@ impl Recorder {
         while self.renders.front().is_some_and(|r| r.start_us < cutoff) {
             let dropped = self.renders.pop_front().expect("checked");
             self.event_estimate -= render_events(&dropped);
+            if self.scalars.remove(&(dropped.generation, dropped.index)).is_some() {
+                self.event_estimate = self.event_estimate.saturating_sub(1);
+            }
         }
         while self.gpus.front().is_some_and(|g| g.at_us < cutoff) {
             let dropped = self.gpus.pop_front().expect("checked");
@@ -1280,6 +1311,9 @@ impl Recorder {
             while self.renders.front().is_some_and(|r| r.start_us < start) {
                 let dropped = self.renders.pop_front().expect("checked");
                 self.event_estimate -= render_events(&dropped);
+                if self.scalars.remove(&(dropped.generation, dropped.index)).is_some() {
+                    self.event_estimate = self.event_estimate.saturating_sub(1);
+                }
             }
             while self.gpus.front().is_some_and(|g| g.at_us < start) {
                 let dropped = self.gpus.pop_front().expect("checked");
@@ -3794,6 +3828,100 @@ mod tests {
         assert_eq!(rec.renders.len(), kept, "a retained packet still deduplicates");
         rec.record_render(&packet(4, Duration::from_secs(23)));
         assert_eq!(rec.renders.len(), kept + 1, "the next packet records normally");
+    }
+
+    #[test]
+    fn journal_replay_is_laid_before_acquire_not_inside_resources() {
+        // `resources` totals 10 ms, of which 4 ms is the journal
+        // replay that ran before this packet's acquire step: the
+        // timeline lays the replay first (shifting the start back
+        // by it), then acquire, then the rest of `resources`
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let (laps, cycles) = frame(1.0, 0.0);
+        rec.record_main(t0, &laps, &cycles, &Parts::default(), FrameCounts::default(), Vec::new());
+        let mut phases = [0.0; RENDER_PHASES.len()];
+        phases[RENDER_PHASES.iter().position(|p| *p == "acquire").expect("phase")] = 1.0;
+        phases[RENDER_PHASES.iter().position(|p| *p == "resources").expect("phase")] = 10.0;
+        rec.record_render(&RenderStats {
+            frame_index: 41,
+            render_started: Some(t0 + Duration::from_millis(20)),
+            cpu_phases: phases,
+            writes_ms: 4.0,
+            ..Default::default()
+        });
+        let json = rec.to_json();
+        let replay = "\"name\":\"resources\",\"cat\":\"render\",\"ph\":\"X\",\"ts\":16000,\"dur\":4000";
+        let acquire = "\"name\":\"acquire\",\"cat\":\"render\",\"ph\":\"X\",\"ts\":20000,\"dur\":1000";
+        let rest = "\"name\":\"resources\",\"cat\":\"render\",\"ph\":\"X\",\"ts\":21000,\"dur\":6000";
+        for slice in [replay, acquire, rest] {
+            assert!(json.contains(slice), "missing {slice}: {json}");
+        }
+        let (r, a, t) = (
+            json.find(replay).expect("replay"),
+            json.find(acquire).expect("acquire"),
+            json.find(rest).expect("rest"),
+        );
+        assert!(r < a && a < t, "chronological order: {json}");
+    }
+
+    #[test]
+    fn page_fault_rate_spans_failed_probes() {
+        // readings 100, unavailable, 150 at 250 ms intervals: the
+        // rate over the two successful readings' own span is
+        // 100/s, not the 200/s a single-interval division reports
+        let t0 = Instant::now();
+        assert_eq!(faults_per_sec((100, t0), 150, t0 + Duration::from_millis(500)), 100.0);
+        assert_eq!(faults_per_sec((100, t0), 110, t0 + Duration::from_millis(250)), 40.0);
+    }
+
+    #[test]
+    fn scalars_survive_until_their_render_sample_ages_out() {
+        // a packet's scalars are recorded at its build (before the
+        // cutoff) while its render starts after it: pruning must
+        // keep the scalars with their retained render sample, and
+        // drop them with it, not expire them on recording time
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let (laps, cycles) = frame(1.0, 0.0);
+        rec.record_main(t0, &laps, &cycles, &Parts::default(), FrameCounts::default(), Vec::new());
+        rec.record_scalars(
+            &RenderStats {
+                packet_generation: 0,
+                packet_index: 41,
+                packet_ms: 3.0,
+                ..Default::default()
+            },
+            t0 + Duration::from_millis(1),
+        );
+        let mut phases = [0.0; RENDER_PHASES.len()];
+        phases[RENDER_PHASES.iter().position(|p| *p == "acquire").expect("phase")] = 1.0;
+        rec.record_render(&RenderStats {
+            frame_index: 41,
+            render_started: Some(t0 + Duration::from_secs(30)),
+            cpu_phases: phases,
+            ..Default::default()
+        });
+        rec.record_main(
+            t0 + Duration::from_secs(25),
+            &laps,
+            &cycles,
+            &Parts::default(),
+            FrameCounts::default(),
+            Vec::new(),
+        );
+        assert!(rec.scalars.contains_key(&(0, 41)), "kept with its retained render sample");
+        let json = rec.to_json();
+        assert!(json.contains("\"packet_ms\":3.000"), "{json}");
+        rec.record_main(
+            t0 + Duration::from_secs(55),
+            &laps,
+            &cycles,
+            &Parts::default(),
+            FrameCounts::default(),
+            Vec::new(),
+        );
+        assert!(!rec.scalars.contains_key(&(0, 41)), "dropped with its render sample");
     }
 
     #[test]

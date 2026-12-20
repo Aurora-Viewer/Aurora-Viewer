@@ -7860,7 +7860,9 @@ impl Scene {
             + self.lists.terrain_pbr.len()
             + self.lists.terrain_mask.len()
             + self.lists.land_overlay.len()
-            + self.lists.water.len();
+            + self.lists.water.len()
+            + self.lists.water_exclusion.len()
+            + self.lists.terrain_shadow_casters.len();
 
         // texture usage: a thirtieth of the objects each frame, wants
         // recomputed once all were seen
