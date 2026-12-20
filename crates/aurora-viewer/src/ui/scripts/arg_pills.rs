@@ -279,8 +279,28 @@ impl Scan<'_> {
 enum SpanKind {
     Function,
     Plain,
+    If,
     ForWhile,
     Repeat,
+}
+
+/// Whether an `if` at `cp` opens a statement block, as opposed to a Luau
+/// if-expression (`local x = if c then a else b`), which has no `end`.
+/// An expression stands where a value is expected; a statement follows a
+/// completed statement or opens a branch.
+fn if_is_statement(scan: &Scan<'_>, cp: usize) -> bool {
+    if cp == 0 {
+        return true;
+    }
+    match scan.lex[scan.code[cp - 1]].kind {
+        Lex::Word => !matches!(scan.word(cp - 1), Some("return" | "and" | "or" | "not")),
+        Lex::Atom => true,
+        Lex::Punct => !matches!(
+            scan.text(cp - 1),
+            "(" | "[" | "{" | "," | "=" | "+" | "-" | "*" | "/" | "%" | "<" | ">" | "." | ":"
+        ),
+        _ => true,
+    }
 }
 
 /// Luau block spans by code position: every `function`/`do`/`if`/`for`/
@@ -293,12 +313,16 @@ fn lua_spans(scan: &Scan<'_>) -> (Vec<(usize, usize)>, Vec<(usize, usize)>) {
         kind: SpanKind,
         start: usize,
         saw_do: bool,
+        branch_start: usize,
     }
     fn close(stack: &mut Vec<Open>, at: usize, repeat: bool, spans: &mut Vec<(usize, usize)>, functions: &mut Vec<(usize, usize)>) {
         let found = stack.iter().rposition(|open| (open.kind == SpanKind::Repeat) == repeat);
         if let Some(pos) = found {
             let open = stack[pos];
             stack.truncate(pos);
+            if open.kind == SpanKind::If {
+                spans.push((open.branch_start, at));
+            }
             spans.push((open.start, at));
             if open.kind == SpanKind::Function {
                 functions.push((open.start, at));
@@ -314,11 +338,13 @@ fn lua_spans(scan: &Scan<'_>) -> (Vec<(usize, usize)>, Vec<(usize, usize)>) {
                 kind: SpanKind::Function,
                 start: cp,
                 saw_do: false,
+                branch_start: cp,
             }),
-            Some("if") => stack.push(Open {
-                kind: SpanKind::Plain,
+            Some("if") if if_is_statement(scan, cp) => stack.push(Open {
+                kind: SpanKind::If,
                 start: cp,
                 saw_do: false,
+                branch_start: cp,
             }),
             Some("do") => {
                 if stack.last().is_some_and(|open| open.kind == SpanKind::ForWhile && !open.saw_do) {
@@ -328,6 +354,7 @@ fn lua_spans(scan: &Scan<'_>) -> (Vec<(usize, usize)>, Vec<(usize, usize)>) {
                         kind: SpanKind::Plain,
                         start: cp,
                         saw_do: false,
+                        branch_start: cp,
                     });
                 }
             }
@@ -335,12 +362,21 @@ fn lua_spans(scan: &Scan<'_>) -> (Vec<(usize, usize)>, Vec<(usize, usize)>) {
                 kind: SpanKind::ForWhile,
                 start: cp,
                 saw_do: false,
+                branch_start: cp,
             }),
             Some("repeat") => stack.push(Open {
                 kind: SpanKind::Repeat,
                 start: cp,
                 saw_do: false,
+                branch_start: cp,
             }),
+            Some("else") | Some("elseif") => {
+                if stack.last().is_some_and(|open| open.kind == SpanKind::If) {
+                    let open = stack.last_mut().expect("if open");
+                    spans.push((open.branch_start, cp));
+                    open.branch_start = cp;
+                }
+            }
             Some("end") => close(&mut stack, cp, false, &mut spans, &mut functions),
             Some("until") => close(&mut stack, cp, true, &mut spans, &mut functions),
             _ => {}
@@ -690,9 +726,13 @@ pub(super) fn scan_tags(source: &str, lua: bool) -> Vec<Tag> {
         };
         let params = if let Some(local) = declared {
             let mut resolved = local.params.clone();
-            // A dotted call of a `:` definition passes the receiver first.
+            // A dotted call of a `:` definition passes the receiver first;
+            // a colon call of a `.` definition spends its first written
+            // parameter on the implicit receiver.
             if local.colon && sep != Some(':') {
                 resolved.insert(0, None);
+            } else if !local.colon && sep == Some(':') && !resolved.is_empty() {
+                resolved.remove(0);
             }
             Some(resolved)
         } else if let Some(entry) = reference::get(&name, lua).filter(|e| e.group == "functions") {
@@ -1301,6 +1341,37 @@ mod tests {
     fn lua_dot_call_reaches_a_colon_definition() {
         let source = "function M:run(name) end\nM.run(M, \"x\")";
         assert_eq!(found(source, true), vec![("name".to_owned(), at(source, "\"x\""))]);
+    }
+
+    #[test]
+    fn lua_if_expression_closes_no_block() {
+        let source = "local function use(first, second) end\nuse(function() local x = if true then 1 else 2 end, \"x\")";
+        assert_eq!(
+            found(source, true),
+            vec![
+                ("first".to_owned(), at(source, "function()")),
+                ("second".to_owned(), at(source, "\"x\"")),
+            ]
+        );
+    }
+
+    #[test]
+    fn lua_local_stays_in_its_branch() {
+        let source = "local function f(outer) end\nif true then\n    local function f(inner) end\n    f(1)\nelse\n    f(2)\nend\nf(3)";
+        assert_eq!(
+            found(source, true),
+            vec![
+                ("inner".to_owned(), at(source, "(1)") + 1),
+                ("outer".to_owned(), at(source, "(2)") + 1),
+                ("outer".to_owned(), at(source, "(3)") + 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn lua_colon_call_drops_the_receiver_slot_of_a_dot_definition() {
+        let source = "function M.run(self, value) end\nM:run(1)";
+        assert_eq!(found(source, true), vec![("value".to_owned(), at(source, "(1)") + 1)]);
     }
 
     #[test]
