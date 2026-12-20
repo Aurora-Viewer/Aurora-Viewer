@@ -131,10 +131,13 @@ pub struct ScriptSettings {
     /// ExternalWebsocketForwardDebug: a followed script's run-time errors
     /// go to the editor.
     pub websocket_forward_debug: bool,
+    pub local_history: bool,
+    pub local_history_limit: u16,
 }
 
 /// ExternalWebsocketSyncPort's default.
 pub const WEBSOCKET_PORT: u16 = 9020;
+pub const MAX_HISTORY_REVISIONS: usize = 100;
 
 impl Default for ScriptSettings {
     fn default() -> Self {
@@ -158,6 +161,8 @@ impl Default for ScriptSettings {
             websocket_sync: false,
             websocket_port: WEBSOCKET_PORT,
             websocket_forward_debug: true,
+            local_history: false,
+            local_history_limit: 50,
         }
     }
 }
