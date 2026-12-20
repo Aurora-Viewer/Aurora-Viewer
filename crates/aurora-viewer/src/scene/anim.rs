@@ -554,15 +554,17 @@ impl BoundAnim {
         self
     }
 
-    /// The rig joints whose rotation it keys: what a release may bring back
-    /// to rest (a position-only track never held a rotation).
-    fn rotated_joints(&self) -> impl Iterator<Item = usize> + '_ {
+    /// The rig joints whose rotation it keys, with their priority: what a
+    /// release may bring back to rest (a position-only track never held a
+    /// rotation).
+    fn rotated_joints(&self) -> impl Iterator<Item = (usize, i32)> + '_ {
+        let base = self.anim.base_priority;
         self.anim
             .joints
             .iter()
             .zip(&self.joints)
             .filter(|(jm, _)| !jm.rot_keys.is_empty())
-            .filter_map(|(_, j)| *j)
+            .filter_map(move |(jm, j)| j.map(|j| (j, if jm.priority >= 0 { jm.priority } else { base })))
     }
 
     pub fn bind(anim: Animation, rig: &Rig) -> BoundAnim {
@@ -742,6 +744,28 @@ impl Motion {
         } else {
             1.0
         }
+    }
+
+    /// When it ends by itself, if it does: a one-shot at its authored end
+    /// (as `Controller::advance_motions` stops it), a 0 s one-shot at once,
+    /// a "loop" whose loop points run past its duration after one play.
+    fn authored_end(&self) -> Option<Instant> {
+        let a = &self.anim.anim;
+        if !a.looping && a.duration > 0.0 {
+            let duration = f64::from(a.duration);
+            let ease_out_start = (duration - f64::from(a.ease_out)).max(0.0);
+            let finish = if ease_out_start < f64::from(a.ease_in) {
+                duration
+            } else {
+                ease_out_start
+            };
+            return Some(self.activation + Duration::from_secs_f64(finish));
+        }
+        if !a.looping {
+            return Some(self.activation);
+        }
+        a.ends_after
+            .map(|after| self.continuous_activation + Duration::from_secs_f64(f64::from(after)))
     }
 
     fn stop_at(&mut self, now: Instant) {
@@ -1903,15 +1927,17 @@ impl Controller {
                 .iter()
                 .any(|p| p.id == m.id && p.continuous_start == m.signal.continuous_start)
             {
-                // a one-shot that ended by itself keeps its last frame held
-                m.released |= m.stop.is_none();
+                // a one-shot that ended by itself keeps its last frame held,
+                // also when its end passed unseen (an avatar out of drawing
+                // range skips sync) before the simulator dropped it
+                m.released |= m.stop.is_none() && !m.authored_end().is_some_and(|end| now >= end);
                 m.stop_at(now);
             }
         }
         if frozen.is_some() {
             // a motion stopped during a pause goes at once
             // (LLMotionController::stopMotionLocally: stop_immediate || mPaused)
-            let gone = |released: bool| -> Vec<usize> {
+            let gone = |released: bool| -> Vec<(usize, i32)> {
                 self.motions
                     .iter()
                     .filter(|m| m.released == released && m.stop == Some(now))
@@ -2097,9 +2123,11 @@ impl Controller {
 
     /// Joints to ease back to rest once nothing drives them
     /// ([`Self::release_joints`]), but not one a motion that ended by itself
-    /// in the same pass held too: its last frame stays, as before.
-    fn queue_release(&mut self, joints: Vec<usize>, held: &[usize]) {
-        for j in joints.into_iter().filter(|j| !held.contains(j)) {
+    /// in the same pass held at the same or a higher priority: that one gave
+    /// the held rotation, and its last frame stays, as before.
+    fn queue_release(&mut self, joints: Vec<(usize, i32)>, held: &[(usize, i32)]) {
+        let stronger_held = |j: usize, p: i32| held.iter().any(|&(h, hp)| h == j && hp >= p);
+        for j in joints.into_iter().filter(|&(j, p)| !stronger_held(j, p)).map(|(j, _)| j) {
             if !self.release.iter().any(|(r, _)| *r == j) {
                 self.release.push((j, None));
             }
@@ -4758,6 +4786,30 @@ mod tests {
         rot(&mut c, at(1.05));
         let after = rot(&mut c, at(2.0));
         assert!(after.angle_between(shown) < 1e-3, "the one-shot's frame stays held");
+        // the same with a weaker one-shot under the loop: the loop gave the
+        // held rotation, which goes back to rest
+        let mut weak = top.anim.clone();
+        weak.joints[0].priority = 2;
+        let weak = Arc::new(BoundAnim::bind(weak, &rig));
+        let mut c = synchronized_controller();
+        c.sync(&both, at(0.0), |id| Some(if *id == one { weak.clone() } else { under.clone() }));
+        rot(&mut c, at(0.5));
+        c.sync(&[signal(one, 1, epoch)], at(0.8), |_| None);
+        rot(&mut c, at(0.9));
+        c.sync(&[signal(one, 1, epoch)], at(1.05), |_| None);
+        assert!(c.motions.is_empty(), "both left in the same pass");
+        rot(&mut c, at(1.05));
+        let after = rot(&mut c, at(2.0));
+        assert!(after.angle_between(rest) < 1e-3, "released: {}", after.angle_between(rest));
+        // a one-shot whose end passed unseen (no sync while out of drawing
+        // range), then dropped by the simulator: it ended by itself
+        let mut c = synchronized_controller();
+        c.sync(&[signal(one, 1, epoch)], at(0.0), |_| Some(top.clone()));
+        let shown = rot(&mut c, at(0.5));
+        c.sync(&[], at(1.5), |_| None);
+        rot(&mut c, at(1.5));
+        let after = rot(&mut c, at(2.5));
+        assert!(after.angle_between(shown) < 1e-3, "held: {}", after.angle_between(shown));
     }
 
     /// A stopped animation leaves its joint positions held (the deformed
