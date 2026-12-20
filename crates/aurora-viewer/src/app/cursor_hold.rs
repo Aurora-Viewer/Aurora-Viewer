@@ -299,11 +299,13 @@ impl App {
         self.down.contains(&super::Input::key(KeyCode::AltRight)) && !self.down.contains(&super::Input::key(KeyCode::AltLeft))
     }
     /// Hide and lock the cursor for mouselook or a camera drag (`on`), or
-    /// give it back. The free pointer mode never takes it: a cursor a setting
-    /// just turned on had already taken is given back here.
+    /// give it back. The free pointer mode never takes it in mouselook: a
+    /// cursor a setting just turned on had already taken is given back here.
+    /// The same helper takes the cursor for third-person drags (steering,
+    /// orbit, focus), which keep it.
     pub(super) fn set_mouselook_grab(&mut self, on: bool) {
         if on {
-            if self.settings.camera.mouselook_free_cursor {
+            if self.camera.mouselook() && self.settings.camera.mouselook_free_cursor {
                 if self.cursor_hold.held() {
                     self.release_cursor(false);
                 }

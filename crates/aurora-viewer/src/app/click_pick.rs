@@ -413,12 +413,15 @@ impl App {
                 // The free pointer mode clicks as outside mouselook: the
                 // pointer is a normal one, so the click's action is what the
                 // object offers (touch, sit, pay…), not the grab tool's
-                // touch at the crosshair.
-                let free_pointer = self.camera.mouselook() && self.settings.camera.mouselook_free_cursor;
-                if !over_ui && self.in_world() && self.camera.mouselook() && !free_pointer {
+                // touch at the crosshair. A script that took the mouselook
+                // left button keeps its press and release all the same.
+                let mouselook = self.camera.mouselook();
+                let free_pointer = mouselook && self.settings.camera.mouselook_free_cursor;
+                let script_press = mouselook && self.world.script_controls.left_button_grabbed(true);
+                if !over_ui && self.in_world() && mouselook && (!free_pointer || script_press) {
                     self.double_click.reset();
                     self.mouselook_press();
-                } else if !over_ui && self.in_world() && (!self.camera.mouselook() || free_pointer) {
+                } else if !over_ui && self.in_world() && (!mouselook || free_pointer) {
                     // the photo viewfinder: the AF point goes where clicked
                     if self.viewfinder_click() {
                         self.double_click.reset();

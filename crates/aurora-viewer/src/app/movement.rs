@@ -391,7 +391,7 @@ impl App {
         {
             input.forward = true;
         }
-        if self.camera.mouselook() {
+        if self.camera.mouselook() && !input.free_turn {
             input.strafe_left |= input.turn_left;
             input.strafe_right |= input.turn_right;
         }

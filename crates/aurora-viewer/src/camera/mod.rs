@@ -1169,6 +1169,9 @@ impl Camera {
     /// The Controls window's zoom slider in mouselook with the free pointer:
     /// the viewing angle its `fraction` names.
     pub fn set_free_lens_fraction(&mut self, fraction: f32, aspect: f32) {
+        // the Controls window now owns the viewing angle: a gamepad zoom
+        // still held by its lens would otherwise hide this change
+        self.gamepad_ml_zoom.reset();
         let (min, max) = (mouselook_zoom::min_view(aspect), mouselook_zoom::max_view(aspect));
         self.free_lens = Some((max - fraction.clamp(0.0, 1.0) * (max - min)).clamp(min, max));
     }
@@ -1180,6 +1183,7 @@ impl Camera {
         if !delta.is_finite() || delta == 0.0 {
             return;
         }
+        self.gamepad_ml_zoom.reset();
         let (min, max) = (mouselook_zoom::min_view(aspect), mouselook_zoom::max_view(aspect));
         let angle = self.free_lens.unwrap_or(normal).clamp(min, max);
         self.free_lens = Some((angle + delta).clamp(min, max));
@@ -3069,6 +3073,12 @@ impl Camera {
 
     fn update_unrestricted(&mut self, world: &mut World, s: &CameraSettings, preference: f32, f: &FrameInput) {
         self.gamepad_ml_zoom.update(s.fov, f.dt, f.aspect, self.mouselook());
+        if let Some(angle) = &mut self.free_lens {
+            // The window's aspect sets the limits on the viewing angle. Use
+            // max then min: the limits can cross in an unusually narrow window.
+            let (min, max) = (mouselook_zoom::min_view(f.aspect), mouselook_zoom::max_view(f.aspect));
+            *angle = angle.max(min).min(max);
+        }
         let dt = f.dt.max(0.0);
         self.dt = dt;
         self.draw_distance = f.draw_distance;

@@ -6518,18 +6518,25 @@ impl App {
     /// Unlike LLToolPie::startCameraSteering (indra/newview/lltoolpie.cpp), this
     /// Aurora option requires both buttons; a lone world press keeps its use.
     fn arm_world_mouse_walk(&mut self) {
+        // In the free pointer mode a first-person press can walk too: it gets
+        // here only after HUD, media and object click actions had their say.
         self.world_mouse_walk_pending = self.settings.world_mouse_walk
-            && !self.alt
-            && !self.object_view
+            && !camera_alt_press(self.alt, self.object_view, self.camera.mouselook())
             && !self.ctrl
             && !self.shift
             && !self.build.open
-            && !self.camera.mouselook();
+            && (!self.camera.mouselook() || self.settings.camera.mouselook_free_cursor);
         self.start_world_mouse_walk();
     }
 
     fn start_world_mouse_walk(&mut self) {
-        if self.world_mouse_walk_pending && self.left_down && self.right_drag && self.mouse_mode == MouseMode::None {
+        // first person walks through the movement input (update_move_input)
+        if !self.camera.mouselook()
+            && self.world_mouse_walk_pending
+            && self.left_down
+            && self.right_drag
+            && self.mouse_mode == MouseMode::None
+        {
             let s = &self.settings.camera;
             if !s.click_avatar_keeps_camera {
                 self.camera.set_focus_on_avatar(true, true, true, &mut self.world.agent, s);
@@ -11555,10 +11562,10 @@ impl App {
                 let normal = self.settings.camera.fov;
                 self.camera.nudge_free_lens(delta, normal, aspect);
             }
-            // the third person's "both buttons walk forward" (Preferences ›
-            // Camera): the same here, and the right button's release opens no
-            // menu for that walk
-            if self.settings.world_mouse_walk && self.left_down && self.right_drag {
+            // the third person's "both buttons walk forward": the press had
+            // to be the pie's for this walk (armed after the actions had
+            // their turn), and the right button's release opens no menu for it
+            if self.world_mouse_walk_pending && self.left_down && self.right_drag {
                 self.input.forward = true;
                 self.right_gesture.walked = true;
             }
