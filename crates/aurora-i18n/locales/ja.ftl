@@ -18917,6 +18917,9 @@ page-keywords-ui-options-aurora-notifications = ポップアップ, お知らせ
 page-keywords-ui-options-tab-ray-tracing = ＲＴＸ, パストレーシング
 
 script-history-title = ローカル履歴
+script-history-revisions = リビジョン
+script-history-refresh = 履歴を更新
+script-history-actions = 履歴の操作
 script-history-keep = スクリプトのローカル履歴を保存する
 script-history-keep-hint = 自分が作成し、編集できるスクリプトのリビジョンを暗号化してこのコンピューターに保存します。
 script-history-limit = スクリプトごとの保存数

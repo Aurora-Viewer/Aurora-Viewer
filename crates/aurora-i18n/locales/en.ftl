@@ -19268,6 +19268,9 @@ page-keywords-ui-options-aurora-notifications = popups, pop-ups, toasts
 page-keywords-ui-options-tab-ray-tracing = rtx, path tracing
 
 script-history-title = Local History
+script-history-revisions = Revisions
+script-history-refresh = Refresh history
+script-history-actions = History actions
 script-history-keep = Keep local script history
 script-history-keep-hint = Store sealed revisions of your own editable scripts on this computer.
 script-history-limit = Revisions per script
