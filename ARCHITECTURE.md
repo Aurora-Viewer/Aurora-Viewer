@@ -5419,10 +5419,12 @@ the next frame and the report names the thread.
 
 `watchdog.rs` is the session's sign of life, on its own thread: every
 5 seconds `alive.txt` (the time, the last time the window answered, the
-process memory and the state `app/crash_state.rs` notes every 2 seconds:
-screen, frame rate, window size, graphics preset, video memory, texture
-pressure, objects, avatars, regions, swapchain recreations in the last 10 s
-or before a GPU loss; numbers and fixed names only). When
+process memory, on Windows the allocator's part of it
+(`allocator::committed`), and the state `app/crash_state.rs` notes every
+2 seconds: screen, frame rate, window size, graphics preset, video memory,
+texture pressure, objects, avatars, regions, mesh assets in memory,
+swapchain recreations in the last 10 s or before a GPU loss; numbers and
+fixed names only). When
 Windows considers the window hung (`IsHungAppWindow`, the test behind "Not
 responding"), it suspends the main and render threads one after the other,
 unwinds their stacks from their registers into a fixed array

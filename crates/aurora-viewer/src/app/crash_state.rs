@@ -752,6 +752,9 @@ impl App {
             return;
         }
         self.crash_state_at = Some(now);
+        if !lost {
+            self.scene.meshes.count_held();
+        }
         let swapchain_10s = self.crash_swapchain.note(now, aurora_render::present::recreations(), lost);
         let live = Live {
             swapchain_10s,
@@ -828,6 +831,8 @@ impl App {
         state.viewers_on_card = viewers_on_card(running, &self.instances.peers());
         (state.card_used_mb, state.card_others_mb) = card_memory_mb(self.scene.textures.card_used(), self.scene.textures.video_usage());
         state.loading = (tex.fetching + tex.decoding, tex.pending_upload, self.scene.stats.geom_pending);
+        let held = self.scene.meshes.held_bytes();
+        state.meshes = (held.meshes, held.bytes >> 20, held.unused >> 20);
         state
     }
 
