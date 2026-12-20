@@ -28,27 +28,28 @@ fn line_before(source: &str, at: CharIndex) -> &str {
     source[..byte].rsplit('\n').next().unwrap_or_default()
 }
 
-fn column(line: &str) -> usize {
+fn column(line: &str, tab: usize) -> usize {
     line.chars()
-        .fold(0, |column, c| if c == '\t' { column + next_stop(column) } else { column + 1 })
+        .fold(0, |column, c| if c == '\t' { column + next_stop(column, tab) } else { column + 1 })
 }
 
-fn next_stop(column: usize) -> usize {
-    TAB_SIZE - column % TAB_SIZE
+fn next_stop(column: usize, tab: usize) -> usize {
+    tab - column % tab
 }
 
-fn newline(source: &str, at: CharIndex) -> String {
+fn newline(source: &str, at: CharIndex, tab: usize) -> String {
     let line = line_before(source, at);
     let indent = &line[..line.find(|c| c != ' ' && c != '\t').unwrap_or(line.len())];
     let mut result = format!("\n{indent}");
     if line.trim_end().ends_with('{') {
-        result.push_str(&" ".repeat(next_stop(column(indent))));
+        result.push_str(&" ".repeat(next_stop(column(indent, tab), tab)));
     }
     result
 }
 
 struct Buffer<'a> {
     source: &'a mut String,
+    tab_size: usize,
     enter: Option<&'a str>,
     tab: Option<&'a str>,
     close: Option<&'a str>,
@@ -68,13 +69,13 @@ impl TextBuffer for Buffer<'_> {
     fn insert_text(&mut self, text: &str, at: CharIndex) -> usize {
         if Some(text) == self.enter {
             let insertion = if (self.scope)(self.source, self.source.byte_index_from_char_index(at).0).is_some() {
-                newline(self.source, at)
+                newline(self.source, at, self.tab_size)
             } else {
                 "\n".into()
             };
             self.source.insert_text(&insertion, at)
         } else if Some(text) == self.tab {
-            let insertion = " ".repeat(next_stop(column(line_before(self.source, at))));
+            let insertion = " ".repeat(next_stop(column(line_before(self.source, at), self.tab_size), self.tab_size));
             self.source.insert_text(&insertion, at)
         } else {
             self.source.insert_text(text, at)
@@ -95,7 +96,7 @@ impl TextBuffer for Buffer<'_> {
                 let open = scope.start + open;
                 let opener = self.source[..open].rsplit('\n').next().unwrap_or_default();
                 let indent = &opener[..opener.find(|c| c != ' ' && c != '\t').unwrap_or(opener.len())];
-                if column(&self.source[start..at]) > column(indent) {
+                if column(&self.source[start..at], self.tab_size) > column(indent, self.tab_size) {
                     let indent = indent.to_owned();
                     let removed = self.source[start..at].chars().count();
                     self.source.replace_range(start..at, &indent);
@@ -117,8 +118,8 @@ impl TextBuffer for Buffer<'_> {
         }
         let line = line_before(self.source, cursor.index);
         let spaces = line.bytes().rev().take_while(|c| *c == b' ').count();
-        let remainder = column(line) % TAB_SIZE;
-        let step = if remainder == 0 { TAB_SIZE } else { remainder };
+        let remainder = column(line, self.tab_size) % self.tab_size;
+        let step = if remainder == 0 { self.tab_size } else { remainder };
         // Like Firestorm, only remove a complete pseudo-tab: never eat code
         // or join lines just to reach a stop. Literal tabs delete atomically.
         let count = if spaces >= step { step } else { 1 };
@@ -129,16 +130,34 @@ impl TextBuffer for Buffer<'_> {
     }
 }
 
-pub(super) fn edit<R>(ui: &mut egui::Ui, id: Id, source: &mut String, show: impl FnOnce(&mut egui::Ui, &mut dyn TextBuffer) -> R) -> R {
-    edit_scoped(ui, id, source, &|source, _| Some(0..source.len()), show).0
+pub(super) fn edit<R>(
+    ui: &mut egui::Ui,
+    id: Id,
+    source: &mut String,
+    tab_size: usize,
+    show: impl FnOnce(&mut egui::Ui, &mut dyn TextBuffer) -> R,
+) -> R {
+    edit_tabbed(ui, id, source, tab_size.max(1), &|source, _| Some(0..source.len()), show).0
 }
 
 /// Tab stops and block indentation also serve Markdown source editors. Only
 /// a language scope enables script comments, auto-indent and brace matching.
+/// They keep the four-space stops; only the script editor passes its own.
 pub(crate) fn edit_scoped<R>(
     ui: &mut egui::Ui,
     id: Id,
     source: &mut String,
+    scope: &dyn Fn(&str, usize) -> Option<Range<usize>>,
+    show: impl FnOnce(&mut egui::Ui, &mut dyn TextBuffer) -> R,
+) -> (R, bool) {
+    edit_tabbed(ui, id, source, TAB_SIZE, scope, show)
+}
+
+fn edit_tabbed<R>(
+    ui: &mut egui::Ui,
+    id: Id,
+    source: &mut String,
+    tab_size: usize,
     scope: &dyn Fn(&str, usize) -> Option<Range<usize>>,
     show: impl FnOnce(&mut egui::Ui, &mut dyn TextBuffer) -> R,
 ) -> (R, bool) {
@@ -191,6 +210,7 @@ pub(crate) fn edit_scoped<R>(
         ui,
         &mut Buffer {
             source,
+            tab_size,
             enter: tokens.as_ref().map(|t| t[0].as_str()),
             tab: tokens.as_ref().map(|t| t[1].as_str()),
             close: tokens.as_ref().map(|t| t[2].as_str()),
@@ -259,7 +279,7 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                let output = edit(ui, Id::unique("code"), source, |ui, source| {
+                let output = edit(ui, Id::unique("code"), source, TAB_SIZE, |ui, source| {
                     egui::TextEdit::multiline(source).id(Id::unique("code")).code_editor().show(ui)
                 });
                 cursor = output.cursor_range;
@@ -390,9 +410,9 @@ mod tests {
             ("    ", "\n    "),
             ("default", "\n"),
         ] {
-            assert_eq!(newline(source, CharIndex(source.chars().count())), expected);
+            assert_eq!(newline(source, CharIndex(source.chars().count()), TAB_SIZE), expected);
         }
-        assert_eq!(newline("    éあsuite", CharIndex(6)), "\n    ");
+        assert_eq!(newline("    éあsuite", CharIndex(6), TAB_SIZE), "\n    ");
     }
 
     #[test]
@@ -441,7 +461,7 @@ mod tests {
             let mut source = format!("{}code", " ".repeat(spaces));
             setup(&ctx, &mut source, spaces, spaces);
             let cursor = frame(&ctx, &mut source, vec![key(Key::Tab, Modifiers::NONE)], 0.1);
-            let expected = spaces + next_stop(spaces);
+            let expected = spaces + next_stop(spaces, TAB_SIZE);
             assert_eq!(source, format!("{}code", " ".repeat(expected)), "offset {spaces}");
             assert_eq!(cursor.primary.index.0, expected);
             assert!(!source.contains('\t'));
@@ -503,6 +523,80 @@ mod tests {
         assert_eq!(source, "\t  code");
         frame(&ctx, &mut source, vec![key(Key::Y, Modifiers::COMMAND)], 0.3);
         assert_eq!(source, "\t    éあ\t   code");
+    }
+
+    fn frame_tabbed(ctx: &egui::Context, source: &mut String, events: Vec<Event>, time: f64, tab: usize) -> CCursorRange {
+        let mut cursor = None;
+        let mut frame_output = ctx.run_ui(
+            RawInput {
+                events,
+                time: Some(time),
+                ..Default::default()
+            },
+            |ui| {
+                let output = edit(ui, Id::unique("code"), source, tab, |ui, source| {
+                    egui::TextEdit::multiline(source).id(Id::unique("code")).code_editor().show(ui)
+                });
+                cursor = output.cursor_range;
+            },
+        );
+        frame_output.textures_delta.clear();
+        cursor.unwrap_or_default()
+    }
+
+    #[test]
+    fn stops_follow_the_tab_size_setting() {
+        // next stop from several columns, at sizes 2, 3, 4 and 8
+        for (tab, at, added) in [
+            (2, 0, 2),
+            (2, 1, 1),
+            (2, 5, 1),
+            (3, 0, 3),
+            (3, 4, 2),
+            (3, 6, 3),
+            (4, 6, 2),
+            (8, 0, 8),
+            (8, 7, 1),
+            (8, 9, 7),
+        ] {
+            assert_eq!(next_stop(at, tab), added, "tab {tab} column {at}");
+        }
+        // a literal tab counts by the same stops (the letters count too)
+        assert_eq!(column("\t\tcode", 3), 10);
+        assert_eq!(column(" \tx", 2), 3);
+        assert_eq!(column("\t", 8), 8);
+        // Enter after an opener adds one stop of the setting
+        assert_eq!(newline("  {", CharIndex(3), 2), "\n    ");
+        assert_eq!(newline("   {", CharIndex(4), 3), "\n      ");
+        assert_eq!(newline("\t{", CharIndex(2), 8), "\n\t        ");
+        assert_eq!(newline("  x", CharIndex(3), 2), "\n  ");
+    }
+
+    #[test]
+    fn tab_and_backspace_use_the_setting_in_the_editor() {
+        for (tab, expected) in [(2, "  code"), (3, "   code"), (8, "        code")] {
+            let ctx = egui::Context::default();
+            let mut source = "code".to_owned();
+            setup(&ctx, &mut source, 0, 0);
+            frame_tabbed(&ctx, &mut source, vec![key(Key::Tab, Modifiers::NONE)], 0.1, tab);
+            assert_eq!(source, expected, "tab {tab}");
+            // Backspace inside the leading spaces returns to the previous
+            // stop of the setting (column 0 here).
+            frame_tabbed(&ctx, &mut source, vec![key(Key::Backspace, Modifiers::NONE)], 0.2, tab);
+            assert_eq!(source, "code", "tab {tab}");
+        }
+        // backspace from column 5 at width 2 lands on the stop at 4, and a
+        // literal tab still deletes as one unit at any width
+        let ctx = egui::Context::default();
+        let mut source = "     code".to_owned();
+        setup(&ctx, &mut source, 5, 5);
+        frame_tabbed(&ctx, &mut source, vec![key(Key::Backspace, Modifiers::NONE)], 0.1, 2);
+        assert_eq!(source, "    code");
+        let ctx = egui::Context::default();
+        let mut source = "\tcode".to_owned();
+        setup(&ctx, &mut source, 1, 1);
+        frame_tabbed(&ctx, &mut source, vec![key(Key::Backspace, Modifiers::NONE)], 0.1, 8);
+        assert_eq!(source, "code");
     }
 
     #[test]

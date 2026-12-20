@@ -390,6 +390,125 @@ pub fn apply(ctx: &egui::Context, choice: &str) -> bool {
     system.is_some()
 }
 
+/// Face of the script editor's own family, and the choice last attempted.
+const EDITOR_FACE: &str = "aurora-editor-face";
+const EDITOR_ATTEMPT: &str = "aurora-editor-attempted";
+const EDITOR_OK: &str = "aurora-editor-ok";
+
+/// The script editor's family: its face first, the built-in monospace
+/// faces behind it for glyphs it lacks.
+pub fn editor_family() -> egui::FontFamily {
+    egui::FontFamily::Name("aurora-editor".into())
+}
+
+/// Well-known coding families the editor font picker offers, in order.
+const CODING_FAMILIES: &[&str] = &[
+    "JetBrains Mono",
+    "Fira Code",
+    "Cascadia Code",
+    "Cascadia Mono",
+    "Consolas",
+    "Source Code Pro",
+    "IBM Plex Mono",
+    "Hack",
+    "Roboto Mono",
+    "Ubuntu Mono",
+    "Inconsolata",
+    "Fira Mono",
+    "Victor Mono",
+    "Noto Sans Mono",
+    "Liberation Mono",
+    "DejaVu Sans Mono",
+    "Menlo",
+    "Monaco",
+    "SF Mono",
+    "Courier New",
+    "Lucida Console",
+];
+
+/// The scanned fonts whose family is a coding family, in the preference
+/// list's order, spelled as scanned.
+pub fn coding_fonts(scanned: &[SystemFont]) -> Vec<&SystemFont> {
+    CODING_FAMILIES
+        .iter()
+        .filter_map(|want| scanned.iter().find(|font| font.name.eq_ignore_ascii_case(want)))
+        .collect()
+}
+
+/// Whether `family` is the editor family currently installed.
+fn editor_installed(ctx: &egui::Context, family: &str) -> bool {
+    if family.is_empty() {
+        return false;
+    }
+    let attempted: Option<String> = ctx.data(|data| data.get_temp(egui::Id::unique(EDITOR_ATTEMPT)));
+    let ok: bool = ctx.data(|data| data.get_temp(egui::Id::unique(EDITOR_OK))).unwrap_or(false);
+    attempted.as_deref() == Some(family)
+        && ok
+        && ctx.fonts(|fonts| {
+            fonts
+                .definitions()
+                .families
+                .get(&editor_family())
+                .is_some_and(|faces| faces.first().is_some_and(|face| face == EDITOR_FACE))
+        })
+}
+
+/// The editor's font at `size` (clamped to 8–32): the chosen family when
+/// it is installed, else the built-in monospace.
+pub fn editor_font(ctx: &egui::Context, family: &str, size: f32) -> egui::FontId {
+    let size = size.clamp(8.0, 32.0);
+    if editor_installed(ctx, family) {
+        egui::FontId::new(size, editor_family())
+    } else {
+        egui::FontId::monospace(size)
+    }
+}
+
+/// Register `family` as the editor family, loading its scanned file once
+/// per choice. A family the scan has not reached yet is retried next
+/// call; a missing or unreadable file falls back to the built-in silently.
+pub fn install_editor(ctx: &egui::Context, family: &str) {
+    if family.is_empty() || editor_installed(ctx, family) {
+        return;
+    }
+    let attempted: Option<String> = ctx.data(|data| data.get_temp(egui::Id::unique(EDITOR_ATTEMPT)));
+    let ok: bool = ctx.data(|data| data.get_temp(egui::Id::unique(EDITOR_OK))).unwrap_or(false);
+    if attempted.as_deref() == Some(family) && !ok {
+        return;
+    }
+    let Some(scanned) = system_fonts_ready() else { return };
+    let path = scanned
+        .iter()
+        .find(|font| font.name.eq_ignore_ascii_case(family))
+        .map(|font| font.path.clone());
+    let mut installed = false;
+    if let Some(path) = path
+        && let Ok(bytes) = std::fs::read(&path)
+    {
+        let scale = scale(ctx);
+        ctx.set_fonts({
+            let mut definitions = ctx.fonts(|fonts| fonts.definitions().clone());
+            let mut face = egui::FontData::from_owned(bytes);
+            face.tweak.scale *= scale;
+            definitions.font_data.insert(EDITOR_FACE.into(), Arc::new(face));
+            let mut faces = vec![EDITOR_FACE.to_owned()];
+            if let Some(mono) = definitions.families.get(&egui::FontFamily::Monospace) {
+                faces.extend(mono.iter().filter(|name| *name != EDITOR_FACE).cloned());
+            }
+            definitions.families.insert(editor_family(), faces);
+            definitions
+        });
+        installed = true;
+    }
+    ctx.data_mut(|data| {
+        data.insert_temp(egui::Id::unique(EDITOR_ATTEMPT), family.to_owned());
+        data.insert_temp(egui::Id::unique(EDITOR_OK), installed);
+    });
+    if installed {
+        ctx.request_repaint();
+    }
+}
+
 const DEFINITIONS_ID: &str = "aurora-font-definitions";
 const SEMIBOLD_ID: &str = "aurora-font-has-semibold";
 const SCALE_ID: &str = "aurora-font-scale";
@@ -795,6 +914,40 @@ fn embedded_has(c: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coding_font_picker_keeps_scanned_spelling_in_preference_order() {
+        let scanned = [
+            SystemFont {
+                name: "consolas".into(),
+                path: PathBuf::from("c.ttf"),
+            },
+            SystemFont {
+                name: "Comic Sans MS".into(),
+                path: PathBuf::from("x.ttf"),
+            },
+            SystemFont {
+                name: "FIRA CODE".into(),
+                path: PathBuf::from("f.ttf"),
+            },
+            SystemFont {
+                name: "Hack".into(),
+                path: PathBuf::from("h.ttf"),
+            },
+        ];
+        let offered: Vec<&str> = coding_fonts(&scanned).iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(offered, ["FIRA CODE", "consolas", "Hack"]);
+        assert!(coding_fonts(&[]).is_empty());
+    }
+
+    #[test]
+    fn editor_font_falls_back_to_the_built_in_monospace() {
+        let ctx = egui::Context::default();
+        // no family chosen, an unknown one, and a size outside 8-32
+        assert_eq!(editor_font(&ctx, "", 13.0), egui::FontId::monospace(13.0));
+        assert_eq!(editor_font(&ctx, "No Such Family", 99.0), egui::FontId::monospace(32.0));
+        assert_eq!(editor_font(&ctx, "No Such Family", 1.0), egui::FontId::monospace(8.0));
+    }
 
     #[cfg(unix)]
     #[test]
