@@ -481,8 +481,8 @@ pub(super) struct Snapshots {
     /// it was said in: they go once no photo file dialog is open any more,
     /// each only where its window still says it (`clear_refusal`,
     /// `clear_note`), so that a result or an error said since stays. The
-    /// viewfinder's lines are not kept: they go on their own after their
-    /// time.
+    /// viewfinder's line is held as long (`photo_refusals_hold`): its own
+    /// time is too short to read behind the dialog that came to the front.
     /// The last of each: true for "the tables chosen are still being
     /// read" (`photo-lut-importing`), which stays until the reading ends,
     /// where a dialog's refusal goes as soon as no dialog is open.
@@ -2106,10 +2106,9 @@ impl App {
     /// closes, or with `reading`, until the LUT import's tables are read
     /// (`photo_refusals_end`).
     fn photo_refuse(&mut self, asker: Asker, text: String, reading: bool) {
-        // (the viewfinder's line goes on its own after its time)
         // (each kept once, however often the click is repeated)
         let refusal = (asker, text.clone(), reading);
-        if (asker != Asker::Photo || !self.viewfinder_on()) && !self.snapshots.refusals.contains(&refusal) {
+        if !self.snapshots.refusals.contains(&refusal) {
             self.snapshots.refusals.push(refusal);
         }
         self.photo_say_to(asker, text, false);
@@ -2124,9 +2123,28 @@ impl App {
         self.snapshots.refusals = kept;
         for (asker, text, _) in ended {
             match asker {
-                Asker::Photo => clear_refusal(&mut self.snapshots.message, Some(text)),
+                Asker::Photo => {
+                    let now = self.egui_ctx.input(|i| i.time);
+                    self.snapshots.vf.unsay(&text, now);
+                    clear_refusal(&mut self.snapshots.message, Some(text));
+                }
                 Asker::Director => clear_note(&mut self.director.looks.note, &text),
                 Asker::World => clear_note(&mut self.snapshots.world_ui.looks.note, &text),
+            }
+        }
+    }
+
+    /// The Photo window's refusals still said stay on the viewfinder's line
+    /// while their dialog is open (or the tables are read): its lines go
+    /// after 2.6 s, and the dialog brought to the front hides that moment.
+    fn photo_refusals_hold(&mut self) {
+        if !self.viewfinder_on() {
+            return;
+        }
+        let now = self.egui_ctx.input(|i| i.time);
+        for (asker, text, _) in &self.snapshots.refusals {
+            if *asker == Asker::Photo {
+                self.snapshots.vf.hold(text, now);
             }
         }
     }
@@ -2894,6 +2912,7 @@ impl App {
             let read = self.snapshots.lut_import.is_none();
             self.photo_refusals_end(read);
         }
+        self.photo_refusals_hold();
         let Some(rx) = &self.snapshots.lut_import else { return };
         let result = match rx.try_recv() {
             Ok(result) => result,

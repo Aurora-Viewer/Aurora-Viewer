@@ -551,6 +551,26 @@ impl Viewfinder {
         }
     }
 
+    /// The line `text` stays while what it tells of lasts (a file dialog
+    /// still open), called each frame: only while the line still says it,
+    /// a line said since is not replaced.
+    pub fn hold(&mut self, text: &str, now: f64) {
+        if let Some((said, _, until)) = &mut self.message
+            && said == text
+        {
+            *until = until.max(now + 0.3);
+            self.said_until = self.said_until.max(*until);
+        }
+    }
+
+    /// The line `text` goes now, if the line still says it (`hold` ended).
+    pub fn unsay(&mut self, text: &str, now: f64) {
+        if self.message.as_ref().is_some_and(|(said, _, _)| said == text) {
+            self.message = None;
+            self.said_until = now;
+        }
+    }
+
     /// The whole viewfinder for this frame; `fov` is the camera's vertical
     /// field of view (the focal length), `panel` the photo panel's state
     /// (its destination, light, free camera, freeze), `view` what its
