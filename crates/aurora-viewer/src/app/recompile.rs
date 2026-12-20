@@ -565,13 +565,13 @@ impl App {
     }
 
     fn recompile_open_now(&mut self, slot: usize, row: u64, target: ScriptTarget) {
-        let errors = match self.recompile_ref(slot).and_then(|r| r.row(row)).and_then(|r| r.outcome.as_ref()) {
-            Some(Outcome::Failed { errors, .. }) => Some(errors.clone()),
+        let report = self.recompile_ref(slot).and_then(|r| r.row(row)).and_then(|r| match &r.outcome {
+            Some(Outcome::Failed { errors, .. }) => Some((errors.clone(), r.processed.clone())),
             _ => None,
-        };
+        });
         self.open_script(target);
-        if let Some(errors) = errors {
-            self.script_editors.report_errors(target, errors);
+        if let Some((errors, processed)) = report {
+            self.script_editors.report_errors(target, errors, processed);
         }
     }
 }

@@ -135,6 +135,9 @@ pub struct Row {
     /// Its text went through the preprocessor: compile errors count the
     /// lines of the uploaded (processed) text.
     pub preprocessed: bool,
+    /// That uploaded text, kept while the row's result stands: its errors
+    /// are read in it when the script is opened from the row.
+    pub processed: Option<String>,
     pub outcome: Option<Outcome>,
     flags: u32,
     can_edit: bool,
@@ -352,6 +355,7 @@ impl Recompile {
                 object: c.object,
                 script: c.name,
                 preprocessed: false,
+                processed: None,
                 outcome: None,
                 flags: c.flags,
                 can_edit: c.can_edit,
@@ -574,6 +578,7 @@ impl Recompile {
                     row.experiences = c.experiences;
                     row.compile = compile;
                     row.preprocessed = false;
+                    row.processed = None;
                     row.outcome = None;
                 }
             }
@@ -706,6 +711,9 @@ impl Recompile {
                             };
                             current.stage = Stage::Saving(request);
                             current.since = now;
+                            if self.rows[current.row].preprocessed {
+                                self.rows[current.row].processed = Some(output.uploaded.clone());
+                            }
                             self.includes.clear();
                             self.out.push(Need::Save {
                                 request,
@@ -885,9 +893,12 @@ impl Recompile {
         };
         let object = self.rows[current.row].target.object;
         self.finish(outcome);
-        // the save's answer lists the object when it is its last script;
-        // otherwise the poll does, once the last one has its result
-        if !self.object_finished(object) && !self.saved_unlisted.contains(&object) {
+        // the save's answer lists the object when it is its last script
+        // (and no other listing waits for the poll); otherwise the poll
+        // does, once the last one has its result
+        if self.object_finished(object) {
+            self.saved_unlisted.retain(|&o| o != object);
+        } else if !self.saved_unlisted.contains(&object) {
             self.saved_unlisted.push(object);
         }
         true
@@ -1057,6 +1068,29 @@ mod tests {
         assert!(!q.object_finished(door), "its other script is still to come");
         assert_eq!(q.poll(now, |_| Some(false)), vec![Need::ListSaved(door)]);
         assert_eq!(q.rows[1].outcome, Some(Outcome::Skipped(Skip::Language)));
+        assert!(q.poll(now, |_| Some(false)).is_empty());
+    }
+
+    /// An object whose last script ends with a save is listed by that
+    /// save's answer only: the poll does not list it a second time, even
+    /// when an earlier save of it had left it waiting.
+    #[test]
+    fn an_object_ended_by_a_save_is_not_listed_again_by_the_poll() {
+        let now = Instant::now();
+        let mut q = queue(CompileTarget::Mono, false);
+        q.add(q.target, [script(1, 0, true, false), script(2, 0, true, false)]);
+        for row in 0..2 {
+            assert_eq!(next(&mut q, now), vec![Need::AskRunning(q.rows[row].target)]);
+            let [Need::Load { request, .. }] = next(&mut q, now)[..] else {
+                panic!()
+            };
+            assert!(q.loaded(request, Ok("default {}".into()), now));
+            let [Need::Save { request, .. }] = next(&mut q, now)[..] else {
+                panic!()
+            };
+            assert!(q.saved(request, &saved(true, &[])));
+        }
+        assert!(q.finished());
         assert!(q.poll(now, |_| Some(false)).is_empty());
     }
 

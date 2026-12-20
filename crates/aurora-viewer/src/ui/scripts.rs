@@ -117,7 +117,7 @@ pub struct Editor {
     recompile_allowed: bool,
     /// Compile errors of a recompile (`build::recompile`) to show once the
     /// source is there, so that a click on one goes to its line.
-    reported: Option<Vec<String>>,
+    reported: Option<(Vec<String>, Option<String>)>,
     processor_settings: settings::ScriptSettings,
     processor_environment: preprocessor::Environment,
     processing: Option<preprocessor::Job>,
@@ -260,16 +260,22 @@ struct PendingInclude {
 }
 
 /// A recompile's errors in the editor: the status and list of a failed
-/// save, counted in the processed text when the source has one (the
-/// recompile uploaded it).
-fn show_reported(e: &mut Editor, errors: Vec<String>) {
+/// save, counted in the text that recompile uploaded: its own processed
+/// text when it preprocessed the script (an include may have changed since
+/// the editor's last save), else the source.
+fn show_reported(e: &mut Editor, (errors, processed): (Vec<String>, Option<String>)) {
     e.errors = errors;
     // the compiler's own lines: none was mapped to the source by an
     // earlier save
     e.tools.error_in_source.clear();
     e.compile_failed = true;
     e.status = aurora_i18n::tr!("script-compile-failed").into();
-    e.tools.diagnostics_processed = e.tools.has_processed;
+    e.tools.diagnostics_processed = processed.is_some();
+    // as a preprocessed save leaves it: the processed text can be shown
+    if let Some(text) = processed {
+        e.tools.has_processed = true;
+        e.tools.processed_source = text;
+    }
 }
 
 impl Editors {
@@ -690,7 +696,7 @@ impl Editors {
     /// save's are (now, or once its source has loaded). Not while the
     /// editor saves: its own answer is newer, and the save keeps the way
     /// its errors are read (processed text or source) until it comes.
-    pub fn report_errors(&mut self, target: ScriptTarget, errors: Vec<String>) {
+    pub fn report_errors(&mut self, target: ScriptTarget, errors: Vec<String>, processed: Option<String>) {
         let Some(e) = self.documents.iter_mut().find(|e| e.target == target) else {
             return;
         };
@@ -698,9 +704,9 @@ impl Editors {
             return;
         }
         if e.loaded && e.loading.is_none() {
-            show_reported(e, errors);
+            show_reported(e, (errors, processed));
         } else {
-            e.reported = Some(errors);
+            e.reported = Some((errors, processed));
         }
     }
 
@@ -2097,17 +2103,25 @@ print(\"bye\")"
         let load = editors.open(target, "Main".into(), true, true, 0).unwrap();
         editors.loaded(load, target, Ok("default {}".into()));
         editors.documents[0].tools.error_in_source = vec![true];
-        editors.report_errors(target, vec!["(1, 1) : ERROR : Syntax error".into()]);
+        // the recompile preprocessed it: its errors count in its own text,
+        // not in what the editor's last save processed
+        editors.documents[0].tools.processed_source = "older upload".into();
+        editors.report_errors(target, vec!["(1, 1) : ERROR : Syntax error".into()], Some("new upload".into()));
         let e = &editors.documents[0];
         assert!(e.compile_failed);
         assert!(e.tools.error_in_source.is_empty(), "the compiler's own lines");
+        assert!(e.tools.diagnostics_processed);
+        assert_eq!(e.tools.processed_source, "new upload");
+        // not preprocessed: they count in the source
+        editors.report_errors(target, vec!["(1, 1) : ERROR : Syntax error".into()], None);
+        assert!(!editors.documents[0].tools.diagnostics_processed);
         editors.documents[0].source = "default { state_entry() {} }".into();
         assert!(editors.documents[0].save().is_some());
         let (status, processed) = {
             let e = &editors.documents[0];
             (e.status.clone(), e.tools.diagnostics_processed)
         };
-        editors.report_errors(target, vec!["(2, 2) : ERROR : Other".into()]);
+        editors.report_errors(target, vec!["(2, 2) : ERROR : Other".into()], Some("other".into()));
         let e = &editors.documents[0];
         assert!(e.saving.is_some());
         assert_eq!(e.status, status);
