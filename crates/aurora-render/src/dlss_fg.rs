@@ -1331,10 +1331,30 @@ impl Backlog {
 #[cfg(test)]
 mod tests {
     use super::{
-        BEHIND_WAIT, Backlog, FAILURES_LOGGED_EVERY, Failures, GIVE_UP_AFTER, GIVE_UP_OK_RUN, GIVE_UP_RETRY, GaveUp, KEEPS_UP, RING,
+        BEHIND_WAIT, Backlog, FAILURES_LOGGED_EVERY, Failures, GIVE_UP_AFTER, GIVE_UP_OK_RUN, GIVE_UP_RETRY, GaveUp, KEEPS_UP, Meter, RING,
         STALLED_AFTER, Turn, WARY_WAIT, next_slot, runs_on_frame,
     };
     use std::time::{Duration, Instant};
+
+    /// The Meter's `per_drawn` is the ratio of the shown and real
+    /// totals over its second: 120 shown for 60 real is 2, the value
+    /// `publish_fg_status` publishes and `fg_shown_per_drawn` reads
+    /// back for the frame cap. Without totals it stays unknown.
+    #[test]
+    fn the_meter_counts_frames_shown_per_frame_drawn() {
+        let start = Instant::now();
+        let mut meter = Meter::new(start, Some((0, 0)));
+        assert!(meter.frame(start + Duration::from_secs(1)));
+        let measured = meter.take(start + Duration::from_secs(1), Some((120, 60)));
+        assert_eq!(measured.per_drawn, 2.0);
+        assert_eq!(measured.shown_fps, 120.0);
+
+        let mut meter = Meter::new(start, None);
+        assert!(meter.frame(start + Duration::from_secs(1)));
+        let measured = meter.take(start + Duration::from_secs(1), None);
+        assert_eq!(measured.per_drawn, 0.0);
+        assert_eq!(measured.shown_fps, 0.0);
+    }
 
     /// A frame the presenter did not take is drawn again in its slot; one
     /// it took leaves it for the next.
