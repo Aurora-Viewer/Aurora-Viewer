@@ -766,7 +766,10 @@ impl Scene {
     /// transparent): a texture that will never load must not hold a batch
     /// until its limit. A pending PBR material also waits: its default base
     /// texture is nil and would otherwise look settled. HUDs are not in the
-    /// portrait, as in `avatar_walk`.
+    /// portrait, as in `avatar_walk`. Faces that are never drawn (`Hidden`,
+    /// as in `avatar_walk`'s strict walk) are not waited for either: nothing
+    /// requests their texture once the avatar has shown, so waiting on one
+    /// would hold the batch until its limit.
     fn worn_textures_loaded(&self, world: &World, idx: usize) -> bool {
         let Some(av) = world.objects.get(idx) else {
             return false;
@@ -783,7 +786,10 @@ impl Scene {
                 let Some(g) = self.gpu.get(p) else {
                     continue;
                 };
-                if g.faces.iter().any(|f| f.waiting_pbr || !self.textures.is_settled(&f.tex_id)) {
+                if g.faces
+                    .iter()
+                    .any(|f| drawn_face(f) && (f.waiting_pbr || !self.textures.is_settled(&f.tex_id)))
+                {
                     return false;
                 }
             }
@@ -1951,6 +1957,18 @@ mod tests {
         assert!(!scene.own_look_complete(&world), "the material is still pending");
         scene.gpu[mesh].faces[last].waiting_pbr = false;
         assert!(scene.own_look_complete(&world), "the material is there");
+        // a face that is never drawn (Hidden) is not waited for: its texture
+        // is never requested once the avatar has shown, and a pending PBR
+        // material on it must not hold the batch either
+        let hidden_tex = Uuid::from_u128(0x6506);
+        scene.textures.test_used(hidden_tex, 1, None);
+        let hidden = crate::scene::FaceDraw {
+            tex_id: hidden_tex,
+            waiting_pbr: true,
+            ..crate::scene::tests::test_face(crate::scene::Pass::Hidden, false)
+        };
+        scene.gpu[mesh].faces.push(hidden);
+        assert!(scene.own_look_complete(&world), "a Hidden face holds nothing");
     }
 
     #[test]
