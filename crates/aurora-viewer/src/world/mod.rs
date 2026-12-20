@@ -3037,6 +3037,7 @@ impl World {
 
     /// Profiles to request now.
     pub fn take_profile_requests(&mut self) -> Vec<Uuid> {
+        self.profiles.retry_unanswered(Instant::now());
         self.profiles.take_requests()
     }
 
@@ -3964,10 +3965,11 @@ impl World {
                     self.inventory.retry_failed();
                     self.inventory_background.resume(&self.inventory);
                     // our own profile names our partner (`is_partner`): the
-                    // friend's heart is red for them. Asked once. Firestorm
-                    // asks its own profile at login too
+                    // friend's heart is red for them. Asked again when the
+                    // reply is overdue (`Profiles::retry_unanswered`).
+                    // Firestorm asks its own profile at login too
                     // (LLAgentPicksInfo::requestNumberOfPicks).
-                    self.profiles.want(self.agent_id);
+                    self.profiles.want_watched(self.agent_id, Instant::now());
                 }
                 None
             }
