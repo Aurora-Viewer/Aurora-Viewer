@@ -727,6 +727,11 @@ impl App {
             // rightly leaves it to finish).
             self.on_input(Input::key(KeyCode::Escape), true);
             self.on_input(Input::key(KeyCode::Escape), false);
+            log::info!(
+                "demo avatar travel: mode=escape, frame={frame}, second Escape pressed settled, active={}, following={}",
+                self.autopilot.is_some(),
+                self.world.following_avatar.is_some()
+            );
         }
         if matches!(
             frame,

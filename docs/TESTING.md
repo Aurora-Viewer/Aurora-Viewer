@@ -1391,7 +1391,8 @@ when unfocused") is ignored during a screenshot.
   avatar and the follow stays active (the milestone logs still show
   `following=true` at 2000); Escape again once the camera is settled
   (pressed from 2650 when `on_avatar`, since the glide runs on elapsed
-  time) cancels the follow (`following=false` at 3200). `escape-sit`
+  time; the press itself logs `following=false`) cancels the follow.
+  `escape-sit`
   starts a ground-sit walk at 700, cams round at 720 and presses Escape at
   740 (the 14 m walk is still running at any frame rate): the walk is
   cancelled with its sit suppressed (`active=false` at
