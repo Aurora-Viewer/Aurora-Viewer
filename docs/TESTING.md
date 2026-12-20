@@ -6891,9 +6891,9 @@ both open states and the selection count. Capture at frame 620.
   written there in the background: a rigged mesh the viewer makes up, for
   `AURORA_DEMO_WEAR`. A file already there is replaced once the new one is
   complete, and stays if it cannot be written.
-- **`AURORA_DEMO_WEAR=<folder>`**: every rigged mesh asset (`.mesh`) of the
-  folder, 16 at most and in name order, worn by our avatar as a mesh body
-  is: the system body's upper and lower parts and its long skirt are
+- **`AURORA_DEMO_WEAR=<folder>`**: the rigged mesh assets among the first 16
+  `.mesh` files of the folder, in name order, worn by our avatar as a mesh
+  body is: the system body's upper and lower parts and its long skirt are
   hidden, its head stays, also after the wearable editor was opened and
   closed (`demo_wear.rs`). The files are read and decoded in the
   background from frame 120, and all are worn at once when the last is
