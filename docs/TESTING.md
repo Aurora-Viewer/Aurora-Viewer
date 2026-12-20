@@ -16128,7 +16128,8 @@ What the inventory must show with these scenarios:
   objects. Move the camera away or turn it: the chime stays centered at the
   same volume. Effects volume and mute still control it; hiding the HUDs
   does not stop their sounds.
-  With `wolf`, the chime loops on the hat Violet Wolf wears, sent by an
+  With `wolf`, the chime loops on the violet hat of Violet Wolf (the grey
+  avatar a few metres ahead, tagged "Orion Example"), sent by an
   AttachedSound packet alone (its owner only in the packet, like a worn
   music player): right-click the wolf, **Block worn sounds**, and the chime
   stops and stays silent; untick it and the chime comes back (issue #6689).
