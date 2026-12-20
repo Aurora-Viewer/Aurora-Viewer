@@ -3,7 +3,11 @@ name: Media plugins
 # Builds the packs of media plugins used by the viewer, one per system, from
 # a pinned commit of the Legacy Viewer sources (the Linden Lab binaries, LGPL
 # 2.1) and the prebuilt packages that commit names in its autobuild.xml, the
-# ones the Legacy Viewer ships:
+# ones the Legacy Viewer ships. Aurora's patch
+# packaging/media-plugins/cef-transparent-background.patch is applied to the
+# CEF plugin before building (a transparent canvas, so a page that paints
+# no background stays transparent) and committed in the copy, so the
+# attached source archive carries it:
 # - Windows: SLPlugin.exe, media_plugin_cef.dll (web through CEF / Dullahan),
 #   media_plugin_libvlc.dll (video and audio through LibVLC);
 # - Linux: SLPlugin, libmedia_plugin_cef.so, libmedia_plugin_gstreamer.so.
@@ -33,7 +37,7 @@ permissions:
   contents: write
 
 env:
-  PACK_VERSION: '3'
+  PACK_VERSION: '4'
   FIRESTORM_SHA: c33bfee253160cceefdb7c98d864fbb736e8ed9a
   BUILD_VARIABLES_SHA: c17312d38377c003977cf5b6dcc83c6042eba194
   AUTOBUILD_VSVER: '170'
@@ -73,6 +77,14 @@ jobs:
           python-version: '3.11'
       - name: Autobuild
         run: python -m pip install -r fs/requirements.txt
+      - name: Aurora patch (transparent CEF background)
+        shell: pwsh
+        working-directory: fs
+        run: |
+          git apply --ignore-space-change ../packaging/media-plugins/cef-transparent-background.patch
+          if ($LASTEXITCODE -ne 0) { throw 'Aurora patch failed to apply' }
+          git add -A
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "Aurora: transparent CEF background"
       # the open-source configuration: no KDU, FMOD nor Havok
       - name: Configure
         shell: bash
@@ -153,6 +165,12 @@ jobs:
       - name: Configure
         working-directory: fs
         run: autobuild configure -c ReleaseFS_open -A 64
+      - name: Aurora patch (transparent CEF background)
+        working-directory: fs
+        run: |
+          git apply --ignore-space-change ../packaging/media-plugins/cef-transparent-background.patch
+          git add -A
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "Aurora: transparent CEF background"
       - name: Build the launcher and the two plugins
         working-directory: fs
         run: cmake --build build-linux-x86_64 --parallel "$(nproc)" --target SLPlugin media_plugin_cef media_plugin_gstreamer10
@@ -218,6 +236,12 @@ jobs:
       - name: Configure
         working-directory: fs
         run: autobuild configure -c ReleaseFS_open -A 64
+      - name: Aurora patch (transparent CEF background)
+        working-directory: fs
+        run: |
+          git apply --ignore-space-change ../packaging/media-plugins/cef-transparent-background.patch
+          git add -A
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "Aurora: transparent CEF background"
       - name: Build the launcher and the two plugins
         working-directory: fs
         run: cmake --build build-darwin-universal --config Release --parallel "$(sysctl -n hw.ncpu)" --target SLPlugin media_plugin_cef media_plugin_libvlc
@@ -264,7 +288,7 @@ jobs:
           $notes = @(
               "Media plugins of Aurora Viewer, pack $env:PACK_VERSION (Windows x64, Linux x64 and macOS universal). The viewer downloads the archive of its system by itself when media need it; it checks its size and SHA-256 and installs it in the user's data folder."
               ''
-              "- Windows: SLPlugin.exe, media_plugin_cef.dll and media_plugin_libvlc.dll; Linux: SLPlugin, libmedia_plugin_cef.so and libmedia_plugin_gstreamer.so; macOS: SLPlugin.app with media_plugin_cef.dylib and media_plugin_libvlc.dylib, signed ad hoc. Built from FirestormViewer/phoenix-firestorm@$env:FIRESTORM_SHA (LGPL 2.1); that source is attached ($source)."
+              "- Windows: SLPlugin.exe, media_plugin_cef.dll and media_plugin_libvlc.dll; Linux: SLPlugin, libmedia_plugin_cef.so and libmedia_plugin_gstreamer.so; macOS: SLPlugin.app with media_plugin_cef.dylib and media_plugin_libvlc.dylib, signed ad hoc. Built from FirestormViewer/phoenix-firestorm@$env:FIRESTORM_SHA (LGPL 2.1), with Aurora's transparent-background patch to media_plugin_cef.cpp applied (packaging/media-plugins/cef-transparent-background.patch in the Aurora Viewer repository); that source is attached ($source)."
               "- CEF / Dullahan $($manifest.packages.dullahan): Linden Lab's prebuilt packages (BSD-3-Clause for CEF, see LICENSES in the archives)."
               "- VLC $($manifest.packages.'vlc-bin') (Windows and macOS): Linden Lab's prebuilt package (LGPL 2.1+ for libvlc, see LICENSES/vlc.txt); source at https://download.videolan.org/pub/videolan/vlc/"
               '- Video on Linux plays through the GStreamer 1.0 of the system (gst-plugins-base, -good, -bad, -ugly and gst-libav for the usual codecs), as in the Legacy Viewer.'
