@@ -11,15 +11,19 @@ use storage::{List, Outcome, Revision};
 
 use super::{Editor, editing, settings::MAX_HISTORY_REVISIONS};
 use crate::theme::Palette;
+use crate::ui::scroll_area::ScrollArea;
 use crate::ui::widgets::{self, Floater, Modal};
+use crate::ui::{fonts, menu};
 use aurora_i18n::tr;
 use aurora_net::scripts::{CompileTarget, ScriptSaved, ScriptTarget};
+use chrono::Datelike;
 use crossbeam_channel::{Receiver, TryRecvError};
-use egui::{Context, Id, RichText, Ui, Vec2};
+use egui::{Align, Context, FontId, Id, Layout, Rect, RichText, Sense, Ui, Vec2};
 use std::io;
 use uuid::Uuid;
 
 const WINDOW: &str = "script_local_history";
+const WINDOW_SIZE: Vec2 = Vec2::new(750.0, 500.0);
 
 pub(super) struct Capture<'a> {
     pub ctx: &'a Context,
@@ -187,14 +191,14 @@ impl History {
 
     fn window(&mut self, ctx: &Context, p: &Palette, e: &mut Editor, capture_enabled: bool) {
         let mut open = self.open;
-        let command = Floater::new(
+        let mut floater = Floater::new(
             WINDOW,
             tr!("script-history-title"),
-            ctx.content_rect().center() - Vec2::new(310.0, 205.0),
-            Vec2::new(620.0, 410.0),
-        )
-        .show(ctx, p, &mut open, |ui| self.body(ui, p, e, capture_enabled))
-        .flatten();
+            ctx.content_rect().center() - WINDOW_SIZE / 2.0,
+            WINDOW_SIZE,
+        );
+        floater.min_size = Vec2::new(510.0, 320.0);
+        let command = floater.show(ctx, p, &mut open, |ui| self.body(ui, p, e, capture_enabled)).flatten();
         if !open {
             self.close();
             return;
@@ -213,11 +217,16 @@ impl History {
             let dialog = Modal::new(Id::unique("script_history_restore")).show(ctx, |ui| {
                 ui.label(tr!("script-history-replace-confirm"));
                 ui.horizontal(|ui| {
-                    let accept = ui
-                        .add_enabled_ui(self.can_restore(e), |ui| {
-                            widgets::flat_button(ui, p, tr!("script-history-use")).clicked()
-                        })
-                        .inner;
+                    let accept = widgets::action_button_if(
+                        ui,
+                        p,
+                        "restore",
+                        tr!("script-history-use"),
+                        widgets::ActionKind::Primary,
+                        Vec2::new(0.0, 28.0),
+                        self.can_restore(e),
+                    )
+                    .clicked();
                     let cancel = widgets::flat_button(ui, p, tr!("common-cancel")).clicked();
                     (accept, cancel)
                 })
@@ -293,36 +302,54 @@ impl History {
     }
 
     fn body(&mut self, ui: &mut Ui, p: &Palette, e: &Editor, enabled: bool) -> Option<Confirmation> {
-        ui.strong(&e.name);
+        let busy = self
+            .writes
+            .iter()
+            .any(|(scope, target, _)| Some(scope) == self.scope.as_ref() && target.is_none());
+        let mut command = self.toolbar(ui, p, &e.name, busy);
         if !enabled {
             ui.label(RichText::new(tr!("script-history-disabled")).color(p.muted));
         }
-        if self.failed || self.list.as_ref().is_some_and(|list| list.unreadable) {
+        let has_revisions = self.list.as_ref().is_some_and(|list| !list.revisions.is_empty());
+        if has_revisions && self.list.as_ref().is_some_and(|list| list.unreadable) {
             ui.label(RichText::new(tr!("script-history-unreadable")).color(p.warn));
-        } else if self.pending.is_some() && self.list.is_none() {
-            ui.label(tr!("common-loading-2"));
         }
-        let mut command = None;
-        ui.horizontal_wrapped(|ui| {
-            let busy = self
-                .writes
-                .iter()
-                .any(|(scope, target, _)| Some(scope) == self.scope.as_ref() && target.is_none());
-            ui.add_enabled_ui(!busy, |ui| {
-                if widgets::flat_button(ui, p, tr!("build-ui-contents-refresh")).clicked() {
-                    self.refresh(ui.ctx());
-                }
-                if widgets::flat_button(ui, p, tr!("script-history-clear")).clicked() {
-                    command = Some(Confirmation::Clear);
-                }
+        ui.add_space(6.0);
+
+        let area = ui.available_rect_before_wrap();
+        if !has_revisions {
+            let (label, color) = if self.failed || self.list.as_ref().is_some_and(|list| list.unreadable) {
+                (tr!("script-history-unreadable"), p.warn)
+            } else if self.pending.is_some() || busy {
+                (tr!("common-loading-2"), p.muted)
+            } else {
+                (tr!("script-history-empty"), p.muted)
+            };
+            let mut empty = pane(ui, p, "history_empty", area, p.bar);
+            empty.with_layout(Layout::centered_and_justified(egui::Direction::TopDown), |ui| {
+                ui.label(RichText::new(label).color(color));
             });
+            ui.advance_cursor_after_rect(area);
+            return command;
+        }
+
+        // Keep the action outside both scrolling panes.
+        let panes = area.with_max_y(area.bottom() - 40.0);
+        let sidebar_width = (panes.width() * 0.30).clamp(145.0, 216.0);
+        let sidebar = panes.with_max_x(panes.left() + sidebar_width);
+        let detail = panes.with_min_x(sidebar.right() + 8.0);
+        self.revision_list(&mut pane(ui, p, "history_list", sidebar, p.bar), p);
+        self.revision_preview(&mut pane(ui, p, "history_preview", detail, p.bar), p, &e.source);
+        ui.advance_cursor_after_rect(panes);
+        ui.add_space(6.0);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if widgets::action_button_if(
                 ui,
                 p,
-                "",
+                "restore",
                 tr!("script-history-use"),
                 widgets::ActionKind::Primary,
-                Vec2::new(0.0, 24.0),
+                Vec2::new(0.0, 30.0),
                 !busy && self.can_restore(e),
             )
             .clicked()
@@ -330,47 +357,144 @@ impl History {
                 command = Some(Confirmation::Restore);
             }
         });
-        let Some(list) = self.list.as_ref() else { return command };
-        if list.revisions.is_empty() {
-            if !self.failed {
-                ui.label(tr!("script-history-empty"));
-            }
-            return command;
-        }
-        let height = ui.available_height().max(110.0);
-        let left = 168.0_f32.min(ui.available_width() * 0.42);
-        ui.horizontal_top(|ui| {
-            ui.allocate_ui_with_layout(Vec2::new(left, height), egui::Layout::top_down(egui::Align::Min), |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("revision_list")
-                    .max_height(height)
-                    .show(ui, |ui| {
-                        for (index, revision) in list.revisions.iter().enumerate() {
-                            let date = chrono::DateTime::from_timestamp_millis(revision.time)
-                                .map(|utc| utc.with_timezone(&chrono::Local).format("%x %H:%M:%S").to_string())
-                                .unwrap_or_default();
-                            let label = match revision.outcome {
-                                Outcome::Opened => tr!("script-history-opened"),
-                                Outcome::Compiled => tr!("script-history-compiled"),
-                                Outcome::CompileFailed => tr!("script-history-compile-failed"),
-                                Outcome::Saved => tr!("script-history-not-compiled"),
-                            };
-                            ui.selectable_value(&mut self.selected, index, format!("{date}\n{label}"));
-                        }
-                    });
-            });
-            ui.vertical(|ui| {
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.source_view, false, tr!("script-history-changes"));
-                    ui.selectable_value(&mut self.source_view, true, tr!("script-tab-source"));
-                });
-                if let Some(revision) = list.revisions.get(self.selected) {
-                    self.preview.show(ui, p, revision, &e.source, self.source_view);
+        command
+    }
+
+    fn toolbar(&mut self, ui: &mut Ui, p: &Palette, name: &str, busy: bool) -> Option<Confirmation> {
+        let size = Vec2::new(ui.available_width(), 32.0);
+        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+        let mut tools = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("history_tools")
+                .max_rect(rect)
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        let mut command = None;
+        tools.add_enabled_ui(!busy, |ui| {
+            widgets::icon_menu(ui, p, "dots", tr!("script-history-actions"), |ui| {
+                if menu::item(ui, p, "trash-filled", tr!("script-history-clear")) {
+                    command = Some(Confirmation::Clear);
                 }
             });
         });
+        if widgets::icon_button_sized(&mut tools, p, "refresh", tr!("script-history-refresh"), !busy, 25.0) {
+            self.refresh(ui.ctx());
+        }
+
+        let title = rect.with_max_x(tools.min_rect().left() - 8.0);
+        ui.scope_builder(
+            egui::UiBuilder::new().max_rect(title).layout(Layout::left_to_right(Align::Center)),
+            |ui| {
+                widgets::glyph(ui, "history", p.violet_pale, 18.0);
+                let font = FontId::new(18.0, fonts::semibold(ui.ctx()));
+                ui.add(egui::Label::new(RichText::new(name).font(font).color(p.ink)).truncate())
+                    .on_hover_text(name);
+            },
+        );
         command
     }
+
+    fn revision_list(&mut self, ui: &mut Ui, p: &Palette) {
+        let Some(list) = self.list.as_ref() else { return };
+        ui.label(RichText::new(tr!("script-history-revisions")).strong().color(p.ink));
+        ui.add_space(4.0);
+        let scale = fonts::scale(ui.ctx()).max(1.0);
+        let height = ui.available_height();
+        let year = chrono::Local::now().year();
+        ScrollArea::vertical()
+            .id_salt("history_revisions")
+            .max_height(height)
+            .auto_shrink([false, false])
+            .show_rows(ui, 42.0 * scale, list.revisions.len(), |ui, range| {
+                for index in range {
+                    if revision_row(ui, p, &list.revisions[index], year, self.selected == index, 42.0 * scale).clicked() {
+                        self.selected = index;
+                    }
+                }
+            });
+    }
+
+    fn revision_preview(&mut self, ui: &mut Ui, p: &Palette, current: &str) {
+        let Some(revision) = self.list.as_ref().and_then(|list| list.revisions.get(self.selected)) else {
+            return;
+        };
+        let mut tab = usize::from(self.source_view);
+        let tabs = [(tr!("script-history-changes"), true), (tr!("script-tab-source"), true)];
+        widgets::segmented(ui, p, &mut tab, &tabs);
+        self.source_view = tab == 1;
+        if !self.source_view {
+            ui.label(RichText::new(tr!("script-history-comparing")).small().color(p.muted));
+        }
+        ui.add_space(3.0);
+        let rect = ui.available_rect_before_wrap();
+        let mut code = pane(ui, p, "history_code_panel", rect, p.field);
+        self.preview.show(&mut code, p, revision, current, self.source_view);
+    }
+}
+
+fn pane(ui: &mut Ui, p: &Palette, salt: &str, rect: Rect, fill: egui::Color32) -> Ui {
+    ui.painter().rect(
+        rect,
+        ui.visuals().window_corner_radius,
+        fill,
+        widgets::border_stroke(p, egui::Stroke::NONE),
+        egui::StrokeKind::Inside,
+    );
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(salt)
+            .max_rect(rect.shrink(9.0))
+            .layout(Layout::top_down(Align::Min)),
+    );
+    child.set_clip_rect(rect.intersect(ui.clip_rect()));
+    child
+}
+
+fn revision_row(ui: &mut Ui, p: &Palette, revision: &Revision, year: i32, selected: bool, height: f32) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click());
+    let (status, mark) = match revision.outcome {
+        Outcome::Opened => (tr!("script-history-opened"), p.muted),
+        Outcome::Compiled => (tr!("script-history-compiled"), p.success),
+        Outcome::CompileFailed => (tr!("script-history-compile-failed"), p.warn),
+        Outcome::Saved => (tr!("script-history-not-compiled"), p.muted),
+    };
+    let radius = ui.visuals().widgets.inactive.corner_radius;
+    let (ink, detail) = if selected {
+        ui.painter().rect_filled(rect, radius, p.violet);
+        (p.on_accent, p.on_accent)
+    } else {
+        if response.hovered() || response.has_focus() {
+            ui.painter().rect_filled(rect, radius, p.raised);
+        }
+        (p.ink, p.muted)
+    };
+    let inner = rect.shrink2(Vec2::new(9.0, 0.0));
+    let date = chrono::DateTime::from_timestamp_millis(revision.time)
+        .map(|utc| {
+            let local = utc.with_timezone(&chrono::Local);
+            let previous_year = (local.year() != year).then_some(i64::from(local.year()));
+            let day = crate::ui::land::day_month(previous_year, local.month() as usize, i64::from(local.day()));
+            format!("{day} · {}", local.format("%H:%M:%S"))
+        })
+        .unwrap_or_default();
+    let y = inner.center().y;
+    let title = FontId::new(13.5, fonts::semibold(ui.ctx()));
+    let text_x = inner.left() + 12.0;
+    let text_width = (inner.right() - text_x).max(0.0);
+    ui.painter()
+        .circle_filled(egui::pos2(inner.left() + 3.0, y + 9.0), 3.0, if selected { detail } else { mark });
+    widgets::paint_elided(ui, &date, egui::pos2(text_x, y - 8.0), text_width, title, ink);
+    widgets::paint_elided(
+        ui,
+        status,
+        egui::pos2(text_x, y + 9.0),
+        text_width,
+        FontId::proportional(11.5),
+        detail,
+    );
+    let description = format!("{date}\n{status}");
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &description));
+    response.on_hover_text(description).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 #[derive(Clone, Copy)]
@@ -433,22 +557,40 @@ impl Preview {
             ui.label(tr!("script-history-diff-too-large"));
             return;
         };
-        if !source {
-            ui.label(RichText::new(tr!("script-history-comparing")).color(p.muted));
-        }
-        let line_height = ui.text_style_height(&egui::TextStyle::Monospace);
-        let height = ui.available_height().max(80.0);
-        egui::ScrollArea::both()
+        let line_height = ui.text_style_height(&egui::TextStyle::Monospace).max(18.0);
+        ScrollArea::both()
             .id_salt(("history_code", revision.id, source))
-            .max_height(height)
+            .max_height(ui.available_height())
+            .auto_shrink([false, false])
             .show_rows(ui, line_height, code.len(), |ui, rows| {
-                for (kind, text) in &code[rows] {
-                    let (sign, color) = match kind {
-                        Kind::Same => (' ', p.ink),
-                        Kind::Removed => ('−', p.danger),
-                        Kind::Added => ('+', p.success),
+                for index in rows {
+                    let (kind, text) = &code[index];
+                    let (prefix, color, fill) = match kind {
+                        Kind::Same if source => (format!("{:>4}  ", index + 1), p.ink, None),
+                        Kind::Same => ("   ".to_owned(), p.ink, None),
+                        Kind::Removed => (" − ".to_owned(), p.danger, Some(p.field.lerp_to_gamma(p.danger, 0.13))),
+                        Kind::Added => (" + ".to_owned(), p.success, Some(p.field.lerp_to_gamma(p.success, 0.13))),
                     };
-                    ui.label(RichText::new(format!("{sign} {text}")).monospace().color(color));
+                    let font = egui::TextStyle::Monospace.resolve(ui.style());
+                    let mut line = egui::text::LayoutJob::default();
+                    line.append(
+                        &prefix,
+                        0.0,
+                        egui::TextFormat::simple(font.clone(), if source { p.muted } else { color }),
+                    );
+                    line.append(text, 0.0, egui::TextFormat::simple(font, color));
+                    let fill = fill.map(|color| (color, ui.painter().add(egui::Shape::Noop)));
+                    let rect = ui
+                        .allocate_ui_with_layout(
+                            Vec2::new(ui.available_width(), line_height),
+                            Layout::left_to_right(Align::Center),
+                            |ui| ui.add(egui::Label::new(line).extend()),
+                        )
+                        .response
+                        .rect;
+                    if let Some((color, shape)) = fill {
+                        ui.painter().set(shape, egui::Shape::rect_filled(rect, 0.0, color));
+                    }
                 }
             });
     }
