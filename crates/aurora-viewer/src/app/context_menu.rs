@@ -998,12 +998,7 @@ impl App {
             CtxAction::RosterProfile(id) => {
                 self.profile_ui.open_in(&mut self.world, crate::world::names::NameScope::Roster, id);
             }
-            CtxAction::ToggleBlock(id) => {
-                let name = self.world.legacy_name(&id).unwrap_or_else(|| self.world.social.name_of(&id));
-                if let Err(e) = self.world.toggle_block_avatar(id, &name) {
-                    self.world.system_message(e);
-                }
-            }
+            CtxAction::ToggleBlock(id) => self.toggle_block_resident(id),
             CtxAction::ModerateGroupText { session, agent, allow } => {
                 self.send(aurora_net::NetCommand::ModerateText { session, agent, allow });
             }

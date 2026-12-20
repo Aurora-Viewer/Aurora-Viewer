@@ -68,16 +68,20 @@ impl App {
     /// "Unblock" in People › Blocked: nothing of the resident stays blocked
     /// on this PC either.
     pub(super) fn clear_local_blocks(&mut self, id: Uuid) {
-        if id.is_nil() {
-            return;
-        }
-        if self.settings.particle_filters.set(id, true, false) {
+        if self.world.clear_local_blocks(&mut self.settings.particle_filters, id) {
             self.settings.save();
         }
-        for kind in [SOUND_WORN, SOUND_REZZED, SOUND_GESTURE] {
-            self.set_owner_sound_block(id, kind, false);
+    }
+
+    /// "Block" of a resident, ticked or unticked, from a menu, a profile, a
+    /// conversation or a link (`World::toggle_block_resident`).
+    pub(super) fn toggle_block_resident(&mut self, id: Uuid) {
+        let name = self.world.legacy_name(&id).unwrap_or_else(|| self.world.social.name_of(&id));
+        match self.world.toggle_block_resident(&mut self.settings.particle_filters, id, &name) {
+            Ok(true) => self.settings.save(),
+            Ok(false) => {}
+            Err(e) => self.world.system_message(e),
         }
-        self.world.follow_local_blocks(&self.settings.particle_filters);
     }
 
     /// AURORA_DEMO_PEOPLE=blocked-parts: a resident blocked in part on this

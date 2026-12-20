@@ -240,6 +240,40 @@ impl World {
             self.unblock(id, name, 0);
         }
     }
+
+    /// Lift every local block of a resident: their particle filter and
+    /// their three sound kinds. Another kind of entry of the asset
+    /// blacklist (a derendered resident) is not a block and stays. Returns
+    /// whether the particle filters changed, for the caller to save them.
+    pub fn clear_local_blocks(&mut self, filters: &mut super::particle_filters::ParticleFilters, id: Uuid) -> bool {
+        if id.is_nil() {
+            return false;
+        }
+        let changed = filters.set(id, true, false);
+        self.derender.remove_rows(&[super::derender::RowId { id, flag: SOUND_ALL }]);
+        self.follow_local_blocks(filters);
+        changed
+    }
+
+    /// "Block" of a resident's menu, profile, conversation or link, ticked
+    /// or unticked. Unticked, nothing of the resident stays blocked: the
+    /// block list entry goes (LLMuteList::remove, Second Life viewer,
+    /// indra/newview/llmutelist.cpp) and the local blocks with it, as
+    /// "Unblock" of People › Blocked does. Firestorm keeps its asset
+    /// blacklist entries after an unblock; here the four partial rows sit
+    /// under Block in the same menu, and rows left ticked beside an unticked
+    /// Block read as a block that did not lift. Returns whether the
+    /// particle filters changed, for the caller to save them.
+    pub fn toggle_block_resident(
+        &mut self,
+        filters: &mut super::particle_filters::ParticleFilters,
+        id: Uuid,
+        name: &str,
+    ) -> Result<bool, String> {
+        let was_blocked = self.mutes.is_muted_id(&id);
+        self.toggle_block_avatar(id, name)?;
+        Ok(was_blocked && self.clear_local_blocks(filters, id))
+    }
 }
 
 /// An entry of `blocked_entries` that is not on the block list.
@@ -445,6 +479,57 @@ mod tests {
         assert!(w.mutes.get(&jane).is_none());
         w.unblock_row(Uuid::nil(), "Jane Doe");
         assert!(!w.mutes.is_muted(&Uuid::nil(), "Jane Doe", 0));
+    }
+
+    /// Block unticked in a resident's menu lifts the local blocks with the
+    /// block list entry, those left by one sound kind unticked on a full
+    /// block included; Block ticked leaves the local blocks as they are,
+    /// and a derendered resident stays derendered.
+    #[test]
+    fn unblocking_from_a_menu_lifts_the_local_blocks_too() {
+        let mut w = world();
+        let (jane, joe) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let mut filters = crate::world::particle_filters::ParticleFilters::default();
+        filters.set(jane, true, true);
+        sound(&mut w, jane, SOUND_WORN);
+        sound(&mut w, jane, SOUND_GESTURE);
+        w.follow_local_blocks(&filters);
+
+        // Block: the local blocks are untouched, nothing to save
+        assert_eq!(w.toggle_block_resident(&mut filters, jane, "Jane Doe"), Ok(false));
+        assert!(w.mutes.is_muted_id(&jane));
+        assert_eq!(w.local_blocks(&jane).sounds, SOUND_WORN | SOUND_GESTURE);
+        assert!(w.local_blocks(&jane).particles);
+
+        // Unblock: nothing of the resident stays blocked
+        assert_eq!(w.toggle_block_resident(&mut filters, jane, "Jane Doe"), Ok(true));
+        assert!(!w.mutes.is_muted_id(&jane));
+        assert_eq!(w.local_blocks(&jane), Local::default());
+        assert!(!filters.owners().any(|id| id == jane));
+        for part in [
+            Part::Particles,
+            Part::Sound(SOUND_WORN),
+            Part::Sound(SOUND_REZZED),
+            Part::Sound(SOUND_GESTURE),
+        ] {
+            assert!(!w.part_blocked(&jane, part));
+        }
+        assert_eq!(w.blocked_count(), 0);
+
+        // a derendered resident is not a local block
+        w.derender.add(
+            joe,
+            Entry {
+                name: "Joe Doe".into(),
+                region: String::new(),
+                kind: Kind::Resident,
+                date: 0,
+                permanent: false,
+            },
+        );
+        assert!(!w.clear_local_blocks(&mut filters, joe));
+        assert!(!w.derender.can_hold_sounds(&joe), "still derendered");
+        assert!(!w.clear_local_blocks(&mut filters, Uuid::nil()));
     }
 
     /// The sound categories of an owner cannot be kept beside another kind
