@@ -1,0 +1,17 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>MOAP transparent background test</title>
+<style>
+html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; font: 30px sans-serif; }
+.box { position: absolute; display: flex; align-items: center; justify-content: center; color: #fff; text-align: center; }
+#red { left: 5%; top: 8%; width: 42%; height: 34%; background: #c0272d; cursor: pointer; }
+#blue { right: 5%; top: 8%; width: 42%; height: 34%; background: rgba(20, 60, 255, 0.5); }
+#clear { left: 29%; top: 52%; width: 42%; height: 34%; background: rgba(0, 0, 0, 0); outline: 6px dashed #ffd23f; color: #ffd23f; }
+#text { left: 5%; top: 88%; width: 90%; height: 10%; color: #fff; text-shadow: 2px 2px 6px #000; }
+</style>
+<main>
+<div id="red" class="box" onclick="this.textContent='Clicked!'; this.style.background='#1e8a3c'">Red (opaque)</div>
+<div id="blue" class="box">Blue 50%</div>
+<div id="clear" class="box">Clear (pass-through)</div>
+<div id="text" class="box">Text on transparent</div>
+</main>

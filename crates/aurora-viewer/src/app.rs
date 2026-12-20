@@ -28580,7 +28580,8 @@ impl ApplicationHandler for App {
                 }
             }
             // AURORA_DEMO_MEDIA=<url> (1: a test page, links: the
-            // secondlife:// link reproduction page): a screen with media on
+            // secondlife:// link reproduction page, transparent: a page
+            // with a transparent background): a screen with media on
             // a prim east of the start position, playing at once
             if let Some(v) = std::env::var_os("AURORA_DEMO_MEDIA") {
                 let v = v.to_string_lossy().into_owned();
@@ -28590,6 +28591,7 @@ impl ApplicationHandler for App {
                 let url = match v.as_str() {
                     "1" | "" | "mini" => crate::demo::demo_media_page().to_string(),
                     "links" => crate::demo::demo_media_links_page(),
+                    "transparent" => crate::demo::demo_media_transparent_page(),
                     _ => v,
                 };
                 let (ev, object, face) = crate::demo::media_screen();
@@ -28783,7 +28785,12 @@ impl ApplicationHandler for App {
                     }
                 }
                 if matches!(mode.as_str(), "media" | "media-scale") {
-                    let item = self.demo_hud_media(crate::demo::demo_media_page());
+                    let url = if std::env::var("AURORA_DEMO_MEDIA").is_ok_and(|v| v == "transparent") {
+                        crate::demo::demo_media_transparent_page()
+                    } else {
+                        crate::demo::demo_media_page().to_string()
+                    };
+                    let item = self.demo_hud_media(&url);
                     self.demo_worn_item(item, self.world.agent_id);
                 }
             }
