@@ -1735,6 +1735,11 @@ pub struct SecondView {
     /// own distance asks for. The picture's size does not count, as the
     /// window's does not for `lod_for`.
     pub lod_scale: f32,
+    /// The projection's shape: the tangent of its half vertical field and
+    /// its aspect, as `LodWatch` compares them from frame to frame. The
+    /// cone of `cos_half_fov` does not do: it keeps the vertical field of a
+    /// portrait picture, which a resize widens without changing it (#6900).
+    pub lens: [f32; 2],
 }
 
 impl SecondView {
@@ -1755,6 +1760,7 @@ impl SecondView {
             pixel_angle: height / fov_y,
             cos_half_fov: half.cos(),
             lod_scale: if lod_scale.is_finite() { lod_scale.clamp(0.0, 1.0) } else { 1.0 },
+            lens: [tan_half_fov, aspect],
         }
     }
 }
@@ -4430,7 +4436,7 @@ impl Scene {
         // detail level checks: by events, or the slice of every object
         let events = !sync_sets::slice_mode();
         let dt = self.last_sync.replace(now).map_or(0.0, |last| (now - last).as_secs_f32());
-        let second = view.second.map(|s| (s.eye, s.lod_scale, s.cos_half_fov));
+        let second = view.second.map(|s| (s.eye, s.lod_scale, s.lens));
         let camera_moved = self
             .sets
             .lod
@@ -9338,6 +9344,35 @@ mod tests {
         assert_eq!(v.pixel_size(behind, 0.2), alone.pixel_size(behind, 0.2));
         // still listed as seen by either view
         assert!(v.sphere_visible(head, 0.2));
+    }
+
+    #[test]
+    fn a_portrait_second_picture_resized_makes_every_level_due() {
+        use glam::camera::rh::{proj::directx::perspective_infinite_reverse, view::look_to_mat4};
+        let main = far_main_with_close_second();
+        let eye = Vec3::new(-1.2, 0.0, 1.6);
+        let fov = 30f32.to_radians();
+        let second = |size: [u32; 2]| {
+            let aspect = size[0] as f32 / size[1] as f32;
+            let v = main.with_second(
+                look_to_mat4(eye, Vec3::X, Vec3::Z),
+                perspective_infinite_reverse(fov, aspect, 0.05),
+                eye,
+                fov,
+                size,
+            );
+            v.second.expect("second view")
+        };
+        // a portrait picture widened from 0.85 to 0.95: same vertical cone,
+        // a wider frustum
+        let (narrow, wide) = (second([340, 400]), second([380, 400]));
+        assert_eq!(narrow.cos_half_fov, wide.cos_half_fov);
+        assert_ne!(narrow.lens, wide.lens);
+        let mut w = super::lod_watch::LodWatch::default();
+        w.advance(main.eye, Some((eye, narrow.lod_scale, narrow.lens)), 2.0, 1.0, 0.5);
+        w.watch(7, 50.0);
+        w.advance(main.eye, Some((eye, wide.lod_scale, wide.lens)), 2.0, 1.0, 0.5);
+        assert_eq!(w.pop_due(), Some(7));
     }
 
     #[test]
