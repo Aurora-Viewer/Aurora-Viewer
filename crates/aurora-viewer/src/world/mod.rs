@@ -7851,7 +7851,9 @@ impl World {
                 // a live copy decides: an attachment parked here may have
                 // come back with us from another region (`unpark_region`)
                 Some(i) => !kept.contains(&i) && self.objects.get(i).is_some_and(|o| o.key.region == handle),
-                None => parked.contains(source),
+                // parked here, and not in another parked region too (it
+                // came along and was parked again there: that copy decides)
+                None => parked.contains(source) && !self.is_parked(source),
             })
             .copied()
             .collect();
@@ -7969,16 +7971,23 @@ impl World {
     /// stand up from; the reference viewers stop it only when the region left
     /// closes (LLViewerObject::markDead, tens of seconds later), or never if
     /// it stays open. One extra AgentAnimation stop, only for such a motion.
-    /// A list that comes once the teleport has ended, or after a teleport in
-    /// the same region (whose region read the stop), only forgets them.
+    /// The arrival region's first list is the one awaited since the main
+    /// region changed (`own_animations_awaited`), which can come before
+    /// AgentMovementComplete ends the teleport. A list of the region left
+    /// (before the change) keeps them; one once the teleport has ended
+    /// without a change of region (a teleport in the same region, whose
+    /// region read the stop) only forgets them.
     fn restop_seat_motions(&mut self, anims: &[(Uuid, i32)]) {
-        if self.teleporting || self.teleport_seat_stops.is_empty() {
+        if self.teleport_seat_stops.is_empty() {
+            return;
+        }
+        if self.own_animations_awaited.is_none() {
+            if !self.teleporting {
+                self.teleport_seat_stops.clear();
+            }
             return;
         }
         let stopped = std::mem::take(&mut self.teleport_seat_stops);
-        if self.own_animations_awaited.is_none() {
-            return;
-        }
         for id in stopped {
             if anims.iter().any(|(a, _)| *a == id) && !self.animation_stops.contains(&id) {
                 log::info!("teleport: the arrival region still plays seat motion {id} stopped mid-teleport: stopped again");
@@ -9202,48 +9211,55 @@ mod motion_tests {
     /// more, there, and only once.
     #[test]
     fn a_seat_motion_stopped_mid_teleport_is_stopped_again_where_we_arrive() {
-        let (mut world, mut avatar, handle, root, linked) = seated_fixture();
-        let (sit, hands, own) = (Uuid::from_u128(73), Uuid::from_u128(74), Uuid::from_u128(75));
-        world.apply(NetEvent::AvatarAnimations {
-            avatar: world.agent_id,
-            anims: vec![(sit, 1), (hands, 1), (own, 1)],
-            sources: vec![root, linked, world.agent_id],
-        });
-        world.apply(NetEvent::TeleportStarted { flags: 0 });
-        avatar.parent_id = 0;
-        world.apply(NetEvent::ObjectUpdates {
-            handle,
-            objects: vec![avatar],
-        });
-        let mut stops = std::mem::take(&mut world.animation_stops);
-        stops.sort();
-        assert_eq!(stops, vec![sit, hands], "the unseat stops the seat's motions");
-        let far = aurora_net::origin_to_handle(2000 * 256, 2000 * 256);
-        world.apply(NetEvent::TeleportFinished {
-            handle: far,
-            flying: false,
-        });
-        world.apply(NetEvent::MainRegionChanged { handle: far });
-        world.apply(NetEvent::AgentMovementComplete {
-            handle: far,
-            position: Vec3::new(128.0, 128.0, 30.0),
-            look_at: Vec3::X,
-        });
-        world.animation_stops.clear();
-        world.apply(NetEvent::AvatarAnimations {
-            avatar: world.agent_id,
-            anims: vec![(sit, 1), (own, 1)],
-            sources: vec![root, world.agent_id],
-        });
-        assert_eq!(world.animation_stops, vec![sit], "stopped again in the arrival region");
-        world.animation_stops.clear();
-        world.apply(NetEvent::AvatarAnimations {
-            avatar: world.agent_id,
-            anims: vec![(sit, 2), (own, 1)],
-            sources: vec![root, world.agent_id],
-        });
-        assert!(world.animation_stops.is_empty(), "once only: {:?}", world.animation_stops);
-        assert!(!world.agent.is_sitting());
+        // the arrival's list may come before AgentMovementComplete ends the teleport
+        for list_before_movement_complete in [false, true] {
+            let (mut world, mut avatar, handle, root, linked) = seated_fixture();
+            let (sit, hands, own) = (Uuid::from_u128(73), Uuid::from_u128(74), Uuid::from_u128(75));
+            world.apply(NetEvent::AvatarAnimations {
+                avatar: world.agent_id,
+                anims: vec![(sit, 1), (hands, 1), (own, 1)],
+                sources: vec![root, linked, world.agent_id],
+            });
+            world.apply(NetEvent::TeleportStarted { flags: 0 });
+            avatar.parent_id = 0;
+            world.apply(NetEvent::ObjectUpdates {
+                handle,
+                objects: vec![avatar],
+            });
+            let mut stops = std::mem::take(&mut world.animation_stops);
+            stops.sort();
+            assert_eq!(stops, vec![sit, hands], "the unseat stops the seat's motions");
+            let far = aurora_net::origin_to_handle(2000 * 256, 2000 * 256);
+            world.apply(NetEvent::TeleportFinished {
+                handle: far,
+                flying: false,
+            });
+            world.apply(NetEvent::MainRegionChanged { handle: far });
+            let arrival_list = |world: &mut World, seq: i32| {
+                world.apply(NetEvent::AvatarAnimations {
+                    avatar: world.agent_id,
+                    anims: vec![(sit, seq), (own, 1)],
+                    sources: vec![root, world.agent_id],
+                });
+            };
+            world.animation_stops.clear();
+            if list_before_movement_complete {
+                arrival_list(&mut world, 1);
+            }
+            world.apply(NetEvent::AgentMovementComplete {
+                handle: far,
+                position: Vec3::new(128.0, 128.0, 30.0),
+                look_at: Vec3::X,
+            });
+            if !list_before_movement_complete {
+                arrival_list(&mut world, 1);
+            }
+            assert_eq!(world.animation_stops, vec![sit], "stopped again in the arrival region");
+            world.animation_stops.clear();
+            arrival_list(&mut world, 2);
+            assert!(world.animation_stops.is_empty(), "once only: {:?}", world.animation_stops);
+            assert!(!world.agent.is_sitting());
+        }
     }
 
     /// teleportCore's stops leave before the request: no second stop for
