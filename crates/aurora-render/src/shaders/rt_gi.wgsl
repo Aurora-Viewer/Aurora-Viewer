@@ -335,10 +335,12 @@ const WEIGHT_MAX: f32 = 1.0e4;
 // are), from what each pixel says of them (`share_marks`)
 @group(0) @binding(29) var<storage, read_write> sky_tiles: array<u32>;
 var<workgroup> sky_tile_marks: atomic<u32>;
-// The sky's pass: its group's pixels with their own rays, and those of them
-// with no history (`gi_sky_start`, `SKY_ALONE_PART`).
+// The sky's pass: its group's pixels with their own rays, those of them
+// with no history, and those a turn of their face took rays from
+// (`gi_sky_start`, `SKY_ALONE_PART`).
 var<workgroup> sky_group_own: atomic<u32>;
 var<workgroup> sky_group_fresh: atomic<u32>;
+var<workgroup> sky_group_turned: atomic<u32>;
 
 // `c` no brighter than `SAMPLE_MAX`, its colour kept: held channel by
 // channel, a strong coloured light turned towards white.
@@ -1533,6 +1535,7 @@ fn cs_gi_sky(
         atomicStore(&sky_tile_marks, 0u);
         atomicStore(&sky_group_own, 0u);
         atomicStore(&sky_group_fresh, 0u);
+        atomicStore(&sky_group_turned, 0u);
     }
     workgroupBarrier();
     gi_count_start(1u, group);
@@ -1543,8 +1546,11 @@ fn cs_gi_sky(
     if (start.y != 0u) {
         atomicAdd(&sky_group_fresh, 1u);
     }
+    if (start.z != 0u) {
+        atomicAdd(&sky_group_turned, 1u);
+    }
     workgroupBarrier();
-    let counted = vec2<u32>(atomicLoad(&sky_group_own), atomicLoad(&sky_group_fresh));
+    let counted = vec3<u32>(atomicLoad(&sky_group_own), atomicLoad(&sky_group_fresh), atomicLoad(&sky_group_turned));
     atomicOr(&sky_tile_marks, gi_sky_pixel(id, counted));
     gi_count_flush();
     workgroupBarrier();
@@ -1914,7 +1920,11 @@ fn sky_kept_beside(pixel: vec2<i32>, back: Back, c: vec2<f32>, exact: vec2<f32>,
                 continue;
             }
             best = d;
-            k = SkyKept(fract(kept_there.x) / SKY_PACK, rays_there.x, fract(kept_there.y) / SKY_PACK, rays_there.y, unpack_normal(all_there.ba));
+            // (as rays cast about this pixel's own normal: the lender's is
+            // another place's, held to its face at every frame, and not
+            // this face's a turn ago; `gi_sky_start` would trace the lent
+            // rays again at each frame)
+            k = SkyKept(fract(kept_there.x) / SKY_PACK, rays_there.x, fract(kept_there.y) / SKY_PACK, rays_there.y, n);
         }
     }
     return k;
@@ -1984,6 +1994,8 @@ struct SkyStart {
     fresh: bool,
     // the rays of each share's history a turn of the view took from it
     lost: vec2<f32>,
+    // those a turn of the face took, of a pixel without history's rays
+    turned: vec2<f32>,
 };
 var<private> sky_start: SkyStart;
 
@@ -1991,14 +2003,19 @@ var<private> sky_start: SkyStart;
 // this many of its group's with their own rays has none either: what a view
 // uncovers comes in patches (the screen's edge, the side of a body), where
 // the pooling finds no rays around. Scattered pixels, a strand at a time,
-// stay under it.
+// stay under it. The rays a turn of the face took are traced again by the
+// same count: a body that turns fills its groups, and a turned pixel alone
+// is the rim of a thing that moves over a still one (the drops of a
+// fountain), which shows another face than a frame ago. Each such pixel had
+// its group wait on its rays: 0.010 ms of the pass's 0.047 in the still
+// demo, for its fountain alone.
 const SKY_ALONE_PART: u32 = 2u;
 
 // The first half of `gi_sky_pixel`: the traced pixel `id`'s surface and
 // last frame's shares of it (`sky_kept`), in `sky_start`. Returns
-// (whether the pixel has its own rays, whether it has no history), for its
-// group to count.
-fn gi_sky_start(id: vec3<u32>) -> vec2<u32> {
+// (whether the pixel has its own rays, whether it has no history, whether a
+// turn of its face took rays from it), for its group to count.
+fn gi_sky_start(id: vec3<u32>) -> vec3<u32> {
     gi_probe_rays = diag() != DIAG_NO_PROBE_RAYS;
     if (all(id.xy == vec2<u32>(0u))) {
         gi_points();
@@ -2011,7 +2028,7 @@ fn gi_sky_start(id: vec3<u32>) -> vec2<u32> {
     sky_start.own = false;
     sky_start.fresh = false;
     if (!sky_start.live) {
-        return vec2<u32>(0u);
+        return vec3<u32>(0u);
     }
     let pixel = hp * grid_step();
     let s = gi_surface(hp);
@@ -2019,7 +2036,7 @@ fn gi_sky_start(id: vec3<u32>) -> vec2<u32> {
     sky_start.s = s;
     sky_start.guide = guide;
     if (guide.z <= 0.0) {
-        return vec2<u32>(0u);
+        return vec3<u32>(0u);
     }
     let view = diag();
     let pos = s.world;
@@ -2035,7 +2052,7 @@ fn gi_sky_start(id: vec3<u32>) -> vec2<u32> {
     }
     sky_start.own = gi.frame.y != 0u && view != DIAG_SKY_PROBES && view != DIAG_VIEW_SHARES && lies;
     if (!sky_start.own) {
-        return vec2<u32>(0u);
+        return vec3<u32>(0u);
     }
     sky_start.flat = gi_flat(s, pixel);
     sky_start.back = sky_back(pixel, s.depth, pos, dist);
@@ -2057,6 +2074,7 @@ fn gi_sky_start(id: vec3<u32>) -> vec2<u32> {
     // takes from it (`gi_sky_pixel`): thinned alone, the few rays left drew
     // blotches as large as the pooling reaches.
     sky_start.lost = vec2<f32>(0.0);
+    sky_start.turned = vec2<f32>(0.0);
     if (part(PART_STRETCH) && !sky_start.truth) {
         let worth = spread(pos, n, sky_start.back);
         sky_start.lost = vec2<f32>(sky_start.past.count, sky_start.past.open_count) * (1.0 - worth);
@@ -2072,28 +2090,33 @@ fn gi_sky_start(id: vec3<u32>) -> vec2<u32> {
     // degrees a second under a sky without sun,
     // `AURORA_DEMO_PHYSICS=rock`). The history keeps the frames that leave
     // the mean of its rays' normals within `SKY_TURN` of the face's own
-    // (`turn_worth`), a ray's at least: the pixel is not one without
-    // history, and traces no ray more. The rays it lacks are its surface's
-    // around (rt_denoise.wgsl `cs_atrous_shares`).
+    // (`turn_worth`), a ray's at least (the pixel is not one without
+    // history), and the pixel traces again what that takes of the rays a
+    // pixel without history traces (`RESET_RAYS`), where the turn comes in
+    // a patch (`gi_sky_pixel`, `SKY_ALONE_PART`): its history is no shorter
+    // than such a pixel's. Thinned alone, the
+    // history of a body that dances was three to five rays long: under a
+    // sky that trees and walls half hide, where a ray passes or does not,
+    // blotches as large as the pooling reaches, pale where it reaches open
+    // skin (a dance on the grid, 2026-12-20). A history that keeps a
+    // reset's rays traces none again: a slow turn costs no ray.
     //
-    // The reflection's rays turn twice as far as the face and are spread
-    // over `OPEN_ALPHA`: its history keeps the frames in which they turned
-    // by that at most, as `gi_sky_pixel` keeps those in which the eye went
-    // by as much.
+    // The reflection's share is thinned as far: its rays are traced in the
+    // same frames, and turn twice as far as the face over a spread
+    // (`OPEN_ALPHA`) three times `SKY_TURN`.
     if (part(PART_TURN) && !sky_start.truth && sky_start.past.count >= 0.5) {
         let lag = length(cross(n, sky_start.past.normal));
         if (lag > SKY_TURN) {
-            let frames = sky_start.past.count;
             let most = SKY_TURN + TURN_BEND * params.grid.y * bend_beside(hp, guide, n);
-            let kept = max(frames * turn_worth(lag, most), min(frames, 1.0));
-            sky_start.past.count = kept;
-            if (kept < frames) {
-                sky_start.past.open_count = min(sky_start.past.open_count, max(kept * (OPEN_ALPHA / SKY_TURN), 1.0));
-            }
+            let had = vec2<f32>(sky_start.past.count, sky_start.past.open_count);
+            let kept = max(had * turn_worth(lag, most), min(had, vec2<f32>(1.0)));
+            sky_start.turned = ceil(clamp(vec2<f32>(f32(RESET_RAYS)) - kept, vec2<f32>(0.0), had - kept));
+            sky_start.past.count = kept.x;
+            sky_start.past.open_count = kept.y;
         }
     }
     sky_start.fresh = sky_start.truth || params.mode.w < 0.5 || sky_start.past.count < 0.5;
-    return vec2<u32>(1u, select(0u, 1u, sky_start.fresh));
+    return vec3<u32>(1u, select(0u, 1u, sky_start.fresh), select(0u, 1u, sky_start.turned.x + sky_start.turned.y > 0.0));
 }
 
 // What a traced pixel sees of the sky and what its reflection sees of the
@@ -2117,7 +2140,7 @@ fn gi_sky_start(id: vec3<u32>) -> vec2<u32> {
 //
 // `group` is how many of its group's pixels have their own rays and how
 // many of those have no history (`gi_sky_start`).
-fn gi_sky_pixel(id: vec3<u32>, group: vec2<u32>) -> u32 {
+fn gi_sky_pixel(id: vec3<u32>, group: vec3<u32>) -> u32 {
     if (!sky_start.live) {
         return 0u;
     }
@@ -2194,8 +2217,10 @@ fn gi_sky_pixel(id: vec3<u32>, group: vec2<u32>) -> u32 {
             // The rays a turn of the view took from each share's history
             // (`gi_sky_start`) are traced again, no more than a pixel
             // without history traces: the history is as long as it was, of
-            // rays cast from where the pixel is. Half a turn round a still
-            // body in a dim room, 7 degrees a frame
+            // rays cast from where the pixel is. Those a turn of the face
+            // took as well, of such a pixel's rays, where the turn takes
+            // rays from a patch of the group (`SKY_ALONE_PART`). Half a turn
+            // round a still body in a dim room, 7 degrees a frame
             // (`AURORA_DEMO_MESH_BODY=rezzed,side=-1.2` in the neon room,
             // under a sky without sun): the sky's share on its skin was
             // 3.9 / 255 from that of 384 rays a frame (of 9.2; rms over
@@ -2203,7 +2228,8 @@ fn gi_sky_pixel(id: vec3<u32>, group: vec2<u32>) -> u32 {
             // with the history thinned alone, 0.4 with its rays traced
             // again; no cost to measure in the traced passes' 1.2 ms
             // during the turn, and none in a still view (2026-12-19).
-            let again = vec2<u32>(min(sky_start.lost, vec2<f32>(f32(RESET_RAYS))));
+            let wide = group.z * SKY_ALONE_PART >= group.x;
+            let again = vec2<u32>(min(sky_start.lost + select(vec2<f32>(0.0), sky_start.turned, wide), vec2<f32>(f32(RESET_RAYS))));
             let open_rays = rays + again.y;
             var seen = 0.0;
             if (fresh) {

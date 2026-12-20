@@ -6473,7 +6473,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_RIGGED_PROP=1` or `<file>.mesh` | A rigged mesh chain rezzed on a cube ahead of the start position, and the same chain worn by our avatar; a file name: its mesh asset written there too |
 | `AURORA_DEMO_WEAR=<folder>` | Our avatar wears every rigged `.mesh` file of the folder, with the system body hidden under them |
 | `AURORA_DEMO_COPLANAR_LAYERS=1` | A worn dark layer lying exactly on a worn skin, in eight strips behind our avatar; `aux`: a blended bake over an add-on's own opaque face |
-| `AURORA_DEMO_MESH_BODY=1` or `rezzed[,side=<m>]`, with `,masked`, `,creased` | A smooth rigged mesh body with stockings, worn beside our avatar's own; `rezzed`: the same mesh standing still in the world; `masked`: its skin alpha-masked; `creased`: a crease round each thigh and two lamps behind it |
+| `AURORA_DEMO_MESH_BODY=1` or `rezzed[,side=<m>]`, with `,masked`, `,creased`, `,slats` | A smooth rigged mesh body with stockings, worn beside our avatar's own; `rezzed`: the same mesh standing still in the world; `masked`: its skin alpha-masked; `creased`: a crease round each thigh and two lamps behind it; `slats`: a roof of boards over it that hides half the sky |
 | `AURORA_DEMO_VEILS=<n>[,<strings>[,<gap cm>]]` | A hall hung with `n` lace curtains, some crossing the others, and glowing strings among them: order and cost of many blended layers |
 | `AURORA_DEMO_COPLANAR_DECAL=1`, `mask`, `blend` or `layers` | Two dirt strips blended over a grass face of the same static mesh, 9 m along the start view (#3059); `layers`: three blended faces on it and on one another |
 | `AURORA_DEMO_LOD_REPAIR=1`, `switch`, `field` or `worn` | A mesh with collapsed levels of detail, one with heavy levels and one whose levels have the wrong shape, as uploaded and repaired, in rows at 6.5, 10, 36 and 71 m along the start view; `switch`: the two settings go off, then on again; `field`: one dense mesh in rows from 2.5 to 14 m, through the lighter versions of its high level; `worn`: the avatars of `AURORA_DEMO_CROWD` wear a dense rigged knot, through the lighter versions of what an avatar wears |
@@ -6957,7 +6957,11 @@ both open states and the selection count. Capture at frame 620.
   smooth across it, as a body's where the thigh meets the pelvis: they lean
   more than 45° from the triangles of its two walls, which no other demo
   mesh has. Two small lamps stand behind the body, a high one and a low one
-  (`…, creased thighs, two lamps` in the log).
+  (`…, creased thighs, two lamps` in the log). `slats`: ten boards 4 m
+  long and 20 cm wide lie 2.6 m over the body's feet, a board's width
+  apart: half the sky above is hidden, as under trees or a lattice, so a
+  ray to the sky passes or does not and a history of few rays shows
+  (`…, under a slatted roof` in the log).
   - For a fold under two lights (`AURORA_RT_SHADOWS=1 AURORA_RT_LIGHTS=1
     AURORA_RT_GI=1 AURORA_AA=5 AURORA_DEMO_MESH_BODY=1,creased
     AURORA_DEMO_SKY=1,0.8,0.8,0.15,0 AURORA_DEMO_TOD=0
@@ -6991,9 +6995,12 @@ both open states and the selection count. Capture at frame 620.
     rays. With `AURORA_RT_AB=turn,off` the worn body is a twentieth
     darker, in cloudy upright streaks, and the avatar's head and
     shoulders are patched light and dark (the difference to the
-    reference, blurred over 9 pixels: 4.4 levels rms for 1.2 on the worn
-    body, 3.8 for 1.5 on the back; 0.5 to 0.7 on a body that stands
-    still, `AURORA_DEMO_PHYSICS=still`, with the rule or without).
+    reference, blurred over 9 pixels: 4.4 levels rms for 1.1 on the worn
+    body, 3.5 for 1.3 on the back; 0.5 to 0.7 on a body that stands
+    still, `AURORA_DEMO_PHYSICS=still`, with the rule or without). Under
+    a roof that hides half the sky (`AURORA_DEMO_MESH_BODY=1,slats`): 2.8
+    for 0.7 and 2.5 for 1.3, and the sky's pass takes as long with the
+    rule as without, the body rocking or still (`AURORA_PROFILE=1`).
 - **`AURORA_DEMO_LOD_REPAIR=1`**: one shape, a knot of 51,200 triangles on
   a round base (`demo_lod_repair.rs`), as three mesh assets with the faults
   that "Repair poor levels of detail" (Preferences › Graphics,
@@ -16499,8 +16506,12 @@ What the inventory must show with these scenarios:
     were cast about, and on a face that turns on its own counts for the
     frames that leave that mean within 0.03 (the sine of the angle, and
     the face's bend over a screen pixel besides) of the face's own
-    normal, a ray's at least, with no ray traced for it (rt_gi.wgsl
-    `gi_sky_start`, `turn_worth`); then kept whole, as before: the skin
+    normal, a ray's at least. The pixel traces again what that took of
+    the 16 rays a pixel without history traces, where the turn takes rays
+    from at least half the pixels of its group of 8 x 8 traced pixels: a
+    slow turn costs no ray, and a turned pixel alone (the rim of a thing
+    that moves over a still one) none either (rt_gi.wgsl `gi_sky_start`,
+    `turn_worth`, `SKY_ALONE_PART`); then kept whole, as before: the skin
     of a body that dances was lit for half a second as it had faced, in
     cloudy patches darker or lighter than it should be (the demo of
     `AURORA_DEMO_MESH_BODY` with `AURORA_DEMO_PHYSICS=rock`).

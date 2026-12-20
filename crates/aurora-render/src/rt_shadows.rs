@@ -10100,39 +10100,68 @@ mod tests {
         fn turn_worth(lag: f32, most: f32) -> f32 {
             (most / lag.max(1e-6)).min(1.0)
         }
+        const RESET_RAYS: f32 = 16.0;
         // (The frames kept, how far the mean normal of their rays is from
-        // the face's) after four seconds of a face that turns `turn`
-        // radians a frame, whose normal the jitter shows `wobble` to either
-        // side on a face that may be `most` from its rays' mean: a ray a
-        // frame, as `gi_sky_start` thins them and `gi_sky_pixel` counts and
-        // mixes them.
-        fn history_after(turn: f32, wobble: f32, most: f32, rule: bool) -> (f32, f32) {
-            let (mut count, mut mean, mut lag) = (0.0f32, 0.0f32, 0.0f32);
+        // the face's, the rays a frame of the last second) after four
+        // seconds of a face that turns `turn` radians a frame, whose normal
+        // the jitter shows `wobble` to either side on a face that may be
+        // `most` from its rays' mean: as `gi_sky_start` thins them and
+        // `gi_sky_pixel` traces again what that took of a reset's rays,
+        // counts and mixes them (`again` without: the history thinned
+        // alone).
+        fn history_after(turn: f32, wobble: f32, most: f32, rule: bool, again: bool) -> (f32, f32, f32) {
+            let (mut count, mut mean, mut lag, mut traced) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
             for frame in 0..240 {
                 let seen = turn * frame as f32 + if frame % 2 == 0 { wobble } else { -wobble };
-                lag = (seen - mean).abs().sin();
+                lag = (seen - mean).abs().sin().abs();
+                let mut rays = 1.0;
                 if rule && count >= 0.5 && lag > SKY_TURN {
-                    count = (count * turn_worth(lag, most)).max(count.min(1.0));
+                    let kept = (count * turn_worth(lag, most)).max(count.min(1.0));
+                    if again {
+                        rays += (RESET_RAYS - kept).clamp(0.0, count - kept).ceil();
+                    }
+                    count = kept;
                 }
-                count = (count + 1.0).min(SKY_FRAMES);
-                mean += (seen - mean) / count;
+                count = (count + rays).min(SKY_FRAMES.max(rays));
+                mean += (seen - mean) * rays / count;
+                if frame >= 180 {
+                    traced += rays;
+                }
             }
-            (count, lag)
+            (count, lag, traced / 60.0)
         }
         // 40 degrees a second at 60 frames a second: the whole history is
         // a third of a radian behind, the rule's a frame's turn past its limit
         let turn = 40f32.to_radians() / 60.0;
-        let (frames, lag) = history_after(turn, 0.0, SKY_TURN, false);
-        assert!(frames == SKY_FRAMES && lag > 0.3, "{frames} {lag}");
-        let (frames, lag) = history_after(turn, 0.0, SKY_TURN, true);
-        assert!(lag <= SKY_TURN + 1.5 * turn && (3.0..5.0).contains(&frames), "{frames} {lag}");
-        // a turn slow enough for the whole history keeps it whole
-        let (frames, lag) = history_after(0.02 / SKY_FRAMES, 0.0, SKY_TURN, true);
-        assert!(frames == SKY_FRAMES && lag < SKY_TURN, "{frames} {lag}");
-        // a turn however fast leaves a ray's worth: the pixel is not one
-        // without history, which traces `RESET_RAYS`
-        let (frames, _) = history_after(1.0, 0.0, SKY_TURN, true);
-        assert!((1.0..=2.0).contains(&frames), "{frames}");
+        let (frames, lag, rays) = history_after(turn, 0.0, SKY_TURN, false, true);
+        assert!(frames == SKY_FRAMES && lag > 0.3 && rays == 1.0, "{frames} {lag} {rays}");
+        // Thinned alone it is three to five rays long: under a sky half
+        // hidden, blotches as large as the pooling reaches (a dance on the
+        // grid, 2026-12-20). With a reset's rays of what it lost traced
+        // again it is as long as that of a pixel the view just uncovered,
+        // of rays cast the way the face faces, four or five a frame.
+        let (frames, lag, rays) = history_after(turn, 0.0, SKY_TURN, true, false);
+        assert!(
+            lag <= SKY_TURN + 1.5 * turn && (3.0..5.0).contains(&frames) && rays == 1.0,
+            "{frames} {lag} {rays}"
+        );
+        let (frames, lag, rays) = history_after(turn, 0.0, SKY_TURN, true, true);
+        assert!(
+            lag <= SKY_TURN + 1.5 * turn && (RESET_RAYS..RESET_RAYS + 2.0).contains(&frames) && (4.0..6.0).contains(&rays),
+            "{frames} {lag} {rays}"
+        );
+        // a turn slow enough for the whole history keeps it whole, of a
+        // ray a frame; one of 5 degrees a second keeps more than a reset's
+        // rays, of a ray a frame as well
+        let (frames, lag, rays) = history_after(0.02 / SKY_FRAMES, 0.0, SKY_TURN, true, true);
+        assert!(frames == SKY_FRAMES && lag < SKY_TURN && rays == 1.0, "{frames} {lag} {rays}");
+        let (frames, _, rays) = history_after(5f32.to_radians() / 60.0, 0.0, SKY_TURN, true, true);
+        assert!(frames > RESET_RAYS && rays == 1.0, "{frames} {rays}");
+        // a turn however fast leaves a ray's worth (the pixel is not one
+        // without history, which traces `RESET_RAYS` of its own) and
+        // traces no more again than brings it to such a pixel's rays
+        let (frames, _, rays) = history_after(1.0, 0.0, SKY_TURN, true, true);
+        assert!(frames == RESET_RAYS + 1.0 && rays == RESET_RAYS, "{frames} {rays}");
         // A still face that bends keeps its whole history at every size of
         // the traced pixels: the jitter shows it half a screen pixel to
         // either side along each axis, of bends measured over a traced
@@ -10140,8 +10169,19 @@ mod tests {
         for step in [2.0f32, 3.0, 4.0] {
             for (across, down) in [(0.05f32, 0.0f32), (0.4, 0.4), (0.0, 1.2)] {
                 let wobble = 0.5 / step * (across + down);
-                let (frames, _) = history_after(0.0, wobble, SKY_TURN + TURN_BEND / step * (across + down), true);
-                assert_eq!(frames, SKY_FRAMES, "{step} {across} {down}");
+                let most = SKY_TURN + TURN_BEND / step * (across + down);
+                let (frames, _, rays) = history_after(0.0, wobble, most, true, true);
+                assert_eq!((frames, rays), (SKY_FRAMES, 1.0), "{step} {across} {down}");
+                // Where its bend is not even (a rim, a fold) the jitter
+                // shows it a little further than the bends beside tell:
+                // the history is thinned by as little, and no ray is traced
+                // again while it holds a reset's.
+                let (frames, _, rays) = history_after(0.0, wobble * 1.05, most, true, true);
+                assert!(frames >= RESET_RAYS && rays == 1.0, "{step} {across} {down}: {frames} {rays}");
+                // (further yet at every frame, it holds a reset's rays for
+                // a ray more a frame at most)
+                let (frames, _, rays) = history_after(0.0, wobble * 1.2, most, true, true);
+                assert!(frames >= RESET_RAYS && rays <= 2.0, "{step} {across} {down}: {frames} {rays}");
             }
         }
 
@@ -10159,7 +10199,19 @@ mod tests {
         // reference keeps every ray)
         assert!(gi.contains("if (part(PART_TURN) && !sky_start.truth && sky_start.past.count >= 0.5) {"));
         assert!(gi.contains("let most = SKY_TURN + TURN_BEND * params.grid.y * bend_beside(hp, guide, n);"));
-        assert!(gi.contains("let kept = max(frames * turn_worth(lag, most), min(frames, 1.0));"));
+        assert!(gi.contains(&format!("const RESET_RAYS: u32 = {RESET_RAYS:?}u;").replace(".0u", "u")));
+        // (both shares thinned as far, a ray's worth left of each, and what
+        // that took of a reset's rays added to what a turn of the view
+        // took: `gi_sky_pixel` traces again what is `lost`, `RESET_RAYS` at
+        // most)
+        assert!(gi.contains("let had = vec2<f32>(sky_start.past.count, sky_start.past.open_count);"));
+        assert!(gi.contains("let kept = max(had * turn_worth(lag, most), min(had, vec2<f32>(1.0)));"));
+        assert!(gi.contains("sky_start.turned = ceil(clamp(vec2<f32>(f32(RESET_RAYS)) - kept, vec2<f32>(0.0), had - kept));"));
+        // (a history lent by the traced pixel beside, `sky_kept_beside`, is
+        // of that pixel's face, held there to its own normal: the two
+        // differ by where they are and not by a turn. Taken for one, the
+        // rim of a still thing lost its lent rays again at each frame.)
+        assert!(gi.contains("fract(kept_there.y) / SKY_PACK, rays_there.y, n);"));
         assert!(gi.contains(
             "        bend += along * select(1.0, 2.0, sides == 1u);
     }
@@ -10170,6 +10222,55 @@ mod tests {
         assert_eq!(ab_of("turn").map(|ab| ab.parts), Ok(PART_TURN));
         assert_eq!(gi_parts_of(0, true) & PART_TURN, PART_TURN);
         assert_eq!(gi_parts_of(PART_TURN, false) & PART_TURN, 0);
+    }
+
+    // The rays a face's turn took are traced again where the turn comes in
+    // a patch, as the rays of a pixel without history are (rt_gi.wgsl
+    // `SKY_ALONE_PART`): a turned pixel alone among pixels that kept their
+    // rays is no face that turns. It is the rim of a thing that moves over
+    // a still one (the drops of a fountain, a leaf in the wind), where the
+    // pixel shows another face than a frame ago: its whole group waited on
+    // its rays, 0.010 ms of the sky pass's 0.047 in the still demo, for the
+    // fountain alone. Its thinned share is pooled with its surface's around.
+    #[test]
+    fn a_turned_pixel_alone_in_its_group_traces_no_rays_again() {
+        const SKY_ALONE_PART: u32 = 2;
+        const RESET_RAYS: f32 = 16.0;
+        // what `gi_sky_pixel` traces again of (the rays a turn of the view
+        // took, those a turn of the face took), in a group of `own` pixels
+        // with their own rays, `turned` of them turned
+        fn again(lost: f32, turned_rays: f32, own: u32, turned: u32) -> f32 {
+            let wide = turned * SKY_ALONE_PART >= own;
+            (lost + if wide { turned_rays } else { 0.0 }).min(RESET_RAYS)
+        }
+        // a body that fills its group: every pixel turned
+        assert_eq!(again(0.0, 5.0, 64, 64), 5.0);
+        // half the group on the body
+        assert_eq!(again(0.0, 5.0, 64, 32), 5.0);
+        // the rim of a drop over a still floor: no ray
+        assert_eq!(again(0.0, 15.0, 64, 9), 0.0);
+        // (what a turn of the view took is traced as before)
+        assert_eq!(again(3.0, 15.0, 64, 9), 3.0);
+        assert_eq!(again(3.0, 15.0, 64, 40), RESET_RAYS);
+
+        let gi = include_str!("shaders/rt_gi.wgsl").replace("\r\n", "\n");
+        assert!(gi.contains(&format!("const SKY_ALONE_PART: u32 = {SKY_ALONE_PART}u;")));
+        assert!(gi.contains(&format!("const RESET_RAYS: u32 = {RESET_RAYS}u;")));
+        assert!(gi.contains("var<workgroup> sky_group_turned: atomic<u32>;"));
+        assert!(gi.contains("atomicStore(&sky_group_turned, 0u);"));
+        assert!(gi.contains("    if (start.z != 0u) {\n        atomicAdd(&sky_group_turned, 1u);\n    }"));
+        assert!(
+            gi.contains(
+                "let counted = vec3<u32>(atomicLoad(&sky_group_own), atomicLoad(&sky_group_fresh), atomicLoad(&sky_group_turned));"
+            )
+        );
+        assert!(gi.contains(
+            "return vec3<u32>(1u, select(0u, 1u, sky_start.fresh), select(0u, 1u, sky_start.turned.x + sky_start.turned.y > 0.0));"
+        ));
+        assert!(gi.contains("let wide = group.z * SKY_ALONE_PART >= group.x;"));
+        assert!(gi.contains(
+            "let again = vec2<u32>(min(sky_start.lost + select(vec2<f32>(0.0), sky_start.turned, wide), vec2<f32>(f32(RESET_RAYS))));"
+        ));
     }
 
     // A ray from a face turned from the light meets the faces from both

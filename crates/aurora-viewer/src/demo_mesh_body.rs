@@ -19,6 +19,10 @@
 //! lamps behind it: in such a fold the mesh's normals lean more than 45°
 //! from their triangles', which the traced light must take for the
 //! surface's own (rt_history.wgsl `smooth_normal`).
+//! `slats`: a roof of boards over the body, as wide as the gaps between
+//! them: half the sky above, so that a ray to it passes or does not, as
+//! under trees or a lattice. The share of the sky a pixel sees is then as
+//! unsure as a ray can leave it, and a history too short shows.
 
 use super::*;
 use crate::scene::avatar::AvatarLibrary;
@@ -60,6 +64,10 @@ fn creased(value: &str) -> bool {
 }
 
 /// `side=<m>` of the variable's value.
+fn slatted(value: &str) -> bool {
+    value.split(',').any(|w| w.trim().eq_ignore_ascii_case("slats"))
+}
+
 fn side(value: &str) -> f32 {
     value
         .split(',')
@@ -353,6 +361,29 @@ fn crease_lamp(i: usize, at: Vec3) -> ObjectUpdate {
     )
 }
 
+/// The boards of `slats`: their number, a board's size (along the body's
+/// facing, across it, its thickness) and how high over the body's feet they
+/// lie.
+const SLATS: usize = 10;
+const SLAT: Vec3 = Vec3::new(4.0, 0.2, 0.04);
+const SLATS_UP: f32 = 2.6;
+
+/// The board `i` of `slats`, over a body whose feet are at `feet`, facing
+/// `facing`: a board's width from the next, the row centred over the body.
+fn slat(i: usize, feet: Vec3, facing: Quat) -> ObjectUpdate {
+    let across = (i as f32 - (SLATS - 1) as f32 * 0.5) * SLAT.y * 2.0;
+    prim(
+        LOCAL + 1 + (CREASE_LAMPS.len() + i) as u32,
+        feet + facing * Vec3::new(0.0, across, SLATS_UP),
+        facing,
+        SLAT,
+        aurora_prim::VolumeParams::default(),
+        te([0.5, 0.45, 0.4, 1.0], 0, false, 0.0),
+        ExtraParams::default(),
+        "",
+    )
+}
+
 /// The mesh, then the body, a little after the arrival.
 pub fn tick(world: &mut crate::world::World, scene: &mut crate::scene::Scene, frame: u64) {
     let Some(value) = value().filter(|_| frame == 120) else {
@@ -388,28 +419,33 @@ pub fn tick(world: &mut crate::world::World, scene: &mut crate::scene::Scene, fr
         (Vec3::new(at.x, at.y, floor_at(at.x, at.y) + 0.04 + size.z * 0.5), facing)
     });
     let masked = masked(&value);
+    let slatted = slatted(&value);
     log::info!(
-        "demo mesh body: {size:.3?}, {}{}{}",
+        "demo mesh body: {size:.3?}, {}{}{}{}",
         if at.is_some() { "rezzed" } else { "worn" },
         if masked { ", masked skin" } else { "" },
-        if creased { ", creased thighs, two lamps" } else { "" }
+        if creased { ", creased thighs, two lamps" } else { "" },
+        if slatted { ", under a slatted roof" } else { "" }
     );
     let mut objects = vec![body(size, wearer, at, masked)];
+    // (worn, the body stands `BESIDE` the skeleton it is bound to)
+    let (feet, facing) = match at {
+        Some((centre, facing)) => (centre - Vec3::Z * size.z * 0.5, facing),
+        None => {
+            let feet = stands.0 + stands.1 * BESIDE;
+            (Vec3::new(feet.x, feet.y, floor_at(feet.x, feet.y)), stands.1)
+        }
+    };
     if creased {
-        // (worn, the body stands `BESIDE` the skeleton it is bound to)
-        let (feet, facing) = match at {
-            Some((centre, facing)) => (centre - Vec3::Z * size.z * 0.5, facing),
-            None => {
-                let feet = stands.0 + stands.1 * BESIDE;
-                (Vec3::new(feet.x, feet.y, floor_at(feet.x, feet.y)), stands.1)
-            }
-        };
         objects.extend(
             CREASE_LAMPS
                 .iter()
                 .enumerate()
                 .map(|(i, lamp)| crease_lamp(i, feet + facing * *lamp)),
         );
+    }
+    if slatted {
+        objects.extend((0..SLATS).map(|i| slat(i, feet, facing)));
     }
     world.apply(NetEvent::ObjectUpdates { handle: HANDLE, objects });
 }
@@ -449,6 +485,24 @@ mod tests {
         assert!(lamps.iter().all(|l| l.extra.light.is_some()));
         assert_ne!(lamps[0].local_id, lamps[1].local_id);
         assert!(lamps.iter().all(|l| l.local_id != LOCAL));
+    }
+
+    #[test]
+    fn the_value_says_whether_a_slatted_roof_stands_over_the_body() {
+        assert!(!slatted("1") && !slatted("rezzed,creased"));
+        assert!(slatted("slats") && slatted("1, Slats ,masked"));
+        let roof: Vec<_> = (0..SLATS).map(|i| slat(i, Vec3::ZERO, Quat::IDENTITY)).collect();
+        // (boards as wide as the gaps between them: half the sky above)
+        let across: Vec<f32> = roof.iter().map(|s| s.position.y).collect();
+        assert!(across.windows(2).all(|w| (w[1] - w[0] - 2.0 * SLAT.y).abs() < 1e-5));
+        assert!((across[0] + across[SLATS - 1]).abs() < 1e-5, "centred over the body");
+        assert!(roof.iter().all(|s| s.position.z > 2.0 && s.scale == SLAT));
+        let mut ids: Vec<u32> = roof.iter().map(|s| s.local_id).collect();
+        ids.extend((0..CREASE_LAMPS.len()).map(|i| crease_lamp(i, Vec3::ZERO).local_id));
+        ids.push(LOCAL);
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), SLATS + CREASE_LAMPS.len() + 1);
     }
 
     /// The triangles of a leg, between its rounded ends, one of whose
