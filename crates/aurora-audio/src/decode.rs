@@ -142,9 +142,7 @@ impl DecodeStream {
                 }
                 Err(SymError::ResetRequired) => {
                     // Chained Ogg stream (new song on Icecast): new decoder.
-                    let (decoder, track_id) = make_decoder(self.format.as_ref(), self.layout)?;
-                    self.decoder = decoder;
-                    self.track_id = track_id;
+                    self.rebuild_decoder()?;
                     continue;
                 }
                 Err(e) => return Err(dec_err(e)),
@@ -152,35 +150,67 @@ impl DecodeStream {
             if packet.track_id != self.track_id {
                 continue;
             }
-            match self.decoder.decode(&packet) {
-                Ok(buf) => {
-                    let channels = buf.spec().channels().count();
-                    if channels == 0 || buf.frames() == 0 {
-                        continue;
+            // Symphonia's MPEG audio decoder fixes the output buffer's signal
+            // specification to the first frame it decodes and answers a later
+            // frame with another sample rate or channel layout with a DecodeError
+            // ("invalid audio buffer signal spec"). The demuxer keeps the first
+            // frame's parameters, but a fresh decoder takes its specification from
+            // the next packet, so rebuilding it lets a radio stream continue
+            // across such a change instead of skipping every packet after it
+            // (#6852). A packet that is merely corrupt fails again and is skipped.
+            let mut retried = false;
+            let decoded = loop {
+                match self.decoder.decode(&packet) {
+                    Ok(buf) => {
+                        let channels = buf.spec().channels().count();
+                        if channels == 0 || buf.frames() == 0 {
+                            break None;
+                        }
+                        let rate = buf.spec().rate();
+                        // A sound asset's declared rate is not read (Layout::LegacyAsset).
+                        if self.layout == Layout::Declared {
+                            check_rate(rate)?;
+                        }
+                        buf.copy_to_vec_interleaved(&mut self.samples);
+                        // Symphonia 0.6 no longer clips its float output; the reference decodes to
+                        // 16-bit PCM (ov_read in LLVorbisDecodeState::decodeSection), which clips at
+                        // full scale, so overshooting peaks are clamped the same way.
+                        for s in &mut self.samples {
+                            *s = s.clamp(-1.0, 1.0);
+                        }
+                        break Some((channels, rate));
                     }
-                    let rate = buf.spec().rate();
-                    // A sound asset's declared rate is not read (Layout::LegacyAsset).
-                    if self.layout == Layout::Declared {
-                        check_rate(rate)?;
+                    Err(SymError::DecodeError(e)) if !retried => {
+                        log::debug!("audio decode error ({e}); retrying the packet with a new decoder");
+                        retried = true;
+                        self.rebuild_decoder()?;
+                        if packet.track_id != self.track_id {
+                            break None;
+                        }
                     }
-                    buf.copy_to_vec_interleaved(&mut self.samples);
-                    // Symphonia 0.6 no longer clips its float output; the reference decodes to
-                    // 16-bit PCM (ov_read in LLVorbisDecodeState::decodeSection), which clips at
-                    // full scale, so overshooting peaks are clamped the same way.
-                    for s in &mut self.samples {
-                        *s = s.clamp(-1.0, 1.0);
+                    Err(SymError::DecodeError(e)) => {
+                        log::debug!("skipping undecodable audio packet: {e}");
+                        break None;
                     }
-                    return Ok(Some((channels, rate)));
+                    Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+                        return Ok(None);
+                    }
+                    Err(e) => return Err(dec_err(e)),
                 }
-                Err(SymError::DecodeError(e)) => {
-                    log::debug!("skipping undecodable audio packet: {e}");
-                }
-                Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
-                    return Ok(None);
-                }
-                Err(e) => return Err(dec_err(e)),
+            };
+            if let Some(spec) = decoded {
+                return Ok(Some(spec));
             }
         }
+    }
+
+    /// Replaces the decoder with a fresh one built from the container's track
+    /// (a new song, or a frame whose signal specification changed).
+    fn rebuild_decoder(&mut self) -> Result<(), AudioError> {
+        let (decoder, track_id) = make_decoder(self.format.as_ref(), self.layout)?;
+        self.decoder = decoder;
+        self.track_id = track_id;
+        Ok(())
     }
 
     /// Source samples (frames x channels) the container announces for the
@@ -531,12 +561,28 @@ pub(crate) mod tests {
     /// Silent MPEG-1 Layer III frames (44.1 kHz, 128 kbit/s, mono): a valid
     /// header, all-zero side information and main data.
     pub(crate) fn mp3_silence(frames: usize) -> Vec<u8> {
-        const FRAME_LEN: usize = 417; // 144 * 128000 / 44100
-        let mut v = Vec::with_capacity(frames * FRAME_LEN);
+        mp3_silence_at(frames, 44_100, 1)
+    }
+
+    /// Silent MPEG-1 Layer III frames (128 kbit/s) at `rate` and `channels`.
+    fn mp3_silence_at(frames: usize, rate: u32, channels: u16) -> Vec<u8> {
+        let rate_index = match rate {
+            44_100 => 0u8,
+            48_000 => 1,
+            32_000 => 2,
+            _ => panic!("unsupported MPEG-1 test rate: {rate}"),
+        };
+        let mode = match channels {
+            1 => 0xC0,
+            2 => 0x00,
+            _ => panic!("unsupported MP3 test channel count: {channels}"),
+        };
+        let frame_len = 144 * 128_000 / rate as usize;
+        let mut v = Vec::with_capacity(frames * frame_len);
         for _ in 0..frames {
             let start = v.len();
-            v.extend([0xFF, 0xFB, 0x90, 0xC0]);
-            v.resize(start + FRAME_LEN, 0);
+            v.extend([0xFF, 0xFB, 0x90 | (rate_index << 2), mode]);
+            v.resize(start + frame_len, 0);
         }
         v
     }
@@ -706,6 +752,38 @@ pub(crate) mod tests {
         }
         assert_eq!(rate, 44_100);
         assert!(frames >= 1152 * 25, "{frames}");
+    }
+
+    #[test]
+    fn mp3_stream_continues_when_sample_rate_or_channels_change() {
+        let mut data = Vec::new();
+        data.extend(mp3_silence_at(8, 44_100, 1));
+        data.extend(mp3_silence_at(8, 48_000, 2));
+        data.extend(mp3_silence_at(4, 32_000, 1));
+        let mut s = DecodeStream::open(Box::new(Cursor::new(data)), Some("mp3")).unwrap();
+        let mut chunks = Vec::new();
+        while let Some(c) = s.next_chunk().unwrap() {
+            chunks.push((c.rate, c.channels, c.samples.len() / c.channels));
+            assert!(c.samples.iter().all(|v| v.abs() < 1e-6));
+        }
+        // The 44.1 kHz mono, 48 kHz stereo and 32 kHz mono frames all decode;
+        // a decoder stuck on the first frame's specification would skip the rest.
+        assert_eq!(chunks.len(), 20);
+        assert!(
+            chunks[..8]
+                .iter()
+                .all(|&(rate, channels, frames)| rate == 44_100 && channels == 1 && frames == 1152)
+        );
+        assert!(
+            chunks[8..16]
+                .iter()
+                .all(|&(rate, channels, frames)| rate == 48_000 && channels == 2 && frames == 1152)
+        );
+        assert!(
+            chunks[16..]
+                .iter()
+                .all(|&(rate, channels, frames)| rate == 32_000 && channels == 1 && frames == 1152)
+        );
     }
 
     #[test]
