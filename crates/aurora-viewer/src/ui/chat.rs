@@ -2679,7 +2679,8 @@ fn place_menu(r: &egui::Response, p: &Palette, url: &str, place: &crate::slurl::
             aurora_i18n::tr!("common-show-on-map-2")
         };
         let map = |ui: &mut egui::Ui| {
-            if super::menu::item(ui, p, "map", map_label) {
+            let mappable = !super::bars::rlva_windows(ui.ctx()).world_map;
+            if super::menu::item_if(ui, p, "map", map_label, mappable) {
                 super::context::request(ui.ctx(), CtxAction::ShowPlace(l.target(), l.pos));
             }
         };

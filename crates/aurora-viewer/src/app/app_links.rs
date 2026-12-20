@@ -116,6 +116,8 @@ impl App {
                 ui::widgets::expand_floater(&self.egui_ctx, "remote_object");
                 self.remote_object = Some(o);
             }
+            // RlvUIEnabler::filterFloaterGeneric refuses the window without a notice
+            AppLink::Inventory { .. } | AppLink::InventoryShow if self.world.rlva.has("showinv") => {}
             AppLink::Inventory { id, .. } => {
                 // the Legacy Viewer always shows the item
                 // (openInventoryPanelAndSetSelection), on the Received tab

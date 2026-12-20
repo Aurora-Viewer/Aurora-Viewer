@@ -1,8 +1,8 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/llattachmentsmgr.cpp, newview/llattachmentsmgr.h,
-//   newview/llviewermessage.cpp, newview/llvoavatarself.cpp,
-//   newview/llvoavatarself.h
+//   newview/llviewermessage.cpp, newview/llviewerobject.cpp,
+//   newview/llvoavatarself.cpp, newview/llvoavatarself.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.cpp,

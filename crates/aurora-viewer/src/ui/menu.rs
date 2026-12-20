@@ -1264,7 +1264,11 @@ pub fn toolbar_command_keys_if(ui: &mut Ui, p: &Palette, id: &'static str, label
 }
 
 pub fn toolbar_command_check(ui: &mut Ui, p: &Palette, id: &'static str, checked: bool) -> bool {
-    catalogue_row(ui, p, id, None, true, End::Check(checked), "")
+    toolbar_command_check_if(ui, p, id, checked, true)
+}
+
+pub fn toolbar_command_check_if(ui: &mut Ui, p: &Palette, id: &'static str, checked: bool, enabled: bool) -> bool {
+    catalogue_row(ui, p, id, None, enabled, End::Check(checked), "")
 }
 
 pub fn toolbar_command_tip(ui: &mut Ui, p: &Palette, id: &'static str, enabled: bool, tip: &str) -> bool {

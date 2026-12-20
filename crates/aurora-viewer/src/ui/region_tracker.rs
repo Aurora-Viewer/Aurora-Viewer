@@ -189,6 +189,9 @@ impl RegionTrackerUi {
     /// when it is minimized (LLFloaterReg::showInstance →
     /// LLFloater::openFloater).
     fn open_map(ctx: &egui::Context, world: &mut World, region: Option<&str>, map_open: &mut bool) {
+        if !super::context::can_show_on_map(world) {
+            return;
+        }
         if let Some(name) = region {
             world.map.track_region(name, glam::Vec3::new(128.0, 128.0, 0.0));
             world.map.focus_track = true;
@@ -369,7 +372,13 @@ impl RegionTrackerUi {
                         world.remove_tracked_region(&name);
                         changed = true;
                     }
-                    if ui.button(aurora_i18n::tr!("common-world-map")).clicked() {
+                    if ui
+                        .add_enabled(
+                            super::context::can_show_on_map(world),
+                            egui::Button::new(aurora_i18n::tr!("common-world-map")),
+                        )
+                        .clicked()
+                    {
                         open_region = Some(self.selected.clone().unwrap_or_default());
                     }
                 });

@@ -435,7 +435,13 @@ pub(super) fn more_items(
                     if !world.social.is_friend(&other) && menu::item(ui, p, "user-plus", aurora_i18n::tr!("common-become-friends")) {
                         crate::ui::context::request(ui.ctx(), CtxAction::AddFriend(other));
                     }
-                    if menu::item(ui, p, "gift-filled", aurora_i18n::tr!("ui-chat-give-from-inventory")) {
+                    if menu::item_if(
+                        ui,
+                        p,
+                        "gift-filled",
+                        aurora_i18n::tr!("ui-chat-give-from-inventory"),
+                        !world.rlva.has("showinv"),
+                    ) {
                         actions.push(ConvAction::OpenInventory);
                     }
                 }

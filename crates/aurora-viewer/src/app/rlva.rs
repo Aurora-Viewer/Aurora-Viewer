@@ -64,10 +64,22 @@ impl HiddenMinimap {
 /// (RlvBehaviourToggleHandler<RLV_BHVR_EDIT>::onCommandToggle,
 /// rlvhandler.cpp: addGenericFloaterFilter("beacons")).
 pub(super) fn keep_windows_closed(rlva: &crate::world::rlva::Rlva, panels: &mut ui::Panels) {
-    panels.inventory &= !rlva.has("showinv");
-    panels.minimap &= !rlva.has("showminimap");
-    panels.world_map &= !rlva.has("showworldmap");
-    panels.beacons &= !rlva.has("edit");
+    let closed = closed_windows(rlva);
+    panels.inventory &= !closed.inventory;
+    panels.minimap &= !closed.minimap;
+    panels.world_map &= !closed.world_map;
+    panels.beacons &= !closed.beacons;
+}
+
+/// The windows [`keep_windows_closed`] keeps closed, for the bars to grey
+/// the buttons and menu entries that open them.
+pub(super) fn closed_windows(rlva: &crate::world::rlva::Rlva) -> ui::bars::RlvaWindows {
+    ui::bars::RlvaWindows {
+        inventory: rlva.has("showinv"),
+        minimap: rlva.has("showminimap"),
+        world_map: rlva.has("showworldmap"),
+        beacons: rlva.has("edit"),
+    }
 }
 
 /// RlvBehaviourToggleHandler<RLV_BHVR_EDIT>::onCommandToggle: build mode is
@@ -1530,6 +1542,19 @@ mod tests {
                 (command != "@showinv=n", command != "@showminimap=n", command != "@showworldmap=n"),
                 "{command}"
             );
+            // the bars grey the buttons of what it keeps closed, and only those
+            let closed = closed_windows(&rlva);
+            assert_eq!(
+                (
+                    closed.refuses("inventory") && closed.refuses("inventory_dual"),
+                    closed.refuses("minimap"),
+                    closed.refuses("worldmap")
+                ),
+                (command == "@showinv=n", command == "@showminimap=n", command == "@showworldmap=n"),
+                "{command}"
+            );
+            assert!(!closed.refuses("beacons") && !closed.refuses("people") && !closed.refuses("search"));
+            assert_eq!(closed_windows(&free), ui::bars::RlvaWindows::default());
             // it closes, it never opens
             let mut panels = all(false);
             keep_windows_closed(&rlva, &mut panels);
@@ -1572,6 +1597,7 @@ mod tests {
         assert!(panels.beacons && !refuses_shortcut(&free, Action::Beacons));
         keep_windows_closed(&rlva, &mut panels);
         assert!(!panels.beacons && refuses_shortcut(&rlva, Action::Beacons));
+        assert!(closed_windows(&rlva).refuses("beacons") && !closed_windows(&free).refuses("beacons"));
         assert!(!refuses_shortcut(&restricted("@editworld=n"), Action::Beacons));
         assert!(leaves_build_mode(false, true), "@edit comes");
         assert!(!leaves_build_mode(true, true), "build mode opened while it lasts stays");

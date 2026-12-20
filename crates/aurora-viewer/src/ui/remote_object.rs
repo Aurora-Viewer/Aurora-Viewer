@@ -119,7 +119,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &World, shown: &mut Option<
                 aurora_i18n::tr!("ui-remote-object-show-on-map"),
                 ActionKind::Flat,
                 size,
-                place.is_some(),
+                place.is_some() && super::context::can_show_on_map(world),
             )
             .clicked()
                 && let Some(l) = &place

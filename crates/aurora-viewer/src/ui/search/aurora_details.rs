@@ -359,7 +359,7 @@ fn place(ui: &mut egui::Ui, c: &mut Ctx, parcel: Uuid, tab: Tab, row: Option<&Ro
         Btn::new("location-filled", aurora_i18n::tr!("common-teleport-3"))
             .primary()
             .enabled(global.is_some()),
-        Btn::new("map", aurora_i18n::tr!("common-map")).enabled(global.is_some()),
+        Btn::new("map", aurora_i18n::tr!("common-map")).enabled(global.is_some() && context::can_show_on_map(world)),
         Btn::new("dots-filled", aurora_i18n::tr!("ui-profile-more")).menu(&more),
     ];
     // The sale comes from the search reply's ForSale / Auction (the row's
@@ -435,7 +435,7 @@ fn classified(ui: &mut egui::Ui, c: &mut Ctx, id: Uuid, row_name: &str, actions:
         Btn::new("location-filled", aurora_i18n::tr!("common-teleport-3"))
             .primary()
             .enabled(global.is_some()),
-        Btn::new("map", aurora_i18n::tr!("common-map")).enabled(global.is_some()),
+        Btn::new("map", aurora_i18n::tr!("common-map")).enabled(global.is_some() && context::can_show_on_map(world)),
     ];
     let clicked = pane(ui, p, ("aurora-search-classified", Key::Id(id)), &buttons, |ui| {
         ui.spacing_mut().item_spacing.y = 5.0;
@@ -490,7 +490,7 @@ fn event(ui: &mut egui::Ui, c: &mut Ctx, id: u32, row_name: &str, row: Option<&R
         Btn::new("location-filled", aurora_i18n::tr!("common-teleport-3"))
             .primary()
             .enabled(global.is_some()),
-        Btn::new("map", aurora_i18n::tr!("common-map")).enabled(global.is_some()),
+        Btn::new("map", aurora_i18n::tr!("common-map")).enabled(global.is_some() && context::can_show_on_map(world)),
         // onBtnEventReminder: LLEventNotifier is not ported
         Btn::new("bell-filled", aurora_i18n::tr!("search-aurora-remind")).not_yet(),
     ];

@@ -404,6 +404,11 @@ pub struct Facts {
     /// RLVa @tplm (or @unsit while seated): a landmark's Teleport is greyed
     /// (LLLandmarksPanel "teleport", LLPanelPlaces' Teleport button).
     pub landmark_blocked: bool,
+    /// RLVa @showinv keeps the main inventory closed: what would show an
+    /// item there is greyed.
+    pub inventory_hidden: bool,
+    /// RLVa @showworldmap: a landmark's Show on map is greyed.
+    pub map_hidden: bool,
     /// On an OpenSim grid (`World::home_grid`): "Restore to last position"
     /// keeps no-copy items there.
     pub opensim: bool,
@@ -456,6 +461,8 @@ impl Facts {
             rlva: world.rlva_wear_locks(),
             // (LLLandmarksPanel::isActionEnabled: @tplm only)
             landmark_blocked: !world.rlva_landmark_button_enabled(),
+            inventory_hidden: world.rlva.has("showinv"),
+            map_hidden: !super::context::can_show_on_map(world),
             opensim: world.home_grid.is_some(),
         }
     }

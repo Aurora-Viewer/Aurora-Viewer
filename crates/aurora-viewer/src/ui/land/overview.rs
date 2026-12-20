@@ -1470,8 +1470,10 @@ fn footer(
     let region = v.region.as_ref().map_or(String::new(), |r| r.name.clone());
     let (ox, oy) = aurora_net::handle_to_origin(v.handle);
     let text = label(aurora_i18n::tr!("ui-land-foot-show-on-map"));
-    if widgets::action_button(ui, p, "map", text, widgets::ActionKind::Flat, btn(text))
+    let mappable = crate::ui::context::can_show_on_map(world);
+    if widgets::action_button_if(ui, p, "map", text, widgets::ActionKind::Flat, btn(text), mappable)
         .on_hover_text(aurora_i18n::tr!("ui-land-foot-show-on-map"))
+        .on_disabled_hover_text(aurora_i18n::tr!("ui-land-foot-show-on-map"))
         .clicked()
     {
         crate::ui::context::request(

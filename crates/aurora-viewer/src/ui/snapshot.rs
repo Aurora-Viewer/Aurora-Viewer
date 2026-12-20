@@ -580,10 +580,16 @@ impl SnapshotUi {
                         .last_saved
                         .map(|path| (aurora_i18n::tr!("photo-open"), Action::OpenPhoto(path.to_path_buf()))),
                 };
-                if let Some((label, action)) = button
-                    && widgets::flat_button(ui, p, label).clicked()
-                {
-                    out.push(action);
+                if let Some((label, action)) = button {
+                    let enabled = !(matches!(action, Action::ShowItem) && crate::ui::bars::rlva_windows(ui.ctx()).inventory);
+                    if ui
+                        .add_enabled_ui(enabled, |ui| widgets::flat_button(ui, p, label))
+                        .inner
+                        .on_disabled_hover_text(aurora_i18n::tr!("rlva-blocked"))
+                        .clicked()
+                    {
+                        out.push(action);
+                    }
                 }
                 let color = if *error { p.danger } else { p.success };
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {

@@ -20358,6 +20358,7 @@ impl App {
         ui.ctx().data_mut(|data| {
             data.insert_temp(ui::bars::fly_locked_id(), fly_locked);
             data.insert_temp(ui::bars::rlva_env_locked_id(), env_locked);
+            data.insert_temp(ui::bars::rlva_windows_id(), rlva::closed_windows(&self.world.rlva));
         });
         self.world.refresh_rlva_privacy();
         self.notif_ui.privacy = self.world.rlva_privacy.clone();

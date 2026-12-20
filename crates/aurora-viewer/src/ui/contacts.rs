@@ -1381,7 +1381,13 @@ fn friend_menu(
     if menu::item_if(ui, p, "location-filled", aurora_i18n::tr!("common-teleport-to"), locatable) {
         context::request(ui.ctx(), CtxAction::TeleportToAvatar(id));
     }
-    if menu::item_if(ui, p, "map", aurora_i18n::tr!("common-show-on-map-2"), locatable) {
+    if menu::item_if(
+        ui,
+        p,
+        "map",
+        aurora_i18n::tr!("common-show-on-map-2"),
+        locatable && context::can_show_on_map(world),
+    ) {
         context::request(ui.ctx(), CtxAction::ShowOnMap(id));
     }
     if menu::item_if(ui, p, "send-filled", aurora_i18n::tr!("common-offer-teleport"), online) {

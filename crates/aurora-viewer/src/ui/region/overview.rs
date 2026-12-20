@@ -681,7 +681,10 @@ fn actions(ui: &mut egui::Ui, p: &Palette, s: &mut RegionUi, v: &View, world: &m
             s.action = Some(RegionAction::AboutLand);
         }
         let map = aurora_i18n::tr!("region-map");
-        if action(ui, p, "map", label(map), Flat, true).on_hover_text(map).clicked() {
+        if action(ui, p, "map", label(map), Flat, crate::ui::context::can_show_on_map(world))
+            .on_hover_text(map)
+            .clicked()
+        {
             s.action = Some(RegionAction::WorldMap);
         }
         let point = if v.same_region {
