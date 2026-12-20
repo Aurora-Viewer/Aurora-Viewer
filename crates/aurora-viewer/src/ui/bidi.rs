@@ -534,8 +534,13 @@ fn visual_rows(job: &LayoutJob, base: Base, measure: &mut dyn FnMut(&str, &Layou
 }
 
 /// Rows of a paragraph (ranges of `chars`): a row breaks after the spaces
-/// that end a word, at `wrap.max_width`; a word too long for a row overruns
-/// it, unless `wrap.break_anywhere`. After an `indent` (counted in the
+/// that end a word, at `wrap.max_width`; a word too long for a row alone
+/// is cut where it overflows, as egui's line break falls back to any
+/// character when a row has no space to break at (`epaint` 0.37,
+/// `RowBreakCandidates::get`): an unspaced right-to-left line wraps like a
+/// left-to-right one instead of running out of its bubble or window.
+/// `wrap.break_anywhere` changes nothing here, since a word that does not
+/// fit always starts its own row first. After an `indent` (counted in the
 /// first word's width) a first word that does not fit starts the next row
 /// and leaves the first one empty, as egui's line break does for a label
 /// that starts after the previous widget of a wrapping row.
@@ -567,7 +572,7 @@ fn break_rows(chars: &[(usize, char)], wrap: &TextWrapping, indent: f32, width: 
             start = k;
             used = 0.0;
         }
-        if wrap.break_anywhere && used + w > wrap.max_width {
+        if used + w > wrap.max_width {
             // the word alone does not fit: cut it where it overflows
             let mut cut = k + 1;
             while cut < word_end && used + width(k..cut + 1) <= wrap.max_width {
@@ -988,6 +993,49 @@ mod tests {
         let rows = visual_rows(&j, Base::Auto, &mut units);
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert!(row_width(&j, &rows[0], &mut units) <= 2.0, "{rows:?}");
+    }
+
+    /// A long unspaced word wraps without `break_anywhere`, as egui wraps
+    /// one: the conversation (no row limit) shows every letter in rows that
+    /// fit, and a chat bubble (11 rows) keeps its first rows and ends with
+    /// the overflow character, instead of one row running out of the
+    /// window or the screen.
+    #[test]
+    fn a_long_unspaced_word_wraps_without_break_anywhere() {
+        const N: usize = 500;
+        let word = "ب".repeat(N);
+        let wrap = |max_rows, overflow_character| TextWrapping {
+            max_width: 10.0,
+            max_rows,
+            break_anywhere: false,
+            overflow_character,
+        };
+        let mut j = job(&word);
+        j.wrap = wrap(usize::MAX, None);
+        let rows = visual_rows(&j, Base::Auto, &mut units);
+        assert_eq!(rows.len(), N.div_ceil(10), "{} rows", rows.len());
+        assert!(rows.iter().all(|r| row_width(&j, r, &mut units) <= 10.0));
+        let mut placed: Vec<usize> = rows
+            .iter()
+            .flat_map(|r| r.segments.iter().flat_map(|s| s.at.iter().copied()))
+            .collect();
+        placed.sort_unstable();
+        assert_eq!(placed, (0..N).collect::<Vec<_>>(), "every letter shown once");
+
+        j.wrap = wrap(11, Some('…'));
+        let rows = visual_rows(&j, Base::Auto, &mut units);
+        assert_eq!(rows.len(), 11, "{rows:?}");
+        assert!(rows.iter().all(|r| row_width(&j, r, &mut units) <= 10.0));
+        assert!(
+            rows[10].segments.iter().any(|s| s.at == [usize::MAX]),
+            "ends with the overflow character"
+        );
+
+        // a short word after a long one still starts its own row
+        let mut j = job("بببببببببببببببببببب لل");
+        j.wrap = wrap(usize::MAX, None);
+        let rows = visual_rows(&j, Base::Auto, &mut units);
+        assert!(rows.iter().all(|r| row_width(&j, r, &mut units) <= 10.0), "{rows:?}");
     }
 
     #[test]
