@@ -515,6 +515,8 @@ complete_swap() {
     [[ -e $OLD || -L $OLD ]] || return 0
     # (an empty folder is no version before: the backup stays)
     rmdir "$OLD" 2>/dev/null && return
+    # (nor is an empty one the new version)
+    [[ -L $VIEWER ]] || rmdir "$VIEWER" 2>/dev/null
     if [[ -e $VIEWER || -L $VIEWER ]]; then save_backup; else mv -T "$OLD" "$VIEWER"; fi
 }
 # The entry of the desktop's menu. Its own name, so that the entry of another
