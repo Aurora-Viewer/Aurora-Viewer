@@ -3105,14 +3105,17 @@ const NOTE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Uint;
 // are two of #5720's three, which #5972 took out. `still` is the third done
 // again (rt_gi.wgsl `follows`): #5720's let go of picks on avatars standing
 // in place on the grid and began their pixels' history again. `crease` is
-// the upsample's facing weight (`cs_gi_filter`). A launch runs with all
-// four, measured in the demo (the AV plan): the names are there to take each
-// out again in one session on the grid.
+// the upsample's facing weight (`cs_gi_filter`). `stretch` is the shares'
+// history a turn of the view stretched, thinned and traced again
+// (`gi_sky_start`). A launch runs with all five, measured in the demo (the
+// AV plan): the names are there to take each out again in one session on
+// the grid.
 const PART_STILL: u32 = 1;
 const PART_FACING: u32 = 2;
 const PART_TWIN: u32 = 4;
 const PART_CREASE: u32 = 8;
-const PARTS_DEFAULT: u32 = PART_STILL | PART_FACING | PART_TWIN | PART_CREASE;
+const PART_STRETCH: u32 = 16;
+const PARTS_DEFAULT: u32 = PART_STILL | PART_FACING | PART_TWIN | PART_CREASE | PART_STRETCH;
 
 /// What `AURORA_RT_AB` names (`ab_of`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -3155,8 +3158,8 @@ struct Ab {
     mask: bool,
     /// `records`: the record of a face built again.
     records: bool,
-    /// `still`, `facing`, `twin`, `glow`, `crease`: the traced indirect
-    /// light's parts (`PART_*`).
+    /// `still`, `facing`, `twin`, `glow`, `crease`, `stretch`: the traced
+    /// indirect light's parts (`PART_*`).
     parts: u32,
     /// The seconds of each half: infinite for `on` (the first state for the
     /// whole launch), negative infinite for `off` (the second).
@@ -3216,6 +3219,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
             "twin" => ab.parts |= PART_TWIN,
             "glow" => ab.parts |= PART_STILL | PART_FACING | PART_TWIN,
             "crease" => ab.parts |= PART_CREASE,
+            "stretch" => ab.parts |= PART_STRETCH,
             _ => return Err(name),
         }
     }
@@ -9970,7 +9974,7 @@ mod tests {
         }
     }
 
-    // The parts' bits are rt_gi.wgsl's, a launch runs with all four, and a
+    // The parts' bits are rt_gi.wgsl's, a launch runs with all five, and a
     // name of `AURORA_RT_AB` keeps its parts then takes them out.
     #[test]
     fn rt_gi_parts_follow_the_alternation() {
@@ -9980,10 +9984,11 @@ mod tests {
             ("PART_FACING", PART_FACING),
             ("PART_TWIN", PART_TWIN),
             ("PART_CREASE", PART_CREASE),
+            ("PART_STRETCH", PART_STRETCH),
         ] {
             assert!(gi.contains(&format!("const {name}: u32 = {value}u;")), "{name}");
         }
-        let launch = PART_STILL | PART_FACING | PART_TWIN | PART_CREASE;
+        let launch = PART_STILL | PART_FACING | PART_TWIN | PART_CREASE | PART_STRETCH;
         assert_eq!(gi_parts_of(0, true), launch);
         assert_eq!(gi_parts_of(0, false), launch);
         fn parts(names: &str) -> Result<u32, &str> {
@@ -9995,16 +10000,17 @@ mod tests {
             ("facing", PART_FACING),
             ("twin", PART_TWIN),
             ("crease", PART_CREASE),
+            ("stretch", PART_STRETCH),
         ] {
             assert_eq!(parts(name), Ok(part), "{name}");
             assert_eq!(gi_parts_of(part, true), launch, "{name}");
             assert_eq!(gi_parts_of(part, false), launch & !part, "{name}");
         }
-        assert_eq!(parts("glow").map(|named| gi_parts_of(named, false)), Ok(PART_CREASE));
+        assert_eq!(parts("glow").map(|named| gi_parts_of(named, false)), Ok(PART_CREASE | PART_STRETCH));
         assert_eq!(parts("twin + crease").map(|named| gi_parts_of(named, true)), Ok(launch));
         assert_eq!(
             parts("twin + crease").map(|named| gi_parts_of(named, false)),
-            Ok(PART_STILL | PART_FACING)
+            Ok(PART_STILL | PART_FACING | PART_STRETCH)
         );
         // (the shadows' own names switch none of them)
         assert_eq!(parts("both+turned+own+lift"), Ok(0));
@@ -10153,7 +10159,7 @@ mod tests {
         assert_eq!(ab_of("mask"), Ok(Ab { mask: true, ..none }));
         assert_eq!(ab_of("records"), Ok(Ab { records: true, ..none }));
         assert_eq!(
-            ab_of("both+turned+own+beside+glow+crease,8"),
+            ab_of("both+turned+own+beside+glow+crease+stretch,8"),
             Ok(Ab {
                 height: true,
                 new: true,

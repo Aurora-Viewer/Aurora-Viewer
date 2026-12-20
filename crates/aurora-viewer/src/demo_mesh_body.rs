@@ -1,0 +1,375 @@
+//! AURORA_DEMO_MESH_BODY: our avatar wears a rigged mesh body with stockings.
+//!
+//! One rigged mesh of two faces, made here: a smooth body (a torso and two
+//! legs, standing beside the system body) bound to the pelvis, the torso,
+//! the chest, the hips, the knees and the ankles, so that it moves with the
+//! animation as a worn mesh body does; and a second skin 2 mm over the legs,
+//! the stockings. What a mesh body gives the traced light that the system
+//! body does not: long smooth curves that turn to the eye as the view goes
+//! round them, and a second surface lying just over the first.
+//!
+//! `rezzed`: the same mesh standing in the world beside our avatar, a static
+//! mesh that nothing moves: its image once the view has stopped is the one
+//! each frame of a turn round it should show. `side=<m>`: how far to our
+//! avatar's left it stands (0.9 by default; negative, to its right).
+
+use super::*;
+use crate::scene::avatar::AvatarLibrary;
+use aurora_assets::import_mesh::{self, Face, Model, Skin, Vertex, encode};
+use glam::Mat4;
+
+pub const MESH: Uuid = Uuid::from_u128(0xD0D0_B0D1_0000_0000_0000_0000_0000_0001);
+pub const LOCAL: u32 = 9840;
+const JOINTS: [&str; 9] = [
+    "mPelvis",
+    "mTorso",
+    "mChest",
+    "mHipLeft",
+    "mKneeLeft",
+    "mAnkleLeft",
+    "mHipRight",
+    "mKneeRight",
+    "mAnkleRight",
+];
+/// Where the body stands from the skeleton it is bound to.
+const BESIDE: Vec3 = Vec3::new(0.0, 0.9, 0.0);
+const AROUND: usize = 48;
+const RINGS: usize = 40;
+
+fn value() -> Option<String> {
+    std::env::var("AURORA_DEMO_MESH_BODY").ok()
+}
+
+fn rezzed(value: &str) -> bool {
+    value.split(',').any(|w| w.trim().eq_ignore_ascii_case("rezzed"))
+}
+
+/// `side=<m>` of the variable's value.
+fn side(value: &str) -> f32 {
+    value
+        .split(',')
+        .find_map(|w| w.trim().strip_prefix("side=").and_then(|m| m.parse::<f32>().ok()))
+        .map_or(BESIDE.y, |m| m.clamp(-5.0, 5.0))
+}
+
+/// How far over the skin the stockings lie, in metres.
+const GAP: f32 = 0.002;
+
+/// A tube of `RINGS` rings round the line `centre(t)`, of radii `radius(t)`
+/// (forward, sideways), t from 0 at its foot to 1 at its top, with the joints
+/// `bind(t)` gives each ring. Both ends close to a point.
+fn tube(
+    centre: &dyn Fn(f32) -> Vec3,
+    radius: &dyn Fn(f32) -> (f32, f32),
+    bind: &dyn Fn(f32) -> ([u16; 4], [f32; 4]),
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    let first = vertices.len() as u32;
+    let place = |ring: usize, col: usize| {
+        let t = ring as f32 / RINGS as f32;
+        let a = col as f32 / AROUND as f32 * std::f32::consts::TAU;
+        let (forward, sideways) = radius(t);
+        centre(t) + Vec3::new(forward * a.cos(), sideways * a.sin(), 0.0)
+    };
+    for ring in 0..=RINGS {
+        let t = ring as f32 / RINGS as f32;
+        let (joints, weights) = bind(t);
+        for col in 0..=AROUND {
+            let here = place(ring, col);
+            // the surface's own normal, from its neighbours
+            let along = place((ring + 1).min(RINGS), col) - place(ring.saturating_sub(1), col);
+            let round = place(ring, (col + 1) % AROUND) - place(ring, (col + AROUND - 1) % AROUND);
+            let n = round.cross(along).normalize_or(Vec3::Z * if ring == 0 { -1.0 } else { 1.0 });
+            vertices.push(Vertex {
+                position: here.to_array(),
+                normal: n.to_array(),
+                uv: [col as f32 / AROUND as f32, t],
+                joints,
+                weights,
+            });
+        }
+    }
+    let row = (AROUND + 1) as u32;
+    for ring in 0..RINGS as u32 {
+        for col in 0..AROUND as u32 {
+            let a = first + ring * row + col;
+            indices.extend([a, a + 1, a + row, a + 1, a + row + 1, a + row]);
+        }
+    }
+}
+
+/// How round an end is: 0 at the tube's two ends, 1 a tenth of the way in.
+fn closed(t: f32) -> f32 {
+    let e = (t.min(1.0 - t) / 0.1).clamp(0.0, 1.0);
+    (1.0 - (1.0 - e) * (1.0 - e)).sqrt()
+}
+
+fn mix3(a: f32, b: f32, c: f32, t: f32) -> f32 {
+    if t < 0.5 {
+        a + (b - a) * (t * 2.0)
+    } else {
+        b + (c - b) * (t * 2.0 - 1.0)
+    }
+}
+
+/// Two joints sharing a ring: `w` of the second.
+fn pair(a: u16, b: u16, w: f32) -> ([u16; 4], [f32; 4]) {
+    let w = w.clamp(0.0, 1.0);
+    ([a, b, 0, 0], [1.0 - w, w, 0.0, 0.0])
+}
+
+/// The body where an uploader would have it, on the default skeleton: face 0
+/// the skin, face 1 the stockings, `GAP` over the legs.
+fn model(lib: &AvatarLibrary) -> Option<Model> {
+    let mut at = [Vec3::ZERO; JOINTS.len()];
+    let mut inverse_bind = Vec::new();
+    for (i, name) in JOINTS.iter().enumerate() {
+        let joint = *lib.rig.names.get(*name)?;
+        let inv = *lib.rig.default_world_inv.get(joint)?;
+        at[i] = inv.inverse().w_axis.truncate();
+        inverse_bind.push(inv);
+    }
+    // beside the system body, which a worn alpha hides on the grid and
+    // stands in the way here
+    let [pelvis, torso, chest, hip_l, knee_l, ankle_l, hip_r, knee_r, ankle_r] = at.map(|p| p + BESIDE);
+    let mut skin_v = Vec::new();
+    let mut skin_i = Vec::new();
+    // the torso, from under the hips to the shoulders
+    let (low, high) = (hip_l.z - 0.07, chest.z + 0.22);
+    tube(
+        &|t| Vec3::new(pelvis.x, pelvis.y, low + (high - low) * t),
+        &|t| {
+            let c = closed(t);
+            (mix3(0.15, 0.115, 0.14, t) * c, mix3(0.2, 0.15, 0.2, t) * c)
+        },
+        &|t| {
+            let z = low + (high - low) * t;
+            if z < torso.z {
+                pair(0, 1, (z - pelvis.z) / (torso.z - pelvis.z).max(1e-3))
+            } else {
+                pair(1, 2, (z - torso.z) / (chest.z - torso.z).max(1e-3))
+            }
+        },
+        &mut skin_v,
+        &mut skin_i,
+    );
+    let mut stockings_v = Vec::new();
+    let mut stockings_i = Vec::new();
+    for (hip, knee, ankle, first) in [(hip_l, knee_l, ankle_l, 3u16), (hip_r, knee_r, ankle_r, 6u16)] {
+        let foot = ankle - Vec3::Z * 0.05;
+        let top = hip + Vec3::Z * 0.04;
+        let centre = move |t: f32| {
+            let z = foot.z + (top.z - foot.z) * t;
+            let (a, b) = if z < knee.z { (ankle, knee) } else { (knee, hip) };
+            let s = ((z - a.z) / (b.z - a.z).max(1e-3)).clamp(-0.5, 1.5);
+            Vec3::new(a.x + (b.x - a.x) * s, a.y + (b.y - a.y) * s, z)
+        };
+        let bind = move |t: f32| {
+            let z = foot.z + (top.z - foot.z) * t;
+            if z > knee.z + 0.06 {
+                pair(first, first + 1, 0.0)
+            } else if z > knee.z - 0.06 {
+                pair(first, first + 1, (knee.z + 0.06 - z) / 0.12)
+            } else {
+                pair(first + 1, first + 2, (ankle.z + 0.04 - z) / 0.08)
+            }
+        };
+        tube(
+            &centre,
+            &|t| {
+                let r = mix3(0.05, 0.07, 0.1, t) * closed(t);
+                (r, r)
+            },
+            &bind,
+            &mut skin_v,
+            &mut skin_i,
+        );
+        // the stocking: the same leg, a little wider, up to the middle of the thigh
+        let up = 0.78;
+        tube(
+            &|t| centre(t * up),
+            &|t| {
+                let r = (mix3(0.05, 0.07, 0.1, t * up) + GAP) * closed(t * up).max(closed(t));
+                (r, r)
+            },
+            &|t| bind(t * up),
+            &mut stockings_v,
+            &mut stockings_i,
+        );
+    }
+    Some(Model {
+        name: "Demo mesh body".into(),
+        submodel: 0,
+        faces: vec![
+            Face {
+                vertices: skin_v,
+                indices: skin_i,
+                material: 0,
+            },
+            Face {
+                vertices: stockings_v,
+                indices: stockings_i,
+                material: 1,
+            },
+        ],
+        skin: Some(Skin {
+            names: JOINTS.iter().map(|n| (*n).into()).collect(),
+            inverse_bind,
+            alternate_bind: Vec::new(),
+            bind_shape: Mat4::IDENTITY,
+            pelvis_offset: 0.0,
+        }),
+        center: Vec3::ZERO,
+        size: Vec3::ONE,
+    })
+}
+
+fn install(lib: &AvatarLibrary, scene: &mut crate::scene::Scene) -> Result<Vec3, aurora_assets::AssetError> {
+    let mut model = model(lib).ok_or_else(|| aurora_assets::AssetError::invalid("a joint of the body is missing"))?;
+    model.normalize()?;
+    let size = model.size;
+    let data = encode::asset(
+        &[None, None, None, Some(model)],
+        None,
+        &import_mesh::process::Physics::default(),
+        encode::Options {
+            skin: true,
+            ..Default::default()
+        },
+    )?;
+    let header = aurora_assets::parse_mesh_header(&data)?;
+    let skin = header
+        .skin
+        .and_then(|range| aurora_assets::mesh::section_bytes(&data, range))
+        .map(aurora_assets::decode_skin)
+        .transpose()?
+        .map(Arc::new);
+    scene.meshes.insert_local(MESH, Arc::new(data), header, skin);
+    Ok(size)
+}
+
+/// The body, pale skin and dark stockings: worn by `wearer`, or (`at`)
+/// standing in the world.
+fn body(size: Vec3, wearer: u32, at: Option<(Vec3, Quat)>) -> ObjectUpdate {
+    let mut entry = (*te([0.0, 0.0, 0.0, 0.0], 0, false, 0.0)).clone();
+    entry.faces[0].color = [0.95, 0.8, 0.72, 1.0];
+    entry.faces[1].color = [0.12, 0.1, 0.12, 1.0];
+    let sculpt = SculptParams {
+        texture: MESH,
+        sculpt_type: LL_SCULPT_TYPE_MESH,
+    };
+    let mut o = prim(
+        LOCAL,
+        Vec3::ZERO,
+        Quat::IDENTITY,
+        size,
+        aurora_prim::VolumeParams {
+            sculpt: Some(sculpt),
+            ..Default::default()
+        },
+        Arc::new(entry),
+        ExtraParams {
+            sculpt: Some(sculpt),
+            ..Default::default()
+        },
+        "",
+    );
+    match at {
+        Some((position, rotation)) => {
+            o.position = position;
+            o.rotation = rotation;
+        }
+        None => {
+            o.parent_id = wearer;
+            o.state = 0x10; // chest
+        }
+    }
+    o
+}
+
+/// The mesh, then the body, a little after the arrival.
+pub fn tick(world: &mut crate::world::World, scene: &mut crate::scene::Scene, frame: u64) {
+    let Some(value) = value().filter(|_| frame == 120) else {
+        return;
+    };
+    let size = match install(&world.avatar_lib, scene) {
+        Ok(size) => size,
+        Err(e) => {
+            log::warn!("demo mesh body: {e}");
+            return;
+        }
+    };
+    let Some((wearer, stands)) = world
+        .objects
+        .index_of_uuid(&world.agent_id)
+        .and_then(|i| world.objects.get(i))
+        .map(|o| (o.key.local_id, (o.position, o.rotation)))
+    else {
+        log::warn!("demo mesh body: no avatar to wear it");
+        return;
+    };
+    let at = rezzed(&value).then(|| {
+        // (the room's own start: this early our avatar's object may still be
+        // at the plaza's)
+        let (stands, facing) = if neon_room::enabled() {
+            let (at, look) = neon_room::start();
+            (at, Quat::from_rotation_z(look.y.atan2(look.x)))
+        } else {
+            stands
+        };
+        let at = stands + facing * Vec3::new(0.0, side(&value), 0.0);
+        (Vec3::new(at.x, at.y, floor_at(at.x, at.y) + 0.04 + size.z * 0.5), facing)
+    });
+    log::info!("demo mesh body: {size:.3?}, {}", if at.is_some() { "rezzed" } else { "worn" });
+    world.apply(NetEvent::ObjectUpdates {
+        handle: HANDLE,
+        objects: vec![body(size, wearer, at)],
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_value_says_where_the_body_stands() {
+        assert!(!rezzed("1"));
+        assert!(rezzed("rezzed") && rezzed("1, Rezzed ,side=2"));
+        assert_eq!(side("1"), BESIDE.y);
+        assert_eq!(side("rezzed,side=-1.2"), -1.2);
+        assert_eq!(side("side=40"), 5.0);
+        assert_eq!(side("side=left"), BESIDE.y);
+    }
+
+    #[test]
+    fn a_tube_is_closed_and_faces_outwards() {
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        tube(
+            &|t| Vec3::new(0.0, 0.0, t),
+            &|t| (0.2 * closed(t), 0.1 * closed(t)),
+            &|_| pair(0, 1, 0.25),
+            &mut vertices,
+            &mut indices,
+        );
+        assert_eq!(vertices.len(), (RINGS + 1) * (AROUND + 1));
+        assert_eq!(indices.len(), RINGS * AROUND * 6);
+        assert!(indices.iter().all(|&i| (i as usize) < vertices.len()));
+        // both ends close to a point on the axis
+        for v in vertices[..=AROUND].iter().chain(&vertices[RINGS * (AROUND + 1)..]) {
+            assert!(Vec3::from(v.position).truncate().length() < 1e-6);
+        }
+        // along its side each normal points away from the axis, and each
+        // triangle winds the way its normals face
+        for v in &vertices[(RINGS / 2) * (AROUND + 1)..(RINGS / 2 + 1) * (AROUND + 1)] {
+            let out = Vec3::from(v.position).truncate().extend(0.0).normalize();
+            assert!(Vec3::from(v.normal).dot(out) > 0.7, "{v:?}");
+            assert_eq!(v.weights, [0.75, 0.25, 0.0, 0.0]);
+        }
+        for t in indices.chunks(3).skip(RINGS / 2 * AROUND * 2).take(AROUND * 2) {
+            let [a, b, c] = [t[0], t[1], t[2]].map(|i| Vec3::from(vertices[i as usize].position));
+            let facing = (b - a).cross(c - a);
+            assert!(facing.dot(Vec3::from(vertices[t[0] as usize].normal)) > 0.0);
+        }
+    }
+}

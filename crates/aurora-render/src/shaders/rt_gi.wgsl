@@ -157,12 +157,14 @@ const PICK_RAYS_MOVING: f32 = 8.0;
 // The changes the diagnosis `AURORA_RT_AB` takes out again in one launch,
 // and whether this frame runs with one (`params.jitter_back.z`,
 // rt_shadows.rs `gi_parts`). #5720's three: `follows`, the facing test of
-// `seen_before`, `TWIN`; and the facing weight of `cs_gi_filter`. A
-// launch has all four.
+// `seen_before`, `TWIN`; the facing weight of `cs_gi_filter`; and what a
+// turn stretches of the shares' history (`gi_sky_start`). A launch has all
+// five.
 const PART_STILL: u32 = 1u;
 const PART_FACING: u32 = 2u;
 const PART_TWIN: u32 = 4u;
 const PART_CREASE: u32 = 8u;
+const PART_STRETCH: u32 = 16u;
 fn part(which: u32) -> bool {
     return (u32(params.jitter_back.z) & which) != 0u;
 }
@@ -1905,6 +1907,8 @@ struct SkyStart {
     past: SkyKept,
     // no history
     fresh: bool,
+    // the rays of each share's history a turn of the view took from it
+    lost: vec2<f32>,
 };
 var<private> sky_start: SkyStart;
 
@@ -1963,6 +1967,24 @@ fn gi_sky_start(id: vec3<u32>) -> vec2<u32> {
     sky_start.truth = view == DIAG_SKY_REFERENCE
         || (view == DIAG_SKY_SPLIT && f32(pixel.x) >= params.screen.x * 0.5);
     sky_start.past = sky_kept(pixel, sky_start.back, pos, dist, sky_start.flat, n, sky_start.truth);
+    // A face seen edge-on that turns to the eye spreads each traced pixel of
+    // its history over several of this frame's (`spread`), each with the
+    // whole count: the shares of a few rays, cast where the face grazed the
+    // view, were kept for all their frames across the side of a body the
+    // view turned to. Where one ray in thirty sees the sky (a room under a
+    // sky without sun, where the sky's share is all the light there is) the
+    // skin showed bands and patches up to half too dark or too light, for
+    // the second its history takes. The history counts for as much less as
+    // the bounced light's does, and the pixel traces again the rays that
+    // takes from it (`gi_sky_pixel`): thinned alone, the few rays left drew
+    // blotches as large as the pooling reaches.
+    sky_start.lost = vec2<f32>(0.0);
+    if (part(PART_STRETCH) && !sky_start.truth) {
+        let worth = spread(pos, n, sky_start.back);
+        sky_start.lost = vec2<f32>(sky_start.past.count, sky_start.past.open_count) * (1.0 - worth);
+        sky_start.past.count *= worth;
+        sky_start.past.open_count *= worth;
+    }
     sky_start.fresh = sky_start.truth || params.mode.w < 0.5 || sky_start.past.count < 0.5;
     return vec2<u32>(1u, select(0u, 1u, sky_start.fresh));
 }
@@ -2056,12 +2078,33 @@ fn gi_sky_pixel(id: vec3<u32>, group: vec2<u32>) -> u32 {
             // wait on one pixel's `RESET_RAYS`.
             let reset = truth || params.mode.w < 0.5 || (fresh && group.y * SKY_ALONE_PART >= group.x);
             let origin = ray_origin(pos, flat, dist);
-            let rays = select(1u, RESET_RAYS, reset);
+            var rays = select(1u, RESET_RAYS, reset);
+            // The rays a turn of the view took from each share's history
+            // (`gi_sky_start`) are traced again, no more than a pixel
+            // without history traces: the history is as long as it was, of
+            // rays cast from where the pixel is. Half a turn round a still
+            // body in a dim room, 7 degrees a frame
+            // (`AURORA_DEMO_MESH_BODY=rezzed,side=-1.2` in the neon room,
+            // under a sky without sun): the sky's share on its skin was
+            // 3.9 / 255 from that of 384 rays a frame (of 9.2; rms over
+            // blurred patches, two such runs 0.14 apart), 0.6 and blotched
+            // with the history thinned alone, 0.4 with its rays traced
+            // again; no cost to measure in the traced passes' 1.2 ms
+            // during the turn, and none in a still view (2026-12-19).
+            let again = vec2<u32>(min(sky_start.lost, vec2<f32>(f32(RESET_RAYS))));
+            let open_rays = rays + again.y;
             var seen = 0.0;
             if (fresh) {
+                rays += again.x;
                 seen = sky_seen(id.xy, origin, n, rays);
-            } else if (ray_missed(textureLoad(hit_tex, hp, 0))) {
-                seen = 1.0;
+            } else {
+                if (ray_missed(textureLoad(hit_tex, hp, 0))) {
+                    seen = 1.0;
+                }
+                if (again.x > 0u) {
+                    seen = (seen + sky_seen(id.xy, origin, n, again.x) * f32(again.x)) / f32(again.x + 1u);
+                    rays += again.x;
+                }
             }
             // (as many frames on a surface that moved on its own: what it
             // sees of the sky changes no faster for it, and the light's
@@ -2077,11 +2120,11 @@ fn gi_sky_pixel(id: vec3<u32>, group: vec2<u32>) -> u32 {
             // would show what stood in the reflection's way from where the
             // eye was.
             if (view != DIAG_OPEN_PROBES) {
-                let open = open_seen(id.xy, origin, (params.camera.xyz - pos) / max(dist, 1e-4), n, flat, rays);
+                let open = open_seen(id.xy, origin, (params.camera.xyz - pos) / max(dist, 1e-4), n, flat, open_rays);
                 let went = distance(params.camera.xyz, params.prev_camera.xyz) / max(dist, 1e-4);
                 let open_most = clamp(2.0 * OPEN_ALPHA / max(went, 1e-9), OPEN_FRAMES, most);
-                let open_count = min(past.open_count + f32(rays), max(open_most, f32(rays)));
-                sky.y = mix(past.open, open, f32(rays) / open_count);
+                let open_count = min(past.open_count + f32(open_rays), max(open_most, f32(open_rays)));
+                sky.y = mix(past.open, open, f32(open_rays) / open_count);
                 kept_now.y = pack_sky(sky.y, open_count);
                 rays_of.y = select(open_count, 0.0, truth);
             }

@@ -5390,7 +5390,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_TEXANIM=1` | Texture animations (llSetTextureAnim) |
 | `AURORA_DEMO_GLOW_LAYERS=1` or `shell` | Transparent glowing layer over a glowing skin |
 | `AURORA_DEMO_PROJECTOR=1`, `point`, `cluster`, `cluster-orbit`, `cluster-scan` or `cluster-bench` | Projectors and overlapping shadow-map transitions |
-| `AURORA_DEMO_SKY=<gamma>[,<haze>[,<ambient>[,<probe ambiance>]]]\|midday` | EEP sky with this gamma, classic unless it has a probe ambiance; or the library Midday |
+| `AURORA_DEMO_SKY=<gamma>[,<haze>[,<ambient>[,<probe ambiance>[,<sun colour>]]]]\|midday` | EEP sky with this gamma, classic unless it has a probe ambiance; or the library Midday |
 | `AURORA_DEMO_WATER_EEP=<fresnel offset>,<fresnel scale>,<blur>,<normal scale>[,<fog r,g,b>[,<fog density>]]` | Water of the `AURORA_DEMO_SKY` day with these values, out-of-range ones included |
 | `AURORA_DEMO_SKY_FLAGS=<flags>\|none` | Settings flags of the `AURORA_DEMO_SKY` day (rights of the sky and water snapshots) |
 | `AURORA_DEMO_SKY_OPTICS=rainbow\|halo\|clear` | Rainbow or 22° halo in the sky |
@@ -6090,7 +6090,7 @@ both open states and the selection count. Capture at frame 620.
   takes the Legacy haze and reflection: the distant water is darker than
   before and meets the sky on a sharper line. Compare the Legacy Viewer
   with the same values in Personal Lighting.
-- **`AURORA_DEMO_SKY=<gamma>[,<haze>[,<ambient>]]`**: classic EEP sky (without
+- **`AURORA_DEMO_SKY=<gamma>[,<haze>[,<ambient>[,<probe ambiance>[,<sun colour>]]]]`**: classic EEP sky (without
   reflection probe ambiance) with this sky gamma and a sun colour
   above 1: legacy gamma and object light normalised like
   Firestorm. `haze`: haze distance multiplier (0.8 by
@@ -6111,6 +6111,10 @@ both open states and the selection count. Capture at frame 620.
   mapping choice is enabled;
   World › Environment › Midday (a classic sky in the demo) greys it, with its
   tooltip, and "Use shared environment" enables it again.
+  `sun colour`: the sunlight's colour, a grey level or `r:g:b` (2.2:2.34:2.7
+  by default). `0`: a sky without sun, as some places have, where the
+  sky's ambient light is all that lights what no lamp reaches
+  (`AURORA_DEMO_SKY=1,0.8,0.8,0.15,0` with `AURORA_DEMO_TOD=0`).
   `midday`: the values of the library Midday instead (probe ambiance 1, no
   ambient, haze 0.25 / 0.78 with a distance multiplier of 6.54, half the sky
   in clouds, a bluish sunlight of 1.74 / 1.93), lit as the Legacy Viewer
@@ -6465,6 +6469,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_MASK_255=<alpha>` | A texture of flat alpha 250-254 on two panels; the one with a Mask of cutoff 255 is hidden; 255: no alpha channel, shown whole (#2276) |
 | `AURORA_DEMO_RIGGED_PROP=1` | A rigged mesh chain rezzed on a cube ahead of the start position, and the same chain worn by our avatar |
 | `AURORA_DEMO_COPLANAR_LAYERS=1` | A worn dark layer lying exactly on a worn skin, in eight strips behind our avatar; `aux`: a blended bake over an add-on's own opaque face |
+| `AURORA_DEMO_MESH_BODY=1` or `rezzed[,side=<m>]` | A smooth rigged mesh body with stockings, worn beside our avatar's own; `rezzed`: the same mesh standing still in the world |
 | `AURORA_DEMO_VEILS=<n>[,<strings>[,<gap cm>]]` | A hall hung with `n` lace curtains, some crossing the others, and glowing strings among them: order and cost of many blended layers |
 | `AURORA_DEMO_COPLANAR_DECAL=1`, `mask`, `blend` or `layers` | Two dirt strips blended over a grass face of the same static mesh, 9 m along the start view (#3059); `layers`: three blended faces on it and on one another |
 | `AURORA_DEMO_LOD_REPAIR=1`, `switch`, `field` or `worn` | A mesh with collapsed levels of detail, one with heavy levels and one whose levels have the wrong shape, as uploaded and repaired, in rows at 6.5, 10, 36 and 71 m along the start view; `switch`: the two settings go off, then on again; `field`: one dense mesh in rows from 2.5 to 14 m, through the lighter versions of its high level; `worn`: the avatars of `AURORA_DEMO_CROWD` wear a dense rigged knot, through the lighter versions of what an avatar wears |
@@ -6905,6 +6910,28 @@ both open states and the selection count. Capture at frame 620.
   through it: a blended face, bake or not, lies over the opaque and masked
   faces under it (`rigged_layer_rank`). A dark strip means the blended
   bake ranks under the face it lies on again.
+- **`AURORA_DEMO_MESH_BODY=1`** (`demo_mesh_body.rs`): one rigged mesh of
+  two faces made by the demo and worn at frame 120, 0.9 m to the left of our
+  avatar's own body: a smooth torso and two legs bound to the pelvis, the
+  torso, the chest, the hips, the knees and the ankles, and dark stockings
+  2 mm over the legs. It moves with our avatar's animation, as a mesh body
+  does. `rezzed`: the same mesh standing in the world instead, a static
+  mesh that nothing moves, `side=<m>` to our avatar's left (0.9 by
+  default; negative, to its right).
+  - For the traced light's histories under a view that turns round a body
+    (`AURORA_RT_SHADOWS=1`, `AURORA_RT_GI=1`): long smooth curves turn to
+    the eye, which the system body's facets and the room's ball show less.
+    In the neon room under a sky without sun
+    (`AURORA_DEMO_NEON_ROOM=1 AURORA_DEMO_MESH_BODY=rezzed,side=-1.2
+    AURORA_DEMO_SKY=1,0.8,0.8,0.15,0 AURORA_DEMO_TOD=0
+    AURORA_DEMO_CAMERA=drift,1110,640,30,30,660 AURORA_FPS_LIMIT=60`, a
+    1600 x 1000 window) the view goes half round the rezzed body from
+    frame 632 to 661, 7 degrees a frame. The body does not move, so the
+    frames once the view has stopped (664 on) are compared with frame 1400
+    of the same launch; `AURORA_RT_GI_DIAG=sky` shows the sky's share
+    alone. With `AURORA_RT_AB=stretch,off` the skin is mottled and half
+    too dark during the turn and for a second after it; by default it is
+    even, as at frame 1400.
 - **`AURORA_DEMO_LOD_REPAIR=1`**: one shape, a knot of 51,200 triangles on
   a round base (`demo_lod_repair.rs`), as three mesh assets with the faults
   that "Repair poor levels of detail" (Preferences › Graphics,
@@ -16353,6 +16380,13 @@ What the inventory must show with these scenarios:
     alone (`cs_gi_filter`); without it the light of two faces runs into
     each other along the crease between them (the demo under
     `AURORA_DEMO_NEON_ROOM`).
+  - `stretch`: the history of what a pixel sees of the sky, and of what
+    its reflection sees of the place, counts for less where a turn of the
+    view spread it over more pixels, and the pixel traces again the rays
+    that takes from it (rt_gi.wgsl `gi_sky_start`); then kept whole, as
+    before: the side of a body the view turns to showed bands and patches
+    too dark or too light for a second, most where little of the sky is
+    seen and the sky has no sun (the demo of `AURORA_DEMO_MESH_BODY`).
 
   The traced hits' name (the indirect light, its probes and the
   reflections):
@@ -16403,7 +16437,7 @@ What the inventory must show with these scenarios:
     flashed between two pictures (the demo of
     `AURORA_DEMO_MIRROR_RECOLOR=1`).
 
-  `AURORA_RT_AB=both+turned+beside+own+glow+crease,8` alternates all of them. A
+  `AURORA_RT_AB=both+turned+beside+own+glow+crease+stretch,8` alternates all of them. A
   later change to these passes that needs the same comparison takes a
   name in `ab` and keeps its old path behind it.
 - **`AURORA_RT_NOISE=1`** (`rt_noise.rs`, `rt_noise.wgsl`): the image is
