@@ -362,16 +362,18 @@ fn scan_lsl(source: &str, code: &[Tok], entries: &[Entry]) -> (Vec<Block>, Vec<D
                                 types.contains(t)
                             };
                             if type_before && before.kind == Lex::Word {
+                                params = parse_params(source, code, open_at + 1, i - 1, true);
+                                let ret = Tok::word(source, &code[open_at - 2]);
+                                let list: Vec<&str> = params.iter().map(|p| p.detail.as_str()).collect();
                                 decls.push(Decl {
                                     name: head.to_owned(),
                                     kind: Kind::Function,
-                                    detail: String::new(),
+                                    detail: format!("{ret} {head}({})", list.join(", ")),
                                     is_function: true,
                                     global: true,
                                     at: before.chars.end,
                                     block: 0,
                                 });
-                                params = parse_params(source, code, open_at + 1, i - 1, true);
                             }
                         } else if blocks[parent].kind == BlockKind::State && before.kind == Lex::Word {
                             // an event header inside a state: its name is
@@ -567,20 +569,13 @@ fn scan_slua(source: &str, code: &[Tok]) -> (Vec<Block>, Vec<Decl>) {
                     j = close;
                 }
                 if let Some((name, at)) = name {
+                    let list: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
                     let (block, global, detail) = if local_kw {
-                        (
-                            current,
-                            false,
-                            if current == 0 {
-                                String::new()
-                            } else {
-                                format!("local function {name}")
-                            },
-                        )
+                        (current, false, format!("local function {name}({})", list.join(", ")))
                     } else if current == 0 {
-                        (0, true, String::new())
+                        (0, true, format!("function {name}({})", list.join(", ")))
                     } else {
-                        (current, false, String::new())
+                        (current, false, format!("function {name}({})", list.join(", ")))
                     };
                     decls.push(Decl {
                         name,
@@ -777,6 +772,19 @@ pub(super) fn accepted_text(candidate: &Candidate, next: Option<char>) -> String
         text.push('(');
     }
     text
+}
+
+/// Height of the popup's signature-and-help band for a candidate: room
+/// only for what there is to show, and none at all for a bare name.
+pub(super) fn band_height(candidate: &Candidate) -> f32 {
+    let has_signature = !candidate.signature.is_empty();
+    let has_help = !help_preview(&candidate.help).is_empty();
+    match (has_signature, has_help) {
+        (false, false) => 0.0,
+        (true, false) => 22.0,
+        (false, true) => 40.0,
+        (true, true) => 58.0,
+    }
 }
 
 /// The help shown under a candidate: its first two non-empty lines joined
@@ -1239,6 +1247,33 @@ end
         assert_eq!(accepted_text(&call, Some(' ')), "llSay(");
         let plain = Candidate::bare("integer".into(), Kind::Type);
         assert_eq!(accepted_text(&plain, None), "integer");
+    }
+
+    #[test]
+    fn band_height_fits_what_there_is_to_show() {
+        let bare = Candidate::bare("total_value".into(), Kind::Word);
+        assert_eq!(band_height(&bare), 0.0, "a script word leaves no empty band");
+        let typed = Candidate {
+            signature: "integer total".into(),
+            ..Candidate::bare("total".into(), Kind::Variable)
+        };
+        assert_eq!(band_height(&typed), 22.0);
+        let documented = entry("llSay", "functions");
+        let candidate = candidates("llSa", 4, false, &[documented]).pop().expect("llSay offered");
+        assert_eq!(band_height(&candidate), 58.0);
+        // the script's own functions carry their parameters
+        let source = "string greet(key resident) { return \"\"; }\ngree";
+        let greet = candidates(source, source.len(), false, &catalogue())
+            .into_iter()
+            .find(|c| c.name == "greet")
+            .expect("the user function is offered");
+        assert_eq!(greet.signature, "string greet(key resident)");
+        let source = "local function greet(resident) end\ngree";
+        let greet = candidates(source, source.len(), true, &catalogue())
+            .into_iter()
+            .find(|c| c.name == "greet")
+            .expect("the local function is offered");
+        assert_eq!(greet.signature, "local function greet(resident)");
     }
 
     #[test]

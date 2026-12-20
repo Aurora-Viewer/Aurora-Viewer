@@ -1703,8 +1703,8 @@ fn completion_popup(
     let screen = ctx.content_rect();
     const WIDTH: f32 = 340.0;
     const ROWS: f32 = 180.0;
-    const BAND: f32 = 58.0;
-    let wanted = ROWS + BAND + 28.0;
+    let band_h = popup.current().map_or(0.0, super::completion::band_height);
+    let wanted = ROWS + band_h + 28.0;
     let gap = 2.0;
     let below = caret_rect.bottom() + gap + wanted <= screen.bottom();
     let (pivot_h, anchor_x) = if caret_rect.left() + WIDTH <= screen.right() {
@@ -1736,7 +1736,11 @@ fn completion_popup(
                     .show(ui, |ui| {
                         let mut selected_rect = None;
                         for (index, candidate) in popup.items.iter().enumerate() {
-                            let detail = if candidate.declared { candidate.signature.as_str() } else { "" };
+                            let detail = if candidate.declared && !candidate.is_function {
+                                candidate.signature.as_str()
+                            } else {
+                                ""
+                            };
                             let row = menu::suggestion_row(ui, p, candidate.kind.icon(), &candidate.name, detail, index == popup.selected);
                             if row.hovered() {
                                 hovered = Some(index);
@@ -1752,8 +1756,10 @@ fn completion_popup(
                             ui.scroll_to_rect(rect, Some(egui::Align::Center));
                         }
                     });
-                crate::ui::widgets::divider(ui, p);
-                ui.allocate_ui_with_layout(Vec2::new(WIDTH, BAND), egui::Layout::top_down(egui::Align::Min), |ui| {
+                if band_h > 0.0 {
+                    crate::ui::widgets::divider(ui, p);
+                }
+                ui.allocate_ui_with_layout(Vec2::new(WIDTH, band_h), egui::Layout::top_down(egui::Align::Min), |ui| {
                     ui.set_width(WIDTH);
                     if let Some(candidate) = popup.current() {
                         if !candidate.signature.is_empty() {
