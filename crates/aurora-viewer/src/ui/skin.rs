@@ -109,27 +109,37 @@ fn skin_dirs(name: &str) -> Vec<PathBuf> {
 }
 
 /// The `skins` folder of the checkout this viewer was built from, found at
-/// run time above the executable (`<checkout>/target/<profile>/`) or the
-/// working directory. Not `env!("CARGO_MANIFEST_DIR")`: a path baked into
-/// this crate would make each checkout compile it again, and a build cache
-/// could not share it between two checkouts of the same commit.
+/// run time: above the package `cargo run` names in the environment
+/// (`CARGO_MANIFEST_DIR`, read when the viewer starts, so the checkout that
+/// ran it even when two checkouts share a `target`), else above the
+/// executable (`<checkout>/target/<profile>/`), else above the working
+/// directory. Not `env!("CARGO_MANIFEST_DIR")`: a path baked into this crate
+/// would make each checkout compile it again, and a build cache could not
+/// share it between two checkouts of the same commit.
 fn checkout_skins() -> Option<PathBuf> {
     static FOLDER: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     FOLDER
         .get_or_init(|| {
-            let starts = [std::env::current_exe().ok(), std::env::current_dir().ok()];
+            let starts = [
+                std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from),
+                std::env::current_exe().ok(),
+                std::env::current_dir().ok(),
+            ];
             find_checkout_skins(starts.iter().flatten().map(PathBuf::as_path), |dir| dir.is_dir())
         })
         .clone()
 }
 
-/// The first `crates/aurora-viewer/skins` above one of `starts`.
+/// The skins folder inside a checkout.
+const CHECKOUT_SKINS: &str = "crates/aurora-viewer/skins";
+
+/// The first `crates/aurora-viewer/skins` above one of `starts`, joined part
+/// by part so that the path uses one kind of separator.
 fn find_checkout_skins<'a>(starts: impl IntoIterator<Item = &'a Path>, is_dir: impl Fn(&Path) -> bool) -> Option<PathBuf> {
-    let relative = Path::new("crates/aurora-viewer/skins");
     starts
         .into_iter()
         .flat_map(Path::ancestors)
-        .map(|dir| dir.join(relative))
+        .map(|dir| CHECKOUT_SKINS.split('/').fold(dir.to_path_buf(), |path, part| path.join(part)))
         .find(|dir| is_dir(dir))
 }
 
@@ -259,6 +269,11 @@ mod tests {
         assert_eq!(find_checkout_skins([elsewhere, package], exists).as_deref(), Some(skins));
         // no checkout: only the user's and the executable's skins folders
         assert_eq!(find_checkout_skins([elsewhere], exists), None);
+        // two checkouts sharing one target: the package `cargo run` names wins
+        let other = Path::new("/other/crates/aurora-viewer/skins");
+        let both = |dir: &Path| dir == skins || dir == other;
+        let run_from = Path::new("/other/crates/aurora-viewer");
+        assert_eq!(find_checkout_skins([run_from, exe], both).as_deref(), Some(other));
     }
 
     #[test]
