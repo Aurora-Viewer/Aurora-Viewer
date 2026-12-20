@@ -1162,7 +1162,11 @@ impl Camera {
     /// top), from the settings' angle until the slider moved the lens.
     pub fn free_lens_fraction(&self, s: &CameraSettings, aspect: f32) -> f32 {
         let (min, max) = (mouselook_zoom::min_view(aspect), mouselook_zoom::max_view(aspect));
-        let angle = self.free_lens.unwrap_or(s.fov).clamp(min, max);
+        // bound order does not hold in a sliver window (a clamp would panic there)
+        let angle = self.free_lens.unwrap_or(s.fov).max(min).min(max);
+        if max <= min {
+            return 0.0;
+        }
         ((max - angle) / (max - min)).clamp(0.0, 1.0)
     }
 
@@ -1173,7 +1177,9 @@ impl Camera {
         // still held by its lens would otherwise hide this change
         self.gamepad_ml_zoom.reset();
         let (min, max) = (mouselook_zoom::min_view(aspect), mouselook_zoom::max_view(aspect));
-        self.free_lens = Some((max - fraction.clamp(0.0, 1.0) * (max - min)).clamp(min, max));
+        // max(min) then min(max): the bounds cross in a sliver window, where a clamp panics
+        let angle = max - fraction.clamp(0.0, 1.0) * (max - min);
+        self.free_lens = Some(angle.max(min).min(max));
     }
 
     /// The Controls window's zoom buttons in mouselook with the free pointer,
@@ -1183,10 +1189,18 @@ impl Camera {
         if !delta.is_finite() || delta == 0.0 {
             return;
         }
-        self.gamepad_ml_zoom.reset();
         let (min, max) = (mouselook_zoom::min_view(aspect), mouselook_zoom::max_view(aspect));
-        let angle = self.free_lens.unwrap_or(normal).clamp(min, max);
-        self.free_lens = Some((angle + delta).clamp(min, max));
+        // the angle on screen, in the order base_fov reads it, before the
+        // gamepad lens is cleared: a narrowing step must narrow what is seen
+        let shown = self
+            .ml_zoom
+            .angle()
+            .or_else(|| self.gamepad_ml_zoom.angle())
+            .or(self.free_lens)
+            .unwrap_or(normal);
+        self.gamepad_ml_zoom.reset();
+        let angle = shown.max(min).min(max);
+        self.free_lens = Some((angle + delta).max(min).min(max));
     }
 
     /// The free pointer mode's zoom back to the settings' viewing angle:
@@ -1872,6 +1886,10 @@ impl Camera {
         }
         if self.mouselook() {
             self.change_to_default(agent, s);
+            // leaving first person ends its session zoom too: the photo's
+            // free camera skips the per-frame clear, and a later mouselook
+            // must not bring the old angle back
+            self.clear_free_lens();
         }
         self.free = Some(FreeCamera::from_view(self.position, self.target));
     }
@@ -9775,6 +9793,83 @@ mod tests {
         assert!((cam.free_lens_fraction(&s, aspect) - 0.0).abs() < 1e-5);
         cam.set_free_lens_fraction(2.0, aspect);
         assert!((cam.free_lens_fraction(&s, aspect) - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_gamepad_zoom_hands_over_to_the_controls_zoom_from_the_angle_on_screen() {
+        let s = CameraSettings {
+            mouselook_free_cursor: true,
+            ..Default::default()
+        };
+        let mut w = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut cam = Camera::default();
+        let aspect = 16.0 / 9.0;
+        cam.change_to_mouselook(&mut w.agent, &s, false);
+        cam.gamepad_mouselook_zoom(1.0, 0.2, &s, aspect);
+        for _ in 0..60 {
+            cam.update(&mut w, &s, &frame(1.0 / 60.0));
+        }
+        let shown = cam.gamepad_ml_zoom.angle().expect("a gamepad lens is held");
+        assert!(shown < s.fov - 0.1, "zoomed in: {shown}");
+        // one narrowing step must narrow what is on screen, not widen it
+        cam.nudge_free_lens(-0.05, s.fov, aspect);
+        let after = cam.base_fov(&s);
+        assert!(after < shown, "after {after}, shown {shown}");
+        assert!((shown - after - 0.05).abs() < 1e-4, "one step: after {after}, shown {shown}");
+    }
+
+    #[test]
+    fn the_free_lens_survives_a_sliver_window_without_panicking() {
+        let s = CameraSettings {
+            mouselook_free_cursor: true,
+            ..Default::default()
+        };
+        let mut w = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut cam = Camera::default();
+        cam.change_to_mouselook(&mut w.agent, &s, false);
+        cam.set_free_lens_fraction(0.5, 16.0 / 9.0);
+        // an aspect past 35:1 inverts min_view and max_view: a clamp would panic
+        let sliver = 60.0_f32;
+        let (min, max) = (mouselook_zoom::min_view(sliver), mouselook_zoom::max_view(sliver));
+        assert!(min > max, "the bounds really cross: {min} {max}");
+        let _ = cam.free_lens_fraction(&s, sliver);
+        cam.set_free_lens_fraction(0.25, sliver);
+        cam.nudge_free_lens(0.01, s.fov, sliver);
+        let mut f = frame(1.0 / 60.0);
+        f.aspect = sliver;
+        cam.update(&mut w, &s, &f);
+        assert!(cam.fov_y.is_finite());
+        // the tall sliver too
+        let tall = 1.0 / 60.0;
+        let _ = cam.free_lens_fraction(&s, tall);
+        cam.set_free_lens_fraction(0.5, tall);
+        cam.nudge_free_lens(-0.01, s.fov, tall);
+        f.aspect = tall;
+        cam.update(&mut w, &s, &f);
+        assert!(cam.fov_y.is_finite());
+    }
+
+    #[test]
+    fn the_free_camera_drops_the_first_person_session_lens() {
+        let s = CameraSettings {
+            mouselook_free_cursor: true,
+            ..Default::default()
+        };
+        let mut w = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut cam = Camera::default();
+        let aspect = 16.0 / 9.0;
+        settle(&mut cam, &mut w, &s);
+        cam.change_to_mouselook(&mut w.agent, &s, false);
+        cam.update(&mut w, &s, &frame(1.0 / 60.0));
+        cam.set_free_lens_fraction(0.2, aspect);
+        cam.update(&mut w, &s, &frame(1.0 / 60.0));
+        assert!(cam.free_lens.is_some());
+        cam.start_free(&mut w.agent, &s);
+        assert!(cam.free_lens.is_none(), "the photo's free camera ends the session lens");
+        cam.end_free(&s);
+        cam.change_to_mouselook(&mut w.agent, &s, false);
+        cam.update(&mut w, &s, &frame(1.0 / 60.0));
+        assert!((cam.fov_y - s.fov).abs() < 1e-4, "{}", cam.fov_y);
     }
 
     #[test]

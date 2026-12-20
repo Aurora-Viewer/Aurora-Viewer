@@ -856,6 +856,10 @@ pub struct App {
     left_down: bool,
     /// An unhandled world press may start steering when the right button joins.
     world_mouse_walk_pending: bool,
+    /// The same for the free pointer mode's first-person walk: armed by a
+    /// press the pie left for walking, it ends with mouselook (it never
+    /// becomes a third-person steering walk).
+    free_mouselook_walk_pending: bool,
     /// The steering (`MouseMode::Steer`) was started by the right button's
     /// drag (MMO-style mouse buttons): the left button walks and the right
     /// one's release ends it.
@@ -2621,6 +2625,7 @@ impl App {
             command_click: Default::default(),
             left_down: false,
             world_mouse_walk_pending: false,
+            free_mouselook_walk_pending: false,
             steer_by_right: false,
             clicks: Default::default(),
             hover_drawn: Default::default(),
@@ -6448,6 +6453,11 @@ impl App {
     /// right one by default, the left one when the right one steers
     /// (MMO-style mouse buttons).
     fn mouse_walks(&self) -> bool {
+        // in the free pointer mode walking needs its own preference: a click
+        // on our own avatar starts steering, not the two-button walk
+        if self.camera.mouselook() && !self.settings.world_mouse_walk {
+            return false;
+        }
         self.mouse_mode == MouseMode::Steer && if self.steer_by_right { self.left_down } else { self.right_drag }
     }
 
@@ -6520,12 +6530,19 @@ impl App {
     fn arm_world_mouse_walk(&mut self) {
         // In the free pointer mode a first-person press can walk too: it gets
         // here only after HUD, media and object click actions had their say.
-        self.world_mouse_walk_pending = self.settings.world_mouse_walk
+        let walk = self.settings.world_mouse_walk
             && !camera_alt_press(self.alt, self.object_view, self.camera.mouselook())
             && !self.ctrl
             && !self.shift
-            && !self.build.open
-            && (!self.camera.mouselook() || self.settings.camera.mouselook_free_cursor);
+            && !self.build.open;
+        if self.camera.mouselook() {
+            // first person keeps its own approval: it must not become a
+            // third-person steering walk when mouselook ends
+            self.free_mouselook_walk_pending = walk && self.settings.camera.mouselook_free_cursor;
+        } else {
+            self.world_mouse_walk_pending = walk;
+            self.free_mouselook_walk_pending = false;
+        }
         self.start_world_mouse_walk();
     }
 
@@ -6953,6 +6970,7 @@ impl App {
     fn world_press(&mut self) {
         self.left_down = true;
         self.world_mouse_walk_pending = false;
+        self.free_mouselook_walk_pending = false;
         self.own_plate_click = None;
         if self.hud_drag_requested()
             && self.huds_shown()
@@ -10576,6 +10594,7 @@ impl App {
         self.script_click_up();
         self.left_down = false;
         self.world_mouse_walk_pending = false;
+        self.free_mouselook_walk_pending = false;
         self.finish_build_release(release);
         self.media.on_release(aurora_media::Modifiers {
             control: release.mods.ctrl,
@@ -11202,6 +11221,10 @@ impl App {
     }
 
     fn update_move_input(&mut self, typing: bool, dt: f32) {
+        // the free pointer's walk approval does not outlive mouselook
+        if !self.camera.mouselook() {
+            self.free_mouselook_walk_pending = false;
+        }
         if (self.avatar_studio.active && !self.viewfinder_on()) || self.studio_transition.busy() {
             self.input = MoveInput::default();
             return;
@@ -11365,6 +11388,7 @@ impl App {
             // the photo's free camera takes the movement keys: the avatar
             // stays where it is (no walk, turn, jump or flight start)
             self.photo_free_move(&i, dt);
+            self.free_mouselook_walk_pending = false;
             self.input = MoveInput::default();
             self.fb_since = None;
             self.lr_since = None;
@@ -11565,12 +11589,13 @@ impl App {
             // the third person's "both buttons walk forward": the press had
             // to be the pie's for this walk (armed after the actions had
             // their turn), and the right button's release opens no menu for it
-            if self.world_mouse_walk_pending && self.left_down && self.right_drag {
+            if self.free_mouselook_walk_pending && self.left_down && self.right_drag {
                 self.input.forward = true;
                 self.right_gesture.walked = true;
             }
         } else {
             self.camera.clear_free_lens();
+            self.free_mouselook_walk_pending = false;
         }
         let keys = crate::camera::CameraKeys {
             orbit_right: rate[0],
