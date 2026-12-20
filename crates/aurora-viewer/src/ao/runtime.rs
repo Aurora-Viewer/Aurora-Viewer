@@ -70,6 +70,19 @@ struct Cursor {
     cycle: Option<Cycle>,
 }
 
+impl Cursor {
+    /// The entry of a list of `len` (not 0) that plays when its state starts
+    /// or its timer ends; `None` for a random cycle, which draws it then.
+    fn following(&self, len: usize, cycle: &Cycle) -> Option<usize> {
+        let index = self.index.min(len - 1);
+        match cycle.cycle && !self.manual {
+            true if cycle.random => None,
+            true => Some((index + 1) % len),
+            false => Some(index),
+        }
+    }
+}
+
 /// The last walk, run or crouch-walk followed (`Runtime::hold_walk`).
 struct Gait {
     state: State,
@@ -400,8 +413,8 @@ impl Runtime {
         c.index = c.index.min(len - 1);
         let entered = c.signal != Some(signal);
         let timeout = c.next.is_some_and(|t| now >= t);
-        if (entered || timeout) && cycle.cycle && !c.manual {
-            c.index = if cycle.random { roll(len) % len } else { (c.index + 1) % len };
+        if entered || timeout {
+            c.index = c.following(len, cycle).unwrap_or_else(|| roll(len) % len);
         }
         let changed = entered || timeout || c.manual;
         self.choices_changed |= changed;
@@ -418,6 +431,26 @@ impl Runtime {
             c.cycle = Some(cycle.clone());
         }
         Some((c.index, changed))
+    }
+
+    /// Whether the AO has something to play for a state that has yet to start.
+    /// It only looks: the cursors move when the state starts (`pick`). What a
+    /// random cycle will draw is not known, so there every entry must play.
+    fn will_play(&self, set: Option<&Set>, state: State) -> bool {
+        let Some(config) = set.and_then(|s| s.animation_config(state)) else {
+            return false;
+        };
+        let entry_plays = |slot, cycle: &Cycle, len: usize, plays: &dyn Fn(usize) -> bool| {
+            let first = Cursor::default();
+            let cursor = self.cursors.get(&(state, slot)).unwrap_or(&first);
+            len > 0 && cursor.following(len, cycle).map_or_else(|| (0..len).all(plays), plays)
+        };
+        entry_plays(config.folder, &config.cycle, config.steps.len(), &|i| {
+            config.steps[i].members.iter().any(|a| !a.asset.is_nil())
+        }) || config
+            .tracks
+            .iter()
+            .any(|t| entry_plays(t.id, &t.cycle, t.members.len(), &|i| !t.members[i].asset.is_nil()))
     }
 
     /// The state to play for the one the simulator lists. It lists a walk or
@@ -913,12 +946,11 @@ impl Runtime {
                     | State::StandingUp
             )
         };
+        // a turn that waits counts as replaced already, where the AO will play
+        // its own: the simulator hears the same of it as without the wait
+        let replaced = waiting.filter(|(turn, _)| self.stands && self.will_play(set, *turn));
         let overrides = |state| {
-            // a turn that waits counts as replaced already, where the AO has
-            // its own: the simulator hears the same of it as without the wait
-            let state = waiting
-                .filter(|(turn, _)| *turn == state && self.stands && replaces(set, *turn))
-                .map_or(state, |(_, walk)| walk);
+            let state = replaced.filter(|(turn, _)| *turn == state).map_or(state, |(_, walk)| walk);
             steady(state)
                 && (swimming_pose
                     || (held_pose

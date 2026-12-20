@@ -2412,3 +2412,73 @@ fn an_empty_group_beside_a_populated_one_still_counts() {
         );
     }
 }
+
+#[test]
+fn an_empty_turn_step_whose_turn_it_is_does_not_stop_the_stock_turn() {
+    // the walk plays; the turn has one step that plays and one that is empty
+    let off = Cycle::default();
+    let next = Cycle {
+        cycle: true,
+        ..off.clone()
+    };
+    let random = Cycle {
+        random: true,
+        ..next.clone()
+    };
+    // a cycle enters on the step after its cursor, also the first time
+    for (case, cycle, empty_first, stopped) in [
+        ("no cycle", &off, true, false),
+        ("the cycle goes to the empty step", &next, false, false),
+        ("the cycle goes to the full step", &next, true, true),
+        ("random, the empty step drawn", &random, true, false),
+    ] {
+        let mut set = walk_and_turn_set();
+        let empty = set_with_hollow(State::TurningLeft, false).states[&State::TurningLeft].steps[0].clone();
+        let config = set.states.get_mut(&State::TurningLeft).expect("the turn");
+        config.cycle = cycle.clone();
+        config.steps.truncate(1);
+        config.steps.insert(!empty_first as usize, empty);
+        let (state, _, sent) = walk_into_a_turn(&set);
+        assert_eq!(state, Some(State::Walking), "{case}: the walk is held");
+        let turn: Vec<_> = sent.into_iter().filter(|(id, _)| *id == State::TurningLeft.motion()).collect();
+        // whether a replaced turn is stopped at all is `stop_region_signal`'s rule
+        let stopped = stopped && runtime::stop_region_signal(State::TurningLeft, &frame(&[]));
+        let expected = if stopped {
+            vec![(State::TurningLeft.motion(), false)]
+        } else {
+            vec![]
+        };
+        assert_eq!(turn, expected, "{case}");
+    }
+}
+
+#[test]
+fn a_turn_that_waits_moves_no_cursor() {
+    let mut set = walk_and_turn_set();
+    let config = set.states.get_mut(&State::TurningLeft).expect("the turn");
+    config.cycle = Cycle {
+        cycle: true,
+        random: true,
+        seconds: 1.0,
+    };
+    let slot = config.folder;
+    let now = Instant::now();
+    let at = |ms| now + Duration::from_millis(ms);
+    let mut runtime = Runtime::default();
+    runtime.update(Some(&set), moving(&[signal(State::Walking, now)]), now, |_| true, |_| 0);
+    runtime.take_choices(Some(&set));
+    let raw = [signal(State::TurningLeft, at(100))];
+    for ms in [100, 120, 140] {
+        runtime.update(
+            Some(&set),
+            moving(&raw),
+            at(ms),
+            |_| true,
+            |_| panic!("a roll for a turn that waits"),
+        );
+        assert_eq!(runtime.current, Some(State::Walking), "the walk is held");
+        assert_eq!(runtime.index(State::TurningLeft, slot), 0);
+        assert_eq!(runtime.next_switch(State::TurningLeft, slot), None);
+        assert_eq!(runtime.take_choices(Some(&set)), None);
+    }
+}
