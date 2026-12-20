@@ -8938,6 +8938,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_CONV_SCROLL=up\|new` | The friend's conversation, long, shown from its top: no button with `up`; `new` with three messages come in and the button back to the latest messages (with `AURORA_DEMO_CONV`) |
 | `AURORA_DEMO_CONV_LINE_MENU=1\|object` | Open a visible message's context menu in Aurora or Compact (with `AURORA_DEMO_CONV`), or an object line's in any style (with `AURORA_DEMO_OBJECT_CHAT`) |
 | `AURORA_DEMO_CONV_MODERATE=menu\|eject\|ban\|banned\|error\|ban-all\|unban-all\|ban-all-run\|profile` | A group chat's moderator options on a member: the menu, the eject and ban questions, a ban sent, a refused text mute, a ban in all our groups and its report, the profile's menu (with `AURORA_DEMO_CONV=aurora:group`) |
+| `AURORA_DEMO_PARTNER=1` | Our demo avatar is the partner of the wolf of the plaza: red friend's heart (see Details) |
 | `AURORA_DEMO_PROFILE=<avatar>[:tab\|edit\|compact\|narrow\|stack\|classic\|form\|publish\|new-pick]` | An avatar's profile window |
 | `AURORA_DEMO_INSPECT=wolf\|self\|crowd\|objects\|glass\|market[:item,grow-…\|…]` | Inspect on what someone wears, or on objects; options separated by commas |
 | `AURORA_DEMO_CONTENTS_DROP=world\|hud\|panel[:ctrl][:drop]` | A selection of four inventory entries carried over an object, over a worn HUD or onto the Contents tab, with or without Ctrl |
@@ -13535,6 +13536,11 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   window directly at frame 640. Capture with `AURORA_FPS_LIMIT=60` and
   `AURORA_CAPTURE_FRAMES=780` so that the screenshot is in. Nothing ever
   leaves the demo; a real report is only made on the grid.
+- **`AURORA_DEMO_PARTNER=1`**: our demo profile names the wolf of the plaza
+  as partner, so the friend's heart shows red for him and stays green for the
+  other friends. He is a friend in the People scenarios only: use it with
+  `AURORA_DEMO_PEOPLE=rows` (Near you and the name tags) or `=sets`, and
+  add `AURORA_DEMO_PROFILE=wolf` for the pill of his profile.
 - **`AURORA_DEMO_PROFILE=wolf|nova|friend|self[:tab|edit|compact|narrow|stack]`**: a
   profile window (tab 0 Second Life / Profile, 1 Feed / Web, 2 Favorites,
   3 Classifieds, 4 Real life / First life, 5 Notes). The window is the

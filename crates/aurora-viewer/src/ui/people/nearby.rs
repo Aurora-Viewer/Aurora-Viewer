@@ -197,7 +197,12 @@ fn badges(p: &Palette, settings: &RadarSettings, row: &Row) -> Vec<(&'static str
         out.push(("ban", p.muted_dim, aurora_i18n::tr!("common-blocked").to_owned()));
     }
     if row.friend {
-        out.push(("heart-filled", p.success, aurora_i18n::tr!("ui-profile-aurora-friend").to_owned()));
+        let tip = if row.partner {
+            aurora_i18n::tr!("ui-profile-aurora-partner")
+        } else {
+            aurora_i18n::tr!("ui-profile-aurora-friend")
+        };
+        out.push(("heart-filled", crate::ui::colors::friend_heart(p, row.partner), tip.to_owned()));
     }
     // Columns › … of the gear menu used to change nothing in Aurora Near you
     // (#2999): the Legacy radar table honoured them, these badges did not.
@@ -1294,6 +1299,7 @@ mod tests {
                     id: Uuid::from_u128(0xF100),
                     name: "A resident with a long display name".into(),
                     friend,
+                    partner: false,
                     muted: true,
                     voice: Some(true),
                     same_region: true,
@@ -1500,6 +1506,47 @@ mod tests {
     }
 
     #[test]
+    fn near_yous_heart_tells_the_partner_from_a_friend() {
+        let p = crate::theme::Theme::default().palette();
+        let settings = RadarSettings {
+            columns: 0,
+            ..Default::default()
+        };
+        let mut row = Row {
+            id: Uuid::from_u128(1),
+            name: "Ada".into(),
+            range: Some(3.0),
+            seen: 12.0,
+            voice: None,
+            typing: false,
+            sitting: false,
+            payment: Payment::None,
+            note: String::new(),
+            muted: false,
+            friend: false,
+            partner: false,
+            same_region: false,
+            age: Age::Days(9),
+            loaded: true,
+            left_behind: false,
+            anonymous: false,
+        };
+        assert!(badges(&p, &settings, &row).is_empty());
+        row.friend = true;
+        let friend = badges(&p, &settings, &row);
+        assert_eq!(
+            friend,
+            [("heart-filled", p.success, aurora_i18n::tr!("ui-profile-aurora-friend").to_owned())]
+        );
+        row.partner = true;
+        let partner = badges(&p, &settings, &row);
+        assert_eq!(
+            partner,
+            [("heart-filled", p.danger, aurora_i18n::tr!("ui-profile-aurora-partner").to_owned())]
+        );
+    }
+
+    #[test]
     fn aurora_near_you_honours_the_columns_menu() {
         let p = crate::theme::Theme::default().palette();
         let mut row = Row {
@@ -1514,6 +1561,7 @@ mod tests {
             note: "hi".into(),
             muted: false,
             friend: false,
+            partner: false,
             same_region: true,
             age: Age::Days(9),
             loaded: true,
@@ -1611,6 +1659,7 @@ mod tests {
             id: Uuid::from_u128(0xF200),
             name: "Pax Example".into(),
             friend: false,
+            partner: false,
             muted: false,
             voice: Some(true),
             same_region: true,

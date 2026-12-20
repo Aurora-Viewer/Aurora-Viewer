@@ -3717,6 +3717,13 @@ pub fn radar_walk(me: Vec3, t: f64) -> NetEvent {
     NetEvent::CoarseLocations { handle: HANDLE, positions }
 }
 
+/// AURORA_DEMO_PARTNER: our demo avatar and the wolf of the plaza are
+/// partners, for the red heart. He is a friend in the People scenarios
+/// (AURORA_DEMO_PEOPLE).
+fn partnered() -> bool {
+    std::env::var_os("AURORA_DEMO_PARTNER").is_some()
+}
+
 /// AgentProfile reply of the demo residents (AURORA_DEMO_PROFILE).
 fn demo_profile(id: Uuid) -> aurora_net::AvatarProfile {
     use aurora_net::profile::{days_from_civil, flags};
@@ -3748,6 +3755,9 @@ fn demo_profile(id: Uuid) -> aurora_net::AvatarProfile {
         p.sl_about = aurora_i18n::tr!("demo-my-demo-profile-it-can-be-edited-here-saving").into();
         p.fl_about = aurora_i18n::tr!("demo-aurora-viewer-developer").into();
         p.born = date(2012, 3, 14);
+        if partnered() {
+            p.partner = DEMO_LOUP;
+        }
         p.flags = flags::TRANSACTED | flags::ALLOW_PUBLISH;
         p.customer_type = aurora_i18n::tr!("demo-premium").into();
         p.groups = groups;
@@ -3761,7 +3771,7 @@ fn demo_profile(id: Uuid) -> aurora_net::AvatarProfile {
             DEMO_NOVA = format!("{}", DEMO_NOVA)
         );
         p.fl_about = aurora_i18n::tr!("demo-mountain-enthusiast").into();
-        p.partner = DEMO_NOVA;
+        p.partner = if partnered() { DEMO_AGENT } else { DEMO_NOVA };
         p.born = date(2007, 5, 12);
         p.flags = flags::TRANSACTED;
         p.customer_type = "Lifetime".into();

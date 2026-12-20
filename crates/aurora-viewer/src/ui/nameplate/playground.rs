@@ -59,6 +59,7 @@ fn sample() -> Content {
         in_voice: false,
         typing: false,
         friend: true,
+        partner: false,
         too_complex: false,
         render_never: false,
         blocked: false,

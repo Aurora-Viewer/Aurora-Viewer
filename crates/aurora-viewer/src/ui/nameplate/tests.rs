@@ -13,6 +13,7 @@ fn content() -> Content {
         in_voice: false,
         typing: false,
         friend: false,
+        partner: false,
         too_complex: false,
         render_never: false,
         blocked: false,
@@ -380,6 +381,19 @@ fn badges_and_status_dot_by_state_and_level() {
         [Badge::Voice, Badge::Friend]
     );
     assert_eq!(badges(Level::Far, &in_voice).len(), 0);
+    // our partner's heart takes the friend's place, and only that: without
+    // the friend's heart (not a friend, a set's symbol instead) there is none
+    let partner = Content {
+        partner: true,
+        ..friend.clone()
+    };
+    assert_eq!(badges(Level::Full, &partner).iter().collect::<Vec<_>>(), [Badge::Partner]);
+    assert_eq!(badges(Level::Far, &partner).len(), 0);
+    let stranger = Content {
+        partner: true,
+        ..content()
+    };
+    assert_eq!(badges(Level::Full, &stranger).len(), 0);
     // the status dot stays the status, friend or not
     let away = Content {
         presence: Presence::Away,
