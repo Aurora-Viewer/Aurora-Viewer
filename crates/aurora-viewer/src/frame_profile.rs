@@ -1782,15 +1782,6 @@ impl FrameProfile {
         self.trace_snapshot.is_some()
     }
 
-    /// A dump is still writing on its worker: its recorder is
-    /// already handed over, so `trace_on` reads off and no retry
-    /// snapshot exists yet — a fresh recording started now would be
-    /// picked before a failed write's kept capture at the next dump
-    /// and its success would clear that capture.
-    pub fn trace_dump_pending(&self) -> bool {
-        self.trace_writer.is_some()
-    }
-
     /// This frame's per-item marks (`AURORA_PROFILE_EXTRA`), timed by
     /// the scene and already cut to the costliest few: object syncs by
     /// their formatted name, avatar poses by owner (named here, for
@@ -1954,6 +1945,24 @@ impl FrameProfile {
             std::sync::atomic::Ordering::Relaxed,
         );
         set_recording(self.trace.is_some());
+    }
+
+    /// Start recording from a user control, preserving captures that
+    /// are still being written or need a retry through P7.
+    pub fn start_trace_preserving_capture(&mut self) -> Result<(), String> {
+        if self.trace_on() {
+            return Ok(());
+        }
+        self.queue_finished_writer();
+        self.apply_trace_results();
+        if self.trace_writer.is_some() || !self.trace_detached_writers.is_empty() {
+            return Err(aurora_i18n::tr!("profile-trace-start-writing").to_owned());
+        }
+        if self.trace_snapshot_pending() {
+            return Err(aurora_i18n::tr!("profile-trace-start-retry").to_owned());
+        }
+        self.set_trace(true);
+        Ok(())
     }
 
     /// Stop recording by dumping it (Dev Toolbox P7 off and the
@@ -4312,6 +4321,24 @@ mod tests {
         p.join_trace_writer();
         assert!(dir.join("trace.json").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_user_start_preserves_an_in_flight_dump_and_its_failed_capture() {
+        let mut profile = FrameProfile::new(false);
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        profile.trace_writer = Some(std::thread::spawn(move || {
+            let _ = wait.recv();
+            (1, Err("write failed".to_owned()), Some(crate::profile_trace::Recorder::default()))
+        }));
+
+        assert!(profile.start_trace_preserving_capture().is_err());
+        assert!(!profile.trace_on());
+        drop(release);
+        profile.join_trace_writer();
+        assert!(profile.start_trace_preserving_capture().is_err());
+        assert!(profile.trace_snapshot_pending());
+        assert!(!profile.trace_on());
     }
 
     #[test]

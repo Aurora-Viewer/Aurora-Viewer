@@ -372,7 +372,10 @@ impl App {
             }
             "P7" => {
                 if on {
-                    self.frame_profile.set_trace(true);
+                    if let Err(error) = self.frame_profile.start_trace_preserving_capture() {
+                        self.world.system_message(tr!("dev-toolbox-p7-failed", error = error));
+                        return;
+                    }
                 } else {
                     // Off the main thread: a worker builds the JSON and
                     // writes it, then reveals the file for the default
@@ -434,12 +437,8 @@ impl App {
                 // already handed over, so neither flag above sees
                 // it, and a fresh recording would be picked before
                 // a failed write's capture at the next dump)
-                if !self.panels.profile_viewer
-                    && !self.frame_profile.trace_on()
-                    && !self.frame_profile.trace_snapshot_pending()
-                    && !self.frame_profile.trace_dump_pending()
-                {
-                    self.frame_profile.set_trace(true);
+                if !self.panels.profile_viewer {
+                    let _ = self.frame_profile.start_trace_preserving_capture();
                 }
                 crate::ui::widgets::open_floater(&ctx, crate::ui::profile_viewer::WINDOW, &mut self.panels.profile_viewer);
                 // raise the hosted window when it is already open

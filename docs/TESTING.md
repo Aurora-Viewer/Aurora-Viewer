@@ -21135,7 +21135,7 @@ export). Opening it turns recording on, like P7; its own switch in
 the window stops recording again. The view **follows** the newest
 slices at its shown span (2 s at open) and refetches a snapshot of
 at least that span (the shown span when wider) at most four times
-a second while pointed at (once a second when not), only when the
+a second whether focused or unfocused, only when the
 recording moved: the samples are cloned on the frame thread and
 laid on a worker, and the plot's meshes are cached between draws
 (the `ui` lap in the profile summary is what the rest costs; the
@@ -21187,8 +21187,10 @@ newest first under a count subtitle, with a filter field (the
 resource monitor's table filter) and a trash button on hover to
 delete one (confirmed in a dialog): picking one (or dropping a trace file on the window)
 loads it on a background thread and shows it fitted whole and
-frozen, with counters, instants, and compile lanes skipped; Fit
-fits the saved file, and Back to live resumes the ring.
+frozen, with counters, instants, and compile lanes skipped. Selecting another
+trace cancels the current load. Imports accept up to 512 MiB of decoded JSON
+and 1,500,000 displayed slices. Fit fits the saved file, and Back to live
+resumes the ring.
 
 ### Network
 

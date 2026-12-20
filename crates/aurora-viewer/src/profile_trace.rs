@@ -2877,9 +2877,7 @@ mod tests {
     }
 
     #[test]
-    fn live_data_lays_what_live_trace_lays() {
-        // the background path (clone the samples, lay them later)
-        // must land on exactly the snapshot live_trace lays inline
+    fn live_data_matches_exported_slices_across_the_window_start() {
         let t0 = Instant::now();
         let mut rec = Recorder::default();
         let (laps, cycles) = frame(2.0, 5.0);
@@ -2896,20 +2894,52 @@ mod tests {
             FrameCounts::default(),
             Vec::new(),
         );
-        let inline = rec.live_trace(5_000);
-        let cloned = rec.live_data(5_000).expect("recording").lay();
-        let shape = |live: &LiveTrace| {
-            (
-                live.first_us,
-                live.last_us,
-                live.events
-                    .iter()
-                    .map(|e| (e.name.to_string(), e.lane, e.start_us, e.dur_us, e.frame, e.args.clone()))
-                    .collect::<Vec<_>>(),
-            )
+        let mut stats = RenderStats {
+            frame_index: 3,
+            render_started: Some(t0),
+            ..Default::default()
         };
-        assert_eq!(shape(&inline), shape(&cloned));
-        assert_eq!(rec.live_data(5_000).expect("recording").lay().events.len(), inline.events.len());
+        for (phase, ms) in [("acquire", 1.0), ("finish", 5.0), ("finish_own", 2.0), ("finish_wait", 3.0)] {
+            let i = RENDER_PHASES.iter().position(|name| *name == phase).expect("known render phase");
+            stats.cpu_phases[i] = ms;
+        }
+        rec.record_render(&stats);
+
+        let live = rec.live_data(5_000).expect("recording").lay();
+        assert_eq!((live.first_us, live.last_us), (0, 11_000));
+        assert!(
+            live.events
+                .iter()
+                .any(|ev| ev.name == "frame" && ev.start_us == 0 && ev.dur_us == 7_000)
+        );
+        assert!(
+            live.events
+                .iter()
+                .any(|ev| ev.name == "finish_wait" && ev.start_us == 3_000 && ev.dur_us == 3_000)
+        );
+        let exported: serde_json::Value = serde_json::from_str(&rec.to_json()).expect("valid trace");
+        let mut expected: Vec<_> = exported["traceEvents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|ev| ev["ph"] == "X")
+            .map(|ev| {
+                (
+                    ev["tid"].as_u64().unwrap(),
+                    ev["ts"].as_u64().unwrap(),
+                    ev["dur"].as_u64().unwrap(),
+                    ev["name"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        let mut actual: Vec<_> = live
+            .events
+            .iter()
+            .map(|ev| (u64::from(ev.lane), ev.start_us, ev.dur_us, ev.name.as_ref()))
+            .collect();
+        expected.sort_unstable();
+        actual.sort_unstable();
+        assert_eq!(actual, expected);
     }
 
     #[test]

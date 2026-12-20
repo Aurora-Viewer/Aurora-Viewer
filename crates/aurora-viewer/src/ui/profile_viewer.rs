@@ -49,10 +49,13 @@ use crate::theme::{Palette, Theme};
 use crate::ui::widgets::{ActionKind, Floater};
 use egui::{Align2, Color32, CornerRadius, FontId, Rect, RichText, Sense, pos2, vec2};
 use serde::de::{Deserialize, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, VecDeque};
 use std::fmt;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
@@ -101,10 +104,11 @@ fn lane_index(lane: u32) -> Option<usize> {
 /// laps, parts, and nested parts stack exactly like the trace lanes
 /// they come from). Returns the row per event and the row count per
 /// lane, in [`LANES`] order.
-fn pack_rows(events: &[LaidEvent]) -> (Vec<usize>, [usize; LANES.len()]) {
+fn pack_rows(events: &[LaidEvent], cancelled: Option<&AtomicBool>) -> Result<(Vec<usize>, [usize; LANES.len()]), String> {
     let mut rows = vec![0usize; events.len()];
     let mut lane_rows = [0usize; LANES.len()];
-    let mut ends: [Vec<u64>; LANES.len()] = Default::default();
+    let mut occupied = BinaryHeap::<Reverse<(u64, usize)>>::new();
+    let mut free = BinaryHeap::<Reverse<usize>>::new();
     // the sort keys made once: a key closure recomputed the lane
     // lookup on every comparison of the sort
     let mut order: Vec<(u8, u64, usize)> = events
@@ -113,24 +117,40 @@ fn pack_rows(events: &[LaidEvent]) -> (Vec<usize>, [usize; LANES.len()]) {
         .map(|(i, ev)| (lane_index(ev.lane).map_or(u8::MAX, |lane| lane as u8), ev.start_us, i))
         .collect();
     order.sort_unstable();
-    for &(_, _, i) in &order {
-        let ev = &events[i];
-        let Some(lane) = lane_index(ev.lane) else {
-            continue;
-        };
-        if ev.dur_us == 0 {
+    let mut previous_lane = usize::MAX;
+    for (offset, (lane, start, i)) in order.into_iter().enumerate() {
+        if offset % 4096 == 0 {
+            check_load_cancelled(cancelled)?;
+        }
+        let lane = usize::from(lane);
+        let dur = events[i].dur_us;
+        if lane >= LANES.len() || dur == 0 {
             continue;
         }
-        let lane_ends = &mut ends[lane];
-        let row = lane_ends.iter().position(|&end| end <= ev.start_us).unwrap_or(lane_ends.len());
-        if row == lane_ends.len() {
-            lane_ends.push(0);
+        if previous_lane != lane {
+            previous_lane = lane;
+            occupied.clear();
+            free.clear();
         }
-        lane_ends[row] = ev.start_us + ev.dur_us;
+        while let Some(&Reverse((end, row))) = occupied.peek() {
+            if end > start {
+                break;
+            }
+            occupied.pop();
+            free.push(Reverse(row));
+        }
+        let row = free.pop().map_or_else(
+            || {
+                let row = lane_rows[lane];
+                lane_rows[lane] += 1;
+                row
+            },
+            |Reverse(row)| row,
+        );
+        occupied.push(Reverse((start + dur, row)));
         rows[i] = row;
-        lane_rows[lane] = lane_rows[lane].max(row + 1);
     }
-    (rows, lane_rows)
+    Ok((rows, lane_rows))
 }
 
 /// Smallest span a zoom may reach (µs).
@@ -584,6 +604,44 @@ struct LoadedTrace {
     last_us: u64,
 }
 
+const MAX_TRACE_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_TRACE_SLICES: usize = 1_500_000;
+
+fn check_load_cancelled(cancelled: Option<&AtomicBool>) -> Result<(), String> {
+    if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        return Err("trace load cancelled".to_owned());
+    }
+    Ok(())
+}
+
+/// Limit the decoded stream, including skipped events and metadata.
+struct TraceInput<'a, R> {
+    reader: R,
+    remaining: u64,
+    cancelled: &'a AtomicBool,
+}
+
+impl<R: Read> Read for TraceInput<'_, R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if self.cancelled.load(Ordering::Relaxed) {
+            return Err(std::io::Error::other("trace load cancelled"));
+        }
+        if buffer.is_empty() {
+            return Ok(0);
+        }
+        if self.remaining == 0 {
+            if self.reader.read(&mut buffer[..1])? == 0 {
+                return Ok(0);
+            }
+            return Err(std::io::Error::other(aurora_i18n::tr!("profile-viewer-load-limit")));
+        }
+        let max = buffer.len().min(self.remaining as usize);
+        let read = self.reader.read(&mut buffer[..max])?;
+        self.remaining -= read as u64;
+        Ok(read)
+    }
+}
+
 fn us_at(v: &serde_json::Value) -> Option<u64> {
     v.as_u64().or_else(|| v.as_f64().map(|f| f.max(0.0) as u64))
 }
@@ -654,7 +712,14 @@ impl<'de> Deserialize<'de> for TraceEvents {
                 let mut events = Vec::new();
                 while let Some(ev) = seq.next_element::<serde_json::Value>()? {
                     match laid_from_json(&ev) {
-                        Ok(Some(laid)) => events.push(laid),
+                        Ok(Some(laid)) => {
+                            if events.len() == MAX_TRACE_SLICES {
+                                return Err(<A::Error as serde::de::Error>::custom(aurora_i18n::tr!(
+                                    "profile-viewer-load-limit"
+                                )));
+                            }
+                            events.push(laid);
+                        }
                         Ok(None) => {}
                         Err(message) => return Err(<A::Error as serde::de::Error>::custom(message)),
                     }
@@ -704,13 +769,20 @@ fn parse_trace<R: Read>(reader: R) -> Result<LoadedTrace, String> {
     Ok(LoadedTrace { events, first_us, last_us })
 }
 
-fn load_trace_file(path: &PathBuf) -> Result<LoadedTrace, String> {
+fn load_trace_file(path: &Path, cancelled: &AtomicBool) -> Result<Cache, String> {
+    check_load_cancelled(Some(cancelled))?;
     let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    if path.to_string_lossy().ends_with(".gz") {
-        parse_trace(flate2::read::GzDecoder::new(file))
+    let reader: Box<dyn Read> = if path.extension().is_some_and(|ext| ext == "gz") {
+        Box::new(flate2::read::MultiGzDecoder::new(file))
     } else {
-        parse_trace(file)
-    }
+        Box::new(file)
+    };
+    let loaded = parse_trace(BufReader::new(TraceInput {
+        reader,
+        remaining: MAX_TRACE_BYTES,
+        cancelled,
+    }))?;
+    Cache::build(None, loaded.first_us, loaded.last_us, loaded.events, Some(cancelled))
 }
 
 /// One snapshot (live fetch or loaded file) with its packed rows
@@ -739,11 +811,21 @@ struct Cache {
 }
 
 impl Cache {
-    fn build(epoch: Option<Instant>, first_us: u64, last_us: u64, events: Vec<LaidEvent>) -> Cache {
-        let (rows, lane_rows) = pack_rows(&events);
+    fn build(
+        epoch: Option<Instant>,
+        first_us: u64,
+        last_us: u64,
+        events: Vec<LaidEvent>,
+        cancelled: Option<&AtomicBool>,
+    ) -> Result<Cache, String> {
+        check_load_cancelled(cancelled)?;
+        let (rows, lane_rows) = pack_rows(&events, cancelled)?;
         let mut by_lane: [Vec<usize>; LANES.len()] = Default::default();
         let mut main_first_us = u64::MAX;
         for (i, ev) in events.iter().enumerate() {
+            if i % 4096 == 0 {
+                check_load_cancelled(cancelled)?;
+            }
             if ev.lane == 1 {
                 main_first_us = main_first_us.min(ev.start_us);
             }
@@ -755,10 +837,12 @@ impl Cache {
             main_first_us = first_us;
         }
         for list in &mut by_lane {
+            check_load_cancelled(cancelled)?;
             list.sort_by_key(|&i| (events[i].start_us, i));
         }
         let mut lane_end_prefix: [Vec<u64>; LANES.len()] = Default::default();
         for (lane, list) in by_lane.iter().enumerate() {
+            check_load_cancelled(cancelled)?;
             let mut furthest = 0u64;
             lane_end_prefix[lane] = list
                 .iter()
@@ -768,7 +852,7 @@ impl Cache {
                 })
                 .collect();
         }
-        Cache {
+        Ok(Cache {
             epoch,
             first_us,
             main_first_us,
@@ -778,21 +862,18 @@ impl Cache {
             lane_rows,
             by_lane,
             lane_end_prefix,
-        }
+        })
     }
 
     fn absorb(live: LiveTrace) -> Cache {
-        Cache::build(Some(live.epoch), live.first_us, live.last_us, live.events)
-    }
-
-    fn absorb_loaded(loaded: LoadedTrace) -> Cache {
-        Cache::build(None, loaded.first_us, loaded.last_us, loaded.events)
+        Cache::build(Some(live.epoch), live.first_us, live.last_us, live.events, None).expect("building a live cache cannot be cancelled")
     }
 }
 
 /// One saved trace in the sidebar list. `short` and `size_text` are
 /// made once at refresh: the list repaints every frame the window is
 /// open, and formatting them per row per frame was its own overhead.
+#[derive(PartialEq, Eq)]
 struct FileEntry {
     path: PathBuf,
     name: String,
@@ -807,6 +888,13 @@ struct Loading {
     /// The prepared cache (packed and indexed on the load worker,
     /// so applying it here never stalls the frame loop).
     rx: mpsc::Receiver<Result<Cache, String>>,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Drop for Loading {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
 }
 
 /// What the cached plot painting was made for: the snapshot
@@ -841,8 +929,16 @@ type PendingDialog = (
     mpsc::Sender<String>,
 );
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct RecordingStatus {
+    on: bool,
+    epoch: Option<Instant>,
+}
+
 /// The viewer's state between frames.
 pub struct ProfileViewerUi {
+    recording: RecordingStatus,
+    recording_error: Option<String>,
     /// Follow the newest slices: the shown range ends at the
     /// snapshot's newest slice and its span is `span_us`. Off (after
     /// a pan, a frame zoom, or a loaded file) the shown range is the
@@ -948,6 +1044,7 @@ pub struct ProfileViewerUi {
     files_rx: Option<mpsc::Receiver<Vec<(PathBuf, String, u64)>>>,
     /// A trace file loading on its background thread.
     loading: Option<Loading>,
+    next_load: Option<PathBuf>,
     load_error: Option<String>,
     /// The loaded file being shown, when the cache is not the live
     /// ring (Live then resumes the ring). Its path is its identity
@@ -960,6 +1057,8 @@ pub struct ProfileViewerUi {
 impl Default for ProfileViewerUi {
     fn default() -> Self {
         ProfileViewerUi {
+            recording: RecordingStatus::default(),
+            recording_error: None,
             follow: true,
             span_us: DEFAULT_SPAN_US,
             view: None,
@@ -1005,6 +1104,7 @@ impl Default for ProfileViewerUi {
             exported: None,
             files_rx: None,
             loading: None,
+            next_load: None,
             load_error: None,
             loaded_name: None,
             loaded_path: None,
@@ -1028,7 +1128,7 @@ enum Snapshot {
 /// [`ProfileHost`]). Every fetch decision stays in the body either
 /// way; only the source changes.
 trait ProfileSource {
-    fn trace_on(&mut self) -> bool;
+    fn recording(&self) -> RecordingStatus;
     fn live_version(&mut self) -> Option<LiveVersion>;
     /// The newest `span_us` of the recording with the version it
     /// was taken at, or `None` while nothing is recording.
@@ -1043,7 +1143,7 @@ trait ProfileSource {
     }
     /// Turn recording on, or off by saving it (as Dev Toolbox P7
     /// off does; a refused dump keeps the recording on to retry).
-    fn set_trace(&mut self, on: bool);
+    fn set_trace(&mut self, on: bool) -> Result<(), String>;
     /// Export the built SVG: ask where to save it (a native dialog,
     /// on whichever thread may show one) and write it off the
     /// drawing path, reporting the file name through `done`. The
@@ -1059,8 +1159,11 @@ struct LocalSource<'a> {
 }
 
 impl ProfileSource for LocalSource<'_> {
-    fn trace_on(&mut self) -> bool {
-        self.profile.trace_on()
+    fn recording(&self) -> RecordingStatus {
+        RecordingStatus {
+            on: self.profile.trace_on(),
+            epoch: self.profile.live_version().map(|version| version.0),
+        }
     }
 
     fn live_version(&mut self) -> Option<LiveVersion> {
@@ -1077,13 +1180,11 @@ impl ProfileSource for LocalSource<'_> {
         self.profile.averages().map(|a| a.part(Part::UiPerf))
     }
 
-    fn set_trace(&mut self, on: bool) {
+    fn set_trace(&mut self, on: bool) -> Result<(), String> {
         if on {
-            self.profile.set_trace(true);
-        } else if let Err(e) = self.profile.stop_trace_saving() {
-            // the recording stays on (see `stop_trace_saving`): the
-            // switch shows it again next draw, ready to retry
-            log::warn!("profile viewer: saving the recording on switch-off failed: {e}");
+            self.profile.start_trace_preserving_capture()
+        } else {
+            self.profile.stop_trace_saving().map(|_| ())
         }
     }
 
@@ -1170,6 +1271,17 @@ fn reset_for_recording(state: &mut ProfileViewerUi) {
     state.view = None;
     state.picked = None;
     state.follow = true;
+    state.playing = false;
+    state.play_last = None;
+}
+
+/// Observe P7 changes as well as changes made from the viewer itself.
+fn sync_recording(state: &mut ProfileViewerUi, recording: RecordingStatus) {
+    if state.recording != recording {
+        state.recording = recording;
+        state.recording_error = None;
+        reset_for_recording(state);
+    }
 }
 
 /// The live profile viewer window. Recording is the title-bar
@@ -1188,24 +1300,8 @@ pub fn show(ctx: &egui::Context, p: &Palette, state: &mut ProfileViewerUi, profi
         body(ui, p, state, &mut source);
     });
     if recording != profile.trace_on() {
-        // off saves the recording first (P7's own toggle-off), so
-        // the title switch never forgets a capture unsaved; a
-        // refused dump keeps recording on and only logs here
-        let flipped = if recording {
-            profile.set_trace(true);
-            true
-        } else {
-            match profile.stop_trace_saving() {
-                Ok(_) => true,
-                Err(e) => {
-                    log::warn!("profile viewer: saving the recording on switch-off failed: {e}");
-                    false
-                }
-            }
-        };
-        if flipped {
-            reset_for_recording(state);
-        }
+        state.recording_error = LocalSource { profile }.set_trace(recording).err();
+        ctx.request_repaint();
     }
 }
 
@@ -1213,20 +1309,33 @@ pub fn show(ctx: &egui::Context, p: &Palette, state: &mut ProfileViewerUi, profi
 /// arrives through the state's channel and is applied by
 /// [`poll_load`], so the frame loop never reads the file.
 fn start_load(state: &mut ProfileViewerUi, path: PathBuf) {
+    state.load_error = None;
+    if let Some(active) = &state.loading {
+        active.cancelled.store(true, Ordering::Relaxed);
+        state.next_load = Some(path);
+        return;
+    }
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.display().to_string());
     let (tx, rx) = mpsc::channel();
     let load_path = path.clone();
-    std::thread::spawn(move || {
-        // the cache is packed and sorted here, on the worker:
-        // applying a load on the frame thread would stall it on
-        // every slice (and `pack_rows` scans each occupied row)
-        let _ = tx.send(load_trace_file(&path).map(Cache::absorb_loaded));
-    });
-    state.loading = Some(Loading { name, path: load_path, rx });
-    state.load_error = None;
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let worker_cancelled = Arc::clone(&cancelled);
+    match std::thread::Builder::new().name("aurora-profile-load".into()).spawn(move || {
+        let _ = tx.send(load_trace_file(&path, &worker_cancelled));
+    }) {
+        Ok(_) => {
+            state.loading = Some(Loading {
+                name,
+                path: load_path,
+                rx,
+                cancelled,
+            })
+        }
+        Err(error) => state.load_error = Some(aurora_i18n::tr!("profile-viewer-load-failed", error = error.to_string())),
+    }
 }
 
 /// Apply a finished load, if any: the file becomes the view, fitted
@@ -1237,7 +1346,17 @@ fn poll_load(state: &mut ProfileViewerUi, ctx: &egui::Context) {
     let Some(pending) = state.loading.take() else {
         return;
     };
-    match pending.rx.try_recv() {
+    let result = pending.rx.try_recv();
+    if matches!(result, Err(mpsc::TryRecvError::Empty)) {
+        state.loading = Some(pending);
+        return;
+    }
+    if let Some(path) = state.next_load.take() {
+        drop(result);
+        start_load(state, path);
+        return;
+    }
+    match result {
         Ok(Ok(cache)) if cache.events.is_empty() => {
             state.load_error = Some(aurora_i18n::tr!("profile-viewer-load-empty").to_owned());
         }
@@ -1249,8 +1368,8 @@ fn poll_load(state: &mut ProfileViewerUi, ctx: &egui::Context) {
             // (the help says so): a playback left running from the
             // ring must not swallow that first press
             state.playing = false;
-            state.loaded_name = Some(pending.name);
-            state.loaded_path = Some(pending.path);
+            state.loaded_name = Some(pending.name.clone());
+            state.loaded_path = Some(pending.path.clone());
             state.cache = Some(cache);
             state.cache_gen += 1;
             ctx.request_repaint();
@@ -1261,11 +1380,8 @@ fn poll_load(state: &mut ProfileViewerUi, ctx: &egui::Context) {
             // errors already are whole localized sentences)
             state.load_error = Some(aurora_i18n::tr!("profile-viewer-load-failed", error = e.as_str()));
         }
-        Err(mpsc::TryRecvError::Empty) => {
-            state.loading = Some(pending);
-        }
-        Err(mpsc::TryRecvError::Disconnected) => {
-            state.load_error = Some(aurora_i18n::tr!("profile-viewer-load-failed", error = "the loader stopped"));
+        Err(_) => {
+            state.load_error = Some(aurora_i18n::tr!("profile-viewer-load-stopped").to_owned());
         }
     }
 }
@@ -1275,7 +1391,8 @@ fn poll_load(state: &mut ProfileViewerUi, ctx: &egui::Context) {
 /// seconds. The scan itself (directory read plus a metadata call
 /// per trace) runs off the frame thread; the row texts are made
 /// here, once per refresh, from the raw rows it reports.
-fn refresh_files(state: &mut ProfileViewerUi, ctx: &egui::Context) {
+fn refresh_files(state: &mut ProfileViewerUi) -> bool {
+    let mut changed = false;
     if let Some(rx) = state.files_rx.as_ref() {
         match rx.try_recv() {
             Ok(rows) => {
@@ -1298,19 +1415,19 @@ fn refresh_files(state: &mut ProfileViewerUi, ctx: &egui::Context) {
                     })
                     .collect();
                 files.sort_by(|a, b| b.name.cmp(&a.name));
-                state.files = files;
-                // a paused window schedules no repaint of its own:
-                // wake it for the new list, as poll_load does
-                ctx.request_repaint();
+                if state.files != files {
+                    state.files = files;
+                    changed = true;
+                }
             }
-            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Empty) => return false,
             Err(mpsc::TryRecvError::Disconnected) => {
                 state.files_rx = None;
             }
         }
     }
     if state.files_at.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
-        return;
+        return changed;
     }
     state.files_at = Some(Instant::now());
     let (tx, rx) = mpsc::channel::<Vec<(PathBuf, String, u64)>>();
@@ -1333,6 +1450,7 @@ fn refresh_files(state: &mut ProfileViewerUi, ctx: &egui::Context) {
         Ok(_) => state.files_rx = Some(rx),
         Err(_) => state.files_rx = None,
     }
+    changed
 }
 
 fn size_text(bytes: u64) -> String {
@@ -1971,8 +2089,11 @@ fn poll_lay(state: &mut ProfileViewerUi) -> bool {
     };
     match rx.try_recv() {
         Ok((version, span, cache)) => {
-            let pending = state.lay_pending.take();
-            if pending != Some((version, span)) || !(state.follow || state.playing) || state.loaded_name.is_some() {
+            if state.lay_pending != Some((version, span)) {
+                return false;
+            }
+            state.lay_pending = None;
+            if !(state.follow || state.playing) || state.loaded_name.is_some() {
                 return false;
             }
             let fresh_epoch = state.cache.as_ref().is_none_or(|c| c.epoch != cache.epoch);
@@ -2010,6 +2131,10 @@ fn centered_note(ui: &mut egui::Ui, p: &Palette, text: &str) {
 }
 
 fn body(ui: &mut egui::Ui, p: &Palette, state: &mut ProfileViewerUi, source: &mut dyn ProfileSource) {
+    sync_recording(state, source.recording());
+    if let Some(error) = &state.recording_error {
+        ui.colored_label(p.rose, aurora_i18n::tr!("dev-toolbox-p7-failed", error = error.as_str()));
+    }
     poll_load(state, ui.ctx());
     // the floater's save dialog polls across draws (its future
     // lives in the state, not in the per-draw source): while it
@@ -2035,7 +2160,9 @@ fn body(ui: &mut egui::Ui, p: &Palette, state: &mut ProfileViewerUi, source: &mu
             }
         }
     }
-    refresh_files(state, ui.ctx());
+    if state.sidebar_open && refresh_files(state) {
+        ui.ctx().request_repaint();
+    }
     // a trace file dropped on the window loads like a sidebar pick
     let dropped = ui
         .ctx()
@@ -2076,8 +2203,7 @@ fn body(ui: &mut egui::Ui, p: &Palette, state: &mut ProfileViewerUi, source: &mu
             bottom: 12,
         },
         |ui| {
-            if !source.trace_on() && state.loaded_name.is_none() {
-                state.cache = None;
+            if !state.recording.on && state.loaded_name.is_none() {
                 // the footer still draws (as on the empty-snapshot
                 // path below): with the sidebar folded it holds
                 // the only toggle that brings it back, and a
@@ -2179,22 +2305,18 @@ fn body(ui: &mut egui::Ui, p: &Palette, state: &mut ProfileViewerUi, source: &mu
                 }
             }
             // taken out for the draw, so the draw may also change the view
-            let Some(cache) = state.cache.take() else {
-                centered_note(ui, p, aurora_i18n::tr!("profile-viewer-waiting"));
-                return;
-            };
-            if cache.events.is_empty() {
+            if state.cache.as_ref().is_none_or(|cache| cache.events.is_empty()) {
                 // the footer still draws (Back to live must stay
                 // reachable): an empty snapshot is a state, not a
                 // dead end with no way back to the ring
                 let (mut above, footer) = crate::ui::widgets::above_footer(ui);
                 centered_note(&mut above, p, aurora_i18n::tr!("profile-viewer-waiting"));
-                state.cache = Some(cache);
                 let waiting = aurora_i18n::tr!("profile-viewer-waiting").to_owned();
                 let shown = span_text(0);
                 footer.show(ui, |ui| footer_row(ui, p, state, source, &waiting, &waiting, None, &shown));
                 return;
             }
+            let cache = state.cache.take().expect("checked above");
             let (mut above, footer) = crate::ui::widgets::above_footer(ui);
             let (status, mut detail, picked_line, shown_span) = draw(&mut above, p, state, &cache);
             // back in the state before the footer draws, so its zoom and
@@ -3142,7 +3264,6 @@ pub fn serve_mode() -> bool {
 }
 
 use serde::Serialize;
-use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
@@ -3382,6 +3503,9 @@ enum WireFromParent {
         trace_on: bool,
         ui_perf_ms: Option<f32>,
     },
+    RecordingError {
+        error: String,
+    },
     /// Close the window (its panel was toggled off).
     Close,
     /// An export finished: the file name for the status detail
@@ -3480,9 +3604,8 @@ struct RemoteSource {
     ui_perf_ms: Option<f32>,
     version: Option<LiveVersion>,
     version_base: Instant,
-    /// Wire epoch keys to the stable local instants they stand
-    /// for (one entry per recording, so this stays tiny).
-    epoch_keys: HashMap<String, Instant>,
+    recording_epoch: Option<Instant>,
+    epoch_sequence: u64,
     /// The recording epoch confirmed by the viewer's status
     /// pushes (see `apply_status_update`), kept apart from the
     /// epoch sampled when a snapshot was requested: a delayed
@@ -3526,24 +3649,6 @@ impl RemoteSource {
             h = h.wrapping_mul(0x100_0000_01b3);
         }
         (self.version_base, h, 0, 0, 0)
-    }
-
-    /// The local instant a wire epoch key stands for: stable per
-    /// recording (so a new snapshot of the same recording never
-    /// reads as a fresh epoch), minted per distinct key.
-    fn synthetic_epoch(&mut self, key: &str) -> Instant {
-        if let Some(epoch) = self.epoch_keys.get(key) {
-            return *epoch;
-        }
-        if self.epoch_keys.len() >= 64 {
-            // long-open window, many recordings: forget the old
-            // ones (the next fetch of such a recording refetches)
-            self.epoch_keys.clear();
-        }
-        let n = self.epoch_keys.len() as u64;
-        let epoch = self.version_base + Duration::from_millis(n);
-        self.epoch_keys.insert(key.to_owned(), epoch);
-        epoch
     }
 
     fn send(&self, msg: &WireFromChild) {
@@ -3640,16 +3745,15 @@ impl RemoteSource {
     fn apply_status_update(&mut self, version_key: Option<String>, epoch_key: Option<String>, trace_on: bool, ui_perf_ms: Option<f32>) {
         self.trace_on = trace_on;
         self.ui_perf_ms = ui_perf_ms;
-        // the confirmed epoch snapshot replies are judged
-        // against (see `apply_reply`)
-        self.current_epoch_key = epoch_key.clone();
+        if epoch_key != self.current_epoch_key {
+            self.recording_epoch = epoch_key.as_ref().map(|_| {
+                self.epoch_sequence += 1;
+                self.version_base + Duration::from_millis(self.epoch_sequence)
+            });
+            self.current_epoch_key = epoch_key;
+        }
         self.status_known = true;
-        if let Some(key) = &version_key {
-            self.version = Some(self.synthetic_version(key));
-        }
-        if let Some(key) = &epoch_key {
-            let _ = self.synthetic_epoch(key);
-        }
+        self.version = version_key.as_deref().map(|key| self.synthetic_version(key));
     }
 
     /// Land a finished snapshot fetch in `ready_fetch`, if one is.
@@ -3692,22 +3796,15 @@ impl RemoteSource {
             return None;
         }
         if !self.status_known {
-            self.trace_on = reply.trace_on;
-            self.ui_perf_ms = reply.ui_perf_ms;
-            self.current_epoch_key = reply.epoch_key.clone();
-            self.status_known = true;
+            self.apply_status_update(reply.version_key.clone(), reply.epoch_key, reply.trace_on, reply.ui_perf_ms);
         }
         let key = reply.version_key?;
         let version = self.synthetic_version(&key);
-        self.version = Some(version);
         let wire = reply.trace?;
         // the recording's own epoch, stable across its snapshots
         // (see `synthetic_epoch`): only a genuinely new recording
         // replaces the view in apply_live
-        let epoch = match &reply.epoch_key {
-            Some(key) => self.synthetic_epoch(key),
-            None => version.0,
-        };
+        let epoch = self.recording_epoch.unwrap_or(version.0);
         let live = LiveTrace {
             epoch,
             first_us: wire.first_us,
@@ -3777,12 +3874,15 @@ impl RemoteSource {
 }
 
 impl ProfileSource for RemoteSource {
-    fn trace_on(&mut self) -> bool {
+    fn recording(&self) -> RecordingStatus {
         // the cached state, maintained by the viewer's pushed
         // status updates (see `apply_status_update`): never a
         // request of its own, so it also stays current while the
         // display is paused or showing a saved trace
-        self.trace_on
+        RecordingStatus {
+            on: self.trace_on,
+            epoch: self.recording_epoch,
+        }
     }
 
     fn live_version(&mut self) -> Option<LiveVersion> {
@@ -3815,12 +3915,9 @@ impl ProfileSource for RemoteSource {
         self.ui_perf_ms
     }
 
-    fn set_trace(&mut self, on: bool) {
-        // optimistic: the switch shows the flip at once, and the
-        // next status push carries the confirmed state (a refused
-        // save on the viewer side corrects it back to on)
-        self.trace_on = on;
+    fn set_trace(&mut self, on: bool) -> Result<(), String> {
         self.send(&WireFromChild::SetRecording { on });
+        Ok(())
     }
 
     fn export_svg(&mut self, svg: String, suggested: String, done: mpsc::Sender<String>, _slot: &mut Option<PendingDialog>) {
@@ -3904,7 +4001,8 @@ pub struct ProfileHost {
     /// key, recording on): a change is pushed again, so the
     /// window's cached state follows even while it asks for no
     /// snapshot (paused, or showing a saved trace).
-    last_status: Option<(Option<String>, Option<String>, bool)>,
+    last_status: Option<(Option<LiveVersion>, bool, Instant)>,
+    recording_error: Option<String>,
 }
 
 impl Drop for ProfileHost {
@@ -3973,6 +4071,7 @@ impl ProfileHost {
         self.reader = None;
         self.sent_key = 0;
         self.last_status = None;
+        self.recording_error = None;
     }
 
     /// Close the window if it is running (its panel was toggled
@@ -4132,26 +4231,6 @@ impl ProfileHost {
                 self.sent_key = key;
             }
         }
-        // push recording-status changes as they happen (see
-        // last_status): the window's version and switch draw from
-        // this cache, never from a request of its own
-        {
-            let now_version = profile.live_version();
-            let status_now = (version_key(now_version), epoch_key(now_version), profile.trace_on());
-            if self.last_status.as_ref() != Some(&status_now)
-                && let Some(writer) = &self.writer
-                && writer
-                    .try_send(WireFromParent::VersionUpdate {
-                        version_key: status_now.0.clone(),
-                        epoch_key: status_now.1.clone(),
-                        trace_on: status_now.2,
-                        ui_perf_ms: profile.averages().map(|a| a.part(Part::UiPerf)),
-                    })
-                    .is_ok()
-            {
-                self.last_status = Some(status_now);
-            }
-        }
         // drain everything the window sent, answering a fetch with
         // a clone made here (the one frame-thread cost that stays,
         // and only at the body's own fetch pace; the laying runs
@@ -4222,15 +4301,7 @@ impl ProfileHost {
                     }
                 }
                 ToMain::SetRecording(on) => {
-                    if on {
-                        profile.set_trace(true);
-                    } else if let Err(e) = profile.stop_trace_saving() {
-                        // off saves first (P7's toggle-off): a
-                        // refused dump keeps recording on, and the
-                        // next status push corrects the window's
-                        // optimistic switch
-                        log::warn!("profile viewer: saving the recording on switch-off failed: {e}");
-                    }
+                    self.recording_error = LocalSource { profile }.set_trace(on).err();
                 }
                 ToMain::Export { id, svg, suggested } => {
                     // the dialog and its write run on their own
@@ -4269,6 +4340,33 @@ impl ProfileHost {
             self.cleanup_running();
             self.failed = true;
             return false;
+        }
+        if let Some(writer) = &self.writer {
+            let version = profile.live_version();
+            let on = profile.trace_on();
+            let now = Instant::now();
+            // Send recording transitions immediately. A newer sample only
+            // needs advertising at the same pace as snapshot fetches.
+            let due = self.last_status.is_none_or(|(last, was_on, sent)| {
+                on != was_on || version.map(|v| v.0) != last.map(|v| v.0) || (version != last && now - sent >= REFRESH)
+            });
+            if due
+                && writer
+                    .try_send(WireFromParent::VersionUpdate {
+                        version_key: version_key(version),
+                        epoch_key: epoch_key(version),
+                        trace_on: on,
+                        ui_perf_ms: profile.averages().map(|a| a.part(Part::UiPerf)),
+                    })
+                    .is_ok()
+            {
+                self.last_status = Some((version, on, now));
+            }
+            if let Some(error) = &self.recording_error
+                && writer.try_send(WireFromParent::RecordingError { error: error.clone() }).is_ok()
+            {
+                self.recording_error = None;
+            }
         }
         true
     }
@@ -4442,11 +4540,17 @@ impl ProfileWindowApp {
     /// should exit (its panel was toggled off).
     fn poll_host(&mut self) -> bool {
         let mut exit = false;
-        let mut any = false;
+        // Keep the sidebar current while the plot is frozen. Polling the
+        // scan does not need a draw unless the file list actually changed.
+        let mut repaint = self.state.sidebar_open && refresh_files(&mut self.state);
+        let previous_recording = self.source.recording();
+        let previous_version = self.source.live_version();
         for message in self.source.drain_msgs() {
-            any = true;
             match message {
-                WireFromParent::Theme { config } => self.apply_config(*config),
+                WireFromParent::Theme { config } => {
+                    self.apply_config(*config);
+                    repaint = true;
+                }
                 WireFromParent::VersionUpdate {
                     version_key,
                     epoch_key,
@@ -4462,11 +4566,26 @@ impl ProfileWindowApp {
                     self.deliberate_close = true;
                     exit = true;
                 }
-                WireFromParent::ExportDone { id, name } => self.source.forward_export(id, name),
+                WireFromParent::ExportDone { id, name } => {
+                    self.source.forward_export(id, name);
+                    repaint = true;
+                }
+                WireFromParent::RecordingError { error } => {
+                    self.state.recording_error = Some(error);
+                    repaint = true;
+                }
                 WireFromParent::FetchReply { .. } => {}
             }
         }
-        if any {
+        let recording = self.source.recording();
+        if previous_recording != recording {
+            sync_recording(&mut self.state, recording);
+            repaint = true;
+        }
+        if self.state.loaded_name.is_none() && (self.state.follow || self.state.playing) && previous_version != self.source.live_version() {
+            repaint = true;
+        }
+        if repaint {
             self.next_repaint = Some(Instant::now());
             if let Some(window) = &self.window {
                 window.request_redraw();
@@ -4498,10 +4617,9 @@ impl ProfileWindowApp {
                             aurora_i18n::tr!("profile-viewer-help-pan-space"),
                             true,
                         );
-                        let mut recording = self.source.trace_on();
+                        let mut recording = self.source.recording().on;
                         if crate::ui::widgets::switch_labeled(ui, &p, &mut recording, aurora_i18n::tr!("dev-toolbox-p7")).changed() {
-                            self.source.set_trace(recording);
-                            reset_for_recording(&mut self.state);
+                            self.state.recording_error = self.source.set_trace(recording).err();
                         }
                     });
                 });
@@ -4894,7 +5012,8 @@ pub fn run_child() {
         ui_perf_ms: None,
         version: None,
         version_base: Instant::now(),
-        epoch_keys: HashMap::new(),
+        recording_epoch: None,
+        epoch_sequence: 0,
         current_epoch_key: None,
         status_known: false,
         pending_exports: VecDeque::new(),
@@ -4978,7 +5097,7 @@ mod tests {
             ev("frame", 1, 10_000, 4_000),
             ev("ui", 1, 11_000, 2_000),
         ];
-        let (rows, lane_rows) = pack_rows(&events);
+        let (rows, lane_rows) = pack_rows(&events, None).unwrap();
         assert_eq!(rows, vec![0, 1, 2, 3, 0, 1]);
         assert_eq!(lane_rows[0], 4);
     }
@@ -4994,7 +5113,7 @@ mod tests {
             ev("finish_wait", 2, 3_000, 2_000),
             ev("compile", 7, 0, 5_000),
         ];
-        let (rows, lane_rows) = pack_rows(&events);
+        let (rows, lane_rows) = pack_rows(&events, None).unwrap();
         assert_eq!(rows, vec![0, 0, 0, 0, 0, 1, 0]);
         assert_eq!(lane_rows, [1, 2, 1, 1, 1]);
     }
@@ -5002,7 +5121,7 @@ mod tests {
     #[test]
     fn a_slice_ending_exactly_at_the_next_start_shares_its_row() {
         let events = vec![ev("events", 1, 0, 2_000), ev("ui", 1, 2_000, 5_000), ev("zero", 1, 2_000, 0)];
-        let (rows, lane_rows) = pack_rows(&events);
+        let (rows, lane_rows) = pack_rows(&events, None).unwrap();
         assert_eq!(rows, vec![0, 0, 0]);
         assert_eq!(lane_rows[0], 1);
     }
@@ -5055,11 +5174,11 @@ mod tests {
         // the scrollbar's range (that is what summoned it at the
         // default span, lookback reading as context)
         let events = vec![ev("lists", 2, 0, 1_000), ev("frame", 1, 5_000, 1_000), ev("ui", 1, 6_000, 500)];
-        let cache = Cache::build(None, 0, 10_000, events);
+        let cache = Cache::build(None, 0, 10_000, events, None).unwrap();
         assert_eq!(cache.first_us, 0);
         assert_eq!(cache.main_first_us, 5_000);
         // with no main slice at all, the cache start stands in
-        let cache = Cache::build(None, 2_000, 3_000, vec![ev("lists", 2, 2_000, 1_000)]);
+        let cache = Cache::build(None, 2_000, 3_000, vec![ev("lists", 2, 2_000, 1_000)], None).unwrap();
         assert_eq!(cache.main_first_us, 2_000);
     }
 
@@ -5093,7 +5212,7 @@ mod tests {
         sync_lap.frame = 1;
         let mut part = ev("u_perf", 1, 1_500, 500);
         part.frame = 1;
-        let cache = Cache::build(None, 0, 10_000, vec![f, ui_lap, sync_lap, part]);
+        let cache = Cache::build(None, 0, 10_000, vec![f, ui_lap, sync_lap, part], None).unwrap();
         // laps only (the u_perf part at row 2+ is not a lap), grouped
         // by module, largest first
         assert_eq!(
@@ -5122,7 +5241,7 @@ mod tests {
         c.frame = 2;
         let mut d = ev("U_Bars", 1, 2_100, 100);
         d.frame = 2;
-        let cache = Cache::build(None, 0, 3_000, vec![a, b, c, d]);
+        let cache = Cache::build(None, 0, 3_000, vec![a, b, c, d], None).unwrap();
         // case-insensitive, in start order
         assert_eq!(find_matches(&cache, "u_"), vec![1, 3]);
         assert!(find_matches(&cache, "").is_empty());
@@ -5141,7 +5260,7 @@ mod tests {
         f.frame = 7;
         let mut u = ev("a<b>&\"c\"", 1, 100, 500);
         u.off_cpu_ms = 0.0;
-        let cache = Cache::build(None, 0, 2_000, vec![f, u]);
+        let cache = Cache::build(None, 0, 2_000, vec![f, u], None).unwrap();
         let p = crate::high_contrast::palette();
         let svg = build_svg(&cache, (0, 2_000), &p, 400.0, 15.0, [true; LANES.len()], false);
         assert!(svg.starts_with("<svg"), "{svg}");
@@ -5171,6 +5290,77 @@ mod tests {
         assert_eq!((ui.start_us, ui.dur_us, ui.frame), (3_000, 2_000, 3));
         assert_eq!(ui.off_cpu_ms, 0.5);
         assert!(loaded.events.iter().all(|e| lane_index(e.lane).is_some()));
+    }
+
+    #[test]
+    fn import_limits_apply_to_decoded_gzip_and_cancelled_reads() {
+        let json = br#"{"traceEvents":[]} "#;
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(json).unwrap();
+        let compressed = encoder.finish().unwrap();
+        let cancelled = AtomicBool::new(false);
+        let parse = |remaining| {
+            parse_trace(BufReader::new(TraceInput {
+                reader: flate2::read::MultiGzDecoder::new(compressed.as_slice()),
+                remaining,
+                cancelled: &cancelled,
+            }))
+        };
+        assert!(parse(json.len() as u64).is_ok());
+        assert!(parse(json.len() as u64 - 1).is_err());
+        cancelled.store(true, Ordering::Relaxed);
+        assert!(parse(json.len() as u64).is_err());
+    }
+
+    #[test]
+    fn another_trace_selection_cancels_the_worker_and_keeps_only_the_latest_path() {
+        let (_result, rx) = mpsc::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let mut state = ProfileViewerUi {
+            loading: Some(Loading {
+                name: "first.json".into(),
+                path: "first.json".into(),
+                rx,
+                cancelled: Arc::clone(&cancelled),
+            }),
+            ..Default::default()
+        };
+        start_load(&mut state, "second.json".into());
+        start_load(&mut state, "third.json".into());
+        assert!(cancelled.load(Ordering::Relaxed));
+        assert_eq!(state.loading.unwrap().path, Path::new("first.json"));
+        assert_eq!(state.next_load.as_deref(), Some(Path::new("third.json")));
+    }
+
+    #[test]
+    fn restarting_recording_reattaches_a_paused_plot_but_preserves_a_saved_trace() {
+        let epoch = Instant::now();
+        let mut state = ProfileViewerUi::default();
+        let first = RecordingStatus {
+            on: true,
+            epoch: Some(epoch),
+        };
+        let next = RecordingStatus {
+            on: true,
+            epoch: Some(epoch + Duration::from_secs(1)),
+        };
+        sync_recording(&mut state, first);
+        state.follow = false;
+        state.view = Some((5, 10));
+        sync_recording(&mut state, first);
+        assert!(!state.follow);
+        sync_recording(&mut state, RecordingStatus::default());
+        sync_recording(&mut state, next);
+        assert!(state.follow);
+        assert!(state.view.is_none());
+
+        state.loaded_name = Some("saved.json".into());
+        state.follow = false;
+        state.view = Some((20, 40));
+        sync_recording(&mut state, RecordingStatus::default());
+        assert_eq!(state.loaded_name.as_deref(), Some("saved.json"));
+        assert_eq!(state.view, Some((20, 40)));
+        assert!(!state.follow);
     }
 
     #[test]
@@ -5211,13 +5401,14 @@ mod tests {
             ui_perf_ms: Some(0.5),
             version: None,
             version_base: Instant::now(),
-            epoch_keys: HashMap::new(),
+            recording_epoch: None,
+            epoch_sequence: 0,
             current_epoch_key: None,
             status_known: false,
             pending_exports: VecDeque::new(),
             next_export_id: 0,
         };
-        assert!(source.trace_on());
+        assert!(source.recording().on);
         assert_eq!(source.live_version(), None);
         assert!(source.snapshot(1_000_000).is_none());
         assert_eq!(source.ui_perf_ms(), Some(0.5));
@@ -5254,7 +5445,24 @@ mod tests {
             ui_perf_ms: Some(9.9),
         };
         assert!(source.apply_reply(stale).is_none());
-        assert!(source.trace_on());
+        assert!(source.recording().on);
         assert_eq!(source.ui_perf_ms(), Some(1.5));
+        let advertised = source.live_version();
+        let (snapshot_version, _) = source
+            .apply_reply(FetchReplyData {
+                answered: true,
+                version_key: Some("v1".into()),
+                epoch_key: Some("epoch-b".into()),
+                trace: Some(WireTrace {
+                    first_us: 0,
+                    last_us: 5_000,
+                    events: Vec::new(),
+                }),
+                trace_on: true,
+                ui_perf_ms: Some(1.0),
+            })
+            .expect("an earlier snapshot of this recording is usable");
+        assert_ne!(Some(snapshot_version), advertised);
+        assert_eq!(source.live_version(), advertised);
     }
 }
