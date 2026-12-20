@@ -3166,6 +3166,9 @@ struct Ab {
     /// `smooth`: a mesh's smooth normal kept where it leans far from its
     /// triangle's.
     smooth: bool,
+    /// `around`: the ambient occlusion's frame taken with its surface around
+    /// where its history is short.
+    around: bool,
     /// `still`, `facing`, `twin`, `glow`, `crease`, `stretch`: the traced
     /// indirect light's parts (`PART_*`).
     parts: u32,
@@ -3201,6 +3204,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
         records: false,
         motion: false,
         smooth: false,
+        around: false,
         parts: 0,
         seconds: 5.0,
     };
@@ -3227,6 +3231,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
             "mask" => ab.mask = true,
             "motion" => ab.motion = true,
             "smooth" => ab.smooth = true,
+            "around" => ab.around = true,
             "records" => ab.records = true,
             "still" => ab.parts |= PART_STILL,
             "facing" => ab.parts |= PART_FACING,
@@ -3325,6 +3330,13 @@ pub(crate) fn ab_march_off() -> bool {
 /// (renderer.rs `MotionCamera`).
 pub(crate) fn ab_motion_off() -> bool {
     ab_out().is_some_and(|ab| ab.motion)
+}
+
+/// Whether `around` is taken out this frame: a pixel whose history is
+/// shorter than the still's then blends its own occlusion alone, as before
+/// (gtao.rs `surface_gate`).
+pub(crate) fn ab_around_off() -> bool {
+    ab_out().is_some_and(|ab| ab.around)
 }
 
 /// Whether `grain` is taken out this frame: the reflections then choose
@@ -10372,6 +10384,7 @@ fn rule(v: vec4<f32>) -> f32 {{
             records: false,
             motion: false,
             smooth: false,
+            around: false,
             parts: 0,
             seconds: 5.0,
         };
@@ -10401,6 +10414,7 @@ fn rule(v: vec4<f32>) -> f32 {{
         assert_eq!(ab_of("records"), Ok(Ab { records: true, ..none }));
         assert_eq!(ab_of("motion"), Ok(Ab { motion: true, ..none }));
         assert_eq!(ab_of("smooth"), Ok(Ab { smooth: true, ..none }));
+        assert_eq!(ab_of("around"), Ok(Ab { around: true, ..none }));
         assert_eq!(
             ab_of("both+turned+own+beside+glow+crease+stretch,8"),
             Ok(Ab {
@@ -10425,6 +10439,7 @@ fn rule(v: vec4<f32>) -> f32 {{
                 records: false,
                 motion: false,
                 smooth: false,
+                around: false,
                 parts: PARTS_DEFAULT,
                 seconds: 8.0,
             })

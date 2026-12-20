@@ -16114,7 +16114,7 @@ What the inventory must show with these scenarios:
 | `AURORA_RT_REFLECT_OWN=1` | Diagnosis only: the traced reflections shade every hit themselves, those the view shows too, to compare with the viewer's image |
 | `AURORA_RT_NOISE=1` | Measure only: the log says every 30 frames how much the traced sun shadow, the lamps' share, the bounced light and the sky's share speckle |
 | `AURORA_RT_LIGHTS_DIAG=sun\|lamps\|rays[,<seconds>]` | Diagnosis: colours over the image say what the traced shadows' history did with each pixel this frame, or with `rays` what stopped the sun's first ray of each pixel (see Details) |
-| `AURORA_RT_AB=<name>[+<name>…][,<seconds>\|on\|off]` | Diagnosis: alternates changes to the traced shadows, the contact shadows or the traced indirect light on and off in one launch, to see one place with and without each (names in Details) |
+| `AURORA_RT_AB=<name>[+<name>…][,<seconds>\|on\|off]` | Diagnosis: alternates changes to the traced shadows, the contact shadows, the traced indirect light or GTAO's accumulation on and off in one launch, to see one place with and without each (names in Details) |
 | `AURORA_RT_EMITTER=sphere` | A lamp's traced rays stop at the sphere around its prim instead of passing that prim alone |
 | `AURORA_RT_LAMPS=low`, `medium` or `high` | The traced lamps' quality for this launch, whatever the settings say (to measure each) |
 | `AURORA_RT_POSED_BUILD=trace` or `build` | The avatars' traced levels built for a fast trace instead of a fast build (the default), to measure both; the picture is the same |
@@ -16405,6 +16405,26 @@ What the inventory must show with these scenarios:
     `AURORA_DEMO_MESH_BODY=1,creased` (its details). The reflections keep
     the test: they read the normals once the blended faces before a
     surface drew theirs (rt_reflect.wgsl `face_normal`).
+
+  The ambient occlusion's name:
+  - `around`: where GTAO's history is shorter than a still pixel's (the
+    point moves on screen, or a nearer limb just uncovered it), the
+    frame's occlusion is taken with its surface around: the eight texels
+    two apart that lie at the pixel's depth, each weighing what the
+    history lacks of the still's (gtao.wgsl `history_lack`,
+    `surface_occlusion`); then the pixel's own alone, as before. XeGTAO's
+    noise evens out over the frames of a still pixel, and a point that
+    moves meets another pixel's noise each frame: the occlusion on a
+    body's skin showed its grain for as long as the view turned, most
+    beside its arms. To see with `AURORA_AO=gtao:2 AURORA_DEMO_DEBUG=ao
+    AURORA_AA=5 AURORA_DEMO_MESH_BODY=1 AURORA_DEMO_SKY=midday
+    AURORA_FPS_LIMIT=60 AURORA_DEMO_CAMERA=drift,570,800,40,10,960` (a
+    1600 x 1000 window: the view turns a degree a frame round the body
+    until frame 960; a capture at frame 950): the shade beside the arm is
+    even. With `AURORA_RT_AB=around,off` it is mottled in cells of a few
+    pixels. A view that stands still shows the same picture either way,
+    but for single pixels along the outlines, whose history starts again
+    with the jitter.
 
   The traced indirect light's names:
   - `facing` and `twin`: a hit takes the screen's colour only from the
@@ -17127,7 +17147,9 @@ What the inventory must show with these scenarios:
   again from the current frame, converging in a few frames), and the
   history is clipped to the mean and deviation of the current 3 × 3
   neighbourhood, so the occlusion of a moving avatar or object does not
-  trail behind it. The current frame weighs at least 0.1. A resize, a
+  trail behind it. The current frame weighs at least 0.1. Where the
+  history is shorter than a still pixel's, the frame's occlusion is taken
+  with its surface around (`around` of `AURORA_RT_AB`). A resize, a
   quality change, a photo frame or tile, and a frame after one without
   GTAO start again from the current frame, with the blur of before. `0`
   leaves it out (the noise fixed again: the fine grain in the penumbra of
