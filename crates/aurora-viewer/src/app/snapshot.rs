@@ -676,10 +676,14 @@ impl Snapshots {
         self.message_seq = self.message_seq.wrapping_add(1);
     }
 
-    /// The previous outcome is not the new photo's: drop its line, as its
-    /// stored draw failure is dropped when the photo starts.
-    pub(super) fn clear_message(&mut self) {
-        self.message = None;
+    /// The previous outcome is not a real new photo's: drop its line, as its
+    /// stored draw failure is dropped when the photo starts. Quiet previews
+    /// and requests rejected during a 360° capture must not erase an outcome
+    /// that is already being shown (#6530).
+    pub(super) fn clear_message_for_photo(&mut self, purpose: &Purpose, capturing: bool) {
+        if !capturing && !purpose.quiet() {
+            self.message = None;
+        }
     }
 
     /// The photo window's latest photos read again from the folder (one of
@@ -1434,9 +1438,10 @@ impl App {
     pub(super) fn photo_job(&mut self, purpose: Purpose, renderer: &Renderer) {
         // a 360° capture owns the renderer's snapshot slot and the frozen
         // world until its panorama is made: a photo would be taken for a face
+        let capturing = self.capture_360.capturing();
+        self.snapshots.clear_message_for_photo(&purpose, capturing);
         self.snapshots.draw_failures.forget(&purpose);
-        self.snapshots.clear_message();
-        if self.capture_360.capturing() {
+        if capturing {
             self.snapshots.draw_failures.set(purpose, DrawFailure::Busy);
             log::info!("photo: not started, a 360° capture is under way");
             return;
@@ -3988,14 +3993,19 @@ mod tests {
         assert_eq!(s.message, Some(("no LUT".to_owned(), true)));
     }
 
-    /// A new photo drops the previous outcome's line, so a stale failure
-    /// is not shown as if it were the new photo's (#6530).
+    /// A real new photo drops the previous outcome's line, so a stale failure
+    /// is not shown as if it were the new photo's (#6530). A quiet preview or
+    /// a request rejected by a 360° capture leaves the current line alone.
     #[test]
-    fn clear_message_drops_the_previous_outcome() {
+    fn only_a_real_new_photo_drops_the_previous_outcome() {
         let mut s = Snapshots::default();
         s.say("Could not draw the photo.".to_owned(), true);
         assert!(s.message.is_some());
-        s.clear_message();
+        s.clear_message_for_photo(&Purpose::Preview, false);
+        assert!(s.message.is_some(), "an automatic preview must not erase a failure");
+        s.clear_message_for_photo(&Purpose::Save(None), true);
+        assert!(s.message.is_some(), "a rejected 360° request is not a new photo");
+        s.clear_message_for_photo(&Purpose::Save(None), false);
         assert_eq!(s.message, None);
     }
 
