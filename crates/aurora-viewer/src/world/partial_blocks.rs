@@ -1,10 +1,31 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   [Firestorm] newview/fsassetblacklist.h
+//     Copyright (C) 2012, Wolfspirit Magic
+//     Copyright (C) 2016, Ansariel Hiller
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llmutelist.cpp, newview/llmutelist.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llblocklist.cpp
+//     Copyright (C) 2012, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llviewermenu.cpp
+//     Copyright (C) 2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Translated to Rust and modified by the Aurora Viewer contributors from
+// October 2026 on (dates in the Git history). LGPL 2.1 code is distributed
+// here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The partial blocks kept on this PC, seen as one with the block list
 //! (an Aurora addition: no reference viewer lists them together).
 //!
-//! A resident can be blocked in part outside the block list (LLMuteList):
-//! their particles by a local particle filter (`particle_filters`), and
-//! their worn, rezzed or gesture sounds by the asset blacklist's sound
-//! categories (`derender`, FSAssetBlacklist's flags). The menus that set
+//! A resident can be blocked in part outside the block list (LLMuteList,
+//! indra/newview/llmutelist.cpp): their particles by a local particle
+//! filter (`particle_filters`), and their worn, rezzed or gesture sounds by
+//! the asset blacklist's sound categories (`derender`,
+//! FSAssetBlacklist::eBlacklistFlag). The menus that set
 //! them and People › Blocked show both kinds as one: a part is "blocked"
 //! when the block list or a local block covers it, it is listed in
 //! People › Blocked either way, and it can always be switched off, whichever
@@ -16,7 +37,9 @@ use super::mutes::{Mute, MuteType, flag};
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
-/// The asset blacklist's sound categories of an owner (derender's flags).
+/// The asset blacklist's sound categories of an owner, the bits `derender`
+/// keeps: WORN, REZZED and GESTURE of FSAssetBlacklist::eBlacklistFlag
+/// (Firestorm, indra/newview/fsassetblacklist.h).
 pub const SOUND_WORN: u8 = 1;
 pub const SOUND_REZZED: u8 = 2;
 pub const SOUND_GESTURE: u8 = 4;
@@ -32,18 +55,28 @@ pub enum Part {
 
 /// The residents whose particles are filtered here: a copy of the setting
 /// (`Settings::particle_filters`), kept by the application every frame so
-/// that the world can list them.
+/// that the world can list them; and with them the residents the asset
+/// blacklist holds sounds of, as one list made again only when one of the
+/// two changed (`World::follow_local_blocks`): a frame that draws
+/// People › Blocked never reads the whole blacklist.
 #[derive(Debug, Default)]
 pub struct ParticleOwners {
     pub owners: BTreeSet<Uuid>,
+    /// Every resident with a local block, of particles or of sounds.
+    listed: Vec<Uuid>,
+    /// What `listed` was made from: the asset blacklist's generation, and
+    /// our own id (never listed).
+    seen: Option<(u64, Uuid)>,
 }
 
 impl ParticleOwners {
-    /// Follow the setting.
-    pub fn follow(&mut self, filters: &super::particle_filters::ParticleFilters) {
-        if !filters.same_owners(&self.owners) {
+    /// Follow the setting. True when the owners changed.
+    fn follow(&mut self, filters: &super::particle_filters::ParticleFilters) -> bool {
+        let changed = !filters.same_owners(&self.owners);
+        if changed {
             self.owners = filters.owners().collect();
         }
+        changed
     }
 }
 
@@ -68,6 +101,27 @@ pub fn sound_off(list_covers: bool, local: u8, category: u8) -> (bool, u8) {
 }
 
 impl World {
+    /// Follow the particle filters and the asset blacklist: every frame,
+    /// and right after a change that is read back at once.
+    pub fn follow_local_blocks(&mut self, filters: &super::particle_filters::ParticleFilters) {
+        let changed = self.particle_owners.follow(filters);
+        let seen = Some((self.derender.generation, self.agent_id));
+        if !changed && self.particle_owners.seen == seen {
+            return;
+        }
+        let mut ids = self.particle_owners.owners.clone();
+        ids.extend(
+            self.derender
+                .entries()
+                .filter(|(_, e)| matches!(e.kind, Kind::Sound(flags) if flags & SOUND_ALL != 0))
+                .map(|(id, _)| *id),
+        );
+        ids.remove(&Uuid::nil());
+        ids.remove(&self.agent_id);
+        self.particle_owners.listed = ids.into_iter().collect();
+        self.particle_owners.seen = seen;
+    }
+
     /// The local blocks of a resident.
     pub fn local_blocks(&self, id: &Uuid) -> Local {
         Local {
@@ -104,51 +158,87 @@ impl World {
         }
     }
 
-    /// The residents with a local block, each once.
-    pub fn locally_blocked(&self) -> BTreeSet<Uuid> {
-        let mut ids = self.particle_owners.owners.clone();
-        ids.extend(
-            self.derender
-                .entries()
-                .filter(|(_, e)| matches!(e.kind, Kind::Sound(flags) if flags & SOUND_ALL != 0))
-                .map(|(id, _)| *id),
-        );
-        ids.remove(&Uuid::nil());
-        ids.remove(&self.agent_id);
-        ids
+    /// The residents People › Blocked lists that the block list does not
+    /// have (as of `follow_local_blocks`).
+    fn local_only_ids(&self) -> impl Iterator<Item = Uuid> + '_ {
+        self.particle_owners
+            .listed
+            .iter()
+            .copied()
+            .filter(|id| self.mutes.get(id).is_none())
     }
 
-    /// People › Blocked: the block list's entries, then one for each
-    /// resident who has local blocks only. Such an entry is not on the block
-    /// list: its flags say that the list blocks nothing of them (`flag::ALL`,
-    /// a set flag meaning "not blocked").
+    /// How many entries People › Blocked lists (`blocked_entries`).
+    pub fn blocked_count(&self) -> usize {
+        self.mutes.entries().len() + self.local_only_ids().count()
+    }
+
+    /// People › Blocked: the block list's entries and one for each resident
+    /// who has local blocks only, by name (LLMuteList::getMutes). Such an
+    /// entry is not on the block list: its flags say that the list blocks
+    /// nothing of them (`flag::ALL`, a set flag meaning "not blocked").
     pub fn blocked_entries(&self) -> Vec<Mute> {
         let mut entries = self.mutes.entries();
-        for id in self.locally_blocked() {
-            if self.mutes.get(&id).is_none() {
-                entries.push(Mute {
-                    id,
-                    name: self.local_block_name(&id),
-                    kind: MuteType::Agent,
-                    flags: flag::ALL,
-                });
-            }
+        let listed = entries.len();
+        entries.extend(self.local_only_ids().map(|id| Mute {
+            id,
+            name: self.local_block_name(&id),
+            kind: MuteType::Agent,
+            flags: flag::ALL,
+        }));
+        if entries.len() > listed {
+            entries.sort_by_key(|m| m.name.to_uppercase());
         }
         entries
     }
 
-    /// The name a resident with local blocks only is listed under: the
-    /// name cache's, else the one the asset blacklist kept. LLBlockList
-    /// names its residents whatever `@shownames`.
+    /// The name a resident with local blocks only is listed under.
+    ///
+    /// LLBlockList (indra/newview/llblocklist.cpp) names its residents
+    /// whatever `@shownames`, but they are on the block list, which
+    /// `@shownames` keeps a hidden resident off (Block is greyed). A local
+    /// block can be made on someone `@shownames` hides, and its row would
+    /// tell who they are: it carries their stand-in until they can be
+    /// named. Else the name cache's name, asked for when it is missing,
+    /// and until it comes the one the asset blacklist kept.
     fn local_block_name(&self, id: &Uuid) -> String {
-        self.legacy_name(id)
-            .or_else(|| {
-                self.derender
-                    .entries()
-                    .find(|(owner, e)| *owner == id && !e.name.is_empty())
-                    .map(|(_, e)| e.name.clone())
-            })
-            .unwrap_or_default()
+        if !self.rlva_can_name(*id) {
+            return self.rlva_anonymous(*id).display_name.clone();
+        }
+        if let Some(name) = self.resident_block_name(id).or_else(|| self.legacy_name(id)) {
+            return name;
+        }
+        self.social.avatar_names.want(id);
+        self.derender.owner_sound_name(id).unwrap_or_default().to_owned()
+    }
+
+    /// The name a block list entry is made under from a row of local blocks
+    /// only (its voice, text or object sounds ticked in People › Blocked):
+    /// the resident's own, once the name cache has it, as
+    /// `object_owner_block` waits for it. None until then, for an id that
+    /// is no resident's (the group of a group-owned object), and while
+    /// `@shownames` hides them: the entry would name them, and Block is
+    /// greyed then (enable_object_mute, indra/newview/llviewermenu.cpp).
+    pub fn list_name_of_local(&self, id: &Uuid) -> Option<String> {
+        if id.is_nil() || !self.rlva_can_name(*id) {
+            return None;
+        }
+        let name = self.resident_block_name(id);
+        if name.is_none() {
+            self.social.avatar_names.want(id);
+        }
+        name
+    }
+
+    /// "Unblock" on a row of People › Blocked. A row of local blocks only
+    /// is not on the block list: nothing is taken from the list for it,
+    /// least of all a by-name block that reads the same
+    /// (LLMuteList::remove falls back on the name,
+    /// indra/newview/llmutelist.cpp).
+    pub fn unblock_row(&mut self, id: Uuid, name: &str) {
+        if id.is_nil() || self.mutes.get(&id).is_some() {
+            self.unblock(id, name, 0);
+        }
     }
 }
 
@@ -239,7 +329,7 @@ mod tests {
         filters.set(me, true, true);
         // an object's own filter is not a resident's
         filters.set(Uuid::from_u128(7), false, true);
-        w.particle_owners.follow(&filters);
+        w.follow_local_blocks(&filters);
         let entries = w.blocked_entries();
         assert_eq!(entries.len(), 2);
         let listed = |id: Uuid| entries.iter().find(|m| m.id == id).expect("listed");
@@ -254,5 +344,129 @@ mod tests {
             }
         );
         assert_eq!(w.local_blocks(&Uuid::from_u128(3)), Local::default());
+        assert_eq!(w.blocked_count(), 2);
+    }
+
+    fn follow(w: &mut World) {
+        w.follow_local_blocks(&crate::world::particle_filters::ParticleFilters::default());
+    }
+
+    /// The list follows the asset blacklist as it changes, and stays one
+    /// list by name: a resident with local blocks only is not left at its
+    /// end.
+    #[test]
+    fn the_list_follows_the_asset_blacklist_and_stays_by_name() {
+        let mut w = world();
+        let (zed, joe) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        w.block(zed, "Zed Zulu", MuteType::Agent).expect("blocked");
+        follow(&mut w);
+        assert_eq!(w.blocked_count(), 1);
+        sound(&mut w, joe, SOUND_WORN);
+        follow(&mut w);
+        let names: Vec<String> = w.blocked_entries().into_iter().map(|m| m.name).collect();
+        assert_eq!(names, ["Jane Doe", "Zed Zulu"]);
+        w.derender.set_sound_category(
+            joe,
+            SOUND_WORN,
+            false,
+            Entry {
+                name: String::new(),
+                region: String::new(),
+                kind: Kind::Sound(SOUND_WORN),
+                date: 0,
+                permanent: false,
+            },
+        );
+        follow(&mut w);
+        assert_eq!(w.blocked_count(), 1);
+        assert_eq!(w.blocked_entries().len(), 1);
+    }
+
+    /// While `@shownames` hides a resident, a row made of their local
+    /// blocks carries their stand-in, and no block list entry can be made
+    /// from it: both would name them.
+    #[test]
+    fn a_local_only_row_never_names_a_resident_shownames_hides() {
+        let mut w = world();
+        let joe = Uuid::from_u128(2);
+        w.social.avatar_names.on_legacy(joe, "Joe", "Tester");
+        sound(&mut w, joe, SOUND_WORN);
+        follow(&mut w);
+        let name = |w: &World| w.blocked_entries().into_iter().find(|m| m.id == joe).expect("listed").name;
+        assert!(name(&w).contains("Tester"), "{}", name(&w));
+        assert!(w.list_name_of_local(&joe).is_some_and(|n| n.contains("Tester")));
+        w.rlva.configure(true);
+        w.apply(aurora_net::NetEvent::Chat(aurora_net::ChatMessage {
+            from_name: "Fixture".into(),
+            source_id: Uuid::from_u128(1),
+            owner_id: w.agent_id,
+            source_type: aurora_net::ChatSourceType::Object,
+            chat_type: aurora_net::ChatType::OwnerSay,
+            region: None,
+            position: glam::Vec3::ZERO,
+            message: "@shownames=n".into(),
+        }));
+        w.refresh_rlva_privacy();
+        assert!(!w.rlva_can_name(joe));
+        assert!(!name(&w).contains("Tester"), "{}", name(&w));
+        assert!(!name(&w).is_empty());
+        assert_eq!(w.list_name_of_local(&joe), None);
+    }
+
+    /// A block list entry is made from a row of local blocks only once the
+    /// name cache has the resident's own name: never under the name the
+    /// asset blacklist kept, nor for an id the cache does not know.
+    #[test]
+    fn a_block_list_entry_from_a_local_row_waits_for_the_real_name() {
+        let mut w = world();
+        let joe = Uuid::from_u128(2);
+        sound(&mut w, joe, SOUND_WORN);
+        follow(&mut w);
+        assert_eq!(w.list_name_of_local(&joe), None);
+        assert_eq!(w.list_name_of_local(&Uuid::nil()), None);
+        w.social.avatar_names.on_legacy(joe, "Joe", "Tester");
+        assert!(w.list_name_of_local(&joe).is_some_and(|n| n.contains("Tester")));
+    }
+
+    /// "Unblock" on a row of local blocks only takes nothing from the block
+    /// list: a by-name block that reads like the row stays.
+    #[test]
+    fn unblocking_a_local_only_row_leaves_a_by_name_block_of_the_same_name() {
+        let mut w = world();
+        let (jane, joe) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        w.block(Uuid::nil(), "Jane Doe", MuteType::ByName).expect("blocked by name");
+        w.block(jane, "Jane Listed", MuteType::Agent).expect("blocked");
+        sound(&mut w, joe, SOUND_WORN);
+        follow(&mut w);
+        assert_eq!(w.blocked_count(), 3);
+        w.unblock_row(joe, "Jane Doe");
+        assert!(w.mutes.is_muted(&Uuid::nil(), "Jane Doe", 0), "the by-name block stays");
+        w.unblock_row(jane, "Jane Listed");
+        assert!(w.mutes.get(&jane).is_none());
+        w.unblock_row(Uuid::nil(), "Jane Doe");
+        assert!(!w.mutes.is_muted(&Uuid::nil(), "Jane Doe", 0));
+    }
+
+    /// The sound categories of an owner cannot be kept beside another kind
+    /// of entry of the same id (a derendered resident).
+    #[test]
+    fn a_derendered_resident_cannot_hold_sound_categories() {
+        let mut w = world();
+        let (jane, joe) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        w.derender.add(
+            jane,
+            Entry {
+                name: "Jane Doe".into(),
+                region: String::new(),
+                kind: Kind::Resident,
+                date: 0,
+                permanent: false,
+            },
+        );
+        sound(&mut w, joe, SOUND_WORN);
+        assert!(!w.derender.can_hold_sounds(&jane));
+        assert!(w.derender.can_hold_sounds(&joe));
+        assert!(w.derender.can_hold_sounds(&Uuid::from_u128(3)));
+        assert!(!w.derender.can_hold_sounds(&Uuid::nil()));
     }
 }

@@ -307,7 +307,7 @@ fn row(ui: &mut egui::Ui, c: &mut Ctx, st: &mut PeopleUi, m: &Mute, all: &[Mute]
             parts_menu(ui, c.p, c.world, c.actions, m);
         }
         menu::separator(ui, p);
-        if menu::item_if(ui, p, "user-filled", aurora_i18n::tr!("common-profile"), m.kind == MuteType::Agent) {
+        if menu::item_if(ui, p, "user-filled", aurora_i18n::tr!("common-profile"), profile_shown(c.world, m)) {
             // LLBlockList names its residents whatever `@shownames`
             c.actions.push(PeopleAction::RosterProfile(m.id));
         }
@@ -325,6 +325,13 @@ fn targets(st: &PeopleUi, m: &Mute, all: &[Mute]) -> Vec<Mute> {
     }
 }
 
+/// "Profile" on an entry: a resident's, but not from a row of local blocks
+/// only while `@shownames` hides them (the row carries their stand-in,
+/// `World::blocked_entries`, and the profile would name them).
+pub(super) fn profile_shown(world: &crate::world::World, m: &Mute) -> bool {
+    m.kind == MuteType::Agent && (!local_only(m) || world.rlva_can_name(m.id))
+}
+
 /// What of an entry is blocked, each a toggle (LLMute flags).
 pub(super) fn parts_menu(
     ui: &mut egui::Ui,
@@ -333,6 +340,15 @@ pub(super) fn parts_menu(
     actions: &mut Vec<PeopleAction>,
     m: &Mute,
 ) {
+    // a row of local blocks only is not on the block list: ticking a part
+    // the list holds makes its entry, under the resident's own name and
+    // not the row's, so those parts wait for that name
+    // (`World::list_name_of_local`)
+    let list_name = if local_only(m) {
+        world.list_name_of_local(&m.id)
+    } else {
+        Some(m.name.clone())
+    };
     for (bit, icon, label) in [
         (flag::VOICE_CHAT, "microphone-off", aurora_i18n::tr!("ui-people-block-voice")),
         (flag::TEXT_CHAT, "message-off", aurora_i18n::tr!("ui-people-block-text")),
@@ -344,7 +360,7 @@ pub(super) fn parts_menu(
         let resident = m.kind == MuteType::Agent;
         let particles = resident && bit == flag::PARTICLES;
         let mut on = m.flags & bit == 0 || (particles && world.local_blocks(&m.id).particles);
-        if menu::toggle(ui, p, icon, label, &mut on) {
+        if menu::toggle_if(ui, p, icon, label, &mut on, particles || list_name.is_some()) {
             // off: whichever holds it; on, for a resident the block list
             // does not have: a local block, as from the avatar menu
             actions.push(if particles && (!on || local_only(m)) {
@@ -356,7 +372,7 @@ pub(super) fn parts_menu(
             } else {
                 PeopleAction::BlockFlag {
                     id: m.id,
-                    name: m.name.clone(),
+                    name: list_name.clone().unwrap_or_default(),
                     kind: m.kind,
                     flag: bit,
                     on,

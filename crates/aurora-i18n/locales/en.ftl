@@ -11647,6 +11647,7 @@ people-blocked-sounds = Sounds
 people-blocked-worn-sounds = Worn sounds
 people-blocked-rezzed-sounds = Rezzed sounds
 people-blocked-gesture-sounds = Gesture sounds
+people-blocked-sounds-derendered = The sounds of a derendered resident cannot be blocked by kind. Remove them from the asset blacklist first.
 people-blocked-block = Block
 ui-bars-invisible = Invisible
 ui-bars-invisible-tip = Your friends do not see that you are online.

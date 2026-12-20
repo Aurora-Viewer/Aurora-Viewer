@@ -11493,6 +11493,7 @@ people-blocked-sounds = サウンド
 people-blocked-worn-sounds = 装着物のサウンド
 people-blocked-rezzed-sounds = Rezしたオブジェクトのサウンド
 people-blocked-gesture-sounds = ジェスチャーのサウンド
+people-blocked-sounds-derendered = 描画しない設定にした住人のサウンドは、種類ごとにブロックできません。先にアセットのブロックリストから削除してください。
 people-blocked-block = ブロック
 ui-bars-invisible = 非表示
 ui-bars-invisible-tip = フレンドにはあなたがオンラインであることが見えません。

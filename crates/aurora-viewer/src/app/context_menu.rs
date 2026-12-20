@@ -1041,7 +1041,7 @@ impl App {
             // (`world::partial_blocks`), and always switched
             CtxAction::ToggleOwnerParticleFilter(id) => {
                 use crate::world::partial_blocks::Part;
-                self.world.particle_owners.follow(&self.settings.particle_filters);
+                self.world.follow_local_blocks(&self.settings.particle_filters);
                 let on = !self.world.part_blocked(&id, Part::Particles);
                 self.set_partial_block(id, Part::Particles, on);
             }

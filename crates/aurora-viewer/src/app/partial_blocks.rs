@@ -1,3 +1,13 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer sources (indra/):
+//   [Second Life viewer] newview/llmutelist.cpp, newview/llmutelist.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Translated to Rust and modified by the Aurora Viewer contributors from
+// October 2026 on (dates in the Git history). LGPL 2.1 code is distributed
+// here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The partial blocks of a resident switched from a menu or from
 //! People › Blocked (`world::partial_blocks`, an Aurora addition): a part
 //! is always switched, whichever of the block list and the local blocks
@@ -13,14 +23,24 @@ impl App {
     ///
     /// On: a local block.
     /// Off: the local block goes, and the block list's part with it when
-    /// the list covered it (LLMuteList::remove with that flag); the list
-    /// has one part for all sounds, so the two other kinds are then kept
-    /// by local blocks.
+    /// the list covered it (LLMuteList::remove with that flag,
+    /// indra/newview/llmutelist.cpp); the list has one part for all sounds,
+    /// so the two other kinds are then kept by local blocks.
+    ///
+    /// A sound kind is not switched for a resident the asset blacklist
+    /// holds as derendered: it has one entry for an id and could keep no
+    /// kind of theirs, so taking the list's part would unblock the three.
+    /// The user is told, and nothing changes.
     pub(super) fn set_partial_block(&mut self, id: Uuid, part: Part, on: bool) {
         if id.is_nil() || id == self.world.agent_id {
             return;
         }
-        self.world.particle_owners.follow(&self.settings.particle_filters);
+        self.world.follow_local_blocks(&self.settings.particle_filters);
+        if matches!(part, Part::Sound(_)) && !self.world.derender.can_hold_sounds(&id) {
+            self.world
+                .system_message(aurora_i18n::tr!("people-blocked-sounds-derendered").to_owned());
+            return;
+        }
         let name = self.world.legacy_name(&id).unwrap_or_else(|| self.world.social.name_of(&id));
         match (part, on) {
             (Part::Particles, _) => {
@@ -42,7 +62,7 @@ impl App {
                 }
             }
         }
-        self.world.particle_owners.follow(&self.settings.particle_filters);
+        self.world.follow_local_blocks(&self.settings.particle_filters);
     }
 
     /// "Unblock" in People › Blocked: nothing of the resident stays blocked
@@ -57,18 +77,23 @@ impl App {
         for kind in [SOUND_WORN, SOUND_REZZED, SOUND_GESTURE] {
             self.set_owner_sound_block(id, kind, false);
         }
-        self.world.particle_owners.follow(&self.settings.particle_filters);
+        self.world.follow_local_blocks(&self.settings.particle_filters);
     }
+
     /// AURORA_DEMO_PEOPLE=blocked-parts: a resident blocked in part on this
     /// PC only. A session entry of the asset blacklist, never written to
-    /// its file, put back when an arrival cleared the session's entries.
+    /// its file, added once: after the arrival, which clears the session's
+    /// entries, and never again, so that its row can be switched.
     pub(super) fn demo_local_blocks(&mut self) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static SEEDED: AtomicBool = AtomicBool::new(false);
+        if SEEDED.load(Ordering::Relaxed) || !self.in_world() {
+            return;
+        }
+        SEEDED.store(true, Ordering::Relaxed);
         let Some((id, name, sounds)) = crate::demo::people::local_blocks() else {
             return;
         };
-        if self.world.derender.owner_sound_flags(id) == sounds {
-            return;
-        }
         let entry = crate::world::derender::Entry {
             name,
             region: String::new(),

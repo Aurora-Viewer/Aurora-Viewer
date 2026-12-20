@@ -312,6 +312,23 @@ impl World {
         Ok(())
     }
 
+    /// The name a resident is put on the block list under, once the name
+    /// cache has it: their user name, never a display name nor an RLVa
+    /// stand-in.
+    pub fn resident_block_name(&self, id: &Uuid) -> Option<String> {
+        self.social
+            .avatar_names
+            .raw(id)
+            .and_then(|n| {
+                if n.legacy_first.trim().is_empty() {
+                    (!n.username.trim().is_empty()).then(|| n.username.clone())
+                } else {
+                    Some(n.user_name())
+                }
+            })
+            .or_else(|| self.social.names.get(id).cloned())
+    }
+
     /// Canonical name and mute type for a remote object's owner. Like
     /// LLAvatarActions::toggleBlock / LLMuteList::add (llavataractions.cpp,
     /// llmutelist.cpp), resident blocks enforce self/Linden protections.
@@ -332,18 +349,7 @@ impl World {
                 .or_else(|| self.land.group_names.get(&owner).cloned())?;
             (name, MuteType::Group)
         } else {
-            let name = self
-                .social
-                .avatar_names
-                .raw(&owner)
-                .and_then(|n| {
-                    if n.legacy_first.trim().is_empty() {
-                        (!n.username.trim().is_empty()).then(|| n.username.clone())
-                    } else {
-                        Some(n.user_name())
-                    }
-                })
-                .or_else(|| self.social.names.get(&owner).cloned())?;
+            let name = self.resident_block_name(&owner)?;
             if super::mutes::is_linden(&name) {
                 return None;
             }

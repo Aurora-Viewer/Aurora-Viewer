@@ -776,7 +776,7 @@ fn aurora_tabs(ui: &mut egui::Ui, p: &Palette, world: &World, radar: &RadarData,
             TAB_FRIENDS => Some(world.social.friends.len()),
             TAB_GROUPS => Some(world.groups.groups.len()),
             TAB_RECENT => Some(world.recent.len()),
-            TAB_BLOCKED => Some(world.blocked_entries().len()),
+            TAB_BLOCKED => Some(world.blocked_count()),
             _ => None,
         }
     };
@@ -1255,7 +1255,13 @@ fn blocked_tab(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut PeopleUi,
                             blocked::parts_menu(ui, p, world, actions, m);
                         }
                         menu::separator(ui, p);
-                        if menu::item_if(ui, p, "user-filled", aurora_i18n::tr!("common-profile"), m.kind == MuteType::Agent) {
+                        if menu::item_if(
+                            ui,
+                            p,
+                            "user-filled",
+                            aurora_i18n::tr!("common-profile"),
+                            blocked::profile_shown(world, m),
+                        ) {
                             actions.push(PeopleAction::Profile(m.id));
                         }
                     });
