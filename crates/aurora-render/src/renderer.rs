@@ -104,6 +104,13 @@ const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// and that batch is what hung the driver in #6856. Such builds wait for a
 /// frame under this, which the request retries next frame anyway.
 const SLOW_FRAME_MS: f32 = 50.0;
+
+/// A frame this slow on the render thread means the GPU is already
+/// struggling, so a whole renderer made now (its pipeline batch) waits
+/// for a frame under `SLOW_FRAME_MS` (#6856).
+fn frame_is_slow(last_frame_ms: f32) -> bool {
+    last_frame_ms > SLOW_FRAME_MS
+}
 /// `Targets::snow_mask`: one bit a pixel is all it holds.
 const SNOW_MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 /// The G-buffer at the Standard precision: 8 bits per channel.
@@ -12176,6 +12183,12 @@ impl Backend {
                 u64::from(width) * u64::from(height) * 4 / (1024 * 1024)
             );
             self.shadow_merge.atlas_changed(&self.device, &self.shadow_view, res, SHADOW_FORMAT);
+            // (a settings change remade the full atlas while a remake
+            // waits: the shed is undone, so the next shed_world shrinks
+            // it again before the remake runs)
+            if self.remake {
+                self.world_shed = false;
+            }
         }
         // (the model alone makes only the DLSS feature again, below: the
         // sizes and the targets do not change with it)
@@ -14377,7 +14390,7 @@ impl Backend {
     /// now: its pipeline batch is what hung the driver in #6856, made while
     /// frames already ran slow.
     fn frame_slow(&self) -> bool {
-        self.last_frame_ms > SLOW_FRAME_MS
+        frame_is_slow(self.last_frame_ms)
     }
 
     fn render_second_view(&mut self, packet: Option<FramePacket>) {
@@ -14608,9 +14621,8 @@ impl Backend {
         if self.world_shed {
             return;
         }
-        self.world_shed = true;
         let device = self.device.clone();
-        let _ = crate::gpu_alloc::scoped(&device, || {
+        let (_, refused) = crate::gpu_alloc::scoped(&device, || {
             // (the size the settings ask for stays recorded: no frame's
             // settings make the full atlas again before the remake)
             self.shadow_view = Self::make_shadow_atlas(&device, 512, 0);
@@ -14618,6 +14630,11 @@ impl Backend {
             self.shadow_merge.atlas_changed(&device, &self.shadow_view, 512, SHADOW_FORMAT);
             let _ = self.make_targets_now(false, Some((1, 1)));
         });
+        // (only a reduction that came through counts: a refused one leaves
+        // the world unshed, so the next try sheds again)
+        if !refused {
+            self.world_shed = true;
+        }
     }
 
     fn render_view(&mut self, packet: FramePacket) -> FrameResult {
@@ -25375,5 +25392,15 @@ mod tests {
         // one of them the bright half's)
         let fresh = resolve(&current, true);
         assert!((fresh - 0.125).abs() < 0.003, "a pixel without a history shows {fresh}");
+    }
+
+    #[test]
+    fn a_frame_is_slow_only_past_the_threshold() {
+        // (whole-renderer builds wait for a frame under SLOW_FRAME_MS, #6856)
+        assert!(!frame_is_slow(0.0));
+        assert!(!frame_is_slow(16.7), "a 60 Hz frame is not slow");
+        assert!(!frame_is_slow(SLOW_FRAME_MS), "at the threshold, not past it");
+        assert!(frame_is_slow(SLOW_FRAME_MS + 0.1));
+        assert!(frame_is_slow(39.5 + 20.0), "the crash report's frame time plus margin");
     }
 }
