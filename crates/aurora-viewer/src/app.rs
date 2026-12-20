@@ -5387,9 +5387,7 @@ impl App {
                 // the saved smart searches of the inventory; the demo keeps
                 // them in memory
                 if !self.demo {
-                    crate::ui::inventory::smart_store::load(
-                        crate::settings::account_dir(&l.agent_id).join(crate::ui::inventory::smart_store::FILE),
-                    );
+                    crate::ui::inventory::smart_store::load(crate::settings::account_dir(&l.agent_id));
                 }
                 // LLAgent::init: the FLY control is set before the first
                 // AgentUpdate when the last session of this account ended

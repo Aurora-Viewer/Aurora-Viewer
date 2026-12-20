@@ -1,17 +1,18 @@
 //! The account's saved smart searches (advanced inventory search), shared by
 //! every inventory window: the sidebar lists them, the chip bar and the rule
 //! builder save into them. Aurora's own feature, no Legacy Viewer source.
-//! Kept in `inventory-smart-searches.json` in the account's folder, read and
-//! written by a thread of its own like the favourites' order
+//! Kept in `inventory-smart-searches-v2.json` in the account's folder, read
+//! and written by a thread of its own like the favourites' order
 //! (`world/favorites.rs`); the demo keeps them in memory.
 
 use super::smart::SmartQuery;
 use crossbeam_channel::{self as mpsc, Sender};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-pub const FILE: &str = "inventory-smart-searches.json";
+const FILE: &str = "inventory-smart-searches-v2.json";
+const LEGACY_FILE: &str = "inventory-smart-searches.json";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Saved {
@@ -46,10 +47,22 @@ fn change(f: impl FnOnce(&mut Store)) {
     });
 }
 
+fn read_saved(path: &Path) -> std::io::Result<Vec<Saved>> {
+    // An older viewer rewrites the entire list and drops fields it doesn't
+    // know. Import its list until the first v2 save, then keep the two files
+    // separate so a downgrade cannot erase the new Name matching semantics.
+    let bytes = match std::fs::read(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => std::fs::read(path.with_file_name(LEGACY_FILE)),
+        result => result,
+    }?;
+    serde_json::from_slice(&bytes).map_err(std::io::Error::other)
+}
+
 /// Opens the account's file at login: the searches are read off the frame
 /// thread, then every change is written back atomically. Replaces the
 /// searches of a previous account.
-pub fn load(path: PathBuf) {
+pub fn load(account_dir: PathBuf) {
+    let path = account_dir.join(FILE);
     let (writer, writes) = mpsc::unbounded::<Vec<Saved>>();
     with(|store| {
         *store = Store {
@@ -59,11 +72,8 @@ pub fn load(path: PathBuf) {
         store.writer = Some(writer.clone());
     });
     let spawned = std::thread::Builder::new().name("aurora-smart-searches".into()).spawn(move || {
-        let read = match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice::<Vec<Saved>>(&bytes).unwrap_or_else(|error| {
-                log::warn!("Cannot read the saved smart searches: {error}");
-                Vec::new()
-            }),
+        let read = match read_saved(&path) {
+            Ok(saved) => saved,
             Err(error) => {
                 if error.kind() != std::io::ErrorKind::NotFound {
                     log::warn!("Cannot read the saved smart searches: {error}");
@@ -157,4 +167,48 @@ pub fn update(id: u64, query: SmartQuery) {
 
 pub fn delete(id: u64) {
     change(|store| store.saved.retain(|s| s.id != id));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::inventory::view::SearchField;
+
+    #[test]
+    fn a_downgrade_save_cannot_replace_the_upgraded_searches() -> std::io::Result<()> {
+        struct TestDir(PathBuf);
+        impl Drop for TestDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let dir = TestDir(std::env::temp_dir().join(format!("aurora-smart-searches-{}", uuid::Uuid::new_v4())));
+        std::fs::create_dir(&dir.0)?;
+        let legacy_path = dir.0.join(LEGACY_FILE);
+        let path = dir.0.join(FILE);
+        let mut legacy = Saved {
+            id: 1,
+            name: "Horses".into(),
+            query: SmartQuery::from_quick("Teegle", SearchField::Name),
+        };
+        std::fs::write(&legacy_path, serde_json::to_vec(&[legacy.clone()])?)?;
+        assert_eq!(read_saved(&path)?, [legacy.clone()]);
+
+        let significant_spaces = Saved {
+            id: 2,
+            name: "Exact prefix".into(),
+            query: SmartQuery::from_quick("Teegle ", SearchField::Name),
+        };
+        let upgraded = [legacy.clone(), significant_spaces];
+        std::fs::write(&path, serde_json::to_vec(&upgraded)?)?;
+        legacy.name = "Renamed in the older viewer".into();
+        std::fs::write(&legacy_path, serde_json::to_vec(&[legacy])?)?;
+        assert_eq!(read_saved(&path)?, upgraded);
+
+        // An intentionally emptied list must not resurrect the legacy copy.
+        std::fs::write(&path, b"[]")?;
+        assert!(read_saved(&path)?.is_empty());
+        Ok(())
+    }
 }

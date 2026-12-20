@@ -3172,7 +3172,9 @@ quick-search checks. `ui/inventory/smart_builder.rs` edits the rules in the
 Filters floater, `ui/inventory/aurora/smart_bar.rs` shows them as chips in the
 Aurora toolbar, and `ui/inventory/smart_store.rs` keeps the account's saved
 smart searches, shared by every inventory window and written off the frame
-thread.
+thread. Until the first save to `inventory-smart-searches-v2.json`, it reads
+the legacy `inventory-smart-searches.json`. The files are separate so an
+older viewer's save cannot discard significant spaces in newer Name rules.
 
 `ui/inventory/key_order.rs` gives a focused inventory list its keys one at a
 time, as Firestorm handles each key in turn (`LLViewerWindow::handleKey`):
