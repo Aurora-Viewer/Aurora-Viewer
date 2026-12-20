@@ -247,6 +247,9 @@ impl App {
                 modifiers: egui::Modifiers::NONE,
             });
         }
+        if matches!(self.frame_count, 322 | 324) && mode == "aids" {
+            self.script_editors.demo_aids_caret(&self.egui_ctx);
+        }
         if self.frame_count == 321 && mode == "completion" {
             raw.events.push(egui::Event::Text("y".into()));
         }

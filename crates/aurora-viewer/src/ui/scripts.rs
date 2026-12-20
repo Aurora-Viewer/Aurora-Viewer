@@ -538,23 +538,31 @@ impl Editors {
                 self.panels.search.replacement = "llOwnerSay".into();
                 self.panels.search.find(ctx, text_id, &e.source);
             }
-            "completion" => {
-                e.source = e.source.replacen("\n        f\n", "\n        llSa\n", 1);
-                if let Some(at) = e.source.find("llSa\n") {
-                    Self::focus_source(e, ctx, at + 4);
-                }
-            }
-            "snippet" => {
-                if let Some(at) = e.source.find("\n        f\n") {
-                    Self::focus_source(e, ctx, at + 10);
-                }
-            }
-            "aids" => {
-                e.source = e
-                    .source
-                    .replacen("llSay(0, (string)count);", "llSay(0, \"touches: \" + (string)count);", 1);
-                if let Some(at) = e.source.find("llSay(0, \"touches:\"") {
-                    Self::focus_source(e, ctx, at + 6);
+            "completion" | "snippet" | "aids" => {
+                super::widgets::place_floater(ctx, &id, egui::pos2(140.0, 110.0), egui::Vec2::new(1000.0, 780.0));
+                match mode {
+                    "completion" => {
+                        e.source = e.source.replacen("\n        f\n", "\n        llSa\n", 1);
+                        if let Some(at) = e.source.find("llSa\n") {
+                            Self::focus_source(e, ctx, at + 4);
+                        }
+                    }
+                    "snippet" => {
+                        if let Some(at) = e.source.find("\n        f\n") {
+                            Self::focus_source(e, ctx, at + 10);
+                        }
+                    }
+                    _ => {
+                        e.source = e
+                            .source
+                            .replacen("llSay(0, (string)count);", "llSay(0, \"touches: \" + (string)count);", 1);
+                        if let Some(at) = e.source.find("llSay(0, \"touches:\"") {
+                            // after the word `count`, just before its ')':
+                            // occurrences and the bracket pair both show
+                            let word = e.source[at..].find("count);").map(|w| at + w + 5);
+                            Self::focus_source(e, ctx, word.unwrap_or(at + 6));
+                        }
+                    }
                 }
             }
             "preferences" | "word-wrap-preferences" => self.panels.preferences.open = true,
@@ -573,6 +581,19 @@ impl Editors {
                 e.save();
             }
             _ => {}
+        }
+    }
+
+    /// The aids demo's caret, placed again two frames after the move (the
+    /// sizing pass after placing the window drops the first request).
+    pub fn demo_aids_caret(&mut self, ctx: &egui::Context) {
+        let Some(e) = self.documents.first_mut() else { return };
+        if let Some(at) = e.source.find("(string)count") {
+            let byte = at + "(string)count".len();
+            let caret = e.source[..byte].chars().count();
+            let id = format!("script_editor_{}_{}", e.target.object, e.target.item);
+            let id = egui::Id::unique((&id, "source_text"));
+            editing::select(ctx, id, caret..caret, true);
         }
     }
 

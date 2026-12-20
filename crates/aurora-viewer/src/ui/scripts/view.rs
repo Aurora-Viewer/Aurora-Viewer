@@ -82,6 +82,9 @@ pub(super) struct Tools {
     prev_source: String,
     prev_selection: std::ops::Range<usize>,
     prev_caret: usize,
+    /// Whether the field had focus last frame: Escape clears it before
+    /// the frame's UI runs, so the taken keys also accept this.
+    prev_focus: bool,
     /// The active snippet fill, if any.
     pub snippet: Option<super::completion::SnippetSession>,
     /// The changed-line region computed this frame, for the minimap.
@@ -820,7 +823,7 @@ fn status_bar(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, settings: &mut Scr
                         if crate::ui::widgets::icon_toggle_sized(
                             ui,
                             p,
-                            "arrow-autofit-width",
+                            "arrow-autofit-width-filled",
                             aurora_i18n::tr!("script-preferences-word-wrap"),
                             settings.word_wrap,
                             20.0,
@@ -1010,7 +1013,11 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                         // while they are shown.
                                         let mut accepted_candidate: Option<super::completion::Candidate> = None;
                                         let mut snippet_began = false;
-                                        if settings.completion_popup && editable && !ui.is_sizing_pass() && ui.memory(|m| m.has_focus(id)) {
+                                        if settings.completion_popup
+                                            && editable
+                                            && !ui.is_sizing_pass()
+                                            && (ui.memory(|m| m.has_focus(id)) || e.tools.prev_focus)
+                                        {
                                             let ctx = ui.ctx().clone();
                                             if e.tools.popup.is_some() {
                                                 if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)) {
@@ -1426,6 +1433,7 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                         if let Some(candidate) = &popup_clicked {
                                             accept_candidate(ui.ctx(), e, id, lua, candidate);
                                         }
+                                        e.tools.prev_focus = output.response.has_focus();
                                         e.tools.prev_source = e.source.clone();
                                         if let Some(range) = output.cursor_range {
                                             let [first, last] = range.sorted_cursors();
@@ -1515,7 +1523,6 @@ fn paint_aids(
     let caret = range.primary.index.0;
     let lua = e.lua();
     let clip = output.text_clip_rect;
-    let bg = settings.color(ColorRole::Background, p);
     let painter = ui.painter().with_clip_rect(clip);
     let radius = ui.visuals().widgets.inactive.corner_radius;
     if settings.highlight_current_line {
@@ -1523,7 +1530,7 @@ fn paint_aids(
         if rect.height() >= 1.0 {
             let band = egui::Rect::from_min_max(egui::pos2(clip.left(), rect.min.y), egui::pos2(clip.right(), rect.max.y)).intersect(clip);
             if band.width() > 0.0 && band.height() >= 1.0 {
-                painter.rect_filled(band, 0.0, bg.lerp_to_gamma(p.raised, 0.38));
+                painter.rect_filled(band, 0.0, p.raised.gamma_multiply(0.38));
             }
         }
     }
@@ -1572,7 +1579,7 @@ fn paint_aids(
             for rect in crate::ui::chat::range_rects(&output.galley, output.galley_pos, occurrence) {
                 let rect = rect.intersect(clip);
                 if rect.width() > 0.0 && rect.height() > 0.0 {
-                    painter.rect_filled(rect, radius, bg.lerp_to_gamma(p.raised, 0.30));
+                    painter.rect_filled(rect, radius, p.raised.gamma_multiply(0.30));
                 }
             }
         }
@@ -1585,7 +1592,7 @@ fn paint_aids(
                 if rects.len() == 1 {
                     let rect = rects[0].intersect(clip);
                     if rect.width() > 0.0 && rect.height() > 0.0 {
-                        painter.rect_filled(rect, radius, bg.lerp_to_gamma(p.raised, 0.55));
+                        painter.rect_filled(rect, radius, p.raised.gamma_multiply(0.55));
                     }
                 }
             }
