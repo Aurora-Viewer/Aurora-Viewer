@@ -390,19 +390,24 @@ driver or the last state seen, not the cause. Its signature is the card
 family from the GPU row (`NVIDIA RTX 30`, `AMD RX 9000`, `AMD integrated`,
 `Intel Arc`, `Apple M2`, with ` laptop` for a laptop chip) and the system
 (Windows, macOS, Linux). A GPU loss adds the work the card had in hand
-(`hang`, `fault`, `at startup`, from the "GPU work at the loss" row). An
-unexpected shutdown adds how it ended (system restarted, out-of-memory
-kill, viewer and watcher stopped together, ended from outside, or the exit
-code) and the window (never shown, not answering, answering). A `Freeze`
-or a `GPU not responding` whose "End of session" row names the
-out-of-memory killer (Linux) is grouped the same way, as an unexpected
-shutdown by an out-of-memory kill: its stack is where the viewer waited
-while the system ran out of memory. The version, the driver and the model
-inside the family stay out, so the reports of one group land on one issue,
-renamed for example
-`Crash: GPU device lost, NVIDIA RTX 30, hang (Windows)`. The comment of
-each duplicate on it also gives its risk factors (the settings that were
-on), so what tells the reports of a group apart stays visible.
+(`hang`, `fault`, `at startup`, from the "GPU work at the loss" row) and,
+when the "GPU pass at the first loss" row names one, the render pass the
+card stopped in (`pass ray-traced`, or `between frames`). That row needs
+`AURORA_GPU_MARKERS=1`, off by default: a report without it, or whose row
+says why there is no pass, stays in the group without a pass, and a loss at
+startup never has one. After a recovery the pass is the session's first
+loss's, while the work can be a later one's. An unexpected shutdown adds how
+it ended (system restarted, out-of-memory kill, viewer and watcher stopped
+together, ended from outside, or the exit code) and the window (never shown,
+not answering, answering). A `Freeze` or a `GPU not responding` whose "End
+of session" row names the out-of-memory killer (Linux) is grouped the same
+way, as an unexpected shutdown by an out-of-memory kill: its stack is where
+the viewer waited while the system ran out of memory. The version, the
+driver and the model inside the family stay out, so the reports of one group
+land on one issue, renamed for example
+`Crash: GPU device lost, NVIDIA RTX 30, hang (Windows)`. The comment of each
+duplicate on it also gives its risk factors (the settings that were on), so
+what tells the reports of a group apart stays visible.
 
 The signature lives in a hidden comment, the last line of the triage
 section. An open issue is a reference only when it carries the
@@ -422,7 +427,8 @@ crash session's `public-report.md` and an unzipped symbol file:
 `./scripts/crash-triage.ps1 -ReportFile <public-report.md> -SymbolFile <aurora_viewer.sym>`
 prints the section, title and signature without writing to GitHub.
 `scripts/test-crash-triage.ps1` holds the fixture tests; the workflow runs
-them on the pull requests that change the triage.
+them on the pull requests that change the triage or the viewer's list of GPU
+passes (`gpu_diagnostics/model.rs`).
 
 The issue templates are in `.github/ISSUE_TEMPLATE/`; they set the issue
 type (Bug or Feature); the area labels (`chat`, `ui`, `avatar`…) are added

@@ -290,6 +290,44 @@ try {
     Assert-Triage ((Get-ReportSignature $bare @()).Frames[2] -eq 'loss not described') 'A loss without its work row has its own group.'
     $linux = Read-CrashReport ((New-Report 'GPU device lost' @() $hangRow).Replace('Windows 11 Pro (26200, x86_64)', 'Linux (CachyOS Linux rolling) (7.0.1, x86_64)'))
     Assert-Triage ((Get-ReportSignature $linux @()).Id -ne $lostSig.Id) 'The same card on another system is another group.'
+    # The render pass the card stopped in, where the report names one.
+    $passRow = '| GPU pass at the first loss | {0} |'
+    $inPass = Read-CrashReport (New-Report 'GPU device lost' @() "$hangRow`n$($passRow -f 'the ray-traced passes [ray-traced]')")
+    $inPassSig = Get-ReportSignature $inPass @()
+    Assert-Triage ((@($inPassSig.Frames) -join '|') -eq 'GPU device lost|NVIDIA RTX 40|hang|pass ray-traced|Windows') "GPU loss in a pass keys: $(@($inPassSig.Frames) -join '|')"
+    Assert-Triage ((Get-TriageTitle $inPass $inPassSig) -eq 'Crash: GPU device lost, NVIDIA RTX 40, hang, pass ray-traced (Windows)') "GPU loss in a pass title: $(Get-TriageTitle $inPass $inPassSig)"
+    $inScene = Read-CrashReport (New-Report 'GPU device lost' @() "$hangRow`n$($passRow -f 'scene pass A (sky, terrain, objects, far terrain) [scene-a]')")
+    Assert-Triage ((Get-ReportSignature $inScene @()).Frames[3] -eq 'pass scene-a') 'A pass whose name has brackets of its own must be read.'
+    $between = Read-CrashReport (New-Report 'GPU device lost' @() "$hangRow`n$($passRow -f "after the frame's last pass, or at the next frame's start (the markers cannot tell which)")")
+    Assert-Triage ((Get-ReportSignature $between @()).Frames[3] -eq 'between frames') 'A loss between two frames has its own group.'
+    Assert-Triage (@($inPassSig.Id, (Get-ReportSignature $inScene @()).Id, (Get-ReportSignature $between @()).Id, $lostSig.Id | Sort-Object -Unique).Count -eq 4) 'Each pass is its own group.'
+    # A row without a pass, or with one the viewer never writes, keeps the
+    # group of the reports without the row.
+    foreach ($noPass in @(
+            'asked for; the driver does not offer them', 'asked for; this device opened without them', 'on; not read yet',
+            'on; not saved at the loss', 'not read: the loss was simulated', 'not read: Vulkan did not confirm the loss',
+            'none: no pass had finished', 'unreadable: values no frame sent',
+            'the ray-traced passes [evil]', 'the ray-traced passes [RAY-TRACED]', '<img src=x> [ray-traced] x', '[ray-traced]')) {
+        $without = Read-CrashReport (New-Report 'GPU device lost' @() "$hangRow`n$($passRow -f $noPass)")
+        Assert-Triage ((Get-ReportSignature $without @()).Id -eq $lostSig.Id) "A report without a pass ($noPass) must stay in the group of those before the row."
+    }
+    $startPass = Read-CrashReport (New-Report 'GPU device lost' @() "| GPU work at the loss | nothing submitted yet (lost while starting) |`n$($passRow -f 'the ray-traced passes [ray-traced]')")
+    Assert-Triage ((Get-ReportSignature $startPass @()).Id -eq (Get-ReportSignature $startKind @()).Id) 'A loss at startup has no pass.'
+    # The triage's list is the viewer's (PASSES, in its order).
+    $model = [IO.File]::ReadAllText("$PSScriptRoot/../crates/aurora-render/src/gpu_diagnostics/model.rs")
+    $listed = [regex]::Match($model, '(?s)const PASSES: .*?= \[(.*?)\n\];').Groups[1].Value
+    $viewerPasses = @([regex]::Matches($listed, '(?m)^\s*\("([^"]+)",') | ForEach-Object { $_.Groups[1].Value })
+    Assert-Triage ($viewerPasses.Count -gt 0 -and ($viewerPasses -join '|') -ceq ($GpuPasses -join '|')) "The viewer's passes ($($viewerPasses -join ', ')) must be the triage's ($($GpuPasses -join ', '))."
+    foreach ($pass in $viewerPasses) {
+        $read = Read-CrashReport (New-Report 'GPU device lost' @() "$hangRow`n$($passRow -f "its name [$pass]")")
+        Assert-Triage ($read.GpuPass -ceq "pass $pass") "The pass $pass must be read ($($read.GpuPass))."
+    }
+    # A row the user pasted above the viewer's report is not this report's.
+    $pasted = ($passRow -f 'the ray-traced passes [ray-traced]') + "`n`n"
+    foreach ($own in @($hangRow, "$hangRow`n$($passRow -f 'none: no pass had finished')")) {
+        $quoting = Read-CrashReport ($pasted + (New-Report 'GPU device lost' @() $own))
+        Assert-Triage ((Get-ReportSignature $quoting @()).Id -eq $lostSig.Id) 'A row above the marker must not be read.'
+    }
     $section = Format-TriageSection @() $null $lostSig
     Assert-Triage ($section.Contains('Grouped by card family') -and (Get-TriageSignature ("x`n" + $section + "`n")) -eq $lostSig.Id) 'A grouped section must say so and give its signature.'
     $hostileRisk = Read-CrashReport (New-Report 'GPU device lost' @() '| Risk factors | <img src=x> |')
@@ -327,6 +365,8 @@ try {
     $hungBare = Read-CrashReport (New-Report 'Unexpected shutdown' @() "| Exit code | 0xCFFFFFFF |`n| Window | answering until the end |")
     Assert-Triage ((@((Get-ReportSignature $hung @()).Frames) -join '|') -eq 'unexpected shutdown|NVIDIA RTX 40|exit code 0xCFFFFFFF|window answering|Windows') "A named exit code keys: $(@((Get-ReportSignature $hung @()).Frames) -join '|')"
     Assert-Triage ((Get-ReportSignature $hung @()).Id -eq (Get-ReportSignature $hungBare @()).Id) 'A named exit code is the group of the bare one.'
+    $hungPass = Read-CrashReport (New-Report 'Unexpected shutdown' @() "| Exit code | 0xCFFFFFFF |`n| Window | answering until the end |`n$($passRow -f 'the ray-traced passes [ray-traced]')")
+    Assert-Triage ((Get-ReportSignature $hungPass @()).Id -eq (Get-ReportSignature $hungBare @()).Id) 'The pass of a recovered loss does not group a shutdown.'
     $restart = Read-CrashReport (New-Report 'Unexpected shutdown' @() '| End of session | not seen: Windows started again right after (system crash, power loss or forced restart) |')
     Assert-Triage ((Get-ReportSignature $restart @()).Frames[2] -eq 'system restarted') 'A restart of the system has its own group.'
     Assert-Triage ((Get-ReportSignature $restart @()).Id -ne $shutdownSig.Id -and $shutdownSig.Id -ne $lostSig.Id) 'Each way of ending is its own group.'
