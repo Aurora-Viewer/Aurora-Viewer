@@ -77,7 +77,8 @@ writes them again. To keep it out, put your own entry in place, which the
 viewer never touches:
 
 ```bash
-data="${XDG_DATA_HOME:-$HOME/.local/share}"
+# the viewer ignores a relative XDG_DATA_HOME, as the XDG specification says
+case "$XDG_DATA_HOME" in /*) data="$XDG_DATA_HOME" ;; *) data="$HOME/.local/share" ;; esac
 mkdir -p "$data/applications"
 printf '[Desktop Entry]\nType=Application\nName=Aurora Viewer\nHidden=true\n' > "$data/applications/aurora-viewer.desktop"
 ```

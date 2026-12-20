@@ -148,15 +148,29 @@ fn install_now() -> Result<Vec<String>, String> {
         std::env::var_os("APPDIR").map(PathBuf::from),
         exe,
     );
+    // an `Exec` value cannot carry a line break: `exec_command` quotes the
+    // path but copies it raw, so a newline would split the generated line
+    // and leave an unusable entry; skip rather than write a broken one
+    if exe.to_string_lossy().contains(['\n', '\r']) {
+        return Err("the viewer's path has a line break".to_owned());
+    }
     let id = format!("{}.desktop", crate::cli::DESKTOP_ID);
     // only the user's own applications folder is ours: a folder under
     // `data` (an `XDG_DATA_DIRS` entry such as `$data/vendor/share`) is a
-    // package's, and its entry must count as a package's
+    // package's, and its entry must count as a package's; a symlink alias
+    // of the user's folder is ours too, by the folder it points to
+    let own = data.join("applications");
     let system = crate::url_scheme::application_dirs()
         .into_iter()
-        .filter(|dir| *dir != data.join("applications"))
+        .filter(|dir| !is_own_applications(dir, &own))
         .any(|dir| dir.join(&id).is_file());
     apply(&data, &exe, system, env!("AURORA_BUILD_PROFILE") == "release")
+}
+
+/// Whether `dir` is the user's own applications folder, by path or by the
+/// folder a symlink to it points to.
+fn is_own_applications(dir: &Path, own: &Path) -> bool {
+    dir == own || std::fs::canonicalize(dir).is_ok_and(|resolved| Some(resolved) == std::fs::canonicalize(own).ok())
 }
 
 /// The entry and the icon under `data` (`$XDG_DATA_HOME`) for the viewer at
@@ -415,6 +429,26 @@ mod tests {
         apply(&data, &exe, false, true).unwrap();
         assert!(theme.metadata().unwrap().modified().unwrap() > std::time::SystemTime::UNIX_EPOCH);
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_symlink_alias_of_the_user_folder_is_ours() {
+        let base = std::env::temp_dir().join(format!("aurora-desktop-entry-alias-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let own = base.join("applications");
+        std::fs::create_dir_all(&own).unwrap();
+        let alias = base.join("vendor").join("applications");
+        std::fs::create_dir_all(alias.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&own, &alias).unwrap();
+        assert!(is_own_applications(&own, &own));
+        assert!(is_own_applications(&alias, &own), "a symlink to the user's folder is the user's");
+        let other = base.join("share").join("applications");
+        assert!(!is_own_applications(&other, &own), "a package's folder is not ours");
+        assert!(
+            !is_own_applications(&base.join("missing"), &own),
+            "a folder that is not there is not ours"
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
