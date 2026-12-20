@@ -452,6 +452,7 @@ impl SoundClip {
             stereo.clear();
             to_stereo(chunk.samples, chunk.channels, &mut stereo);
             if chunk.rate == ENGINE_SAMPLE_RATE {
+                resampler = None;
                 out.extend_from_slice(&stereo);
             } else {
                 if resampler.as_ref().is_none_or(|(r, _)| *r != chunk.rate) {
@@ -789,6 +790,19 @@ pub(crate) mod tests {
                 .iter()
                 .all(|&(rate, channels, frames)| rate == 32_000 && channels == 1 && frames == 1152)
         );
+    }
+
+    #[test]
+    fn engine_rate_segment_breaks_resampler_history() {
+        let off_rate = mp3_silence(8);
+        let engine_rate = mp3_silence_at(8, ENGINE_SAMPLE_RATE, 1);
+        let decode = |data: Vec<u8>| {
+            let stream = DecodeStream::open(Box::new(Cursor::new(data)), Some("mp3")).unwrap();
+            SoundClip::decode_stream(stream, 100_000, 2).unwrap().samples.len()
+        };
+        let expected = 2 * decode(off_rate.clone()) + decode(engine_rate.clone());
+        let combined = [off_rate.clone(), engine_rate, off_rate].concat();
+        assert_eq!(decode(combined), expected);
     }
 
     #[test]
