@@ -1728,8 +1728,12 @@ pub struct SecondView {
     /// eye that needs the same detail level: the ratio of the fields of
     /// view (`lod_tan` scales by the angle, `worn_seen` by its tangent:
     /// the smaller, so neither is short of detail). The close-up's narrow
-    /// lens wants more detail than its distance alone. The picture's size
-    /// does not count, as the window's does not for `lod_for`.
+    /// lens wants more detail than its distance alone. At most 1: under a
+    /// main lens zoomed narrower than the second's, a scaled distance would
+    /// cross the near ramp of `lod_tan` (it squares the distance) where the
+    /// second camera's own does not, and give it a coarser level than its
+    /// own distance asks for. The picture's size does not count, as the
+    /// window's does not for `lod_for`.
     pub lod_scale: f32,
 }
 
@@ -1750,7 +1754,7 @@ impl SecondView {
             tan_half_fov,
             pixel_angle: height / fov_y,
             cos_half_fov: half.cos(),
-            lod_scale: if lod_scale.is_finite() { lod_scale.max(0.0) } else { 1.0 },
+            lod_scale: if lod_scale.is_finite() { lod_scale.clamp(0.0, 1.0) } else { 1.0 },
         }
     }
 }
@@ -4426,7 +4430,7 @@ impl Scene {
         // detail level checks: by events, or the slice of every object
         let events = !sync_sets::slice_mode();
         let dt = self.last_sync.replace(now).map_or(0.0, |last| (now - last).as_secs_f32());
-        let second = view.second.map(|s| (s.eye, s.lod_scale));
+        let second = view.second.map(|s| (s.eye, s.lod_scale, s.cos_half_fov));
         let camera_moved = self
             .sets
             .lod
@@ -9334,6 +9338,35 @@ mod tests {
         assert_eq!(v.pixel_size(behind, 0.2), alone.pixel_size(behind, 0.2));
         // still listed as seen by either view
         assert!(v.sphere_visible(head, 0.2));
+    }
+
+    #[test]
+    fn a_second_lens_wider_than_the_main_one_keeps_its_own_distance() {
+        use glam::camera::rh::{proj::directx::perspective_infinite_reverse, view::look_to_mat4};
+        // the main lens zoomed to 10°, the second camera's body framing at 40°
+        let main_fov = 10f32.to_radians();
+        let eye = Vec3::new(40.0, 0.0, 1.5);
+        let main = CullView::new(
+            perspective_infinite_reverse(main_fov, 1.5, 0.1) * look_to_mat4(eye, Vec3::NEG_X, Vec3::Z),
+            eye,
+            1080.0,
+            main_fov,
+        );
+        let second_eye = Vec3::new(-2.5, 0.0, 1.6);
+        let fov = 40f32.to_radians();
+        let v = main.with_second(
+            look_to_mat4(second_eye, Vec3::X, Vec3::Z),
+            perspective_infinite_reverse(fov, 0.75, 0.05),
+            second_eye,
+            fov,
+            [360, 480],
+        );
+        assert_eq!(v.second.expect("second view").lod_scale, 1.0);
+        // never coarser than the second camera's own distance asks for
+        let c = Vec3::new(0.0, 0.0, 1.6);
+        let d = detail_distance(v.eye, v.second.as_ref(), c, 0.1);
+        assert_eq!(d, c.distance(second_eye));
+        assert!(lod_for(0.1, d, 2.0, main_fov) >= lod_for(0.1, c.distance(second_eye), 2.0, fov));
     }
 
     #[test]

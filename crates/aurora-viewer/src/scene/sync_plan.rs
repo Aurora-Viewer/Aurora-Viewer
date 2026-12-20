@@ -418,8 +418,13 @@ impl SyncCtx<'_> {
             let radius = (o.visual_scale_at(self.now) * 0.5).length();
             return LodFrame::object(radius, detail_distance(distance(pos, radius)));
         }
-        let radius = (lod_scale_bias(&o.visual_volume()) * o.visual_scale_at(self.now)).length();
-        LodFrame::object(radius, distance(pos, radius))
+        // (the second camera's view is tested on the prim's enclosing
+        // sphere: the biased radius leaves out a cylinder's height, and a
+        // tall one whose top the second camera sees kept the main
+        // camera's level)
+        let scale = o.visual_scale_at(self.now);
+        let radius = (lod_scale_bias(&o.visual_volume()) * scale).length();
+        LodFrame::object(radius, distance(pos, radius.max((scale * 0.5).length())))
     }
 
     /// The detail level of object `idx` at this size and distance

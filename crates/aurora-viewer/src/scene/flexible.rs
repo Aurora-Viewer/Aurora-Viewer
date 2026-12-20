@@ -323,7 +323,12 @@ impl Scene {
             }
             let (pos, rot, hud) = self.xf_cache.get(idx).or_else(|| Self::object_transform(world, idx, now, 0))?;
             let scale = world.visual_scale(idx).max(Vec3::splat(0.001));
-            if !hud && pos.distance(view.eye) > self.draw_distance + scale.length() {
+            // (what the second camera sees within its own draw distance
+            // keeps swaying: `second_within`, #6890)
+            if !hud
+                && pos.distance(view.eye) > self.draw_distance + scale.length()
+                && !super::second_within(view, pos, scale.length(), self.draw_distance)
+            {
                 return None;
             }
             if !state.sim.matches(p.softness, scale.z) {
