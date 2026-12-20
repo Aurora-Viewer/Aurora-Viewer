@@ -186,6 +186,11 @@ impl App {
                 match grid_switch(&self.settings, location.grid.as_deref()) {
                     GridSwitch::Same => {
                         log::info!("startup links: login start location set");
+                        // A later handoff changes the form's destination.
+                        // Only the URL supplied at launch is part of --login.
+                        if raise {
+                            self.cancel_startup_auto_login();
+                        }
                         self.login_form.start_slurl = Some(location);
                     }
                     GridSwitch::Ask { login, name } => {
@@ -263,12 +268,19 @@ impl App {
         }
         if answer == ui::context::GridLinkAnswer::Switch {
             log::info!("startup links: grid switched at the resident's request");
+            self.cancel_startup_auto_login();
             self.settings.custom_login_uri = ask.login;
             self.settings.grid = crate::settings::GridChoice::Custom;
             self.login_form.start_slurl = Some(ask.location);
         } else {
             log::info!("startup links: grid switch declined");
         }
+    }
+
+    fn cancel_startup_auto_login(&mut self) {
+        self.external.login = None;
+        self.login_form.auto_login = None;
+        self.login_form.auto_login_refused = false;
     }
 
     /// `--login <first> <last>`: selects the account and logs in as soon as
@@ -281,8 +293,8 @@ impl App {
     /// waiting for the password to be typed.
     pub(super) fn command_line_login(&mut self) {
         if self.login_form.busy {
-            // logged in by hand meanwhile
-            self.external.login = None;
+            // Don't interrupt an in-progress login. A launch request the form
+            // hasn't taken yet can still be selected when it becomes idle.
             self.login_form.auto_login = None;
             return;
         }
