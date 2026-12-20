@@ -718,10 +718,13 @@ impl App {
         if frame == 1502 && mode == "manual" {
             self.controls_held.retain(|a| *a != Action::Forward);
         }
-        if frame == 2650 && mode == "escape" {
-            // The camera is back on the avatar by now: Escape has nothing
-            // to reset, so it cancels the follow instead. Pressed through
-            // `on_input`, as above.
+        if mode == "escape" && frame >= 2650 && self.autopilot.is_some() && self.camera.on_avatar() {
+            // The camera is back on the avatar: Escape has nothing to
+            // reset, so it cancels the follow instead. Pressed through
+            // `on_input`, as above, and gated on the settled view (the
+            // glide runs on elapsed time, not frames: at a high frame
+            // rate frame 2650 can still be mid-glide, where Escape
+            // rightly leaves it to finish).
             self.on_input(Input::key(KeyCode::Escape), true);
             self.on_input(Input::key(KeyCode::Escape), false);
         }

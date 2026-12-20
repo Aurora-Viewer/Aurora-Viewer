@@ -1389,8 +1389,9 @@ when unfocused") is ignored during a screenshot.
   real key press, so the scenario fails if the ResetCamera action is ever
   unwired from the staged reset) at 1500: the camera comes back to the
   avatar and the follow stays active (the milestone logs still show
-  `following=true` at 2000); Escape again at 2650, with the camera on the
-  avatar, cancels the follow (`following=false` at 2701). `escape-sit`
+  `following=true` at 2000); Escape again once the camera is settled
+  (pressed from 2650 when `on_avatar`, since the glide runs on elapsed
+  time) cancels the follow (`following=false` at 3200). `escape-sit`
   starts a ground-sit walk at 700, cams round at 720 and presses Escape at
   740 (the 14 m walk is still running at any frame rate): the walk is
   cancelled with its sit suppressed (`active=false` at
