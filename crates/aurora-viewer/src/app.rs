@@ -12986,6 +12986,9 @@ impl App {
         // the residents whose particles a local filter hides, for the
         // world to list them with the block list
         self.world.particle_owners.follow(&self.settings.particle_filters);
+        if self.demo {
+            self.demo_local_blocks();
+        }
         if self.in_world() {
             self.sync_friends_only();
             self.step_gestures();

@@ -59,4 +59,23 @@ impl App {
         }
         self.world.particle_owners.follow(&self.settings.particle_filters);
     }
+    /// AURORA_DEMO_PEOPLE=blocked-parts: a resident blocked in part on this
+    /// PC only. A session entry of the asset blacklist, never written to
+    /// its file, put back when an arrival cleared the session's entries.
+    pub(super) fn demo_local_blocks(&mut self) {
+        let Some((id, name, sounds)) = crate::demo::people::local_blocks() else {
+            return;
+        };
+        if self.world.derender.owner_sound_flags(id) == sounds {
+            return;
+        }
+        let entry = crate::world::derender::Entry {
+            name,
+            region: String::new(),
+            kind: crate::world::derender::Kind::Sound(sounds),
+            date: 0,
+            permanent: false,
+        };
+        self.world.derender.add_sounds([(id, entry)]);
+    }
 }
