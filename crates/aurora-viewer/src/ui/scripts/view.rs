@@ -718,6 +718,12 @@ fn tabs_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, settings: &ScriptSet
     });
 }
 
+/// The subtle 1px edge of the editor's sunken surfaces, like the rest of
+/// the viewer's fields.
+pub(super) fn surface_stroke(p: &Palette) -> egui::Stroke {
+    egui::Stroke::new(1.0, if p.high_contrast { p.muted_dim } else { p.raised })
+}
+
 /// A hairline between the status bar's fixed slots.
 fn bar_separator(ui: &mut egui::Ui, p: &Palette) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 20.0), egui::Sense::hover());
@@ -736,9 +742,11 @@ fn zoom_unit(ui: &mut egui::Ui, p: &Palette, settings: &mut ScriptSettings, acti
         actions.push(Action::SettingsChanged);
     }
     // A fixed 52x20 slot like the steppers, so the number stays centred
-    // on the bar whatever its digits.
+    // on the bar whatever its digits, with the compile-target picker's
+    // own flat, borderless face.
     let response = ui
         .scope(|ui| {
+            plain_face(ui, p);
             ui.spacing_mut().button_padding.y = 2.0;
             ui.add(
                 egui::DragValue::new(&mut points)
@@ -770,8 +778,9 @@ fn zoom_unit(ui: &mut egui::Ui, p: &Palette, settings: &mut ScriptSettings, acti
 fn status_bar(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, settings: &mut ScriptSettings, actions: &mut Vec<Action>) {
     egui::Frame::new()
         .fill(p.bar)
+        .stroke(surface_stroke(p))
         .corner_radius(ui.visuals().widgets.inactive.corner_radius)
-        .inner_margin(egui::Margin::symmetric(8, 2))
+        .inner_margin(egui::Margin::symmetric(7, 1))
         .show(ui, |ui| {
             ui.add_space(1.0);
             ui.spacing_mut().interact_size.y = 20.0;
@@ -835,7 +844,6 @@ fn status_bar(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, settings: &mut Scr
                             settings.word_wrap = !settings.word_wrap;
                             actions.push(Action::SettingsChanged);
                         }
-                        bar_separator(ui, p);
                         zoom_unit(ui, p, settings, actions);
                     });
                 },
@@ -968,8 +976,9 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
     // radius and inset.
     egui::Frame::new()
         .fill(settings.color(ColorRole::Background, p))
+        .stroke(surface_stroke(p))
         .corner_radius(ui.visuals().window_corner_radius)
-        .inner_margin(4.0)
+        .inner_margin(3.0)
         .show(ui, |ui| {
             ui.scope(|ui| {
                 ui.visuals_mut().selection.bg_fill = settings.color(ColorRole::Selection, p);
@@ -1281,7 +1290,7 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                         }
                                         let mut popup_clicked: Option<super::completion::Candidate> = None;
                                         if settings.completion_popup && editable && !ui.is_sizing_pass() {
-                                            popup_clicked = completion_popup(ui, p, &mut e.tools, id, settings, &output);
+                                            popup_clicked = completion_popup(ui, p, &mut e.tools, id, settings, &output, lua);
                                         }
                                         let text = if e.tools.processed { &e.tools.processed_source } else { &e.source };
                                         if ui
@@ -1410,7 +1419,7 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                         }
                                         painter.line_segment(
                                             [egui::pos2(left + 55.0, clip.top()), egui::pos2(left + 55.0, clip.bottom())],
-                                            egui::Stroke::new(1.0, p.muted_dim),
+                                            surface_stroke(p),
                                         );
                                         if e.folding.reveal(output.cursor_range.unwrap_or_default().primary) {
                                             ui.ctx().request_repaint();
@@ -1695,6 +1704,7 @@ fn completion_popup(
     id: Id,
     settings: &ScriptSettings,
     output: &egui::text_edit::TextEditOutput,
+    lua: bool,
 ) -> Option<super::completion::Candidate> {
     let popup = tools.popup.as_ref()?;
     let range = output.cursor_range?;
@@ -1763,9 +1773,9 @@ fn completion_popup(
                     ui.set_width(WIDTH);
                     if let Some(candidate) = popup.current() {
                         if !candidate.signature.is_empty() {
-                            let font = settings.editor_font(ui.ctx());
-                            let small = egui::FontId::new((font.size - 1.0).max(8.0), font.family);
-                            ui.add(egui::Label::new(RichText::new(&candidate.signature).font(small).color(p.ink)).truncate());
+                            // the hover popover's own highlighted signature
+                            let job = highlight_signature(&mut tools.docs_highlight, ui.ctx(), p, settings, &candidate.signature, lua);
+                            ui.add(egui::Label::new(job).truncate());
                         }
                         let preview = super::completion::help_preview(&candidate.help);
                         if !preview.is_empty() {

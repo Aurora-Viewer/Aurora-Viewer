@@ -1800,7 +1800,10 @@ mod tests {
                     (source_after.top() - source_before.top()).abs() < 1.5,
                     "inline changed header height: {source_before:?} / {source_after:?}"
                 );
-                assert!((source_after.height() - source_before.height()).abs() < 1.5);
+                assert!(
+                    (source_after.height() - source_before.height()).abs() < 1.5,
+                    "inline changed source height: {source_before:?} / {source_after:?}"
+                );
                 let replacement = ctx.read_response(search_id.with("replacement")).unwrap().rect;
                 assert!(replacement.top() > query.rect.bottom() && replacement.bottom() < source_after.top());
                 assert!(

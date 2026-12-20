@@ -561,7 +561,8 @@ impl Preferences {
             .join("\n");
         egui::Frame::new()
             .fill(settings.color(ColorRole::Background, p))
-            .inner_margin(6.0)
+            .stroke(super::view::surface_stroke(p))
+            .inner_margin(5.0)
             .show(ui, |ui| {
                 ui.add(egui::Label::new(self.preview.custom(
                     &preview,
