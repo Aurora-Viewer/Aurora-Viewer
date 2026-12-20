@@ -10095,7 +10095,7 @@ mod tests {
     #[test]
     fn a_turning_faces_share_keeps_the_rays_cast_its_way() {
         const SKY_TURN: f32 = 0.03;
-        const TURN_BEND: f32 = 1.0;
+        const TURN_BEND: f32 = 0.5;
         const SKY_FRAMES: f32 = 32.0;
         fn turn_worth(lag: f32, most: f32) -> f32 {
             (most / lag.max(1e-6)).min(1.0)
@@ -10135,13 +10135,13 @@ mod tests {
         assert!((1.0..=2.0).contains(&frames), "{frames}");
         // A still face that bends keeps its whole history at every size of
         // the traced pixels: the jitter shows it half a screen pixel to
-        // either side each way, of a bend measured over a traced pixel
-        // (and the frames of a breath besides: `TURN_BEND`).
-        for step in [1.0f32, 2.0, 3.0, 4.0] {
-            for bend in [0.05f32, 0.4, 1.2] {
-                let wobble = 0.5f32.hypot(0.5) / step * bend;
-                let (frames, _) = history_after(0.0, wobble, SKY_TURN + TURN_BEND / step * bend, true);
-                assert_eq!(frames, SKY_FRAMES, "{step} {bend}");
+        // either side along each axis, of bends measured over a traced
+        // pixel and summed (`bend_beside`).
+        for step in [2.0f32, 3.0, 4.0] {
+            for (across, down) in [(0.05f32, 0.0f32), (0.4, 0.4), (0.0, 1.2)] {
+                let wobble = 0.5 / step * (across + down);
+                let (frames, _) = history_after(0.0, wobble, SKY_TURN + TURN_BEND / step * (across + down), true);
+                assert_eq!(frames, SKY_FRAMES, "{step} {across} {down}");
             }
         }
 
@@ -10160,6 +10160,11 @@ mod tests {
         assert!(gi.contains("if (part(PART_TURN) && !sky_start.truth && sky_start.past.count >= 0.5) {"));
         assert!(gi.contains("let most = SKY_TURN + TURN_BEND * params.grid.y * bend_beside(hp, guide, n);"));
         assert!(gi.contains("let kept = max(frames * turn_worth(lag, most), min(frames, 1.0));"));
+        assert!(gi.contains(
+            "        bend += along * select(1.0, 2.0, sides == 1u);
+    }
+    return bend;"
+        ));
         // (params.grid.y is one over the traced pixels' step)
         assert!(gi.contains("each the first pixel of its block), y one over x,"));
         assert_eq!(ab_of("turn").map(|ab| ab.parts), Ok(PART_TURN));

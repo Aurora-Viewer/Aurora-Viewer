@@ -6991,8 +6991,8 @@ both open states and the selection count. Capture at frame 620.
     rays. With `AURORA_RT_AB=turn,off` the worn body is a twentieth
     darker, in cloudy upright streaks, and the avatar's head and
     shoulders are patched light and dark (the difference to the
-    reference, blurred over 9 pixels: 4.4 levels rms for 1.6 on the worn
-    body, 3.6 for 1.7 on the back; 0.5 to 0.8 on a body that stands
+    reference, blurred over 9 pixels: 4.4 levels rms for 1.2 on the worn
+    body, 3.8 for 1.5 on the back; 0.5 to 0.7 on a body that stands
     still, `AURORA_DEMO_PHYSICS=still`, with the rule or without).
 - **`AURORA_DEMO_LOD_REPAIR=1`**: one shape, a knot of 51,200 triangles on
   a round base (`demo_lod_repair.rs`), as three mesh assets with the faults

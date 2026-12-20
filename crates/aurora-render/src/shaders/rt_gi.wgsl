@@ -1583,11 +1583,13 @@ const SKY_FRESH_RAYS: u32 = 256u;
 const SKY_TURN: f32 = 0.03;
 // The part of a face's bend over a screen pixel (`bend_beside`'s, over a
 // traced pixel's side) that mean may be off by besides: the jitter shows a
-// still face anywhere within a screen pixel, and two of its frames up to
-// one apart. With 0.7 of it the back of an avatar standing still lost
-// frames at each breath, and came out a twentieth lighter in a patch (the
-// pooling's rays, from the open skin around).
-const TURN_BEND: f32 = 1.0;
+// still face up to half a screen pixel to either side along each of the
+// screen's axes, and the mean of its frames is the face's own normal. No
+// less: a part of the bend along one axis alone left the back of an avatar
+// standing still, which bends along both, a twentieth lighter in a patch
+// (frames lost at each breath, and the pooling's rays in their place, from
+// the open skin around).
+const TURN_BEND: f32 = 0.5;
 // GGX's alpha (the roughness squared, of a roughness of 0.3) of the face
 // `open_seen` spreads its rays as. The pass runs before the frame's faces
 // are drawn and knows no pixel's own roughness. The rays tell what stands
@@ -1606,9 +1608,10 @@ fn turn_worth(lag: f32, most: f32) -> f32 {
 
 // How far the normal `n` of the traced pixel `hp` (its guide `guide`) is
 // from those of the traced pixels beside it that show its surface, the
-// furthest of them: the surface's bend over a traced pixel. Along an axis
-// with the surface on one side only (its rim, where a rounded body turns
-// from the view ever faster), twice what that side tells.
+// further of the two along each of the screen's axes, both together: the
+// surface's bend over a traced pixel. Along an axis with the surface on
+// one side only (its rim, where a rounded body turns from the view ever
+// faster), twice what that side tells.
 fn bend_beside(hp: vec2<i32>, guide: vec4<f32>, n: vec3<f32>) -> f32 {
     let last = vec2<i32>(params.half.xy) - vec2<i32>(1);
     var bend = 0.0;
@@ -1623,7 +1626,7 @@ fn bend_beside(hp: vec2<i32>, guide: vec4<f32>, n: vec3<f32>) -> f32 {
                 sides += 1u;
             }
         }
-        bend = max(bend, along * select(1.0, 2.0, sides == 1u));
+        bend += along * select(1.0, 2.0, sides == 1u);
     }
     return bend;
 }
