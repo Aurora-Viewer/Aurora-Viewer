@@ -63,7 +63,7 @@ impl GrowthWatch {
         grown: &mut FastSet<usize>,
     ) {
         let count = objects.len();
-        let planes = (view.planes, view.second);
+        let planes = (view.planes, view.second.map(|s| s.planes));
         if self.planes != Some(planes) {
             self.planes = Some(planes);
             self.left = count;

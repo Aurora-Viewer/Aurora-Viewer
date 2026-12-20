@@ -82,6 +82,8 @@ pub struct LodWatch {
     /// Distance the camera has travelled so far (m).
     travelled: f64,
     eye: Option<Vec3>,
+    /// The second camera's eye and `SecondView::lod_scale`, last frame.
+    second: Option<(Vec3, f32)>,
     /// (lod factor, field of view) the slacks were computed with.
     settings: Option<(f32, f32, f32)>,
     /// (travel at which the object is due, object, stamp), soonest first.
@@ -103,7 +105,13 @@ impl LodWatch {
     /// The camera of this frame and the settings of the detail levels. A
     /// change of the settings makes every object due. Tells whether the
     /// camera moved, or the settings changed, since the last frame.
-    pub fn advance(&mut self, eye: Vec3, lod_factor: f32, fov_y: f32, tree_factor: f32) -> bool {
+    ///
+    /// `second`: the second camera's eye and `SecondView::lod_scale`. What
+    /// it sees takes the nearer of the two distances
+    /// (`scene::detail_distance`), which changes by no more than the
+    /// sum of the two travels, the second's times its scale. Its window
+    /// opened or closed, or its lens changed, makes every object due.
+    pub fn advance(&mut self, eye: Vec3, second: Option<(Vec3, f32)>, lod_factor: f32, fov_y: f32, tree_factor: f32) -> bool {
         let mut moved = false;
         if eye.is_finite() {
             if let Some(last) = self.eye {
@@ -112,6 +120,19 @@ impl LodWatch {
             }
             self.eye = Some(eye);
         }
+        let second = second.filter(|(e, s)| e.is_finite() && s.is_finite());
+        match (self.second, second) {
+            (Some((last, last_scale)), Some((now, scale))) if last_scale == scale => {
+                self.travelled += (last.distance(now) * scale) as f64;
+                moved |= last != now;
+            }
+            (None, None) => {}
+            _ => {
+                self.travelled += EVERYTHING;
+                moved = true;
+            }
+        }
+        self.second = second;
         let settings = Some((lod_factor, fov_y, tree_factor));
         if self.settings != settings {
             self.settings = settings;
@@ -329,7 +350,7 @@ mod tests {
             .collect();
         let mut eye = Vec3::new(128.0, 128.0, 25.0);
         let mut w = LodWatch::default();
-        w.advance(eye, lod_factor, fov_y, 0.5);
+        w.advance(eye, None, lod_factor, fov_y, 0.5);
         let mut levels: Vec<u8> = Vec::new();
         for (idx, (p, r)) in objects.iter().enumerate() {
             let d = p.distance(eye);
@@ -350,7 +371,7 @@ mod tests {
             if frame == 1500 {
                 eye = Vec3::new(30.0, 220.0, 24.0);
             }
-            w.advance(eye, lod_factor, fov_y, 0.5);
+            w.advance(eye, None, lod_factor, fov_y, 0.5);
             let before = checks;
             while let Some(idx) = w.pop_due() {
                 let (p, r) = objects[idx];
@@ -385,9 +406,33 @@ mod tests {
     }
 
     #[test]
+    fn the_second_camera_counts_its_travel_and_its_opening() {
+        let mut w = LodWatch::default();
+        w.advance(Vec3::ZERO, None, 2.0, 1.0, 0.5);
+        w.watch(3, 1.0);
+        // the window opens: everything is due
+        assert!(w.advance(Vec3::ZERO, Some((Vec3::X, 0.5)), 2.0, 1.0, 0.5));
+        assert_eq!(w.pop_due(), Some(3));
+        w.watch(3, 1.0);
+        // its eye travels 1.5 m at half scale: 0.75 m, not yet
+        assert!(w.advance(Vec3::ZERO, Some((Vec3::X * 2.5, 0.5)), 2.0, 1.0, 0.5));
+        assert_eq!(w.pop_due(), None);
+        // the main camera's travel adds to it
+        w.advance(Vec3::X * 0.3, Some((Vec3::X * 2.5, 0.5)), 2.0, 1.0, 0.5);
+        assert_eq!(w.pop_due(), Some(3));
+        w.watch(3, 1.0);
+        // another lens, then the window closed: everything is due each time
+        w.advance(Vec3::X * 0.3, Some((Vec3::X * 2.5, 0.4)), 2.0, 1.0, 0.5);
+        assert_eq!(w.pop_due(), Some(3));
+        w.watch(3, 1.0);
+        assert!(w.advance(Vec3::X * 0.3, None, 2.0, 1.0, 0.5));
+        assert_eq!(w.pop_due(), Some(3));
+    }
+
+    #[test]
     fn objects_come_due_as_the_camera_travels() {
         let mut w = LodWatch::default();
-        w.advance(Vec3::ZERO, 2.0, 1.0, 0.5);
+        w.advance(Vec3::ZERO, None, 2.0, 1.0, 0.5);
         // (the first settings made everything due: nothing was watched yet)
         w.watch(3, 5.0);
         w.watch(4, 1.0);
@@ -395,17 +440,17 @@ mod tests {
         assert_eq!(w.len(), 3);
         assert_eq!(w.pop_due(), None);
         // the camera at rest, or turning: nothing
-        assert!(!w.advance(Vec3::ZERO, 2.0, 1.0, 0.5));
+        assert!(!w.advance(Vec3::ZERO, None, 2.0, 1.0, 0.5));
         assert_eq!(w.pop_due(), None);
         // 1.5 m: the object 1 m from a change
-        assert!(w.advance(Vec3::X * 1.5, 2.0, 1.0, 0.5));
+        assert!(w.advance(Vec3::X * 1.5, None, 2.0, 1.0, 0.5));
         assert_eq!(w.pop_due(), Some(4));
         assert_eq!(w.pop_due(), None);
         assert!(!w.is_watched(4) && w.is_watched(3));
         // checked: watched again from where the camera is now
         w.watch(4, 0.8);
         // back and forth counts as travel (never more than the true margin)
-        w.advance(Vec3::X * 0.4, 2.0, 1.0, 0.5);
+        w.advance(Vec3::X * 0.4, None, 2.0, 1.0, 0.5);
         assert_eq!(w.pop_due(), Some(4));
         assert_eq!(w.pop_due(), Some(5));
         assert_eq!(w.pop_due(), None);
@@ -415,24 +460,24 @@ mod tests {
     #[test]
     fn new_settings_make_everything_due_once() {
         let mut w = LodWatch::default();
-        w.advance(Vec3::ZERO, 2.0, 1.0, 0.5);
+        w.advance(Vec3::ZERO, None, 2.0, 1.0, 0.5);
         for idx in 0..10 {
             w.watch(idx, 50.0 + idx as f32);
         }
         w.watch(10, MAX_SLACK * 3.0);
-        assert!(w.advance(Vec3::ZERO, 2.0, 0.9, 0.5));
+        assert!(w.advance(Vec3::ZERO, None, 2.0, 0.9, 0.5));
         let mut due: Vec<usize> = std::iter::from_fn(|| w.pop_due()).collect();
         // soonest first; the longest wait too
         assert_eq!(due, (0..=10).collect::<Vec<_>>());
         due.clear();
-        w.advance(Vec3::ZERO, 2.0, 0.9, 0.5);
+        w.advance(Vec3::ZERO, None, 2.0, 0.9, 0.5);
         assert_eq!(w.pop_due(), None);
     }
 
     #[test]
     fn a_check_before_its_turn_replaces_the_wait() {
         let mut w = LodWatch::default();
-        w.advance(Vec3::ZERO, 2.0, 1.0, 0.5);
+        w.advance(Vec3::ZERO, None, 2.0, 1.0, 0.5);
         w.watch(1, 1.0);
         w.watch(2, 1.0);
         // updated by the simulator: checked by the sync, now far from a change
@@ -442,11 +487,11 @@ mod tests {
         w.forget(2);
         w.forget(99);
         assert_eq!(w.len(), 1);
-        w.advance(Vec3::Y * 2.0, 2.0, 1.0, 0.5);
+        w.advance(Vec3::Y * 2.0, None, 2.0, 1.0, 0.5);
         assert_eq!(w.pop_due(), None);
         assert!(w.is_watched(1) && !w.is_watched(2));
         w.watch(2, 0.0);
-        w.advance(Vec3::Y * 2.5, 2.0, 1.0, 0.5);
+        w.advance(Vec3::Y * 2.5, None, 2.0, 1.0, 0.5);
         assert_eq!(w.pop_due(), Some(2));
         assert_eq!(w.pop_due(), None);
         // emptied by removals alone: nothing left to skip
@@ -457,7 +502,7 @@ mod tests {
     #[test]
     fn skipped_entries_do_not_pile_up() {
         let mut w = LodWatch::default();
-        w.advance(Vec3::ZERO, 2.0, 1.0, 0.5);
+        w.advance(Vec3::ZERO, None, 2.0, 1.0, 0.5);
         // objects checked at each frame while they are watched (a slice
         // that still visits them)
         for _ in 0..2000 {
@@ -468,8 +513,8 @@ mod tests {
         assert_eq!(w.len(), 8);
         assert!(w.due.len() <= 2 * 8 + 4096 + 1, "{}", w.due.len());
         // a camera position that is not a number is ignored
-        w.advance(Vec3::splat(f32::NAN), 2.0, 1.0, 0.5);
-        w.advance(Vec3::X * 20.0, 2.0, 1.0, 0.5);
+        w.advance(Vec3::splat(f32::NAN), None, 2.0, 1.0, 0.5);
+        w.advance(Vec3::X * 20.0, None, 2.0, 1.0, 0.5);
         let due: Vec<usize> = std::iter::from_fn(|| w.pop_due()).collect();
         assert_eq!(due.len(), 8);
     }
