@@ -9,7 +9,9 @@
 //! a contact set that colours their chat (#3879): the keyword lines still
 //! take the keyword colour, the line without one the set's. `quiet` turns
 //! on "Compact messages that do not come from a person" for the run (#741):
-//! the objects' keyword lines still play the sound (#6291).
+//! the objects' keyword lines are coloured but silent; `quiet-alerts` turns
+//! on its "Keyword alerts for compact messages too" as well, and they sound
+//! (#6291).
 
 use crate::keywords::KeywordSettings;
 use aurora_net::{ChatMessage, ChatSourceType, ChatType, InstantMessage, NetEvent};
@@ -27,9 +29,15 @@ pub fn active() -> bool {
     mode().is_some()
 }
 
-/// `quiet`: the lines no person sent are compact and quiet for the run.
+/// `quiet` or `quiet-alerts`: the lines no person sent are compact and
+/// quiet for the run.
 pub fn quiet() -> bool {
-    mode().as_deref() == Some("quiet")
+    matches!(mode().as_deref(), Some("quiet" | "quiet-alerts"))
+}
+
+/// `quiet-alerts`: their keywords still alert for the run.
+pub fn quiet_alerts() -> bool {
+    mode().as_deref() == Some("quiet-alerts")
 }
 
 /// The settings of the run, unless `prefs` keeps the preferences'.

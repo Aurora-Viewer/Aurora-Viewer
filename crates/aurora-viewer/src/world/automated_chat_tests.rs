@@ -21,8 +21,8 @@
 
 //! #741: with the option on, the lines no person sent (objects, their IMs,
 //! the viewer's notices) neither count as unread nor ask for attention;
-//! people's lines still do. Off, everything counts as before. A keyword
-//! alerts either way, as in Firestorm (#6291).
+//! people's lines still do. Off, everything counts as before. A keyword in
+//! them still alerts with the second option on, as in Firestorm (#6291).
 
 use super::*;
 use aurora_net::{ChatMessage, ChatSourceType, InstantMessage, NetEvent};
@@ -123,13 +123,19 @@ fn without_the_option_every_line_counts_and_an_objects_im_flashes() {
     assert!(w.alerts(ChatKind::Object(ChatType::Normal)) && w.alerts(ChatKind::System));
 }
 
-/// #6291: a keyword alerts (sound, "Keyword alert") whoever says it, as in
-/// Firestorm (FSKeywords::notify from process_chat_from_simulator and
-/// processNewMessage): an object's line, its owner-say, its llRegionSayTo
-/// and its IM too, with the option on as off. The option still keeps the
-/// object's IM from flashing or being told as a message.
+/// The three cases of #6291: (quiet, keyword option, the objects' keywords
+/// alert).
+const KEYWORD_CASES: [(bool, bool, bool); 3] = [(false, false, true), (true, false, false), (true, true, true)];
+
+/// #6291: a keyword in an object's line, its owner-say, its llRegionSayTo
+/// and its IM alerts (sound, "Keyword alert") as in Firestorm
+/// (FSKeywords::notify from process_chat_from_simulator and
+/// processNewMessage), unless #741's option keeps them quiet without its
+/// keyword option. The person's keyword alerts always; the quiet option
+/// still keeps the object's IM from flashing and the objects out of the
+/// unread badge, keyword option or not.
 #[test]
-fn a_keyword_alerts_from_an_object_with_the_option_on_or_off() {
+fn an_objects_keyword_alerts_unless_kept_quiet_without_the_keyword_option() {
     crate::keywords::set_for_this_thread(Some(&crate::keywords::KeywordSettings {
         on: true,
         in_chat: true,
@@ -137,41 +143,45 @@ fn a_keyword_alerts_from_an_object_with_the_option_on_or_off() {
         play_sound: true,
         ..Default::default()
     }));
-    for quiet in [true, false] {
+    for (quiet, keyword_option, objects) in KEYWORD_CASES {
         let mut w = world(quiet);
+        w.compact_keyword_alerts = keyword_option;
         receive_all(&mut w);
         let keywords = w.attention.iter().filter(|a| a.cause == attention::Cause::Keyword).count();
-        // the person, the object's three lines and its IM
-        assert_eq!(keywords, 5, "quiet: {quiet}");
+        // the person, then the object's three lines and its IM
+        let case = format!("quiet: {quiet}, keyword option: {keyword_option}");
+        assert_eq!(keywords, if objects { 5 } else { 1 }, "{case}");
         let object_im = w.attention.iter().any(|a| a.cause == attention::Cause::ObjectIm);
-        assert_eq!(object_im, !quiet, "quiet: {quiet}");
-        // the unread counts still leave the objects out with the option
-        assert_eq!(w.chat_badge, if quiet { 1 } else { 6 }, "quiet: {quiet}");
+        assert_eq!(object_im, !quiet, "{case}");
+        assert_eq!(w.chat_badge, if quiet { 1 } else { 6 }, "{case}");
     }
     crate::keywords::set_for_this_thread(None);
 }
 
-/// #6291: a friend's online line of nearby chat holding a keyword alerts
-/// with the option on as off, as in Firestorm (FSKeywords::notify from
-/// LLAvatarTracker::processNotify, llcallingcard.cpp).
+/// #6291: a friend's online line of nearby chat holding a keyword alerts as
+/// in Firestorm (FSKeywords::notify from LLAvatarTracker::processNotify,
+/// llcallingcard.cpp), unless #741 keeps notices quiet without its keyword
+/// option.
 #[test]
-fn a_keyword_in_a_friends_online_line_alerts_with_the_option_on_or_off() {
+fn a_keyword_in_a_friends_online_line_follows_the_keyword_option() {
     crate::keywords::set_for_this_thread(Some(&crate::keywords::KeywordSettings {
         on: true,
         in_chat: true,
         words: "online".into(),
         ..Default::default()
     }));
-    for quiet in [true, false] {
+    for (quiet, keyword_option, alerts) in KEYWORD_CASES {
         let mut w = world(quiet);
+        w.compact_keyword_alerts = keyword_option;
         w.social.names.insert(TOM, "Tom Smith".into());
         w.notifications.toasts.presence_in_chat = true;
         w.social.form_friendship(TOM);
         w.social.set_online(&[TOM], true);
         w.flush_online_notices();
-        assert!(w.chat.iter().any(|l| l.kind == ChatKind::System), "quiet: {quiet}: the online line");
+        let case = format!("quiet: {quiet}, keyword option: {keyword_option}");
+        assert!(w.chat.iter().any(|l| l.kind == ChatKind::System), "{case}: the online line");
         let keywords = w.attention.iter().filter(|a| a.cause == attention::Cause::Keyword).count();
-        assert_eq!(keywords, 1, "quiet: {quiet}");
+        assert_eq!(keywords, usize::from(alerts), "{case}");
     }
     crate::keywords::set_for_this_thread(None);
 }

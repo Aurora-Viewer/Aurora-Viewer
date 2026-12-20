@@ -3184,6 +3184,7 @@ ui-options-script-errors-to-channel = 同时在某聊天频道上说出
 ui-options-script-errors-to-channel-hint = 每条脚本错误也会以“物件：错误”的形式在下方频道上说出，供监听的脚本接收。每秒最多几条。
 ui-options-script-errors-channel-hint = 任意频道，包括负数。0 为公共聊天：附近所有人都能听到。
 ui-options-compact-automated-chat = 紧凑显示非个人发送的消息
+ui-options-compact-automated-chat-hint = 物件和脚本所说的内容以及查看器通知只占一行小字并带类别图标；只有人的消息保持完整大小。它们不再计为未读，也不会提醒您（关键词提示、闪烁、系统通知）：只有人的消息才会。
 ui-options-compact-im-system-lines = 聊天中的系统消息行也紧凑显示
 ui-options-compact-im-system-lines-hint = 聊天中查看器的消息行（通话开始或结束、已发送自动回复）也使用同样的小行，并带其图标。
 ui-options-blocked-chat = 已屏蔽居民的聊天

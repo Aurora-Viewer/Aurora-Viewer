@@ -3199,6 +3199,7 @@ ui-options-script-errors-to-channel = Bunları bir sohbet kanalında da söyle
 ui-options-script-errors-to-channel-hint = Her komut dosyası hatası, onu dinleyen bir komut dosyası için aşağıdaki kanalda da "Object: error" biçiminde söylenir. Saniyede en fazla birkaç tane.
 ui-options-script-errors-channel-hint = Negatifler dahil herhangi bir kanal. 0 genel sohbettir: yakınınızdaki herkes bunları duyar.
 ui-options-compact-automated-chat = Bir kişiden gelmeyen iletileri sıkıştır
+ui-options-compact-automated-chat-hint = Nesnelerin ve komut dosyalarının söyledikleri ile görüntüleyicinin bildirimleri, türlerinin simgesiyle küçük tek bir satır kaplar; yalnızca kişilerin iletileri tam boyutunu korur. Bunlar artık okunmamış sayılmaz ve sizi uyarmaz (anahtar sözcük sesi, yanıp sönme, sistem bildirimi): bunu yalnızca kişilerin iletileri yapar.
 ui-options-compact-im-system-lines = Sohbetlerin sistem satırlarını da sıkıştır
 ui-options-compact-im-system-lines-hint = Bir sohbette görüntüleyicinin satırları (başlayan veya biten bir arama, gönderilen bir otomatik yanıt) simgeleriyle aynı küçük satırı kaplar.
 ui-options-blocked-chat = Engellenen sakinlerin sohbeti
