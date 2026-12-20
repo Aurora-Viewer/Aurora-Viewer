@@ -627,9 +627,16 @@ impl Runtime {
                         .filter(|(_, _, sent)| now.saturating_duration_since(*sent) < Duration::from_secs(2))
                         .map(|(state, signal, _)| (state, signal))
                 })
-                // A turn stays on the region (`stop_region_signal`), and
-                // Second Life can end it without listing again the stand the
-                // AO stopped: go back to that stand.
+                // A turn stays on the region (`stop_region_signal`), so its end
+                // can empty the list while the avatar still slides: the turn
+                // stays the state, for `hold_walk` to keep the walk under it.
+                .or_else(|| {
+                    self.raw_hold.filter(|(state, _)| {
+                        matches!(state, State::TurningLeft | State::TurningRight) && self.gait.is_some() && frame.moving && !frame.on_object
+                    })
+                })
+                // Second Life can end a turn without listing again the stand
+                // the AO stopped: go back to that stand.
                 .or_else(|| {
                     self.raw_hold
                         .filter(|(state, _)| matches!(state, State::TurningLeft | State::TurningRight) && !frame.on_object)

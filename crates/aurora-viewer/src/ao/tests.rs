@@ -2216,6 +2216,34 @@ fn a_turn_on_a_moving_floor_ends_the_walk_after_a_second() {
     }
 }
 
+/// The stock turn stays on the region (#5908): when it ends while the avatar
+/// still slides, the walk goes on under it (#6885), and the stand the AO
+/// stopped comes back once the avatar has stopped.
+#[test]
+fn a_turn_that_ends_while_the_avatar_slides_keeps_the_walk_then_the_stand() {
+    let set = walk_and_turn_set();
+    let now = Instant::now();
+    let at = |ms| now + Duration::from_millis(ms);
+    let mut runtime = Runtime::default();
+    let mut sent = Vec::new();
+    for (ms, raw, moving, expected) in [
+        (0, &[signal(State::Standing, now)][..], false, State::Standing),
+        (100, &[signal(State::Walking, at(100))][..], true, State::Walking),
+        (200, &[signal(State::TurningLeft, at(200))][..], true, State::Walking),
+        (250, &[][..], true, State::Walking),
+        (300, &[][..], false, State::Standing),
+        (400, &[][..], false, State::Standing),
+    ] {
+        let (_, commands) = runtime.update(Some(&set), Frame { moving, ..frame(raw) }, at(ms), |_| true, |_| 0);
+        sent.extend(commands);
+        assert_eq!(runtime.current, Some(expected), "at {ms} ms");
+    }
+    assert!(
+        !sent.contains(&(State::Standing.motion(), true)),
+        "the stock stand stays stopped: {sent:?}"
+    );
+}
+
 /// Second Life can end a turn without listing the stand the AO stopped. The
 /// avatar keeps an animation of the AO then, also when the turn ended under
 /// the walk; and a stand the AO never stopped is never started.
