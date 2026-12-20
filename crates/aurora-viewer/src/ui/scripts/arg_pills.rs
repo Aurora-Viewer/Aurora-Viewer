@@ -55,6 +55,12 @@ pub(super) struct TagCache {
     lua: bool,
     font: egui::FontId,
     generation: u64,
+    /// Pixels per point the widths were measured at: a display-scale change
+    /// reinstalls the font faces without changing the `FontId`.
+    scale: u32,
+    /// Frame the widths were measured in, against the frame the active
+    /// fonts were installed in (`fonts::installed_at`).
+    measured_at: u64,
     tags: Vec<Tag>,
     ready: bool,
 }
@@ -66,6 +72,8 @@ impl Default for TagCache {
             lua: false,
             font: egui::FontId::monospace(13.0),
             generation: 0,
+            scale: 0,
+            measured_at: 0,
             tags: Vec::new(),
             ready: false,
         }
@@ -74,16 +82,29 @@ impl Default for TagCache {
 
 impl TagCache {
     /// The tags for `source`, rebuilt only when the key changes. `measure`
-    /// returns a name's width in points.
+    /// returns a name's width in points. A measurement from the very frame
+    /// the fonts were installed in is not trusted (it may predate them) and
+    /// is redone on the next frame, as in `balance_gains::digit_cell`.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn resolve(
         &mut self,
         source: &str,
         lua: bool,
         font: &egui::FontId,
         generation: u64,
+        scale: u32,
+        frame: u64,
+        installed_at: Option<u64>,
         measure: &mut dyn FnMut(&str) -> f32,
     ) -> &[Tag] {
-        if self.ready && self.text == source && self.lua == lua && self.font == *font && self.generation == generation {
+        if self.ready
+            && self.text == source
+            && self.lua == lua
+            && self.font == *font
+            && self.generation == generation
+            && self.scale == scale
+            && installed_at.is_none_or(|at| self.measured_at > at)
+        {
             return &self.tags;
         }
         let mut tags = scan_tags(source, lua);
@@ -96,6 +117,8 @@ impl TagCache {
         self.lua = lua;
         self.font = font.clone();
         self.generation = generation;
+        self.scale = scale;
+        self.measured_at = frame;
         self.tags = tags;
         self.ready = true;
         &self.tags
@@ -141,6 +164,10 @@ struct Scan<'a> {
     lex: &'a [Lexed],
     code: &'a [usize],
     lua: bool,
+    /// Luau block spans (start, end) by code position, and the function
+    /// bodies among them; filled in by `lua_spans` for a Lua scan.
+    blocks: Vec<(usize, usize)>,
+    functions: Vec<(usize, usize)>,
 }
 
 impl Scan<'_> {
@@ -178,6 +205,25 @@ impl Scan<'_> {
         (name, at, sep)
     }
 
+    /// The bracket a punctuation token opens, if any. In LSL a `<` opens a
+    /// literal only where a value is expected; after a value it compares.
+    fn opener_at(&self, cp: usize) -> Option<Bracket> {
+        if self.text(cp) == "<" && !self.lua {
+            if cp == 0 {
+                return Some(Bracket::Angle);
+            }
+            let prev = cp - 1;
+            let ends_value = match self.lex[self.code[prev]].kind {
+                Lex::Atom => true,
+                Lex::Punct => matches!(self.text(prev), ")" | "]" | "}"),
+                Lex::Word => self.word(prev) != Some("return"),
+                _ => false,
+            };
+            return (!ends_value).then_some(Bracket::Angle);
+        }
+        opener_of(self.text(cp), self.lua)
+    }
+
     fn pairs(&self) -> HashMap<usize, usize> {
         let mut map = HashMap::new();
         let mut stack: Vec<(usize, Bracket)> = Vec::new();
@@ -186,7 +232,7 @@ impl Scan<'_> {
                 continue;
             }
             let text = self.text(cp);
-            if let Some(bracket) = opener_of(text, self.lua) {
+            if let Some(bracket) = self.opener_at(cp) {
                 stack.push((cp, bracket));
             } else if let Some(bracket) = closer_of(text, self.lua)
                 && let Some(pos) = stack.iter().rposition(|&(_, open)| open == bracket)
@@ -201,20 +247,24 @@ impl Scan<'_> {
     }
 
     /// The argument segments between a bracket pair, as code positions,
-    /// split at top-level commas.
+    /// split at top-level commas. A comma inside a Luau function body that
+    /// starts within this pair belongs to that body, not to this call.
     fn segments(&self, open: usize, close: usize) -> Vec<Vec<usize>> {
         let mut out: Vec<Vec<usize>> = vec![Vec::new()];
         let mut depth: Vec<Bracket> = Vec::new();
         for cp in (open + 1)..close {
             if self.lex[self.code[cp]].kind == Lex::Punct {
                 let text = self.text(cp);
-                if let Some(bracket) = opener_of(text, self.lua) {
+                if let Some(bracket) = self.opener_at(cp) {
                     depth.push(bracket);
                 } else if let Some(bracket) = closer_of(text, self.lua) {
                     if let Some(pos) = depth.iter().rposition(|&open| open == bracket) {
                         depth.truncate(pos);
                     }
-                } else if text == "," && depth.is_empty() {
+                } else if text == ","
+                    && depth.is_empty()
+                    && !self.functions.iter().any(|&(start, end)| start > open && start < cp && cp < end)
+                {
                     out.push(Vec::new());
                     continue;
                 }
@@ -225,10 +275,98 @@ impl Scan<'_> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SpanKind {
+    Function,
+    Plain,
+    ForWhile,
+    Repeat,
+}
+
+/// Luau block spans by code position: every `function`/`do`/`if`/`for`/
+/// `while`/`repeat` body up to its `end`/`until`, and the function bodies
+/// among them. A `for`/`while` body's own `do` opens nothing new. Unclosed
+/// blocks run to the end of the source.
+fn lua_spans(scan: &Scan<'_>) -> (Vec<(usize, usize)>, Vec<(usize, usize)>) {
+    #[derive(Clone, Copy)]
+    struct Open {
+        kind: SpanKind,
+        start: usize,
+        saw_do: bool,
+    }
+    fn close(stack: &mut Vec<Open>, at: usize, repeat: bool, spans: &mut Vec<(usize, usize)>, functions: &mut Vec<(usize, usize)>) {
+        let found = stack.iter().rposition(|open| (open.kind == SpanKind::Repeat) == repeat);
+        if let Some(pos) = found {
+            let open = stack[pos];
+            stack.truncate(pos);
+            spans.push((open.start, at));
+            if open.kind == SpanKind::Function {
+                functions.push((open.start, at));
+            }
+        }
+    }
+    let mut spans = Vec::new();
+    let mut functions = Vec::new();
+    let mut stack: Vec<Open> = Vec::new();
+    for cp in 0..scan.code.len() {
+        match scan.word(cp) {
+            Some("function") => stack.push(Open {
+                kind: SpanKind::Function,
+                start: cp,
+                saw_do: false,
+            }),
+            Some("if") => stack.push(Open {
+                kind: SpanKind::Plain,
+                start: cp,
+                saw_do: false,
+            }),
+            Some("do") => {
+                if stack.last().is_some_and(|open| open.kind == SpanKind::ForWhile && !open.saw_do) {
+                    stack.last_mut().expect("for/while open").saw_do = true;
+                } else {
+                    stack.push(Open {
+                        kind: SpanKind::Plain,
+                        start: cp,
+                        saw_do: false,
+                    });
+                }
+            }
+            Some("for") | Some("while") => stack.push(Open {
+                kind: SpanKind::ForWhile,
+                start: cp,
+                saw_do: false,
+            }),
+            Some("repeat") => stack.push(Open {
+                kind: SpanKind::Repeat,
+                start: cp,
+                saw_do: false,
+            }),
+            Some("end") => close(&mut stack, cp, false, &mut spans, &mut functions),
+            Some("until") => close(&mut stack, cp, true, &mut spans, &mut functions),
+            _ => {}
+        }
+    }
+    for open in stack {
+        spans.push((open.start, scan.code.len()));
+        if open.kind == SpanKind::Function {
+            functions.push((open.start, scan.code.len()));
+        }
+    }
+    (spans, functions)
+}
+
 struct LocalFn {
+    /// The lookup name: canonical dotted form for a Lua method.
+    name: String,
     params: Vec<Option<String>>,
     /// A Lua `:` definition, whose written list leaves out the receiver.
     colon: bool,
+    /// A Lua `local function`: visible only in its enclosing block.
+    local: bool,
+    /// Code position of the declaration.
+    decl_cp: usize,
+    /// Code position where the declaration's scope ends.
+    scope_end: usize,
 }
 
 fn lsl_names(scan: &Scan<'_>, segs: &[Vec<usize>]) -> Vec<Option<String>> {
@@ -261,10 +399,19 @@ fn lua_names(scan: &Scan<'_>, segs: &[Vec<usize>]) -> Vec<Option<String>> {
         .collect()
 }
 
+/// The lookup key of a Lua method: the table field, whichever separator
+/// the definition or the call used (`M:run` and `M.run` are one field).
+fn field_key(name: &str) -> String {
+    match name.rfind(':') {
+        Some(pos) => format!("{}.{}", &name[..pos], &name[pos + 1..]),
+        None => name.to_owned(),
+    }
+}
+
 /// The script's own declarations, and the token indexes of their opening
 /// brackets (whose lists are definitions, never calls).
-fn own_functions(scan: &Scan<'_>, pairs: &HashMap<usize, usize>) -> (HashMap<String, LocalFn>, HashSet<usize>) {
-    let mut own: HashMap<String, LocalFn> = HashMap::new();
+fn own_functions(scan: &Scan<'_>, pairs: &HashMap<usize, usize>) -> (Vec<LocalFn>, HashSet<usize>) {
+    let mut own: Vec<LocalFn> = Vec::new();
     let mut defs: HashSet<usize> = HashSet::new();
     if scan.lua {
         for cp in 0..scan.code.len() {
@@ -279,19 +426,46 @@ fn own_functions(scan: &Scan<'_>, pairs: &HashMap<usize, usize>) -> (HashMap<Str
                 continue;
             }
             let (name, last, sep) = scan.member(cp + 1);
-            if !scan.punct(last + 1, "(") {
+            let mut open_at = last + 1;
+            // A generic declaration `f<T>(...)`: skip its `<...>` first.
+            if scan.punct(open_at, "<") {
+                let mut depth = 0i32;
+                let mut at = open_at;
+                while at < scan.code.len() {
+                    if scan.punct(at, "<") {
+                        depth += 1;
+                    } else if scan.punct(at, ">") {
+                        depth -= 1;
+                        if depth == 0 {
+                            at += 1;
+                            break;
+                        }
+                    }
+                    at += 1;
+                }
+                open_at = at;
+            }
+            if !scan.punct(open_at, "(") {
                 continue;
             }
-            defs.insert(scan.code[last + 1]);
-            if let Some(&close) = pairs.get(&(last + 1)) {
-                let params = lua_names(scan, &scan.segments(last + 1, close));
-                own.insert(
-                    name,
-                    LocalFn {
-                        params,
-                        colon: sep == Some(':'),
-                    },
-                );
+            defs.insert(scan.code[open_at]);
+            if let Some(&close) = pairs.get(&open_at) {
+                let params = lua_names(scan, &scan.segments(open_at, close));
+                let local = cp > 0 && scan.word(cp - 1) == Some("local");
+                let scope_end = scan
+                    .blocks
+                    .iter()
+                    .filter(|&&(start, end)| start < cp && cp < end)
+                    .min_by_key(|&&(start, end)| end - start)
+                    .map_or(scan.code.len(), |&(_, end)| end);
+                own.push(LocalFn {
+                    name: field_key(&name),
+                    params,
+                    colon: sep == Some(':'),
+                    local,
+                    decl_cp: cp,
+                    scope_end,
+                });
             }
         }
         return (own, defs);
@@ -311,7 +485,14 @@ fn own_functions(scan: &Scan<'_>, pairs: &HashMap<usize, usize>) -> (HashMap<Str
             defs.insert(scan.code[cp + 2]);
             let params = lsl_names(scan, &scan.segments(cp + 2, close));
             if let Some(name) = scan.word(cp + 1) {
-                own.insert(name.to_owned(), LocalFn { params, colon: false });
+                own.push(LocalFn {
+                    name: name.to_owned(),
+                    params,
+                    colon: false,
+                    local: false,
+                    decl_cp: cp,
+                    scope_end: usize::MAX,
+                });
             }
             continue;
         }
@@ -325,7 +506,14 @@ fn own_functions(scan: &Scan<'_>, pairs: &HashMap<usize, usize>) -> (HashMap<Str
             let control = reference::get(name, false).is_some_and(|e| e.group == "controls");
             if !control {
                 let params = lsl_names(scan, &scan.segments(cp + 1, close));
-                own.insert(name.to_owned(), LocalFn { params, colon: false });
+                own.push(LocalFn {
+                    name: name.to_owned(),
+                    params,
+                    colon: false,
+                    local: false,
+                    decl_cp: cp,
+                    scope_end: usize::MAX,
+                });
             }
         }
     }
@@ -439,6 +627,15 @@ fn signature_names(signature: &str) -> Option<Vec<Option<String>>> {
     )
 }
 
+/// The Lua declaration a call at `at` binds to: the innermost visible
+/// `local` one, else the latest global one, else none.
+fn lua_decl<'a>(own: &'a [LocalFn], key: &str, at: usize) -> Option<&'a LocalFn> {
+    own.iter()
+        .filter(|decl| decl.name == key && decl.local && decl.decl_cp <= at && at <= decl.scope_end)
+        .min_by_key(|decl| (decl.scope_end - decl.decl_cp, std::cmp::Reverse(decl.decl_cp)))
+        .or_else(|| own.iter().rev().find(|decl| decl.name == key && !decl.local))
+}
+
 /// Every pill `source` earns, in call order. Widths stay 0 until measured.
 pub(super) fn scan_tags(source: &str, lua: bool) -> Vec<Tag> {
     let lex = super::syntax::lexed(source, lua);
@@ -454,18 +651,28 @@ pub(super) fn scan_tags(source: &str, lua: bool) -> Vec<Tag> {
         char_at_token[index] = chars;
         chars += source[token.bytes.clone()].chars().count();
     }
-    let scan = Scan {
+    let mut scan = Scan {
         src: source,
         lex: &lex,
         code: &code,
         lua,
+        blocks: Vec::new(),
+        functions: Vec::new(),
     };
+    if lua {
+        let (blocks, functions) = lua_spans(&scan);
+        scan.blocks = blocks;
+        scan.functions = functions;
+    }
     let pairs = scan.pairs();
     let (own, defs) = own_functions(&scan, &pairs);
     let mut memo: HashMap<String, Option<Vec<Option<String>>>> = HashMap::new();
     let mut tags = Vec::new();
     for cp in 0..code.len() {
-        if scan.word(cp).is_none() || (cp > 0 && (scan.punct(cp - 1, ".") || scan.punct(cp - 1, ":"))) {
+        // A word after `.`/`..`/`:` continues a name or concatenation; only
+        // a single dot (or a colon) makes this word a continuation.
+        let continuation = cp > 0 && (scan.punct(cp - 1, ":") || (scan.punct(cp - 1, ".") && !(cp >= 2 && scan.punct(cp - 2, "."))));
+        if scan.word(cp).is_none() || continuation {
             continue;
         }
         let (name, last, sep) = scan.member(cp);
@@ -476,7 +683,12 @@ pub(super) fn scan_tags(source: &str, lua: bool) -> Vec<Tag> {
         let Some(&close) = pairs.get(&open) else {
             continue;
         };
-        let params = if let Some(local) = own.get(&name) {
+        let declared = if lua {
+            lua_decl(&own, &field_key(&name), cp)
+        } else {
+            own.iter().rev().find(|decl| decl.name == name)
+        };
+        let params = if let Some(local) = declared {
             let mut resolved = local.params.clone();
             // A dotted call of a `:` definition passes the receiver first.
             if local.colon && sep != Some(':') {
@@ -553,75 +765,82 @@ pub(super) fn reserve_room(job: &mut LayoutJob, marks: &[(usize, f32)]) {
     job.sections = sections;
 }
 
+/// Each row's first character index, built once per galley so finding a
+/// pill's row is a binary search instead of a fresh scan per tag.
+fn row_starts(galley: &egui::Galley) -> Vec<usize> {
+    let mut starts = Vec::with_capacity(galley.rows.len());
+    let mut at = 0usize;
+    for row in &galley.rows {
+        starts.push(at);
+        at += row.glyphs.len();
+        if row.ends_with_newline {
+            at += 1;
+        }
+    }
+    starts
+}
+
 /// The pill's frame for the glyph at `char_at`, or None when that character
 /// has no glyph (a newline, a folded row) or no room stands for it.
 ///
 /// An argument its own room wrapped onto the next row keeps no room there;
 /// its pill then stands in the empty space at the previous row's end, when
 /// the face fits there without covering that row's text.
+#[cfg(test)]
 pub(super) fn pill_rect(galley: &egui::Galley, origin: Pos2, char_at: usize, face: f32, clear: f32) -> Option<Rect> {
+    let starts = row_starts(galley);
+    pill_rect_at(galley, origin, char_at, face, clear, &starts)
+}
+
+fn pill_rect_at(galley: &egui::Galley, origin: Pos2, char_at: usize, face: f32, clear: f32, starts: &[usize]) -> Option<Rect> {
     if face <= 0.0 {
         return None;
     }
-    let mut at = 0usize;
-    // The row before, when it is the same paragraph's earlier row:
-    // (its last content glyph's right edge, its top, its height).
-    let mut previous: Option<(f32, f32, f32)> = None;
-    for row in &galley.rows {
-        let count = row.glyphs.len();
-        if (at..at + count).contains(&char_at) {
-            let row_h = row.height();
-            if row_h < 1.0 {
-                return None;
-            }
-            let glyph = &row.glyphs[char_at - at];
-            let glyph_x = origin.x + row.pos.x + glyph.pos.x;
-            let right = glyph_x - clear - TAIL_GAP;
-            let left = right - face;
-            // The room may sit in the row's indent instead of before the
-            // glyph inside it; either way it starts at the galley's edge.
-            if left >= origin.x - 0.5 {
-                let height = (row_h - 2.0).clamp(1.0, row_h);
-                let top = origin.y + row.pos.y + (row_h - height) / 2.0;
-                return Some(Rect::from_min_size(Pos2::new(left, top), Vec2::new(face, height)));
-            }
-            if char_at != at {
-                return None;
-            }
-            let (content_end, prev_top, prev_h) = previous?;
-            let height = (prev_h - 2.0).clamp(1.0, prev_h);
-            let rect = Rect::from_min_size(
-                Pos2::new(content_end + TAIL_GAP, origin.y + prev_top + (prev_h - height) / 2.0),
-                Vec2::new(face, height),
-            );
-            // The paint clip ends at the galley's widest row, not at the
-            // wrap width: a pill past either would show as a stray sliver.
-            let limit = origin.x + galley.job.wrap.max_width.min(galley.size().x);
-            return (rect.right() <= limit + 0.5).then_some(rect);
-        }
-        let trailing = row.ends_with_newline;
-        previous = if trailing || row.height() < 1.0 {
-            None
-        } else {
-            let content_end = row
-                .glyphs
-                .iter()
-                .rev()
-                .find(|glyph| !glyph.chr.is_whitespace())
-                .map_or(origin.x + row.pos.x, |glyph| {
-                    origin.x + row.pos.x + glyph.pos.x + glyph.advance_width
-                });
-            Some((content_end, row.pos.y, row.height()))
-        };
-        at += count;
-        if trailing {
-            if char_at == at {
-                return None;
-            }
-            at += 1;
-        }
+    let idx = starts.partition_point(|&start| start <= char_at).checked_sub(1)?;
+    let (row, at) = (galley.rows.get(idx)?, starts[idx]);
+    if char_at >= at + row.glyphs.len() {
+        return None;
     }
-    None
+    let row_h = row.height();
+    if row_h < 1.0 {
+        return None;
+    }
+    let glyph = &row.glyphs[char_at - at];
+    let glyph_x = origin.x + row.pos.x + glyph.pos.x;
+    let right = glyph_x - clear - TAIL_GAP;
+    let left = right - face;
+    // The room may sit in the row's indent instead of before the glyph
+    // inside it; either way it starts at the galley's edge.
+    if left >= origin.x - 0.5 {
+        let height = (row_h - 2.0).clamp(1.0, row_h);
+        let top = origin.y + row.pos.y + (row_h - height) / 2.0;
+        return Some(Rect::from_min_size(Pos2::new(left, top), Vec2::new(face, height)));
+    }
+    if char_at != at || idx == 0 {
+        return None;
+    }
+    let previous = &galley.rows[idx - 1];
+    if previous.ends_with_newline || previous.height() < 1.0 {
+        return None;
+    }
+    let content_end = previous
+        .glyphs
+        .iter()
+        .rev()
+        .find(|glyph| !glyph.chr.is_whitespace())
+        .map_or(origin.x + previous.pos.x, |glyph| {
+            origin.x + previous.pos.x + glyph.pos.x + glyph.advance_width
+        });
+    let prev_h = previous.height();
+    let height = (prev_h - 2.0).clamp(1.0, prev_h);
+    let rect = Rect::from_min_size(
+        Pos2::new(content_end + TAIL_GAP, origin.y + previous.pos.y + (prev_h - height) / 2.0),
+        Vec2::new(face, height),
+    );
+    // The paint clip ends at the galley's widest row, not at the wrap
+    // width: a pill past either would show as a stray sliver.
+    let limit = origin.x + galley.job.wrap.max_width.min(galley.size().x);
+    (rect.right() <= limit + 0.5).then_some(rect)
 }
 
 /// Paints every tag into the room its leading space reserved.
@@ -641,14 +860,36 @@ pub(super) fn paint_tags(
     let painter = ui.painter().with_clip_rect(output.text_clip_rect);
     let radius = ui.visuals().widgets.inactive.corner_radius;
     let fill = p.raised.gamma_multiply(0.45);
+    let starts = row_starts(&output.galley);
+    let mut swatches: Vec<usize> = colors.iter().map(|literal| literal.bytes.start).collect();
+    swatches.sort_unstable();
+    // The rows the clip shows, plus one below it for a wrapped argument
+    // whose pill stands on the last visible row.
+    let (mut first_visible, mut last_visible) = (usize::MAX, 0usize);
+    for (index, row) in output.galley.rows.iter().enumerate() {
+        let top = output.galley_pos.y + row.pos.y;
+        if top + row.height() >= output.text_clip_rect.top() && top <= output.text_clip_rect.bottom() {
+            first_visible = first_visible.min(index);
+            last_visible = index;
+        }
+    }
+    if first_visible == usize::MAX {
+        return;
+    }
     for tag in tags {
+        let Some(row) = starts.partition_point(|&start| start <= tag.char_at).checked_sub(1) else {
+            continue;
+        };
+        if row < first_visible || row > last_visible + 1 {
+            continue;
+        }
         // A swatch room stands between a colour literal and its pill.
-        let clear = if colors.iter().any(|c| c.bytes.start == tag.at) {
+        let clear = if swatches.binary_search(&tag.at).is_ok() {
             super::syntax::COLOR_SPACE
         } else {
             0.0
         };
-        let Some(rect) = pill_rect(&output.galley, output.galley_pos, tag.char_at, tag.face, clear) else {
+        let Some(rect) = pill_rect_at(&output.galley, output.galley_pos, tag.char_at, tag.face, clear, &starts) else {
             continue;
         };
         if !rect.intersects(output.text_clip_rect) {
@@ -853,7 +1094,10 @@ mod tests {
         let mut cache = TagCache::default();
         let font = egui::FontId::monospace(13.0);
         let mut measure = |name: &str| name.chars().count() as f32 * 10.0;
-        let tags = cache.resolve("llSay(0, \"hi\");", false, &font, 7, &mut measure).to_vec();
+        let scale = 1.0f32.to_bits();
+        let tags = cache
+            .resolve("llSay(0, \"hi\");", false, &font, 7, scale, 10, None, &mut measure)
+            .to_vec();
         assert_eq!(tags.len(), 2);
         for tag in &tags {
             let word = tag.name.chars().count() as f32 * 10.0;
@@ -863,11 +1107,23 @@ mod tests {
         }
         // Same key: no rebuild (a different measure is not consulted).
         let mut other = |_name: &str| 999.0;
-        let again = cache.resolve("llSay(0, \"hi\");", false, &font, 7, &mut other).to_vec();
+        let again = cache
+            .resolve("llSay(0, \"hi\");", false, &font, 7, scale, 11, Some(9), &mut other)
+            .to_vec();
         assert_eq!(again, tags);
+        // Fonts installed in the measured frame: remeasured next frame.
+        let remeasured = cache
+            .resolve("llSay(0, \"hi\");", false, &font, 7, scale, 10, Some(10), &mut other)
+            .to_vec();
+        assert_eq!(remeasured[0].face, face_for(999.0));
+        // A display-scale change remeasures too.
+        let scaled = cache
+            .resolve("llSay(0, \"hi\");", false, &font, 7, 2.0f32.to_bits(), 12, Some(10), &mut measure)
+            .to_vec();
+        assert_eq!(scaled, tags);
         // An edit changes the key and moves the anchors with the text.
         let edited = "x(); llSay(0, \"hi\");";
-        let moved = cache.resolve(edited, false, &font, 7, &mut measure);
+        let moved = cache.resolve(edited, false, &font, 7, scale, 13, None, &mut measure);
         assert_eq!(moved[0].at, at(edited, "0, "));
         assert_eq!(moved[0].char_at, edited[..moved[0].at].chars().count());
     }
@@ -993,6 +1249,58 @@ mod tests {
         assert!(rect.center().y < 20.0, "on the first row, not the wrapped one: {rect:?}");
         assert!(rect.left() > 30.0, "past the first row's last word: {rect:?}");
         assert!(rect.right() <= 90.5, "inside the wrap width: {rect:?}");
+    }
+
+    #[test]
+    fn lsl_comparison_after_a_value_is_no_literal_opener() {
+        let source = "llSay(1 < 2, \"x\");";
+        assert_eq!(
+            found(source, false),
+            vec![("Channel".to_owned(), at(source, "1 <")), ("Text".to_owned(), at(source, "\"x\"")),]
+        );
+    }
+
+    #[test]
+    fn lua_callback_commas_stay_in_the_callback() {
+        let source = "local function use(first, second) end\nuse(function() local a, b = nil, nil end, \"x\")";
+        assert_eq!(
+            found(source, true),
+            vec![
+                ("first".to_owned(), at(source, "function()")),
+                ("second".to_owned(), at(source, "\"x\"")),
+            ]
+        );
+    }
+
+    #[test]
+    fn lua_generic_declaration_names_its_call() {
+        let source = "local function f<T>(value: T) return value end\nf(1)";
+        assert_eq!(found(source, true), vec![("value".to_owned(), at(source, "(1)") + 1)]);
+    }
+
+    #[test]
+    fn lua_local_shadowing_resolves_in_scope() {
+        let source = "local function f(first) end\ndo\n    local function f(second) end\n    f(1)\nend\nf(2)";
+        assert_eq!(
+            found(source, true),
+            vec![
+                ("second".to_owned(), at(source, "(1)") + 1),
+                ("first".to_owned(), at(source, "(2)") + 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn lua_call_after_concat_still_names() {
+        let source = "local function label(value) end\nlocal s = \"x\" .. label(1)";
+        let call = source.rfind("label(").expect("call") + "label(".len();
+        assert_eq!(found(source, true), vec![("value".to_owned(), call)]);
+    }
+
+    #[test]
+    fn lua_dot_call_reaches_a_colon_definition() {
+        let source = "function M:run(name) end\nM.run(M, \"x\")";
+        assert_eq!(found(source, true), vec![("name".to_owned(), at(source, "\"x\""))]);
     }
 
     #[test]

@@ -937,9 +937,19 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                                                 .x
                                                         })
                                                     };
+                                                    let ctx = ui.ctx();
                                                     e.tools
                                                         .pill_cache
-                                                        .resolve(text.as_str(), lua, &font, crate::lsl_keywords::generation(), &mut measure)
+                                                        .resolve(
+                                                            text.as_str(),
+                                                            lua,
+                                                            &font,
+                                                            crate::lsl_keywords::generation(),
+                                                            ctx.pixels_per_point().to_bits(),
+                                                            ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT),
+                                                            crate::ui::fonts::installed_at(ctx),
+                                                            &mut measure,
+                                                        )
                                                         .iter()
                                                         .map(|tag| (tag.at, tag.room))
                                                         .collect()
@@ -1290,7 +1300,7 @@ fn minimap<R>(
             painter.rect_filled(
                 egui::Rect::from_min_max(egui::pos2(rect.right() - 3.0, top), egui::pos2(rect.right(), top + height.max(2.0))),
                 0.0,
-                p.danger,
+                p.danger.gamma_multiply(opacity),
             );
         }
     }
