@@ -105,10 +105,16 @@ fn is_name_char(c: char, lua: bool) -> bool {
 }
 
 /// The name being typed at `caret` (char index): its start, the letters
-/// before the caret, the whole word's range. None when fewer than two
-/// characters precede the caret, the name starts with a digit, or the
-/// caret is in a comment, a string or a directive.
+/// before the caret, the whole word's range. Typing needs at least two
+/// letters before the caret; the manual request (Ctrl+Space) passes 0.
 pub(super) fn typed_word(source: &str, caret: usize, lua: bool) -> Option<(usize, String, Range<usize>)> {
+    typed_word_min(source, caret, lua, 2)
+}
+
+/// As [`typed_word`] with the caller's minimum letter count. A
+/// digit-leading name never qualifies, and neither does a caret in a
+/// comment, a string or a directive.
+pub(super) fn typed_word_min(source: &str, caret: usize, lua: bool, min_letters: usize) -> Option<(usize, String, Range<usize>)> {
     use egui::TextBuffer as _;
     let byte = source.byte_index_from_char_index(egui::text::CharIndex(caret)).0;
     let before: String = source[..byte]
@@ -119,13 +125,13 @@ pub(super) fn typed_word(source: &str, caret: usize, lua: bool) -> Option<(usize
         .into_iter()
         .rev()
         .collect();
-    if before.chars().count() < 2 {
+    if before.chars().count() < min_letters {
         return None;
     }
     let start = caret - before.chars().count();
     let whole_start_byte = source.byte_index_from_char_index(egui::text::CharIndex(start)).0;
-    let first = source[whole_start_byte..].chars().next()?;
-    if first.is_ascii_digit() {
+    let first = source[whole_start_byte..].chars().next();
+    if first.is_some_and(|c| c.is_ascii_digit()) {
         return None;
     }
     let end = caret + source[byte..].chars().take_while(|c| is_name_char(*c, lua)).count();
@@ -191,6 +197,7 @@ struct Decl {
     kind: Kind,
     detail: String,
     is_function: bool,
+    is_param: bool,
     global: bool,
     /// Char index just past the declared name.
     at: usize,
@@ -257,6 +264,7 @@ fn parse_params(source: &str, code: &[Tok], from: usize, to: usize, typed: bool)
                 out.push(Decl {
                     name: name.to_owned(),
                     kind: Kind::Variable,
+                    is_param: true,
                     detail: format!("{ty} {name}"),
                     is_function: false,
                     global: false,
@@ -268,6 +276,7 @@ fn parse_params(source: &str, code: &[Tok], from: usize, to: usize, typed: bool)
             out.push(Decl {
                 name: Tok::word(source, first).to_owned(),
                 kind: Kind::Variable,
+                is_param: true,
                 detail: String::new(),
                 is_function: false,
                 global: false,
@@ -368,6 +377,7 @@ fn scan_lsl(source: &str, code: &[Tok], entries: &[Entry]) -> (Vec<Block>, Vec<D
                                 decls.push(Decl {
                                     name: head.to_owned(),
                                     kind: Kind::Function,
+                                    is_param: false,
                                     detail: format!("{ret} {head}({})", list.join(", ")),
                                     is_function: true,
                                     global: true,
@@ -467,6 +477,7 @@ fn scan_lsl(source: &str, code: &[Tok], entries: &[Entry]) -> (Vec<Block>, Vec<D
                     decls.push(Decl {
                         name: name.to_owned(),
                         kind: Kind::Variable,
+                        is_param: false,
                         detail: format!("{ty} {name}"),
                         is_function: false,
                         global: *scope.last().unwrap_or(&0) == 0,
@@ -580,6 +591,7 @@ fn scan_slua(source: &str, code: &[Tok]) -> (Vec<Block>, Vec<Decl>) {
                     decls.push(Decl {
                         name,
                         kind: Kind::Function,
+                        is_param: false,
                         detail,
                         is_function: true,
                         global,
@@ -638,6 +650,7 @@ fn scan_slua(source: &str, code: &[Tok]) -> (Vec<Block>, Vec<Decl>) {
                     decls.push(Decl {
                         name: name.to_owned(),
                         kind: Kind::Variable,
+                        is_param: false,
                         detail: if current == 0 { String::new() } else { format!("local {name}") },
                         is_function: false,
                         global: false,
@@ -672,8 +685,15 @@ fn kind_of(entry: &Entry) -> Kind {
 }
 
 /// Candidates for the word being typed at `caret`, strongest first.
+/// Candidates for typing: at least two letters before the caret.
+#[cfg(test)]
 pub(super) fn candidates(source: &str, caret: usize, lua: bool, entries: &[Entry]) -> Vec<Candidate> {
-    let Some((start, before, whole)) = typed_word(source, caret, lua) else {
+    candidates_min(source, caret, lua, entries, 2)
+}
+
+/// Candidates with the caller's minimum letter count (0 for Ctrl+Space).
+pub(super) fn candidates_min(source: &str, caret: usize, lua: bool, entries: &[Entry], min_letters: usize) -> Vec<Candidate> {
+    let Some((start, before, whole)) = typed_word_min(source, caret, lua, min_letters) else {
         return Vec::new();
     };
     let code = code_tokens(source, lua);
@@ -762,6 +782,100 @@ pub(super) fn candidates(source: &str, caret: usize, lua: bool, entries: &[Entry
     out.truncate(64);
     let _ = start;
     out
+}
+
+/// A name declared in the script itself, as hover and go-to-definition
+/// show and jump to it.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Declaration {
+    pub name: String,
+    /// Its declaration text: "integer total", "string greet(key who)".
+    pub signature: String,
+    /// Char range of the declared name.
+    pub range: Range<usize>,
+}
+
+/// The word at `caret` (char index) and its range, unless the caret is in
+/// a comment, a string or a directive.
+fn word_at(source: &str, caret: usize, lua: bool) -> Option<(Range<usize>, String)> {
+    use egui::TextBuffer as _;
+    let byte = source.byte_index_from_char_index(egui::text::CharIndex(caret)).0;
+    let before = source[..byte].chars().rev().take_while(|c| is_name_char(*c, lua)).count();
+    let after = source[byte..].chars().take_while(|c| is_name_char(*c, lua)).count();
+    if before + after == 0 {
+        return None;
+    }
+    for (range, kind, _) in editing::lex_chars(source, lua) {
+        if range.start < caret && caret <= range.end && matches!(kind, Lex::Comment | Lex::Directive | Lex::Atom) {
+            return None;
+        }
+    }
+    let start = caret - before;
+    let end = caret + after;
+    let start_byte = source.byte_index_from_char_index(egui::text::CharIndex(start)).0;
+    let end_byte = source.byte_index_from_char_index(egui::text::CharIndex(end)).0;
+    Some((start..end, source[start_byte..end_byte].to_owned()))
+}
+
+/// The declaration holding at `caret` for the word there, if any: the
+/// innermost one in scope (the declaration's own name always counts).
+pub(super) fn declaration_at(source: &str, caret: usize, lua: bool, entries: &[Entry]) -> Option<Declaration> {
+    let (range, word) = word_at(source, caret, lua)?;
+    let code = code_tokens(source, lua);
+    let (blocks, decls) = if lua {
+        scan_slua(source, &code)
+    } else {
+        scan_lsl(source, &code, entries)
+    };
+    let here = caret_block(&blocks, &code, caret);
+    let mut best: Option<(usize, &Decl)> = None;
+    for decl in &decls {
+        if decl.name != word {
+            continue;
+        }
+        let name_start = decl.at - decl.name.chars().count();
+        if name_start <= caret && caret <= decl.at {
+            return Some(to_declaration(decl, lua));
+        }
+        if !decl.holds(range.start, here, &blocks) {
+            continue;
+        }
+        // depth of the declaration's block below the caret's block
+        let mut depth = usize::MAX;
+        let mut block = Some(here);
+        let mut steps = 0;
+        while let Some(id) = block {
+            if id == decl.block {
+                depth = steps;
+                break;
+            }
+            block = blocks.get(id).and_then(|b| b.parent);
+            steps += 1;
+        }
+        if best.is_none_or(|(bp, _)| depth < bp) {
+            best = Some((depth, decl));
+        }
+    }
+    best.map(|(_, decl)| to_declaration(decl, lua))
+}
+
+fn to_declaration(decl: &Decl, lua: bool) -> Declaration {
+    let signature = if lua && decl.kind == Kind::Variable {
+        if decl.is_param {
+            decl.name.clone()
+        } else if decl.detail.is_empty() {
+            format!("local {}", decl.name)
+        } else {
+            decl.detail.clone()
+        }
+    } else {
+        decl.detail.clone()
+    };
+    Declaration {
+        name: decl.name.clone(),
+        signature,
+        range: decl.at - decl.name.chars().count()..decl.at,
+    }
 }
 
 /// The text inserted for a chosen candidate that is no snippet: its name,
@@ -1274,6 +1388,88 @@ end
             .find(|c| c.name == "greet")
             .expect("the local function is offered");
         assert_eq!(greet.signature, "local function greet(resident)");
+    }
+
+    #[test]
+    fn manual_completion_relaxes_only_the_letter_count() {
+        assert_eq!(typed_word_min("llSay", 0, false, 0).map(|t| t.1), Some(String::new()));
+        assert_eq!(typed_word_min("llSay", 1, false, 0).map(|t| t.1), Some("l".into()));
+        assert!(typed_word_min("1abc", 2, false, 0).is_none(), "digit-leading still never opens");
+        assert!(typed_word_min("// abc", 4, false, 0).is_none(), "in a comment");
+        assert!(typed_word_min("\"abc\"", 2, false, 0).is_none(), "in a string");
+        // an empty prefix offers the full ordered list, capped as today
+        let source = "integer total;\ndefault { state_entry() { ";
+        let found = candidates_min(source, source.len(), false, &catalogue(), 0);
+        assert_eq!(found.first().map(|c| c.name.as_str()), Some("total"), "declared names first");
+        assert!(found.len() > 5 && found.len() <= 64);
+        let one = candidates_min(
+            "integer total;\ndefault { state_entry() { t",
+            "integer total;\ndefault { state_entry() { t".len(),
+            false,
+            &catalogue(),
+            0,
+        );
+        assert!(one.iter().any(|c| c.name == "total"));
+    }
+
+    #[test]
+    fn declaration_lookup_finds_holding_names_by_scope() {
+        let source = "\
+integer total;
+string greet(key resident) { return \"\"; }
+default {
+    state_entry() {
+        integer local_count = 0;
+        total = local_count + resident;
+    }
+}
+";
+        let at = |needle: &str, from: usize| source[from..].find(needle).map(|i| from + i).unwrap() + 1;
+        let total_use = at("total = local_count", 0);
+        let decl = declaration_at(source, total_use, false, &catalogue()).expect("the global");
+        assert_eq!(decl.signature, "integer total");
+        assert_eq!(&source[decl.range.clone()], "total");
+        let local_use = at("local_count +", 0);
+        let decl = declaration_at(source, local_use, false, &catalogue()).expect("the local");
+        assert_eq!(decl.signature, "integer local_count");
+        // the parameter holds only inside its function: there is no use of
+        // it in the source above, so hover its own name instead
+        let resident_at = source.find("resident").unwrap() + 2;
+        let decl = declaration_at(source, resident_at, false, &catalogue()).expect("the parameter itself");
+        assert_eq!(decl.signature, "key resident");
+        let greet_at = source.find("greet(").unwrap() + 2;
+        let decl = declaration_at(source, greet_at, false, &catalogue()).expect("the function itself");
+        assert_eq!(decl.signature, "string greet(key resident)");
+        // out of scope: a sibling block's local
+        let sibling = "default { state_entry() { integer mine = 0; } timer() { mine; } }";
+        let mine_at = sibling.rfind("mine;").unwrap() + 1;
+        assert!(declaration_at(sibling, mine_at, false, &catalogue()).is_none());
+        // catalogue words are not declarations of the script
+        let say_at = source.find("total =").unwrap();
+        assert!(declaration_at(source, say_at + 2, false, &catalogue()).is_some());
+    }
+
+    #[test]
+    fn declaration_lookup_slua_variants() {
+        let source = "\
+local count = 0
+local function greet(resident)
+    return resident + count
+end
+";
+        let count_use = source.find("return resident").unwrap() + "return resident + ".len() + 1;
+        let decl = declaration_at(source, count_use, true, &catalogue()).expect("the file local");
+        assert_eq!(decl.signature, "local count");
+        let resident_use = source.find("resident +").unwrap() + 2;
+        let decl = declaration_at(source, resident_use, true, &catalogue()).expect("the parameter");
+        assert_eq!(decl.signature, "resident", "nothing extra for a parameter");
+        let greet_use = source.find("greet(").unwrap() + 2;
+        let decl = declaration_at(source, greet_use, true, &catalogue()).expect("the local function");
+        assert_eq!(decl.signature, "local function greet(resident)");
+        // a local of another function does not hold here
+        let source = "local function a()\n    local inner = 1\nend\nlocal function b()\n    inner\nend\n";
+        let inner_at = source.rfind("inner").unwrap() + 1;
+        assert!(declaration_at(source, inner_at, true, &catalogue()).is_none());
     }
 
     #[test]
