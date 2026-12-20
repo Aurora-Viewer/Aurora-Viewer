@@ -3158,6 +3158,8 @@ struct Ab {
     mask: bool,
     /// `records`: the record of a face built again.
     records: bool,
+    /// `motion`: the camera's motion told from the two eyes.
+    motion: bool,
     /// `still`, `facing`, `twin`, `glow`, `crease`, `stretch`: the traced
     /// indirect light's parts (`PART_*`).
     parts: u32,
@@ -3190,6 +3192,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
         steady: false,
         mask: false,
         records: false,
+        motion: false,
         parts: 0,
         seconds: 5.0,
     };
@@ -3213,6 +3216,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
             "grain" => ab.grain = true,
             "steady" => ab.steady = true,
             "mask" => ab.mask = true,
+            "motion" => ab.motion = true,
             "records" => ab.records = true,
             "still" => ab.parts |= PART_STILL,
             "facing" => ab.parts |= PART_FACING,
@@ -3304,6 +3308,13 @@ pub(crate) fn ab_beside_off() -> bool {
 /// (contact_shadows.wgsl `march_side`).
 pub(crate) fn ab_march_off() -> bool {
     ab_out().is_some_and(|ab| ab.march)
+}
+
+/// Whether `motion` is taken out this frame: the camera's motion is then
+/// told through the two views' rounded translations, as it was
+/// (renderer.rs `MotionCamera`).
+pub(crate) fn ab_motion_off() -> bool {
+    ab_out().is_some_and(|ab| ab.motion)
 }
 
 /// Whether `grain` is taken out this frame: the reflections then choose
@@ -10132,6 +10143,7 @@ mod tests {
             steady: false,
             mask: false,
             records: false,
+            motion: false,
             parts: 0,
             seconds: 5.0,
         };
@@ -10158,6 +10170,7 @@ mod tests {
         assert_eq!(ab_of("steady"), Ok(Ab { steady: true, ..none }));
         assert_eq!(ab_of("mask"), Ok(Ab { mask: true, ..none }));
         assert_eq!(ab_of("records"), Ok(Ab { records: true, ..none }));
+        assert_eq!(ab_of("motion"), Ok(Ab { motion: true, ..none }));
         assert_eq!(
             ab_of("both+turned+own+beside+glow+crease+stretch,8"),
             Ok(Ab {
@@ -10179,6 +10192,7 @@ mod tests {
                 steady: false,
                 mask: false,
                 records: false,
+                motion: false,
                 parts: PARTS_DEFAULT,
                 seconds: 8.0,
             })

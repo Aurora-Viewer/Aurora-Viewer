@@ -16388,6 +16388,20 @@ What the inventory must show with these scenarios:
     too dark or too light for a second, most where little of the sky is
     seen and the sky has no sun (the demo of `AURORA_DEMO_MESH_BODY`).
 
+  The camera's motion's name (ray tracing or not, every anti-aliasing):
+  - `motion`: where the camera's move alone puts a point on the last
+    frame's screen is told from the two frames' eyes (renderer.rs
+    `MotionCamera`); then through the two views, as before, whose
+    translations are rounded to a float's step at the eye's place in the
+    region: high above the ground, while the view moves, TAA, FSR, DLSS,
+    the frame generation and GTAO read their history up to a pixel from
+    its place on what is close, another way at each frame (0.9 pixel at
+    4K on a surface a metre away at 4,000 m, by the test
+    `the_cameras_motion_is_told_from_the_eyes_high_above_the_ground`),
+    and nothing changes at ground level or in a still view. To see high
+    up (`AURORA_DEMO_ALTITUDE=4000`), close to an avatar, while the view
+    pans round it.
+
   The traced hits' name (the indirect light, its probes and the
   reflections):
   - `glowmap`: a hit sends its emissive colour times its emissive map, as

@@ -524,6 +524,14 @@ pub(crate) fn reprojection(view: Mat4, prev_view_proj: Mat4) -> Mat4 {
     prev_view_proj * view.inverse() * Mat4::from_scale(glam::Vec3::new(1.0, 1.0, -1.0))
 }
 
+/// The same for the frame before, from the two cameras as the motion is told
+/// from them (renderer.rs `MotionCamera`): neither view's rounded translation
+/// is in it, which high above the ground put the history a pixel from its
+/// place at each frame of a camera that moves.
+pub(crate) fn reprojection_from(now: &crate::renderer::MotionCamera, before: &crate::renderer::MotionCamera) -> Mat4 {
+    (before.clip_from(now.eye) * now.view_from(now.eye).inverse() * glam::DMat4::from_scale(glam::DVec3::new(1.0, 1.0, -1.0))).as_mat4()
+}
+
 /// Size of the targets for a window of `w` x `h`.
 pub(crate) fn target_size(w: u32, h: u32, q: Quality) -> (u32, u32) {
     if q.half_res {
@@ -569,10 +577,11 @@ impl Lit {
     }
 
     /// The matrix that takes the pass's view space, seen through `view`, to
-    /// the frame read; `previous` is the frame before's camera.
+    /// the frame read; `previous` is that matrix for the frame before
+    /// ([`reprojection_from`]).
     pub(crate) fn reprojection(self, view: Mat4, previous: Mat4) -> Mat4 {
         match self {
-            Lit::Previous => reprojection(view, previous),
+            Lit::Previous => previous,
             Lit::Kept(clip_from_world) => reprojection(view, clip_from_world),
             // (no point lands in it: gtao.wgsl `previous_radiance`)
             Lit::None => Mat4::ZERO,
