@@ -81,9 +81,9 @@ fn folder() -> std::path::PathBuf {
 /// The shader folder the offline demo's `AURORA_DEMO_WATER_SHADERS=1` reads:
 /// only the checkout the viewer was built in (the one `cargo run` names,
 /// else the one above the executable), never one the working directory
-/// happens to be in. None (the demo
-/// keeps its baked shaders) for an executable outside its checkout. Logged
-/// once either way, so a shader A/B run states what it drew with.
+/// happens to be in. None (the demo keeps its baked shaders) when neither
+/// leads to a checkout. Logged once either way, so a shader A/B run states
+/// what it drew with.
 pub(crate) fn demo_folder() -> Option<&'static std::path::Path> {
     static FOLDER: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
     FOLDER
@@ -92,7 +92,7 @@ pub(crate) fn demo_folder() -> Option<&'static std::path::Path> {
             let found = find_checkout(starts.iter().flatten().map(std::path::PathBuf::as_path), |dir| dir.is_dir());
             match &found {
                 Some(dir) => log::info!("demo water shaders: WGSL from {}", dir.display()),
-                None => log::warn!("demo water shaders: no source checkout above the executable; using baked source"),
+                None => log::warn!("demo water shaders: no source checkout for this build; using baked source"),
             }
             found
         })
@@ -108,7 +108,8 @@ fn cargo_run_package() -> Option<std::path::PathBuf> {
 /// The shaders' folder inside a checkout.
 const SHADERS: &str = "crates/aurora-render/src/shaders";
 
-/// The first `crates/aurora-render/src/shaders` above one of `starts`.
+/// The first `crates/aurora-render/src/shaders` above one of `starts`,
+/// joined part by part so that the path logged uses one kind of separator.
 fn find_checkout<'a>(
     starts: impl IntoIterator<Item = &'a std::path::Path>,
     is_dir: impl Fn(&std::path::Path) -> bool,
@@ -116,7 +117,7 @@ fn find_checkout<'a>(
     starts
         .into_iter()
         .flat_map(std::path::Path::ancestors)
-        .map(|dir| dir.join(SHADERS))
+        .map(|dir| SHADERS.split('/').fold(dir.to_path_buf(), |path, part| path.join(part)))
         .find(|dir| is_dir(dir))
 }
 
