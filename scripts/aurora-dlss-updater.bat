@@ -1079,6 +1079,11 @@ function Assert-OwnFolders {
 # The version before, set aside as viewer-update-old, becomes the backup.
 function Save-Backup {
     if (Test-Path -LiteralPath $previousDir) {
+        # (without its exe it is no version before: the backup stays)
+        if (-not (Test-Path -LiteralPath (Join-Path $oldDir $exeName))) {
+            Invoke-Retry 'Deleting an incomplete viewer' { Remove-Item -LiteralPath $oldDir -Recurse -Force -ErrorAction Stop }
+            return
+        }
         Invoke-Retry 'Deleting the old backup' { Remove-Item -LiteralPath $previousDir -Recurse -Force -ErrorAction Stop }
     }
     Invoke-Retry 'Keeping the version before' { Rename-Item -LiteralPath $oldDir -NewName $previousName -ErrorAction Stop }
@@ -1504,9 +1509,12 @@ function Invoke-Update {
     Show-Row 'ok' 'Viewer' "Aurora $newVersion" 'ink'
     if (Test-Path -LiteralPath $oldDir) {
         try { Save-Backup } catch {
+            # (what is left of an incomplete viewer goes at the next run)
+            if ($hadViewer) {
+                Show-Row 'warn' 'Backup' "$previousName\ could not be replaced" 'warn'
+                Show-Note "$($_.Exception.Message) Delete $previousName\ yourself. The version before is in viewer-update-old\."
+            }
             $hadViewer = $false
-            Show-Row 'warn' 'Backup' "$previousName\ could not be replaced" 'warn'
-            Show-Note "$($_.Exception.Message) Delete $previousName\ yourself. The version before is in viewer-update-old\."
         }
     }
     if ($hadViewer) { Show-Row 'ok' 'Backup' "$previousName\ $($G.mid) the version before" }
