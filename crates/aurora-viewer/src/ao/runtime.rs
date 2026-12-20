@@ -142,10 +142,14 @@ pub(super) fn stop_region_signal(state: State, frame: &Frame<'_>) -> bool {
         || (frame.run_hold.is_some() && state == State::Falling)
 }
 
-/// Whether the set has animations for a state.
+/// Whether the set has an animation for a state. The catalogue keeps empty
+/// groups, and a nil asset never plays (`Runtime::state_assets`).
 fn replaces(set: Option<&Set>, state: State) -> bool {
-    set.and_then(|s| s.animation_config(state))
-        .is_some_and(|c| !c.steps.is_empty() || !c.tracks.is_empty())
+    set.and_then(|s| s.animation_config(state)).is_some_and(|c| {
+        let steps = c.steps.iter().flat_map(|s| &s.members);
+        let tracks = c.tracks.iter().flat_map(|t| &t.members);
+        steps.chain(tracks).any(|a| !a.asset.is_nil())
+    })
 }
 
 impl Default for Runtime {

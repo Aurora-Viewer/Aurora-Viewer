@@ -2294,3 +2294,121 @@ fn with_aurora_movement_the_walk_stays_until_the_avatar_has_stopped() {
         }
     }
 }
+
+/// `walk_and_turn_set` with one state left with a step and a layer that play
+/// nothing: empty, as the catalogue keeps them, or with only nil assets, which
+/// it leaves out today but `Runtime::state_assets` skips too.
+fn set_with_hollow(state: State, nil_members: bool) -> Set {
+    let mut set = walk_and_turn_set();
+    let config = set.states.get_mut(&state).expect("the state");
+    config.steps.truncate(1);
+    let mut members = std::mem::take(&mut config.steps[0].members);
+    for member in &mut members {
+        member.asset = Uuid::nil();
+    }
+    members.truncate(nil_members as usize);
+    config.steps[0].members = members.clone();
+    config.tracks = vec![Track {
+        id: Uuid::from_u128(0x7005),
+        name: "Layer".into(),
+        cycle: Cycle::default(),
+        members,
+    }];
+    set
+}
+
+/// A moving walk, a turn 100 ms later, the avatar stopped 100 ms after that:
+/// the state the AO follows in the turn, its drawn animations and all it sent.
+fn walk_into_a_turn(set: &Set) -> (Option<State>, Vec<PlayingAnimation>, Vec<(Uuid, bool)>) {
+    let now = Instant::now();
+    let at = |ms| now + Duration::from_millis(ms);
+    let mut runtime = Runtime::default();
+    let mut sent = Vec::new();
+    runtime.update(Some(set), moving(&[signal(State::Walking, now)]), now, |_| true, |_| 0);
+    let raw = [signal(State::TurningLeft, at(100))];
+    let (pose, commands) = runtime.update(Some(set), moving(&raw), at(100), |_| true, |_| 0);
+    sent.extend(commands);
+    let state = runtime.current;
+    sent.extend(runtime.update(Some(set), frame(&raw), at(200), |_| true, |_| 0).1);
+    (state, pose, sent)
+}
+
+fn assert_the_turn_plays_at_once(set: &Set) {
+    let (state, pose, _) = walk_into_a_turn(set);
+    assert_eq!(state, Some(State::TurningLeft), "nothing of the AO's walk to wait for");
+    assert!(pose.iter().any(|a| a.id == step(set, State::TurningLeft, 0)));
+}
+
+fn assert_the_stock_turn_goes_on(set: &Set) {
+    let (state, _, sent) = walk_into_a_turn(set);
+    assert_eq!(state, Some(State::Walking), "the AO's walk is held");
+    assert!(
+        !sent.iter().any(|(id, _)| *id == State::TurningLeft.motion()),
+        "nothing replaces the stock turn: {sent:?}"
+    );
+}
+
+#[test]
+fn an_empty_walk_group_does_not_hold_up_the_turn() {
+    assert_the_turn_plays_at_once(&set_with_hollow(State::Walking, false));
+}
+
+#[test]
+fn an_empty_turn_group_does_not_stop_the_stock_turn() {
+    assert_the_stock_turn_goes_on(&set_with_hollow(State::TurningLeft, false));
+}
+
+#[test]
+fn a_group_with_only_nil_assets_counts_as_empty() {
+    // both are checked, so that one failure does not hide the other
+    let walk = std::panic::catch_unwind(|| assert_the_turn_plays_at_once(&set_with_hollow(State::Walking, true)));
+    let turn = std::panic::catch_unwind(|| assert_the_stock_turn_goes_on(&set_with_hollow(State::TurningLeft, true)));
+    assert!(walk.is_ok() && turn.is_ok(), "walk {}, turn {}", walk.is_ok(), turn.is_ok());
+}
+
+#[test]
+fn an_empty_group_beside_a_populated_one_still_counts() {
+    // the animation in a step or in a layer, the empty group before or after it
+    for (in_track, empty_first) in [(false, true), (false, false), (true, true), (true, false)] {
+        let mut set = walk_and_turn_set();
+        for state in [State::Walking, State::TurningLeft] {
+            let hollow = set_with_hollow(state, false).states.remove(&state).expect("the state");
+            let config = set.states.get_mut(&state).expect("the state");
+            config.cycle.cycle = false;
+            let full = config.steps.remove(0);
+            let (empty, layer) = (hollow.steps[0].clone(), hollow.tracks[0].clone());
+            let at = empty_first as usize;
+            if in_track {
+                let full = Track {
+                    id: Uuid::from_u128(0x7006),
+                    members: full.members,
+                    ..layer.clone()
+                };
+                config.steps = vec![empty];
+                config.tracks = vec![layer];
+                config.tracks.insert(at, full);
+            } else {
+                config.steps = vec![empty];
+                config.steps.insert(at, full);
+                config.tracks = vec![layer];
+            }
+        }
+        let (state, _, sent) = walk_into_a_turn(&set);
+        let case = format!("layer {in_track}, empty first {empty_first}");
+        assert_eq!(state, Some(State::Walking), "{case}: the walk is held");
+        // an empty step that is the one chosen plays nothing, so it stops nothing
+        let plays = in_track || !empty_first;
+        let full = walk_and_turn_set();
+        assert_eq!(
+            sent.contains(&(step(&full, State::TurningLeft, 0), true)),
+            plays,
+            "{case}: the AO's turn plays after the walk: {sent:?}"
+        );
+        // whether a replaced turn is stopped at all is `stop_region_signal`'s rule
+        assert_eq!(
+            sent.contains(&(State::TurningLeft.motion(), false)),
+            plays && runtime::stop_region_signal(State::TurningLeft, &frame(&[])),
+            "{case}: the stock turn is stopped where the AO plays its own: {sent:?}"
+        );
+    }
+}
