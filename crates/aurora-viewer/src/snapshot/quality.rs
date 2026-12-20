@@ -971,6 +971,33 @@ mod tests {
         assert!(!s.shadows);
     }
 
+    /// A blend order switched while the boost is on changes what the boost
+    /// must do with the anti-aliasing, even at the same step: sorted to
+    /// exact restores the user's anti-aliasing, exact to sorted forces
+    /// MSAA 8x. `photo_quality_fit` retargets at the same step for this.
+    #[test]
+    fn a_blend_order_change_at_the_same_step_reconciles_the_anti_aliasing() {
+        let mut s = Settings {
+            antialiasing: 6,
+            blend_order: 0,
+            ..Settings::default()
+        };
+        let mut held = boost(&mut s);
+        assert_eq!(s.antialiasing, MSAA_8X, "sorted: MSAA 8x");
+        s.blend_order = 1;
+        held.sync(&s);
+        let step_plan = plan(None, held.user(), screen(1920, 1080), Some(0), false);
+        assert_eq!(step_plan.step, 0);
+        held.retarget(&mut s, step_plan.values);
+        assert_eq!((s.blend_order, s.antialiasing), (1, 6), "exact: the user's anti-aliasing back");
+        s.blend_order = 0;
+        held.sync(&s);
+        let step_plan = plan(None, held.user(), screen(1920, 1080), Some(0), false);
+        assert_eq!(step_plan.step, 0);
+        held.retarget(&mut s, step_plan.values);
+        assert_eq!((s.blend_order, s.antialiasing), (0, MSAA_8X), "sorted: MSAA 8x again");
+    }
+
     #[test]
     fn a_boosted_profile_saves_the_users_values() {
         let mut s = Settings {
