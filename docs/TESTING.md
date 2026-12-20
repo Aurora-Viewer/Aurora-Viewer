@@ -1390,7 +1390,10 @@ when unfocused") is ignored during a screenshot.
   unwired from the staged reset) at 1500: the camera comes back to the
   avatar and the follow stays active (the milestone logs still show
   `following=true` at 2000); Escape again at 2650, with the camera on the
-  avatar, cancels the follow (`following=false` at 2701).
+  avatar, cancels the follow (`following=false` at 2701). `escape-sit`
+  starts a ground-sit walk at 700, cams round at 800 and presses Escape at
+  900: the walk is cancelled with its sit suppressed (`active=false` at
+  901), unlike the pure-travel `escape` above.
   `flight` follows the wolf through takeoff at 900, landing at 1500, a
   second takeoff at 2100 and landing at 2700. Capture at 1400, 2000, 2600
   and 3200; flight must follow the leader and remain active after each landing.
