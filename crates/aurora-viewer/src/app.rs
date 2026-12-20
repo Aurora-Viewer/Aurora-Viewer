@@ -239,6 +239,7 @@ mod busy_pause;
 mod gaming_mode;
 mod movelock;
 mod object_export;
+mod partial_blocks;
 mod particle_editor;
 mod portals;
 mod poser;
@@ -12982,6 +12983,9 @@ impl App {
         // every frame, not in the social poll: a changed limit applies to
         // the next block at once
         self.world.mutes.set_limit(self.settings.mute_list_limit);
+        // the residents whose particles a local filter hides, for the
+        // world to list them with the block list
+        self.world.particle_owners.follow(&self.settings.particle_filters);
         if self.in_world() {
             self.sync_friends_only();
             self.step_gestures();
@@ -23766,7 +23770,11 @@ impl App {
                         ui::people::PeopleAction::ConversationLog => {
                             ui::widgets::toggle_floater(&ctx, ui::conversation_log::WINDOW, &mut self.panels.conversation_log)
                         }
-                        ui::people::PeopleAction::Unblock(id, name) => self.world.unblock(id, &name, 0),
+                        ui::people::PeopleAction::Unblock(id, name) => {
+                            self.world.unblock(id, &name, 0);
+                            self.clear_local_blocks(id);
+                        }
+                        ui::people::PeopleAction::PartBlock { id, part, on } => self.set_partial_block(id, part, on),
                         ui::people::PeopleAction::BlockByName(name) => {
                             if let Err(e) = self.world.block(uuid::Uuid::nil(), &name, crate::world::mutes::MuteType::ByName) {
                                 self.world.system_message(e);

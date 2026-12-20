@@ -227,6 +227,7 @@ pub mod outfit_paste;
 pub mod parcel_env;
 pub mod parcel_visibility;
 pub mod parked;
+pub mod partial_blocks;
 pub mod particle_filters;
 pub mod payments;
 pub mod place_details;
@@ -967,6 +968,8 @@ pub struct World {
     aliases_synced: u64,
     /// Block list (LLMuteList).
     pub mutes: mutes::MuteList,
+    /// The residents whose particles a local filter hides (`partial_blocks`).
+    pub particle_owners: partial_blocks::ParticleOwners,
     pub poser_consent: poser_consent::State,
     pub portals: portals::State,
     /// Firestorm LSL bridge messages kept out of nearby chat.
@@ -1465,6 +1468,7 @@ impl World {
             recent: Default::default(),
             aliases_synced: 0,
             mutes: mutes::MuteList::default(),
+            particle_owners: Default::default(),
             poser_consent: poser_consent::State::default(),
             portals: portals::State::default(),
             lsl_bridge: lslbridge::LslBridge::default(),

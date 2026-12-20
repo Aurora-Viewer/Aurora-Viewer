@@ -56,7 +56,7 @@ use super::menu;
 use super::widgets::{self, Floater};
 use crate::theme::Palette;
 use crate::world::World;
-use crate::world::mutes::{MuteType, flag};
+use crate::world::mutes::MuteType;
 use crate::world::names::NameScope;
 use crate::world::social::Friend;
 use egui::{RichText, Vec2};
@@ -137,6 +137,13 @@ pub enum PeopleAction {
     Unblock(Uuid, String),
     /// Block an object by its name (LLFloaterGetBlockedObjectName).
     BlockByName(String),
+    /// Block (true) or stop blocking one part of a resident, whichever of
+    /// the block list and the local blocks holds it (`world::partial_blocks`).
+    PartBlock {
+        id: Uuid,
+        part: crate::world::partial_blocks::Part,
+        on: bool,
+    },
     /// Mute (true) / unmute one property of an entry (mutes::flag).
     BlockFlag {
         id: Uuid,
@@ -769,7 +776,7 @@ fn aurora_tabs(ui: &mut egui::Ui, p: &Palette, world: &World, radar: &RadarData,
             TAB_FRIENDS => Some(world.social.friends.len()),
             TAB_GROUPS => Some(world.groups.groups.len()),
             TAB_RECENT => Some(world.recent.len()),
-            TAB_BLOCKED => Some(world.mutes.entries().len()),
+            TAB_BLOCKED => Some(world.blocked_entries().len()),
             _ => None,
         }
     };
@@ -1197,7 +1204,7 @@ fn blocked_tab(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut PeopleUi,
         }
     });
     ui.add_space(4.0);
-    let entries = world.mutes.entries();
+    let entries = world.blocked_entries();
     let list = ui.scope_id().with("blocked_list");
     let w = widgets::header_width(ui, list);
     let title = aurora_i18n::tr!("ui-people-name", value0 = format!("{}", entries.len()));
@@ -1245,24 +1252,7 @@ fn blocked_tab(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut PeopleUi,
                             actions.push(PeopleAction::Unblock(m.id, m.name.clone()));
                         }
                         if m.kind != MuteType::ByName {
-                            for (bit, icon, label) in [
-                                (flag::VOICE_CHAT, "microphone-off", aurora_i18n::tr!("ui-people-block-voice")),
-                                (flag::TEXT_CHAT, "message-off", aurora_i18n::tr!("ui-people-block-text")),
-                                (flag::PARTICLES, "sparkles-filled", aurora_i18n::tr!("common-block-particles")),
-                                (flag::OBJECT_SOUNDS, "volume-off", aurora_i18n::tr!("ui-people-block-object-sounds")),
-                            ] {
-                                // a set flag means "not blocked" (LLMute flags)
-                                let mut on = m.flags & bit == 0;
-                                if menu::toggle(ui, p, icon, label, &mut on) {
-                                    actions.push(PeopleAction::BlockFlag {
-                                        id: m.id,
-                                        name: m.name.clone(),
-                                        kind: m.kind,
-                                        flag: bit,
-                                        on,
-                                    });
-                                }
-                            }
+                            blocked::parts_menu(ui, p, world, actions, m);
                         }
                         menu::separator(ui, p);
                         if menu::item_if(ui, p, "user-filled", aurora_i18n::tr!("common-profile"), m.kind == MuteType::Agent) {

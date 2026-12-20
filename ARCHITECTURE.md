@@ -697,6 +697,18 @@ owner cases. `world/blocking.rs::object_owner_block` resolves canonical
 resident or group names and enforces owner-block eligibility for both UI
 and dispatch, including self/Linden protection and existing complete blocks.
 
+`world/partial_blocks.rs` (an Aurora addition) sees a resident's partial
+blocks kept on this PC as one with the block list: their particles
+(`particle_filters`, mirrored into `World::particle_owners` every frame) and
+their worn, rezzed or gesture sounds (the asset blacklist's sound categories
+in `derender`). A part counts as blocked when the block list or a local
+block covers it: the avatar menu's ticks read that, People › Blocked lists
+the residents who have local blocks only (`World::blocked_entries`) with a
+pill for each part.
+`app/partial_blocks.rs` switches a part from either place: off removes the
+local block and the block list's part; the list's one sounds part switched
+off for one kind leaves the two other kinds to local blocks (`sound_off`).
+
 Nearby chat keeps its coordinate frame through the network event queue:
 `aurora-net::ChatMessage::region` is the sending simulator circuit's handle
 at receipt, and `position` is region-local (`ChatFromSimulator` in

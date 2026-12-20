@@ -443,8 +443,9 @@ impl App {
                 f.blocked = w.is_avatar_blocked(id);
                 f.voice_muted = w.voice_blocked(id);
                 f.voice_mute_refused = crate::world::mutes::is_linden(&w.legacy_name(id).unwrap_or_else(|| w.social.name_of(id)));
-                f.particles_blocked = self.settings.particle_filters.blocked(*id, true);
-                f.sound_blocks = w.derender.owner_sound_flags(*id);
+                // by the block list or by a local block (`world::partial_blocks`)
+                f.particles_blocked = w.part_blocked(id, crate::world::partial_blocks::Part::Particles);
+                f.sound_blocks = w.sounds_blocked_mask(id);
                 f.contact_sets = w.contact_sets.set_names();
                 f.im_blocked = !w.rlva_can_start_im(*id);
                 f.name_hidden = !w.rlva_can_name(*id);
@@ -1036,13 +1037,17 @@ impl App {
                 let target = target.map_or(Target::Everyone, Target::Resident);
                 self.send(NetCommand::ModerateVoice { target, mute });
             }
+            // ticked when the block list or a local block covers the part
+            // (`world::partial_blocks`), and always switched
             CtxAction::ToggleOwnerParticleFilter(id) => {
-                let blocked = !self.settings.particle_filters.blocked(id, true);
-                if self.settings.particle_filters.set(id, true, blocked) {
-                    self.settings.save();
-                }
+                use crate::world::partial_blocks::Part;
+                self.world.particle_owners.follow(&self.settings.particle_filters);
+                let on = !self.world.part_blocked(&id, Part::Particles);
+                self.set_partial_block(id, Part::Particles, on);
             }
-            CtxAction::SetOwnerSoundBlock { owner, flag, blocked } => self.set_owner_sound_block(owner, flag, blocked),
+            CtxAction::SetOwnerSoundBlock { owner, flag, blocked } => {
+                self.set_partial_block(owner, crate::world::partial_blocks::Part::Sound(flag), blocked)
+            }
             CtxAction::InviteToGroup(id) => self.group_profile_ui.invite.choose_group(vec![id]),
             CtxAction::GiveCallingCard(id) => self.world.offer_calling_card(id),
             CtxAction::ToggleBlockObject { id, name } => {
