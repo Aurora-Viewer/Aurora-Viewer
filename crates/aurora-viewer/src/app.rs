@@ -126,7 +126,7 @@
 //     on movement, no object return notices, open IMs restored, only the
 //     agent's region), Selo Jacobus (FIRE-2434, unnamed objects marked) and
 //     Zi Ree (FS:Zi, default Bento idle animation; FIRE-360, camera kept on
-//     a click on oneself)
+//     a click on oneself; FIRE-24133, redirect chat channel messages)
 //   newview/llpresetsmanager.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only

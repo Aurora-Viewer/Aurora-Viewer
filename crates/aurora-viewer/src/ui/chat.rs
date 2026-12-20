@@ -21,7 +21,8 @@
 //     Copyright (C) 2009-2018, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by Ansariel Hiller (FS:Ansariel, group chat snooze; typing
-//     chevron prefix) and Kitty Barnett (Catznip viewer, group chat snooze)
+//     chevron prefix), Kitty Barnett (Catznip viewer, group chat snooze) and
+//     Zi Ree (FS:Zi, redirect chat channel messages, FIRE-24133)
 //   [Firestorm] newview/fscommon.cpp, newview/fscommon.h,
 //   newview/fsfloaterplacedetails.cpp, newview/fsfloaterplacedetails.h
 //     Copyright (c) 2012 Ansariel Hiller @ Second Life
