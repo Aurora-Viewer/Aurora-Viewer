@@ -2114,11 +2114,12 @@ fn selection_filters_persist_and_use_the_current_settings_defaults() {
         existing
     );
     assert_eq!(
-        Layout::default().in_panel(Panel::Settings)[..7],
+        Layout::default().in_panel(Panel::Settings)[..8],
         [
             Item::OwnedOnly,
             Item::MovableOnly,
             Item::Surrounding,
+            Item::SelectInvisible,
             Item::ShowDetailedSelection,
             Item::OccludeSelection,
             Item::LandGroup,

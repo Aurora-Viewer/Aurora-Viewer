@@ -10188,6 +10188,14 @@ impl App {
             self.flush_build();
             return true;
         }
+        // one line per build press: what it landed on, and whether the
+        // invisible faces counted (Select invisible objects, #6696)
+        log::info!(
+            "build: press with {:?} on {:?}, invisible faces {}",
+            self.build.tool,
+            target.and_then(|i| self.world.objects.get(i)).map(|o| o.key.local_id),
+            if self.scene.pick_transparent() { "taken" } else { "skipped" },
+        );
         // the second press of a double click (BuildSettings::double_click_linked)
         self.build.double_press = self.double_press;
         let used = self.build.mouse_down(

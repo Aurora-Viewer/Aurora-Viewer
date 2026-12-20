@@ -225,6 +225,12 @@ impl Scene {
         self.pick_transparent = build_transparent || self.debug_alpha.is_some();
     }
 
+    /// Whether the build tools' clicks take invisible faces now
+    /// (`set_pick_transparent`), for the build press log line.
+    pub fn pick_transparent(&self) -> bool {
+        self.pick_transparent
+    }
+
     fn movement_solid(&self, world: &World, idx: usize) -> bool {
         let Some(o) = world.objects.get(idx) else { return false };
         o.pcode == aurora_prim::params::LL_PCODE_VOLUME

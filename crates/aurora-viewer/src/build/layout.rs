@@ -97,6 +97,9 @@ pub enum Item {
     MovableOnly,
     #[serde(rename = "surrounding")]
     Surrounding,
+    /// Build › Options › Select invisible objects (#6696).
+    #[serde(rename = "selectInvisible")]
+    SelectInvisible,
     #[serde(rename = "showDetailedSelection")]
     ShowDetailedSelection,
     #[serde(rename = "occludeSelection")]
@@ -134,7 +137,7 @@ pub enum Item {
 
 pub const MANIPULATION_ITEMS: [Item; 4] = [Item::MoveMode, Item::RotateMode, Item::StretchMode, Item::AlignMode];
 
-pub const ITEMS: [Item; 31] = [
+pub const ITEMS: [Item; 32] = [
     Item::MoveMode,
     Item::ScaleBoth,
     Item::StretchTextures,
@@ -151,6 +154,7 @@ pub const ITEMS: [Item; 31] = [
     Item::OwnedOnly,
     Item::MovableOnly,
     Item::Surrounding,
+    Item::SelectInvisible,
     Item::ShowDetailedSelection,
     Item::OccludeSelection,
     Item::LandGroup,
@@ -239,6 +243,7 @@ impl Item {
             Self::OwnedOnly
                 | Self::MovableOnly
                 | Self::Surrounding
+                | Self::SelectInvisible
                 | Self::ShowDetailedSelection
                 | Self::OccludeSelection
                 | Self::LandGroup
@@ -805,6 +810,20 @@ mod tests {
     }
 
     #[test]
+    fn select_invisible_joins_a_saved_layout_under_surrounding() {
+        // a layout saved before the option was in the Build window (#6696)
+        let mut old = Layout::default();
+        old.order.retain(|item| *item != Item::SelectInvisible);
+        old.locations.remove(&Item::SelectInvisible);
+        let mut saved: Layout = serde_json::from_str(&serde_json::to_string(&old).unwrap()).unwrap();
+        saved.normalize();
+        let settings = saved.in_panel(Panel::Settings);
+        let surrounding = settings.iter().position(|item| *item == Item::Surrounding).unwrap();
+        assert_eq!(settings.get(surrounding + 1), Some(&Item::SelectInvisible));
+        assert_eq!(saved, Layout::default());
+    }
+
+    #[test]
     fn section_order_upgrade_preserves_customization_after_restart() {
         let expected = Layout::default();
         let mut old = expected.clone();
@@ -975,6 +994,7 @@ mod tests {
                 Item::OwnedOnly,
                 Item::MovableOnly,
                 Item::Surrounding,
+                Item::SelectInvisible,
                 Item::ShowDetailedSelection,
                 Item::OccludeSelection,
                 Item::LandGroup,
