@@ -23,6 +23,7 @@ use uuid::Uuid;
 mod arg_pills;
 pub mod backup;
 mod colors;
+mod completion;
 mod debug;
 mod dialogs;
 pub(crate) mod editing;
@@ -537,6 +538,25 @@ impl Editors {
                 self.panels.search.replacement = "llOwnerSay".into();
                 self.panels.search.find(ctx, text_id, &e.source);
             }
+            "completion" => {
+                e.source = e.source.replacen("\n        f\n", "\n        llSa\n", 1);
+                if let Some(at) = e.source.find("llSa\n") {
+                    Self::focus_source(e, ctx, at + 4);
+                }
+            }
+            "snippet" => {
+                if let Some(at) = e.source.find("\n        f\n") {
+                    Self::focus_source(e, ctx, at + 10);
+                }
+            }
+            "aids" => {
+                e.source = e
+                    .source
+                    .replacen("llSay(0, (string)count);", "llSay(0, \"touches: \" + (string)count);", 1);
+                if let Some(at) = e.source.find("llSay(0, \"touches:\"") {
+                    Self::focus_source(e, ctx, at + 6);
+                }
+            }
             "preferences" | "word-wrap-preferences" => self.panels.preferences.open = true,
             "help" => {
                 e.tools.help.open = true;
@@ -665,6 +685,8 @@ impl Editors {
         match result {
             Ok(source) => {
                 e.tools.reset_history = true;
+                e.tools.snippet = None;
+                e.tools.popup = None;
                 e.tools.processed_source.clone_from(&source);
                 let source = preprocessor::decode(&source);
                 e.tools.has_processed = source != e.tools.processed_source;

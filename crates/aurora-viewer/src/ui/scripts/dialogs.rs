@@ -486,6 +486,7 @@ impl Preferences {
     }
 
     fn look_page(&mut self, ui: &mut egui::Ui, p: &Palette, settings: &mut ScriptSettings) {
+        crate::ui::fonts::install_editor(ui.ctx(), &settings.editor_font_family);
         section_header(ui, p, PrefsPage::Look.icon(), PrefsPage::Look.title());
         ui.label(aurora_i18n::tr!("script-preferences-colors"));
         egui::Grid::new("script_colors").num_columns(4).show(ui, |ui| {
@@ -507,15 +508,65 @@ impl Preferences {
             ui.label(aurora_i18n::tr!("script-preferences-font-size"));
             ui.add(egui::DragValue::new(&mut settings.font_size).range(8.0..=32.0));
         });
-        let preview = "/* LSL */\ninteger counter = 0;\ndefault\n{\n    state_entry()\n    {\n        string greeting = \"Hello\";\n        llSay(PUBLIC_CHANNEL, greeting);\n    }\n}";
+        ui.horizontal(|ui| {
+            ui.label(aurora_i18n::tr!("script-preferences-editor-font"));
+            let scanned = crate::ui::fonts::system_fonts_ready();
+            if scanned.is_none() {
+                ui.ctx().request_repaint();
+            }
+            let offered = scanned.map_or_else(Vec::new, crate::ui::fonts::coding_fonts);
+            let current = offered
+                .iter()
+                .find(|font| font.name.eq_ignore_ascii_case(&settings.editor_font_family))
+                .map(|font| font.name.as_str());
+            let shown = current.unwrap_or_else(|| aurora_i18n::tr!("script-editor-font-builtin"));
+            let mut picked: Option<String> = None;
+            egui::ComboBox::from_id_salt("script_editor_font")
+                .selected_text(shown)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(current.is_none(), aurora_i18n::tr!("script-editor-font-builtin"))
+                        .clicked()
+                    {
+                        picked = Some(String::new());
+                    }
+                    for font in &offered {
+                        if ui.selectable_label(current == Some(font.name.as_str()), &font.name).clicked() {
+                            picked = Some(font.name.clone());
+                        }
+                    }
+                });
+            if let Some(choice) = picked {
+                settings.editor_font_family = choice;
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label(aurora_i18n::tr!("script-preferences-tab-size"));
+            ui.add(egui::DragValue::new(&mut settings.tab_size).range(2..=8));
+        });
+        let raw_preview = "/* LSL */\ninteger counter = 0;\ndefault\n{\n    state_entry()\n    {\n        string greeting = \"Hello\";\n\t\tllSay(PUBLIC_CHANNEL, greeting);\n    }\n}";
+        let preview: String = raw_preview
+            .lines()
+            .map(|line| {
+                let mut out = String::new();
+                let mut rest = line;
+                while let Some(stripped) = rest.strip_prefix('\t') {
+                    out.push_str(&" ".repeat(settings.tab_width()));
+                    rest = stripped;
+                }
+                out.push_str(rest);
+                out
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
         egui::Frame::new()
             .fill(settings.color(ColorRole::Background, p))
             .inner_margin(6.0)
             .show(ui, |ui| {
                 ui.add(egui::Label::new(self.preview.custom(
-                    preview,
+                    &preview,
                     p,
-                    egui::FontId::monospace(settings.font_size.clamp(8.0, 32.0)),
+                    settings.editor_font(ui.ctx()),
                     settings,
                     "",
                     false,
@@ -539,6 +590,27 @@ impl Preferences {
         crate::ui::widgets::divider(ui, p);
         crate::ui::widgets::switch_labeled(ui, p, &mut settings.word_wrap, aurora_i18n::tr!("script-preferences-word-wrap"));
         crate::ui::widgets::switch_labeled(ui, p, &mut settings.param_pills, aurora_i18n::tr!("script-preferences-param-pills"));
+        crate::ui::widgets::switch_labeled(ui, p, &mut settings.completion_popup, aurora_i18n::tr!("script-toggle-completion"));
+        crate::ui::widgets::switch_labeled(ui, p, &mut settings.indent_guides, aurora_i18n::tr!("script-toggle-indent-guides"));
+        crate::ui::widgets::switch_labeled(ui, p, &mut settings.change_bars, aurora_i18n::tr!("script-toggle-change-bars"));
+        crate::ui::widgets::switch_labeled(
+            ui,
+            p,
+            &mut settings.highlight_word,
+            aurora_i18n::tr!("script-toggle-word-highlight"),
+        );
+        crate::ui::widgets::switch_labeled(
+            ui,
+            p,
+            &mut settings.highlight_bracket,
+            aurora_i18n::tr!("script-toggle-bracket-highlight"),
+        );
+        crate::ui::widgets::switch_labeled(
+            ui,
+            p,
+            &mut settings.highlight_current_line,
+            aurora_i18n::tr!("script-toggle-current-line"),
+        );
         crate::ui::widgets::switch_labeled(
             ui,
             p,

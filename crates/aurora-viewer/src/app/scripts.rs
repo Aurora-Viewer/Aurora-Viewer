@@ -77,6 +77,23 @@ LLEvents:on("touch_start", function(events)
 end)
 "#;
 
+const COMPLETION_DEMO_SOURCE: &str = r#"integer count = 0;
+string greet(string who) { return "Bonjour, " + who; }
+
+default {
+    state_entry() {
+        count = 0;
+        llSay(PUBLIC_CHANNEL, greet("Avatar"));
+        llSay(0, (string)count);
+        f
+    }
+    touch_start(integer total) {
+        count += total;
+        llSay(PUBLIC_CHANNEL, "count=" + (string)count);
+    }
+}
+"#;
+
 const WORD_WRAP_DEMO_SOURCE: &str = r#"// A long comment stays readable when the editor is resized: each continuation belongs to the same source line, and saving or copying keeps the original text exactly as written.
 string message = "This long string wraps visually inside the script editor without inserting any newline into the script or changing the string sent to nearby chat.";
 default
@@ -230,6 +247,21 @@ impl App {
                 modifiers: egui::Modifiers::NONE,
             });
         }
+        if self.frame_count == 321 && mode == "completion" {
+            raw.events.push(egui::Event::Text("y".into()));
+        }
+        if self.frame_count == 321 && mode == "snippet" {
+            raw.events.push(egui::Event::Text("o".into()));
+        }
+        if self.frame_count == 324 && mode == "snippet" {
+            raw.events.push(egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
         if self.frame_count == 321 && matches!(mode.as_str(), "indent" | "object-indent") {
             raw.events.push(egui::Event::Key {
                 key: egui::Key::Enter,
@@ -273,6 +305,9 @@ impl App {
                 | "word-wrap"
                 | "no-word-wrap"
                 | "word-wrap-preferences"
+                | "completion"
+                | "snippet"
+                | "aids"
                 | "slua"
         );
         if self.frame_count == 280 {
@@ -342,6 +377,8 @@ impl App {
                             COLORS_DEMO_SOURCE
                         } else if matches!(mode.as_str(), "word-wrap" | "no-word-wrap" | "word-wrap-preferences") {
                             WORD_WRAP_DEMO_SOURCE
+                        } else if matches!(mode.as_str(), "completion" | "snippet" | "aids") {
+                            COMPLETION_DEMO_SOURCE
                         } else if mode == "slua" {
                             SLUA_DEMO_SOURCE
                         } else {
@@ -445,6 +482,9 @@ impl App {
                     | "search-outside"
                     | "preferences"
                     | "word-wrap-preferences"
+                    | "completion"
+                    | "snippet"
+                    | "aids"
                     | "help"
                     | "preprocessor"
                     | "processed"

@@ -73,7 +73,19 @@ pub(super) struct Tools {
     pub scroll_to_cursor: bool,
     #[cfg(test)]
     pub(super) overview_rect: Option<egui::Rect>,
-    minimap_cache: Option<(String, bool, u64, Vec<(Option<(usize, usize)>, ColorRole)>)>,
+    minimap_cache: Option<(String, bool, u64, usize, Vec<(Option<(usize, usize)>, ColorRole)>)>,
+    /// The open completion list, its per-word dismissal, and the source
+    /// and caret of the last frame: an edit is what opens the list.
+    pub popup: Option<super::completion::Popup>,
+    popup_dismissed: Option<(usize, String)>,
+    popup_scroll: bool,
+    prev_source: String,
+    prev_selection: std::ops::Range<usize>,
+    prev_caret: usize,
+    /// The active snippet fill, if any.
+    pub snippet: Option<super::completion::SnippetSession>,
+    /// The changed-line region computed this frame, for the minimap.
+    changed_now: Option<std::ops::Range<usize>>,
     pill_cache: super::arg_pills::TagCache,
     pub revert: bool,
     pub file_job: Option<files::Job>,
@@ -340,7 +352,7 @@ pub(super) fn body(
     // measured room so the source never slides under them.
     let footer = ui.scope(|ui| {
         tabs_row(ui, p, e, settings);
-        footer(ui, p, e, id, actions)
+        footer(ui, p, e, id, settings, actions)
     });
     if (e.tools.footer_height - footer.response.rect.height()).abs() > 0.5 {
         e.tools.footer_height = footer.response.rect.height();
@@ -449,9 +461,14 @@ fn header(
 /// The runtime picker of the status bar: a dropdown that reads as its word
 /// on the bar, its caret on the name. The Lua targets need a region with
 /// SLua, as LLScriptEdCore::postBuild enables them from LuaScriptsEnabled.
+/// Its slot is reserved at the widest engine name, so switching engines
+/// never shifts the controls to its left.
 fn compile_target(ui: &mut egui::Ui, p: &Palette, e: &mut Editor) {
     let said = engine_label(e.compile);
-    let width = word_width(ui, &said);
+    let width = ENGINES
+        .iter()
+        .map(|engine| word_width(ui, &engine_label(*engine)))
+        .fold(0.0, f32::max);
     plain_dropdown(ui, p, "bar_runtime", width, &said, |ui| {
         for engine in ENGINES {
             let lua = matches!(
@@ -702,11 +719,48 @@ fn tabs_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, settings: &ScriptSet
     });
 }
 
+/// A hairline between the status bar's fixed slots.
+fn bar_separator(ui: &mut egui::Ui, p: &Palette) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 20.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, p.muted_dim.gamma_multiply(0.55));
+}
+
+/// The zoom unit: steppers around a draggable whole-point number. Every
+/// change writes the shared setting, so all editor windows follow.
+fn zoom_unit(ui: &mut egui::Ui, p: &Palette, settings: &mut ScriptSettings, actions: &mut Vec<Action>) {
+    // The bar runs right to left: plus first lands rightmost, minus last
+    // leftmost, so the unit reads minus, number, plus.
+    let mut points = (settings.font_size.round() as i32).clamp(8, 32);
+    if crate::ui::widgets::icon_button_sized(ui, p, "plus", aurora_i18n::tr!("script-status-larger-text"), points < 32, 20.0) {
+        points = super::completion::zoomed(points as f32, 1) as i32;
+        settings.font_size = points as f32;
+        actions.push(Action::SettingsChanged);
+    }
+    let response = ui
+        .allocate_ui_with_layout(Vec2::new(52.0, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.add(egui::DragValue::new(&mut points).range(8..=32).suffix(" pt"))
+        })
+        .inner
+        .on_hover_text(aurora_i18n::tr!("script-status-font-size"));
+    if response.changed() {
+        settings.font_size = points as f32;
+        if response.drag_stopped() || response.lost_focus() {
+            actions.push(Action::SettingsChanged);
+        }
+    }
+    if crate::ui::widgets::icon_button_sized(ui, p, "minus", aurora_i18n::tr!("script-status-smaller-text"), points > 8, 20.0) {
+        points = super::completion::zoomed(points as f32, -1) as i32;
+        settings.font_size = points as f32;
+        actions.push(Action::SettingsChanged);
+    }
+}
+
 /// The strip pinned to the editor's bottom: the caret's place on the left,
-/// the runtime picker and the running state on the right, nothing else.
+/// and on the right the zoom unit, the wrap and minimap toggles, the
+/// running state and the runtime picker, in fixed slots.
 /// The save status shares the tabs row above it; running queries and
 /// errors keep their own rows in the footer.
-fn status_bar(ui: &mut egui::Ui, p: &Palette, e: &mut Editor) {
+fn status_bar(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, settings: &mut ScriptSettings, actions: &mut Vec<Action>) {
     egui::Frame::new()
         .fill(p.bar)
         .corner_radius(ui.visuals().widgets.inactive.corner_radius)
@@ -729,8 +783,9 @@ fn status_bar(ui: &mut egui::Ui, p: &Palette, e: &mut Editor) {
                     );
                     // Right to left, so the first widget lands far right:
                     // the runtime picker, then a middot, then whether it
-                    // runs with its dot. One size and one colour for
-                    // everything the bar says.
+                    // runs with its dot, then the hairlines around the
+                    // minimap and wrap toggles and the zoom unit. One size
+                    // and one colour for everything the bar says.
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_enabled_ui(
                             e.can_edit && e.loaded && e.saving.is_none() && (e.target.object.is_nil() || e.running.is_some()),
@@ -750,13 +805,38 @@ fn status_bar(ui: &mut egui::Ui, p: &Palette, e: &mut Editor) {
                             ui.label(RichText::new(state).small().color(p.muted));
                             crate::ui::widgets::status_dot(ui, color);
                         }
+                        bar_separator(ui, p);
+                        if crate::ui::widgets::icon_toggle_sized(
+                            ui,
+                            p,
+                            "map",
+                            aurora_i18n::tr!("script-status-minimap"),
+                            settings.minimap,
+                            20.0,
+                        ) {
+                            settings.minimap = !settings.minimap;
+                            actions.push(Action::SettingsChanged);
+                        }
+                        if crate::ui::widgets::icon_toggle_sized(
+                            ui,
+                            p,
+                            "arrow-autofit-width",
+                            aurora_i18n::tr!("script-preferences-word-wrap"),
+                            settings.word_wrap,
+                            20.0,
+                        ) {
+                            settings.word_wrap = !settings.word_wrap;
+                            actions.push(Action::SettingsChanged);
+                        }
+                        bar_separator(ui, p);
+                        zoom_unit(ui, p, settings, actions);
                     });
                 },
             );
         });
 }
 
-fn footer(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, actions: &mut Vec<Action>) {
+fn footer(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &mut ScriptSettings, actions: &mut Vec<Action>) {
     let ctx = ui.ctx().clone();
     if !e.target.object.is_nil() && e.loaded && e.can_read && e.running.is_none() {
         ui.horizontal(|ui| {
@@ -792,7 +872,7 @@ fn footer(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, actions: &mut 
                 }
             });
     }
-    status_bar(ui, p, e);
+    status_bar(ui, p, e, settings, actions);
 }
 
 fn edit_menu(ui: &mut egui::Ui, p: &Palette, e: &Editor, id: Id, chosen: &mut Option<Command>) {
@@ -858,6 +938,7 @@ fn format_menu(
 }
 
 fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &ScriptSettings, height: f32, search: &Search) {
+    crate::ui::fonts::install_editor(ui.ctx(), &settings.editor_font_family);
     if std::mem::take(&mut e.tools.reset_history) {
         egui::text_edit::TextEditState::default().store(ui.ctx(), id);
         egui::text_edit::TextEditState::default().store(ui.ctx(), visible_id(id, true));
@@ -886,7 +967,7 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
             ui.scope(|ui| {
                 ui.visuals_mut().selection.bg_fill = settings.color(ColorRole::Selection, p);
                 ui.visuals_mut().text_cursor.stroke.color = settings.color(ColorRole::Cursor, p);
-                let font = egui::FontId::monospace(settings.font_size.clamp(8.0, 32.0));
+                let font = settings.editor_font(ui.ctx());
                 let query = if search.owns(base_id) {
                     search.query.clone()
                 } else {
@@ -924,6 +1005,66 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                         let (gutter, _) = ui.allocate_exact_size(Vec2::new(56.0, 1.0), egui::Sense::hover());
                                         let interactive = e.loaded && (e.can_read || !e.source.is_empty());
                                         let lua = e.lua();
+                                        // The completion list and an active snippet fill take
+                                        // their keys before the field sees them, and only
+                                        // while they are shown.
+                                        let mut accepted_candidate: Option<super::completion::Candidate> = None;
+                                        let mut snippet_began = false;
+                                        if settings.completion_popup && editable && !ui.is_sizing_pass() && ui.memory(|m| m.has_focus(id)) {
+                                            let ctx = ui.ctx().clone();
+                                            if e.tools.popup.is_some() {
+                                                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)) {
+                                                    e.tools.popup.as_mut().expect("checked above").move_by(false);
+                                                    e.tools.popup_scroll = true;
+                                                    ctx.request_repaint();
+                                                    ctx.memory_mut(|m| m.request_focus(id));
+                                                } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)) {
+                                                    e.tools.popup.as_mut().expect("checked above").move_by(true);
+                                                    e.tools.popup_scroll = true;
+                                                    ctx.request_repaint();
+                                                    ctx.memory_mut(|m| m.request_focus(id));
+                                                } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+                                                    || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab))
+                                                {
+                                                    accepted_candidate = e.tools.popup.as_ref().and_then(|popup| popup.current()).cloned();
+                                                } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                                                    e.tools.popup_dismissed =
+                                                        e.tools.popup.as_ref().map(|popup| (popup.start, popup.before.clone()));
+                                                    e.tools.popup = None;
+                                                    ctx.memory_mut(|m| m.request_focus(id));
+                                                }
+                                            }
+                                            if accepted_candidate.is_none() && e.tools.snippet.is_some() {
+                                                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab)) {
+                                                    let range = e.tools.snippet.as_mut().expect("checked above").prev();
+                                                    editing::select(&ctx, id, range, true);
+                                                    ctx.memory_mut(|m| m.request_focus(id));
+                                                    ctx.request_repaint();
+                                                    ctx.memory_mut(|m| m.request_focus(id));
+                                                } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)) {
+                                                    match e.tools.snippet.as_mut().expect("checked above").next() {
+                                                        Some(range) => editing::select(&ctx, id, range, true),
+                                                        None => {
+                                                            let session = e.tools.snippet.take().expect("checked above");
+                                                            let at = session.finish_at();
+                                                            editing::select(&ctx, id, at..at, true);
+                                                        }
+                                                    }
+                                                    ctx.request_repaint();
+                                                    ctx.memory_mut(|m| m.request_focus(id));
+                                                } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                                                    e.tools.snippet = None;
+                                                    ctx.memory_mut(|m| m.request_focus(id));
+                                                }
+                                            }
+                                        }
+                                        if let Some(candidate) = &accepted_candidate {
+                                            snippet_began = accept_candidate(ui.ctx(), e, id, lua, candidate);
+                                        }
+                                        // While the list or a fill is shown the field captures
+                                        // Escape and the vertical arrows, so egui does not
+                                        // surrender or move its focus before they are taken.
+                                        let capture_keys = e.tools.popup.is_some() || e.tools.snippet.is_some();
                                         let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap: f32| {
                                             let mut job = e.highlighter.custom(
                                                 text.as_str(),
@@ -975,6 +1116,12 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                             egui::TextEdit::multiline(buffer)
                                                 .id(id)
                                                 .code_editor()
+                                                .event_filter(egui::EventFilter {
+                                                    tab: true,
+                                                    horizontal_arrows: false,
+                                                    vertical_arrows: capture_keys,
+                                                    escape: capture_keys,
+                                                })
                                                 .layouter(&mut layouter)
                                                 .desired_width(f32::INFINITY)
                                                 .desired_rows(1)
@@ -984,7 +1131,7 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                                 .show(ui)
                                         };
                                         let output = if editable {
-                                            indent::edit(ui, id, &mut e.source, show)
+                                            indent::edit(ui, id, &mut e.source, settings.tab_width(), show)
                                         } else {
                                             let mut text = if e.tools.processed {
                                                 e.tools.processed_source.as_str()
@@ -999,6 +1146,101 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                         if let Some(command) = chosen {
                                             // Context commands use the same dispatcher as the menus.
                                             ui.ctx().data_mut(|d| d.insert_temp(Id::unique((base_id, "command")), command));
+                                        }
+                                        // A text edit this frame drives the snippet ranges
+                                        // and (re)opens the list for the word being typed.
+                                        let source_changed = e.source != e.tools.prev_source;
+                                        let began = snippet_began || accepted_candidate.is_some();
+                                        if editable && !ui.is_sizing_pass() {
+                                            let caret_now = output.cursor_range.map(|range| range.primary.index.0);
+                                            if settings.completion_popup {
+                                                if source_changed
+                                                    && !began
+                                                    && let Some(session) = &mut e.tools.snippet
+                                                {
+                                                    let prev_len = e.tools.prev_source.chars().count();
+                                                    let new_len = e.source.chars().count();
+                                                    if let Some(caret) = caret_now {
+                                                        let delta = new_len as isize - prev_len as isize;
+                                                        let edit = if !e.tools.prev_selection.is_empty() {
+                                                            e.tools.prev_selection.clone()
+                                                        } else if delta > 0 {
+                                                            caret.saturating_sub(delta as usize)..caret
+                                                        } else if delta < 0 {
+                                                            caret..caret + delta.unsigned_abs()
+                                                        } else {
+                                                            caret.saturating_sub(1)..caret
+                                                        };
+                                                        let added = (edit.end as isize - edit.start as isize + delta).max(0) as usize;
+                                                        session.adjust(edit, added);
+                                                    }
+                                                }
+                                                if source_changed && !began {
+                                                    let typed =
+                                                        caret_now.and_then(|caret| super::completion::typed_word(&e.source, caret, lua));
+                                                    let collapsed = output.cursor_range.is_some_and(|range| range.is_empty());
+                                                    if !collapsed {
+                                                        e.tools.popup = None;
+                                                    }
+                                                    match typed {
+                                                        Some((start, before, _))
+                                                            if collapsed && e.tools.popup_dismissed != Some((start, before.clone())) =>
+                                                        {
+                                                            let same = e
+                                                                .tools
+                                                                .popup
+                                                                .as_ref()
+                                                                .is_some_and(|popup| popup.start == start && popup.before == before);
+                                                            if !same {
+                                                                let items = super::completion::candidates(
+                                                                    &e.source,
+                                                                    caret_now.expect("typed"),
+                                                                    lua,
+                                                                    reference::all(lua),
+                                                                );
+                                                                e.tools.popup = if items.is_empty() {
+                                                                    None
+                                                                } else {
+                                                                    Some(super::completion::Popup {
+                                                                        start,
+                                                                        before,
+                                                                        items,
+                                                                        selected: 0,
+                                                                    })
+                                                                };
+                                                            }
+                                                        }
+                                                        Some(_) => {}
+                                                        None => e.tools.popup = None,
+                                                    }
+                                                } else if !source_changed && let Some(popup) = &e.tools.popup {
+                                                    let typed =
+                                                        caret_now.and_then(|caret| super::completion::typed_word(&e.source, caret, lua));
+                                                    let same = typed
+                                                        .as_ref()
+                                                        .is_some_and(|(start, before, _)| *start == popup.start && *before == popup.before);
+                                                    if !same {
+                                                        e.tools.popup = None;
+                                                    }
+                                                }
+                                            } else {
+                                                e.tools.popup = None;
+                                            }
+                                        }
+                                        if e.loaded && !ui.is_sizing_pass() {
+                                            paint_aids(
+                                                ui,
+                                                p,
+                                                e,
+                                                settings,
+                                                &output,
+                                                if e.tools.processed { &e.tools.processed_source } else { &e.source },
+                                                &font,
+                                            );
+                                        }
+                                        let mut popup_clicked: Option<super::completion::Candidate> = None;
+                                        if settings.completion_popup && editable && !ui.is_sizing_pass() {
+                                            popup_clicked = completion_popup(ui, p, &mut e.tools, id, settings, &output);
                                         }
                                         let text = if e.tools.processed { &e.tools.processed_source } else { &e.source };
                                         if ui
@@ -1061,6 +1303,12 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                                 .translate(output.galley_pos.to_vec2());
                                             ui.scroll_to_rect(rect, Some(egui::Align::Center));
                                         }
+                                        let changed_now = if settings.change_bars && e.loaded && !e.tools.processed {
+                                            super::completion::changed_region(&e.baseline, &e.source)
+                                        } else {
+                                            None
+                                        };
+                                        e.tools.changed_now = changed_now.clone();
                                         let left = gutter.left() + viewport.min.x;
                                         let visible = ui.clip_rect().intersect(egui::Rect::everything_right_of(left + 56.0));
                                         let content = egui::Rect::from_min_size(output.galley_pos, output.galley.size());
@@ -1101,6 +1349,18 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                                         p.muted
                                                     },
                                                 );
+                                                if changed_now.as_ref().is_some_and(|region| region.contains(&(line - e.first_line())))
+                                                    && row.height() > 2.0
+                                                {
+                                                    painter.rect_filled(
+                                                        egui::Rect::from_min_max(
+                                                            egui::pos2(left + 52.0, y + 1.0),
+                                                            egui::pos2(left + 55.0, y + row.height() - 1.0),
+                                                        ),
+                                                        0.0,
+                                                        p.amber,
+                                                    );
+                                                }
                                             }
                                             if row.ends_with_newline {
                                                 line += 1;
@@ -1115,7 +1375,6 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                             ui.ctx().request_repaint();
                                         }
                                         e.folding.draw(ui, p, id, &output, left);
-                                        // While the Insert menu is open the cursor belongs to
                                         // it: the editor must not steal the menu's hover.
                                         if !e.tools.insertion_open {
                                             // Demo screenshots rest the pointer mid-word
@@ -1151,6 +1410,7 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                                         if right { egui::Align::LEFT } else { egui::Align::RIGHT },
                                                         highlight_signature(
                                                             &mut e.tools.docs_highlight,
+                                                            ui.ctx(),
                                                             p,
                                                             settings,
                                                             &entry.signature,
@@ -1162,6 +1422,15 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                             } else {
                                                 hover_settled(&mut e.tools.docs_hover, ui.ctx(), None);
                                             }
+                                        }
+                                        if let Some(candidate) = &popup_clicked {
+                                            accept_candidate(ui.ctx(), e, id, lua, candidate);
+                                        }
+                                        e.tools.prev_source = e.source.clone();
+                                        if let Some(range) = output.cursor_range {
+                                            let [first, last] = range.sorted_cursors();
+                                            e.tools.prev_selection = first.index.0..last.index.0;
+                                            e.tools.prev_caret = range.primary.index.0;
                                         }
                                     });
                                 })
@@ -1177,6 +1446,245 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
         });
 }
 
+/// Accept a candidate through the editor's own undo-aware replace: the
+/// whole typed word goes, the caret lands after the insertion, and one
+/// undo takes it back. Returns true when a snippet fill began.
+fn accept_candidate(ctx: &egui::Context, e: &mut Editor, id: Id, lua: bool, candidate: &super::completion::Candidate) -> bool {
+    let caret = editing::cursor(ctx, id).primary.index.0;
+    let Some((start, _before, whole)) = super::completion::typed_word(&e.source, caret, lua) else {
+        e.tools.popup = None;
+        return false;
+    };
+    if candidate.kind == super::completion::Kind::Snippet {
+        let mut indent = String::new();
+        let mut at_line_start = true;
+        for c in e.source.chars().take(start) {
+            if c == '\n' {
+                indent.clear();
+                at_line_start = true;
+            } else if at_line_start {
+                if c == ' ' || c == '\t' {
+                    indent.push(c);
+                } else {
+                    at_line_start = false;
+                }
+            }
+        }
+        let Some(text) = super::completion::expand(&candidate.name, lua, &indent) else {
+            return false;
+        };
+        if !editing::replace(ctx, id, &mut e.source, whole.clone(), &text.body) {
+            e.tools.popup = None;
+            return false;
+        }
+        let (session, first) = super::completion::SnippetSession::begin(&text, whole.start);
+        editing::select(ctx, id, first, true);
+        e.tools.snippet = Some(session);
+        e.tools.popup = None;
+        e.tools.popup_dismissed = Some((whole.start, candidate.name.clone()));
+        ctx.memory_mut(|m| m.request_focus(id));
+        return true;
+    }
+    let next = e.source.chars().nth(whole.end);
+    let inserted = super::completion::accepted_text(candidate, next);
+    if let Some(session) = &mut e.tools.snippet {
+        session.adjust(whole.clone(), inserted.chars().count());
+    }
+    if !editing::replace(ctx, id, &mut e.source, whole.clone(), &inserted) {
+        e.tools.popup = None;
+        return false;
+    }
+    e.tools.popup = None;
+    e.tools.popup_dismissed = Some((whole.start, candidate.name.clone()));
+    ctx.memory_mut(|m| m.request_focus(id));
+    false
+}
+
+/// The reading aids, painted over the editor background clipped to the
+/// text area: tinged at three strengths of the raised face.
+fn paint_aids(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    e: &Editor,
+    settings: &ScriptSettings,
+    output: &egui::text_edit::TextEditOutput,
+    text: &str,
+    font: &egui::FontId,
+) {
+    let Some(range) = output.cursor_range else { return };
+    let caret = range.primary.index.0;
+    let lua = e.lua();
+    let clip = output.text_clip_rect;
+    let bg = settings.color(ColorRole::Background, p);
+    let painter = ui.painter().with_clip_rect(clip);
+    let radius = ui.visuals().widgets.inactive.corner_radius;
+    if settings.highlight_current_line {
+        let rect = output.galley.pos_from_cursor(range.primary).translate(output.galley_pos.to_vec2());
+        if rect.height() >= 1.0 {
+            let band = egui::Rect::from_min_max(egui::pos2(clip.left(), rect.min.y), egui::pos2(clip.right(), rect.max.y)).intersect(clip);
+            if band.width() > 0.0 && band.height() >= 1.0 {
+                painter.rect_filled(band, 0.0, bg.lerp_to_gamma(p.raised, 0.38));
+            }
+        }
+    }
+    if settings.indent_guides {
+        let space = ui
+            .painter()
+            .layout_no_wrap(" ".to_owned(), font.clone(), egui::Color32::PLACEHOLDER)
+            .size()
+            .x;
+        if space > 0.0 {
+            let tab = settings.tab_width();
+            let lines: Vec<&str> = text.split('\n').collect();
+            let mut line = 0usize;
+            let mut first = true;
+            for row in &output.galley.rows {
+                let y = output.galley_pos.y + row.pos.y;
+                if y > clip.bottom() {
+                    break;
+                }
+                if first
+                    && y + row.height() >= clip.top()
+                    && let Some(line_text) = lines.get(line)
+                {
+                    for level in 1..=super::completion::indent_levels(line_text, tab) {
+                        let x = output.galley_pos.x + level as f32 * tab as f32 * space;
+                        if x >= clip.right() {
+                            break;
+                        }
+                        if x >= clip.left() {
+                            painter.line_segment(
+                                [egui::pos2(x, y), egui::pos2(x, y + row.height())],
+                                egui::Stroke::new(1.0, p.muted_dim.gamma_multiply(0.55)),
+                            );
+                        }
+                    }
+                }
+                if row.ends_with_newline {
+                    line += 1;
+                }
+                first = row.ends_with_newline;
+            }
+        }
+    }
+    if settings.highlight_word {
+        for occurrence in editing::word_occurrences(text, caret, lua, |name| super::syntax::catalog(lua).word(name).is_some()) {
+            for rect in crate::ui::chat::range_rects(&output.galley, output.galley_pos, occurrence) {
+                let rect = rect.intersect(clip);
+                if rect.width() > 0.0 && rect.height() > 0.0 {
+                    painter.rect_filled(rect, radius, bg.lerp_to_gamma(p.raised, 0.30));
+                }
+            }
+        }
+    }
+    if settings.highlight_bracket {
+        let pair = editing::bracket_match(text, caret, lua).or_else(|| lua.then(|| editing::lua_block_match(text, caret)).flatten());
+        if let Some(pair) = pair {
+            for range in pair {
+                let rects = crate::ui::chat::range_rects(&output.galley, output.galley_pos, range);
+                if rects.len() == 1 {
+                    let rect = rects[0].intersect(clip);
+                    if rect.width() > 0.0 && rect.height() > 0.0 {
+                        painter.rect_filled(rect, radius, bg.lerp_to_gamma(p.raised, 0.55));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The completion list under the caret: scrolling rows over a fixed
+/// signature-and-help band. Returns the clicked row, if any.
+fn completion_popup(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    tools: &mut Tools,
+    id: Id,
+    settings: &ScriptSettings,
+    output: &egui::text_edit::TextEditOutput,
+) -> Option<super::completion::Candidate> {
+    let popup = tools.popup.as_ref()?;
+    let range = output.cursor_range?;
+    let caret_rect = output.galley.pos_from_cursor(range.primary).translate(output.galley_pos.to_vec2());
+    let ctx = ui.ctx().clone();
+    let screen = ctx.content_rect();
+    const WIDTH: f32 = 340.0;
+    const ROWS: f32 = 180.0;
+    const BAND: f32 = 58.0;
+    let wanted = ROWS + BAND + 28.0;
+    let gap = 2.0;
+    let below = caret_rect.bottom() + gap + wanted <= screen.bottom();
+    let (pivot_h, anchor_x) = if caret_rect.left() + WIDTH <= screen.right() {
+        (egui::Align::LEFT, caret_rect.left())
+    } else {
+        (egui::Align::RIGHT, caret_rect.right())
+    };
+    let pivot = match (pivot_h, below) {
+        (egui::Align::LEFT, true) => egui::Align2::LEFT_TOP,
+        (egui::Align::LEFT, false) => egui::Align2::LEFT_BOTTOM,
+        (_, true) => egui::Align2::RIGHT_TOP,
+        (_, false) => egui::Align2::RIGHT_BOTTOM,
+    };
+    let anchor = egui::pos2(anchor_x, if below { caret_rect.bottom() + gap } else { caret_rect.top() - gap });
+    let scroll_selected = tools.popup_scroll;
+    let mut clicked = None;
+    let mut hovered = None;
+    egui::Area::new(id.with("completion_popup"))
+        .order(egui::Order::Foreground)
+        .pivot(pivot)
+        .fixed_pos(anchor)
+        .show(&ctx, |ui| {
+            overlay(ui, p, egui::Margin::symmetric(8, 6), |ui| {
+                ui.set_min_width(WIDTH);
+                ui.set_max_width(WIDTH);
+                crate::ui::scroll_area::ScrollArea::vertical()
+                    .id_salt((id, "completion_rows"))
+                    .max_height(ROWS)
+                    .show(ui, |ui| {
+                        let mut selected_rect = None;
+                        for (index, candidate) in popup.items.iter().enumerate() {
+                            let detail = if candidate.declared { candidate.signature.as_str() } else { "" };
+                            let row = menu::suggestion_row(ui, p, candidate.kind.icon(), &candidate.name, detail, index == popup.selected);
+                            if row.hovered() {
+                                hovered = Some(index);
+                            }
+                            if row.clicked() {
+                                clicked = Some(index);
+                            }
+                            if index == popup.selected {
+                                selected_rect = Some(row.rect);
+                            }
+                        }
+                        if scroll_selected && let Some(rect) = selected_rect {
+                            ui.scroll_to_rect(rect, Some(egui::Align::Center));
+                        }
+                    });
+                crate::ui::widgets::divider(ui, p);
+                ui.allocate_ui_with_layout(Vec2::new(WIDTH, BAND), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.set_width(WIDTH);
+                    if let Some(candidate) = popup.current() {
+                        if !candidate.signature.is_empty() {
+                            let font = settings.editor_font(ui.ctx());
+                            let small = egui::FontId::new((font.size - 1.0).max(8.0), font.family);
+                            ui.add(egui::Label::new(RichText::new(&candidate.signature).font(small).color(p.ink)).truncate());
+                        }
+                        let preview = super::completion::help_preview(&candidate.help);
+                        if !preview.is_empty() {
+                            ui.label(RichText::new(preview).small().color(p.muted));
+                        }
+                    }
+                });
+            });
+        });
+    if let Some(index) = hovered
+        && let Some(popup) = tools.popup.as_mut()
+    {
+        popup.selected = index;
+    }
+    tools.popup_scroll = false;
+    clicked.and_then(|index| tools.popup.as_ref().and_then(|popup| popup.items.get(index)).cloned())
+}
+
 fn minimap<R>(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -1190,14 +1698,20 @@ fn minimap<R>(
     let text = if e.tools.processed { &e.tools.processed_source } else { &e.source };
     let lua = e.lua();
     let generation = crate::lsl_keywords::generation();
-    if e.tools
-        .minimap_cache
-        .as_ref()
-        .is_none_or(|(source, language, known, _)| source != text || *language != lua || *known != generation)
-    {
-        e.tools.minimap_cache = Some((text.clone(), lua, generation, super::syntax::overview_lines(text, lua)));
+    if e.tools.minimap_cache.as_ref().is_none_or(|(source, language, known, tab, _)| {
+        source != text || *language != lua || *known != generation || *tab != settings.tab_width()
+    }) {
+        e.tools.minimap_cache = Some((
+            text.clone(),
+            lua,
+            generation,
+            settings.tab_width(),
+            super::syntax::overview_lines(text, lua, settings.tab_width()),
+        ));
     }
-    let Some((_, _, _, lines)) = &e.tools.minimap_cache else { return };
+    let Some((_, _, _, _, lines)) = &e.tools.minimap_cache else {
+        return;
+    };
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, scroll.inner_rect.height()), egui::Sense::click_and_drag());
     #[cfg(test)]
     {
@@ -1258,7 +1772,7 @@ fn minimap<R>(
     // first bar's colour, any diagnostic on its lines — so painting stays
     // bounded by the map's height however long the script is. Click and
     // drag still resolve through `step` below.
-    let mut rows: Vec<(f32, Option<(f32, f32, egui::Color32)>, bool)> = Vec::new();
+    let mut rows: Vec<(f32, Option<(f32, f32, egui::Color32)>, bool, bool)> = Vec::new();
     for (index, &line_index) in row_line.iter().enumerate() {
         let y = rect.top() + index as f32 * step;
         if y >= rect.bottom() {
@@ -1277,6 +1791,7 @@ fn minimap<R>(
             span = Some((x, right, settings.color(*role, p).gamma_multiply(0.92 * opacity)));
         }
         let error = errors.contains(&line_index);
+        let changed_tick = e.tools.changed_now.as_ref().is_some_and(|region| region.contains(&line_index));
         if let Some(last) = rows.last_mut()
             && last.0 == bucket
         {
@@ -1290,11 +1805,12 @@ fn minimap<R>(
                 }
             }
             last.2 |= error;
+            last.3 |= changed_tick;
         } else {
-            rows.push((bucket, span, error));
+            rows.push((bucket, span, error, changed_tick));
         }
     }
-    for (bucket, span, error) in rows {
+    for (bucket, span, error, changed_tick) in rows {
         let (top, height) = if step < 1.0 {
             (rect.top() + bucket, 1.0)
         } else {
@@ -1305,6 +1821,13 @@ fn minimap<R>(
                 egui::Rect::from_min_max(egui::pos2(x, top), egui::pos2(right, top + height)),
                 0.0,
                 color,
+            );
+        }
+        if changed_tick {
+            painter.rect_filled(
+                egui::Rect::from_min_max(egui::pos2(rect.right() - 3.0, top), egui::pos2(rect.right(), top + height.max(2.0))),
+                0.0,
+                p.amber,
             );
         }
         if error {
@@ -1393,21 +1916,13 @@ fn hover_settled(pending: &mut Option<(String, std::time::Instant)>, ctx: &egui:
 /// A function signature laid out in the editor's syntax colours.
 fn highlight_signature(
     highlight: &mut super::syntax::Highlighter,
+    ctx: &egui::Context,
     p: &Palette,
     settings: &ScriptSettings,
     signature: &str,
     lua: bool,
 ) -> egui::text::LayoutJob {
-    highlight.custom(
-        signature,
-        p,
-        egui::FontId::monospace(settings.font_size.clamp(8.0, 32.0)),
-        settings,
-        "",
-        false,
-        false,
-        lua,
-    )
+    highlight.custom(signature, p, settings.editor_font(ctx), settings, "", false, false, lua)
 }
 
 /// Function documentation popover for the Insert menu and editor hover:
@@ -1540,7 +2055,7 @@ fn insertion(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &
                             id.with("insert_docs"),
                             anchor,
                             if right { egui::Align::LEFT } else { egui::Align::RIGHT },
-                            highlight_signature(&mut e.tools.docs_highlight, p, settings, signature, lua),
+                            highlight_signature(&mut e.tools.docs_highlight, ui.ctx(), p, settings, signature, lua),
                             tooltip,
                         );
                     }
@@ -2548,5 +3063,284 @@ mod tests {
         let selection = editing::cursor(&ctx, id);
         assert_eq!(selection.secondary.index, anchor, "the selection still starts where the drag began");
         assert_eq!(e.source, original);
+    }
+
+    fn key(key: egui::Key) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn completion_popup_opens_on_typing_escape_dismisses_and_enter_accepts() {
+        use aurora_net::scripts::ScriptTarget;
+        use uuid::Uuid;
+
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let target = ScriptTarget {
+            object: Uuid::nil(),
+            item: Uuid::from_u128(11),
+        };
+        let _icons = crate::ui::icons::Icons::load(&ctx, None);
+        let mut editors = super::super::Editors::default();
+        let request = editors.open(target, "Script".into(), true, true, 0).expect("load");
+        editors.loaded(request, target, Ok("default\n{\n    state_entry()\n    {\n        llSa".into()));
+        let e = &mut editors.documents[0];
+        e.tools.focus_start = false;
+        let mut settings = ScriptSettings::default();
+        let mut prefs = Panels::default();
+        let id = Id::unique("completion_popup_test");
+        let end = e.source.chars().count();
+        editing::select(&ctx, id, end..end, true);
+        let mut frame = |e: &mut Editor, events: Vec<egui::Event>, time: f64| {
+            let mut actions = Vec::new();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(900.0, 600.0))),
+                    events,
+                    time: Some(time),
+                    focused: true,
+                    ..Default::default()
+                },
+                |ui| body(ui, &p, e, id, &mut settings, &mut prefs, &mut actions),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let signature_shown = |output: &egui::FullOutput| {
+            output
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text.starts_with("void llSay") || t.galley.job.text.starts_with("integer llSameGroup")))
+        };
+        frame(e, vec![], 0.0);
+        frame(e, vec![], 0.1);
+        let out = frame(e, vec![egui::Event::Text("y".into())], 0.2);
+        assert!(signature_shown(&out), "typing the last letter opens the list");
+        let out = frame(e, vec![key(egui::Key::Escape)], 0.3);
+        assert!(!signature_shown(&out), "Escape dismisses it for this word");
+        let out = frame(e, vec![key(egui::Key::Backspace)], 0.4);
+        assert!(
+            signature_shown(&out),
+            "erasing back to another word reopens it: source={:?} items={:?} caret={:?}",
+            e.source,
+            e.tools
+                .popup
+                .as_ref()
+                .map(|p| p.items.iter().map(|c| (c.name.clone(), c.signature.clone())).collect::<Vec<_>>()),
+            editing::cursor(&ctx, id)
+        );
+        frame(e, vec![key(egui::Key::Enter)], 0.5);
+        assert!(e.source.ends_with("llSameGroup("), "accepted with its call opener: {}", e.source);
+        assert!(e.tools.popup.is_none(), "accepting closes the list");
+        // a caret merely landing in a word opens nothing
+        let out = frame(e, vec![], 0.6);
+        assert!(!signature_shown(&out));
+    }
+
+    #[test]
+    fn snippet_fill_selects_placeholders_in_order_and_escape_ends_it() {
+        use aurora_net::scripts::ScriptTarget;
+        use uuid::Uuid;
+
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let target = ScriptTarget {
+            object: Uuid::nil(),
+            item: Uuid::from_u128(12),
+        };
+        let _icons = crate::ui::icons::Icons::load(&ctx, None);
+        let mut editors = super::super::Editors::default();
+        let request = editors.open(target, "Script".into(), true, true, 0).expect("load");
+        editors.loaded(request, target, Ok("default\n{\n    state_entry()\n    {\n        f".into()));
+        let e = &mut editors.documents[0];
+        e.tools.focus_start = false;
+        let mut settings = ScriptSettings::default();
+        let mut prefs = Panels::default();
+        let id = Id::unique("snippet_fill_test");
+        let end = e.source.chars().count();
+        editing::select(&ctx, id, end..end, true);
+        let mut frame = |e: &mut Editor, events: Vec<egui::Event>, time: f64| {
+            let mut actions = Vec::new();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(900.0, 600.0))),
+                    events,
+                    time: Some(time),
+                    focused: true,
+                    ..Default::default()
+                },
+                |ui| body(ui, &p, e, id, &mut settings, &mut prefs, &mut actions),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let selected_text = |e: &Editor| {
+            let [a, b] = editing::cursor(&ctx, id).sorted_cursors();
+            e.source.chars().skip(a.index.0).take(b.index.0 - a.index.0).collect::<String>()
+        };
+        frame(e, vec![], 0.0);
+        frame(e, vec![egui::Event::Text("o".into())], 0.1);
+        frame(e, vec![key(egui::Key::Enter)], 0.2);
+        assert!(e.source.contains("for (integer i = 0; i < count; ++i)"), "{}", e.source);
+        assert!(e.tools.snippet.is_some(), "the fill is active");
+        assert_eq!(selected_text(e), "i", "the first placeholder is selected");
+        frame(e, vec![key(egui::Key::Tab)], 0.3);
+        assert_eq!(selected_text(e), "count", "Tab walks to the next placeholder");
+        frame(
+            e,
+            vec![egui::Event::Key {
+                key: egui::Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::SHIFT,
+            }],
+            0.4,
+        );
+        assert_eq!(selected_text(e), "i", "Shift+Tab walks back");
+        frame(e, vec![key(egui::Key::Escape)], 0.5);
+        assert!(
+            e.tools.snippet.is_none(),
+            "Escape ends the fill at once: snippet={} popup={} focus={}",
+            e.tools.snippet.is_some(),
+            e.tools.popup.is_some(),
+            ctx.memory(|m| m.has_focus(id))
+        );
+        assert!(e.source.contains("for (integer i = 0; i < count; ++i)"), "the text stays");
+    }
+
+    #[test]
+    fn status_bar_zoom_and_toggles_write_the_shared_settings() {
+        use aurora_net::scripts::ScriptTarget;
+        use uuid::Uuid;
+
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let target = ScriptTarget {
+            object: Uuid::nil(),
+            item: Uuid::from_u128(13),
+        };
+        let _icons = crate::ui::icons::Icons::load(&ctx, None);
+        let mut editors = super::super::Editors::default();
+        let request = editors.open(target, "Script".into(), true, true, 0).expect("load");
+        editors.loaded(request, target, Ok("default {}\n".into()));
+        let e = &mut editors.documents[0];
+        let mut settings = ScriptSettings::default();
+        fn run_bar(
+            ctx: &egui::Context,
+            p: &Palette,
+            e: &mut Editor,
+            settings: &mut ScriptSettings,
+            events: Vec<egui::Event>,
+        ) -> (Vec<egui::epaint::ClippedShape>, Vec<Action>) {
+            let mut actions = Vec::new();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(900.0, 200.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| status_bar(ui, p, e, settings, &mut actions),
+            );
+            let shapes = std::mem::take(&mut output.shapes);
+            output.textures_delta.clear();
+            (shapes, actions)
+        }
+        let click = |ctx: &egui::Context, p: &Palette, e: &mut Editor, settings: &mut ScriptSettings, pos: egui::Pos2| {
+            let press = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            run_bar(ctx, p, e, settings, vec![egui::Event::PointerMoved(pos), press(true)]);
+            run_bar(ctx, p, e, settings, vec![press(false)])
+        };
+        let (shapes, _) = run_bar(&ctx, &p, e, &mut settings, Vec::new());
+        // the four 20pt button faces, left to right: minus, plus, wrap, minimap
+        let mut buttons: Vec<egui::Rect> = shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Rect(rect) if rect.rect.width() == 20.0 && rect.rect.height() == 20.0 => Some(rect.rect),
+                _ => None,
+            })
+            .collect();
+        buttons.sort_by(|a, b| a.left().total_cmp(&b.left()));
+        assert!(buttons.len() >= 4, "zoom and toggle buttons painted: {buttons:?}");
+        let minus = buttons[0].center();
+        let plus = buttons[1].center();
+        let wrap_icon = buttons[2].center();
+        let minimap_icon = buttons[3].center();
+        let drag_center = shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.job.text.starts_with("13") => Some(t.galley.rect.translate(t.pos.to_vec2()).center()),
+                _ => None,
+            })
+            .expect("the zoom number is painted");
+        assert_eq!(settings.font_size, 13.0);
+        // images left to right: minus, plus, wrap, minimap
+        click(&ctx, &p, e, &mut settings, plus);
+        assert_eq!(settings.font_size, 14.0, "plus steps by one point");
+        click(&ctx, &p, e, &mut settings, minus);
+        assert_eq!(settings.font_size, 13.0, "minus steps back");
+        settings.font_size = 8.0;
+        click(&ctx, &p, e, &mut settings, minus);
+        assert_eq!(settings.font_size, 8.0, "the zoom clamps at 8");
+        // dragging the number writes whole points inside the range
+        run_bar(&ctx, &p, e, &mut settings, vec![egui::Event::PointerMoved(drag_center)]);
+        run_bar(
+            &ctx,
+            &p,
+            e,
+            &mut settings,
+            vec![egui::Event::PointerButton {
+                pos: drag_center,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        run_bar(
+            &ctx,
+            &p,
+            e,
+            &mut settings,
+            vec![egui::Event::PointerMoved(drag_center + Vec2::new(60.0, 0.0))],
+        );
+        run_bar(
+            &ctx,
+            &p,
+            e,
+            &mut settings,
+            vec![egui::Event::PointerButton {
+                pos: drag_center + Vec2::new(60.0, 0.0),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(
+            (9.0..=32.0).contains(&settings.font_size) && settings.font_size.fract() == 0.0,
+            "dragged to a whole-point size in range: {}",
+            settings.font_size
+        );
+        let (_, actions) = click(&ctx, &p, e, &mut settings, wrap_icon);
+        assert!(!settings.word_wrap, "the wrap toggle flips the shared setting");
+        assert!(actions.iter().any(|a| matches!(a, Action::SettingsChanged)));
+        let _ = click(&ctx, &p, e, &mut settings, minimap_icon);
+        assert!(!settings.minimap, "the minimap toggle flips the shared setting");
     }
 }

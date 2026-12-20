@@ -1,0 +1,1284 @@
+//! Written from scratch for the script editor: the completion list under
+//! the caret, snippet fills, and the pure helpers behind the reading aids.
+
+use super::{editing, syntax::Lex};
+use crate::lsl_keywords::Entry;
+use std::collections::HashSet;
+use std::ops::Range;
+
+/// What a candidate is. The order is the list's kind order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Kind {
+    Word,
+    Snippet,
+    Function,
+    Event,
+    Type,
+    Constant,
+    Control,
+    Variable,
+}
+
+impl Kind {
+    fn rank(self) -> usize {
+        match self {
+            Kind::Word => 0,
+            Kind::Snippet => 1,
+            Kind::Function => 2,
+            Kind::Event => 3,
+            Kind::Type => 4,
+            Kind::Constant => 5,
+            Kind::Control => 6,
+            Kind::Variable => 7,
+        }
+    }
+
+    pub(super) fn icon(self) -> &'static str {
+        match self {
+            Kind::Word => "typography",
+            Kind::Snippet => "sparkles-filled",
+            Kind::Function => "code",
+            Kind::Event => "bolt-filled",
+            Kind::Type => "tag-filled",
+            Kind::Constant => "star-filled",
+            Kind::Control => "repeat",
+            Kind::Variable => "box",
+        }
+    }
+}
+
+/// One name the popup can insert.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Candidate {
+    pub name: String,
+    pub kind: Kind,
+    /// Catalogue signature, or a declared name's declaration text.
+    pub signature: String,
+    pub help: String,
+    pub declared: bool,
+    pub is_function: bool,
+}
+
+impl Candidate {
+    fn bare(name: String, kind: Kind) -> Self {
+        Self {
+            is_function: kind == Kind::Function,
+            name,
+            kind,
+            signature: String::new(),
+            help: String::new(),
+            declared: false,
+        }
+    }
+}
+
+/// The list's state while it is shown. The token it was computed for is
+/// kept so typing the same word again does not reset the selection.
+pub(super) struct Popup {
+    pub start: usize,
+    pub before: String,
+    pub items: Vec<Candidate>,
+    pub selected: usize,
+}
+
+impl Popup {
+    /// Move the selection, wrapping at both ends.
+    pub(super) fn move_by(&mut self, down: bool) {
+        if self.items.is_empty() {
+            return;
+        }
+        let len = self.items.len();
+        self.selected = if down {
+            (self.selected + 1) % len
+        } else {
+            (self.selected + len - 1) % len
+        };
+    }
+
+    pub(super) fn current(&self) -> Option<&Candidate> {
+        self.items.get(self.selected)
+    }
+}
+
+fn is_name_char(c: char, lua: bool) -> bool {
+    c.is_alphanumeric() || c == '_' || (lua && c == '.')
+}
+
+/// The name being typed at `caret` (char index): its start, the letters
+/// before the caret, the whole word's range. None when fewer than two
+/// characters precede the caret, the name starts with a digit, or the
+/// caret is in a comment, a string or a directive.
+pub(super) fn typed_word(source: &str, caret: usize, lua: bool) -> Option<(usize, String, Range<usize>)> {
+    use egui::TextBuffer as _;
+    let byte = source.byte_index_from_char_index(egui::text::CharIndex(caret)).0;
+    let before: String = source[..byte]
+        .chars()
+        .rev()
+        .take_while(|c| is_name_char(*c, lua))
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    if before.chars().count() < 2 {
+        return None;
+    }
+    let start = caret - before.chars().count();
+    let whole_start_byte = source.byte_index_from_char_index(egui::text::CharIndex(start)).0;
+    let first = source[whole_start_byte..].chars().next()?;
+    if first.is_ascii_digit() {
+        return None;
+    }
+    let end = caret + source[byte..].chars().take_while(|c| is_name_char(*c, lua)).count();
+    for (range, kind, _) in editing::lex_chars(source, lua) {
+        if range.start < caret && caret <= range.end {
+            match kind {
+                Lex::Comment | Lex::Directive => return None,
+                Lex::Atom => return None,
+                _ => {}
+            }
+            break;
+        }
+    }
+    Some((start, before, start..end))
+}
+
+struct Tok {
+    chars: Range<usize>,
+    bytes: Range<usize>,
+    kind: Lex,
+}
+
+impl Tok {
+    fn text<'a>(&self, source: &'a str) -> &'a str {
+        &source[self.bytes.clone()]
+    }
+
+    fn word<'a>(source: &'a str, tok: &Tok) -> &'a str {
+        tok.text(source)
+    }
+}
+
+fn code_tokens(source: &str, lua: bool) -> Vec<Tok> {
+    editing::lex_chars(source, lua)
+        .into_iter()
+        .filter(|(_, kind, _)| !matches!(kind, Lex::Space | Lex::Comment | Lex::Directive))
+        .map(|(chars, kind, bytes)| Tok { chars, bytes, kind })
+        .collect()
+}
+
+fn prefix_ci(name: &str, before: &str) -> bool {
+    name.to_lowercase().starts_with(&before.to_lowercase())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BlockKind {
+    Root,
+    State,
+    Body,
+}
+
+struct Block {
+    open: usize,
+    close: usize,
+    parent: Option<usize>,
+    kind: BlockKind,
+    params: Vec<Decl>,
+}
+
+#[derive(Clone)]
+struct Decl {
+    name: String,
+    kind: Kind,
+    detail: String,
+    is_function: bool,
+    global: bool,
+    /// Char index just past the declared name.
+    at: usize,
+    block: usize,
+}
+
+impl Decl {
+    fn holds(&self, caret: usize, caret_block: usize, blocks: &[Block]) -> bool {
+        if self.global {
+            return true;
+        }
+        if self.at > caret {
+            return false;
+        }
+        let mut block = Some(caret_block);
+        while let Some(id) = block {
+            if id == self.block {
+                return true;
+            }
+            block = blocks.get(id).and_then(|b| b.parent);
+        }
+        false
+    }
+}
+
+/// The innermost block whose char span holds `caret`.
+fn caret_block(blocks: &[Block], code: &[Tok], caret: usize) -> usize {
+    let mut best = 0;
+    let mut best_span = usize::MAX;
+    for (id, block) in blocks.iter().enumerate() {
+        let open = if block.open == usize::MAX {
+            0
+        } else {
+            code.get(block.open).map_or(0, |tok| tok.chars.start)
+        };
+        let close = if block.close == usize::MAX {
+            usize::MAX
+        } else {
+            code.get(block.close).map_or(usize::MAX, |tok| tok.chars.end)
+        };
+        if open < caret && caret <= close {
+            let span = close.saturating_sub(open);
+            if span < best_span {
+                best_span = span;
+                best = id;
+            }
+        }
+    }
+    best
+}
+
+/// The parcel of a header's parameters: type-led segments for LSL when
+/// `typed`, plain names for SLua.
+fn parse_params(source: &str, code: &[Tok], from: usize, to: usize, typed: bool) -> Vec<Decl> {
+    let mut out = Vec::new();
+    let mut segment: Vec<&Tok> = Vec::new();
+    let mut depth = 0i32;
+    let finish = |seg: &[&Tok], out: &mut Vec<Decl>| {
+        let words: Vec<&&Tok> = seg.iter().filter(|t| t.kind == Lex::Word).collect();
+        if typed {
+            if words.len() >= 2 && Tok::word(source, words[0]) != "void" {
+                let ty = Tok::word(source, words[0]);
+                let name = Tok::word(source, words[1]);
+                out.push(Decl {
+                    name: name.to_owned(),
+                    kind: Kind::Variable,
+                    detail: format!("{ty} {name}"),
+                    is_function: false,
+                    global: false,
+                    at: words[1].chars.end,
+                    block: usize::MAX,
+                });
+            }
+        } else if let Some(first) = words.first() {
+            out.push(Decl {
+                name: Tok::word(source, first).to_owned(),
+                kind: Kind::Variable,
+                detail: String::new(),
+                is_function: false,
+                global: false,
+                at: first.chars.end,
+                block: usize::MAX,
+            });
+        }
+    };
+    for tok in code.iter().skip(from).take(to.saturating_sub(from)) {
+        match tok.text(source) {
+            "(" | "[" | "{" => depth += 1,
+            ")" | "]" | "}" => depth -= 1,
+            "," if depth == 0 => {
+                finish(&segment, &mut out);
+                segment.clear();
+                continue;
+            }
+            _ => {}
+        }
+        segment.push(tok);
+    }
+    finish(&segment, &mut out);
+    out
+}
+
+const BASIC_TYPES: &[&str] = &[
+    "integer",
+    "float",
+    "string",
+    "vector",
+    "rotation",
+    "quaternion",
+    "key",
+    "list",
+    "void",
+];
+
+fn type_words(entries: &[Entry]) -> HashSet<String> {
+    let mut types: HashSet<String> = BASIC_TYPES.iter().map(|s| s.to_string()).collect();
+    for entry in entries {
+        if entry.group == "types" {
+            types.insert(entry.name.clone());
+        }
+    }
+    types
+}
+
+/// LSL declarations and brace blocks. Returns (blocks, declarations).
+fn scan_lsl(source: &str, code: &[Tok], entries: &[Entry]) -> (Vec<Block>, Vec<Decl>) {
+    let types = type_words(entries);
+    let mut blocks: Vec<Block> = vec![Block {
+        open: usize::MAX,
+        close: usize::MAX,
+        parent: None,
+        kind: BlockKind::Root,
+        params: Vec::new(),
+    }];
+    let mut decls: Vec<Decl> = Vec::new();
+    let mut stack: Vec<usize> = vec![0];
+    for i in 0..code.len() {
+        let tok = &code[i];
+        match tok.text(source) {
+            "{" => {
+                let parent = *stack.last().expect("root block");
+                let mut kind = BlockKind::Body;
+                let mut params: Vec<Decl> = Vec::new();
+                if i > 0 && code[i - 1].text(source) == ")" {
+                    // the matching '(' and the word before it
+                    let mut depth = 0i32;
+                    let mut open = None;
+                    for j in (0..i).rev() {
+                        match code[j].text(source) {
+                            ")" => depth += 1,
+                            "(" => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    open = Some(j);
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    if let Some(open_at) = open.filter(|o| *o > 0) {
+                        let before = &code[open_at - 1];
+                        let head = Tok::word(source, before);
+                        if matches!(head, "if" | "for" | "while" | "switch" | "else" | "do" | "state") {
+                            // a condition header declares no parameters
+                        } else if parent == 0 {
+                            let type_before = open_at >= 2 && {
+                                let t = Tok::word(source, &code[open_at - 2]);
+                                types.contains(t)
+                            };
+                            if type_before && before.kind == Lex::Word {
+                                decls.push(Decl {
+                                    name: head.to_owned(),
+                                    kind: Kind::Function,
+                                    detail: String::new(),
+                                    is_function: true,
+                                    global: true,
+                                    at: before.chars.end,
+                                    block: 0,
+                                });
+                                params = parse_params(source, code, open_at + 1, i - 1, true);
+                            }
+                        } else if blocks[parent].kind == BlockKind::State && before.kind == Lex::Word {
+                            // an event header inside a state: its name is
+                            // not a declared name, its parameters are
+                            params = parse_params(source, code, open_at + 1, i - 1, true);
+                        }
+                    }
+                } else if i > 0 && code[i - 1].kind == Lex::Word && parent == 0 {
+                    let two_back = i >= 2 && Tok::word(source, &code[i - 2]) == "state";
+                    if Tok::word(source, &code[i - 1]) == "default" || two_back {
+                        kind = BlockKind::State;
+                    }
+                }
+                let id = blocks.len();
+                for param in &mut params {
+                    param.block = id;
+                }
+                blocks.push(Block {
+                    open: i,
+                    close: usize::MAX,
+                    parent: Some(parent),
+                    kind,
+                    params,
+                });
+                stack.push(id);
+            }
+            "}" if stack.len() > 1 => {
+                let id = stack.pop().expect("stack checked");
+                blocks[id].close = i;
+            }
+            _ => {}
+        }
+    }
+    for block in &blocks {
+        decls.extend(block.params.iter().cloned());
+    }
+    // locals and globals: type-led words at a statement start
+    let open_block: std::collections::HashMap<usize, usize> = blocks
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| b.open != usize::MAX)
+        .map(|(id, b)| (b.open, id))
+        .collect();
+    let mut scope: Vec<usize> = vec![0];
+    let mut parens: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < code.len() {
+        let tok = &code[i];
+        match tok.text(source) {
+            "{" => {
+                if let Some(id) = open_block.get(&i) {
+                    scope.push(*id);
+                }
+            }
+            "}" => {
+                if scope.len() > 1 {
+                    scope.pop();
+                }
+            }
+            "(" => parens.push(if i > 0 && code[i - 1].kind == Lex::Word {
+                Tok::word(source, &code[i - 1]).to_owned()
+            } else {
+                String::new()
+            }),
+            ")" => {
+                parens.pop();
+            }
+            _ => {}
+        }
+        if tok.kind == Lex::Word {
+            let ty = Tok::word(source, tok);
+            // a statement start, or the initialiser of a for header; the
+            // parameters of a declaration header are not locals
+            let statement_start = i == 0
+                || match code[i - 1].text(source) {
+                    ";" | "{" | "}" => parens.is_empty(),
+                    "(" => parens.last().is_some_and(|head| head == "for"),
+                    _ => false,
+                };
+            if statement_start
+                && ty != "void"
+                && types.contains(ty)
+                && code.get(i + 1).is_some_and(|t| t.kind == Lex::Word)
+                && code.get(i + 2).is_none_or(|t| t.text(source) != "(")
+            {
+                let ty = ty.to_owned();
+                let mut at = i + 1;
+                loop {
+                    let name_tok = &code[at];
+                    let name = Tok::word(source, name_tok);
+                    decls.push(Decl {
+                        name: name.to_owned(),
+                        kind: Kind::Variable,
+                        detail: format!("{ty} {name}"),
+                        is_function: false,
+                        global: *scope.last().unwrap_or(&0) == 0,
+                        at: name_tok.chars.end,
+                        block: *scope.last().unwrap_or(&0),
+                    });
+                    // further declarators of the same statement
+                    let mut depth = 0i32;
+                    let mut j = at + 1;
+                    let mut more = None;
+                    while j < code.len() {
+                        match code[j].text(source) {
+                            "(" | "[" | "{" => depth += 1,
+                            ")" | "]" | "}" => {
+                                if depth == 0 {
+                                    break;
+                                }
+                                depth -= 1;
+                            }
+                            "," if depth == 0 => {
+                                more = code.get(j + 1).filter(|t| t.kind == Lex::Word).map(|_| j + 1);
+                                break;
+                            }
+                            ";" if depth == 0 => break,
+                            _ => {}
+                        }
+                        j += 1;
+                    }
+                    match more {
+                        Some(next) => at = next,
+                        None => break,
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    (blocks, decls)
+}
+
+/// SLua declarations and keyword blocks. Returns (blocks, declarations);
+/// block spans are token indexes, `open` is the keyword's token.
+fn scan_slua(source: &str, code: &[Tok]) -> (Vec<Block>, Vec<Decl>) {
+    let mut blocks: Vec<Block> = vec![Block {
+        open: usize::MAX,
+        close: usize::MAX,
+        parent: None,
+        kind: BlockKind::Root,
+        params: Vec::new(),
+    }];
+    let mut decls: Vec<Decl> = Vec::new();
+    let mut stack: Vec<usize> = vec![0];
+    let mut i = 0;
+    while i < code.len() {
+        let tok = &code[i];
+        if tok.kind != Lex::Word {
+            i += 1;
+            continue;
+        }
+        let word = Tok::word(source, tok);
+        let current = *stack.last().unwrap_or(&0);
+        match word {
+            "function" => {
+                let local_kw = i > 0 && Tok::word(source, &code[i - 1]) == "local";
+                // optional dotted name, then the parameter list
+                let mut j = i + 1;
+                let mut name: Option<(String, usize)> = None;
+                if code.get(j).is_some_and(|t| t.kind == Lex::Word) {
+                    let mut text = Tok::word(source, &code[j]).to_owned();
+                    let mut end = code[j].chars.end;
+                    while code.get(j + 1).is_some_and(|t| t.text(source) == ".") && code.get(j + 2).is_some_and(|t| t.kind == Lex::Word) {
+                        text.push('.');
+                        text.push_str(Tok::word(source, &code[j + 2]));
+                        end = code[j + 2].chars.end;
+                        j += 2;
+                    }
+                    if code.get(j + 1).is_some_and(|t| t.text(source) == "(") {
+                        name = Some((text, end));
+                        j += 1;
+                    }
+                }
+                let mut params: Vec<Decl> = Vec::new();
+                if code.get(j).is_some_and(|t| t.text(source) == "(") {
+                    let mut depth = 0i32;
+                    let mut close = j;
+                    for (off, tok) in code.iter().skip(j).enumerate() {
+                        match tok.text(source) {
+                            "(" => depth += 1,
+                            ")" => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    close = j + off;
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    params = parse_params(source, code, j + 1, close, false);
+                    j = close;
+                }
+                if let Some((name, at)) = name {
+                    let (block, global, detail) = if local_kw {
+                        (
+                            current,
+                            false,
+                            if current == 0 {
+                                String::new()
+                            } else {
+                                format!("local function {name}")
+                            },
+                        )
+                    } else if current == 0 {
+                        (0, true, String::new())
+                    } else {
+                        (current, false, String::new())
+                    };
+                    decls.push(Decl {
+                        name,
+                        kind: Kind::Function,
+                        detail,
+                        is_function: true,
+                        global,
+                        at,
+                        block,
+                    });
+                }
+                let id = blocks.len();
+                for param in &mut params {
+                    param.block = id;
+                }
+                blocks.push(Block {
+                    open: i,
+                    close: usize::MAX,
+                    parent: Some(current),
+                    kind: BlockKind::Body,
+                    params,
+                });
+                stack.push(id);
+                i = j + 1;
+                continue;
+            }
+            "if" | "do" | "while" | "for" | "repeat" => {
+                let id = blocks.len();
+                blocks.push(Block {
+                    open: i,
+                    close: usize::MAX,
+                    parent: Some(current),
+                    kind: BlockKind::Body,
+                    params: Vec::new(),
+                });
+                stack.push(id);
+            }
+            "end" if stack.len() > 1 => {
+                let id = stack.pop().expect("stack checked");
+                blocks[id].close = i;
+            }
+            "until" => {
+                if stack.len() > 1 {
+                    let top = *stack.last().expect("stack checked");
+                    if Tok::word(source, &code[blocks[top].open]) == "repeat" {
+                        stack.pop();
+                        blocks[top].close = i;
+                    }
+                }
+            }
+            "local"
+                if code
+                    .get(i + 1)
+                    .is_some_and(|t| t.kind == Lex::Word && Tok::word(source, t) != "function") =>
+            {
+                let mut j = i + 1;
+                loop {
+                    let name_tok = &code[j];
+                    let name = Tok::word(source, name_tok);
+                    decls.push(Decl {
+                        name: name.to_owned(),
+                        kind: Kind::Variable,
+                        detail: if current == 0 { String::new() } else { format!("local {name}") },
+                        is_function: false,
+                        global: false,
+                        at: name_tok.chars.end,
+                        block: current,
+                    });
+                    if code.get(j + 1).is_some_and(|t| t.text(source) == ",") && code.get(j + 2).is_some_and(|t| t.kind == Lex::Word) {
+                        j += 2;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    for block in &blocks {
+        decls.extend(block.params.iter().cloned());
+    }
+    (blocks, decls)
+}
+
+fn kind_of(entry: &Entry) -> Kind {
+    match entry.group.as_str() {
+        "functions" => Kind::Function,
+        "events" => Kind::Event,
+        "types" => Kind::Type,
+        "constants" => Kind::Constant,
+        _ => Kind::Control,
+    }
+}
+
+/// Candidates for the word being typed at `caret`, strongest first.
+pub(super) fn candidates(source: &str, caret: usize, lua: bool, entries: &[Entry]) -> Vec<Candidate> {
+    let Some((start, before, whole)) = typed_word(source, caret, lua) else {
+        return Vec::new();
+    };
+    let code = code_tokens(source, lua);
+    let (blocks, decls) = if lua {
+        scan_slua(source, &code)
+    } else {
+        scan_lsl(source, &code, entries)
+    };
+    let here = caret_block(&blocks, &code, caret);
+    let mut catalogue: HashSet<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+    if !lua {
+        catalogue.extend(["default", "switch", "case", "break"]);
+    }
+    let declared_anywhere: HashSet<&str> = decls.iter().map(|d| d.name.as_str()).collect();
+    let typed_whole = &source[source.char_indices().nth(whole.start).map_or(0, |(b, _)| b)
+        ..source.char_indices().nth(whole.end).map_or(source.len(), |(b, _)| b)];
+
+    let mut out: Vec<Candidate> = Vec::new();
+    for decl in &decls {
+        if decl.holds(caret, here, &blocks) && prefix_ci(&decl.name, &before) {
+            out.push(Candidate {
+                name: decl.name.clone(),
+                kind: decl.kind,
+                signature: decl.detail.clone(),
+                help: String::new(),
+                declared: true,
+                is_function: decl.is_function,
+            });
+        }
+    }
+    for entry in entries {
+        if prefix_ci(&entry.name, &before) {
+            let kind = kind_of(entry);
+            out.push(Candidate {
+                name: entry.name.clone(),
+                kind,
+                signature: entry.signature.clone(),
+                help: entry.tooltip.clone(),
+                declared: false,
+                is_function: kind == Kind::Function,
+            });
+        }
+    }
+    for name in snippet_names(lua) {
+        if prefix_ci(name, &before) {
+            out.push(Candidate::bare(name.to_string(), Kind::Snippet));
+        }
+    }
+    let mut seen_words: HashSet<&str> = HashSet::new();
+    for tok in &code {
+        if tok.kind != Lex::Word {
+            continue;
+        }
+        let text = Tok::word(source, tok);
+        if text.chars().count() < 2
+            || text == typed_whole
+            || catalogue.contains(text)
+            || declared_anywhere.contains(text)
+            || !prefix_ci(text, &before)
+            || !seen_words.insert(text)
+        {
+            continue;
+        }
+        out.push(Candidate::bare(text.to_owned(), Kind::Word));
+    }
+
+    out.sort_by(|a, b| {
+        let tier = |c: &Candidate| {
+            if c.name == before {
+                0
+            } else if c.name.starts_with(&before) {
+                1
+            } else {
+                2
+            }
+        };
+        tier(a)
+            .cmp(&tier(b))
+            .then_with(|| b.declared.cmp(&a.declared))
+            .then_with(|| a.kind.rank().cmp(&b.kind.rank()))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    let mut seen: HashSet<String> = HashSet::new();
+    out.retain(|c| seen.insert(c.name.clone()));
+    out.truncate(64);
+    let _ = start;
+    out
+}
+
+/// The text inserted for a chosen candidate that is no snippet: its name,
+/// plus a call opener for a function whose next character is not one.
+pub(super) fn accepted_text(candidate: &Candidate, next: Option<char>) -> String {
+    let mut text = candidate.name.clone();
+    if candidate.is_function && next != Some('(') {
+        text.push('(');
+    }
+    text
+}
+
+/// The help shown under a candidate: its first two non-empty lines joined
+/// into one paragraph, with an ellipsis when more was cut.
+pub(super) fn help_preview(help: &str) -> String {
+    let lines: Vec<&str> = help.lines().filter(|line| !line.trim().is_empty()).collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    let mut out = lines[..lines.len().min(2)].join(" ");
+    if lines.len() > 2 {
+        out.push('…');
+    }
+    out
+}
+
+// --- snippets ---
+
+/// A snippet body with its placeholders as char ranges in the body.
+pub(super) struct SnippetText {
+    pub body: String,
+    /// (placeholder number, char range) in appearance order.
+    pub stops: Vec<(usize, Range<usize>)>,
+}
+
+fn snippet_template(name: &str, lua: bool) -> Option<&'static str> {
+    // ⟨n⟩ and ⟨n:default⟩ mark the numbered placeholders
+    Some(match (name, lua) {
+        ("if", false) => "if (⟨1:condition⟩)\n{\n⟨2⟩\n}",
+        ("for", false) => "for (integer ⟨1:i⟩ = 0; i < ⟨2:count⟩; ++i)\n{\n⟨3⟩\n}",
+        ("while", false) => "while (⟨1:condition⟩)\n{\n⟨2⟩\n}",
+        ("do", false) => "do\n{\n⟨1⟩\n} while (⟨2:condition⟩);",
+        ("state", false) => "state ⟨1:name⟩\n{\n⟨2⟩\n}",
+        ("if", true) => "if ⟨1:condition⟩ then\n⟨2⟩\nend",
+        ("for", true) => "for ⟨1:i⟩ = 1, ⟨2:count⟩ do\n⟨3⟩\nend",
+        ("pairs", true) => "for ⟨1:key⟩, ⟨2:value⟩ in pairs(⟨3:table⟩) do\n⟨4⟩\nend",
+        ("while", true) => "while ⟨1:condition⟩ do\n⟨2⟩\nend",
+        ("repeat", true) => "repeat\n⟨1⟩\nuntil ⟨2:condition⟩",
+        ("do", true) => "do\n⟨1⟩\nend",
+        ("function", true) => "function ⟨1:name⟩(⟨2:params⟩)\n⟨3⟩\nend",
+        ("local", true) => "local ⟨1:name⟩ = ⟨2:value⟩",
+        ("localfunction", true) => "local function ⟨1:name⟩(⟨2:params⟩)\n⟨3⟩\nend",
+        _ => return None,
+    })
+}
+
+pub(super) fn snippet_names(lua: bool) -> &'static [&'static str] {
+    if lua {
+        &["if", "for", "pairs", "while", "repeat", "do", "function", "local", "localfunction"]
+    } else {
+        &["if", "for", "while", "do", "state"]
+    }
+}
+
+/// A snippet's body for `name`: lines after the first take `indent`.
+pub(super) fn expand(name: &str, lua: bool, indent: &str) -> Option<SnippetText> {
+    let template = snippet_template(name, lua)?;
+    let mut body = String::new();
+    let mut stops = Vec::new();
+    let mut chars = 0usize;
+    for (line_no, line) in template.split('\n').enumerate() {
+        if line_no > 0 {
+            body.push('\n');
+            body.push_str(indent);
+            chars += 1 + indent.chars().count();
+        }
+        let mut rest = line;
+        while let Some(open) = rest.find('⟨') {
+            let head = &rest[..open];
+            body.push_str(head);
+            chars += head.chars().count();
+            let Some(close) = rest[open..].find('⟩') else { break };
+            let inside = &rest[open + '⟨'.len_utf8()..open + close];
+            let (number, default) = match inside.split_once(':') {
+                Some((n, d)) => (n.parse::<usize>().unwrap_or(0), d),
+                None => (inside.parse::<usize>().unwrap_or(0), ""),
+            };
+            body.push_str(default);
+            stops.push((number, chars..chars + default.chars().count()));
+            chars += default.chars().count();
+            rest = &rest[open + close + '⟩'.len_utf8()..];
+        }
+        body.push_str(rest);
+        chars += rest.chars().count();
+    }
+    Some(SnippetText { body, stops })
+}
+
+/// One document's active snippet fill: placeholder ranges in char indexes
+/// of the source, walked in number order.
+pub(super) struct SnippetSession {
+    stops: Vec<Range<usize>>,
+    order: Vec<usize>,
+    step: usize,
+    end: usize,
+}
+
+impl SnippetSession {
+    /// Start a fill for a body inserted at `base`; the first placeholder
+    /// (by number) is the range to select.
+    pub(super) fn begin(text: &SnippetText, base: usize) -> (Self, Range<usize>) {
+        let stops: Vec<Range<usize>> = text.stops.iter().map(|(_, range)| base + range.start..base + range.end).collect();
+        let mut order: Vec<usize> = (0..stops.len()).collect();
+        order.sort_by_key(|&i| text.stops[i].0);
+        let first = stops.first().map_or(base..base, |s| s.clone());
+        let _ = first.clone();
+        let selected = order.first().map_or(base..base, |&i| stops[i].clone());
+        (
+            Self {
+                end: base + text.body.chars().count(),
+                stops,
+                order,
+                step: 0,
+            },
+            selected,
+        )
+    }
+
+    fn current(&self) -> Range<usize> {
+        self.order.get(self.step).map_or(self.end..self.end, |&i| self.stops[i].clone())
+    }
+
+    /// Tab: the next placeholder, or None when the fill ends here.
+    pub(super) fn next(&mut self) -> Option<Range<usize>> {
+        if self.step + 1 < self.order.len() {
+            self.step += 1;
+            Some(self.current())
+        } else {
+            None
+        }
+    }
+
+    /// Shift+Tab: the previous placeholder, clamped at the first.
+    pub(super) fn prev(&mut self) -> Range<usize> {
+        self.step = self.step.saturating_sub(1);
+        self.current()
+    }
+
+    pub(super) fn finish_at(&self) -> usize {
+        self.end
+    }
+
+    /// One edit replaced `edit` with `added` characters: shift every
+    /// range so typing inside a placeholder stretches it and edits
+    /// before it move it.
+    pub(super) fn adjust(&mut self, edit: Range<usize>, added: usize) {
+        let delta = added as isize - (edit.end - edit.start) as isize;
+        let shift = |pos: usize, is_end: bool| -> usize {
+            if is_end {
+                if pos < edit.start || (pos == edit.start && edit.start < edit.end) {
+                    pos
+                } else if pos >= edit.end {
+                    pos.saturating_add_signed(delta)
+                } else {
+                    edit.start + added
+                }
+            } else if pos <= edit.start {
+                pos
+            } else if pos >= edit.end {
+                pos.saturating_add_signed(delta)
+            } else {
+                edit.start
+            }
+        };
+        for stop in &mut self.stops {
+            let start = shift(stop.start, false);
+            let end = shift(stop.end, true).max(start);
+            *stop = start..end;
+        }
+        self.end = shift(self.end, true);
+    }
+}
+
+// --- reading-aid helpers ---
+
+/// Whole tab levels in a line's leading indent: spaces count one column,
+/// a tab advances to the next stop of `tab`.
+pub(super) fn indent_levels(line: &str, tab: usize) -> usize {
+    let tab = tab.max(1);
+    let mut column = 0usize;
+    for c in line.chars() {
+        match c {
+            ' ' => column += 1,
+            '\t' => column += tab - column % tab,
+            _ => break,
+        }
+    }
+    column / tab
+}
+
+/// The changed lines between `baseline` and `shown`, as a line range in
+/// `shown` after trimming the common head and tail.
+pub(super) fn changed_region(baseline: &str, shown: &str) -> Option<Range<usize>> {
+    if baseline == shown {
+        return None;
+    }
+    let base: Vec<&str> = baseline.split('\n').collect();
+    let shown_lines: Vec<&str> = shown.split('\n').collect();
+    let mut head = 0;
+    while head < base.len() && head < shown_lines.len() && base[head] == shown_lines[head] {
+        head += 1;
+    }
+    let mut tail = 0;
+    while tail < base.len() - head
+        && tail < shown_lines.len() - head
+        && base[base.len() - 1 - tail] == shown_lines[shown_lines.len() - 1 - tail]
+    {
+        tail += 1;
+    }
+    let end = shown_lines.len() - tail;
+    (head < end).then_some(head..end)
+}
+
+/// Zoom arithmetic for the status bar, clamped to the editor's range.
+pub(super) fn zoomed(size: f32, delta: i32) -> f32 {
+    (size.round() as i32 + delta).clamp(8, 32) as f32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(name: &str, group: &str) -> Entry {
+        Entry {
+            name: name.into(),
+            group: group.into(),
+            data_type: String::new(),
+            signature: format!("sig {name}"),
+            tooltip: format!("help {name}\nsecond line\nthird line"),
+        }
+    }
+
+    fn catalogue() -> Vec<Entry> {
+        vec![
+            entry("integer", "types"),
+            entry("string", "types"),
+            entry("void", "types"),
+            entry("llSay", "functions"),
+            entry("llSetTimerEvent", "functions"),
+            entry("touch_start", "events"),
+            entry("PUBLIC_CHANNEL", "constants"),
+            entry("if", "controls"),
+            entry("for", "controls"),
+            entry("while", "controls"),
+            entry("default", "controls"),
+        ]
+    }
+
+    #[test]
+    fn typed_word_needs_two_letters_code_and_no_leading_digit() {
+        assert!(typed_word("ll", 1, false).is_none(), "one letter before the caret");
+        assert!(typed_word("llS", 3, false).is_some());
+        assert!(typed_word("x = 1abc", 8, false).is_none(), "digit-leading");
+        assert!(typed_word("// llSa", 7, false).is_none(), "in a comment");
+        assert!(typed_word("\"llSa\"", 5, false).is_none(), "in a string");
+        assert_eq!(typed_word("ll.Sa", 5, true).map(|t| t.1), Some("ll.Sa".into()));
+        assert_eq!(typed_word("llSa", 2, false).map(|t| t.0), Some(0), "mid-word caret");
+    }
+
+    #[test]
+    fn candidates_order_exact_then_case_then_declared_then_kind() {
+        let source = "integer total;\ndefault { state_entry() { integer total_count = 0; tot";
+        let found = candidates(source, source.chars().count(), false, &catalogue());
+        let names: Vec<&str> = found.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names.first(), Some(&"total"), "the global comes first");
+        assert!(found.iter().find(|c| c.name == "total").unwrap().declared);
+        assert_eq!(found.iter().find(|c| c.name == "total").unwrap().signature, "integer total");
+        assert!(names.contains(&"total_count"), "the local holds in its block");
+        // case-insensitive matches trail the same-case ones
+        let source = "LLsa";
+        let found = candidates(source, 4, false, &catalogue());
+        assert_eq!(found.last().map(|c| c.name.as_str()), Some("llSay"));
+    }
+
+    #[test]
+    fn candidates_respect_lsl_scope_and_hide_state_and_event_names() {
+        let source = "\
+integer total;
+string greet(key resident) { return \"\"; }
+default {
+    state running {
+        touch_start(integer amount) {
+            integer local_count = 0;
+            if (TRUE) {
+                integer inner = 0;
+        loc
+        tot
+            }
+        }
+    }
+}
+";
+        let found = candidates(source, source.find("tot\n").unwrap() + 3, false, &catalogue());
+        let names: Vec<&str> = found.iter().map(|c| c.name.as_str()).collect();
+        assert!(names.contains(&"total"), "global");
+        let greet = candidates(source, source.find("greet(").unwrap() + 4, false, &catalogue());
+        assert!(greet.iter().any(|c| c.name == "greet"), "user function");
+        let locals = candidates(source, source.find("loc\n").unwrap() + 3, false, &catalogue());
+        assert!(
+            locals.iter().any(|c| c.name == "local_count"),
+            "outer local in a nested block: {:?}",
+            locals.iter().map(|c| c.name.as_str()).collect::<Vec<_>>()
+        );
+        assert!(!names.contains(&"running"), "state names are not offered");
+        assert!(!names.contains(&"touch_start"), "event names are not declared names");
+        // a sibling block's local does not hold
+        let sibling = "default { state_entry() { integer mine = 0; } timer() { min } }";
+        let found = candidates(sibling, sibling.find("min }").unwrap() + 3, false, &catalogue());
+        assert!(
+            !found.iter().any(|c| c.name == "mine"),
+            "sibling local must not leak: {:?}",
+            found.iter().map(|c| c.name.as_str()).collect::<Vec<_>>()
+        );
+        // a local does not hold before its declaration
+        let before = "default { state_entry() { loc; integer local_count = 0; } }";
+        let found = candidates(before, before.find("loc;").unwrap() + 3, false, &catalogue());
+        assert!(!found.iter().any(|c| c.name == "local_count"));
+        // parameters hold inside their block, a void parameter does not exist
+        let params = "string greet(key resident, void) { res";
+        let found = candidates(params, params.len(), false, &catalogue());
+        assert!(found.iter().any(|c| c.name == "resident"));
+        assert_eq!(found.iter().find(|c| c.name == "resident").unwrap().signature, "key resident");
+        // a condition header gives its block no parameters
+        let cond = "default { state_entry() { if (TRUE) { tot } } }";
+        let found = candidates(cond, cond.find("tot").unwrap() + 3, false, &catalogue());
+        assert!(!found.iter().any(|c| c.name == "total"), "no global declared here");
+    }
+
+    #[test]
+    fn candidates_include_for_initialisers_and_script_words() {
+        let source = "default { state_entry() { for (integer i = 0; i < 3; ++i) { llSa } } }";
+        let found = candidates(source, source.find("llSa").unwrap() + 4, false, &catalogue());
+        assert!(found.iter().any(|c| c.name == "llSay"));
+        // the loop variable holds in the body (typed first letters "i" need
+        // two letters, so check with a longer prefix instead)
+        let source = "default { state_entry() { for (integer idx = 0; idx < 3; ++idx) { id } } }";
+        let found = candidates(source, source.find("id }").unwrap() + 2, false, &catalogue());
+        assert!(found.iter().any(|c| c.name == "idx"), "for-initialiser local");
+        // script words: code only, once, never catalogue or declared names
+        let source = "integer total;\ndefault { state_entry() { total = total_value; tot";
+        let found = candidates(source, source.chars().count(), false, &catalogue());
+        let words: Vec<&str> = found.iter().filter(|c| c.kind == Kind::Word).map(|c| c.name.as_str()).collect();
+        assert_eq!(words, ["total_value"]);
+        // a word in a comment is no candidate
+        let source = "// total_value\ndefault { state_entry() { tot";
+        let found = candidates(source, source.chars().count(), false, &catalogue());
+        assert!(!found.iter().any(|c| c.name == "total_value"));
+    }
+
+    #[test]
+    fn candidates_deduplicate_and_cap_at_64() {
+        let mut entries = catalogue();
+        for n in 0..80 {
+            entries.push(entry(&format!("llWord{n:02}"), "functions"));
+        }
+        let found = candidates("llWord", 6, false, &entries);
+        assert_eq!(found.len(), 64);
+        let mut names: Vec<&str> = found.iter().map(|c| c.name.as_str()).collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), 64, "no duplicates");
+    }
+
+    #[test]
+    fn slua_candidates_use_locals_and_function_scopes() {
+        let source = "\
+local count = 0
+local function greet(resident)
+    local inner = 1
+    cou
+end
+function top_level()
+    inn
+end
+";
+        let found = candidates(source, source.find("cou\n").unwrap() + 3, true, &catalogue());
+        let names: Vec<&str> = found.iter().map(|c| c.name.as_str()).collect();
+        assert!(names.contains(&"count"), "file local before the caret");
+        let after = format!("{source}gree");
+        let greet = candidates(&after, after.chars().count(), true, &catalogue());
+        assert!(greet.iter().any(|c| c.name == "greet"), "local function");
+        assert!(!names.contains(&"inner"), "a different local does not match the prefix");
+        assert!(
+            !names.contains(&"top_level"),
+            "file function declares under its own name prefix only"
+        );
+        let inner = candidates(source, source.find("inn\n").unwrap() + 3, true, &catalogue());
+        assert!(
+            !inner.iter().any(|c| c.name == "inner"),
+            "the first function's local must not hold in the second: {:?}",
+            inner.iter().map(|c| c.name.as_str()).collect::<Vec<_>>()
+        );
+        let params = "local function greet(resident)\n    res\nend\n";
+        let found = candidates(params, params.find("res\n").unwrap() + 3, true, &catalogue());
+        assert!(found.iter().any(|c| c.name == "resident"), "parameter holds inside");
+        assert!(
+            found.iter().find(|c| c.name == "resident").unwrap().signature.is_empty(),
+            "SLua parameters show no detail"
+        );
+    }
+
+    #[test]
+    fn snippets_expand_with_indent_and_numbered_defaults() {
+        let text = expand("if", false, "    ").unwrap();
+        assert_eq!(text.body, "if (condition)\n    {\n    \n    }");
+        assert_eq!(text.stops, vec![(1, 4..13), (2, 25..25)]);
+        let text = expand("for", true, "\t").unwrap();
+        assert_eq!(text.body, "for i = 1, count do\n\t\n\tend");
+        let text = expand("localfunction", true, "").unwrap();
+        assert_eq!(text.body, "local function name(params)\n\nend");
+        assert!(expand("nope", false, "").is_none());
+        let text = expand("do", false, "  ").unwrap();
+        assert_eq!(text.body, "do\n  {\n  \n  } while (condition);");
+    }
+
+    #[test]
+    fn snippet_fill_walks_placeholders_and_tracks_edits() {
+        let text = expand("for", false, "    ").unwrap();
+        let (mut session, first) = SnippetSession::begin(&text, 10);
+        assert_eq!(first, 10 + text.stops[0].1.start..10 + text.stops[0].1.end);
+        // typing inside the selected placeholder stretches it
+        session.adjust(first.start + 1..first.start + 1, 3);
+        assert_eq!(session.next(), Some(session.stops[session.order[1]].clone()));
+        // an edit before the stops shifts them
+        let before = session.current();
+        session.adjust(0..0, 5);
+        assert_eq!(session.current(), before.start + 5..before.end + 5);
+        // Shift+Tab clamps at the first placeholder
+        session.prev();
+        session.prev();
+        assert_eq!(session.step, 0);
+        // Tab on the last ends the fill at the body's end
+        session.next();
+        session.next();
+        assert_eq!(session.next(), None);
+        assert_eq!(session.finish_at(), 10 + text.body.chars().count() + 3 + 5);
+    }
+
+    #[test]
+    fn popup_selection_wraps_and_acceptance_opens_calls() {
+        let mut popup = Popup {
+            start: 0,
+            before: "ll".into(),
+            items: vec![
+                Candidate::bare("llA".into(), Kind::Function),
+                Candidate::bare("llB".into(), Kind::Word),
+            ],
+            selected: 0,
+        };
+        popup.move_by(false);
+        assert_eq!(popup.selected, 1, "up from the first wraps to the last");
+        popup.move_by(true);
+        assert_eq!(popup.selected, 0);
+        let call = Candidate {
+            is_function: true,
+            ..Candidate::bare("llSay".into(), Kind::Function)
+        };
+        assert_eq!(accepted_text(&call, None), "llSay(");
+        assert_eq!(accepted_text(&call, Some('(')), "llSay");
+        assert_eq!(accepted_text(&call, Some(' ')), "llSay(");
+        let plain = Candidate::bare("integer".into(), Kind::Type);
+        assert_eq!(accepted_text(&plain, None), "integer");
+    }
+
+    #[test]
+    fn help_preview_joins_two_lines_and_marks_the_cut() {
+        assert_eq!(help_preview(""), "");
+        assert_eq!(help_preview("one"), "one");
+        assert_eq!(help_preview("one\n\ntwo\nthree"), "one two…");
+        assert_eq!(help_preview("one\ntwo"), "one two");
+    }
+
+    #[test]
+    fn indent_levels_count_whole_tab_levels() {
+        assert_eq!(indent_levels("        code", 4), 2);
+        assert_eq!(indent_levels("       code", 4), 1);
+        assert_eq!(indent_levels("\tcode", 4), 1);
+        assert_eq!(indent_levels("\t code", 4), 1);
+        assert_eq!(indent_levels(" \tcode", 2), 1);
+        assert_eq!(indent_levels("\t\tcode", 2), 2);
+        assert_eq!(indent_levels("\t\tcode", 8), 2);
+        assert_eq!(indent_levels("code", 4), 0);
+        assert_eq!(indent_levels("   code", 8), 0);
+    }
+
+    #[test]
+    fn changed_region_trims_the_common_head_and_tail() {
+        assert_eq!(changed_region("a\nb\nc", "a\nb\nc"), None);
+        assert_eq!(changed_region("a\nb\nc", "a\nB\nc"), Some(1..2), "tail edit");
+        assert_eq!(changed_region("a\nb\nc\nd", "a\nx\ny\nb\nc\nd"), Some(1..3), "mid insertion");
+        assert_eq!(changed_region("a\nb\nc\nd", "a\nd"), None, "pure deletion marks no shown line");
+        assert_eq!(changed_region("a\nb", "A\nb"), Some(0..1), "first line");
+        assert_eq!(changed_region("a\nb", "a\nb\nc"), Some(2..3), "appended line");
+        assert_eq!(changed_region("", "x"), Some(0..1));
+    }
+
+    #[test]
+    fn zoom_steps_and_clamps() {
+        assert_eq!(zoomed(13.0, 1), 14.0);
+        assert_eq!(zoomed(13.0, -1), 12.0);
+        assert_eq!(zoomed(8.0, -1), 8.0);
+        assert_eq!(zoomed(32.0, 1), 32.0);
+        assert_eq!(zoomed(13.4, 1), 14.0);
+    }
+}
