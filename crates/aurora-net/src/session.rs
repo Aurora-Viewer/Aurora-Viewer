@@ -1869,6 +1869,18 @@ impl Session<'_> {
         }
     }
 
+    /// Retire a region identity after its circuit or handle is gone. A
+    /// neighbour with the same handle as the main region must not remove the
+    /// main region's map.
+    fn retire_region(&mut self, addr: SocketAddr, handle: RegionHandle) {
+        if !self.shadows_main(addr, handle) {
+            emit(self.sh, NetEvent::RegionRemoved { handle });
+            if crate::worn_trace::enabled() {
+                self.sh.stats.worn.lock().region_gone(handle);
+            }
+        }
+    }
+
     fn remove_sim(&mut self, addr: SocketAddr) {
         self.object_cache.forget(addr);
         if let Some(sim) = self.sims.remove(&addr) {
@@ -1879,12 +1891,7 @@ impl Session<'_> {
                     sim.ucc_sent_at.elapsed().as_secs_f32()
                 )
             });
-            if !self.shadows_main(addr, sim.handle) {
-                emit(self.sh, NetEvent::RegionRemoved { handle: sim.handle });
-                if crate::worn_trace::enabled() {
-                    self.sh.stats.worn.lock().region_gone(sim.handle);
-                }
-            }
+            self.retire_region(addr, sim.handle);
         }
         if self.main == Some(addr) {
             self.main = None;
@@ -5010,8 +5017,21 @@ impl Session<'_> {
                         // Another entry holding the new handle is closed
                         // first, as in add_sim.
                         self.close_handle_holder(handle, addr);
+                        let previous = self.sims.get(&addr).map(|sim| sim.handle);
+                        if let Some(previous) = previous.filter(|previous| *previous != handle) {
+                            // World keys its objects and region state by
+                            // handle. Retire the old identity before the
+                            // entry changes, or those objects outlive it.
+                            self.retire_region(addr, previous);
+                        }
                         if let Some(sim) = self.sims.get_mut(&addr) {
-                            sim.handle = handle;
+                            if sim.handle != handle {
+                                sim.handle = handle;
+                                sim.bake_destination = crate::local_bakes::Destination::new(handle);
+                                if self.main == Some(addr) {
+                                    emit(self.sh, sim.bake_event());
+                                }
+                            }
                             sim.size = size;
                         }
                         self.use_circuit_again(addr, "EnableSimulator");
@@ -9458,7 +9478,7 @@ mod event_queue_tests {
         let neighbour = UdpSocket::bind("127.0.0.1:0").await.expect("neighbour simulator");
         let main_addr = main.local_addr().expect("simulator address");
         let neighbour_addr = neighbour.local_addr().expect("neighbour address");
-        let (events, _received) = crossbeam_channel::unbounded();
+        let (events, received) = crossbeam_channel::unbounded();
         let sh = shared(crate::EventSender(events));
         let mut session = two_regions(&sh, sock.clone(), main_addr, neighbour_addr);
         sock.writable().await.expect("socket ready");
@@ -9468,11 +9488,53 @@ mod event_queue_tests {
         let sim = &session.sims[&neighbour_addr];
         assert_eq!(sim.handle, 30, "the announced handle replaces the stale one");
         assert_eq!(sim.size, (512, 256));
+        assert_eq!(sim.bake_destination.handle, 30, "bakes follow the new region identity");
         assert_eq!(session.sim_for_handle(30), Some(neighbour_addr));
         assert_eq!(session.sim_for_handle(20), None);
         assert_eq!(session.sims.len(), 2, "no second circuit for the same host");
         assert_eq!(session.sims[&main_addr].handle, 10);
+        assert!(
+            received
+                .try_iter()
+                .any(|(_, event)| matches!(event, NetEvent::RegionRemoved { handle: 20 })),
+            "the old region identity is retired"
+        );
         assert_eq!(messages_at(&neighbour).await, ["UseCircuitCode"]);
+    }
+
+    /// A handle change on the agent's own region also retires the old map
+    /// and moves the bake destination, so a later arrival cannot be accepted
+    /// for the region that has already changed.
+    #[tokio::test]
+    async fn enable_simulator_for_the_main_region_retires_its_old_handle() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main = UdpSocket::bind("127.0.0.1:0").await.expect("simulator");
+        let neighbour = UdpSocket::bind("127.0.0.1:0").await.expect("neighbour simulator");
+        let main_addr = main.local_addr().expect("simulator address");
+        let neighbour_addr = neighbour.local_addr().expect("neighbour address");
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock.clone(), main_addr, neighbour_addr);
+        sock.writable().await.expect("socket ready");
+        let old_destination = session.sims[&main_addr].bake_destination;
+
+        session.on_eq_event(enable_simulator(neighbour_addr, main_addr, 11, (256, 256)));
+
+        let sim = &session.sims[&main_addr];
+        assert_eq!(sim.handle, 11);
+        assert_ne!(sim.bake_destination, old_destination);
+        assert_eq!(sim.bake_destination.handle, 11);
+        let events: Vec<_> = received.try_iter().map(|(_, event)| event).collect();
+        assert!(
+            events.iter().any(|event| matches!(event, NetEvent::RegionRemoved { handle: 10 })),
+            "the old main region is removed from World: {events:?}"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, NetEvent::BakeDestination { destination, .. } if destination.handle == 11)),
+            "the new bake destination is published: {events:?}"
+        );
     }
 
     /// The new handle of a known address closes another entry holding
