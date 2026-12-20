@@ -783,14 +783,23 @@ pub(super) fn remove_emptied(settings: &mut ToolbarSettings, layout: &Layout, pr
         })
         .map(|(id, _)| id.clone())
         .collect();
-    for id in &removed {
+    remove(settings, layout, &removed);
+}
+
+/// Removes the drawers or floating blocks `ids` with their contents, and
+/// their buttons from the bars.
+pub(super) fn remove(settings: &mut ToolbarSettings, layout: &Layout, ids: &[String]) {
+    for id in ids {
         settings.drawers.remove(id);
         settings.appearance.remove(id);
     }
+    for drawer in settings.drawers.values_mut() {
+        drawer.buttons.retain(|button| !ids.contains(&button.command));
+    }
     for bar in Bar::ALL {
         let mut buttons = settings.bar(bar, layout).to_vec();
-        if buttons.iter().any(|button| removed.contains(&button.command)) {
-            buttons.retain(|button| !removed.contains(&button.command));
+        if buttons.iter().any(|button| ids.contains(&button.command)) {
+            buttons.retain(|button| !ids.contains(&button.command));
             settings.set_bar(bar, buttons);
         }
     }

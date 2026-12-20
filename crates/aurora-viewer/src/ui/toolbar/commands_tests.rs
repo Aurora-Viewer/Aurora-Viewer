@@ -5168,6 +5168,57 @@ fn a_floating_blocks_right_click_edits_it_and_does_not_delete_it() {
     );
 }
 
+/// A floating block made from the catalogue starts empty, so emptying it
+/// cannot remove it: while customizing, its right click removes it, with its
+/// button (issue #6886).
+#[test]
+fn a_floating_block_never_filled_is_removed_from_its_right_click() {
+    let mut bench = Bench {
+        native_top: true,
+        screen: Vec2::new(1920.0, 1080.0),
+        ..Default::default()
+    };
+    bench.settings.compose_top();
+    bench.state.pending = Some(Edit::Insert(Bar::Top, tests::button(drawers::FLOATING), 0));
+    assert!(bench.state.commit(&Layout::default(), &mut bench.settings));
+    let id = bench
+        .settings
+        .drawers
+        .iter()
+        .find(|(_, drawer)| drawer.floating.is_some() && drawer.buttons.is_empty())
+        .map(|(id, _)| id.clone())
+        .expect("a new empty floating block");
+    assert_eq!(bench.settings.location(&id, &Layout::default()), Some(Bar::Top));
+    bench.state.open = true;
+    for _ in 0..4 {
+        bench.frame(Vec::new());
+    }
+    // the Customize interface window covers the block: its button's right
+    // click has the same block rows as its glass's
+    let toggle = bench
+        .ctx
+        .read_response(bars::tool_button_id(&id))
+        .expect("its button in the bar")
+        .rect
+        .center();
+    right_click_at(&mut bench, toggle);
+    // the floating block's own row comes first, its bar block's after
+    let remove = bench
+        .text
+        .iter()
+        .find(|(text, _)| text == aurora_i18n::tr!("toolbar-block-remove"))
+        .expect("the floating block's Remove block")
+        .1
+        .center();
+    bench.pointer(remove, Some(true));
+    bench.pointer(remove, Some(false));
+    assert!(!bench.settings.drawers.contains_key(&id), "the block goes");
+    assert!(
+        bench.settings.location(&id, &Layout::default()).is_none(),
+        "its button goes with it"
+    );
+}
+
 /// "Hide the button while floating" leaves a floating block's button out of
 /// its bar outside interface editing, once the block has a shortcut (human
 /// request, 2026-11-26).
