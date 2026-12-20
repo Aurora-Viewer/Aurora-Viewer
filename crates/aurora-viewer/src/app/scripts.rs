@@ -77,6 +77,18 @@ LLEvents:on("touch_start", function(events)
 end)
 "#;
 
+/// A script long enough that the minimap compresses hundreds of lines.
+fn long_script_source() -> String {
+    let mut source = String::from("integer counter = 0;\n\ndefault {\n    state_entry() {\n        llSetTimerEvent(1.0);\n    }\n");
+    for step in 0..80 {
+        source.push_str(&format!(
+            "    timer_{step}(integer value_{step}) {{\n        integer local_{step} = value_{step} * 2;\n        if (local_{step} > 0) llSay(PUBLIC_CHANNEL, \"step {step}: \" + (string)local_{step});\n        llSetTimerEvent(0.5);\n    }}\n"
+        ));
+    }
+    source.push_str("}\n");
+    source
+}
+
 const COMPLETION_DEMO_SOURCE: &str = r#"integer count = 0;
 string greet(string who) { return "Bonjour, " + who; }
 
@@ -311,6 +323,7 @@ impl App {
                 | "completion"
                 | "snippet"
                 | "aids"
+                | "long"
                 | "slua"
         );
         if self.frame_count == 280 {
@@ -374,21 +387,20 @@ impl App {
                     self.demo_script_sources.insert(target, LUA_DEMO_SOURCE.into());
                 }
                 if syntax_demo {
-                    self.demo_script_sources.insert(
-                        target,
-                        if matches!(mode.as_str(), "colors" | "color-picker" | "color-accept" | "color-cancel") {
-                            COLORS_DEMO_SOURCE
-                        } else if matches!(mode.as_str(), "word-wrap" | "no-word-wrap" | "word-wrap-preferences") {
-                            WORD_WRAP_DEMO_SOURCE
-                        } else if matches!(mode.as_str(), "completion" | "snippet" | "aids") {
-                            COMPLETION_DEMO_SOURCE
-                        } else if mode == "slua" {
-                            SLUA_DEMO_SOURCE
-                        } else {
-                            SYNTAX_DEMO_SOURCE
-                        }
-                        .into(),
-                    );
+                    let source: String = if matches!(mode.as_str(), "colors" | "color-picker" | "color-accept" | "color-cancel") {
+                        COLORS_DEMO_SOURCE.to_owned()
+                    } else if matches!(mode.as_str(), "word-wrap" | "no-word-wrap" | "word-wrap-preferences") {
+                        WORD_WRAP_DEMO_SOURCE.to_owned()
+                    } else if matches!(mode.as_str(), "completion" | "snippet" | "aids") {
+                        COMPLETION_DEMO_SOURCE.to_owned()
+                    } else if mode == "long" {
+                        long_script_source()
+                    } else if mode == "slua" {
+                        SLUA_DEMO_SOURCE.to_owned()
+                    } else {
+                        SYNTAX_DEMO_SOURCE.to_owned()
+                    };
+                    self.demo_script_sources.insert(target, source);
                 }
                 self.open_script(target);
             }

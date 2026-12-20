@@ -3178,7 +3178,7 @@ tests compare the complete physical trajectories at 30–500 fps, variable
 rates, the smoothing between steps, the anchoring, the change of origin and
 the catch-up after a long frame.
 
-**`AURORA_DEMO_SCRIPTS=inventory|object|object-readonly|object-running|both|save|object-save|save-status|error|readonly|syntax|object-syntax|syntax-readonly|indent|object-indent|tabstops|object-tabstops|close-brace|object-close-brace|colors|color-picker|color-accept|color-cancel|comment-lines|comment-block|multiline-indent|multiline-outdent|folding|object-folding|word-wrap|no-word-wrap|word-wrap-preferences|experience|experience-save|workbench|object-workbench|insert-filter|insert-empty|insert-docs|hover-docs|completion|snippet|aids|search|search-left|search-inline|search-overlay|search-outside|preferences|help|preprocessor|object-preprocessor|processed|preprocessor-error|lua|slua`**:
+**`AURORA_DEMO_SCRIPTS=inventory|object|object-readonly|object-running|both|save|object-save|save-status|error|readonly|syntax|object-syntax|syntax-readonly|indent|object-indent|tabstops|object-tabstops|close-brace|object-close-brace|colors|color-picker|color-accept|color-cancel|comment-lines|comment-block|multiline-indent|multiline-outdent|folding|object-folding|word-wrap|no-word-wrap|word-wrap-preferences|experience|experience-save|workbench|object-workbench|insert-filter|insert-empty|insert-docs|hover-docs|completion|snippet|aids|long|search|search-left|search-inline|search-overlay|search-outside|preferences|help|preprocessor|object-preprocessor|processed|preprocessor-error|lua|slua`**:
 `slua` opens an SLua script (the SLua subtype in its item flags, on a demo region with SLua enabled): Lua colors, `ll.` names and Lua help, the compile target on Lua.
 `object-readonly` opens an object script without Modify permission: its source
 and save controls stay unavailable, but Reset remains usable without waiting
@@ -3262,7 +3262,8 @@ the menu after half a second. `hover-docs` rests the pointer on the
 under the caret with its signature band; `snippet` accepts the `for`
 snippet and shows its first placeholder selected; `aids` shows the reading
 aids (indent guides, current line, occurrences, a bracket pair, a change
-bar) and the status bar's zoom, wrap and minimap controls.
+bar) and the status bar's zoom, wrap and minimap controls. `long` opens a
+script of several hundred lines so the minimap compresses it visibly.
 `search`, `preferences` and `help` open respectively the find/replace, the
 colours/options with preview and the local help of `llSay` with its
 signature. The typing commands use the native history; the settings are
