@@ -8772,7 +8772,7 @@ impl App {
         self.world.chat_log.flush(Duration::from_secs(2));
         self.world.flush_social_history();
         // a block note saved just before, which the social poll had not written yet
-        self.world.block_notes.flush(self.world.cache_dir.as_deref());
+        self.world.block_notes.flush(self.world.block_notes_dir().as_deref());
         // the recent emojis of a message sent just before
         self.chat_ui.recent_emojis.finish(Duration::from_secs(1));
         // and the files handed to the save threads theirs (the settings, the
@@ -21677,6 +21677,15 @@ impl App {
                     .set_levels(&voice_levels, audio.lip_sync && voice_counts, Instant::now());
                 // our voice's steps play the heads' /voicelevel gestures (#3476)
                 self.voice_gesticulate(voice_counts.then(|| voice_levels.get(&me).copied()).flatten());
+                // the block notes' dialog is about to open over the menu of
+                // the world: the menu closes and lets go of what it outlined
+                if self.block_note.is_none()
+                    && self.world.block_notes.prompt.is_some()
+                    && (self.context_menu.take().is_some() || self.build.menu_selection)
+                {
+                    self.build.release_menu_selection(&self.world);
+                    self.flush_build();
+                }
                 // Advanced › Rendering features › UI off (Ctrl+Alt+F1): the
                 // world alone, as the Legacy Viewer's render_ui skipping
                 // render_ui_3d, LLHUDObject::renderAll and render_ui_2d
@@ -23160,9 +23169,11 @@ impl App {
                     && let Some(prompt) = self.world.block_notes.prompt.take()
                 {
                     // the world menu's Block is a toggle that keeps the menu
-                    // open: close it, or the pie would cover the dialog
+                    // open: close it, or the pie would cover the dialog (what
+                    // it outlined was let go at the start of the frame)
                     self.context_menu = None;
-                    self.block_note = Some(ui::block_note::Dialog::ask(prompt));
+                    let note = self.world.block_notes.get(&prompt.key).cloned();
+                    self.block_note = Some(ui::block_note::Dialog::ask(prompt, note.as_ref()));
                 }
                 if let Some(dialog) = &mut self.block_note
                     && let Some(outcome) = dialog.show(&ctx, &p)

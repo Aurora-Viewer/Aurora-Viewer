@@ -29,14 +29,16 @@ pub enum Outcome {
 }
 
 impl Dialog {
-    /// The question after a block.
-    pub fn ask(prompt: block_notes::Prompt) -> Self {
+    /// The question after a block. An entry that has a note already opens
+    /// on it, so a new reason keeps the text typed before and the other way
+    /// round.
+    pub fn ask(prompt: block_notes::Prompt, note: Option<&Note>) -> Self {
         Dialog {
             key: prompt.key,
             name: prompt.name,
             object: prompt.object,
-            reason: None,
-            text: String::new(),
+            reason: note.and_then(|n| n.reason),
+            text: note.map(|n| n.text.clone()).unwrap_or_default(),
             asked: true,
             focus: true,
         }
@@ -115,7 +117,14 @@ impl Dialog {
                 // Enter saves (Shift+Enter is a new line in the note)
                 let enter = r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
                 if action_button(ui, p, "check", aurora_i18n::tr!("common-save"), ActionKind::Primary, size).clicked() || enter {
-                    outcome = Some(Outcome::Save(self.key.clone(), self.reason, block_notes::clean(&self.text)));
+                    let text = block_notes::clean(&self.text);
+                    // the question answered with nothing is a skip: the
+                    // note the entry may have already stays as it is
+                    outcome = Some(if self.asked && self.reason.is_none() && text.is_empty() {
+                        Outcome::Close
+                    } else {
+                        Outcome::Save(self.key.clone(), self.reason, text)
+                    });
                 }
                 let close = if self.asked {
                     aurora_i18n::tr!("ui-block-note-skip")
@@ -204,6 +213,91 @@ pub fn one_line(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn position(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
+        match shape {
+            egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos + egui::vec2(3.0, 5.0)),
+            egui::Shape::Vec(shapes) => shapes.iter().rev().find_map(|s| position(s, label)),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn choosing_a_reason_keeps_what_is_typed() {
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let mut dialog = Dialog::ask(
+            block_notes::Prompt {
+                key: Key::Id(uuid::Uuid::from_u128(7)),
+                name: "Jane Doe".into(),
+                object: false,
+            },
+            None,
+        );
+        let draw = |events, dialog: &mut Dialog| {
+            let mut outcome = None;
+            let output = crate::ui::login::test_output(ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| outcome = dialog.show(ui.ctx(), &p),
+            ));
+            (outcome, output)
+        };
+        let click = |label: &str, dialog: &mut Dialog| {
+            draw(vec![], dialog);
+            let (_, output) = draw(vec![], dialog);
+            let pos = output
+                .shapes
+                .iter()
+                .rev()
+                .find_map(|s| position(&s.shape, label))
+                .unwrap_or_else(|| panic!("{label} is drawn"));
+            for pressed in [true, false] {
+                let (outcome, _) = draw(
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        },
+                    ],
+                    dialog,
+                );
+                assert!(outcome.is_none(), "a click on {label} keeps the dialog open");
+            }
+        };
+        draw(vec![], &mut dialog);
+        draw(vec![egui::Event::Text("store links".into())], &mut dialog);
+        assert_eq!(dialog.text, "store links");
+        click(aurora_i18n::tr!("ui-block-note-reason"), &mut dialog);
+        click(reason_label(Reason::Spam), &mut dialog);
+        assert_eq!(dialog.reason, Some(Reason::Spam));
+        assert_eq!(dialog.text, "store links");
+    }
+
+    #[test]
+    fn the_question_opens_on_the_note_already_there() {
+        let prompt = || block_notes::Prompt {
+            key: Key::Id(uuid::Uuid::from_u128(7)),
+            name: "Jane Doe".into(),
+            object: false,
+        };
+        let note = Note {
+            date: 0,
+            first_seen: false,
+            reason: Some(Reason::Spam),
+            text: "store links".into(),
+        };
+        let asked = Dialog::ask(prompt(), Some(&note));
+        assert_eq!((asked.reason, asked.text.as_str()), (Some(Reason::Spam), "store links"));
+        let fresh = Dialog::ask(prompt(), None);
+        assert_eq!((fresh.reason, fresh.text.as_str()), (None, ""));
+    }
 
     #[test]
     fn a_note_shows_on_one_line() {

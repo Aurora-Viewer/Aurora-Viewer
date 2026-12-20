@@ -34,6 +34,12 @@ use aurora_net::{ChatMessage, ChatSourceType, InstantMessage, NetCommand};
 use uuid::Uuid;
 
 impl World {
+    /// The accounts' folder the block notes are kept under; none where the
+    /// world keeps no files (no cache folder: the tests).
+    pub fn block_notes_dir(&self) -> Option<std::path::PathBuf> {
+        self.cache_dir.as_ref().map(|_| crate::settings::accounts_dir())
+    }
+
     /// Per frame: ask for the block list and our groups once in world, and
     /// fall back on the cached list when the server stays silent.
     pub fn tick_social(&mut self) {
@@ -49,8 +55,14 @@ impl World {
         if self.mutes.check_timeout(self.cache_dir.as_deref()) {
             self.restore_deferred_group_chats();
         }
+        // the accounts' folder only on the frames that read or write the file
+        let accounts = self
+            .block_notes
+            .wants_files(self.agent_id)
+            .then(|| self.block_notes_dir())
+            .flatten();
         self.block_notes
-            .tick(&self.mutes, self.agent_id, self.cache_dir.as_deref(), super::block_notes::now());
+            .tick(&self.mutes, self.agent_id, accounts.as_deref(), super::block_notes::now());
         self.request_offline_messages_once();
     }
 

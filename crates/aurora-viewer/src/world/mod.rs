@@ -1588,7 +1588,7 @@ impl World {
         self.flush_social_history();
         // a block note not written yet goes to its account's file before the
         // notes are forgotten with the rest
-        self.block_notes.flush(self.cache_dir.as_deref());
+        self.block_notes.flush(self.block_notes_dir().as_deref());
         let lib = self.avatar_lib.clone();
         let cache_dir = self.cache_dir.take();
         // LLChatServiceHistory::stop; the manager stays, so that no ticket

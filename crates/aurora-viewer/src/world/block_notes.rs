@@ -2,9 +2,10 @@
 //! addition behind the `block_notes` setting (off by default, #6782).
 //!
 //! The server's block list keeps only `type id name|flags` per entry, so
-//! the note ("why") and the date are kept on this PC only, in
-//! `<cache>/<agent>.block_notes` next to the block list's own cache
-//! (`<agent>.cached_mute`). Nothing of it is ever sent to the server nor
+//! the note ("why") and the date are kept on this PC only, in the
+//! account's settings folder (`accounts/<agent>/block_notes.txt`), with the
+//! account's other preference files: the settings backup carries it to
+//! another PC (`settings/backup.rs`). Nothing of it is ever sent to the server nor
 //! written into an entry's name (AGENTS.md section 2, "No data of our own
 //! in shared places"). None of the Second Life viewer, Firestorm or Alchemy
 //! has block notes; the nearest precedent is the Second Life viewer's
@@ -24,6 +25,10 @@ use super::mutes::{LoadState, Mute, MuteList, MuteType};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
+
+/// The notes' file in an account's settings folder; the settings backup
+/// carries it (`settings::backup::ACCOUNT_FILES`).
+pub const FILE: &str = "block_notes.txt";
 
 /// Longest note kept, in characters.
 pub const NOTE_MAX: usize = 500;
@@ -161,8 +166,16 @@ pub struct BlockNotes {
 }
 
 impl BlockNotes {
-    pub fn cache_file(cache_dir: &Path, agent: &Uuid) -> PathBuf {
-        cache_dir.join(format!("{agent}.block_notes"))
+    /// The notes' file of `agent`, under the folder of the accounts
+    /// (`settings::accounts_dir`).
+    pub fn file(accounts: &Path, agent: &Uuid) -> PathBuf {
+        accounts.join(agent.to_string()).join(FILE)
+    }
+
+    /// The next `tick` reads or writes the file: it needs the accounts'
+    /// folder, which is not looked up on the other frames.
+    pub fn wants_files(&self, agent: Uuid) -> bool {
+        self.enabled && !agent.is_nil() && (self.agent != agent || self.dirty)
     }
 
     pub fn get(&self, key: &Key) -> Option<&Note> {
@@ -171,11 +184,11 @@ impl BlockNotes {
 
     /// Per frame: read the account's file once, date the entries first
     /// seen, drop the notes of entries no longer blocked, save a change.
-    pub fn tick(&mut self, mutes: &MuteList, agent: Uuid, cache_dir: Option<&Path>, now: i64) {
+    pub fn tick(&mut self, mutes: &MuteList, agent: Uuid, accounts: Option<&Path>, now: i64) {
         if !self.enabled || agent.is_nil() {
             return;
         }
-        if self.agent != agent && !self.load(cache_dir, agent) {
+        if self.agent != agent && !self.load(accounts, agent) {
             // the file is there and did not read: nothing is matched or
             // written over it, and the next tick reads it again
             return;
@@ -185,7 +198,7 @@ impl BlockNotes {
             self.synced = Some(seen);
             self.follow(&mutes.entries(), seen.1, now);
         }
-        self.flush(cache_dir);
+        self.flush(accounts);
     }
 
     /// Follow a change of the block list. Only the server's list (or the
@@ -211,18 +224,20 @@ impl BlockNotes {
 
     /// Write a change not written yet: each tick, and before the viewer
     /// ends or the session does (a note saved since the last tick).
-    pub fn flush(&mut self, cache_dir: Option<&Path>) {
-        if self.dirty && !self.agent.is_nil() {
+    pub fn flush(&mut self, accounts: Option<&Path>) {
+        // without the folder (a frame that did not ask for it) the change
+        // waits for the next tick
+        if self.dirty && !self.agent.is_nil() && (accounts.is_some() || self.memory_only) {
             self.dirty = false;
-            self.save(cache_dir);
+            self.save(accounts);
         }
     }
 
     /// Read `agent`'s notes. False when its file is there and could not be
     /// read: the notes stay as they are (nobody's yet), so that a passing
     /// failure never has the saved notes replaced by an empty set.
-    fn load(&mut self, cache_dir: Option<&Path>, agent: Uuid) -> bool {
-        let mut notes = match cache_dir.map(|dir| read(&Self::cache_file(dir, &agent))) {
+    fn load(&mut self, accounts: Option<&Path>, agent: Uuid) -> bool {
+        let mut notes = match accounts.map(|dir| read(&Self::file(dir, &agent))) {
             None => BTreeMap::new(),
             Some(Ok(text)) => text.map(|t| parse(&t)).unwrap_or_default(),
             Some(Err(e)) => {
@@ -256,13 +271,15 @@ impl BlockNotes {
         self.version += 1;
     }
 
-    fn save(&self, cache_dir: Option<&Path>) {
-        let Some(dir) = cache_dir.filter(|_| !self.memory_only) else {
+    fn save(&self, accounts: Option<&Path>) {
+        let Some(dir) = accounts.filter(|_| !self.memory_only) else {
             return;
         };
-        let (dir, path, text) = (dir.to_owned(), Self::cache_file(dir, &self.agent), to_text(&self.notes));
+        let (path, text) = (Self::file(dir, &self.agent), to_text(&self.notes));
         crate::saves::replace(path.clone(), move || {
-            let _ = std::fs::create_dir_all(&dir);
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
             if let Err(e) = crate::atomic_file::publish(&path, text.as_bytes()) {
                 log::warn!("block notes: {e}");
             }
@@ -531,7 +548,7 @@ mod tests {
     fn a_file_that_does_not_read_is_kept_and_read_again() {
         let dir = cache_dir("unread");
         let me = Uuid::from_u128(99);
-        let path = BlockNotes::cache_file(&dir, &me);
+        let path = BlockNotes::file(&dir, &me);
         // a folder in the file's place: reading it fails, and not as "not found"
         std::fs::create_dir_all(&path).expect("folder");
         assert!(read(&path).is_err());
@@ -565,7 +582,7 @@ mod tests {
         assert_eq!((ann.date, ann.reason, ann.text.as_str()), (50, Some(Reason::Scam), "kept"));
         // no file at all: an empty set, loaded
         let other = Uuid::from_u128(98);
-        assert!(matches!(read(&BlockNotes::cache_file(&dir, &other)), Ok(None)));
+        assert!(matches!(read(&BlockNotes::file(&dir, &other)), Ok(None)));
         let mut fresh = on();
         assert!(fresh.load(Some(&dir), other));
         assert_eq!(fresh.agent, other);
@@ -578,7 +595,7 @@ mod tests {
     fn flush_writes_a_note_not_written_yet() {
         let dir = cache_dir("flush");
         let me = Uuid::from_u128(99);
-        let path = BlockNotes::cache_file(&dir, &me);
+        let path = BlockNotes::file(&dir, &me);
         let mut n = on();
         assert!(n.load(Some(&dir), me));
         let key = Key::Id(Uuid::from_u128(1));
@@ -589,6 +606,16 @@ mod tests {
         assert!(crate::saves::wait_for(&path, std::time::Duration::from_secs(10)));
         let written = parse(&std::fs::read_to_string(&path).expect("written"));
         assert_eq!(written.get(&key).map(|x| x.text.as_str()), Some("just typed"));
+        // a frame that did not ask for the folder leaves the change for the
+        // next one, which asks for it
+        n.set_note(key.clone(), Some(Reason::Spam), "typed again", 100);
+        assert!(n.wants_files(me));
+        n.flush(None);
+        assert!(n.dirty && n.wants_files(me));
+        n.flush(Some(&dir));
+        assert!(!n.wants_files(me) && n.wants_files(Uuid::from_u128(98)), "another account is read");
+        assert_eq!(path.file_name().and_then(|f| f.to_str()), Some(FILE));
+        assert_eq!(path.parent(), Some(dir.join(me.to_string()).as_path()), "in the account's folder");
         // nobody's notes (no account read yet) have no file to go to
         let mut nobody = on();
         nobody.set_note(key, None, "early", 100);
