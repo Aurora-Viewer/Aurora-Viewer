@@ -15617,8 +15617,9 @@ What the inventory must show with these scenarios:
   div outlined in yellow. What the page paints nothing on shows the
   world behind the prim and clicks pass through it to the world (at
   alpha 0 only; the blue div's clicks reach the page). Needs the media
-  plugins pack with Aurora's transparent-canvas CEF patch; with an older
-  pack the clear areas read white and take the clicks.
+  plugins pack with Aurora's transparent-canvas CEF patch (it advertises
+  the capability in its texture params); with an older pack the clear
+  areas read white and take the clicks, as before.
 - **Media plugins.** The media scenarios need Aurora's media plugins pack
   (SLPlugin, CEF, LibVLC; on Linux GStreamer instead of LibVLC, from the
   system). A viewer that finds no plugins asks first (the card "Download

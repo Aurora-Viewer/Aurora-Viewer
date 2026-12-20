@@ -88,6 +88,15 @@ fn apply_entry_to_plugin(plugin: &mut impl MediaConfigTarget, old: (i32, i32, bo
     }
 }
 
+/// Whether an upload must (re)register the slot's alpha
+/// classification: a fresh slot always, and a plugin switch at the
+/// same size whose page alpha (`preserve_alpha`, both directions:
+/// capable CEF to video, video or older CEF to capable CEF) the slot
+/// does not carry yet.
+fn needs_registration(fresh: bool, registered_blend: bool, preserve_alpha: bool) -> bool {
+    fresh || registered_blend != preserve_alpha
+}
+
 impl MediaManager {
     /// Update running plugins immediately, including while the native window
     /// is minimized and media frames may no longer be drawn.
@@ -716,6 +725,7 @@ impl MediaManager {
                 // another kind of media: another plugin
                 m.plugin = None;
                 m.texture.ready = false;
+                m.texture.mask.clear();
                 m.nav_pending = true;
             }
             if m.plugin.is_none() {
@@ -731,6 +741,7 @@ impl MediaManager {
                         p.set_auto_scale(m.auto_scale);
                         p.set_loop(m.looping);
                         m.plugin = Some(p);
+                        m.texture.mask.clear();
                         m.nav_pending = true;
                         log::info!("media: {plugin_name} for {} ({})", sanitize(&m.url), m.mime);
                     }
@@ -825,6 +836,7 @@ impl MediaManager {
             if m.failed.is_some() {
                 m.plugin = None;
                 m.texture.ready = false;
+                m.texture.mask.clear();
             }
             if close {
                 m.wanted = false;
@@ -910,22 +922,31 @@ impl MediaManager {
             let (tw, th) = p.texture_size();
             let (tw, th) = (tw.max(1) as u32, th.max(1) as u32);
             let fresh = m.texture.slot == 0 || m.texture.size != (tw, th);
-            if !fresh && p.dirty().is_none() {
+            // A plugin switch at the same size (web page to video or
+            // back, an older plugin for a capable one) reuses the slot:
+            // its first frame still needs the new alpha classification.
+            let reclassify = needs_registration(fresh, m.texture.blend, p.transparent_capable()) && !fresh;
+            if !fresh && !reclassify && p.dirty().is_none() {
                 continue;
             }
             let (mw, mh) = (frame.media_width.min(tw), frame.media_height.min(th));
             let stride = frame.texture_width as usize;
             let bottom_up = frame.bottom_up;
-            // A web page's alpha is real: the CEF plugin's canvas is
-            // transparent where the page paints no background, so the
-            // texture keeps the page alpha and the face blends (its
-            // registration below), as LLViewerMediaImpl::updateMediaImage
-            // and LLPipeline do in Second Life viewer PR #6015 by
-            // shadoskill (indra/newview/llviewermedia.cpp, pipeline.cpp,
-            // originally LGPL 2.1 only). A video plugin's fourth byte is
-            // no alpha: video stays opaque.
-            let preserve_alpha = p.plugin_name == "media_plugin_cef";
-            let rect = match (fresh, p.dirty()) {
+            // A web page's alpha is real when the plugin advertises a
+            // transparent canvas (only Aurora's patched CEF plugin does):
+            // where the page paints no background its pixels are fully
+            // transparent, so the texture keeps the page alpha and the
+            // face blends (its registration below), as
+            // LLViewerMediaImpl::updateMediaImage and LLPipeline do in
+            // Second Life viewer PR #6015 by shadoskill
+            // (indra/newview/llviewermedia.cpp, pipeline.cpp, originally
+            // LGPL 2.1 only). The CEF buffer is premultiplied, so the
+            // conversion below divides the alpha back out
+            // (`aurora_media::unpremultiply`). A video plugin's fourth
+            // byte is no alpha, and an older CEF plugin paints an opaque
+            // canvas: both stay opaque.
+            let preserve_alpha = p.transparent_capable();
+            let rect = match (fresh || reclassify, p.dirty()) {
                 (false, Some(r)) => (
                     (r.left.max(0) as u32).min(mw),
                     (r.right.max(0) as u32).min(mw),
@@ -936,7 +957,7 @@ impl MediaManager {
             };
             let (x0, x1, y0, y1) = rect;
             let (w, h) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
-            if !fresh && (w as usize * h as usize * 4) > budget {
+            if !fresh && !reclassify && (w as usize * h as usize * 4) > budget {
                 // over budget: next frame
                 continue;
             }
@@ -978,6 +999,19 @@ impl MediaManager {
                 } else {
                     textures.register_local(m.texture.id, slot);
                 }
+                m.texture.blend = preserve_alpha;
+                m.texture.mask.reset(mw, mh);
+            } else if reclassify {
+                // the slot is reused at the same size: its classification
+                // (and the displayed frame's alpha mask) start over with
+                // this plugin's first frame, uploaded whole below
+                if preserve_alpha {
+                    textures.register_local_image(m.texture.id, m.texture.slot, crate::scene::jobs::AlphaKind::Blend, true);
+                } else {
+                    textures.register_local(m.texture.id, m.texture.slot);
+                }
+                m.texture.blend = preserve_alpha;
+                m.texture.mask.reset(mw, mh);
             }
             if w > 0 && h > 0 {
                 let data = frame.data;
@@ -995,13 +1029,34 @@ impl MediaManager {
                     };
                     let dst = &mut self.scratch[(k * w * 4) as usize..((k + 1) * w * 4) as usize];
                     for (d, s) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<4>().0) {
-                        d[0] = s[2];
-                        d[1] = s[1];
-                        d[2] = s[0];
-                        d[3] = if preserve_alpha { s[3] } else { 255 };
+                        if preserve_alpha {
+                            // premultiplied plugin bytes to straight alpha
+                            d[0] = aurora_media::unpremultiply(s[2], s[3]);
+                            d[1] = aurora_media::unpremultiply(s[1], s[3]);
+                            d[2] = aurora_media::unpremultiply(s[0], s[3]);
+                            d[3] = s[3];
+                        } else {
+                            d[0] = s[2];
+                            d[1] = s[1];
+                            d[2] = s[0];
+                            d[3] = 255;
+                        }
                     }
                 }
                 if ok {
+                    if preserve_alpha {
+                        // the displayed frame's transparency, from the
+                        // staged bytes about to be uploaded (a deferred
+                        // upload above never reaches here, so picking
+                        // keeps the displayed frame's alpha)
+                        for k in 0..h as usize {
+                            let y_media = if bottom_up { mh - y1 + k as u32 } else { y0 + k as u32 };
+                            let row = &self.scratch[(k * w as usize * 4)..((k + 1) * w as usize * 4)];
+                            for (col, px) in row.as_chunks::<4>().0.iter().enumerate() {
+                                m.texture.mask.set(x0 + col as u32, y_media, px[3] == 0);
+                            }
+                        }
+                    }
                     let y = if bottom_up { th - y1 } else { y0 };
                     renderer.update_texture_region(m.texture.slot, x0, y, w, h, &self.scratch[..need]);
                     budget = budget.saturating_sub(need);
@@ -1171,6 +1226,53 @@ impl MediaImpl {
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn a_same_size_plugin_switch_reregisters_the_alpha_classification() {
+        // a fresh slot always registers
+        assert!(needs_registration(true, false, true));
+        assert!(needs_registration(true, true, false));
+        // capable CEF (blended) to video or an older CEF (opaque)
+        assert!(needs_registration(false, true, false));
+        // video or an older CEF (opaque) to capable CEF (blended)
+        assert!(needs_registration(false, false, true));
+        // the same classification keeps the slot's registration
+        assert!(!needs_registration(false, true, true));
+        assert!(!needs_registration(false, false, false));
+    }
+
+    #[test]
+    fn the_alpha_mask_follows_the_displayed_frame_only() {
+        let mut mask = AlphaMask::default();
+        assert!(!mask.transparent(0, 0), "no frame displayed reads opaque");
+        mask.reset(4, 3);
+        assert!(!mask.transparent(0, 0), "a fresh frame starts opaque");
+        // a staged rect: the left half transparent
+        for y in 0..3 {
+            for x in 0..2 {
+                mask.set(x, y, true);
+            }
+        }
+        assert!(mask.transparent(0, 0));
+        assert!(mask.transparent(1, 2));
+        assert!(!mask.transparent(2, 0));
+        assert!(!mask.transparent(4, 0), "outside the frame is opaque");
+        assert!(!mask.transparent(-1, 0));
+        // a later staged rect paints the left half opaque again; an
+        // upload deferred between the two never touches the mask, so
+        // picking keeps the displayed frame's alpha in force
+        for y in 0..3 {
+            for x in 0..2 {
+                mask.set(x, y, false);
+            }
+        }
+        assert!(!mask.transparent(0, 0));
+        // replacement invalidates
+        mask.set(0, 0, true);
+        mask.clear();
+        assert!(!mask.transparent(0, 0));
+        assert_eq!(mask.dims(), (0, 0));
+    }
 
     #[test]
     fn running_media_receives_changed_dimensions_scale_and_loop() {

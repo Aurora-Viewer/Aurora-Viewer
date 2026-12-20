@@ -75,8 +75,6 @@ use aurora_render::{MipLevel, Renderer};
 use entry::{MINI_CONTROLS, MediaDataClient, MediaEntry, ObjectMediaData};
 use glam::{Mat4, Vec2, Vec3};
 use std::collections::HashMap;
-#[cfg(test)]
-use std::collections::HashSet;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -155,6 +153,63 @@ pub enum MediaKey {
     Prim { object: Uuid, face: u8 },
 }
 
+/// Fully transparent pixels of the frame a media texture displays,
+/// one bit per media pixel (1 = alpha 0). Uploads keep it in step
+/// with the texels they stage (`upload_textures`); picking reads it,
+/// never the plugin's possibly newer frame, so a deferred upload
+/// leaves the displayed frame's transparency in force. Empty (no
+/// frame displayed) reads as opaque everywhere.
+#[derive(Default)]
+struct AlphaMask {
+    width: u32,
+    height: u32,
+    bits: Vec<u8>,
+}
+
+impl AlphaMask {
+    /// A new displayed frame of this size: everything opaque until
+    /// its pixels are staged.
+    fn reset(&mut self, width: u32, height: u32) {
+        self.width = width;
+        self.height = height;
+        self.bits.clear();
+        self.bits.resize((width as usize * height as usize).div_ceil(8), 0);
+    }
+
+    /// No frame displayed (texture or plugin replaced or lost).
+    fn clear(&mut self) {
+        self.width = 0;
+        self.height = 0;
+        self.bits.clear();
+    }
+
+    fn set(&mut self, x: u32, y: u32, transparent: bool) {
+        if x >= self.width || y >= self.height {
+            return;
+        }
+        let idx = (y * self.width + x) as usize;
+        let byte = &mut self.bits[idx / 8];
+        let bit = 1u8 << (idx % 8);
+        if transparent {
+            *byte |= bit;
+        } else {
+            *byte &= !bit;
+        }
+    }
+
+    fn transparent(&self, x: i32, y: i32) -> bool {
+        if x < 0 || y < 0 || x as u32 >= self.width || y as u32 >= self.height {
+            return false;
+        }
+        let idx = (y as u32 * self.width + x as u32) as usize;
+        self.bits.get(idx / 8).is_some_and(|b| b & (1u8 << (idx % 8)) != 0)
+    }
+
+    fn dims(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+}
+
 /// The GPU texture of a media.
 struct MediaTexture {
     /// Media texture id (a local texture of the streamer).
@@ -163,6 +218,12 @@ struct MediaTexture {
     size: (u32, u32),
     /// Holds a frame: faces may show it.
     ready: bool,
+    /// Alpha classification the slot carries (blended for a page's
+    /// alpha, opaque otherwise); a plugin switch at the same size
+    /// re-registers (`upload_textures`).
+    blend: bool,
+    /// Fully transparent pixels of the displayed frame.
+    mask: AlphaMask,
     /// Its texture refused a layer (video memory or the page table full):
     /// not made again before then (`upload_textures`), rather than a
     /// full-size black frame built and dropped every frame.
@@ -244,6 +305,8 @@ impl MediaImpl {
                 slot: 0,
                 size: (0, 0),
                 ready: false,
+                blend: false,
+                mask: AlphaMask::default(),
                 retry_at: None,
             },
             interest: 0.0,
@@ -536,10 +599,11 @@ pub struct MediaManager {
     last_diag: Instant,
     /// Picking geometry of media objects (shape key, faces).
     pick_cache: HashMap<Uuid, (u64, std::sync::Arc<Vec<Option<interact::CpuFace>>>)>,
-    /// Tests only: faces whose page pixels read as fully transparent
-    /// (`is_transparent_at`), standing in for a running page.
+    /// Tests only: whether a face's page pixel at texture coordinates
+    /// reads as fully transparent (`is_transparent_at`), standing in
+    /// for a running page.
     #[cfg(test)]
-    transparent_faces: HashSet<MediaKey>,
+    test_transparent: Option<fn(&MediaKey, Vec2) -> bool>,
     /// Last media pixel under the cursor (focused media).
     last_pixel: Option<(i32, i32)>,
     last_surface: Option<Vec3>,
@@ -584,7 +648,7 @@ impl Default for MediaManager {
             last_diag: Instant::now() - Duration::from_secs(15),
             pick_cache: HashMap::new(),
             #[cfg(test)]
-            transparent_faces: HashSet::new(),
+            test_transparent: None,
             last_pixel: None,
             last_surface: None,
             openid: openid::OpenId::default(),
@@ -765,6 +829,7 @@ impl MediaManager {
         for m in &mut self.impls {
             m.texture.slot = 0;
             m.texture.ready = false;
+            m.texture.mask.clear();
             m.texture.retry_at = None;
         }
         self.pending_free.clear();
@@ -778,6 +843,7 @@ impl MediaManager {
             return false;
         };
         m.texture.size = (0, 0);
+        m.texture.mask.clear();
         true
     }
 
