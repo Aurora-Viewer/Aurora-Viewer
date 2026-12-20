@@ -13,9 +13,11 @@
 //!
 //! Alignment: main frames carry their start instant; render samples carry
 //! the renderer's own start instant and their packet index, GPU samples
-//! their packet index. A GPU sample is placed at its packet's render
-//! start plus the offset to its submit step, then each span's start from
-//! the frame's first GPU timestamp. On Apple GPUs the marks are pass
+//! their packet index. A GPU sample is placed at its packet's queue
+//! submission instant when the renderer stamped one (else its render
+//! start plus the offset to its submit step), then each span's start from
+//! the frame's first GPU timestamp — submit-relative alignment on the
+//! host clock, not a calibrated GPU wall-clock time. On Apple GPUs the marks are pass
 //! boundaries, so the GPU lane is pass-grained there, as the `g_*` times
 //! already are. Render and GPU samples arrive frames after their frame
 //! and are deduplicated by packet index: a result repeated because no
@@ -85,6 +87,11 @@ struct RenderSample {
     /// Offset of the end of the submit step from `start_us` (µs): the GPU
     /// work of this packet starts there.
     submit_us: u64,
+    /// Host instant at this packet's queue submission, when the
+    /// renderer stamped one: the origin its GPU spans anchor to
+    /// (submit-relative alignment on the host clock, not a
+    /// calibrated GPU wall-clock time).
+    submit_at: Option<Instant>,
     /// Draws, shadow draws, triangles and particles of this packet, for
     /// its last phase's arguments.
     draws: u32,
@@ -128,6 +135,10 @@ struct GpuSample {
     /// (element in `GpuElement::ALL` order, start and duration, ms from
     /// the frame's first GPU timestamp).
     spans: Vec<(u16, f32, f32)>,
+    /// The frame's whole GPU time (ms) as measured by the readback:
+    /// the spans' sum when pass marks exist, the only GPU time
+    /// there is in frame-total timer mode (no spans then).
+    total_ms: f32,
 }
 
 /// One worker sample: the end of its interval and, per thread group
@@ -187,6 +198,19 @@ pub struct Recorder {
     /// (generation, index): a result delivered twice is kept once.
     seen_renders: std::collections::HashSet<(u64, u64)>,
     seen_gpus: std::collections::HashSet<(u64, u64)>,
+    /// Those keys again in recording order, so pruning can age
+    /// them out from the front as their lane samples leave instead
+    /// of rescanning both sets every frame (packets finish in
+    /// order on the one render thread; readbacks harvest in slot
+    /// order, so the queues are ordered bar a delayed sample).
+    seen_renders_order: std::collections::VecDeque<(u64, u64)>,
+    seen_gpus_order: std::collections::VecDeque<(u64, u64)>,
+    /// The retained lane front at the last expiry, per lane: a key
+    /// below it has aged out for good (a delayed repeat of it is
+    /// dropped at recording time), while a merely out-of-order
+    /// delayed key above it still joins its packet.
+    render_expired_before: (u64, u64),
+    gpu_expired_before: (u64, u64),
     /// Main-side scalars by (generation, index) with their recorded
     /// time (µs, for pruning): joined to the render sample at export.
     scalars: std::collections::HashMap<(u64, u64), (u64, PacketScalars)>,
@@ -253,6 +277,10 @@ impl Default for Recorder {
             next_extras: Vec::new(),
             seen_renders: std::collections::HashSet::new(),
             seen_gpus: std::collections::HashSet::new(),
+            seen_renders_order: std::collections::VecDeque::new(),
+            seen_gpus_order: std::collections::VecDeque::new(),
+            render_expired_before: (0, 0),
+            gpu_expired_before: (0, 0),
             scalars: std::collections::HashMap::new(),
             scalars_order: std::collections::VecDeque::new(),
             event_estimate: 0,
@@ -325,38 +353,29 @@ const NET_SPIKE_QUEUE: usize = 1000;
 
 /// What of one arrival the timeline has already reported: the first
 /// capabilities, terrain and object updates are milestones, their
-/// repetitions are not. Reset when a new region becomes the main one.
+/// repetitions are not. Scoped to the destination region (`active`,
+/// 0 while none is known): updates of any other region — the one
+/// being left, a neighbour — never spend an arrival's firsts.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct NetArrivalSeen {
+    active: u64,
     caps: bool,
     terrain: bool,
     objects: bool,
 }
 
 impl NetArrivalSeen {
-    fn reset(&mut self) {
-        *self = Self::default();
+    /// A new destination region: its firsts are unreported again.
+    fn arrive(&mut self, handle: u64) {
+        *self = Self {
+            active: handle,
+            ..Default::default()
+        };
     }
-}
 
-/// A reason written into a trace: a server's kick text can carry
-/// anything, so a URL-like token is redacted and the whole is cut
-/// short. (The viewer's own disconnect reasons are short sentences
-/// of ours; the detail is for telling them apart.)
-fn safe_detail(text: &str) -> String {
-    let mut out = String::new();
-    for token in text.split_whitespace() {
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        // a capability URL (or any address with a scheme) never
-        // belongs in a shared trace
-        out.push_str(if token.contains("://") { "[redacted]" } else { token });
-        if out.chars().count() >= 120 {
-            break;
-        }
+    fn at_active(&self, handle: u64) -> bool {
+        self.active != 0 && handle == self.active
     }
-    out.chars().take(120).collect()
 }
 
 /// The login / network milestone a network event earns on the
@@ -366,31 +385,43 @@ fn safe_detail(text: &str) -> String {
 pub(crate) fn net_milestone_for(ev: &NetEvent, seen: &mut NetArrivalSeen) -> Option<(String, String)> {
     let one = |name: &str| Some((name.to_string(), String::new()));
     match ev {
-        NetEvent::LoggedIn(_) => {
-            seen.reset();
+        NetEvent::LoggedIn(login) => {
+            seen.arrive(login.region_handle());
             one("login accepted")
         }
-        NetEvent::MainRegionChanged { .. } | NetEvent::TeleportFinished { .. } => {
-            seen.reset();
+        NetEvent::MainRegionChanged { handle } => {
+            seen.arrive(*handle);
+            None
+        }
+        NetEvent::TeleportFinished { handle, .. } => {
+            seen.arrive(*handle);
             None
         }
         NetEvent::RegionHandshake(_) => one("region handshake"),
-        NetEvent::AgentMovementComplete { .. } => one("AgentMovementComplete"),
-        NetEvent::Capabilities { caps, .. } => {
+        NetEvent::AgentMovementComplete { handle, .. } => {
+            if !seen.at_active(*handle) {
+                seen.arrive(*handle);
+            }
+            one("AgentMovementComplete")
+        }
+        NetEvent::Capabilities { handle, caps } => {
+            if !seen.at_active(*handle) {
+                return None;
+            }
             let name = if seen.caps { "capabilities updated" } else { "capabilities seeded" };
             seen.caps = true;
             Some((name.to_string(), format!("{} capabilities", caps.len())))
         }
-        NetEvent::Terrain { patches, .. } => {
-            if seen.terrain {
+        NetEvent::Terrain { handle, patches } => {
+            if !seen.at_active(*handle) || seen.terrain {
                 None
             } else {
                 seen.terrain = true;
                 Some(("first terrain received".to_string(), format!("{} patches", patches.len())))
             }
         }
-        NetEvent::ObjectUpdates { objects, .. } => {
-            if seen.objects {
+        NetEvent::ObjectUpdates { handle, objects } => {
+            if !seen.at_active(*handle) || seen.objects {
                 None
             } else {
                 seen.objects = true;
@@ -429,15 +460,15 @@ pub(crate) fn net_milestone_for(ev: &NetEvent, seen: &mut NetArrivalSeen) -> Opt
             Some(("login failed".to_string(), why.to_string()))
         }
         NetEvent::LoginCanceled => one("login cancelled"),
-        NetEvent::Disconnected { reason, lost } => Some(("disconnected".to_string(), {
-            let kind = if *lost { "lost" } else { "ended by the grid" };
-            let text = safe_detail(reason);
-            if text.is_empty() {
-                kind.to_string()
-            } else {
-                format!("{kind}: {text}")
-            }
-        })),
+        // the fixed category only: the reason text is the
+        // server's (a kick can carry a name, an address, anything)
+        // or the dialog's own wording — neither belongs in a
+        // shareable trace beyond which of the two ended it. The
+        // dialog itself still shows the reason, untouched.
+        NetEvent::Disconnected { lost, .. } => Some((
+            "disconnected".to_string(),
+            if *lost { "lost" } else { "ended by the grid" }.to_string(),
+        )),
         NetEvent::LoggedOut => one("logged out"),
         NetEvent::NetworkMilestone(m) => {
             let name = match m.kind {
@@ -881,9 +912,16 @@ impl Recorder {
             self.note_presentation(Instant::now(), stats.presented, index, stats.draws);
             return;
         };
+        // a packet whose dedupe key already aged out (below the
+        // expiry watermark, this is a late repeat of it) is gone
+        // for good, not recorded a second time
+        if (stats.generation, index) < self.render_expired_before {
+            return;
+        }
         if !self.seen_renders.insert((stats.generation, index)) {
             return;
         }
+        self.seen_renders_order.push_back((stats.generation, index));
         self.note_presentation(started, stats.presented, index, stats.draws);
         let mut phases = Vec::new();
         let mut submit_us = None;
@@ -913,6 +951,7 @@ impl Recorder {
             start_us: self.at(started),
             phases,
             submit_us: submit_us.unwrap_or(u64::MAX),
+            submit_at: stats.submit_instant,
             draws: stats.draws,
             shadow_draws: stats.shadow_draws,
             triangles: stats.triangles,
@@ -982,9 +1021,18 @@ impl Recorder {
     }
 
     fn record_gpu_one(&mut self, generation: u64, index: u64, spans: &GpuSpans, at: Instant) {
+        // a readback whose dedupe key already aged out (below the
+        // expiry watermark, this is a delayed repeat of it) is
+        // gone for good, not recorded a second time; one merely
+        // out of order above the watermark still joins its packet
+        if (generation, index) < self.gpu_expired_before {
+            return;
+        }
         if !self.seen_gpus.insert((generation, index)) {
             return;
         }
+        self.seen_gpus_order.push_back((generation, index));
+        let total_ms = spans.total_ms;
         // the producer emits spans grouped by element, not in time
         // order; the exporter queues the GPU lane in list order, so
         // lay them chronologically first
@@ -999,6 +1047,7 @@ impl Recorder {
             index,
             at_us: self.at(at),
             spans,
+            total_ms,
         };
         self.event_estimate += gpu_events(&sample);
         self.gpus.push_back(sample);
@@ -1154,6 +1203,35 @@ impl Recorder {
         }
     }
 
+    /// Age dedupe keys out from the front of their recording order
+    /// while they fall behind the retained front of their lane:
+    /// each key leaves once, so pruning costs what aged out, not a
+    /// scan of the whole set per frame. An out-of-order delayed
+    /// key sits behind newer ones in the queue and leaves when
+    /// they do; the rare unbounded residue falls back to one
+    /// retain pass. (The watermark guard at recording time keeps
+    /// a repeat arriving after its key aged out from recording
+    /// twice, without rejecting merely out-of-order arrivals.)
+    fn expire_seen(
+        order: &mut std::collections::VecDeque<(u64, u64)>,
+        seen: &mut std::collections::HashSet<(u64, u64)>,
+        watermark: &mut (u64, u64),
+        front: Option<(u64, u64)>,
+    ) {
+        let Some(front) = front else {
+            return;
+        };
+        *watermark = (*watermark).max(front);
+        while order.front().is_some_and(|key| *key < front) {
+            let key = order.pop_front().expect("checked");
+            seen.remove(&key);
+        }
+        if order.len() > 65_536 {
+            seen.retain(|key| *key >= front);
+            order.retain(|key| *key >= front);
+        }
+    }
+
     fn prune(&mut self, latest_start_us: u64) {
         let cutoff = latest_start_us.saturating_sub(self.window_us.unwrap_or(WINDOW_US));
         while self.frames.front().is_some_and(|f| f.start_us < cutoff) {
@@ -1175,15 +1253,20 @@ impl Recorder {
         self.expire_compiles(cutoff);
         self.expire_scalars(cutoff);
         // dedupe keys older than the retained front of each lane go
-        if let Some(front) = self.renders.front() {
-            let (generation, index) = (front.generation, front.index);
-            self.seen_renders
-                .retain(|&(g, i)| g > generation || (g == generation && i >= index));
-        }
-        if let Some(front) = self.gpus.front() {
-            let (generation, index) = (front.generation, front.index);
-            self.seen_gpus.retain(|&(g, i)| g > generation || (g == generation && i >= index));
-        }
+        let render_front = self.renders.front().map(|f| (f.generation, f.index));
+        let gpu_front = self.gpus.front().map(|f| (f.generation, f.index));
+        Self::expire_seen(
+            &mut self.seen_renders_order,
+            &mut self.seen_renders,
+            &mut self.render_expired_before,
+            render_front,
+        );
+        Self::expire_seen(
+            &mut self.seen_gpus_order,
+            &mut self.seen_gpus,
+            &mut self.gpu_expired_before,
+            gpu_front,
+        );
         // the event cap, beside the time window: drop the oldest
         // frames (and lane samples before them) until the retained
         // history fits, keeping at least the newest frame
@@ -1227,15 +1310,20 @@ impl Recorder {
             while self.marks.front().is_some_and(|m| self.at(m.0) < start) {
                 self.marks.pop_front();
             }
-            if let Some(front) = self.renders.front() {
-                let (generation, index) = (front.generation, front.index);
-                self.seen_renders
-                    .retain(|&(g, i)| g > generation || (g == generation && i >= index));
-            }
-            if let Some(front) = self.gpus.front() {
-                let (generation, index) = (front.generation, front.index);
-                self.seen_gpus.retain(|&(g, i)| g > generation || (g == generation && i >= index));
-            }
+            let render_front = self.renders.front().map(|f| (f.generation, f.index));
+            let gpu_front = self.gpus.front().map(|f| (f.generation, f.index));
+            Self::expire_seen(
+                &mut self.seen_renders_order,
+                &mut self.seen_renders,
+                &mut self.render_expired_before,
+                render_front,
+            );
+            Self::expire_seen(
+                &mut self.seen_gpus_order,
+                &mut self.seen_gpus,
+                &mut self.gpu_expired_before,
+                gpu_front,
+            );
         }
     }
 
@@ -1713,10 +1801,40 @@ impl Recorder {
                 );
             }
         }
+        // each packet's whole GPU time: the readback's measured
+        // total when it carries one (frame-total timer mode has
+        // spans: none but a total), else the spans' sum
         let gpu_totals: HashMap<(u64, u64), f32> = self
             .gpus
             .iter()
-            .map(|g| ((g.generation, g.index), g.spans.iter().map(|s| s.2).sum()))
+            .map(|g| {
+                (
+                    (g.generation, g.index),
+                    if g.total_ms > 0.0 {
+                        g.total_ms
+                    } else {
+                        g.spans.iter().map(|s| s.2).sum()
+                    },
+                )
+            })
+            .collect();
+        // where each packet's GPU work anchors: the host instant
+        // stamped at its queue submission when it has one, else the
+        // render start plus the submit step's offset. This is
+        // submit-relative alignment on the host clock, not a
+        // calibrated GPU wall-clock timestamp: span starts stay
+        // GPU-relative, measured from the frame's first GPU mark.
+        let submit_at: HashMap<(u64, u64), u64> = self
+            .renders
+            .iter()
+            .filter_map(|r| {
+                let at = match r.submit_at {
+                    Some(t) => self.at(t),
+                    None if r.submit_us != u64::MAX => r.start_us + r.submit_us,
+                    None => return None,
+                };
+                Some(((r.generation, r.index), at))
+            })
             .collect();
         // pace_ms counts only the wait of the GPU frame pacing (and a
         // Linux DLSS present pace): on a plain run it never moves, and
@@ -1802,11 +1920,10 @@ impl Recorder {
             // frame generation, per packet (1 when it did work)
             counter(out, &mut first, "fg", sample.start_us, if sample.fg { "1" } else { "0" });
             if let Some(&gpu_total) = gpu_totals.get(&(sample.generation, sample.index)) {
-                let at = if sample.submit_us == u64::MAX {
-                    sample.start_us
-                } else {
-                    sample.start_us + sample.submit_us
-                };
+                let at = submit_at
+                    .get(&(sample.generation, sample.index))
+                    .copied()
+                    .unwrap_or(sample.start_us);
                 counter(out, &mut first, "gpu_ms", at, &format!("{:.3}", gpu_total.max(0.0)));
             }
             if sample.index % 4 == 0 {
@@ -1850,12 +1967,6 @@ impl Recorder {
                 }
             }
         }
-        let submit_at: HashMap<(u64, u64), u64> = self
-            .renders
-            .iter()
-            .filter(|r| r.submit_us != u64::MAX)
-            .map(|r| ((r.generation, r.index), r.start_us + r.submit_us))
-            .collect();
         let mut gpu_end = 0u64;
         for sample in &self.gpus {
             let Some(&base) = submit_at.get(&(sample.generation, sample.index)) else {
@@ -3388,38 +3499,43 @@ mod tests {
     #[test]
     fn net_events_map_to_milestones_without_sensitive_details() {
         let mut seen = NetArrivalSeen::default();
-        let caps = |n: usize| NetEvent::Capabilities {
-            handle: 1,
+        let caps = |handle: u64, n: usize| NetEvent::Capabilities {
+            handle,
             caps: Arc::new(
                 (0..n)
                     .map(|i| (format!("Cap{i}"), format!("https://example.invalid/{i}")))
                     .collect(),
             ),
         };
-        // seeded once per arrival, updated after; a new main region
-        // (a teleport or crossing) starts the firsts again
+        // the destination region is known from the login on
+        assert_eq!(net_milestone_for(&NetEvent::MainRegionChanged { handle: 1 }, &mut seen), None);
+        // seeded once per arrival, updated after
         assert_eq!(
-            net_milestone_for(&caps(3), &mut seen),
+            net_milestone_for(&caps(1, 3), &mut seen),
             Some(("capabilities seeded".to_string(), "3 capabilities".to_string()))
         );
         assert_eq!(
-            net_milestone_for(&caps(4), &mut seen),
+            net_milestone_for(&caps(1, 4), &mut seen),
             Some(("capabilities updated".to_string(), "4 capabilities".to_string()))
         );
         // (an empty batch still carries the flag logic: the first
         // object update of the arrival is the milestone)
-        let objects = || NetEvent::ObjectUpdates {
-            handle: 1,
+        let objects = |handle: u64| NetEvent::ObjectUpdates {
+            handle,
             objects: Vec::new(),
         };
         assert_eq!(
-            net_milestone_for(&objects(), &mut seen).map(|(n, _)| n),
+            net_milestone_for(&objects(1), &mut seen).map(|(n, _)| n),
             Some("first object update received".to_string())
         );
-        assert_eq!(net_milestone_for(&objects(), &mut seen), None);
+        assert_eq!(net_milestone_for(&objects(1), &mut seen), None);
+        // a new main region (a teleport or crossing) starts the
+        // firsts again — for that region only: the old region's
+        // late updates no longer count as the arrival's firsts
         assert_eq!(net_milestone_for(&NetEvent::MainRegionChanged { handle: 2 }, &mut seen), None);
+        assert_eq!(net_milestone_for(&objects(1), &mut seen), None, "the old region is out of scope");
         assert_eq!(
-            net_milestone_for(&objects(), &mut seen).map(|(n, _)| n),
+            net_milestone_for(&objects(2), &mut seen).map(|(n, _)| n),
             Some("first object update received".to_string())
         );
         // a refusal is its category, never the server's text (which
@@ -3438,15 +3554,16 @@ mod tests {
             net_milestone_for(&failed, &mut seen),
             Some(("login failed".to_string(), "bad credentials".to_string()))
         );
-        // a disconnect reason keeps its sentence but a URL-like
-        // token is redacted
+        // a disconnect exports its fixed category only, whatever
+        // the (server-supplied) reason text carries
         let gone = NetEvent::Disconnected {
             reason: "kicked; see https://example.invalid/cap/secret-token now".to_string(),
             lost: false,
         };
-        let (_, detail) = net_milestone_for(&gone, &mut seen).expect("milestone");
-        assert!(detail.starts_with("ended by the grid: kicked; see [redacted]"), "{detail}");
-        assert!(!detail.contains("://") && !detail.contains("secret-token"), "{detail}");
+        assert_eq!(
+            net_milestone_for(&gone, &mut seen),
+            Some(("disconnected".to_string(), "ended by the grid".to_string()))
+        );
         // a session milestone: kind, region and status, no address
         let closed = NetEvent::NetworkMilestone(aurora_net::NetMilestone {
             kind: NetMilestoneKind::EventQueueClosed,
@@ -3458,6 +3575,225 @@ mod tests {
             net_milestone_for(&closed, &mut seen),
             Some(("event queue closed".to_string(), "neighbour region, status 404".to_string()))
         );
+    }
+
+    #[test]
+    fn arrival_milestones_stay_scoped_to_the_destination_region() {
+        // interleaved traffic of the region being left must not
+        // spend the destination arrival's firsts, and the
+        // destination's own firsts still land after it
+        let mut seen = NetArrivalSeen::default();
+        assert_eq!(net_milestone_for(&NetEvent::MainRegionChanged { handle: 2 }, &mut seen), None);
+        let caps = |handle: u64| NetEvent::Capabilities {
+            handle,
+            caps: Arc::new([("EventQueueGet".to_string(), "https://example.invalid/queue".to_string())].into()),
+        };
+        let terrain = |handle: u64| NetEvent::Terrain {
+            handle,
+            patches: vec![aurora_net::terrain::TerrainPatch {
+                x: 0,
+                y: 0,
+                size: 0,
+                heights: Vec::new(),
+            }],
+        };
+        let objects = |handle: u64| NetEvent::ObjectUpdates {
+            handle,
+            objects: Vec::new(),
+        };
+        assert_eq!(net_milestone_for(&caps(1), &mut seen), None);
+        assert_eq!(net_milestone_for(&terrain(1), &mut seen), None);
+        assert_eq!(net_milestone_for(&objects(1), &mut seen), None);
+        assert_eq!(
+            net_milestone_for(&caps(2), &mut seen),
+            Some(("capabilities seeded".to_string(), "1 capabilities".to_string()))
+        );
+        assert_eq!(
+            net_milestone_for(&terrain(2), &mut seen).map(|(n, _)| n),
+            Some("first terrain received".to_string())
+        );
+        assert_eq!(net_milestone_for(&objects(1), &mut seen), None, "still the old region");
+        assert_eq!(
+            net_milestone_for(&objects(2), &mut seen).map(|(n, _)| n),
+            Some("first object update received".to_string())
+        );
+    }
+
+    #[test]
+    fn a_server_kick_reason_never_reaches_the_trace_json() {
+        // a synthetic kick carrying a name, an email, a bare
+        // address, an opaque identifier and a URL: none of it
+        // may appear in the exported JSON, only the category
+        let reason = "kicked Zxqw Person zxqw@example.invalid 203.0.113.77 \
+                      token-opaque-12345 https://cap.example.invalid/zxqw-secret";
+        let (name, detail) = net_milestone_for(
+            &NetEvent::Disconnected {
+                reason: reason.to_string(),
+                lost: false,
+            },
+            &mut NetArrivalSeen::default(),
+        )
+        .expect("milestone");
+        assert_eq!((name.as_str(), detail.as_str()), ("disconnected", "ended by the grid"));
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let (laps, cycles) = frame(1.0, 0.0);
+        rec.record_main(t0, &laps, &cycles, &Parts::default(), FrameCounts::default(), Vec::new());
+        rec.record_net_milestones(vec![(t0 + Duration::from_secs(1), name, detail)]);
+        let json = rec.to_json();
+        for secret in [
+            "Zxqw Person",
+            "zxqw@example.invalid",
+            "203.0.113.77",
+            "token-opaque-12345",
+            "https://cap.example.invalid/zxqw-secret",
+            "cap.example.invalid",
+        ] {
+            assert!(!json.contains(secret), "{secret} leaked into the trace: {json}");
+        }
+        assert!(json.contains("\"name\":\"disconnected\""), "{json}");
+        assert!(json.contains("\"detail\":\"ended by the grid\""), "{json}");
+    }
+
+    #[test]
+    fn gpu_totals_export_without_pass_spans_and_join_their_packet() {
+        // frame-total timer mode: samples carry a total and no
+        // spans; readbacks arriving late and out of order still
+        // join the packet their (generation, index) names
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let (laps, cycles) = frame(1.0, 0.0);
+        rec.record_main(t0, &laps, &cycles, &Parts::default(), FrameCounts::default(), Vec::new());
+        let acquire = RENDER_PHASES.iter().position(|p| *p == "acquire").expect("phase");
+        let mut phases = [0.0; RENDER_PHASES.len()];
+        phases[acquire] = 1.0;
+        for (index, submit_ms) in [(41u64, 10u64), (42u64, 20u64)] {
+            rec.record_render(&RenderStats {
+                frame_index: index,
+                render_started: Some(t0),
+                submit_instant: Some(t0 + Duration::from_millis(submit_ms)),
+                cpu_phases: phases,
+                ..Default::default()
+            });
+        }
+        let mut total_only = |index: u64, total_ms: f32, at: Instant| {
+            let spans = GpuSpans {
+                total_ms,
+                ..Default::default()
+            };
+            rec.record_gpu(
+                &RenderStats {
+                    gpu_samples: [(index, spans), Default::default(), Default::default()],
+                    gpu_samples_len: 1,
+                    ..Default::default()
+                },
+                at,
+            );
+        };
+        // the later packet's readback lands first (delayed queue)
+        total_only(42, 5.0, t0 + Duration::from_millis(90));
+        total_only(41, 2.0, t0 + Duration::from_millis(95));
+        let json = rec.to_json();
+        assert!(
+            json.contains("\"ts\":10000,\"pid\":1,\"args\":{\"gpu_ms\":2.000}"),
+            "packet 41's total at its submission: {json}"
+        );
+        assert!(
+            json.contains("\"ts\":20000,\"pid\":1,\"args\":{\"gpu_ms\":5.000}"),
+            "packet 42's total at its submission: {json}"
+        );
+    }
+
+    #[test]
+    fn gpu_spans_anchor_to_the_submission_not_the_bookkeeping_after_it() {
+        // the readback is recorded long after the submission (the
+        // arrive time differs); the spans still anchor to the
+        // host submission instant, not to that later recording
+        // time nor to the render-phase submit offset
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let (laps, cycles) = frame(1.0, 0.0);
+        rec.record_main(t0, &laps, &cycles, &Parts::default(), FrameCounts::default(), Vec::new());
+        let mut phases = [0.0; RENDER_PHASES.len()];
+        phases[RENDER_PHASES.iter().position(|p| *p == "acquire").expect("phase")] = 1.0;
+        phases[RENDER_PHASES.iter().position(|p| *p == "submit").expect("phase")] = 2.0;
+        rec.record_render(&RenderStats {
+            frame_index: 41,
+            render_started: Some(t0 + Duration::from_millis(1)),
+            submit_instant: Some(t0 + Duration::from_millis(10)),
+            cpu_phases: phases,
+            ..Default::default()
+        });
+        let mut spans = GpuSpans {
+            total_ms: 3.5,
+            ..Default::default()
+        };
+        spans.spans[0] = aurora_render::GpuSpan {
+            element: 3,
+            start_ms: 2.0,
+            dur_ms: 1.5,
+        };
+        spans.len = 1;
+        rec.record_gpu(
+            &RenderStats {
+                gpu_samples: [(41, spans), Default::default(), Default::default()],
+                gpu_samples_len: 1,
+                ..Default::default()
+            },
+            t0 + Duration::from_millis(80),
+        );
+        let json = rec.to_json();
+        // submission (10 ms) + the span's GPU-relative start (2 ms)
+        assert!(
+            json.contains("\"name\":\"objects\",\"cat\":\"gpu\",\"ph\":\"X\",\"ts\":12000,\"dur\":1500"),
+            "anchored at the submission: {json}"
+        );
+        assert!(
+            !json.contains("\"ts\":6000,\"dur\":1500"),
+            "not the render-start submit offset fallback: {json}"
+        );
+    }
+
+    #[test]
+    fn aged_out_dedupe_keys_stay_gone_for_delayed_repeats() {
+        // pruning ages keys out from the front as their samples
+        // leave; a delayed repeat of an aged-out packet is then
+        // rejected by the front guard instead of recording twice,
+        // while the retained front's own key stays deduplicated
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let (laps, cycles) = frame(1.0, 0.0);
+        rec.record_main(t0, &laps, &cycles, &Parts::default(), FrameCounts::default(), Vec::new());
+        let acquire = RENDER_PHASES.iter().position(|p| *p == "acquire").expect("phase");
+        let mut phases = [0.0; RENDER_PHASES.len()];
+        phases[acquire] = 1.0;
+        let packet = |index: u64, at: Duration| RenderStats {
+            frame_index: index,
+            render_started: Some(t0 + at),
+            cpu_phases: phases,
+            ..Default::default()
+        };
+        rec.record_render(&packet(1, Duration::from_secs(1)));
+        rec.record_render(&packet(2, Duration::from_secs(2)));
+        rec.record_render(&packet(3, Duration::from_secs(30)));
+        // the 22 s frame prunes packet 1 (cutoff 2 s) but keeps 2
+        rec.record_main(
+            t0 + Duration::from_secs(22),
+            &laps,
+            &cycles,
+            &Parts::default(),
+            FrameCounts::default(),
+            Vec::new(),
+        );
+        assert!(!rec.seen_renders.contains(&(0, 1)), "aged out with its sample");
+        assert!(rec.seen_renders.contains(&(0, 2)), "the retained front stays deduplicated");
+        let kept = rec.renders.len();
+        rec.record_render(&packet(1, Duration::from_secs(1)));
+        assert_eq!(rec.renders.len(), kept, "the delayed repeat is not recorded twice");
+        rec.record_render(&packet(2, Duration::from_secs(2)));
+        assert_eq!(rec.renders.len(), kept, "a retained packet still deduplicates");
+        rec.record_render(&packet(4, Duration::from_secs(23)));
+        assert_eq!(rec.renders.len(), kept + 1, "the next packet records normally");
     }
 
     #[test]

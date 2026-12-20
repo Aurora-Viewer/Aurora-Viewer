@@ -20969,7 +20969,8 @@ each event's arguments give the frame number and,
 for laps and render phases, the time spent off the processor),
 `aurora-render` (its phases in order, the packet's draws, shadow draws,
 triangles and particles on its last phase), and `GPU` (the spans
-`gpu_elements` sums, placed from the frame's submit step). Worker
+`gpu_elements` sums, anchored at the packet's queue submission —
+the submit step's end when no submission instant was stamped). Worker
 threads the frame never measures (the jobs pool, the network runtime,
 the media threads…) appear as counter tracks, one per thread group,
 sampled four times a second by a probe thread while recording: CPU
@@ -20997,8 +20998,9 @@ between laps, so on-CPU between work still counts), `fps`
 (1000/frame_ms), `pacing_ms` (the waited shares of the limiter and
 between laps alone, so vsync waiting reads apart from real work) and `off_cpu_ms` (the laps'
 off-CPU shares summed) counters. Every packet also carries two
-totals: `render_ms`, the sum of its phases, and `gpu_ms`, the sum of
-its GPU spans. A frame over twice the window's median (and over 16 ms)
+totals: `render_ms`, the sum of its phases, and `gpu_ms`, the whole
+GPU time (the spans' sum, or the readback's measured total on its
+own when the timers give no pass marks). A frame over twice the window's median (and over 16 ms)
 gets a `slow frame` instant marker naming its slowest lap, and the
 first frame carries a `frame_ms summary` marker (median, p95, p99 and
 max over the window) and a `trace header` marker (build version, GPU
@@ -21030,11 +21032,11 @@ given up` (with its milliseconds), `CompleteAgentMovement sent`,
 `event queue lost` (with the HTTP status where one ended it), `first
 terrain received` and `first object update received` of the arrival,
 the login's `loading screen dismissed`, and finally `disconnected`
-(lost, or ended by the grid, with the reason where one was given) or
+(a fixed category only — lost, or ended by the grid; never the
+reason's text, which on a kick is the server's own words) or
 `logged out`. A detail carries only a status, a count, a millisecond
-timing, main-region-or-neighbour and that reason: no capability URL
-and no credential is ever written, and a URL-like token in a server's
-disconnect text is redacted. Milestones queue from launch even while
+timing, main-region-or-neighbour and that category: no capability URL,
+credential or server-supplied text is ever written. Milestones queue from launch even while
 P7 is off (bounded: the newest 1024 are kept), so switching P7 on
 after a failed arrival still shows its login; inside a recording they
 are kept outside the frame ring and the event cap (bounded the same
@@ -21049,8 +21051,8 @@ timings and counters: the header names that region, the teleport
 and region-change marks name their places, and the optional
 per-item marks below (only when `AURORA_PROFILE_EXTRA` was on) carry
 partial avatar and local object ids; the `login / network` lane
-carries no capability URL or credential by design, though a
-disconnect reason is the server's text (URL-like tokens redacted).
+carries no capability URL or credential by design, and a
+disconnect's detail is a fixed category, never the reason's text.
 Leave the variable off, or
 take those marks out, when that session context should stay out of
 the file. A

@@ -4461,7 +4461,9 @@ impl Scene {
             };
             match plan {
                 Plan::Move(m) => {
-                    let started = Instant::now();
+                    // the clock only feeds the profile's parts and
+                    // trace samples: unread while nothing measures
+                    let started = crate::frame_profile::collecting().then(Instant::now);
                     note(if m.changed {
                         sync_check::Outcome::Moved
                     } else {
@@ -4471,10 +4473,12 @@ impl Scene {
                         s.moved();
                     }
                     self.apply_move(renderer, world, idx, m);
-                    let took = started.elapsed().as_secs_f32() * 1000.0;
-                    self.parts.add(Part::SyncMoves, took);
-                    if crate::frame_profile::objects_active() {
-                        self.note_slow_object_ms(world, idx, started, took);
+                    if let Some(started) = started {
+                        let took = started.elapsed().as_secs_f32() * 1000.0;
+                        self.parts.add(Part::SyncMoves, took);
+                        if crate::frame_profile::objects_active() {
+                            self.note_slow_object_ms(world, idx, started, took);
+                        }
                     }
                 }
                 Plan::Full { xf, interim } => {
@@ -4516,12 +4520,14 @@ impl Scene {
                     } else {
                         note(sync_check::Outcome::Waiting);
                         if let Some(m) = interim {
-                            let started = Instant::now();
+                            let started = crate::frame_profile::collecting().then(Instant::now);
                             self.apply_move(renderer, world, idx, m);
-                            let took = started.elapsed().as_secs_f32() * 1000.0;
-                            self.parts.add(Part::SyncMoves, took);
-                            if crate::frame_profile::objects_active() {
-                                self.note_slow_object_ms(world, idx, started, took);
+                            if let Some(started) = started {
+                                let took = started.elapsed().as_secs_f32() * 1000.0;
+                                self.parts.add(Part::SyncMoves, took);
+                                if crate::frame_profile::objects_active() {
+                                    self.note_slow_object_ms(world, idx, started, took);
+                                }
                             }
                         }
                         let distance = xf.map_or(0.0, |(pos, _, _)| pos.distance(view.eye));
@@ -4538,10 +4544,13 @@ impl Scene {
         // keep the other half.
         step(&mut slow, "apply");
         let reserve = budget.left() / 2;
-        let (before, started) = (synced.len(), Instant::now());
+        let timed = crate::frame_profile::collecting() || slow.is_some();
+        let (before, started) = (synced.len(), timed.then(Instant::now));
         self.sync_arrivals(renderer, world, now, view, mat_gen, &mut budget, reserve, &mut synced);
-        self.parts.add(Part::SyncArrivals, started.elapsed().as_secs_f32() * 1000.0);
-        if let Some(s) = &mut slow {
+        if let Some(started) = started {
+            self.parts.add(Part::SyncArrivals, started.elapsed().as_secs_f32() * 1000.0);
+        }
+        if let (Some(s), Some(started)) = (&mut slow, started) {
             s.fulls(sync_slow::Full::Arrival, synced.len() - before, started);
         }
         step(&mut slow, "arrivals");
@@ -4564,7 +4573,8 @@ impl Scene {
             }
         }
         step(&mut slow, "backlog");
-        let (before, started) = (synced.len(), Instant::now());
+        let timed = crate::frame_profile::collecting() || slow.is_some();
+        let (before, started) = (synced.len(), timed.then(Instant::now));
         self.sync_arrivals(
             renderer,
             world,
@@ -4575,13 +4585,15 @@ impl Scene {
             std::time::Duration::ZERO,
             &mut synced,
         );
-        self.parts.add(Part::SyncArrivalsAfter, started.elapsed().as_secs_f32() * 1000.0);
-        if let Some(s) = &mut slow {
+        if let Some(started) = started {
+            self.parts.add(Part::SyncArrivalsAfter, started.elapsed().as_secs_f32() * 1000.0);
+        }
+        if let (Some(s), Some(started)) = (&mut slow, started) {
             s.fulls(sync_slow::Full::Arrival, synced.len() - before, started);
         }
         step(&mut slow, "arrivals");
         self.stats.sync_backlog = self.sets.backlog.len() + self.sets.arrivals.len();
-        let started_c = Instant::now();
+        let started_c = crate::frame_profile::collecting().then(Instant::now);
         if let Some(c) = &mut check {
             let range = c.sweep_range(self.gpu.len());
             let end = range.end >= self.gpu.len();
@@ -4591,7 +4603,9 @@ impl Scene {
             }
         }
         self.sync_check = check;
-        self.parts.add(Part::SyncCheck, started_c.elapsed().as_secs_f32() * 1000.0);
+        if let Some(started_c) = started_c {
+            self.parts.add(Part::SyncCheck, started_c.elapsed().as_secs_f32() * 1000.0);
+        }
         step(&mut slow, "check");
         // (the plan loop above is measured by its branches and the
         // arrivals and backlog by accumulation; the lap chain

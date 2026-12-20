@@ -3210,6 +3210,13 @@ pub struct RenderStats {
     /// monotonic clock as the viewer's instants (the profile timeline's
     /// render lane start); None when no frame was drawn for this result.
     pub render_started: Option<std::time::Instant>,
+    /// Host instant at this packet's queue submission (taken as the
+    /// submission completes; only while the profile timeline
+    /// collects packets): the submit-relative origin the timeline
+    /// anchors this packet's GPU spans to. It is a host clock, not
+    /// a calibrated GPU wall clock — the spans keep their GPU-relative
+    /// offsets from it.
+    pub submit_instant: Option<std::time::Instant>,
     /// Packet index the GPU times belong to (`gpu_elements`, `gpu_spans`):
     /// a timestamp readback comes back frames after its frame was drawn.
     pub gpu_frame_index: Option<u64>,
@@ -3506,6 +3513,11 @@ pub struct GpuSpan {
 pub struct GpuSpans {
     pub spans: [GpuSpan; 64],
     pub len: u8,
+    /// The frame's whole GPU time (ms), measured first timestamp to
+    /// last: the total the spans sum to when pass marks exist, and
+    /// the only GPU time there is when they do not (frame-total
+    /// timer mode), so a total can be reported without pass spans.
+    pub total_ms: f32,
 }
 
 // by hand: the standard library stops at arrays of 32
@@ -3514,6 +3526,7 @@ impl Default for GpuSpans {
         GpuSpans {
             spans: [GpuSpan::default(); 64],
             len: 0,
+            total_ms: 0.0,
         }
     }
 }

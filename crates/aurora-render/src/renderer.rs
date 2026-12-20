@@ -2746,6 +2746,7 @@ impl GpuTimer {
                                     }
                                 }
                             }
+                            spans.total_ms = all;
                             if self.pending_spans.len() >= 64 {
                                 self.pending_spans.pop_front();
                             }
@@ -2809,6 +2810,22 @@ impl GpuTimer {
                                 times[1 + e.len()..].copy_from_slice(&d);
                                 self.compare.add(self.slot_prepass[slot].get(), times);
                             }
+                        } else {
+                            // frame-total timer mode: no pass marks
+                            // and so no spans, but the measured total
+                            // still travels with the packet index
+                            // (the timeline's `gpu_ms` needs only it)
+                            let frame = self.slot_frame[slot].get();
+                            self.last_frame = frame;
+                            let spans = crate::types::GpuSpans {
+                                total_ms: all,
+                                ..Default::default()
+                            };
+                            if self.pending_spans.len() >= 64 {
+                                self.pending_spans.pop_front();
+                            }
+                            self.pending_spans.push_back((frame, spans));
+                            self.last_spans = Some(spans);
                         }
                     }
                 }
@@ -23824,6 +23841,13 @@ impl Backend {
         let rejected = crate::device_lost::gpu_errors() != errors;
         if self.shutter_now.is_some() {
             self.sub_frames.submitted(submission.clone());
+        }
+        // the host instant as this submission completes: the profile
+        // timeline anchors the packet's GPU spans to it (submit-relative,
+        // not a calibrated GPU wall clock), taken before the
+        // post-submit bookkeeping below so its cost cannot shift them
+        if crate::main_thread::ready_collecting() {
+            stats.submit_instant = Some(Instant::now());
         }
         self.gpu_frames.submitted(index, submission);
         // the markers' buffer lives until the GPU is through this frame

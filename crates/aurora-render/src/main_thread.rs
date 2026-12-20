@@ -84,7 +84,28 @@ pub struct ReadyPacket {
 static READY: std::sync::Mutex<VecDeque<ReadyPacket>> = std::sync::Mutex::new(VecDeque::new());
 static READY_DROPPED: AtomicU64 = AtomicU64::new(0);
 
+/// Whether finished packets are collected for the profile timeline
+/// at all (set by the viewer while it records): while off, no
+/// packet is queued here — the statistics the log summaries and the
+/// performance window read travel on the result itself, as always.
+static READY_COLLECT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Turn the ready-packet collection on or off (the viewer's
+/// recording switch, P7 or the env trace).
+pub fn set_ready_collect(on: bool) {
+    READY_COLLECT.store(on, Ordering::Relaxed);
+}
+
+/// Whether ready packets are being collected (the renderer's submit
+/// path stamps packet submissions only then).
+pub(crate) fn ready_collecting() -> bool {
+    READY_COLLECT.load(Ordering::Relaxed)
+}
+
 fn note_ready(generation: u64, index: u64, stats: RenderStats) {
+    if !ready_collecting() {
+        return;
+    }
     let mut ready = READY.lock().unwrap_or_else(|e| e.into_inner());
     if ready.len() >= 4096 {
         ready.pop_front();
@@ -541,13 +562,6 @@ pub struct Renderer {
     /// (the take in the renderer already spent it there, so
     /// nothing else carries it).
     fg_pending: Option<(f32, u32)>,
-    /// Harvested GPU samples of the results applied since the last
-    /// returned statistics, oldest first: a call returning two
-    /// results must not lose the first one's samples when the
-    /// second overwrote `last_stats` (the same reason as
-    /// `fg_pending`). At most three ride one returned snapshot;
-    /// the rest wait here for the next call.
-    gpu_pending: Vec<(u64, crate::types::GpuSpans)>,
     /// Frame pacing (pacing.rs, on unless AURORA_FRAME_PACING=0): what the
     /// GPU has finished, as the backend tells it; the last wait.
     gpu_frames: Arc<crate::pacing::GpuFrames<wgpu::SubmissionIndex>>,
@@ -1261,7 +1275,6 @@ impl Renderer {
             last_stats: RenderStats::default(),
             fresh: false,
             fg_pending: None,
-            gpu_pending: Vec::new(),
             gpu_frames,
             gpu_waited: Duration::ZERO,
             recent_work: std::collections::VecDeque::with_capacity(4),
@@ -2057,13 +2070,10 @@ impl Renderer {
             let (sum, count) = self.fg_pending.unwrap_or((0.0, 0));
             self.fg_pending = Some((sum + ms, count + r.stats.gpu_fg_samples.max(1)));
         }
-        // this result's harvested GPU samples travel apart (taken
-        // out here, so the stored stats below do not report them a
-        // second time): the next result overwrites `last_stats`
-        // whole, samples included
-        let harvested = r.stats.gpu_samples_len as usize;
-        self.gpu_pending.extend_from_slice(&r.stats.gpu_samples[..harvested]);
-        r.stats.gpu_samples_len = 0;
+        // the harvested GPU samples stay in this result's stats:
+        // the trace reads them from the ready packet queued above
+        // (original per result, never merged into a later one), and
+        // the next result overwrites `last_stats` whole
         self.last_stats = r.stats;
         self.rt_made = r.rt;
         self.fresh = true;
@@ -2653,15 +2663,6 @@ impl Renderer {
                 stats.gpu_fg_samples = 0;
             }
         }
-        // the harvested GPU samples of the results this call
-        // applied (and any past the three one snapshot carries,
-        // left over from an earlier one): the copies above can
-        // carry none of them, for the same reason as the FG
-        // durations just above
-        let n = stats.gpu_samples.len().min(self.gpu_pending.len());
-        stats.gpu_samples[..n].copy_from_slice(&self.gpu_pending[..n]);
-        stats.gpu_samples_len = n as u8;
-        self.gpu_pending.drain(..n);
         stats.records_uploaded = main.records_uploaded;
         stats.palettes_uploaded = main.palettes_uploaded;
         stats.cull_uploaded = main.cull_uploaded;
@@ -3533,6 +3534,22 @@ pub(crate) fn validation_unreached(flags: wgpu::InstanceFlags, instance: &str, i
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ready_packets_are_collected_only_while_recording() {
+        // the producer gate: packets finished before collection
+        // starts are never queued (a later capture cannot import
+        // them), and collection stops cleanly with recording
+        set_ready_collect(false);
+        note_ready(9, 1, RenderStats::default());
+        assert!(drain_ready_packets().is_empty(), "nothing queued while off");
+        set_ready_collect(true);
+        note_ready(9, 2, RenderStats::default());
+        let got = drain_ready_packets();
+        assert_eq!(got.len(), 1);
+        assert_eq!((got[0].generation, got[0].index), (9, 2));
+        set_ready_collect(false);
+    }
 
     #[test]
     fn the_timestamp_granularity_names_what_the_timer_can_write() {
