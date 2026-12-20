@@ -3067,6 +3067,10 @@ pub(crate) struct Backend {
     /// is what hung the driver in #6856. `frame_slow` defers those builds
     /// until a frame comes back under `SLOW_FRAME_MS`.
     last_frame_ms: f32,
+    /// The world's largest resources already let go for a remake
+    /// (`shed_world`): a deferred remake keeps them reduced until it runs,
+    /// instead of recreating them on every frame it waits.
+    world_shed: bool,
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     vr: Arc<crate::vr_control::Control>,
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -7678,6 +7682,7 @@ impl Backend {
             second: None,
             second_budget: Default::default(),
             last_frame_ms: 0.0,
+            world_shed: false,
             #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
             vr,
             #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -14598,6 +14603,12 @@ impl Backend {
     /// binds the start's refused resources fails again, and is dropped with
     /// this renderer.
     fn shed_world(&mut self) {
+        // (a deferred remake waits on slow frames: the reduced resources
+        // stay as they are until it runs, not remade every frame it waits)
+        if self.world_shed {
+            return;
+        }
+        self.world_shed = true;
         let device = self.device.clone();
         let _ = crate::gpu_alloc::scoped(&device, || {
             // (the size the settings ask for stays recorded: no frame's
