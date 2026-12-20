@@ -231,6 +231,7 @@ pub fn show(
         && !form.editing
         && !form.adding
         && !form.busy
+        && form.pending_connect.is_none()
         && let Some(index) = index_of(settings, form)
     {
         let wanted = (index + form.accounts.len() - per_page / 2) % form.accounts.len();
