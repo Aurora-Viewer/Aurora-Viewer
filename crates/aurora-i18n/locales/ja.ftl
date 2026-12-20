@@ -4429,6 +4429,7 @@ profile-viewer-selected = { $name } · { $ms } ms · フレーム { $frame }
 profile-viewer-files = 保存されたプロファイル
 profile-viewer-loading = 読み込み中…
 profile-viewer-load-failed = トレースを開けませんでした: { $error }
+profile-viewer-load-empty = トレースには表示するスライスがありません。
 profile-viewer-drop = トレースファイルをここにドロップして開きます。
 profile-viewer-zoom-in = ズームイン
 profile-viewer-zoom-out = ズームアウト

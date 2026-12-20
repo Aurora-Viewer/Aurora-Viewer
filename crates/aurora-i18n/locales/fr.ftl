@@ -4523,6 +4523,7 @@ profile-viewer-selected = { $name } · { $ms } ms · image { $frame }
 profile-viewer-files = Profils enregistrés
 profile-viewer-loading = Chargement…
 profile-viewer-load-failed = Impossible d'ouvrir la trace : { $error }
+profile-viewer-load-empty = La trace ne contient aucune tranche à afficher.
 profile-viewer-drop = Déposez un fichier de trace ici pour l'ouvrir.
 profile-viewer-zoom-in = Zoomer avant
 profile-viewer-zoom-out = Zoomer arrière

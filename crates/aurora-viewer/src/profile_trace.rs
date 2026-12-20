@@ -1904,7 +1904,14 @@ impl Recorder {
 
     fn prune(&mut self, latest_start_us: u64) {
         let cutoff = latest_start_us.saturating_sub(self.window_us.unwrap_or(WINDOW_US));
-        while self.frames.front().is_some_and(|f| f.start_us < cutoff) {
+        // expire by frame end, not start: a frame longer than the
+        // window straddles the cutoff and is still the hitch being
+        // profiled while it runs (the event cap limits separately)
+        while self
+            .frames
+            .front()
+            .is_some_and(|f| f.start_us + f.laps.iter().map(|&(_, ms, _)| us(ms)).sum::<u64>() <= cutoff)
+        {
             let dropped = self.frames.pop_front().expect("checked");
             self.event_estimate -= frame_events(&dropped);
         }

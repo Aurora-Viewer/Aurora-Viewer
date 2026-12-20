@@ -133,10 +133,6 @@ fn pack_rows(events: &[LaidEvent]) -> (Vec<usize>, [usize; LANES.len()]) {
     (rows, lane_rows)
 }
 
-/// How far before the view's start the draw still scans a lane for
-/// slices overlapping into it (a frame strip can be far longer than
-/// the zoomed view inside it).
-const SLICE_LOOKBACK_US: u64 = 5_000_000;
 /// Smallest span a zoom may reach (µs).
 const MIN_SPAN_US: u64 = 5_000;
 
@@ -281,29 +277,41 @@ fn lane_chip_color(p: &Palette, lane: u32) -> Color32 {
     }
 }
 
-/// The frame strip `ev` belongs to: on the main lane its own
-/// frame (matched by frame id); on another lane the main strip
-/// covering its start (a render slice's `frame` is a packet
-/// index, not a frame id, so it cannot be matched the same way).
+/// Whether a slice's recorded `frame` is a main frame sequence:
+/// true on the main lane and on the packed steps and aggregated
+/// totals lanes, which carry their frame's sequence too. The
+/// render and GPU lanes carry packet indices instead.
+fn carries_frame_id(lane: u32) -> bool {
+    matches!(lane, 1 | 4 | 18)
+}
+
+/// The frame strip `ev` belongs to: where its recorded frame id
+/// is a main sequence, the strip with that id; on the packet
+/// lanes, the main strip covering its start (a strip that ended
+/// before the slice starts does not cover it, however near).
 fn frame_strip<'a>(cache: &'a Cache, ev: &LaidEvent) -> Option<&'a LaidEvent> {
     let lane = lane_index(1)?;
     let list = &cache.by_lane[lane];
-    if ev.lane == 1 {
+    if carries_frame_id(ev.lane) {
         return list
             .iter()
             .map(|&i| &cache.events[i])
             .find(|e| e.name == "frame" && e.frame == ev.frame);
     }
     let before = list.partition_point(|&i| cache.events[i].start_us <= ev.start_us);
-    list[..before].iter().rev().map(|&i| &cache.events[i]).find(|e| e.name == "frame")
+    list[..before]
+        .iter()
+        .rev()
+        .map(|&i| &cache.events[i])
+        .find(|f| f.name == "frame" && ev.start_us < f.start_us.saturating_add(f.dur_us))
 }
 
-/// The frame id `ev` steps from: its own on the main lane, its
-/// strip's elsewhere (see [`frame_strip`]); `None` when no main
-/// strip precedes it (a render lookback slice before the first
-/// frame), where stepping by its packet index would be nonsense.
+/// The frame id `ev` steps from: its own where it carries a main
+/// sequence, its covering strip's elsewhere (see
+/// [`frame_strip`]); `None` when no strip covers it, where
+/// stepping by a packet index would be nonsense.
 fn frame_id_of(cache: &Cache, ev: &LaidEvent) -> Option<u64> {
-    if ev.lane == 1 {
+    if carries_frame_id(ev.lane) {
         Some(ev.frame)
     } else {
         frame_strip(cache, ev).map(|f| f.frame)
@@ -586,7 +594,7 @@ fn laid_from_json(ev: &serde_json::Value) -> Result<Option<LaidEvent>, String> {
     if ph != "X" {
         return Ok(None);
     }
-    let Some(lane) = ev.get("tid").and_then(|v| v.as_u64()).map(|v| v as u32) else {
+    let Some(lane) = ev.get("tid").and_then(|v| v.as_u64()).and_then(|v| u32::try_from(v).ok()) else {
         return Ok(None);
     };
     if lane_index(lane).is_none() {
@@ -719,6 +727,12 @@ struct Cache {
     rows: Vec<usize>,
     lane_rows: [usize; LANES.len()],
     by_lane: [Vec<usize>; LANES.len()],
+    /// Per lane, the running maximum slice end in start order:
+    /// prefix[i] is the furthest any slice up to i reaches, so the
+    /// first slice overlapping a view start is a binary search
+    /// away however far back a long hitch began (no bounded
+    /// lookback scan that can miss it).
+    lane_end_prefix: [Vec<u64>; LANES.len()],
 }
 
 impl Cache {
@@ -740,6 +754,17 @@ impl Cache {
         for list in &mut by_lane {
             list.sort_by_key(|&i| (events[i].start_us, i));
         }
+        let mut lane_end_prefix: [Vec<u64>; LANES.len()] = Default::default();
+        for (lane, list) in by_lane.iter().enumerate() {
+            let mut furthest = 0u64;
+            lane_end_prefix[lane] = list
+                .iter()
+                .map(|&i| {
+                    furthest = furthest.max(events[i].start_us.saturating_add(events[i].dur_us));
+                    furthest
+                })
+                .collect();
+        }
         Cache {
             epoch,
             first_us,
@@ -749,6 +774,7 @@ impl Cache {
             rows,
             lane_rows,
             by_lane,
+            lane_end_prefix,
         }
     }
 
@@ -990,6 +1016,9 @@ trait ProfileSource {
     fn poll_fetch(&mut self) -> bool {
         false
     }
+    /// Poll an async save dialog toward its answer (the floater's;
+    /// the hosted window's dialog runs on the viewer's thread).
+    fn poll_export(&mut self) {}
     fn set_trace(&mut self, on: bool);
     /// Export the built SVG: ask where to save it (a native dialog,
     /// on whichever thread may show one) and write it off the
@@ -998,38 +1027,75 @@ trait ProfileSource {
 }
 
 /// The in-viewer floater's source: the frame thread's own recording.
-struct LocalSource<'a>(&'a mut FrameProfile);
+struct LocalSource<'a> {
+    profile: &'a mut FrameProfile,
+    /// A save dialog polling toward its answer (see poll_export).
+    dialog: Option<(
+        std::pin::Pin<Box<dyn std::future::Future<Output = Option<rfd::FileHandle>> + Send>>,
+        String,
+        mpsc::Sender<String>,
+    )>,
+}
 
 impl ProfileSource for LocalSource<'_> {
     fn trace_on(&mut self) -> bool {
-        self.0.trace_on()
+        self.profile.trace_on()
     }
 
     fn live_version(&mut self) -> Option<LiveVersion> {
-        self.0.live_version()
+        self.profile.live_version()
     }
 
     fn snapshot(&mut self, span_us: u64) -> Option<(LiveVersion, Snapshot)> {
-        let version = self.0.live_version()?;
-        let data = self.0.live_data(span_us)?;
+        let version = self.profile.live_version()?;
+        let data = self.profile.live_data(span_us)?;
         Some((version, Snapshot::Data(data)))
     }
 
     fn ui_perf_ms(&self) -> Option<f32> {
-        self.0.averages().map(|a| a.part(Part::UiPerf))
+        self.profile.averages().map(|a| a.part(Part::UiPerf))
     }
 
     fn set_trace(&mut self, on: bool) {
-        self.0.set_trace(on);
+        self.profile.set_trace(on);
     }
 
     fn export_svg(&mut self, svg: String, suggested: String, done: mpsc::Sender<String>) {
-        // the dialog stands on its own thread here too: a save
-        // dialog open on the frame thread would freeze the viewer
-        // behind it (the write already ran on one)
-        std::thread::spawn(move || {
-            write_svg_with_dialog(svg, suggested, done);
-        });
+        // the platform-appropriate async dialog: rfd's sync
+        // save_file dispatches to the main thread and runs modal
+        // there on macOS (and blocks its thread elsewhere), so
+        // the floater polls this future instead (see poll_export)
+        let future = rfd::AsyncFileDialog::new()
+            .set_title(aurora_i18n::tr!("profile-viewer-export-svg"))
+            .set_file_name(suggested)
+            .add_filter("SVG", &["svg"])
+            .save_file();
+        self.dialog = Some((Box::pin(future), svg, done));
+    }
+
+    fn poll_export(&mut self) {
+        let Some((mut future, svg, done)) = self.dialog.take() else {
+            return;
+        };
+        let waker = std::task::Waker::noop();
+        let mut cx = std::task::Context::from_waker(waker);
+        match future.as_mut().poll(&mut cx) {
+            std::task::Poll::Pending => self.dialog = Some((future, svg, done)),
+            std::task::Poll::Ready(None) => {}
+            std::task::Poll::Ready(Some(handle)) => {
+                let path = handle.path().to_path_buf();
+                std::thread::spawn(move || match std::fs::write(&path, svg) {
+                    Ok(()) => {
+                        let _ = done.send(
+                            path.file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| path.display().to_string()),
+                        );
+                    }
+                    Err(e) => log::warn!("profile viewer: exporting SVG to {} failed: {e}", path.display()),
+                });
+            }
+        }
     }
 }
 
@@ -1090,7 +1156,10 @@ pub fn show(ctx: &egui::Context, p: &Palette, state: &mut ProfileViewerUi, profi
         .help(aurora_i18n::tr!("profile-viewer-help-pan-space"));
     floater.min_size = vec2(760.0, 260.0);
     floater.flush_body().show(ctx, p, open, |ui| {
-        let mut source = LocalSource(&mut *profile);
+        let mut source = LocalSource {
+            profile: &mut *profile,
+            dialog: None,
+        };
         body(ui, p, state, &mut source);
     });
     if recording != profile.trace_on() {
@@ -1126,7 +1195,7 @@ fn poll_load(state: &mut ProfileViewerUi, ctx: &egui::Context) {
     };
     match pending.rx.try_recv() {
         Ok(Ok(loaded)) if loaded.events.is_empty() => {
-            state.load_error = Some(aurora_i18n::tr!("profile-viewer-load-failed", error = "no slices in the trace").to_owned());
+            state.load_error = Some(aurora_i18n::tr!("profile-viewer-load-empty").to_owned());
         }
         Ok(Ok(loaded)) => {
             state.view = Some((loaded.first_us, loaded.last_us));
@@ -1139,13 +1208,16 @@ fn poll_load(state: &mut ProfileViewerUi, ctx: &egui::Context) {
             ctx.request_repaint();
         }
         Ok(Err(e)) => {
-            state.load_error = Some(e);
+            // wrapped once, here: the sidebar shows the stored
+            // text as it stands (as the empty-trace and delete
+            // errors already are whole localized sentences)
+            state.load_error = Some(aurora_i18n::tr!("profile-viewer-load-failed", error = e.as_str()));
         }
         Err(mpsc::TryRecvError::Empty) => {
             state.loading = Some(pending);
         }
         Err(mpsc::TryRecvError::Disconnected) => {
-            state.load_error = Some("the loader stopped".to_owned());
+            state.load_error = Some(aurora_i18n::tr!("profile-viewer-load-failed", error = "the loader stopped"));
         }
     }
 }
@@ -1260,11 +1332,7 @@ fn sidebar(ui: &mut egui::Ui, p: &Palette, state: &mut ProfileViewerUi) {
             );
         }
         if let Some(e) = &state.load_error {
-            ui.label(
-                RichText::new(aurora_i18n::tr!("profile-viewer-load-failed", error = e.as_str()))
-                    .size(11.0)
-                    .color(p.rose),
-            );
+            ui.label(RichText::new(e.as_str()).size(11.0).color(p.rose));
         }
         let mut clicked: Option<PathBuf> = None;
         let mut pending_delete: Option<PathBuf> = None;
@@ -1895,6 +1963,7 @@ fn centered_note(ui: &mut egui::Ui, p: &Palette, text: &str) {
 
 fn body(ui: &mut egui::Ui, p: &Palette, state: &mut ProfileViewerUi, source: &mut dyn ProfileSource) {
     poll_load(state, ui.ctx());
+    source.poll_export();
     // a load or scan finishing between draws must wake the
     // window itself: while either is pending, keep repainting at
     // a poll pace (a paused window schedules nothing otherwise)
@@ -2324,14 +2393,12 @@ fn draw(ui: &mut egui::Ui, p: &Palette, state: &mut ProfileViewerUi, cache: &Cac
                 continue;
             }
             // only this lane's slices in (or overlapping into) the view:
-            // binary search to the view's end, then scan back a bounded
-            // lookback so a long slice overlapping the view is drawn
+            // binary search to the view's end, and back to the first
+            // slice whose prefix-maximum end reaches the view start —
+            // however far back a long hitch began, it reaches here
             let list = &cache.by_lane[lane_i];
             let hi = list.partition_point(|&i| cache.events[i].start_us < view_end);
-            let mut lo = hi;
-            while lo > 0 && cache.events[list[lo - 1]].start_us.saturating_add(SLICE_LOOKBACK_US) >= view_start {
-                lo -= 1;
-            }
+            let lo = cache.lane_end_prefix[lane_i][..hi].partition_point(|&furthest| furthest <= view_start);
             // the lane's slices as one mesh, not a filled rect each: a
             // zoomed-out view holds tens of thousands of slices, and
             // this window's own painting is charged to the u_perf
@@ -3235,6 +3302,16 @@ enum WireFromParent {
     },
     /// Raise the window (P8 pressed while it is already open).
     Focus,
+    /// The recording's version and on/off state changed: pushed
+    /// by the viewer whenever they move, so the window's cached
+    /// state follows — including while its display is paused or
+    /// showing a saved trace, when it asks for no snapshot.
+    VersionUpdate {
+        version_key: Option<String>,
+        epoch_key: Option<String>,
+        trace_on: bool,
+        ui_perf_ms: Option<f32>,
+    },
     /// Close the window (its panel was toggled off).
     Close,
     /// An export finished: the file name for the status detail
@@ -3330,9 +3407,6 @@ struct RemoteSource {
     stash: VecDeque<WireFromParent>,
     next_id: u64,
     trace_on: bool,
-    /// When the cached `trace_on` was last confirmed with the
-    /// viewer (a version fetch is a pipe round-trip, paced here).
-    trace_checked_at: Option<Instant>,
     ui_perf_ms: Option<f32>,
     version: Option<LiveVersion>,
     version_base: Instant,
@@ -3359,9 +3433,6 @@ struct FetchReplyData {
 struct PendingFetch {
     id: u64,
     span: u64,
-    /// A snapshot fetch (its reply lands in `ready_fetch`); a
-    /// version check's reply instead refreshes the cached state.
-    is_data: bool,
     result: mpsc::Receiver<(mpsc::Receiver<WireFromParent>, FetchReplyData)>,
 }
 
@@ -3401,12 +3472,12 @@ impl RemoteSource {
         write_line(&self.writer, msg);
     }
 
-    /// Start a fetch on its own thread (a snapshot, or a version
-    /// check): the thread writes the request, waits for its reply
-    /// on the fetch channel it holds, and hands both back through
-    /// the result channel for `poll_pending` to land. The window
-    /// thread blocks on neither kind.
-    fn spawn_fetch(&mut self, is_data: bool, span: u64) {
+    /// Start a snapshot fetch on its own thread: the thread
+    /// writes the request, waits for its reply on the fetch
+    /// channel it holds, and hands both back through the result
+    /// channel for `poll_pending` to land. The window thread
+    /// never blocks on it.
+    fn spawn_fetch(&mut self, span: u64) {
         let Some(fetch_rx) = self.fetch_rx.take() else {
             return;
         };
@@ -3414,14 +3485,13 @@ impl RemoteSource {
         self.next_id += 1;
         let (result_tx, result_rx) = mpsc::channel();
         let writer = self.writer.clone();
-        let kind = if is_data { "data" } else { "version" };
         let spawned = std::thread::Builder::new().name("aurora-profile-fetch".into()).spawn(move || {
             let started = Instant::now();
             write_line(
                 &writer,
                 &WireFromChild::Fetch {
                     id,
-                    kind: kind.to_owned(),
+                    kind: "data".to_owned(),
                     span,
                 },
             );
@@ -3464,7 +3534,7 @@ impl RemoteSource {
                 }
             }
             let took = started.elapsed();
-            if is_data && took.as_millis() > 50 {
+            if took.as_millis() > 50 {
                 log::warn!("profile viewer: a snapshot fetch took {} ms", took.as_millis());
             }
             let _ = result_tx.send((lease, found));
@@ -3474,7 +3544,6 @@ impl RemoteSource {
                 self.pending_fetch = Some(PendingFetch {
                     id,
                     span,
-                    is_data,
                     result: result_rx,
                 });
             }
@@ -3486,32 +3555,18 @@ impl RemoteSource {
         }
     }
 
-    /// Refresh the cached version and recording state in the
-    /// background, at most four times a second and never while
-    /// another fetch is in flight: `live_version` and `trace_on`
-    /// draw from the cache this maintains, so neither ever waits
-    /// on the viewer.
-    fn refresh_version(&mut self) {
-        self.poll_pending();
-        if self.pending_fetch.is_some() || self.ready_fetch.is_some() {
-            return;
-        }
-        if self.trace_checked_at.is_some_and(|t| t.elapsed() < Duration::from_millis(250)) {
-            return;
-        }
-        self.trace_checked_at = Some(Instant::now());
-        self.spawn_fetch(false, 0);
-    }
-
-    /// Land a version reply in the cached state.
-    fn apply_version_reply(&mut self, reply: FetchReplyData) {
-        if !reply.answered {
-            return;
-        }
-        self.trace_on = reply.trace_on;
-        self.ui_perf_ms = reply.ui_perf_ms;
-        if let Some(key) = &reply.version_key {
+    /// Land a pushed status update in the cached state: the
+    /// viewer sends one whenever its recording version or on/off
+    /// state moves, so the cache follows even while this window
+    /// asks for no snapshot (paused, or showing a saved trace).
+    fn apply_status_update(&mut self, version_key: Option<String>, epoch_key: Option<String>, trace_on: bool, ui_perf_ms: Option<f32>) {
+        self.trace_on = trace_on;
+        self.ui_perf_ms = ui_perf_ms;
+        if let Some(key) = &version_key {
             self.version = Some(self.synthetic_version(key));
+        }
+        if let Some(key) = &epoch_key {
+            let _ = self.synthetic_epoch(key);
         }
     }
 
@@ -3524,11 +3579,7 @@ impl RemoteSource {
             Ok((fetch_rx, reply)) => {
                 let pending = self.pending_fetch.take().expect("checked above");
                 self.fetch_rx = Some(fetch_rx);
-                if pending.is_data {
-                    self.ready_fetch = Some((pending.id, pending.span, reply));
-                } else {
-                    self.apply_version_reply(reply);
-                }
+                self.ready_fetch = Some((pending.id, pending.span, reply));
             }
             Err(mpsc::TryRecvError::Empty) => {}
             Err(mpsc::TryRecvError::Disconnected) => {
@@ -3629,17 +3680,14 @@ impl RemoteSource {
 
 impl ProfileSource for RemoteSource {
     fn trace_on(&mut self) -> bool {
-        // the cache starts cold (the window opens before any
-        // fetch), and a fetch only happens once the body believes
-        // recording is on — so confirm with the viewer here,
-        // paced, in the background (see `refresh_version`), or the
-        // window would wait on a recording it never asks about
-        self.refresh_version();
+        // the cached state, maintained by the viewer's pushed
+        // status updates (see `apply_status_update`): never a
+        // request of its own, so it also stays current while the
+        // display is paused or showing a saved trace
         self.trace_on
     }
 
     fn live_version(&mut self) -> Option<LiveVersion> {
-        self.refresh_version();
         self.version
     }
 
@@ -3656,7 +3704,7 @@ impl ProfileSource for RemoteSource {
         if self.pending_fetch.is_some() {
             return None;
         }
-        self.spawn_fetch(true, span_us);
+        self.spawn_fetch(span_us);
         None
     }
 
@@ -3751,6 +3799,11 @@ pub struct ProfileHost {
     lay_tx: Option<mpsc::Sender<LayJob>>,
     failed: bool,
     sent_key: u64,
+    /// The last status pushed to the window (version key, epoch
+    /// key, recording on): a change is pushed again, so the
+    /// window's cached state follows even while it asks for no
+    /// snapshot (paused, or showing a saved trace).
+    last_status: Option<(Option<String>, Option<String>, bool)>,
 }
 
 impl Drop for ProfileHost {
@@ -3818,6 +3871,7 @@ impl ProfileHost {
         self.to_main_rx = None;
         self.reader = None;
         self.sent_key = 0;
+        self.last_status = None;
     }
 
     /// Close the window if it is running (its panel was toggled
@@ -3826,7 +3880,7 @@ impl ProfileHost {
     pub fn stop_if_running(&mut self) {
         if self.child.is_some() {
             if let Some(writer) = &self.writer {
-                let _ = writer.send(WireFromParent::Close);
+                let _ = writer.try_send(WireFromParent::Close);
             }
             self.cleanup_running();
         }
@@ -3835,7 +3889,7 @@ impl ProfileHost {
     /// Raise the window (P8 pressed while it is already open).
     pub fn focus(&mut self) {
         if let Some(writer) = &self.writer {
-            let _ = writer.send(WireFromParent::Focus);
+            let _ = writer.try_send(WireFromParent::Focus);
         }
     }
 
@@ -3958,17 +4012,44 @@ impl ProfileHost {
         if key != self.sent_key
             && let Some(writer) = &self.writer
         {
-            let _ = writer.send(WireFromParent::Theme {
-                config: Box::new(ThemeConfigWire {
-                    theme: theme.clone(),
-                    palette: WirePalette::from_palette(palette),
-                    font: font.to_owned(),
-                    font_scale,
-                    language: aurora_i18n::language().to_owned(),
-                    icons_dir: icons_dir.map(Path::to_path_buf),
-                }),
-            });
-            self.sent_key = key;
+            // try_send: a full queue (a child that stopped
+            // reading) retries next frame instead of stalling
+            // this thread; sent_key only advances on a queued send
+            if writer
+                .try_send(WireFromParent::Theme {
+                    config: Box::new(ThemeConfigWire {
+                        theme: theme.clone(),
+                        palette: WirePalette::from_palette(palette),
+                        font: font.to_owned(),
+                        font_scale,
+                        language: aurora_i18n::language().to_owned(),
+                        icons_dir: icons_dir.map(Path::to_path_buf),
+                    }),
+                })
+                .is_ok()
+            {
+                self.sent_key = key;
+            }
+        }
+        // push recording-status changes as they happen (see
+        // last_status): the window's version and switch draw from
+        // this cache, never from a request of its own
+        {
+            let now_version = profile.live_version();
+            let status_now = (version_key(now_version), epoch_key(now_version), profile.trace_on());
+            if self.last_status.as_ref() != Some(&status_now)
+                && let Some(writer) = &self.writer
+                && writer
+                    .try_send(WireFromParent::VersionUpdate {
+                        version_key: status_now.0.clone(),
+                        epoch_key: status_now.1.clone(),
+                        trace_on: status_now.2,
+                        ui_perf_ms: profile.averages().map(|a| a.part(Part::UiPerf)),
+                    })
+                    .is_ok()
+            {
+                self.last_status = Some(status_now);
+            }
         }
         // drain everything the window sent, answering a fetch with
         // a clone made here (the one frame-thread cost that stays,
@@ -3988,7 +4069,7 @@ impl ProfileHost {
                     match data_span {
                         None => {
                             if let Some(writer) = &self.writer {
-                                let _ = writer.send(WireFromParent::FetchReply {
+                                let _ = writer.try_send(WireFromParent::FetchReply {
                                     id,
                                     version_key: reply_version,
                                     epoch_key: reply_epoch,
@@ -4013,7 +4094,7 @@ impl ProfileHost {
                                     log::warn!("profile viewer: its lay thread stopped; snapshots will wait");
                                     self.lay_tx = None;
                                     if let Some(writer) = &self.writer {
-                                        let _ = writer.send(WireFromParent::FetchReply {
+                                        let _ = writer.try_send(WireFromParent::FetchReply {
                                             id,
                                             version_key: reply_version,
                                             epoch_key: reply_epoch,
@@ -4026,7 +4107,7 @@ impl ProfileHost {
                             }
                             None => {
                                 if let Some(writer) = &self.writer {
-                                    let _ = writer.send(WireFromParent::FetchReply {
+                                    let _ = writer.try_send(WireFromParent::FetchReply {
                                         id,
                                         version_key: reply_version,
                                         epoch_key: reply_epoch,
@@ -4255,6 +4336,12 @@ impl ProfileWindowApp {
             any = true;
             match message {
                 WireFromParent::Theme { config } => self.apply_config(*config),
+                WireFromParent::VersionUpdate {
+                    version_key,
+                    epoch_key,
+                    trace_on,
+                    ui_perf_ms,
+                } => self.source.apply_status_update(version_key, epoch_key, trace_on, ui_perf_ms),
                 WireFromParent::Focus => {
                     if let Some(window) = &self.window {
                         window.focus_window();
@@ -4450,6 +4537,9 @@ impl ProfileWindowApp {
                 image::save_buffer(path, &rgba, size.width, size.height, image::ColorType::Rgba8)?;
                 log::info!("profile viewer window captured");
                 if std::env::var_os("AURORA_PROFILE_WINDOW_CAPTURE_EXIT").is_some() {
+                    // a capture-and-exit is the test asking us to
+                    // leave, not a failure: report it as a close
+                    self.deliberate_close = true;
                     event_loop.exit();
                 }
             }
@@ -4662,7 +4752,6 @@ pub fn run_child() {
         stash: VecDeque::new(),
         next_id: 0,
         trace_on: false,
-        trace_checked_at: None,
         ui_perf_ms: None,
         version: None,
         version_base: Instant::now(),
@@ -4977,7 +5066,6 @@ mod tests {
             stash: VecDeque::new(),
             next_id: 0,
             trace_on: true,
-            trace_checked_at: None,
             ui_perf_ms: Some(0.5),
             version: None,
             version_base: Instant::now(),

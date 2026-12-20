@@ -428,7 +428,9 @@ impl App {
             // already-open window keeps the recording switch as the
             // user left it
             "P8" => {
-                if !self.panels.profile_viewer && !self.frame_profile.trace_on() {
+                // a failed write's kept recording is not replaced
+                // here: the next dump still retries it first
+                if !self.panels.profile_viewer && !self.frame_profile.trace_on() && !self.frame_profile.trace_snapshot_pending() {
                     self.frame_profile.set_trace(true);
                 }
                 crate::ui::widgets::open_floater(&ctx, crate::ui::profile_viewer::WINDOW, &mut self.panels.profile_viewer);

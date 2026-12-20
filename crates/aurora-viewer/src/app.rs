@@ -21718,7 +21718,10 @@ impl App {
         // early return below (interface off, Director, photo mode):
         // its window lives in another process and waits on these
         // answers whatever mode the viewer is in. Only the floater
-        // drawing further down belongs to the normal UI.
+        // drawing further down belongs to the normal UI. Its cost
+        // is lapped into UiPerf below, so the hosted window's own
+        // "this view costs" line stays honest about the clone.
+        let service_t = Instant::now();
         let icons_dir = self.skin.dir.as_ref().map(|d| d.join("icons"));
         let profile_hosted = if self.panels.profile_viewer {
             ui::profile_viewer::external_enabled()
@@ -21735,6 +21738,7 @@ impl App {
             self.profile_host.stop_if_running();
             false
         };
+        self.ui_parts.lap(Part::UiPerf, service_t);
         ui::inventory::view::set_picker_sort(&ctx, self.settings.inventory.sort);
         // a list's A–Z switch last frame, saved before it is published again
         if let Some(by_name) = ui::environment::take_lists_by_name_change(&ctx) {

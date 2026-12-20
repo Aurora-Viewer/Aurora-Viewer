@@ -4517,6 +4517,7 @@ profile-viewer-selected = { $name } · { $ms } ms · frame { $frame }
 profile-viewer-files = Saved profiles
 profile-viewer-loading = Loading…
 profile-viewer-load-failed = Could not open the trace: { $error }
+profile-viewer-load-empty = The trace has no slices to show.
 profile-viewer-drop = Drop a trace file here to open it.
 profile-viewer-zoom-in = Zoom in
 profile-viewer-zoom-out = Zoom out
