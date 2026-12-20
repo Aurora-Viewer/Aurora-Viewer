@@ -610,6 +610,9 @@ thread_local! {
     // Keep the joint lists' capacity across poses on each worker. Taking
     // the buffer leaves an empty one for a nested evaluation.
     static BLEND_STATES: std::cell::Cell<Vec<Vec<JointState>>> = const { std::cell::Cell::new(Vec::new()) };
+    // Beside each keyframe state, the serial of its motion when it keys a
+    // rotation (`Controller::rot_owner`), kept in step with its evictions.
+    static BLEND_OWNERS: std::cell::Cell<Vec<Vec<Option<u64>>>> = const { std::cell::Cell::new(Vec::new()) };
 }
 
 /// How long a joint a stopped motion left takes to go back to rest.
@@ -628,13 +631,16 @@ fn nlerp(t: f32, a: Quat, b: Quat) -> Quat {
 
 /// The rig joints whose blended rotation `m` gave in the last evaluation
 /// (`Controller::rot_owner`).
-fn owned_joints<'a>(owner: &'a [Option<(Uuid, Instant)>], m: &Motion) -> impl Iterator<Item = usize> + 'a {
-    let key = (m.id, m.activation_real);
-    owner.iter().enumerate().filter_map(move |(j, o)| (*o == Some(key)).then_some(j))
+fn owned_joints<'a>(owner: &'a [Option<u64>], m: &Motion) -> impl Iterator<Item = usize> + 'a {
+    let serial = m.serial;
+    owner.iter().enumerate().filter_map(move |(j, o)| (*o == Some(serial)).then_some(j))
 }
 
 struct Motion {
     id: Uuid,
+    /// This playback's own number, unchanged for its life (a resume or a
+    /// speed change re-anchors its activations): `Controller::rot_owner`.
+    serial: u64,
     anim: Arc<BoundAnim>,
     /// Previous curve intervals belong to this playback, even when
     /// multiple avatars or motions share a single animation.
@@ -985,11 +991,14 @@ pub struct Controller {
     /// when it began (`RELEASE_EASE`). Aurora's own, see `release_joints`.
     release: Vec<(usize, Option<(Quat, Instant)>)>,
     /// Per rig joint, the motion whose rotation came first in the last
-    /// blend (highest priority, newer first among equals), by id and real
-    /// activation: only that motion's removal releases the joint, so a
-    /// one-shot that ended by itself on top keeps its held frame and a
-    /// motion under it takes nothing away. Kept through a pause.
-    rot_owner: Vec<Option<(Uuid, Instant)>>,
+    /// blend (highest priority, newer first among equals, among the states
+    /// the blend kept), by `Motion::serial`: only that motion's removal
+    /// releases the joint, so a one-shot that ended by itself on top keeps
+    /// its held frame and a motion under it takes nothing away. Kept
+    /// through a pause.
+    rot_owner: Vec<Option<u64>>,
+    /// The last `Motion::serial` given.
+    motion_serial: u64,
     /// Sitting on an object: no body noise (LLVOAvatar::sitOnObject).
     pub sitting: bool,
     /// An aiming animation is signalled: no body noise either.
@@ -1970,10 +1979,12 @@ impl Controller {
                 let emote = default_motions::emote_named(&anim.anim.emote_name);
                 let (start, start_real) = activation(signal.id, signal.sequence_start);
                 let (continuous_start, continuous_start_real) = activation(signal.id, signal.continuous_start);
+                self.motion_serial += 1;
                 self.motions.insert(
                     0,
                     Motion {
                         id: signal.id,
+                        serial: self.motion_serial,
                         anim,
                         joint_cursors: Vec::new(),
                         activation: start,
@@ -1996,10 +2007,12 @@ impl Controller {
                     && !self.motions.iter().any(|m| m.id == emote)
                     && let Some(anim) = get(&emote)
                 {
+                    self.motion_serial += 1;
                     self.motions.insert(
                         0,
                         Motion {
                             id: emote,
+                            serial: self.motion_serial,
                             anim,
                             joint_cursors: Vec::new(),
                             activation: start,
@@ -2182,6 +2195,8 @@ impl Controller {
         // (LLJointStateBlender::addJointState)
         let mut states = BLEND_STATES.take();
         states.resize_with(n, Vec::new);
+        let mut owners = BLEND_OWNERS.take();
+        owners.resize_with(n, Vec::new);
         let editing = self.control || self.preview_start.is_some() || self.ik.edit.active || self.poser.is_some();
         if let Some(frame) = self.legacy_ground.or(self.ground) {
             let origin = frame.to_world.w_axis.truncate();
@@ -2247,7 +2262,7 @@ impl Controller {
                 m.activation_real
             };
             let older = self.pointing.animation_is_older(activation);
-            let key = (m.id, m.activation_real);
+            let serial = m.serial;
             // A gait change can swap the animation without changing the
             // motion. Each cursor validates itself against its current keys.
             m.joint_cursors.resize(a.joints.len(), Default::default());
@@ -2287,16 +2302,23 @@ impl Controller {
                     continue;
                 }
                 let native = native.iter().find_map(|&(joint, rotation)| (joint == j).then_some(rotation));
-                if rot.is_some()
-                    && let Some(owner) = self.rot_owner.get_mut(j)
-                    && !s[..at].iter().any(|o| o.2.is_some())
-                {
-                    *owner = Some(key);
-                }
                 s.truncate(JOINT_STATES - 1);
                 s.insert(at, (prio, m.weight, rot, pos, false, older, native));
+                if let Some(o) = owners.get_mut(j) {
+                    o.truncate(JOINT_STATES - 1);
+                    o.insert(at.min(o.len()), rot.map(|_| serial));
+                }
             }
         }
+        // the owner is the first rotation among the states kept, once
+        // every insertion and eviction is done
+        if !hold_pose {
+            for (owner, o) in self.rot_owner.iter_mut().zip(&mut owners) {
+                *owner = o.iter().find_map(|&serial| serial);
+                o.clear();
+            }
+        }
+        BLEND_OWNERS.set(owners);
         if self.look_over_animations != self.look_over_logged {
             self.look_over_logged = self.look_over_animations;
             if self.look_over_animations {
@@ -4826,6 +4848,43 @@ mod tests {
         rot(&mut c, at(1.05));
         let after = rot(&mut c, at(2.0));
         assert!(after.angle_between(rest) < 1e-3, "released: {}", after.angle_between(rest));
+        // Legacy playback: a resume re-anchors the activations, and a loop
+        // stopped on the first pass after it still goes back to rest
+        let mut c = Controller::default();
+        c.sync(&[signal(two, 1, epoch)], at(0.0), |_| Some(newer.clone()));
+        let bent = rot(&mut c, at(0.3));
+        assert!(bent.angle_between(rest) > 0.5, "the loop bends the spine");
+        c.set_paused(true, at(0.5));
+        rot(&mut c, at(0.7));
+        c.set_paused(false, at(1.0));
+        c.sync(&[], at(1.0), |_| None);
+        assert!(c.motions.is_empty(), "stopped on the first pass after the resume");
+        rot(&mut c, at(1.0));
+        let after = rot(&mut c, at(2.0));
+        assert!(after.angle_between(rest) < 1e-3, "released: {}", after.angle_between(rest));
+        // a loop whose rotation state six stronger position-only tracks
+        // evicted gave nothing: stopping it leaves the held one-shot frame
+        let mut strong = shift.anim.clone();
+        strong.joints[0].priority = 5;
+        let strong = Arc::new(BoundAnim::bind(strong, &rig));
+        let shifts: Vec<Uuid> = (280..286).map(Uuid::from_u128).collect();
+        let mut c = synchronized_controller();
+        c.sync(&[signal(one, 1, epoch)], at(0.0), |_| Some(top.clone()));
+        rot(&mut c, at(0.5));
+        c.sync(&[signal(one, 1, epoch)], at(1.05), |_| None);
+        assert!(c.motions.is_empty(), "the one-shot ended");
+        let shown = rot(&mut c, at(1.05));
+        // the loop listed last is iterated first, then evicted
+        let mut list: Vec<_> = shifts.iter().map(|&id| signal(id, 1, at(1.1))).collect();
+        list.push(signal(two, 1, at(1.1)));
+        c.sync(&list, at(1.1), |id| Some(if *id == two { newer.clone() } else { strong.clone() }));
+        let during = rot(&mut c, at(1.2));
+        assert!(during.angle_between(shown) < 1e-3, "the loop's rotation is evicted");
+        list.pop();
+        c.sync(&list, at(1.3), |_| None);
+        rot(&mut c, at(1.3));
+        let after = rot(&mut c, at(2.5));
+        assert!(after.angle_between(shown) < 1e-3, "held: {}", after.angle_between(shown));
         // a one-shot whose end passed unseen (no sync while out of drawing
         // range), then dropped by the simulator: it ended by itself
         let mut c = synchronized_controller();
