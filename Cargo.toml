@@ -21,6 +21,7 @@ opt-level = 1
 debug = "line-tables-only"
 debug-assertions = false
 overflow-checks = false
+lto = "off"
 
 [profile.dev.package."*"]
 opt-level = 3
@@ -45,6 +46,7 @@ debug = false
 debug-assertions = true
 overflow-checks = true
 incremental = false
+lto = false
 
 # The dependencies are optimised a little. They come from the Rust cache and
 # are rebuilt only when Cargo.lock or the Rust version changes, and the
