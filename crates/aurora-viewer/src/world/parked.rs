@@ -109,15 +109,14 @@ impl World {
     /// it: not those another region parked later as well (the object went
     /// there and was parked again: that copy is the object now).
     pub(super) fn dying_with(&self, region: &Parked) -> Vec<Uuid> {
-        region
-            .ids()
-            .filter(|id| {
-                !self
-                    .parked
-                    .values()
-                    .any(|p| p.parked_at > region.parked_at && p.objects.iter().any(|o| o.full_id == *id))
-            })
-            .collect()
+        // indexed once: two parked regions can hold tens of thousands each
+        let later: HashSet<Uuid> = self
+            .parked
+            .values()
+            .filter(|p| p.parked_at > region.parked_at)
+            .flat_map(Parked::ids)
+            .collect();
+        region.ids().filter(|id| !later.contains(id)).collect()
     }
 
     /// An object event of a parked region waits for its objects: None when
