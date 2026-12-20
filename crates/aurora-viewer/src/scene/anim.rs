@@ -554,6 +554,17 @@ impl BoundAnim {
         self
     }
 
+    /// The rig joints whose rotation it keys: what a release may bring back
+    /// to rest (a position-only track never held a rotation).
+    fn rotated_joints(&self) -> impl Iterator<Item = usize> + '_ {
+        self.anim
+            .joints
+            .iter()
+            .zip(&self.joints)
+            .filter(|(jm, _)| !jm.rot_keys.is_empty())
+            .filter_map(|(_, j)| *j)
+    }
+
     pub fn bind(anim: Animation, rig: &Rig) -> BoundAnim {
         let joints: Vec<Option<usize>> = anim.joints.iter().map(|j| rig.names.get(&j.joint_name).copied()).collect();
         let max_priority = anim.joints.iter().map(|j| j.priority).fold(anim.base_priority, i32::max);
@@ -1482,7 +1493,9 @@ impl Controller {
             let (Some(r), Some(&target)) = (rot.get_mut(j), rest.get(j)) else {
                 return false;
             };
-            if states.get(j).is_some_and(|s| !s.is_empty()) {
+            // a motion that turns it takes it over; a position-only or
+            // additive one leaves the held rotation to the release
+            if states.get(j).is_some_and(|s| s.iter().any(|state| state.2.is_some() && !state.4)) {
                 return false;
             }
             let (start_rot, start) = *from.get_or_insert((*r, now));
@@ -1520,6 +1533,12 @@ impl Controller {
                         m.stop = m.stop.map(|stop| stop + duration);
                         m.activation_real += real_duration;
                         m.continuous_activation_real += real_duration;
+                    }
+                    // a release under way resumes where it paused
+                    for (_, from) in &mut self.release {
+                        if let Some((_, start)) = from {
+                            *start += duration;
+                        }
                     }
                 }
                 self.resume_procedural(real_duration);
@@ -1892,6 +1911,13 @@ impl Controller {
         if frozen.is_some() {
             // a motion stopped during a pause goes at once
             // (LLMotionController::stopMotionLocally: stop_immediate || mPaused)
+            let released: Vec<usize> = self
+                .motions
+                .iter()
+                .filter(|m| m.released && m.stop == Some(now))
+                .flat_map(|m| m.anim.rotated_joints())
+                .collect();
+            self.queue_release(released);
             self.motions.retain(|m| m.stop != Some(now));
         }
         self.signals.retain(|id, _| playing.iter().any(|p| p.id == *id));
@@ -2048,7 +2074,7 @@ impl Controller {
                     let out = now.duration_since(fade).as_secs_f64();
                     if out >= f64::from(a.ease_out) {
                         if m.released {
-                            released.extend(m.anim.joints.iter().flatten().copied());
+                            released.extend(m.anim.rotated_joints());
                         }
                         return false;
                     }
@@ -2061,12 +2087,17 @@ impl Controller {
             }
             true
         });
-        for j in released {
+        self.queue_release(released);
+        completed
+    }
+
+    /// Joints to ease back to rest once nothing drives them ([`Self::release_joints`]).
+    fn queue_release(&mut self, joints: Vec<usize>) {
+        for j in joints {
             if !self.release.iter().any(|(r, _)| *r == j) {
                 self.release.push((j, None));
             }
         }
-        completed
     }
 
     /// Evaluate the pose and write the joint world matrices (skeleton
@@ -4674,6 +4705,30 @@ mod tests {
         // a one-shot ended by itself: its last frame stays
         let (bent, _, _, end) = run(false, false);
         assert!(end.angle_between(bent) < 1e-3, "held as the Second Life viewer holds it");
+        // a position-only loop on the same joint, stopped: the one-shot's
+        // held rotation stays (it never turned the joint)
+        let mut shift = bend(true).anim.clone();
+        shift.joints[0].rot_keys.clear();
+        shift.joints[0].pos_keys = vec![aurora_assets::anim::PosKey {
+            time: 0.0,
+            position: Vec3::new(0.0, 0.0, 0.01),
+        }];
+        let shift = Arc::new(BoundAnim::bind(shift, &rig));
+        let once = bend(false);
+        let (one, two) = (Uuid::from_u128(275), Uuid::from_u128(276));
+        let mut c = synchronized_controller();
+        c.sync(&[signal(one, 1, epoch)], at(0.0), |_| Some(once.clone()));
+        rot(&mut c, at(0.3));
+        c.sync(&[signal(one, 1, epoch)], at(1.0), |_| Some(once.clone()));
+        let held = rot(&mut c, at(1.0));
+        assert!(held.angle_between(rest) > 0.5, "the one-shot's pose is held");
+        c.sync(&[signal(one, 1, epoch), signal(two, 1, at(1.0))], at(1.0), |_| Some(shift.clone()));
+        rot(&mut c, at(1.2));
+        c.sync(&[signal(one, 1, epoch)], at(1.3), |_| None);
+        c.sync(&[signal(one, 1, epoch)], at(2.0), |_| None);
+        rot(&mut c, at(2.0));
+        let after = rot(&mut c, at(3.0));
+        assert!(after.angle_between(held) < 1e-3, "a position-only track releases no rotation");
     }
 
     /// A stopped animation leaves its joint positions held (the deformed
