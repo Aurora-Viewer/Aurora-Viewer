@@ -181,9 +181,9 @@ fn ray_noted(counted: bool, sun: vec4<f32>, contact: f32) -> f32 { return 1.0; }
 // (`lies_on`). A pane of glass (a blended face: the `GLASS` instances,
 // none of them posed or merged, rt_shadows.rs `look`) never does: what it
 // leaves of the light multiplies `glass`, as the ray of its own did.
-// Whether `sun_meets` tested an alpha-masked candidate since this was last
-// set false: what the sun's further rays count to choose the pass that
-// traces them (rt_lights.wgsl `sun_more_tally`).
+// Whether `sun_meets` or `way_in` tested an alpha-masked candidate since
+// this was last set false: what the sun's further rays count to choose the
+// pass that traces them (rt_lights.wgsl `sun_more_tally`).
 var<private> sun_met_mask: bool;
 
 // How many panes of glass the sun's or a lamp's ray weighed since this was
@@ -220,6 +220,7 @@ fn way_in(c: RayIntersection, dir: vec3<f32>) -> bool {
         return false;
     }
     let s = surface_at(h.record, h.primitive, c.barycentrics, dir);
+    sun_met_mask = true;
     return !masked_out(h.record, s.uv);
 }
 

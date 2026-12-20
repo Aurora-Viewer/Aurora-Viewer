@@ -10178,7 +10178,7 @@ mod tests {
     // `AURORA_RT_AB`'s `fold` puts either side back.
     #[test]
     fn a_masked_face_met_from_its_front_is_no_layer_lying_on_the_surface() {
-        let view = include_str!("shaders/rt_view.wgsl");
+        let view = include_str!("shaders/rt_view.wgsl").replace("\r\n", "\n");
         // (a face drawn from both sides has no front to enter by, and the
         // rule is asked before the face's surface is read)
         assert!(view.contains(
@@ -10340,7 +10340,7 @@ fn rule(v: vec4<f32>) -> f32 {{
     // fronts the culling left out, up to that layer.
     #[test]
     fn a_culled_ray_that_let_a_layer_by_asks_for_the_front_it_entered_by() {
-        let sun = include_str!("shaders/rt_sun_ray.wgsl");
+        let sun = include_str!("shaders/rt_sun_ray.wgsl").replace("\r\n", "\n");
         assert!(sun.contains("var<private> lain: f32;"));
         assert!(sun.contains("    lain = 0.0;\n"));
         assert!(
@@ -10354,6 +10354,12 @@ fn rule(v: vec4<f32>) -> f32 {{
             "RayDesc(RAY_FLAG_CULL_BACK_FACING | RAY_FLAG_FORCE_NO_OPAQUE | RAY_FLAG_TERMINATE_ON_FIRST_HIT, SOLID, 0.0, lain, origin, dir)"
         ));
         assert!(sun.contains("fn way_in(c: RayIntersection, dir: vec3<f32>) -> bool {"));
+        // (its alpha test is one of those the further rays count to choose
+        // their pass: rt_lights.wgsl `sun_more_tally`)
+        assert!(
+            crate::blend_tests::shader_function(&sun, "way_in", &[])
+                .contains("    sun_met_mask = true;\n    return !masked_out(h.record, s.uv);")
+        );
         assert!(sun.contains("if ((flags & FLAG_ALPHA_MASK) == 0u || (flags & FLAG_ALPHA_BLEND) != 0u || two_sided(h.record)) {"));
         assert_eq!(sun.matches("var rq: ray_query;").count(), 1);
     }
