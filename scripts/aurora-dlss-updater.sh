@@ -414,6 +414,8 @@ set_up_rust() {
 }
 
 # --- Version -----------------------------------------------------------------
+# Is there a viewer in folder $1 that can be run? (-x alone is true of a folder)
+has_viewer() { [[ -f $1/$EXE && -x $1/$EXE ]]; }
 # What version.txt says of the installed viewer.
 read_installed() {
     INSTALLED='' INSTALLED_SHA='' HAS_DLSS='' INSTALLED_CHANNEL=stable
@@ -427,7 +429,7 @@ read_installed() {
     done <"$VIEWER/version.txt"
     INSTALLED_CHANNEL=${channel:-stable}
     # (without its program, nothing is installed)
-    [[ -x $VIEWER/$EXE ]] || INSTALLED='' INSTALLED_SHA='' HAS_DLSS=''
+    has_viewer "$VIEWER" || INSTALLED='' INSTALLED_SHA='' HAS_DLSS=''
 }
 ask_channel() {
     local default=$1 answer
@@ -517,7 +519,7 @@ delete_viewer() {
 # The version before, set aside as viewer-update-old, becomes the backup.
 save_backup() {
     # (without an exe that can be run it is no version before: the backup stays)
-    if [[ -e $PREVIOUS && ! -x $OLD/$EXE ]]; then delete_viewer "$OLD"; return; fi
+    if [[ -e $PREVIOUS ]] && ! has_viewer "$OLD"; then delete_viewer "$OLD"; return; fi
     delete_viewer "$PREVIOUS" && mv -T "$OLD" "$PREVIOUS"
 }
 # An install cut short between two names is undone or finished.
@@ -543,7 +545,7 @@ set_menu_entry() {
             row warn Menu "$entry is not this script's: left as it is"
             return
         fi
-        if [[ $owner != "$DEST" && -x $owner/viewer/$EXE ]]; then
+        if [[ $owner != "$DEST" ]] && has_viewer "$owner/viewer"; then
             row warn Menu "the entry stays with $owner"
             return
         fi
@@ -584,7 +586,7 @@ show_done() {
 }
 offer_start() {
     local key
-    [[ -t 0 && -t 1 && -x $VIEWER/$EXE ]] || return 0
+    [[ -t 0 && -t 1 ]] && has_viewer "$VIEWER" || return 0
     printf '\n   %sEnter%s  Start Aurora      %sany other key%s  Close ' "$BOLD" "$C0" "$BOLD" "$C0"
     drain
     IFS= read -rsn1 key || key=x
@@ -820,7 +822,7 @@ EOF
     if [[ $INSTALLED ]]; then
         row '' Installed "$INSTALLED"
         note "${INSTALLED_SHA:0:9} $MID $([[ $HAS_DLSS ]] && echo DLSS || echo 'NO DLSS')"
-    elif [[ -x $VIEWER/$EXE ]]; then
+    elif has_viewer "$VIEWER"; then
         row warn Installed 'unknown version'
     elif [[ -e $OLD ]]; then
         row warn Installed 'an install was cut short: an update puts the viewer back first'
@@ -839,7 +841,7 @@ EOF
             note 'Older than the version installed: back to the latest release.'
         fi
     fi
-    [[ $INSTALLED_SHA == "$SHA" && $HAS_DLSS && -x $VIEWER/$EXE ]] && up_to_date=1
+    [[ $INSTALLED_SHA == "$SHA" && $HAS_DLSS ]] && has_viewer "$VIEWER" && up_to_date=1
     # The same commit, from Dev to Stable: one built before its release was
     # tagged has not the release's version. From there on, the other channel.
     if [[ $up_to_date && $CHANNEL != "$INSTALLED_CHANNEL" ]]; then
@@ -966,18 +968,18 @@ EOF
         || die 'The new viewer could not be put in place: the installed viewer was not touched.'
     SWAPPING=1
     if [[ -e $VIEWER || -L $VIEWER ]]; then
-        [[ -x $VIEWER/$EXE ]] && had_viewer=1
+        has_viewer "$VIEWER" && had_viewer=1
         mv -T "$VIEWER" "$OLD" || die 'The installed version could not be set aside: it was not touched.'
     fi
     if ! mv -T "$NEW" "$VIEWER"; then
         complete_swap
-        [[ -x $VIEWER/$EXE ]] && die 'The install failed: the version before is back in place.'
+        has_viewer "$VIEWER" && die 'The install failed: the version before is back in place.'
         die 'The install failed.'
     fi
     row ok Viewer "Aurora $version"
     if ! complete_swap; then
         # (what is left of an incomplete viewer goes at the next run)
-        [[ ! -x $OLD/$EXE ]] || row warn Backup 'viewer-previous could not be replaced (above): delete it yourself. The version before is in viewer-update-old.'
+        ! has_viewer "$OLD" || row warn Backup 'viewer-previous could not be replaced (above): delete it yourself. The version before is in viewer-update-old.'
         had_viewer=
     fi
     [[ $had_viewer ]] && row ok Backup "viewer-previous $MID the version before"
