@@ -136,7 +136,9 @@ pub struct Row {
     /// lines of the uploaded (processed) text.
     pub preprocessed: bool,
     /// That uploaded text, kept while the row's result stands: its errors
-    /// are read in it when the script is opened from the row.
+    /// are read in it when the script is opened from the row. Also the
+    /// text of a script uploaded as it is when an earlier save processed
+    /// it (it differs from the source the editor shows).
     pub processed: Option<String>,
     pub outcome: Option<Outcome>,
     flags: u32,
@@ -845,7 +847,11 @@ impl Recompile {
                 self.environment.clone(),
             ));
         } else {
-            // LLQueuedScriptAssetUpload: the text as it is
+            // LLQueuedScriptAssetUpload: the text as it is. One preprocessed
+            // by an earlier save keeps its processed text and the original
+            // in its unprocessed block: its errors count the lines of that
+            // text, which the editor shows decoded
+            row.processed = (preprocessor::decode(&source) != source).then(|| source.clone());
             let request = Uuid::new_v4();
             current.stage = Stage::Saving(request);
             self.out.push(Need::Save {
@@ -1521,6 +1527,27 @@ mod tests {
         };
         assert!(source.contains("llOwnerSay(\"fresh\")"), "the include as it is now");
         assert!(source.contains("//start_unprocessed_text"), "the original kept for next time");
+    }
+
+    #[test]
+    fn a_script_processed_by_an_earlier_save_keeps_its_uploaded_text_without_the_preprocessor() {
+        let now = Instant::now();
+        let wrapped = "//start_unprocessed_text\n/*default {}*/\n//end_unprocessed_text\ndefault { }\n";
+        for (text, kept) in [(wrapped, Some(wrapped)), ("default {}\n", None)] {
+            let mut q = queue(CompileTarget::Mono, false);
+            q.add(q.target, [script(1, 0, true, false)]);
+            next(&mut q, now);
+            let [Need::Load { request, .. }] = next(&mut q, now)[..] else {
+                panic!()
+            };
+            q.loaded(request, Ok(text.into()), now);
+            let [Need::Save { ref source, .. }] = next(&mut q, now)[..] else {
+                panic!()
+            };
+            assert_eq!(source, text, "uploaded as it is");
+            assert!(!q.rows[0].preprocessed);
+            assert_eq!(q.rows[0].processed.as_deref(), kept, "errors read in the uploaded text");
+        }
     }
 
     #[test]

@@ -74,8 +74,12 @@ pub struct TaskInventory {
     /// The last request failed and no listing came since: the items are
     /// the ones listed before, if any.
     error: bool,
-    /// The serial of the listing loaded last, once one came with one.
+    /// The serial of the last listing that came, loaded or not
+    /// (LLViewerObject::mInventorySerialNum).
     loaded_serial: Option<i16>,
+    /// The serial of the listing loaded last: an older one is not loaded
+    /// (mExpectedInventorySerialNum).
+    expected_serial: Option<i16>,
 }
 
 impl TaskInventory {
@@ -219,24 +223,33 @@ impl BuildTool {
         // LLViewerObject::processTaskInv / processTaskInvFile: a listing older
         // than the one loaded (its serial lower) is out of date, as answers
         // can come out of order: it is not loaded, and changes nothing of
-        // what is under way. Its serial is kept all the same, as they keep
-        // it "for loop protection": should the simulator's serial ever go
-        // back, the next listing loads. The serial is 16 bits and wraps, so
-        // "older" is a wrapping difference, where they compare plainly. A
-        // capability answer without its serial reads as serial 0, as
-        // `result["inventory_serial"].asInteger()` does there.
+        // what is under way. Its serial is kept apart, as they keep it "for
+        // loop protection": the same older serial twice means the
+        // simulator's serial went back, and the one after it loads. A
+        // rejected answer never lowers the serial loaded, so several out of
+        // date answers in a row cannot let one of them through. The serial
+        // is 16 bits and wraps, so "older" is a wrapping difference, where
+        // they compare plainly. A capability answer without its serial reads
+        // as serial 0, as `result["inventory_serial"].asInteger()` does
+        // there.
         let compared = serial.unwrap_or(0);
-        if let Some(last) = inv.loaded_serial
-            && compared.wrapping_sub(last) < 0
+        if let Some(expected) = inv.expected_serial
+            && compared.wrapping_sub(expected) < 0
         {
-            log::info!("contents of {object_id}: a listing of serial {serial:?} came after serial {last}, out of date: not loaded");
-            inv.loaded_serial = Some(compared);
+            if inv.loaded_serial == Some(compared) {
+                log::info!("contents of {object_id}: serial {compared} came twice after serial {expected}: the next listing loads");
+                inv.expected_serial = Some(compared);
+            } else {
+                log::info!("contents of {object_id}: a listing of serial {serial:?} came after serial {expected}, out of date: not loaded");
+                inv.loaded_serial = Some(compared);
+            }
             return;
         }
         if let Some(s) = serial {
             inv.serial = s;
         }
         inv.loaded_serial = Some(compared);
+        inv.expected_serial = Some(compared);
         inv.items = items;
         inv.loading = false;
         inv.error = false;
@@ -772,6 +785,16 @@ mod tests {
         assert!(!inv.settled(), "the last request is still under way");
         build.on_task_inventory(&world, object, Some(5), vec![item(2)]);
         assert!(build.contents.objects[&object].settled());
+        // two older answers in a row, 5 then 4 and 4: the first does not
+        // lower the serial loaded, so the second is not loaded either
+        build.refresh_contents(&world, idx);
+        build.on_task_inventory(&world, object, Some(4), vec![item(1)]);
+        build.on_task_inventory(&world, object, Some(4), vec![item(1)]);
+        let inv = &build.contents.objects[&object];
+        assert_eq!(inv.items[0].item_id, Uuid::from_u128(2), "the newer listing stays");
+        assert!(!inv.settled(), "the request is still under way");
+        build.on_task_inventory(&world, object, Some(5), vec![item(2)]);
+        assert!(build.contents.objects[&object].settled());
         // an older answer without its serial reads as serial 0: not loaded
         build.refresh_contents(&world, idx);
         build.on_task_inventory(&world, object, None, vec![item(1)]);
@@ -780,9 +803,12 @@ mod tests {
         assert!(!inv.settled(), "the request is still under way");
         build.on_task_inventory(&world, object, Some(5), vec![item(2)]);
         assert!(build.contents.objects[&object].settled());
-        // a serial that went back for good loads at its next listing
-        build.on_task_inventory(&world, object, Some(0), vec![item(9)]);
-        assert_eq!(build.contents.objects[&object].items[0].item_id, Uuid::from_u128(2));
+        // a serial that went back for good: once it came twice, the next
+        // listing loads
+        for _ in 0..2 {
+            build.on_task_inventory(&world, object, Some(0), vec![item(9)]);
+            assert_eq!(build.contents.objects[&object].items[0].item_id, Uuid::from_u128(2));
+        }
         build.on_task_inventory(&world, object, Some(0), vec![item(9)]);
         assert_eq!(build.contents.objects[&object].items[0].item_id, Uuid::from_u128(9));
         // the serial wraps: 16 bits
