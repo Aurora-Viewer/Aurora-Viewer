@@ -21715,10 +21715,13 @@ impl App {
                         &p,
                         &self.world,
                         projector,
-                        self.camera.position,
-                        // (photo isolation on an empty background leaves
-                        // the water out of the view: it hides nothing then)
-                        !self.settings.debug.hidden_types.water && !self.world.photo_isolation.empty_background(),
+                        ui::minimap::BeaconView {
+                            eye: self.camera.position,
+                            // (photo isolation on an empty background leaves
+                            // the water out of the view: it hides nothing then)
+                            water_shown: !self.settings.debug.hidden_types.water && !self.world.photo_isolation.empty_background(),
+                            void_water: self.scene.void_water_height(),
+                        },
                         beacon_hovered && !mouselook,
                     );
                     self.beacon_hit = hit.filter(|_| !mouselook);

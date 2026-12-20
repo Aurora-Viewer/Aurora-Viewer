@@ -2429,19 +2429,30 @@ impl BeaconHit {
     }
 }
 
+/// What the beacon's water clip needs to know of the view.
+#[derive(Clone, Copy)]
+pub struct BeaconView {
+    /// the camera's position
+    pub eye: Vec3,
+    /// false when the view leaves the water out (Rendering types, an
+    /// isolated photo on an empty background): it hides nothing then
+    pub water_shown: bool,
+    /// the void sea's height past the loaded regions, with far terrain on
+    /// (`Scene::void_water_height`)
+    pub void_water: Option<f32>,
+}
+
 /// LLTracker::renderBeacon / drawMarker (indra/newview/lltracker.cpp): a
 /// column and a clickable marker, including a direction arrow off screen.
 /// Aurora adds a contrasted pin and a glass label with a dismissal hint.
-/// `eye`: the camera's position, which decides whether the water hides the
-/// columns under its surface; `water_shown`: false when the view leaves the
-/// water out (Rendering types, an isolated photo), and it hides nothing.
+/// `view` says where the camera is and which water the view draws, which
+/// decides whether the water hides the columns under its surface.
 pub fn draw_beacon(
     ctx: &egui::Context,
     p: &Palette,
     world: &World,
     proj: &super::hud::Projector,
-    eye: Vec3,
-    water_shown: bool,
+    view: BeaconView,
     hovered: bool,
 ) -> Option<BeaconHit> {
     let t = world.map.track.as_ref().filter(|t| !t.pending && !t.invalid)?;
@@ -2462,12 +2473,17 @@ pub fn draw_beacon(
     // objects and terrain in front of them hide them (#6717). The pin, the
     // arrow and the label stay over everything, like its LLHUDText with
     // `setZCompare(false)`.
-    // (past the loaded regions, the main region's water, as `fall_seen_at`;
-    // the spot's water is compared with the eye's height, which only errs
-    // across two neighbouring regions of different water heights. Water
-    // hidden in Rendering types hides nothing.)
-    let water = water_shown.then(|| world.water_height_at(base).unwrap_or_else(|| world.main_water_height()));
-    let [upper, lower] = beacon_columns(base, eye, water);
+    // (past the loaded regions, the void sea, then the main region's water,
+    // as `fall_seen_at`; the spot's water is compared with the eye's height,
+    // which only errs across two neighbouring regions of different water
+    // heights. Water the view leaves out hides nothing.)
+    let water = view.water_shown.then(|| {
+        world
+            .water_height_at(base)
+            .or(view.void_water)
+            .unwrap_or_else(|| world.main_water_height())
+    });
+    let [upper, lower] = beacon_columns(base, view.eye, water);
     for (column, color) in [(upper, p.danger), (lower, p.marks.violet_light)] {
         if let Some((from, to)) = column
             && let Some([a, b]) = beacon_segment(proj.view_proj * from.extend(1.0), proj.view_proj * to.extend(1.0), proj)
@@ -3013,26 +3029,64 @@ mod beacon_tests {
             ..Default::default()
         };
         let output = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
-            assert!(draw_beacon(ui.ctx(), &p, &world, &proj, eye, true, false).is_some());
+            assert!(
+                draw_beacon(
+                    ui.ctx(),
+                    &p,
+                    &world,
+                    &proj,
+                    BeaconView {
+                        eye,
+                        water_shown: true,
+                        void_water: None
+                    },
+                    false,
+                )
+                .is_some()
+            );
         }));
         // (the beacon is all this bare frame paints)
-        let shapes: Vec<_> = output
+        use aurora_render::WorldMark;
+        #[derive(Debug, PartialEq)]
+        enum Kind {
+            Mark(WorldMark),
+            Stroke,
+            Text,
+            Other,
+        }
+        let shapes: Vec<Kind> = output
             .shapes
             .iter()
-            .filter(|s| !matches!(s.shape, egui::Shape::Noop))
-            .map(|s| matches!(s.shape, egui::Shape::Callback(_)))
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Noop => None,
+                egui::Shape::Callback(c) => Some(aurora_render::world_mark(c).map_or(Kind::Other, Kind::Mark)),
+                egui::Shape::LineSegment { .. } => Some(Kind::Stroke),
+                egui::Shape::Text(_) => Some(Kind::Text),
+                _ => Some(Kind::Other),
+            })
             .collect();
-        // a mark before the upper column's strokes, one before the lower
-        // column's, and one that ends the depth test before the pin
-        let marks: Vec<usize> = shapes.iter().enumerate().filter(|(_, c)| **c).map(|(i, _)| i).collect();
-        // (the label's glass adds a callback of its own after them)
-        assert!(marks.len() >= 3, "{shapes:?}");
-        assert!(marks[1] - marks[0] > 4, "the upper column's strokes follow its mark: {shapes:?}");
-        assert!(marks[2] - marks[1] > 4, "the lower column's strokes follow its mark: {shapes:?}");
-        assert!(
-            shapes[marks[2] + 1..].iter().any(|c| !c),
-            "the label follows the last mark: {shapes:?}"
-        );
+        let marks: Vec<(usize, WorldMark)> = shapes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, k)| match k {
+                Kind::Mark(m) => Some((i, *m)),
+                _ => None,
+            })
+            .collect();
+        // the upper column, then the lower one: each a depth-tested line
+        // along its own world ends, its 4 strokes right after it
+        let [upper, lower] = beacon_columns(base, eye, Some(world.main_water_height()));
+        for ((i, mark), column) in marks.iter().zip([upper, lower]) {
+            let (from, to) = column.expect("both columns stand");
+            assert_eq!(*mark, WorldMark::Line(from, to), "{shapes:?}");
+            assert!(shapes[i + 1..i + 5].iter().all(|k| *k == Kind::Stroke), "{shapes:?}");
+        }
+        // then the depth test ends, and the pin and the label come after:
+        // no later mark turns it back on
+        assert_eq!(marks.get(2).map(|m| m.1), Some(WorldMark::Label(None)), "{shapes:?}");
+        assert_eq!(marks.len(), 3, "{shapes:?}");
+        let label = shapes.iter().position(|k| *k == Kind::Text).expect("the label's text");
+        assert!(label > marks[2].0, "the label follows the end of the depth test: {shapes:?}");
     }
 }
 
