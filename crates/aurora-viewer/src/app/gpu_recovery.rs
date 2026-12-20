@@ -450,10 +450,9 @@ impl App {
         // device lost while it starts, with wgpu's panic; =device: the card
         // refuses the first device; =all, =device-all: every start fails,
         // and the recovery gives up (docs/TESTING.md)
-        let demo_fail = std::env::var("AURORA_DEMO_GPU_RESTART_FAIL")
-            .ok()
+        let demo_fail = std::env::var_os("AURORA_DEMO_GPU_RESTART_FAIL")
             .filter(|_| self.demo)
-            .map(|value| parse_demo_restart_fail(&value));
+            .map(|value| parse_demo_restart_fail(&value.to_string_lossy()));
         for attempt in 1..=RESTART_ATTEMPTS {
             let window = match self.open_window(event_loop, plan) {
                 Ok(w) => w,
