@@ -222,18 +222,21 @@ impl BuildTool {
         // what is under way. Its serial is kept all the same, as they keep
         // it "for loop protection": should the simulator's serial ever go
         // back, the next listing loads. The serial is 16 bits and wraps, so
-        // "older" is a wrapping difference, where they compare plainly.
-        if let (Some(s), Some(last)) = (serial, inv.loaded_serial)
-            && s.wrapping_sub(last) < 0
+        // "older" is a wrapping difference, where they compare plainly. A
+        // capability answer without its serial reads as serial 0, as
+        // `result["inventory_serial"].asInteger()` does there.
+        let compared = serial.unwrap_or(0);
+        if let Some(last) = inv.loaded_serial
+            && compared.wrapping_sub(last) < 0
         {
-            log::info!("contents of {object_id}: a listing of serial {s} came after serial {last}, out of date: not loaded");
-            inv.loaded_serial = Some(s);
+            log::info!("contents of {object_id}: a listing of serial {serial:?} came after serial {last}, out of date: not loaded");
+            inv.loaded_serial = Some(compared);
             return;
         }
         if let Some(s) = serial {
             inv.serial = s;
-            inv.loaded_serial = Some(s);
         }
+        inv.loaded_serial = Some(compared);
         inv.items = items;
         inv.loading = false;
         inv.error = false;
@@ -767,6 +770,14 @@ mod tests {
         let inv = &build.contents.objects[&object];
         assert_eq!(inv.items[0].item_id, Uuid::from_u128(2), "the newer listing stays");
         assert!(!inv.settled(), "the last request is still under way");
+        build.on_task_inventory(&world, object, Some(5), vec![item(2)]);
+        assert!(build.contents.objects[&object].settled());
+        // an older answer without its serial reads as serial 0: not loaded
+        build.refresh_contents(&world, idx);
+        build.on_task_inventory(&world, object, None, vec![item(1)]);
+        let inv = &build.contents.objects[&object];
+        assert_eq!(inv.items[0].item_id, Uuid::from_u128(2), "the newer listing stays");
+        assert!(!inv.settled(), "the request is still under way");
         build.on_task_inventory(&world, object, Some(5), vec![item(2)]);
         assert!(build.contents.objects[&object].settled());
         // a serial that went back for good loads at its next listing
