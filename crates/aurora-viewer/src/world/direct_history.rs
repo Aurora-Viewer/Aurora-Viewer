@@ -762,13 +762,11 @@ impl World {
                 family,
                 &read,
             );
-            // Keep transcript reads ordered with writes and deletion. Once
-            // the inputs are owned, neither the disk worker nor the archive
-            // lock needs to wait for reconciliation.
-            rayon::spawn(move || {
-                let result = input.finish(agent, id, &read, limit);
-                let _ = tx.send(Reply::Read(id, token, result));
-            });
+            // Reconcile outside the archive lock, but keep replies FIFO with
+            // transcript writes and deletion. This also bounds parsed input
+            // to the read currently running on this worker.
+            let result = input.finish(agent, id, &read, limit);
+            let _ = tx.send(Reply::Read(id, token, result));
         });
         if !queued {
             // the thread is gone: plaintext only would need it too

@@ -17,8 +17,8 @@
 //! oldest-first history. Unmatched transcript lines survive archive gaps
 //! (#5728). Port of readStitched,
 //! serviceMessage and legacyWallEpoch (indra/newview/llchatservicehistory.cpp,
-//! LL viewer 26.5, LGPL 2.1). The transcript thread reads the inputs; the
-//! merge runs outside that thread and the archive storage lock.
+//! LL viewer 26.5, LGPL 2.1). Reads and merges stay ordered on the transcript
+//! thread; only the archive read holds the archive storage lock.
 
 use super::ViewRead;
 #[cfg(test)]
