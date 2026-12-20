@@ -350,13 +350,18 @@ fn joint_matrix(rec: DrawRecord, j: u32) -> mat4x4<f32> {
     return palettes[rec.flags.y + b.joint.x] * b.inverse_bind;
 }
 
-// The first half holds this pose's products, the second the last pose's.
+// skin_products.wgsl writes three planes of matrices, in order: current
+// and previous eye poses, then the current pose for shadow projections.
+fn product_plane_size() -> u32 {
+    return arrayLength(&avatar_data.products) / 3u;
+}
+
 // A zero offset requests the direct path. Check even the unused indices
 // before fetching in pairs so a bad joint never reads another mesh.
 fn product_start(info: u32, j: vec4<u32>) -> u32 {
     let start = (info >> 1u) & 0x7ffffu;
     let count = info >> 20u;
-    let fits = (start - 1u + count <= arrayLength(&avatar_data.products) / 2u) & all(j < vec4<u32>(count));
+    let fits = (start - 1u + count <= product_plane_size()) & all(j < vec4<u32>(count));
     return select(0u, start, fits);
 }
 
@@ -433,7 +438,7 @@ fn prev_skin_matrix(rec: DrawRecord, j: vec4<u32>, w: vec4<f32>) -> mat4x4<f32> 
     let ws = max(w.x + w.y + w.z + w.w, 1e-4);
     let start = product_start(rec.identity.z, j);
     if (start != 0u) {
-        return weighted_products(start - 1u + arrayLength(&avatar_data.products) / 2u, j, w, ws);
+        return weighted_products(start - 1u + product_plane_size(), j, w, ws);
     }
     var m = prev_joint_matrix(rec, j.x) * w.x;
     if (w.y > 0.0) { m += prev_joint_matrix(rec, j.y) * w.y; }
