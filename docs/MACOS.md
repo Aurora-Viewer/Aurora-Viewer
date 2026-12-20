@@ -26,6 +26,15 @@ Mac profile also starts from the Legacy Viewer's Mac Mid-High values (no
 shadows or ambient occlusion, FXAA, manual reflection probes), shown as
 "Mid-High (recommended for this Mac)" under the quality levels.
 
+## Fonts
+
+Aurora draws the interface with its embedded fonts and asks macOS's CoreText
+font fallback for any other character, so display names, group titles and chat
+can use the scripts of the fonts installed on the Mac, including fonts in
+`~/Library/Fonts`. If a script still shows a square, install a font that
+covers it (for example Noto Sans for that script) in `~/Library/Fonts` and
+restart the viewer.
+
 ## 1. Download and install
 
 1. On the [latest release](https://github.com/Aurora-Viewer/Aurora-Viewer/releases/latest),

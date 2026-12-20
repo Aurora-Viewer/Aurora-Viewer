@@ -232,7 +232,7 @@ impl SystemFace {
 
 /// The `wght` a variable face is set to so that it draws its Regular: `None`
 /// for a static face and for one whose default weight is already that.
-fn regular_weight(face: &ttf_parser::Face<'_>) -> Option<f32> {
+pub(super) fn regular_weight(face: &ttf_parser::Face<'_>) -> Option<f32> {
     let wght = ttf_parser::Tag::from_bytes(b"wght");
     let axis = face.variation_axes().into_iter().find(|axis| axis.tag == wght)?;
     regular_in(axis.min_value, axis.def_value, axis.max_value)
@@ -310,7 +310,7 @@ pub fn wait() -> &'static [SystemFace] {
 }
 
 /// `AURORA_FONT_FALLBACK=0`: embedded fonts only (comparisons, diagnostics).
-fn enabled() -> bool {
+pub(super) fn enabled() -> bool {
     std::env::var("AURORA_FONT_FALLBACK").map_or(true, |v| v.trim() != "0")
 }
 
@@ -439,7 +439,7 @@ fn index_files(dirs: &[PathBuf]) -> HashMap<String, PathBuf> {
     out
 }
 
-fn map_file(path: &Path) -> Option<memmap2::Mmap> {
+pub(super) fn map_file(path: &Path) -> Option<memmap2::Mmap> {
     let file = std::fs::File::open(path).ok()?;
     // SAFETY: the font file is opened read-only and never written by the
     // viewer. Windows refuses to truncate or delete a mapped file; elsewhere
@@ -466,7 +466,7 @@ fn face_with(data: &[u8], c: char, only: Option<u32>) -> Option<u32> {
 
 /// A glyph with an outline: egui draws outlines only, so a face that has
 /// just a bitmap or a color layer for `c` would show nothing.
-fn draws(face: &ttf_parser::Face<'_>, c: char) -> bool {
+pub(super) fn draws(face: &ttf_parser::Face<'_>, c: char) -> bool {
     struct Sink;
     impl ttf_parser::OutlineBuilder for Sink {
         fn move_to(&mut self, _: f32, _: f32) {}
