@@ -84,6 +84,10 @@ pub struct Parked {
     coarse: Option<Vec<(Uuid, Vec3)>>,
     /// How many lists it sent while parked.
     coarse_lists: usize,
+    /// When it was parked: of two parked copies of an object (parked, then
+    /// live in another region, parked again there), the later one is the
+    /// object (`World::dying_with`).
+    parked_at: Option<std::time::Instant>,
 }
 
 impl Parked {
@@ -99,6 +103,21 @@ impl World {
     /// Second Life viewer keeps a region's objects until it closes.
     pub(super) fn is_parked(&self, id: &Uuid) -> bool {
         self.parked.values().any(|p| p.objects.iter().any(|o| o.full_id == *id))
+    }
+
+    /// The objects of a parked region taken out of `parked` that die with
+    /// it: not those another region parked later as well (the object went
+    /// there and was parked again: that copy is the object now).
+    pub(super) fn dying_with(&self, region: &Parked) -> Vec<Uuid> {
+        region
+            .ids()
+            .filter(|id| {
+                !self
+                    .parked
+                    .values()
+                    .any(|p| p.parked_at > region.parked_at && p.objects.iter().any(|o| o.full_id == *id))
+            })
+            .collect()
     }
 
     /// An object event of a parked region waits for its objects: None when
@@ -218,6 +237,7 @@ impl World {
                 events: Vec::new(),
                 coarse,
                 coarse_lists: 0,
+                parked_at: Some(started),
             },
         );
     }

@@ -4440,7 +4440,7 @@ impl World {
             }
             NetEvent::RegionRemoved { handle } => {
                 // (its parked objects die with it too: LLViewerObject::markDead)
-                let parked: Vec<Uuid> = self.parked.remove(&handle).map(|p| p.ids().collect()).unwrap_or_default();
+                let parked: Vec<Uuid> = self.parked.remove(&handle).map(|p| self.dying_with(&p)).unwrap_or_default();
                 self.remove_region_objects(handle, &parked);
                 self.dirty_terrain_dependents(handle);
                 self.regions.remove(&handle);
@@ -7851,9 +7851,9 @@ impl World {
                 // a live copy decides: an attachment parked here may have
                 // come back with us from another region (`unpark_region`)
                 Some(i) => !kept.contains(&i) && self.objects.get(i).is_some_and(|o| o.key.region == handle),
-                // parked here, and not in another parked region too (it
-                // came along and was parked again there: that copy decides)
-                None => parked.contains(source) && !self.is_parked(source),
+                // a later parked copy elsewhere is left out of `parked`
+                // (`World::dying_with`)
+                None => parked.contains(source),
             })
             .copied()
             .collect();
@@ -7972,7 +7972,8 @@ impl World {
     /// closes (LLViewerObject::markDead, tens of seconds later), or never if
     /// it stays open. One extra AgentAnimation stop, only for such a motion.
     /// The arrival region's first list is the one awaited since the main
-    /// region changed (`own_animations_awaited`), which can come before
+    /// region changed (`awaiting_own_animations`, capped at
+    /// `OWN_ANIMATIONS_WAIT`), which can come before
     /// AgentMovementComplete ends the teleport. A list of the region left
     /// (before the change) keeps them; one once the teleport has ended
     /// without a change of region (a teleport in the same region, whose
@@ -7981,7 +7982,7 @@ impl World {
         if self.teleport_seat_stops.is_empty() {
             return;
         }
-        if self.own_animations_awaited.is_none() {
+        if !self.awaiting_own_animations(Instant::now()) {
             if !self.teleporting {
                 self.teleport_seat_stops.clear();
             }
@@ -9411,6 +9412,63 @@ mod motion_tests {
         );
         world.apply(NetEvent::RegionRemoved { handle });
         assert!(world.animation_stops.is_empty(), "{:?}", world.animation_stops);
+    }
+
+    /// An object parked, then live in the next region and parked there
+    /// again: the later copy is the object, whichever region closes first.
+    #[test]
+    fn an_object_parked_twice_stops_with_its_later_region() {
+        for older_closes_first in [true, false] {
+            let (mut world, me, handle) = fixture();
+            let mut ball = me.clone();
+            ball.full_id = Uuid::from_u128(961);
+            ball.local_id = 961;
+            ball.parent_id = 0;
+            ball.pcode = aurora_prim::params::LL_PCODE_VOLUME;
+            world.apply(NetEvent::ObjectUpdates {
+                handle,
+                objects: vec![me.clone(), ball.clone()],
+            });
+            let dance = Uuid::from_u128(77);
+            world.apply(NetEvent::AvatarAnimations {
+                avatar: world.agent_id,
+                anims: vec![(dance, 1)],
+                sources: vec![ball.full_id],
+            });
+            let arrive = |world: &mut World, there: RegionHandle| {
+                world.apply(NetEvent::MainRegionChanged { handle: there });
+                world.apply(NetEvent::AgentMovementComplete {
+                    handle: there,
+                    position: Vec3::new(128.0, 128.0, 30.0),
+                    look_at: Vec3::X,
+                });
+            };
+            let far = aurora_net::origin_to_handle(2000 * 256, 2000 * 256);
+            arrive(&mut world, far);
+            let mut there = ball.clone();
+            there.local_id = 4961;
+            world.apply(NetEvent::ObjectUpdates {
+                handle: far,
+                objects: vec![there],
+            });
+            std::thread::sleep(Duration::from_millis(2));
+            let further = aurora_net::origin_to_handle(4000 * 256, 4000 * 256);
+            arrive(&mut world, further);
+            assert!(world.parked.contains_key(&handle) && world.parked.contains_key(&far));
+            world.animation_stops.clear();
+            if older_closes_first {
+                world.apply(NetEvent::RegionRemoved { handle });
+                assert!(
+                    world.animation_stops.is_empty(),
+                    "the later copy keeps it: {:?}",
+                    world.animation_stops
+                );
+                world.apply(NetEvent::RegionRemoved { handle: far });
+            } else {
+                world.apply(NetEvent::RegionRemoved { handle: far });
+            }
+            assert_eq!(world.animation_stops, vec![dance], "stopped with the later copy's region");
+        }
     }
 
     /// The main region dropped (a lost circuit) asks no one to stop anything.
