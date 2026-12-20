@@ -1782,6 +1782,15 @@ impl FrameProfile {
         self.trace_snapshot.is_some()
     }
 
+    /// A dump is still writing on its worker: its recorder is
+    /// already handed over, so `trace_on` reads off and no retry
+    /// snapshot exists yet — a fresh recording started now would be
+    /// picked before a failed write's kept capture at the next dump
+    /// and its success would clear that capture.
+    pub fn trace_dump_pending(&self) -> bool {
+        self.trace_writer.is_some()
+    }
+
     /// This frame's per-item marks (`AURORA_PROFILE_EXTRA`), timed by
     /// the scene and already cut to the costliest few: object syncs by
     /// their formatted name, avatar poses by owner (named here, for
@@ -1945,6 +1954,18 @@ impl FrameProfile {
             std::sync::atomic::Ordering::Relaxed,
         );
         set_recording(self.trace.is_some());
+    }
+
+    /// Stop recording by dumping it (Dev Toolbox P7 off and the
+    /// Profile Viewer's own switch alike, so a viewer toggle-off
+    /// saves the capture instead of forgetting it): only a dump
+    /// that handed its recorder over stops the recording; while a
+    /// previous writer still runs (or nothing is recording) the
+    /// error comes back and the caller keeps the switch on to retry.
+    pub fn stop_trace_saving(&mut self) -> Result<std::path::PathBuf, String> {
+        let path = self.dump_trace_async(true)?;
+        self.set_trace(false);
+        Ok(path)
     }
 
     /// Dump off the main thread (the Dev Toolbox toggle and the exit

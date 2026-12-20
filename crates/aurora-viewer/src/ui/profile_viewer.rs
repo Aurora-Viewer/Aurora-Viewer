@@ -423,8 +423,11 @@ fn pie_totals(cache: &Cache, view: (u64, u64)) -> Vec<(crate::ui::monitor::model
 fn capped_pie_slices(mut slices: Vec<(crate::ui::monitor::model::RowId, u64)>) -> Vec<(crate::ui::monitor::model::RowId, u64)> {
     use crate::ui::monitor::model::RowId;
     if slices.len() > 8 {
-        let rest: u64 = slices[8..].iter().map(|s| s.1).sum();
-        slices.truncate(8);
+        // seven groups retained, so the appended `Other` still
+        // fits the eight-row cap (an `Other` already retained
+        // folds the rest into itself below)
+        let rest: u64 = slices[7..].iter().map(|s| s.1).sum();
+        slices.truncate(7);
         match slices.iter().position(|(row, _)| *row == RowId::Other) {
             Some(pos) => slices[pos].1 += rest,
             None => slices.push((RowId::Other, rest)),
@@ -801,7 +804,9 @@ struct FileEntry {
 struct Loading {
     name: String,
     path: PathBuf,
-    rx: mpsc::Receiver<Result<LoadedTrace, String>>,
+    /// The prepared cache (packed and indexed on the load worker,
+    /// so applying it here never stalls the frame loop).
+    rx: mpsc::Receiver<Result<Cache, String>>,
 }
 
 /// What the cached plot painting was made for: the snapshot
@@ -816,10 +821,25 @@ struct PlotKey {
     view_end: u64,
     width: u32,
     height: u32,
+    /// The plot rect's origin (f32 bits): moving the floater
+    /// without resizing it must not replay meshes, labels, and
+    /// hit rects painted at the old screen position.
+    origin_x: u32,
+    origin_y: u32,
     row_h: u32,
     palette: u64,
     lanes_mask: u8,
 }
+
+/// A save dialog polling toward its answer: the pending future,
+/// the SVG it will write, and where to report the file name. Held
+/// in the viewer state (not in a per-draw source), so the floater's
+/// dialog survives into the draws that poll it.
+type PendingDialog = (
+    std::pin::Pin<Box<dyn std::future::Future<Output = Option<rfd::FileHandle>> + Send>>,
+    String,
+    mpsc::Sender<String>,
+);
 
 /// The viewer's state between frames.
 pub struct ProfileViewerUi {
@@ -899,8 +919,9 @@ pub struct ProfileViewerUi {
     plot_size: (f32, f32),
     plot_row_h: f32,
     /// The minimap's cached mesh and what it was built for
-    /// (snapshot generation, strip size).
-    minimap_key: Option<(u64, u32, u32)>,
+    /// (snapshot generation, strip size and origin: a moved
+    /// floater replays at the new position, like the plot).
+    minimap_key: Option<(u64, u32, u32, u32, u32)>,
     minimap_mesh: Option<egui::Mesh>,
     /// Whether the saved-profiles sidebar takes its column; folded,
     /// the plot gets the whole width.
@@ -917,6 +938,9 @@ pub struct ProfileViewerUi {
     /// An SVG export writing on its own thread, reporting the
     /// file name it wrote (the resource monitor's report pattern).
     export_rx: Option<mpsc::Receiver<String>>,
+    /// The floater's save dialog, polling toward its answer across
+    /// draws (see [`poll_export_dialog`]).
+    export_dialog: Option<PendingDialog>,
     /// The last SVG written, for the status detail.
     exported: Option<String>,
     /// A sidebar scan in flight: raw (path, name, size) rows the
@@ -977,6 +1001,7 @@ impl Default for ProfileViewerUi {
             files_at: None,
             files_filter: String::new(),
             export_rx: None,
+            export_dialog: None,
             exported: None,
             files_rx: None,
             loading: None,
@@ -1016,25 +1041,21 @@ trait ProfileSource {
     fn poll_fetch(&mut self) -> bool {
         false
     }
-    /// Poll an async save dialog toward its answer (the floater's;
-    /// the hosted window's dialog runs on the viewer's thread).
-    fn poll_export(&mut self) {}
+    /// Turn recording on, or off by saving it (as Dev Toolbox P7
+    /// off does; a refused dump keeps the recording on to retry).
     fn set_trace(&mut self, on: bool);
     /// Export the built SVG: ask where to save it (a native dialog,
     /// on whichever thread may show one) and write it off the
-    /// drawing path, reporting the file name through `done`.
-    fn export_svg(&mut self, svg: String, suggested: String, done: mpsc::Sender<String>);
+    /// drawing path, reporting the file name through `done`. The
+    /// floater's async dialog future goes in `slot`, polled across
+    /// draws by [`poll_export_dialog`]; the hosted window's dialog
+    /// runs in the viewer process and leaves the slot alone.
+    fn export_svg(&mut self, svg: String, suggested: String, done: mpsc::Sender<String>, slot: &mut Option<PendingDialog>);
 }
 
 /// The in-viewer floater's source: the frame thread's own recording.
 struct LocalSource<'a> {
     profile: &'a mut FrameProfile,
-    /// A save dialog polling toward its answer (see poll_export).
-    dialog: Option<(
-        std::pin::Pin<Box<dyn std::future::Future<Output = Option<rfd::FileHandle>> + Send>>,
-        String,
-        mpsc::Sender<String>,
-    )>,
 }
 
 impl ProfileSource for LocalSource<'_> {
@@ -1057,44 +1078,62 @@ impl ProfileSource for LocalSource<'_> {
     }
 
     fn set_trace(&mut self, on: bool) {
-        self.profile.set_trace(on);
+        if on {
+            self.profile.set_trace(true);
+        } else if let Err(e) = self.profile.stop_trace_saving() {
+            // the recording stays on (see `stop_trace_saving`): the
+            // switch shows it again next draw, ready to retry
+            log::warn!("profile viewer: saving the recording on switch-off failed: {e}");
+        }
     }
 
-    fn export_svg(&mut self, svg: String, suggested: String, done: mpsc::Sender<String>) {
+    fn export_svg(&mut self, svg: String, suggested: String, done: mpsc::Sender<String>, slot: &mut Option<PendingDialog>) {
         // the platform-appropriate async dialog: rfd's sync
         // save_file dispatches to the main thread and runs modal
         // there on macOS (and blocks its thread elsewhere), so
-        // the floater polls this future instead (see poll_export)
+        // the floater polls this future across draws instead
         let future = rfd::AsyncFileDialog::new()
             .set_title(aurora_i18n::tr!("profile-viewer-export-svg"))
             .set_file_name(suggested)
             .add_filter("SVG", &["svg"])
             .save_file();
-        self.dialog = Some((Box::pin(future), svg, done));
+        *slot = Some((Box::pin(future), svg, done));
     }
+}
 
-    fn poll_export(&mut self) {
-        let Some((mut future, svg, done)) = self.dialog.take() else {
-            return;
-        };
-        let waker = std::task::Waker::noop();
-        let mut cx = std::task::Context::from_waker(waker);
-        match future.as_mut().poll(&mut cx) {
-            std::task::Poll::Pending => self.dialog = Some((future, svg, done)),
-            std::task::Poll::Ready(None) => {}
-            std::task::Poll::Ready(Some(handle)) => {
-                let path = handle.path().to_path_buf();
-                std::thread::spawn(move || match std::fs::write(&path, svg) {
-                    Ok(()) => {
-                        let _ = done.send(
-                            path.file_name()
-                                .map(|n| n.to_string_lossy().into_owned())
-                                .unwrap_or_else(|| path.display().to_string()),
-                        );
-                    }
-                    Err(e) => log::warn!("profile viewer: exporting SVG to {} failed: {e}", path.display()),
-                });
-            }
+/// Write an exported SVG on its own thread, reporting the file
+/// name through `done` (a failed write only logs).
+fn spawn_svg_write(path: PathBuf, svg: String, done: mpsc::Sender<String>) {
+    std::thread::spawn(move || match std::fs::write(&path, svg) {
+        Ok(()) => {
+            let _ = done.send(
+                path.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string()),
+            );
+        }
+        Err(e) => log::warn!("profile viewer: exporting SVG to {} failed: {e}", path.display()),
+    });
+}
+
+/// Poll the floater's save dialog toward its answer (once per
+/// draw): still pending reports `true` so the body keeps
+/// repainting at a poll pace until the user answers or cancels.
+fn poll_export_dialog(slot: &mut Option<PendingDialog>) -> bool {
+    let Some((mut future, svg, done)) = slot.take() else {
+        return false;
+    };
+    let waker = std::task::Waker::noop();
+    let mut cx = std::task::Context::from_waker(waker);
+    match future.as_mut().poll(&mut cx) {
+        std::task::Poll::Pending => {
+            *slot = Some((future, svg, done));
+            true
+        }
+        std::task::Poll::Ready(None) => false,
+        std::task::Poll::Ready(Some(handle)) => {
+            spawn_svg_write(handle.path().to_path_buf(), svg, done);
+            false
         }
     }
 }
@@ -1113,18 +1152,7 @@ fn write_svg_with_dialog(svg: String, suggested: String, done: mpsc::Sender<Stri
     else {
         return;
     };
-    std::thread::spawn(move || match std::fs::write(&path, svg) {
-        Ok(()) => {
-            let _ = done.send(
-                path.file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| path.display().to_string()),
-            );
-        }
-        Err(e) => {
-            log::warn!("profile viewer: exporting SVG to {} failed: {e}", path.display());
-        }
-    });
+    spawn_svg_write(path, svg, done);
 }
 
 /// A recording switch just flipped: a new recording's coordinates
@@ -1156,15 +1184,28 @@ pub fn show(ctx: &egui::Context, p: &Palette, state: &mut ProfileViewerUi, profi
         .help(aurora_i18n::tr!("profile-viewer-help-pan-space"));
     floater.min_size = vec2(760.0, 260.0);
     floater.flush_body().show(ctx, p, open, |ui| {
-        let mut source = LocalSource {
-            profile: &mut *profile,
-            dialog: None,
-        };
+        let mut source = LocalSource { profile: &mut *profile };
         body(ui, p, state, &mut source);
     });
     if recording != profile.trace_on() {
-        profile.set_trace(recording);
-        reset_for_recording(state);
+        // off saves the recording first (P7's own toggle-off), so
+        // the title switch never forgets a capture unsaved; a
+        // refused dump keeps recording on and only logs here
+        let flipped = if recording {
+            profile.set_trace(true);
+            true
+        } else {
+            match profile.stop_trace_saving() {
+                Ok(_) => true,
+                Err(e) => {
+                    log::warn!("profile viewer: saving the recording on switch-off failed: {e}");
+                    false
+                }
+            }
+        };
+        if flipped {
+            reset_for_recording(state);
+        }
     }
 }
 
@@ -1179,7 +1220,10 @@ fn start_load(state: &mut ProfileViewerUi, path: PathBuf) {
     let (tx, rx) = mpsc::channel();
     let load_path = path.clone();
     std::thread::spawn(move || {
-        let _ = tx.send(load_trace_file(&path));
+        // the cache is packed and sorted here, on the worker:
+        // applying a load on the frame thread would stall it on
+        // every slice (and `pack_rows` scans each occupied row)
+        let _ = tx.send(load_trace_file(&path).map(Cache::absorb_loaded));
     });
     state.loading = Some(Loading { name, path: load_path, rx });
     state.load_error = None;
@@ -1194,16 +1238,20 @@ fn poll_load(state: &mut ProfileViewerUi, ctx: &egui::Context) {
         return;
     };
     match pending.rx.try_recv() {
-        Ok(Ok(loaded)) if loaded.events.is_empty() => {
+        Ok(Ok(cache)) if cache.events.is_empty() => {
             state.load_error = Some(aurora_i18n::tr!("profile-viewer-load-empty").to_owned());
         }
-        Ok(Ok(loaded)) => {
-            state.view = Some((loaded.first_us, loaded.last_us));
+        Ok(Ok(cache)) => {
+            state.view = Some((cache.first_us, cache.last_us));
             state.picked = None;
             state.follow = false;
+            // Space returns to the live ring from a saved trace
+            // (the help says so): a playback left running from the
+            // ring must not swallow that first press
+            state.playing = false;
             state.loaded_name = Some(pending.name);
             state.loaded_path = Some(pending.path);
-            state.cache = Some(Cache::absorb_loaded(loaded));
+            state.cache = Some(cache);
             state.cache_gen += 1;
             ctx.request_repaint();
         }
@@ -1661,7 +1709,7 @@ fn export_svg(state: &mut ProfileViewerUi, p: &Palette, source: &mut dyn Profile
     let (tx, rx) = mpsc::channel::<String>();
     state.export_rx = Some(rx);
     state.exported = None;
-    source.export_svg(svg, format!("aurora-profile-{secs}.svg"), tx);
+    source.export_svg(svg, format!("aurora-profile-{secs}.svg"), tx, &mut state.export_dialog);
 }
 
 /// The footer, as Area Search's: the sidebar and axis toggles,
@@ -1963,7 +2011,12 @@ fn centered_note(ui: &mut egui::Ui, p: &Palette, text: &str) {
 
 fn body(ui: &mut egui::Ui, p: &Palette, state: &mut ProfileViewerUi, source: &mut dyn ProfileSource) {
     poll_load(state, ui.ctx());
-    source.poll_export();
+    // the floater's save dialog polls across draws (its future
+    // lives in the state, not in the per-draw source): while it
+    // stands, keep repainting at a poll pace to reach its answer
+    if poll_export_dialog(&mut state.export_dialog) {
+        ui.ctx().request_repaint_after(Duration::from_millis(100));
+    }
     // a load or scan finishing between draws must wake the
     // window itself: while either is pending, keep repainting at
     // a poll pace (a paused window schedules nothing otherwise)
@@ -2025,7 +2078,15 @@ fn body(ui: &mut egui::Ui, p: &Palette, state: &mut ProfileViewerUi, source: &mu
         |ui| {
             if !source.trace_on() && state.loaded_name.is_none() {
                 state.cache = None;
-                centered_note(ui, p, aurora_i18n::tr!("profile-viewer-off"));
+                // the footer still draws (as on the empty-snapshot
+                // path below): with the sidebar folded it holds
+                // the only toggle that brings it back, and a
+                // recording-off note must not strand the user
+                let (mut above, footer) = crate::ui::widgets::above_footer(ui);
+                centered_note(&mut above, p, aurora_i18n::tr!("profile-viewer-off"));
+                let off = aurora_i18n::tr!("profile-viewer-off").to_owned();
+                let shown = span_text(0);
+                footer.show(ui, |ui| footer_row(ui, p, state, source, &off, &off, None, &shown));
                 return;
             }
             // Fetch while following, four times a second focused
@@ -2363,6 +2424,8 @@ fn draw(ui: &mut egui::Ui, p: &Palette, state: &mut ProfileViewerUi, cache: &Cac
         view_end,
         width: rect.width().to_bits(),
         height: rect.height().to_bits(),
+        origin_x: rect.min.x.to_bits(),
+        origin_y: rect.min.y.to_bits(),
         row_h: row_h.to_bits(),
         palette: palette_hash(p),
         lanes_mask: LANES
@@ -2726,10 +2789,11 @@ fn draw(ui: &mut egui::Ui, p: &Palette, state: &mut ProfileViewerUi, cache: &Cac
             state.playing = false;
         }
         // tooltip beside the pointer, kept inside the plot
+        let frame_number = aurora_i18n::number(ev.frame as f64, 0);
         let mut lines = vec![
             ev.name.to_string(),
             format!("{} ms", ms_text(ev.dur_us)),
-            format!("frame {}", ev.frame),
+            aurora_i18n::tr!("profile-viewer-frame", frame = frame_number.as_str()),
         ];
         if ev.off_cpu_ms > 0.0 {
             let off = aurora_i18n::number_text(&format!("{:.3}", ev.off_cpu_ms));
@@ -2792,7 +2856,13 @@ fn draw(ui: &mut egui::Ui, p: &Palette, state: &mut ProfileViewerUi, cache: &Cac
         let sw = (sx1 - sx0).max(1.0);
         let full_span = bounds.1.saturating_sub(bounds.0).max(1);
         let map_at = |t: u64| sx0 + ((t.saturating_sub(bounds.0) as f64 / full_span as f64) * sw as f64) as f32;
-        let mkey = (state.cache_gen, width.to_bits(), mrect.height().to_bits());
+        let mkey = (
+            state.cache_gen,
+            width.to_bits(),
+            mrect.height().to_bits(),
+            mrect.min.x.to_bits(),
+            mrect.min.y.to_bits(),
+        );
         if state.minimap_key != Some(mkey) {
             let mut mesh = egui::Mesh::default();
             if let Some(lane) = lane_index(18) {
@@ -3413,6 +3483,14 @@ struct RemoteSource {
     /// Wire epoch keys to the stable local instants they stand
     /// for (one entry per recording, so this stays tiny).
     epoch_keys: HashMap<String, Instant>,
+    /// The recording epoch confirmed by the viewer's status
+    /// pushes (see `apply_status_update`), kept apart from the
+    /// epoch sampled when a snapshot was requested: a delayed
+    /// reply from a superseded recording is dropped against this
+    /// instead of bringing the old timeline back. `status_known`
+    /// is false only until the first push lands.
+    current_epoch_key: Option<String>,
+    status_known: bool,
     /// Exports awaiting their file name, by id (they can settle
     /// out of order on the viewer's own threads).
     pending_exports: VecDeque<(u64, mpsc::Sender<String>)>,
@@ -3562,6 +3640,10 @@ impl RemoteSource {
     fn apply_status_update(&mut self, version_key: Option<String>, epoch_key: Option<String>, trace_on: bool, ui_perf_ms: Option<f32>) {
         self.trace_on = trace_on;
         self.ui_perf_ms = ui_perf_ms;
+        // the confirmed epoch snapshot replies are judged
+        // against (see `apply_reply`)
+        self.current_epoch_key = epoch_key.clone();
+        self.status_known = true;
         if let Some(key) = &version_key {
             self.version = Some(self.synthetic_version(key));
         }
@@ -3597,8 +3679,24 @@ impl RemoteSource {
         if !reply.answered {
             return None;
         }
-        self.trace_on = reply.trace_on;
-        self.ui_perf_ms = reply.ui_perf_ms;
+        // a reply sampled before a restart must not bring the old
+        // recording back over the confirmed one: once a status
+        // push has named the current epoch, only that epoch's
+        // snapshots land. Confirmed status (recording on, ui cost)
+        // is the pushes' alone from here — this reply's sampled
+        // copies never roll it back; they only bootstrap the
+        // state before the first push lands. The reply's version
+        // below still rides with its slices, as the body's
+        // snapshot bookkeeping expects.
+        if self.status_known && reply.epoch_key != self.current_epoch_key {
+            return None;
+        }
+        if !self.status_known {
+            self.trace_on = reply.trace_on;
+            self.ui_perf_ms = reply.ui_perf_ms;
+            self.current_epoch_key = reply.epoch_key.clone();
+            self.status_known = true;
+        }
         let key = reply.version_key?;
         let version = self.synthetic_version(&key);
         self.version = Some(version);
@@ -3719,12 +3817,15 @@ impl ProfileSource for RemoteSource {
 
     fn set_trace(&mut self, on: bool) {
         // optimistic: the switch shows the flip at once, and the
-        // next fetch's reply carries the confirmed state
+        // next status push carries the confirmed state (a refused
+        // save on the viewer side corrects it back to on)
         self.trace_on = on;
         self.send(&WireFromChild::SetRecording { on });
     }
 
-    fn export_svg(&mut self, svg: String, suggested: String, done: mpsc::Sender<String>) {
+    fn export_svg(&mut self, svg: String, suggested: String, done: mpsc::Sender<String>, _slot: &mut Option<PendingDialog>) {
+        // the dialog runs in the viewer process (see the host's
+        // export arm); the slot is the floater's alone
         let id = self.next_export_id;
         self.next_export_id += 1;
         self.pending_exports.push_back((id, done));
@@ -4120,7 +4221,17 @@ impl ProfileHost {
                         },
                     }
                 }
-                ToMain::SetRecording(on) => profile.set_trace(on),
+                ToMain::SetRecording(on) => {
+                    if on {
+                        profile.set_trace(true);
+                    } else if let Err(e) = profile.stop_trace_saving() {
+                        // off saves first (P7's toggle-off): a
+                        // refused dump keeps recording on, and the
+                        // next status push corrects the window's
+                        // optimistic switch
+                        log::warn!("profile viewer: saving the recording on switch-off failed: {e}");
+                    }
+                }
                 ToMain::Export { id, svg, suggested } => {
                     // the dialog and its write run on their own
                     // thread, never on this frame thread: a save
@@ -4369,17 +4480,16 @@ impl ProfileWindowApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(p.panel).inner_margin(egui::Margin::symmetric(10, 8)))
             .show(ui, |ui| {
-                // a stand-in for the floater's title bar: the title,
-                // the recording switch, and the pan help — the same
-                // words and the same switch, in the window's own bar
+                // a stand-in for the floater's title bar: the title
+                // at the left, and at the right the recording
+                // switch with the pan help — the same words and the
+                // same switch, in the window's own bar. The switch
+                // sits at the right end (not beside the title, where
+                // "Profile viewer  Profile timeline" read as one
+                // title).
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     ui.label(RichText::new(aurora_i18n::tr!("dev-toolbox-p8")).size(14.0).strong().color(p.ink));
-                    let mut recording = self.source.trace_on();
-                    if crate::ui::widgets::switch_labeled(ui, &p, &mut recording, aurora_i18n::tr!("dev-toolbox-p7")).changed() {
-                        self.source.set_trace(recording);
-                        reset_for_recording(&mut self.state);
-                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         crate::ui::widgets::icon_button(
                             ui,
@@ -4388,6 +4498,11 @@ impl ProfileWindowApp {
                             aurora_i18n::tr!("profile-viewer-help-pan-space"),
                             true,
                         );
+                        let mut recording = self.source.trace_on();
+                        if crate::ui::widgets::switch_labeled(ui, &p, &mut recording, aurora_i18n::tr!("dev-toolbox-p7")).changed() {
+                            self.source.set_trace(recording);
+                            reset_for_recording(&mut self.state);
+                        }
                     });
                 });
                 body(ui, &p, &mut self.state, &mut self.source);
@@ -4396,28 +4511,49 @@ impl ProfileWindowApp {
 
     /// Paint one frame on the GPU surface: the panel colour as the
     /// clear, egui-wgpu over it (the main renderer's own pattern,
-    /// without its scene passes). A lost or outdated surface image
-    /// reconfigures and skips the frame; the next repaint redraws.
+    /// without its scene passes). Returns whether a frame was
+    /// presented: a lost or outdated surface image reconfigures
+    /// and skips the frame (the caller redraws at once), but the
+    /// frame's texture changes are applied either way — applied
+    /// only on the presented path, a skipped frame would lose the
+    /// font atlas update its caller then consumes.
     fn render_gpu(
         &mut self,
         size: winit::dpi::PhysicalSize<u32>,
         primitives: &[egui::ClippedPrimitive],
         pixels_per_point: f32,
         textures_delta: &egui::TexturesDelta,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<bool> {
         let Some(gpu) = &mut self.gpu else {
-            return Ok(());
+            return Ok(false);
         };
         if gpu.config.width != size.width || gpu.config.height != size.height {
             gpu.reconfigure(size.width, size.height);
+        }
+        // the frame's texture changes (the font atlas, the icons)
+        // belong to the renderer before its buffers upload — and
+        // before the surface image is acquired, so a skipped
+        // presentation still keeps them (see above)
+        for (id, deltas) in &textures_delta.set {
+            for delta in deltas {
+                gpu.renderer.update_texture(&gpu.device, &gpu.queue, *id, delta);
+            }
         }
         let frame = match gpu.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 gpu.reconfigure(size.width, size.height);
-                return Ok(());
+                for id in &textures_delta.free {
+                    gpu.renderer.free_texture(id);
+                }
+                return Ok(false);
             }
-            _ => return Ok(()),
+            _ => {
+                for id in &textures_delta.free {
+                    gpu.renderer.free_texture(id);
+                }
+                return Ok(false);
+            }
         };
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -4427,14 +4563,6 @@ impl ProfileWindowApp {
             size_in_pixels: [size.width, size.height],
             pixels_per_point,
         };
-        // the frame's texture changes (the font atlas, the icons)
-        // belong to the renderer before its buffers upload, or
-        // every glyph and icon paints as missing
-        for (id, deltas) in &textures_delta.set {
-            for delta in deltas {
-                gpu.renderer.update_texture(&gpu.device, &gpu.queue, *id, delta);
-            }
-        }
         gpu.renderer.update_buffers(&gpu.device, &gpu.queue, &mut encoder, primitives, &sd);
         {
             let [r, g, b, _] = self.palette.panel.to_array();
@@ -4464,7 +4592,7 @@ impl ProfileWindowApp {
         for id in &textures_delta.free {
             gpu.renderer.free_texture(id);
         }
-        Ok(())
+        Ok(true)
     }
 
     fn render(&mut self, event_loop: &ActiveEventLoop) -> anyhow::Result<()> {
@@ -4492,7 +4620,7 @@ impl ProfileWindowApp {
             .take_egui_input(&window);
         let context = self.context.clone();
         let frame_start = Instant::now();
-        let output = context.run_ui(raw, |ui| self.content(ui));
+        let mut output = context.run_ui(raw, |ui| self.content(ui));
         self.input
             .as_mut()
             .ok_or_else(|| anyhow::anyhow!("missing profile input"))?
@@ -4501,7 +4629,13 @@ impl ProfileWindowApp {
         let primitives = context.tessellate(output.shapes, output.pixels_per_point);
         let tess_ms = frame_start.elapsed().as_millis();
         if self.gpu.is_some() {
-            self.render_gpu(size, &primitives, output.pixels_per_point, &output.textures_delta)?;
+            let presented = self.render_gpu(size, &primitives, output.pixels_per_point, &output.textures_delta)?;
+            if !presented {
+                // the surface was reconfigured under a skipped
+                // frame: redraw at once, so recovery does not
+                // depend on the next input event
+                window.request_redraw();
+            }
             self.frames += 1;
         } else {
             let surface = self.surface.as_mut().ok_or_else(|| anyhow::anyhow!("missing profile surface"))?;
@@ -4545,6 +4679,11 @@ impl ProfileWindowApp {
             }
             buffer.present().map_err(|e| anyhow::anyhow!("{e}"))?;
         }
+        // both painters borrowed the delta (applied above, frees
+        // included on every path): consume it here, or dropping
+        // the output with a nonempty delta asserts in debug
+        // epaint builds when the font atlas first installs
+        output.textures_delta = Default::default();
         // name a frame that felt slow, so lag reports arrive with
         // numbers instead of impressions
         let total_ms = frame_start.elapsed().as_millis();
@@ -4756,6 +4895,8 @@ pub fn run_child() {
         version: None,
         version_base: Instant::now(),
         epoch_keys: HashMap::new(),
+        current_epoch_key: None,
+        status_known: false,
         pending_exports: VecDeque::new(),
         next_export_id: 0,
     };
@@ -4963,11 +5104,12 @@ mod tests {
         let (values, frames) = frame_series(&cache, (0, 10_000));
         assert_eq!(frames, vec![1]);
         assert_eq!(values, vec![10.0]);
-        // capping merges everything past eight rows into Other
+        // capping merges everything past seven rows into Other,
+        // which takes the eighth slot itself
         let many: Vec<(RowId, u64)> = (0..10u64).map(|i| (RowId::Render, i + 1)).collect();
         let capped = capped_pie_slices(many);
-        assert_eq!(capped.len(), 9);
-        assert_eq!(capped[8], (RowId::Other, 19));
+        assert_eq!(capped.len(), 8);
+        assert_eq!(capped[7], (RowId::Other, 8 + 9 + 10));
     }
 
     #[test]
@@ -5070,6 +5212,8 @@ mod tests {
             version: None,
             version_base: Instant::now(),
             epoch_keys: HashMap::new(),
+            current_epoch_key: None,
+            status_known: false,
             pending_exports: VecDeque::new(),
             next_export_id: 0,
         };
@@ -5079,14 +5223,14 @@ mod tests {
         assert_eq!(source.ui_perf_ms(), Some(0.5));
         // an export waits for its reply, then reports the file name
         let (done_tx, done_rx) = mpsc::channel::<String>();
-        source.export_svg("<svg/>".to_owned(), "x.svg".to_owned(), done_tx);
+        source.export_svg("<svg/>".to_owned(), "x.svg".to_owned(), done_tx, &mut None);
         assert_eq!(source.pending_exports.len(), 1);
         let first_id = source.pending_exports[0].0;
         source.forward_export(first_id, "done.svg".to_owned());
         assert_eq!(done_rx.try_recv(), Ok("done.svg".to_owned()));
         // a cancelled dialog (an empty name) reports nothing
         let (done_tx, _done_rx) = mpsc::channel::<String>();
-        source.export_svg("<svg/>".to_owned(), "x.svg".to_owned(), done_tx);
+        source.export_svg("<svg/>".to_owned(), "x.svg".to_owned(), done_tx, &mut None);
         let second_id = source.pending_exports[0].0;
         assert_ne!(second_id, first_id);
         source.forward_export(second_id, String::new());
@@ -5096,5 +5240,21 @@ mod tests {
         let a = source.synthetic_version("one");
         assert_eq!(a, source.synthetic_version("one"));
         assert_ne!(a, source.synthetic_version("two"));
+        // a snapshot from a superseded recording is dropped: the
+        // status push confirmed a newer epoch, and the delayed
+        // reply sampled the old one — and its sampled status does
+        // not roll the confirmed state back
+        source.apply_status_update(Some("v2".into()), Some("epoch-b".into()), true, Some(1.5));
+        let stale = FetchReplyData {
+            answered: true,
+            version_key: Some("v1".into()),
+            epoch_key: Some("epoch-a".into()),
+            trace: None,
+            trace_on: false,
+            ui_perf_ms: Some(9.9),
+        };
+        assert!(source.apply_reply(stale).is_none());
+        assert!(source.trace_on());
+        assert_eq!(source.ui_perf_ms(), Some(1.5));
     }
 }

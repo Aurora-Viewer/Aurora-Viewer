@@ -629,6 +629,14 @@ fn render_events(sample: &RenderSample) -> u64 {
     14 + sample.phases.len() as u64
 }
 
+/// When a render packet's top-level phases end (µs): a packet
+/// longer than the retention window starts before the cutoff yet
+/// still overlaps it, so expiry and snapshot filtering go by this
+/// end, not by the start (as frames expire by their end).
+fn render_end_us(sample: &RenderSample) -> u64 {
+    sample.start_us + sample.phases.iter().map(|&(_, ms, _)| us(ms)).sum::<u64>()
+}
+
 fn gpu_events(sample: &GpuSample) -> u64 {
     1 + sample.spans.len() as u64
 }
@@ -1915,7 +1923,9 @@ impl Recorder {
             let dropped = self.frames.pop_front().expect("checked");
             self.event_estimate -= frame_events(&dropped);
         }
-        while self.renders.front().is_some_and(|r| r.start_us < cutoff) {
+        // packets expire by their end, like frames above: one
+        // longer than the window still overlaps the cutoff
+        while self.renders.front().is_some_and(|r| render_end_us(r) <= cutoff) {
             let dropped = self.renders.pop_front().expect("checked");
             self.event_estimate -= render_events(&dropped);
             if self.scalars.remove(&(dropped.generation, dropped.index)).is_some() {
@@ -2085,7 +2095,10 @@ impl Recorder {
             .cloned()
             .collect();
         let render_from = from_us.saturating_sub(1_000_000);
-        let renders: Vec<RenderSample> = self.renders.iter().filter(|r| r.start_us >= render_from).cloned().collect();
+        // by packet end, not start: a packet longer than the
+        // lookback still overlaps the window and is the only
+        // carrier of its GPU spans' submit time
+        let renders: Vec<RenderSample> = self.renders.iter().filter(|r| render_end_us(r) > render_from).cloned().collect();
         let mut keys: std::collections::HashSet<(u64, u64)> = std::collections::HashSet::new();
         let mut submit_keys: std::collections::HashSet<(u64, u64)> = std::collections::HashSet::new();
         for sample in &renders {

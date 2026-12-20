@@ -382,8 +382,8 @@ impl App {
                     // previous writer is still running (or startup
                     // failed) the recording stays on, the error is
                     // shown here, and switching off again retries.
-                    match self.frame_profile.dump_trace_async(true) {
-                        Ok(_) => self.frame_profile.set_trace(false),
+                    match self.frame_profile.stop_trace_saving() {
+                        Ok(_) => {}
                         Err(e) => {
                             self.world.system_message(tr!("dev-toolbox-p7-failed", error = e));
                             // recording stays on: the shared log line
@@ -429,8 +429,16 @@ impl App {
             // user left it
             "P8" => {
                 // a failed write's kept recording is not replaced
-                // here: the next dump still retries it first
-                if !self.panels.profile_viewer && !self.frame_profile.trace_on() && !self.frame_profile.trace_snapshot_pending() {
+                // here: the next dump still retries it first; nor
+                // while a dump is still writing (its recorder is
+                // already handed over, so neither flag above sees
+                // it, and a fresh recording would be picked before
+                // a failed write's capture at the next dump)
+                if !self.panels.profile_viewer
+                    && !self.frame_profile.trace_on()
+                    && !self.frame_profile.trace_snapshot_pending()
+                    && !self.frame_profile.trace_dump_pending()
+                {
                     self.frame_profile.set_trace(true);
                 }
                 crate::ui::widgets::open_floater(&ctx, crate::ui::profile_viewer::WINDOW, &mut self.panels.profile_viewer);
