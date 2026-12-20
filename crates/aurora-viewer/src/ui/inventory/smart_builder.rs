@@ -463,7 +463,7 @@ fn op_editor(ui: &mut egui::Ui, p: &Palette, rule: &mut Rule) {
                     }
                 });
             if rule.op != old_op {
-                rule.literal_name_spaces = false;
+                rule.clear_quick_name();
             }
             // An op without a value hides the field: no hidden text may still match.
             if !rule.op.needs_value() {
@@ -525,7 +525,7 @@ fn value_editor(ui: &mut egui::Ui, rule: &mut Rule) {
                     egui::TextEdit::singleline(&mut rule.text).align(egui::Align2::LEFT_CENTER),
                 );
                 if edit.changed() {
-                    rule.literal_name_spaces = false;
+                    rule.clear_quick_name();
                 }
                 if rule.op == Op::Pattern {
                     edit.on_hover_text(aurora_i18n::tr!("inventory-smart-pattern-tip"));

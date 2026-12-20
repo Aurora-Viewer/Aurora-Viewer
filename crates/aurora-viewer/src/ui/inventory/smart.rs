@@ -118,6 +118,9 @@ pub struct Rule {
     /// Unquoted Name terms carried over from quick search keep their spaces.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(super) literal_name_spaces: bool,
+    /// A term of a quick Name `+` search can also match a generated suffix tag.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(super) quick_name_tags: bool,
     pub bits: u32,
     pub age: Age,
     pub hours: u32,
@@ -131,6 +134,7 @@ impl Default for Rule {
             op: Op::Contains,
             text: String::new(),
             literal_name_spaces: false,
+            quick_name_tags: false,
             bits: 0,
             age: Age::Newer,
             hours: 24,
@@ -171,6 +175,11 @@ impl Rule {
             self.text.trim()
         }
     }
+
+    pub(super) fn clear_quick_name(&mut self) {
+        self.literal_name_spaces = false;
+        self.quick_name_tags = false;
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -200,6 +209,13 @@ impl Group {
         self.nodes.iter().any(|node| match node {
             Node::Rule(rule) => rule.field == field && !rule.is_blank(),
             Node::Group(group) => group.uses(field),
+        })
+    }
+
+    fn uses_name_label(&self) -> bool {
+        self.nodes.iter().any(|node| match node {
+            Node::Rule(rule) => rule.literal_name_spaces && rule.field == Field::Name && !rule.is_blank(),
+            Node::Group(group) => group.uses_name_label(),
         })
     }
 
@@ -283,7 +299,8 @@ impl SmartQuery {
         for (op, word) in words {
             if let [field] = fields {
                 let mut rule = Rule::text(*field, op, word);
-                rule.literal_name_spaces = name && op == Op::Contains && word != word.trim();
+                rule.literal_name_spaces = name && op == Op::Contains;
+                rule.quick_name_tags = rule.literal_name_spaces && text.contains('+');
                 query.root.nodes.push(Node::Rule(rule));
             } else {
                 query.root.nodes.push(Node::Group(Group {
@@ -303,6 +320,7 @@ pub struct Subject<'a> {
     pub id: Uuid,
     pub folder: bool,
     pub name: &'a str,
+    pub name_label: &'a str,
     pub desc: &'a str,
     pub parent_name: &'a str,
     pub creator: Uuid,
@@ -317,6 +335,7 @@ pub struct Subject<'a> {
 
 enum Test {
     Text(Field, Regex),
+    QuickName(String, bool),
     /// Creators whose name matched, resolved once per query.
     Creators(HashSet<Uuid>),
     Types(u32),
@@ -330,7 +349,7 @@ enum Test {
 
 impl Test {
     fn applies_to_folders(&self) -> bool {
-        matches!(self, Test::Text(field, _) if field.applies_to_folders())
+        matches!(self, Test::QuickName(..)) || matches!(self, Test::Text(field, _) if field.applies_to_folders())
     }
 }
 
@@ -344,6 +363,7 @@ enum Compiled {
 pub struct Matcher {
     root: Compiled,
     folders: bool,
+    pub(super) uses_name_label: bool,
 }
 
 impl Matcher {
@@ -359,6 +379,7 @@ impl Matcher {
         Self {
             root: compile_group(&query.root, &lowered, recent, time / 60 * 60),
             folders: query.root.only_folder_fields(),
+            uses_name_label: query.root.uses_name_label(),
         }
     }
 
@@ -392,6 +413,9 @@ fn compile_group(group: &Group, names: &[(Uuid, String)], recent: i64, time: i64
 
 fn compile_rule(rule: &Rule, names: &[(Uuid, String)], recent: i64, time: i64) -> Option<Test> {
     Some(match rule.field {
+        Field::Name if rule.literal_name_spaces && rule.op == Op::Contains => {
+            Test::QuickName(rule.text.to_lowercase(), rule.quick_name_tags)
+        }
         Field::Type => Test::Types(rule.bits),
         Field::Permissions => Test::Rights(rule.bits),
         Field::Worn => Test::Worn,
@@ -462,6 +486,7 @@ fn eval(node: &Compiled, s: &Subject) -> bool {
 
 fn run(test: &Test, s: &Subject) -> bool {
     match test {
+        Test::QuickName(term, tags) => super::view::matches_name_term(s.name_label, s.name.len(), term, *tags),
         Test::Text(field, pattern) => match field {
             Field::Name => pattern.is_match(s.name),
             Field::Description => !s.folder && pattern.is_match(s.desc),
@@ -500,6 +525,7 @@ mod tests {
             id: Uuid::from_u128(7),
             folder: false,
             name,
+            name_label: name,
             desc: "",
             parent_name: "",
             creator: Uuid::nil(),
@@ -687,6 +713,19 @@ mod tests {
             panic!("All is a group")
         };
         assert!(group.any && group.nodes.len() == 4);
+    }
+
+    #[test]
+    fn converted_name_terms_match_generated_labels_like_quick_search() {
+        use super::super::view::SearchField;
+        let names = HashMap::new();
+        let mut item = subject("teegle");
+        item.name_label = "teegle (link)";
+        for text in ["teegle ", "teegle + (link) "] {
+            let query = SmartQuery::from_quick(text, SearchField::Name);
+            let saved: SmartQuery = serde_json::from_str(&serde_json::to_string(&query).unwrap()).unwrap();
+            assert!(Matcher::new(&saved, &names, 0, 0).matches(&item), "{text:?}");
+        }
     }
 
     #[test]

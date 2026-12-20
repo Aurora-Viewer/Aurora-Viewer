@@ -1918,6 +1918,7 @@ impl ViewCache {
                             id: e.id,
                             folder: true,
                             name: &e.name,
+                            name_label: &e.name,
                             desc: "",
                             parent_name: folder_names.get(&e.parent).copied().unwrap_or(""),
                             creator: Uuid::nil(),
@@ -1941,11 +1942,33 @@ impl ViewCache {
                     return false;
                 };
                 let linked = matches!(it.asset_type, 24 | 25);
+                let original_id = rules::original(inv, e.id).unwrap_or(e.id);
+                // LLItemBridge::buildSearchableName: the same label for quick
+                // Name searches and Smart Search rules converted from them.
+                let name = || {
+                    let rights = rules::label_missing_rights(it, inv.owner);
+                    let worn = query.worn_tags.get(&original_id);
+                    if !linked && rights == 0 && worn.is_none() {
+                        return std::borrow::Cow::Borrowed(e.name.as_str());
+                    }
+                    let mut label = e.name.clone();
+                    if linked {
+                        label.push_str(&link_suffix);
+                    }
+                    for (bit, suffix) in &rights_suffixes {
+                        if rights & bit != 0 {
+                            label.push_str(suffix);
+                        }
+                    }
+                    if let Some(worn) = worn {
+                        label.push_str(worn);
+                    }
+                    std::borrow::Cow::Owned(label)
+                };
                 if let Some(matcher) = &matcher {
                     if query.target.is_some_and(|target| !linked || it.asset_id != target) {
                         return false;
                     }
-                    let original_id = rules::original(inv, e.id).unwrap_or(e.id);
                     let original = inv.items.get(&original_id).unwrap_or(it);
                     if recent_limit && (e.date <= 0 || e.date < recent) {
                         return false;
@@ -1959,10 +1982,16 @@ impl ViewCache {
                     if tab == 4 && !favored.contains(&e.parent) && !it.favorite {
                         return false;
                     }
+                    let name_label = if matcher.uses_name_label {
+                        name()
+                    } else {
+                        std::borrow::Cow::Borrowed(e.name.as_str())
+                    };
                     return matcher.matches(&Subject {
                         id: e.id,
                         folder: false,
                         name: &e.name,
+                        name_label: &name_label,
                         desc: &e.desc,
                         parent_name: folder_names.get(&e.parent).copied().unwrap_or(""),
                         creator: original.creator,
@@ -1980,7 +2009,6 @@ impl ViewCache {
                 if query.target.is_some_and(|target| !linked || it.asset_id != target) {
                     return false;
                 }
-                let original_id = rules::original(inv, e.id).unwrap_or(e.id);
                 let original = inv.items.get(&original_id).unwrap_or(it);
                 let kind = if original.inv_type == 17 { 6 } else { original.inv_type };
                 if filters.types != u32::MAX && !(0..32).contains(&kind) {
@@ -2010,29 +2038,6 @@ impl ViewCache {
                     return false;
                 }
                 let creator = || query.names.get(&original.creator).map(|s| s.to_lowercase()).unwrap_or_default();
-                // LLItemBridge::buildSearchableName: the name and its label's
-                // suffix (getLabelSuffix), in its order: the link tag, or the
-                // rights the agent lacks on its own item, then the worn tag.
-                let name = || {
-                    let rights = rules::label_missing_rights(it, inv.owner);
-                    let worn = query.worn_tags.get(&original_id);
-                    if !linked && rights == 0 && worn.is_none() {
-                        return std::borrow::Cow::Borrowed(e.name.as_str());
-                    }
-                    let mut label = e.name.clone();
-                    if linked {
-                        label.push_str(&link_suffix);
-                    }
-                    for (bit, suffix) in &rights_suffixes {
-                        if rights & bit != 0 {
-                            label.push_str(suffix);
-                        }
-                    }
-                    if let Some(worn) = worn {
-                        label.push_str(worn);
-                    }
-                    std::borrow::Cow::Owned(label)
-                };
                 match query.field {
                     SearchField::Name => matches_name_label(&name(), e.name.len(), &query.text),
                     SearchField::Description => matches_text(&e.desc, &query.text, false),
@@ -2469,11 +2474,11 @@ fn matches_name_label(value: &str, name_len: usize, query: &str) -> bool {
     if !query.contains('+') || (trimmed.starts_with('"') && trimmed.ends_with('"')) {
         return matches_text(value, query, true);
     }
-    let suffix = &value[name_len..];
-    query.split('+').all(|token| {
-        let tag = token.trim();
-        value.contains(token) || (!tag.is_empty() && suffix.contains(tag))
-    })
+    query.split('+').all(|token| matches_name_term(value, name_len, token, true))
+}
+
+pub(super) fn matches_name_term(value: &str, name_len: usize, term: &str, tags: bool) -> bool {
+    value.contains(term) || (tags && !term.trim().is_empty() && value[name_len..].contains(term.trim()))
 }
 
 #[cfg(test)]
