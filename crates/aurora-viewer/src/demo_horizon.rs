@@ -4,8 +4,10 @@
 //! for before / after), and the camera stands over the sea at the demo
 //! region's southern edge, `height` metres above the water, looking level to
 //! the south over the void water. Flat, the sea runs out to the middle of the
-//! picture; curved, it ends at the horizon's dip under it (0.1° from 10 m,
-//! 0.56° from 300 m on the Earth), with the sky below.
+//! picture from near the surface, and fades into the sky past 1,024 m from high
+//! up (env.wgsl `water_far_keep`: from 256 m up, nothing farther is left);
+//! curved, it ends at the horizon's dip under it (0.1° from 10 m, 0.56° from
+//! 300 m on the Earth), with the sky below.
 
 use glam::Vec3;
 use std::sync::OnceLock;
