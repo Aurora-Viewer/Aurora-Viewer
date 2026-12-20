@@ -144,6 +144,9 @@ pub(super) struct Batch {
     start: Option<Uuid>,
     start_parts: Vec<Uuid>,
     last_wear: Option<Instant>,
+    /// An old-style outfit has no base link to tell it is worn: the Current
+    /// Outfit's link targets as its own wear left them (`old_style_worn`).
+    old_style_worn: Option<(Uuid, Vec<Uuid>)>,
     /// The loading's signals last read.
     checked: Option<Instant>,
     open: bool,
@@ -201,6 +204,41 @@ fn load_step(s: &Signals, waited: Duration, settled: Option<Duration>) -> Load {
         Load::Shoot(s.total.saturating_sub(s.worn))
     } else {
         Load::TooLong
+    }
+}
+
+/// The Current Outfit's link targets, sorted.
+fn cof_targets(inv: &crate::world::inventory::Inventory) -> Vec<Uuid> {
+    let mut targets: Vec<Uuid> = model::cof(inv)
+        .map(|cof| {
+            model::folder_links(inv, cof)
+                .into_iter()
+                .filter(|l| !l.folder)
+                .map(|l| l.target)
+                .collect()
+        })
+        .unwrap_or_default();
+    targets.sort_unstable();
+    targets.dedup();
+    targets
+}
+
+/// Whether the old-style `outfit` is still worn as its own wear left it,
+/// once that wear is `done` (answered without an error). The first answer
+/// that links its items records the Current Outfit's `targets`; a later
+/// change of them (another outfit worn meanwhile) means its portrait would
+/// show something else.
+fn old_style_worn(record: &mut Option<(Uuid, Vec<Uuid>)>, outfit: Uuid, wearables: &[Uuid], targets: Vec<Uuid>, done: bool) -> bool {
+    if !done {
+        return false;
+    }
+    match record {
+        Some((id, recorded)) if *id == outfit => *recorded == targets,
+        _ if wearables.iter().any(|w| targets.binary_search(w).is_ok()) => {
+            *record = Some((outfit, targets));
+            true
+        }
+        _ => false,
     }
 }
 
@@ -345,6 +383,7 @@ impl App {
             start,
             start_parts: Vec::new(),
             last_wear: None,
+            old_style_worn: None,
             checked: None,
             open: true,
             hd_confirm: None,
@@ -530,13 +569,19 @@ impl App {
                 let items = wearables(inv, outfit);
                 let on = crate::ui::appearance::items::worn_items(&self.world);
                 // an old-style outfit gets no base link (updateCOF links the
-                // base outfit for an outfit folder only): its wear is done once
-                // the request is answered without an error
+                // base outfit for an outfit folder only): it is worn while the
+                // Current Outfit is as its own answered wear left it
                 let worn_base = model::base(inv) == Some(outfit)
-                    || (wore
-                        && self.appearance_ui.pending.is_none()
-                        && self.appearance_ui.message.is_empty()
-                        && crate::world::outfit_folders::old_style_outfit(inv, outfit));
+                    || (crate::world::outfit_folders::old_style_outfit(inv, outfit)
+                        && self.outfit_batch.as_mut().is_some_and(|b| {
+                            old_style_worn(
+                                &mut b.old_style_worn,
+                                outfit,
+                                &items,
+                                cof_targets(inv),
+                                wore && self.appearance_ui.pending.is_none() && self.appearance_ui.message.is_empty(),
+                            )
+                        }));
                 let signals = Signals {
                     pending: self.appearance_ui.pending.is_some(),
                     worn_base,
@@ -705,11 +750,24 @@ impl App {
         let cof = self.world.appearance_cof_version(&self.world.agent_id);
         log::info!("outfit batch: wearing {outfit}");
         self.appearance_ui.message.clear();
+        if let Some(b) = &mut self.outfit_batch {
+            b.old_style_worn = None;
+        }
         self.apply_appearance_action(model::Action::Wear(outfit, false));
         if let Some(b) = &mut self.outfit_batch {
             b.last_wear = Some(now);
         }
-        if self.appearance_ui.pending.is_some() || model::base(&self.world.inventory) == Some(outfit) {
+        // the demo answers a wear at once: an old-style outfit, which gets
+        // no base link, is worn when its items are linked without an error
+        let inv = &self.world.inventory;
+        let answered = self.appearance_ui.pending.is_none()
+            && self.appearance_ui.message.is_empty()
+            && crate::world::outfit_folders::old_style_outfit(inv, outfit)
+            && self
+                .outfit_batch
+                .as_mut()
+                .is_some_and(|b| old_style_worn(&mut b.old_style_worn, outfit, &wearables(inv, outfit), cof_targets(inv), true));
+        if answered || self.appearance_ui.pending.is_some() || model::base(&self.world.inventory) == Some(outfit) {
             return Some(loading(true, true, cof));
         }
         // refused before anything was sent
@@ -1049,6 +1107,27 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_old_style_outfit_counts_as_worn_only_as_its_own_wear_left_it() {
+        let id = Uuid::from_u128;
+        let (a, b) = (id(1), id(2));
+        let shirt = id(10);
+        let mut record = None;
+        // not answered yet, or answered without linking its items
+        assert!(!old_style_worn(&mut record, a, &[shirt], vec![shirt], false));
+        assert!(!old_style_worn(&mut record, a, &[shirt], vec![id(11)], true));
+        assert!(record.is_none());
+        // answered: worn, and stays so while the Current Outfit is unchanged
+        assert!(old_style_worn(&mut record, a, &[shirt], vec![id(9), shirt], true));
+        assert!(old_style_worn(&mut record, a, &[shirt], vec![id(9), shirt], true));
+        // another outfit worn meanwhile: its portrait would show that one
+        assert!(!old_style_worn(&mut record, a, &[shirt], vec![id(9), id(12)], true));
+        assert!(!old_style_worn(&mut record, a, &[shirt], vec![id(9), shirt, id(12)], true));
+        // the next outfit's record replaces it
+        assert!(old_style_worn(&mut record, b, &[id(12)], vec![id(12)], true));
+        assert_eq!(record.as_ref().map(|r| r.0), Some(b));
+    }
 
     fn loaded() -> Signals {
         Signals {

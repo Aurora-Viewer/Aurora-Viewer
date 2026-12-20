@@ -61,6 +61,24 @@ pub(super) struct MenuRules {
     pub delete: Option<bool>,
 }
 
+/// `menu_rules` under RLVa. LLAppearanceMgr::getCanReplaceCOF /
+/// getCanAddToCOF / getCanRemoveFromCOF: a wear lock on the outfit folder
+/// greys them. An old-style outfit holds originals, so Firestorm's
+/// getCanRemoveOutfit (RlvFolderLocks::canRemoveFolder and canRemoveItem,
+/// through LLFindNonRemovableObjects) hides its Delete while an RLVa
+/// inventory lock holds the folder; outfit folders hold links, which stay
+/// removable.
+pub(super) fn rlva_rules(world: &World, id: Uuid, mut rules: MenuRules) -> MenuRules {
+    let locks = world.rlva_wear_locks();
+    rules.replace &= locks.folder_allows(id, true);
+    rules.add &= locks.folder_allows(id, true);
+    rules.remove &= locks.folder_allows(id, false);
+    if crate::world::outfit_folders::old_style_outfit(&world.inventory, id) && !world.rlva_outfit_removable(id) {
+        rules.delete = None;
+    }
+    rules
+}
+
 pub(super) fn menu_rules(inv: &Inventory, worn: &HashSet<Uuid>, busy: bool, id: Uuid) -> Option<MenuRules> {
     let folder = inv.folders.get(&id)?;
     // an old-style outfit takes the same menu (LLOutfitContextMenu,
@@ -231,15 +249,7 @@ fn menu_body(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut AppearanceU
     let inv = &world.inventory;
     let Some(folder) = inv.folders.get(&id) else { return };
     let worn = super::items::worn_items(world);
-    // LLAppearanceMgr::getCanReplaceCOF / getCanAddToCOF /
-    // getCanRemoveFromCOF: an RLVa lock on the outfit folder greys them.
-    let locks = world.rlva_wear_locks();
-    let locked = |id: Uuid, mut rules: MenuRules| {
-        rules.replace &= locks.folder_allows(id, true);
-        rules.add &= locks.folder_allows(id, true);
-        rules.remove &= locks.folder_allows(id, false);
-        rules
-    };
+    let locked = |id: Uuid, rules: MenuRules| rlva_rules(world, id, rules);
     let Some(rules) = menu_rules(inv, &worn, st.pending.is_some(), id).map(|rules| locked(id, rules)) else {
         return;
     };

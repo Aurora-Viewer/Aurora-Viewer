@@ -779,13 +779,7 @@ fn preview_panel(
     let inv = &world.inventory;
     let Some(folder) = inv.folders.get(&id) else { return };
     let worn = items::worn_items(world);
-    let locks = world.rlva_wear_locks();
-    let rules = gallery::menu_rules(inv, &worn, st.pending.is_some(), id).map(|mut rules| {
-        rules.replace &= locks.folder_allows(id, true);
-        rules.add &= locks.folder_allows(id, true);
-        rules.remove &= locks.folder_allows(id, false);
-        rules
-    });
+    let rules = gallery::menu_rules(inv, &worn, st.pending.is_some(), id).map(|rules| gallery::rlva_rules(world, id, rules));
     let side = side.min(ui.available_width());
     let (picture, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
     let radius = ui.visuals().window_corner_radius;

@@ -163,6 +163,27 @@ fn shared_wear_locks_keep_items_in_place() {
     }
 }
 
+/// The Delete of an old-style outfit (`World::rlva_outfit_removable`, which
+/// the Appearance menu and its dispatch read) follows the same
+/// RlvFolderLocks::canRemoveFolder rule: a locked folder stays, one outside
+/// the lock goes.
+#[test]
+fn outfit_deletion_follows_the_folder_locks() {
+    let mut l = linked();
+    let (spare, issuer) = (l.spare, l.issuer);
+    let root = l.world.inventory.root;
+    let outside = folder(&mut l.world, 0xF0F2, root, "Boxes", -1);
+    assert!(
+        l.world.rlva_outfit_removable(spare) && l.world.rlva_outfit_removable(outside),
+        "nothing set"
+    );
+    say(&mut l.world, issuer, "@sharedwear=n");
+    assert!(!l.world.rlva_outfit_removable(spare), "a shared folder");
+    assert!(l.world.rlva_outfit_removable(outside), "outside #RLV");
+    say(&mut l.world, issuer, "@sharedwear=y");
+    assert!(l.world.rlva_outfit_removable(spare), "lifted");
+}
+
 /// RlvFolderLocks::canRemoveFolder (rlvlocks.h), through
 /// get_is_category_removable (llinventoryfunctions.cpp): the shared path lock
 /// of @sharedwear and @sharedunwear, held on #RLV, keeps #RLV and its folders
