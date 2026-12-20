@@ -962,13 +962,36 @@ fn scan_slua(source: &str, code: &[Tok]) -> (Vec<Block>, Vec<Decl>) {
             "until" => {
                 if let Some(pos) = stack.iter().rposition(|o| o.kind == Span::Repeat) {
                     // Body locals hold through the condition: the block
-                    // closes at the condition's last token on this line
-                    // (or `;`), not at `until` itself.
+                    // closes at the condition expression's last token.
+                    // The scan stops at `;`, at a bracket closing an
+                    // outer span, or at a word/atom juxtaposed after a
+                    // value-ending token (the next statement), at bracket
+                    // depth zero — newlines do not end it, so a condition
+                    // wrapped over lines still counts.
                     let mut close = i;
+                    let mut depth = 0i32;
                     while let Some(next) = code.get(close + 1) {
-                        let gap = &source[code[close].bytes.end..next.bytes.start];
-                        if gap.contains('\n') || next.text(source) == ";" {
+                        let text = next.text(source);
+                        if text == ";" || (depth == 0 && matches!(text, ")" | "]" | "}")) {
                             break;
+                        }
+                        if depth == 0 && close > i {
+                            let prev = &code[close];
+                            let prev_ends_value = match prev.kind {
+                                Lex::Atom => true,
+                                Lex::Word => !matches!(Tok::word(source, prev), "and" | "or" | "not"),
+                                Lex::Punct => matches!(prev.text(source), ")" | "]" | "}"),
+                                _ => false,
+                            };
+                            let juxtaposed = matches!(next.kind, Lex::Atom) || (next.kind == Lex::Word && !matches!(text, "and" | "or"));
+                            if prev_ends_value && juxtaposed {
+                                break;
+                            }
+                        }
+                        match text {
+                            "(" | "[" | "{" => depth += 1,
+                            ")" | "]" | "}" => depth -= 1,
+                            _ => {}
                         }
                         close += 1;
                     }
@@ -1386,11 +1409,22 @@ impl SnippetSession {
             }
         };
         for stop in &mut self.stops {
+            // An empty placeholder exactly at a pure insertion point
+            // grows to cover the inserted text; the end-boundary rule
+            // above still applies to nonempty placeholders.
+            if stop.start == stop.end && edit.start == edit.end && stop.start == edit.start {
+                *stop = stop.start..stop.start + added;
+                continue;
+            }
             let start = shift(stop.start, false);
             let end = shift(stop.end, true).max(start);
             *stop = start..end;
         }
-        self.end = shift(self.end, true);
+        self.end = if edit.is_empty() && self.end == edit.start {
+            self.end + added
+        } else {
+            shift(self.end, true)
+        };
     }
 }
 
@@ -1698,6 +1732,24 @@ local function f(c)\n    local chosen = if c then good_value else other_value\n 
             declaration_at(source, in_condition - 1, true, &catalogue()).is_some(),
             "and resolves there"
         );
+        // a condition wrapped over lines: the local still holds inside it
+        let source = "local function f()\n    repeat\n        local tick = 1\n    until (\n        tick > 0\n    )\n    tic\nend\n";
+        let in_condition = source.find("tick >").unwrap() + "tick".len();
+        assert!(
+            declaration_at(source, in_condition - 1, true, &catalogue()).is_some(),
+            "repeat local holds in a wrapped condition"
+        );
+        let after = candidates(source, source.rfind("tic\n").unwrap() + 3, true, &catalogue());
+        assert!(!after.iter().any(|c| c.name == "tick"), "and ends after it");
+        // a declaration right after the condition, on the same line, is
+        // outside the repeat scope
+        let source = "repeat local tick = 1 until tick > 0 local after = 2\nafter\n";
+        let found = candidates(source, source.rfind("after").unwrap() + 5, true, &catalogue());
+        assert!(
+            found.iter().any(|c| c.name == "after"),
+            "the same-line local after the condition holds later"
+        );
+        assert!(declaration_at(source, source.rfind("after").unwrap() + 2, true, &catalogue()).is_some());
     }
 
     #[test]
@@ -1774,6 +1826,12 @@ local function f(c)\n    local chosen = if c then good_value else other_value\n 
         let (mut at_end, _) = SnippetSession::begin(&text, 0);
         at_end.adjust(count.end..count.end, 4);
         assert_eq!(at_end.stops[at_end.order[0]], count, "an end at the insertion point stays put");
+        // completion accepted into an empty placeholder grows it over the inserted text
+        let (mut filled, _) = SnippetSession::begin(&text, 0);
+        let body = filled.stops[filled.order[1]].clone();
+        assert!(body.is_empty(), "the body placeholder starts empty");
+        filled.adjust(body.start..body.start, 1);
+        assert_eq!(filled.stops[filled.order[1]], body.start..body.start + 1);
         // Shift+Tab clamps at the first placeholder
         session.prev();
         session.prev();

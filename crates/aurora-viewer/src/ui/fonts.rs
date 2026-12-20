@@ -397,6 +397,7 @@ const EDITOR_OK: &str = "aurora-editor-ok";
 const EDITOR_GENERATION_ID: &str = "aurora-editor-generation";
 const EDITOR_GENERATION_FRAME_ID: &str = "aurora-editor-generation-frame";
 const EDITOR_TABKEY_ID: &str = "aurora-editor-tabkey";
+const EDITOR_TAB_OWNER_ID: &str = "aurora-editor-tab-owner";
 
 /// How often an editor face has been (re)installed: measurements
 /// keyed on the editor `FontId` alone cannot tell two installed families
@@ -466,6 +467,16 @@ fn tab_families_present(ctx: &egui::Context) -> bool {
     })
 }
 
+/// Which face the tab variants currently belong to: "" for the built-in
+/// monospace, the family name for an installed custom face.
+fn tab_owner(ctx: &egui::Context) -> Option<String> {
+    ctx.data(|data| data.get_temp(egui::Id::unique(EDITOR_TAB_OWNER_ID)))
+}
+
+fn set_tab_owner(ctx: &egui::Context, owner: &str) {
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique(EDITOR_TAB_OWNER_ID), owner.to_owned()));
+}
+
 /// Put the built-in monospace face's tab variants in place, whichever
 /// face they currently belong to.
 fn register_builtin_tab_variants(ctx: &egui::Context) {
@@ -479,13 +490,14 @@ fn register_builtin_tab_variants(ctx: &egui::Context) {
     register_tab_variants(&mut definitions, &base, &mono);
     ctx.set_fonts(definitions);
     bump_editor_generation(ctx);
+    set_tab_owner(ctx, "");
     ctx.request_repaint();
 }
 
 /// The built-in tab variants, registered when no (or a failed) custom
 /// face owns them: the fallback font still lays literal tabs out.
 fn ensure_builtin_tab_variants(ctx: &egui::Context) {
-    if !tab_families_present(ctx) {
+    if !tab_families_present(ctx) || tab_owner(ctx).as_deref() != Some("") {
         register_builtin_tab_variants(ctx);
     }
 }
@@ -600,7 +612,7 @@ pub fn install_editor(ctx: &egui::Context, family: &str, tab_size: f32) {
         return;
     }
     if editor_installed(ctx, family) {
-        if done_tab.as_deref() == Some(tab_key.as_str()) && tab_families_present(ctx) {
+        if done_tab.as_deref() == Some(tab_key.as_str()) && tab_families_present(ctx) && tab_owner(ctx).as_deref() == Some(family) {
             return;
         }
         // Retune the installed face and rebuild its tab variants: they
@@ -621,6 +633,7 @@ pub fn install_editor(ctx: &egui::Context, family: &str, tab_size: f32) {
         ctx.set_fonts(definitions);
         bump_editor_generation(ctx);
         ctx.request_repaint();
+        set_tab_owner(ctx, family);
         ctx.data_mut(|data| data.insert_temp(egui::Id::unique(EDITOR_TABKEY_ID), tab_key));
         return;
     }
@@ -647,6 +660,7 @@ pub fn install_editor(ctx: &egui::Context, family: &str, tab_size: f32) {
         data.insert_temp(egui::Id::unique(EDITOR_OK), installed);
         if installed {
             data.insert_temp(egui::Id::unique(EDITOR_TABKEY_ID), tab_key);
+            data.insert_temp(egui::Id::unique(EDITOR_TAB_OWNER_ID), family.to_owned());
         }
     });
     if !installed {
@@ -1130,6 +1144,11 @@ mod tests {
                 .map(|face| face.tweak.tab_size)
         });
         assert_eq!(tab, Some(2.0));
+        assert_eq!(
+            tab_owner(&fresh).as_deref(),
+            Some(""),
+            "the built-in path owns the variants it registers"
+        );
     }
 
     #[cfg(unix)]

@@ -1171,7 +1171,7 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                                 }
                                             }
                                             if take_key(&ctx, egui::Modifiers::CTRL, egui::Key::Space)
-                                                || take_key(&ctx, egui::Modifiers::COMMAND, egui::Key::Space)
+                                                || take_key(&ctx, egui::Modifiers::MAC_CMD, egui::Key::Space)
                                             {
                                                 // Ctrl+Space: the manual request, even with no
                                                 // letters typed yet; it also reopens a word
@@ -3898,8 +3898,10 @@ mod tests {
             physical_key: None,
             pressed: true,
             repeat: false,
-            modifiers: egui::Modifiers::COMMAND,
+            modifiers: egui::Modifiers::MAC_CMD,
         };
+        frame(e, vec![key(egui::Key::Space)], 0.55);
+        assert!(e.tools.popup.is_none(), "a plain Space types a space and opens nothing");
         frame(e, vec![command_space], 0.6);
         assert!(e.tools.popup.is_some(), "Command+Space opens it too (macOS)");
     }
