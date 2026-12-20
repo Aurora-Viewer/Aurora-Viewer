@@ -286,6 +286,9 @@ fn stage(
     let moving = response.dragged_by(egui::PointerButton::Secondary)
         || response.dragged_by(egui::PointerButton::Middle)
         || (response.dragged_by(egui::PointerButton::Primary) && ui.input(|i| i.modifiers.shift));
+    // the middle-drag pans: not the auto-scroll of Preferences ›
+    // Accessibility › Scrolling in a list around the preview, from the press
+    crate::ui::scroll_area::claim_middle(ui, &response);
     if response.dragged() {
         let delta = ui.input(|i| i.pointer.delta());
         if moving {

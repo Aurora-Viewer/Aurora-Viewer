@@ -83,7 +83,7 @@ pub fn show(
         match recompile {
             Some(r) => tree(&mut list, p, r, lua_scripts, &mut events),
             None => {
-                egui::ScrollArea::vertical()
+                crate::ui::scroll_area::ScrollArea::vertical()
                     .max_height(list.available_height())
                     .auto_shrink([false, false])
                     .stick_to_bottom(true)
@@ -314,7 +314,7 @@ fn tree(ui: &mut egui::Ui, p: &Palette, r: &Recompile, lua_scripts: bool, events
     let width = ui.available_width();
     widgets::progress(ui, p, "script_queue_progress", fraction, width, &summary, None);
     ui.add_space(4.0);
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .max_height(ui.available_height())
         .auto_shrink([false, false])
         .show(ui, |ui| {

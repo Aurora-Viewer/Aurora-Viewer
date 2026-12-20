@@ -167,20 +167,29 @@ impl SyncState for FrameState<'_> {
         if g.geom == Some(key) {
             return PendingGeom::Done;
         }
-        // the level as uploaded it shows until its generated one is made
-        // (lod_hold.rs), not bound yet: bound as soon as it is built
-        if let Some(shown) = g.stand_in.filter(|s| g.geom != Some(*s)) {
+        let state = self.geoms.get(&key).map(|e| &e.state);
+        // The repaired level can win the race with its temporary stand-in
+        // (e.g. a disk hit). Bind it as soon as either result wakes us.
+        if let Some(shown) = g.stand_in.filter(|s| g.geom != Some(*s))
+            && !matches!(state, Some(GeomState::Ready(_)))
+        {
             match self.geoms.get(&shown).map(|e| &e.state) {
                 Some(GeomState::Ready(_)) => return PendingGeom::Due,
                 Some(GeomState::Pending) => return PendingGeom::Waits(wait_token(&shown)),
                 _ => {}
             }
         }
-        match self.geoms.get(&key).map(|e| &e.state) {
+        match state {
             Some(GeomState::Ready(_)) => PendingGeom::Due,
+            Some(GeomState::Refused)
+                if super::lod_hold::available_level(self.geoms, key, g.geom)
+                    .is_some_and(|level| g.geom != Some(level) || !g.stands_in()) =>
+            {
+                PendingGeom::Due
+            }
             // still being built or downloaded; a failed one is asked again
             // once the geometry cache drops it (Scene::geom_changed)
-            Some(GeomState::Pending) | Some(GeomState::Failed) => PendingGeom::Waits(wait_token(&key)),
+            Some(GeomState::Pending | GeomState::Refused | GeomState::Failed) => PendingGeom::Waits(wait_token(&key)),
             // a sculpt waits for its texture, or its placeholder when the
             // texture is missing; anything else is asked for
             None => match key {
@@ -210,7 +219,12 @@ impl SyncState for FrameState<'_> {
 pub(super) fn wait_token(key: &GeomKey) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::hash::DefaultHasher::new();
-    key.hash(&mut h);
+    // Both variants of the same level can unblock the same object. The
+    // geometry cache still distinguishes them by their full keys.
+    match *key {
+        GeomKey::Mesh { id, lod, .. } => GeomKey::Mesh { id, lod, alt: 0 }.hash(&mut h),
+        _ => key.hash(&mut h),
+    }
     h.finish().max(1)
 }
 
@@ -275,6 +289,9 @@ pub(super) struct SyncCtx<'a> {
     lod_lighten: bool,
     /// `Scene::worn_near`.
     worn_near: Option<f32>,
+    geometry_pressure: u8,
+    draw_distance: f32,
+    focused_wearer: Option<usize>,
     /// A level is kept within the margin of lod_fade.rs (its setting).
     lod_margin: bool,
     mesh_lod_overrides: &'a HashMap<crate::world::objects::ObjKey, u8>,
@@ -311,6 +328,13 @@ impl SyncCtx<'_> {
             return (radius, pos.distance(eye), false);
         }
         if o.visual_volume().is_mesh() {
+            // Resolve the wearer even for a rigid accessory, a mesh whose
+            // skin has not arrived yet, or a pet with its own skeleton.
+            let focused = o.parent_id != 0
+                && self
+                    .focused_wearer
+                    .is_some_and(|target| Scene::wearer_avatar(world, idx).is_some_and(|(_, wearer)| wearer == target));
+            let detail_distance = |d| super::geometry_budget::outfit_distance(d, focused);
             let rigged = o.visual_volume().sculpt.is_some_and(|s| self.meshes.skin(&s.texture).is_some());
             if rigged
                 && let Some((owner_id, owner)) = Scene::skeleton_owner(world, idx)
@@ -322,17 +346,17 @@ impl SyncCtx<'_> {
                     && let Some(b) = self.anim_boxes.get(&owner_id)
                 {
                     let (radius, distance) = b.lod_metrics(eye);
-                    return (radius, distance, false);
+                    return (radius, detail_distance(distance), false);
                 }
                 // avatars: diagonal of the animated extents
-                let radius = if ow.is_avatar() {
-                    AVATAR_LOD_RADIUS
-                } else {
-                    (ow.visual_scale_at(self.now).length() * 0.5).max(0.5)
-                };
-                return (radius, op.distance(eye), ow.is_avatar());
+                let distance = detail_distance(op.distance(eye));
+                if ow.is_avatar() {
+                    return (AVATAR_LOD_RADIUS, distance, true);
+                }
+                return ((ow.visual_scale_at(self.now).length() * 0.5).max(0.5), distance, false);
             }
-            return ((o.visual_scale_at(self.now) * 0.5).length(), pos.distance(eye), false);
+            let distance = detail_distance(pos.distance(eye));
+            return ((o.visual_scale_at(self.now) * 0.5).length(), distance, false);
         }
         (
             (lod_scale_bias(&o.visual_volume()) * o.visual_scale_at(self.now)).length(),
@@ -351,7 +375,36 @@ impl SyncCtx<'_> {
         } else {
             None
         };
-        super::object_lod(o, radius, distance, self.lod_factor, self.tree_lod_factor, self.fov_y, shown)
+        let level = super::object_lod(o, radius, distance, self.lod_factor, self.tree_lod_factor, self.fov_y, shown);
+        if self.geometry_pressure >= 2
+            && level == 3
+            && distance > 0.0
+            && o.parent_id != 0
+            && o.visual_volume().is_mesh()
+            && let Some((id, wearer)) = Scene::wearer_avatar(self.world, idx)
+            && let Some(g) = self.gpu.get(wearer)
+            && g.is_avatar
+            && super::geometry_budget::preview_only(
+                self.geometry_pressure,
+                id == self.world.agent_id,
+                g.cull_state,
+                distance,
+                self.fov_y,
+            )
+        {
+            return 2;
+        }
+        if self.geometry_pressure > 0
+            && level > 1
+            && o.visual_volume().is_mesh()
+            && distance > super::geometry_budget::far_edge(self.draw_distance, radius)
+            && Scene::wearer_avatar(self.world, idx).is_none()
+        {
+            // Outside the drawing range plus a margin, keep a coarse mesh
+            // available. The inspector and HUD overrides are applied later.
+            return 1;
+        }
+        level
     }
 
     /// The lighter version of its high level object `idx` draws at this
@@ -360,6 +413,11 @@ impl SyncCtx<'_> {
     /// a finer version at once, a coarser one only once the object is
     /// smaller by the margin than where it starts.
     pub(super) fn band_for(&self, idx: usize, radius: f32, distance: f32, worn: bool) -> u8 {
+        // A close-up can come from lens zoom alone. Keep the uploaded
+        // high level even if the lighter high variants are enabled.
+        if self.geometry_pressure > 0 && worn && super::worn_seen(distance, self.fov_y) < 4.0 {
+            return 0;
+        }
         let band = |distance| super::high_band(radius, distance, self.lod_factor, self.fov_y, worn, self.worn_near);
         let raw = band(distance);
         match self.gpu.get(idx).and_then(ObjGpu::high_variant).filter(|_| self.lod_margin) {
@@ -736,6 +794,9 @@ impl Scene {
             lod_repair: self.lod_repair,
             lod_lighten: self.lod_lighten,
             worn_near: self.worn_near,
+            geometry_pressure: self.geometry_pressure,
+            draw_distance: self.draw_distance,
+            focused_wearer: self.impostors.focus,
             lod_margin: self.lod_fade.enabled,
             mesh_lod_overrides: &self.mesh_lod_overrides,
             mesh_lod_resets: &self.mesh_lod_resets,
@@ -954,6 +1015,11 @@ mod tests {
         geoms.insert(generated, entry(GeomState::Pending));
         geoms.insert(uploaded, entry(GeomState::Pending));
         assert_eq!(due(&gpu, &geoms), PendingGeom::Waits(wait_token(&uploaded)));
+        assert_eq!(wait_token(&generated), wait_token(&uploaded));
+        assert_ne!(wait_token(&generated), wait_token(&GeomKey::Mesh { id, lod: 2, alt: 0 }));
+        geoms.insert(generated, entry(built()));
+        assert_eq!(due(&gpu, &geoms), PendingGeom::Due);
+        geoms.insert(generated, entry(GeomState::Pending));
         geoms.insert(uploaded, entry(built()));
         assert_eq!(due(&gpu, &geoms), PendingGeom::Due);
         gpu[0].geom = Some(uploaded);
@@ -967,5 +1033,14 @@ mod tests {
         assert_eq!(due(&gpu, &geoms), PendingGeom::Due);
         gpu[0].geom = Some(generated);
         assert_eq!(due(&gpu, &geoms), PendingGeom::Done);
+        gpu[0].geom = None;
+        gpu[0].stand_in = None;
+        geoms.insert(generated, entry(GeomState::Refused));
+        geoms.insert(uploaded, entry(built()));
+        assert_eq!(due(&gpu, &geoms), PendingGeom::Due);
+        gpu[0].geom = Some(uploaded);
+        assert_eq!(due(&gpu, &geoms), PendingGeom::Due);
+        gpu[0].stand_in = Some(uploaded);
+        assert_eq!(due(&gpu, &geoms), PendingGeom::Waits(wait_token(&generated)));
     }
 }

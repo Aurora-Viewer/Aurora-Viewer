@@ -476,7 +476,7 @@ fn keywords(ui: &mut egui::Ui, p: &Palette, st: &mut SpellingPage) {
         } else {
             let width = ui.available_width().min(520.0);
             let selected_row = shown.iter().position(|(keyword, _)| st.editing.as_ref() == Some(*keyword));
-            widgets::search_scroll_to_row(ui, egui::ScrollArea::vertical(), selected_row, ROW_H)
+            widgets::search_scroll_to_row(ui, crate::ui::scroll_area::ScrollArea::vertical(), selected_row, ROW_H)
                 .id_salt(("autoreplace_keywords", st.list))
                 .max_height(TABLE_H)
                 .auto_shrink([false, true])

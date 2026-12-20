@@ -973,6 +973,7 @@ impl FrameGen {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        lost: &crate::device_lost::DeviceLost,
         surface: &std::sync::Arc<wgpu::Surface<'static>>,
         config: &wgpu::SurfaceConfiguration,
         frame: u64,
@@ -1010,7 +1011,7 @@ impl FrameGen {
             // (the old one's thread ends first: one swapchain user)
             self.presenter = None;
             let (presenter, refused) = crate::gpu_alloc::scoped(device, || {
-                crate::frame_gen_present::Presenter::new(device, queue, surface.clone(), config)
+                crate::frame_gen_present::Presenter::new(device, queue, lost, surface.clone(), config)
             });
             if refused {
                 // (noted: frame generation stays off a while, `memory_settled`)

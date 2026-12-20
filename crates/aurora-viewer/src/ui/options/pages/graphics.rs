@@ -3,12 +3,14 @@
 //   newview/llfloaterpreference.cpp, newview/llfloaterpreference.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/app_settings/settings.xml
+//   newview/app_settings/settings.xml,
+//   newview/skins/default/xui/en/panel_preferences_graphics1.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
 //     with changes by Beq Janus (FIRE-16728, focus point follows the pointer
-//     and focus lock; FIRE-32023, focus point shown) and Techwolf Lupindo
-//     (Phoenix, draw distance stepping)
+//     and focus lock; FIRE-32023, focus point shown), Techwolf Lupindo
+//     (Phoenix, draw distance stepping) and Whirly Fizzle (patch provided,
+//     FIRE-4460, glow toggle)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -855,6 +857,11 @@ fn quality(cx: &mut Cx) {
         );
     });
     cx.group(tr!("ui-options-distance-and-detail"), |cx| {
+        cx.wide().keywords("PBR glTF material textures terrain").toggle(
+            tr!("ui-options-pbr-rendering"),
+            tr!("ui-options-pbr-rendering-hint"),
+            &field!(pbr_enabled),
+        );
         cx.slider(
             tr!("common-draw-distance"),
             tr!("ui-options-objects-beyond-this-distance-are-not-drawn-96-m"),
@@ -1002,6 +1009,21 @@ fn quality(cx: &mut Cx) {
             &field!(max_texture_resolution),
             &choices,
         );
+        cx.combo(
+            tr!("ui-options-adaptive-texture-loading"),
+            tr!("ui-options-adaptive-texture-loading-hint"),
+            &field!(adaptive_texture_loading),
+            &[
+                (0, tr!("ui-options-adaptive-texture-loading-auto")),
+                (1, tr!("common-always")),
+                (2, tr!("common-disabled")),
+            ],
+        );
+        cx.toggle(
+            tr!("ui-options-world-texture-priority"),
+            tr!("ui-options-world-texture-priority-hint"),
+            &field!(prioritize_world_textures),
+        );
     });
     // Aurora's own (scene/meshes.rs): the Second Life viewer, Firestorm and
     // Alchemy draw every level of a mesh as uploaded. Marked experimental
@@ -1105,6 +1127,16 @@ fn quality(cx: &mut Cx) {
             &field!(complexity_notice_seconds),
             0..=60,
             " s",
+        );
+        cx.combo(
+            tr!("ui-options-avatar-loading-mode"),
+            tr!("ui-options-avatar-loading-display-hint"),
+            &field!(avatar_loading_mode),
+            &[
+                (0, tr!("ui-options-avatar-loading-progressive")),
+                (1, tr!("ui-options-avatar-loading-logo")),
+                (2, tr!("ui-options-avatar-loading-hide")),
+            ],
         );
         cx.stepped(
             tr!("ui-options-loading-avatars"),
@@ -2251,7 +2283,7 @@ fn parcel_rows<'a, T, K: egui::AsIdSalt>(
     use crate::ui::widgets;
     use aurora_i18n::tr;
     let mut remove = None;
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt(salt)
         .max_height(180.0)
         // Cx measures controls from a short first-frame placeholder.
@@ -2502,7 +2534,7 @@ pub(in crate::ui::options) fn dlss_install_modal(
                 });
                 ui.add_space(4.0);
                 widgets::surface(ui, p, |ui| {
-                    egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                    crate::ui::scroll_area::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.label(RichText::new(text.shown.as_str()).small());
                     });

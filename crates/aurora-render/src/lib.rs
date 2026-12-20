@@ -150,6 +150,7 @@ mod fsr;
 pub mod gi;
 pub mod gpu_alloc;
 pub mod gpu_cull;
+pub mod gpu_diagnostics;
 pub mod gpu_outside;
 mod gtao;
 mod helpers;
@@ -246,6 +247,7 @@ pub mod water_sea;
 pub mod water_shore;
 mod water_wake;
 pub use rt_shadows::LampQuality;
+pub use rt_shadows::ab_records_off;
 pub use thumbnail::{THUMBNAIL_MAX, Thumbnail};
 pub use vr_control::{HeadPose, VrState};
 /// Whether a VR headset is ready now (`xr_device::headset_ready`), for the
