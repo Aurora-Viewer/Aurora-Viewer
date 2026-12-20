@@ -4569,7 +4569,7 @@ To check with these scenarios:
 | `AURORA_DEMO_SHAPE_MORPH=1` | The Wolf and the crowd change shape every 200 frames, gliding over 0.65 s (see Details) |
 | `AURORA_DEMO_DEFORM=1`, `reset`, `reset-anim`, `self`, `self-reset` or `legs` | An avatar deformed by a finished pose, and "Reset skeleton"; `legs`: the body measured on animated legs |
 | `AURORA_DEMO_EMOTE=<expression>[,<hand pose>][,signal][,self]` | A facial expression and a hand pose from an animation (system body) |
-| `AURORA_DEMO_PHYSICS=1\|still\|off\|classic` | Avatar body physics: balls on the breasts, belly and butt bounce as the avatars hop |
+| `AURORA_DEMO_PHYSICS=1\|still\|off\|classic\|rock` | Avatar body physics: balls on the breasts, belly and butt bounce as the avatars hop |
 | `AURORA_DEMO_DERENDER=menu\|inspect\|avatar\|hat` | A resident's Inspect, Derender and the Asset blacklist window |
 | `AURORA_DEMO_FRIENDS_ONLY=1\|friend` | Show Friends Only: the other avatar leaves at frame 700 and comes back at 900 |
 | `AURORA_DEMO_SEAT_KILL=1` | A seat deleted under the resident sitting on it |
@@ -5279,7 +5279,10 @@ tests do not establish that this report uses an invalid joint or index.
   sag). `off`: the same hops with Preferences › Graphics › Avatar physics
   off, no offsets logged and the balls follow the body rigidly. `classic`:
   the same hops without the balls, the system body's own breasts, belly and
-  butt bounce (its vertex morphs of the driven parameters). Compare the
+  butt bounce (its vertex morphs of the driven parameters). `rock`: the
+  same turn, then both bodies roll 20 degrees to each side and back every
+  two seconds, without the hops: faces that turn on their own, for the
+  traced light's histories (`AURORA_DEMO_MESH_BODY`). Compare the
   frame-rate independence with `AURORA_FPS_LIMIT=30`, `60` and `144`: the
   offsets at the same frame time match.
 - **`AURORA_DEMO_DEFORM`** (issue #272): at frame 240, a one-second pose
@@ -6977,6 +6980,20 @@ both open states and the selection count. Capture at frame 620.
     alone. With `AURORA_RT_AB=stretch,off` the skin is mottled and half
     too dark during the turn and for a second after it; by default it is
     even, as at frame 1400.
+  - For the same histories on a body that turns on its own under a view
+    that does not move (`AURORA_RT_SHADOWS=1 AURORA_RT_LIGHTS=1
+    AURORA_RT_GI=1 AURORA_AA=5 AURORA_DEMO_MESH_BODY=1
+    AURORA_DEMO_PHYSICS=rock AURORA_DEMO_SKY=1.08,2,0.85,0,1
+    AURORA_DEMO_TOD=0 AURORA_DEMO_SUN=57.6,0 AURORA_FPS_LIMIT=60`, a
+    1600 x 1000 window and a capture at frame 1335, mid-roll): the worn
+    body and our avatar's back are lit as `AURORA_RT_GI_DIAG=skyfresh`
+    lights them at the same frame, the sky's share of that frame's own
+    rays. With `AURORA_RT_AB=turn,off` the worn body is a twentieth
+    darker, in cloudy upright streaks, and the avatar's head and
+    shoulders are patched light and dark (the difference to the
+    reference, blurred over 9 pixels: 4.4 levels rms for 1.6 on the worn
+    body, 3.6 for 1.7 on the back; 0.5 to 0.8 on a body that stands
+    still, `AURORA_DEMO_PHYSICS=still`, with the rule or without).
 - **`AURORA_DEMO_LOD_REPAIR=1`**: one shape, a knot of 51,200 triangles on
   a round base (`demo_lod_repair.rs`), as three mesh assets with the faults
   that "Repair poor levels of detail" (Preferences › Graphics,
@@ -16137,7 +16154,7 @@ What the inventory must show with these scenarios:
 | `AURORA_RT_SUN_MORE_PASS=reuse`, `own` or `alt` | The pass that traces the traced sun's further rays, in place of the one chosen by what the rays meet: the reuse (as before), a pass of their own, or the two in turn (to compare them) |
 | `AURORA_RT_GLASS=along`, `apart`, `sun`, `lamps` or `alt` | How the traced sun's and lamps' rays trace the glass, in place of the way chosen by what the rays meet (to measure each; the picture is the same) |
 | `AURORA_RT_GI_DIAG=cycle`, `opaque`, `noposed`, `noshadows`, `novis`, `count` or `coarse` | Diagnosis only: the traced indirect light leaves out one part of its work (the image is wrong), to measure that part's cost; `count` logs the probes' reads, rays and candidate hits instead; `coarse` reads no probe of the finest cascade |
-| `AURORA_RT_GI_DIAG=views`, `shares`, `sky`, `light`, `skyframes`, `skyprobes`, `openprobes`, `skyalone`, `skyreference` or `skysplit` | Diagnosis only: a view of one part of the traced indirect light, or the sky's and the reflections' shares as the probes gave them, before their pooling or against a reference |
+| `AURORA_RT_GI_DIAG=views`, `shares`, `sky`, `light`, `skyframes`, `skyprobes`, `openprobes`, `skyalone`, `skyreference`, `skysplit` or `skyfresh` | Diagnosis only: a view of one part of the traced indirect light, or the sky's and the reflections' shares as the probes gave them, before their pooling or against a reference |
 | `AURORA_RT_GI_VIS=all`, `p1` or `p6` | Diagnosis only: which reads of a global illumination probe trace its visibility ray, to compare with the viewer's (`p6`) |
 | `AURORA_RT_REFLECT_OWN=1` | Diagnosis only: the traced reflections shade every hit themselves, those the view shows too, to compare with the viewer's image |
 | `AURORA_RT_NOISE=1` | Measure only: the log says every 30 frames how much the traced sun shadow, the lamps' share, the bounced light and the sky's share speckle |
@@ -16478,6 +16495,15 @@ What the inventory must show with these scenarios:
     before: the side of a body the view turns to showed bands and patches
     too dark or too light for a second, most where little of the sky is
     seen and the sky has no sun (the demo of `AURORA_DEMO_MESH_BODY`).
+  - `turn`: the same history remembers the mean of the normals its rays
+    were cast about, and on a face that turns on its own counts for the
+    frames that leave that mean within 0.03 (the sine of the angle, and
+    the face's bend over a screen pixel besides) of the face's own
+    normal, a ray's at least, with no ray traced for it (rt_gi.wgsl
+    `gi_sky_start`, `turn_worth`); then kept whole, as before: the skin
+    of a body that dances was lit for half a second as it had faced, in
+    cloudy patches darker or lighter than it should be (the demo of
+    `AURORA_DEMO_MESH_BODY` with `AURORA_DEMO_PHYSICS=rock`).
 
   The camera's motion's name (ray tracing or not, every anti-aliasing):
   - `motion`: where the camera's move alone puts a point on the last
@@ -16542,7 +16568,7 @@ What the inventory must show with these scenarios:
     flashed between two pictures (the demo of
     `AURORA_DEMO_MIRROR_RECOLOR=1`).
 
-  `AURORA_RT_AB=both+turned+beside+own+glow+crease+stretch,8` alternates all of them. A
+  `AURORA_RT_AB=both+turned+beside+own+glow+crease+stretch+turn,8` alternates all of them. A
   later change to these passes that needs the same comparison takes a
   name in `ab` and keeps its old path behind it.
 - **`AURORA_RT_NOISE=1`** (`rt_noise.rs`, `rt_noise.wgsl`): the image is
@@ -17748,7 +17774,12 @@ What the inventory must show with these scenarios:
   pixel's own for both shares, with none of its neighbours': what the
   viewer's image comes to with the view still. `skysplit` shows the
   viewer's on the left half of the screen and that reference on the right:
-  where they differ, the middle of the screen shows a line.
+  where they differ, the middle of the screen shows a line. `skyfresh`
+  gives both shares as 256 rays of each traced pixel's own tell them at
+  every frame, with no history and none of its neighbours': what the
+  viewer's image comes to on a body that moves, where `skyreference`'s
+  two seconds of frames are behind (and far slower than the viewer: for
+  captures).
   **`AURORA_RT_GI_VIS`** (a diagnosis
   too) chooses which probe reads trace their visibility ray: `all`, every
   one; `p1`, those whose depth texel may be wrong (gi_sample.wgsl

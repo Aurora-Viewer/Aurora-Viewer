@@ -165,6 +165,7 @@ const PART_FACING: u32 = 2u;
 const PART_TWIN: u32 = 4u;
 const PART_CREASE: u32 = 8u;
 const PART_STRETCH: u32 = 16u;
+const PART_TURN: u32 = 32u;
 fn part(which: u32) -> bool {
     return (u32(params.jitter_back.z) & which) != 0u;
 }
@@ -230,6 +231,11 @@ const DIAG_OPEN_PROBES: u32 = 12u;
 // of its surface's around (rt_denoise.wgsl `cs_atrous_shares` pools
 // nothing): to compare the image and the cost.
 const DIAG_SKY_ALONE: u32 = 13u;
+// Both shares as `SKY_FRESH_RAYS` of each traced pixel's own give them at
+// each frame, with no history and none of its neighbours': what
+// `gi_sky_pixel` should come to on a body that moves, where
+// `DIAG_SKY_REFERENCE`'s two seconds of frames are behind as well.
+const DIAG_SKY_FRESH: u32 = 14u;
 
 fn diag() -> u32 {
     return u32(params.grid.w + 0.5);
@@ -319,9 +325,10 @@ const WEIGHT_MAX: f32 = 1.0e4;
 @group(0) @binding(26) var out_shading_sky: texture_storage_2d<rgba16float, write>;
 // cs_gi_sky: each traced pixel's share of the sky in r and its reflection's
 // share of the place in g, each with the frames it averages (`pack_sky`),
-// last frame's and this one's
+// and in b and a the mean of the normals the sky's share's rays were cast
+// about (`pack_normal`), last frame's and this one's
 @group(0) @binding(27) var prev_sky: texture_2d<f32>;
-@group(0) @binding(28) var out_sky_kept: texture_storage_2d<rg32float, write>;
+@group(0) @binding(28) var out_sky_kept: texture_storage_2d<rgba32float, write>;
 // cs_gi_sky: one per 8×8 tile of the traced pixels, row by row: 1 when
 // its pixels' shares have rays to pool (`shares_differ`; rt_denoise.wgsl
 // `tiles`, which `cs_atrous_shares` reads: the others are left as they
@@ -1566,12 +1573,70 @@ const SHARE_LEAST: f32 = 0.002;
 const SKY_PACK: f32 = 0.99;
 // (`DIAG_SKY_REFERENCE`; `pack_sky` holds the share to a 4000th beside it)
 const SKY_REFERENCE_RAYS: f32 = 2048.0;
+// (`DIAG_SKY_FRESH`)
+const SKY_FRESH_RAYS: u32 = 256u;
+// How far the mean of the normals a share's rays were cast about may be
+// from the face's own, as the sine of the angle between them
+// (`gi_sky_start`): three hundredths of the sky's ambient at most on a
+// face the sky's edge crosses, where the share changes fastest with the
+// normal (by half of it a radian).
+const SKY_TURN: f32 = 0.03;
+// The part of a face's bend over a screen pixel (`bend_beside`'s, over a
+// traced pixel's side) that mean may be off by besides: the jitter shows a
+// still face anywhere within a screen pixel, and two of its frames up to
+// one apart. With 0.7 of it the back of an avatar standing still lost
+// frames at each breath, and came out a twentieth lighter in a patch (the
+// pooling's rays, from the open skin around).
+const TURN_BEND: f32 = 1.0;
 // GGX's alpha (the roughness squared, of a roughness of 0.3) of the face
 // `open_seen` spreads its rays as. The pass runs before the frame's faces
 // are drawn and knows no pixel's own roughness. The rays tell what stands
 // in a reflection's way, which the roughness changes little; a mirror's,
 // all one way, would draw what stands there in steps of the traced pixels.
 const OPEN_ALPHA: f32 = 0.09;
+
+// How much of its frames a share's history keeps on a face whose normal is
+// `lag` from the mean of those its rays were cast about, which may be
+// `most` from it (the sines of the angles): the frames that put the mean at
+// `most`, as a face that turns evenly leaves it behind by the turn of each
+// frame it holds.
+fn turn_worth(lag: f32, most: f32) -> f32 {
+    return min(most / max(lag, 1e-6), 1.0);
+}
+
+// How far the normal `n` of the traced pixel `hp` (its guide `guide`) is
+// from those of the traced pixels beside it that show its surface, the
+// furthest of them: the surface's bend over a traced pixel. Along an axis
+// with the surface on one side only (its rim, where a rounded body turns
+// from the view ever faster), twice what that side tells.
+fn bend_beside(hp: vec2<i32>, guide: vec4<f32>, n: vec3<f32>) -> f32 {
+    let last = vec2<i32>(params.half.xy) - vec2<i32>(1);
+    var bend = 0.0;
+    for (var axis = 0u; axis < 2u; axis++) {
+        var along = 0.0;
+        var sides = 0u;
+        for (var side = -1; side <= 1; side += 2) {
+            let q = clamp(hp + select(vec2<i32>(0, side), vec2<i32>(side, 0), axis == 0u), vec2<i32>(0), last);
+            let beside = textureLoad(gi_guide, q, 0);
+            if (beside.z > 0.0 && abs(beside.z - guide.z) <= max(0.03, 0.03 * guide.z)) {
+                along = max(along, distance(unpack_normal(beside.xy), n));
+                sides += 1u;
+            }
+        }
+        bend = max(bend, along * select(1.0, 2.0, sides == 1u));
+    }
+    return bend;
+}
+
+// The mean of normals summed in `sum`, and `n` where they cancel out (or
+// none was summed).
+fn mean_normal(sum: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    let l = length(sum);
+    if (l > 1e-4) {
+        return sum / l;
+    }
+    return n;
+}
 
 // What the shares `m`, each the mean of `n` rays that passed or did not,
 // lack of rays to be sure of their means, from 0 (none) to 1 (as many
@@ -1709,12 +1774,14 @@ fn sky_back(pixel: vec2<i32>, depth: f32, world: vec3<f32>, dist: f32) -> Back {
 }
 
 // A surface's share of the sky last frame and the frames it averages (0
-// without any), and the same of its reflection's share of the place.
+// without any), the same of its reflection's share of the place, and the
+// mean of the normals the sky's share's rays were cast about.
 struct SkyKept {
     share: f32,
     count: f32,
     open: f32,
     open_count: f32,
+    normal: vec3<f32>,
 };
 
 // Whether last frame's traced pixel `q` held the face at `pixel` (`back`, at
@@ -1757,7 +1824,7 @@ fn sky_held(q: vec2<i32>, exact: vec2<f32>, pixel: vec2<i32>, back: Back, dist: 
 // around, pooled by what each pixel's say (rt_denoise.wgsl
 // `cs_atrous_shares`) and not by how near they are.
 fn sky_kept(pixel: vec2<i32>, back: Back, world: vec3<f32>, dist: f32, flat: vec3<f32>, n: vec3<f32>, nearest: bool) -> SkyKept {
-    var k = SkyKept(0.0, 0.0, 0.0, 0.0);
+    var k = SkyKept(0.0, 0.0, 0.0, 0.0, n);
     if (params.mode.w < 0.5 || back.at.x < 0.0) {
         return k;
     }
@@ -1773,6 +1840,7 @@ fn sky_kept(pixel: vec2<i32>, back: Back, world: vec3<f32>, dist: f32, flat: vec
     let last = vec2<i32>(params.half.xy) - vec2<i32>(1);
     let height = dot(world - params.camera.xyz, flat);
     var weight = 0.0;
+    var normals = vec3<f32>(0.0);
     for (var i = 0u; i < 4u; i++) {
         let o = vec2<i32>(i32(i & 1u), i32(i >> 1u));
         let q = corner + o;
@@ -1781,8 +1849,10 @@ fn sky_kept(pixel: vec2<i32>, back: Back, world: vec3<f32>, dist: f32, flat: vec
         if (w < 0.01 || any(q < vec2<i32>(0)) || any(q > last) || !sky_held(q, exact, pixel, back, dist, height, flat, n)) {
             continue;
         }
-        let kept_there = textureLoad(prev_sky, q, 0).rg;
+        let all_there = textureLoad(prev_sky, q, 0);
+        let kept_there = all_there.rg;
         let rays_there = floor(kept_there) * w;
+        normals += unpack_normal(all_there.ba) * rays_there.x;
         k.share += fract(kept_there.x) / SKY_PACK * rays_there.x;
         k.count += rays_there.x;
         k.open += fract(kept_there.y) / SKY_PACK * rays_there.y;
@@ -1794,6 +1864,7 @@ fn sky_kept(pixel: vec2<i32>, back: Back, world: vec3<f32>, dist: f32, flat: vec
     }
     // (the shares over their rays, then the rays a pixel has of them)
     k.share /= max(k.count, 1e-6);
+    k.normal = mean_normal(normals, n);
     k.open /= max(k.open_count, 1e-6);
     k.count /= weight;
     k.open_count /= weight;
@@ -1813,7 +1884,7 @@ fn sky_kept(pixel: vec2<i32>, back: Back, world: vec3<f32>, dist: f32, flat: vec
 // a reset traces, so the pixel's own rays soon outweigh them where it keeps
 // its history after all. The reference keeps its own pixel's.
 fn sky_kept_beside(pixel: vec2<i32>, back: Back, c: vec2<f32>, exact: vec2<f32>, corner: vec2<i32>, f: vec2<f32>, dist: f32, height: f32, flat: vec3<f32>, n: vec3<f32>, nearest: bool) -> SkyKept {
-    var k = SkyKept(0.0, 0.0, 0.0, 0.0);
+    var k = SkyKept(0.0, 0.0, 0.0, 0.0, n);
     if (nearest) {
         return k;
     }
@@ -1833,13 +1904,14 @@ fn sky_kept_beside(pixel: vec2<i32>, back: Back, c: vec2<f32>, exact: vec2<f32>,
             if (d >= best || any(q < vec2<i32>(0)) || any(q > last) || !sky_held(q, exact, pixel, back, dist, height, flat, n)) {
                 continue;
             }
-            let kept_there = textureLoad(prev_sky, q, 0).rg;
+            let all_there = textureLoad(prev_sky, q, 0);
+            let kept_there = all_there.rg;
             let rays_there = min(floor(kept_there), vec2<f32>(f32(RESET_RAYS)));
             if (rays_there.x < 1.0) {
                 continue;
             }
             best = d;
-            k = SkyKept(fract(kept_there.x) / SKY_PACK, rays_there.x, fract(kept_there.y) / SKY_PACK, rays_there.y);
+            k = SkyKept(fract(kept_there.x) / SKY_PACK, rays_there.x, fract(kept_there.y) / SKY_PACK, rays_there.y, unpack_normal(all_there.ba));
         }
     }
     return k;
@@ -1964,9 +2036,12 @@ fn gi_sky_start(id: vec3<u32>) -> vec2<u32> {
     }
     sky_start.flat = gi_flat(s, pixel);
     sky_start.back = sky_back(pixel, s.depth, pos, dist);
-    sky_start.truth = view == DIAG_SKY_REFERENCE
+    sky_start.truth = view == DIAG_SKY_REFERENCE || view == DIAG_SKY_FRESH
         || (view == DIAG_SKY_SPLIT && f32(pixel.x) >= params.screen.x * 0.5);
     sky_start.past = sky_kept(pixel, sky_start.back, pos, dist, sky_start.flat, n, sky_start.truth);
+    if (view == DIAG_SKY_FRESH) {
+        sky_start.past = SkyKept(0.0, 0.0, 0.0, 0.0, n);
+    }
     // A face seen edge-on that turns to the eye spreads each traced pixel of
     // its history over several of this frame's (`spread`), each with the
     // whole count: the shares of a few rays, cast where the face grazed the
@@ -1984,6 +2059,35 @@ fn gi_sky_start(id: vec3<u32>) -> vec2<u32> {
         sky_start.lost = vec2<f32>(sky_start.past.count, sky_start.past.open_count) * (1.0 - worth);
         sky_start.past.count *= worth;
         sky_start.past.open_count *= worth;
+    }
+    // A share of the sky is what the face sees about its normal. On a face
+    // that turns on its own (a body that dances, an object a script spins)
+    // the history holds the rays of the ways it faced, half a second of
+    // them: the side turning to the open sky stayed as dark as it was, the
+    // side turning from it as light, in cloudy patches where the pixels'
+    // histories differed in length (4.6 % of the light on a body rocking 40
+    // degrees a second under a sky without sun,
+    // `AURORA_DEMO_PHYSICS=rock`). The history keeps the frames that leave
+    // the mean of its rays' normals within `SKY_TURN` of the face's own
+    // (`turn_worth`), a ray's at least: the pixel is not one without
+    // history, and traces no ray more. The rays it lacks are its surface's
+    // around (rt_denoise.wgsl `cs_atrous_shares`).
+    //
+    // The reflection's rays turn twice as far as the face and are spread
+    // over `OPEN_ALPHA`: its history keeps the frames in which they turned
+    // by that at most, as `gi_sky_pixel` keeps those in which the eye went
+    // by as much.
+    if (part(PART_TURN) && !sky_start.truth && sky_start.past.count >= 0.5) {
+        let lag = length(cross(n, sky_start.past.normal));
+        if (lag > SKY_TURN) {
+            let frames = sky_start.past.count;
+            let most = SKY_TURN + TURN_BEND * params.grid.y * bend_beside(hp, guide, n);
+            let kept = max(frames * turn_worth(lag, most), min(frames, 1.0));
+            sky_start.past.count = kept;
+            if (kept < frames) {
+                sky_start.past.open_count = min(sky_start.past.open_count, max(kept * (OPEN_ALPHA / SKY_TURN), 1.0));
+            }
+        }
     }
     sky_start.fresh = sky_start.truth || params.mode.w < 0.5 || sky_start.past.count < 0.5;
     return vec2<u32>(1u, select(0u, 1u, sky_start.fresh));
@@ -2020,6 +2124,8 @@ fn gi_sky_pixel(id: vec3<u32>, group: vec2<u32>) -> u32 {
     let guide = sky_start.guide;
     var sky = vec2<f32>(1.0);
     var kept_now = vec2<f32>(pack_sky(1.0, 0.0));
+    // (the mean of the normals the sky's share's rays were cast about)
+    var kept_normal = vec3<f32>(0.0, 0.0, 1.0);
     // (`sky` is the probes' answer, or none)
     var probes = true;
     // The rays each share is the mean of. 0: it is no ray's mean (the
@@ -2079,6 +2185,9 @@ fn gi_sky_pixel(id: vec3<u32>, group: vec2<u32>) -> u32 {
             let reset = truth || params.mode.w < 0.5 || (fresh && group.y * SKY_ALONE_PART >= group.x);
             let origin = ray_origin(pos, flat, dist);
             var rays = select(1u, RESET_RAYS, reset);
+            if (view == DIAG_SKY_FRESH) {
+                rays = SKY_FRESH_RAYS;
+            }
             // The rays a turn of the view took from each share's history
             // (`gi_sky_start`) are traced again, no more than a pixel
             // without history traces: the history is as long as it was, of
@@ -2113,6 +2222,7 @@ fn gi_sky_pixel(id: vec3<u32>, group: vec2<u32>) -> u32 {
             let count = min(past.count + f32(rays), max(most, f32(rays)));
             sky.x = mix(past.share, seen, f32(rays) / count);
             kept_now = vec2<f32>(pack_sky(sky.x, count), pack_sky(1.0, 0.0));
+            kept_normal = mean_normal(mix(past.normal, n, f32(rays) / count), n);
             rays_of.x = select(count, 0.0, truth);
             // The reflection's rays go where the eye's direction sends
             // them. Its history holds the frames in which the eye went, as
@@ -2132,7 +2242,7 @@ fn gi_sky_pixel(id: vec3<u32>, group: vec2<u32>) -> u32 {
             moved = select(0.0, 1.0, back.moving);
         }
     }
-    textureStore(out_sky_kept, hp, vec4<f32>(kept_now, 0.0, 0.0));
+    textureStore(out_sky_kept, hp, vec4<f32>(kept_now, pack_normal(kept_normal)));
     if (view == DIAG_VIEW_SKY_FRAMES) {
         // (its view reads the frames in the rays' place: nothing is pooled)
         textureStore(out_sky, hp, vec4<f32>(sky, 0.0, 0.5 * frames + moved));

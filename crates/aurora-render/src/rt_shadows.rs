@@ -3107,15 +3107,18 @@ const NOTE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Uint;
 // in place on the grid and began their pixels' history again. `crease` is
 // the upsample's facing weight (`cs_gi_filter`). `stretch` is the shares'
 // history a turn of the view stretched, thinned and traced again
-// (`gi_sky_start`). A launch runs with all five, measured in the demo (the
-// AV plan): the names are there to take each out again in one session on
-// the grid.
+// (`gi_sky_start`). `turn` is the same history on a face that turns on its
+// own, which counts for the rays cast the way the face is turned
+// (`turn_worth`). A launch runs with all six, measured in the demo (the AV
+// plan): the names are there to take each out again in one session on the
+// grid.
 const PART_STILL: u32 = 1;
 const PART_FACING: u32 = 2;
 const PART_TWIN: u32 = 4;
 const PART_CREASE: u32 = 8;
 const PART_STRETCH: u32 = 16;
-const PARTS_DEFAULT: u32 = PART_STILL | PART_FACING | PART_TWIN | PART_CREASE | PART_STRETCH;
+const PART_TURN: u32 = 32;
+const PARTS_DEFAULT: u32 = PART_STILL | PART_FACING | PART_TWIN | PART_CREASE | PART_STRETCH | PART_TURN;
 
 /// What `AURORA_RT_AB` names (`ab_of`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -3239,6 +3242,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
             "glow" => ab.parts |= PART_STILL | PART_FACING | PART_TWIN,
             "crease" => ab.parts |= PART_CREASE,
             "stretch" => ab.parts |= PART_STRETCH,
+            "turn" => ab.parts |= PART_TURN,
             _ => return Err(name),
         }
     }
@@ -3736,7 +3740,7 @@ const GI_OPEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// A traced pixel's share of the sky and its reflection's share of the
 /// place, each one number with the frames it averages (rt_gi.wgsl
 /// `pack_sky`).
-const GI_SKY_KEPT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;
+const GI_SKY_KEPT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 /// A pick's hit (rt_gi.wgsl `Pick`): a place in the world, and a whole
 /// number (`pack_tail`), which 16 bits a channel would not hold.
 const GI_HIT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
@@ -4115,6 +4119,7 @@ fn gi_diag_named(name: &str) -> Option<u32> {
         "skysplit" => Some(11),
         "openprobes" => Some(12),
         "skyalone" => Some(13),
+        "skyfresh" => Some(14),
         _ => None,
     }
 }
@@ -4133,6 +4138,7 @@ fn gi_diag_name(v: u32) -> &'static str {
         11 => return "the sky's share: the viewer's on the left, each pixel's own rays summed on the right",
         12 => return "the reflection's share from the probes alone",
         13 => return "the sky's and the reflection's shares of each pixel's own rays, not pooled",
+        14 => return "the sky's share of each pixel's own rays, of the frame alone",
         _ => {}
     }
     let v = v as usize;
@@ -9853,6 +9859,9 @@ mod tests {
             [Some(5), Some(6), Some(7)]
         );
         assert_eq!([gi_diag_named("skyreference"), gi_diag_named("skysplit")], [Some(10), Some(11)]);
+        assert_eq!(gi_diag_named("skyfresh"), Some(14));
+        assert!(include_str!("shaders/rt_gi.wgsl").contains("const DIAG_SKY_FRESH: u32 = 14u;"));
+        assert_eq!(gi_diag_name(14), "the sky's share of each pixel's own rays, of the frame alone");
         assert_eq!(gi_diag_named("openprobes"), Some(12));
         let view = |s: u64| gi_view_turn(std::time::Duration::from_secs(s), std::time::Duration::from_secs(6));
         assert_eq!([view(0), view(5), view(6), view(12), view(18)], [5, 5, 6, 7, 5]);
@@ -10031,7 +10040,7 @@ mod tests {
         }
     }
 
-    // The parts' bits are rt_gi.wgsl's, a launch runs with all five, and a
+    // The parts' bits are rt_gi.wgsl's, a launch runs with all six, and a
     // name of `AURORA_RT_AB` keeps its parts then takes them out.
     #[test]
     fn rt_gi_parts_follow_the_alternation() {
@@ -10042,10 +10051,11 @@ mod tests {
             ("PART_TWIN", PART_TWIN),
             ("PART_CREASE", PART_CREASE),
             ("PART_STRETCH", PART_STRETCH),
+            ("PART_TURN", PART_TURN),
         ] {
             assert!(gi.contains(&format!("const {name}: u32 = {value}u;")), "{name}");
         }
-        let launch = PART_STILL | PART_FACING | PART_TWIN | PART_CREASE | PART_STRETCH;
+        let launch = PART_STILL | PART_FACING | PART_TWIN | PART_CREASE | PART_STRETCH | PART_TURN;
         assert_eq!(gi_parts_of(0, true), launch);
         assert_eq!(gi_parts_of(0, false), launch);
         fn parts(names: &str) -> Result<u32, &str> {
@@ -10058,19 +10068,103 @@ mod tests {
             ("twin", PART_TWIN),
             ("crease", PART_CREASE),
             ("stretch", PART_STRETCH),
+            ("turn", PART_TURN),
         ] {
             assert_eq!(parts(name), Ok(part), "{name}");
             assert_eq!(gi_parts_of(part, true), launch, "{name}");
             assert_eq!(gi_parts_of(part, false), launch & !part, "{name}");
         }
-        assert_eq!(parts("glow").map(|named| gi_parts_of(named, false)), Ok(PART_CREASE | PART_STRETCH));
+        assert_eq!(
+            parts("glow").map(|named| gi_parts_of(named, false)),
+            Ok(PART_CREASE | PART_STRETCH | PART_TURN)
+        );
         assert_eq!(parts("twin + crease").map(|named| gi_parts_of(named, true)), Ok(launch));
         assert_eq!(
             parts("twin + crease").map(|named| gi_parts_of(named, false)),
-            Ok(PART_STILL | PART_FACING | PART_STRETCH)
+            Ok(PART_STILL | PART_FACING | PART_STRETCH | PART_TURN)
         );
         // (the shadows' own names switch none of them)
         assert_eq!(parts("both+turned+own+lift"), Ok(0));
+    }
+
+    // A share of the sky is what a face sees about its normal. A face that
+    // turns on its own (a body that dances) kept the rays of half a second
+    // of the ways it had faced: its history remembers the mean normal of its
+    // rays, and counts for the part of it cast within `SKY_TURN` of the
+    // face's own (rt_gi.wgsl `gi_sky_start`, `turn_worth`).
+    #[test]
+    fn a_turning_faces_share_keeps_the_rays_cast_its_way() {
+        const SKY_TURN: f32 = 0.03;
+        const TURN_BEND: f32 = 1.0;
+        const SKY_FRAMES: f32 = 32.0;
+        fn turn_worth(lag: f32, most: f32) -> f32 {
+            (most / lag.max(1e-6)).min(1.0)
+        }
+        // (The frames kept, how far the mean normal of their rays is from
+        // the face's) after four seconds of a face that turns `turn`
+        // radians a frame, whose normal the jitter shows `wobble` to either
+        // side on a face that may be `most` from its rays' mean: a ray a
+        // frame, as `gi_sky_start` thins them and `gi_sky_pixel` counts and
+        // mixes them.
+        fn history_after(turn: f32, wobble: f32, most: f32, rule: bool) -> (f32, f32) {
+            let (mut count, mut mean, mut lag) = (0.0f32, 0.0f32, 0.0f32);
+            for frame in 0..240 {
+                let seen = turn * frame as f32 + if frame % 2 == 0 { wobble } else { -wobble };
+                lag = (seen - mean).abs().sin();
+                if rule && count >= 0.5 && lag > SKY_TURN {
+                    count = (count * turn_worth(lag, most)).max(count.min(1.0));
+                }
+                count = (count + 1.0).min(SKY_FRAMES);
+                mean += (seen - mean) / count;
+            }
+            (count, lag)
+        }
+        // 40 degrees a second at 60 frames a second: the whole history is
+        // a third of a radian behind, the rule's a frame's turn past its limit
+        let turn = 40f32.to_radians() / 60.0;
+        let (frames, lag) = history_after(turn, 0.0, SKY_TURN, false);
+        assert!(frames == SKY_FRAMES && lag > 0.3, "{frames} {lag}");
+        let (frames, lag) = history_after(turn, 0.0, SKY_TURN, true);
+        assert!(lag <= SKY_TURN + 1.5 * turn && (3.0..5.0).contains(&frames), "{frames} {lag}");
+        // a turn slow enough for the whole history keeps it whole
+        let (frames, lag) = history_after(0.02 / SKY_FRAMES, 0.0, SKY_TURN, true);
+        assert!(frames == SKY_FRAMES && lag < SKY_TURN, "{frames} {lag}");
+        // a turn however fast leaves a ray's worth: the pixel is not one
+        // without history, which traces `RESET_RAYS`
+        let (frames, _) = history_after(1.0, 0.0, SKY_TURN, true);
+        assert!((1.0..=2.0).contains(&frames), "{frames}");
+        // A still face that bends keeps its whole history at every size of
+        // the traced pixels: the jitter shows it half a screen pixel to
+        // either side each way, of a bend measured over a traced pixel
+        // (and the frames of a breath besides: `TURN_BEND`).
+        for step in [1.0f32, 2.0, 3.0, 4.0] {
+            for bend in [0.05f32, 0.4, 1.2] {
+                let wobble = 0.5f32.hypot(0.5) / step * bend;
+                let (frames, _) = history_after(0.0, wobble, SKY_TURN + TURN_BEND / step * bend, true);
+                assert_eq!(frames, SKY_FRAMES, "{step} {bend}");
+            }
+        }
+
+        let gi = include_str!("shaders/rt_gi.wgsl").replace("\r\n", "\n");
+        assert!(gi.contains(&format!("const SKY_TURN: f32 = {SKY_TURN:?};")));
+        assert!(gi.contains(&format!("const TURN_BEND: f32 = {TURN_BEND:?};")));
+        assert!(gi.contains(&format!("const SKY_FRAMES: f32 = {SKY_FRAMES:?};")));
+        assert!(gi.contains("fn turn_worth(lag: f32, most: f32) -> f32 {\n    return min(most / max(lag, 1e-6), 1.0);\n}"));
+        // the history holds its rays' mean normal beside its two shares
+        assert_eq!(GI_SKY_KEPT_FORMAT, wgpu::TextureFormat::Rgba32Float);
+        assert!(gi.contains("var out_sky_kept: texture_storage_2d<rgba32float, write>;"));
+        assert!(gi.contains("textureStore(out_sky_kept, hp, vec4<f32>(kept_now, pack_normal(kept_normal)));"));
+        assert!(gi.contains("kept_normal = mean_normal(mix(past.normal, n, f32(rays) / count), n);"));
+        // (a part of its own, which `AURORA_RT_AB=turn` takes out again; the
+        // reference keeps every ray)
+        assert!(gi.contains("if (part(PART_TURN) && !sky_start.truth && sky_start.past.count >= 0.5) {"));
+        assert!(gi.contains("let most = SKY_TURN + TURN_BEND * params.grid.y * bend_beside(hp, guide, n);"));
+        assert!(gi.contains("let kept = max(frames * turn_worth(lag, most), min(frames, 1.0));"));
+        // (params.grid.y is one over the traced pixels' step)
+        assert!(gi.contains("each the first pixel of its block), y one over x,"));
+        assert_eq!(ab_of("turn").map(|ab| ab.parts), Ok(PART_TURN));
+        assert_eq!(gi_parts_of(0, true) & PART_TURN, PART_TURN);
+        assert_eq!(gi_parts_of(PART_TURN, false) & PART_TURN, 0);
     }
 
     // A ray from a face turned from the light meets the faces from both
@@ -10422,7 +10516,7 @@ fn rule(v: vec4<f32>) -> f32 {{
         assert_eq!(ab_of("smooth"), Ok(Ab { smooth: true, ..none }));
         assert_eq!(ab_of("around"), Ok(Ab { around: true, ..none }));
         assert_eq!(
-            ab_of("both+turned+own+beside+glow+crease+stretch,8"),
+            ab_of("both+turned+own+beside+glow+crease+stretch+turn,8"),
             Ok(Ab {
                 height: true,
                 new: true,
