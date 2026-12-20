@@ -1,0 +1,419 @@
+//! The bytes of the meshes nothing uses any more.
+//!
+//! They stayed in memory until the viewer closed: a club where avatars come
+//! and go brings new meshes by the hour, and each left its asset behind
+//! (#6825). They are let go like the unused textures (`textures.rs`
+//! `UNUSED_EVICT`), and only past a budget, the meshes unused the longest
+//! first: what leaves and comes straight back finds them where they were.
+//! What else is known of the mesh stays (its header, its skin, what its
+//! levels hold), much smaller: whoever asks about it gets the same
+//! answer, and wanted again, its bytes are read back from the disk cache.
+//!
+//! The Second Life viewer, Firestorm and Alchemy free the triangles of a mesh
+//! with the last object that used it (`LLVolumeMgr::unrefVolume`), drop the
+//! skins nothing refers to every 10 seconds and keep the headers
+//! (`LLMeshRepository::notifyLoadedMeshes`); they read the mesh again from
+//! their disk cache too.
+
+use super::{Instant, MeshBytes, MeshEntry, MeshStreamer, Ordering, Stage, Uuid};
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+/// The bytes unused meshes may hold.
+const BUDGET: usize = 256 << 20;
+/// None goes sooner after its last use.
+const AFTER: Duration = Duration::from_secs(45);
+/// Most meshes let go in a frame: leaving a busy region leaves thousands.
+const PER_FRAME: usize = 64;
+
+/// The meshes nothing uses, those unused the longest first.
+pub(super) struct Idle {
+    /// What each held when its last use ended.
+    meshes: BTreeMap<(Instant, Uuid), usize>,
+    /// The sum of them.
+    bytes: usize,
+    /// What they may hold together (`BUDGET`).
+    budget: usize,
+    /// There is a disk cache to read them back from.
+    cached: bool,
+}
+
+impl Idle {
+    pub(super) fn new(cached: bool) -> Self {
+        Idle {
+            meshes: BTreeMap::new(),
+            bytes: 0,
+            budget: BUDGET,
+            cached,
+        }
+    }
+
+    /// A use of the mesh ended: listed when it was the last one.
+    pub(super) fn add(&mut self, id: Uuid, e: &mut MeshEntry, now: Instant) {
+        // (`Unwanted`: let go while it was downloaded, which goes on; its
+        // bytes are listed, its stage left as is, so nothing more of it is
+        // asked for)
+        if !self.cached || e.idle_since.is_some() || !matches!(e.stage, Stage::Known | Stage::Unwanted) || e.bytes.is_empty() || !e.unused()
+        {
+            return;
+        }
+        e.idle_since = Some(now);
+        let held = e.bytes.held();
+        self.meshes.insert((now, id), held);
+        self.bytes += held;
+    }
+
+    /// The mesh is wanted again.
+    pub(super) fn remove(&mut self, id: Uuid, e: &mut MeshEntry) {
+        if let Some(since) = e.idle_since.take()
+            && let Some(held) = self.meshes.remove(&(since, id))
+        {
+            self.bytes -= held;
+        }
+    }
+
+    /// The mesh unused the longest, when it is time for it to go.
+    fn next(&mut self, now: Instant) -> Option<(Instant, Uuid)> {
+        let first = self.meshes.first_entry().filter(|_| self.bytes > self.budget)?;
+        if now.saturating_duration_since(first.key().0) < AFTER {
+            return None;
+        }
+        let (key, held) = first.remove_entry();
+        self.bytes -= held;
+        Some(key)
+    }
+}
+
+impl MeshStreamer {
+    /// Let the bytes of meshes unused for long go: those taken this frame,
+    /// to be freed away from it.
+    pub(super) fn let_idle_go(&mut self, now: Instant) -> Vec<MeshBytes> {
+        let mut gone = Vec::new();
+        for _ in 0..PER_FRAME {
+            let Some((since, id)) = self.idle.next(now) else {
+                break;
+            };
+            // (a mesh held in memory may have taken its place)
+            let Some(e) = self.entries.get_mut(&id).filter(|e| e.idle_since == Some(since)) else {
+                continue;
+            };
+            e.idle_since = None;
+            if e.looked.swap(false, Ordering::Relaxed) {
+                // a window shows it without asking for it
+                self.idle.add(id, e, now);
+                continue;
+            }
+            e.on_disk = e.bytes.ranges();
+            e.stage = Stage::New;
+            gone.push(std::mem::take(&mut e.bytes));
+        }
+        gone
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::jobs::{JobResult, Jobs};
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    /// The size of the meshes below; two fit the budget.
+    const HELD: usize = 1000;
+
+    fn streamer() -> MeshStreamer {
+        let mut s = MeshStreamer::new(PathBuf::from("cache"));
+        s.idle.budget = 2 * HELD;
+        s
+    }
+
+    /// A mesh held in memory, drawn by the scene.
+    fn drawn(s: &mut MeshStreamer, n: u128) -> Uuid {
+        let id = Uuid::from_u128(n);
+        s.want_variant(id, 3, 0);
+        let e = s.entries.get_mut(&id).expect("entry");
+        e.wanted_lods.clear();
+        e.stage = Stage::Known;
+        e.bytes = MeshBytes::whole(Arc::new(vec![0; HELD]));
+        id
+    }
+
+    /// The scene lets `id` go at `now`.
+    fn left(s: &mut MeshStreamer, id: Uuid, now: Instant) {
+        s.clock = now;
+        s.leave_scene(&id);
+    }
+
+    fn held(s: &MeshStreamer, ids: &[Uuid]) -> Vec<bool> {
+        ids.iter().map(|id| !s.entries[id].bytes.is_empty()).collect()
+    }
+
+    #[test]
+    fn the_meshes_unused_the_longest_go_past_the_budget() {
+        let mut s = streamer();
+        let start = Instant::now();
+        let ids: Vec<Uuid> = (1..=5).map(|n| drawn(&mut s, n)).collect();
+        // (the last one stays in the scene)
+        for (i, &id) in [ids[2], ids[0], ids[1], ids[3]].iter().enumerate() {
+            left(&mut s, id, start + Duration::from_secs(i as u64));
+        }
+        // a moment after they left: all where they were
+        assert!(s.let_idle_go(start + AFTER - Duration::from_millis(1)).is_empty());
+        assert_eq!(held(&s, &ids), [true; 5]);
+        // the first two to leave, then the rest fits the budget
+        assert_eq!(s.let_idle_go(start + AFTER).len(), 1);
+        assert_eq!(held(&s, &ids), [true, true, false, true, true]);
+        assert_eq!(s.let_idle_go(start + AFTER * 100).len(), 1);
+        assert_eq!(held(&s, &ids), [false, true, false, true, true]);
+        assert!(s.let_idle_go(start + AFTER * 200).is_empty());
+        assert_eq!(s.idle.bytes, 2 * HELD);
+    }
+
+    #[test]
+    fn what_comes_back_in_time_keeps_its_bytes() {
+        let mut s = streamer();
+        s.idle.budget = 0;
+        let start = Instant::now();
+        let id = drawn(&mut s, 1);
+        left(&mut s, id, start);
+        s.want_variant(id, 3, 0);
+        assert!(s.let_idle_go(start + AFTER * 2).is_empty());
+        assert_eq!((s.entries[&id].stage == Stage::Known, held(&s, &[id])), (true, vec![true]));
+        // gone again: its time starts again
+        s.entries.get_mut(&id).expect("entry").wanted_lods.clear();
+        left(&mut s, id, start + AFTER * 2);
+        assert!(s.let_idle_go(start + AFTER * 2 + AFTER / 2).is_empty());
+        assert_eq!(s.let_idle_go(start + AFTER * 3).len(), 1);
+        assert_eq!((s.idle.bytes, s.idle.meshes.len()), (0, 0));
+    }
+
+    /// The inspector, an export, a build, a window reading its bytes: each
+    /// keeps the mesh of a scene that let it go, and so does a mesh that
+    /// could not be read back.
+    #[test]
+    fn a_mesh_in_use_stays() {
+        let mut s = streamer();
+        s.idle.budget = 0;
+        let start = Instant::now();
+        let late = start + AFTER * 2;
+        let [inspected, exported, building, shown, local] = [1, 2, 3, 4, 5].map(|n| drawn(&mut s, n));
+        s.want_physics(inspected, true);
+        s.want(exported, 3);
+        let build = s.entries.get_mut(&building).expect("entry").begin_build(0).expect("build");
+        s.entries.get_mut(&local).expect("entry").local = true;
+        for id in [inspected, exported, building, shown, local] {
+            left(&mut s, id, start);
+        }
+        let _ = s.view(&shown);
+        assert!(s.let_idle_go(late).is_empty());
+        assert_eq!(held(&s, &[inspected, exported, building, shown, local]), [true; 5]);
+        // each use ends: its time starts there
+        s.clock = late;
+        s.want_physics(inspected, false);
+        assert!(s.on_geometry_done(&building, 0, 0, build));
+        assert!(s.let_idle_go(late + AFTER / 2).is_empty());
+        assert_eq!(s.let_idle_go(late + AFTER).len(), 3);
+        assert_eq!(
+            held(&s, &[inspected, exported, building, shown, local]),
+            [false, true, false, false, true]
+        );
+
+        let mut s = MeshStreamer::new(PathBuf::new());
+        s.idle.budget = 0;
+        let id = drawn(&mut s, 1);
+        left(&mut s, id, start);
+        assert!(s.let_idle_go(late).is_empty(), "there is no disk cache");
+    }
+
+    /// Downloaded bytes of `len` at `start`, parsed; `header`: the first
+    /// ones, with the header.
+    fn part(start: usize, len: usize, header: bool) -> super::super::MeshArrival {
+        let mut bytes = MeshBytes::default();
+        bytes.add(start, Arc::new(vec![0; len]));
+        super::super::MeshArrival {
+            bytes,
+            header: header.then(|| aurora_assets::MeshHeader {
+                header_size: 0,
+                lods: [Some((0, 1)); 4],
+                skin: None,
+                physics_convex: None,
+                physics_mesh: None,
+                version: 1,
+                creator: Uuid::nil(),
+            }),
+            face_count: None,
+            skin: None,
+            invalid: None,
+            truncated: false,
+            extra: false,
+        }
+    }
+
+    /// Bytes still being parsed when the last object left, and those of a
+    /// part that arrives once nothing uses its mesh, go like the others.
+    #[test]
+    fn bytes_that_arrive_after_the_last_use_are_counted() {
+        let mut s = streamer();
+        let start = Instant::now();
+        let id = Uuid::from_u128(1);
+        s.want_variant(id, 3, 0);
+        s.entries.get_mut(&id).expect("entry").stage = Stage::Fetching;
+        left(&mut s, id, start);
+        assert!(s.entries[&id].stage == Stage::Unwanted);
+        assert!(s.keep(id, part(0, HELD, true), true));
+        assert!(s.entries[&id].stage == Stage::Unwanted && !s.entries[&id].has_work());
+        assert_eq!(s.idle.bytes, HELD);
+
+        let other = drawn(&mut s, 2);
+        left(&mut s, other, start);
+        assert!(s.keep(other, part(2 * HELD, HELD / 2, false), true));
+        assert_eq!(s.idle.bytes, 2 * HELD + HELD / 2);
+        // past the budget now: the first to leave goes
+        assert_eq!(s.let_idle_go(start + AFTER).len(), 1);
+        assert_eq!(held(&s, &[id, other]), [false, true]);
+    }
+
+    #[test]
+    fn a_region_left_behind_goes_over_several_frames() {
+        let mut s = streamer();
+        s.idle.budget = 0;
+        let start = Instant::now();
+        for n in 0..PER_FRAME as u128 + 6 {
+            let id = drawn(&mut s, n);
+            left(&mut s, id, start);
+        }
+        assert_eq!(s.let_idle_go(start + AFTER).len(), PER_FRAME);
+        assert_eq!(s.let_idle_go(start + AFTER).len(), 6);
+    }
+
+    /// After a lost device the scene draws nothing yet: what it asks for
+    /// again stays, the rest goes in time.
+    #[test]
+    fn a_lost_device_leaves_no_mesh_held_for_good() {
+        let mut s = streamer();
+        s.idle.budget = 0;
+        let start = Instant::now();
+        let [back, gone] = [1, 2].map(|n| drawn(&mut s, n));
+        s.clock = start;
+        s.gpu_reset();
+        s.want_variant(back, 3, 0);
+        assert_eq!(s.let_idle_go(start + AFTER).len(), 1);
+        assert_eq!(held(&s, &[back, gone]), [true, false]);
+    }
+
+    /// Wanted again, a mesh let go is read back from the disk cache, with
+    /// no download, and what is known of it never left.
+    #[test]
+    fn a_mesh_let_go_is_read_back_from_the_disk_cache() {
+        let dir = std::env::temp_dir().join(format!("aurora-mesh-idle-{}", Uuid::new_v4()));
+        let mut s = MeshStreamer::new(dir.clone());
+        s.idle.budget = 0;
+        let (jobs, rx) = Jobs::new();
+        let rt = tokio::runtime::Builder::new_current_thread().build().expect("runtime");
+        let (fetcher, _results) = aurora_net::Fetcher::new(rt.handle(), reqwest::Client::new(), 1, Default::default());
+        let rig = crate::scene::avatar::AvatarLibrary::load().rig.clone();
+        let asset = crate::scene::physics_shapes::demo_asset(false).expect("asset");
+        let id = Uuid::from_u128(1);
+        let bytes = MeshBytes::whole(Arc::new(asset));
+        bytes.save(&super::super::cache_path(&dir, &id).expect("path")).expect("saved");
+        let cap = Some("https://assets.example/cap");
+        let read = |s: &mut MeshStreamer| {
+            s.update(&jobs, &fetcher, cap, &rig);
+            assert!(s.entries[&id].stage == Stage::Reading);
+            loop {
+                match rx.recv_timeout(Duration::from_secs(30)).expect("job result") {
+                    JobResult::MeshCache { id, arrival } => break s.on_cache(id, arrival.map(|a| *a)),
+                    _ => continue,
+                }
+            }
+            assert!(s.entries[&id].stage == Stage::Known && s.entries[&id].bytes.is_whole());
+        };
+        s.want_physics(id, true);
+        read(&mut s);
+        let (faces, sizes) = (s.face_count(&id), s.meta(&id).expect("meta").lod_bytes);
+        assert!(faces.is_some());
+        s.changed_meta.clear();
+
+        s.want_physics(id, false);
+        assert_eq!(s.let_idle_go(Instant::now() + AFTER * 2).len(), 1);
+        let e = &s.entries[&id];
+        assert!(e.bytes.is_empty() && e.has_level(3) && !e.holds_level(3));
+        assert_eq!(s.face_count(&id), faces);
+        assert_eq!(s.meta(&id).expect("meta").lod_bytes, sizes);
+        assert!(s.view(&id).expect("view").lod_section(3).is_none());
+
+        s.want_physics(id, true);
+        read(&mut s);
+        assert!(s.entries[&id].on_disk.is_empty() && s.entries[&id].holds_level(3));
+        assert_eq!(s.face_count(&id), faces);
+        assert!(s.changed_meta.is_empty(), "nobody has to look at it again");
+        assert_eq!(s.requests, 0);
+
+        // its file is gone: downloaded, as at its first visit
+        s.want_physics(id, false);
+        assert!(s.let_idle_go(Instant::now() + AFTER * 2).is_empty(), "looked at meanwhile");
+        assert_eq!(s.let_idle_go(Instant::now() + AFTER * 4).len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+        s.want_physics(id, true);
+        s.update(&jobs, &fetcher, cap, &rig);
+        s.on_cache(id, None);
+        assert!(s.entries[&id].on_disk.is_empty());
+        s.update(&jobs, &fetcher, cap, &rig);
+        assert_eq!((s.entries[&id].stage == Stage::Fetching, s.requests), (true, 1));
+
+        // that download fails (a 503): asked again at its retry time
+        s.entries.get_mut(&id).expect("entry").inflight.clear();
+        s.fail(id, Duration::ZERO, false);
+        assert!(s.entries[&id].stage == Stage::Failed && s.entries[&id].has_work());
+        s.update(&jobs, &fetcher, cap, &rig);
+        assert_eq!((s.entries[&id].stage == Stage::Known, s.requests), (true, 2));
+    }
+
+    /// A level asked for again after its mesh was let go, held back while
+    /// the scene loads, its file gone meanwhile: once let go, downloaded.
+    #[test]
+    fn a_level_held_back_during_the_read_back_goes_on_after_a_cache_miss() {
+        let dir = std::env::temp_dir().join(format!("aurora-mesh-idle-{}", Uuid::new_v4()));
+        let mut s = MeshStreamer::new(dir.clone());
+        s.idle.budget = 0;
+        let (jobs, rx) = Jobs::new();
+        let rt = tokio::runtime::Builder::new_current_thread().build().expect("runtime");
+        let (fetcher, _results) = aurora_net::Fetcher::new(rt.handle(), reqwest::Client::new(), 1, Default::default());
+        let rig = crate::scene::avatar::AvatarLibrary::load().rig.clone();
+        let asset = crate::scene::physics_shapes::demo_asset(false).expect("asset");
+        let id = Uuid::from_u128(1);
+        MeshBytes::whole(Arc::new(asset))
+            .save(&super::super::cache_path(&dir, &id).expect("path"))
+            .expect("saved");
+        let cap = Some("https://assets.example/cap");
+        s.want_physics(id, true);
+        s.update(&jobs, &fetcher, cap, &rig);
+        loop {
+            match rx.recv_timeout(Duration::from_secs(30)).expect("job result") {
+                JobResult::MeshCache { id, arrival } => break s.on_cache(id, arrival.map(|a| *a)),
+                _ => continue,
+            }
+        }
+        s.want_physics(id, false);
+        assert_eq!(s.let_idle_go(Instant::now() + AFTER * 2).len(), 1);
+
+        // asked for while calm: read back
+        s.entries.get_mut(&id).expect("entry").wanted_lods.insert(3);
+        s.update(&jobs, &fetcher, cap, &rig);
+        assert!(s.entries[&id].stage == Stage::Reading);
+        // the scene loads: the level waits (`set_hold`)
+        let since = Instant::now();
+        let e = s.entries.get_mut(&id).expect("entry");
+        e.wanted_lods.remove(&3);
+        e.held.insert(3);
+        e.held_since = Some(since);
+        s.held.push_back((id, since));
+        // the file is gone
+        s.on_cache(id, None);
+        assert!(s.let_go_of(id, since, false));
+        assert!(s.entries[&id].has_work());
+        s.update(&jobs, &fetcher, cap, &rig);
+        assert_eq!((s.entries[&id].stage == Stage::Fetching, s.requests), (true, 1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

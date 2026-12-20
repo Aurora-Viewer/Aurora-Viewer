@@ -63,6 +63,11 @@ impl MeshBytes {
         self.parts.iter().map(|(_, p)| p.len()).sum()
     }
 
+    /// The parts held, each as `(start, len)`.
+    pub fn ranges(&self) -> Vec<(usize, usize)> {
+        self.parts.iter().map(|(start, p)| (*start, p.len())).collect()
+    }
+
     /// Keep a part: one that another holds already is dropped, those it
     /// holds go.
     pub fn add(&mut self, start: usize, data: Arc<Vec<u8>>) {

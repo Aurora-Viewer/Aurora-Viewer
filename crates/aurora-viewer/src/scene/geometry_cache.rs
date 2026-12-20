@@ -385,6 +385,24 @@ mod tests {
         assert_eq!(scene.geom_pending, 2);
     }
 
+    /// A level built for an export, or for a request collected meanwhile,
+    /// can reach the scene without the scene asking for it: it uses the mesh
+    /// as long as it is there.
+    #[test]
+    fn a_geometry_placed_without_a_request_uses_its_mesh() {
+        let mut scene = Scene::new(Default::default(), Arc::new(AvatarLibrary::load()));
+        let id = uuid::Uuid::from_u128(72);
+        let key = GeomKey::Mesh { id, lod: 3, alt: 0 };
+        scene.meshes.want(id, 3);
+        assert!(!scene.meshes.test_in_scene(&id));
+        let GeomState::Ready(g) = ready(30) else { unreachable!() };
+        scene.install_uploaded_geometry(key, g);
+        assert!(scene.meshes.test_in_scene(&id));
+        scene.frame += GEOM_KEEP_FRAMES + 1;
+        scene.collect_unused_geometry(|_| {});
+        assert!(!scene.geoms.contains_key(&key) && !scene.meshes.test_in_scene(&id));
+    }
+
     #[test]
     fn a_late_delivery_has_time_to_bind_but_can_still_expire() {
         let mut scene = Scene::new(Default::default(), Arc::new(AvatarLibrary::load()));
