@@ -1911,13 +1911,15 @@ impl Controller {
         if frozen.is_some() {
             // a motion stopped during a pause goes at once
             // (LLMotionController::stopMotionLocally: stop_immediate || mPaused)
-            let released: Vec<usize> = self
-                .motions
-                .iter()
-                .filter(|m| m.released && m.stop == Some(now))
-                .flat_map(|m| m.anim.rotated_joints())
-                .collect();
-            self.queue_release(released);
+            let gone = |released: bool| -> Vec<usize> {
+                self.motions
+                    .iter()
+                    .filter(|m| m.released == released && m.stop == Some(now))
+                    .flat_map(|m| m.anim.rotated_joints())
+                    .collect()
+            };
+            let (released, held) = (gone(true), gone(false));
+            self.queue_release(released, &held);
             self.motions.retain(|m| m.stop != Some(now));
         }
         self.signals.retain(|id, _| playing.iter().any(|p| p.id == *id));
@@ -2009,7 +2011,7 @@ impl Controller {
     /// Timed stops and easing still run on frames with unchanged signals.
     fn advance_motions(&mut self, now: Instant) -> Vec<Uuid> {
         let mut completed = Vec::new();
-        let mut released = Vec::new();
+        let (mut released, mut held) = (Vec::new(), Vec::new());
         let preview = self.preview_start;
         // weights (LLMotionController::updateMotionsByType)
         self.motions.retain_mut(|m| {
@@ -2075,6 +2077,8 @@ impl Controller {
                     if out >= f64::from(a.ease_out) {
                         if m.released {
                             released.extend(m.anim.rotated_joints());
+                        } else {
+                            held.extend(m.anim.rotated_joints());
                         }
                         return false;
                     }
@@ -2087,13 +2091,15 @@ impl Controller {
             }
             true
         });
-        self.queue_release(released);
+        self.queue_release(released, &held);
         completed
     }
 
-    /// Joints to ease back to rest once nothing drives them ([`Self::release_joints`]).
-    fn queue_release(&mut self, joints: Vec<usize>) {
-        for j in joints {
+    /// Joints to ease back to rest once nothing drives them
+    /// ([`Self::release_joints`]), but not one a motion that ended by itself
+    /// in the same pass held too: its last frame stays, as before.
+    fn queue_release(&mut self, joints: Vec<usize>, held: &[usize]) {
+        for j in joints.into_iter().filter(|j| !held.contains(j)) {
             if !self.release.iter().any(|(r, _)| *r == j) {
                 self.release.push((j, None));
             }
@@ -2339,6 +2345,10 @@ impl Controller {
         if blend_native && !hold_pose {
             self.legacy_rot[..states.len()].copy_from_slice(&self.rot[..states.len()]);
         }
+        // before the blend, which composes additive motions on the eased value
+        if !hold_pose {
+            self.release_joints(rig, &states, animation_now);
+        }
         for (j, s) in states.iter().enumerate() {
             if s.is_empty() {
                 continue;
@@ -2417,9 +2427,6 @@ impl Controller {
                     self.tag_pos_delta[j] = origin.z + top - rest.z;
                 }
             }
-        }
-        if !hold_pose {
-            self.release_joints(rig, &states, animation_now);
         }
         // Restore held translations even when a joint receives no new keys.
         // A short palette only updates its prefix. The pelvis offset is separate.
@@ -4729,6 +4736,28 @@ mod tests {
         rot(&mut c, at(2.0));
         let after = rot(&mut c, at(3.0));
         assert!(after.angle_between(held) < 1e-3, "a position-only track releases no rotation");
+        // a stopped loop and a stronger one-shot that ends by itself leave
+        // in the same pass: the one-shot's last frame stays
+        let mut top = bend(false).anim.clone();
+        top.duration = 1.0;
+        top.loop_out = 1.0;
+        top.ease_out = 0.0;
+        top.joints[0].priority = 4;
+        top.joints[0].rot_keys[0].rotation = Quat::from_rotation_x(0.7);
+        let top = Arc::new(BoundAnim::bind(top, &rig));
+        let under = bend(true);
+        let mut c = synchronized_controller();
+        let both = [signal(one, 1, epoch), signal(two, 1, epoch)];
+        c.sync(&both, at(0.0), |id| Some(if *id == one { top.clone() } else { under.clone() }));
+        let shown = rot(&mut c, at(0.5));
+        c.sync(&[signal(one, 1, epoch)], at(0.8), |_| None);
+        rot(&mut c, at(0.9));
+        assert_eq!(c.motions.len(), 2, "the loop still eases out");
+        c.sync(&[signal(one, 1, epoch)], at(1.05), |_| None);
+        assert!(c.motions.is_empty(), "both left in the same pass");
+        rot(&mut c, at(1.05));
+        let after = rot(&mut c, at(2.0));
+        assert!(after.angle_between(shown) < 1e-3, "the one-shot's frame stays held");
     }
 
     /// A stopped animation leaves its joint positions held (the deformed
