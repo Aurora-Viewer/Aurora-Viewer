@@ -59,6 +59,8 @@ exit /b
 
 $ErrorActionPreference = 'Continue'   # git, cargo and winget are judged by their exit code
 $argsText = " $env:AURORA_ARGS "
+$unknown = @($argsText -split '\s+' | Where-Object { $_ -and $_ -notmatch '^[-/](Check|Force|Clean|Demo|Dev|Stable)$' })
+if ($unknown.Count -gt 0) { throw "Unknown option: $($unknown -join ' ') (-Stable, -Dev, -Check, -Force, -Clean or -Demo)." }
 $Check = $argsText -match '\s[-/]Check\s'
 $Force = $argsText -match '\s[-/]Force\s'
 $Clean = $argsText -match '\s[-/]Clean\s'
@@ -477,12 +479,12 @@ function Show-Card {
     Write-Parts $parts.ToArray()
     Write-NewLine
 }
-# Yes by default: Enter alone accepts, only an answer starting with n refuses.
+# Yes by default: Enter alone accepts, like y and yes; any other answer refuses.
 function Confirm-Yes([string]$Question) {
     Write-NewLine
     Out-Parts '   ? ' 'accent' $Question 'strong' '  (' 'dim' 'Y' 'strong' '/n) ' 'dim'
     try { [Console]::CursorVisible = $true } catch {}
-    -not ((Read-Host) -match '^\s*[nN]')
+    [bool]((Read-Host) -match '^\s*(y|yes)?\s*$')
 }
 # Stable or Dev: Enter alone keeps the default (the version installed).
 function Read-Channel([string]$Default) {
@@ -986,7 +988,8 @@ function Show-Done([TimeSpan]$Elapsed, [string]$Version, [string]$Ref, [bool]$Ha
     Show-Card 'ok' $G.ok 'ok' "  Done in $(Format-Human $Elapsed)" 'strong'
     Show-Card 'ok' "   Aurora $Version $($G.mid) $Ref $($G.mid) DLSS" 'muted'
     Show-Card 'ok'
-    Show-Card 'ok' '   Start      ' 'dim' $shortcutName 'ink'
+    $start = if ($Demo -or (Test-Path -LiteralPath $shortcutPath)) { $shortcutName } else { "viewer\$exeName" }
+    Show-Card 'ok' '   Start      ' 'dim' $start 'ink'
     if ($HadViewer) { Show-Card 'ok' '   Before     ' 'dim' "$previousName\$exeName" 'ink' }
     if ($DlssFiles) {
         Show-Card 'ok' '   DLSS       ' 'dim' 'NVIDIA files already installed' 'ink'
@@ -1051,7 +1054,7 @@ function Wait-Close([bool]$CanLaunch) {
     }
     Set-Taskbar 0 0
     if ($CanLaunch -and -not $Demo -and $key -and $key.VirtualKeyCode -eq 13) {
-        Start-Process -FilePath (Join-Path $viewerDir $exeName) -WorkingDirectory $viewerDir
+        Start-Process -FilePath (Join-Path $viewerDir $exeName) -WorkingDirectory ([WildcardPattern]::Escape($viewerDir))
     }
 }
 
@@ -1085,6 +1088,8 @@ function Complete-Swap {
     if (-not (Test-Path -LiteralPath $oldDir)) { return }
     # (an empty folder is no version before: the backup stays)
     if (-not (Get-ChildItem -LiteralPath $oldDir -Force)) { Remove-Item -LiteralPath $oldDir -Force -ErrorAction Stop; return }
+    # (nor is an empty one the new version)
+    if ((Test-Path -LiteralPath $viewerDir) -and -not (Get-ChildItem -LiteralPath $viewerDir -Force)) { Remove-Item -LiteralPath $viewerDir -Force -ErrorAction Stop }
     if (Test-Path -LiteralPath $viewerDir) { Save-Backup; return }
     Invoke-Retry 'Putting the installed version back' { Rename-Item -LiteralPath $oldDir -NewName 'viewer' -ErrorAction Stop }
 }
@@ -1141,10 +1146,12 @@ function Invoke-Update {
 
     if ($Clean) {
         Write-NewLine
+        if ((Get-Item -LiteralPath $buildRoot -Force).LinkType) { throw "$buildRoot is a link: delete it and the folder it leads to yourself." }
         # The path in a variable, inside quotes: cmd would cut it at an "&" and
         # delete another folder. The lock, held open, outlives the rest: a
-        # deletion cut short can be run again.
-        [void](Invoke-Live 'Deleting' 'cmd' @('/d', '/v:off', '/c', 'rd', '/s', '/q', '%AURORA_BUILD%') -Env @{ AURORA_BUILD = $buildRoot })
+        # deletion cut short can be run again. \\?\ for paths over 260 characters.
+        $path = if ($buildRoot.StartsWith('\\')) { $buildRoot } else { "\\?\$buildRoot" }
+        [void](Invoke-Live 'Deleting' 'cmd' @('/d', '/v:off', '/c', 'rd', '/s', '/q', '%AURORA_BUILD%') -Env @{ AURORA_BUILD = $path })
         $ctx.Lock.Dispose()
         $ctx.Lock = $null
         if (-not (Get-ChildItem -LiteralPath $buildRoot -Force | Where-Object { $_.Name -ne 'run.lock' })) {
@@ -1159,6 +1166,7 @@ function Invoke-Update {
         $ctx.CanLaunch = $true
         return
     }
+    if (-not $Check -and $buildRoot.StartsWith('\\')) { throw 'This .bat is in a network folder: put it in a folder of this PC.' }
     if (-not $Check) { Complete-Swap }
 
     # Stable or Dev: asked unless given (-Stable, -Dev); -Check looks at the
@@ -1294,7 +1302,7 @@ function Invoke-Update {
     }
     if ($Check -or ($upToDate -and -not $Force)) {
         $ctx.CanLaunch = $installed
-        if ($installed) { [void](Set-Shortcut) }
+        if ($installed -and -not $Check) { [void](Set-Shortcut) }
         Write-NewLine
         if ($upToDate) {
             Show-Card 'ok' $G.ok 'ok' '  Up to date' 'strong' "  $($G.mid)  nothing to do" 'muted'
@@ -1314,7 +1322,7 @@ function Invoke-Update {
         if (Test-Path -LiteralPath $srcDir) { Remove-Item -LiteralPath $srcDir -Recurse -Force -ErrorAction Stop }
         # Without the old versions of the files, but with the history: the
         # viewer's version number comes from git describe.
-        $r = Invoke-Live 'Downloading' 'git' @('clone', '--progress', '--filter=blob:none', '--no-checkout',
+        $r = Invoke-Live 'Downloading' 'git' @('clone', '--progress', '--origin', 'origin', '--filter=blob:none', '--no-checkout',
             '-c', 'core.longpaths=true', $repoUrl, $srcDir) -LogName 'git-clone' -Parse $gitParse
         if ($r.Code -ne 0) { Stop-Step 'Downloading the source' $r }
     }
