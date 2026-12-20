@@ -3525,6 +3525,13 @@ when its editor saves or closes, and stays when the connection is lost.
 `ui/scripts/recovery.rs` lists those copies at the next login, and
 `app/script_recovery.rs` recreates the chosen ones in Lost and Found
 (`NetCommand::CreateScriptItem`: CreateInventoryItem, then UpdateScriptAgent).
+`ui/scripts/history.rs` shows the editor's Local History. It captures the
+pending source when a save is acknowledged and restores a revision through
+the editor's undo history. The storage worker keeps bounded sealed records
+under the account's `script-history` folder using a persistent OS-vault key
+and a file lock for concurrent viewers. Records are scoped to the account,
+grid, item and containing prim. The active account must own, have created
+and still be able to edit the script. Crash recovery keeps unsaved drafts.
 `reference.rs` exposes the signatures and descriptions of the viewers'
 former in-tree `keywords_lsl_default.xml`, embedded in
 `assets/lsl/reference.json`.

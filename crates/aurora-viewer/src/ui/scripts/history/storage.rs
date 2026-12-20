@@ -1,0 +1,453 @@
+//! Durable, locally sealed snapshots of confirmed script saves.
+
+use aurora_assets::sealed::Key;
+use aurora_net::scripts::{CompileTarget, MAX_SOURCE, ScriptTarget};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant, SystemTime};
+use uuid::Uuid;
+
+const MAX_REVISIONS: usize = super::MAX_HISTORY_REVISIONS;
+const BUDGET: u64 = 128 * 1024 * 1024;
+// JSON escaping can grow a source byte into six bytes.
+const MAX_FILE: u64 = 6 * MAX_SOURCE as u64 + 4096;
+const EXTENSION: &str = "rev";
+const VERSION: u32 = 1;
+pub(crate) const STORE_ENTRY: (&str, &str) = ("Aurora Viewer script history", "local revisions v1");
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Scope {
+    account: PathBuf,
+    agent: Uuid,
+    grid: String,
+    demo: bool,
+}
+
+impl Scope {
+    pub(crate) fn new(agent: Uuid, grid: String, demo: bool) -> Self {
+        static DEMO: OnceLock<PathBuf> = OnceLock::new();
+        let base = if demo {
+            DEMO.get_or_init(|| std::env::temp_dir().join(format!("aurora-script-history-{}", Uuid::new_v4())))
+                .join(agent.to_string())
+        } else {
+            crate::settings::account_dir(&agent)
+        };
+        Self {
+            account: base.join("script-history"),
+            agent,
+            grid,
+            demo,
+        }
+    }
+
+    fn folder(&self) -> PathBuf {
+        self.account.join(&self.grid)
+    }
+
+    fn identity(&self, target: ScriptTarget) -> Uuid {
+        // Bind the envelope to its account, grid and full target, including the containing prim.
+        let mut digest = Sha256::new();
+        digest.update(b"aurora-script-history-v1");
+        digest.update(self.agent.as_bytes());
+        digest.update(self.grid.as_bytes());
+        digest.update(target.object.as_bytes());
+        digest.update(target.item.as_bytes());
+        Uuid::from_bytes(digest.finalize()[..16].try_into().expect("SHA-256 outputs 32 bytes"))
+    }
+
+    fn lock(&self) -> io::Result<File> {
+        fs::create_dir_all(&self.account)?;
+        lock_file(&self.account.join("history.lock"))
+    }
+}
+
+fn lock_file(path: &Path) -> io::Result<File> {
+    let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)?;
+    let start = Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(std::fs::TryLockError::WouldBlock) if start.elapsed() < Duration::from_secs(2) => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+fn vault_key(scope: &Scope, create: bool) -> io::Result<Key> {
+    if scope.demo {
+        static DEMO: OnceLock<Option<Key>> = OnceLock::new();
+        return DEMO
+            .get_or_init(Key::random)
+            .clone()
+            .ok_or_else(|| io::Error::other("script history unavailable"));
+    }
+    // Different accounts may start their first write at the same time.
+    // Serialise creation of the installation-wide vault entry.
+    let dir = crate::settings::config_dir();
+    fs::create_dir_all(&dir)?;
+    let _guard = lock_file(&dir.join("script-history-vault.lock"))?;
+    let failed = || io::Error::other("script history vault unavailable");
+    let entry = keyring::Entry::new(STORE_ENTRY.0, STORE_ENTRY.1).map_err(|_| failed())?;
+    match entry.get_secret() {
+        Ok(bytes) => bytes.try_into().map(Key::from_bytes).map_err(|_| failed()),
+        Err(keyring::Error::NoEntry) if create && account_files(scope)?.is_empty() => {
+            let key = Key::random().ok_or_else(failed)?;
+            entry.set_secret(key.as_bytes()).map_err(|_| failed())?;
+            Ok(key)
+        }
+        Err(_) => Err(failed()),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum Outcome {
+    Opened,
+    Compiled,
+    CompileFailed,
+    Saved,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Revision {
+    pub id: Uuid,
+    pub time: i64,
+    pub compile: String,
+    pub outcome: Outcome,
+    pub source: String,
+}
+
+impl Revision {
+    pub fn new(id: Uuid, source: String, compile: CompileTarget, outcome: Outcome) -> Self {
+        Self {
+            id,
+            time: chrono::Utc::now().timestamp_millis(),
+            source,
+            compile: compile.name().into(),
+            outcome,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Record {
+    version: u32,
+    identity: Uuid,
+    revision: Revision,
+}
+
+struct Snapshot {
+    path: PathBuf,
+    order: i64,
+    modified: SystemTime,
+    bytes: u64,
+}
+
+fn snapshots(dir: &Path, prefix: Option<&str>) -> io::Result<Vec<Snapshot>> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut saves = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some(EXTENSION) || !entry.file_type()?.is_file() {
+            continue;
+        }
+        let Some((stem, order)) = path
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.split_once('-'))
+        else {
+            continue;
+        };
+        if stem.len() != aurora_assets::sealed::NAME_LEN || prefix.is_some_and(|p| p != stem) {
+            continue;
+        }
+        let Ok(order) = order.parse::<i64>() else { continue };
+        let info = entry.metadata()?;
+        saves.push(Snapshot {
+            path,
+            order,
+            modified: info.modified()?,
+            bytes: info.len(),
+        });
+    }
+    saves.sort_unstable_by(|a, b| b.order.cmp(&a.order).then_with(|| a.path.cmp(&b.path)));
+    Ok(saves)
+}
+
+fn account_files(scope: &Scope) -> io::Result<Vec<Snapshot>> {
+    let mut files = Vec::new();
+    for grid in fs::read_dir(&scope.account)? {
+        let grid = grid?;
+        if grid.file_type()?.is_dir() {
+            files.extend(snapshots(&grid.path(), None)?);
+        }
+    }
+    Ok(files)
+}
+
+fn decode(key: &Key, identity: Uuid, file: &Snapshot) -> io::Result<Revision> {
+    let bad = || io::Error::other("invalid script history record");
+    if file.bytes > MAX_FILE {
+        return Err(bad());
+    }
+    let mut bytes = Vec::new();
+    File::open(&file.path)?.take(MAX_FILE + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_FILE {
+        return Err(bad());
+    }
+    let record: Record = serde_json::from_slice(&key.open(bytes)?)?;
+    if record.version != VERSION || record.identity != identity || record.revision.source.len() > MAX_SOURCE {
+        return Err(bad());
+    }
+    Ok(record.revision)
+}
+
+fn write(key: &Key, identity: Uuid, path: &Path, revision: Revision) -> io::Result<()> {
+    let record = Record {
+        version: VERSION,
+        identity,
+        revision,
+    };
+    let bytes = key.seal(&serde_json::to_vec(&record)?)?;
+    crate::atomic_file::write(path, &bytes)
+}
+
+pub(super) struct List {
+    pub revisions: Vec<Revision>,
+    pub unreadable: bool,
+}
+
+pub(super) fn list(scope: &Scope, target: ScriptTarget) -> io::Result<List> {
+    // An unused account need not initialise its vault or touch the disk.
+    if !scope.folder().is_dir() {
+        return Ok(List {
+            revisions: Vec::new(),
+            unreadable: false,
+        });
+    }
+    let _lock = scope.lock()?;
+    if snapshots(&scope.folder(), None)?.is_empty() {
+        return Ok(List {
+            revisions: Vec::new(),
+            unreadable: false,
+        });
+    }
+    let key = vault_key(scope, false)?;
+    let identity = scope.identity(target);
+    let prefix = key.names().name(&identity);
+    let mut list = List {
+        revisions: Vec::new(),
+        unreadable: false,
+    };
+    for file in snapshots(&scope.folder(), Some(&prefix))?.iter().take(MAX_REVISIONS) {
+        match decode(&key, identity, file) {
+            Ok(saved) => list.revisions.push(saved),
+            Err(_) => list.unreadable = true,
+        }
+    }
+    Ok(list)
+}
+
+pub(super) fn append(scope: &Scope, target: ScriptTarget, opened: Revision, saved: Revision, limit: usize) -> io::Result<()> {
+    let _lock = scope.lock()?;
+    let key = vault_key(scope, true)?;
+    append_with_key(scope, target, opened, saved, limit, &key)
+}
+
+fn append_with_key(scope: &Scope, target: ScriptTarget, opened: Revision, saved: Revision, limit: usize, key: &Key) -> io::Result<()> {
+    let folder = scope.folder();
+    let identity = scope.identity(target);
+    let prefix = key.names().name(&identity);
+    let files = snapshots(&folder, Some(&prefix))?;
+    let newest = files.first().and_then(|file| decode(key, identity, file).ok());
+    let duplicate = newest.as_ref().is_some_and(|last| {
+        last.id == saved.id || (last.source == saved.source && last.compile == saved.compile && last.outcome == saved.outcome)
+    });
+    if !duplicate {
+        if saved.source.len() > MAX_SOURCE || opened.source.len() > MAX_SOURCE {
+            return Err(io::Error::other("script history source too large"));
+        }
+        fs::create_dir_all(&folder)?;
+        let order = files
+            .first()
+            .map_or(saved.time, |file| saved.time.max(file.order.saturating_add(1)));
+        let path = |order| folder.join(format!("{prefix}-{order}.{EXTENSION}"));
+        if files.is_empty() && opened.source != saved.source && limit > 1 {
+            write(key, identity, &path(order.saturating_sub(1)), opened)?;
+        }
+        write(key, identity, &path(order), saved)?;
+    }
+    for file in snapshots(&folder, Some(&prefix))?.into_iter().skip(limit.clamp(1, MAX_REVISIONS)) {
+        fs::remove_file(file.path)?;
+    }
+    let mut account = account_files(scope)?;
+    account.sort_unstable_by(|a, b| (a.modified, a.order, &a.path).cmp(&(b.modified, b.order, &b.path)));
+    let mut total: u64 = account.iter().map(|file| file.bytes).sum();
+    for file in account {
+        if total <= BUDGET {
+            break;
+        }
+        fs::remove_file(file.path)?;
+        total -= file.bytes;
+    }
+    Ok(())
+}
+
+pub(super) fn clear_grid(scope: &Scope) -> io::Result<()> {
+    let _lock = scope.lock()?;
+    for file in snapshots(&scope.folder(), None)? {
+        fs::remove_file(file.path)?;
+    }
+    Ok(())
+}
+
+type Job = Box<dyn FnOnce() + Send>;
+static WORKER: OnceLock<Option<crossbeam_channel::Sender<Job>>> = OnceLock::new();
+
+pub(super) fn flush(limit: Duration) {
+    let Some(Some(worker)) = WORKER.get() else { return };
+    let (tx, rx) = crossbeam_channel::bounded(1);
+    let started = Instant::now();
+    if worker
+        .send_timeout(
+            Box::new(move || {
+                let _ = tx.send(());
+            }),
+            limit,
+        )
+        .is_err()
+        || rx.recv_timeout(limit.saturating_sub(started.elapsed())).is_err()
+    {
+        log::warn!("script history: still writing at exit");
+    }
+}
+pub(super) fn background<T: Send + 'static>(
+    ctx: &egui::Context,
+    task: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> Option<crossbeam_channel::Receiver<io::Result<T>>> {
+    let worker = WORKER
+        .get_or_init(|| {
+            let (tx, rx) = crossbeam_channel::bounded::<Job>(32);
+            std::thread::Builder::new()
+                .name("aurora-script-history".into())
+                .spawn(move || {
+                    for job in rx {
+                        job();
+                    }
+                })
+                .ok()?;
+            Some(tx)
+        })
+        .as_ref()?;
+    let ctx = ctx.clone();
+    let (tx, rx) = crossbeam_channel::bounded(1);
+    worker
+        .try_send(Box::new(move || {
+            let _ = tx.send(task());
+            ctx.request_repaint();
+        }))
+        .ok()?;
+    Some(rx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scope_distinguishes_prims_and_grids() {
+        let account = PathBuf::from("account/script-history");
+        let scope = Scope {
+            account,
+            agent: Uuid::new_v4(),
+            grid: "one".into(),
+            demo: true,
+        };
+        let item = Uuid::from_u128(1);
+        let a = ScriptTarget { item, object: Uuid::nil() };
+        let b = ScriptTarget {
+            item,
+            object: Uuid::from_u128(2),
+        };
+        assert_ne!(scope.identity(a), scope.identity(b));
+        let other = Scope {
+            grid: "two".into(),
+            ..scope.clone()
+        };
+        assert_ne!(scope.identity(a), other.identity(a));
+    }
+
+    #[test]
+    fn concurrent_writers_keep_both_saves() {
+        let scope = Scope::new(Uuid::new_v4(), "demo".into(), true);
+        let target = ScriptTarget {
+            item: Uuid::new_v4(),
+            object: Uuid::nil(),
+        };
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|threads| {
+            for text in ["one", "two"] {
+                let scope = &scope;
+                let barrier = &barrier;
+                threads.spawn(move || {
+                    let opened = Revision::new(Uuid::new_v4(), "opened".into(), CompileTarget::Mono, Outcome::Opened);
+                    let saved = Revision::new(Uuid::new_v4(), text.into(), CompileTarget::Mono, Outcome::Compiled);
+                    barrier.wait();
+                    append(scope, target, opened, saved, 50).unwrap();
+                });
+            }
+        });
+        let list = list(&scope, target).unwrap();
+        assert_eq!(list.revisions.len(), 3);
+        for expected in ["one", "two", "opened"] {
+            assert!(list.revisions.iter().any(|revision| revision.source == expected));
+        }
+        clear_grid(&scope).unwrap();
+    }
+
+    #[test]
+    fn sealed_revisions_preserve_opened_text_then_prune_and_deduplicate() {
+        let temp = std::env::temp_dir().join(format!("aurora-history-test-{}", Uuid::new_v4()));
+        fs::create_dir(&temp).unwrap();
+        let scope = Scope {
+            account: temp.clone(),
+            agent: Uuid::new_v4(),
+            grid: "demo".into(),
+            demo: true,
+        };
+        let target = ScriptTarget {
+            item: Uuid::new_v4(),
+            object: Uuid::nil(),
+        };
+        let key = vault_key(&scope, true).unwrap();
+        let revision = |source: &str, outcome| Revision::new(Uuid::new_v4(), source.into(), CompileTarget::Mono, outcome);
+        let opened = revision("previous saved source", Outcome::Opened);
+        let saved = revision("new source", Outcome::Compiled);
+        append_with_key(&scope, target, opened.clone(), saved.clone(), 2, &key).unwrap();
+        assert_eq!(list(&scope, target).unwrap().revisions, [saved.clone(), opened.clone()]);
+        append_with_key(&scope, target, opened.clone(), saved.clone(), 2, &key).unwrap();
+        assert_eq!(list(&scope, target).unwrap().revisions.len(), 2);
+        let failed = revision("saved with a compile error", Outcome::CompileFailed);
+        append_with_key(&scope, target, opened, failed.clone(), 2, &key).unwrap();
+        assert_eq!(list(&scope, target).unwrap().revisions, [failed, saved]);
+        let files = snapshots(&scope.folder(), None).unwrap();
+        let bytes = fs::read(&files[0].path).unwrap();
+        assert!(aurora_assets::sealed::is_sealed(&bytes));
+        assert!(decode(&key, Uuid::nil(), &files[0]).is_err());
+        clear_grid(&scope).unwrap();
+        assert!(list(&scope, target).unwrap().revisions.is_empty());
+        fs::remove_file(temp.join("history.lock")).unwrap();
+        fs::remove_dir(temp.join("demo")).unwrap();
+        fs::remove_dir(temp).unwrap();
+    }
+}

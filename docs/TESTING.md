@@ -2587,7 +2587,7 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_PARTICLE_EDITOR=1\|fountain\|inject` | Build › Edit particles on the object selected by `AURORA_DEMO_BUILD` |
 | `AURORA_DEMO_BUILD_OPTIONS=hidden,light,probes,locked,copyable,no-group` | Build › Options switched from the start |
 | `AURORA_DEMO_COLOR_PICKER=<mode>` | Colour picker and gestures offline |
-| `AURORA_DEMO_SCRIPTS=<mode>` | Editing and saving scripts offline |
+| `AURORA_DEMO_SCRIPTS=<mode>` | Editing and saving scripts offline, including local revision history |
 | `AURORA_DEMO_SCRIPT_RECOVERY=1\|recover\|edit` | Copies of unsaved scripts and their recovery at login |
 | `AURORA_DEMO_EDITOR_SYNC=1\|<port>` | External script editor sync with a local demo editor |
 | `AURORA_DEMO_LSL_BRIDGE=1` | Messages of the Firestorm LSL bridge (hidden) |
@@ -3658,6 +3658,12 @@ frame 280 and types in it at frame 320 without saving: within ten seconds
 the log says `script backup: unsaved changes copied`, and a run killed then
 started again with `edit` offers that text (`1` replaces it with its own). The copies are in the
 demo's account folder, `script-backups`, sealed with the cache key.
+
+**`AURORA_DEMO_SCRIPTS=history`** saves two edits to an inventory script,
+including one with a compile error, makes another unsaved edit, and opens
+File → Local History. Select the successful save, switch between Changes and
+Source, use the revision, and undo the replacement in the editor. The demo
+uses a temporary folder and an ephemeral key for its synthetic source.
 
 **`AURORA_DEMO_EDITOR_SYNC=1|<port>`**: the external script editor sync
 (WebSocket, `crate::editor_sync`) turned on for the run, on its port (9020)

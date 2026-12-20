@@ -678,6 +678,7 @@ pub struct OptionsUi {
     /// Folder of the conversation transcripts of the account logged in
     /// (set by the app; none on the login screen).
     pub chat_log_dir: Option<std::path::PathBuf>,
+    pub script_history_available: bool,
     /// What the last folder pick, move or erasing of the transcripts did
     /// (set by the app).
     pub chat_log_status: String,
@@ -1023,6 +1024,7 @@ pub struct OptionsResult {
     /// Clear the conversation log of the account (confirmed,
     /// PreferenceChatClearLog).
     pub clear_conversation_log: bool,
+    pub request_clear_script_history: bool,
     /// The import window opened: look for the Legacy Viewers' folders.
     pub find_legacy_logs: bool,
     /// Import from these folders.

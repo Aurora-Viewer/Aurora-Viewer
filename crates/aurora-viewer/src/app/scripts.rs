@@ -97,6 +97,15 @@ end
 greet("Avatar")
 "#;
 
+fn personal_script(agent: Uuid, owner: Uuid, creator: Uuid) -> bool {
+    !agent.is_nil() && owner == agent && creator == agent
+}
+
+fn history_demo() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("AURORA_DEMO_SCRIPTS").is_ok_and(|mode| mode == "history"))
+}
+
 struct ScriptInfo {
     name: String,
     handle: u64,
@@ -104,6 +113,7 @@ struct ScriptInfo {
     asset: Uuid,
     can_read: bool,
     can_edit: bool,
+    history_owned: bool,
     /// The item's flags: its low byte is the script language.
     flags: u32,
 }
@@ -244,6 +254,37 @@ impl App {
 
     pub(super) fn demo_script_steps(&mut self) {
         let Ok(mode) = std::env::var("AURORA_DEMO_SCRIPTS") else { return };
+        if mode == "history" {
+            let target = ScriptTarget {
+                object: Uuid::nil(),
+                item: Uuid::from_u128(8102),
+            };
+            match self.frame_count {
+                320 => {
+                    if let Some(action) =
+                        self.script_editors
+                            .demo_edit(target, DEFAULT_SOURCE.replace("Hello, Avatar!", "First saved revision"), true)
+                    {
+                        self.apply_script_action(action);
+                    }
+                }
+                350 => {
+                    if let Some(action) = self.script_editors.demo_edit(
+                        target,
+                        DEFAULT_SOURCE.replace("llSay(0, \"Hello, Avatar!\");", "AURORA_DEMO_SYNTAX_ERROR"),
+                        true,
+                    ) {
+                        self.apply_script_action(action);
+                    }
+                }
+                390 => {
+                    self.script_editors
+                        .demo_edit(target, DEFAULT_SOURCE.replace("Hello, Avatar!", "The current edit"), false);
+                    self.apply_script_action(Action::LocalHistory(target));
+                }
+                _ => {}
+            }
+        }
         let syntax_demo = matches!(
             mode.as_str(),
             "syntax"
@@ -300,6 +341,11 @@ impl App {
             ) {
                 crate::world::inventory::demo::seed(&mut self.world.inventory, self.world.agent_id);
                 let item = Uuid::from_u128(8102);
+                if mode == "history"
+                    && let Some(it) = self.world.inventory.items.get_mut(&item)
+                {
+                    it.creator = self.world.agent_id;
+                }
                 if mode == "slua" {
                     // SST_LUA in the item's flags, on a region that runs SLua
                     if let Some(it) = self.world.inventory.items.get_mut(&item) {
@@ -556,6 +602,9 @@ impl App {
                 asset: it.asset_id,
                 can_read,
                 can_edit,
+                history_owned: !it.group_owned
+                    && personal_script(self.world.agent_id, it.owner, it.creator)
+                    && permissions(rules::held(inv, it), library, 0).1,
                 flags: it.flags,
             })
         } else {
@@ -585,6 +634,10 @@ impl App {
                 asset: it.asset_id,
                 can_read: can_read && modify,
                 can_edit: can_edit && modify,
+                history_owned: !it.group_owned
+                    && personal_script(self.world.agent_id, it.owner_id, it.creator_id)
+                    && modify
+                    && task_permissions(mask, 0).1,
                 flags: it.flags,
             })
         }
@@ -650,7 +703,26 @@ impl App {
         }
     }
 
+    pub(super) fn script_history_scope(&self) -> Option<crate::ui::scripts::HistoryScope> {
+        if !self.in_world() || self.world.agent_id.is_nil() || (self.demo && !history_demo()) {
+            return None;
+        }
+        let grid = if self.demo {
+            "demo".into()
+        } else {
+            crate::world::social_history::grid_key(&self.settings.grid, &self.settings.custom_login_uri)
+        };
+        Some(crate::ui::scripts::HistoryScope::new(self.world.agent_id, grid, self.demo))
+    }
+
+    fn script_history_allowed(&self, target: ScriptTarget, info: &ScriptInfo) -> bool {
+        info.history_owned && !self.world.rlva.has("viewscript") && self.world.rlva_can_save_script(target.object)
+    }
+
     pub(super) fn show_scripts(&mut self, ctx: &egui::Context, p: &Palette) {
+        let scope = self.script_history_scope();
+        let available = scope.is_some();
+        self.script_editors.set_history_scope(scope);
         self.script_editors.agent = self.world.agent_id;
         self.script_editors.agent_name = self.world.social.name_of(&self.world.agent_id);
         // shortcut: the agent's region, not the object's (have_lua_enabled); fine
@@ -663,10 +735,12 @@ impl App {
             .map(|e| (e.target, self.script_info(e.target)))
             .collect();
         for (target, info) in rights {
+            let history = available && info.as_ref().is_some_and(|info| self.script_history_allowed(target, info));
             if let Some(e) = self.script_editors.documents.iter_mut().find(|e| e.target == target) {
                 e.can_read = info.as_ref().is_some_and(|i| i.can_read);
                 e.can_edit = info.as_ref().is_some_and(|i| i.can_edit);
                 e.can_reset = info.is_some() && !target.object.is_nil();
+                e.history_allowed = e.history_loaded && history;
                 if let Some(info) = info {
                     e.name = info.name;
                 }
@@ -678,6 +752,15 @@ impl App {
         {
             self.apply_script_action(action);
         }
+        if self
+            .script_editors
+            .show_history(ctx, p, self.settings.script_editor.local_history || self.demo && history_demo())
+        {
+            self.world.system_notice(
+                aurora_i18n::tr!("script-history-write-failed"),
+                crate::world::notice_topics::Topic::Warning,
+            );
+        }
         // the copies of the unsaved scripts (ui/scripts/backup.rs)
         self.sync_script_backup_dir();
         self.script_editors.back_up();
@@ -687,6 +770,17 @@ impl App {
     pub(super) fn apply_script_action(&mut self, action: Action) {
         match action {
             Action::Debug => self.script_editors.open_debug(),
+            Action::LocalHistory(target) => {
+                if self
+                    .script_info(target)
+                    .as_ref()
+                    .is_some_and(|info| self.script_history_allowed(target, info))
+                    && let Some(scope) = self.script_history_scope()
+                {
+                    self.script_editors.set_history_scope(Some(scope));
+                    self.script_editors.open_history(&self.egui_ctx, target);
+                }
+            }
             Action::Rename { target, name } => {
                 // Permissions are rechecked when the UI action is executed.
                 if self.script_info(target).is_some_and(|info| info.can_edit) {
@@ -986,7 +1080,19 @@ impl App {
     }
 
     pub(super) fn script_saved(&mut self, request: Uuid, target: ScriptTarget, result: Result<ScriptSaved, String>) {
-        if !self.script_editors.saved(request, target, &result) {
+        let capture = if result.is_ok()
+            && (self.settings.script_editor.local_history || self.demo && history_demo())
+            && self
+                .script_info(target)
+                .as_ref()
+                .is_some_and(|info| self.script_history_allowed(target, info))
+        {
+            self.script_history_scope()
+                .map(|scope| (&self.egui_ctx, scope, usize::from(self.settings.script_editor.local_history_limit)))
+        } else {
+            None
+        };
+        if !self.script_editors.saved_with_history(request, target, &result, capture) {
             return;
         }
         if let Ok(saved) = result {
@@ -1102,6 +1208,16 @@ fn task_script_refused(build: &crate::build::BuildTool, world: &crate::world::Wo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_requires_both_personal_ownership_and_authorship() {
+        let agent = Uuid::from_u128(1);
+        let other = Uuid::from_u128(2);
+        assert!(personal_script(agent, agent, agent));
+        assert!(!personal_script(agent, other, agent));
+        assert!(!personal_script(agent, agent, other));
+        assert!(!personal_script(Uuid::nil(), Uuid::nil(), Uuid::nil()));
+    }
 
     #[test]
     fn script_source_requires_copy_and_modify_except_read_only_library() {

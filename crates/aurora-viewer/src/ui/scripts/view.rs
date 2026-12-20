@@ -87,6 +87,7 @@ enum Command {
     Recompile,
     Reload,
     Revert,
+    LocalHistory,
     Open,
     Export,
     Preferences,
@@ -128,6 +129,7 @@ fn enabled(command: Command, e: &Editor, ctx: &egui::Context, id: Id) -> bool {
         Command::Recompile => e.can_compile(),
         Command::Reload => e.can_read && !e.dirty() && e.saving.is_none() && e.loading.is_none(),
         Command::Revert => editable && e.dirty(),
+        Command::LocalHistory => e.history_allowed && e.loaded,
         Command::Open | Command::External => editable && e.tools.file_job.is_none(),
         // a read-only editor saves no file (LLTextEditor::canLoadOrSaveToFile,
         // indra/llui/lltexteditor.cpp: !mReadOnly, set from is_modifiable in
@@ -174,6 +176,7 @@ fn run(
             actions.push(Action::Reload { request, target: e.target });
         }
         Command::Revert => e.tools.revert = true,
+        Command::LocalHistory => actions.push(Action::LocalHistory(e.target)),
         Command::Open => {
             e.tools.file_snapshot.clone_from(&e.source);
             e.tools.file_job = Some(files::open(settings.convert_tabs));
@@ -340,6 +343,7 @@ fn header(
                 (Command::Save, "device-floppy-filled", aurora_i18n::tr!("common-save")),
                 (Command::Recompile, "hammer", aurora_i18n::tr!("script-recompile")),
                 (Command::Revert, "restore", aurora_i18n::tr!("script-menu-revert")),
+                (Command::LocalHistory, "history", aurora_i18n::tr!("script-history-title")),
                 (Command::Reload, "refresh", aurora_i18n::tr!("build-ui-contents-refresh")),
                 (Command::Open, "folder-open-filled", aurora_i18n::tr!("script-menu-open")),
                 (Command::Export, "download-filled", aurora_i18n::tr!("script-menu-export")),

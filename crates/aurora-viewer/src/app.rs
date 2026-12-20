@@ -8803,6 +8803,7 @@ impl App {
         self.script_editors.back_up_before_exit();
         self.editor_sync.stop();
         crate::ui::scripts::backup::flush(Duration::from_secs(2));
+        crate::ui::scripts::flush_history(Duration::from_secs(2));
         // the conversation log as it is now (LLConversationLog::cache), then
         // the last lines of the conversations reach their files
         self.world.chat_log.settle(Duration::from_secs(2));
@@ -21225,6 +21226,7 @@ impl App {
         self.options_ui.flycam_active = self.joystick.active;
         let before_camera = self.settings.camera.clone();
         let shown = crate::frame_profile::step("options_state", started);
+        self.options_ui.script_history_available = self.script_history_scope().is_some();
         let mut res = ui::options::show(ctx, p, &self.skin.icons, &mut self.settings, &mut self.options_ui, &mut open);
         crate::frame_profile::step("options_show", shown);
         let _after = crate::frame_profile::Scope::new("options_after");
@@ -21346,6 +21348,10 @@ impl App {
         }
         if let Some(folders) = res.import_legacy_logs.take() {
             self.chat_import_start(folders);
+        }
+        if res.request_clear_script_history {
+            self.script_editors.set_history_scope(self.script_history_scope());
+            self.script_editors.request_clear_history();
         }
         if res.clear_conversation_log {
             self.world.chat_log.clear_conversations();

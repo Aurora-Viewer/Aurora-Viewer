@@ -31,7 +31,9 @@ pub(crate) use files::live_folder;
 mod focus;
 mod folding;
 mod graphemes;
+mod history;
 mod indent;
+pub(crate) use history::{STORE_ENTRY as HISTORY_STORE_ENTRY, Scope as HistoryScope, flush as flush_history};
 mod preprocessor;
 pub mod recovery;
 mod reference;
@@ -45,6 +47,7 @@ pub(crate) use syntax::highlight as highlight_lsl;
 
 pub enum Action {
     Debug,
+    LocalHistory(ScriptTarget),
     /// Rename only the inventory/task item metadata, never the source text.
     Rename {
         target: ScriptTarget,
@@ -103,6 +106,8 @@ pub struct Editor {
     pub can_read: bool,
     pub can_edit: bool,
     pub can_reset: bool,
+    pub history_allowed: bool,
+    pub history_loaded: bool,
     pub compile: CompileTarget,
     baseline_compile: CompileTarget,
     experience: experiences::State,
@@ -227,6 +232,7 @@ pub struct Editors {
     /// The saves of scripts sent to the external editor, for the editor
     /// sync (`crate::editor_sync`), taken once a frame.
     compiled: Vec<Compiled>,
+    history: history::History,
 }
 
 /// A script sent to the external editor (or on its way there), which the
@@ -317,6 +323,7 @@ impl Editors {
         self.back_up_now(true);
         self.backups.release();
         self.includes.clear();
+        self.history.set_scope(None);
         self.documents.retain(|e| e.dirty() || e.saving.is_some());
         for e in &mut self.documents {
             e.colors.cancel(&mut e.source);
@@ -329,6 +336,8 @@ impl Editors {
             e.can_read = false;
             e.can_edit = false;
             e.can_reset = false;
+            e.history_allowed = false;
+            e.history_loaded = false;
             e.running = None;
             e.close_prompt = false;
             e.close_after_save = false;
@@ -611,6 +620,8 @@ impl Editors {
             saving: None,
             can_read,
             can_edit,
+            history_allowed: false,
+            history_loaded: false,
             can_reset: !target.object.is_nil(),
             compile: CompileTarget::for_item(flags),
             baseline_compile: CompileTarget::for_item(flags),
@@ -660,6 +671,7 @@ impl Editors {
                 e.baseline.clone_from(&source);
                 e.source = source;
                 e.loaded = true;
+                e.history_loaded = true;
                 e.compile_failed = false;
                 e.errors.clear();
                 e.status.clear();
@@ -690,6 +702,32 @@ impl Editors {
     }
 
     pub fn saved(&mut self, request: Uuid, target: ScriptTarget, result: &Result<ScriptSaved, String>) -> bool {
+        self.saved_with_history(request, target, result, None)
+    }
+
+    pub fn set_history_scope(&mut self, scope: Option<HistoryScope>) {
+        self.history.set_scope(scope);
+    }
+
+    pub fn request_clear_history(&mut self) {
+        self.history.request_clear();
+    }
+
+    pub fn open_history(&mut self, ctx: &egui::Context, target: ScriptTarget) {
+        self.history.open(ctx, target);
+    }
+
+    pub fn show_history(&mut self, ctx: &egui::Context, p: &Palette, enabled: bool) -> bool {
+        self.history.show(ctx, p, &mut self.documents, enabled)
+    }
+
+    pub fn saved_with_history(
+        &mut self,
+        request: Uuid,
+        target: ScriptTarget,
+        result: &Result<ScriptSaved, String>,
+        capture: Option<(&egui::Context, HistoryScope, usize)>,
+    ) -> bool {
         let Some(e) = self
             .documents
             .iter_mut()
@@ -721,6 +759,11 @@ impl Editors {
         }
         match result {
             Ok(saved) => {
+                if let Some((ctx, scope, limit)) = capture
+                    && e.history_loaded
+                {
+                    self.history.record(history::Capture { ctx, scope, limit }, e, &pending, saved);
+                }
                 e.baseline = pending.source;
                 e.baseline_compile = pending.compile;
                 e.experience.baseline = pending.experience;
