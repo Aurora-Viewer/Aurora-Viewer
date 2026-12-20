@@ -897,7 +897,7 @@ impl LoginForm {
             self.auto_login_refused = false;
             return None;
         }
-        if self.store_read.as_ref().is_some_and(|read| read.key == *key) {
+        if self.block_reason.is_some() || self.store_read.as_ref().is_some_and(|read| read.key == *key) {
             return None;
         }
         if self.store_refused && self.stored.is_none() {
@@ -2753,6 +2753,10 @@ mod tests {
         let answered = form.take_store_read(1, &alpha);
         assert!(answered.is_some());
         form.stored = Some("$1$00000000000000000000000000000000".into());
+        form.block_reason = Some("startup update");
+        assert_eq!(form.auto_login_step(&alpha), None, "an update blocks submission");
+        assert!(form.auto_login.is_some());
+        form.block_reason = None;
         assert_eq!(form.auto_login_step(&alpha), Some(AutoLoginStep::Start));
         assert_eq!(form.auto_login_step(&alpha), None);
         // not found: the account waits for a typed password
@@ -2768,6 +2772,7 @@ mod tests {
         form.password.clear();
         // another account shown meanwhile: dropped
         form.auto_login = Some(alpha.clone());
+        form.block_reason = Some("startup update");
         assert_eq!(form.auto_login_step(&key("synthetic.beta")), None);
         assert!(form.auto_login.is_none());
     }
