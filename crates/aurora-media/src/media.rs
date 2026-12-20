@@ -244,6 +244,21 @@ pub fn frame_transparent(frame: &Frame<'_>, x: i32, y: i32) -> bool {
     frame.data.get(idx).is_some_and(|&a| a == 0)
 }
 
+/// One premultiplied channel back to straight alpha. The CEF plugin's
+/// buffer is premultiplied (verified against the packaged plugin:
+/// `rgba(255,0,0,0.5)` arrives as BGRA `(0, 0, 128, 128)` and
+/// `rgba(0,255,0,0.25)` as `(0, 64, 0, 64)`), while the viewer's
+/// textures blend straight, so uploads divide the alpha back out.
+pub fn unpremultiply(c: u8, a: u8) -> u8 {
+    if a == 0 {
+        0
+    } else if a == 255 {
+        c
+    } else {
+        ((u32::from(c) * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8
+    }
+}
+
 pub fn next_power_of_2(v: i32) -> i32 {
     if v <= 1 {
         return 1;
@@ -308,6 +323,10 @@ pub struct MediaPlugin {
     file_picker: Option<FilePicker>,
     queue: VecDeque<PluginMessage>,
     texture_params_received: bool,
+    /// The plugin advertises a transparent canvas in its texture
+    /// params (Aurora's patched CEF plugin): only then may the viewer
+    /// honor a page's alpha. Older plugins keep the opaque canvas.
+    transparent_background: bool,
     depth: i32,
     format: u32,
     coords_opengl: bool,
@@ -442,6 +461,7 @@ impl MediaPlugin {
             file_picker: None,
             queue: VecDeque::new(),
             texture_params_received: false,
+            transparent_background: false,
             depth: 0,
             format: 0,
             coords_opengl: false,
@@ -759,11 +779,18 @@ impl MediaPlugin {
         self.format == 0x80E1
     }
 
+    /// The plugin advertises a transparent canvas (`transparent_background`
+    /// in its texture params) and is the CEF browser: only then may the
+    /// viewer honor a page's alpha. A video plugin's fourth byte is not
+    /// a page alpha, and an older CEF plugin paints an opaque canvas.
+    pub fn transparent_capable(&self) -> bool {
+        self.plugin_name == "media_plugin_cef" && self.transparent_background
+    }
+
     /// Fully transparent page pixel at browser coordinates (x, y from
-    /// the top). Only the CEF browser's alpha may be trusted: a video
-    /// plugin's fourth byte is not a page alpha. False without a frame.
+    /// the top). False without a frame or the capability above.
     pub fn is_transparent_at(&self, x: i32, y: i32) -> bool {
-        self.plugin_name == "media_plugin_cef" && self.frame().is_some_and(|f| frame_transparent(&f, x, y))
+        self.transparent_capable() && self.frame().is_some_and(|f| frame_transparent(&f, x, y))
     }
 
     // ---------------------------------------------------------------- input
@@ -982,6 +1009,7 @@ impl MediaPlugin {
                 self.default_width = m.s32("default_width");
                 self.default_height = m.s32("default_height");
                 self.allow_downsample = m.boolean("allow_downsample");
+                self.transparent_background = m.boolean("transparent_background");
                 self.padding = m.s32("padding");
                 self.set_size_internal();
                 self.texture_params_received = true;
@@ -1336,5 +1364,16 @@ mod tests {
         let f = frame(&up, true);
         assert!(!frame_transparent(&f, 0, 0));
         assert!(frame_transparent(&f, 0, 2), "the browser's bottom row is buffer row 0");
+    }
+
+    #[test]
+    fn premultiplied_channels_convert_back_to_straight_alpha() {
+        // the packaged plugin's bytes for known CSS colors
+        assert_eq!(unpremultiply(128, 128), 255, "rgba(255,0,0,0.5) red");
+        assert_eq!(unpremultiply(64, 64), 255, "rgba(0,255,0,0.25) green");
+        assert_eq!(unpremultiply(100, 200), 128, "half of 200, rounded");
+        assert_eq!(unpremultiply(200, 255), 200, "opaque passes through");
+        assert_eq!(unpremultiply(0, 0), 0, "transparent has no color");
+        assert_eq!(unpremultiply(255, 128), 255, "clamped, never wraps");
     }
 }
