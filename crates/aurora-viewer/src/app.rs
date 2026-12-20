@@ -1852,12 +1852,15 @@ fn shortcut_claims_focus(
 
 /// The Ctrl chords a focused script editor keeps over the viewer's
 /// shortcuts: the comment toggles on Ctrl+K and Ctrl+Shift+K
-/// (ui/scripts/editing.rs), and its Save, Goto and Open on plain
+/// (ui/scripts/editing.rs), its Save, Goto and Open on plain
 /// Ctrl+S, Ctrl+G and Ctrl+O (ui/scripts/view.rs), before Gestures (Ctrl+G)
-/// and Appearance (Ctrl+O). The letter is the one egui reads.
+/// and Appearance (Ctrl+O), and its manual completion on Ctrl+Space
+/// (ui/scripts/view.rs), before the texture library. The letter is the one
+/// egui reads.
 fn script_editor_keeps(logical: &winit::keyboard::Key, shift: bool, alt: bool) -> bool {
     matches!(logical, winit::keyboard::Key::Character(c)
         if c.eq_ignore_ascii_case("k") || (["s", "g", "o"].iter().any(|l| c.eq_ignore_ascii_case(l)) && !shift && !alt))
+        || (matches!(logical, winit::keyboard::Key::Named(winit::keyboard::NamedKey::Space)) && !shift && !alt)
 }
 
 /// A scale given for this launch by `var`, brought into the range of the
