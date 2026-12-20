@@ -799,8 +799,8 @@ pub(super) fn surface_stroke(p: &Palette) -> egui::Stroke {
 
 /// A hairline between the status bar's fixed slots.
 fn bar_separator(ui: &mut egui::Ui, p: &Palette) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 20.0), egui::Sense::hover());
-    ui.painter().rect_filled(rect, 0.0, p.muted_dim.gamma_multiply(0.55));
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 16.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, p.muted_dim.gamma_multiply(0.40));
 }
 
 /// Consume a key press only when its modifiers are exactly `modifiers`
@@ -853,7 +853,10 @@ fn zoom_save(changed: bool, drag_stopped: bool, lost_focus: bool, pending: &mut 
 /// change writes the shared setting, so all editor windows follow.
 fn zoom_unit(ui: &mut egui::Ui, p: &Palette, settings: &mut ScriptSettings, actions: &mut Vec<Action>) {
     // The bar runs right to left: plus first lands rightmost, minus last
-    // leftmost, so the unit reads minus, number, plus.
+    // leftmost, so the unit reads minus, number, plus. Tight spacing
+    // inside the unit, restored for whatever follows it on the bar.
+    let spacing = ui.spacing().item_spacing.x;
+    ui.spacing_mut().item_spacing.x = 2.0;
     let mut points = (settings.font_size.round() as i32).clamp(8, 32);
     if crate::ui::widgets::icon_button_sized(ui, p, "plus", aurora_i18n::tr!("script-status-larger-text"), points < 32, 20.0) {
         points = super::completion::zoomed(points as f32, 1) as i32;
@@ -866,7 +869,7 @@ fn zoom_unit(ui: &mut egui::Ui, p: &Palette, settings: &mut ScriptSettings, acti
     let response = ui
         .scope(|ui| {
             plain_face(ui, p);
-            ui.spacing_mut().button_padding.y = 2.0;
+            ui.spacing_mut().button_padding = egui::vec2(3.0, 2.0);
             ui.style_mut().drag_value_text_style = egui::TextStyle::Small;
             ui.add(
                 egui::DragValue::new(&mut points)
@@ -891,6 +894,7 @@ fn zoom_unit(ui: &mut egui::Ui, p: &Palette, settings: &mut ScriptSettings, acti
         settings.font_size = points as f32;
         actions.push(Action::SettingsChanged);
     }
+    ui.spacing_mut().item_spacing.x = spacing;
 }
 
 /// The strip pinned to the editor's bottom: the caret's place on the left,
@@ -967,6 +971,7 @@ fn status_bar(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, settings: &mut Scr
                             settings.word_wrap = !settings.word_wrap;
                             actions.push(Action::SettingsChanged);
                         }
+                        bar_separator(ui, p);
                         zoom_unit(ui, p, settings, actions);
                     });
                 },
