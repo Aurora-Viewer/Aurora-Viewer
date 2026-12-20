@@ -32,8 +32,16 @@ use std::time::{Duration, Instant};
 /// pose for as long as the avatar stays in the water.
 const LOADING_HOLD: Duration = Duration::from_secs(3);
 
+/// Longest the AO's walk goes on over a turn signal (`Runtime::hold_walk`).
+/// The avatar slides to its stop in a fraction of that; a moving floor, or a
+/// push, would hold the walk for good.
+const TURN_HOLD: Duration = Duration::from_secs(1);
+
 pub struct Frame<'a> {
     pub raw: &'a [PlayingAnimation],
+    /// Our avatar still moves over the ground, on the simulator or on this
+    /// screen (`World::own_motion_moving`).
+    pub moving: bool,
     /// Movement enhancer's bounded ground-contact grace; never changes raw signals.
     pub run_hold: Option<PlayingAnimation>,
     pub swim_hold: Option<(State, PlayingAnimation)>,
@@ -62,6 +70,17 @@ struct Cursor {
     cycle: Option<Cycle>,
 }
 
+/// The last walk, run or crouch-walk followed (`Runtime::hold_walk`).
+struct Gait {
+    state: State,
+    /// The signal its cycle started with, kept through the turns.
+    signal: PlayingAnimation,
+    /// When the signal the simulator lists now started.
+    listed: Instant,
+    /// Since when a turn waits under it.
+    turn: Option<Instant>,
+}
+
 pub struct Runtime {
     pub current: Option<State>,
     pub paused: bool,
@@ -85,6 +104,7 @@ pub struct Runtime {
     anchor_blend: super::anchor_blend::Blend,
     anchor_signal: Option<PlayingAnimation>,
     hold_since: Option<Instant>,
+    gait: Option<Gait>,
 }
 
 /// Whether a replaced stock signal is stopped on the simulator, decided for
@@ -122,6 +142,12 @@ pub(super) fn stop_region_signal(state: State, frame: &Frame<'_>) -> bool {
         || (frame.run_hold.is_some() && state == State::Falling)
 }
 
+/// Whether the set has animations for a state.
+fn replaces(set: Option<&Set>, state: State) -> bool {
+    set.and_then(|s| s.animation_config(state))
+        .is_some_and(|c| !c.steps.is_empty() || !c.tracks.is_empty())
+}
+
 impl Default for Runtime {
     fn default() -> Self {
         Self {
@@ -147,6 +173,7 @@ impl Default for Runtime {
             anchor_blend: Default::default(),
             anchor_signal: None,
             hold_since: None,
+            gait: None,
         }
     }
 }
@@ -389,6 +416,55 @@ impl Runtime {
         Some((c.index, changed))
     }
 
+    /// The state to play for the one the simulator lists. It lists a walk or
+    /// a turn, never both, and swaps them as the keys change. The avatar is
+    /// still moving then, so the AO's walk stays until it has stopped:
+    /// dropped at once, the avatar slid on in its turn. The same where
+    /// Aurora's movement lays the keys' walk over the list
+    /// (`Locomotion::overlay`) and the answer to an earlier turn arrives
+    /// after it. A walk that comes back goes on where it was, without another
+    /// step of its cycle.
+    ///
+    /// Aurora's own: Firestorm's `AOEngine::override` (aoengine.cpp) changes
+    /// its override with every signal. Any state but a turn still wins at once.
+    fn hold_walk(
+        &mut self,
+        set: Option<&Set>,
+        frame: &Frame<'_>,
+        primary: Option<(State, PlayingAnimation)>,
+        now: Instant,
+    ) -> Option<(State, PlayingAnimation)> {
+        let gait = self.gait.take();
+        let (state, signal) = primary?;
+        match state {
+            State::Walking | State::Running | State::CrouchWalk => {
+                let mut gait = gait
+                    .filter(|g| g.state == state && (g.turn.is_some() || g.listed == signal.continuous_start))
+                    .unwrap_or(Gait {
+                        state,
+                        signal,
+                        listed: signal.continuous_start,
+                        turn: None,
+                    });
+                gait.listed = signal.continuous_start;
+                gait.turn = None;
+                let signal = gait.signal;
+                self.gait = Some(gait);
+                Some((state, signal))
+            }
+            State::TurningLeft | State::TurningRight if frame.enabled && !self.paused && !frame.on_object => {
+                let held = gait.filter(|g| replaces(set, g.state)).and_then(|mut g| {
+                    let since = *g.turn.get_or_insert(now);
+                    let walking = frame.moving || frame.raw.iter().any(|a| a.id == g.signal.id);
+                    (walking && now.saturating_duration_since(since) < TURN_HOLD).then_some(g)
+                });
+                self.gait = held;
+                self.gait.as_ref().map(|g| (g.state, g.signal)).or(primary)
+            }
+            _ => primary,
+        }
+    }
+
     fn state_assets(
         &mut self,
         set: &Set,
@@ -459,6 +535,7 @@ impl Runtime {
         if reassert {
             self.anchor_blend = Default::default();
             self.anchor_signal = None;
+            self.gait = None;
             self.raw_hold = None;
             self.suppressed.clear();
             self.restoring = None;
@@ -501,6 +578,13 @@ impl Runtime {
                 });
         }
         self.raw_hold = primary;
+        let turn = primary;
+        primary = self.hold_walk(set, &frame, primary, now);
+        // the turn that waits under the walk, and the walk shown for it
+        let waiting = turn
+            .zip(primary)
+            .map(|((turn, _), (walk, _))| (turn, walk))
+            .filter(|(turn, walk)| turn != walk);
         if let Some(signal) = frame.run_hold {
             primary = Some((State::Running, signal));
         }
@@ -787,6 +871,7 @@ impl Runtime {
                 // starts an overridden motion locally, so a low priority AO
                 // jump is not masked by the stock one (#1284).
                 !state.is_some_and(|s| {
+                    let s = waiting.filter(|(turn, _)| *turn == s).map_or(s, |(_, walk)| walk);
                     !s.transient()
                         && ((holding && previous_state == Some(s))
                             || remap
@@ -825,6 +910,11 @@ impl Runtime {
             )
         };
         let overrides = |state| {
+            // a turn that waits counts as replaced already, where the AO has
+            // its own: the simulator hears the same of it as without the wait
+            let state = waiting
+                .filter(|(turn, _)| *turn == state && self.stands && replaces(set, *turn))
+                .map_or(state, |(_, walk)| walk);
             steady(state)
                 && (swimming_pose
                     || (held_pose
