@@ -246,6 +246,12 @@ impl std::fmt::Display for Unread {
     }
 }
 
+impl From<String> for Unread {
+    fn from(error: String) -> Self {
+        Self::Failed(error)
+    }
+}
+
 impl From<Unread> for String {
     fn from(error: Unread) -> Self {
         error.to_string()
@@ -584,10 +590,8 @@ impl Imports {
         let Some((first, error)) = failed.first() else {
             return;
         };
-        let message = error.to_string();
+        let (first, message) = (*first, error.to_string());
         log::warn!("import: nothing uploaded, {} rows cannot be read again: {message}", failed.len());
-        self.message_preview = Some((*first, message.clone()));
-        self.message = message;
         let failed: HashMap<Uuid, Unread> = failed.into_iter().collect();
         for entry in &mut self.entries {
             if !matches!(entry.status, Status::Preparing) {
@@ -596,9 +600,30 @@ impl Imports {
             if let Some(error @ Unread::Changed(_)) = failed.get(&entry.id) {
                 entry.unreadable(&error.to_string());
             }
-            entry.status = entry.unreadable.take().map_or(Status::Ready, Status::Error);
+        }
+        self.stop(Some(first), message);
+    }
+
+    /// Ends an upload that cannot read a file of the row `from`. The rows not
+    /// sent are as they were before Upload, but for those with a file to fix.
+    fn stop(&mut self, from: Option<Uuid>, message: String) {
+        self.message_preview = from.map(|id| (id, message.clone()));
+        self.message = message;
+        for entry in &mut self.entries {
+            if matches!(entry.status, Status::Preparing) {
+                entry.status = entry.unreadable.take().map_or(Status::Ready, Status::Error);
+            }
         }
         self.cancel_remaining();
+    }
+
+    /// Another program holds a file of the current step: no row is at fault,
+    /// and Upload takes the rest up again.
+    pub(super) fn held(&mut self, error: &Unread) {
+        let Some((_, step)) = self.current.take() else { return };
+        let message = error.to_string();
+        log::warn!("import: upload stopped at {}: {message}", step.name);
+        self.stop(step.entry, message);
     }
 
     /// The turn of a preview of `source`, or None while another one decodes a

@@ -696,7 +696,7 @@ pub(super) enum Worker {
     /// A row's new levels from Blender: the row, the object, the levels,
     /// their digest, and whether a person asked for them.
     LiveUpdated(Uuid, Uuid, Box<Entry>, u64, bool),
-    Encoded(Uuid, Result<Vec<u8>, String>),
+    Encoded(Uuid, Result<Vec<u8>, stored::Unread>),
     Preview(Uuid, u64, egui::ColorImage, Option<egui::ColorImage>),
     /// A preview model made, with its floor as the worker measured it
     /// (`ui::preview_column::lowest`).
@@ -850,6 +850,8 @@ pub struct Imports {
     /// Held by the preview that decodes a row's files again (`stored::Turn`).
     reading: Arc<()>,
     current: Option<(Uuid, Step)>,
+    /// The current step while a worker reads and encodes it: not sent yet.
+    encoding: Option<Uuid>,
     pending_confirmed: Option<automatic::Confirmed>,
     /// The toolbar's quick import under way (`quick`).
     pub quick: Option<quick::Quick>,
@@ -954,6 +956,7 @@ impl Default for Imports {
             check: Default::default(),
             reading: Default::default(),
             current: None,
+            encoding: None,
             pending_confirmed: None,
             quick: None,
             only: None,
@@ -1492,6 +1495,9 @@ impl Imports {
         self.folders.cancel();
         self.queue.clear();
         self.check = stored::Check::Done;
+        // not sent yet, so not paid for: its worker's answer finds no step
+        let encoding = self.encoding.take();
+        self.current.take_if(|(request, _)| Some(*request) == encoding);
         for entry in &mut self.entries {
             if matches!(entry.status, Status::Preparing) {
                 entry.status = entry.unreadable.take().map_or(Status::Cancelled, Status::Error);
@@ -1932,7 +1938,11 @@ impl Imports {
                     }
                 }
                 Worker::Encoded(request, result) if self.current.as_ref().is_some_and(|(id, _)| *id == request) => {
-                    commands.extend(self.encoded(result));
+                    self.encoding = None;
+                    match result {
+                        Err(error @ stored::Unread::Held(_)) => self.held(&error),
+                        result => commands.extend(self.encoded(result.map_err(String::from))),
+                    }
                 }
                 Worker::Preview(id, generation, pixels, alpha) => {
                     if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id && e.preview_generation == generation) {
@@ -2370,6 +2380,7 @@ impl Imports {
                 let _ = tx.send(Worker::Encoded(request, result));
                 wake.request_repaint();
             });
+            self.encoding = Some(request);
             self.current = Some((request, step));
         }
         commands

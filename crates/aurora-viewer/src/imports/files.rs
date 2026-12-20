@@ -849,13 +849,13 @@ fn mesh_dependencies(path: &Path, scene: &aurora_assets::import_mesh::Scene) -> 
     paths
 }
 
-pub(super) fn encode(source: &Source, options: import_texture::Options, sound_options: sound::Options) -> Result<Vec<u8>, String> {
+pub(super) fn encode(source: &Source, options: import_texture::Options, sound_options: sound::Options) -> Result<Vec<u8>, stored::Unread> {
     let texture =
         |pixels: &DecodedImage| import_texture::prepare(pixels, options).and_then(|image| import_texture::encode(&image, options));
     let result = match source {
         Source::Texture(pixels) => texture(pixels),
         Source::Stored(_, stored) => texture(&*stored.read()?),
-        Source::Sound(sound) => return sound_options.render(sound)?.encode().map_err(|error| error.to_string()),
+        Source::Sound(sound) => return Ok(sound_options.render(sound)?.encode().map_err(|error| error.to_string())?),
         Source::Animation { bytes, animation, bvh } => {
             if bvh.is_some() {
                 import_animation::encode(animation)
@@ -866,7 +866,7 @@ pub(super) fn encode(source: &Source, options: import_texture::Options, sound_op
         Source::Material { value, .. } => value.encode_asset(),
         Source::Mesh(_) => Err(AssetError::invalid("mesh upload requires a fee quote")),
     };
-    result.map_err(|e| e.to_string())
+    result.map_err(|e| e.to_string().into())
 }
 
 impl Imports {

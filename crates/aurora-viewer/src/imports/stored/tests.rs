@@ -73,7 +73,7 @@ fn stored(entry: &Entry) -> bool {
 }
 
 fn encoded(entry: &Entry) -> Result<Vec<u8>, String> {
-    files::encode(entry.source.as_ref().expect("source"), entry.options, Default::default())
+    files::encode(entry.source.as_ref().expect("source"), entry.options, Default::default()).map_err(String::from)
 }
 
 /// Every map of a row, as its preview and its upload read them.
@@ -936,6 +936,81 @@ fn a_held_file_fails_its_preview_and_no_row() {
     // free again, the row goes up as it is
     drop(held);
     assert!(first_upload(&mut imports, &jobs).is_some(), "{}", imports.message);
+}
+
+/// Held once the first upload is sent, past the look at every file.
+#[test]
+fn a_file_held_at_its_own_step_stops_the_upload_and_fails_no_row() {
+    let folder = Folder::new();
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let images = folder.images(3);
+    let materials = [folder.material("Rock", 10), folder.material("Wood", 60)].concat();
+    for (paths, held) in [(images, "2.png"), (materials, "Wood_Normal_DirectX.png")] {
+        let mut imports = Imports {
+            entries: load(paths, false, 1),
+            choice: Choice::Bulk,
+            ..Default::default()
+        };
+        let mut sent = first_upload(&mut imports, &jobs);
+        assert!(sent.is_some(), "{}", imports.message);
+        let Some(program) = Held::new(&folder.0.join(held)) else { return };
+        let world = upload_world(&mut imports);
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while imports.busy() {
+            assert!(std::time::Instant::now() < deadline, "the upload stops");
+            if let Some(aurora_net::NetCommand::UploadAsset { request, upload }) = sent.take() {
+                let item = aurora_net::inventory::InvItem {
+                    id: Uuid::new_v4(),
+                    asset_id: Uuid::new_v4(),
+                    ..Default::default()
+                };
+                let cost = upload.expected_cost;
+                imports.uploaded(request, Ok(Receipt { item, cost }));
+            }
+            sent = imports.poll(&egui::Context::default(), &jobs, &world, &Default::default()).pop();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        imports.poll(&egui::Context::default(), &jobs, &world, &Default::default());
+        assert_eq!(imports.message, aurora_i18n::tr!("import-file-held", file = held));
+        assert!(imports.spent > 0, "what went up before it is paid for");
+        assert_eq!(imports.entries.len(), 1, "the rows before it went up");
+        assert!(imports.entries.iter().all(|entry| matches!(entry.status, Status::Ready)));
+        assert!(imports.total(&PRICES).is_some_and(|total| total > 0), "nothing to fix");
+        // free again, Upload takes it as it is
+        drop(program);
+        assert!(first_upload(&mut imports, &jobs).is_some(), "{}", imports.message);
+    }
+}
+
+#[test]
+fn cancel_takes_back_a_step_that_is_not_sent_yet() {
+    let folder = Folder::new();
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let ctx = egui::Context::default();
+    for limit in [1, KEPT_BYTES] {
+        for cancelled in [true, false] {
+            let mut imports = Imports {
+                entries: load(folder.images(2), false, limit),
+                choice: Choice::Bulk,
+                ..Default::default()
+            };
+            let world = upload_world(&mut imports);
+            imports.start(&world, &Default::default(), &Default::default(), &PRICES);
+            settle(&mut imports, &jobs, |imports| imports.encoding.is_some());
+            let request = imports.encoding.expect("a step being encoded");
+            if cancelled {
+                imports.cancel_remaining();
+                assert!(!imports.busy());
+                assert!(imports.entries.iter().all(|entry| matches!(entry.status, Status::Cancelled)));
+            }
+            let _ = imports.tx.send(Worker::Encoded(request, Ok(vec![1])));
+            let sent = imports.poll(&ctx, &jobs, &world, &Default::default());
+            assert_eq!(sent.is_empty(), cancelled);
+            // once sent, its answer is waited for
+            imports.cancel_remaining();
+            assert_eq!(imports.busy(), !cancelled);
+        }
+    }
 }
 
 #[test]
