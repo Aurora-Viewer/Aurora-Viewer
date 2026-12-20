@@ -1246,10 +1246,14 @@ function Invoke-Update {
         $ref = $release.Tag
     }
     # (a download cut short, or half deleted, starts again, and a link to a
-    # copy of yours is not touched)
+    # copy of yours is not touched. Git would write and delete through a linked
+    # folder inside: that source starts again too. \\?\ as for -Clean.)
+    $scanDir = if ($srcDir.StartsWith('\\')) { $srcDir } else { "\\?\$srcDir" }
     $haveSources = -not (Get-Item -LiteralPath $srcDir -Force -ErrorAction SilentlyContinue).LinkType -and
         (Test-Path -LiteralPath (Join-Path $srcDir '.git')) -and
-        ("$(git -C $srcDir config --get remote.origin.url 2>$null)" -eq $repoUrl)
+        ("$(git -C $srcDir config --get remote.origin.url 2>$null)" -eq $repoUrl) -and
+        -not (Get-ChildItem -LiteralPath $scanDir -Recurse -Force -Attributes Directory+ReparsePoint -ErrorAction Stop |
+                Where-Object { $_.LinkType } | Select-Object -First 1)
     $subject = ''
     $date = ''
     if ($haveSources) {
