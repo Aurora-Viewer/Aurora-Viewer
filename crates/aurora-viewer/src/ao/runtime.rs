@@ -565,7 +565,13 @@ impl Runtime {
                         states.insert(state);
                         remap.push((base, desired[start..].to_vec()));
                         if base == State::Sitting {
-                            desired.push(SIT_GENERIC);
+                            // The base sit under the override (AOEngine::override,
+                            // aoengine.cpp) goes in first: the scene puts the
+                            // motion started last in front, and at equal
+                            // priority the front one wins its joints. Started
+                            // after the override, the base sit took the legs
+                            // of a set's sit (#5767).
+                            desired.insert(start, SIT_GENERIC);
                         }
                     }
                 }

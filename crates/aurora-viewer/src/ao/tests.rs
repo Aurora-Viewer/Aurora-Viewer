@@ -1707,7 +1707,8 @@ fn the_stock_sit_stays_to_the_simulator_and_its_stop_ends_the_ao_sit() {
         let mut f = frame(&raw);
         f.on_object = true;
         let (pose, cmd) = r.update(Some(&set), f, start, |_| true, |_| 0);
-        assert_eq!(cmd, vec![(sit_override, true), (SIT_GENERIC, true)], "the stock sit is not stopped");
+        // the base sit starts before the set's sit (#5767)
+        assert_eq!(cmd, vec![(SIT_GENERIC, true), (sit_override, true)], "the stock sit is not stopped");
         assert!(
             !pose.iter().any(|a| a.id == State::Sitting.motion()),
             "nor drawn under the AO's sit"
@@ -1886,4 +1887,26 @@ fn the_set_order_is_kept_and_new_sets_follow_by_name() {
     let more = [set(1, "Alpha"), set(3, "Gamma"), set(4, "Delta")];
     let names: Vec<_> = account.ordered(&more).iter().map(|s| s.name.clone()).collect();
     assert_eq!(names, ["Gamma", "Alpha", "Delta"]);
+}
+
+/// The base sit goes in before the set's sit, so that the scene, which puts
+/// the motion started last in front, never lets it take the legs of a sit of
+/// the same priority (#5767).
+#[test]
+fn the_base_sit_starts_before_the_sets_sit() {
+    let (_, set) = fixture();
+    let mut rt = Runtime::default();
+    let now = Instant::now();
+    let raw = [PlayingAnimation::from_signal(SIT_FEMALE, 1, now, None)];
+    let mut on_object = frame(&raw);
+    on_object.on_object = true;
+    let (pose, changes) = rt.update(Some(&set), on_object, now, |_| true, |_| 0);
+    assert_eq!(rt.current, Some(State::Sitting));
+    let sit = step(&set, State::Sitting, 0);
+    let order: Vec<_> = pose.iter().map(|a| a.id).collect();
+    let base = order.iter().position(|id| *id == SIT_GENERIC).expect("the base sit plays");
+    let own = order.iter().position(|id| *id == sit).expect("the set's sit plays");
+    assert!(base < own, "the base sit is started first: {order:?}");
+    let starts: Vec<_> = changes.iter().filter(|(_, start)| *start).map(|(id, _)| *id).collect();
+    assert!(starts.contains(&SIT_GENERIC) && starts.contains(&sit), "{starts:?}");
 }
