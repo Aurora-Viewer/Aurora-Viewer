@@ -6888,19 +6888,25 @@ both open states and the selection count. Capture at frame 620.
   floating above the cube, is its bind shape applied without a skeleton.
   The same mesh worn by our avatar hangs down its back. With a file name
   ending in `.mesh`, in a folder that exists, the chain's mesh asset is also
-  written there: a rigged mesh the viewer makes up, for `AURORA_DEMO_WEAR`.
+  written there in the background: a rigged mesh the viewer makes up, for
+  `AURORA_DEMO_WEAR`. A file already there is replaced once the new one is
+  complete, and stays if it cannot be written.
 - **`AURORA_DEMO_WEAR=<folder>`**: every rigged mesh asset (`.mesh`) of the
-  folder, 16 at most and in name order, worn by our avatar from frame 120
-  as a mesh body is: the system body's upper and lower parts and its long
-  skirt are hidden, its head stays (`demo_wear.rs`). `@RRGGBB` or
-  `@RRGGBBAA` at the end of a file's name is its colour
+  folder, 16 at most and in name order, worn by our avatar as a mesh body
+  is: the system body's upper and lower parts and its long skirt are
+  hidden, its head stays, also after the wearable editor was opened and
+  closed (`demo_wear.rs`). The files are read and decoded in the
+  background from frame 120, and all are worn at once when the last is
+  ready. `@RRGGBB` or `@RRGGBBAA` at the end of a file's name is its colour
   (`legs@20202890.mesh`, a sheer layer).
   The log says how many of the folder's meshes are worn.
   - The files are Second Life mesh assets with a skin section, as the grid
     stores an uploaded rigged mesh: not `.dae` or `.glb` models. A file
-    without a skin, or that is no mesh asset, is left out, and the log says
+    without a skin, with a level of detail that does not decode or without
+    triangles, or that is no mesh asset, is left out, and the log says
     so by its number in the folder, never by its name.
-    `AURORA_DEMO_RIGGED_PROP=<file>.mesh` writes one to try it with.
+    `AURORA_DEMO_RIGGED_PROP=<file>.mesh` writes one to try it with; with
+    both variables set, the folder is read once that file is written.
   - They are only read, through `demo::source` (`demo_source.rs`), as for
     `AURORA_DEMO_ARRIVAL`: plain asset files in every build; files of the
     cache's format in development builds only.
