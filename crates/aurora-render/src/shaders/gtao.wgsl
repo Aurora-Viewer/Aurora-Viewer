@@ -781,6 +781,18 @@ fn history_lack(count: f32, floor_w: f32, still_w: f32) -> f32 {
     return saturate(1.0 - still_w / max(1.0 / (count + 1.0), floor_w));
 }
 
+// The slope of the pixel's surface over a texel, from how far its four
+// neighbours lie from its depth (`steps`: left, right, up, down): on each
+// axis the smaller step, so that a depth edge beside the pixel does not
+// count, and none where both neighbours lie on one side of it. A strip one
+// texel wide has what lies behind it on both sides, the sky or a wall, and
+// its steps are to that.
+fn surface_slope(steps: vec4<f32>) -> f32 {
+    let far = abs(steps);
+    let across = select(min(far.xz, far.yw), vec2<f32>(0.0), steps.xz * steps.yw > vec2<f32>(0.0));
+    return 1.5 * (across.x + across.y);
+}
+
 // Texels between the pixel and those of its surface it is taken with
 // (`surface_occlusion`): the denoise passes after it fill the gaps.
 const SURFACE_STRIDE: i32 = 2;
@@ -852,7 +864,7 @@ fn temporal(@builtin(global_invocation_id) id: vec3<u32>) {
     var count = 0.0;
     var moved = 0.0;
     var own_w = 0.0;
-    var slope = 0.0;
+    var tilt = 0.0;
     var hist = cur;
     let isize = vec2<i32>(size);
     let uv = (vec2<f32>(px) + vec2<f32>(0.5)) / size;
@@ -892,14 +904,21 @@ fn temporal(@builtin(global_invocation_id) id: vec3<u32>) {
         // surface's own slope over that pixel (the smaller step on each
         // axis, so a depth edge beside the pixel does not count), and a
         // little more for the depths' precision
-        let gx = min(abs(depth0(px + vec2<i32>(-1, 0)) - zc), abs(depth0(px + vec2<i32>(1, 0)) - zc));
-        let gy = min(abs(depth0(px + vec2<i32>(0, -1)) - zc), abs(depth0(px + vec2<i32>(0, 1)) - zc));
+        let steps = vec4<f32>(
+            depth0(px + vec2<i32>(-1, 0)),
+            depth0(px + vec2<i32>(1, 0)),
+            depth0(px + vec2<i32>(0, -1)),
+            depth0(px + vec2<i32>(0, 1)),
+        ) - vec4<f32>(zc);
+        let gx = min(abs(steps.x), abs(steps.y));
+        let gy = min(abs(steps.z), abs(steps.w));
+        tilt = surface_slope(steps);
         // (the point's previous depth is the camera's estimate for what
         // stood still: only that depth matches, so a surface the camera
         // uncovers rejects its occluder's history. What moved on its own
         // was at its depth now if it moved with the camera, and in between
         // for most of the rest: either end and the span between match)
-        slope = 1.5 * (gx + gy);
+        let slope = 1.5 * (gx + gy);
         let z_lo = select(clip.w, min(clip.w, zc), own);
         let z_hi = select(clip.w, max(clip.w, zc), own);
         var weight = 0.0;
@@ -944,7 +963,7 @@ fn temporal(@builtin(global_invocation_id) id: vec3<u32>) {
     var fresh = cur;
     let lack = history_lack(count, floor_w, g.temporal.z) * g.own.z;
     if (lack > 0.0) {
-        fresh = surface_occlusion(px, cur, zc, slope, lack);
+        fresh = surface_occlusion(px, cur, zc, tilt, lack);
     }
     textureStore(hist_out, px, mix(hist, fresh, alpha));
     let frames = min(count + 1.0, 255.0);

@@ -1558,7 +1558,7 @@ mod tests {
         );
         // nothing read where the history lacks nothing: a still view costs
         // and looks as before
-        assert!(temporal.contains("if (lack > 0.0) {\n        fresh = surface_occlusion(px, cur, zc, slope, lack);"));
+        assert!(temporal.contains("if (lack > 0.0) {\n        fresh = surface_occlusion(px, cur, zc, tilt, lack);"));
         assert!(temporal.contains("let alpha = max(1.0 / (count + 1.0), floor_w);"));
         assert!(temporal.contains("mix(hist, fresh, alpha)") && !temporal.contains("mix(hist, cur, alpha)"));
         // the surface around: the pixel's depth, within its slope over the
@@ -1575,6 +1575,44 @@ mod tests {
         };
         for (got, want) in lack.iter().zip([0.0, 0.7, 0.85, 0.97, 0.7, 0.0]) {
             assert!((got - want).abs() < 1e-5, "{lack:?}");
+        }
+    }
+
+    // What a pixel takes of its surface around lies at its depth within the
+    // surface's slope, told by the smaller step to its two neighbours on
+    // each axis. A strip one texel wide has what lies behind it on both
+    // sides, the sky or a wall: that step is no slope, and with it the
+    // strip took the sky's occlusion, or the wall's, for as long as it
+    // moved. The history's own test keeps its slope as it was.
+    #[test]
+    fn a_strip_one_texel_wide_has_no_slope_across_it_gpu() {
+        let shader = include_str!("shaders/gtao.wgsl").replace("\r\n", "\n");
+        let function = |name| crate::blend_tests::shader_function(&shader, name, &[]);
+        let temporal = function("temporal");
+        assert_eq!(temporal.matches("tilt = surface_slope(steps);").count(), 1);
+        assert!(temporal.contains("let slope = 1.5 * (gx + gy);"));
+        let rule = format!(
+            "{}fn rule(v: vec4<f32>) -> f32 {{ return surface_slope(v); }}",
+            function("surface_slope"),
+        );
+        // how far the neighbours lie from the pixel's depth (left, right,
+        // up, down): a plane tilted across; tilted both ways; a depth edge
+        // on its left; a strip before the sky; before a wall 5 m behind; the
+        // bottom of a groove; and an edge beside a level surface
+        let cases = [
+            [-0.02, 0.02, 0.0, 0.0],
+            [-0.02, 0.021, 0.01, -0.011],
+            [5.0, -0.02, 0.0, 0.0],
+            [99_999.0, 99_999.0, -0.001, 0.001],
+            [5.0, 5.0, 0.0, 0.0],
+            [-0.3, -0.2, 0.01, -0.01],
+            [5.0, 0.0, 0.0, 0.0],
+        ];
+        let Some(slope) = crate::blend_tests::evaluate(&rule, &cases) else {
+            return;
+        };
+        for (got, want) in slope.iter().zip([0.03, 0.045, 0.03, 0.0015, 0.0, 0.015, 0.0]) {
+            assert!((got - want).abs() < 1e-6, "{slope:?}");
         }
     }
 
