@@ -465,19 +465,40 @@ pub(super) fn error_location(error: &str) -> Option<(usize, usize)> {
     Some((line.trim().parse().ok()?, column.trim().parse().ok()?))
 }
 
-/// The word around `at`; an SLua word keeps its library (`ll.Say`).
+/// The word around `at`; an SLua word keeps its library (`ll.Say`). A
+/// dot joins only between word characters, so a concatenation `..`
+/// bounds the word instead of joining it.
 pub(super) fn word(source: &str, at: usize, lua: bool) -> &str {
     let byte = source.byte_index_from_char_index(CharIndex(at)).0;
-    let is_word = |c: char| c == '_' || c.is_alphanumeric() || (lua && c == '.');
-    let start = source[..byte]
-        .char_indices()
-        .rev()
-        .find(|(_, c)| !is_word(*c))
-        .map_or(0, |(i, c)| i + c.len_utf8());
-    let end = source[byte..]
-        .char_indices()
-        .find(|(_, c)| !is_word(*c))
-        .map_or(source.len(), |(i, _)| byte + i);
+    let core = |c: char| c == '_' || c.is_alphanumeric();
+    let mut start = byte;
+    let mut joined = source[byte..].chars().next().is_some_and(core);
+    let mut backward = source[..byte].char_indices().rev().peekable();
+    while let Some((i, c)) = backward.next() {
+        if core(c) {
+            start = i;
+            joined = true;
+        } else if lua && c == '.' && joined && backward.peek().is_some_and(|(_, next)| core(*next)) {
+            start = i;
+            joined = false;
+        } else {
+            break;
+        }
+    }
+    let mut end = byte;
+    let mut joined = source[..byte].chars().last().is_some_and(core);
+    let mut forward = source[byte..].char_indices().peekable();
+    while let Some((i, c)) = forward.next() {
+        if core(c) {
+            end = byte + i + c.len_utf8();
+            joined = true;
+        } else if lua && c == '.' && joined && forward.peek().is_some_and(|(_, next)| core(*next)) {
+            end = byte + i + c.len_utf8();
+            joined = false;
+        } else {
+            break;
+        }
+    }
     &source[start..end]
 }
 

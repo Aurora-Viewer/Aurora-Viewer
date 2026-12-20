@@ -104,6 +104,51 @@ fn is_name_char(c: char, lua: bool) -> bool {
     c.is_alphanumeric() || c == '_' || (lua && c == '.')
 }
 
+fn is_name_core(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// The name ending at the end of `prefix`. A dot joins the name only
+/// between core characters (member access), so a concatenation `..`
+/// stops the scan instead of becoming part of the name.
+fn name_before(prefix: &str, lua: bool) -> String {
+    let mut picked: Vec<char> = Vec::new();
+    let mut chars = prefix.chars().rev().peekable();
+    let mut joined = false;
+    while let Some(c) = chars.next() {
+        if is_name_core(c) {
+            picked.push(c);
+            joined = true;
+        } else if lua && c == '.' && (joined || picked.is_empty()) && chars.peek().is_some_and(|next| is_name_core(*next)) {
+            picked.push(c);
+            joined = false;
+        } else {
+            break;
+        }
+    }
+    picked.into_iter().rev().collect()
+}
+
+/// The name starting at the start of `suffix`; `prev_core` says whether
+/// the character before it is a core name character.
+fn name_after(suffix: &str, lua: bool, prev_core: bool) -> String {
+    let mut picked = String::new();
+    let mut chars = suffix.chars().peekable();
+    let mut joined = prev_core;
+    while let Some(c) = chars.next() {
+        if is_name_core(c) {
+            picked.push(c);
+            joined = true;
+        } else if lua && c == '.' && joined && chars.peek().is_some_and(|next| is_name_core(*next)) {
+            picked.push(c);
+            joined = false;
+        } else {
+            break;
+        }
+    }
+    picked
+}
+
 /// The name being typed at `caret` (char index): its start, the letters
 /// before the caret, the whole word's range. Typing needs at least two
 /// letters before the caret; the manual request (Ctrl+Space) passes 0.
@@ -129,14 +174,7 @@ fn typed_word_token(
 ) -> Option<(usize, String, Range<usize>)> {
     use egui::TextBuffer as _;
     let byte = source.byte_index_from_char_index(egui::text::CharIndex(caret)).0;
-    let before: String = source[..byte]
-        .chars()
-        .rev()
-        .take_while(|c| is_name_char(*c, lua))
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect();
+    let before = name_before(&source[..byte], lua);
     if before.chars().count() < min_letters {
         return None;
     }
@@ -146,7 +184,8 @@ fn typed_word_token(
     if first.is_some_and(|c| c.is_ascii_digit()) {
         return None;
     }
-    let end = caret + source[byte..].chars().take_while(|c| is_name_char(*c, lua)).count();
+    let prev_core = source[..byte].chars().last().is_some_and(is_name_core);
+    let end = caret + name_after(&source[byte..], lua, prev_core).chars().count();
     if let Some(kind) = token_kind_at(tokens, caret)
         && matches!(kind, Lex::Comment | Lex::Directive | Lex::Atom)
     {
@@ -269,17 +308,7 @@ impl Document {
             // depth of the declaration's block below the caret's block;
             // at the same depth the latest preceding declaration wins, so
             // a same-block shadowing local takes over at its declaration
-            let mut depth = usize::MAX;
-            let mut block = Some(here);
-            let mut steps = 0;
-            while let Some(id) = block {
-                if id == decl.block {
-                    depth = steps;
-                    break;
-                }
-                block = self.blocks.get(id).and_then(|b| b.parent);
-                steps += 1;
-            }
+            let depth = decl_depth(&self.blocks, decl.block, here);
             if best.is_none_or(|(bp, ba, _)| depth < bp || (depth == bp && decl.at > ba)) {
                 best = Some((depth, decl.at, decl));
             }
@@ -337,6 +366,22 @@ impl Decl {
         }
         false
     }
+}
+
+/// Steps from `here` up to `decl_block` (0 when it is `here` itself,
+/// `usize::MAX` when it is not an ancestor): how deep a declaration
+/// sits below the caret, shared by lookup and candidate choice.
+fn decl_depth(blocks: &[Block], decl_block: usize, here: usize) -> usize {
+    let mut block = Some(here);
+    let mut steps = 0;
+    while let Some(id) = block {
+        if id == decl_block {
+            return steps;
+        }
+        block = blocks.get(id).and_then(|b| b.parent);
+        steps += 1;
+    }
+    usize::MAX
 }
 
 /// The innermost block whose char span holds `caret`.
@@ -671,6 +716,9 @@ fn scan_slua(source: &str, code: &[Tok]) -> (Vec<Block>, Vec<Decl>) {
         block: Option<usize>,
         saw_do: bool,
         saw_else: bool,
+        /// Token index just past a repeat block's `until` condition:
+        /// body locals stay in scope through that condition.
+        close_at: Option<usize>,
     }
     let enclosing = |stack: &[Open]| stack.iter().rev().find_map(|o| o.block).unwrap_or(0);
     let mut blocks: Vec<Block> = vec![Block {
@@ -695,6 +743,13 @@ fn scan_slua(source: &str, code: &[Tok]) -> (Vec<Block>, Vec<Decl>) {
     };
     let mut i = 0;
     while i < code.len() {
+        while let Some(pos) = stack.iter().position(|o| o.close_at == Some(i)) {
+            let opened = stack[pos].block;
+            stack.remove(pos);
+            if let Some(id) = opened {
+                blocks[id].close = i - 1;
+            }
+        }
         let tok = &code[i];
         if tok.kind != Lex::Word {
             i += 1;
@@ -772,6 +827,7 @@ fn scan_slua(source: &str, code: &[Tok]) -> (Vec<Block>, Vec<Decl>) {
                     block: Some(id),
                     saw_do: false,
                     saw_else: false,
+                    close_at: None,
                 });
                 i = j + 1;
                 continue;
@@ -791,6 +847,7 @@ fn scan_slua(source: &str, code: &[Tok]) -> (Vec<Block>, Vec<Decl>) {
                         block: Some(id),
                         saw_do: false,
                         saw_else: false,
+                        close_at: None,
                     });
                 } else {
                     // an if-expression: no scope, and no `end` of its own
@@ -799,6 +856,7 @@ fn scan_slua(source: &str, code: &[Tok]) -> (Vec<Block>, Vec<Decl>) {
                         block: None,
                         saw_do: false,
                         saw_else: false,
+                        close_at: None,
                     });
                 }
             }
@@ -840,6 +898,7 @@ fn scan_slua(source: &str, code: &[Tok]) -> (Vec<Block>, Vec<Decl>) {
                     block: Some(id),
                     saw_do: false,
                     saw_else: false,
+                    close_at: None,
                 });
             }
             "do" => {
@@ -853,6 +912,7 @@ fn scan_slua(source: &str, code: &[Tok]) -> (Vec<Block>, Vec<Decl>) {
                         block: Some(id),
                         saw_do: false,
                         saw_else: false,
+                        close_at: None,
                     });
                 }
             }
@@ -863,6 +923,7 @@ fn scan_slua(source: &str, code: &[Tok]) -> (Vec<Block>, Vec<Decl>) {
                     block: Some(id),
                     saw_do: false,
                     saw_else: false,
+                    close_at: None,
                 });
             }
             "else" | "elseif" => {
@@ -900,11 +961,18 @@ fn scan_slua(source: &str, code: &[Tok]) -> (Vec<Block>, Vec<Decl>) {
             }
             "until" => {
                 if let Some(pos) = stack.iter().rposition(|o| o.kind == Span::Repeat) {
-                    let opened = stack[pos].block;
-                    stack.truncate(pos);
-                    if let Some(id) = opened {
-                        blocks[id].close = i;
+                    // Body locals hold through the condition: the block
+                    // closes at the condition's last token on this line
+                    // (or `;`), not at `until` itself.
+                    let mut close = i;
+                    while let Some(next) = code.get(close + 1) {
+                        let gap = &source[code[close].bytes.end..next.bytes.start];
+                        if gap.contains('\n') || next.text(source) == ";" {
+                            break;
+                        }
+                        close += 1;
                     }
+                    stack[pos].close_at = Some(close + 1);
                 }
             }
             "local"
@@ -984,17 +1052,35 @@ impl Document {
             ..source.char_indices().nth(whole.end).map_or(source.len(), |(b, _)| b)];
 
         let mut out: Vec<Candidate> = Vec::new();
+        // One declaration per name before display order applies: the
+        // innermost visible one (latest preceding at the same depth),
+        // the same choice `declaration_at` makes, so a shadowing local
+        // is not hidden behind the function it shadows.
+        let mut visible: Vec<&Decl> = Vec::new();
         for decl in decls {
-            if decl.holds(caret, here, blocks) && prefix_ci(&decl.name, &before) {
-                out.push(Candidate {
-                    name: decl.name.clone(),
-                    kind: decl.kind,
-                    signature: decl.detail.clone(),
-                    help: String::new(),
-                    declared: true,
-                    is_function: decl.is_function,
-                });
+            if !decl.holds(caret, here, blocks) || !prefix_ci(&decl.name, &before) {
+                continue;
             }
+            let depth = decl_depth(blocks, decl.block, here);
+            match visible.iter_mut().find(|slot| slot.name == decl.name) {
+                Some(slot) => {
+                    let slot_depth = decl_depth(blocks, slot.block, here);
+                    if depth < slot_depth || (depth == slot_depth && decl.at > slot.at) {
+                        *slot = decl;
+                    }
+                }
+                None => visible.push(decl),
+            }
+        }
+        for decl in visible {
+            out.push(Candidate {
+                name: decl.name.clone(),
+                kind: decl.kind,
+                signature: decl.detail.clone(),
+                help: String::new(),
+                declared: true,
+                is_function: decl.is_function,
+            });
         }
         for entry in entries {
             if prefix_ci(&entry.name, &before) {
@@ -1073,8 +1159,9 @@ pub(super) struct Declaration {
 fn word_at_tokens(source: &str, tokens: &[(Range<usize>, Lex, Range<usize>)], caret: usize, lua: bool) -> Option<(Range<usize>, String)> {
     use egui::TextBuffer as _;
     let byte = source.byte_index_from_char_index(egui::text::CharIndex(caret)).0;
-    let before = source[..byte].chars().rev().take_while(|c| is_name_char(*c, lua)).count();
-    let after = source[byte..].chars().take_while(|c| is_name_char(*c, lua)).count();
+    let before = name_before(&source[..byte], lua).chars().count();
+    let prev_core = source[..byte].chars().last().is_some_and(is_name_core);
+    let after = name_after(&source[byte..], lua, prev_core).chars().count();
     if before + after == 0 {
         return None;
     }
@@ -1165,7 +1252,7 @@ fn snippet_template(name: &str, lua: bool) -> Option<&'static str> {
     // ⟨n⟩ and ⟨n:default⟩ mark the numbered placeholders
     Some(match (name, lua) {
         ("if", false) => "if (⟨1:condition⟩)\n{\n⟨2⟩\n}",
-        ("for", false) => "for (integer ⟨1:i⟩ = 0; i < ⟨2:count⟩; ++i)\n{\n⟨3⟩\n}",
+        ("for", false) => "for (integer i = 0; i < ⟨1:count⟩; ++i)\n{\n⟨2⟩\n}",
         ("while", false) => "while (⟨1:condition⟩)\n{\n⟨2⟩\n}",
         ("do", false) => "do\n{\n⟨1⟩\n} while (⟨2:condition⟩);",
         ("state", false) => "state ⟨1:name⟩\n{\n⟨2⟩\n}",
@@ -1283,7 +1370,7 @@ impl SnippetSession {
         let delta = added as isize - (edit.end - edit.start) as isize;
         let shift = |pos: usize, is_end: bool| -> usize {
             if is_end {
-                if pos < edit.start || (pos == edit.start && edit.start < edit.end) {
+                if pos <= edit.start {
                     pos
                 } else if pos >= edit.end {
                     pos.saturating_add_signed(delta)
@@ -1604,6 +1691,40 @@ local function f(c)\n    local chosen = if c then good_value else other_value\n 
         assert!(inside.iter().any(|c| c.name == "tick"), "repeat local inside");
         let after = candidates(source, spots[1], true, &catalogue());
         assert!(!after.iter().any(|c| c.name == "tick"), "repeat local ends at until");
+        let in_condition = source.find("until tick").unwrap() + "until tick".len();
+        let found = candidates(source, in_condition, true, &catalogue());
+        assert!(found.iter().any(|c| c.name == "tick"), "repeat local holds in the until condition");
+        assert!(
+            declaration_at(source, in_condition - 1, true, &catalogue()).is_some(),
+            "and resolves there"
+        );
+    }
+
+    #[test]
+    fn candidates_offer_the_shadowing_local_not_the_shadowed_function() {
+        let source = "string greet(string who) { return who; }\ndefault { state_entry() { integer greet = 3; gre } }";
+        let found = candidates(source, source.find("gre }").unwrap() + 3, false, &catalogue());
+        let greet = found.iter().find(|c| c.name == "greet").expect("greet offered");
+        assert_eq!(greet.kind, Kind::Variable, "the visible local wins");
+        assert_eq!(greet.signature, "integer greet");
+        assert!(!greet.is_function);
+    }
+
+    #[test]
+    fn concatenation_does_not_join_a_name() {
+        let source = "local greet = 1\nlocal message = \"x\"..greet\n";
+        let at = source.find("..greet").unwrap() + "..greet".len();
+        let found = candidates(source, at, true, &catalogue());
+        assert!(found.iter().any(|c| c.name == "greet"), "greet after .. still completes");
+        let decl = declaration_at(source, at - 1, true, &catalogue()).expect("greet resolves");
+        assert_eq!(decl.range.start, source.find("greet =").unwrap());
+        let joined = "local t = {}\nlocal v = t.greet\n";
+        let at = joined.find("t.greet").unwrap() + "t.greet".len();
+        assert_eq!(
+            typed_word_min(joined, at, true, 0).map(|t| t.1),
+            Some("t.greet".into()),
+            "member access still joins"
+        );
     }
 
     #[test]
@@ -1644,6 +1765,15 @@ local function f(c)\n    local chosen = if c then good_value else other_value\n 
         let before = session.current();
         session.adjust(0..0, 5);
         assert_eq!(session.current(), before.start + 5..before.end + 5);
+        // a pure insertion inside a placeholder stretches it by the
+        // inserted length only; at its very end it leaves it unchanged
+        let (mut inserted, _) = SnippetSession::begin(&text, 0);
+        let count = inserted.stops[inserted.order[0]].clone();
+        inserted.adjust(count.start + 2..count.start + 2, 4);
+        assert_eq!(inserted.stops[inserted.order[0]], count.start..count.end + 4);
+        let (mut at_end, _) = SnippetSession::begin(&text, 0);
+        at_end.adjust(count.end..count.end, 4);
+        assert_eq!(at_end.stops[at_end.order[0]], count, "an end at the insertion point stays put");
         // Shift+Tab clamps at the first placeholder
         session.prev();
         session.prev();

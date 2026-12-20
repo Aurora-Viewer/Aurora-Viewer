@@ -821,6 +821,8 @@ fn take_key(ctx: &egui::Context, modifiers: egui::Modifiers, key: egui::Key) -> 
             };
             let mut event_modifiers = *event_modifiers;
             event_modifiers.command = false;
+            let mut modifiers = modifiers;
+            modifiers.command = false;
             if *pressed_key == key && event_modifiers == modifiers {
                 taken = true;
                 false
@@ -1164,9 +1166,13 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                                 let source = e.source.clone();
                                                 if e.tools.document(&source, lua).typed_word_min(&source, caret, lua, 0).is_some() {
                                                     super::focus::claim_completion(&ctx, id);
+                                                } else {
+                                                    super::focus::release_completion(&ctx, id);
                                                 }
                                             }
-                                            if take_key(&ctx, egui::Modifiers::CTRL, egui::Key::Space) {
+                                            if take_key(&ctx, egui::Modifiers::CTRL, egui::Key::Space)
+                                                || take_key(&ctx, egui::Modifiers::COMMAND, egui::Key::Space)
+                                            {
                                                 // Ctrl+Space: the manual request, even with no
                                                 // letters typed yet; it also reopens a word
                                                 // Escape dismissed.
@@ -1402,25 +1408,37 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                         if editable && !ui.is_sizing_pass() {
                                             let caret_now = output.cursor_range.map(|range| range.primary.index.0);
                                             if settings.completion_popup {
-                                                if source_changed
-                                                    && !began
-                                                    && let Some(session) = &mut e.tools.snippet
-                                                {
-                                                    let prev_len = e.tools.prev_source.chars().count();
-                                                    let new_len = e.source.chars().count();
-                                                    if let Some(caret) = caret_now {
-                                                        let delta = new_len as isize - prev_len as isize;
-                                                        let edit = if !e.tools.prev_selection.is_empty() {
-                                                            e.tools.prev_selection.clone()
-                                                        } else if delta > 0 {
-                                                            caret.saturating_sub(delta as usize)..caret
-                                                        } else if delta < 0 {
-                                                            caret..caret + delta.unsigned_abs()
-                                                        } else {
-                                                            caret.saturating_sub(1)..caret
-                                                        };
-                                                        let added = (edit.end as isize - edit.start as isize + delta).max(0) as usize;
-                                                        session.adjust(edit, added);
+                                                if source_changed && !began {
+                                                    // Undo/redo can remove the expansion
+                                                    // itself: the fill is over, not adjusted.
+                                                    let undone = frame_events.iter().any(|event| {
+                                                        matches!(event, egui::Event::Key { key: egui::Key::Z | egui::Key::Y, pressed: true, modifiers, .. } if modifiers.ctrl || modifiers.command)
+                                                    });
+                                                    if undone {
+                                                        e.tools.snippet = None;
+                                                    } else if let Some(session) = &mut e.tools.snippet {
+                                                        let prev_len = e.tools.prev_source.chars().count();
+                                                        let new_len = e.source.chars().count();
+                                                        if let Some(caret) = caret_now {
+                                                            let delta = new_len as isize - prev_len as isize;
+                                                            let (edit, added) = if !e.tools.prev_selection.is_empty() {
+                                                                let edit = e.tools.prev_selection.clone();
+                                                                let added = (edit.end as isize - edit.start as isize + delta).max(0) as usize;
+                                                                (edit, added)
+                                                            } else if delta > 0 {
+                                                                // a pure insertion at the caret:
+                                                                // an empty edit there, `delta` added
+                                                                let at = caret.saturating_sub(delta as usize);
+                                                                (at..at, delta as usize)
+                                                            } else if delta < 0 {
+                                                                (caret..caret + delta.unsigned_abs(), 0)
+                                                            } else {
+                                                                let edit = caret.saturating_sub(1)..caret;
+                                                                let added = (edit.end as isize - edit.start as isize).max(0) as usize;
+                                                                (edit, added)
+                                                            };
+                                                            session.adjust(edit, added);
+                                                        }
                                                     }
                                                 }
                                                         if source_changed && !began {
@@ -1789,12 +1807,12 @@ fn accept_candidate(ctx: &egui::Context, e: &mut Editor, id: Id, lua: bool, cand
     }
     let next = e.source.chars().nth(whole.end);
     let inserted = super::completion::accepted_text(candidate, next);
-    if let Some(session) = &mut e.tools.snippet {
-        session.adjust(whole.clone(), inserted.chars().count());
-    }
     if !editing::replace(ctx, id, &mut e.source, whole.clone(), &inserted) {
         e.tools.popup = None;
         return false;
+    }
+    if let Some(session) = &mut e.tools.snippet {
+        session.adjust(whole.clone(), inserted.chars().count());
     }
     e.tools.popup = None;
     e.tools.popup_dismissed = Some((whole.start, candidate.name.clone()));
@@ -1988,10 +2006,20 @@ fn split_tab_stops(job: &mut egui::text::LayoutJob, source: &str, tab: usize) {
     cuts.sort_unstable();
     cuts.dedup();
     let mut sections = Vec::new();
+    let mut cut_at = 0usize;
     for section in job.sections.drain(..) {
         let start = section.byte_range.start.0;
         let end = section.byte_range.end.0;
-        let mut points: Vec<usize> = cuts.iter().copied().filter(|c| *c > start && *c < end).collect();
+        // sections and cuts are both in byte order: one pass over the cuts
+        while cut_at < cuts.len() && cuts[cut_at] <= start {
+            cut_at += 1;
+        }
+        let mut points: Vec<usize> = Vec::new();
+        let mut scan = cut_at;
+        while scan < cuts.len() && cuts[scan] < end {
+            points.push(cuts[scan]);
+            scan += 1;
+        }
         points.push(end);
         let mut at = start;
         for point in points {
@@ -3714,9 +3742,9 @@ mod tests {
         frame(e, vec![key(egui::Key::Enter)], 0.2);
         assert!(e.source.contains("for (integer i = 0; i < count; ++i)"), "{}", e.source);
         assert!(e.tools.snippet.is_some(), "the fill is active");
-        assert_eq!(selected_text(e), "i", "the first placeholder is selected");
+        assert_eq!(selected_text(e), "count", "the count placeholder is selected first");
         frame(e, vec![key(egui::Key::Tab)], 0.3);
-        assert_eq!(selected_text(e), "count", "Tab walks to the next placeholder");
+        assert_eq!(selected_text(e), "", "Tab walks to the body placeholder");
         frame(
             e,
             vec![egui::Event::Key {
@@ -3728,7 +3756,7 @@ mod tests {
             }],
             0.4,
         );
-        assert_eq!(selected_text(e), "i", "Shift+Tab walks back");
+        assert_eq!(selected_text(e), "count", "Shift+Tab walks back");
         frame(e, vec![key(egui::Key::Escape)], 0.5);
         assert!(
             e.tools.snippet.is_none(),
@@ -3738,6 +3766,67 @@ mod tests {
             ctx.memory(|m| m.has_focus(id))
         );
         assert!(e.source.contains("for (integer i = 0; i < count; ++i)"), "the text stays");
+    }
+
+    #[test]
+    fn undoing_a_snippet_expansion_ends_the_fill() {
+        use aurora_net::scripts::ScriptTarget;
+        use uuid::Uuid;
+
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let target = ScriptTarget {
+            object: Uuid::nil(),
+            item: Uuid::from_u128(26),
+        };
+        let _icons = crate::ui::icons::Icons::load(&ctx, None);
+        let mut editors = super::super::Editors::default();
+        let request = editors.open(target, "Script".into(), true, true, 0).expect("load");
+        editors.loaded(request, target, Ok("default\n{\n    state_entry()\n    {\n        f".into()));
+        let e = &mut editors.documents[0];
+        e.tools.focus_start = false;
+        let mut settings = ScriptSettings::default();
+        let mut prefs = Panels::default();
+        let id = Id::unique("snippet_undo_test");
+        let end = e.source.chars().count();
+        editing::select(&ctx, id, end..end, true);
+        let mut frame = |e: &mut Editor, events: Vec<egui::Event>, time: f64| {
+            let mut actions = Vec::new();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(900.0, 600.0))),
+                    events,
+                    time: Some(time),
+                    focused: true,
+                    ..Default::default()
+                },
+                |ui| body(ui, &p, e, id, &mut settings, &mut prefs, &mut actions),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        frame(e, vec![], 0.0);
+        frame(e, vec![egui::Event::Text("o".into())], 0.1);
+        frame(e, vec![key(egui::Key::Enter)], 0.2);
+        assert!(e.tools.snippet.is_some(), "the fill is active");
+        let undo = egui::Event::Key {
+            key: egui::Key::Z,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        frame(e, vec![undo.clone()], 0.3);
+        frame(e, vec![undo], 0.35);
+        assert!(
+            e.tools.snippet.is_none(),
+            "undoing the expansion ends the fill: snippet={} source={:?}",
+            e.tools.snippet.is_some(),
+            e.source
+        );
+        assert!(!e.source.contains("for (integer"), "the expansion is gone: {}", e.source);
     }
 
     #[test]
@@ -3803,6 +3892,16 @@ mod tests {
         assert!(e.tools.popup.is_none(), "Escape dismisses it");
         frame(e, vec![ctrl_space()], 0.4);
         assert!(e.tools.popup.is_some(), "Ctrl+Space reopens the same word");
+        frame(e, vec![key(egui::Key::Escape)], 0.5);
+        let command_space = egui::Event::Key {
+            key: egui::Key::Space,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        frame(e, vec![command_space], 0.6);
+        assert!(e.tools.popup.is_some(), "Command+Space opens it too (macOS)");
     }
 
     #[test]
@@ -4608,12 +4707,19 @@ mod tests {
         frame(e, vec![egui::Event::Text("o".into())], 0.1);
         frame(e, vec![key(egui::Key::Enter)], 0.2);
         assert!(e.tools.snippet.is_some(), "the fill is active");
-        frame(e, vec![ctrl_space], 0.3);
+        // Tab to the empty body placeholder, where Ctrl+Space has
+        // candidates to offer (at `count` there are none)
+        frame(e, vec![key(egui::Key::Tab)], 0.3);
+        frame(e, vec![ctrl_space], 0.4);
         assert!(e.tools.popup.is_some(), "the list opens over the fill");
-        frame(e, vec![shift_tab], 0.4);
+        let before_shift_tab = e.source.clone();
+        frame(e, vec![shift_tab], 0.5);
         assert!(e.tools.snippet.is_some(), "Shift+Tab stays with the snippet");
-        assert!(e.tools.popup.is_some(), "Shift+Tab is not the list's plain Tab");
-        frame(e, vec![key(egui::Key::Escape)], 0.5);
+        assert_eq!(
+            e.source, before_shift_tab,
+            "Shift+Tab is not the list's plain Tab (nothing accepted)"
+        );
+        frame(e, vec![key(egui::Key::Escape)], 0.6);
         assert!(e.tools.popup.is_none(), "one Escape closes the list");
         assert!(e.tools.snippet.is_none(), "and the fill with it");
     }

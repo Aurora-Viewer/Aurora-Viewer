@@ -84,6 +84,15 @@ pub(super) fn claim_completion(ctx: &egui::Context, owner: Id) {
     });
 }
 
+/// Drop a source's claim at once (the caret left a completable word), so
+/// the chord is the viewer's again this frame, not after the tolerance.
+pub(super) fn release_completion(ctx: &egui::Context, owner: Id) {
+    ctx.data_mut(|d| {
+        let state = d.get_temp_mut_or_default::<State>(state_id());
+        state.completion.retain(|(id, _)| *id != owner);
+    });
+}
+
 /// Whether the field with the keyboard focus is a source that claimed
 /// Ctrl+Space for completion: a search field or a source that cannot
 /// complete leaves the viewer's chord (the texture library) its own.

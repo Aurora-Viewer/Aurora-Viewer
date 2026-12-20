@@ -605,7 +605,7 @@ pub(super) fn overview_lines(source: &str, lua: bool, tab: usize) -> Vec<(Option
                 None
             } else {
                 let left = columns(&trimmed[..trimmed.len() - content.len()]);
-                Some((left, left + columns(content)))
+                Some((left, columns(trimmed)))
             };
             start += line.len() + 1;
             (bar, role)
@@ -789,6 +789,11 @@ mod tests {
         assert_eq!(overview_lines("a\tb", false, 8)[0].0, Some((0, 9)));
         assert_eq!(overview_lines("a\tb", false, 2)[0].0, Some((0, 3)));
         assert_eq!(overview_lines(" \tc", false, 4)[0].0, Some((4, 5)));
+        assert_eq!(
+            overview_lines(" a\tb", false, 4)[0].0,
+            Some((1, 5)),
+            "the right end expands tabs from the line start"
+        );
     }
 
     #[test]
