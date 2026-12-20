@@ -677,14 +677,14 @@ impl App {
             // A walk that sits on the ground on arrival, started like
             // the context menu's Sit here.
             let yaw = self.world.agent.yaw;
-            let target = self.world.agent.position + Vec3::new(yaw.cos(), yaw.sin(), 0.0) * 8.0;
+            let target = self.world.agent.position + Vec3::new(yaw.cos(), yaw.sin(), 0.0) * 14.0;
             self.sit_at(target);
         }
-        if frame == 800 && mode == "escape-sit" {
+        if frame == 720 && mode == "escape-sit" {
             // Camming round: the camera leaves the avatar.
             self.camera.orbit_yaw = 1.2;
         }
-        if frame == 900 && mode == "escape-sit" {
+        if frame == 740 && mode == "escape-sit" {
             // Escape recentres and cancels the arrival walk (its sit
             // callback suppressed), pressed through `on_input` as a
             // real key press is, as in the `escape` scenario above.

@@ -1391,8 +1391,9 @@ when unfocused") is ignored during a screenshot.
   avatar and the follow stays active (the milestone logs still show
   `following=true` at 2000); Escape again at 2650, with the camera on the
   avatar, cancels the follow (`following=false` at 2701). `escape-sit`
-  starts a ground-sit walk at 700, cams round at 800 and presses Escape at
-  900: the walk is cancelled with its sit suppressed (`active=false` at
+  starts a ground-sit walk at 700, cams round at 720 and presses Escape at
+  740 (the 14 m walk is still running at any frame rate): the walk is
+  cancelled with its sit suppressed (`active=false` at
   901), unlike the pure-travel `escape` above.
   `flight` follows the wolf through takeoff at 900, landing at 1500, a
   second takeoff at 2100 and landing at 2700. Capture at 1400, 2000, 2600
