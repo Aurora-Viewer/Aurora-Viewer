@@ -316,12 +316,19 @@ impl History {
                     command = Some(Confirmation::Clear);
                 }
             });
-            ui.add_enabled_ui(!busy && self.can_restore(e), |ui| {
-                let size = ui.spacing().interact_size;
-                if widgets::primary_button_sized(ui, p, tr!("script-history-use"), size).clicked() {
-                    command = Some(Confirmation::Restore);
-                }
-            });
+            if widgets::action_button_if(
+                ui,
+                p,
+                "",
+                tr!("script-history-use"),
+                widgets::ActionKind::Primary,
+                Vec2::new(0.0, 24.0),
+                !busy && self.can_restore(e),
+            )
+            .clicked()
+            {
+                command = Some(Confirmation::Restore);
+            }
         });
         let Some(list) = self.list.as_ref() else { return command };
         if list.revisions.is_empty() {
