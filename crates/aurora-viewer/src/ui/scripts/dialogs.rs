@@ -387,7 +387,7 @@ impl Search {
     }
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum PrefsPage {
     #[default]
     Look,
@@ -425,6 +425,10 @@ impl PrefsPage {
             Self::External => "script_prefs_external",
         }
     }
+
+    fn index(self) -> usize {
+        Self::ALL.iter().position(|page| *page == self).unwrap_or(0)
+    }
 }
 
 #[derive(Default)]
@@ -460,20 +464,22 @@ impl Preferences {
         .show(ctx, p, &mut open, |ui| {
             // the flat tab strip of the Preferences window (`options::page_area`)
             let labels: Vec<(&str, bool)> = PrefsPage::ALL.iter().map(|page| (page.title(), true)).collect();
-            let mut selected = self.page as usize;
+            let mut selected = self.page.index();
             if wrapping_tabs(ui, p, &mut selected, &labels) {
                 self.page = PrefsPage::ALL[selected];
             }
             ui.add_space(8.0);
             let scroll_id = self.page.scroll_id();
-            crate::ui::scroll_area::ScrollArea::vertical()
-                .id_salt(scroll_id)
-                .show(ui, |ui| match self.page {
+            crate::ui::scroll_area::ScrollArea::vertical().id_salt(scroll_id).show(ui, |ui| {
+                // each page gets its own widget IDs, so a switch's animation or
+                // focus on one page cannot leak into another page's same switch
+                ui.push_id(scroll_id, |ui| match self.page {
                     PrefsPage::Look => self.look_page(ui, p, settings),
                     PrefsPage::Editing => self.editing_page(ui, p, settings),
                     PrefsPage::Preprocessing => self.preprocessing_page(ui, p, settings),
                     PrefsPage::External => self.external_page(ui, p, settings),
                 });
+            });
         });
         self.open = open;
         *settings != before
@@ -909,5 +915,94 @@ mod tests {
         assert_eq!(source, "Été été ÉTÉ");
         editing::undo(&ctx, id, &mut source, true);
         assert_eq!(source, "あ あ あ");
+    }
+
+    #[test]
+    fn preferences_tabs_expose_their_labels_and_selection_to_accesskit() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let mut prefs = Preferences {
+            open: true,
+            ..Default::default()
+        };
+        let mut settings = ScriptSettings::default();
+        let before = settings.clone();
+        let tabs = |output: &egui::FullOutput| {
+            let mut tabs: Vec<_> = output
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .map(|update| {
+                    update
+                        .nodes
+                        .iter()
+                        .filter(|(_, n)| n.role() == egui::accesskit::Role::Tab)
+                        .map(|(_, n)| {
+                            let center = n
+                                .bounds()
+                                .map(|b| egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32));
+                            (
+                                n.label().unwrap_or_default().to_owned(),
+                                n.toggled() == Some(egui::accesskit::Toggled::True),
+                                center,
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            // the tree's node order is not the layout order: read the tabs
+            // top to bottom, left to right, as they are drawn
+            tabs.sort_by(|a, b| {
+                let (ay, ax) = a.2.map_or((f32::MAX, f32::MAX), |c| (c.y, c.x));
+                let (by, bx) = b.2.map_or((f32::MAX, f32::MAX), |c| (c.y, c.x));
+                ay.total_cmp(&by).then(ax.total_cmp(&bx))
+            });
+            tabs
+        };
+        let mut frame = |events: Vec<egui::Event>| {
+            crate::ui::login::test_output(ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1600.0, 1000.0))),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    prefs.show(ui.ctx(), &p, &mut settings);
+                },
+            ))
+        };
+        let mut output = frame(vec![]);
+        for _ in 0..2 {
+            output = frame(vec![]);
+        }
+        let shown = tabs(&output);
+        let labels: Vec<&str> = shown.iter().map(|(label, _, _)| label.as_str()).collect();
+        let wanted: Vec<&str> = PrefsPage::ALL.iter().map(|page| page.title()).collect();
+        assert_eq!(labels, wanted, "every page tab keeps its label, in ALL order");
+        let selected: Vec<bool> = shown.iter().map(|(_, sel, _)| *sel).collect();
+        assert_eq!(selected, [true, false, false, false]);
+
+        let Some((_, _, Some(pos))) = shown.iter().find(|(label, _, _)| *label == PrefsPage::Preprocessing.title()) else {
+            panic!("the Preprocessing tab is shown");
+        };
+        let pos = *pos;
+        let press = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![egui::Event::PointerMoved(pos), press(true)]);
+        frame(vec![press(false)]);
+        output = frame(vec![]);
+        assert_eq!(prefs.page, PrefsPage::Preprocessing);
+        let shown = tabs(&output);
+        let selected: Vec<bool> = shown.iter().map(|(_, sel, _)| *sel).collect();
+        assert_eq!(selected, [false, false, true, false]);
+        assert_eq!(settings, before, "switching pages alone changes no setting");
     }
 }
