@@ -3163,6 +3163,9 @@ struct Ab {
     records: bool,
     /// `motion`: the camera's motion told from the two eyes.
     motion: bool,
+    /// `smooth`: a mesh's smooth normal kept where it leans far from its
+    /// triangle's.
+    smooth: bool,
     /// `still`, `facing`, `twin`, `glow`, `crease`, `stretch`: the traced
     /// indirect light's parts (`PART_*`).
     parts: u32,
@@ -3197,6 +3200,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
         mask: false,
         records: false,
         motion: false,
+        smooth: false,
         parts: 0,
         seconds: 5.0,
     };
@@ -3222,6 +3226,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
             "steady" => ab.steady = true,
             "mask" => ab.mask = true,
             "motion" => ab.motion = true,
+            "smooth" => ab.smooth = true,
             "records" => ab.records = true,
             "still" => ab.parts |= PART_STILL,
             "facing" => ab.parts |= PART_FACING,
@@ -3378,6 +3383,14 @@ fn ab_facet_off() -> bool {
 /// it, as it was (rt_view.wgsl `lies_on`).
 fn ab_fold_off() -> bool {
     ab_out().is_some_and(|ab| ab.fold)
+}
+
+/// Whether `smooth` is taken out this frame: the lamps' and the indirect
+/// light's passes then take a mesh's smooth normal more than 45° from its
+/// triangle's for another surface's, as they did (rt_history.wgsl
+/// `smooth_normal`).
+fn ab_smooth_off() -> bool {
+    ab_out().is_some_and(|ab| ab.smooth)
 }
 
 /// Whether `normal` is taken out this frame: a hit's normal is then placed
@@ -5803,11 +5816,16 @@ impl Round {
         matches!(self, Round::Still(_))
     }
 
-    fn normal_mode(self, present: bool) -> f32 {
+    /// A pass's word on the prepass's normals target (`params.camera.w`):
+    /// 0 without it, 1 with it, 2 with it on a photo's round, whose motion
+    /// is not read (rt_history.wgsl `back_from`). `near`: a quarter more,
+    /// for `AURORA_RT_AB=smooth` taken out (rt_history.wgsl
+    /// `smooth_normal`).
+    fn normal_mode(self, present: bool, near: bool) -> f32 {
         match (present, self.still()) {
             (false, _) => 0.0,
-            (true, false) => 1.0,
-            (true, true) => 2.0,
+            (true, false) => 1.0 + if near { 0.25 } else { 0.0 },
+            (true, true) => 2.0 + if near { 0.25 } else { 0.0 },
         }
     }
 }
@@ -8234,7 +8252,7 @@ impl RtShadows {
         let (read, write) = (l.last, 1 - l.last);
         let valid = round.history(l.history_for == Some(t.serial));
         // (2: the motion beside the prepass's normals is not read, rt_history.wgsl)
-        let normals = round.normal_mode(mesh_normals);
+        let normals = round.normal_mode(mesh_normals, ab_smooth_off());
         let tinted = l.points && lt.tinted;
         let traced = &point_lights[..point_lights.len().min(if l.points { traced_count(tuning) } else { 0 })];
         let changed = l
@@ -8757,7 +8775,10 @@ impl RtShadows {
             world_from_clip: light.clip_from_world.inverse().to_cols_array_2d(),
             prev_clip_from_world: g.prev_clip_from_world.to_cols_array_2d(),
             // (2: the prepass's motion is not read, rt_history.wgsl)
-            camera: light.camera.extend(round.normal_mode(receivers.motion.is_some())).to_array(),
+            camera: light
+                .camera
+                .extend(round.normal_mode(receivers.motion.is_some(), ab_smooth_off()))
+                .to_array(),
             prev_camera: g.prev_camera.extend(1.0).to_array(),
             lit: light.lit(),
             screen: [w, h, 1.0 / w, 1.0 / h],
@@ -10163,6 +10184,142 @@ mod tests {
         assert_eq!(ab_of("fold+layer").map(|ab| (ab.fold, ab.layer)), Ok((true, true)));
     }
 
+    /// `name` of `shader` (rt_history.wgsl `smooth_normal`, rt_reflect.wgsl
+    /// `face_normal`) as a rule for `blend_tests::evaluate`, in a pass whose
+    /// normal mode is `mode`: v.xy what the normals target holds at the
+    /// pixel, v.zw the triangle's normal packed the same way. 1 where the
+    /// rule gives the stored normal, 0 the triangle's, -1 neither.
+    fn normal_rule(shader: &str, name: &str, mode: f32) -> String {
+        let history = include_str!("shaders/rt_history.wgsl").replace("\r\n", "\n");
+        let view = include_str!("shaders/rt_view.wgsl").replace("\r\n", "\n");
+        let rule = crate::blend_tests::shader_function(&shader.replace("\r\n", "\n"), name, &[]);
+        let read = "textureLoad(motion_tex, pixel, 0).xy";
+        assert_eq!(rule.matches(read).count(), 1, "{name} reads the normals target once");
+        format!(
+            "struct Params {{ camera: vec4<f32> }}
+var<private> params: Params;
+var<private> stored: vec2<f32>;
+{}{}{}
+fn rule(v: vec4<f32>) -> f32 {{
+    params.camera = vec4<f32>(0.0, 0.0, 0.0, {mode:?});
+    stored = v.xy;
+    let flat = mesh_normal(v.zw);
+    let n = {name}(vec2<i32>(0), flat);
+    if (any(v.xy != vec2<f32>(0.0)) && distance(n, mesh_normal(v.xy)) < 0.001) {{ return 1.0; }}
+    if (distance(n, flat) < 0.001) {{ return 0.0; }}
+    return -1.0;
+}}",
+            crate::blend_tests::shader_function(&view, "mesh_normal", &[]),
+            crate::blend_tests::shader_function(&history, "drawn_normal", &[]),
+            rule.replace(read, "stored"),
+        )
+    }
+
+    /// A pixel for [`normal_rule`]: the smooth normal the prepass stored
+    /// there (none: the target's clear), with the mark of a face whose
+    /// texture is animated (object.wgsl `NORMAL_COMPOSITION`), and its
+    /// triangle's normal.
+    fn normal_pixel(stored: Option<glam::Vec3>, animated: bool, flat: glam::Vec3) -> [f32; 4] {
+        // (object.wgsl `oct_encode`)
+        let pack = |n: glam::Vec3| crate::gi::oct_encode(n.normalize()) * 0.5 + glam::Vec2::splat(0.5);
+        let stored = stored.map_or(glam::Vec2::ZERO, |n| {
+            pack(n) + glam::Vec2::new(if animated { 2.0 } else { 0.0 }, 0.0)
+        });
+        let flat = pack(flat);
+        [stored.x, stored.y, flat.x, flat.y]
+    }
+
+    /// The normal `degrees` from straight up, towards x.
+    fn leaning(degrees: f32) -> glam::Vec3 {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        glam::Vec3::new(sin, 0.0, cos)
+    }
+
+    // In a fold a mesh's vertex normals lean more than 45° from their
+    // triangles' (the creases of a body, the demo's under
+    // `AURORA_DEMO_MESH_BODY=1,creased`). The lamps' and the indirect
+    // light's passes took a smooth normal that far from the triangle's for
+    // another surface's and the triangle's in its place: on one side of a
+    // straight line inside the triangle the smooth normal, on the other the
+    // flat one. With two lights
+    // or more the lamps' share then counted the wrong light's shadow there,
+    // and the indirect light was gathered about another normal: pale,
+    // saw-toothed slivers along the creases (a store event and a platform
+    // high above the ground, 2026-12-18 to 20). The two passes read the
+    // normals target as the prepass and their own depth's receivers left it,
+    // so a normal drawn there is the surface's however far it leans, and the
+    // triangle's stands only where none was drawn.
+    #[test]
+    fn a_folds_smooth_normal_is_the_surfaces_however_far_it_leans_gpu() {
+        let history = include_str!("shaders/rt_history.wgsl");
+        let up = glam::Vec3::Z;
+        let pixels = [
+            normal_pixel(Some(leaning(20.0)), false, up),
+            // a fold's
+            normal_pixel(Some(leaning(60.0)), false, up),
+            normal_pixel(Some(leaning(85.0)), false, up),
+            normal_pixel(Some(leaning(60.0)), true, up),
+            // one turned straight down packs to (1, 1), not to the clear
+            normal_pixel(Some(-up), false, leaning(120.0)),
+            // not drawn, whatever the clear would read as (straight down)
+            normal_pixel(None, false, leaning(150.0)),
+            normal_pixel(None, false, up),
+        ];
+        let rule = |mode| crate::blend_tests::evaluate(&normal_rule(history, "smooth_normal", mode), &pixels);
+        let Some(live) = rule(1.0) else {
+            return;
+        };
+        assert_eq!(live, [1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0]);
+        // a photo's round
+        assert_eq!(rule(2.0).as_deref(), Some(live.as_slice()));
+        // no normals target
+        assert_eq!(rule(0.0), Some(vec![0.0; 7]));
+        // `AURORA_RT_AB=smooth` taken out, a frame's and a photo's round:
+        // the test of before
+        let before = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        assert_eq!(rule(Round::Live.normal_mode(true, true)).as_deref(), Some(before.as_slice()));
+        assert_eq!(rule(Round::Still(1).normal_mode(true, true)).as_deref(), Some(before.as_slice()));
+        assert_eq!(
+            (Round::Live.normal_mode(true, false), Round::Still(1).normal_mode(true, false)),
+            (1.0, 2.0)
+        );
+        assert_eq!(
+            (Round::Live.normal_mode(false, true), Round::Still(1).normal_mode(false, false)),
+            (0.0, 0.0)
+        );
+        // the prepass's motion is read on a frame's round alone, either way
+        // (rt_history.wgsl `back_from`)
+        assert!(Round::Live.normal_mode(true, true) < 1.5 && Round::Still(1).normal_mode(true, true) > 1.5);
+        assert_eq!(ab_of("smooth").map(|ab| (ab.smooth, ab.fold)), Ok((true, false)));
+    }
+
+    // The reflections read the opaque surfaces' depth and the normals
+    // target once the blended faces in front of them drew into it: there a
+    // normal far from the triangle's is another face's (a pane's before a
+    // floor), and the triangle's stands for it, as it did in every pass.
+    #[test]
+    fn the_reflections_take_a_normal_far_from_the_triangles_for_another_faces_gpu() {
+        let reflect = include_str!("shaders/rt_reflect.wgsl");
+        assert!(!reflect.contains("smooth_normal(pixel"));
+        assert_eq!(reflect.matches("face_normal(pixel, normal_at(pixel, depth))").count(), 2);
+        for pass in [include_str!("shaders/rt_lights.wgsl"), include_str!("shaders/rt_gi.wgsl")] {
+            assert!(!pass.contains("face_normal("));
+        }
+        let up = glam::Vec3::Z;
+        let pixels = [
+            normal_pixel(Some(leaning(20.0)), false, up),
+            normal_pixel(Some(leaning(60.0)), false, up),
+            normal_pixel(Some(leaning(90.0)), true, up),
+            normal_pixel(None, false, up),
+        ];
+        let rule = |mode| crate::blend_tests::evaluate(&normal_rule(reflect, "face_normal", mode), &pixels);
+        let Some(drawn) = rule(1.0) else {
+            return;
+        };
+        assert_eq!(drawn, [1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(rule(0.0), Some(vec![0.0; 4]));
+    }
+
     // The level whose faces turned from the sun are culled never shows a ray
     // the front it entered by, only the far side it leaves by, and that side
     // of a masked swell passed for a layer lying on the pixel: the same pale
@@ -10214,6 +10371,7 @@ mod tests {
             mask: false,
             records: false,
             motion: false,
+            smooth: false,
             parts: 0,
             seconds: 5.0,
         };
@@ -10242,6 +10400,7 @@ mod tests {
         assert_eq!(ab_of("mask"), Ok(Ab { mask: true, ..none }));
         assert_eq!(ab_of("records"), Ok(Ab { records: true, ..none }));
         assert_eq!(ab_of("motion"), Ok(Ab { motion: true, ..none }));
+        assert_eq!(ab_of("smooth"), Ok(Ab { smooth: true, ..none }));
         assert_eq!(
             ab_of("both+turned+own+beside+glow+crease+stretch,8"),
             Ok(Ab {
@@ -10265,6 +10424,7 @@ mod tests {
                 mask: false,
                 records: false,
                 motion: false,
+                smooth: false,
                 parts: PARTS_DEFAULT,
                 seconds: 8.0,
             })

@@ -6469,7 +6469,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_MASK_255=<alpha>` | A texture of flat alpha 250-254 on two panels; the one with a Mask of cutoff 255 is hidden; 255: no alpha channel, shown whole (#2276) |
 | `AURORA_DEMO_RIGGED_PROP=1` | A rigged mesh chain rezzed on a cube ahead of the start position, and the same chain worn by our avatar |
 | `AURORA_DEMO_COPLANAR_LAYERS=1` | A worn dark layer lying exactly on a worn skin, in eight strips behind our avatar; `aux`: a blended bake over an add-on's own opaque face |
-| `AURORA_DEMO_MESH_BODY=1` or `rezzed[,side=<m>]`, with `,masked` | A smooth rigged mesh body with stockings, worn beside our avatar's own; `rezzed`: the same mesh standing still in the world; `masked`: its skin alpha-masked |
+| `AURORA_DEMO_MESH_BODY=1` or `rezzed[,side=<m>]`, with `,masked`, `,creased` | A smooth rigged mesh body with stockings, worn beside our avatar's own; `rezzed`: the same mesh standing still in the world; `masked`: its skin alpha-masked; `creased`: a crease round each thigh and two lamps behind it |
 | `AURORA_DEMO_VEILS=<n>[,<strings>[,<gap cm>]]` | A hall hung with `n` lace curtains, some crossing the others, and glowing strings among them: order and cost of many blended layers |
 | `AURORA_DEMO_COPLANAR_DECAL=1`, `mask`, `blend` or `layers` | Two dirt strips blended over a grass face of the same static mesh, 9 m along the start view (#3059); `layers`: three blended faces on it and on one another |
 | `AURORA_DEMO_LOD_REPAIR=1`, `switch`, `field` or `worn` | A mesh with collapsed levels of detail, one with heavy levels and one whose levels have the wrong shape, as uploaded and repaired, in rows at 6.5, 10, 36 and 71 m along the start view; `switch`: the two settings go off, then on again; `field`: one dense mesh in rows from 2.5 to 14 m, through the lighter versions of its high level; `worn`: the avatars of `AURORA_DEMO_CROWD` wear a dense rigged knot, through the lighter versions of what an avatar wears |
@@ -6921,7 +6921,20 @@ both open states and the selection count. Capture at frame 620.
   that cuts nothing out of its plain texture, as a mesh body's skin does
   under its bakes: the traced rays weigh each of its faces themselves,
   where the traversal commits an opaque one (the log says
-  `demo mesh body: …, masked skin`).
+  `demo mesh body: …, masked skin`). `creased`: a crease 3.5 cm deep round
+  the top of each thigh, one ring of the mesh wide, whose normals are
+  smooth across it, as a body's where the thigh meets the pelvis: they lean
+  more than 45° from the triangles of its two walls, which no other demo
+  mesh has. Two small lamps stand behind the body, a high one and a low one
+  (`…, creased thighs, two lamps` in the log).
+  - For a fold under two lights (`AURORA_RT_SHADOWS=1 AURORA_RT_LIGHTS=1
+    AURORA_RT_GI=1 AURORA_AA=5 AURORA_DEMO_MESH_BODY=1,creased
+    AURORA_DEMO_SKY=1,0.8,0.8,0.15,0 AURORA_DEMO_TOD=0
+    AURORA_DEMO_CAMERA=close,570,800,40 AURORA_FPS_LIMIT=60`, a 1600 x 1000
+    window and a capture at frame 900): the two creases are shaded evenly,
+    as the skin round them. With `AURORA_RT_AB=smooth,off` a darker band
+    with straight edges lies in each crease (983 pixels by more than 12
+    levels round the creases, 17 between two launches of the same state).
   - For the traced light's histories under a view that turns round a body
     (`AURORA_RT_SHADOWS=1`, `AURORA_RT_GI=1`): long smooth curves turn to
     the eye, which the system body's facets and the room's ball show less.
@@ -16377,6 +16390,21 @@ What the inventory must show with these scenarios:
   - `lift`, the one name whose first state is not a launch's: a traced ray
     started at the skin whatever waits, then where the pose's wait puts it
     (`AURORA_RT_LIFT`).
+
+  The name of the lamps' and the indirect light's normal:
+  - `smooth`: the two passes weigh a pixel by its mesh's smooth normal
+    wherever the prepass drew one, however far it leans from the
+    triangle's (rt_history.wgsl `smooth_normal`); then by the triangle's
+    where the two are more than 45° apart, as before, which a fold's are:
+    the one normal on one side of a straight line inside a triangle, the
+    other beyond it. With two lights or more the lamps' share counted the
+    wrong light's shadow on one side, and the indirect light was weighed
+    about another normal: pale or dark slivers with straight, saw-toothed
+    edges along the creases of a mesh body, and a column of pixels half as
+    bright down the left edge of the screen (the neon room). To see with
+    `AURORA_DEMO_MESH_BODY=1,creased` (its details). The reflections keep
+    the test: they read the normals once the blended faces before a
+    surface drew theirs (rt_reflect.wgsl `face_normal`).
 
   The traced indirect light's names:
   - `facing` and `twin`: a hit takes the screen's colour only from the

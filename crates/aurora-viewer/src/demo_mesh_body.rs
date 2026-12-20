@@ -14,6 +14,11 @@
 //! avatar's left it stands (0.9 by default; negative, to its right).
 //! `masked`: the skin alpha-masked, as a mesh body's is under its bakes: the
 //! tracer weighs each of its faces itself where it commits an opaque one.
+//! `creased`: a crease round the top of each thigh whose normals are smooth
+//! across it, as a body's where the thigh meets the pelvis, and two small
+//! lamps behind it: in such a fold the mesh's normals lean more than 45°
+//! from their triangles', which the traced light must take for the
+//! surface's own (rt_history.wgsl `smooth_normal`).
 
 use super::*;
 use crate::scene::avatar::AvatarLibrary;
@@ -50,6 +55,10 @@ fn masked(value: &str) -> bool {
     value.split(',').any(|w| w.trim().eq_ignore_ascii_case("masked"))
 }
 
+fn creased(value: &str) -> bool {
+    value.split(',').any(|w| w.trim().eq_ignore_ascii_case("creased"))
+}
+
 /// `side=<m>` of the variable's value.
 fn side(value: &str) -> f32 {
     value
@@ -60,6 +69,23 @@ fn side(value: &str) -> f32 {
 
 /// How far over the skin the stockings lie, in metres.
 const GAP: f32 = 0.002;
+
+/// The ring of a leg the crease of `creased` is at (of `RINGS`: the top of
+/// the thigh, under the torso's end), and how deep it is there (m): none a
+/// ring away, so that its two walls are steeper than 45° and the normals of
+/// its rings, smooth across it, lean further than that from the walls'.
+const CREASE_RING: usize = 33;
+const CREASE_DEPTH: f32 = 0.035;
+
+/// A leg's radius at `t` of its length, with the crease or without.
+fn leg_radius(t: f32, creased: bool) -> f32 {
+    let crease = if creased {
+        CREASE_DEPTH * (1.0 - (t * RINGS as f32 - CREASE_RING as f32).abs()).max(0.0)
+    } else {
+        0.0
+    };
+    mix3(0.05, 0.07, 0.1, t) * closed(t) - crease
+}
 
 /// A tube of `RINGS` rings round the line `centre(t)`, of radii `radius(t)`
 /// (forward, sideways), t from 0 at its foot to 1 at its top, with the joints
@@ -126,8 +152,9 @@ fn pair(a: u16, b: u16, w: f32) -> ([u16; 4], [f32; 4]) {
 }
 
 /// The body where an uploader would have it, on the default skeleton: face 0
-/// the skin, face 1 the stockings, `GAP` over the legs.
-fn model(lib: &AvatarLibrary) -> Option<Model> {
+/// the skin, face 1 the stockings, `GAP` over the legs. `creased`: with the
+/// crease round each thigh (`leg_radius`).
+fn model(lib: &AvatarLibrary, creased: bool) -> Option<Model> {
     let mut at = [Vec3::ZERO; JOINTS.len()];
     let mut inverse_bind = Vec::new();
     for (i, name) in JOINTS.iter().enumerate() {
@@ -184,7 +211,7 @@ fn model(lib: &AvatarLibrary) -> Option<Model> {
         tube(
             &centre,
             &|t| {
-                let r = mix3(0.05, 0.07, 0.1, t) * closed(t);
+                let r = leg_radius(t, creased);
                 (r, r)
             },
             &bind,
@@ -231,8 +258,8 @@ fn model(lib: &AvatarLibrary) -> Option<Model> {
     })
 }
 
-fn install(lib: &AvatarLibrary, scene: &mut crate::scene::Scene) -> Result<Vec3, aurora_assets::AssetError> {
-    let mut model = model(lib).ok_or_else(|| aurora_assets::AssetError::invalid("a joint of the body is missing"))?;
+fn install(lib: &AvatarLibrary, scene: &mut crate::scene::Scene, creased: bool) -> Result<Vec3, aurora_assets::AssetError> {
+    let mut model = model(lib, creased).ok_or_else(|| aurora_assets::AssetError::invalid("a joint of the body is missing"))?;
     model.normalize()?;
     let size = model.size;
     let data = encode::asset(
@@ -298,12 +325,41 @@ fn body(size: Vec3, wearer: u32, at: Option<(Vec3, Quat)>, masked: bool) -> Obje
     o
 }
 
+/// The two lamps of `creased`, told from the body's feet (x before it, z
+/// up), behind it, where the demo's view starts from: one high and one low,
+/// each on a wall of the crease the other does not reach, the high one's
+/// light stopped by the body above the crease.
+const CREASE_LAMPS: [Vec3; 2] = [Vec3::new(-0.45, 0.0, 1.5), Vec3::new(-0.6, 0.0, 0.45)];
+
+/// The lamp `i` of `creased`, a small glowing box at `at`.
+fn crease_lamp(i: usize, at: Vec3) -> ObjectUpdate {
+    prim(
+        LOCAL + 1 + i as u32,
+        at,
+        Quat::IDENTITY,
+        Vec3::splat(0.05),
+        aurora_prim::VolumeParams::default(),
+        te([1.0, 0.95, 0.9, 1.0], 0, true, 0.3),
+        ExtraParams {
+            light: Some(aurora_prim::LightParams {
+                color: [1.0, 0.95, 0.9, 1.0],
+                radius: 4.0,
+                cutoff: 0.0,
+                falloff: 0.75,
+            }),
+            ..Default::default()
+        },
+        "",
+    )
+}
+
 /// The mesh, then the body, a little after the arrival.
 pub fn tick(world: &mut crate::world::World, scene: &mut crate::scene::Scene, frame: u64) {
     let Some(value) = value().filter(|_| frame == 120) else {
         return;
     };
-    let size = match install(&world.avatar_lib, scene) {
+    let creased = creased(&value);
+    let size = match install(&world.avatar_lib, scene, creased) {
         Ok(size) => size,
         Err(e) => {
             log::warn!("demo mesh body: {e}");
@@ -333,14 +389,29 @@ pub fn tick(world: &mut crate::world::World, scene: &mut crate::scene::Scene, fr
     });
     let masked = masked(&value);
     log::info!(
-        "demo mesh body: {size:.3?}, {}{}",
+        "demo mesh body: {size:.3?}, {}{}{}",
         if at.is_some() { "rezzed" } else { "worn" },
-        if masked { ", masked skin" } else { "" }
+        if masked { ", masked skin" } else { "" },
+        if creased { ", creased thighs, two lamps" } else { "" }
     );
-    world.apply(NetEvent::ObjectUpdates {
-        handle: HANDLE,
-        objects: vec![body(size, wearer, at, masked)],
-    });
+    let mut objects = vec![body(size, wearer, at, masked)];
+    if creased {
+        // (worn, the body stands `BESIDE` the skeleton it is bound to)
+        let (feet, facing) = match at {
+            Some((centre, facing)) => (centre - Vec3::Z * size.z * 0.5, facing),
+            None => {
+                let feet = stands.0 + stands.1 * BESIDE;
+                (Vec3::new(feet.x, feet.y, floor_at(feet.x, feet.y)), stands.1)
+            }
+        };
+        objects.extend(
+            CREASE_LAMPS
+                .iter()
+                .enumerate()
+                .map(|(i, lamp)| crease_lamp(i, feet + facing * *lamp)),
+        );
+    }
+    world.apply(NetEvent::ObjectUpdates { handle: HANDLE, objects });
 }
 
 #[cfg(test)]
@@ -368,6 +439,54 @@ mod tests {
         };
         assert_eq!(skin("1"), Some(Uuid::nil()));
         assert_eq!(skin("1,masked"), Some(MAT_MASK));
+    }
+
+    #[test]
+    fn the_value_says_whether_the_thighs_are_creased() {
+        assert!(!creased("1") && !creased("rezzed,masked"));
+        assert!(creased("creased") && creased("1, Creased ,masked"));
+        let lamps: Vec<_> = (0..CREASE_LAMPS.len()).map(|i| crease_lamp(i, CREASE_LAMPS[i])).collect();
+        assert!(lamps.iter().all(|l| l.extra.light.is_some()));
+        assert_ne!(lamps[0].local_id, lamps[1].local_id);
+        assert!(lamps.iter().all(|l| l.local_id != LOCAL));
+    }
+
+    /// The triangles of a leg, between its rounded ends, one of whose
+    /// corners has a normal more than 45° from the triangle's own.
+    fn leaning_triangles(creased: bool) -> Vec<usize> {
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        tube(
+            &|t| Vec3::new(0.0, 0.0, 0.9 * t),
+            &|t| (leg_radius(t, creased), leg_radius(t, creased)),
+            &|_| pair(0, 1, 0.0),
+            &mut vertices,
+            &mut indices,
+        );
+        let ends = RINGS / 10 * AROUND * 2;
+        indices
+            .chunks(3)
+            .enumerate()
+            .filter(|(i, _)| (ends..RINGS * AROUND * 2 - ends).contains(i))
+            .filter(|(_, t)| {
+                let [a, b, c] = [t[0], t[1], t[2]].map(|i| Vec3::from(vertices[i as usize].position));
+                let flat = (b - a).cross(c - a).normalize();
+                t.iter().any(|&i| Vec3::from(vertices[i as usize].normal).dot(flat) < 0.7)
+            })
+            .map(|(i, _)| i / (AROUND * 2))
+            .collect()
+    }
+
+    // What the traced light met on a worn mesh body and no demo mesh had:
+    // normals more than 45° from their triangles', in a fold alone.
+    #[test]
+    fn a_creased_thighs_normals_lean_from_its_walls() {
+        assert_eq!(leaning_triangles(false), Vec::<usize>::new());
+        let rings = leaning_triangles(true);
+        // every triangle of the crease's two walls, and no other
+        assert_eq!(rings.len(), 2 * AROUND * 2);
+        assert!(rings.iter().all(|&ring| ring == CREASE_RING - 1 || ring == CREASE_RING));
+        // under the torso's end, over the stockings' top
+        assert!((CREASE_RING as f32 / RINGS as f32) > 0.78 + 1.0 / RINGS as f32);
     }
 
     #[test]

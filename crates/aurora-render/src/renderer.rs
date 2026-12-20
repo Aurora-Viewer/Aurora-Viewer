@@ -1153,7 +1153,7 @@ pub(crate) const CARDS_MOTION_WRITES: wgpu::ColorWrites = wgpu::ColorWrites::BLU
 /// the prepass did not draw (a cleared normal decodes to straight down): a
 /// mirror ray is kept above the triangle's normal from the depth, except
 /// one that already points down, which is left as it is (rt_reflect.wgsl
-/// `kept_above`; rt_history.wgsl `smooth_normal`). These are pixels the
+/// `kept_above`, `face_normal`). These are pixels the
 /// card's own picture covers.
 pub(crate) fn cards_motion_writes(drawn_by_normal: bool) -> wgpu::ColorWrites {
     if drawn_by_normal {
@@ -18892,8 +18892,7 @@ impl Backend {
             // read it later for the opaque surface behind: they take the
             // triangle's normal from the depth where the two differ by more
             // than 45°, a mirror ray already above the stored one left as it
-            // is (rt_history.wgsl `smooth_normal`, rt_reflect.wgsl
-            // `kept_above`)
+            // is (rt_reflect.wgsl `face_normal`, `kept_above`)
             if blend_faces {
                 if cards_motion {
                     // (the cards took the first vertex buffer)
