@@ -481,8 +481,11 @@ fn save_button(ui: &mut egui::Ui, p: &Palette, label: &str, saving: bool) -> egu
     let ink = p.ink.gamma_multiply(fade);
     let galley = ui.painter().layout_no_wrap(label.to_owned(), font, ink);
     let width = SIDE + ICON + GAP + galley.size().x + SIDE;
+    // the toolbar height, unless enlarged text needs more room (the
+    // experience picker's measure)
+    let height = (galley.size().y + 8.0).max(TOOLBAR_BUTTON);
     let (rect, response) = ui.allocate_exact_size(
-        Vec2::new(width, TOOLBAR_BUTTON),
+        Vec2::new(width, height),
         if clickable { egui::Sense::click() } else { egui::Sense::hover() },
     );
     let fill = if clickable && response.hovered() {
@@ -492,6 +495,14 @@ fn save_button(ui: &mut egui::Ui, p: &Palette, label: &str, saving: bool) -> egu
     };
     ui.painter()
         .rect_filled(rect, ui.visuals().widgets.inactive.corner_radius, fill.gamma_multiply(fade));
+    // No border in the usual theme (the face alone), the high-contrast
+    // boundary when that theme asks for one, like the experience picker.
+    ui.painter().rect_stroke(
+        rect,
+        ui.visuals().widgets.inactive.corner_radius,
+        crate::ui::widgets::border_stroke(p, egui::Stroke::NONE),
+        egui::StrokeKind::Inside,
+    );
     let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
     let left = rect.left() + SIDE;
     if saving {
