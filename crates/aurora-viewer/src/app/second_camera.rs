@@ -66,10 +66,13 @@ impl App {
         });
     }
 
-    /// The frustum of this frame's second view, for the CPU culling.
-    pub(super) fn second_camera_planes(&self) -> Option<[glam::Vec4; 6]> {
-        self.second_camera_job
-            .map(|job| crate::scene::CullView::frustum_planes(job.proj * job.view))
+    /// `cull` with this frame's second view (`CullView::second`): what it
+    /// sees is listed, and as detailed as its camera needs.
+    pub(super) fn with_second_camera(&self, cull: crate::scene::CullView) -> crate::scene::CullView {
+        match self.second_camera_job {
+            Some(job) => cull.with_second(job.view, job.proj, job.eye, job.fov_y, job.size),
+            None => cull,
+        }
     }
 
     /// AURORA_DEMO_SECOND_CAMERA=face|body|back[,width,height]: at frame

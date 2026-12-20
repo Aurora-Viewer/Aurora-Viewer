@@ -337,6 +337,9 @@ pub(super) struct SyncCtx<'a> {
     xf: &'a XfCache,
     now: Instant,
     eye: Vec3,
+    /// The second camera: what it sees closer takes its detail from it
+    /// (`scene::detail_distance`).
+    second: Option<super::SecondView>,
     lod_factor: f32,
     tree_lod_factor: f32,
     fov_y: f32,
@@ -380,9 +383,9 @@ impl SyncCtx<'_> {
     /// screen for the lighter variants of that level.
     pub(super) fn lod_frame(&self, idx: usize, o: &Object, pos: Vec3) -> LodFrame {
         let world = self.world;
-        let eye = self.eye;
+        let distance = |c: Vec3, r: f32| super::detail_distance(self.eye, self.second.as_ref(), c, r);
         if let Some(radius) = super::plants::tree_lod_radius(o) {
-            return LodFrame::object(radius, pos.distance(eye));
+            return LodFrame::object(radius, distance(pos, radius));
         }
         if o.visual_volume().is_mesh() {
             // Resolve the wearer even for a rigid accessory, a mesh whose
@@ -402,23 +405,21 @@ impl SyncCtx<'_> {
                 if !ow.is_avatar()
                     && let Some(b) = self.anim_boxes.get(&owner_id)
                 {
-                    let (radius, distance) = b.lod_metrics(eye);
-                    return LodFrame::object(radius, detail_distance(distance));
+                    let (radius, centre) = b.lod_sphere();
+                    return LodFrame::object(radius, detail_distance(distance(centre, radius)));
                 }
                 // avatars: diagonal of the animated extents
-                let distance = op.distance(eye);
                 if ow.is_avatar() {
-                    return LodFrame::worn(distance, focused);
+                    return LodFrame::worn(distance(op, AVATAR_LOD_RADIUS), focused);
                 }
-                return LodFrame::object((ow.visual_scale_at(self.now).length() * 0.5).max(0.5), detail_distance(distance));
+                let radius = (ow.visual_scale_at(self.now).length() * 0.5).max(0.5);
+                return LodFrame::object(radius, detail_distance(distance(op, radius)));
             }
-            let distance = detail_distance(pos.distance(eye));
-            return LodFrame::object((o.visual_scale_at(self.now) * 0.5).length(), distance);
+            let radius = (o.visual_scale_at(self.now) * 0.5).length();
+            return LodFrame::object(radius, detail_distance(distance(pos, radius)));
         }
-        LodFrame::object(
-            (lod_scale_bias(&o.visual_volume()) * o.visual_scale_at(self.now)).length(),
-            pos.distance(eye),
-        )
+        let radius = (lod_scale_bias(&o.visual_volume()) * o.visual_scale_at(self.now)).length();
+        LodFrame::object(radius, distance(pos, radius))
     }
 
     /// The detail level of object `idx` at this size and distance
@@ -849,19 +850,27 @@ impl Scene {
     }
 
     /// Check the camera target before the sync so even the first frame
-    /// of a close-up can already use the full mesh.
-    pub(super) fn check_focus_band(&mut self, world: &World, eye: Vec3, now: Instant) {
+    /// of a close-up can already use the full mesh. The second camera
+    /// counts for what it sees, as in `SyncCtx::lod_frame`.
+    pub(super) fn check_focus_band(&mut self, world: &World, eye: Vec3, second: Option<&super::SecondView>, now: Instant) {
         if self.lod_lighten
             && let Some(owner) = self.impostors.focus
             && let Some((pos, _, _)) = Self::object_transform(world, owner, now, 0)
         {
-            self.check_worn_band(owner, pos.distance(eye));
+            self.check_worn_band(owner, super::detail_distance(eye, second, pos, AVATAR_LOD_RADIUS));
         }
     }
 
     /// Read-only view of what placing an object needs: shared by the
     /// parallel planning of the frame's objects and the full sync.
-    pub(super) fn sync_ctx<'a>(&'a self, world: &'a World, records: &'a RecordStore, eye: Vec3, now: Instant) -> SyncCtx<'a> {
+    pub(super) fn sync_ctx<'a>(
+        &'a self,
+        world: &'a World,
+        records: &'a RecordStore,
+        eye: Vec3,
+        second: Option<super::SecondView>,
+        now: Instant,
+    ) -> SyncCtx<'a> {
         SyncCtx {
             world,
             meshes: &self.meshes,
@@ -876,6 +885,7 @@ impl Scene {
             xf: &self.xf_cache,
             now,
             eye,
+            second,
             lod_factor: self.lod_factor,
             tree_lod_factor: self.tree_lod_factor,
             fov_y: self.fov_y,
@@ -898,7 +908,7 @@ impl Scene {
     /// The detail levels of the objects within `range` of `eye`, for the
     /// debug overlay.
     pub fn lod_infos(&self, world: &World, records: &RecordStore, eye: Vec3, now: Instant, range: f32) -> Vec<LodInfo> {
-        let ctx = self.sync_ctx(world, records, eye, now);
+        let ctx = self.sync_ctx(world, records, eye, self.last_cull.and_then(|v| v.second), now);
         (0..self.gpu.len())
             .filter(|&idx| self.gpu[idx].center.distance(eye) - self.gpu[idx].radius < range)
             .filter_map(|idx| ctx.lod_info(idx))
@@ -1004,7 +1014,7 @@ mod tests {
             let o = world.objects.get_mut_untracked(idx).unwrap();
             (o.shape_dirty, o.material_dirty) = (false, false);
             let o = world.objects.get(idx).unwrap();
-            let key = scene.sync_ctx(&world, &records, eye, now).wanted_now(idx, o).unwrap().unwrap();
+            let key = scene.sync_ctx(&world, &records, eye, None, now).wanted_now(idx, o).unwrap().unwrap();
             let entry = GeomEntry {
                 refs: 1,
                 zero_since: 0,
@@ -1015,7 +1025,7 @@ mod tests {
             (g.geom, g.wanted_geom, g.built_faces) = (Some(key), Some(key), 1);
             g.faces = faces.clone();
         }
-        let full = |scene: &Scene, idx| matches!(scene.sync_ctx(&world, &records, eye, now).plan(idx), Plan::Full { .. });
+        let full = |scene: &Scene, idx| matches!(scene.sync_ctx(&world, &records, eye, None, now).plan(idx), Plan::Full { .. });
 
         assert_eq!(all.map(|idx| full(&scene, idx)), [false; 5], "all at rest");
         scene.hidden_types = Hidden {
@@ -1125,7 +1135,7 @@ mod tests {
             scene.list_index.set(idx, &scene.gpu[idx]);
         }
         let mut check = |distance| {
-            scene.check_focus_band(&world, pos + Vec3::X * distance, now);
+            scene.check_focus_band(&world, pos + Vec3::X * distance, None, now);
             std::mem::take(&mut scene.sets.outfit_checks)
         };
         assert!(check(6.4).is_empty());
@@ -1134,6 +1144,39 @@ mod tests {
         assert!(check(2.1).is_empty());
         assert_eq!(check(6.4), [a]);
         assert!(check(6.4).is_empty());
+    }
+
+    /// #6890: the outfit's band follows the second camera's close-up too,
+    /// not the main camera's distance alone.
+    #[test]
+    fn the_second_camera_counts_for_the_focused_wearers_band() {
+        let (world, mut scene, a, _) = crate::scene::picking::tests::scene_with_two_objects();
+        let now = Instant::now();
+        let owner = world.objects.index_of_uuid(&crate::demo::DEMO_LOUP).unwrap();
+        let (pos, _, _) = Scene::object_transform(&world, owner, now, 0).unwrap();
+        scene.impostors.focus = Some(owner);
+        scene.skeleton_of(&world, crate::demo::DEMO_LOUP, owner, now);
+        scene.skeletons.get_mut(&crate::demo::DEMO_LOUP).unwrap().members.push(a);
+        scene.lod_lighten = true;
+        scene.fov_y = 60_f32.to_radians();
+        scene.geometry_pressure = 2;
+        scene.gpu[a].owner_avatar = Some(owner);
+        scene.gpu[a].rigged = true;
+        // the fixture's second camera, moved with its target to the avatar
+        let mut second = super::super::tests::far_main_with_close_second().second.unwrap();
+        let shift = pos - Vec3::new(0.0, 0.0, 1.6);
+        second.eye += shift;
+        for p in &mut second.planes {
+            p.w -= p.truncate().dot(shift);
+        }
+        let main = pos + Vec3::X * 40.0;
+        scene.check_focus_band(&world, main, None, now);
+        assert!(scene.sets.outfit_checks.is_empty());
+        // its window opens, then closes: the outfit is checked each time
+        scene.check_focus_band(&world, main, Some(&second), now);
+        assert_eq!(std::mem::take(&mut scene.sets.outfit_checks), [a]);
+        scene.check_focus_band(&world, main, None, now);
+        assert_eq!(std::mem::take(&mut scene.sets.outfit_checks), [a]);
     }
 
     #[test]

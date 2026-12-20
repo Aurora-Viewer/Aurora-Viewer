@@ -888,7 +888,7 @@ fn object_visibility(
     }
     let (sc, sr) = g.sphere();
     let d = (sc - ctx.view.eye).length();
-    if d - sr > ctx.draw_distance && !g.is_avatar {
+    if d - sr > ctx.draw_distance && !g.is_avatar && !second_within(ctx.view, sc, sr, ctx.draw_distance) {
         return None;
     }
     // (left out of the photo's picture only: out of the view, the rest
@@ -923,6 +923,16 @@ fn object_visibility(
         probes,
         shelters: shelters && large,
     })
+}
+
+/// The second camera sees the sphere within the draw distance of its own
+/// eye. What it sees stays listed when the main camera has flown past the
+/// draw distance: our avatar's blended faces (a hair's soft layers, the fur
+/// of ears) are drawn from these lists alone and its textures are sized
+/// here; cut by the main camera's distance, they left the second camera's
+/// picture and its textures fell to their coarsest (#6890).
+fn second_within(view: &CullView, c: Vec3, r: f32, draw_distance: f32) -> bool {
+    view.second_sees(c, r).is_some_and(|s| c.distance(s.eye) - r <= draw_distance)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1580,9 +1590,10 @@ struct MeshNeed {
 #[derive(Clone, Copy)]
 pub struct CullView {
     pub planes: [Vec4; 6],
-    /// The second camera's frustum (app/second_camera.rs), when its window
-    /// shows our avatar: what either view sees is in view.
-    pub second: Option<[Vec4; 6]>,
+    /// The second camera (app/second_camera.rs), when its window shows our
+    /// avatar: what either view sees is in view, and what it sees is as
+    /// detailed as its own camera needs (`detail_distance`, `pixel_size`).
+    pub second: Option<SecondView>,
     pub eye: Vec3,
     pub screen_height: f32,
     pub tan_half_fov: f32,
@@ -1624,6 +1635,13 @@ impl CullView {
         self
     }
 
+    /// The second camera of this frame (`second`): its view and projection,
+    /// its eye and vertical field of view, and its picture's height.
+    pub fn with_second(mut self, view: Mat4, proj: Mat4, eye: Vec3, fov_y: f32, size: [u32; 2]) -> CullView {
+        self.second = Some(SecondView::new(&self, view, proj, eye, fov_y, size));
+        self
+    }
+
     /// The side and near planes of a view (reverse-Z infinite: the near
     /// plane is r3 - r2, no far plane, the sixth accepts all).
     pub fn frustum_planes(view_proj: Mat4) -> [Vec4; 6] {
@@ -1645,15 +1663,95 @@ impl CullView {
 
     #[inline]
     pub fn sphere_visible(&self, c: Vec3, r: f32) -> bool {
-        let inside = |planes: &[Vec4; 6]| planes.iter().all(|p| p.truncate().dot(c) + p.w >= -r);
-        inside(&self.planes) || self.second.as_ref().is_some_and(inside)
+        sphere_inside(&self.planes, c, r) || self.second_sees(c, r).is_some()
     }
 
-    /// Approximate projected diameter in pixels.
+    /// The second camera, when the sphere is in its view.
+    #[inline]
+    pub fn second_sees(&self, c: Vec3, r: f32) -> Option<&SecondView> {
+        self.second.as_ref().filter(|s| sphere_inside(&s.planes, c, r))
+    }
+
+    /// Approximate projected diameter in pixels: the larger of the two
+    /// views when the second camera sees the sphere (in its picture's
+    /// pixels).
     #[inline]
     pub fn pixel_size(&self, c: Vec3, r: f32) -> f32 {
-        let d = (c - self.eye).length().max(0.1);
-        (r * 2.0 / (d * self.tan_half_fov * 2.0)) * self.screen_height
+        let px = projected_size(c.distance(self.eye), r, self.tan_half_fov, self.screen_height);
+        self.second_sees(c, r).map_or(px, |s| {
+            px.max(projected_size(c.distance(s.eye), r, s.tan_half_fov, s.screen_height))
+        })
+    }
+}
+
+/// The distance from `eye` at which a sphere would need the detail it
+/// needs now (`lod_for`, `high_band`): its distance from the eye, or less
+/// when the second camera sees it closer (its distance there, times
+/// `SecondView::lod_scale`). The main camera flown far off left our avatar
+/// at its lowest level in the second camera's close-up (#6890).
+#[inline]
+pub(super) fn detail_distance(eye: Vec3, second: Option<&SecondView>, c: Vec3, r: f32) -> f32 {
+    let d = c.distance(eye);
+    match second {
+        Some(s) if sphere_inside(&s.planes, c, r) => d.min(c.distance(s.eye) * s.lod_scale),
+        _ => d,
+    }
+}
+
+/// The sphere is on the inner side of every plane.
+#[inline]
+fn sphere_inside(planes: &[Vec4; 6], c: Vec3, r: f32) -> bool {
+    planes.iter().all(|p| p.truncate().dot(c) + p.w >= -r)
+}
+
+/// Diameter in pixels of a sphere of radius `r` at distance `d`.
+#[inline]
+fn projected_size(d: f32, r: f32, tan_half_fov: f32, screen_height: f32) -> f32 {
+    (r * 2.0 / (d.max(0.1) * tan_half_fov * 2.0)) * screen_height
+}
+
+/// The second camera as the culling, the detail levels and the textures
+/// read it (`CullView::second`). Aurora's own: the Second Life viewer has a
+/// single camera, and its detail levels (LLVOVolume::calcLOD) and texture
+/// sizes (LLFace::calcPixelArea) come from it alone.
+#[derive(Clone, Copy, Debug)]
+pub struct SecondView {
+    pub planes: [Vec4; 6],
+    pub eye: Vec3,
+    /// What `texture_importance` reads of it, as `CullView`'s own.
+    pub forward: Vec3,
+    pub screen_height: f32,
+    pub tan_half_fov: f32,
+    pub pixel_angle: f32,
+    pub cos_half_fov: f32,
+    /// A distance from this eye times this is the distance from the main
+    /// eye that needs the same detail level: the ratio of the fields of
+    /// view (`lod_tan` scales by the angle, `worn_seen` by its tangent:
+    /// the smaller, so neither is short of detail). The close-up's narrow
+    /// lens wants more detail than its distance alone. The picture's size
+    /// does not count, as the window's does not for `lod_for`.
+    pub lod_scale: f32,
+}
+
+impl SecondView {
+    fn new(main: &CullView, view: Mat4, proj: Mat4, eye: Vec3, fov_y: f32, size: [u32; 2]) -> SecondView {
+        let fov_y = fov_y.max(1e-3);
+        let main_half = main.tan_half_fov.atan();
+        let tan_half_fov = (fov_y * 0.5).tan();
+        let lod_scale = (fov_y / (2.0 * main_half).max(1e-3)).min(tan_half_fov / main.tan_half_fov.max(1e-6));
+        let height = size[1].max(1) as f32;
+        let aspect = size[0].max(1) as f32 / height;
+        let half = ((fov_y * 0.5) * aspect.max(1.0)).min(std::f32::consts::PI);
+        SecondView {
+            planes: CullView::frustum_planes(proj * view),
+            eye,
+            forward: view.inverse().transform_vector3(Vec3::NEG_Z).normalize_or_zero(),
+            screen_height: height,
+            tan_half_fov,
+            pixel_angle: height / fov_y,
+            cos_half_fov: half.cos(),
+            lod_scale: if lod_scale.is_finite() { lod_scale.max(0.0) } else { 1.0 },
+        }
     }
 }
 
@@ -4328,8 +4426,12 @@ impl Scene {
         // detail level checks: by events, or the slice of every object
         let events = !sync_sets::slice_mode();
         let dt = self.last_sync.replace(now).map_or(0.0, |last| (now - last).as_secs_f32());
-        let camera_moved = self.sets.lod.advance(view.eye, self.lod_factor, self.fov_y, self.tree_lod_factor);
-        self.check_focus_band(world, view.eye, now);
+        let second = view.second.map(|s| (s.eye, s.lod_scale));
+        let camera_moved = self
+            .sets
+            .lod
+            .advance(view.eye, second, self.lod_factor, self.fov_y, self.tree_lod_factor);
+        self.check_focus_band(world, view.eye, view.second.as_ref(), now);
         if events {
             self.note_hud_changes(world);
         }
@@ -4371,7 +4473,7 @@ impl Scene {
         for level in list.levels() {
             // (a few objects, as the avatars' level: this thread alone)
             let planned: Vec<Vec<(usize, Plan)>> = {
-                let ctx = self.sync_ctx(world, &renderer.records, view.eye, now);
+                let ctx = self.sync_ctx(world, &renderer.records, view.eye, view.second, now);
                 frame_par::fold(
                     &level,
                     PLAN_GRAIN,
@@ -4514,7 +4616,7 @@ impl Scene {
         if let Some(c) = &mut check {
             let range = c.sweep_range(self.gpu.len());
             let end = range.end >= self.gpu.len();
-            c.swept(self.lod_behind(world, &renderer.records, view.eye, now, range), end);
+            c.swept(self.lod_behind(world, &renderer.records, view.eye, view.second, now, range), end);
             if c.frame() {
                 c.write();
             }
@@ -4901,10 +5003,11 @@ impl Scene {
         world: &World,
         records: &aurora_render::arena::RecordStore,
         eye: Vec3,
+        second: Option<SecondView>,
         now: Instant,
         range: std::ops::Range<usize>,
     ) -> [usize; 4] {
-        let ctx = self.sync_ctx(world, records, eye, now);
+        let ctx = self.sync_ctx(world, records, eye, second, now);
         let mut out = [0; 4];
         for (idx, g) in self.gpu.iter().enumerate().take(range.end).skip(range.start) {
             let Some(o) = world.objects.get(idx) else {
@@ -5126,14 +5229,15 @@ impl Scene {
         let metrics = if hud {
             sync_plan::LodFrame::default()
         } else {
-            self.sync_ctx(world, &renderer.records, view.eye, now).lod_frame(idx, o, pos)
+            self.sync_ctx(world, &renderer.records, view.eye, view.second, now)
+                .lod_frame(idx, o, pos)
         };
         let (lod_radius, lod_dist) = (metrics.radius, metrics.level_distance);
         let lod = mesh_inspection::display_lod(
             &self.mesh_lod_overrides,
             o,
             hud,
-            self.sync_ctx(world, &renderer.records, view.eye, now)
+            self.sync_ctx(world, &renderer.records, view.eye, view.second, now)
                 .level_for(idx, o, lod_radius, lod_dist),
         );
         // (whatever comes of this sync; what the GPU places leaves below)
@@ -5146,7 +5250,8 @@ impl Scene {
             o,
             self.lod_lighten,
             lod,
-            self.sync_ctx(world, &renderer.records, view.eye, now).band_for(idx, metrics),
+            self.sync_ctx(world, &renderer.records, view.eye, view.second, now)
+                .band_for(idx, metrics),
         );
         let key = Self::object_geom_key(o, lod);
         if metrics.worn_at.is_some()
@@ -5182,7 +5287,8 @@ impl Scene {
                 && Self::skeleton_owner(world, idx).is_some_and(|(_, i)| i == owner)
                 && let Some((at, _, _)) = Self::object_transform(world, owner, now, 0)
             {
-                probe(sync_plan::LodFrame::worn(at.distance(view.eye), false))
+                let d = detail_distance(view.eye, view.second.as_ref(), at, sync_plan::AVATAR_LOD_RADIUS);
+                probe(sync_plan::LodFrame::worn(d, false))
             } else {
                 0
             };
@@ -5332,7 +5438,7 @@ impl Scene {
             local_center,
             posed_rest,
         } = self
-            .sync_ctx(world, &renderer.records, view.eye, now)
+            .sync_ctx(world, &renderer.records, view.eye, view.second, now)
             .placement(idx, o, (pos, rot, hud), geom_key, &geom);
 
         let why = still_check::RebuildWhy {
@@ -6881,8 +6987,8 @@ impl Scene {
         // A newly full wearer may have used preview levels for the card.
         // Recheck the outfit at the next sync even if the camera is still.
         let mut promoted = FastSet::default();
-        // Reuse the view test and distances needed for the avatar counts.
-        for &(distance, i) in &avatars {
+        // Reuse the view test needed for the avatar counts.
+        for &(_, i) in &avatars {
             let mut st = 0;
             if self.too_complex.contains(&i) {
                 self.stats.avatars.silhouettes += 1;
@@ -6898,12 +7004,9 @@ impl Scene {
                 if view.sphere_visible(self.gpu[i].center, 1.6) {
                     self.stats.avatars.full_in_view += 1;
                     if st == avatar_state::FULL && self.lod_lighten && self.impostors.focus != Some(i) {
-                        // Our own avatar sorts first at a synthetic distance of -1.
-                        let d = if distance < 0. {
-                            self.gpu[i].center.distance(view.eye)
-                        } else {
-                            distance
-                        };
+                        // (measured again: our own avatar sorts first at a
+                        // synthetic -1, and the second camera may be nearer)
+                        let d = detail_distance(view.eye, view.second.as_ref(), self.gpu[i].center, sync_plan::AVATAR_LOD_RADIUS);
                         self.check_worn_band(i, d);
                     }
                 }
@@ -9187,6 +9290,67 @@ mod layer_rank_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The main camera 40 m off, the second camera 1.2 m before the head
+    /// with the face framing's 30° lens, looking at it (camera/second.rs).
+    pub(super) fn far_main_with_close_second() -> CullView {
+        use glam::camera::rh::{proj::directx::perspective_infinite_reverse, view::look_to_mat4};
+        let fov = 60f32.to_radians();
+        let eye = Vec3::new(40.0, 0.0, 1.5);
+        let main_vp = perspective_infinite_reverse(fov, 1.5, 0.1) * look_to_mat4(eye, Vec3::NEG_X, Vec3::Z);
+        let second_eye = Vec3::new(-1.2, 0.0, 1.6);
+        let second_fov = 30f32.to_radians();
+        let view = look_to_mat4(second_eye, Vec3::X, Vec3::Z);
+        let proj = perspective_infinite_reverse(second_fov, 0.75, 0.05);
+        CullView::new(main_vp, eye, 1080.0, fov)
+            .with_texture_camera(Vec3::NEG_X, 1.5, false)
+            .with_second(view, proj, second_eye, second_fov, [360, 480])
+    }
+
+    #[test]
+    fn the_second_camera_keeps_the_detail_of_what_it_sees_close() {
+        let v = far_main_with_close_second();
+        let s = v.second.expect("second view");
+        // the narrow lens wants more detail than its distance alone
+        assert!(s.lod_scale < 0.5 && s.lod_scale > 0.4, "{}", s.lod_scale);
+        assert!(s.forward.distance(Vec3::X) < 1e-4, "{}", s.forward);
+        let head = Vec3::new(0.0, 0.0, 1.6);
+        let r = sync_plan::AVATAR_LOD_RADIUS;
+        let fov = 60f32.to_radians();
+        // #6890: the main camera alone dropped the outfit below the high level
+        assert!(lod_for(r, head.distance(v.eye), 2.0, fov) < 3);
+        let d = detail_distance(v.eye, v.second.as_ref(), head, r);
+        assert!((d - 1.2 * s.lod_scale).abs() < 1e-4, "{d}");
+        assert_eq!(lod_for(r, d, 2.0, fov), 3);
+        // the size on screen: the larger of the two views
+        let mut alone = v;
+        alone.second = None;
+        assert_eq!(detail_distance(alone.eye, None, head, r), head.distance(v.eye));
+        assert!(v.pixel_size(head, 0.15) > 10.0 * alone.pixel_size(head, 0.15));
+        // behind the second camera: the main camera's distance and size
+        let behind = Vec3::new(-6.0, 0.0, 1.6);
+        assert!(v.second_sees(behind, 0.2).is_none());
+        assert_eq!(detail_distance(v.eye, v.second.as_ref(), behind, 0.2), behind.distance(v.eye));
+        assert_eq!(v.pixel_size(behind, 0.2), alone.pixel_size(behind, 0.2));
+        // still listed as seen by either view
+        assert!(v.sphere_visible(head, 0.2));
+    }
+
+    #[test]
+    fn the_second_camera_keeps_what_it_sees_past_the_main_draw_distance() {
+        let v = far_main_with_close_second();
+        let head = Vec3::new(0.0, 0.0, 1.6);
+        // #6890: the main camera 40 m off with a draw distance of 32 m cut
+        // our avatar's attachments from the lists the second camera draws
+        assert!(head.distance(v.eye) - 0.2 > 32.0);
+        assert!(second_within(&v, head, 0.2, 32.0));
+        // behind the second camera, or past its own draw distance: cut
+        assert!(!second_within(&v, Vec3::new(-6.0, 0.0, 1.6), 0.2, 32.0));
+        assert!(!second_within(&v, Vec3::new(40.0, 0.0, 1.6), 0.2, 32.0));
+        let mut alone = v;
+        alone.second = None;
+        assert!(!second_within(&alone, head, 0.2, 32.0));
+    }
     use aurora_net::NetEvent;
 
     /// The generated levels of a mesh are given the error that is

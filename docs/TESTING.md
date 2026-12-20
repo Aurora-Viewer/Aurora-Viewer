@@ -1790,7 +1790,7 @@ when unfocused") is ignored during a screenshot.
   trigger plain G (snap / guide). Releasing a key first pressed without
   AltGr must always release it, even if AltGr was held in the meantime.
 
-- **`AURORA_DEMO_CAMERA=alt,x,y|altgr,x,y|pan,x,y|zoom,x,y|crouch-alt,x,y|crouch-pan,x,y|crouch-zoom,x,y|close,x,y[,n]|swing,x,y[,n[,dx,dy]]|drift,x,y[,n[,speed[,last]]]|zoom-resident|zoom-unloaded|tag|ml|ml-floor|ml-alt|ml-zoom|ml-zoom-alt|wheel|wheel-chat|fly|sit|sit-side|sit-ml|sit-ml-reclined|scripted|scripted-sit|head-follow|pelvis-follow|hand-follow`**:
+- **`AURORA_DEMO_CAMERA=alt,x,y|altgr,x,y|pan,x,y|zoom,x,y|crouch-alt,x,y|crouch-pan,x,y|crouch-zoom,x,y|close,x,y[,n]|swing,x,y[,n[,dx,dy]]|drift,x,y[,n[,speed[,last]]]|zoom-resident|zoom-unloaded|tag|ml|ml-floor|ml-alt|ml-zoom|ml-zoom-alt|wheel|wheel-chat|far|fly|sit|sit-side|sit-ml|sit-ml-reclined|scripted|scripted-sit|head-follow|pelvis-follow|hand-follow`**:
   scenario logged under `demo camera` — Alt+click at (x, y) then drag and
   return while walking; `altgr`: the same orbit with AltGr alone held, as
   winit reports it (neither Ctrl nor Alt), so its `demo camera` lines match
@@ -1821,7 +1821,12 @@ when unfocused") is ignored during a screenshot.
   (the Conversations window, its field taking the keyboard: `typing=true`
   in the log at 600), 12 wheel clicks in at 650 (mouselook: the window and
   every other one go, `typing=false` at 662), out at 700 (the windows back,
-  still `typing=false` at 712; capture at 640, 680 and 730); pulling back in
+  still `typing=false` at 712; capture at 640, 680 and 730); `far`: 30
+  wheel clicks out at 500, the main camera as far from our avatar as its
+  limits let it (about 25 m; some 560 m with `AURORA_CAMERA_LIMITS=0`, past
+  the draw distance). With `AURORA_DEMO_SECOND_CAMERA=face` and a capture at
+  650, the second camera's close-up keeps its full detail, what our avatar
+  wears included (#6890); pulling back in
   flight; sitting on a
   seat that rotates, with a seat camera and an animation started by a linked
   prim (frame 300), then standing up and a request to stop it (frame 700;

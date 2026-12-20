@@ -69,21 +69,58 @@ pub fn importance_to_camera(cos_angle: f32, dist: f32, cos_half_fov: f32, camera
 /// (calcPixelArea), boosted by its importance to the camera when it is in
 /// view (updateImageDecodePriority). A camera inside the sphere counts as
 /// fully important.
+///
+/// When the second camera sees the sphere, the larger of the two sizes,
+/// the second's measured the same way in its picture's pixels: the main
+/// camera flown far off left our avatar's textures blurred in the second
+/// camera's close-up (#6890). Aurora's own: the Legacy Viewer has one
+/// camera. The second camera's importance never counts it as moving fast:
+/// it follows our avatar, whose own speed is not the camera's turning.
 pub fn texture_pixels(view: &CullView, c: Vec3, r: f32, in_view: bool) -> f32 {
     if screen_sizing() {
         return view.pixel_size(c, r);
     }
-    let to = c - view.eye;
+    let main = Eye {
+        at: view.eye,
+        forward: view.forward,
+        pixel_angle: view.pixel_angle,
+        cos_half_fov: view.cos_half_fov,
+        fast: view.camera_fast,
+    };
+    let px = eye_pixels(&main, c, r, in_view);
+    view.second_sees(c, r).map_or(px, |s| {
+        let second = Eye {
+            at: s.eye,
+            forward: s.forward,
+            pixel_angle: s.pixel_angle,
+            cos_half_fov: s.cos_half_fov,
+            fast: false,
+        };
+        px.max(eye_pixels(&second, c, r, in_view))
+    })
+}
+
+/// What `texture_pixels` reads of one camera.
+struct Eye {
+    at: Vec3,
+    forward: Vec3,
+    pixel_angle: f32,
+    cos_half_fov: f32,
+    fast: bool,
+}
+
+fn eye_pixels(eye: &Eye, c: Vec3, r: f32, in_view: bool) -> f32 {
+    let to = c - eye.at;
     let centre = to.length();
     let dist = (centre - r).max(0.001);
-    let radius_px = (r / dist).atan() * view.pixel_angle;
+    let radius_px = (r / dist).atan() * eye.pixel_angle;
     let mut area = radius_px * radius_px * std::f32::consts::PI;
     if in_view {
         let importance = if dist < r {
             1.0
         } else {
-            let cos_angle = if centre > 1e-6 { to.dot(view.forward) / centre } else { 1.0 };
-            importance_to_camera(cos_angle, dist, view.cos_half_fov, view.camera_fast)
+            let cos_angle = if centre > 1e-6 { to.dot(eye.forward) / centre } else { 1.0 };
+            importance_to_camera(cos_angle, dist, eye.cos_half_fov, eye.fast)
         };
         area *= (importance * TEXTURE_CAMERA_BOOST).max(1.0);
     }
@@ -172,6 +209,22 @@ mod tests {
             importance_to_camera(26f32.to_radians().cos(), 5.0, 25f32.to_radians().cos(), false),
             0.0
         );
+    }
+
+    #[test]
+    fn the_second_camera_sizes_the_textures_it_sees_close() {
+        let v = crate::scene::tests::far_main_with_close_second();
+        let mut alone = v;
+        alone.second = None;
+        let head = Vec3::new(0.0, 0.0, 1.6);
+        // #6890: sized from 40 m, the face's textures stayed blurred in
+        // the second camera's close-up
+        let main = texture_pixels(&alone, head, 0.15, true);
+        let both = texture_pixels(&v, head, 0.15, true);
+        assert!(both > 10.0 * main, "{main} {both}");
+        // out of the second camera's view: the main camera's size alone
+        let behind = Vec3::new(-6.0, 0.0, 1.6);
+        assert_eq!(texture_pixels(&v, behind, 0.2, true), texture_pixels(&alone, behind, 0.2, true));
     }
 
     fn view() -> CullView {

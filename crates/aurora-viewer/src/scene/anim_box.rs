@@ -205,11 +205,11 @@ pub struct AnimBox {
 }
 
 impl AnimBox {
-    /// (radius, distance) LLVOVolume::calcLOD gives the volumes of an
-    /// animated object: half the box's diagonal, and the distance from
-    /// `eye` to the box's centre.
-    pub fn lod_metrics(&self, eye: Vec3) -> (f32, f32) {
-        ((self.max - self.min).length() * 0.5, ((self.min + self.max) * 0.5).distance(eye))
+    /// The sphere LLVOVolume::calcLOD measures the volumes of an animated
+    /// object with: half the box's diagonal, and the box's centre (the
+    /// distance is taken from there, `SyncCtx::lod_frame`).
+    pub fn lod_sphere(&self) -> (f32, Vec3) {
+        ((self.max - self.min).length() * 0.5, (self.min + self.max) * 0.5)
     }
 }
 
@@ -260,9 +260,9 @@ mod tests {
         });
         assert_eq!(b.min, Vec3::new(-0.5, -0.5, -0.25));
         assert_eq!(b.max, Vec3::new(3.0, 1.0, 3.0));
-        let (radius, distance) = b.lod_metrics(Vec3::new(1.25, 0.25, 1.375));
+        let (radius, centre) = b.lod_sphere();
         assert!((radius - (b.max - b.min).length() * 0.5).abs() < 1e-6);
-        assert!(distance < 1e-6);
+        assert!(centre.distance(Vec3::new(1.25, 0.25, 1.375)) < 1e-6);
         // the inverse bind brings a mesh into its joint's space
         assert!(rig.begin(2));
         rig.add(&[bounds(0, [0.0; 3], [1.0; 3])], |_| Some((5, Mat4::from_scale(Vec3::splat(2.0)))));
