@@ -575,6 +575,25 @@ pub(crate) fn matches_filtered(source: &str, needle: &str, insensitive: bool, wh
     result
 }
 
+/// Whether an SLua `if` after `prev` opens a statement block, as opposed
+/// to an if-expression (`local x = if c then a else b`), which has no
+/// `end`. Shared by scope scans and block matching so both classify the
+/// same `if` the same way. `enclosing_expr_if` is the kind of the open
+/// span the `if` sits in, for a nested conditional after `then`/`else`.
+pub(super) fn lua_if_is_statement(prev: Option<(super::syntax::Lex, &str)>, enclosing_expr_if: bool) -> bool {
+    match prev {
+        None => true,
+        Some((super::syntax::Lex::Word, "then" | "else")) => !enclosing_expr_if,
+        Some((super::syntax::Lex::Word, text)) => !matches!(text, "return" | "and" | "or" | "not"),
+        Some((super::syntax::Lex::Atom, _)) => true,
+        Some((super::syntax::Lex::Punct, text)) => !matches!(
+            text,
+            "(" | "[" | "{" | "," | "=" | "+" | "-" | "*" | "/" | "%" | "<" | ">" | "." | ":"
+        ),
+        _ => true,
+    }
+}
+
 /// Lexer tokens as (char range, kind, byte range), in order.
 pub(super) fn lex_chars(source: &str, lua: bool) -> Vec<(Range<usize>, super::syntax::Lex, Range<usize>)> {
     let mut out = Vec::new();
@@ -623,15 +642,26 @@ pub(super) fn word_occurrences(source: &str, caret: usize, lua: bool, is_catalog
 /// The bracket beside `caret` (char index) and the match of its own kind,
 /// as char ranges in document order. Brackets in comments and strings are
 /// not brackets; only brackets of the same kind are counted.
+#[cfg(test)]
 pub(super) fn bracket_match(source: &str, caret: usize, lua: bool) -> Option<[Range<usize>; 2]> {
-    let brackets: Vec<(Range<usize>, char)> = lex_chars(source, lua)
-        .into_iter()
+    bracket_match_tokens(source, caret, &lex_chars(source, lua))
+}
+
+/// As [`bracket_match`] over tokens already lexed (the document snapshot),
+/// so the paint path does not re-lex an unchanged source every frame.
+pub(super) fn bracket_match_tokens(
+    source: &str,
+    caret: usize,
+    tokens: &[(Range<usize>, super::syntax::Lex, Range<usize>)],
+) -> Option<[Range<usize>; 2]> {
+    let brackets: Vec<(Range<usize>, char)> = tokens
+        .iter()
         .filter(|(_, kind, _)| *kind == super::syntax::Lex::Punct)
         .filter_map(|(range, _, bytes)| {
-            let text = &source[bytes];
+            let text = &source[bytes.clone()];
             let mut found = text.chars();
             match (found.next(), found.next()) {
-                (Some(c @ ('(' | ')' | '[' | ']' | '{' | '}')), None) => Some((range, c)),
+                (Some(c @ ('(' | ')' | '[' | ']' | '{' | '}')), None) => Some((range.clone(), c)),
                 _ => None,
             }
         })
@@ -682,35 +712,129 @@ pub(super) fn bracket_match(source: &str, caret: usize, lua: bool) -> Option<[Ra
 }
 
 /// SLua block words paired by nesting (`until` closes `repeat`): both
-/// ranges when the caret is on or inside one of them.
+/// ranges when the caret is on or inside one of them. Classification is
+/// the shared one: an if-expression opens nothing, and a loop's own
+/// `do` pairs with the same `end` as its `for`/`while`.
+#[cfg(test)]
 pub(super) fn lua_block_match(source: &str, caret: usize) -> Option<[Range<usize>; 2]> {
-    let mut open: Vec<(&'static str, Range<usize>)> = Vec::new();
+    lua_block_match_tokens(source, caret, &lex_chars(source, true))
+}
+
+/// As [`lua_block_match`] over tokens already lexed (the document snapshot).
+pub(super) fn lua_block_match_tokens(
+    source: &str,
+    caret: usize,
+    tokens: &[(Range<usize>, super::syntax::Lex, Range<usize>)],
+) -> Option<[Range<usize>; 2]> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Span {
+        Function,
+        Plain,
+        If,
+        ExprIf,
+        ForWhile,
+        Repeat,
+    }
+    #[derive(Clone)]
+    struct Open {
+        kind: Span,
+        range: Range<usize>,
+        do_range: Option<Range<usize>>,
+        saw_else: bool,
+    }
+    let code: Vec<&(Range<usize>, super::syntax::Lex, Range<usize>)> = tokens
+        .iter()
+        .filter(|(_, kind, _)| {
+            !matches!(
+                kind,
+                super::syntax::Lex::Space | super::syntax::Lex::Comment | super::syntax::Lex::Directive
+            )
+        })
+        .collect();
+    let text = |tok: &(Range<usize>, super::syntax::Lex, Range<usize>)| &source[tok.2.clone()];
+    let mut open: Vec<Open> = Vec::new();
     let mut pairs: Vec<[Range<usize>; 2]> = Vec::new();
-    for (range, kind, bytes) in lex_chars(source, true) {
-        if kind != super::syntax::Lex::Word {
+    for (cp, tok) in code.iter().enumerate() {
+        if tok.1 != super::syntax::Lex::Word {
             continue;
         }
-        match &source[bytes] {
-            text @ ("function" | "do" | "if" | "repeat") => {
-                let name: &'static str = if text == "function" {
-                    "function"
-                } else if text == "do" {
-                    "do"
-                } else if text == "if" {
-                    "if"
+        let range = tok.0.clone();
+        match text(tok) {
+            "function" => open.push(Open {
+                kind: Span::Function,
+                range,
+                do_range: None,
+                saw_else: false,
+            }),
+            "if" => {
+                let prev = cp.checked_sub(1).map(|prev| (code[prev].1, text(code[prev])));
+                let enclosing_expr = open.last().is_some_and(|o| o.kind == Span::ExprIf);
+                let kind = if lua_if_is_statement(prev, enclosing_expr) {
+                    Span::If
                 } else {
-                    "repeat"
+                    Span::ExprIf
                 };
-                open.push((name, range));
+                open.push(Open {
+                    kind,
+                    range,
+                    do_range: None,
+                    saw_else: false,
+                });
             }
-            "end" => {
-                if let Some((_, start)) = open.pop() {
-                    pairs.push([start, range]);
+            "for" | "while" => open.push(Open {
+                kind: Span::ForWhile,
+                range,
+                do_range: None,
+                saw_else: false,
+            }),
+            "do" => {
+                if open.last().is_some_and(|o| o.kind == Span::ForWhile && o.do_range.is_none()) {
+                    open.last_mut().expect("loop open").do_range = Some(range);
+                } else {
+                    open.push(Open {
+                        kind: Span::Plain,
+                        range,
+                        do_range: None,
+                        saw_else: false,
+                    });
                 }
             }
-            "until" if open.last().is_some_and(|(name, _)| *name == "repeat") => {
-                let (_, start) = open.pop().expect("checked above");
-                pairs.push([start, range]);
+            "repeat" => open.push(Open {
+                kind: Span::Repeat,
+                range,
+                do_range: None,
+                saw_else: false,
+            }),
+            "else" | "elseif" => {
+                while open.last().is_some_and(|o| o.kind == Span::ExprIf && o.saw_else) {
+                    open.pop();
+                }
+                if text(tok) == "else"
+                    && let Some(top) = open.last_mut()
+                    && top.kind == Span::ExprIf
+                {
+                    top.saw_else = true;
+                }
+            }
+            "end" | "until" => {
+                let repeat = text(tok) == "until";
+                let found = open.iter().rposition(|o| {
+                    if repeat {
+                        o.kind == Span::Repeat
+                    } else {
+                        o.kind != Span::Repeat && o.kind != Span::ExprIf
+                    }
+                });
+                if let Some(pos) = found {
+                    let opened = open[pos].clone();
+                    open.truncate(pos);
+                    if opened.kind == Span::ForWhile
+                        && let Some(do_range) = opened.do_range.clone()
+                    {
+                        pairs.push([do_range, range.clone()]);
+                    }
+                    pairs.push([opened.range, range]);
+                }
             }
             _ => {}
         }
@@ -943,6 +1067,25 @@ mod tests {
         assert_eq!(&text[hit[1].start..hit[1].end], "until");
         // a word that opens nothing has no pair
         assert_eq!(lua_block_match("local x = 1", 2), None);
+    }
+
+    #[test]
+    fn slua_loop_do_and_if_expressions_pair_by_the_shared_classification() {
+        let text = "for i = 1, 3 do\n    x()\nend\n";
+        let hit = lua_block_match(text, text.find("do").unwrap() + 1).expect("the loop do pairs");
+        assert_eq!(&text[hit[0].start..hit[0].end], "do");
+        assert_eq!(&text[hit[1].start..hit[1].end], "end");
+        let hit = lua_block_match(text, 1).expect("the for pairs");
+        assert_eq!(&text[hit[0].start..hit[0].end], "for");
+        assert_eq!(&text[hit[1].start..hit[1].end], "end");
+        let text = "while ok do\n    x()\nend\n";
+        let hit = lua_block_match(text, text.find("do").unwrap() + 1).expect("the while do pairs");
+        assert_eq!(&text[hit[0].start..hit[0].end], "do");
+        // an if-expression has no `end`: the function's end is its pair
+        let text = "local function f(c)\n    local x = if c then 1 else 2\nend\n";
+        let hit = lua_block_match(text, text.find("function").unwrap() + 1).expect("the function pairs");
+        assert_eq!(&text[hit[0].start..hit[0].end], "function");
+        assert_eq!(hit[1].start, text.rfind("end").unwrap(), "the function's end, not a stolen one");
     }
 
     #[test]

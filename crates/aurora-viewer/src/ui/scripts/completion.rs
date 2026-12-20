@@ -107,6 +107,7 @@ fn is_name_char(c: char, lua: bool) -> bool {
 /// The name being typed at `caret` (char index): its start, the letters
 /// before the caret, the whole word's range. Typing needs at least two
 /// letters before the caret; the manual request (Ctrl+Space) passes 0.
+#[cfg(test)]
 pub(super) fn typed_word(source: &str, caret: usize, lua: bool) -> Option<(usize, String, Range<usize>)> {
     typed_word_min(source, caret, lua, 2)
 }
@@ -114,7 +115,18 @@ pub(super) fn typed_word(source: &str, caret: usize, lua: bool) -> Option<(usize
 /// As [`typed_word`] with the caller's minimum letter count. A
 /// digit-leading name never qualifies, and neither does a caret in a
 /// comment, a string or a directive.
+#[cfg(test)]
 pub(super) fn typed_word_min(source: &str, caret: usize, lua: bool, min_letters: usize) -> Option<(usize, String, Range<usize>)> {
+    typed_word_token(source, &editing::lex_chars(source, lua), caret, lua, min_letters)
+}
+
+fn typed_word_token(
+    source: &str,
+    tokens: &[(Range<usize>, Lex, Range<usize>)],
+    caret: usize,
+    lua: bool,
+    min_letters: usize,
+) -> Option<(usize, String, Range<usize>)> {
     use egui::TextBuffer as _;
     let byte = source.byte_index_from_char_index(egui::text::CharIndex(caret)).0;
     let before: String = source[..byte]
@@ -135,19 +147,41 @@ pub(super) fn typed_word_min(source: &str, caret: usize, lua: bool, min_letters:
         return None;
     }
     let end = caret + source[byte..].chars().take_while(|c| is_name_char(*c, lua)).count();
-    for (range, kind, _) in editing::lex_chars(source, lua) {
-        if range.start < caret && caret <= range.end {
-            match kind {
-                Lex::Comment | Lex::Directive => return None,
-                Lex::Atom => return None,
-                _ => {}
-            }
-            break;
-        }
+    if let Some(kind) = token_kind_at(tokens, caret)
+        && matches!(kind, Lex::Comment | Lex::Directive | Lex::Atom)
+    {
+        return None;
     }
     Some((start, before, start..end))
 }
 
+/// The kind of the token holding `caret` (char index), if any: a token
+/// holds the caret when it starts before it and ends at or after it.
+fn token_kind_at(tokens: &[(Range<usize>, Lex, Range<usize>)], caret: usize) -> Option<Lex> {
+    let at = tokens.partition_point(|(range, _, _)| range.end < caret);
+    tokens
+        .get(at)
+        .filter(|(range, _, _)| range.start < caret && caret <= range.end)
+        .map(|(_, kind, _)| *kind)
+}
+
+/// Whether this frame's input is typing or deleting name characters, the
+/// only edits that open completion on their own: paste, undo and other
+/// commands change the source without it.
+pub(super) fn edit_opens_completion(events: &[egui::Event], lua: bool) -> bool {
+    events.iter().any(|event| match event {
+        egui::Event::Text(text) => !text.is_empty() && text.chars().all(|c| is_name_char(c, lua)),
+        egui::Event::Key {
+            key,
+            pressed: true,
+            modifiers,
+            ..
+        } => matches!(key, egui::Key::Backspace | egui::Key::Delete) && !modifiers.ctrl && !modifiers.alt && !modifiers.mac_cmd,
+        _ => false,
+    })
+}
+
+#[derive(Clone)]
 struct Tok {
     chars: Range<usize>,
     bytes: Range<usize>,
@@ -164,12 +198,94 @@ impl Tok {
     }
 }
 
-fn code_tokens(source: &str, lua: bool) -> Vec<Tok> {
-    editing::lex_chars(source, lua)
-        .into_iter()
+fn code_tokens_from(tokens: &[(Range<usize>, Lex, Range<usize>)]) -> Vec<Tok> {
+    tokens
+        .iter()
         .filter(|(_, kind, _)| !matches!(kind, Lex::Space | Lex::Comment | Lex::Directive))
-        .map(|(chars, kind, bytes)| Tok { chars, bytes, kind })
+        .map(|(chars, kind, bytes)| Tok {
+            chars: chars.clone(),
+            bytes: bytes.clone(),
+            kind: *kind,
+        })
         .collect()
+}
+
+/// One lexed, scanned document: the token, block and declaration snapshot
+/// every lookup (candidates, hover, definition, brackets) shares, built
+/// once per source text instead of per call.
+pub(super) struct Document {
+    pub tokens: Vec<(Range<usize>, Lex, Range<usize>)>,
+    code: Vec<Tok>,
+    blocks: Vec<Block>,
+    decls: Vec<Decl>,
+}
+
+impl Document {
+    pub(super) fn build(source: &str, lua: bool, entries: &[Entry]) -> Self {
+        let tokens = editing::lex_chars(source, lua);
+        let code = code_tokens_from(&tokens);
+        let (blocks, decls) = if lua {
+            scan_slua(source, &code)
+        } else {
+            scan_lsl(source, &code, entries)
+        };
+        Self {
+            tokens,
+            code,
+            blocks,
+            decls,
+        }
+    }
+
+    pub(super) fn typed_word_min(
+        &self,
+        source: &str,
+        caret: usize,
+        lua: bool,
+        min_letters: usize,
+    ) -> Option<(usize, String, Range<usize>)> {
+        typed_word_token(source, &self.tokens, caret, lua, min_letters)
+    }
+
+    pub(super) fn word_at(&self, source: &str, caret: usize, lua: bool) -> Option<(Range<usize>, String)> {
+        word_at_tokens(source, &self.tokens, caret, lua)
+    }
+
+    pub(super) fn declaration_at(&self, source: &str, caret: usize, lua: bool) -> Option<Declaration> {
+        let (range, word) = word_at_tokens(source, &self.tokens, caret, lua)?;
+        let here = caret_block(&self.blocks, &self.code, caret);
+        let mut best: Option<(usize, usize, &Decl)> = None;
+        for decl in &self.decls {
+            if decl.name != word {
+                continue;
+            }
+            let name_start = decl.at - decl.name.chars().count();
+            if name_start <= caret && caret <= decl.at {
+                return Some(to_declaration(decl, lua));
+            }
+            if !decl.holds(range.start, here, &self.blocks) {
+                continue;
+            }
+            // depth of the declaration's block below the caret's block;
+            // at the same depth the latest preceding declaration wins, so
+            // a same-block shadowing local takes over at its declaration
+            let mut depth = usize::MAX;
+            let mut block = Some(here);
+            let mut steps = 0;
+            while let Some(id) = block {
+                if id == decl.block {
+                    depth = steps;
+                    break;
+                }
+                block = self.blocks.get(id).and_then(|b| b.parent);
+                steps += 1;
+            }
+            if best.is_none_or(|(bp, ba, _)| depth < bp || (depth == bp && decl.at > ba)) {
+                best = Some((depth, decl.at, decl));
+            }
+        }
+        best.map(|(_, _, decl)| to_declaration(decl, lua))
+    }
 }
 
 fn prefix_ci(name: &str, before: &str) -> bool {
@@ -370,6 +486,11 @@ fn scan_lsl(source: &str, code: &[Tok], entries: &[Entry]) -> (Vec<Block>, Vec<D
                                 let t = Tok::word(source, &code[open_at - 2]);
                                 types.contains(t)
                             };
+                            // a header with no return type, at a file-scope
+                            // statement boundary: a user function too. (At
+                            // state scope the branch below keeps event names
+                            // out of the declared names.)
+                            let bare = before.kind == Lex::Word && (open_at < 2 || matches!(code[open_at - 2].text(source), ";" | "}"));
                             if type_before && before.kind == Lex::Word {
                                 params = parse_params(source, code, open_at + 1, i - 1, true);
                                 let ret = Tok::word(source, &code[open_at - 2]);
@@ -379,6 +500,19 @@ fn scan_lsl(source: &str, code: &[Tok], entries: &[Entry]) -> (Vec<Block>, Vec<D
                                     kind: Kind::Function,
                                     is_param: false,
                                     detail: format!("{ret} {head}({})", list.join(", ")),
+                                    is_function: true,
+                                    global: true,
+                                    at: before.chars.end,
+                                    block: 0,
+                                });
+                            } else if bare {
+                                params = parse_params(source, code, open_at + 1, i - 1, true);
+                                let list: Vec<&str> = params.iter().map(|p| p.detail.as_str()).collect();
+                                decls.push(Decl {
+                                    name: head.to_owned(),
+                                    kind: Kind::Function,
+                                    is_param: false,
+                                    detail: format!("{head}({})", list.join(", ")),
                                     is_function: true,
                                     global: true,
                                     at: before.chars.end,
@@ -521,6 +655,24 @@ fn scan_lsl(source: &str, code: &[Tok], entries: &[Entry]) -> (Vec<Block>, Vec<D
 /// SLua declarations and keyword blocks. Returns (blocks, declarations);
 /// block spans are token indexes, `open` is the keyword's token.
 fn scan_slua(source: &str, code: &[Tok]) -> (Vec<Block>, Vec<Decl>) {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Span {
+        Function,
+        Plain,
+        If,
+        ExprIf,
+        ForWhile,
+        Repeat,
+    }
+    struct Open {
+        kind: Span,
+        /// The scope block this span contributes, if any: an if tracks
+        /// its current branch block, an if-expression none.
+        block: Option<usize>,
+        saw_do: bool,
+        saw_else: bool,
+    }
+    let enclosing = |stack: &[Open]| stack.iter().rev().find_map(|o| o.block).unwrap_or(0);
     let mut blocks: Vec<Block> = vec![Block {
         open: usize::MAX,
         close: usize::MAX,
@@ -529,7 +681,18 @@ fn scan_slua(source: &str, code: &[Tok]) -> (Vec<Block>, Vec<Decl>) {
         params: Vec::new(),
     }];
     let mut decls: Vec<Decl> = Vec::new();
-    let mut stack: Vec<usize> = vec![0];
+    let mut stack: Vec<Open> = Vec::new();
+    let push_block = |blocks: &mut Vec<Block>, parent: usize, open: usize, params: Vec<Decl>| -> usize {
+        let id = blocks.len();
+        blocks.push(Block {
+            open,
+            close: usize::MAX,
+            parent: Some(parent),
+            kind: BlockKind::Body,
+            params,
+        });
+        id
+    };
     let mut i = 0;
     while i < code.len() {
         let tok = &code[i];
@@ -538,7 +701,7 @@ fn scan_slua(source: &str, code: &[Tok]) -> (Vec<Block>, Vec<Decl>) {
             continue;
         }
         let word = Tok::word(source, tok);
-        let current = *stack.last().unwrap_or(&0);
+        let current = enclosing(&stack);
         match word {
             "function" => {
                 let local_kw = i > 0 && Tok::word(source, &code[i - 1]) == "local";
@@ -599,42 +762,148 @@ fn scan_slua(source: &str, code: &[Tok]) -> (Vec<Block>, Vec<Decl>) {
                         block,
                     });
                 }
-                let id = blocks.len();
+                let id = push_block(&mut blocks, current, i, Vec::new());
                 for param in &mut params {
                     param.block = id;
                 }
-                blocks.push(Block {
-                    open: i,
-                    close: usize::MAX,
-                    parent: Some(current),
-                    kind: BlockKind::Body,
-                    params,
+                blocks[id].params = params;
+                stack.push(Open {
+                    kind: Span::Function,
+                    block: Some(id),
+                    saw_do: false,
+                    saw_else: false,
                 });
-                stack.push(id);
                 i = j + 1;
                 continue;
             }
-            "if" | "do" | "while" | "for" | "repeat" => {
-                let id = blocks.len();
-                blocks.push(Block {
-                    open: i,
-                    close: usize::MAX,
-                    parent: Some(current),
-                    kind: BlockKind::Body,
-                    params: Vec::new(),
-                });
-                stack.push(id);
+            "if" => {
+                let prev = if i > 0 {
+                    let prev = &code[i - 1];
+                    Some((prev.kind, prev.text(source)))
+                } else {
+                    None
+                };
+                let enclosing_expr = stack.last().is_some_and(|o| o.kind == Span::ExprIf);
+                if editing::lua_if_is_statement(prev, enclosing_expr) {
+                    let id = push_block(&mut blocks, current, i, Vec::new());
+                    stack.push(Open {
+                        kind: Span::If,
+                        block: Some(id),
+                        saw_do: false,
+                        saw_else: false,
+                    });
+                } else {
+                    // an if-expression: no scope, and no `end` of its own
+                    stack.push(Open {
+                        kind: Span::ExprIf,
+                        block: None,
+                        saw_do: false,
+                        saw_else: false,
+                    });
+                }
             }
-            "end" if stack.len() > 1 => {
-                let id = stack.pop().expect("stack checked");
-                blocks[id].close = i;
+            "for" | "while" => {
+                // a `for` declares its loop variables for the loop's scope
+                let mut params: Vec<Decl> = Vec::new();
+                if word == "for" {
+                    let mut j = i + 1;
+                    while let Some(tok) = code.get(j) {
+                        if tok.kind != Lex::Word && tok.text(source) != "," {
+                            break;
+                        }
+                        if tok.kind == Lex::Word {
+                            let name = Tok::word(source, tok);
+                            if name == "in" {
+                                break;
+                            }
+                            params.push(Decl {
+                                name: name.to_owned(),
+                                kind: Kind::Variable,
+                                is_param: true,
+                                detail: String::new(),
+                                is_function: false,
+                                global: false,
+                                at: tok.chars.end,
+                                block: usize::MAX,
+                            });
+                        }
+                        j += 1;
+                    }
+                }
+                let id = push_block(&mut blocks, current, i, Vec::new());
+                for param in &mut params {
+                    param.block = id;
+                }
+                blocks[id].params = params;
+                stack.push(Open {
+                    kind: Span::ForWhile,
+                    block: Some(id),
+                    saw_do: false,
+                    saw_else: false,
+                });
+            }
+            "do" => {
+                if stack.last().is_some_and(|o| o.kind == Span::ForWhile && !o.saw_do) {
+                    // the loop's own `do`: the same scope, not a new one
+                    stack.last_mut().expect("loop open").saw_do = true;
+                } else {
+                    let id = push_block(&mut blocks, current, i, Vec::new());
+                    stack.push(Open {
+                        kind: Span::Plain,
+                        block: Some(id),
+                        saw_do: false,
+                        saw_else: false,
+                    });
+                }
+            }
+            "repeat" => {
+                let id = push_block(&mut blocks, current, i, Vec::new());
+                stack.push(Open {
+                    kind: Span::Repeat,
+                    block: Some(id),
+                    saw_do: false,
+                    saw_else: false,
+                });
+            }
+            "else" | "elseif" => {
+                // an `else` after an expression's own `else` belongs to
+                // the conditional outside it; drop spent expressions first
+                while stack.last().is_some_and(|o| o.kind == Span::ExprIf && o.saw_else) {
+                    stack.pop();
+                }
+                match stack.last_mut() {
+                    Some(top) if top.kind == Span::ExprIf => {
+                        if word == "else" {
+                            top.saw_else = true;
+                        }
+                    }
+                    Some(top) if top.kind == Span::If => {
+                        // a sibling branch: the old branch's locals end
+                        // here, the new branch scopes under the parent
+                        let old = top.block.expect("if branch");
+                        blocks[old].close = i;
+                        let parent = blocks[old].parent.unwrap_or(0);
+                        let id = push_block(&mut blocks, parent, i, Vec::new());
+                        top.block = Some(id);
+                    }
+                    _ => {}
+                }
+            }
+            "end" => {
+                if let Some(pos) = stack.iter().rposition(|o| o.kind != Span::Repeat && o.kind != Span::ExprIf) {
+                    let opened = stack[pos].block;
+                    stack.truncate(pos);
+                    if let Some(id) = opened {
+                        blocks[id].close = i;
+                    }
+                }
             }
             "until" => {
-                if stack.len() > 1 {
-                    let top = *stack.last().expect("stack checked");
-                    if Tok::word(source, &code[blocks[top].open]) == "repeat" {
-                        stack.pop();
-                        blocks[top].close = i;
+                if let Some(pos) = stack.iter().rposition(|o| o.kind == Span::Repeat) {
+                    let opened = stack[pos].block;
+                    stack.truncate(pos);
+                    if let Some(id) = opened {
+                        blocks[id].close = i;
                     }
                 }
             }
@@ -692,96 +961,100 @@ pub(super) fn candidates(source: &str, caret: usize, lua: bool, entries: &[Entry
 }
 
 /// Candidates with the caller's minimum letter count (0 for Ctrl+Space).
+#[cfg(test)]
 pub(super) fn candidates_min(source: &str, caret: usize, lua: bool, entries: &[Entry], min_letters: usize) -> Vec<Candidate> {
-    let Some((start, before, whole)) = typed_word_min(source, caret, lua, min_letters) else {
-        return Vec::new();
-    };
-    let code = code_tokens(source, lua);
-    let (blocks, decls) = if lua {
-        scan_slua(source, &code)
-    } else {
-        scan_lsl(source, &code, entries)
-    };
-    let here = caret_block(&blocks, &code, caret);
-    let mut catalogue: HashSet<&str> = entries.iter().map(|e| e.name.as_str()).collect();
-    if !lua {
-        catalogue.extend(["default", "switch", "case", "break"]);
-    }
-    let declared_anywhere: HashSet<&str> = decls.iter().map(|d| d.name.as_str()).collect();
-    let typed_whole = &source[source.char_indices().nth(whole.start).map_or(0, |(b, _)| b)
-        ..source.char_indices().nth(whole.end).map_or(source.len(), |(b, _)| b)];
+    Document::build(source, lua, entries).candidates_min(source, caret, lua, entries, min_letters)
+}
 
-    let mut out: Vec<Candidate> = Vec::new();
-    for decl in &decls {
-        if decl.holds(caret, here, &blocks) && prefix_ci(&decl.name, &before) {
-            out.push(Candidate {
-                name: decl.name.clone(),
-                kind: decl.kind,
-                signature: decl.detail.clone(),
-                help: String::new(),
-                declared: true,
-                is_function: decl.is_function,
-            });
-        }
-    }
-    for entry in entries {
-        if prefix_ci(&entry.name, &before) {
-            let kind = kind_of(entry);
-            out.push(Candidate {
-                name: entry.name.clone(),
-                kind,
-                signature: entry.signature.clone(),
-                help: entry.tooltip.clone(),
-                declared: false,
-                is_function: kind == Kind::Function,
-            });
-        }
-    }
-    for name in snippet_names(lua) {
-        if prefix_ci(name, &before) {
-            out.push(Candidate::bare(name.to_string(), Kind::Snippet));
-        }
-    }
-    let mut seen_words: HashSet<&str> = HashSet::new();
-    for tok in &code {
-        if tok.kind != Lex::Word {
-            continue;
-        }
-        let text = Tok::word(source, tok);
-        if text.chars().count() < 2
-            || text == typed_whole
-            || catalogue.contains(text)
-            || declared_anywhere.contains(text)
-            || !prefix_ci(text, &before)
-            || !seen_words.insert(text)
-        {
-            continue;
-        }
-        out.push(Candidate::bare(text.to_owned(), Kind::Word));
-    }
-
-    out.sort_by(|a, b| {
-        let tier = |c: &Candidate| {
-            if c.name == before {
-                0
-            } else if c.name.starts_with(&before) {
-                1
-            } else {
-                2
-            }
+impl Document {
+    pub(super) fn candidates_min(&self, source: &str, caret: usize, lua: bool, entries: &[Entry], min_letters: usize) -> Vec<Candidate> {
+        let blocks = &self.blocks;
+        let decls = &self.decls;
+        let code = &self.code;
+        let Some((start, before, whole)) = self.typed_word_min(source, caret, lua, min_letters) else {
+            return Vec::new();
         };
-        tier(a)
-            .cmp(&tier(b))
-            .then_with(|| b.declared.cmp(&a.declared))
-            .then_with(|| a.kind.rank().cmp(&b.kind.rank()))
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-            .then_with(|| a.name.cmp(&b.name))
-    });
-    let mut seen: HashSet<String> = HashSet::new();
-    out.retain(|c| seen.insert(c.name.clone()));
-    out.truncate(64);
-    let _ = start;
-    out
+        let here = caret_block(blocks, code, caret);
+        let mut catalogue: HashSet<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        if !lua {
+            catalogue.extend(["default", "switch", "case", "break"]);
+        }
+        let declared_anywhere: HashSet<&str> = decls.iter().map(|d| d.name.as_str()).collect();
+        let typed_whole = &source[source.char_indices().nth(whole.start).map_or(0, |(b, _)| b)
+            ..source.char_indices().nth(whole.end).map_or(source.len(), |(b, _)| b)];
+
+        let mut out: Vec<Candidate> = Vec::new();
+        for decl in decls {
+            if decl.holds(caret, here, blocks) && prefix_ci(&decl.name, &before) {
+                out.push(Candidate {
+                    name: decl.name.clone(),
+                    kind: decl.kind,
+                    signature: decl.detail.clone(),
+                    help: String::new(),
+                    declared: true,
+                    is_function: decl.is_function,
+                });
+            }
+        }
+        for entry in entries {
+            if prefix_ci(&entry.name, &before) {
+                let kind = kind_of(entry);
+                out.push(Candidate {
+                    name: entry.name.clone(),
+                    kind,
+                    signature: entry.signature.clone(),
+                    help: entry.tooltip.clone(),
+                    declared: false,
+                    is_function: kind == Kind::Function,
+                });
+            }
+        }
+        for name in snippet_names(lua) {
+            if prefix_ci(name, &before) {
+                out.push(Candidate::bare(name.to_string(), Kind::Snippet));
+            }
+        }
+        let mut seen_words: HashSet<&str> = HashSet::new();
+        for tok in code {
+            if tok.kind != Lex::Word {
+                continue;
+            }
+            let text = Tok::word(source, tok);
+            if text.chars().count() < 2
+                || text == typed_whole
+                || catalogue.contains(text)
+                || declared_anywhere.contains(text)
+                || !prefix_ci(text, &before)
+                || !seen_words.insert(text)
+            {
+                continue;
+            }
+            out.push(Candidate::bare(text.to_owned(), Kind::Word));
+        }
+
+        out.sort_by(|a, b| {
+            let tier = |c: &Candidate| {
+                if c.name == before {
+                    0
+                } else if c.name.starts_with(&before) {
+                    1
+                } else {
+                    2
+                }
+            };
+            tier(a)
+                .cmp(&tier(b))
+                .then_with(|| b.declared.cmp(&a.declared))
+                .then_with(|| a.kind.rank().cmp(&b.kind.rank()))
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        let mut seen: HashSet<String> = HashSet::new();
+        out.retain(|c| seen.insert(c.name.clone()));
+        out.truncate(64);
+        let _ = start;
+        out
+    }
 }
 
 /// A name declared in the script itself, as hover and go-to-definition
@@ -797,7 +1070,7 @@ pub(super) struct Declaration {
 
 /// The word at `caret` (char index) and its range, unless the caret is in
 /// a comment, a string or a directive.
-fn word_at(source: &str, caret: usize, lua: bool) -> Option<(Range<usize>, String)> {
+fn word_at_tokens(source: &str, tokens: &[(Range<usize>, Lex, Range<usize>)], caret: usize, lua: bool) -> Option<(Range<usize>, String)> {
     use egui::TextBuffer as _;
     let byte = source.byte_index_from_char_index(egui::text::CharIndex(caret)).0;
     let before = source[..byte].chars().rev().take_while(|c| is_name_char(*c, lua)).count();
@@ -805,10 +1078,10 @@ fn word_at(source: &str, caret: usize, lua: bool) -> Option<(Range<usize>, Strin
     if before + after == 0 {
         return None;
     }
-    for (range, kind, _) in editing::lex_chars(source, lua) {
-        if range.start < caret && caret <= range.end && matches!(kind, Lex::Comment | Lex::Directive | Lex::Atom) {
-            return None;
-        }
+    if let Some(kind) = token_kind_at(tokens, caret)
+        && matches!(kind, Lex::Comment | Lex::Directive | Lex::Atom)
+    {
+        return None;
     }
     let start = caret - before;
     let end = caret + after;
@@ -820,43 +1093,7 @@ fn word_at(source: &str, caret: usize, lua: bool) -> Option<(Range<usize>, Strin
 /// The declaration holding at `caret` for the word there, if any: the
 /// innermost one in scope (the declaration's own name always counts).
 pub(super) fn declaration_at(source: &str, caret: usize, lua: bool, entries: &[Entry]) -> Option<Declaration> {
-    let (range, word) = word_at(source, caret, lua)?;
-    let code = code_tokens(source, lua);
-    let (blocks, decls) = if lua {
-        scan_slua(source, &code)
-    } else {
-        scan_lsl(source, &code, entries)
-    };
-    let here = caret_block(&blocks, &code, caret);
-    let mut best: Option<(usize, &Decl)> = None;
-    for decl in &decls {
-        if decl.name != word {
-            continue;
-        }
-        let name_start = decl.at - decl.name.chars().count();
-        if name_start <= caret && caret <= decl.at {
-            return Some(to_declaration(decl, lua));
-        }
-        if !decl.holds(range.start, here, &blocks) {
-            continue;
-        }
-        // depth of the declaration's block below the caret's block
-        let mut depth = usize::MAX;
-        let mut block = Some(here);
-        let mut steps = 0;
-        while let Some(id) = block {
-            if id == decl.block {
-                depth = steps;
-                break;
-            }
-            block = blocks.get(id).and_then(|b| b.parent);
-            steps += 1;
-        }
-        if best.is_none_or(|(bp, _)| depth < bp) {
-            best = Some((depth, decl));
-        }
-    }
-    best.map(|(_, decl)| to_declaration(decl, lua))
+    Document::build(source, lua, entries).declaration_at(source, caret, lua)
 }
 
 fn to_declaration(decl: &Decl, lua: bool) -> Declaration {
@@ -1003,8 +1240,6 @@ impl SnippetSession {
         let stops: Vec<Range<usize>> = text.stops.iter().map(|(_, range)| base + range.start..base + range.end).collect();
         let mut order: Vec<usize> = (0..stops.len()).collect();
         order.sort_by_key(|&i| text.stops[i].0);
-        let first = stops.first().map_or(base..base, |s| s.clone());
-        let _ = first.clone();
         let selected = order.first().map_or(base..base, |&i| stops[i].clone());
         (
             Self {
@@ -1082,7 +1317,7 @@ pub(super) fn indent_levels(line: &str, tab: usize) -> usize {
     for c in line.chars() {
         match c {
             ' ' => column += 1,
-            '\t' => column += tab - column % tab,
+            '\t' => column += super::indent::next_stop(column, tab),
             _ => break,
         }
     }
@@ -1298,6 +1533,89 @@ end
             found.iter().find(|c| c.name == "resident").unwrap().signature.is_empty(),
             "SLua parameters show no detail"
         );
+    }
+
+    #[test]
+    fn bare_lsl_function_at_file_scope_is_declared_with_its_parameters() {
+        let source = "greet(string who) { return who; }\ndefault\n{\n    state_entry()\n    {\n        gre\n    }\n}\n";
+        let at = source.find("gre\n").unwrap() + 3;
+        let found = candidates(source, at, false, &catalogue());
+        let greet = found.iter().find(|c| c.name == "greet").expect("the bare function");
+        assert!(greet.declared && greet.is_function, "bare header counts as a function");
+        assert_eq!(greet.signature, "greet(string who)");
+        let decl = declaration_at(source, source.find("greet(").unwrap() + 2, false, &catalogue()).expect("its declaration");
+        assert_eq!(decl.signature, "greet(string who)");
+        assert_eq!(decl.range.start, source.find("greet(").unwrap());
+    }
+
+    #[test]
+    fn slua_loop_do_is_one_scope_and_its_locals_end_at_end() {
+        let inside = "local function f()\n    for idx = 1, 3 do\n        local loop_local = idx\n        loo\n    end\nend\n";
+        let found = candidates(inside, inside.find("loo\n").unwrap() + 3, true, &catalogue());
+        let names: Vec<&str> = found.iter().map(|c| c.name.as_str()).collect();
+        assert!(names.contains(&"loop_local"), "loop local inside: {names:?}");
+        let idx_at = "local function f()\n    for idx = 1, 3 do\n        idx\n    end\nend\n";
+        let found = candidates(idx_at, idx_at.find("idx\n").unwrap() + 3, true, &catalogue());
+        assert!(found.iter().any(|c| c.name == "idx"), "the loop variable holds in the body");
+        // after the loop's single `end` neither holds: the `do` took no
+        // second scope for that `end` to close
+        let after = "local function f()\n    for idx = 1, 3 do\n        local loop_local = idx\n    end\n    loop\nend\n";
+        let found = candidates(after, after.find("loop\n").unwrap() + 4, true, &catalogue());
+        let names: Vec<&str> = found.iter().map(|c| c.name.as_str()).collect();
+        assert!(!names.contains(&"loop_local"), "loop local ended: {names:?}");
+        assert!(!names.contains(&"idx"), "loop variable ended");
+        let after_while = "local function f()\n    while ready do\n        local while_local = 1\n    end\n    while_local\nend\n";
+        let at = after_while.rfind("while_local").unwrap() + "while_local".len();
+        let found = candidates(after_while, at, true, &catalogue());
+        assert!(!found.iter().any(|c| c.name == "while_local"), "while local ended at end");
+    }
+
+    #[test]
+    fn slua_sibling_branches_do_not_share_locals() {
+        let source = "local function f(c)\n    if c then\n        local branch_a = 1\n        bra\n    elseif c then\n        bra\n    else\n        bra\n    end\nend\n";
+        let spots: Vec<usize> = source.match_indices("bra\n").map(|(at, _)| at + 3).collect();
+        assert_eq!(spots.len(), 3);
+        let first = candidates(source, spots[0], true, &catalogue());
+        assert!(first.iter().any(|c| c.name == "branch_a"), "own branch holds it");
+        for spot in &spots[1..] {
+            let found = candidates(source, *spot, true, &catalogue());
+            assert!(
+                !found.iter().any(|c| c.name == "branch_a"),
+                "sibling branches share no locals: {:?}",
+                found.iter().map(|c| c.name.as_str()).collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn slua_if_expression_steals_no_end_and_repeat_ends_at_until() {
+        let source = "\
+// if-expressions ...
+local function f(c)\n    local chosen = if c then good_value else other_value\n    local after_expr = chosen\n    after\nend\nlocal tail_local = 1\ntai\n";
+        let found = candidates(source, source.find("after\n").unwrap() + 5, true, &catalogue());
+        assert!(found.iter().any(|c| c.name == "after_expr"), "after the expression still inside");
+        let found = candidates(source, source.find("tai\n").unwrap() + 3, true, &catalogue());
+        let names: Vec<&str> = found.iter().map(|c| c.name.as_str()).collect();
+        assert!(names.contains(&"tail_local"), "file local after the function");
+        assert!(!names.contains(&"after_expr"), "the function's end closed the function: {names:?}");
+        let source = "local function f()\n    repeat\n        local tick = 1\n        tic\n    until tick > 0\n    tic\nend\n";
+        let spots: Vec<usize> = source.match_indices("tic\n").map(|(at, _)| at + 3).collect();
+        let inside = candidates(source, spots[0], true, &catalogue());
+        assert!(inside.iter().any(|c| c.name == "tick"), "repeat local inside");
+        let after = candidates(source, spots[1], true, &catalogue());
+        assert!(!after.iter().any(|c| c.name == "tick"), "repeat local ends at until");
+    }
+
+    #[test]
+    fn declaration_prefers_the_latest_preceding_in_the_same_block() {
+        let source = "default { state_entry() { integer shade = 0; shade; string shade = \"\"; shade; } }";
+        let first_use = source.find("shade;").unwrap() + 2;
+        let first = declaration_at(source, first_use, false, &catalogue()).expect("first shade");
+        assert_eq!(first.signature, "integer shade");
+        let second_use = first_use + source[first_use..].find("shade;").unwrap() + 2;
+        let second = declaration_at(source, second_use, false, &catalogue()).expect("second shade");
+        assert_eq!(second.signature, "string shade", "the shadowing declaration wins after it");
+        assert!(second.range.start > first.range.start);
     }
 
     #[test]

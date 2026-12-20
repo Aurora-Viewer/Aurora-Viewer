@@ -39,7 +39,7 @@ mod reference;
 pub mod settings;
 mod syntax;
 mod view;
-pub use focus::editor_focused;
+pub use focus::{completion_source_focused, editor_focused};
 pub(crate) use indent::edit_scoped as edit_code;
 pub(crate) use syntax::highlight as highlight_lsl;
 

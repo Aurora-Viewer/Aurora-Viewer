@@ -1839,6 +1839,11 @@ fn shortcut_claims_focus(
     if mods.ctrl && script_editor_keeps(logical, shift, alt) && ui::scripts::editor_focused(ctx) {
         return false;
     }
+    // Ctrl+Space is completion's only in a source that can complete, not
+    // anywhere in an editor window (a search field keeps the library's).
+    if mods.ctrl && completion_chord(logical, shift, alt) && ui::scripts::completion_source_focused(ctx) {
+        return false;
+    }
     if mods.ctrl && !shift && !alt && letter("s") && ui::inventory::document_save_focused(ctx) {
         return false;
     }
@@ -1852,15 +1857,19 @@ fn shortcut_claims_focus(
 
 /// The Ctrl chords a focused script editor keeps over the viewer's
 /// shortcuts: the comment toggles on Ctrl+K and Ctrl+Shift+K
-/// (ui/scripts/editing.rs), its Save, Goto and Open on plain
+/// (ui/scripts/editing.rs) and its Save, Goto and Open on plain
 /// Ctrl+S, Ctrl+G and Ctrl+O (ui/scripts/view.rs), before Gestures (Ctrl+G)
-/// and Appearance (Ctrl+O), and its manual completion on Ctrl+Space
-/// (ui/scripts/view.rs), before the texture library. The letter is the one
-/// egui reads.
+/// and Appearance (Ctrl+O). The letter is the one egui reads.
 fn script_editor_keeps(logical: &winit::keyboard::Key, shift: bool, alt: bool) -> bool {
     matches!(logical, winit::keyboard::Key::Character(c)
         if c.eq_ignore_ascii_case("k") || (["s", "g", "o"].iter().any(|l| c.eq_ignore_ascii_case(l)) && !shift && !alt))
-        || (matches!(logical, winit::keyboard::Key::Named(winit::keyboard::NamedKey::Space)) && !shift && !alt)
+}
+
+/// Manual completion's chord, kept only by a source that can complete
+/// ([`ui::scripts::completion_source_focused`]), before the texture
+/// library that otherwise owns Ctrl+Space.
+fn completion_chord(logical: &winit::keyboard::Key, shift: bool, alt: bool) -> bool {
+    matches!(logical, winit::keyboard::Key::Named(winit::keyboard::NamedKey::Space)) && !shift && !alt
 }
 
 /// A scale given for this launch by `var`, brought into the range of the
@@ -29523,8 +29532,9 @@ impl ApplicationHandler for App {
                         pressed && mods.ctrl && !self.shift && !self.alt && find_key && ui::find_shortcut::window_takes_it(&self.egui_ctx);
                     let script_command = pressed
                         && mods.ctrl
-                        && script_editor_keeps(&ke.logical_key, self.shift, self.alt)
-                        && ui::scripts::editor_focused(&self.egui_ctx);
+                        && ((script_editor_keeps(&ke.logical_key, self.shift, self.alt) && ui::scripts::editor_focused(&self.egui_ctx))
+                            || (completion_chord(&ke.logical_key, self.shift, self.alt)
+                                && ui::scripts::completion_source_focused(&self.egui_ctx)));
                     let document_save = pressed
                         && mods.ctrl
                         && !self.shift
@@ -30807,6 +30817,14 @@ mod tests {
             false,
             false
         ));
+        let space = winit::keyboard::Key::Named(winit::keyboard::NamedKey::Space);
+        assert!(!script_editor_keeps(&space, false, false), "Ctrl+Space is not kept window-wide");
+        assert!(
+            super::completion_chord(&space, false, false),
+            "plain Ctrl+Space is completion's chord"
+        );
+        assert!(!super::completion_chord(&space, true, false));
+        assert!(!super::completion_chord(&space, false, true));
     }
 
     #[test]

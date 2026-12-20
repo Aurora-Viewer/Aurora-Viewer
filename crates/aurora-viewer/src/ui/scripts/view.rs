@@ -91,6 +91,11 @@ pub(super) struct Tools {
     /// The changed-line region computed this frame, for the minimap.
     changed_now: Option<std::ops::Range<usize>>,
     pill_cache: super::arg_pills::TagCache,
+    /// Lexed/scanned snapshot of one source text, shared by brackets,
+    /// candidates and hover; rebuilt only when its key changes.
+    doc_cache: Option<(String, bool, u64, super::completion::Document)>,
+    doc_gen: u64,
+    hover_decl: Option<(u64, std::ops::Range<usize>, Option<super::completion::Declaration>)>,
     pub revert: bool,
     pub file_job: Option<files::Job>,
     pub file_snapshot: String,
@@ -114,7 +119,40 @@ pub(super) struct Tools {
     history_cursor: Option<egui::text::CCursorRange>,
 }
 
+type DocCache = (String, bool, u64, super::completion::Document);
+
+/// The snapshot for `source` in the given cache fields, rebuilt only
+/// when the text, language or catalogue generation changed. Field-wise
+/// so callers inside the layouter capture only these fields.
+fn cached_document<'a>(
+    cache: &'a mut Option<DocCache>,
+    generation_count: &mut u64,
+    hover_decl: &mut Option<(u64, std::ops::Range<usize>, Option<super::completion::Declaration>)>,
+    source: &str,
+    lua: bool,
+) -> &'a super::completion::Document {
+    let generation = crate::lsl_keywords::generation();
+    let fresh = cache
+        .as_ref()
+        .is_some_and(|(text, language, known, _)| text == source && *language == lua && *known == generation);
+    if !fresh {
+        *cache = Some((
+            source.to_owned(),
+            lua,
+            generation,
+            super::completion::Document::build(source, lua, reference::all(lua)),
+        ));
+        *generation_count += 1;
+        *hover_decl = None;
+    }
+    &cache.as_ref().expect("just stored").3
+}
+
 impl Tools {
+    fn document(&mut self, source: &str, lua: bool) -> &super::completion::Document {
+        cached_document(&mut self.doc_cache, &mut self.doc_gen, &mut self.hover_decl, source, lua)
+    }
+
     pub fn opening() -> Self {
         Self {
             focus_start: true,
@@ -170,6 +208,22 @@ fn text(e: &Editor) -> &str {
 fn definition_at(e: &Editor, ctx: &egui::Context, id: Id) -> Option<super::completion::Declaration> {
     let caret = editing::cursor(ctx, visible_id(id, e.tools.processed)).primary.index.0;
     super::completion::declaration_at(text(e), caret, e.lua(), reference::all(e.lua()))
+}
+
+/// The declaration at `at` in an owned copy of the source, through the
+/// cached snapshot, memoised per word until the snapshot rebuilds.
+fn declaration_cached(e: &mut Editor, source: &str, at: usize, lua: bool) -> Option<super::completion::Declaration> {
+    let range = e.tools.document(source, lua).word_at(source, at, lua).map(|(range, _)| range)?;
+    let generation = e.tools.doc_gen;
+    if let Some((known_gen, known_range, cached)) = &e.tools.hover_decl
+        && *known_gen == generation
+        && *known_range == range
+    {
+        return cached.clone();
+    }
+    let decl = e.tools.document(source, lua).declaration_at(source, at, lua);
+    e.tools.hover_decl = Some((generation, range, decl.clone()));
+    decl
 }
 
 fn enabled(command: Command, e: &Editor, ctx: &egui::Context, id: Id) -> bool {
@@ -749,6 +803,50 @@ fn bar_separator(ui: &mut egui::Ui, p: &Palette) {
     ui.painter().rect_filled(rect, 0.0, p.muted_dim.gamma_multiply(0.55));
 }
 
+/// Consume a key press only when its modifiers are exactly `modifiers`
+/// (the derived `command` mirror aside): `consume_key` matches loosely,
+/// so plain Tab would otherwise take a Shift+Tab meant for a snippet.
+fn take_key(ctx: &egui::Context, modifiers: egui::Modifiers, key: egui::Key) -> bool {
+    ctx.input_mut(|input| {
+        let mut taken = false;
+        input.events.retain(|event| {
+            let egui::Event::Key {
+                key: pressed_key,
+                modifiers: event_modifiers,
+                pressed: true,
+                ..
+            } = event
+            else {
+                return true;
+            };
+            let mut event_modifiers = *event_modifiers;
+            event_modifiers.command = false;
+            if *pressed_key == key && event_modifiers == modifiers {
+                taken = true;
+                false
+            } else {
+                true
+            }
+        });
+        taken
+    })
+}
+
+/// Whether a zoom change now persists: on release or focus loss after a
+/// change, not only when both land on the same frame (a drag changes on
+/// movement frames and stops on a later release).
+fn zoom_save(changed: bool, drag_stopped: bool, lost_focus: bool, pending: &mut bool) -> bool {
+    if changed {
+        *pending = true;
+    }
+    if *pending && (drag_stopped || lost_focus) {
+        *pending = false;
+        true
+    } else {
+        false
+    }
+}
+
 /// The zoom unit: steppers around a draggable whole-point number. Every
 /// change writes the shared setting, so all editor windows follow.
 fn zoom_unit(ui: &mut egui::Ui, p: &Palette, settings: &mut ScriptSettings, actions: &mut Vec<Action>) {
@@ -779,10 +877,13 @@ fn zoom_unit(ui: &mut egui::Ui, p: &Palette, settings: &mut ScriptSettings, acti
         .on_hover_text(aurora_i18n::tr!("script-status-font-size"));
     if response.changed() {
         settings.font_size = points as f32;
-        if response.drag_stopped() || response.lost_focus() {
-            actions.push(Action::SettingsChanged);
-        }
     }
+    let pending_id = Id::unique("script_zoom_pending");
+    let mut pending = ui.ctx().data(|d| d.get_temp::<bool>(pending_id)).unwrap_or(false);
+    if zoom_save(response.changed(), response.drag_stopped(), response.lost_focus(), &mut pending) {
+        actions.push(Action::SettingsChanged);
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(pending_id, pending));
     if crate::ui::widgets::icon_button_sized(ui, p, "minus", aurora_i18n::tr!("script-status-smaller-text"), points > 8, 20.0) {
         points = super::completion::zoomed(points as f32, -1) as i32;
         settings.font_size = points as f32;
@@ -974,7 +1075,7 @@ fn format_menu(
 }
 
 fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &ScriptSettings, height: f32, search: &Search) {
-    crate::ui::fonts::install_editor(ui.ctx(), &settings.editor_font_family);
+    crate::ui::fonts::install_editor(ui.ctx(), &settings.editor_font_family, settings.tab_width() as f32);
     if std::mem::take(&mut e.tools.reset_history) {
         egui::text_edit::TextEditState::default().store(ui.ctx(), id);
         egui::text_edit::TextEditState::default().store(ui.ctx(), visible_id(id, true));
@@ -1042,6 +1143,7 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                         let (gutter, _) = ui.allocate_exact_size(Vec2::new(56.0, 1.0), egui::Sense::hover());
                                         let interactive = e.loaded && (e.can_read || !e.source.is_empty());
                                         let lua = e.lua();
+                                        let frame_events = ui.ctx().input(|i| i.events.clone());
                                         // The completion list and an active snippet fill take
                                         // their keys before the field sees them, and only
                                         // while they are shown.
@@ -1053,78 +1155,94 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                             && (ui.memory(|m| m.has_focus(id)) || e.tools.prev_focus)
                                         {
                                             let ctx = ui.ctx().clone();
-                                            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Space)) {
+                                            // Ctrl+Space is the source's only while it
+                                            // can complete: focused, editable, enabled,
+                                            // caret in a completable token. The claim
+                                            // is what the app-level reservation reads.
+                                            {
+                                                let caret = editing::cursor(&ctx, id).primary.index.0;
+                                                let source = e.source.clone();
+                                                if e.tools.document(&source, lua).typed_word_min(&source, caret, lua, 0).is_some() {
+                                                    super::focus::claim_completion(&ctx, id);
+                                                }
+                                            }
+                                            if take_key(&ctx, egui::Modifiers::CTRL, egui::Key::Space) {
                                                 // Ctrl+Space: the manual request, even with no
                                                 // letters typed yet; it also reopens a word
                                                 // Escape dismissed.
                                                 let caret = editing::cursor(&ctx, id).primary.index.0;
-                                                if let Some((start, before, _)) =
-                                                    super::completion::typed_word_min(&e.source, caret, lua, 0)
-                                                {
+                                                let source = e.source.clone();
+                                                let doc = e.tools.document(&source, lua);
+                                                if let Some((start, before, _)) = doc.typed_word_min(&source, caret, lua, 0) {
+                                                    let items = doc.candidates_min(&source, caret, lua, reference::all(lua), 0);
                                                     e.tools.popup_dismissed = None;
-                                                    let items =
-                                                        super::completion::candidates_min(&e.source, caret, lua, reference::all(lua), 0);
                                                     e.tools.popup = if items.is_empty() {
                                                         None
                                                     } else {
-                                                        Some(super::completion::Popup {
-                                                            start,
-                                                            before,
-                                                            items,
-                                                            selected: 0,
-                                                        })
+                                                        Some(super::completion::Popup { start, before, items, selected: 0 })
                                                     };
                                                 }
                                                 ctx.memory_mut(|m| m.request_focus(id));
                                                 ctx.request_repaint();
-                                            } else if e.tools.popup.is_some() {
-                                                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)) {
-                                                    e.tools.popup.as_mut().expect("checked above").move_by(false);
-                                                    e.tools.popup_scroll = true;
-                                                    ctx.request_repaint();
-                                                    ctx.memory_mut(|m| m.request_focus(id));
-                                                } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)) {
-                                                    e.tools.popup.as_mut().expect("checked above").move_by(true);
-                                                    e.tools.popup_scroll = true;
-                                                    ctx.request_repaint();
-                                                    ctx.memory_mut(|m| m.request_focus(id));
-                                                } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
-                                                    || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab))
-                                                {
-                                                    accepted_candidate = e.tools.popup.as_ref().and_then(|popup| popup.current()).cloned();
-                                                } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-                                                    e.tools.popup_dismissed =
-                                                        e.tools.popup.as_ref().map(|popup| (popup.start, popup.before.clone()));
-                                                    e.tools.popup = None;
-                                                    ctx.memory_mut(|m| m.request_focus(id));
+                                            } else if (e.tools.popup.is_some() || e.tools.snippet.is_some())
+                                                && take_key(&ctx, egui::Modifiers::NONE, egui::Key::Escape)
+                                            {
+                                                // One Escape dismisses both sessions.
+                                                if let Some(popup) = &e.tools.popup {
+                                                    e.tools.popup_dismissed = Some((popup.start, popup.before.clone()));
                                                 }
-                                            }
-                                            if accepted_candidate.is_none() && e.tools.snippet.is_some() {
-                                                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab)) {
-                                                    let range = e.tools.snippet.as_mut().expect("checked above").prev();
-                                                    editing::select(&ctx, id, range, true);
-                                                    ctx.memory_mut(|m| m.request_focus(id));
-                                                    ctx.request_repaint();
-                                                    ctx.memory_mut(|m| m.request_focus(id));
-                                                } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)) {
-                                                    match e.tools.snippet.as_mut().expect("checked above").next() {
-                                                        Some(range) => editing::select(&ctx, id, range, true),
-                                                        None => {
-                                                            let session = e.tools.snippet.take().expect("checked above");
-                                                            let at = session.finish_at();
-                                                            editing::select(&ctx, id, at..at, true);
-                                                        }
+                                                e.tools.popup = None;
+                                                e.tools.snippet = None;
+                                                ctx.memory_mut(|m| m.request_focus(id));
+                                                ctx.request_repaint();
+                                            } else {
+                                                if let Some(popup) = &mut e.tools.popup {
+                                                    if take_key(&ctx, egui::Modifiers::NONE, egui::Key::ArrowUp) {
+                                                        popup.move_by(false);
+                                                        e.tools.popup_scroll = true;
+                                                        ctx.request_repaint();
+                                                        ctx.memory_mut(|m| m.request_focus(id));
+                                                    } else if take_key(&ctx, egui::Modifiers::NONE, egui::Key::ArrowDown) {
+                                                        popup.move_by(true);
+                                                        e.tools.popup_scroll = true;
+                                                        ctx.request_repaint();
+                                                        ctx.memory_mut(|m| m.request_focus(id));
+                                                    } else if take_key(&ctx, egui::Modifiers::NONE, egui::Key::Enter)
+                                                        || take_key(&ctx, egui::Modifiers::NONE, egui::Key::Tab)
+                                                    {
+                                                        accepted_candidate = popup.current().cloned();
                                                     }
-                                                    ctx.request_repaint();
-                                                    ctx.memory_mut(|m| m.request_focus(id));
-                                                } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-                                                    e.tools.snippet = None;
-                                                    ctx.memory_mut(|m| m.request_focus(id));
+                                                }
+                                                if accepted_candidate.is_none()
+                                                    && let Some(session) = &mut e.tools.snippet
+                                                {
+                                                    if take_key(&ctx, egui::Modifiers::SHIFT, egui::Key::Tab) {
+                                                        let range = session.prev();
+                                                        editing::select(&ctx, id, range, true);
+                                                        ctx.memory_mut(|m| m.request_focus(id));
+                                                        ctx.request_repaint();
+                                                    } else if take_key(&ctx, egui::Modifiers::NONE, egui::Key::Tab) {
+                                                        match session.next() {
+                                                            Some(range) => editing::select(&ctx, id, range, true),
+                                                            None => {
+                                                                let at = session.finish_at();
+                                                                e.tools.snippet = None;
+                                                                editing::select(&ctx, id, at..at, true);
+                                                            }
+                                                        }
+                                                        ctx.request_repaint();
+                                                        ctx.memory_mut(|m| m.request_focus(id));
+                                                    }
                                                 }
                                             }
                                         }
                                         if let Some(candidate) = &accepted_candidate {
                                             snippet_began = accept_candidate(ui.ctx(), e, id, lua, candidate);
+                                        }
+                                        if !editable || e.tools.processed || !settings.completion_popup {
+                                            e.tools.popup = None;
+                                            e.tools.snippet = None;
+                                            e.tools.popup_dismissed = None;
                                         }
                                         // While the list or a fill is shown the field captures
                                         // Escape and the vertical arrows, so egui does not
@@ -1170,7 +1288,7 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                                                 crate::lsl_keywords::generation(),
                                                                 ctx.pixels_per_point().to_bits(),
                                                                 ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT),
-                                                                crate::ui::fonts::installed_at(ctx),
+                                                                Some(crate::ui::fonts::installed_at(ctx).unwrap_or(0).max(crate::ui::fonts::editor_generation_frame(ctx))),
                                                                 &mut measure,
                                                             )
                                                             .iter()
@@ -1181,29 +1299,63 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                                 }
                                                 e.folding.sync(source_text);
                                                 e.folding.layout(&mut job);
-                                                job
+                                                split_tab_stops(&mut job, source_text, settings.tab_width());
+                                                let bracket = if aids_on && settings.highlight_bracket {
+                                                    let caret = editing::cursor(ui.ctx(), id).primary.index.0;
+                                                    let tokens = &cached_document(
+                                                        &mut e.tools.doc_cache,
+                                                        &mut e.tools.doc_gen,
+                                                        &mut e.tools.hover_decl,
+                                                        source_text,
+                                                        lua,
+                                                    )
+                                                    .tokens;
+                                                    editing::bracket_match_tokens(source_text, caret, tokens).or_else(|| {
+                                                        lua.then(|| editing::lua_block_match_tokens(source_text, caret, tokens)).flatten()
+                                                    })
+                                                } else {
+                                                    None
+                                                };
+                                                (job, bracket)
                                             };
                                             let source_text = text.as_str();
                                             let caret = editing::cursor(ui.ctx(), id).primary.index.0;
-                                            let bracket = if aids_on && settings.highlight_bracket {
-                                                editing::bracket_match(source_text, caret, lua)
-                                                    .or_else(|| lua.then(|| editing::lua_block_match(source_text, caret)).flatten())
-                                            } else {
-                                                None
-                                            };
-                                            let mut job = build_job(source_text);
+                                            let (mut job, bracket) = build_job(source_text);
                                             if aids_on {
-                                                paint_job_backgrounds(&mut job, source_text, caret, lua, settings, p, bracket.as_ref());
+                                                paint_job_backgrounds(&mut job, source_text, caret, lua, settings, p, bracket.as_ref(), None);
                                             }
                                             let mut galley = ui.fonts_mut(|f| f.layout_job(job));
+                                            // The current-line aid backs the caret's
+                                            // visual row only: when its logical line
+                                            // wraps, relayout with the aid on that row.
+                                            let mut line_range: Option<std::ops::Range<usize>> = None;
+                                            if aids_on
+                                                && settings.highlight_current_line
+                                                && settings.word_wrap
+                                                && let Some(range) = caret_row_range(&galley, source_text, caret)
+                                            {
+                                                line_range = Some(range);
+                                                let (mut job, _) = build_job(source_text);
+                                                paint_job_backgrounds(
+                                                    &mut job,
+                                                    source_text,
+                                                    caret,
+                                                    lua,
+                                                    settings,
+                                                    p,
+                                                    bracket.as_ref(),
+                                                    line_range.as_ref(),
+                                                );
+                                                galley = ui.fonts_mut(|f| f.layout_job(job));
+                                            }
                                             // A bracket mark split over wrapped rows is skipped.
                                             if let Some(pair) = &bracket
                                                 && pair.iter().any(|range| {
                                                     crate::ui::chat::range_rects(&galley, egui::Pos2::ZERO, range.clone()).len() != 1
                                                 })
                                             {
-                                                let mut job = build_job(source_text);
-                                                paint_job_backgrounds(&mut job, source_text, caret, lua, settings, p, None);
+                                                let (mut job, _) = build_job(source_text);
+                                                paint_job_backgrounds(&mut job, source_text, caret, lua, settings, p, None, line_range.as_ref());
                                                 galley = ui.fonts_mut(|f| f.layout_job(job));
                                             }
                                             galley
@@ -1271,58 +1423,72 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                                         session.adjust(edit, added);
                                                     }
                                                 }
-                                                if source_changed && !began {
-                                                    let typed =
-                                                        caret_now.and_then(|caret| super::completion::typed_word_min(&e.source, caret, lua, 0));
-                                                    let collapsed = output.cursor_range.is_some_and(|range| range.is_empty());
-                                                    if !collapsed {
+                                                        if source_changed && !began {
+                                                    if !super::completion::edit_opens_completion(&frame_events, lua) {
+                                                        // paste, undo and other commands
+                                                        // change the source without opening
                                                         e.tools.popup = None;
-                                                    }
-                                                    match typed {
-                                                        Some((start, before, _))
-                                                            if collapsed && e.tools.popup_dismissed != Some((start, before.clone())) =>
-                                                        {
-                                                            let same = e
-                                                                .tools
-                                                                .popup
-                                                                .as_ref()
-                                                                .is_some_and(|popup| popup.start == start && popup.before == before);
-                                                            if !same {
-                                                                // typing opens from two letters; a list
-                                                                // already open (Ctrl+Space) follows the
-                                                                // word below that too
-                                                                if e.tools.popup.is_none() && before.chars().count() < 2 {
-                                                                    e.tools.popup = None;
-                                                                } else {
-                                                                    let items = super::completion::candidates_min(
-                                                                        &e.source,
-                                                                        caret_now.expect("typed"),
-                                                                        lua,
-                                                                        reference::all(lua),
-                                                                        0,
-                                                                    );
-                                                                    e.tools.popup = if items.is_empty() {
-                                                                        None
+                                                    } else {
+                                                        let source_text = e.source.clone();
+                                                        let typed = caret_now.and_then(|caret| {
+                                                            e.tools.document(&source_text, lua).typed_word_min(&source_text, caret, lua, 0)
+                                                        });
+                                                        // a dismissal lasts for its token only
+                                                        if e.tools.popup_dismissed.as_ref().is_some_and(|(dstart, dbefore)| {
+                                                            typed.as_ref().is_none_or(|(start, before, _)| start != dstart || before != dbefore)
+                                                        }) {
+                                                            e.tools.popup_dismissed = None;
+                                                        }
+                                                        let collapsed = output.cursor_range.is_some_and(|range| range.is_empty());
+                                                        if !collapsed {
+                                                            e.tools.popup = None;
+                                                        }
+                                                        match typed {
+                                                            Some((start, before, _))
+                                                                if collapsed && e.tools.popup_dismissed != Some((start, before.clone())) =>
+                                                            {
+                                                                let same = e
+                                                                    .tools
+                                                                    .popup
+                                                                    .as_ref()
+                                                                    .is_some_and(|popup| popup.start == start && popup.before == before);
+                                                                if !same {
+                                                                    // typing opens from two letters; a list
+                                                                    // already open (Ctrl+Space) follows the
+                                                                    // word below that too
+                                                                    if e.tools.popup.is_none() && before.chars().count() < 2 {
+                                                                        e.tools.popup = None;
                                                                     } else {
-                                                                        Some(super::completion::Popup {
-                                                                            start,
-                                                                            before,
-                                                                            items,
-                                                                            selected: 0,
-                                                                        })
-                                                                    };
+                                                                        let caret = caret_now.expect("typed");
+                                                                        let items = e
+                                                                            .tools
+                                                                            .document(&source_text, lua)
+                                                                            .candidates_min(&source_text, caret, lua, reference::all(lua), 0);
+                                                                        e.tools.popup = if items.is_empty() {
+                                                                            None
+                                                                        } else {
+                                                                            Some(super::completion::Popup {
+                                                                                start,
+                                                                                before,
+                                                                                items,
+                                                                                selected: 0,
+                                                                            })
+                                                                        };
+                                                                    }
                                                                 }
                                                             }
+                                                            Some(_) => {}
+                                                            None => e.tools.popup = None,
                                                         }
-                                                        Some(_) => {}
-                                                        None => e.tools.popup = None,
                                                     }
-                                                } else if !source_changed && let Some(popup) = &e.tools.popup {
+                                        } else if !source_changed && e.tools.popup.is_some() {
+                                                    let token = e.tools.popup.as_ref().map(|popup| (popup.start, popup.before.clone()));
+                                                    let source_text = e.source.clone();
                                                     let typed =
-                                                        caret_now.and_then(|caret| super::completion::typed_word_min(&e.source, caret, lua, 0));
-                                                    let same = typed
-                                                        .as_ref()
-                                                        .is_some_and(|(start, before, _)| *start == popup.start && *before == popup.before);
+                                                        caret_now.and_then(|caret| e.tools.document(&source_text, lua).typed_word_min(&source_text, caret, lua, 0));
+                                                    let same = typed.as_ref().is_some_and(|(start, before, _)| {
+                                                        token.as_ref().is_some_and(|(pstart, pbefore)| start == pstart && before == pbefore)
+                                                    });
                                                     if !same {
                                                         e.tools.popup = None;
                                                     }
@@ -1516,9 +1682,7 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                                 let (hover_name, signature, tooltip) =
                                                     if let Some(entry) = reference::get(editing::word(text, at, lua), lua) {
                                                         (Some(entry.name.clone()), entry.signature.clone(), entry.tooltip.clone())
-                                                    } else if let Some(decl) =
-                                                        super::completion::declaration_at(text, at, lua, reference::all(lua))
-                                                    {
+                                                    } else if let Some(decl) = declaration_cached(e, &text.to_owned(), at, lua) {
                                                         (Some(decl.name.clone()), decl.signature.clone(), String::new())
                                                     } else {
                                                         (None, String::new(), String::new())
@@ -1580,10 +1744,19 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
 /// undo takes it back. Returns true when a snippet fill began.
 fn accept_candidate(ctx: &egui::Context, e: &mut Editor, id: Id, lua: bool, candidate: &super::completion::Candidate) -> bool {
     let caret = editing::cursor(ctx, id).primary.index.0;
-    let Some((start, _before, whole)) = super::completion::typed_word(&e.source, caret, lua) else {
+    let source = e.source.clone();
+    // the same token rules that opened the list, minimum 0 included:
+    // a Ctrl+Space list accepts at zero or one typed letters too
+    let Some((start, before, whole)) = e.tools.document(&source, lua).typed_word_min(&source, caret, lua, 0) else {
         e.tools.popup = None;
         return false;
     };
+    if let Some(popup) = &e.tools.popup
+        && (popup.start != start || popup.before != before)
+    {
+        e.tools.popup = None;
+        return false;
+    }
     if candidate.kind == super::completion::Kind::Snippet {
         let mut indent = String::new();
         let mut at_line_start = true;
@@ -1631,7 +1804,10 @@ fn accept_candidate(ctx: &egui::Context, e: &mut Editor, id: Id, lua: bool, cand
 
 /// Back the current line, the word's other occurrences and a bracket
 /// pair with section backgrounds, which egui paints behind the glyphs.
-/// Strengths rise with priority: line, occurrences, brackets.
+/// Strengths rise with priority: line, occurrences, brackets. The
+/// segments come from one sweep over the aids' boundaries, so a repeated
+/// word costs a sort, not a scan per section or piece; a section that
+/// already carries a background (a search mark) keeps it.
 fn paint_job_backgrounds(
     job: &mut egui::text::LayoutJob,
     source: &str,
@@ -1640,54 +1816,190 @@ fn paint_job_backgrounds(
     settings: &ScriptSettings,
     p: &Palette,
     bracket: Option<&[std::ops::Range<usize>; 2]>,
+    line_range: Option<&std::ops::Range<usize>>,
 ) {
     use egui::TextBuffer as _;
     let to_bytes = |range: &std::ops::Range<usize>| {
         source.byte_index_from_char_index(egui::text::CharIndex(range.start)).0
             ..source.byte_index_from_char_index(egui::text::CharIndex(range.end)).0
     };
-    let mut aids: Vec<(std::ops::Range<usize>, egui::Color32, u8)> = Vec::new();
+    // by priority: 1 current line, 2 occurrences, 3 brackets
+    let colors = [
+        p.raised.gamma_multiply(0.38),
+        p.raised.gamma_multiply(0.38),
+        p.raised.gamma_multiply(0.30),
+        p.raised.gamma_multiply(0.55),
+    ];
+    let mut aids: Vec<(std::ops::Range<usize>, usize)> = Vec::new();
     if settings.highlight_current_line {
-        let caret_byte = source.byte_index_from_char_index(egui::text::CharIndex(caret)).0.min(source.len());
-        let start = source[..caret_byte].rfind('\n').map_or(0, |i| i + 1);
-        let end = source[caret_byte..].find('\n').map_or(source.len(), |i| caret_byte + i);
-        if end > start {
-            aids.push((start..end, p.raised.gamma_multiply(0.38), 1));
+        let range = line_range.cloned().unwrap_or_else(|| {
+            let caret_byte = source.byte_index_from_char_index(egui::text::CharIndex(caret)).0.min(source.len());
+            let start = source[..caret_byte].rfind('\n').map_or(0, |i| i + 1);
+            let stop = source[caret_byte..].find('\n').map_or(source.len(), |i| caret_byte + i);
+            start..stop
+        });
+        if range.end > range.start {
+            aids.push((range, 1));
         }
     }
     if settings.highlight_word {
         for range in editing::word_occurrences(source, caret, lua, |name| super::syntax::catalog(lua).word(name).is_some()) {
-            aids.push((to_bytes(&range), p.raised.gamma_multiply(0.30), 2));
+            aids.push((to_bytes(&range), 2));
         }
     }
     if let Some(pair) = bracket {
         for range in pair {
-            aids.push((to_bytes(range), p.raised.gamma_multiply(0.55), 3));
+            aids.push((to_bytes(range), 3));
         }
     }
     if aids.is_empty() {
         return;
     }
-    let cuts: Vec<usize> = aids.iter().flat_map(|(range, _, _)| [range.start, range.end]).collect();
+    // One sweep: at each boundary the active counts give the winning
+    // priority for the stretch to the next boundary.
+    let mut events: Vec<(usize, isize, usize)> = Vec::with_capacity(aids.len() * 2);
+    for (range, priority) in &aids {
+        events.push((range.start, 1, *priority));
+        events.push((range.end, -1, *priority));
+    }
+    events.sort_unstable();
+    let mut segments: Vec<(std::ops::Range<usize>, egui::Color32)> = Vec::new();
+    let mut counts = [0isize; 4];
+    let mut at = 0usize;
+    let mut index = 0usize;
+    while index < events.len() {
+        let boundary = events[index].0;
+        if boundary > at
+            && let Some(priority) = (1..=3).rev().find(|priority| counts[*priority] > 0)
+        {
+            let segment = at..boundary;
+            match segments.last_mut() {
+                Some((last, color)) if last.end == at && *color == colors[priority] => {
+                    last.end = boundary;
+                }
+                _ => segments.push((segment, colors[priority])),
+            }
+        }
+        while index < events.len() && events[index].0 == boundary {
+            counts[events[index].2] += events[index].1;
+            index += 1;
+        }
+        at = boundary;
+    }
+    if segments.is_empty() {
+        return;
+    }
+    let mut sections = Vec::with_capacity(job.sections.len());
+    let mut segment_at = 0usize;
+    for section in job.sections.drain(..) {
+        let start = section.byte_range.start.0;
+        let end = section.byte_range.end.0;
+        let mut piece_at = start;
+        while piece_at < end {
+            while segment_at < segments.len() && segments[segment_at].0.end <= piece_at {
+                segment_at += 1;
+            }
+            let covering = segments
+                .get(segment_at)
+                .filter(|(range, _)| range.start <= piece_at && piece_at < range.end);
+            let limit = match segments.get(segment_at) {
+                Some((range, _)) if range.start > piece_at => end.min(range.start),
+                _ => covering.map_or(end, |(range, _)| end.min(range.end)),
+            };
+            let mut format = section.format.clone();
+            if let Some((_, color)) = covering
+                && format.background == egui::Color32::TRANSPARENT
+            {
+                format.background = *color;
+            }
+            sections.push(egui::text::LayoutSection {
+                leading_space: if piece_at == start { section.leading_space } else { 0.0 },
+                byte_range: piece_at.into()..limit.into(),
+                format,
+            });
+            piece_at = limit;
+        }
+    }
+    job.sections = sections;
+}
+
+/// The caret's visual row as a byte range, when its logical line wraps
+/// over more than one row; `None` when the line is a single row.
+fn caret_row_range(galley: &egui::Galley, source: &str, caret: usize) -> Option<std::ops::Range<usize>> {
+    use egui::TextBuffer as _;
+    let rect = galley.pos_from_cursor(egui::text::CCursor::new(caret));
+    let row_at = galley.rows.iter().position(|row| (row.pos.y - rect.min.y).abs() < 0.5)?;
+    let mut first = row_at;
+    while first > 0 && !galley.rows[first - 1].ends_with_newline {
+        first -= 1;
+    }
+    let mut last = row_at;
+    while last + 1 < galley.rows.len() && !galley.rows[last].ends_with_newline {
+        last += 1;
+    }
+    if last == first {
+        return None;
+    }
+    let mut char_at = 0usize;
+    let (mut start_char, mut end_char) = (0usize, 0usize);
+    for (index, row) in galley.rows.iter().enumerate() {
+        if index == row_at {
+            start_char = char_at;
+        }
+        char_at += row.glyphs.len();
+        if row.ends_with_newline {
+            char_at += 1;
+        }
+        if index == row_at {
+            end_char = char_at - usize::from(row.ends_with_newline);
+        }
+    }
+    let byte = |ch: usize| source.byte_index_from_char_index(egui::text::CharIndex(ch)).0;
+    Some(byte(start_char)..byte(end_char))
+}
+
+/// Give each literal tab its own section in the font variant whose tab
+/// advance is that tab's next stop, so the laid-out source uses the
+/// same next-stop columns as the minimap, guides and preview, at any
+/// tab size. Source bytes and caret indices are untouched.
+fn split_tab_stops(job: &mut egui::text::LayoutJob, source: &str, tab: usize) {
+    let tab = tab.clamp(1, 8);
+    let mut stops: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+    let mut column = 0usize;
+    for (byte, ch) in source.char_indices() {
+        match ch {
+            '\n' => column = 0,
+            '\t' => {
+                let width = indent::next_stop(column, tab);
+                stops.insert(byte, width);
+                column += width;
+            }
+            _ => column += 1,
+        }
+    }
+    if stops.is_empty() {
+        return;
+    }
+    let mut cuts: Vec<usize> = Vec::with_capacity(stops.len() * 2);
+    for byte in stops.keys() {
+        cuts.push(*byte);
+        cuts.push(byte + 1);
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
     let mut sections = Vec::new();
     for section in job.sections.drain(..) {
         let start = section.byte_range.start.0;
         let end = section.byte_range.end.0;
         let mut points: Vec<usize> = cuts.iter().copied().filter(|c| *c > start && *c < end).collect();
         points.push(end);
-        points.sort_unstable();
-        points.dedup();
         let mut at = start;
         for point in points {
             let mut format = section.format.clone();
-            let mut best: Option<(u8, egui::Color32)> = None;
-            for (range, color, priority) in &aids {
-                if range.start <= at && point <= range.end && best.is_none_or(|(bp, _)| *priority > bp) {
-                    best = Some((*priority, *color));
-                }
-            }
-            if let Some((_, color)) = best {
-                format.background = color;
+            if let Some(width) = stops.get(&at)
+                && point == at + 1
+            {
+                format.font_id.family = crate::ui::fonts::editor_tab_family(*width);
             }
             sections.push(egui::text::LayoutSection {
                 leading_space: if at == start { section.leading_space } else { 0.0 },
@@ -1807,9 +2119,11 @@ fn completion_popup(
         (_, false) => egui::Align2::RIGHT_BOTTOM,
     };
     let anchor = egui::pos2(anchor_x, if below { caret_rect.bottom() + gap } else { caret_rect.top() - gap });
+    let pointer_moved = ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO);
     let scroll_selected = tools.popup_scroll;
     let mut clicked = None;
     let mut hovered = None;
+    let area_known = ctx.memory(|m| m.area_rect(id.with("completion_popup"))).is_some();
     egui::Area::new(id.with("completion_popup"))
         .order(egui::Order::Foreground)
         .pivot(pivot)
@@ -1863,7 +2177,13 @@ fn completion_popup(
                 });
             });
         });
-    if let Some(index) = hovered
+    // A new area's shapes join the output next frame; ask for another
+    // pass so the list shows in the frame it opens.
+    if !area_known {
+        ctx.request_discard("show the completion list on its first frame");
+    }
+    if pointer_moved
+        && let Some(index) = hovered
         && let Some(popup) = tools.popup.as_mut()
     {
         popup.selected = index;
@@ -3750,7 +4070,7 @@ mod tests {
         let source = "count count";
         let mut job = egui::text::LayoutJob::default();
         job.append(source, 0.0, format.clone());
-        paint_job_backgrounds(&mut job, source, 1, false, &settings, &p, None);
+        paint_job_backgrounds(&mut job, source, 1, false, &settings, &p, None, None);
         let backed = backgrounds(&job);
         assert_eq!(
             backed,
@@ -3762,10 +4082,22 @@ mod tests {
         let mut job = egui::text::LayoutJob::default();
         job.append(source, 0.0, format);
         let bracket = editing::bracket_match(source, 1, false).expect("bracket pair");
-        paint_job_backgrounds(&mut job, source, 1, false, &settings, &p, Some(&bracket));
+        paint_job_backgrounds(&mut job, source, 1, false, &settings, &p, Some(&bracket), None);
         let backed = backgrounds(&job);
         assert!(backed.contains(&(0..1, p.raised.gamma_multiply(0.55))));
         assert!(backed.contains(&(6..7, p.raised.gamma_multiply(0.55))));
+        // a section already carrying a background (a search mark) keeps it
+        let source = "count count";
+        let mut job = egui::text::LayoutJob::default();
+        let mut marked = egui::TextFormat::simple(egui::FontId::monospace(13.0), egui::Color32::WHITE);
+        marked.background = p.amber;
+        job.append(source, 0.0, marked);
+        paint_job_backgrounds(&mut job, source, 1, false, &settings, &p, None, None);
+        let backed = backgrounds(&job);
+        assert!(
+            backed.iter().all(|(_, bg)| *bg == p.amber),
+            "search marks survive the aids: {backed:?}"
+        );
     }
 
     #[test]
@@ -3874,14 +4206,18 @@ mod tests {
                 modifiers: egui::Modifiers::NONE,
             }],
         );
-        run_bar(
+        let (_, move_actions) = run_bar(
             &ctx,
             &p,
             e,
             &mut settings,
             vec![egui::Event::PointerMoved(drag_center + Vec2::new(60.0, 0.0))],
         );
-        run_bar(
+        assert!(
+            !move_actions.iter().any(|a| matches!(a, Action::SettingsChanged)),
+            "a drag does not persist mid-move"
+        );
+        let (_, release_actions) = run_bar(
             &ctx,
             &p,
             e,
@@ -3894,6 +4230,10 @@ mod tests {
             }],
         );
         assert!(
+            release_actions.iter().any(|a| matches!(a, Action::SettingsChanged)),
+            "the release frame persists the dragged zoom"
+        );
+        assert!(
             (9.0..=32.0).contains(&settings.font_size) && settings.font_size.fract() == 0.0,
             "dragged to a whole-point size in range: {}",
             settings.font_size
@@ -3903,5 +4243,436 @@ mod tests {
         assert!(actions.iter().any(|a| matches!(a, Action::SettingsChanged)));
         let _ = click(&ctx, &p, e, &mut settings, minimap_icon);
         assert!(!settings.minimap, "the minimap toggle flips the shared setting");
+    }
+
+    #[test]
+    fn wrapped_caret_row_range_and_literal_tab_stops_follow_the_setting() {
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let mut first = ctx.run_ui(egui::RawInput::default(), |_| {});
+        first.textures_delta.clear();
+        let font = egui::FontId::monospace(13.0);
+        // a long logical line wrapped over several rows: the range is the
+        // caret's visual row, not the whole line
+        let long = "word ".repeat(30).trim_end().to_owned();
+        let mut job = egui::text::LayoutJob::default();
+        job.wrap.max_width = 80.0;
+        job.append(&long, 0.0, egui::TextFormat::simple(font.clone(), egui::Color32::WHITE));
+        let galley = ctx.fonts_mut(|f| f.layout_job(job));
+        assert!(galley.rows.len() > 1, "wrapped: {}", galley.rows.len());
+        let caret = long.len() / 2;
+        let range = caret_row_range(&galley, &long, caret).expect("the caret row of a wrapped line");
+        let start_char = long[..range.start].chars().count();
+        let end_char = long[..range.end].chars().count();
+        assert!(
+            start_char <= caret && caret <= end_char,
+            "caret {caret} in {range:?} ({start_char}..{end_char})"
+        );
+        assert!(range.end - range.start < long.len(), "one visual row only");
+        // a single-row line needs no restriction
+        let mut job = egui::text::LayoutJob::default();
+        job.wrap.max_width = 800.0;
+        job.append("short line", 0.0, egui::TextFormat::simple(font.clone(), egui::Color32::WHITE));
+        let galley = ctx.fonts_mut(|f| f.layout_job(job));
+        assert!(caret_row_range(&galley, "short line", 3).is_none());
+
+        // literal tabs in the laid-out source advance to the next stop of
+        // the setting, at widths 8 and 2
+        for (tab_size, columns) in [(8i32, 8.0f32), (2, 2.0)] {
+            use aurora_net::scripts::ScriptTarget;
+            use uuid::Uuid;
+            let ctx = egui::Context::default();
+            let theme = crate::theme::Theme::default();
+            theme.apply(&ctx, 1.0);
+            let p = theme.palette();
+            let _icons = crate::ui::icons::Icons::load(&ctx, None);
+            let target = ScriptTarget {
+                object: Uuid::nil(),
+                item: Uuid::from_u128(30 + tab_size as u128),
+            };
+            let mut editors = super::super::Editors::default();
+            let request = editors.open(target, "Script".into(), true, true, 0).expect("load");
+            editors.loaded(request, target, Ok("a\tb".into()));
+            let e = &mut editors.documents[0];
+            e.tools.focus_start = false;
+            let mut settings = ScriptSettings {
+                tab_size,
+                ..Default::default()
+            };
+            let mut prefs = Panels::default();
+            let id = Id::unique(format!("tab_stops_test_{tab_size}"));
+            editing::select(&ctx, id, 2..2, true);
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(900.0, 600.0))),
+                    time: Some(0.0),
+                    focused: true,
+                    ..Default::default()
+                },
+                |ui| body(ui, &p, e, id, &mut settings, &mut prefs, &mut Vec::new()),
+            );
+            output.textures_delta.clear();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(900.0, 600.0))),
+                    time: Some(0.1),
+                    focused: true,
+                    ..Default::default()
+                },
+                |ui| body(ui, &p, e, id, &mut settings, &mut prefs, &mut Vec::new()),
+            );
+            output.textures_delta.clear();
+            let space = ctx.fonts_mut(|f| f.layout_no_wrap(" ".to_owned(), font.clone(), egui::Color32::PLACEHOLDER).size().x);
+            let source_galley = output
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.job.text.starts_with("a\tb") => Some(t.galley.clone()),
+                    _ => None,
+                })
+                .expect("the source is painted");
+            let b_x = source_galley.pos_from_cursor(egui::text::CCursor::new(2)).min.x;
+            assert!(
+                (b_x - columns * space).abs() < 1.5,
+                "tab width {tab_size}: b at {b_x}, wanted {} ({} spaces)",
+                columns * space,
+                columns
+            );
+        }
+    }
+
+    #[test]
+    fn ctrl_space_accepts_at_zero_and_one_letters_with_enter_tab_and_click() {
+        use aurora_net::scripts::ScriptTarget;
+        use uuid::Uuid;
+
+        // zero letters, Enter
+        {
+            let ctx = egui::Context::default();
+            let theme = crate::theme::Theme::default();
+            theme.apply(&ctx, 1.0);
+            let p = theme.palette();
+            let _icons = crate::ui::icons::Icons::load(&ctx, None);
+            let target = ScriptTarget {
+                object: Uuid::nil(),
+                item: Uuid::from_u128(21),
+            };
+            let mut editors = super::super::Editors::default();
+            let request = editors.open(target, "Script".into(), true, true, 0).expect("load");
+            editors.loaded(
+                request,
+                target,
+                Ok("default\n{\n    state_entry()\n    {\n        llSay(0, \"hi\");\n    }\n}\n".into()),
+            );
+            let e = &mut editors.documents[0];
+            e.tools.focus_start = false;
+            let mut settings = ScriptSettings::default();
+            let mut prefs = Panels::default();
+            let id = Id::unique("ctrl_space_accept_zero");
+            let at = e.source.find("llSay").expect("the call");
+            let mut placed = false;
+            let mut frame = |e: &mut Editor, events: Vec<egui::Event>, time: f64| {
+                if !placed {
+                    placed = true;
+                    editing::select(&ctx, id, at..at, true);
+                }
+                let mut actions = Vec::new();
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(900.0, 600.0))),
+                        events,
+                        time: Some(time),
+                        focused: true,
+                        ..Default::default()
+                    },
+                    |ui| body(ui, &p, e, id, &mut settings, &mut prefs, &mut actions),
+                );
+                output.textures_delta.clear();
+                output
+            };
+            let ctrl_space = egui::Event::Key {
+                key: egui::Key::Space,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::CTRL,
+            };
+            frame(e, vec![], 0.0);
+            frame(e, vec![], 0.1);
+            frame(e, vec![ctrl_space.clone()], 0.2);
+            let chosen = e.tools.popup.as_ref().and_then(|popup| popup.current()).cloned().expect("the list");
+            frame(e, vec![key(egui::Key::Enter)], 0.3);
+            assert!(e.tools.popup.is_none(), "accepting closes the list");
+            if chosen.kind == super::super::completion::Kind::Snippet {
+                assert!(e.tools.snippet.is_some(), "the snippet fill began: {}", e.source);
+            } else {
+                assert!(e.source.contains(&chosen.name), "the name landed: {}", e.source);
+            }
+        }
+        // one letter, Tab
+        {
+            let ctx = egui::Context::default();
+            let theme = crate::theme::Theme::default();
+            theme.apply(&ctx, 1.0);
+            let p = theme.palette();
+            let _icons = crate::ui::icons::Icons::load(&ctx, None);
+            let target = ScriptTarget {
+                object: Uuid::nil(),
+                item: Uuid::from_u128(22),
+            };
+            let mut editors = super::super::Editors::default();
+            let request = editors.open(target, "Script".into(), true, true, 0).expect("load");
+            editors.loaded(request, target, Ok("default\n{\n    state_entry()\n    {\n        l".into()));
+            let e = &mut editors.documents[0];
+            e.tools.focus_start = false;
+            let mut settings = ScriptSettings::default();
+            let mut prefs = Panels::default();
+            let id = Id::unique("ctrl_space_accept_one");
+            let end = e.source.chars().count();
+            let mut placed = false;
+            let mut frame = |e: &mut Editor, events: Vec<egui::Event>, time: f64| {
+                if !placed {
+                    placed = true;
+                    editing::select(&ctx, id, end..end, true);
+                }
+                let mut actions = Vec::new();
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(900.0, 600.0))),
+                        events,
+                        time: Some(time),
+                        focused: true,
+                        ..Default::default()
+                    },
+                    |ui| body(ui, &p, e, id, &mut settings, &mut prefs, &mut actions),
+                );
+                output.textures_delta.clear();
+                output
+            };
+            let ctrl_space = egui::Event::Key {
+                key: egui::Key::Space,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::CTRL,
+            };
+            frame(e, vec![], 0.0);
+            frame(e, vec![], 0.1);
+            frame(e, vec![ctrl_space], 0.2);
+            let chosen = e
+                .tools
+                .popup
+                .as_ref()
+                .and_then(|popup| popup.current())
+                .cloned()
+                .expect("the list at one letter");
+            frame(e, vec![key(egui::Key::Tab)], 0.3);
+            assert!(e.tools.popup.is_none(), "Tab accepting closes the list");
+            assert!(e.source.contains(&chosen.name), "Tab inserted {}: {}", chosen.name, e.source);
+        }
+        // zero letters, click on the first row
+        {
+            let ctx = egui::Context::default();
+            let theme = crate::theme::Theme::default();
+            theme.apply(&ctx, 1.0);
+            let p = theme.palette();
+            let _icons = crate::ui::icons::Icons::load(&ctx, None);
+            let target = ScriptTarget {
+                object: Uuid::nil(),
+                item: Uuid::from_u128(23),
+            };
+            let mut editors = super::super::Editors::default();
+            let request = editors.open(target, "Script".into(), true, true, 0).expect("load");
+            editors.loaded(
+                request,
+                target,
+                Ok("default\n{\n    state_entry()\n    {\n        llSay(0, \"hi\");\n    }\n}\n".into()),
+            );
+            let e = &mut editors.documents[0];
+            e.tools.focus_start = false;
+            let mut settings = ScriptSettings::default();
+            let mut prefs = Panels::default();
+            let id = Id::unique("ctrl_space_accept_click");
+            let at = e.source.find("llSay").expect("the call");
+            let mut placed = false;
+            let mut frame = |e: &mut Editor, events: Vec<egui::Event>, time: f64| {
+                if !placed {
+                    placed = true;
+                    editing::select(&ctx, id, at..at, true);
+                }
+                let mut actions = Vec::new();
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(900.0, 600.0))),
+                        events,
+                        time: Some(time),
+                        focused: true,
+                        ..Default::default()
+                    },
+                    |ui| body(ui, &p, e, id, &mut settings, &mut prefs, &mut actions),
+                );
+                output.textures_delta.clear();
+                output
+            };
+            let ctrl_space = egui::Event::Key {
+                key: egui::Key::Space,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::CTRL,
+            };
+            frame(e, vec![], 0.0);
+            frame(e, vec![], 0.1);
+            let out = frame(e, vec![ctrl_space], 0.2);
+            let chosen = e.tools.popup.as_ref().and_then(|popup| popup.current()).cloned().expect("the list");
+            let row = out
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.job.text == chosen.name => Some(t.galley.rect.translate(t.pos.to_vec2()).center()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("the first row {} is painted", chosen.name));
+            let press = |pressed: bool| egui::Event::PointerButton {
+                pos: row,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(e, vec![egui::Event::PointerMoved(row), press(true)], 0.3);
+            frame(e, vec![press(false)], 0.4);
+            assert!(e.tools.popup.is_none(), "clicking a row accepts and closes");
+            if chosen.kind == super::super::completion::Kind::Snippet {
+                assert!(e.tools.snippet.is_some(), "the clicked snippet began: {}", e.source);
+            } else {
+                assert!(e.source.contains(&chosen.name), "the clicked name landed: {}", e.source);
+            }
+        }
+    }
+
+    #[test]
+    fn popup_and_snippet_share_escape_and_shift_tab_goes_to_the_snippet() {
+        use aurora_net::scripts::ScriptTarget;
+        use uuid::Uuid;
+
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let target = ScriptTarget {
+            object: Uuid::nil(),
+            item: Uuid::from_u128(24),
+        };
+        let _icons = crate::ui::icons::Icons::load(&ctx, None);
+        let mut editors = super::super::Editors::default();
+        let request = editors.open(target, "Script".into(), true, true, 0).expect("load");
+        editors.loaded(request, target, Ok("default\n{\n    state_entry()\n    {\n        f".into()));
+        let e = &mut editors.documents[0];
+        e.tools.focus_start = false;
+        let mut settings = ScriptSettings::default();
+        let mut prefs = Panels::default();
+        let id = Id::unique("popup_snippet_escape_test");
+        let end = e.source.chars().count();
+        editing::select(&ctx, id, end..end, true);
+        let mut frame = |e: &mut Editor, events: Vec<egui::Event>, time: f64| {
+            let mut actions = Vec::new();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(900.0, 600.0))),
+                    events,
+                    time: Some(time),
+                    focused: true,
+                    ..Default::default()
+                },
+                |ui| body(ui, &p, e, id, &mut settings, &mut prefs, &mut actions),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let ctrl_space = egui::Event::Key {
+            key: egui::Key::Space,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::CTRL,
+        };
+        let shift_tab = egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::SHIFT,
+        };
+        frame(e, vec![], 0.0);
+        frame(e, vec![egui::Event::Text("o".into())], 0.1);
+        frame(e, vec![key(egui::Key::Enter)], 0.2);
+        assert!(e.tools.snippet.is_some(), "the fill is active");
+        frame(e, vec![ctrl_space], 0.3);
+        assert!(e.tools.popup.is_some(), "the list opens over the fill");
+        frame(e, vec![shift_tab], 0.4);
+        assert!(e.tools.snippet.is_some(), "Shift+Tab stays with the snippet");
+        assert!(e.tools.popup.is_some(), "Shift+Tab is not the list's plain Tab");
+        frame(e, vec![key(egui::Key::Escape)], 0.5);
+        assert!(e.tools.popup.is_none(), "one Escape closes the list");
+        assert!(e.tools.snippet.is_none(), "and the fill with it");
+    }
+
+    #[test]
+    fn paste_and_undo_do_not_open_completion() {
+        use aurora_net::scripts::ScriptTarget;
+        use uuid::Uuid;
+
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let target = ScriptTarget {
+            object: Uuid::nil(),
+            item: Uuid::from_u128(25),
+        };
+        let _icons = crate::ui::icons::Icons::load(&ctx, None);
+        let mut editors = super::super::Editors::default();
+        let request = editors.open(target, "Script".into(), true, true, 0).expect("load");
+        editors.loaded(request, target, Ok("default\n{\n    state_entry()\n    {\n        llSa".into()));
+        let e = &mut editors.documents[0];
+        e.tools.focus_start = false;
+        let mut settings = ScriptSettings::default();
+        let mut prefs = Panels::default();
+        let id = Id::unique("paste_undo_completion_test");
+        let end = e.source.chars().count();
+        editing::select(&ctx, id, end..end, true);
+        let mut frame = |e: &mut Editor, events: Vec<egui::Event>, time: f64| {
+            let mut actions = Vec::new();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(900.0, 600.0))),
+                    events,
+                    time: Some(time),
+                    focused: true,
+                    ..Default::default()
+                },
+                |ui| body(ui, &p, e, id, &mut settings, &mut prefs, &mut actions),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let undo = egui::Event::Key {
+            key: egui::Key::Z,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        frame(e, vec![], 0.0);
+        frame(e, vec![], 0.1);
+        frame(e, vec![egui::Event::Paste("y".into())], 0.2);
+        assert!(e.source.ends_with("llSay"), "the paste landed: {}", e.source);
+        assert!(e.tools.popup.is_none(), "a paste opens nothing");
+        frame(e, vec![egui::Event::Text("x".into())], 0.3);
+        assert!(e.source.ends_with("llSayx"), "typing landed");
+        frame(e, vec![undo.clone()], 0.4);
+        assert!(e.source.ends_with("llSa"), "undo took the edits back: {}", e.source);
+        assert!(e.tools.popup.is_none(), "undo reopens nothing");
     }
 }

@@ -1232,6 +1232,12 @@ mod tests {
             .resolve("llSay(0, \"hi\");", false, &font, 7, 2.0f32.to_bits(), 12, Some(10), &mut measure)
             .to_vec();
         assert_eq!(scaled, tags);
+        // Switching the installed editor face at the same size moves the
+        // installed-at frame past the measurement: widths are redone.
+        let switched = cache
+            .resolve("llSay(0, \"hi\");", false, &font, 7, scale, 13, Some(13), &mut other)
+            .to_vec();
+        assert_eq!(switched[0].face, face_for(999.0), "a face switch at the same size remeasures");
         // An edit changes the key and moves the anchors with the text.
         let edited = "x(); llSay(0, \"hi\");";
         let moved = cache.resolve(edited, false, &font, 7, scale, 13, None, &mut measure);

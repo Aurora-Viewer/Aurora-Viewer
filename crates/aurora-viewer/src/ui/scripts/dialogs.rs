@@ -486,7 +486,7 @@ impl Preferences {
     }
 
     fn look_page(&mut self, ui: &mut egui::Ui, p: &Palette, settings: &mut ScriptSettings) {
-        crate::ui::fonts::install_editor(ui.ctx(), &settings.editor_font_family);
+        crate::ui::fonts::install_editor(ui.ctx(), &settings.editor_font_family, settings.tab_width() as f32);
         section_header(ui, p, PrefsPage::Look.icon(), PrefsPage::Look.title());
         ui.label(aurora_i18n::tr!("script-preferences-colors"));
         egui::Grid::new("script_colors").num_columns(4).show(ui, |ui| {

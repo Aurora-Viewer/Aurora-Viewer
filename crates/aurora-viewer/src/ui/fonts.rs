@@ -394,11 +394,76 @@ pub fn apply(ctx: &egui::Context, choice: &str) -> bool {
 const EDITOR_FACE: &str = "aurora-editor-face";
 const EDITOR_ATTEMPT: &str = "aurora-editor-attempted";
 const EDITOR_OK: &str = "aurora-editor-ok";
+const EDITOR_GENERATION_ID: &str = "aurora-editor-generation";
+const EDITOR_GENERATION_FRAME_ID: &str = "aurora-editor-generation-frame";
+const EDITOR_TABKEY_ID: &str = "aurora-editor-tabkey";
+
+/// How often an editor face has been (re)installed: measurements
+/// keyed on the editor `FontId` alone cannot tell two installed families
+/// apart, so caches take this generation with them.
+pub fn editor_generation(ctx: &egui::Context) -> u64 {
+    ctx.data(|data| data.get_temp(egui::Id::unique(EDITOR_GENERATION_ID))).unwrap_or(0)
+}
+
+fn bump_editor_generation(ctx: &egui::Context) {
+    let next = editor_generation(ctx) + 1;
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    ctx.data_mut(|data| {
+        data.insert_temp(egui::Id::unique(EDITOR_GENERATION_ID), next);
+        data.insert_temp(egui::Id::unique(EDITOR_GENERATION_FRAME_ID), frame);
+    });
+}
+
+/// The frame the editor face last changed in: measurements from before
+/// it (pill widths keyed on the editor `FontId` alone) are stale.
+pub fn editor_generation_frame(ctx: &egui::Context) -> u64 {
+    ctx.data(|data| data.get_temp(egui::Id::unique(EDITOR_GENERATION_FRAME_ID)))
+        .unwrap_or(0)
+}
+
+/// Put `bytes`' face first in the editor family, the built-in monospace
+/// faces behind it, its tab advance at `tab_size` spaces.
+fn register_editor_face(ctx: &egui::Context, bytes: Vec<u8>, tab_size: f32) -> bool {
+    let scale = scale(ctx);
+    ctx.set_fonts({
+        let mut definitions = ctx.fonts(|fonts| fonts.definitions().clone());
+        let mut face = egui::FontData::from_owned(bytes);
+        face.tweak.scale *= scale;
+        face.tweak.tab_size = tab_size;
+        let base = face.clone();
+        definitions.font_data.insert(EDITOR_FACE.into(), Arc::new(face));
+        let mut faces = vec![EDITOR_FACE.to_owned()];
+        if let Some(mono) = definitions.families.get(&egui::FontFamily::Monospace) {
+            faces.extend(mono.iter().filter(|name| *name != EDITOR_FACE).cloned());
+        }
+        definitions.families.insert(editor_family(), faces.clone());
+        // One variant per possible tab-stop width (1-8), so a literal tab
+        // can take its next-stop advance wherever it stands.
+        for stops in 1..=8usize {
+            let mut variant = base.clone();
+            variant.tweak.tab_size = stops as f32;
+            let name = format!("aurora-editor-tab{stops}-face");
+            definitions.font_data.insert(name.clone(), Arc::new(variant));
+            let mut family = vec![name];
+            family.extend(faces.iter().skip(1).cloned());
+            definitions.families.insert(editor_tab_family(stops), family);
+        }
+        definitions
+    });
+    bump_editor_generation(ctx);
+    ctx.request_repaint();
+    true
+}
 
 /// The script editor's family: its face first, the built-in monospace
 /// faces behind it for glyphs it lacks.
 pub fn editor_family() -> egui::FontFamily {
     egui::FontFamily::Name("aurora-editor".into())
+}
+
+/// The family whose faces advance a tab by exactly `stops` spaces.
+pub fn editor_tab_family(stops: usize) -> egui::FontFamily {
+    egui::FontFamily::Name(format!("aurora-editor-tab{stops}").into())
 }
 
 /// Well-known coding families the editor font picker offers, in order.
@@ -465,10 +530,64 @@ pub fn editor_font(ctx: &egui::Context, family: &str, size: f32) -> egui::FontId
 }
 
 /// Register `family` as the editor family, loading its scanned file once
-/// per choice. A family the scan has not reached yet is retried next
-/// call; a missing or unreadable file falls back to the built-in silently.
-pub fn install_editor(ctx: &egui::Context, family: &str) {
-    if family.is_empty() || editor_installed(ctx, family) {
+/// per choice, its tab advance at `tab_size` spaces. A family the scan
+/// has not reached yet is retried next call; a missing or unreadable
+/// file falls back to the built-in silently. With no family chosen, the
+/// built-in monospace faces take the tab advance instead.
+pub fn install_editor(ctx: &egui::Context, family: &str, tab_size: f32) {
+    let tab_size = tab_size.clamp(1.0, 8.0);
+    let tab_key = format!("{family}|{}", tab_size.to_bits());
+    let done_tab: Option<String> = ctx.data(|data| data.get_temp(egui::Id::unique(EDITOR_TABKEY_ID)));
+    if family.is_empty() {
+        if done_tab.as_deref() == Some(tab_key.as_str()) {
+            return;
+        }
+        let mut definitions = ctx.fonts(|fonts| fonts.definitions().clone());
+        let mut changed = false;
+        if let Some(mono) = definitions.families.get(&egui::FontFamily::Monospace).cloned() {
+            for name in &mono {
+                if let Some(face) = definitions.font_data.get_mut(name) {
+                    let face = Arc::make_mut(face);
+                    if face.tweak.tab_size != tab_size {
+                        face.tweak.tab_size = tab_size;
+                        changed = true;
+                    }
+                }
+            }
+            // tab-stop variants over the first built-in face, as for an
+            // installed family
+            if let Some(base) = mono.first().and_then(|name| definitions.font_data.get(name)).cloned() {
+                for stops in 1..=8usize {
+                    let mut variant = (*base).clone();
+                    variant.tweak.tab_size = stops as f32;
+                    let name = format!("aurora-editor-tab{stops}-face");
+                    definitions.font_data.insert(name.clone(), Arc::new(variant));
+                    let mut family = vec![name];
+                    family.extend(mono.iter().cloned());
+                    definitions.families.insert(editor_tab_family(stops), family);
+                }
+                changed = true;
+            }
+        }
+        if changed {
+            ctx.set_fonts(definitions);
+            bump_editor_generation(ctx);
+            ctx.request_repaint();
+        }
+        ctx.data_mut(|data| data.insert_temp(egui::Id::unique(EDITOR_TABKEY_ID), tab_key));
+        return;
+    }
+    if editor_installed(ctx, family) {
+        if done_tab.as_deref() == Some(tab_key.as_str()) {
+            return;
+        }
+        // only the tab advance changed: retune the installed face
+        let mut definitions = ctx.fonts(|fonts| fonts.definitions().clone());
+        if let Some(face) = definitions.font_data.get_mut(EDITOR_FACE) {
+            Arc::make_mut(face).tweak.tab_size = tab_size;
+        }
+        ctx.set_fonts(definitions);
+        ctx.data_mut(|data| data.insert_temp(egui::Id::unique(EDITOR_TABKEY_ID), tab_key));
         return;
     }
     let attempted: Option<String> = ctx.data(|data| data.get_temp(egui::Id::unique(EDITOR_ATTEMPT)));
@@ -481,32 +600,17 @@ pub fn install_editor(ctx: &egui::Context, family: &str) {
         .iter()
         .find(|font| font.name.eq_ignore_ascii_case(family))
         .map(|font| font.path.clone());
-    let mut installed = false;
-    if let Some(path) = path
-        && let Ok(bytes) = std::fs::read(&path)
-    {
-        let scale = scale(ctx);
-        ctx.set_fonts({
-            let mut definitions = ctx.fonts(|fonts| fonts.definitions().clone());
-            let mut face = egui::FontData::from_owned(bytes);
-            face.tweak.scale *= scale;
-            definitions.font_data.insert(EDITOR_FACE.into(), Arc::new(face));
-            let mut faces = vec![EDITOR_FACE.to_owned()];
-            if let Some(mono) = definitions.families.get(&egui::FontFamily::Monospace) {
-                faces.extend(mono.iter().filter(|name| *name != EDITOR_FACE).cloned());
-            }
-            definitions.families.insert(editor_family(), faces);
-            definitions
-        });
-        installed = true;
-    }
+    let installed = match path {
+        Some(path) => std::fs::read(&path).is_ok_and(|bytes| register_editor_face(ctx, bytes, tab_size)),
+        None => false,
+    };
     ctx.data_mut(|data| {
         data.insert_temp(egui::Id::unique(EDITOR_ATTEMPT), family.to_owned());
         data.insert_temp(egui::Id::unique(EDITOR_OK), installed);
+        if installed {
+            data.insert_temp(egui::Id::unique(EDITOR_TABKEY_ID), tab_key);
+        }
     });
-    if installed {
-        ctx.request_repaint();
-    }
 }
 
 const DEFINITIONS_ID: &str = "aurora-font-definitions";
@@ -947,6 +1051,44 @@ mod tests {
         assert_eq!(editor_font(&ctx, "", 13.0), egui::FontId::monospace(13.0));
         assert_eq!(editor_font(&ctx, "No Such Family", 99.0), egui::FontId::monospace(32.0));
         assert_eq!(editor_font(&ctx, "No Such Family", 1.0), egui::FontId::monospace(8.0));
+    }
+
+    #[test]
+    fn editor_face_registration_advances_the_generation_and_sets_the_tab_advance() {
+        let ctx = egui::Context::default();
+        let mut first = ctx.run_ui(egui::RawInput::default(), |_| {});
+        first.textures_delta.clear();
+        assert_eq!(editor_generation(&ctx), 0);
+        assert!(register_editor_face(&ctx, inter_regular().to_vec(), 3.0));
+        assert_eq!(editor_generation(&ctx), 1);
+        let tab = ctx.fonts(|fonts| fonts.definitions().font_data[EDITOR_FACE].tweak.tab_size);
+        assert_eq!(tab, 3.0);
+        let variant = ctx.fonts(|fonts| {
+            let defs = fonts.definitions();
+            let family = defs.families.get(&editor_tab_family(5)).expect("tab-stop family");
+            defs.font_data[&family[0]].tweak.tab_size
+        });
+        assert_eq!(variant, 5.0, "each tab-stop width has its own face");
+        // switching to another installed face at the same size is a new
+        // generation, so measurements keyed on it cannot go stale
+        assert!(register_editor_face(&ctx, noto_regular().to_vec(), 8.0));
+        assert_eq!(editor_generation(&ctx), 2);
+        let tab = ctx.fonts(|fonts| fonts.definitions().font_data[EDITOR_FACE].tweak.tab_size);
+        assert_eq!(tab, 8.0);
+        // with no family chosen the built-in monospace faces take the advance
+        let fresh = egui::Context::default();
+        let mut first = fresh.run_ui(egui::RawInput::default(), |_| {});
+        first.textures_delta.clear();
+        install_editor(&fresh, "", 2.0);
+        let tab = fresh.fonts(|fonts| {
+            let defs = fonts.definitions();
+            let mono = defs.families.get(&egui::FontFamily::Monospace).expect("monospace family");
+            mono.iter()
+                .filter_map(|name| defs.font_data.get(name))
+                .next()
+                .map(|face| face.tweak.tab_size)
+        });
+        assert_eq!(tab, Some(2.0));
     }
 
     #[cfg(unix)]

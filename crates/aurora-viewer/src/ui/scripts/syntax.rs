@@ -593,7 +593,14 @@ pub(super) fn overview_lines(source: &str, lua: bool, tab: usize) -> Vec<(Option
                 .get(token)
                 .filter(|span| span.bytes.contains(&byte))
                 .map_or(ColorRole::Text, |span| span.kind.role());
-            let columns = |text: &str| text.chars().map(|ch| if ch == '\t' { tab.max(1) } else { 1 }).sum::<usize>();
+            let columns = |text: &str| {
+                let tab = tab.max(1);
+                let mut column = 0usize;
+                for ch in text.chars() {
+                    column += if ch == '\t' { super::indent::next_stop(column, tab) } else { 1 };
+                }
+                column
+            };
             let bar = if content.is_empty() {
                 None
             } else {
@@ -778,6 +785,10 @@ mod tests {
         assert_eq!(lines[1].1, ColorRole::Type);
         assert_eq!(lines[2].0, None);
         assert_eq!(overview_lines("-- comment", true, 4)[0].1, ColorRole::Comment);
+        // mixed tabs and spaces follow the same next-stop columns at any width
+        assert_eq!(overview_lines("a\tb", false, 8)[0].0, Some((0, 9)));
+        assert_eq!(overview_lines("a\tb", false, 2)[0].0, Some((0, 3)));
+        assert_eq!(overview_lines(" \tc", false, 4)[0].0, Some((4, 5)));
     }
 
     #[test]

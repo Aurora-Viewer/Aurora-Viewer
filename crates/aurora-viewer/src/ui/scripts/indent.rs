@@ -33,7 +33,7 @@ fn column(line: &str, tab: usize) -> usize {
         .fold(0, |column, c| if c == '\t' { column + next_stop(column, tab) } else { column + 1 })
 }
 
-fn next_stop(column: usize, tab: usize) -> usize {
+pub(super) fn next_stop(column: usize, tab: usize) -> usize {
     tab - column % tab
 }
 
@@ -137,7 +137,7 @@ pub(super) fn edit<R>(
     tab_size: usize,
     show: impl FnOnce(&mut egui::Ui, &mut dyn TextBuffer) -> R,
 ) -> R {
-    edit_tabbed(ui, id, source, tab_size.max(1), &|source, _| Some(0..source.len()), show).0
+    edit_tabbed(ui, id, source, tab_size.clamp(1, 8), &|source, _| Some(0..source.len()), show).0
 }
 
 /// Tab stops and block indentation also serve Markdown source editors. Only

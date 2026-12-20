@@ -191,7 +191,7 @@ impl Default for ScriptSettings {
 impl ScriptSettings {
     /// The tab width in columns, never below one.
     pub fn tab_width(&self) -> usize {
-        self.tab_size.max(1) as usize
+        self.tab_size.clamp(1, 8) as usize
     }
 
     /// The editor's font: the chosen family at the chosen size (8–32).
@@ -265,5 +265,7 @@ mod tests {
         }
         let read: ScriptSettings = serde_json::from_str("{\"tab_size\":8}").unwrap();
         assert_eq!(read.tab_width(), 8);
+        let read: ScriptSettings = serde_json::from_str("{\"tab_size\":1000000}").unwrap();
+        assert_eq!(read.tab_width(), 8, "the supported bound applies at the read boundary");
     }
 }
