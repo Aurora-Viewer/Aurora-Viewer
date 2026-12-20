@@ -150,8 +150,13 @@ fn install_now() -> Result<Vec<String>, String> {
     );
     // an `Exec` value cannot carry a line break: `exec_command` quotes the
     // path but copies it raw, so a newline would split the generated line
-    // and leave an unusable entry; skip rather than write a broken one
-    if exe.to_string_lossy().contains(['\n', '\r']) {
+    // and leave an unusable entry; skip rather than write a broken one.
+    // A path that is not UTF-8 is refused too: `apply` would write it
+    // lossily, naming a file that does not exist
+    let Some(text) = exe.to_str() else {
+        return Err("the viewer's path is not UTF-8".to_owned());
+    };
+    if text.contains(['\n', '\r']) {
         return Err("the viewer's path has a line break".to_owned());
     }
     let id = format!("{}.desktop", crate::cli::DESKTOP_ID);

@@ -78,9 +78,15 @@ viewer never touches:
 
 ```bash
 # the viewer ignores a relative XDG_DATA_HOME, as the XDG specification says
-case "$XDG_DATA_HOME" in /*) data="$XDG_DATA_HOME" ;; *) data="$HOME/.local/share" ;; esac
+case "${XDG_DATA_HOME-}" in /*) data="$XDG_DATA_HOME" ;; *) data="$HOME/.local/share" ;; esac
 mkdir -p "$data/applications"
-printf '[Desktop Entry]\nType=Application\nName=Aurora Viewer\nHidden=true\n' > "$data/applications/aurora-viewer.desktop"
+entry="$data/applications/aurora-viewer.desktop"
+# an entry of your own is kept: add Hidden=true to it instead
+if [ -e "$entry" ] && ! grep -qs '^X-Aurora-Managed=true' "$entry"; then
+  echo "Your own $entry is kept: add Hidden=true to it to hide the viewer." >&2
+else
+  printf '[Desktop Entry]\nType=Application\nName=Aurora Viewer\nHidden=true\n' > "$entry"
+fi
 ```
 
 Avoid a `%` in the folder's path: GNOME and other GLib desktops refuse such
