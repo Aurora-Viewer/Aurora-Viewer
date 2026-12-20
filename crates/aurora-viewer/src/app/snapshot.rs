@@ -682,6 +682,14 @@ impl Snapshots {
     /// that is already being shown (#6530).
     pub(super) fn clear_message_for_photo(&mut self, purpose: &Purpose, capturing: bool) {
         if !capturing && !purpose.quiet() {
+            // The viewfinder mirrors the same outcome on its own line; drop
+            // its copy too when it is the one being cleared, so the stale
+            // failure does not linger there until it expires.
+            if let Some((text, _)) = &self.message
+                && matches!(&self.vf.message, Some((shown, _, _)) if shown == text)
+            {
+                self.vf.message = None;
+            }
             self.message = None;
         }
     }
@@ -4007,6 +4015,21 @@ mod tests {
         assert!(s.message.is_some(), "a rejected 360° request is not a new photo");
         s.clear_message_for_photo(&Purpose::Save(None), false);
         assert_eq!(s.message, None);
+
+        // the viewfinder's copy of the same outcome goes with it
+        let mut s = Snapshots::default();
+        s.say("Could not draw the photo.".to_owned(), true);
+        s.vf.say("Could not draw the photo.".to_owned(), true, 0.0);
+        s.clear_message_for_photo(&Purpose::Save(None), false);
+        assert_eq!(s.message, None);
+        assert_eq!(s.vf.message, None, "the mirrored viewfinder line is dropped too");
+        // a different viewfinder line is left alone
+        let mut s = Snapshots::default();
+        s.say("Could not draw the photo.".to_owned(), true);
+        s.vf.say("Shutter set.".to_owned(), false, 0.0);
+        s.clear_message_for_photo(&Purpose::Save(None), false);
+        assert_eq!(s.message, None);
+        assert!(s.vf.message.is_some(), "an unrelated viewfinder line stays");
     }
 
     #[test]
