@@ -19083,6 +19083,9 @@ prefs-keywords-received-auto-accept = accepter automatiquement, accepter l'inven
 prefs-keywords-ui-options-confirm-delete-items = confirmation de suppression, demander avant de supprimer
 
 script-history-title = Historique local
+script-history-revisions = Révisions
+script-history-refresh = Actualiser l’historique
+script-history-actions = Actions de l’historique
 script-history-keep = Conserver un historique local des scripts
 script-history-keep-hint = Conserve sur cet ordinateur des révisions chiffrées de vos propres scripts modifiables.
 script-history-limit = Révisions par script
