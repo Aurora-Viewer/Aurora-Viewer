@@ -28,11 +28,11 @@ use super::*;
 /// The queue column, the least the middle keeps, and the preview's default
 /// and least width.
 const QUEUE: f32 = 272.0;
-/// The width of the footer's Options button while the queue is folded to
-/// its rail (the word whole in the largest letters, the rest of a short row
-/// left to the message and the price); otherwise it is as wide as the
+/// The least and most width of the footer's Options button while the queue is
+/// folded to its rail (`options_width`); otherwise it is as wide as the
 /// queue's content.
 const COMPOSITION: f32 = 144.0;
+const COMPOSITION_MOST: f32 = 200.0;
 const MIDDLE_LEAST: f32 = 460.0;
 pub(super) const PREVIEW: f32 = 430.0;
 const PREVIEW_LEAST: f32 = 240.0;
@@ -266,7 +266,8 @@ pub(super) fn show(
         // Options under the queue, as wide as the queue's content
         // (human request, 2026-12-05); its own width while it is a rail
         let (footer_margin, summary_width) = if queue_target <= QUEUE_RAIL {
-            (egui::Margin::symmetric(16, 10), COMPOSITION)
+            let word = aurora_i18n::tr!("import-options");
+            (egui::Margin::symmetric(16, 10), options_width(ui, word))
         } else {
             let footer_margin = egui::Margin {
                 left: margin.left,
@@ -1216,6 +1217,20 @@ fn right_tile(
     response
 }
 
+/// The room left of the Options button's word, its gear in it, and right of it.
+pub(super) const OPTIONS_LEFT: f32 = 36.5;
+pub(super) const OPTIONS_RIGHT: f32 = 10.0;
+
+/// The Options button in a short row: its word whole in this language and
+/// letter size, the rest left to the message and the price.
+pub(super) fn options_width(ui: &egui::Ui, word: &str) -> f32 {
+    let font = egui::FontId::proportional(13.0);
+    let word = ui.painter().layout_no_wrap(word.to_owned(), font, egui::Color32::PLACEHOLDER);
+    (OPTIONS_LEFT + word.size().x + OPTIONS_RIGHT + 1.0)
+        .ceil()
+        .clamp(COMPOSITION, COMPOSITION_MOST)
+}
+
 /// Options, at the foot of the queue (human request, round 14 grid test:
 /// moved from the title bar's gear, kept plain): the gear and its name, the
 /// face on hover; lit while the options are open, and a press goes back to
@@ -1252,12 +1267,12 @@ fn options_button(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, width: 
         (false, false) => p.muted,
     };
     paint_icon(ui, "settings-filled", gear, gear_color);
-    let left = gear.right() + 9.0;
+    let left = rect.left() + OPTIONS_LEFT;
     widgets::paint_elided(
         ui,
         aurora_i18n::tr!("import-options"),
         egui::pos2(left, rect.center().y),
-        (rect.right() - 10.0 - left).max(0.0),
+        (rect.right() - OPTIONS_RIGHT - left).max(0.0),
         egui::FontId::proportional(13.0),
         p.ink,
     );

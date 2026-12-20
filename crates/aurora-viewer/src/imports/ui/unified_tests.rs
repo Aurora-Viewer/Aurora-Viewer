@@ -2098,3 +2098,31 @@ fn the_footers_message_keeps_a_sign_beside_the_price_in_a_short_row() {
         );
     }
 }
+
+/// The second word is about as wide as the Japanese one, whose letters the
+/// fonts of the tests do not have.
+#[test]
+fn options_is_whole_beside_a_folded_queue_in_large_letters() {
+    use super::studio::{OPTIONS_LEFT, OPTIONS_RIGHT, options_width};
+    for letters in [1.0, 1.6, 2.0] {
+        for word in ["Options", "Parametres"] {
+            let f = Fixture::new();
+            f.theme.apply(&f.ctx, letters);
+            // what `options_button` leaves its word
+            let mut cut = true;
+            let output = f.ctx.run_ui(Default::default(), |ui| {
+                let room = options_width(ui, word) - OPTIONS_LEFT - OPTIONS_RIGHT;
+                cut = widgets::paint_elided(
+                    ui,
+                    word,
+                    egui::pos2(0.0, 20.0),
+                    room,
+                    egui::FontId::proportional(13.0),
+                    egui::Color32::WHITE,
+                );
+            });
+            crate::ui::login::test_output(output);
+            assert!(!cut, "{word} at {letters}");
+        }
+    }
+}
