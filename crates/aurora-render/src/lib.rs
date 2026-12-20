@@ -492,9 +492,18 @@ pub(crate) fn water_shader_source(files: &[&str], baked: &'static str) -> std::b
     if !demo && !reload {
         return baked.into();
     }
+    // the demo alone reads its build's own checkout, or keeps the baked shader
+    let demo_folder = match (demo && !reload).then(shader_reload::demo_folder) {
+        Some(None) => return baked.into(),
+        found => found.flatten(),
+    };
     let mut source = String::new();
     for file in files {
-        match shader_reload::read(file) {
+        let text = match demo_folder {
+            Some(dir) => std::fs::read_to_string(dir.join(file)).map(std::sync::Arc::<str>::from),
+            None => shader_reload::read(file),
+        };
+        match text {
             Ok(text) => {
                 source.push_str(&text);
                 source.push('\n');

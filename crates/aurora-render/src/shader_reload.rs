@@ -70,22 +70,44 @@ fn folder() -> std::path::PathBuf {
     FOLDER
         .get_or_init(|| {
             let starts = [std::env::current_exe().ok(), std::env::current_dir().ok()];
-            find_folder(starts.iter().flatten().map(std::path::PathBuf::as_path), |dir| dir.is_dir())
+            find_checkout(starts.iter().flatten().map(std::path::PathBuf::as_path), |dir| dir.is_dir()).unwrap_or_else(|| SHADERS.into())
         })
         .clone()
 }
 
-/// The checkout's shader folder: the first `crates/aurora-render/src/shaders`
-/// above one of `starts`, else that path relative to the working directory
-/// (a reload then logs the files it cannot read).
-fn find_folder<'a>(starts: impl IntoIterator<Item = &'a std::path::Path>, is_dir: impl Fn(&std::path::Path) -> bool) -> std::path::PathBuf {
-    let relative = std::path::Path::new("crates/aurora-render/src/shaders");
+/// The shader folder the offline demo's `AURORA_DEMO_WATER_SHADERS=1` reads:
+/// only the checkout above the executable, the one the viewer was built
+/// from, never one the working directory happens to be in. None (the demo
+/// keeps its baked shaders) for an executable outside its checkout. Logged
+/// once either way, so a shader A/B run states what it drew with.
+pub(crate) fn demo_folder() -> Option<&'static std::path::Path> {
+    static FOLDER: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    FOLDER
+        .get_or_init(|| {
+            let exe = std::env::current_exe().ok();
+            let found = find_checkout(exe.as_deref(), |dir| dir.is_dir());
+            match &found {
+                Some(dir) => log::info!("demo water shaders: WGSL from {}", dir.display()),
+                None => log::warn!("demo water shaders: no source checkout above the executable; using baked source"),
+            }
+            found
+        })
+        .as_deref()
+}
+
+/// The shaders' folder inside a checkout.
+const SHADERS: &str = "crates/aurora-render/src/shaders";
+
+/// The first `crates/aurora-render/src/shaders` above one of `starts`.
+fn find_checkout<'a>(
+    starts: impl IntoIterator<Item = &'a std::path::Path>,
+    is_dir: impl Fn(&std::path::Path) -> bool,
+) -> Option<std::path::PathBuf> {
     starts
         .into_iter()
         .flat_map(std::path::Path::ancestors)
-        .map(|dir| dir.join(relative))
+        .map(|dir| dir.join(SHADERS))
         .find(|dir| is_dir(dir))
-        .unwrap_or_else(|| relative.to_path_buf())
 }
 
 /// What `AURORA_SHADER_RELOAD` asks for: (read the checkout from the start,
@@ -373,16 +395,17 @@ mod tests {
 
     #[test]
     fn the_checkout_is_found_above_the_executable_or_the_working_directory() {
-        use std::path::{Path, PathBuf};
+        use std::path::Path;
         let shaders = Path::new("/co/crates/aurora-render/src/shaders");
         let exists = |dir: &Path| dir == shaders;
         let exe = Path::new("/co/target/debug/aurora-viewer.exe");
-        assert_eq!(find_folder([exe], exists), shaders);
-        // an executable outside the checkout: the working directory decides
+        assert_eq!(find_checkout([exe], exists).as_deref(), Some(shaders));
+        // an executable outside the checkout: the working directory decides (reload)
         let elsewhere = Path::new("/apps/aurora-viewer.exe");
         let package = Path::new("/co/crates/aurora-render");
-        assert_eq!(find_folder([elsewhere, package], exists), shaders);
-        assert_eq!(find_folder([elsewhere], exists), PathBuf::from("crates/aurora-render/src/shaders"));
+        assert_eq!(find_checkout([elsewhere, package], exists).as_deref(), Some(shaders));
+        // the demo looks above the executable alone: nothing, so baked shaders
+        assert_eq!(find_checkout([elsewhere], exists), None);
     }
 
     #[test]
