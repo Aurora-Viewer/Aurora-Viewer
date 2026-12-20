@@ -16,7 +16,7 @@
 
 use super::{
     Action, Editor,
-    dialogs::{Help, Panels, Search},
+    dialogs::{Help, Panels, Search, Shortcuts},
     editing, files, indent, reference,
     settings::{ColorRole, ScriptSettings},
 };
@@ -41,6 +41,7 @@ pub(super) struct Tools {
     header_width: f32,
     header_height: f32,
     pub help: Help,
+    pub shortcuts: Shortcuts,
     pub insert_filter: String,
     insertion_open: bool,
     /// First result row of the Insert menu, where the demo pointer rests
@@ -153,6 +154,7 @@ enum Command {
     FoldAll,
     ExpandAll,
     GotoDefinition,
+    Shortcuts,
 }
 
 fn visible_id(id: Id, processed: bool) -> Id {
@@ -191,7 +193,7 @@ fn enabled(command: Command, e: &Editor, ctx: &egui::Context, id: Id) -> bool {
         Command::Indent | Command::Outdent | Command::LineComment | Command::BlockComment => editable,
         Command::FoldAll | Command::ExpandAll => e.loaded,
         Command::GotoDefinition => definition_at(e, ctx, id).is_some(),
-        Command::SelectAll | Command::Deselect | Command::Find | Command::Goto | Command::Keyword => e.loaded,
+        Command::SelectAll | Command::Deselect | Command::Find | Command::Goto | Command::Keyword | Command::Shortcuts => e.loaded,
         _ => true,
     }
 }
@@ -284,6 +286,7 @@ fn run(
                 e.lua(),
             ));
         }
+        Command::Shortcuts => e.tools.shortcuts.open = true,
         Command::Library => e.tools.library = true,
         Command::Debug => actions.push(Action::Debug),
         Command::Indent | Command::Outdent | Command::LineComment | Command::BlockComment => {
@@ -423,6 +426,7 @@ fn header(
             for (command, icon, label) in [
                 (Command::Help, "help-circle-filled", aurora_i18n::tr!("script-menu-help")),
                 (Command::Keyword, "book-filled", aurora_i18n::tr!("script-help-keyword")),
+                (Command::Shortcuts, "keyboard-filled", aurora_i18n::tr!("script-shortcuts-title")),
                 (Command::Library, "library-filled", aurora_i18n::tr!("script-help-library")),
                 (Command::Debug, "bug-filled", aurora_i18n::tr!("script-debug-title")),
             ] {
@@ -763,6 +767,7 @@ fn zoom_unit(ui: &mut egui::Ui, p: &Palette, settings: &mut ScriptSettings, acti
         .scope(|ui| {
             plain_face(ui, p);
             ui.spacing_mut().button_padding.y = 2.0;
+            ui.style_mut().drag_value_text_style = egui::TextStyle::Small;
             ui.add(
                 egui::DragValue::new(&mut points)
                     .range(8..=32)
@@ -1900,6 +1905,18 @@ fn minimap<R>(
         e.tools.overview_rect = Some(rect);
     }
     let painter = ui.painter().with_clip_rect(rect);
+    // A faint panel instead of a separator line, square where it meets
+    // the code and rounded at the frame's right edge, like the gutter.
+    let radius = ui.visuals().window_corner_radius;
+    painter.rect_filled(
+        rect,
+        egui::CornerRadius {
+            ne: radius.ne,
+            se: radius.se,
+            ..Default::default()
+        },
+        settings.color(ColorRole::Background, p).lerp_to_gamma(p.raised, 0.18),
+    );
     // Every row fits the map, however long the script: one scale for the
     // bars, the diagnostics, the viewport highlight and click navigation.
     // Rows, not logical lines, so a wrapped line resolves by its display
@@ -1929,10 +1946,11 @@ fn minimap<R>(
             egui::pos2(rect.left(), rect.top() + first as f32 * step),
             egui::pos2(rect.right(), rect.top() + (last + 1) as f32 * step),
         );
+        // the selection violet still reads on the tinted strip ground
         painter.rect_filled(
             highlight,
             ui.visuals().window_corner_radius,
-            p.raised.gamma_multiply(0.35 * opacity),
+            settings.color(ColorRole::Selection, p).gamma_multiply(0.45 * opacity),
         );
     }
     let errors: std::collections::HashSet<_> = e
@@ -2292,6 +2310,7 @@ pub(super) fn dialogs(
     ) {
         actions.push(Action::SettingsChanged);
     }
+    e.tools.shortcuts.show(ctx, p, id);
     if e.tools.goto {
         let mut open = true;
         Floater::new(
@@ -3633,6 +3652,86 @@ mod tests {
         assert!(
             (say_at..=say_at + 5).contains(&caret),
             "a normal click placement on llSay, got {caret}"
+        );
+    }
+
+    #[test]
+    fn help_menu_item_opens_the_shortcuts_dialog() {
+        use aurora_net::scripts::ScriptTarget;
+        use uuid::Uuid;
+
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let target = ScriptTarget {
+            object: Uuid::nil(),
+            item: Uuid::from_u128(17),
+        };
+        let _icons = crate::ui::icons::Icons::load(&ctx, None);
+        let mut editors = super::super::Editors::default();
+        let request = editors.open(target, "Script".into(), true, true, 0).expect("load");
+        editors.loaded(request, target, Ok("default {}\n".into()));
+        let e = &mut editors.documents[0];
+        e.tools.focus_start = false;
+        let mut settings = ScriptSettings::default();
+        let mut prefs = Panels::default();
+        let id = Id::unique("shortcuts_dialog_test");
+        let mut frame = |e: &mut Editor, events: Vec<egui::Event>, time: f64| {
+            let mut actions = Vec::new();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(900.0, 600.0))),
+                    events,
+                    time: Some(time),
+                    predicted_dt: 0.1,
+                    focused: true,
+                    ..Default::default()
+                },
+                |ui| {
+                    body(ui, &p, e, id, &mut settings, &mut prefs, &mut actions);
+                    dialogs(ui.ctx(), &p, e, id, &mut settings, &mut prefs, &mut actions);
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let text_center = |output: &egui::FullOutput, needle: &str| {
+            output.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.job.text.contains(needle) => Some(t.galley.rect.translate(t.pos.to_vec2()).center()),
+                _ => None,
+            })
+        };
+        let press = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut output = frame(e, vec![], 0.0);
+        for step in 1..3 {
+            output = frame(e, vec![], step as f64 * 0.1);
+        }
+        let help = text_center(&output, aurora_i18n::tr!("script-menu-help")).expect("the Help menu");
+        frame(e, vec![egui::Event::PointerMoved(help), press(help, true)], 0.3);
+        frame(e, vec![press(help, false)], 0.4);
+        output = frame(e, vec![], 0.45);
+        let item = text_center(&output, aurora_i18n::tr!("script-shortcuts-title")).expect("the shortcuts item");
+        frame(e, vec![egui::Event::PointerMoved(item), press(item, true)], 0.5);
+        output = frame(e, vec![press(item, false)], 0.6);
+        assert!(e.tools.shortcuts.open, "the dialog opened");
+        assert!(
+            output.shapes.iter().any(
+                |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text.contains(aurora_i18n::tr!("script-shortcuts-title")))
+            ),
+            "the dialog is titled"
+        );
+        output = frame(e, vec![], 0.7);
+        assert!(
+            output.shapes.iter().any(
+                |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text.contains(aurora_i18n::tr!("script-shortcuts-accept")))
+            ),
+            "the dialog lists the completion rows"
         );
     }
 

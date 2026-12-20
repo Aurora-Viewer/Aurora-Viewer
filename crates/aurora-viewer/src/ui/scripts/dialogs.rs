@@ -806,6 +806,123 @@ impl Help {
     }
 }
 
+/// The keys this editor actually handles, grouped for the shortcuts
+/// dialog: (group title key, group icon, rows of (label key, bindings)).
+pub(super) fn shortcut_groups() -> Vec<(&'static str, &'static str, Vec<(&'static str, Vec<crate::keybinds::Binding>)>)> {
+    use crate::keybinds::{Binding, Input};
+    let key = |code: &str, ctrl: bool, shift: bool| Binding {
+        input: Input::Key(code.to_owned()),
+        ctrl,
+        shift,
+        alt: false,
+    };
+    let plain = |code: &str| key(code, false, false);
+    vec![
+        (
+            "script-shortcuts-completion",
+            "sparkles-filled",
+            vec![
+                ("script-shortcuts-move", vec![plain("ArrowUp"), plain("ArrowDown")]),
+                ("script-shortcuts-accept", vec![plain("Enter"), plain("Tab")]),
+                ("script-shortcuts-dismiss-list", vec![plain("Escape")]),
+                ("script-shortcuts-open", vec![key("Space", true, false)]),
+            ],
+        ),
+        (
+            "script-shortcuts-snippets",
+            "wand",
+            vec![
+                ("script-shortcuts-next", vec![plain("Tab")]),
+                ("script-shortcuts-prev", vec![key("Tab", false, true)]),
+                ("script-shortcuts-end-fill", vec![plain("Escape")]),
+            ],
+        ),
+        (
+            "script-shortcuts-editing",
+            "keyboard-filled",
+            vec![
+                ("script-shortcuts-indent", vec![plain("Tab")]),
+                ("script-shortcuts-outdent", vec![key("Tab", false, true)]),
+                (
+                    "script-shortcuts-line-comment",
+                    vec![key("KeyK", true, false), key("Slash", true, false)],
+                ),
+                ("script-shortcuts-block-comment", vec![key("KeyK", true, true)]),
+                ("script-shortcuts-undo", vec![key("KeyZ", true, false)]),
+                ("script-shortcuts-redo", vec![key("KeyY", true, false)]),
+            ],
+        ),
+        (
+            "script-shortcuts-navigation",
+            "compass-filled",
+            vec![
+                ("script-shortcuts-find", vec![key("KeyF", true, false)]),
+                ("script-shortcuts-goto-line", vec![key("KeyG", true, false)]),
+                (
+                    "script-shortcuts-definition",
+                    vec![Binding {
+                        input: Input::Mouse("Left".to_owned()),
+                        ctrl: true,
+                        shift: false,
+                        alt: false,
+                    }],
+                ),
+            ],
+        ),
+    ]
+}
+
+#[derive(Default)]
+pub(super) struct Shortcuts {
+    pub open: bool,
+}
+
+impl Shortcuts {
+    pub fn show(&mut self, ctx: &egui::Context, p: &Palette, id: Id) {
+        if !self.open {
+            return;
+        }
+        let mut open = self.open;
+        Floater::new(
+            &format!("{id:?}_shortcuts"),
+            aurora_i18n::tr!("script-shortcuts-title"),
+            ctx.content_rect().center() + Vec2::new(100.0, -220.0),
+            Vec2::new(510.0, 430.0),
+        )
+        .show(ctx, p, &mut open, |ui| {
+            crate::ui::scroll_area::ScrollArea::vertical().show(ui, |ui| {
+                for (title_key, icon, rows) in shortcut_groups() {
+                    section_header(ui, p, icon, aurora_i18n::text(title_key));
+                    for (label_key, bindings) in &rows {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            let caps_list: Vec<Vec<crate::ui::widgets::keycap::Keycap>> = bindings
+                                .iter()
+                                .map(|binding| crate::ui::widgets::keycap::caps(ui, binding, p.panel))
+                                .collect();
+                            let total: f32 = caps_list
+                                .iter()
+                                .map(|caps| crate::ui::widgets::keycap::row_width(caps))
+                                .sum::<f32>()
+                                + 8.0 * caps_list.len().saturating_sub(1) as f32;
+                            let (rect, _) = ui.allocate_exact_size(Vec2::new(total, 20.0), egui::Sense::hover());
+                            let mut x = rect.left();
+                            for caps in &caps_list {
+                                crate::ui::widgets::keycap::paint_row(ui, p, caps, egui::pos2(x, rect.center().y), p.panel);
+                                x += crate::ui::widgets::keycap::row_width(caps) + 8.0;
+                            }
+                            ui.add_space(8.0);
+                            ui.label(aurora_i18n::text(label_key));
+                        });
+                    }
+                    ui.add_space(6.0);
+                }
+            });
+        });
+        self.open = open;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1077,5 +1194,51 @@ mod tests {
         let selected: Vec<bool> = shown.iter().map(|(_, sel, _)| *sel).collect();
         assert_eq!(selected, [false, false, true, false]);
         assert_eq!(settings, before, "switching pages alone changes no setting");
+    }
+
+    #[test]
+    fn shortcut_rows_match_the_keys_the_editor_handles() {
+        use crate::keybinds::{Binding, Input};
+        let groups = shortcut_groups();
+        let row = |label_key: &str| {
+            groups
+                .iter()
+                .flat_map(|(_, _, rows)| rows.iter())
+                .find(|(key, _)| *key == label_key)
+                .map(|(_, bindings)| bindings.clone())
+                .unwrap_or_default()
+        };
+        let key = |code: &str, ctrl: bool, shift: bool| Binding {
+            input: Input::Key(code.to_owned()),
+            ctrl,
+            shift,
+            alt: false,
+        };
+        assert_eq!(
+            row("script-shortcuts-accept"),
+            vec![key("Enter", false, false), key("Tab", false, false)]
+        );
+        assert_eq!(row("script-shortcuts-open"), vec![key("Space", true, false)]);
+        assert_eq!(row("script-shortcuts-next"), vec![key("Tab", false, false)]);
+        assert_eq!(row("script-shortcuts-prev"), vec![key("Tab", false, true)]);
+        assert_eq!(
+            row("script-shortcuts-line-comment"),
+            vec![key("KeyK", true, false), key("Slash", true, false)]
+        );
+        assert_eq!(row("script-shortcuts-block-comment"), vec![key("KeyK", true, true)]);
+        assert_eq!(row("script-shortcuts-undo"), vec![key("KeyZ", true, false)]);
+        assert_eq!(row("script-shortcuts-redo"), vec![key("KeyY", true, false)]);
+        assert_eq!(row("script-shortcuts-find"), vec![key("KeyF", true, false)]);
+        assert_eq!(row("script-shortcuts-goto-line"), vec![key("KeyG", true, false)]);
+        assert_eq!(
+            row("script-shortcuts-definition"),
+            vec![Binding {
+                input: Input::Mouse("Left".to_owned()),
+                ctrl: true,
+                shift: false,
+                alt: false,
+            }]
+        );
+        assert_eq!(groups.len(), 4, "completion, snippets, editing, navigation");
     }
 }
