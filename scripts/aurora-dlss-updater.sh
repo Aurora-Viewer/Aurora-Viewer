@@ -516,8 +516,8 @@ delete_viewer() {
 }
 # The version before, set aside as viewer-update-old, becomes the backup.
 save_backup() {
-    # (without its exe it is no version before: the backup stays)
-    if [[ -e $PREVIOUS && ! -f $OLD/$EXE ]]; then delete_viewer "$OLD"; return; fi
+    # (without an exe that can be run it is no version before: the backup stays)
+    if [[ -e $PREVIOUS && ! -x $OLD/$EXE ]]; then delete_viewer "$OLD"; return; fi
     delete_viewer "$PREVIOUS" && mv -T "$OLD" "$PREVIOUS"
 }
 # An install cut short between two names is undone or finished.
@@ -977,7 +977,7 @@ EOF
     row ok Viewer "Aurora $version"
     if ! complete_swap; then
         # (what is left of an incomplete viewer goes at the next run)
-        [[ ! -f $OLD/$EXE ]] || row warn Backup 'viewer-previous could not be replaced (above): delete it yourself. The version before is in viewer-update-old.'
+        [[ ! -x $OLD/$EXE ]] || row warn Backup 'viewer-previous could not be replaced (above): delete it yourself. The version before is in viewer-update-old.'
         had_viewer=
     fi
     [[ $had_viewer ]] && row ok Backup "viewer-previous $MID the version before"
