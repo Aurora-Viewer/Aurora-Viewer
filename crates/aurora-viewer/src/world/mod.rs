@@ -7217,7 +7217,7 @@ impl World {
         self.notifications
             .link_name(notification, name, notifications::NameTarget::Avatar(from));
         if m.kind == ImKind::Group {
-            self.notifications.link_name(
+            self.notifications.link_title(
                 notification,
                 self.session_title(&m.session),
                 notifications::NameTarget::Group(m.session),

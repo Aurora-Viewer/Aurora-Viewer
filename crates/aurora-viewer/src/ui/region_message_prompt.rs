@@ -139,7 +139,17 @@ impl RegionMessagePromptUi {
                             }
                             // the name not known yet: the notification's title
                             None => {
-                                super::notifications::text::show(ui, p, &n.title, &n.name_links, 15.0, p.ink, false, true, n.kind.names());
+                                super::notifications::text::show(
+                                    ui,
+                                    p,
+                                    &n.title,
+                                    n.title_links(),
+                                    15.0,
+                                    p.ink,
+                                    false,
+                                    true,
+                                    n.kind.names(),
+                                );
                             }
                         }
                         ui.add_space(10.0);
