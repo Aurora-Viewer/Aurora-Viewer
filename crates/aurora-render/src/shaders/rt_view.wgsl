@@ -262,11 +262,11 @@ const LAYER_REACH: f32 = 0.03;
 // culled), and a grazing ray, whose reach is long (`lying_on`), crossed the
 // low swell of skin before it in and out as two layers, wherever that skin
 // was turned like the facet the ray left: the sun came through in the
-// shapes of those facets, pale wedges with straight edges along the
-// creases of the hips (2026-12-18, grid). Asked before the face's surface
-// is read. Only the alpha-masked and blended faces come here (the
-// traversal commits the opaque ones itself): an opaque sheet lying on a
-// surface still casts.
+// shapes of those facets, and the edge of the shadow down a body's side was
+// saw-toothed (the demo's mesh body, its skin masked). Asked before the
+// face's surface is read. Only the alpha-masked and blended faces come
+// here (the traversal commits the opaque ones itself): an opaque sheet
+// lying on a surface still casts.
 fn lies_on(c: RayIntersection, posed: bool, dir: vec3<f32>, flat: vec3<f32>, lying: f32) -> bool {
     if (c.kind != RAY_QUERY_INTERSECTION_TRIANGLE || c.t >= lying) {
         return false;

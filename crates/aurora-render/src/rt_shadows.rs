@@ -10139,8 +10139,9 @@ mod tests {
     // closes, and casts. Taken for a layer from either side, the skin of a
     // worn mesh body (alpha-masked under its bakes, and met from both sides)
     // let a grazing ray through the low swell of skin it crossed, as far as
-    // that skin was turned like the facet the ray left: pale wedges with
-    // straight edges in the creases of the hips (2026-12-18, grid).
+    // that skin was turned like the facet the ray left: a saw-toothed edge
+    // to the shadow down the body's side (the demo's mesh body, its skin
+    // masked).
     // `AURORA_RT_AB`'s `fold` puts either side back.
     #[test]
     fn a_masked_face_met_from_its_front_is_no_layer_lying_on_the_surface() {

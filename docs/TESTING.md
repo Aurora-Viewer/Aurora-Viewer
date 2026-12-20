@@ -16327,10 +16327,9 @@ What the inventory must show with these scenarios:
     only one met from behind is a layer lying on the surface (rt_view.wgsl
     `lies_on`). Where the faces turned from the sun are culled (what is not
     worn), a ray that let a layer by asks for the fronts it crossed before
-    it (rt_sun_ray.wgsl `way_in`). Then from either side as before: pale
-    wedges with straight edges where the skin of a mesh body folds, along
-    the creases of the hips, a grazing ray crossing the swell of skin
-    before it (the demo under `AURORA_DEMO_MESH_BODY=1,masked`, or
+    it (rt_sun_ray.wgsl `way_in`). Then from either side as before: a
+    grazing ray crosses the swell of a masked skin before it, in the shapes
+    of its facets (the demo under `AURORA_DEMO_MESH_BODY=1,masked`, or
     `rezzed,masked`, with `AURORA_DEMO_SUN=180,82` and
     `AURORA_DEMO_SKY=midday`: the edge of the shadow down the body's side
     is saw-toothed, and straight as on the unmasked body with the rule).
