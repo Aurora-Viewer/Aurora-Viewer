@@ -11,6 +11,7 @@ pub struct State {
     stride: f32,
     last_time: Option<f64>,
     pub suppress_click: bool,
+    pub per_page: usize,
 }
 
 impl Default for State {
@@ -25,6 +26,7 @@ impl Default for State {
             stride: 0.0,
             last_time: None,
             suppress_click: false,
+            per_page: 0,
         }
     }
 }

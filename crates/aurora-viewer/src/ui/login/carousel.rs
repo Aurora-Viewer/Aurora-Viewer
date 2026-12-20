@@ -204,6 +204,14 @@ pub fn show(
         form.page = 0;
         form.motion.stop();
     }
+    if form.motion.per_page != 0
+        && form.motion.per_page != per_page
+        && form.motion.moving()
+        && let Some(index) = index_of(settings, form)
+    {
+        centre(form, index, per_page);
+    }
+    form.motion.per_page = per_page;
     let mut current_key = (settings.login_uri(), settings.username.trim().to_lowercase());
     // An account being added is not a card yet: from its submit to its
     // answer (success, error, MFA or terms) the identity typed in the Add
