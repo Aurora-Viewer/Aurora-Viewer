@@ -807,13 +807,13 @@ mod tests {
         (
             "shaders/object.wgsl",
             "for (var i = next_light(&lights); i >= 0; i = next_light(&lights))",
-            1,
+            2,
             "`next_light` (common.wgsl), as there",
         ),
         (
             "shaders/object.wgsl",
             "for (var i = next_light(&spots); i >= 0; i = next_light(&spots))",
-            1,
+            2,
             "`next_light` (common.wgsl), as there",
         ),
         (

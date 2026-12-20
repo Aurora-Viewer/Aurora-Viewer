@@ -1911,6 +1911,95 @@ fn avatar_wet_skin_tone(c: vec3<f32>) -> f32 {
     return smoothstep(0.06, 0.14, sat) * (1.0 - smoothstep(0.7, 0.85, sat)) * smoothstep(4.0, 10.0, hue) * (1.0 - smoothstep(45.0, 55.0, hue));
 }
 
+// What the wet look's water mirrors along `r` (the sheen, the beads, the
+// meniscus): the reflection probes where they cover the point, as any shiny
+// face's reflection (shade_pbr), else the sky. With the sky alone, a body
+// wet in a lamp-lit hot spring at night mirrored a black sky and looked dry
+// (Aurora's own effect after Radiance's; the Second Life viewer, Firestorm
+// and Alchemy have none).
+fn avatar_wet_env(world_pos: vec3<f32>, n: vec3<f32>, r: vec3<f32>, roughness: f32, frag: vec2<f32>) -> vec3<f32> {
+    if (probes_on()) {
+        let s = sample_probes(probe_point(world_pos, n), frag, r, clamp(roughness, 0.0, 1.0) * probe_max_lod());
+        if (s.w > 0.0) {
+            return s.rgb * probe_pass_radiance();
+        }
+    }
+    // (the sky as before, where the traced probes see it)
+    return sky_color(vec3<f32>(r.x, r.y, max(r.z, -0.2))) * screen_sky(frag);
+}
+
+// The highlight shapes of the wet look, the same for the sun and for a
+// local light toward `l`: the film's sheen (`amount` how much it shines,
+// `fabric` how much it is a weave), a bead's glint and the meniscus' glow.
+// The sheen and the glint before their strength (WET_SHEEN, WET_GLINT): the
+// sun's are cut below 0.001 before it, as they always were.
+const WET_SHEEN: f32 = 0.6;
+const WET_GLINT: f32 = 1.2;
+
+fn avatar_wet_sheen_lobe(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, amount: f32, fabric: f32) -> f32 {
+    let h = normalize(l + v);
+    return pow(max(dot(n, h), 0.0), mix(60.0, 500.0, amount) * mix(1.0, 0.4, fabric)) * max(dot(n, l), 0.0)
+        * mix(2.0, 8.0, amount) * mix(1.0, 0.35, fabric);
+}
+
+fn avatar_wet_bead_lobe(dome: vec3<f32>, v: vec3<f32>, l: vec3<f32>) -> f32 {
+    return pow(max(dot(reflect(-l, dome), v), 0.0), 120.0) * smoothstep(0.0, 0.1, dot(dome, l));
+}
+
+fn avatar_wet_meniscus_lobe(curve: vec3<f32>, v: vec3<f32>, l: vec3<f32>) -> f32 {
+    return pow(max(dot(curve, normalize(l + v)), 0.0), 80.0) * 0.8;
+}
+
+// The lobes of one wet pixel that take light: a weight of 0 leaves one out.
+struct WetLobes {
+    sheen_n: vec3<f32>,
+    sheen_amount: f32,
+    fabric: f32,
+    sheen: f32,
+    dome: vec3<f32>,
+    bead: f32,
+    curve: vec3<f32>,
+    meniscus: f32,
+};
+
+// The local lights' highlights in the wet look's lobes, summed and weighted:
+// each light's colour at its attenuation, as shade_pbr takes it (the point
+// lights with their traced share, the projectors through their texture and
+// shadow), in the units of frame.sun_color. One walk of the lights for the
+// three lobes. Before, only the sun lit the wet look: at night by a lamp,
+// none of it showed.
+fn avatar_wet_local(world_pos: vec3<f32>, v: vec3<f32>, frag: vec2<f32>, w: WetLobes) -> vec3<f32> {
+    var sum = vec3<f32>(0.0);
+    var lights = light_walk(world_pos, frag);
+    var spots = projector_walk(lights);
+    let share = local_share(frag);
+    for (var i = next_light(&lights); i >= 0; i = next_light(&lights)) {
+        let lt = shared_light(i, share);
+        let to_l = lt.pos_radius.xyz - world_pos;
+        let dist = length(to_l);
+        let radius = lt.pos_radius.w;
+        if (dist < radius) {
+            let l = to_l / max(dist, 1e-4);
+            sum += lt.color_falloff.rgb * ll_light_atten(dist / radius, lt.color_falloff.w) * avatar_wet_lobes(w, v, l);
+        }
+    }
+    for (var i = next_light(&spots); i >= 0; i = next_light(&spots)) {
+        let at = projector_at(i, world_pos, w.sheen_n, frag);
+        if (at.atten > 0.0) {
+            sum += at.color * at.atten * avatar_wet_lobes(w, v, at.l);
+        }
+    }
+    return sum;
+}
+
+fn avatar_wet_lobes(w: WetLobes, v: vec3<f32>, l: vec3<f32>) -> f32 {
+    var s = 0.0;
+    if (w.sheen > 0.0) { s += avatar_wet_sheen_lobe(w.sheen_n, v, l, w.sheen_amount, w.fabric) * WET_SHEEN * w.sheen; }
+    if (w.bead > 0.0) { s += avatar_wet_bead_lobe(w.dome, v, l) * WET_GLINT * w.bead; }
+    if (w.meniscus > 0.0) { s += avatar_wet_meniscus_lobe(w.curve, v, l) * w.meniscus; }
+    return s;
+}
+
 // Wet on an avatar's material: whatever is under the water line now (with
 // the band above it the waves wash), and what the memory keeps wet
 // (`in.rest_wet.w`), after Radiance's (rdWetLookF.glsl: rad_wet_darken,
@@ -2033,22 +2122,30 @@ fn avatar_wet_on(m_in: Material, in: VsOut) -> Material {
     // drawn; past it, darker still)
     let darkened = wetted * max(floor_ratio / max(ratio, 1e-4), 1.0);
     m.color = vec4<f32>(max(mix(c, darkened, water_fx.wet.x), vec3<f32>(0.0)), m.color.a);
-    // the meniscus: a thin bright line of the sky and the sun in the water's
-    // curve against the body, a darker edge under it
+    let v = normalize(frame.camera_pos.xyz - in.world_pos);
+    // the lobes the local lights light, gathered for one walk of the lights
+    // at the end
+    var lobes: WetLobes;
+    lobes.sheen = 0.0;
+    lobes.bead = 0.0;
+    lobes.meniscus = 0.0;
+    lobes.sheen_n = m.n;
+    lobes.dome = m.n;
+    // (its normal leans out and up, as the water's curve climbs the body)
+    lobes.curve = normalize(m.geo_n + vec3<f32>(0.0, 0.0, 0.6));
+    // the meniscus: a thin bright line of the surroundings and the lights in
+    // the water's curve against the body, a darker edge under it
     if (meniscus > 0.0) {
-        let v = normalize(frame.camera_pos.xyz - in.world_pos);
-        // (its normal leans out and up, as the water's curve climbs the body)
-        let curve = normalize(m.geo_n + vec3<f32>(0.0, 0.0, 0.6));
+        let curve = lobes.curve;
         // (a pale line seen from any side, brighter edge on)
         let fres = 0.35 + 0.65 * pow(1.0 - max(dot(curve, v), 0.0), 5.0);
-        var glow = sky_color(reflect(-v, curve)) * fres;
+        var glow = avatar_wet_env(in.world_pos, curve, reflect(-v, curve), 0.0, in.clip.xy) * fres;
         if (frame.sun_dir.w > 0.01) {
-            let l = normalize(frame.sun_dir.xyz);
-            let h = normalize(l + v);
-            glow += frame.sun_color.rgb * frame.sun_dir.w * pow(max(dot(curve, h), 0.0), 80.0) * 0.8
+            glow += frame.sun_color.rgb * frame.sun_dir.w * avatar_wet_meniscus_lobe(curve, v, normalize(frame.sun_dir.xyz))
                 * sun_shadow(in.world_pos, m.geo_n, in.view_depth, in.clip.xy);
         }
         m.emissive += glow * meniscus * m.color.a;
+        lobes.meniscus = meniscus * m.color.a;
         m.color = vec4<f32>(m.color.rgb * (1.0 - 0.2 * meniscus), m.color.a);
     }
     // the shine (rad_wet_shine), in the air only: the film's on what is
@@ -2077,7 +2174,7 @@ fn avatar_wet_on(m_in: Material, in: VsOut) -> Material {
     let soaked = mix(ours, 1.0, his);
     let fresh = clamp(stage - 1.0, 0.0, 1.0) * min(strength, 1.0);
     let shine = min(select(stage * soaked, soaked + (stage - 1.0) * (2.0 - soaked) * min(strength, 1.0), stage > 1.0), 2.0);
-    if (shine <= 0.0 && water_fx.wet.z <= 0.0) { return m; }
+    if (shine <= 0.0 && water_fx.wet.z <= 0.0) { return avatar_wet_lit(m, v, lobes); }
     let sealed = 1.0 - absorb;
     // what soaks even a little is a fabric: its wet sheen soft and dim, its
     // weave still showing (a wet shirt read as satin); none toward
@@ -2115,27 +2212,28 @@ fn avatar_wet_on(m_in: Material, in: VsOut) -> Material {
             if (b.x > 0.0) {
                 bead = smoothstep(0.0, 0.25, b.x) * seen * air;
                 rim = (1.0 - smoothstep(0.05, 0.45, b.x)) * bead;
-                // its dome catches the sun as a drop does: a small sharp glint
-                // where it turns the sun toward the eye, added over the
-                // light; the surface under it keeps its own shading (a dome
-                // of the surface's normal shaded it as a blister of paint)
+                // its dome catches the sun and the lamps as a drop does: a
+                // small sharp glint where it turns a light toward the eye,
+                // added over the light; the surface under it keeps its own
+                // shading (a dome of the surface's normal shaded it as a
+                // blister of paint)
                 let out = avatar_wet_rest_to_world(b.yzw, drx, dry, dwx, dwy);
                 let along = out - m.n * dot(out, m.n);
                 if (dot(along, along) > 0.0) {
                     let d = length(b.yzw);
                     let dome = normalize(m.n * b.x + normalize(along) * min(d, 1.0));
-                    let v = normalize(frame.camera_pos.xyz - in.world_pos);
-                    // the sky in it, brightest toward its edge (Fresnel)
+                    // the surroundings in it, brightest toward its edge (Fresnel)
                     let edge = pow(1.0 - max(dot(dome, v), 0.0), 5.0);
-                    m.emissive += sky_color(reflect(-v, dome)) * (0.02 + 0.3 * edge) * bead;
+                    m.emissive += avatar_wet_env(in.world_pos, dome, reflect(-v, dome), 0.0, in.clip.xy) * (0.02 + 0.3 * edge) * bead;
                     if (frame.sun_dir.w > 0.01) {
-                        let l = normalize(frame.sun_dir.xyz);
-                        let glint = pow(max(dot(reflect(-l, dome), v), 0.0), 120.0) * smoothstep(0.0, 0.1, dot(dome, l));
+                        let glint = avatar_wet_bead_lobe(dome, v, normalize(frame.sun_dir.xyz));
                         if (glint > 0.001) {
                             let lit = sun_shadow(in.world_pos, m.geo_n, in.view_depth, in.clip.xy);
-                            m.emissive += frame.sun_color.rgb * frame.sun_dir.w * glint * 1.2 * lit * bead;
+                            m.emissive += frame.sun_color.rgb * frame.sun_dir.w * glint * WET_GLINT * lit * bead;
                         }
                     }
+                    lobes.dome = dome;
+                    lobes.bead = bead;
                 }
             }
         }
@@ -2162,26 +2260,53 @@ fn avatar_wet_on(m_in: Material, in: VsOut) -> Material {
         // the sky it mirrors (grey blotches under clouds)
         let amount = clamp(shine * 0.5 * grain, 0.0, 1.0);
         if (amount > 0.0) {
-            let v = normalize(frame.camera_pos.xyz - in.world_pos);
             // (a film of water reads by a clear bright sheen over the skin
             // and a sharp highlight: water's own 2 % of the sky read as no
             // more than a slightly shinier skin)
             let fres = 0.06 + 0.94 * pow(1.0 - max(dot(m.n, v), 0.0), 5.0);
-            var sheen = sky_color(reflect(-v, m.n)) * fres * mix(0.8, 0.45, fabric);
+            // (a weave's sheen mirrors its surroundings blurred)
+            var sheen = avatar_wet_env(in.world_pos, m.n, reflect(-v, m.n), mix(0.0, 0.4, fabric), in.clip.xy) * fres * mix(0.8, 0.45, fabric);
             if (frame.sun_dir.w > 0.01) {
-                let l = normalize(frame.sun_dir.xyz);
-                let h = normalize(l + v);
-                let highlight = pow(max(dot(m.n, h), 0.0), mix(60.0, 500.0, amount) * mix(1.0, 0.4, fabric)) * max(dot(m.n, l), 0.0)
-                    * mix(2.0, 8.0, amount) * mix(1.0, 0.35, fabric);
+                let highlight = avatar_wet_sheen_lobe(m.n, v, normalize(frame.sun_dir.xyz), amount, fabric);
                 if (highlight > 0.001) {
-                    sheen += frame.sun_color.rgb * frame.sun_dir.w * highlight * 0.6
+                    sheen += frame.sun_color.rgb * frame.sun_dir.w * highlight * WET_SHEEN
                         * sun_shadow(in.world_pos, m.geo_n, in.view_depth, in.clip.xy);
                 }
             }
             m.emissive += sheen * amount * m.color.a;
+            lobes.sheen_n = m.n;
+            lobes.sheen_amount = amount;
+            lobes.fabric = fabric;
+            lobes.sheen = amount * m.color.a;
         }
     }
+    return avatar_wet_lit(m, v, lobes);
+}
+
+// The wet look's highlights from the local lights (avatar_wet_local), added
+// over the light as the sun's are, by shade_material (avatar_wet_local_light),
+// once a blended layer's own share of the lamps is known. A PBR face's own
+// highlights already take them (its roughness lowered): only its beads and
+// meniscus are added there.
+fn avatar_wet_lit(m: Material, v: vec3<f32>, lobes: WetLobes) -> Material {
+    wet_lobes = lobes;
+    wet_view = v;
     return m;
+}
+
+// The lobes avatar_wet_on left for this fragment: none (all weights 0)
+// unless it ran. One material per invocation, so the last is its own.
+var<private> wet_lobes: WetLobes;
+var<private> wet_view: vec3<f32>;
+
+fn avatar_wet_local_light(in: VsOut) -> vec3<f32> {
+    let w = wet_lobes;
+    if (w.sheen <= 0.0 && w.bead <= 0.0 && w.meniscus <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    // added to the emissive, which a classic sky scales by its final scale
+    // (1.1), where the local lights take their own (0.9): as theirs
+    return avatar_wet_local(in.world_pos, wet_view, in.clip.xy, w) * ll_local_scale() / ll_final_scale();
 }
 
 // Aurora Weather: the snow on avatars (the viewer's scene/avatar_snow.rs).
@@ -2411,6 +2536,10 @@ fn avatar_snow_on(m_in: Material, in: VsOut, front: bool, d: SnowDerivs) -> Mate
     m.legacy_env *= 1.0 - cover;
     m.unlit *= 1.0 - cover;
     m.emissive *= 1.0 - cover;
+    // and the wet look's local highlights, which shade_material adds later
+    wet_lobes.sheen *= 1.0 - cover;
+    wet_lobes.bead *= 1.0 - cover;
+    wet_lobes.meniscus *= 1.0 - cover;
     // the glints: a point somewhere in a cell of 1.7 cm, in about one cell
     // of five up close (the face cuts the cells: fewer meet a point than on
     // the flat ground), no smaller than a pixel and as much light whatever
@@ -3121,7 +3250,8 @@ fn shade(in: VsOut, front: bool) -> Shaded {
 // Lighting, haze and fog of an evaluated material. Nothing here takes a
 // screen-space derivative (explicit levels and comparisons only): a fragment
 // may be discarded between `eval_material` and this (fs_blend).
-fn shade_material(in: VsOut, m: Material) -> Shaded {
+fn shade_material(in: VsOut, m_in: Material) -> Shaded {
+    var m = m_in;
     let rec = records[in.record];
     legacy_glare = 0.0;
     legacy_nan = false;
@@ -3221,6 +3351,10 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
             }
         }
     }
+    // the wet look's highlights from the local lights, kept by avatar_wet_on:
+    // here, once the layer's own share of the lamps is set above (a wet
+    // strand takes its own, not the skin's behind it)
+    m.emissive += avatar_wet_local_light(in);
     // What the lighting below leaves out with the same result (common.wgsl
     // `light_skip`). `plain`: a legacy face without highlights nor
     // environment, which takes the sun, the sky and the local lights on its

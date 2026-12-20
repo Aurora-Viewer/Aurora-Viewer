@@ -676,6 +676,24 @@ impl Snapshots {
         self.message_seq = self.message_seq.wrapping_add(1);
     }
 
+    /// The previous outcome is not a real new photo's: drop its line, as its
+    /// stored draw failure is dropped when the photo starts. Quiet previews
+    /// and requests rejected during a 360° capture must not erase an outcome
+    /// that is already being shown (#6530).
+    pub(super) fn clear_message_for_photo(&mut self, purpose: &Purpose, capturing: bool) {
+        if !capturing && !purpose.quiet() {
+            // The viewfinder mirrors the same outcome on its own line; drop
+            // its copy too when it is the one being cleared, so the stale
+            // failure does not linger there until it expires.
+            if let Some((text, _)) = &self.message
+                && matches!(&self.vf.message, Some((shown, _, _)) if shown == text)
+            {
+                self.vf.message = None;
+            }
+            self.message = None;
+        }
+    }
+
     /// The photo window's latest photos read again from the folder (one of
     /// them deleted).
     pub(super) fn gallery_reread(&mut self) {
@@ -1428,8 +1446,10 @@ impl App {
     pub(super) fn photo_job(&mut self, purpose: Purpose, renderer: &Renderer) {
         // a 360° capture owns the renderer's snapshot slot and the frozen
         // world until its panorama is made: a photo would be taken for a face
+        let capturing = self.capture_360.capturing();
+        self.snapshots.clear_message_for_photo(&purpose, capturing);
         self.snapshots.draw_failures.forget(&purpose);
-        if self.capture_360.capturing() {
+        if capturing {
             self.snapshots.draw_failures.set(purpose, DrawFailure::Busy);
             log::info!("photo: not started, a 360° capture is under way");
             return;
@@ -3983,6 +4003,37 @@ mod tests {
         s.say("no LUT".to_owned(), true);
         assert_ne!(s.message_seq, first);
         assert_eq!(s.message, Some(("no LUT".to_owned(), true)));
+    }
+
+    /// A real new photo drops the previous outcome's line, so a stale failure
+    /// is not shown as if it were the new photo's (#6530). A quiet preview or
+    /// a request rejected by a 360° capture leaves the current line alone.
+    #[test]
+    fn only_a_real_new_photo_drops_the_previous_outcome() {
+        let mut s = Snapshots::default();
+        s.say("Could not draw the photo.".to_owned(), true);
+        assert!(s.message.is_some());
+        s.clear_message_for_photo(&Purpose::Preview, false);
+        assert!(s.message.is_some(), "an automatic preview must not erase a failure");
+        s.clear_message_for_photo(&Purpose::Save(None), true);
+        assert!(s.message.is_some(), "a rejected 360° request is not a new photo");
+        s.clear_message_for_photo(&Purpose::Save(None), false);
+        assert_eq!(s.message, None);
+
+        // the viewfinder's copy of the same outcome goes with it
+        let mut s = Snapshots::default();
+        s.say("Could not draw the photo.".to_owned(), true);
+        s.vf.say("Could not draw the photo.".to_owned(), true, 0.0);
+        s.clear_message_for_photo(&Purpose::Save(None), false);
+        assert_eq!(s.message, None);
+        assert_eq!(s.vf.message, None, "the mirrored viewfinder line is dropped too");
+        // a different viewfinder line is left alone
+        let mut s = Snapshots::default();
+        s.say("Could not draw the photo.".to_owned(), true);
+        s.vf.say("Shutter set.".to_owned(), false, 0.0);
+        s.clear_message_for_photo(&Purpose::Save(None), false);
+        assert_eq!(s.message, None);
+        assert!(s.vf.message.is_some(), "an unrelated viewfinder line stays");
     }
 
     #[test]

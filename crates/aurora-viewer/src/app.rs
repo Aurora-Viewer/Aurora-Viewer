@@ -12966,6 +12966,7 @@ impl App {
         if self.demo {
             crate::demo::tangents::tick(&mut self.world, &mut self.scene, self.frame_count);
             crate::demo::rigged_prop::tick(&mut self.world, &mut self.scene, self.frame_count);
+            crate::demo::wear::tick(&mut self.world, &mut self.scene, self.frame_count);
             crate::demo::coplanar_layers::tick(&mut self.world, &mut self.scene, self.frame_count);
             crate::demo::alpha_sort::tick(&mut self.world, &mut self.scene, self.frame_count);
             crate::demo::mirror::tick(&mut self.world, self.frame_count);
@@ -13149,8 +13150,9 @@ impl App {
             {
                 self.world.apply(event);
             }
-            // AURORA_DEMO_CHATLOG=restore:echo: one message by both paths (#6319)
             if self.demo {
+                crate::demo::chatlog::poll_service_clock();
+                // AURORA_DEMO_CHATLOG=restore:echo: one message by both paths (#6319)
                 for event in crate::demo::chatlog::restore_echo_events(self.frame_count, self.world.agent_id) {
                     self.world.apply(event);
                 }
@@ -27320,11 +27322,11 @@ impl ApplicationHandler for App {
                     // the offline messages open Nova's conversation; the
                     // Chat Service's pages come through `demo_reply`
                     Mode::Offline => {}
-                    // service:skew: a live IM the demo service keeps too
-                    // (#4233)
+                    // The clock scenarios: a live IM the demo service
+                    // keeps too (#4233, #6215).
                     Mode::Service => {
-                        if chatlog::service_skew() {
-                            self.world.apply(chatlog::skewed_live_message(me));
+                        if chatlog::service_skew() || chatlog::service_refine() {
+                            self.world.apply(chatlog::service_live_message(me));
                         }
                         // service:recvim (#5246): an IM of Nova's shown as
                         // sent, then @recvim=n; her burst arrives later,

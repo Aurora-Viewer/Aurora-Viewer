@@ -953,6 +953,32 @@ pub fn update(
                 objects.push(look);
             }
         }
+        if mode.contains("wet-lamp") {
+            // a warm lamp at chest height on the camera's side of the sealed
+            // suit's bather once on the beach, for the wet look at night
+            // (AURORA_DEMO_TOD=4): its sheen and beads catch the lamp, not
+            // only the sun and the sky
+            // (the second bather's row, 1.3 m from where it stands on the sand)
+            let (x, y) = (71.3, 123.0);
+            objects.push(super::prim(
+                99759,
+                Vec3::new(x, y, super::floor_at(70.0, y) + 1.3),
+                Quat::IDENTITY,
+                Vec3::splat(0.12),
+                box_shape,
+                super::te([1.0, 0.85, 0.6, 1.0], 0, true, 0.2),
+                aurora_prim::ExtraParams {
+                    light: Some(aurora_prim::LightParams {
+                        color: [1.0, 0.8, 0.55, 1.0],
+                        radius: 5.0,
+                        cutoff: 0.0,
+                        falloff: 0.5,
+                    }),
+                    ..Default::default()
+                },
+                "",
+            ));
+        }
     }
     if mode.contains("sea") {
         // someone standing on the boat's foredeck (the hull's top is 20.45 m):
