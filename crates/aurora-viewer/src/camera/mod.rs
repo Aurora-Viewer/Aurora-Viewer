@@ -448,32 +448,9 @@ pub struct Camera {
     target_distance: f32,
     current_distance: f32,
     /// Leaving mouselook restarts both distances at the minimum; until
-    /// the boom has eased out past the head buffer (or a sit camera
-    /// takes the view over) the view is not settled, however well the
-    /// distances agree at the minimum. Past the head the remaining
-    /// boom lag — behind a moving wall clamp's target or a zoom ease —
-    /// is tracking, not unsettledness.
+    /// the first third-person frame computes the real target distance
+    /// the view is not settled, however well the distances agree.
     distance_target_pending: bool,
-    /// Entering a scripted follow camera resets the follow simulation
-    /// at the current eye; until it has converged on the scripted pose
-    /// the view is not settled.
-    follow_target_pending: bool,
-    /// The previous frame's follow eye/at with their subject point and
-    /// rotation, and how many consecutive frames both have stood still
-    /// in the avatar's frame (the tracking-lag path out of pending).
-    follow_prev: Option<(Vec3, Vec3, Vec3, Quat)>,
-    follow_still_frames: u32,
-    /// (The still stretch counts only frames where the subject is
-    /// moving *now* — per-frame subject step above 5 mm/s — so slow
-    /// steady tracking counts at any frame rate, movement that has
-    /// ended does not, and a stationary avatar's creeping eye waits
-    /// for real convergence.)
-    /// Displayed eye/at step lengths over the last 60 Follow frames:
-    /// a truly stopped displayed pose (cumulative step ~0), as opposed
-    /// to a creeping one, settles even if a pull residual stays open
-    /// (a scripted pose whose pull target conflicts with its own
-    /// behind-angle cone reaches exactly such an equilibrium).
-    follow_step_hist: std::collections::VecDeque<f32>,
     lag: Vec3,
     time_in_air: f32,
     collide_plane: Vec4,
@@ -624,11 +601,6 @@ impl Default for Camera {
             target_distance: distance,
             current_distance: distance,
             distance_target_pending: false,
-            follow_target_pending: false,
-            follow_prev: None,
-            follow_still_frames: 0,
-
-            follow_step_hist: Default::default(),
             lag: Vec3::ZERO,
             time_in_air: 0.0,
             collide_plane: Vec4::ZERO,
@@ -800,19 +772,15 @@ impl Camera {
     /// as unsettled), no pan, and no other camera (flycam, free camera, a
     /// track, an imposed fixed view) holding the view. Third
     /// person adds: no orbit or pitch, the settings' zoom framing and
-    /// the boom out past the head buffer after leaving mouselook (it
-    /// eases out from `MIN_CAMERA_DISTANCE` with no animation running,
-    /// and until it clears the buffer both distances sit at that
-    /// minimum and would read settled at the head). Boom-distance lag
-    /// behind a moving wall clamp or a zoom ease does not count past
-    /// that, and neither does the position smoothing's lag: while the
-    /// avatar turns or moves the smoothed eye trails its goal by more
-    /// than the tolerance for as long as it turns, and both lags are
-    /// tracking, not a view offset a reset removes — gating on them
-    /// would keep Escape from cancelling a pilot whose whole job is
-    /// turning the avatar. Scripted follow likewise waits for its eye
-    /// to finish travelling to the scripted pose after leaving
-    /// mouselook (`follow_target_pending`).
+    /// the boom distance reached (it eases out of mouselook from
+    /// `MIN_CAMERA_DISTANCE` with no animation running, and until the
+    /// first third-person frame computes the real target distance both
+    /// distances sit at that minimum and would read settled). The
+    /// position smoothing's lag does not count: while the avatar turns
+    /// or moves the smoothed eye trails its goal by more than the
+    /// tolerance for as long as it turns, and that lag is tracking, not
+    /// a view offset a reset removes — gating on it would keep Escape
+    /// from cancelling a pilot whose whole job is turning the avatar.
     /// Scripted follow adds only that a scripted camera is available: the
     /// displayed eye is derived from the scripted one every frame through
     /// the same constraints (`calc_camera_target`'s draw-distance clamp
@@ -826,21 +794,18 @@ impl Camera {
     /// resetting. Escape uses this to choose between recentring the
     /// camera and cancelling a follow (`App::escape_reset_camera_view`).
     pub fn on_avatar(&self) -> bool {
-        self.anim.is_none() && self.settled_except_animation()
-    }
-
-    /// A camera animation (a reset glide, a preset change) is running.
-    pub(crate) fn animation_running(&self) -> bool {
-        self.anim.is_some()
+        self.anim.is_none()
+            && self.settled_except_animation()
+            && (self.mode != CameraMode::ThirdPerson || (self.current_distance - self.target_distance).abs() <= ON_AVATAR_TOLERANCE)
     }
 
     /// The pose configuration a reset leaves, without its running
     /// animation and without the boom distance and position smoothing
-    /// having caught up (the pending boom/follow targets from leaving
-    /// mouselook still count): a reset glide already running toward
-    /// this pose is left to finish by Escape instead of being
-    /// restarted, which would prolong the very state that blocks
-    /// cancellation; once it lands, `on_avatar` cancels the pilot.
+    /// having caught up: a reset glide already running toward this pose
+    /// (or the boom still easing out of mouselook) is left to finish by
+    /// Escape instead of being restarted, which would prolong the very
+    /// state that blocks cancellation; once it lands and the boom has
+    /// reached its distance, `on_avatar` cancels the pilot.
     pub(crate) fn settled_except_animation(&self) -> bool {
         let common = self.focus_on_avatar
             && self.roll == 0.0
@@ -860,7 +825,7 @@ impl Camera {
             CameraMode::ThirdPerson => {
                 !self.distance_target_pending && self.orbit_yaw == 0.0 && self.pitch == 0.0 && self.zoom_fraction == 1.0
             }
-            CameraMode::Follow => self.follow_available && !self.follow_target_pending,
+            CameraMode::Follow => self.follow_available,
             CameraMode::Mouselook => false,
         }
     }
@@ -1094,10 +1059,6 @@ impl Camera {
             return;
         }
         let animate = !self.mouselook();
-        self.follow_target_pending = true;
-        self.follow_prev = None;
-        self.follow_still_frames = 0;
-        self.follow_step_hist.clear();
         self.last_mode = self.mode;
         self.mode = CameraMode::Follow;
         self.fov_zoom = 0.0;
@@ -2849,100 +2810,9 @@ impl Camera {
                         .unwrap_or(self.avatar.position + self.frame_rotation(&world.agent) * self.focus_initial(s));
                     self.follow
                         .reset(eye, at, self.avatar.follow_root, self.follow_rotation(&world.agent));
-                    // Re-seeded at a non-scripted eye: the travelling to
-                    // the scripted pose starts over, pending again.
-                    self.follow_target_pending = true;
-                    self.follow_prev = None;
-                    self.follow_still_frames = 0;
-                    self.follow_step_hist.clear();
                 }
-                let rotation = self.follow_rotation(&world.agent);
-                self.follow.update(params, self.avatar.follow_root, rotation, dt);
-                // The initial travelling ends when the simulation has
-                // converged on the scripted pose (eye and look-at point
-                // in their pull rest bands, behind-angle cone reached,
-                // displayed points caught up; locked points at rest in
-                // world space). It also ends after a sustained stretch
-                // with both displayed points still in the avatar's
-                // frame: a scripted camera tracking a moving avatar
-                // keeps a steady pull lag that is not initial
-                // travelling, and must not re-pend forever. The still
-                // stretch only counts that way when the subject has
-                // actually moved within the recent window; a stationary
-                // avatar's slowly creeping eye waits for convergence.
-                if self.follow.settled_position && self.follow.settled_focus {
-                    self.follow_target_pending = false;
-                }
-                let subject = self.avatar.follow_root;
-                let (eye_step, at_step, subject_moving, subj_step) = match self.follow_prev {
-                    Some((eye, at, subj, rot)) => {
-                        let inv = rot.inverse();
-                        let prev_eye = if self.follow.position_locked {
-                            eye
-                        } else {
-                            subject + rotation * (inv * (eye - subj))
-                        };
-                        let prev_at = if self.follow.focus_locked {
-                            at
-                        } else {
-                            subject + rotation * (inv * (at - subj))
-                        };
-                        // The subject moving *now*, judged as a speed
-                        // (5 mm/s, 5 mrad/s) so slow steady tracking
-                        // counts at any frame rate while movement that
-                        // has ended does not extend the still stretch.
-                        // The turn angle uses atan2(|xyz|, |w|): acos(w)
-                        // amplifies quaternion round-off near identity
-                        // into phantom movement of a stationary subject.
-                        let delta = rot.inverse() * rotation;
-                        let subj_step = (subject - subj).length();
-                        let moving = subj_step > 0.005 * dt || 2.0 * delta.xyz().length().atan2(delta.w.abs()) > 0.005 * dt;
-                        (
-                            (prev_eye - self.follow.eye).length(),
-                            (prev_at - self.follow.at).length(),
-                            moving,
-                            subj_step,
-                        )
-                    }
-                    None => (f32::INFINITY, f32::INFINITY, false, 0.0),
-                };
-                let still = eye_step <= ON_AVATAR_TOLERANCE && at_step <= ON_AVATAR_TOLERANCE;
-                // Only frames that are still *while the subject moves*
-                // count toward the tracking exit; a subject that stops
-                // resets the count, leaving stationary convergence to
-                // the pull bands above.
-                self.follow_still_frames = if still && subject_moving { self.follow_still_frames + 1 } else { 0 };
-                self.follow_step_hist.push_back(eye_step.max(at_step));
-                if self.follow_step_hist.len() > 60 {
-                    self.follow_step_hist.pop_front();
-                }
-                // A truly stopped displayed pose (cumulative movement
-                // over the still stretch ~0, unlike a creeping eye)
-                // settles even with a pull residual held open by a
-                // conflicting scripted constraint.
-                let truly_still =
-                    still && self.follow_step_hist.len() >= 60 && self.follow_step_hist.iter().sum::<f32>() <= ON_AVATAR_TOLERANCE * 0.1;
-                // Tracking exit only at the equilibrium lag the current
-                // subject speed implies (speed × lag / ln2, the pull's
-                // half-life): a long-lag eye still metres from its pose
-                // on a slowly moving subject is travelling, not tracking.
-                let speed = if dt > 0.0 { subj_step / dt } else { 0.0 };
-                let tracking_ok = |residual: f32, threshold: f32, lag: f32| {
-                    residual <= threshold + ON_AVATAR_TOLERANCE + speed * lag / std::f32::consts::LN_2
-                };
-                let still_exit = self.follow_still_frames >= 60
-                    && (self.follow.settled_position
-                        || tracking_ok(
-                            self.follow.position_residual,
-                            self.follow.position_threshold,
-                            self.follow.position_lag,
-                        ))
-                    && (self.follow.settled_focus
-                        || tracking_ok(self.follow.focus_residual, self.follow.focus_threshold, self.follow.focus_lag));
-                if truly_still || still_exit {
-                    self.follow_target_pending = false;
-                }
-                self.follow_prev = Some((self.follow.eye, self.follow.at, subject, rotation));
+                self.follow
+                    .update(params, self.avatar.follow_root, self.follow_rotation(&world.agent), dt);
             } else {
                 self.change_to_third_person(&mut world.agent, s, true);
             }
@@ -3285,24 +3155,13 @@ impl Camera {
             }
         }
         self.target_distance = distance.max(MIN_CAMERA_DISTANCE);
+        self.distance_target_pending = false;
         self.boom_direction = Some(dir).filter(|d| *d != Vec3::ZERO);
         if self.vr_mode == Some(VrView::Avatar) && self.vr_native_pose.is_none() && !self.initialized {
             self.current_distance = self.target_distance;
         }
         if self.target_distance != self.current_distance {
             self.current_distance += (self.target_distance - self.current_distance) * interpolant(CAMERA_ZOOM_HALF_LIFE, dt);
-        }
-        // Leaving mouselook stays unsettled only while the boom is
-        // still at the head: past the head buffer the remaining lag
-        // behind the target (a moving wall clamp can hold that gap open
-        // for a whole walk) is tracking, not unsettledness. A target
-        // shorter than the buffer itself settles by being reached. A
-        // sit camera clears the flag instead.
-        if self.current_distance >= HEAD_BUFFER_SIZE
-            || (self.target_distance < HEAD_BUFFER_SIZE + ON_AVATAR_TOLERANCE
-                && (self.current_distance - self.target_distance).abs() <= ON_AVATAR_TOLERANCE)
-        {
-            self.distance_target_pending = false;
         }
         let camera = base + dir * self.current_distance;
         // lag behind the avatar while in the air (DynamicCameraStrength)
@@ -6069,10 +5928,12 @@ mod tests {
         settle(&mut cam, &mut w, &s);
         assert!(!cam.on_avatar(), "in mouselook");
         // Leaving mouselook starts the boom at the head with no animation
-        // running and both distances at the minimum: however well they
-        // agree there, the view at the head is not settled yet.
+        // running; the distance (and the smoothing behind it) ease out over
+        // the following frames, so the view is not settled yet.
         cam.toggle_mouselook(&mut w.agent, &s);
-        assert!(!cam.on_avatar(), "still at the head, boom target not yet earned");
+        assert!(!cam.on_avatar(), "the new boom target is not computed yet");
+        cam.update(&mut w, &s, &frame(1.0 / 60.0));
+        assert!(!cam.on_avatar(), "still easing out of the head");
         settle(&mut cam, &mut w, &s);
         assert!(cam.on_avatar(), "eased out and settled");
     }
@@ -6171,73 +6032,6 @@ mod tests {
             "the displayed eye is displaced from the raw scripted one"
         );
         assert!(cam.on_avatar(), "settled at the constrained scripted pose");
-    }
-
-    #[test]
-    fn leaving_mouselook_into_follow_waits_for_the_eye_to_settle() {
-        let s = CameraSettings::default();
-        let mut w = world_at(Vec3::new(128.0, 128.0, 25.0));
-        let mut cam = Camera::default();
-        settle(&mut cam, &mut w, &s);
-        cam.toggle_mouselook(&mut w.agent, &s);
-        settle(&mut cam, &mut w, &s);
-        assert!(cam.mouselook(), "in mouselook");
-        script(&mut w, Uuid::from_u128(123), vec![(12, 1.0), (7, 6.0)]);
-        settle(&mut cam, &mut w, &s);
-        // Leaving mouselook resets the follow simulation at the
-        // mouselook eye, with no animation running: until its first
-        // update has run, the displayed eye is still travelling to the
-        // scripted pose and the view is not settled.
-        cam.toggle_mouselook(&mut w.agent, &s);
-        assert_eq!(cam.mode, CameraMode::Follow, "the reset goes to the scripted camera");
-        assert!(!cam.on_avatar(), "the follow eye has not run yet");
-        settle(&mut cam, &mut w, &s);
-        assert!(cam.on_avatar(), "the follow update settled the pending target");
-    }
-
-    #[test]
-    fn leaving_mouselook_into_a_lagging_follow_waits_for_convergence() {
-        let s = CameraSettings::default();
-        let mut w = world_at(Vec3::new(128.0, 128.0, 25.0));
-        // A nonzero stationary yaw: quaternion round-off in the subject
-        // turn check must not read as subject movement (acos(w) did).
-        w.agent.yaw = 2.0;
-        let mut cam = Camera::default();
-        settle(&mut cam, &mut w, &s);
-        cam.toggle_mouselook(&mut w.agent, &s);
-        settle(&mut cam, &mut w, &s);
-        // Maximum lags and zero rest bands: the eye creeps by less than
-        // the tolerance per frame long before it reaches the pose, so
-        // only the convergence itself may clear the pending flag.
-        script(
-            &mut w,
-            Uuid::from_u128(123),
-            vec![(12, 1.0), (7, 6.0), (5, 3.0), (10, 0.0), (6, 3.0), (11, 0.0)],
-        );
-        settle(&mut cam, &mut w, &s);
-        cam.toggle_mouselook(&mut w.agent, &s);
-        assert_eq!(cam.mode, CameraMode::Follow, "the reset goes to the scripted camera");
-        assert!(!cam.on_avatar(), "the follow eye has not run yet");
-        for _ in 0..120 {
-            cam.update(&mut w, &s, &frame(1.0 / 60.0));
-        }
-        assert!(
-            !cam.on_avatar(),
-            "still travelling metres from the pose, creeping under the per-frame tolerance"
-        );
-        let mut settled = false;
-        for _ in 0..4000 {
-            cam.update(&mut w, &s, &frame(1.0 / 60.0));
-            if cam.on_avatar() {
-                settled = true;
-                break;
-            }
-        }
-        assert!(settled, "converged on the scripted pose eventually");
-        assert!(
-            cam.follow.settled_position && cam.follow.settled_focus,
-            "the avatar never moved, so only real convergence cleared the pending flag"
-        );
     }
 
     #[test]

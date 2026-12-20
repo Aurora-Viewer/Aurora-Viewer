@@ -186,24 +186,8 @@ pub(super) struct Simulation {
     last_distance: f32,
     pub distance: f32,
     pub position_locked: bool,
-    pub focus_locked: bool,
     pub eye: Vec3,
     pub at: Vec3,
-    /// The pulled position reached the ideal point's rest band
-    /// (`position_threshold`, plus the settled tolerance); a locked
-    /// eye counts as settled when it stops moving in world space.
-    pub settled_position: bool,
-    /// As `settled_position`, for the look-at point.
-    pub settled_focus: bool,
-    /// Pull residuals of the last update (metres from the ideal
-    /// points; infinite while locked), plus the lags/thresholds that
-    /// produced them, for the caller's tracking-lag comparison.
-    pub position_residual: f32,
-    pub focus_residual: f32,
-    pub position_lag: f32,
-    pub focus_lag: f32,
-    pub position_threshold: f32,
-    pub focus_threshold: f32,
 }
 
 impl Default for Simulation {
@@ -218,17 +202,8 @@ impl Default for Simulation {
             last_distance: 3.0,
             distance: 3.0,
             position_locked: false,
-            focus_locked: false,
             eye: Vec3::ZERO,
             at: Vec3::ZERO,
-            settled_position: false,
-            settled_focus: false,
-            position_residual: f32::INFINITY,
-            focus_residual: f32::INFINITY,
-            position_lag: 0.0,
-            focus_lag: 0.0,
-            position_threshold: 0.0,
-            focus_threshold: 0.0,
         }
     }
 }
@@ -243,8 +218,6 @@ impl Simulation {
         self.relative_focus = rotation.inverse() * (at - subject);
         self.eye = eye;
         self.at = at;
-        self.settled_position = false;
-        self.settled_focus = false;
     }
 
     pub fn shift(&mut self, delta: Vec3) {
@@ -274,14 +247,7 @@ impl Simulation {
     }
 
     pub fn update(&mut self, p: &Params, subject: Vec3, rotation: Quat, dt: f32) {
-        let tol = super::ON_AVATAR_TOLERANCE;
-        let prev_eye = self.eye;
-        let prev_at = self.at;
-        let mut position_residual = None;
-        let mut focus_residual = None;
-        let mut behind_residual = 0.0_f32;
         self.position_locked = p.position_locked;
-        self.focus_locked = p.focus_locked;
         if p.distance != self.last_distance {
             self.last_distance = p.distance;
             self.distance = p.distance.clamp(MIN_DISTANCE, MAX_DISTANCE);
@@ -307,7 +273,6 @@ impl Simulation {
             self.relative_focus = inverse * (self.focus - subject);
         } else {
             self.focus = pull(self.focus, desired_focus, p.focus_threshold, p.focus_lag, dt);
-            focus_residual = Some((self.focus - desired_focus).length());
             self.relative_focus = self.relative_focus.lerp_monotonic(inverse * (self.focus - subject), relative_lerp);
         }
 
@@ -319,7 +284,6 @@ impl Simulation {
             let (sin, cos) = p.pitch.to_radians().sin_cos();
             let offset = Vec3::new(direction.x * cos, direction.y * cos, -sin) * self.distance;
             self.position = pull(self.position, desired_focus - offset, p.position_threshold, p.position_lag, dt);
-            position_residual = Some((self.position - (desired_focus - offset)).length());
             let distance = to_subject.length();
             if distance > MAX_DISTANCE {
                 self.position = desired_focus - to_subject * (MAX_DISTANCE / distance);
@@ -332,12 +296,8 @@ impl Simulation {
                 let direction = flat.normalize_or(back);
                 let angle = back.cross(direction).z.atan2(back.dot(direction));
                 let excess = angle.abs() - p.behind_angle.to_radians();
-                let k = super::interpolant(p.behind_lag, dt);
-                // Positional distance still to travel after this frame's
-                // correction: the convergence measure for the cone.
-                behind_residual = excess.max(0.0) * (1.0 - k) * flat.length();
                 if excess > 0.0 {
-                    let turn = -angle.signum() * excess * k;
+                    let turn = -angle.signum() * excess * super::interpolant(p.behind_lag, dt);
                     let turned = Quat::from_rotation_z(turn) * flat;
                     self.position.x = self.focus.x + turned.x;
                     self.position.y = self.focus.y + turned.y;
@@ -359,27 +319,6 @@ impl Simulation {
         } else {
             subject + rotation * self.relative_focus
         };
-        // Settled = converged on the pulled pose, not merely moving by
-        // less than the tolerance this frame (a long lag creeps under
-        // the tolerance metres from the pose): the pull residual in its
-        // rest band, the behind-angle cone reached, and the displayed
-        // (relatively smoothed) point caught up with the pulled one.
-        // A locked point has no pull residual: it settles when it stops
-        // moving in world space.
-        self.settled_position = match position_residual {
-            Some(r) => r <= p.position_threshold + tol && behind_residual <= tol && (self.eye - self.position).length() <= tol,
-            None => (self.eye - prev_eye).length() <= tol,
-        };
-        self.settled_focus = match focus_residual {
-            Some(r) => r <= p.focus_threshold + tol && (self.at - self.focus).length() <= tol,
-            None => (self.at - prev_at).length() <= tol,
-        };
-        self.position_residual = position_residual.unwrap_or(f32::INFINITY);
-        self.focus_residual = focus_residual.unwrap_or(f32::INFINITY);
-        self.position_lag = p.position_lag;
-        self.focus_lag = p.focus_lag;
-        self.position_threshold = p.position_threshold;
-        self.focus_threshold = p.focus_threshold;
     }
 }
 
