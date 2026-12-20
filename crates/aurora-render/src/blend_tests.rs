@@ -47,10 +47,12 @@ fn water_clip_level(world_pos:vec3<f32>)->f32{{return frame.params.y;}}
 fn water_clip_camera_under()->bool{{return frame.camera_pos.z<frame.params.y;}}
 fn water_clip_above(world_pos:vec3<f32>)->bool{{return world_pos.z>=water_clip_level(world_pos);}}
 struct VsOut {{@builtin(position) clip:vec4<f32>,@location(0) @interpolate(flat) record:u32,
-    @location(1) world_pos:vec3<f32>,@location(2) uv:vec2<f32>}};
+    @location(1) world_pos:vec3<f32>,@location(2) uv:vec2<f32>,@location(3) normal:vec3<f32>}};
 struct Material {{color:vec4<f32>}};
 struct Surface {{alpha:f32,color:vec3<f32>}};
-struct DepthMaskOut {{record:u32,uv:vec2<f32>,world_pos:vec3<f32>,normal:vec3<f32>,motion_cur:vec4<f32>,motion_prev:vec4<f32>}};
+struct DepthMaskOut {{clip:vec4<f32>,record:u32,uv:vec2<f32>,world_pos:vec3<f32>,normal:vec3<f32>,motion_cur:vec4<f32>,motion_prev:vec4<f32>}};
+// (no pipeline of this test measures a texel against the surface behind it)
+fn texel_lies(r:DrawRecord,uv:vec2<f32>,clip:vec4<f32>,p:vec3<f32>,n:vec3<f32>)->f32 {{return 0.0;}}
 fn portal_surface(r:DrawRecord,uv:vec2<f32>,aa:f32)->Surface {{return Surface(1.0,vec3<f32>(1.0));}}
 fn apply_fog(c:vec3<f32>,p:vec3<f32>)->vec3<f32> {{return c;}}
 fn portal_clip(r:DrawRecord,p:vec3<f32>) {{}}
@@ -67,14 +69,14 @@ fn normal_composition(r:DrawRecord)->f32 {{return 0.0;}}
     let positions=array<vec2<f32>,3>(vec2<f32>(-1.0,-1.0),vec2<f32>(3.0,-1.0),vec2<f32>(-1.0,3.0));
     let index=select(vertex,2u-vertex,records[instance].flags.y!=0u);
     let height=select(-1.0,1.0,records[instance].flags.z!=0u);
-    return VsOut(vec4<f32>(positions[index],0.5,1.0),instance,vec3<f32>(0.0,0.0,height),vec2<f32>(0.5));
+    return VsOut(vec4<f32>(positions[index],0.5,1.0),instance,vec3<f32>(0.0,0.0,height),vec2<f32>(0.5),vec3<f32>(0.0,0.0,1.0));
 }}
 @fragment fn colour(v:VsOut,@builtin(front_facing) front:bool)->@location(0) vec4<f32> {{return fs_blend(v,front);}}
 @fragment fn contact(v:VsOut,@builtin(front_facing) front:bool)->@location(0) vec4<f32> {{
     fs_depth_contact(v,front); return vec4<f32>(1.0);
 }}
 @fragment fn normal(v:VsOut,@builtin(front_facing) front:bool)->@location(0) vec4<f32> {{
-    let m=DepthMaskOut(v.record,v.uv,v.world_pos,vec3<f32>(0.0,0.0,1.0),vec4<f32>(0.0),vec4<f32>(0.0));
+    let m=DepthMaskOut(v.clip,v.record,v.uv,v.world_pos,vec3<f32>(0.0,0.0,1.0),vec4<f32>(0.0),vec4<f32>(0.0));
     return fs_depth_contact_normal(m,front);
 }}
 @fragment fn opaque(v:VsOut,@builtin(front_facing) front:bool)->@location(0) vec4<f32> {{
@@ -1064,8 +1066,8 @@ fn a_blended_fragment_is_measured_against_the_solid_surfaces_only() {
     // Keep the solid depth at 0.95 when layers will read it. When only
     // GI needs the depth, its single draw can include the 0.88 receivers.
     for branch in [
-        "(true, true) => (&self.groups.a, &self.pipelines.pre_solid_normal)",
-        "(true, false) => (&self.groups.a, &self.pipelines.pre_solid)",
+        "(true, true) => (&self.groups.solid, &self.pipelines.pre_solid_normal)",
+        "(true, false) => (&self.groups.solid, &self.pipelines.pre_solid)",
         "(false, true) => (&self.groups.a, &self.pipelines.pre_contact_normal)",
         "(false, false) => (&self.groups.blend, &self.pipelines.pre_contact)",
     ] {
@@ -1593,4 +1595,372 @@ fn rule(v:vec4<f32>)->f32 {{
             f32::from(u8::from(solid)) + 2.0 * f32::from(u8::from(faint)) + 8.0 * f32::from(u8::from(by_solid) + u8::from(by_faint));
         assert_eq!(*value, expected, "alpha {alpha}, may glare {may}, glare {glare}, face {face}");
     }
+}
+
+/// An impostor card in the mesh normals' target, through its production
+/// fragment and write mask: where its picture covers a pixel and nothing
+/// is nearer, the pixel has no motion of its own any more, and keeps its
+/// normal.
+#[test]
+fn an_impostor_card_clears_the_motion_behind_it_and_keeps_the_normal_gpu() {
+    let Some(pixel) = card_motion_pixels(crate::renderer::cards_motion_writes(false)) else {
+        return;
+    };
+    assert_eq!(
+        pixel[0],
+        [CARD_SURFACE[0], CARD_SURFACE[1], 0, 0],
+        "under a card: the surface's normal, no motion"
+    );
+    assert_eq!(pixel[1], CARD_SURFACE, "where the card's picture is clear");
+    assert_eq!(pixel[2], CARD_SURFACE, "where the surface is in front of the card");
+    assert_eq!(pixel[3], CARD_SURFACE, "beside the cards");
+}
+
+/// DLSS super resolution, the MetalFX upscaler and MetalFX's frame
+/// interpolation take a pixel for drawn by the prepass, and its stored
+/// motion for its own, a 0 included, when its normal is not 0
+/// (dlss_motion.wgsl `motion_of`): a card that cleared the motion alone, in
+/// front of a surface, read there as a thing that moves with the camera,
+/// and tore in the frames made between two drawn ones. For them the card
+/// clears the normal too, and the pixel is moved by the camera through the
+/// card's depth.
+#[test]
+fn an_impostor_card_leaves_no_drawn_pixel_where_the_normal_tells_one_gpu() {
+    let Some(pixel) = card_motion_pixels(crate::renderer::cards_motion_writes(true)) else {
+        return;
+    };
+    assert_eq!(pixel[0], [0; 4], "under a card: not drawn, no motion");
+    assert_eq!(pixel[1], CARD_SURFACE, "where the card's picture is clear");
+    assert_eq!(pixel[2], CARD_SURFACE, "where the surface is in front of the card");
+    assert_eq!(pixel[3], CARD_SURFACE, "beside the cards");
+}
+
+/// The surface the prepass drew under the cards of `card_motion_pixels`
+/// (half floats: 0.25, 0.75, 0.5, -0.5).
+const CARD_SURFACE: [u16; 4] = [0x3400, 0x3a00, 0x3800, 0xb800];
+
+/// Four pixels of the mesh normals' target after three impostor cards, one
+/// a column, were drawn with `write_mask` through their production
+/// fragment over a moving surface: nearer and covered, nearer and clear,
+/// behind and covered; the fourth column has no card. None without a GPU.
+fn card_motion_pixels(write_mask: wgpu::ColorWrites) -> Option<[[u16; 4]; 4]> {
+    let moving = wgpu::Color {
+        r: 0.25,
+        g: 0.75,
+        b: 0.5,
+        a: -0.5,
+    };
+    card_pixels("fs_impostor_still", crate::gtao::NORMAL_FORMAT, write_mask, moving, 3)
+}
+
+#[test]
+fn camera_picks_only_covered_visible_impostor_pixels_gpu() {
+    let background = wgpu::Color {
+        r: 99.0,
+        ..wgpu::Color::TRANSPARENT
+    };
+    let Some(pixel) = card_pixels::<[u32; 4], 5>("fs_pick_impostor", crate::drawn_pick::FORMAT, wgpu::ColorWrites::ALL, background, 5)
+    else {
+        return;
+    };
+    let surface = [99, 0, 0, 0];
+    assert_eq!(pixel[0], [1, 0.5_f32.to_bits(), 0, 0], "record zero, alpha exactly 0.5");
+    assert_eq!(pixel[1], surface, "hole in the picture");
+    assert_eq!(pixel[2], surface, "surface in front");
+    assert_eq!(pixel[3], surface, "excluded avatar must not hide the surface");
+    assert_eq!(pixel[4], [5, 0.5_f32.to_bits(), 0, 0], "record plus one and card depth");
+}
+
+/// One card per pixel. The first three test coverage and occlusion, the
+/// fourth has no pick record and the fifth has an ordinary nonzero record.
+fn card_pixels<T: bytemuck::Pod, const N: usize>(
+    fragment: &str,
+    format: wgpu::TextureFormat,
+    write_mask: wgpu::ColorWrites,
+    background: wgpu::Color,
+    cards: u32,
+) -> Option<[T; N]> {
+    let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+    let source = format!(
+        "struct SpriteOut {{@builtin(position) clip:vec4<f32>,@location(0) alpha:f32,@location(1) @interpolate(flat) record:u32}};
+fn impostor_sample(v:SpriteOut)->vec4<f32> {{return vec4<f32>(0.0,0.0,0.0,v.alpha);}}
+@fragment {entry}
+// one card a column: nearer and covered, nearer and clear, behind and covered
+@vertex fn vs(@builtin(vertex_index) vertex:u32,@builtin(instance_index) card:u32)->SpriteOut {{
+    let positions=array<vec2<f32>,3>(vec2<f32>(-1.0,-1.0),vec2<f32>(3.0,-1.0),vec2<f32>(-1.0,3.0));
+    return SpriteOut(vec4<f32>(positions[vertex],select(0.5,0.125,card==2u),1.0),
+        select(0.5,0.49,card==1u),select(card,0xffffffffu,card==3u));
+}}",
+        entry = shader_function(&object, fragment, &[]),
+    );
+    let _gpu = crate::test_gpu::lock();
+    let instance = wgpu::Instance::default();
+    let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+        return None;
+    };
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("impostor card GPU device");
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("production impostor card fragment"),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    let (texture, view) = crate::renderer::make_view(
+        &device,
+        "impostor card pixels",
+        N as u32,
+        1,
+        format,
+        1,
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+    );
+    let (_depth, depth_view) = crate::renderer::make_view(
+        &device,
+        "impostor card depth",
+        N as u32,
+        1,
+        wgpu::TextureFormat::Depth32Float,
+        1,
+        wgpu::TextureUsages::RENDER_ATTACHMENT,
+    );
+    let pipeline = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
+        label: Some("impostor cards"),
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: Default::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth32Float,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Greater),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some(fragment),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: None,
+                write_mask,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+    let readback = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("impostor card readback"),
+        size: crate::readback::readback_size(256),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        // a surface drawn by the prepass, behind the first two cards
+        // and in front of the third (reverse-Z)
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(background),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &depth_view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(0.25),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        pass.set_pipeline(&pipeline);
+        for card in 0..cards {
+            pass.set_viewport(card as f32, 0.0, 1.0, 1.0, 0.0, 1.0);
+            pass.draw(0..3, card..card + 1);
+        }
+    }
+    encoder.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &readback,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(256),
+                rows_per_image: None,
+            },
+        },
+        texture.size(),
+    );
+    queue.submit([encoder.finish()]);
+    readback.map_async(wgpu::MapMode::Read, .., |r| r.expect("impostor card readback"));
+    device.poll(wgpu::PollType::wait_indefinitely()).expect("impostor card completion");
+    let pixels = readback.get_mapped_range(..).expect("impostor card pixels");
+    let stride = std::mem::size_of::<T>();
+    Some(std::array::from_fn(|column| {
+        bytemuck::pod_read_unaligned(&pixels[column * stride..(column + 1) * stride])
+    }))
+}
+
+/// A layer of clouds hung some metres before the backdrop of a sky dome,
+/// hundreds of metres off, lies on that backdrop as the sun's rays and the
+/// shading hold it to (rt_view.wgsl `lies_on`, common.wgsl
+/// `layer_on_surface`): where its texels are opaque to the eye they stood
+/// in the lighting depth as islands metres before the backdrop, and the
+/// contact shadows cast dark dashes from them along the clouds
+/// (2026-12-13, grid). Such a texel stays out of that depth. Not a face
+/// turned across the surface behind it (the side of a shoe 2 cm over the
+/// ground, issue 988), one further off, nor one whose texture is opaque
+/// throughout (a crate's top seen from far above).
+#[test]
+fn a_layer_lying_on_the_surface_behind_it_stays_out_of_the_lighting_depth_gpu() {
+    let common = crate::common_wgsl().replace("\r\n", "\n");
+    let object = crate::object_wgsl().replace("\r\n", "\n");
+    let source = shader_function(&common, "layer_on_surface", &["SCREEN_LAYER_REACH"])
+        + &shader_function(&object, "lying_share", &["LYING_TURN_CLEAR", "LYING_TURN", "LYING_OPAQUE_MEAN"])
+        + "fn rule(v:vec4<f32>)->f32 {return lying_share(v.x,v.y,v.z,v.w);}";
+    // (the texel's distance, the surface's behind it, the cosine between
+    // the two, the mean opacity of the face's texture)
+    let cases = [
+        ([496.0, 500.0, 1.0, 0.87], 1.0, "a cloud layer 4 m before its backdrop, 500 m off"),
+        ([496.0, 500.0, 0.95, 0.4], 1.0, "the same on the next facet round"),
+        ([478.0, 500.0, 1.0, 0.87], 0.0, "22 m before it: a layer of its own"),
+        ([496.0, 500.0, 0.7, 0.87], 0.0, "turned 45 degrees from it"),
+        ([496.0, 500.0, 1.0, 1.0], 0.0, "a texture opaque throughout"),
+        ([3.0, 3.02, 0.1, 0.9], 0.0, "the side of a shoe 2 cm over the ground"),
+        ([3.0, 3.02, 1.0, 0.9], 1.0, "a decal 2 cm over a floor"),
+        ([3.0, 3.2, 1.0, 0.9], 0.0, "a pane 20 cm before a wall"),
+    ];
+    let inputs: Vec<[f32; 4]> = cases.iter().map(|(input, _, _)| *input).collect();
+    let Some(shares) = evaluate(&source, &inputs) else {
+        return;
+    };
+    for ((_, expected, what), share) in cases.iter().zip(&shares) {
+        assert!((share - expected).abs() < 1e-4, "{what}: {share}");
+    }
+    // no line where a layer leaves its surface, nor where it turns from it
+    let leaving: Vec<[f32; 4]> = (0..=100).map(|step| [500.0 - 5.0 - step as f32 * 0.05, 500.0, 1.0, 0.87]).collect();
+    let turning: Vec<[f32; 4]> = (0..=100).map(|step| [496.0, 500.0, 0.8 + step as f32 * 0.001, 0.87]).collect();
+    for (what, inputs) in [("leaving", leaving), ("turning", turning)] {
+        let shares = evaluate(&source, &inputs).expect("the adapter of the first run");
+        assert!(shares.iter().all(|share| (0.0..=1.0).contains(share)), "{what}: {shares:?}");
+        assert!((shares[0] - shares[100]).abs() > 0.99, "{what}: from all to none");
+        let steepest = shares.windows(2).map(|pair| (pair[1] - pair[0]).abs()).fold(0.0_f32, f32::max);
+        assert!(steepest < 0.02, "{what}: {steepest} in one step of a hundred");
+    }
+}
+
+/// The depth such a texel writes: its own while it does not lie on the
+/// surface, none (0, the sky's) once it does, and between the two a depth
+/// that goes from one to the other and never comes nearer than the face
+/// (`@early_depth_test(less_equal)`).
+#[test]
+fn a_lying_texel_goes_back_into_the_surface_behind_it_gpu() {
+    let object = crate::object_wgsl().replace("\r\n", "\n");
+    let source = shader_function(&object, "lying_depth", &[])
+        + "fn rule(v:vec4<f32>)->f32 {return lying_depth(vec4<f32>(0.0,0.0,v.x,v.y),v.z,v.w);}";
+    let (near, here, there) = (0.05_f32, 496.0_f32, 500.0_f32);
+    let inputs: Vec<[f32; 4]> = (0..=100)
+        .map(|step| [near / here, 1.0 / here, near / there, step as f32 * 0.01])
+        .collect();
+    let Some(depths) = evaluate(&source, &inputs) else {
+        return;
+    };
+    assert_eq!(depths[0], near / here, "its own depth");
+    assert_eq!(depths[100], 0.0, "none written");
+    let behind: Vec<f32> = depths[..100].iter().map(|depth| near / depth - here).collect();
+    for pair in behind.windows(2) {
+        assert!(
+            pair[0] > -1e-3 && pair[1] >= pair[0] - 1e-3 && pair[1] < there - here + 1e-2,
+            "{behind:?}"
+        );
+    }
+    assert!(behind[99] > 3.9, "to the surface: {} m", behind[99]);
+}
+
+/// Each pass of the lighting depth measures a blended texel against the
+/// surface behind it: the solid texels against the prepass (they make the
+/// solid depth), the others against the solid depth.
+#[test]
+fn the_lighting_depth_passes_leave_out_the_lying_texels() {
+    let common = crate::common_wgsl().replace("\r\n", "\n");
+    let object = crate::object_wgsl().replace("\r\n", "\n");
+    let renderer = include_str!("renderer.rs").replace("\r\n", "\n");
+    let body = |source: &str, name: &str| {
+        let from = source
+            .find(&format!("fn {name}("))
+            .unwrap_or_else(|| panic!("production function {name}"));
+        source[from..from + source[from..].find("\n}").expect("function end")].to_owned()
+    };
+    assert!(object.contains("override LAYER_BEHIND: u32 = 0u;"), "off in every other pipeline");
+    let lies = body(&object, "texel_lies");
+    assert!(lies.contains("LAYER_BEHIND == 0u"), "{lies}");
+    assert!(
+        lies.contains("(frame_light_mode_w() & LAYER_LYING_OFF) != 0u"),
+        "the diagnosis's switch"
+    );
+    assert!(lies.contains("FLAG_SKINNED | FLAG_PORTAL_EFFECT"), "not the rigged faces");
+    assert!(lies.contains("lying_share("));
+    let behind = body(&object, "behind_depth");
+    assert!(behind.contains("textureLoad(depth_tex,") && behind.contains("textureLoad(solid_depth,"));
+    for entry in ["fs_depth_contact", "fs_depth_contact_normal"] {
+        assert!(
+            body(&object, entry)
+                .contains("if (texel_lies(records[in.record], in.uv, in.clip, in.world_pos, in.normal) > 0.0) { discard; }"),
+            "{entry}"
+        );
+    }
+    // (the rule measures the face's turn from the surface behind it: a
+    // vertex stage that leaves the normal out hands it none, and no texel
+    // then lies)
+    for stage in ["vs_main", "vs_depth_mask_normal", "vs_fiber_depth", "vs_fiber_depth_normal"] {
+        assert!(
+            body(&object, stage).contains("out.normal = cofactor(model) * vertex_normal(rec, in, morph[1]);"),
+            "{stage} feeds a pass that reads the face's normal"
+        );
+    }
+    assert!(
+        !body(&object, "fs_depth_rr_face").contains("texel_lies"),
+        "Ray Reconstruction's guides keep the face"
+    );
+    let rising = body(&object, "fs_depth_occlusion");
+    assert!(
+        rising.contains("lying_depth(in.clip, behind_depth(vec2<i32>(in.clip.xy)), lies)"),
+        "{rising}"
+    );
+    assert!(common.contains("const LAYER_LYING_OFF: u32 = 0x8000u;"));
+    for (name, behind) in [
+        ("prepass solid", "1.0"),
+        ("prepass solid normals", "1.0"),
+        ("prepass contact normals", "2.0"),
+        ("prepass contact", "2.0"),
+    ] {
+        let at = renderer
+            .find(&format!("base(\"{name}\","))
+            .unwrap_or_else(|| panic!("pipeline {name}"));
+        let described = &renderer[renderer[..at].rfind("pipe(PipeDesc {").expect("its description")..at];
+        assert!(described.contains(&format!("(\"LAYER_BEHIND\", {behind})")), "{name}: {described}");
+    }
+    assert_eq!(renderer.matches("(\"LAYER_BEHIND\",").count(), 4, "no other pipeline");
+    // the group of each: the prepass's depth for the solid texels, which
+    // must not read the solid depth they are drawn into
+    assert!(
+        renderer.contains("&t.depth_ss,\n                &dummies.depth,\n                contact,"),
+        "frame solid"
+    );
+    assert_eq!(
+        renderer.matches("bind_mesh(&mut pass, &self.groups.solid);").count(),
+        1,
+        "the contact shadows' own solid depth"
+    );
+    assert!(renderer.contains("main.light_sets.mode[3] |= 0x8000;"));
+    assert!(renderer.contains("if crate::rt_shadows::ab_lying_off() {"));
 }

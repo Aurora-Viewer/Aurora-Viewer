@@ -3,6 +3,8 @@
 //   newview/alfloaterregiontracker.cpp
 //     Copyright (C) 2014, Alchemy Viewer Project
 //     originally LGPL 2.1 only
+//     with changes by Cinder Roxley and Drake Arconis (Alchemy viewer, region
+//     tracker)
 //   newview/animationexplorer.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2013, Zi Ree @ Second Life
@@ -71,6 +73,15 @@
 //   newview/llworld.h, newview/llworldmap.cpp
 //     Copyright (C) 2001-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, joined group
+//     invitations), Cinder Roxley (FS:CR, offline IM conversations, script
+//     dialog flash, back SLURL), PanteraPolnocy (FS:PP, return notice off,
+//     online and chat sounds, experience notice sound), Kadah Coba (FS:KC,
+//     static eyes, object IM flash), Tonya Souther (FS:TS, online notices in
+//     chat) after a patch by Peyton Menges, Kitty Barnett (SL:KB, Refresh
+//     Attachments), Arrehn Oberlander (FS:AO, always fly), Selo Jacobus
+//     (FIRE-2434, unnamed objects marked) and Oren Hurvitz (FS:Oren, var
+//     region SLURLs)
 //   newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
@@ -80,6 +91,7 @@
 //   newview/fslslbridge.h
 //     Copyright (C) 2011-2026, The Phoenix Firestorm Project, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kadah Coba (FS:KC, keyword alerts)
 //   newview/fsslurl.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, arminweatherwax
@@ -110,6 +122,11 @@
 //   [Second Life viewer] newview/llvoavatarself.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Firestorm] newview/llviewerdisplayname.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FIRE-3605, display name notices
+//     optional)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -231,6 +248,7 @@ pub mod rlva_selftest;
 pub mod script_debug;
 pub mod script_dialog_limit;
 pub mod search;
+pub mod session_echo;
 pub mod sim_console;
 pub mod social;
 pub mod social_history;
@@ -264,6 +282,8 @@ mod fee_permission_tests;
 mod flash_tests;
 #[cfg(test)]
 mod god_mode_tests;
+#[cfg(test)]
+mod group_echo_tests;
 #[cfg(test)]
 mod group_notice_tests;
 #[cfg(test)]
@@ -913,6 +933,9 @@ pub struct World {
     mirror: Option<mirror::Mirror>,
     /// The AO window's preview copy of our avatar (ao_preview.rs).
     ao_preview: Option<ao_preview::AoPreview>,
+    /// The import window's animation preview copy of our avatar
+    /// (ao_preview.rs, `CopySlot::Import`).
+    import_preview: Option<ao_preview::AoPreview>,
     /// LiveMesh's Fit lab: mannequins dressed as our avatar (mannequins.rs).
     fit_lab: mannequins::FitLab,
     /// Interface sounds to play (drained by the app).
@@ -1434,6 +1457,7 @@ impl World {
             held_partner: Vec::new(),
             mirror: None,
             ao_preview: None,
+            import_preview: None,
             fit_lab: Default::default(),
             social: social::Social::default(),
             contact_sets: Default::default(),
@@ -2176,11 +2200,7 @@ impl World {
     /// stand for the main region's for a while after a crossing (#750), and
     /// a partial one must never make a region that bakes get our own bakes.
     pub fn bakes_locally(&self) -> bool {
-        self.main().is_some_and(|region| {
-            region.caps.contains_key("UploadBakedTexture")
-                && region.caps.contains_key("FetchInventoryDescendents2")
-                && !region.caps.contains_key("UpdateAvatarAppearance")
-        })
+        self.main().is_some_and(|region| aurora_net::local_bakes::supported(&region.caps))
     }
 
     /// `inventory_writable` on a grid with AIS, for what must stay away from
@@ -2317,6 +2337,17 @@ impl World {
             }
         }
         None
+    }
+
+    /// The water height of the loaded region under a render-space position
+    /// (its own, as scene/water.rs draws it), None outside them.
+    pub fn water_height_at(&self, p: Vec3) -> Option<f32> {
+        self.regions.values().find_map(|r| {
+            let off = self.region_offset(r.handle)?;
+            let (lx, ly) = (p.x - off.x, p.y - off.y);
+            let inside = lx >= 0.0 && ly >= 0.0 && lx < r.heightmap.size_x as f32 && ly < r.heightmap.size_y as f32;
+            inside.then(|| r.info.as_ref().map(|i| i.water_height)).flatten()
+        })
     }
 
     /// Lowest height the centre of an avatar can be drawn at, `local` being
@@ -3832,6 +3863,15 @@ impl World {
                 r.terrain_surface.applied = None;
                 r.info = Some(info);
                 None
+            }
+            NetEvent::BakeDestination { destination, ref caps } => {
+                // A replacement seed starts with an empty map. A retained
+                // circuit may already have its own capabilities. Install
+                // that snapshot before the new round can query the cache.
+                if !caps.is_empty() || self.regions.contains_key(&destination.handle) {
+                    self.ensure_region(destination.handle, (256, 256)).caps = caps.clone();
+                }
+                Some(ev)
             }
             NetEvent::Capabilities { handle, caps } => {
                 self.ensure_region(handle, (256, 256)).caps = caps;
@@ -6015,13 +6055,15 @@ impl World {
         if self.anti_spam_im(&im) {
             return;
         }
-        // processNewMessage: every dialog, before it is handled
-        let unfiltered = self.omnifilter.enabled.then(|| im.message.clone());
+        // processNewMessage: every dialog, before it is handled. The body as
+        // received matches a session message with its other copy (#6319):
+        // a rule may give two different messages the same replacement.
+        let received = im.message.clone();
         if !self.omnifilter_im(&mut im) {
             return;
         }
         // an offer's service copy keeps the body a rule replaced (#4891)
-        self.chat_service.unfiltered_body = unfiltered.filter(|body| *body != im.message);
+        self.chat_service.unfiltered_body = (received != im.message).then(|| received.clone());
         // IM queries obey the same friends-only policy, before recvim.
         if im.dialog == 0 && self.friends_only_drops(&im.from_agent_id, &im.from_name) {
             log::info!("message from a non-friend dropped (friends only)");
@@ -6042,7 +6084,7 @@ impl World {
             }
             return;
         }
-        if self.on_session_im(&im) || self.on_status_im(&im) || self.on_im_offer(&im) {
+        if self.on_session_im(&im, &received) || self.on_status_im(&im) || self.on_im_offer(&im) {
             return;
         }
         // decided before the message opens its conversation

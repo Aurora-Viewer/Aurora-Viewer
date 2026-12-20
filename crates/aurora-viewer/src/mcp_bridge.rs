@@ -1088,6 +1088,11 @@ impl App {
     fn progress_mcp_state_machines(&mut self, renderer: Option<&mut Renderer>) {
         let now = Instant::now();
 
+        // Headless sessions skip the login screen UI, so advance pending auto-login once the credential store answers.
+        if !self.in_world() && self.login_form.auto_login.is_some() && !self.login_form.busy {
+            self.command_line_login();
+        }
+
         // Headless or pre-World sessions skip `App::show_imports`, so drive pending importer workers here.
         if (renderer.is_none() || !self.in_world()) && (self.imports.pending_files.is_some() || !self.imports.entries.is_empty()) {
             let commands = self
@@ -7212,21 +7217,25 @@ impl App {
 
         self.sync_remembered_password();
         let key = (self.settings.login_uri(), self.settings.username.trim().to_lowercase());
-        if self.login_form.stored.is_none() && self.login_form.password.is_empty() {
-            self.login_form.stored = crate::credentials::load(&key.0, &key.1);
-        }
-        self.sync_remembered_mfa(&key);
-        log::info!(
-            "MCP viewer_login: initiating login for user '{}' on '{}' (stored pwd: {}, stored mfa: {})",
-            self.settings.username,
-            self.settings.login_uri(),
-            self.login_form.stored.is_some() || !self.login_form.password.is_empty(),
-            self.login_form.mfa_authorization.is_some()
-        );
         self.login_form.editing = false;
         self.login_form.show_mfa = false;
         self.login_form.error = None;
-        self.start_login();
+        if self.login_form.password.is_empty() && self.login_form.stored.is_none() {
+            self.login_form.auto_login = Some(key);
+            self.login_form.auto_login_refused = false;
+            self.sync_remembered_password();
+            self.command_line_login();
+        } else {
+            self.start_login();
+        }
+        log::info!(
+            "MCP viewer_login: initiating login for user '{}' on '{}' (stored pwd: {}, stored mfa: {}, awaiting store: {})",
+            self.settings.username,
+            self.settings.login_uri(),
+            self.login_form.stored.is_some() || !self.login_form.password.is_empty(),
+            self.login_form.mfa_authorization.is_some(),
+            self.login_form.auto_login.is_some()
+        );
 
         Ok(ViewerResponse::Json(json!({
             "ok": true,

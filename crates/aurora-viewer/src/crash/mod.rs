@@ -89,8 +89,11 @@ struct Session {
 
 /// The log has an immutable session-specific path, so a second instance or
 /// an immediate restart cannot rotate it into another crash's report.
-pub fn session_log() -> Option<std::fs::File> {
-    std::fs::File::create(SESSION.get()?.dir.join("session.log")).ok()
+/// With that path, which the start's message box names when the viewer's own
+/// log could not be opened (`app/graphics_start.rs`).
+pub fn session_log() -> Option<(std::fs::File, PathBuf)> {
+    let path = SESSION.get()?.dir.join("session.log");
+    Some((std::fs::File::create(&path).ok()?, path))
 }
 
 fn root() -> PathBuf {
@@ -265,6 +268,16 @@ fn start_inner() -> anyhow::Result<()> {
         dir: dir.clone(),
         panic_file,
     });
+    // the driver's fault report (aurora-render gpu_diagnostics): written
+    // when a device opens and once read after the first loss
+    aurora_render::gpu_diagnostics::set_sink(|report, private| {
+        save_gpu_fault(report);
+        if !private.is_empty()
+            && let Some(session) = SESSION.get()
+        {
+            let _ = std::fs::write(session.dir.join(GPU_FAULT_PRIVATE), private);
+        }
+    });
     if record.demo && std::env::var("AURORA_DEMO_CRASH").as_deref() == Ok("recovery") {
         return Ok(());
     }
@@ -324,7 +337,10 @@ pub fn update(theme: &crate::theme::Theme, settings: &crate::settings::Settings)
 pub fn panic(info: &std::panic::PanicHookInfo<'_>, trace: &std::backtrace::Backtrace) {
     if let Some(session) = SESSION.get() {
         let mut file = &session.panic_file;
-        let _ = writeln!(file, "Rust panic: {info}\n{trace}");
+        // A line of the message that reads like a part of the stack is
+        // indented, so the summary reads the stack written below it.
+        let message = summary::quoted_message(&info.to_string());
+        let _ = writeln!(file, "Rust panic: {message}\n{trace}");
         // A release build has no debug info for the trace above to resolve.
         native::write_stack(&mut file);
         let _ = file.sync_all();
@@ -501,6 +517,38 @@ fn in_the_same_run(last: Option<std::time::Instant>, now: std::time::Instant) ->
 /// may recover from. Keep only the first loss snapshot for this session.
 pub fn gpu_loss_snapshot() {
     crate::overlay_hooks::loss_snapshot();
+    // the fault report as it stands: pending if the driver has not given
+    // it yet, which its reader writes over once it has
+    if let Some(report) = aurora_render::gpu_diagnostics::first_loss() {
+        save_gpu_fault(&report);
+    }
+}
+
+/// The public part of the driver's fault report, numbers only
+/// (`Report::encode_public`), read back into the crash report's row.
+pub(crate) const GPU_FAULT: &str = "gpu-fault.txt";
+
+/// Its addresses and the driver's texts: kept on the PC, never read into
+/// the crash report.
+const GPU_FAULT_PRIVATE: &str = "gpu-device-fault-private.txt";
+
+fn save_gpu_fault(report: &aurora_render::gpu_diagnostics::Report) {
+    static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let Ok(_write) = WRITE.lock() else {
+        return;
+    };
+    // the newest after the lock: a snapshot taken while the report was
+    // pending never writes over the report read since
+    let newest = aurora_render::gpu_diagnostics::first_loss();
+    let report = newest.as_ref().unwrap_or(report);
+    // written beside it, then renamed over it (as `save`): a failed write
+    // leaves the report written before it whole
+    if let Some(session) = SESSION.get() {
+        let pending = session.dir.join("gpu-fault.pending");
+        if std::fs::write(&pending, report.encode_public()).is_ok() {
+            let _ = std::fs::rename(pending, session.dir.join(GPU_FAULT));
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -545,6 +593,108 @@ pub fn gpu_recovered(ms: u128, safe: bool) {
         .open(session.dir.join("gpu-recoveries.txt"));
     if let Ok(mut file) = file {
         let _ = writeln!(file, "{unix} {ms} {}", if safe { "safe" } else { "same" });
+    }
+}
+
+/// Why a new renderer could not be made after a GPU device loss, or without
+/// the VR runtime (app/gpu_recovery.rs `open_renderer_after_loss`). The
+/// report names these and nothing else: the error's own text, which may hold
+/// a card's name or a path, stays in the log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestartFailure {
+    /// The new window could not be created.
+    Window,
+    /// The new device was lost while the renderer started.
+    DeviceLost,
+    /// The renderer's start panicked on the new device.
+    Panicked,
+    /// No card opened (`RenderError::NoAdapter`).
+    NoAdapter,
+    /// The card refused the device (`RenderError::Device`).
+    Device,
+    /// The window's surface was refused (`RenderError::Surface`).
+    Surface,
+    /// The card's video memory was full (`RenderError::VideoMemoryFull`).
+    VideoMemoryFull,
+    /// Every card failed and one lacks a feature (`RenderError::Lacks`).
+    Lacks,
+}
+
+impl RestartFailure {
+    pub(crate) const ALL: [Self; 8] = [
+        Self::Window,
+        Self::DeviceLost,
+        Self::Panicked,
+        Self::NoAdapter,
+        Self::Device,
+        Self::Surface,
+        Self::VideoMemoryFull,
+        Self::Lacks,
+    ];
+
+    /// The word of `gpu-restart-failed.txt`.
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Self::Window => "window",
+            Self::DeviceLost => "device-lost",
+            Self::Panicked => "panicked",
+            Self::NoAdapter => "no-adapter",
+            Self::Device => "device",
+            Self::Surface => "surface",
+            Self::VideoMemoryFull => "memory-full",
+            Self::Lacks => "lacks",
+        }
+    }
+
+    /// What the report says.
+    pub(crate) fn text(self) -> &'static str {
+        match self {
+            Self::Window => "no new window",
+            Self::DeviceLost => "the new device was lost while the renderer started",
+            Self::Panicked => "the renderer's start panicked on the new device",
+            Self::NoAdapter => "no card opened",
+            Self::Device => "the card refused the device",
+            Self::Surface => "the window's surface was refused",
+            Self::VideoMemoryFull => "video memory full",
+            Self::Lacks => "every card failed, one lacking a feature",
+        }
+    }
+}
+
+/// A start of the new renderer that failed (app/gpu_recovery.rs): one line
+/// each in `gpu-restart-failed.txt`, `<unix> <word> again|end`, which the
+/// session's report names. `gave_up`: no other start follows (`end`), the
+/// viewer closes; else the renderer is to be started once more (`again`),
+/// and `gpu_restart_retried` says when that start began. Without the line a
+/// report says a loss and no recovery, never that one was tried nor how it
+/// failed.
+pub fn gpu_restart_failed(why: RestartFailure, gave_up: bool) {
+    restart_line(format_args!("{} {}", why.word(), if gave_up { "end" } else { "again" }));
+}
+
+/// The start that follows a failed one begins (app/gpu_recovery.rs, after
+/// its wait): a `<unix> retry` line in `gpu-restart-failed.txt`. Without it
+/// the report of a session that ended during the wait would say the
+/// renderer was started again.
+pub fn gpu_restart_retried() {
+    restart_line(format_args!("retry"));
+}
+
+/// One line of `gpu-restart-failed.txt`, after the time.
+fn restart_line(rest: std::fmt::Arguments) {
+    use std::io::Write;
+    let Some(session) = SESSION.get() else {
+        return;
+    };
+    let unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(session.dir.join("gpu-restart-failed.txt"));
+    if let Ok(mut file) = file {
+        let _ = writeln!(file, "{unix} {rest}");
     }
 }
 
@@ -1025,6 +1175,29 @@ pub fn demo_thread_death() {
         .spawn(|| panic!("Offline thread death demonstration"));
 }
 
+/// `AURORA_DEMO_CRASH`'s mode in the offline demo.
+fn demo_mode() -> Option<&'static str> {
+    static MODE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    MODE.get_or_init(|| {
+        std::env::var_os("AURORA_DEMO")?;
+        std::env::var("AURORA_DEMO_CRASH").ok()
+    })
+    .as_deref()
+}
+
+/// `AURORA_DEMO_CRASH=start-hang`, just before the renderer is made: the
+/// start stops there, its window never shown, the watchdog saves its
+/// stacks after 10 s (`watchdog::START_STACKS_AFTER` for a real start),
+/// then the process is ended from outside, as Task Manager's End task would
+/// (exit code 1). Windows and Linux only for the stacks and the Window and
+/// Startup step rows: macOS has no watchdog to write them.
+pub fn demo_start_hang() {
+    if demo_mode() == Some("start-hang") {
+        std::thread::sleep(std::time::Duration::from_secs(14));
+        demo_end(1);
+    }
+}
+
 /// `AURORA_DEMO_CRASH=freeze`, once the window shows: the main thread stops
 /// answering, the watchdog saves its stacks, then the process is ended
 /// from outside like Task Manager's End task (exit code 1).
@@ -1053,7 +1226,7 @@ pub fn demo_freeze() {
 }
 
 /// Ends this process with that exit code, as another program would: 1 for
-/// the `freeze` demo, 0xCFFFFFFF for `freeze-answered` (exit status 255 on
+/// the `freeze` and `start-hang` demos, 0xCFFFFFFF for `freeze-answered` (exit status 255 on
 /// Unix, which keeps only the low byte).
 fn demo_end(code: u32) -> ! {
     #[cfg(windows)]
@@ -1770,6 +1943,10 @@ mod tests {
             std::fs::write(dir.join(name), []).unwrap();
         }
         assert!(ended_by_update(&dir, 1, || true), "the empty traces of a start");
+        // a start's stacks are no record of its own end: a start the
+        // helper waited out has them too (`watchdog::START_STACKS_AFTER`)
+        std::fs::write(dir.join(watchdog::START_STACKS), "Start: no window after 90 s\n").unwrap();
+        assert!(ended_by_update(&dir, 1, || true), "a start's stacks");
         // no rollback said, or another exit code (a crash's exception)
         assert!(!ended_by_update(&dir, 1, || false));
         assert!(!ended_by_update(&dir, 0xC0000005, || true));

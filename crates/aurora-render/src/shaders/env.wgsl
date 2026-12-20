@@ -748,11 +748,13 @@ fn vs_terrain_pbr(in: VsIn) -> TerrainPbrOut {
     out.clip = eye_clip(rec, ep);
     out.world_pos = ep.xyz + frame.eye.xyz;
     out.normal = vertex_normal(rec, in, morph[1]);
-    let raw = vec4<f32>(terrain_tangent(in.weights), in.normal.w);
-    out.tangent0 = terrain_transform_tangent(records[rec.tex.x], out.normal, raw);
-    out.tangent1 = terrain_transform_tangent(records[rec.tex.y], out.normal, raw);
-    out.tangent2 = terrain_transform_tangent(records[rec.tex.z], out.normal, raw);
-    out.tangent3 = terrain_transform_tangent(records[rec.tex.w], out.normal, raw);
+    if (rec.legacy.w >= 0.0) {
+        let raw = vec4<f32>(terrain_tangent(in.weights), in.normal.w);
+        out.tangent0 = terrain_transform_tangent(records[rec.tex.x], out.normal, raw);
+        out.tangent1 = terrain_transform_tangent(records[rec.tex.y], out.normal, raw);
+        out.tangent2 = terrain_transform_tangent(records[rec.tex.z], out.normal, raw);
+        out.tangent3 = terrain_transform_tangent(records[rec.tex.w], out.normal, raw);
+    }
     out.uv = in.pos.xy;
     out.region_pos = in.pos;
     out.comp = in.uv.x;
@@ -912,6 +914,9 @@ fn terrain_layer(rec: DrawRecord, p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, n:
 
 fn terrain_material(in: TerrainPbrOut, dx: vec3<f32>, dy: vec3<f32>, blend_dx: vec2<f32>, blend_dy: vec2<f32>, alpha_only: bool, clamp_sampler: sampler) -> TerrainMaterial {
     let rec = records[in.record];
+    // The alpha pass already samples the whole base colour, including
+    // paint weights, triplanar projections, transforms and tint.
+    let base_only = rec.legacy.w < 0.0;
     let n = normalize(in.normal);
     let tangents = array<vec4<f32>, 4>(in.tangent0, in.tangent1, in.tangent2, in.tangent3);
     var result = TerrainMaterial(vec4<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), 0.0);
@@ -924,14 +929,20 @@ fn terrain_material(in: TerrainPbrOut, dx: vec3<f32>, dy: vec3<f32>, blend_dx: v
         if (weights[layer] <= 0.0) { continue; }
         let layer_record = records[rec.tex[layer]];
         let tangent = tangents[layer];
-        let sample = terrain_layer(layer_record, in.region_pos, dx, dy, n, tangent, planes, alpha_only);
+        let sample = terrain_layer(layer_record, in.region_pos, dx, dy, n, tangent, planes, alpha_only || base_only);
         result.color += sample.color * weights[layer];
         result.orm += sample.orm * weights[layer];
         result.normal += sample.normal * weights[layer];
         result.emissive += sample.emissive * weights[layer];
         result.cutoff += sample.cutoff * weights[layer];
     }
-    result.normal = normalize(result.normal + n * 0.000001);
+    if (base_only) {
+        // The rough, nonmetallic surface of the classic terrain.
+        result.normal = n;
+        result.orm = vec3<f32>(1.0, 0.92, 0.0);
+    } else {
+        result.normal = normalize(result.normal + n * 0.000001);
+    }
     return result;
 }
 
@@ -1047,6 +1058,7 @@ fn terrain_pbr_shaded(in: TerrainPbrOut) -> Shaded {
     let blend_dy = dpdy(vec2<f32>(in.comp, in.blend_noise));
     let geo = normalize(in.normal);
     let material = terrain_material(in, dx, dy, blend_dx, blend_dy, false, lin_clamp);
+    let base_only = records[in.record].legacy.w < 0.0;
     surface_occlusion = normal_map_occlusion(geo, material.normal, in.world_pos, 1.0 / in.clip.w);
     screen_share = 1.0;
     contact_share = 1.0;
@@ -1069,9 +1081,15 @@ fn terrain_pbr_shaded(in: TerrainPbrOut) -> Shaded {
         let in_water = water_fogs_source(in.world_pos);
         if (is_classic_sky()) {
             let a = ll_atmos(in.world_pos - frame.camera_pos.xyz);
-            let local = ll_classic_pbr_local(material.color.rgb, metal, rough, n, v, in.world_pos, in.clip.xy);
-            color = (ll_classic_pbr(material.color.rgb, metal, rough, rough, ao, n, v, in.world_pos, sh, in.clip.xy, a)
-                + emissive) * ll_final_scale() + local;
+            var local: vec3<f32>;
+            if (base_only) {
+                local = ll_local_diffuse(material.color.rgb, n, in.world_pos, in.clip.xy);
+                color = ll_classic_sun_ambient(material.color.rgb, n, sh, in.clip.xy, a) * ll_final_scale() + local;
+            } else {
+                local = ll_classic_pbr_local(material.color.rgb, metal, rough, n, v, in.world_pos, in.clip.xy);
+                color = (ll_classic_pbr(material.color.rgb, metal, rough, rough, ao, n, v, in.world_pos, sh, in.clip.xy, a)
+                    + emissive) * ll_final_scale() + local;
+            }
             // (the caustics lift the classic sky's shadow themselves, as above)
             color = ll_haze(color + material.color.rgb * water_caustic_light(in.world_pos, n) * shadow_lift(sh), a);
             if (in_water) {
@@ -1080,7 +1098,7 @@ fn terrain_pbr_shaded(in: TerrainPbrOut) -> Shaded {
                 color = weather_fog(color, in.world_pos);
             }
         } else {
-            color = shade_pbr(material.color.rgb, metal, rough, rough, ao, n, v, in.world_pos, sh, in.clip.xy, false) + emissive;
+            color = shade_pbr(material.color.rgb, metal, rough, rough, ao, n, v, in.world_pos, sh, in.clip.xy, base_only) + emissive;
             let own = shade_pbr_local + emissive;
             color += material.color.rgb * water_caustic_light(in.world_pos, n) * sh;
             color = apply_fog_known(water_scene_lit(color, own, in.world_pos), in.world_pos, in_water);
@@ -1852,7 +1870,7 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         // white line at its edge followed the coarse bathymetry, not the
         // real waterline, and drew a line along every beach: left out.)
         if(water_fx_on(2u) && swell.swash>0.01) {
-            let reach=water_swash_reach(water_fx.sea,swash_at,water_sets(water_fx.sea,swash_at,in.world_pos.xy,frame.camera_pos.w,water_swash_shift(swash_at)));
+            let reach=water_swash_reach(water_fx.sea,swash_at,water_sets(water_fx.sea,swash_at,flow,frame.camera_pos.w,water_swash_shift(swash_at)));
             foam=max(foam,swell.swash*water_swash_foam(p,swash_at,swash_theta,reach)*(0.7+0.25*rough)*water_fx.sea.look.x);
         }
         // Whitecaps: where the crests fold over (the displacement's Jacobian
@@ -2422,7 +2440,7 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         // air fog (a mix to a fog colour) made that colour near white under
         // a hazy, bright classic sky. Through ll_haze, as the objects beside
         // it (hazeF.glsl's blend uses atten.r, ll_haze the whole atten:
-        // TASKS.md), with calcAtmosphericVars in hazeF's eye space
+        // the AV plan), with calcAtmosphericVars in hazeF's eye space
         // (ll_atmos_eye): in world space its glow put a second sun on the sea.
         color = ll_haze(color, ll_atmos_eye(in.world_pos - frame.camera_pos.xyz));
         // the weather's fog over the surface, once: what is seen through it
@@ -3605,7 +3623,8 @@ fn vs_rain(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance
     // fades: right in front of the lens, and toward the box's faces
     let local = abs(pos - (cam + RAIN_BOX * vec3<f32>(0.0, 0.0, 0.15))) / (RAIN_BOX * 0.5);
     let edge = max(max(local.x, local.y), local.z);
-    var life = smoothstep(0.35, 1.6, dist) * (1.0 - smoothstep(0.62, 0.95, edge)) * pow(coverage, 0.6);
+    // and the whole box as the camera leaves my avatar's weather
+    var life = smoothstep(0.35, 1.6, dist) * (1.0 - smoothstep(0.62, 0.95, edge)) * pow(coverage, 0.6) * fall_seen();
 
     var out: RainOut;
     out.clip = world_clip(world);
@@ -6137,7 +6156,9 @@ fn fs_rain_far(in: RainWetOut) -> @location(0) vec4<f32> {
     if (weight_a < 0.999) { lift += rain_far_streaks(anchor_b, d, scene, pixel, heavy) * (1.0 - weight_a); }
     lift *= horizon * open;
 
-    let a = clamp(lift * pow(heavy, 1.2), 0.0, 0.5) + rain_veil(scene, flat_len, horizon * open);
+    // (the streaks, and the veil in `rain_veil`, faded with the drops as
+    // the camera leaves my avatar's weather)
+    let a = clamp(lift * pow(heavy, 1.2), 0.0, 0.5) * fall_seen() + rain_veil(scene, flat_len, horizon * open);
     if (a < 0.002) { discard; }
     let rain = rain_far_colour(behind, cam + d * min(scene, 80.0));
     return vec4<f32>(rain * a, a);
@@ -6162,7 +6183,9 @@ fn rain_far_open(cam: vec3<f32>, d: vec3<f32>, scene: f32) -> f32 {
 // The veil: drops too fine to see, more the farther the surface behind, at
 // `scene` m (smoothly: a step per layer drew an edge where one met the
 // ground). `flat_len`: the view's length on the ground; `seen`: how much of
-// the air the horizon and the cover leave.
+// the air the horizon and the cover leave. Faded with the drops as the
+// camera leaves my avatar's weather (`fall_seen`): kilometres up it laid a
+// grey band across the whole horizon.
 fn rain_veil(scene: f32, flat_len: f32, seen: f32) -> f32 {
     let heavy = frame.rain.x;
     let from_m = 22.0 / max(flat_len, 0.05);
@@ -6170,7 +6193,7 @@ fn rain_veil(scene: f32, flat_len: f32, seen: f32) -> f32 {
     let snow = snowing();
     let reach = select(90.0, 55.0, snow);
     let veil = (1.0 - exp(-max(scene - from_m, 0.0) / reach)) * 0.2 * seen * select(1.0, 1.6, snow);
-    return clamp(veil * heavy * heavy * 1.25, 0.0, select(0.25, 0.4, snow));
+    return clamp(veil * heavy * heavy * 1.25, 0.0, select(0.25, 0.4, snow)) * fall_seen();
 }
 
 // The distant rain's own colour: what is behind it lightened toward the sky,

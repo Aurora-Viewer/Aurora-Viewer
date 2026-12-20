@@ -290,7 +290,10 @@ impl App {
         }
         if started {
             self.inventory_images.photo = None;
-            self.finish_inventory_image(request, Some(aurora_i18n::tr!("photo-draw-failed").into()));
+            self.finish_inventory_image(
+                request,
+                Some(self.snapshots.failure_message(&super::snapshot::Purpose::Outfit(request))),
+            );
         } else {
             self.inventory_images.photo = Some((request, true));
             self.photo_job(super::snapshot::Purpose::Outfit(request), renderer);

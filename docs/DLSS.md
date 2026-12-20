@@ -41,7 +41,7 @@ this for you.
 ```powershell
 git clone https://github.com/Aurora-Viewer/Aurora-Viewer aurora-viewer
 cd aurora-viewer
-git checkout v0.9.14
+git checkout v0.9.15
 cargo build --release -p aurora-viewer --features aurora-viewer/dlss
 ./target/release/aurora-viewer.exe
 ```
@@ -69,7 +69,7 @@ repository, no command to type. Save it in a folder of its own (for example
   the question.
 - **The tools:** it installs what the PC lacks (Git, the Visual Studio C++
   tools, Rust, CMake) through winget, once you say yes.
-- **The build:** 45 min to 1 h 30 the first time, usually 10 to 30 min for
+- **The build:** 20 min to 1 h the first time, usually 10 to 20 min for
   an update;
   15 to 25 GB of disk, in a `build` folder next to the .bat (safe to delete,
   or run it with `-Clean`).
@@ -279,10 +279,23 @@ evaluate refuses Ray Reconstruction is drawn with super resolution, at once
 where it can be (a refused feature or guides), from the next frame or 360°
 face otherwise; the frame whose evaluate failed is itself drawn by FSR.
 From there every capture, of any size and in any later photo or film,
-draws super resolution until **Try again** (shown then too while Ray
-Reconstruction is on, with a note under the choice), another model or the
-next device, while the window
-goes on drawing Ray Reconstruction. The tiles of a tiled photo drawn
+draws super resolution until one begins with enough more video memory
+free: 256 MB more than the refused one began with, that room counted by the
+pixels of each one's largest part. A minute after a first refusal, three quarters
+of what was free then is enough, once: another program may have taken the
+memory for a moment. (Memory another program lets go counts after 60 seconds: the viewer
+goes by the lowest budget of that long.) Ray Reconstruction is then tried again by itself,
+for the whole photo, film or 360° capture, never from one of its parts to
+the next, nor for one that begins within two seconds of the last; a photo
+taken while a film is rendered to files goes as the film does, and a film
+started during a photo as the photo does, whatever their sizes, though what
+each is refused counts by its own size and the memory free as it began. A smaller
+capture that draws with it (the Photo window's preview) leaves the larger
+one's refusal as it was. After three refusals, or without a reading of the
+video memory, only **Try again** (shown meanwhile too while Ray
+Reconstruction is on, with a note under the choice that says which), another
+model or the next device does it. The window
+goes on drawing Ray Reconstruction all along. The tiles of a tiled photo drawn
 before the refusal stay Ray Reconstruction's. The pipelines without the
 guides are compiled once, at the next capture; the window's frames between
 captures draw super resolution with them until no capture has followed for
@@ -505,6 +518,25 @@ Windows.
   another size; 600 `ok` presents in a row give it that retry again. Off
   as DLSS goes (another anti-aliasing,
   another model), its memory let go.
+- **Off without room in the video memory.** Each new upscaler (the window
+  resized, the model changed, a recovery from full video memory) has
+  Streamline make frame generation's feature again, at the first present
+  with it on. Before that present, the video memory free must cover NVIDIA's
+  estimate for the window's size (272 MB at 1080p, 489 MB at 1440p, 725 MB
+  at 4K), in a reading of the driver's budget and usage begun after the
+  upscaler was made, or the last one after 2 seconds without (it is made
+  unchecked where the driver gave no reading at all in that time);
+  until then the drawn frames are shown alone, the log says `not made for
+  <W>x<H>` and Preferences that it is not running for now. It is not checked
+  again while it runs, but is once its memory was let go: after the window
+  was behind, the setting off and on, or its try again after failures.
+  Linux's feature outlives an upscaler; Windows' does not.
+- **Off after failures in a row.** Ten frames in a row with a failed
+  Streamline call (its tags, its options, its state, or an ask to turn it
+  off while it is still on) turn it off as on Linux: tried once more 5
+  seconds later with the window in front, then at another window size or
+  once its setting is off and on; Preferences says so. Frames that show the
+  interface alone, the render targets short of memory, are not counted.
 - **Vsync is not applied** while it is on: NVIDIA supports vsync with frame
   generation on Direct3D 12 only (DLSS-G guide §22.5), so the window
   presents in the vsync-off mode until it is turned off, the window is
@@ -529,6 +561,9 @@ Windows.
   start; `DLSS frame generation: on` when it is first asked for; then at the
   first present with it, each 600th and at each change, its status (`ok`,
   or what Streamline refused) and the frames presented per frame drawn.
+  A warning or an error of Streamline's own that repeats is logged the
+  first time, then once in 600 with how many came; after 10 seconds without
+  it, as a first again.
 - **Not available.** Preferences says why under the setting when Streamline
   said why: GPU scheduling off, Windows too old, an old driver, or frame
   generation's files missing from the DLSS folder (`eErrorFeatureMissing`:
@@ -673,7 +708,9 @@ more than K does.
   launch, whatever the setting; `AURORA_DLSS_RR_PRESET=<n>` uses NVIDIA's
   Ray Reconstruction preset `n` (4 D, 5 E, 6 F; 0 NVIDIA's own).
   `AURORA_DLSS_RR_FAIL=1` has the viewer refuse Ray Reconstruction as if
-  Streamline had, to check the fall back to super resolution. Its other debug
+  Streamline had, to check the fall back to super resolution;
+  `AURORA_DLSS_RR_FAIL=snapshot:<from>[-<to>]` refuses it for the photos
+  and films alone (docs/TESTING.md). Its other debug
   variables (`AURORA_DLSS_RR_SHOW`, `AURORA_DLSS_RR_TRANSPOSED`,
   `AURORA_DLSS_RR_BEHIND`) and the traced passes' denoisers
   (`AURORA_RT_RAW`, `AURORA_RT_GI_RAW`) are in docs/TESTING.md.
@@ -683,8 +720,9 @@ more than K does.
   keeps sl-ngx's presenter from starting: the viewer presents both frames
   itself, in that mode, and Preferences says why.
   `AURORA_DLSS_FG_DUMP=<folder>` writes three frames' images as PPM
-  (docs/TESTING.md). On Linux `AURORA_DLSS_FG_FAIL=<from>[-<to>]` fails
-  those generations, to see it turned off after failures in a row. On Windows `AURORA_DLSS_FG_FRAMES=<n>` asks for `n`
+  (docs/TESTING.md). `AURORA_DLSS_FG_FAIL=<from>[-<to>]` fails
+  those generations (on Windows, those asks for one), to see it turned off
+  after failures in a row. On Windows `AURORA_DLSS_FG_FRAMES=<n>` asks for `n`
   generated frames per frame drawn (1 by default).
 - `AURORA_DLSS_REFLEX=0`, `1` or `2` (or `off`, `on`, `boost`) runs
   Reflex Off, On or On + Boost for one launch, whatever the setting

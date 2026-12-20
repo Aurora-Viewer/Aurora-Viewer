@@ -99,7 +99,7 @@ fn a_shared_preference_link_finds_the_row_without_changing_its_value() {
         count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
     });
     assert!(matches!(st.go_to, Some((Page::Avatars, 0, Some(_)))));
-    assert!(st.open_parent.is_some());
+    assert!(!st.open_parent.is_empty());
 }
 
 #[test]
@@ -616,6 +616,7 @@ fn camera_and_vr_page_resets_are_independent() {
 fn a_page_reset_leaves_the_other_pages_alone() {
     let mut s = Settings {
         draw_distance: 300.0,
+        pbr_enabled: false,
         shadow_quality: 0,
         shadows: false,
         ui_scale: 1.4,
@@ -642,6 +643,7 @@ fn a_page_reset_leaves_the_other_pages_alone() {
     reset_page_settings(Page::Graphics, &mut s);
     let d = Settings::default();
     assert_eq!(s.draw_distance, d.draw_distance);
+    assert!(s.pbr_enabled);
     assert_eq!((s.shadow_quality, s.shadows), (d.shadow_quality, d.shadows));
     assert_eq!(s.ui_scale, 1.4);
     assert_eq!(s.lookat.style, crate::world::lookat::Style::Legacy);
@@ -874,6 +876,12 @@ fn searched_on_graphics(query: &str) -> Vec<String> {
         run_page(&mut cx, Page::Graphics, None);
     });
     texts.into_iter().map(|t| t.source).collect()
+}
+
+#[test]
+fn pbr_finds_the_material_switch_on_the_graphics_page() {
+    let label = aurora_i18n::tr!("ui-options-pbr-rendering");
+    assert!(searched_on_graphics("pbr").iter().any(|text| text.ends_with(label)));
 }
 
 /// Power saving where no power state is reported (Windows and Linux without
@@ -1733,6 +1741,9 @@ fn the_dot_of_a_modified_row_puts_it_back() {
 #[test]
 fn the_cog_shows_the_rows_behind_it() {
     let mut frames = Frames::new();
+    // The test paints the entire Quality tab without the preferences
+    // window's scroll area. Keep the physics detail row in the viewport.
+    frames.screen_size.y = 1400.0;
     let (mut s, mut st, mut r) = (Settings::default(), OptionsUi::default(), OptionsResult::default());
     let detail = aurora_i18n::tr!("ui-options-avatar-physics-detail");
     let mut texts = Vec::new();
@@ -2276,6 +2287,90 @@ fn a_borrowed_row_edits_the_setting_of_its_page() {
     assert!(!s.reduce_motion);
     assert!(!s.disable_glass);
     assert_eq!(s.font_scale, 1.2, "the text size is reset with Appearance");
+}
+
+/// Preferences › Build gathers the Build window's construction settings and
+/// the script editor's in its tabs. The working toggles stay in the Build
+/// window, and the script rows of Chat and Confirmations keep their page.
+#[test]
+fn the_build_page_gathers_the_construction_and_script_settings() {
+    let paths = collected();
+    let on = |page: Page, path: &str| paths.iter().any(|(p, s)| *p == page && s == path);
+    assert_eq!(Page::Build.tabs().len(), 3);
+    for path in [
+        "build.limit_select_distance",
+        "build.max_select_distance",
+        "build.limit_drag_distance",
+        "build.max_drag_distance",
+        "build.select_owned_only",
+        "build.gizmo_scale",
+        "build.grid_resolution",
+        "build.shift_click",
+        "build.keep_tool",
+        "script_editor.font_size",
+        "script_editor.preprocessor",
+        "script_editor.include_directory",
+        "script_editor.external_editor",
+        "script_editor.websocket_port",
+    ] {
+        assert!(on(Page::Build, path), "`{path}` on Build");
+    }
+    // working toggles, and the probes the Second Life viewer and Firestorm
+    // turn off at each start
+    for path in ["build.select_probes", "build.edit_linked", "build.snap"] {
+        assert!(!paths.iter().any(|(_, s)| s == path), "`{path}` stays in the Build window");
+    }
+    for path in ["script_errors_in_chat", "script_dialog_limit"] {
+        assert!(on(Page::Chat, path), "`{path}` keeps its page");
+    }
+    assert!(on(Page::Confirmations, "script_count_alert"));
+
+    // the page's reset puts its three tabs back, not the borrowed rows
+    let d = Settings::default();
+    let mut s = Settings::default();
+    s.build.limit_select_distance = !d.build.limit_select_distance;
+    s.build.max_drag_distance = 5.0;
+    s.script_editor.websocket_sync = !d.script_editor.websocket_sync;
+    s.script_errors_in_chat = !d.script_errors_in_chat;
+    reset_page_settings(Page::Build, &mut s);
+    assert_eq!(s.build.limit_select_distance, d.build.limit_select_distance);
+    assert_eq!(s.build.max_drag_distance, d.build.max_drag_distance);
+    assert_eq!(s.script_editor.websocket_sync, d.script_editor.websocket_sync);
+    assert_ne!(s.script_errors_in_chat, d.script_errors_in_chat, "reset with Chat");
+}
+
+/// The Scripts tab of Preferences › Build shows the editor's settings and
+/// the script rows of Chat and Confirmations, not their other rows.
+#[test]
+fn the_build_scripts_tab_shows_the_script_rows_of_other_pages() {
+    use aurora_i18n::tr;
+    let mut frames = Frames::new();
+    frames.screen_size.y = 1400.0;
+    let (mut s, mut st, mut r) = (Settings::default(), OptionsUi::default(), OptionsResult::default());
+    let mut texts = Vec::new();
+    for _ in 0..3 {
+        texts = page_frame(
+            &mut frames,
+            &mut s,
+            &mut st,
+            &mut r,
+            Page::Build,
+            pages::build::SCRIPTS_TAB,
+            Vec::new(),
+        );
+    }
+    let shows = |key: &str| texts.iter().any(|t| t.source == key);
+    for key in [
+        tr!("script-preferences-font-size"),
+        tr!("script-preferences-preprocessor"),
+        tr!("script-preferences-websocket"),
+        tr!("ui-options-script-errors-in-chat"),
+        tr!("ui-options-script-dialog-limit"),
+        tr!("ui-options-script-count-alert"),
+    ] {
+        assert!(shows(key), "{key} on Build › Scripts");
+    }
+    assert!(!shows(tr!("ui-options-gifs-show")), "the other Chat rows stay on Chat");
 }
 
 /// Confirmations lists every "don't ask / don't show again" answer, as the
@@ -3045,10 +3140,10 @@ fn a_page_opened_by_another_window_drops_a_waiting_link() {
     });
     assert!(st.go_to.is_some());
     // the folded section the link would unfold is dropped with it
-    st.open_parent = Some(egui::Id::unique("folded section of the link"));
+    st.open_parent = vec![egui::Id::unique("folded section of the link")];
     st.open_videos();
     assert!(st.go_to.is_none() && st.pending_setting.is_none());
-    assert!(st.open_parent.is_none());
+    assert!(st.open_parent.is_empty());
     assert_eq!(st.game_control_mode, Some(Gc::Avatar));
     assert_eq!((st.page, st.tab), (Page::Chat, 0));
     // the same for a page opened plainly (the sound panel's cog), and the
@@ -3070,6 +3165,20 @@ fn a_page_opened_by_another_window_drops_a_waiting_link() {
 /// A link to a row behind a folded cog unfolds it and lights that very row.
 #[test]
 fn a_folded_row_link_unfolds_and_lights_that_row() {
+    folded_row_link_lights("name_tag_show_seconds", Page::Avatars, 1);
+}
+
+/// A row behind two folded cogs (a cog's row inside another cog) opens
+/// both: with its own cog only, it stayed hidden behind the outer one.
+#[test]
+fn a_row_behind_two_folded_cogs_opens_both() {
+    folded_row_link_lights("script_editor.include_directory", Page::Build, 2);
+    folded_row_link_lights("camera.mouselook_iff_range", Page::Camera, 2);
+}
+
+/// Opens the link to `path` with every cog closed, and checks it opens its
+/// `cogs` cogs, shows `page` and lights that very row.
+fn folded_row_link_lights(path: &str, page: Page, cogs: usize) {
     let ctx = egui::Context::default();
     let p = crate::theme::Theme::default().palette();
     let mut settings = Settings::default();
@@ -3077,21 +3186,22 @@ fn a_folded_row_link_unfolds_and_lights_that_row() {
     let mut close = false;
     let mut st = OptionsUi::default();
     let mut result = OptionsResult::default();
-    st.open_setting("name_tag_show_seconds".to_owned());
+    st.open_setting(path.to_owned());
     run_ui(&ctx, egui::RawInput::default(), |ui| {
         count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
     });
-    let parent = st.open_parent.expect("the row sits behind a cog");
+    let parents = st.open_parent.clone();
+    assert_eq!(parents.len(), cogs, "`{path}`: the cogs around its row");
     let row = st.link_row.clone().expect("the link found its row");
     for _ in 0..2 {
         run_ui(&ctx, egui::RawInput::default(), |ui| {
             body(ui, &p, &mut settings, &defaults, &mut st, &mut result, &mut close);
         });
     }
-    assert!(st.open_subs.contains(&parent));
+    assert!(parents.iter().all(|cog| st.open_subs.contains(cog)), "`{path}`: every cog open");
     assert!(!result.setting_unavailable);
-    assert_eq!(st.page, Page::Avatars);
-    assert_eq!(st.flashed_row.as_deref(), Some(row.as_str()));
+    assert_eq!(st.page, page);
+    assert_eq!(st.flashed_row.as_deref(), Some(row.as_str()), "`{path}`: its row lit");
 }
 
 /// Closing Preferences drops a link found but not opened yet: the next
@@ -3534,4 +3644,176 @@ fn the_chat_page_leads_to_the_conversations_style() {
     );
     assert_eq!(s.chat_style, style);
     assert!(!r.changed);
+}
+
+/// #6169: "Raise anyway" before Deluxe (RT)'s first warning answers for the
+/// close risk it was given for; a GPU recovery while Deluxe (RT)'s warning
+/// is open renews the risk, and confirming it asks again.
+#[test]
+fn a_recovery_while_deluxe_waits_asks_before_raising_again() {
+    let t = std::time::Instant::now();
+    let later = t + std::time::Duration::from_secs(240);
+    // no risk: Deluxe applies at once
+    assert!(!resets_ask_before_deluxe(None, None));
+    assert!(!resets_ask_before_deluxe(None, Some(t)));
+    // the second loss came while Deluxe (RT)'s warning was open
+    assert!(resets_ask_before_deluxe(Some(t), None));
+    // answered for that risk: one question only
+    assert!(!resets_ask_before_deluxe(Some(t), Some(t)));
+    // another recovery since the answer: asked again
+    assert!(resets_ask_before_deluxe(Some(later), Some(t)));
+}
+
+/// #3239, #5166: Preferences are saved once each time they close, closed by
+/// their cross (within the frame) or by the toolbar button, the menu entry
+/// and Ctrl+P (`toggle_floater`, between two frames), and never while they
+/// stay open or closed.
+#[test]
+fn preferences_save_once_whatever_closes_them() {
+    let ctx = egui::Context::default();
+    let mut watch = SaveOnClose::default();
+    let mut panel = false;
+    let mut saves = 0;
+    let frame = |panel: bool, watch: &mut SaveOnClose| usize::from(watch.closed(&ctx, panel, false));
+    for _ in 0..3 {
+        saves += frame(panel, &mut watch);
+    }
+    assert_eq!(saves, 0, "never opened: nothing to save");
+    // the toolbar button, the menu entry or Ctrl+P
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    assert!(panel);
+    for _ in 0..3 {
+        saves += frame(panel, &mut watch);
+    }
+    assert_eq!(saves, 0, "open: no save every frame");
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    assert!(!panel, "closed between two frames");
+    for _ in 0..3 {
+        saves += frame(panel, &mut watch);
+    }
+    assert_eq!(saves, 1, "the toggle's closing saves once");
+    // opened again, then closed by the cross or Close within a frame
+    panel = true;
+    saves += frame(panel, &mut watch);
+    panel = false;
+    watch.note_close();
+    for _ in 0..3 {
+        saves += frame(panel, &mut watch);
+    }
+    assert_eq!(saves, 2, "the cross's closing saves once too");
+}
+
+/// #3239, #5166: a close followed by an opening before the next frame (the
+/// toolbar button or Ctrl+P pressed twice between two frames, the cross then
+/// a link) still saves once: the close is recorded where it happens, not
+/// read from the window's state, which is open at both frames.
+#[test]
+fn a_close_and_an_opening_between_two_frames_save_once() {
+    let ctx = egui::Context::default();
+    let mut watch = SaveOnClose::default();
+    let mut panel = false;
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    assert!(!watch.closed(&ctx, panel, false));
+    // another window's toggles are not Preferences' closes
+    let mut other = false;
+    crate::ui::widgets::toggle_floater(&ctx, "perf", &mut other);
+    crate::ui::widgets::toggle_floater(&ctx, "perf", &mut other);
+    assert!(!watch.closed(&ctx, panel, false), "another window closed");
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    assert!(panel, "open again before the frame");
+    assert!(watch.closed(&ctx, panel, false), "the toggle's closing saves");
+    assert!(!watch.closed(&ctx, panel, false), "once");
+    // the cross, then an opening before the app's look at the state
+    watch.note_close();
+    assert!(watch.closed(&ctx, panel, false), "the cross's closing saves");
+    assert!(!watch.closed(&ctx, panel, false), "once");
+    // two closes between two frames: one save holds every change
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    assert!(!panel);
+    assert!(watch.closed(&ctx, panel, false));
+    assert!(!watch.closed(&ctx, panel, false));
+    // a close recorded nowhere (RLVa, a logout): found by the state
+    panel = true;
+    assert!(!watch.closed(&ctx, panel, false));
+    panel = false;
+    assert!(watch.closed(&ctx, panel, false), "found closed after being open");
+    assert!(!watch.closed(&ctx, panel, false));
+}
+
+/// #3239, #5166: a close while Preferences are not drawn (the Loading screen,
+/// the interface hidden: `draw_options` is skipped, Ctrl+P still toggles)
+/// is seen by the app's per-frame check, once, even when they open again
+/// before they are drawn.
+#[test]
+fn a_close_while_preferences_are_not_drawn_saves_once() {
+    let ctx = egui::Context::default();
+    let mut watch = SaveOnClose::default();
+    let mut panel = false;
+    let mut saves = 0;
+    // drawn and open
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    saves += usize::from(watch.closed(&ctx, panel, false));
+    // not drawn from now on: Ctrl+P closes, the frames go on
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    for _ in 0..3 {
+        saves += usize::from(watch.closed(&ctx, panel, false));
+    }
+    assert_eq!(saves, 1, "closed while not drawn: saved once");
+    // opened and closed again, a frame apart, still not drawn
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    saves += usize::from(watch.closed(&ctx, panel, false));
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    saves += usize::from(watch.closed(&ctx, panel, false));
+    assert_eq!(saves, 2);
+}
+
+/// #3239: the cross of Preferences' window outside the viewer's while their
+/// code does not run (Ctrl+Alt+F1 hides the interface: `outside::keep`)
+/// closes that window at once and saves then, once; when the interface
+/// comes back, their code runs the close it was told of without a second
+/// save. A close their code then drops leaves the next close saving.
+#[test]
+fn a_close_outside_while_the_interface_is_hidden_saves_once() {
+    let ctx = egui::Context::default();
+    let mut watch = SaveOnClose::default();
+    let mut saves = 0;
+    let mut frame = |watch: &mut SaveOnClose, open: bool, outside: bool| saves += usize::from(watch.closed(&ctx, open, outside));
+    // open, outside the viewer's window, the interface hidden
+    frame(&mut watch, true, false);
+    frame(&mut watch, true, false);
+    // its cross: the window outside gone, their code not told yet
+    for _ in 0..3 {
+        frame(&mut watch, true, true);
+    }
+    // the interface back: their code runs the close (the frame after,
+    // the window is no longer listed as closed outside)
+    watch.note_close();
+    frame(&mut watch, false, true);
+    for _ in 0..3 {
+        frame(&mut watch, false, false);
+    }
+    drop(frame);
+    assert_eq!(saves, 1, "saved when the window outside closed, not again");
+    // opened again and closed by its cross inside: saved as usual
+    assert!(!watch.closed(&ctx, true, false));
+    watch.note_close();
+    assert!(watch.closed(&ctx, false, false), "the next close saves");
+    // closed outside, then the close dropped by their code (still open)
+    assert!(!watch.closed(&ctx, true, false));
+    assert!(watch.closed(&ctx, true, true), "saved at the close outside");
+    assert!(!watch.closed(&ctx, true, true));
+    assert!(!watch.closed(&ctx, true, false), "their code kept them open");
+    watch.note_close();
+    assert!(watch.closed(&ctx, false, false), "the next close saves again");
+    // Ctrl+P closes them before their code runs again: one save in all
+    assert!(!watch.closed(&ctx, true, false));
+    assert!(watch.closed(&ctx, true, true));
+    let mut panel = true;
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    assert!(!panel);
+    assert!(!watch.closed(&ctx, panel, true), "saved already");
+    assert!(!watch.closed(&ctx, panel, false));
 }

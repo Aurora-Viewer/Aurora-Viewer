@@ -1,10 +1,20 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/llfloaterpreference.cpp, newview/llfloaterpreference.h
+// Firestorm and Alchemy sources (indra/):
+//   [Firestorm] newview/llfloaterpreference.cpp, newview/llfloaterpreference.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Firestorm] newview/skins/default/xui/en/notifications.xml
+//     no copyright line in its header: the sources' authors
+//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
+//   [Alchemy] newview/llfloaterpreference.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Alchemy] newview/skins/default/xui/en/notifications.xml
+//     no copyright line in its header: the sources' authors
+//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
-// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
+// Viewer Project. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
@@ -217,7 +227,7 @@ impl Page {
             Page::Camera => aurora_i18n::tr!("ui-options-about-camera"),
             Page::Vr => aurora_i18n::tr!("vr-preferences-about"),
             Page::Avatars => aurora_i18n::tr!("ui-options-about-avatars"),
-            Page::Build => aurora_i18n::tr!("ui-options-about-build"),
+            Page::Build => aurora_i18n::tr!("ui-options-about-build-page"),
             Page::Chat => aurora_i18n::tr!("ui-options-about-chat"),
             Page::Sound => aurora_i18n::tr!("ui-options-about-sound"),
             Page::Media => aurora_i18n::tr!("ui-options-about-media"),
@@ -346,6 +356,7 @@ pub fn demo(st: &mut OptionsUi, value: &str) {
         "bloom" => row(Page::Graphics, 1, tr!("ui-options-bloom")),
         "reflex" => row(Page::Graphics, 4, tr!("ui-options-dlss-reflex")),
         "metalfx-reactive" => row(Page::Graphics, 4, tr!("ui-options-metalfx-reactive")),
+        "metalfx-fg" => row(Page::Graphics, 4, tr!("ui-options-metalfx-fg")),
         // the software renderer's note above the choice (#3740)
         "graphics-card" => row(Page::Graphics, 5, tr!("ui-options-graphics-card-choice")),
         // power saving's two limits and the rate held (power_saving.rs)
@@ -543,8 +554,9 @@ pub struct OptionsUi {
     /// the very row receives it).
     #[cfg(test)]
     flashed_row: Option<String>,
-    /// The cog to open with a row taken from the search.
-    open_parent: Option<egui::Id>,
+    /// The cogs to open with a row taken from the search or a link: its own
+    /// and every cog around it.
+    open_parent: Vec<egui::Id>,
     /// The row lit after "Go to" (since when), and the scroll to it pending.
     flash: Option<(RowFlash, f64)>,
     flash_scroll: bool,
@@ -599,12 +611,19 @@ pub struct OptionsUi {
     pub gpu_software: Option<aurora_render::adapter_choice::Software>,
     /// Whether the GPU device ray-traces; set by the app with the GPUs.
     pub ray_tracing: aurora_render::RayTracingSupport,
+    /// Until when one more GPU loss closes the viewer, after a recovery on
+    /// the safe graphics (app/gpu_recovery.rs `close_risk_until`): raising
+    /// the graphics level asks first (#6169).
+    pub gpu_close_risk_until: Option<std::time::Instant>,
     /// Whether DLSS can draw, and the folder it looks in for the user's
     /// files; set by the app with the GPUs.
     pub dlss: aurora_render::DlssSupport,
     pub dlss_folder: Option<String>,
     /// Whether Apple MetalFX can draw (a Mac); set by the app with the GPUs.
     pub metalfx: aurora_render::MetalFxSupport,
+    /// Whether Apple MetalFX can interpolate frames (a Mac with macOS 26 or
+    /// later); set by the app with the GPUs.
+    pub metalfx_fg: aurora_render::MetalFxSupport,
     /// The frame rate power saving holds now (Low Power Mode, a hot
     /// computer), while it lowers it; set by the app each frame.
     pub power_limit: Option<crate::power_saving::Limit>,
@@ -676,6 +695,10 @@ pub struct OptionsUi {
     pub chat_log_share_offer: Option<ShareOffer>,
     /// "Erase this account’s history?" confirmation open.
     confirm_erase_logs: bool,
+    /// A new cache folder was chosen: the notice that the cache moves at
+    /// the next start, with that folder, until its OK (set by the app and
+    /// by the Default folder button).
+    pub cache_move_notice: Option<std::path::PathBuf>,
     /// Preferences › Network › Proxy: the credentials being typed and the
     /// direct voice confirmation.
     proxy: pages::proxy::ProxyPage,
@@ -726,6 +749,7 @@ impl OptionsUi {
         self.dlss = from.dlss;
         self.dlss_folder.clone_from(&from.dlss_folder);
         self.metalfx = from.metalfx;
+        self.metalfx_fg = from.metalfx_fg;
     }
 
     pub fn set_chat_log_status(&mut self, text: impl Into<String>, warn: bool) {
@@ -822,7 +846,7 @@ impl OptionsUi {
             self.game_control_mode = Some(mode);
         }
         self.pending_setting = Some(path);
-        self.open_parent = None;
+        self.open_parent.clear();
         self.count_stale = true;
         self.reveal = None;
         self.go_to = None;
@@ -852,7 +876,7 @@ impl OptionsUi {
         self.pending_setting = None;
         if matches!(self.go_to, Some((_, _, Some(RowFlash::Link(_))))) {
             self.go_to = None;
-            self.open_parent = None;
+            self.open_parent.clear();
         }
         self.undo_link_mode();
     }
@@ -1067,8 +1091,7 @@ const COMBO_W: f32 = 190.0;
 /// A path as shown in the preferences: elided to the width, whole on hover.
 fn path_label(ui: &mut egui::Ui, p: &Palette, dir: &std::path::Path, width: f32) {
     // without the verbatim prefix Windows gives a canonical path
-    let path = dir.display().to_string();
-    let path = path.strip_prefix(r"\\?\").unwrap_or(&path).to_owned();
+    let path = crate::cache_location::display(dir);
     ui.add(super::widgets::elided_label(
         ui,
         RichText::new(&path).size(11.5).color(p.muted),
@@ -1369,7 +1392,13 @@ fn blend_precisions() -> [(u8, &'static str); 4] {
 /// The five graphics levels, side by side; none is lit once a setting of
 /// the page no longer matches any of them ("Custom", like the Legacy
 /// Viewer's slider after a manual change).
-fn preset_choice(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, rt: aurora_render::RayTracingSupport) -> bool {
+fn preset_choice(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    s: &mut Settings,
+    rt: aurora_render::RayTracingSupport,
+    close_risk: Option<std::time::Instant>,
+) -> bool {
     use crate::graphics_presets::Preset;
     let current = Preset::matching(s);
     let options: Vec<(&str, bool)> = Preset::ALL.iter().map(|l| (l.label(), true)).collect();
@@ -1383,7 +1412,16 @@ fn preset_choice(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, rt: aurora_re
         ui.label(RichText::new(preset_label(s)).size(12.0).color(p.violet_pale));
     }
     let warning = egui::Id::unique("options_deluxe_rt_warning");
+    let resets = egui::Id::unique("options_gpu_resets_warning");
+    // (`loss_step` still counts a loss exactly five minutes old)
+    let at_risk = close_risk.is_some_and(|until| std::time::Instant::now() <= until);
     match Preset::ALL.get(selected) {
+        // after two GPU losses within minutes, a level above the safe one
+        // asks first: a third loss closes the viewer (#6169)
+        Some(level) if changed && at_risk && *level != Preset::Potato => {
+            ui.data_mut(|d| d.insert_temp(resets, *level));
+            false
+        }
         // the first time, a warning before anything changes
         Some(Preset::Deluxe) if changed && !s.deluxe_rt_warned => {
             ui.data_mut(|d| d.insert_temp(warning, true));
@@ -1393,8 +1431,116 @@ fn preset_choice(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, rt: aurora_re
             level.apply(s);
             true
         }
-        _ => deluxe_rt_warning(ui, p, s, warning),
+        _ => {
+            gpu_resets_warning(ui, p, s, resets, warning, close_risk)
+                | deluxe_rt_warning(ui, p, s, warning, resets, at_risk.then_some(close_risk).flatten())
+        }
     }
+}
+
+/// The warning before a level above the safe one while one more GPU loss
+/// would close the viewer (`OptionsUi::gpu_close_risk_until`): the second
+/// loss within minutes put the safe graphics on, and the third closes
+/// (app/gpu_recovery.rs `loss_step`). "Raise anyway" applies the level
+/// chosen (Deluxe (RT)'s own warning follows the first time, without this
+/// one again); "Keep the safe graphics" leaves it as it was. Aurora's own:
+/// the reference viewers do not recover from a lost device.
+fn gpu_resets_warning(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    s: &mut Settings,
+    id: egui::Id,
+    deluxe: egui::Id,
+    close_risk: Option<std::time::Instant>,
+) -> bool {
+    use super::widgets::{ActionKind, action_button};
+    use crate::graphics_presets::Preset;
+    use aurora_i18n::tr;
+    let Some(level) = ui.data(|d| d.get_temp::<Preset>(id)) else {
+        return false;
+    };
+    let mut raise = false;
+    let mut keep = false;
+    let modal = super::widgets::Modal::new(egui::Id::unique("options_gpu_resets_warning_modal")).show(ui.ctx(), |ui| {
+        ui.set_width(380.0);
+        ui.label(
+            RichText::new(tr!("ui-options-gpu-resets-warning-title"))
+                .size(15.0)
+                .strong()
+                .color(p.ink),
+        );
+        ui.add_space(6.0);
+        crate::ui::widgets::dialog_text(
+            ui,
+            RichText::new(tr!("ui-options-gpu-resets-warning-text")).size(12.5).color(p.muted),
+        );
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            let size = Vec2::new(0.0, 26.0);
+            if action_button(
+                ui,
+                p,
+                "shield-filled",
+                tr!("ui-options-gpu-resets-warning-keep"),
+                ActionKind::Caution,
+                size,
+            )
+            .clicked()
+            {
+                keep = true;
+            }
+            if action_button(
+                ui,
+                p,
+                "arrow-up",
+                tr!("ui-options-gpu-resets-warning-raise"),
+                ActionKind::Flat,
+                size,
+            )
+            .clicked()
+            {
+                raise = true;
+            }
+        });
+    });
+    if raise || keep || modal.should_close() {
+        ui.data_mut(|d| d.remove::<Preset>(id));
+    }
+    if !raise {
+        return false;
+    }
+    if level == Preset::Deluxe && !s.deluxe_rt_warned {
+        // answered for this recovery: Deluxe (RT)'s warning does not ask
+        // this one again, unless another recovery comes meanwhile
+        ui.data_mut(|d| {
+            d.insert_temp(deluxe, true);
+            match close_risk {
+                Some(until) => {
+                    d.insert_temp(resets_answered(id), until);
+                }
+                None => d.remove::<std::time::Instant>(resets_answered(id)),
+            }
+        });
+        return false;
+    }
+    level.apply(s);
+    true
+}
+
+/// Set while Deluxe (RT)'s warning follows an answered `gpu_resets_warning`:
+/// the end of the close risk that answer was given for
+/// (`OptionsUi::gpu_close_risk_until`).
+fn resets_answered(resets: egui::Id) -> egui::Id {
+    resets.with("answered")
+}
+
+/// Whether confirming Deluxe (RT)'s warning asks the resets' warning first:
+/// while one more GPU loss closes the viewer (`at_risk`, until that
+/// moment), unless "Raise anyway" answered it for that same risk. A recovery
+/// while Deluxe (RT)'s warning was open sets a later end, which that answer
+/// did not cover.
+fn resets_ask_before_deluxe(at_risk: Option<std::time::Instant>, answered: Option<std::time::Instant>) -> bool {
+    at_risk.is_some_and(|until| answered != Some(until))
 }
 
 /// Why Deluxe (RT) cannot be chosen, if it cannot: the reasons of the Ray
@@ -1413,7 +1559,14 @@ fn deluxe_rt_blocked(rt: aurora_render::RayTracingSupport) -> Option<&'static st
 /// and the warning is not shown again (`Settings::deluxe_rt_warned`);
 /// "Cancel" leaves the level as it was. Aurora's own: the Legacy Viewer has
 /// no traced level.
-fn deluxe_rt_warning(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, id: egui::Id) -> bool {
+fn deluxe_rt_warning(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    s: &mut Settings,
+    id: egui::Id,
+    resets: egui::Id,
+    at_risk: Option<std::time::Instant>,
+) -> bool {
     use super::widgets::{ActionKind, action_button, primary_button_sized};
     use aurora_i18n::tr;
     if !ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false)) {
@@ -1445,14 +1598,26 @@ fn deluxe_rt_warning(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, id: egui:
             }
         });
     });
-    if chosen {
-        s.deluxe_rt_warned = true;
-        crate::graphics_presets::Preset::Deluxe.apply(s);
-    }
+    let answered = ui.data(|d| d.get_temp::<std::time::Instant>(resets_answered(resets)));
     if chosen || closed || modal.should_close() {
-        ui.data_mut(|d| d.remove::<bool>(id));
+        ui.data_mut(|d| {
+            d.remove::<bool>(id);
+            d.remove::<std::time::Instant>(resets_answered(resets));
+        });
     }
-    chosen
+    if !chosen {
+        return false;
+    }
+    s.deluxe_rt_warned = true;
+    // the second GPU loss came while this warning was open, or another
+    // recovery since the resets' warning was answered: it asks before the
+    // level goes up (#6169)
+    if resets_ask_before_deluxe(at_risk, answered) {
+        ui.data_mut(|d| d.insert_temp(resets, crate::graphics_presets::Preset::Deluxe));
+        return false;
+    }
+    crate::graphics_presets::Preset::Deluxe.apply(s);
+    true
 }
 
 /// The line under the level row when no level matches: the Mac's own
@@ -2229,6 +2394,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, icons: &Icons, s: &mut Settings, s
         st.drop_link();
     }
     erase_logs_modal(ctx, p, st, &mut r, *open);
+    cache_move_modal(ctx, p, st, *open);
     remove_parcel_environments_modal(ctx, p, st, &mut r, *open);
     pages::proxy::frame(ctx, p, s, st, *open);
     clear_conversation_log_modal(ctx, p, st, &mut r, *open);
@@ -2241,6 +2407,102 @@ pub fn show(ctx: &egui::Context, p: &Palette, icons: &Icons, s: &mut Settings, s
     pages::graphics::dlss_install_modal(ctx, p, s, st, &mut r);
     st.defaults = Some(d);
     r
+}
+
+/// Preferences are saved once each time they close, whatever closed them:
+/// their cross or Close (inside `show`), or the toolbar button, the menu
+/// entry and Ctrl+P, which close them between two frames
+/// (`widgets::toggle_floater`) (#3239, #5166). Each close is recorded where
+/// it happens, so a close followed by an opening before the next frame is
+/// saved too: the toggle's in egui's memory (`widgets::take_toggled_closed`),
+/// the window's own by the app (`note_close`). Any other close (RLVa, a
+/// logout) is found by the app's per-frame look at the window's state.
+///
+/// The cross of their window outside the viewer's while their code does not
+/// run (the interface hidden by Ctrl+Alt+F1, the Director, the photo:
+/// `outside::keep`) closes that window at once, and their code hears of it
+/// only once it is drawn again: saved when their window closes, and not a
+/// second time when their code then runs the close.
+#[derive(Default)]
+pub struct SaveOnClose {
+    shown: bool,
+    closed: bool,
+    /// Their window outside was found closed while their code did not run.
+    closed_outside: bool,
+    /// That close was saved: the close their code runs later is not.
+    saved_ahead: bool,
+}
+
+impl SaveOnClose {
+    /// The window closed itself (its cross or Close), at the moment it did.
+    pub fn note_close(&mut self) {
+        self.closed = true;
+    }
+
+    /// Once per frame, with the window's state (`open`) and whether its
+    /// window outside was closed while its code does not run
+    /// (`closed_outside`, `Outside::closed_while_kept`): true when it closed
+    /// since the last call (a close recorded, the window found closed after
+    /// being open, or its window outside closed), once for any number of
+    /// closes.
+    pub fn closed(&mut self, ctx: &egui::Context, open: bool, closed_outside: bool) -> bool {
+        let toggled = super::widgets::take_toggled_closed(ctx, WINDOW);
+        let closed = std::mem::take(&mut self.closed) | toggled | (self.shown && !open);
+        self.shown = open;
+        // (the state remembered on every call, so that each new close outside is seen)
+        let was_outside = std::mem::replace(&mut self.closed_outside, closed_outside);
+        let outside_now = closed_outside && !was_outside;
+        if closed {
+            // the close their code runs at last: saved already if its
+            // window outside closed first
+            return !std::mem::take(&mut self.saved_ahead);
+        }
+        if !closed_outside {
+            // (their code ran and kept them open: the next close saves)
+            self.saved_ahead = false;
+            return false;
+        }
+        if outside_now && open {
+            self.saved_ahead = true;
+            return true;
+        }
+        false
+    }
+}
+
+/// A new cache folder chosen: the cache moves at the next start, said at
+/// once as Firestorm and Alchemy say it (the CacheWillBeMoved alert of
+/// LLFloaterPreference::changeCachePath and onClickResetCache,
+/// llfloaterpreference.cpp, notifications.xml).
+fn cache_move_modal(ctx: &egui::Context, p: &Palette, st: &mut OptionsUi, open: bool) {
+    let Some(folder) = st.cache_move_notice.clone().filter(|_| open) else {
+        st.cache_move_notice = None;
+        return;
+    };
+    let path = crate::cache_location::display(&folder);
+    let modal = crate::ui::widgets::Modal::new(egui::Id::unique("options_cache_move")).show(ctx, |ui| {
+        ui.set_width(380.0);
+        ui.label(
+            RichText::new(aurora_i18n::tr!("ui-options-cache-move-title"))
+                .size(15.0)
+                .strong()
+                .color(p.ink),
+        );
+        ui.add_space(6.0);
+        crate::ui::widgets::dialog_text(
+            ui,
+            RichText::new(aurora_i18n::tr!("ui-options-cache-move-text", path = path))
+                .size(12.5)
+                .color(p.muted),
+        );
+        ui.add_space(10.0);
+        if super::widgets::primary_button_sized(ui, p, aurora_i18n::tr!("common-ok"), Vec2::new(96.0, 26.0)).clicked() {
+            st.cache_move_notice = None;
+        }
+    });
+    if modal.should_close() {
+        st.cache_move_notice = None;
+    }
 }
 
 fn erase_logs_modal(ctx: &egui::Context, p: &Palette, st: &mut OptionsUi, r: &mut OptionsResult, open: bool) {
@@ -2497,9 +2759,8 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut
     let full = ui.available_rect_before_wrap();
     let now = ui.input(|i| i.time);
     // the rows behind a cog shown by "Go to"
-    if let Some(parent) = st.open_parent.take() {
-        st.open_subs.insert(parent);
-    }
+    let cogs = std::mem::take(&mut st.open_parent);
+    st.open_subs.extend(cogs);
     if let Some((page, tab, row)) = st.go_to.take() {
         // a link's row opens: the game-control mode it showed stays
         st.link_restore = None;
@@ -2553,8 +2814,11 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut
     let t = crate::frame_profile::step("options_sidebar", t);
     let searching = !st.query.trim().is_empty();
     let content_rect = page_area(ui, p, s, d, st, r, main, searching);
+    // a cache folder waiting for the restart: the footer says so in place
+    // of "Changes apply immediately", which it would contradict
+    let restart_pending = crate::cache_location::pending(&s.cache_location).is_some();
     let t = crate::frame_profile::step("options_page", t);
-    footer_bar(ui, p, st, footer, searching, close);
+    footer_bar(ui, p, st, footer, searching, restart_pending, close);
     undo_bar(ui, p, s, st, r, content_rect);
     crate::frame_profile::step("options_footer", t);
     st.count_stale = (input && !opening) || r.changed;
@@ -2612,7 +2876,7 @@ fn sidebar(
     ui.add_space(6.0);
     let searching = !st.query.trim().is_empty();
     let list_h = (side.bottom() - ui.cursor().top() - 4.0).max(0.0);
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("preferences-pages")
         .auto_shrink([false, false])
         .max_height(list_h)
@@ -2913,7 +3177,7 @@ fn page_area(
     // that (a row of fixed buttons, a long translation) scrolls into view
     // sideways instead of being cut off under the scrollbar in a narrow
     // window (#4935).
-    egui::ScrollArea::both()
+    crate::ui::scroll_area::ScrollArea::both()
         .id_salt(scroll_id)
         .auto_shrink([false, false])
         .max_height(rows_h)
@@ -2954,7 +3218,7 @@ fn page_area(
     rows
 }
 
-fn footer_bar(ui: &mut egui::Ui, p: &Palette, st: &mut OptionsUi, footer: Rect, searching: bool, close: &mut bool) {
+fn footer_bar(ui: &mut egui::Ui, p: &Palette, st: &mut OptionsUi, footer: Rect, searching: bool, restart_pending: bool, close: &mut bool) {
     ui.painter().hline(
         footer.x_range(),
         footer.top() + 0.5,
@@ -3003,7 +3267,12 @@ fn footer_bar(ui: &mut egui::Ui, p: &Palette, st: &mut OptionsUi, footer: Rect, 
         ui.add_space(6.0);
         // the hint gives way to the buttons when they leave it no room
         let hint = ui.painter().layout_no_wrap(
-            aurora_i18n::tr!("ui-options-changes-apply-immediately").to_owned(),
+            if restart_pending {
+                aurora_i18n::tr!("ui-options-cache-folder-at-restart")
+            } else {
+                aurora_i18n::tr!("ui-options-changes-apply-immediately")
+            }
+            .to_owned(),
             egui::FontId::proportional(11.5),
             p.muted,
         );

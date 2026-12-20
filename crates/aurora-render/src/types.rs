@@ -62,11 +62,24 @@ pub fn pack_snorm(v: f32) -> i8 {
     if !v.is_finite() {
         return 0;
     }
-    (v.clamp(-1.0, 1.0) * 127.0).round() as i8
+    // Keep the half step as in pack_skin_weight. Arithmetic right shift
+    // already rounds odd negative values away from zero.
+    let twice = (v.clamp(-1.0, 1.0) * 254.0) as i32;
+    ((twice + i32::from(twice >= 0)) >> 1) as i8
 }
 
 /// Steps of a packed tangent's angle around its normal.
 const TANGENT_STEPS: f32 = 127.0;
+
+#[inline]
+fn tangent_step(angle: f32) -> i32 {
+    // atan2 lies in [-PI, PI]. A single addition wraps a negative
+    // angle. Keep the original division and round the nonnegative
+    // step at the same half threshold as pack_skin_weight.
+    let turn = if angle < 0.0 { angle + std::f32::consts::TAU } else { angle };
+    let twice = (turn / std::f32::consts::TAU * (2.0 * TANGENT_STEPS)) as i32;
+    ((twice + 1) >> 1) % TANGENT_STEPS as i32
+}
 
 /// The normal a vertex shader reads from a snorm8 normal, unit length.
 fn unpacked_normal(normal: [i8; 4]) -> Option<Vec3> {
@@ -105,8 +118,7 @@ pub fn pack_tangent(normal: [i8; 4], t: [f32; 3], hand: f32) -> i8 {
     let (b1, b2) = tangent_basis(n);
     let (x, y) = (t.dot(b1), t.dot(b2));
     let angle = if x * x + y * y > 1e-12 { y.atan2(x) } else { 0.0 };
-    let step = (angle.rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU * TANGENT_STEPS).round() as i32 % TANGENT_STEPS as i32;
-    let code = (step + 1) as i8;
+    let code = (tangent_step(angle) + 1) as i8;
     if hand < 0.0 { -code } else { code }
 }
 
@@ -387,7 +399,8 @@ pub struct DrawRecord {
     pub spec_uv: [f32; 4],
     /// Legacy material: normal rotation, specular rotation, glossiness
     /// (exponent / 255), environment intensity (/ 255). PBR: normal,
-    /// metallic-roughness and emissive map rotations.
+    /// metallic-roughness and emissive map rotations, then 0 for full
+    /// lighting or -1 to keep just glTF base colour and coverage.
     pub legacy: [f32; 4],
     /// Legacy material: specular light color (rgb, linear). PBR: emissive
     /// map scale s, t, offset s, t.
@@ -1055,6 +1068,9 @@ pub struct ImpostorSprite {
     pub tile: u32,
     pub right: [f32; 3],
     pub up: [f32; 3],
+    /// Wearer's draw record for camera focus. `u32::MAX` leaves the
+    /// card out of the pick, independently of its picture or atlas slot.
+    pub record: u32,
 }
 
 impl DrawLists {
@@ -1806,7 +1822,8 @@ impl DlssReflex {
 }
 
 /// Whether Apple MetalFX can draw (metalfx.rs): what Preferences › Graphics ›
-/// Anti-aliasing shows of it.
+/// Anti-aliasing shows of it. Its frame interpolation answers with the same
+/// (metalfx_fg.rs, macOS 26 and later), for the generated frames.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum MetalFxSupport {
     /// The device has MetalFX's temporal upscaler: the setting applies at once.
@@ -1815,7 +1832,8 @@ pub enum MetalFxSupport {
     NoDevice,
     /// MetalFX would not make a scaler for the window's size, or the video
     /// memory refused its textures: FSR draws, and the log says why. Ready
-    /// again once a scaler is made (a new size, a new quality mode).
+    /// again once a scaler is made (a new size, a new quality mode). The
+    /// frame interpolation: no frame is generated.
     Failed,
     /// Not macOS: MetalFX is Apple's.
     #[default]
@@ -1938,6 +1956,9 @@ pub struct RenderSettings {
     pub dlss_rr_model: DlssRrModel,
     /// Frame generation (frame_gen.rs): with TAA or FSR, on Vulkan.
     pub fsr_fg: bool,
+    /// Frame generation by Apple MetalFX's frame interpolator
+    /// (metalfx_fg.rs): with any anti-aliasing, on macOS 26 and later.
+    pub metalfx_fg: bool,
     pub tonemapper: Tonemapper,
     /// "HDR and Emissive" (RenderDisableVintageMode, which drives
     /// RenderHDREnabled and RenderEnableEmissiveBuffer). Off, the Legacy
@@ -2060,6 +2081,7 @@ impl Default for RenderSettings {
             dlss_model: DlssModel::Default,
             dlss_rr_model: DlssRrModel::Default,
             fsr_fg: false,
+            metalfx_fg: false,
             tonemapper: Tonemapper::KhronosNeutral,
             hdr: true,
             shadow_resolution: 2048,
@@ -2372,6 +2394,12 @@ pub struct RainLook {
     /// Sand blowing (the debris' sand, 0..1): it gathers in drifts as snow
     /// does (sand-coloured, the snow's tint), and snakes along the ground.
     pub sand: f32,
+    /// How much of what falls the camera sees (0..1): 1 near my avatar,
+    /// fading to 0 as the camera goes far above it or far away (the
+    /// viewer's `weather::fall_seen`). The drops, the flakes and the
+    /// distant rain fade with it and are not drawn at 0; what lies on the
+    /// ground and the wetness memory go on as they were.
+    pub fall_seen: f32,
 }
 
 /// The colour and opacity of the rain and the snow (Aurora Weather's tint),
@@ -2507,6 +2535,7 @@ impl Default for RainLook {
             flutter: 1.0,
             fall_melts: true,
             sand: 0.0,
+            fall_seen: 1.0,
         }
     }
 }
@@ -2648,6 +2677,17 @@ pub enum PhotoContext {
     Use,
 }
 
+/// A photo drawn in parts (`FrameParams::photo_job`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PhotoJob {
+    /// Another for each photo: two of one size may follow each other with
+    /// no frame between them.
+    pub id: u64,
+    /// The pixels of its largest part, its tiles' context included until
+    /// it is drawn: what the video memory has to hold.
+    pub pixels: u64,
+}
+
 /// Camera and environment for one frame.
 #[derive(Debug, Clone)]
 pub struct FrameParams {
@@ -2709,7 +2749,12 @@ pub struct FrameParams {
     /// first part asked to its last taken), the frames between its parts
     /// included: the renderer keeps the pipelines and the captures'
     /// Ray Reconstruction state it began with until it is over.
-    pub photo_job: bool,
+    pub photo_job: Option<PhotoJob>,
+    /// The Director renders a film offline, the window's frames between
+    /// the film's included: one capture from its first frame to its last
+    /// for the captures' Ray Reconstruction (`dlss::snapshot_begins`). Its
+    /// number, another for each film.
+    pub film_job: Option<u64>,
     pub camera_pos: Vec3,
     pub near: f32,
     pub far: f32,
@@ -3647,6 +3692,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tangent_codes_match_float_round_across_zero_and_at_every_half_step() {
+        use std::f32::consts::{PI, TAU};
+        let check = |a: f32| {
+            let expected = (a.rem_euclid(TAU) / TAU * TANGENT_STEPS).round() as i32 % TANGENT_STEPS as i32;
+            assert_eq!(tangent_step(a), expected, "{a:?}");
+        };
+        for i in 0..127 {
+            let tie = (i as f32 + 0.5) / TANGENT_STEPS * TAU;
+            let a = if tie > PI { tie - TAU } else { tie };
+            for angle in [a.next_down(), a, a.next_up()] {
+                check(angle);
+            }
+        }
+        for angle in [-PI, -f32::from_bits(1), -0.0, 0.0, f32::from_bits(1), PI] {
+            check(angle);
+        }
+    }
+
+    #[test]
+    fn packed_normals_match_float_round_at_every_signed_half_step() {
+        let check = |v: f32| {
+            let expected = if v.is_finite() {
+                (v.clamp(-1.0, 1.0) * 127.0).round() as i8
+            } else {
+                0
+            };
+            assert_eq!(pack_snorm(v), expected, "{v:?}");
+        };
+        for step in -127..127 {
+            let tie = (step as f32 + 0.5) / 127.0;
+            for v in [tie.next_down(), tie, tie.next_up()] {
+                check(v);
+            }
+        }
+        for v in [-1.0, 1.0, -0.0, 0.0, -1.5, 1.5, f32::NEG_INFINITY, f32::INFINITY, f32::NAN] {
+            check(v);
+        }
+    }
+
+    #[test]
     fn packed_skin_weights_match_float_round_at_every_half_step() {
         let check = |w: f32| assert_eq!(pack_skin_weight(w), (w.clamp(0.0, 1.0) * 65535.0).round() as u16, "{w:?}");
         for step in 0..u16::MAX {
@@ -3853,6 +3938,7 @@ mod tests {
             tile: 3,
             right: [1.0, 0.0, 0.0],
             up: [0.0, 0.0, 1.0],
+            record: 38,
         });
         scene.impostor_captures.push(ImpostorCapture {
             tile: 3,
@@ -3914,6 +4000,7 @@ mod tests {
         assert_eq!(packet.select_pattern[0].record, 30);
         assert_eq!(packet.hud_select_pattern[0].record, 31);
         assert_eq!((packet.particles.len(), packet.impostor_sprites.len()), (1, 1));
+        assert_eq!(packet.impostor_sprites[0].record, 38);
         assert_eq!(packet.impostor_captures[0].blend[0].record, 12);
         assert_eq!(packet.gpu.map(|g| g.draw_distance), Some(128.0));
         // what the earlier frame held is gone, its memory is reused

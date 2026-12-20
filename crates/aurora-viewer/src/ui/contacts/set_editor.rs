@@ -244,7 +244,7 @@ fn body(
     tab_bar(ui, p, &mut st.editor.tab, cfg.friends.len());
     ui.add_space(18.0);
     let rows_h = (ui.available_height() - FOOTER_H).max(0.0);
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt(("set-editor-tab", st.editor.tab as u8))
         .auto_shrink([false, false])
         .max_height(rows_h)

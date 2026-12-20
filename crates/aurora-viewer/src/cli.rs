@@ -62,6 +62,14 @@ pub struct Cli {
     /// link opened while Aurora is closed starts the executable, not the
     /// package's launcher that sets the variable.
     pub packaged: bool,
+    /// `--safe`: start with the safe graphics (the Potato level), the
+    /// settings before kept aside for the login screen to offer back
+    /// (`app/safe_graphics.rs`): a way out of graphics that leave the window
+    /// black, which reinstalling does not reset. The Second Life viewer,
+    /// Firestorm and Alchemy list `--safe` (SafeMode, app_settings/
+    /// cmd_line.xml) for their "safe" feature mask (`LLFeatureManager::
+    /// setSafe`), which none of them calls today.
+    pub safe: bool,
     help: bool,
     version: bool,
 }
@@ -104,7 +112,7 @@ pub fn get() -> &'static Cli {
                 .map(|(code, _)| code)
                 .collect::<Vec<_>>()
                 .join(", ");
-            println!("{}", aurora_i18n::tr!("cli-usage", languages = languages));
+            println!("{}", aurora_i18n::tr!("cli-usage-text", languages = languages));
             std::process::exit(0);
         }
         if cli.version {
@@ -139,6 +147,8 @@ fn parse(args: impl Iterator<Item = String>) -> Cli {
             cli.vr = true;
         } else if a == "--packaged" {
             cli.packaged = true;
+        } else if a == "--safe" {
+            cli.safe = true;
         } else if let Some(mode) = a.strip_prefix("--vr-mode=") {
             cli.vr_mode = match mode {
                 "avatar" => crate::camera::VrView::Avatar,
@@ -343,6 +353,10 @@ mod tests {
     #[test]
     fn packaged_is_a_flag_and_a_link_cannot_carry_it() {
         assert!(parse(["--packaged", "-url", "secondlife://Region/1/2/3"].into_iter().map(String::from)).packaged);
+        assert!(parse(["--safe", "--title", "T"].into_iter().map(String::from)).safe);
+        assert!(!parse(["--title", "T"].into_iter().map(String::from)).safe);
+        // after a link, nothing is read
+        assert!(!parse(["-url", "secondlife://Region/1/2/3", "--safe"].into_iter().map(String::from)).safe);
         let cli = parse(["-url", "secondlife://Region/1/2/3", "--packaged"].into_iter().map(String::from));
         assert!(!cli.packaged);
         assert!(!parse(std::iter::empty()).packaged);

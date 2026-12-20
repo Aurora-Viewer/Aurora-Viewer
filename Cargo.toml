@@ -12,7 +12,8 @@ publish = false
 # The single local profile: check.ps1 (clippy, tests) and the demo runs share
 # it, so a worktree compiles everything once. It behaves like the shipped
 # build (no debug assertions or overflow checks, no console window) and only
-# skips the slow LTO of --release, kept for releases and performance work.
+# skips the slow full optimisation of Aurora's own crates (opt-level 3 in
+# --release), kept for releases and performance work.
 # Debug info: line tables only (function names and line numbers in crash
 # stacks, without the gigabytes of full debug info in target/).
 [profile.dev]
@@ -22,12 +23,6 @@ debug-assertions = false
 overflow-checks = false
 
 [profile.dev.package."*"]
-opt-level = 3
-
-# The texture decoder is the hot loop of a region's loading, and replaces a
-# dependency (OpenJPEG, built with full optimisation like every dependency):
-# it is built as one. A small crate without dependents but aurora-assets.
-[profile.dev.package.aurora-j2k]
 opt-level = 3
 
 # The one exception to the single profile: the viewer crate's own test
@@ -55,15 +50,10 @@ incremental = false
 # are rebuilt only when Cargo.lock or the Rust version changes, and the
 # viewer's interface tests spend most of their time in them: on the same
 # hosted runner those tests take 158 s instead of 566 s. 1 and not 3: the
-# tests run as fast, and a cache built from nothing costs less (TASKS.md,
+# tests run as fast, and a cache built from nothing costs less (the AV plan,
 # task `ci-optimised-deps`, has the measures). Without this section `ci`
 # would inherit the 3 of `dev`.
 [profile.ci.package."*"]
-opt-level = 1
-
-# The texture decoder's tests decode thousands of codestreams with it and
-# with OpenJPEG: optimised like the dependencies, they take seconds.
-[profile.ci.package.aurora-j2k]
 opt-level = 1
 
 # "Debug viewer" of aurora-tools.cmd (target\debugging): a console window,
@@ -79,9 +69,18 @@ overflow-checks = true
 opt-level = 3
 debug = "line-tables-only"
 
+# Releases (the Release and Nightly workflows, build-release.ps1, the DLSS
+# updater) and performance work. No LTO across crates: `lto = false` is
+# Cargo's default, which still runs ThinLTO between the codegen units of each
+# crate. With `lto = "thin"` the whole-program stage redid the optimisation
+# of every crate at each build, on one to three cores with the memory full:
+# the viewer crate took 33 min instead of 9 min 44 s on a 32-thread PC with
+# 32 GB, and the viewer ran no faster, in demo or on the grid (the AV plan,
+# task `release-build-time`, 2026-12-18). 256 codegen units for the viewer
+# crate gained nothing.
 [profile.release]
 debug = "line-tables-only"
-lto = "thin"
+lto = false
 codegen-units = 16
 
 # Shared lints: every crate opts in with `[lints] workspace = true`.

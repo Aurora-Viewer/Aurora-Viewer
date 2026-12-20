@@ -166,6 +166,7 @@ pub mod rlva;
 pub mod rlva_selftest;
 pub mod script_queue;
 pub mod scripts;
+pub mod scroll_area;
 pub mod search;
 pub mod second_camera;
 pub mod shader_notice;
@@ -336,6 +337,15 @@ pub struct Panels {
 }
 
 impl Panels {
+    /// Leave the scene clear on demo startup, even with a saved layout.
+    /// Window gestures need their targets before the first frame. Other
+    /// scenarios (People, Conversations, UI…) open their own windows later.
+    pub fn prepare_demo(&mut self, snap: bool, minimized: bool, resize: Option<&str>) {
+        let target = resize.map(|value| value.split_once(',').map_or("conversations", |(_, window)| window.trim()));
+        self.people = snap || target == Some("people");
+        self.chat = snap || minimized || target == Some("conversations");
+    }
+
     /// The panels of a new session: those the settings recorded at the last
     /// exit, or, without a settings file, the first-launch layout of
     /// `Settings::default` (the radar, the mini-map and Conversations).
@@ -478,6 +488,22 @@ mod tests {
         .into_iter()
         .filter_map(|(name, open)| open.then_some(name))
         .collect()
+    }
+
+    #[test]
+    fn demo_starts_with_people_and_conversations_closed_unless_needed_for_a_gesture() {
+        let settings = Settings::default();
+        let mut panels = Panels::from_settings(&settings);
+        panels.prepare_demo(false, false, None);
+        assert_eq!(open(&panels), ["minimap"]);
+        panels.prepare_demo(false, true, None);
+        assert_eq!(open(&panels), ["chat", "minimap"]);
+        panels.prepare_demo(false, false, Some("drag, people"));
+        assert_eq!(open(&panels), ["people", "minimap"]);
+        panels.prepare_demo(false, false, Some("edge"));
+        assert_eq!(open(&panels), ["chat", "minimap"]);
+        panels.prepare_demo(true, false, None);
+        assert_eq!(open(&panels), ["chat", "people", "minimap"]);
     }
 
     #[test]

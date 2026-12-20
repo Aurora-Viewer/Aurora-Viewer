@@ -134,6 +134,7 @@ mod screen_info;
 #[cfg(any(target_os = "linux", test))]
 mod screen_power;
 mod screen_rate;
+mod scroll_bars;
 #[cfg(target_os = "linux")]
 mod session_lock;
 mod settings;
@@ -557,7 +558,7 @@ fn run_viewer() -> anyhow::Result<()> {
     // a save asked on a way out other than `shutdown` (saves.rs)
     saves::wait(std::time::Duration::from_secs(5));
     // the browsers stop with the app; their private profiles are removed
-    // while the plugins let go of their files
+    // once the plugins have ended (no wait without a private browser)
     let restart_vr = app.requested_vr_restart();
     let restart = app.requested_restart();
     app.leak_session_at_exit();

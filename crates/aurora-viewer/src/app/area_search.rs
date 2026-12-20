@@ -3,6 +3,8 @@
 //   newview/fsareasearch.cpp, newview/fsareasearch.h
 //     Copyright (c) 2012 Techwolf Lupindo
 //     originally LGPL 2.1 only
+//     with changes by Cron Stardust (patches: prim count, price, zoom to)
+//     and Ansariel Hiller (FIRE-15755, agent parcel filter)
 //   newview/llselectmgr.cpp, newview/llselectmgr.h,
 //   newview/llviewerwindow.cpp, newview/llviewerwindow.h
 //     Copyright (C) 2010, Linden Research, Inc.

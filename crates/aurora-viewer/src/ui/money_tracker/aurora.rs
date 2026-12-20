@@ -202,7 +202,7 @@ impl MoneyTrackerUi {
                 );
             });
         } else {
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("money-tracker-list")
                 .auto_shrink([false, false])
                 .max_height(height)

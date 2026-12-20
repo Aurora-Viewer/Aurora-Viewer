@@ -33,6 +33,13 @@
 //   newview/app_settings/shaders/class1/environment/waterFogF.glsl
 //     Copyright (C) 2005-2023, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   boxIntersect in newview/app_settings/shaders/class3/deferred/
+//   reflectionProbeF.glsl, from seblagarde.wordpress.com
+//     by Sebastien Lagarde (parallax-corrected cubemaps)
+//     no licence stated
+//   sphereIntersect in the same file, from scratchapixel.com
+//     by Scratchapixel (ray-sphere intersection)
+//     no licence stated
 //   llimagej2coj/llimagej2coj.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -215,7 +222,7 @@ struct Frame {
     lightning: vec4<f32>,       // the lightning's glow: xy the way to it, z its height (sine), w how bright
     aurora: vec4<f32>,          // the aurora: x how bright (0: none), y its heading (rad, clockwise from north), z its foot's height (0..1), w colours (0 green, 1 violet, 2 red)
     photo: vec4<f32>,           // the main view of a photo tile: its part of the photo (left, top, width, height); zero otherwise
-    tex_lod: vec4<f32>,         // x: the material textures' mip bias (FSR drawing the world smaller than the window, fsr.rs mip_bias); 0 otherwise. y: 1 = the objects fade at the draw distance (object.wgsl edge_gone; main view)
+    tex_lod: vec4<f32>,         // x: the material textures' mip bias (FSR drawing the world smaller than the window, fsr.rs mip_bias); 0 otherwise. y: 1 = the objects fade at the draw distance (object.wgsl edge_gone; main view). zw: this frame's anti-aliasing jitter in pixels, x right and y down (frame_jitter)
     soft: vec4<f32>,            // x: 1 = the soft shadows' mask is read (main view), y: share of the light the sun's shadows let through (1 - intensity), z: projectors' light size in metres (0: the 5-tap filter), main view only; w: skip Ignore Object in the narrowed pick view
     snow_stamp_z: array<vec4<f32>, 4>, // the soles' heights of snow_stamps (m), four to a vec4
     snow_far: vec4<f32>,        // x how far the snow lying is drawn (m), whatever falls (while it snows and while it melts); y the rough snow texture's slot (0: none); zw the corner of deep snow's base map (snow_base)
@@ -233,7 +240,9 @@ struct Frame {
     // Aurora Weather's tint (types.rs WeatherTint::uniform): [0] the rain's
     // linear colour and opacity (0..2), [1] the snow's, [2] x the liquid's
     // thickness, y the gust (0 lulls, 1 gusts), z 1 when set (0: no tint);
-    // [3] x how fast what falls falls, y how far flakes swing (scales)
+    // [3] x how fast what falls falls, y how far flakes swing (scales), z
+    // how much of what falls the camera sees (`fall_seen`, set with or
+    // without a tint)
     weather_tint: array<vec4<f32>, 4>,
     // Aurora Weather's debris pictures (bindless slots, 0 none): [0..2] the
     // leaves', [2..4] the paper's (debris.wgsl)
@@ -259,6 +268,12 @@ fn fall_speed_scale() -> f32 {
 fn flutter_scale() -> f32 {
     if (frame.weather_tint[2].z < 0.5) { return 1.0; }
     return frame.weather_tint[3].y;
+}
+
+// How much of what falls the camera sees (types.rs `RainLook::fall_seen`):
+// 1 near my avatar, 0 far above it or far away.
+fn fall_seen() -> f32 {
+    return frame.weather_tint[3].z;
 }
 
 // The rain's colour and opacity: white and 1 when no tint is set.
@@ -465,6 +480,13 @@ fn frame_fog_mode() -> f32 {
 fn frame_sky_obj_light_w() -> f32 {
     if ((FOLD_MORE & MORE_VALUES) != 0u) { return FOLD_SKY_OBJ_LIGHT_W; }
     return frame.sky_obj_light.w;
+}
+
+// This frame's anti-aliasing jitter in pixels (x right, y down): where it
+// moved the image. What a pixel's centre shows this frame is drawn that far
+// from it without the jitter. Zero without a jittered anti-aliasing.
+fn frame_jitter() -> vec2<f32> {
+    return frame.tex_lod.zw;
 }
 
 // (the mip bias: 0 unless FSR draws the world smaller than the window)
@@ -2168,6 +2190,16 @@ const DEPTH_FACE_CULL_OFF: u32 = 0x1000u;
 // have and works out the sky's reflection it does not show, as before
 // (AURORA_READ_SKIP=off, to compare; `read_skip`)
 const READ_SKIP_OFF: u32 = 0x2000u;
+// frame.light_mode.w, main view only: a blended layer lying on the surface
+// behind it stands in the lighting depth at its own, as it did
+// (`AURORA_RT_AB`'s `lying`, rt_shadows.rs `ab_lying_off`; object.wgsl
+// `texel_lies`)
+const LAYER_LYING_OFF: u32 = 0x8000u;
+// frame.light_mode.w, main view only: the reflections' roughness is the
+// material's own on a normal map's fine grain too, as it was
+// (`AURORA_RT_AB`'s `grain`, rt_shadows.rs `ab_grain_off`; object.wgsl
+// `eval_material_base`)
+const GRAIN_OWN_OFF: u32 = 0x10000u;
 // frame.light_mode.w, main view only: the traced reflections take the
 // place of the reflection the shading gives a pixel (ssr.wgsl `fs_ssr_rt`),
 // which works it out again from the G-buffer's roughness (object.wgsl
@@ -2237,6 +2269,26 @@ fn toksvig_variance(map_len: f32) -> f32 {
     let len = clamp(map_len, 1e-3, 1.0);
     return max(SPECULAR_AA_TOKSVIG_FROM - len, 0.0) / len;
 }
+
+// How many texels of its normal map a pixel covers along its longer side,
+// from which the map's relief counts as a grain the pixel cannot resolve,
+// and from which all of it does (object.wgsl `eval_material_base`). Under
+// half a texel a pixel the relief is drawn over several pixels: a mirror
+// shows it whole.
+const GRAIN_TEXELS_FROM: f32 = 0.5;
+const GRAIN_TEXELS_ALL: f32 = 1.0;
+// The level of the map the grain is read from, above the one whose texels
+// are a pixel wide: texels of two pixels, which hold the pixel, what the
+// jitter adds around it and its neighbours' share, and whose filtered read
+// changes smoothly from a pixel to the next (no dot of mirror in a grained
+// face, no dot of grain in a mirror).
+const GRAIN_LOD: f32 = 1.0;
+// The widest roughness a grain gives the reflections: the one to which the
+// glossy rays' share is whole (ssr.wgsl `gloss_share`). A polished face with
+// a grain then reflects, blurred, the room its rays meet. Past it the
+// probes' image takes over, which is not the room's own: a grained panel
+// showed paler than the dark room around it.
+const GRAIN_ROUGH_MAX: f32 = 0.45;
 
 // Perceptual roughness widened by the normal's variance.
 fn specular_aa_roughness(perceptual: f32, variance: f32) -> f32 {
@@ -4313,6 +4365,25 @@ fn water_fx_sea_cell(p: vec2<f32>) -> WaterSeaCell {
     cell.chop=mix(b.y,1.0,out);
     return cell;
 }
+// The swell's ray label at `p` (x: its offset from the open plane across
+// its way, m; y: the seam where its two arms cross in an island's lee),
+// both grids' mixed by the fade, bilinear (water_effects.rs SEA_LABEL_ROW:
+// new, previous, new seam, previous seam); past the grid its edge's label
+// going on (the bake brings it back to the open sea's there) and its seam
+// fading out. Read once a point, by water_fx_sea_at, for the swell's sets
+// (water_sets) and its sway on the seam (water_sea's `slide`).
+fn water_fx_sea_label(p: vec2<f32>) -> vec2<f32> {
+    let lo=water_fx.sea_area.xy;let extent=max(water_fx.sea_area.z,1.0);
+    let inside=clamp(p,lo,lo+vec2<f32>(extent));
+    let pos=clamp((inside-lo)/extent*128.0-0.5,vec2<f32>(0.0),vec2<f32>(127.0));
+    let i=vec2<i32>(floor(pos));let j=min(i+vec2<i32>(1),vec2<i32>(127));let f=fract(pos);
+    let r=vec2<i32>(0,1792);
+    let l=mix(mix(textureLoad(water_ground,i+r,0),textureLoad(water_ground,vec2<i32>(j.x,i.y)+r,0),f.x),
+        mix(textureLoad(water_ground,vec2<i32>(i.x,j.y)+r,0),textureLoad(water_ground,j+r,0),f.x),f.y);
+    let b=clamp(water_fx.sea.shore.x,0.0,1.0);
+    let out=smoothstep(0.0,120.0,distance(p,inside));
+    return vec2<f32>(mix(l.y,l.x,b),mix(mix(l.w,l.z,b),0.0,out));
+}
 // The spectrum's wind sea at `p` (water_fft.rs `OceanMaps::sample`): per
 // cascade, its maps in the bathymetry texture from row 320 (displacement
 // xyz and ∂Dx/∂y, then the slopes and ∂Dx/∂x, ∂Dy/∂y, then the lingering
@@ -4767,6 +4838,11 @@ fn water_fx_sea_at(p: vec2<f32>) -> WaterSeaAt {
         at.wave=lw.xy*lw.z;
         at.phase=lw.z*dot(p-water_fx.sea.frame.xy,lw.xy);
         at.turn=0.0;at.fade=1.0;
+    } else {
+        // the ray label the swell's sets lie along (none on the wind sea's
+        // own wave)
+        let label=water_fx_sea_label(p);
+        at.along=label.x;at.seam=label.y;
     }
     // the real bed under the fine bathymetry round the camera, the sea
     // grid's depth past it (faded over its last 12 %: the swash once

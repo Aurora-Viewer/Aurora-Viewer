@@ -5,6 +5,7 @@
 //   newview/llweb.cpp, newview/llweb.h
 //     Copyright (C) 2010-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Hecklezz (FS:TJ, SL Marketplace menu entry)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -83,8 +84,8 @@ impl MarketplaceUi {
         self.open && self.web.focused && self.web.running()
     }
 
-    pub fn focused_web(&mut self) -> Option<&mut aurora_media::MediaPlugin> {
-        self.web_has_focus().then(|| self.web.plugin_mut()).flatten()
+    pub fn focused_web(&mut self) -> Option<&mut WebView> {
+        (self.web_has_focus() && self.web.running()).then_some(&mut self.web)
     }
 
     /// The system id of the marketplace page's browser process, while one

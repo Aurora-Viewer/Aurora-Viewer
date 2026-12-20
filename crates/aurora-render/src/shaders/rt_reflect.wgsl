@@ -52,8 +52,15 @@ struct Params {
     // (rt_shadows.rs `prev_clip_from_clip`): where the glossy history is
     // read (rt_history.wgsl `prev_pixel_through`).
     prev_clip_from_clip: mat4x4<f32>,
+    // The same without either frame's jitter (as rt_gi.wgsl's): where the
+    // mirror rays' memory is read (`mirror_kept`). A still view reads its
+    // own pixel there, whose frames then add up to the mean over the
+    // pixel's width; read as last frame was drawn, a fraction of a pixel
+    // aside at each frame, it would spread over its neighbours.
+    still_clip_from_clip: mat4x4<f32>,
     // x: 1 for the history read at its old place (rt_shadows.rs `ab_off`:
-    // the diagnosis `AURORA_RT_AB`)
+    // the diagnosis `AURORA_RT_AB`), y: 1 for the mirror rays without their
+    // memory (`ab_steady_off`)
     ab: vec4<f32>,
     prev_camera: vec4<f32>,
     // half resolution: width, height; z: the frame's number, w: the frames
@@ -113,6 +120,9 @@ struct Params {
 @group(0) @binding(24) var probe_irr_tex: texture_cube_array<f32>;
 // the weather's memory, for the snow lying where a ray lands (rt_snow.wgsl)
 @group(0) @binding(25) var snow_memory: texture_2d<f32>;
+// `cs_reflect`: last frame's mirror reflection (`out_tex` then), rgb, and in
+// a its surface's distance from that frame's eye plus 1, 0 without a hit
+@group(0) @binding(26) var kept_tex: texture_2d<f32>;
 
 fn oct_decode(e_in: vec2<f32>) -> vec3<f32> {
     let e = e_in * 2.0 - vec2<f32>(1.0);
@@ -275,7 +285,7 @@ fn hit_sent(s: Surface, hit: vec3<f32>, dir: vec3<f32>, t: f32, lod: f32, offset
     let flags = record_vec(s.record, RECORD_FLAGS).x;
     let bare = base_color(s.record, s.uv, lod).rgb;
     let base = mix(bare, snow_hit_albedo(params.lit), snow);
-    let glow = emissive_color(s.record) * (1.0 - snow);
+    let glow = emissive_color(s.record, s.uv, lod, params.lit.ground_color.w > 0.5) * (1.0 - snow);
     let lamps = Lamps(u32(params.mode.z), params.mode.w > 0.5, -1.0);
     if ((flags & FLAG_FULLBRIGHT) != 0u) {
         var shown = (bare + glow) * (1.0 - snow);
@@ -288,7 +298,7 @@ fn hit_sent(s: Surface, hit: vec3<f32>, dir: vec3<f32>, t: f32, lod: f32, offset
     // `ll_final_scale`)
     let glow_lit = glow * select(1.0, 1.1, params.lit.sunlit.w > 0.5 && params.lit.sunlit.w < 1.5);
     let grazing = 1.0 - max(dot(s.normal, -dir), 0.0);
-    if ((flags & FLAG_PBR) != 0u) {
+    if (hit_uses_pbr(s.record, flags)) {
         let orm = pbr_orm(s.record, s.uv, lod);
         let occlusion = orm.x;
         let roughness = mix(orm.y, SNOW_HIT_ROUGHNESS, snow);
@@ -495,6 +505,126 @@ fn traced(start: vec3<f32>, toward: vec3<f32>, dist: f32, bounces: u32) -> vec4<
     return vec4<f32>(color, 1.0);
 }
 
+// ---- The mirror ray's memory. A frame draws each pixel a little off its
+// centre (the anti-aliasing's offset, another at each frame). Where the
+// normal turns fast from one pixel to the next (the facets of a hammered or
+// glittering relief seen close, a thin polished rod, a rim) that offset
+// sends the mirror ray another way at each frame: a lamp is met at one
+// frame and missed at the next, and the pixel sparkles in a still view,
+// under any anti-aliasing (it is off without one). What such a pixel shows
+// is the mean of what its width mirrors, which no single ray gives: it
+// keeps last frame's reflection of its surface and takes a share of this
+// frame's, as the glossy rays do, at the full resolution and with no
+// filter across the relief, which the glossy ones cannot keep
+// (`cs_gloss_filter`). A mirror whose normal holds still keeps nothing and
+// shows each frame's ray as it is.
+
+// The turn of the normal from a pixel to its neighbours (the length of
+// their difference, radians for a small one) from which a mirror ray takes
+// a memory, and the one from which the memory is as long as it may.
+const MIRROR_TURN_FROM: f32 = 0.01;
+const MIRROR_TURN_ALL: f32 = 0.05;
+// The frames it averages at most.
+const MIRROR_HISTORY: f32 = 16.0;
+// How much deeper a neighbour is for it to be another surface behind this
+// one's outline (the reversed depth's ratio).
+const MIRROR_OUTLINE: f32 = 0.03;
+
+// How far the normal `n` of `pixel` turns to its four neighbours' on its
+// own surface; `MIRROR_TURN_ALL` for a thing a pixel wide, which has no
+// neighbour of its own across it and whose normal turns all the way within
+// the pixel. A flat mirror's edge, with the background on one side alone,
+// turns no more than its face: it shows what moves in it at once.
+fn mirror_turn(pixel: vec2<i32>, depth: f32, n: vec3<f32>) -> f32 {
+    let last = vec2<i32>(params.screen.xy) - vec2<i32>(1);
+    var turn = 0.0;
+    // the neighbours behind the outline: left, right, up, down
+    var behind = 0u;
+    for (var i = 0u; i < 4u; i++) {
+        let step = vec2<i32>(i32(i & 1u) * 2 - 1, 0);
+        let q = clamp(pixel + select(step, step.yx, i >= 2u), vec2<i32>(0), last);
+        let there = textureLoad(depth_tex, q, 0);
+        // (reversed depth: a smaller one is further)
+        if (there < depth * (1.0 - MIRROR_OUTLINE)) {
+            behind |= 1u << i;
+        } else if (there <= depth * (1.0 + MIRROR_OUTLINE)) {
+            turn = max(turn, length(oct_decode(textureLoad(gbuf_tex, q, 0).xy) - n));
+        }
+    }
+    if ((behind & 3u) == 3u || (behind & 12u) == 12u) {
+        turn = max(turn, MIRROR_TURN_ALL);
+    }
+    return turn;
+}
+
+// The frames a mirror ray's memory averages on a surface whose normal turns
+// by `turn` a pixel: none (1) under `MIRROR_TURN_FROM`, and no more than
+// the eye's move lets the reflection stand still within what the pixel
+// mirrors (`GLOSS_DRIFT`, as `cs_gloss` has it for a roughness's spread).
+fn mirror_frames(turn: f32, v: vec3<f32>, world: vec3<f32>, moving: bool) -> f32 {
+    var most = mix(1.0, MIRROR_HISTORY, smoothstep(MIRROR_TURN_FROM, MIRROR_TURN_ALL, turn));
+    let turned = length(v - normalize(params.prev_camera.xyz - world));
+    most = min(most, GLOSS_DRIFT * turn / max(turned, 1e-6));
+    if (moving) {
+        most = min(most, GLOSS_HISTORY_MOVING);
+    }
+    // (AURORA_RT_RAW: each frame's rays alone)
+    if (params.gloss.w > 0.0) {
+        most = min(most, params.gloss.w);
+    }
+    return max(most, 1.0);
+}
+
+// Whether last frame's pixel `q` held a mirror reflection of the surface
+// `back` describes: what it kept in `was`.
+fn mirror_held(q: vec2<i32>, back: Back, was: ptr<function, vec4<f32>>) -> bool {
+    if (any(q < vec2<i32>(0)) || any(q >= vec2<i32>(params.screen.xy))) {
+        return false;
+    }
+    let held = textureLoad(kept_tex, q, 0);
+    *was = held;
+    return held.a >= 1.0 && abs(held.a - 1.0 - back.expected) < back.tolerance;
+}
+
+// Last frame's mirror reflection of the surface at `back` (rgb, and 1 in a
+// where there is one): between the four pixels around where it was, those
+// that held it, or the nine nearest where none of them did (a rod a pixel
+// wide, which the frame's offset shows in one pixel then in the next), as
+// `gloss_kept`.
+fn mirror_kept(back: Back) -> vec4<f32> {
+    if (params.gloss.x < 0.5 || back.at.x < 0.0) {
+        return vec4<f32>(0.0);
+    }
+    let c = back.at - vec2<f32>(0.5);
+    let corner = vec2<i32>(floor(c));
+    let f = c - floor(c);
+    var sum = vec4<f32>(0.0);
+    var was = vec4<f32>(0.0);
+    for (var i = 0u; i < 4u; i++) {
+        let o = vec2<i32>(i32(i & 1u), i32(i >> 1u));
+        let w = mix(1.0 - f.x, f.x, f32(o.x)) * mix(1.0 - f.y, f.y, f32(o.y));
+        if (w < 1e-3 || !mirror_held(corner + o, back, &was)) {
+            continue;
+        }
+        sum += vec4<f32>(was.rgb, 1.0) * w;
+    }
+    if (sum.a < 1e-3) {
+        sum = vec4<f32>(0.0);
+        let near = vec2<i32>(round(c));
+        for (var y = -1; y <= 1; y++) {
+            for (var x = -1; x <= 1; x++) {
+                if (mirror_held(near + vec2<i32>(x, y), back, &was)) {
+                    sum += vec4<f32>(was.rgb, 1.0);
+                }
+            }
+        }
+    }
+    if (sum.a <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>(sum.rgb / sum.a, 1.0);
+}
+
 @compute @workgroup_size(8, 8)
 fn cs_reflect(@builtin(global_invocation_id) id: vec3<u32>) {
     let pixel = vec2<i32>(id.xy);
@@ -521,7 +651,30 @@ fn cs_reflect(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let facing = normalize(n + v * max(FACING_MIN - dot(n, v), 0.0));
     let r = kept_above(pixel, depth, reflect(-v, facing));
-    textureStore(out_tex, pixel, traced(world + n * (0.01 + 0.002 * dist), r, dist, BOUNCES));
+    var now = traced(world + n * (0.01 + 0.002 * dist), r, dist, BOUNCES);
+    let turn = select(mirror_turn(pixel, depth, n), 0.0, params.ab.y > 0.5);
+    if (turn > MIRROR_TURN_FROM) {
+        let back = back_from(pixel, prev_pixel_through(params.still_clip_from_clip, pixel, depth), world, dist);
+        let frames = mirror_frames(turn, v, world, back.moving);
+        // A ray that meets nothing leaves the pixel to the probes' image
+        // (ssr.wgsl `fs_ssr_rt`): one frame's ray would, and the next one's
+        // not. Here it brings that image itself, to be averaged with the
+        // hits of the frames before.
+        if (now.a <= 0.0 && frames > 1.0) {
+            now = vec4<f32>(mirrored_at(params.lit, world, r, 0.0), 1.0);
+        }
+        let kept = mirror_kept(back);
+        if (now.a > 0.0 && kept.a > 0.0) {
+            // (one ray in many that meets a lamp would stay a bright spot
+            // for as long as the memory: `gloss_capped`, as far as it
+            // counts for less than a whole frame)
+            let share = 1.0 / frames;
+            now = vec4<f32>(mix(kept.rgb, mix(gloss_capped(now.rgb), now.rgb, share), share), 1.0);
+        }
+    }
+    // (the distance from the eye beside the colour, for next frame's
+    // `mirror_held`: 0 stays a ray that met nothing)
+    textureStore(out_tex, pixel, vec4<f32>(now.rgb, select(0.0, 1.0 + dist, now.a > 0.0)));
 }
 
 // ---- The glossy reflections: the surfaces between a mirror and a matte

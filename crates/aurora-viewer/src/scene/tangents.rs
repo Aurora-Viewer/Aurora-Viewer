@@ -158,7 +158,7 @@ impl MeshTangents {
     }
 }
 
-/// None when the face has no normals or no texture coordinates, or an index out of range.
+/// Skip faces with missing attributes, out-of-range indices or non-finite MikkTSpace inputs.
 pub fn mesh_corner_tangents(
     positions: &[[f32; 3]],
     normals: &[[f32; 3]],
@@ -167,7 +167,7 @@ pub fn mesh_corner_tangents(
     scale: Vec3,
 ) -> Option<MeshTangents> {
     let count = positions.len();
-    if normals.len() != count || uvs.len() != count || indices.iter().any(|&i| i as usize >= count) {
+    if normals.len() != count || uvs.len() != count || indices.iter().copied().max().is_some_and(|i| usize::from(i) >= count) {
         return None;
     }
     let scale = if scale.is_finite() && scale.min_element() > 0.0 {
@@ -175,8 +175,14 @@ pub fn mesh_corner_tangents(
     } else {
         Vec3::ONE
     };
+    // Even a finite scale can overflow. Reject bad inputs before allocating
+    // the per-corner array or entering MikkTSpace's spatial grouping.
+    let positions: Vec<_> = positions.iter().map(|p| Vec3::from_array(*p) * scale).collect();
+    if positions.iter().any(|p| !p.is_finite()) || normals.as_flattened().iter().chain(uvs.as_flattened()).any(|x| !x.is_finite()) {
+        return None;
+    }
     let mut mikk = Mikk {
-        positions: positions.iter().map(|p| Vec3::from_array(*p) * scale).collect(),
+        positions,
         normals: normals.iter().map(|n| (Vec3::from_array(*n) / scale).normalize_or_zero()).collect(),
         uvs,
         indices,
@@ -197,10 +203,135 @@ pub struct Welded {
     pub sources: Vec<u16>,
 }
 
+mod p16;
+
+/// Keep the generator and the disk cache key in agreement for the whole
+/// process. The original implementation remains selectable for comparison.
+pub(super) fn p16_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("AURORA_TANGENT_PROTOTYPE").as_deref() != Ok("0"))
+}
+
+pub(crate) fn generator_name() -> &'static str {
+    if !p16_enabled() {
+        return "reference";
+    }
+    #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
+    if std::is_x86_feature_detected!("avx2") {
+        return "p16-avx2";
+    }
+    "p16-portable"
+}
+
+pub(super) fn generate(f: &aurora_assets::MeshFace, vertices: &mut [Vertex], bind: Option<glam::Mat4>) -> Option<Welded> {
+    let start = crate::deep_profile::timer();
+    let scale = Vec3::from_array(f.normalized_scale.unwrap_or([1.0; 3]));
+    let rejection = if p16_enabled() {
+        match p16::attempt(f, vertices, bind, scale) {
+            Ok(result) => {
+                crate::deep_profile::tangents_generated(start, true, f.indices.len());
+                if let Some(start) = start {
+                    slow_face(f, "accepted", start.elapsed(), std::time::Duration::ZERO);
+                }
+                return Some(result);
+            }
+            Err(reason) => reason,
+        }
+    } else {
+        0
+    };
+    // P16 only borrows its inputs. Even a late rejection preserves the
+    // exact inputs and the volume fallback of the reference generator.
+    let attempt = start.map(|t| t.elapsed());
+    let result = reference(f, vertices, bind, scale);
+    crate::deep_profile::tangents_generated(start, false, f.indices.len());
+    if let (Some(start), Some(attempt)) = (start, attempt) {
+        slow_face(f, rejection_name(rejection), attempt, start.elapsed().saturating_sub(attempt));
+    }
+    result
+}
+
+fn rejection_name(reason: usize) -> &'static str {
+    match reason {
+        0 => "disabled",
+        1 => "attributes_or_transform",
+        2 => "component_range",
+        3 => "index_range",
+        4 => "degenerate_triangle",
+        5 => "uv_area",
+        6 => "tiny_derivative",
+        7 => "fan_over_48",
+        8 => "corner_step",
+        9 => "grid_pole",
+        10 => "repeated_edge",
+        12 => "normal_mismatch",
+        13 => "weld_collisions",
+        14 => "split_limit",
+        15 => "ambiguous_seam",
+        _ => "other",
+    }
+}
+
+/// One reference call can span several profile windows. Keep the first
+/// examples and occasional totals, without logging any mesh identifiers.
+fn slow_face(face: &aurora_assets::MeshFace, reason: &str, attempt: std::time::Duration, reference: std::time::Duration) {
+    if attempt + reference < std::time::Duration::from_millis(500) || !super::jobs::mesh_profile_log() {
+        return;
+    }
+    static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if n <= 16 || n.is_power_of_two() {
+        let isolated = super::jobs::on_large_mesh_worker();
+        log::info!(
+            "slow mesh tangents: count={n} isolated={isolated} vertices={} corners={} p16={reason} attempt_ms={:.1} reference_ms={:.1}",
+            face.positions.len(),
+            face.indices.len(),
+            attempt.as_secs_f64() * 1000.,
+            reference.as_secs_f64() * 1000.
+        );
+    }
+}
+
+fn reference(f: &aurora_assets::MeshFace, vertices: &mut [Vertex], bind: Option<glam::Mat4>, scale: Vec3) -> Option<Welded> {
+    let corners = mesh_corner_tangents(&f.positions, &f.normals, &f.uvs, &f.indices, scale)?;
+    let result = weld(vertices, &f.indices, &corners, bind);
+    if result.is_none() {
+        pack_volume_tangents(vertices, &f.indices);
+    }
+    result
+}
+
 /// Splits `vertices` where the corners sharing one carry different
 /// tangents (a mirrored UV island), as MikkTSpace's per-corner output is
 /// welded again in cacheOptimize. `None` past the 16-bit index limit.
 pub fn weld(vertices: &[Vertex], indices: &[u16], corners: &MeshTangents, bind: Option<glam::Mat4>) -> Option<Welded> {
+    weld_by(
+        vertices,
+        indices,
+        &corners.raw,
+        |([x, y, z], hand)| [x, y, z, hand].map(f32::to_bits),
+        |base, corner| {
+            let (t, hand) = corners.transformed(corner, bind);
+            pack_tangent(base.normal, t, hand)
+        },
+    )
+}
+
+/// The same first occurrence order and per-source splits on replay.
+pub(super) fn weld_packed(vertices: &[Vertex], indices: &[u16], codes: &[u8]) -> Option<Welded> {
+    if codes.len() != indices.len() {
+        return None;
+    }
+    weld_by(vertices, indices, codes, |code| code, |_, code| code as i8)
+}
+
+fn weld_by<T: Copy, K: Copy + Eq>(
+    vertices: &[Vertex],
+    indices: &[u16],
+    corners: &[T],
+    key_of: impl Fn(T) -> K,
+    pack: impl Fn(&Vertex, T) -> i8,
+) -> Option<Welded> {
     let mut out = Welded {
         vertices: Vec::with_capacity(vertices.len()),
         indices: Vec::with_capacity(indices.len()),
@@ -208,21 +339,19 @@ pub fn weld(vertices: &[Vertex], indices: &[u16], corners: &MeshTangents, bind: 
     };
     // Keep the first raw tangent per vertex. Corners in one smoothing
     // group repeat it exactly. Other groups still weld by packed tangent.
-    let mut first: Vec<Option<([u32; 4], i8, u16)>> = vec![None; vertices.len()];
+    let mut first: Vec<Option<(K, i8, u16)>> = vec![None; vertices.len()];
     let mut others = HashMap::<(u16, i8), u16>::new();
-    for (&src, &corner) in indices.iter().zip(&corners.raw) {
+    for (&src, &corner) in indices.iter().zip(corners) {
         let base = vertices.get(src as usize)?;
         let slot = first[src as usize];
-        let ([x, y, z], hand) = corner;
-        let key = [x, y, z, hand].map(f32::to_bits);
+        let key = key_of(corner);
         if let Some((previous, _, index)) = slot
             && previous == key
         {
             out.indices.push(index);
             continue;
         }
-        let (t, hand) = corners.transformed(corner, bind);
-        let code = pack_tangent(base.normal, t, hand);
+        let code = pack(base, corner);
         if let Some((_, first_code, index)) = slot {
             if code == first_code {
                 out.indices.push(index);

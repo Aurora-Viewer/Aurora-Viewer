@@ -2,7 +2,8 @@
 //! no colour blindness option): the high contrast palette
 //! (`crate::high_contrast`, #906), disable glass (`crate::disable_glass`),
 //! the colour vision the interface adapts to (`crate::colorblind`, #418)
-//! with a preview of the status dots, the reduced motion, and the settings
+//! with a preview of the status dots, the scroll bars (`crate::scroll_bars`),
+//! the reduced motion, and the settings
 //! of other pages that help to see, read and hear, gathered here
 //! (`Cx::borrow`: their own rows, so the same settings).
 
@@ -30,6 +31,44 @@ pub fn page(cx: &mut Cx) {
             &field!(disable_glass),
         );
         cx.borrow(Page::Avatars, 0, &["name_tag_distance"]);
+    });
+    cx.group(tr!("ui-options-scrolling"), |cx| {
+        use crate::scroll_bars::Width;
+        cx.choice(
+            tr!("ui-options-scroll-bar-width"),
+            tr!("ui-options-scroll-bar-width-help"),
+            &field!(scroll_bars.width),
+            &[
+                (Width::Standard, tr!("ui-options-scroll-bar-standard"), false),
+                (Width::Wide, tr!("ui-options-scroll-bar-wide"), false),
+                (Width::ExtraWide, tr!("ui-options-scroll-bar-extra-wide"), false),
+            ],
+        );
+        cx.toggle(
+            tr!("ui-options-scroll-bar-visible"),
+            tr!("ui-options-scroll-bar-visible-help"),
+            &field!(scroll_bars.high_visibility),
+        );
+        cx.toggle(
+            tr!("ui-options-scroll-bar-arrows"),
+            tr!("ui-options-scroll-bar-arrows-help"),
+            &field!(scroll_bars.arrow_buttons),
+        );
+        cx.toggle(
+            tr!("ui-options-scroll-fine-drag"),
+            tr!("ui-options-scroll-fine-drag-help"),
+            &field!(scroll_bars.fine_drag),
+        );
+        cx.toggle(
+            tr!("ui-options-scroll-track-pages"),
+            tr!("ui-options-scroll-track-pages-help"),
+            &field!(scroll_bars.track_click_pages),
+        );
+        cx.toggle(
+            tr!("ui-options-scroll-autoscroll"),
+            tr!("ui-options-scroll-autoscroll-help"),
+            &field!(scroll_bars.middle_click_autoscroll),
+        );
     });
     cx.group(tr!("ui-options-interface-colors"), |cx| {
         if crate::high_contrast::current() {
