@@ -725,14 +725,16 @@ struct CaptureOwner {
     held: bool,
 }
 
-/// A page pixel (BGRA) composited over white: a window's page keeps the
-/// opaque white canvas it always had, now that the CEF plugin's canvas
-/// is transparent where the page paints nothing (media on a prim shows
-/// the transparency; a window is not a prim face). Straight alpha, as
-/// the plugin delivers it.
+/// A page pixel (premultiplied BGRA, as the CEF plugin delivers it:
+/// `rgba(255,0,0,0.5)` arrives as `(0, 0, 128, 128)`) composited over
+/// white: a window's page keeps the opaque white canvas it always had,
+/// now that the plugin's canvas is transparent where the page paints
+/// nothing (media on a prim shows the transparency; a window is not a
+/// prim face). Premultiplied over white is the channel plus what the
+/// alpha leaves of the white.
 fn over_white(s: &[u8; 4]) -> Color32 {
     let a = u32::from(s[3]);
-    let chan = |c: u8| ((u32::from(c) * a + 255 * (255 - a)) / 255) as u8;
+    let chan = |c: u8| (u32::from(c) + (255 - a)).min(255) as u8;
     Color32::from_rgb(chan(s[2]), chan(s[1]), chan(s[0]))
 }
 
@@ -1088,11 +1090,15 @@ mod tests {
 
     #[test]
     fn a_window_page_pixel_is_composited_over_white() {
-        // BGRA: opaque passes through, transparent reads white (the
-        // canvas a window page always had), half blends over white.
+        // premultiplied BGRA, as the plugin delivers it: opaque passes
+        // through, transparent reads white (the canvas a window page
+        // always had), and known CSS colors over white come back out:
+        // rgba(255,0,0,0.5) as (0,0,128,128) is (255,127,127) over white,
+        // rgba(0,255,0,0.25) as (0,64,0,64) is (191,255,191).
         assert_eq!(over_white(&[30, 20, 10, 255]), Color32::from_rgb(10, 20, 30));
-        assert_eq!(over_white(&[30, 20, 10, 0]), Color32::from_rgb(255, 255, 255));
-        assert_eq!(over_white(&[255, 60, 20, 128]), Color32::from_rgb(137, 157, 255));
+        assert_eq!(over_white(&[0, 0, 0, 0]), Color32::from_rgb(255, 255, 255));
+        assert_eq!(over_white(&[0, 0, 128, 128]), Color32::from_rgb(255, 127, 127));
+        assert_eq!(over_white(&[0, 64, 0, 64]), Color32::from_rgb(191, 255, 191));
     }
 
     #[test]
