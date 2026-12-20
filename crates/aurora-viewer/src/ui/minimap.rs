@@ -2433,8 +2433,8 @@ impl BeaconHit {
 /// column and a clickable marker, including a direction arrow off screen.
 /// Aurora adds a contrasted pin and a glass label with a dismissal hint.
 /// `eye`: the camera's position, which decides whether the water hides the
-/// columns under its surface; `water_shown`: false when Rendering types hide
-/// the water, which then hides nothing.
+/// columns under its surface; `water_shown`: false when the view leaves the
+/// water out (Rendering types, an isolated photo), and it hides nothing.
 pub fn draw_beacon(
     ctx: &egui::Context,
     p: &Palette,
@@ -2552,9 +2552,14 @@ pub fn draw_beacon(
 /// hidden: each column stops at the surface instead (#6717). From under
 /// the water the columns keep their whole length.
 pub(super) fn beacon_columns(base: Vec3, eye: Vec3, water: Option<f32>) -> [Option<(Vec3, Vec3)>; 2] {
-    let floor = water.filter(|w| eye.z > *w).unwrap_or(0.0);
     let at = |z: f32| Vec3::new(base.x, base.y, z);
     let top = base.z + 200.0;
+    let Some(floor) = water.filter(|w| eye.z > *w) else {
+        // no surface in the way: renderBeacon's two columns as they are,
+        // from the spot up 200 m and to altitude zero, a spot set below
+        // zero (`trkpos`) included
+        return [Some((base, at(top))), (base.z != 0.0).then(|| (base, at(0.0)))];
+    };
     [
         (top > floor).then(|| (at(base.z.max(floor)), at(top))),
         (base.z > floor).then(|| (base, at(floor))),
@@ -2964,6 +2969,14 @@ mod beacon_tests {
         );
         // a spot at altitude zero has no lower column
         assert_eq!(beacon_columns(Vec3::new(1.0, 2.0, 0.0), below, None)[1], None);
+        // a spot below zero (`trkpos`) keeps both columns when no surface
+        // clips them: water hidden, or the camera under the water
+        let sunk = Vec3::new(10.0, 20.0, -10.0);
+        assert_eq!(beacon_columns(sunk, above, None).map(z), [Some((-10.0, 190.0)), Some((-10.0, 0.0))]);
+        assert_eq!(
+            beacon_columns(sunk, below, Some(20.0)).map(z),
+            [Some((-10.0, 190.0)), Some((-10.0, 0.0))]
+        );
     }
 
     /// LLTracker::renderBeacon: the two columns are compared with the

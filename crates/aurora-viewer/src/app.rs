@@ -21716,7 +21716,9 @@ impl App {
                         &self.world,
                         projector,
                         self.camera.position,
-                        !self.settings.debug.hidden_types.water,
+                        // (photo isolation on an empty background leaves
+                        // the water out of the view: it hides nothing then)
+                        !self.settings.debug.hidden_types.water && !self.world.photo_isolation.empty_background(),
                         beacon_hovered && !mouselook,
                     );
                     self.beacon_hit = hit.filter(|_| !mouselook);
