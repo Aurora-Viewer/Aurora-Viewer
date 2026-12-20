@@ -61,6 +61,14 @@ pub(crate) const LEGACY_ASSET_RATE: u32 = 44_100;
 /// initDecode refuses any other count as a bad asset.
 const LEGACY_ASSET_MAX_CHANNELS: usize = 2;
 
+/// The error Symphonia's MPEG audio decoder returns for a frame whose sample
+/// rate or channel layout differs from the first frame it decoded
+/// (`MpaDecoder::decode_inner`, symphonia-bundle-mp3 0.6.1: "mpa: invalid audio
+/// buffer signal spec for packet"). Only this error rebuilds the decoder:
+/// rebuilding on any decode error throws away a Vorbis decoder's overlap state,
+/// and its first packet after the reset is cleared as gapless start trim.
+const MPEG_SIGNAL_SPEC_CHANGED: &str = "mpa: invalid audio buffer signal spec for packet";
+
 /// A demuxer + decoder pair reading from any (possibly non-seekable) source.
 pub(crate) struct DecodeStream {
     format: Box<dyn FormatReader>,
@@ -150,14 +158,11 @@ impl DecodeStream {
             if packet.track_id != self.track_id {
                 continue;
             }
-            // Symphonia's MPEG audio decoder fixes the output buffer's signal
-            // specification to the first frame it decodes and answers a later
-            // frame with another sample rate or channel layout with a DecodeError
-            // ("invalid audio buffer signal spec"). The demuxer keeps the first
-            // frame's parameters, but a fresh decoder takes its specification from
-            // the next packet, so rebuilding it lets a radio stream continue
-            // across such a change instead of skipping every packet after it
-            // (#6852). A packet that is merely corrupt fails again and is skipped.
+            // The demuxer keeps the first frame's signal specification, but a
+            // fresh MPEG decoder takes it from the next packet, so rebuilding
+            // the decoder on MPEG_SIGNAL_SPEC_CHANGED lets a radio stream
+            // continue across a rate or channel change instead of skipping
+            // every packet after it (#6852).
             let mut retried = false;
             let decoded = loop {
                 match self.decoder.decode(&packet) {
@@ -180,8 +185,8 @@ impl DecodeStream {
                         }
                         break Some((channels, rate));
                     }
-                    Err(SymError::DecodeError(e)) if !retried => {
-                        log::debug!("audio decode error ({e}); retrying the packet with a new decoder");
+                    Err(SymError::DecodeError(e)) if !retried && e == MPEG_SIGNAL_SPEC_CHANGED => {
+                        log::debug!("audio sample rate or channels changed ({e}); retrying the packet with a new decoder");
                         retried = true;
                         self.rebuild_decoder()?;
                         if packet.track_id != self.track_id {
