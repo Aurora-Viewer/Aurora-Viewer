@@ -212,7 +212,9 @@ impl Session<'_> {
 
     pub(super) fn request_task_inventory(&mut self, handle: u64, local_id: u32, object: Uuid) {
         let Some(addr) = self.sim_for_handle(handle) else { return };
-        if let Some(read) = self.tasks.pending.get_mut(&object) {
+        if let Some(read) = self.tasks.pending.get_mut(&object)
+            && read.sim == addr
+        {
             // Do not let an earlier uncorrelated UDP reply satisfy a fresh
             // read. Coalesce repeated replacements without extending the
             // original request's lifetime.
@@ -223,6 +225,10 @@ impl Session<'_> {
             });
             return;
         }
+        // A reply must come from the pending read's simulator. The old
+        // circuit cannot answer for the new one, so its slot need not delay
+        // the new read (which may use a capability instead of UDP).
+        self.tasks.pending.remove(&object);
         self.tasks.replace_request(object);
         if let Some(url) = self.sims.get(&addr).and_then(|s| s.caps.get("RequestTaskInventory")).cloned() {
             let http = self.sh.caps_http.clone();
@@ -486,6 +492,33 @@ mod tests {
         assert!(!session.tasks.pending.contains_key(&object));
         assert!(results.is_empty());
         assert!(sim.try_recv_from(&mut packet).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_legacy_read_on_another_simulator_does_not_delay_a_new_read() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let old = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let new = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let old_addr = old.local_addr().unwrap();
+        let new_addr = new.local_addr().unwrap();
+        let (events, results) = crossbeam_channel::unbounded();
+        let sh = test_shared(events);
+        let sims = [(old_addr, Sim::new(old_addr, 10)), (new_addr, Sim::new(new_addr, 20))].into();
+        let mut session = test_session(&sh, sock.clone(), sims, old_addr);
+        sock.writable().await.unwrap();
+        let object = Uuid::from_u128(1);
+
+        session.request_task_inventory(10, 11, object);
+        assert_eq!(received::<RequestTaskInventory>(&old, 1).await[0].inventory_data.local_id, 11);
+        session.request_task_inventory(20, 21, object);
+        assert_eq!(received::<RequestTaskInventory>(&new, 1).await[0].inventory_data.local_id, 21);
+        assert!(session.dispatch_object_actions(old_addr, &legacy_reply(object, 1, "")).unwrap());
+        assert!(results.is_empty());
+        assert!(session.dispatch_object_actions(new_addr, &legacy_reply(object, 2, "")).unwrap());
+        assert!(matches!(
+            results.try_recv().unwrap().1,
+            NetEvent::TaskInventory { object: id, serial: Some(2), result: Ok(_) } if id == object
+        ));
     }
 
     #[tokio::test]
