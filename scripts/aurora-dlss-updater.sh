@@ -506,8 +506,16 @@ viewer_running() {
     done
     return 1
 }
+# Deletes a viewer folder, what check_owned knows it by last: one that could
+# only be deleted in part is still this script's own at the next run.
+delete_viewer() {
+    if [[ -d $1 && ! -L $1 ]]; then
+        find "$1" -mindepth 1 -maxdepth 1 ! -name "$EXE" ! -name aurora-install.json -exec rm -rf {} + || return 1
+    fi
+    rm -rf "$1"
+}
 # The version before, set aside as viewer-update-old, becomes the backup.
-save_backup() { rm -rf "$PREVIOUS" && mv -T "$OLD" "$PREVIOUS"; }
+save_backup() { delete_viewer "$PREVIOUS" && mv -T "$OLD" "$PREVIOUS"; }
 # An install cut short between two names is undone or finished.
 SWAPPING=
 complete_swap() {
@@ -759,7 +767,7 @@ main() {
         say '     The viewer is untouched; the next update rebuilds everything.'
         return
     fi
-    [[ $check ]] || complete_swap || die "An install was cut short, and $OLD could not be put back (above)."
+    [[ $check ]] || complete_swap || die "An install was cut short, and $OLD could not be moved to its place (above)."
     [[ -d $BUILD ]] && { mkdir -p "$LOGS" || die "$DEST cannot be written to."; }
     [[ $check ]] || cat >"$BUILD/README.txt" <<'EOF'
 The DLSS Compiler/Updater's work folder: the viewer's source, the build
@@ -950,7 +958,7 @@ EOF
     fi
     # The new one goes next to it first: after that, only names change, and
     # the old backup goes last.
-    { rm -rf "$NEW" && mv -T "$package" "$NEW"; } \
+    { delete_viewer "$NEW" && mv -T "$package" "$NEW"; } \
         || die 'The new viewer could not be put in place: the installed viewer was not touched.'
     SWAPPING=1
     if [[ -e $VIEWER || -L $VIEWER ]]; then
