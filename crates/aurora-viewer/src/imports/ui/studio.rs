@@ -28,9 +28,11 @@ use super::*;
 /// The queue column, the least the middle keeps, and the preview's default
 /// and least width.
 const QUEUE: f32 = 272.0;
-/// The width of the footer's summary of the queue while the queue is
-/// folded to its rail; otherwise it is as wide as the queue's content.
-const COMPOSITION: f32 = 200.0;
+/// The least and most width of the footer's Options button while the queue is
+/// folded to its rail (`options_width`); otherwise it is as wide as the
+/// queue's content.
+const COMPOSITION: f32 = 144.0;
+const COMPOSITION_MOST: f32 = 200.0;
 const MIDDLE_LEAST: f32 = 460.0;
 pub(super) const PREVIEW: f32 = 430.0;
 const PREVIEW_LEAST: f32 = 240.0;
@@ -261,10 +263,11 @@ pub(super) fn show(
             .then(|| imports.active.and_then(|id| imports.entries.iter().find(|e| e.id == id)))
             .flatten()
             .map(|entry| figures(imports, entry, prices));
-        // the summary under the queue, as wide as the queue's content
+        // Options under the queue, as wide as the queue's content
         // (human request, 2026-12-05); its own width while it is a rail
         let (footer_margin, summary_width) = if queue_target <= QUEUE_RAIL {
-            (egui::Margin::symmetric(16, 10), COMPOSITION)
+            let word = aurora_i18n::tr!("import-options");
+            (egui::Margin::symmetric(16, 10), options_width(ui, word))
         } else {
             let footer_margin = egui::Margin {
                 left: margin.left,
@@ -402,7 +405,7 @@ pub(super) fn figures(imports: &Imports, entry: &Entry, prices: &Prices) -> [(St
                 ),
             ]
         }
-        Some(Source::Texture(image)) => {
+        Some(Source::Texture(image) | Source::Stored(image, _)) => {
             let (w, h) = import_texture::dimensions(image.width, image.height, options);
             let alpha = if image.components < 4 {
                 aurora_i18n::tr!("import-figure-alpha-none")
@@ -1214,6 +1217,20 @@ fn right_tile(
     response
 }
 
+/// The room left of the Options button's word, its gear in it, and right of it.
+pub(super) const OPTIONS_LEFT: f32 = 36.5;
+pub(super) const OPTIONS_RIGHT: f32 = 10.0;
+
+/// The Options button in a short row: its word whole in this language and
+/// letter size, the rest left to the message and the price.
+pub(super) fn options_width(ui: &egui::Ui, word: &str) -> f32 {
+    let font = egui::FontId::proportional(13.0);
+    let word = ui.painter().layout_no_wrap(word.to_owned(), font, egui::Color32::PLACEHOLDER);
+    (OPTIONS_LEFT + word.size().x + OPTIONS_RIGHT + 1.0)
+        .ceil()
+        .clamp(COMPOSITION, COMPOSITION_MOST)
+}
+
 /// Options, at the foot of the queue (human request, round 14 grid test:
 /// moved from the title bar's gear, kept plain): the gear and its name, the
 /// face on hover; lit while the options are open, and a press goes back to
@@ -1250,12 +1267,12 @@ fn options_button(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, width: 
         (false, false) => p.muted,
     };
     paint_icon(ui, "settings-filled", gear, gear_color);
-    let left = gear.right() + 9.0;
+    let left = rect.left() + OPTIONS_LEFT;
     widgets::paint_elided(
         ui,
         aurora_i18n::tr!("import-options"),
         egui::pos2(left, rect.center().y),
-        (rect.right() - 10.0 - left).max(0.0),
+        (rect.right() - OPTIONS_RIGHT - left).max(0.0),
         egui::FontId::proportional(13.0),
         p.ink,
     );
@@ -2181,7 +2198,7 @@ pub(super) fn row_detail(entry: &Entry, options: import_texture::Options) -> Str
             };
             aurora_i18n::tr!("import-row-mesh", kind = kind, triangles = aurora_i18n::number(triangles as f64, 0))
         }
-        Some(Source::Texture(image)) => {
+        Some(Source::Texture(image) | Source::Stored(image, _)) => {
             let (w, h) = import_texture::dimensions(image.width, image.height, options);
             if (w, h) == (image.width, image.height) {
                 aurora_i18n::tr!("import-row-texture", width = w, height = h)
@@ -2251,7 +2268,7 @@ fn queue_row(
     ui.painter()
         .rect_filled(thumb, radius, if selected { p.violet_light.gamma_multiply(0.35) } else { p.field });
     match (&entry.source, &entry.preview) {
-        (Some(Source::Texture(_)), Some(texture)) => {
+        (Some(Source::Texture(_) | Source::Stored(..)), Some(texture)) => {
             ui.painter().image(
                 texture.id(),
                 thumb,
@@ -2702,10 +2719,9 @@ fn footer_bar(
         {
             return;
         }
-        if !imports.message.is_empty() {
-            ui.add(egui::Label::new(RichText::new(&imports.message).color(p.danger)).truncate())
-                .on_hover_text(&imports.message);
-        } else if count == 0 && imports.spent > 0 {
+        // what went wrong, drawn last, in the room the button and the price leave
+        let message = (!imports.message.is_empty()).then(|| imports.message.clone());
+        if message.is_none() && count == 0 && imports.spent > 0 {
             let (mark, _) = ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::hover());
             paint_icon(ui, "circle-check-filled", mark, p.success);
             ui.label(RichText::new(aurora_i18n::tr!("import-done-line", cost = imports.spent)).strong());
@@ -2808,29 +2824,70 @@ fn footer_bar(
                     ),
                     (aurora_i18n::tr!("import-not-calculated-help").to_string(), small, p.muted),
                 ],
-                None => vec![(price_label(imports, prices, connected, world.agent_id), body, p.muted)],
+                None => vec![(price_label(imports, prices, connected, world.agent_id), body.clone(), p.muted)],
             };
-            price_block(ui, lines, size.y);
-            // the preview's three figures while it is hidden, when the row
-            // has room for them beside the queue's summary
-            if let Some(figures) = figures {
-                footer_figures(ui, p, &figures);
+            let Some(message) = message else {
+                price_block(ui, lines, size.y, ui.available_width());
+                // the preview's three figures while it is hidden, when the row
+                // has room for them beside the queue's summary
+                if let Some(figures) = figures {
+                    footer_figures(ui, p, &figures);
+                }
+                return;
+            };
+            // a price always shows; why there is none gives way to a message
+            // the row has no room for beside it
+            let wide = |text: &str, font: &egui::FontId| ui.painter().layout_no_wrap(text.to_owned(), font.clone(), p.ink).size().x;
+            let needed = lines.iter().map(|(text, font, _)| wide(text, font)).fold(0.0, f32::max) + wide(&message, &body);
+            // the message's sign, where the row has no room for its words
+            let sign = 18.0;
+            let words = wide("nnnnnnnn", &body);
+            if total.is_some() || needed + 2.0 * ui.spacing().item_spacing.x < ui.available_width() {
+                let room = ui.available_width() - sign - ui.spacing().item_spacing.x;
+                price_block(ui, lines, size.y, room.max(0.0));
             }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                let label = if ui.available_width() < words {
+                    let (rect, response) = ui.allocate_exact_size(Vec2::splat(sign), egui::Sense::hover());
+                    paint_icon(ui, "alert-triangle-filled", rect, p.danger);
+                    response.on_hover_text(&message)
+                } else {
+                    // (egui shows a shortened label whole under the pointer)
+                    ui.add(egui::Label::new(RichText::new(&message).color(p.danger)).truncate())
+                };
+                #[cfg(test)]
+                ui.ctx()
+                    .data_mut(|data| data.insert_temp(egui::Id::unique("import_footer_message"), label.rect));
+                #[cfg(not(test))]
+                let _ = label;
+            });
         });
     });
 }
 
 /// Lines right-aligned and centred together on a row of `height`, the
-/// strong line's capitals and the small line's tight under it.
-fn price_block(ui: &mut egui::Ui, lines: Vec<(String, egui::FontId, egui::Color32)>, height: f32) {
+/// strong line's capitals and the small line's tight under it. A line wider
+/// than `room` is cut short, and whole under the pointer.
+fn price_block(ui: &mut egui::Ui, lines: Vec<(String, egui::FontId, egui::Color32)>, height: f32, room: f32) {
     let gap = 1.0;
     let galleys: Vec<_> = lines
         .into_iter()
-        .map(|(text, font, color)| ui.painter().layout_no_wrap(text, font, color))
+        .map(|(text, font, color)| {
+            let mut job = egui::text::LayoutJob::simple_singleline(text, font, color);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+            ui.painter().layout_job(job)
+        })
         .collect();
     let width = galleys.iter().map(|g| g.size().x).fold(0.0, f32::max);
     let tall = galleys.iter().map(|g| g.size().y).sum::<f32>() + gap * galleys.len().saturating_sub(1) as f32;
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height.max(tall)), egui::Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height.max(tall)), egui::Sense::hover());
+    if galleys.iter().any(|galley| galley.elided) {
+        let whole: Vec<_> = galleys.iter().map(|galley| galley.text()).collect();
+        response.on_hover_text(whole.join("\n"));
+    }
+    #[cfg(test)]
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(egui::Id::unique("import_footer_price"), rect));
     let mut y = rect.center().y - tall / 2.0;
     for galley in galleys {
         let at = egui::pos2(rect.right() - galley.size().x, y);

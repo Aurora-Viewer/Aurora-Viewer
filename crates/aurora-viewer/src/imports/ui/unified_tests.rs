@@ -332,6 +332,7 @@ fn confirmation_mentions_shared_textures_only_when_a_checked_material_reuses_the
         asset: None,
         empty_alpha: false,
         from_group: false,
+        stored: None,
     };
     let material = Source::Material {
         value: PbrMaterial::default(),
@@ -1953,4 +1954,176 @@ fn a_row_shown_in_the_world_carries_its_dot_in_the_queue() {
         },
     );
     assert_eq!(dots(&f.settle()), before + 1, "its dot");
+}
+
+#[test]
+fn the_footers_message_never_runs_under_its_price_or_its_button() {
+    let error = "photo 023.png changed or is no longer there since it was imported. Reload the file before uploading it.";
+    let least = super::studio::MIN_SIZE.x;
+    for failed in [true, false] {
+        for width in [least, 980.0, 1340.0] {
+            let mut f = Fixture::new();
+            f.imports.demo_started = true;
+            f.world.balance = Some(1000);
+            f.imports.entries.remove(0);
+            f.imports.active = Some(f.imports.entries[0].id);
+            f.imports.message = error.into();
+            if failed {
+                f.imports.entries[0].status = Status::Error(error.into());
+            }
+            f.settle();
+            widgets::size_floater(&f.ctx, WINDOW, Vec2::new(width, 700.0));
+            f.settle();
+            // only what the last frame draws
+            for key in ["import_footer_message", "import_footer_price"] {
+                f.ctx.data_mut(|d| d.remove::<egui::Rect>(egui::Id::unique(key)));
+            }
+            f.frame(Vec::new());
+            let message = f.rect("import_footer_message");
+            let price = f.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("import_footer_price")));
+            let (button, ..) = f
+                .ctx
+                .data(|d| d.get_temp::<(egui::Rect, egui::Rect, bool)>(egui::Id::unique("import_upload_action")))
+                .expect("the upload button");
+            let case = format!("failed {failed}, {width} wide: {message:?}, {price:?}, {button:?}");
+            assert!(message.width() > 80.0, "the message can be read: {case}");
+            assert!(message.right() <= button.left(), "clear of the button: {case}");
+            if let Some(price) = price {
+                assert!(message.right() <= price.left(), "clear of the price: {case}");
+            }
+            assert!(failed || price.is_some(), "a price always shows: {case}");
+            assert!(!failed || width > 1000.0 || price.is_none(), "the reason gives way: {case}");
+            // the message gone, the price or its reason stays clear of
+            // Options, in large letters too
+            f.imports.message.clear();
+            f.theme.apply(&f.ctx, 1.6);
+            f.settle();
+            let (price, options) = (f.rect("import_footer_price"), f.rect("import_options_button"));
+            assert!(
+                price.width() > 20.0 && price.left() >= options.right(),
+                "clear of Options: {case}, {price:?}, {options:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_footers_shortened_message_shows_whole_once_under_the_pointer() {
+    let error = "photo 023.png changed or is no longer there since it was imported. Reload the file before uploading it.";
+    let mut f = Fixture::new();
+    f.ctx.all_styles_mut(|style| {
+        style.interaction.tooltip_delay = 0.0;
+        style.interaction.show_tooltips_only_when_still = false;
+    });
+    f.imports.demo_started = true;
+    f.imports.message = error.into();
+    f.settle();
+    widgets::size_floater(&f.ctx, WINDOW, Vec2::new(super::studio::MIN_SIZE.x, 700.0));
+    f.settle();
+    let at = f.rect("import_footer_message").center();
+    f.frame(vec![egui::Event::PointerMoved(at)]);
+    let output = f.settle();
+    let drawn = |cut: bool| {
+        let shapes = output.shapes.iter();
+        shapes
+            .filter(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == error && t.galley.elided == cut))
+            .count()
+    };
+    assert_eq!(drawn(true), 1, "cut short in the footer");
+    assert_eq!(drawn(false), 1, "whole, in one tip");
+}
+
+#[test]
+fn the_footers_message_keeps_a_sign_beside_the_price_in_a_short_row() {
+    let error = "photo 023.png changed or is no longer there since it was imported. Reload the file before uploading it.";
+    // letters, price, the message as its sign, the price whole
+    let cases = [
+        (1.0, 960, false, true),
+        (1.6, 960, false, true),
+        (2.0, 20_000, true, true),
+        (2.0, 1_000_000, true, false),
+    ];
+    for (letters, cost, sign, whole) in cases {
+        let mut f = Fixture::new();
+        f.theme.apply(&f.ctx, letters);
+        f.ctx.all_styles_mut(|style| {
+            style.interaction.tooltip_delay = 0.0;
+            style.interaction.show_tooltips_only_when_still = false;
+        });
+        // the queue folded to its rail: the shortest row
+        f.ctx
+            .data_mut(|d| d.insert_persisted(egui::Id::unique("import_queue_width"), 64.0_f32));
+        f.imports.demo_started = true;
+        f.world.balance = Some(1_000_000);
+        f.imports.entries.remove(0);
+        f.imports.active = Some(f.imports.entries[0].id);
+        f.imports.message = error.into();
+        for large in [false, true] {
+            f.imports.cost_overrides.insert((Kind::Texture, large), cost);
+        }
+        f.settle();
+        widgets::size_floater(&f.ctx, WINDOW, Vec2::new(super::studio::MIN_SIZE.x, 700.0));
+        f.settle();
+        let (options, message, price) = (
+            f.rect("import_options_button"),
+            f.rect("import_footer_message"),
+            f.rect("import_footer_price"),
+        );
+        let case = format!("{letters}, L$ {cost}: {options:?}, {message:?}, {price:?}");
+        assert!(
+            message.left() >= options.right() && message.right() <= price.left(),
+            "clear of both: {case}"
+        );
+        assert_eq!(message.width() <= 18.0, sign, "words, or their sign: {case}");
+        f.frame(vec![egui::Event::PointerMoved(message.center())]);
+        let output = f.settle();
+        let texts: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t),
+                _ => None,
+            })
+            .collect();
+        let tips = texts.iter().filter(|t| t.galley.text() == error && !t.galley.elided).count();
+        assert_eq!(tips, 1, "the whole message, once: {case}");
+        let priced = texts
+            .iter()
+            .find(|t| t.galley.text() == format!("L$ {cost}") && price.contains(t.visual_bounding_rect().center()))
+            .expect("the price");
+        assert_eq!(!priced.galley.elided, whole, "the price whole: {case}");
+        let word = aurora_i18n::tr!("import-options");
+        assert!(
+            texts.iter().all(|t| t.galley.text() != word || !t.galley.elided),
+            "Options whole: {case}"
+        );
+    }
+}
+
+/// The second word is about as wide as the Japanese one, whose letters the
+/// fonts of the tests do not have.
+#[test]
+fn options_is_whole_beside_a_folded_queue_in_large_letters() {
+    use super::studio::{OPTIONS_LEFT, OPTIONS_RIGHT, options_width};
+    for letters in [1.0, 1.6, 2.0] {
+        for word in ["Options", "Parametres"] {
+            let f = Fixture::new();
+            f.theme.apply(&f.ctx, letters);
+            // what `options_button` leaves its word
+            let mut cut = true;
+            let output = f.ctx.run_ui(Default::default(), |ui| {
+                let room = options_width(ui, word) - OPTIONS_LEFT - OPTIONS_RIGHT;
+                cut = widgets::paint_elided(
+                    ui,
+                    word,
+                    egui::pos2(0.0, 20.0),
+                    room,
+                    egui::FontId::proportional(13.0),
+                    egui::Color32::WHITE,
+                );
+            });
+            crate::ui::login::test_output(output);
+            assert!(!cut, "{word} at {letters}");
+        }
+    }
 }
