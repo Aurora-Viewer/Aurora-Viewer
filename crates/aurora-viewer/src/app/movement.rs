@@ -307,7 +307,7 @@ impl App {
                     || self.input.strafe_right
                     || self.input.up
                     || self.input.down
-                    || (self.camera.mouselook() && (self.input.turn_left || self.input.turn_right))),
+                    || (self.camera.mouselook() && !self.input.free_turn && (self.input.turn_left || self.input.turn_right))),
             bridge_ready: self.bridge_runtime.available(),
             running: self.always_run || self.input.run,
             obstacle: self.movement_probe.1,

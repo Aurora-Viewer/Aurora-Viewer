@@ -724,10 +724,7 @@ impl App {
                 });
                 // (a press in the free pointer mode is the pie's: it is run
                 // again with the depth, as outside mouselook)
-                if p.click != Click::Press
-                    || !self.camera.mouselook()
-                    || self.settings.camera.mouselook_free_cursor
-                {
+                if p.click != Click::Press || !self.camera.mouselook() || self.settings.camera.mouselook_free_cursor {
                     self.with_ordered_input(|app| app.run_click(p.click));
                 }
                 self.clicks.in_hand = None;

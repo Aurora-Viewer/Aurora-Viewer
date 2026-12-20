@@ -662,8 +662,8 @@ impl AgentState {
         };
         // from the heading alone: a pitch about this axis leaves it whole
         let left = Vec3::new(-self.yaw.sin(), self.yaw.cos(), 0.0);
-        let strafe_left = input.strafe_left || (mouselook && (input.turn_left || input.pad_yaw > 0.0));
-        let strafe_right = input.strafe_right || (mouselook && (input.turn_right || input.pad_yaw < 0.0));
+        let strafe_left = input.strafe_left || (mouselook && !input.free_turn && (input.turn_left || input.pad_yaw > 0.0));
+        let strafe_right = input.strafe_right || (mouselook && !input.free_turn && (input.turn_right || input.pad_yaw < 0.0));
         // A key in its nudge phase next to a held one: the simulator keeps
         // playing the held key, as Aurora's prediction expects
         // (Intent::from_flags, #4012).
@@ -873,10 +873,8 @@ impl AgentState {
                 control::AT_NEG | control::FAST_AT
             };
         }
-        let strafe_l = input.strafe_left || (mouselook && !input.free_turn && input.turn_left);
-        let strafe_r = input.strafe_right || (mouselook && !input.free_turn && input.turn_right);
-        let strafe_l = strafe_l || (mouselook && input.pad_yaw > 0.0);
-        let strafe_r = strafe_r || (mouselook && input.pad_yaw < 0.0);
+        let strafe_l = input.strafe_left || (mouselook && !input.free_turn && (input.turn_left || input.pad_yaw > 0.0));
+        let strafe_r = input.strafe_right || (mouselook && !input.free_turn && (input.turn_right || input.pad_yaw < 0.0));
         if strafe_l {
             f |= if input.nudge_lr {
                 control::NUDGE_LEFT_POS
