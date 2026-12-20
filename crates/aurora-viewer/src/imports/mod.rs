@@ -1666,9 +1666,11 @@ impl Imports {
             }
         }
     }
-    fn fail_material_batch_step(&mut self, step: &Step, reason: String) {
-        let failed: HashSet<Uuid> = if let Some(entry) = step.entry {
-            HashSet::from([entry])
+    /// The rows that a step uploads for: its own, or every material still
+    /// waiting for the map.
+    fn rows_of(&self, step: &Step) -> Vec<Uuid> {
+        if let Some(entry) = step.entry {
+            vec![entry]
         } else if step.kind == Kind::Texture {
             self.entries
                 .iter()
@@ -1678,17 +1680,20 @@ impl Imports {
                     }
                     // The same effective image limit as the map's step in `start`.
                     let options = self.options(entry);
-                    let depends_on_failed_texture = matches!(
+                    let needs_the_map = matches!(
                         &entry.source,
                         Some(Source::Material { images, .. })
                             if map_images(images).any(|(slot, image)| image.upload_key(map_options(options, slot)) == step.key)
                     );
-                    depends_on_failed_texture.then_some(entry.id)
+                    needs_the_map.then_some(entry.id)
                 })
                 .collect()
         } else {
-            HashSet::new()
-        };
+            Vec::new()
+        }
+    }
+    fn fail_material_batch_step(&mut self, step: &Step, reason: String) {
+        let failed = self.rows_of(step);
         for entry in &mut self.entries {
             if failed.contains(&entry.id) {
                 entry.failed(reason.clone());

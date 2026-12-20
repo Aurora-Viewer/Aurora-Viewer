@@ -623,7 +623,8 @@ impl Imports {
         let Some((_, step)) = self.current.take() else { return };
         let message = error.to_string();
         log::warn!("import: upload stopped at {}: {message}", step.name);
-        self.stop(step.entry, message);
+        let row = self.rows_of(&step).first().copied();
+        self.stop(row, message);
     }
 
     /// The turn of a preview of `source`, or None while another one decodes a

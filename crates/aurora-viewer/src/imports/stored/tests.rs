@@ -976,6 +976,11 @@ fn a_file_held_at_its_own_step_stops_the_upload_and_fails_no_row() {
         assert_eq!(imports.entries.len(), 1, "the rows before it went up");
         assert!(imports.entries.iter().all(|entry| matches!(entry.status, Status::Ready)));
         assert!(imports.total(&PRICES).is_some_and(|total| total > 0), "nothing to fix");
+        // the footer says it only while its row is there
+        let row = imports.entries.remove(0);
+        imports.poll(&egui::Context::default(), &jobs, &world, &Default::default());
+        assert!(imports.message.is_empty(), "{}", imports.message);
+        imports.entries.push(row);
         // free again, Upload takes it as it is
         drop(program);
         assert!(first_upload(&mut imports, &jobs).is_some(), "{}", imports.message);
