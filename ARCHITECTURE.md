@@ -3399,8 +3399,10 @@ egui's native cursor and undo history. Pasting stays exact.
 `ui/scripts/completion.rs` holds the script editor's completion list (the
 catalogue in use, the names that hold at the caret, the script's own words
 and the snippets), snippet fills, and the pure helpers behind its reading
-aids (indent levels, changed lines, zoom steps); `view.rs` paints the popup
-and the aids and owns the status bar's zoom, wrap and minimap controls. `ui/scripts/experiences.rs` tracks the
+aids (indent levels, changed lines, zoom steps); the same scans also back
+the hover popover's own-name declarations and go-to-definition. `view.rs`
+paints the popup and the aids and owns the status bar's zoom, wrap and
+minimap controls. `ui/scripts/experiences.rs` tracks the
 association and the choices available in object scripts;
 `aurora-net/src/scripts/experiences.rs` loads GetMetadata /
 GetCreatorExperiences / GetExperienceInfo in the background. The chosen

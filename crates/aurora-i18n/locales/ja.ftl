@@ -10870,6 +10870,7 @@ script-search-replace-all = すべて置き換え
 script-search-not-found = 一致するものは見つかりませんでした。
 script-search-replaced = { $count }件置換しました。
 script-goto = 行に移動…
+script-goto-definition = 定義へ移動
 script-goto-line = 行（0から開始）
 script-goto-line-lua = 行（1から開始）
 script-goto-go = 実行

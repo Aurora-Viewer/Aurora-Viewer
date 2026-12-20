@@ -10996,6 +10996,7 @@ script-search-replace-all = Replace all
 script-search-not-found = No match found.
 script-search-replaced = { $count } replacement(s).
 script-goto = Go to line…
+script-goto-definition = Go to definition
 script-goto-line = Line (starting at 0)
 script-goto-line-lua = Line (starting at 1)
 script-goto-go = Go

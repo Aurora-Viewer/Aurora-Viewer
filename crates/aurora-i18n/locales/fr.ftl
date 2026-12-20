@@ -11001,6 +11001,7 @@ script-search-replace-all = Tout remplacer
 script-search-not-found = Aucune occurrence trouvée.
 script-search-replaced = { $count } remplacement(s).
 script-goto = Aller à la ligne…
+script-goto-definition = Aller à la définition
 script-goto-line = Ligne (à partir de 0)
 script-goto-line-lua = Ligne (à partir de 1)
 script-goto-go = Aller

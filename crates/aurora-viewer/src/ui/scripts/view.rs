@@ -152,6 +152,7 @@ enum Command {
     BlockComment,
     FoldAll,
     ExpandAll,
+    GotoDefinition,
 }
 
 fn visible_id(id: Id, processed: bool) -> Id {
@@ -160,6 +161,13 @@ fn visible_id(id: Id, processed: bool) -> Id {
 
 fn text(e: &Editor) -> &str {
     if e.tools.processed { &e.tools.processed_source } else { &e.source }
+}
+
+/// The declaration holding at the caret, if the word there is one of the
+/// script's own names.
+fn definition_at(e: &Editor, ctx: &egui::Context, id: Id) -> Option<super::completion::Declaration> {
+    let caret = editing::cursor(ctx, visible_id(id, e.tools.processed)).primary.index.0;
+    super::completion::declaration_at(text(e), caret, e.lua(), reference::all(e.lua()))
 }
 
 fn enabled(command: Command, e: &Editor, ctx: &egui::Context, id: Id) -> bool {
@@ -182,6 +190,7 @@ fn enabled(command: Command, e: &Editor, ctx: &egui::Context, id: Id) -> bool {
         Command::Redo => editable && e.tools.can_redo,
         Command::Indent | Command::Outdent | Command::LineComment | Command::BlockComment => editable,
         Command::FoldAll | Command::ExpandAll => e.loaded,
+        Command::GotoDefinition => definition_at(e, ctx, id).is_some(),
         Command::SelectAll | Command::Deselect | Command::Find | Command::Goto | Command::Keyword => e.loaded,
         _ => true,
     }
@@ -260,6 +269,12 @@ fn run(
         }
         Command::Find => prefs.search.begin(ctx, owner, id, text(e)),
         Command::Goto => e.tools.goto = true,
+        Command::GotoDefinition => {
+            if let Some(decl) = definition_at(e, ctx, owner) {
+                editing::select(ctx, id, decl.range.start..decl.range.start, true);
+                e.tools.scroll_to_cursor = true;
+            }
+        }
         Command::Help => ctx.open_url(egui::OpenUrl::new_tab(reference::url("", e.lua()))),
         Command::Keyword => {
             e.tools.help.open = true;
@@ -902,6 +917,7 @@ fn edit_menu(ui: &mut egui::Ui, p: &Palette, e: &Editor, id: Id, chosen: &mut Op
         (Command::Deselect, "deselect", aurora_i18n::tr!("script-edit-deselect")),
         (Command::Find, "search-filled", aurora_i18n::tr!("script-search-title")),
         (Command::Goto, "arrow-bar-to-down", aurora_i18n::tr!("script-goto")),
+        (Command::GotoDefinition, "crosshair", aurora_i18n::tr!("script-goto-definition")),
         (Command::FoldAll, "caret-right-filled", aurora_i18n::tr!("script-fold-all")),
         (Command::ExpandAll, "caret-down-filled", aurora_i18n::tr!("script-expand-all")),
     ] {
@@ -1032,7 +1048,31 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                             && (ui.memory(|m| m.has_focus(id)) || e.tools.prev_focus)
                                         {
                                             let ctx = ui.ctx().clone();
-                                            if e.tools.popup.is_some() {
+                                            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Space)) {
+                                                // Ctrl+Space: the manual request, even with no
+                                                // letters typed yet; it also reopens a word
+                                                // Escape dismissed.
+                                                let caret = editing::cursor(&ctx, id).primary.index.0;
+                                                if let Some((start, before, _)) =
+                                                    super::completion::typed_word_min(&e.source, caret, lua, 0)
+                                                {
+                                                    e.tools.popup_dismissed = None;
+                                                    let items =
+                                                        super::completion::candidates_min(&e.source, caret, lua, reference::all(lua), 0);
+                                                    e.tools.popup = if items.is_empty() {
+                                                        None
+                                                    } else {
+                                                        Some(super::completion::Popup {
+                                                            start,
+                                                            before,
+                                                            items,
+                                                            selected: 0,
+                                                        })
+                                                    };
+                                                }
+                                                ctx.memory_mut(|m| m.request_focus(id));
+                                                ctx.request_repaint();
+                                            } else if e.tools.popup.is_some() {
                                                 if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)) {
                                                     e.tools.popup.as_mut().expect("checked above").move_by(false);
                                                     e.tools.popup_scroll = true;
@@ -1228,7 +1268,7 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                                 }
                                                 if source_changed && !began {
                                                     let typed =
-                                                        caret_now.and_then(|caret| super::completion::typed_word(&e.source, caret, lua));
+                                                        caret_now.and_then(|caret| super::completion::typed_word_min(&e.source, caret, lua, 0));
                                                     let collapsed = output.cursor_range.is_some_and(|range| range.is_empty());
                                                     if !collapsed {
                                                         e.tools.popup = None;
@@ -1243,22 +1283,30 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                                                 .as_ref()
                                                                 .is_some_and(|popup| popup.start == start && popup.before == before);
                                                             if !same {
-                                                                let items = super::completion::candidates(
-                                                                    &e.source,
-                                                                    caret_now.expect("typed"),
-                                                                    lua,
-                                                                    reference::all(lua),
-                                                                );
-                                                                e.tools.popup = if items.is_empty() {
-                                                                    None
+                                                                // typing opens from two letters; a list
+                                                                // already open (Ctrl+Space) follows the
+                                                                // word below that too
+                                                                if e.tools.popup.is_none() && before.chars().count() < 2 {
+                                                                    e.tools.popup = None;
                                                                 } else {
-                                                                    Some(super::completion::Popup {
-                                                                        start,
-                                                                        before,
-                                                                        items,
-                                                                        selected: 0,
-                                                                    })
-                                                                };
+                                                                    let items = super::completion::candidates_min(
+                                                                        &e.source,
+                                                                        caret_now.expect("typed"),
+                                                                        lua,
+                                                                        reference::all(lua),
+                                                                        0,
+                                                                    );
+                                                                    e.tools.popup = if items.is_empty() {
+                                                                        None
+                                                                    } else {
+                                                                        Some(super::completion::Popup {
+                                                                            start,
+                                                                            before,
+                                                                            items,
+                                                                            selected: 0,
+                                                                        })
+                                                                    };
+                                                                }
                                                             }
                                                         }
                                                         Some(_) => {}
@@ -1266,7 +1314,7 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                                     }
                                                 } else if !source_changed && let Some(popup) = &e.tools.popup {
                                                     let typed =
-                                                        caret_now.and_then(|caret| super::completion::typed_word(&e.source, caret, lua));
+                                                        caret_now.and_then(|caret| super::completion::typed_word_min(&e.source, caret, lua, 0));
                                                     let same = typed
                                                         .as_ref()
                                                         .is_some_and(|(start, before, _)| *start == popup.start && *before == popup.before);
@@ -1345,6 +1393,22 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                         }
                                         if let Some(range) = output.cursor_range {
                                             e.tools.position = editing::position(text, range.primary.index.0);
+                                        }
+                                        // Ctrl+click jumps to the declaration when the
+                                        // clicked word is one of the script's own names.
+                                        if ui.input(|i| {
+                                            i.events.iter().any(|e| {
+                                                matches!(e, egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: false, modifiers, .. } if modifiers.ctrl)
+                                            })
+                                        })
+                                            && let Some(pos) = output.response.hover_pos()
+                                        {
+                                            let at = output.galley.cursor_from_pos(pos - output.galley_pos).index.0;
+
+                                            if let Some(decl) = super::completion::declaration_at(text, at, lua, reference::all(lua)) {
+                                                editing::select(ui.ctx(), id, decl.range.start..decl.range.start, true);
+                                                e.tools.scroll_to_cursor = true;
+                                            }
                                         }
                                         if std::mem::take(&mut e.tools.scroll_to_cursor) {
                                             let rect = output
@@ -1444,9 +1508,18 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                             }
                                             if let Some(pos) = output.response.hover_pos() {
                                                 let at = output.galley.cursor_from_pos(pos - output.galley_pos).index.0;
-                                                let entry = reference::get(editing::word(text, at, lua), lua);
-                                                if hover_settled(&mut e.tools.docs_hover, ui.ctx(), entry.map(|entry| entry.name.as_str()))
-                                                    && let Some(entry) = entry
+                                                let (hover_name, signature, tooltip) =
+                                                    if let Some(entry) = reference::get(editing::word(text, at, lua), lua) {
+                                                        (Some(entry.name.clone()), entry.signature.clone(), entry.tooltip.clone())
+                                                    } else if let Some(decl) =
+                                                        super::completion::declaration_at(text, at, lua, reference::all(lua))
+                                                    {
+                                                        (Some(decl.name.clone()), decl.signature.clone(), String::new())
+                                                    } else {
+                                                        (None, String::new(), String::new())
+                                                    };
+                                                if hover_settled(&mut e.tools.docs_hover, ui.ctx(), hover_name.as_deref())
+                                                    && hover_name.is_some()
                                                 {
                                                     // The docs follow the cursor, like the
                                                     // Insert menu's popover.
@@ -1463,10 +1536,10 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                                             ui.ctx(),
                                                             p,
                                                             settings,
-                                                            &entry.signature,
+                                                            &signature,
                                                             lua,
                                                         ),
-                                                        &entry.tooltip,
+                                                        &tooltip,
                                                     );
                                                 }
                                             } else {
@@ -3326,6 +3399,241 @@ mod tests {
             ctx.memory(|m| m.has_focus(id))
         );
         assert!(e.source.contains("for (integer i = 0; i < count; ++i)"), "the text stays");
+    }
+
+    #[test]
+    fn ctrl_space_opens_completion_without_typing_and_reopens_after_escape() {
+        use aurora_net::scripts::ScriptTarget;
+        use uuid::Uuid;
+
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let target = ScriptTarget {
+            object: Uuid::nil(),
+            item: Uuid::from_u128(14),
+        };
+        let _icons = crate::ui::icons::Icons::load(&ctx, None);
+        let mut editors = super::super::Editors::default();
+        let request = editors.open(target, "Script".into(), true, true, 0).expect("load");
+        editors.loaded(
+            request,
+            target,
+            Ok("default\n{\n    state_entry()\n    {\n        llSay(0, \"hi\");\n    }\n}\n".into()),
+        );
+        let e = &mut editors.documents[0];
+        e.tools.focus_start = false;
+        let mut settings = ScriptSettings::default();
+        let mut prefs = Panels::default();
+        let id = Id::unique("ctrl_space_test");
+        let at = e.source.find("llSay").expect("the call");
+        let mut placed = false;
+        let mut frame = |e: &mut Editor, events: Vec<egui::Event>, time: f64| {
+            if !placed {
+                placed = true;
+                editing::select(&ctx, id, at..at, true);
+            }
+            let mut actions = Vec::new();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(900.0, 600.0))),
+                    events,
+                    time: Some(time),
+                    focused: true,
+                    ..Default::default()
+                },
+                |ui| body(ui, &p, e, id, &mut settings, &mut prefs, &mut actions),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let ctrl_space = || egui::Event::Key {
+            key: egui::Key::Space,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::CTRL,
+        };
+        frame(e, vec![], 0.0);
+        frame(e, vec![], 0.1);
+        assert!(e.tools.popup.is_none(), "nothing opens on its own");
+        frame(e, vec![ctrl_space()], 0.2);
+        assert!(e.tools.popup.is_some(), "Ctrl+Space opens with no letters typed");
+        frame(e, vec![key(egui::Key::Escape)], 0.3);
+        assert!(e.tools.popup.is_none(), "Escape dismisses it");
+        frame(e, vec![ctrl_space()], 0.4);
+        assert!(e.tools.popup.is_some(), "Ctrl+Space reopens the same word");
+    }
+
+    #[test]
+    fn hover_on_own_variable_shows_its_declaration() {
+        use aurora_net::scripts::ScriptTarget;
+        use uuid::Uuid;
+
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let target = ScriptTarget {
+            object: Uuid::nil(),
+            item: Uuid::from_u128(15),
+        };
+        let _icons = crate::ui::icons::Icons::load(&ctx, None);
+        let mut editors = super::super::Editors::default();
+        let request = editors.open(target, "Script".into(), true, true, 0).expect("load");
+        editors.loaded(
+            request,
+            target,
+            Ok("integer total = 0;\ndefault\n{\n    state_entry()\n    {\n        llSay(0, (string)total);\n    }\n}\n".into()),
+        );
+        let e = &mut editors.documents[0];
+        e.tools.focus_start = false;
+        let mut settings = ScriptSettings::default();
+        let mut prefs = Panels::default();
+        let id = Id::unique("hover_decl_test");
+        let mut frame = |e: &mut Editor, events: Vec<egui::Event>, time: f64| {
+            let mut actions = Vec::new();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(900.0, 600.0))),
+                    events,
+                    time: Some(time),
+                    predicted_dt: 0.1,
+                    focused: true,
+                    ..Default::default()
+                },
+                |ui| body(ui, &p, e, id, &mut settings, &mut prefs, &mut actions),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let mut output = frame(e, vec![], 0.0);
+        for step in 1..3 {
+            output = frame(e, vec![], step as f64 * 0.1);
+        }
+        // Rest the pointer mid-"total" on its use, as a reader would.
+        let pointer = output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.job.text.contains("(string)total") => {
+                    let at = t.galley.job.text.find("(string)total").expect("the use") + "(string)".len() + 2;
+                    Some(
+                        t.galley
+                            .pos_from_cursor(egui::text::CCursor::new(at))
+                            .translate(t.pos.to_vec2())
+                            .center(),
+                    )
+                }
+                _ => None,
+            })
+            .expect("the use is painted");
+        output = frame(e, vec![egui::Event::PointerMoved(pointer)], 0.3);
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        for step in 4..=12 {
+            output = frame(e, vec![egui::Event::PointerMoved(pointer)], step as f64 * 0.1);
+        }
+        assert!(
+            output
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text.starts_with("integer total"))),
+            "the popover shows the variable's own declaration"
+        );
+    }
+
+    #[test]
+    fn ctrl_click_jumps_to_the_declaration_and_plain_places_otherwise() {
+        use aurora_net::scripts::ScriptTarget;
+        use uuid::Uuid;
+
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let target = ScriptTarget {
+            object: Uuid::nil(),
+            item: Uuid::from_u128(16),
+        };
+        let _icons = crate::ui::icons::Icons::load(&ctx, None);
+        let mut editors = super::super::Editors::default();
+        let request = editors.open(target, "Script".into(), true, true, 0).expect("load");
+        editors.loaded(
+            request,
+            target,
+            Ok("integer total = 0;\ndefault\n{\n    state_entry()\n    {\n        llSay(0, (string)total);\n    }\n}\n".into()),
+        );
+        let e = &mut editors.documents[0];
+        e.tools.focus_start = false;
+        let mut settings = ScriptSettings::default();
+        let mut prefs = Panels::default();
+        let id = Id::unique("ctrl_click_test");
+        let mut frame = |e: &mut Editor, events: Vec<egui::Event>, time: f64| {
+            let mut actions = Vec::new();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(900.0, 600.0))),
+                    events,
+                    time: Some(time),
+                    predicted_dt: 0.1,
+                    focused: true,
+                    ..Default::default()
+                },
+                |ui| body(ui, &p, e, id, &mut settings, &mut prefs, &mut actions),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let word_pos = |output: &egui::FullOutput, needle: &str, skip: usize| {
+            output
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.job.text.contains(needle) => {
+                        let at = t.galley.job.text.find(needle).expect("painted") + skip;
+                        Some(
+                            t.galley
+                                .pos_from_cursor(egui::text::CCursor::new(at))
+                                .translate(t.pos.to_vec2())
+                                .center(),
+                        )
+                    }
+                    _ => None,
+                })
+                .expect("the word is painted")
+        };
+        let ctrl_click = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::CTRL,
+        };
+        let mut output = frame(e, vec![], 0.0);
+        for step in 1..3 {
+            output = frame(e, vec![], step as f64 * 0.1);
+        }
+        // Ctrl+click on the use of `total` lands on its declaration.
+        let usage = word_pos(&output, "(string)total", "(string)".len() + 2);
+        frame(e, vec![egui::Event::PointerMoved(usage), ctrl_click(usage, true)], 0.3);
+        frame(e, vec![ctrl_click(usage, false)], 0.4);
+        frame(e, vec![], 0.5);
+        assert_eq!(
+            editing::cursor(&ctx, id).primary.index.0,
+            "integer ".len(),
+            "the caret jumped to the declared name"
+        );
+        // Ctrl+click on a catalogue-only name just places the caret there.
+        let say = word_pos(&output, "llSay", 2);
+        frame(e, vec![egui::Event::PointerMoved(say), ctrl_click(say, true)], 0.6);
+        frame(e, vec![ctrl_click(say, false)], 0.7);
+        frame(e, vec![], 0.8);
+        let caret = editing::cursor(&ctx, id).primary.index.0;
+        let say_at = e.source.find("llSay").expect("the call");
+        assert!(
+            (say_at..=say_at + 5).contains(&caret),
+            "a normal click placement on llSay, got {caret}"
+        );
     }
 
     #[test]
