@@ -439,7 +439,7 @@ pub fn bottom(
         // scrolls its buttons like Aurora's Legacy-style bar (#2737), the
         // wheel moving it without Shift, as the chip rows do (#3872)
         child.style_mut().always_scroll_the_only_direction = true;
-        let scroll = egui::ScrollArea::horizontal()
+        let scroll = crate::ui::scroll_area::ScrollArea::horizontal()
             .id_salt("dock_scroll")
             .auto_shrink([false, false])
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)

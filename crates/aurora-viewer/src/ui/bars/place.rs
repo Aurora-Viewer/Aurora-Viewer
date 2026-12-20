@@ -729,7 +729,7 @@ fn place_menu(ui: &mut egui::Ui, p: &Palette, icons: &Icons, panels: &mut Panels
     // can end below the screen (#4001)
     let room = (crate::ui::bar_scale::screen(ui.ctx()).bottom() - ui.cursor().top() - 8.0).max(120.0);
     menu::fixed_width(ui, MENU_WIDTH, |ui| {
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("bars_place_menu_scroll")
             .max_height(room)
             .show(ui, |ui| place_menu_content(ui, p, icons, panels, st, compact))

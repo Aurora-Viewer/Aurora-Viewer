@@ -144,7 +144,7 @@ pub fn footer(ctx: &Context, p: &Palette, icons: &Icons, info: &LoginInfo, sideb
             // less, and a floor would run the links under it (#4001)
             let room = (screen.width() - 25.0 - reserved - 14.0 - 25.0).max(0.0);
             let either_axis = std::mem::replace(&mut ui.style_mut().always_scroll_the_only_direction, true);
-            egui::ScrollArea::horizontal()
+            crate::ui::scroll_area::ScrollArea::horizontal()
                 .id_salt("login_links_scroll")
                 .max_width(room)
                 // egui's 64-point scroll minimum would otherwise keep the
