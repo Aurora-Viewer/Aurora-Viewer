@@ -791,13 +791,15 @@ impl Renderer {
         // the instance is made again the usual way (#6919)
         #[cfg(windows)]
         if streamline
-            && let Some(&first) = plan.order.first()
+            && let Some(&first) = plan.order.iter().find(|&&i| needs_met(&listing.adapters[i]).is_ok())
             && listing.adapters[first].get_info().vendor != NVIDIA_VENDOR
         {
             log::warn!(
                 "DLSS: NVIDIA's Streamline opens no device on {}: the Vulkan instance is made again without it, FSR draws",
                 listing.candidates[first].name
             );
+            let chosen = listing.adapters[first].get_info();
+            let reason = plan.reason;
             // (the surface and the adapters go before their instance)
             drop(listing);
             instance = wgpu::Instance::new(desc());
@@ -806,6 +808,24 @@ impl Renderer {
             // SAFETY: as above
             listing = unsafe { Listing::of(&instance, adapters, &*window) }?;
             plan = crate::adapter_choice::plan(&listing.candidates, &wanted);
+            // the same card first, whatever its number in the new list, for
+            // the same reason
+            let same = |a: &wgpu::Adapter| {
+                let info = a.get_info();
+                (info.vendor, info.device, &info.device_pci_bus_id, &info.name)
+                    == (chosen.vendor, chosen.device, &chosen.device_pci_bus_id, &chosen.name)
+            };
+            match listing.adapters.iter().position(same) {
+                Some(i) if listing.candidates[i].surface => {
+                    plan.order.retain(|&j| j != i);
+                    plan.order.insert(0, i);
+                    plan.reason = reason;
+                }
+                _ => log::warn!(
+                    "DLSS: {} is not in the list without Streamline: the adapter choice is made again",
+                    chosen.name
+                ),
+            }
         }
         let Listing {
             mut adapters,
@@ -2970,24 +2990,19 @@ impl Listing {
     }
 }
 
-/// Open `adapter` with the features the renderer needs and the optional
-/// ones it has; an error when it lacks a needed one or the device fails.
-fn open_device(
-    adapter: &wgpu::Adapter,
-    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))] xr: Option<&crate::xr_device::Graphics>,
-) -> Result<OpenedDevice, RenderError> {
+/// Descriptor indexing, as the texture pages use it.
+const BINDLESS: wgpu::Features =
+    wgpu::Features::TEXTURE_BINDING_ARRAY.union(wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING);
+
+/// What the renderer cannot draw without, read from the adapter before a
+/// device is opened: the error says which is missing.
+fn needs_met(adapter: &wgpu::Adapter) -> Result<(), RenderError> {
     let afeat = adapter.features();
     let alim = adapter.limits();
-    let bindless_feats =
-        wgpu::Features::TEXTURE_BINDING_ARRAY | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
-    let bindless = afeat.contains(bindless_feats) && alim.max_binding_array_elements_per_shader_stage >= 64;
-    if !bindless {
+    if !afeat.contains(BINDLESS) || alim.max_binding_array_elements_per_shader_stage < 64 {
         return Err(RenderError::Device(crate::adapter_choice::Lack::DescriptorIndexing.message()));
     }
-    let mut features = bindless_feats;
-    if afeat.contains(wgpu::Features::INDIRECT_FIRST_INSTANCE) {
-        features |= wgpu::Features::INDIRECT_FIRST_INSTANCE;
-    } else {
+    if !afeat.contains(wgpu::Features::INDIRECT_FIRST_INSTANCE) {
         return Err(RenderError::Device(crate::adapter_choice::Lack::FirstInstance.message()));
     }
     // The fragment stage of the world passes reads six storage buffers
@@ -3006,6 +3021,20 @@ fn open_device(
             .message(),
         ));
     }
+    Ok(())
+}
+
+/// Open `adapter` with the features the renderer needs and the optional
+/// ones it has; an error when it lacks a needed one or the device fails.
+fn open_device(
+    adapter: &wgpu::Adapter,
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))] xr: Option<&crate::xr_device::Graphics>,
+) -> Result<OpenedDevice, RenderError> {
+    needs_met(adapter)?;
+    let afeat = adapter.features();
+    let alim = adapter.limits();
+    let bindless = true;
+    let mut features = BINDLESS | wgpu::Features::INDIRECT_FIRST_INSTANCE;
     // ray tracing (rt_shadows.rs), not with VR: its ray queries from the
     // start, so that turning it on needs no other device
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
