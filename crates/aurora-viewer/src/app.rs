@@ -6779,6 +6779,21 @@ impl App {
         Some((self.world.objects.index_of_uuid(&id)?, point))
     }
 
+    /// The HUD click pick's media filter: an intersection counts only
+    /// when the displayed media pixel there is not fully transparent
+    /// (a face without media always counts). Click, hover and wheel
+    /// take the next HUD surface behind a clear pixel, then the world.
+    fn hud_media_accepts(&self) -> impl Fn(usize, u8, glam::Vec2) -> bool + '_ {
+        let media = &self.media;
+        let world = &self.world;
+        move |idx, face, st| {
+            let Some(o) = world.objects.get(idx) else {
+                return true;
+            };
+            !media.pixel_transparent(o.full_id, face, st)
+        }
+    }
+
     /// Left press on the world, past the build tools (LLToolPie).
     fn on_left_press(&mut self) {
         self.click(click_pick::Click::World);
@@ -6809,7 +6824,11 @@ impl App {
             return;
         }
         let (x, y) = self.cursor_pos;
-        if let Some((idx, point, hud_ray)) = self.scene.hud_click_pick(&self.world, (x, y))
+        let hud_picked = {
+            let accepts = self.hud_media_accepts();
+            self.scene.hud_click_pick_filtered(&self.world, (x, y), &accepts)
+        };
+        if let Some((idx, point, hud_ray)) = hud_picked
             && !(self.alt && self.world.hud_move_locked(idx))
         {
             self.media.build_mode = self.build.open;
@@ -14143,7 +14162,7 @@ impl App {
                     let depth = point.map(|p| (p - ray.0).dot(ray.1));
                     let (ray, depth, hud) = self
                         .scene
-                        .hud_click_pick(&self.world, self.cursor_pos)
+                        .hud_click_pick_filtered(&self.world, self.cursor_pos, &self.hud_media_accepts())
                         .map_or((ray, depth, false), |(_, p, r)| (r, Some((p - r.0).dot(r.1)), true));
                     if let Some(c) = self.media.on_hover(&self.world, &self.scene, ray, depth, mods, hud) {
                         self.media_cursor = Some(match c.as_str() {
@@ -29678,7 +29697,7 @@ impl ApplicationHandler for App {
                     Some(ray) => {
                         let (ray, depth, hud) = self
                             .scene
-                            .hud_click_pick(&self.world, self.cursor_pos)
+                            .hud_click_pick_filtered(&self.world, self.cursor_pos, &self.hud_media_accepts())
                             .map_or((ray, None, false), |(_, p, r)| (r, Some((p - r.0).dot(r.1)), true));
                         self.media.on_scroll(&self.world, &self.scene, ray, depth, steps, mods, hud)
                     }

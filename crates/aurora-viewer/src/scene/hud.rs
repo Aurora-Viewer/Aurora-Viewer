@@ -19,6 +19,7 @@
 //! LLViewerWindow::cursorIntersect (Firestorm, originally LGPL 2.1).
 use super::*;
 use aurora_render::HudView;
+use glam::Vec2;
 
 /// LLVOVolume::updateTextureVirtualSize gives every HUD face the whole
 /// screen and BOOST_HUD, which LLViewerFetchedTexture::setBoostLevel and
@@ -220,6 +221,7 @@ impl Scene {
             include_hidden || self.debug_alpha.is_some(),
             false,
             picking::FacePick::Surface,
+            None,
         )
     }
 
@@ -227,12 +229,32 @@ impl Scene {
     /// buttons take the press; a plain alpha-zero media panel lets the next
     /// HUD surface take it.
     pub fn hud_click_pick(&self, world: &World, cursor: (f32, f32)) -> Option<(usize, Vec3, (Vec3, Vec3))> {
-        self.hud_pick_impl(world, cursor, self.debug_alpha.is_some(), false, picking::FacePick::HudClick)
+        self.hud_pick_impl(world, cursor, self.debug_alpha.is_some(), false, picking::FacePick::HudClick, None)
+    }
+
+    /// `hud_click_pick` keeping only intersections `accepts` approves
+    /// (object, face, st): the media paths pass the viewer's page-alpha
+    /// test, so a fully transparent media pixel lets the next HUD
+    /// surface, then the world, take click, hover and wheel.
+    pub fn hud_click_pick_filtered(
+        &self,
+        world: &World,
+        cursor: (f32, f32),
+        accepts: &dyn Fn(usize, u8, Vec2) -> bool,
+    ) -> Option<(usize, Vec3, (Vec3, Vec3))> {
+        self.hud_pick_impl(
+            world,
+            cursor,
+            self.debug_alpha.is_some(),
+            false,
+            picking::FacePick::HudClick,
+            Some(accepts),
+        )
     }
 
     /// The HUD move gesture reaches IGNORE prims, but respects texture holes.
     pub fn hud_move_pick(&self, world: &World, cursor: (f32, f32)) -> Option<usize> {
-        self.hud_pick_impl(world, cursor, self.debug_alpha.is_some(), true, picking::FacePick::HudMove)
+        self.hud_pick_impl(world, cursor, self.debug_alpha.is_some(), true, picking::FacePick::HudMove, None)
             .map(|(idx, _, _)| idx)
     }
 
@@ -243,14 +265,14 @@ impl Scene {
     /// action does not decide what a drop lands on (as `inventory_surface`),
     /// and a drop on a HUD must not go to the object behind it.
     pub fn hud_drop_pick(&self, world: &World, cursor: (f32, f32)) -> Option<(usize, Vec3)> {
-        self.hud_pick_impl(world, cursor, self.debug_alpha.is_some(), true, picking::FacePick::HudDrop)
+        self.hud_pick_impl(world, cursor, self.debug_alpha.is_some(), true, picking::FacePick::HudDrop, None)
             .map(|(idx, point, _)| (idx, point))
     }
 
     /// Editing reaches CLICK_ACTION_IGNORE prims, as
     /// LLViewerWindow::cursorIntersect does in build mode.
     pub fn hud_edit_pick(&self, world: &World, cursor: (f32, f32)) -> Option<(usize, Vec3, (Vec3, Vec3))> {
-        self.hud_pick_impl(world, cursor, true, true, picking::FacePick::Surface)
+        self.hud_pick_impl(world, cursor, true, true, picking::FacePick::Surface, None)
     }
 
     /// The right-click menu's HUD pick: an IGNORE prim counts only while
@@ -260,7 +282,7 @@ impl Scene {
     /// the menu falls through to the next HUD prim, then to the world
     /// behind, as the world pick does.
     pub fn hud_menu_pick(&self, world: &World, cursor: (f32, f32), build_open: bool) -> Option<(usize, Vec3, (Vec3, Vec3))> {
-        self.hud_pick_impl(world, cursor, true, build_open, picking::FacePick::Surface)
+        self.hud_pick_impl(world, cursor, true, build_open, picking::FacePick::Surface, None)
     }
 
     fn hud_pick_impl(
@@ -270,6 +292,7 @@ impl Scene {
         include_hidden: bool,
         include_ignored: bool,
         mode: picking::FacePick,
+        media_accepts: Option<&dyn Fn(usize, u8, Vec2) -> bool>,
     ) -> Option<(usize, Vec3, (Vec3, Vec3))> {
         let view = self.lists.hud_view?;
         let ray = view.ray(cursor.0, cursor.1);
@@ -301,7 +324,11 @@ impl Scene {
             {
                 continue;
             }
-            if let Some(hit) = self.face_hit_mode(world, idx, ray, now, include_hidden, mode)
+            let hit = match media_accepts {
+                Some(accepts) => self.face_hit_mode_filtered(world, idx, ray, now, include_hidden, mode, accepts),
+                None => self.face_hit_mode(world, idx, ray, now, include_hidden, mode),
+            };
+            if let Some(hit) = hit
                 && hit.t < nearest
             {
                 nearest = hit.t;

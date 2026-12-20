@@ -1046,7 +1046,24 @@ impl Scene {
         include_hidden: bool,
         mode: FacePick,
     ) -> Option<pick::FaceHit> {
-        self.face_hit_in(world, idx, ray, now, include_hidden, mode, None)
+        self.face_hit_in(world, idx, ray, now, include_hidden, mode, None, None)
+    }
+
+    /// `face_hit_mode` keeping only intersections whose texture
+    /// coordinates `accepts` (object index, face, st) approves: the
+    /// HUD click pick, whose media pixels the viewer filters (a fully
+    /// transparent page pixel lets the next surface take the press).
+    pub(super) fn face_hit_mode_filtered(
+        &self,
+        world: &World,
+        idx: usize,
+        ray: (Vec3, Vec3),
+        now: Instant,
+        include_hidden: bool,
+        mode: FacePick,
+        accepts: &dyn Fn(usize, u8, Vec2) -> bool,
+    ) -> Option<pick::FaceHit> {
+        self.face_hit_in(world, idx, ray, now, include_hidden, mode, None, Some(accepts))
     }
 
     pub(super) fn geometry_hit(&self, world: &World, idx: usize, ray: (Vec3, Vec3), now: Instant) -> Option<pick::FaceHit> {
@@ -1082,7 +1099,7 @@ impl Scene {
     pub(super) fn support_hit(&self, world: &World, idx: usize, ray: (Vec3, Vec3), now: Instant) -> Option<pick::FaceHit> {
         let id = world.objects.get(idx)?.full_id;
         let held = self.foot_support.key(idx, id).filter(|key| self.geom_ready(key).is_some());
-        self.face_hit_in(world, idx, ray, now, true, FacePick::Geometry, held)
+        self.face_hit_in(world, idx, ray, now, true, FacePick::Geometry, held, None)
     }
 
     /// `face_hit_mode` against `geometry` (another detail level of the
@@ -1097,6 +1114,7 @@ impl Scene {
         include_hidden: bool,
         mode: FacePick,
         geometry: Option<GeomKey>,
+        media_accepts: Option<&dyn Fn(usize, u8, Vec2) -> bool>,
     ) -> Option<pick::FaceHit> {
         let o = world.objects.get(idx)?;
         let g = self.gpu.get(idx)?;
@@ -1210,9 +1228,33 @@ impl Scene {
         if mode == FacePick::Inventory || (g.hud && !include_hidden) {
             return faces
                 .filter_map(|face| {
-                    let hit = pick::ray_faces_with_sidedness(std::iter::once(face), model, ray.0, ray.1, |face| {
-                        self.face_double_sided(world, o, face)
-                    })?;
+                    // The HUD click pick filters media pixels the viewer
+                    // calls transparent (a page that paints nothing
+                    // there): later triangles of this face still count,
+                    // and the next HUD surface behind takes the press.
+                    let hit = if mode == FacePick::HudClick {
+                        match media_accepts {
+                            Some(accepts) => pick::ray_faces_filtered(
+                                std::iter::once(face),
+                                model,
+                                ray.0,
+                                ray.1,
+                                |face| self.face_double_sided(world, o, face),
+                                |hit| {
+                                    let tf = o.te.as_ref().map(|te| *te.face(hit.face)).unwrap_or_default();
+                                    let st = pick::te_transform(hit.uv, [tf.scale_s, tf.scale_t], [tf.offset_s, tf.offset_t], tf.rotation);
+                                    accepts(idx, hit.face as u8, st)
+                                },
+                            ),
+                            None => pick::ray_faces_with_sidedness(std::iter::once(face), model, ray.0, ray.1, |face| {
+                                self.face_double_sided(world, o, face)
+                            }),
+                        }
+                    } else {
+                        pick::ray_faces_with_sidedness(std::iter::once(face), model, ray.0, ray.1, |face| {
+                            self.face_double_sided(world, o, face)
+                        })
+                    }?;
                     let tf = o.te.as_ref().map(|te| *te.face(hit.face)).unwrap_or_default();
                     // LLToolPie::handleMouseDown prioritizes transparent
                     // attachments. Left clicks own the whole HUD triangle in
@@ -4672,6 +4714,39 @@ pub(crate) mod tests {
             "inventory placement: full={full:.1} us, indexed={indexed:.1} us, candidates={} / 16002",
             candidates.len()
         );
+    }
+
+    #[test]
+    fn hud_click_pick_filter_passes_a_rejected_front_surface_to_the_one_behind() {
+        let (mut world, mut scene, front, back) = scene_with_two_objects();
+        let own = world.objects.index_of_uuid(&world.agent_id).unwrap();
+        let parent = world.objects.get(own).unwrap().key.local_id;
+        for (idx, x) in [(front, 1.0), (back, 2.0)] {
+            let o = world.objects.get_mut(idx).unwrap();
+            o.parent_id = parent;
+            o.state = 31u8.rotate_left(4);
+            o.position = Vec3::new(x, 0.0, 0.0);
+            o.click_action = crate::interaction::code::NONE;
+            let g = &mut scene.gpu[idx];
+            g.hud = true;
+            g.owner_avatar = Some(own);
+            g.center = o.position;
+            g.radius = 1.0;
+        }
+        scene.index_objects();
+        scene.build_huds(&world, [1280, 720], true, |_| None);
+        let cursor = (640.0, 360.0);
+        // unfiltered and accept-all: the front HUD prim takes the pick
+        assert_eq!(scene.hud_click_pick(&world, cursor).unwrap().0, front);
+        assert_eq!(scene.hud_click_pick_filtered(&world, cursor, &|_, _, _| true).unwrap().0, front);
+        // rejecting the front prim's intersections (its transparent
+        // media pixels): the HUD surface behind takes the pick
+        assert_eq!(
+            scene.hud_click_pick_filtered(&world, cursor, &|idx, _, _| idx != front).unwrap().0,
+            back
+        );
+        // rejecting every surface: no HUD pick (the world takes it from here)
+        assert!(scene.hud_click_pick_filtered(&world, cursor, &|_, _, _| false).is_none());
     }
 
     #[test]
