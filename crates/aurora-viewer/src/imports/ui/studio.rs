@@ -402,7 +402,7 @@ pub(super) fn figures(imports: &Imports, entry: &Entry, prices: &Prices) -> [(St
                 ),
             ]
         }
-        Some(Source::Texture(image)) => {
+        Some(Source::Texture(image) | Source::Stored(image, _)) => {
             let (w, h) = import_texture::dimensions(image.width, image.height, options);
             let alpha = if image.components < 4 {
                 aurora_i18n::tr!("import-figure-alpha-none")
@@ -2181,7 +2181,7 @@ pub(super) fn row_detail(entry: &Entry, options: import_texture::Options) -> Str
             };
             aurora_i18n::tr!("import-row-mesh", kind = kind, triangles = aurora_i18n::number(triangles as f64, 0))
         }
-        Some(Source::Texture(image)) => {
+        Some(Source::Texture(image) | Source::Stored(image, _)) => {
             let (w, h) = import_texture::dimensions(image.width, image.height, options);
             if (w, h) == (image.width, image.height) {
                 aurora_i18n::tr!("import-row-texture", width = w, height = h)
@@ -2251,7 +2251,7 @@ fn queue_row(
     ui.painter()
         .rect_filled(thumb, radius, if selected { p.violet_light.gamma_multiply(0.35) } else { p.field });
     match (&entry.source, &entry.preview) {
-        (Some(Source::Texture(_)), Some(texture)) => {
+        (Some(Source::Texture(_) | Source::Stored(..)), Some(texture)) => {
             ui.painter().image(
                 texture.id(),
                 thumb,

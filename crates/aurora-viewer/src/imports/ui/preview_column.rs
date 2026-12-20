@@ -72,7 +72,7 @@ pub(super) fn show(
     let mut child = ui.new_child(egui::UiBuilder::new().id_salt("import_preview_inner").max_rect(full));
     match &entry.source {
         Some(Source::Mesh(_)) => mesh_preview(&mut child, p, entry, prefs, full, &caption),
-        Some(Source::Texture(_)) => texture_preview(&mut child, p, entry, prefs, actions, full, &caption),
+        Some(Source::Texture(_) | Source::Stored(..)) => texture_preview(&mut child, p, entry, prefs, actions, full, &caption),
         Some(Source::Material { .. }) => material_preview(&mut child, p, entry, prefs, full, loading_demo, &caption),
         Some(Source::Sound(source)) => {
             // a card of its own height at the top of the column, not a stage

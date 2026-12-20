@@ -308,8 +308,24 @@ byte, material-count or buffer-count cap; each external resource follows
 TinyGLTF's `i32::MAX` byte limit. `imports/files.rs::load_paths` is the ordinary
 worker admission path, with no file, draft-count or decoded-pixel quota.
 Folder loading, staging local previews and restoring them follow the same
-acceptance. Resource-size errors report measured and allowed bytes; filesystem
-reads check external sizes before allocating and again after reading.
+acceptance. `imports/stored.rs` bounds what the queue keeps, never what it
+accepts: past 1 GB of decoded images between its rows, a texture or a loose
+material lets go of its original pixels as it is loaded (`Source::Stored`,
+`LocalImage::stored`), and each preview, upload step or twin decodes them again
+on its worker, one preview at a time. The hash of the pixels, taken by the
+worker that loaded them, tells whether they are still the row's; the files'
+times (`read_stamp`) only tell which file to name, and which to look at. Before
+the first asset of an upload is sent `Imports::files_checked` looks at the
+files its steps will read on a worker, so that a changed one is found while
+nothing is paid for. A link put in a scanned folder since the scan counts as a
+changed file, since the scan leaves links out. A changed file, found there or
+by the preview of the row or of its twin, fails the row
+(`Imports::unreadable`), and the queue has no price until the row is loaded
+again or left out; one that another program holds only fails that preview or
+that upload. A new batch is loaded within what the queue leaves of the limit.
+Local previews, glTF materials and meshes keep theirs. Resource-size errors
+report measured and allowed bytes; filesystem reads check external sizes before
+allocating and again after reading.
 
 `aurora-assets/src/import_mesh/process/adaptive.rs` simplifies default collision
 hulls by adding their worst-approximated point until the extra distance error
