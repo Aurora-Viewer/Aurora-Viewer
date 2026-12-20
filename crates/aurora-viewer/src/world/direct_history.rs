@@ -753,11 +753,22 @@ impl World {
             return;
         };
         let queued = self.chat_log.run_job(move || {
-            let result = match storage.lock() {
-                Ok(s) => stitch::read_stitched(&s, agent, id, family, &read, limit),
-                Err(p) => stitch::read_stitched(&p.into_inner(), agent, id, family, &read, limit),
-            };
-            let _ = tx.send(Reply::Read(id, token, result));
+            let input = stitch::read_stitch_input(
+                || {
+                    let storage = storage.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    storage.read_archive(id, read.deleted_before_ticks, limit)
+                },
+                agent,
+                family,
+                &read,
+            );
+            // Keep transcript reads ordered with writes and deletion. Once
+            // the inputs are owned, neither the disk worker nor the archive
+            // lock needs to wait for reconciliation.
+            rayon::spawn(move || {
+                let result = input.finish(agent, id, &read, limit);
+                let _ = tx.send(Reply::Read(id, token, result));
+            });
         });
         if !queued {
             // the thread is gone: plaintext only would need it too

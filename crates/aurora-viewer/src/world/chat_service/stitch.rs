@@ -17,14 +17,15 @@
 //! oldest-first history. Unmatched transcript lines survive archive gaps
 //! (#5728). Port of readStitched,
 //! serviceMessage and legacyWallEpoch (indra/newview/llchatservicehistory.cpp,
-//! LL viewer 26.5, LGPL 2.1). It runs on the transcript thread, under the
-//! storage lock.
+//! LL viewer 26.5, LGPL 2.1). The transcript thread reads the inputs; the
+//! merge runs outside that thread and the archive storage lock.
 
 use super::ViewRead;
+#[cfg(test)]
 use super::storage::Storage;
 use crate::world::chat_log::format::{self, Entry, SYSTEM_FROM};
 use crate::world::chat_log::names::EXTENSION;
-use crate::world::chat_log::service::csv::ArchiveState;
+use crate::world::chat_log::service::csv::{ArchiveScan, ArchiveState};
 use crate::world::chat_log::service::merge::{Messages, merge_direct_history};
 use crate::world::chat_log::service::message::HistoryMessage;
 use aurora_net::chat_service::{HistoryRow, created_at_seconds};
@@ -224,19 +225,23 @@ fn stitch(legacy: Messages, archive_rows: &[HistoryRow], preview: &[HistoryRow],
     messages
 }
 
-/// The whole read of one resident (readStitched). `family`: the transcript
+pub(in crate::world) struct StitchInput {
+    result: ReadResult,
+    legacy: Messages,
+    archive_rows: Vec<HistoryRow>,
+}
+
+/// The disk input of one resident's read (readStitched). `family`: the transcript
 /// folder and stem inputs, `None` when the account keeps none or the folder
 /// or name is not known yet. Shared Legacy Viewer folders resolve all Legacy,
 /// username, dated, and `conversation.log`-mapped variants and deduplicate
 /// overlapping lines across split files.
-pub fn read_stitched(
-    storage: &Storage,
+pub(in crate::world) fn read_stitch_input(
+    storage: impl FnOnce() -> ArchiveScan,
     agent: Uuid,
-    resident: Uuid,
     family: Option<TranscriptFamily>,
     read: &ViewRead,
-    limit: usize,
-) -> ReadResult {
+) -> StitchInput {
     let mut result = ReadResult {
         epoch: read.epoch,
         archive_serial: read.archive_serial,
@@ -245,7 +250,7 @@ pub fn read_stitched(
     };
     let mut archive_rows = Vec::new();
     if read.include_service {
-        let scan = storage.read_archive(resident, read.deleted_before_ticks, limit);
+        let scan = storage();
         result.maintenance_needed = !matches!(scan.state, ArchiveState::Valid | ArchiveState::Absent);
         if scan.state == ArchiveState::Valid {
             archive_rows = scan.display_rows;
@@ -284,14 +289,47 @@ pub fn read_stitched(
             out
         }
     };
-    // the preview is newest first, as the snapshot holds it
-    let preview: Vec<HistoryRow> = if read.include_service {
-        read.preview.iter().rev().cloned().collect()
-    } else {
-        Vec::new()
-    };
-    result.messages = stitch(legacy, &archive_rows, &preview, limit, agent, resident);
-    result
+    StitchInput {
+        result,
+        legacy,
+        archive_rows,
+    }
+}
+
+impl StitchInput {
+    pub(in crate::world) fn finish(self, agent: Uuid, resident: Uuid, read: &ViewRead, limit: usize) -> ReadResult {
+        let Self {
+            mut result,
+            legacy,
+            archive_rows,
+        } = self;
+        // the preview is newest first, as the snapshot holds it
+        let preview: Vec<HistoryRow> = if read.include_service {
+            read.preview.iter().rev().cloned().collect()
+        } else {
+            Vec::new()
+        };
+        result.messages = stitch(legacy, &archive_rows, &preview, limit, agent, resident);
+        result
+    }
+}
+
+#[cfg(test)]
+fn read_stitched(
+    storage: &Storage,
+    agent: Uuid,
+    resident: Uuid,
+    family: Option<TranscriptFamily>,
+    read: &ViewRead,
+    limit: usize,
+) -> ReadResult {
+    read_stitch_input(
+        || storage.read_archive(resident, read.deleted_before_ticks, limit),
+        agent,
+        family,
+        read,
+    )
+    .finish(agent, resident, read, limit)
 }
 
 #[cfg(test)]
@@ -412,6 +450,18 @@ mod tests {
         // one part missing: the line is not covered and stays
         let legacy = vec![legacy_message(&entry("2026/11/24 11:10", "You", &text), agent)];
         assert_eq!(stitch(legacy, &archive[..2], &[], 0, agent, Uuid::from_u128(7)).len(), 3);
+
+        // The transcript only identifies a minute, not a send or its parts.
+        // Don't let an independent copy of the final part in the next
+        // minute cause the whole local line to be discarded.
+        let archive = [
+            archive[0].clone(),
+            row_from(agent, "2026-11-24T19:10:59Z", parts[0], 1),
+            row_from(agent, "2026-11-24T19:11:00Z", parts[1], 2),
+        ];
+        let legacy = vec![legacy_message(&entry("2026/11/24 11:10", "You", &text), agent)];
+        let all = stitch(legacy, &archive, &[], 0, agent, Uuid::from_u128(7));
+        assert!(all.iter().any(|message| message.message == text));
     }
 
     #[test]
