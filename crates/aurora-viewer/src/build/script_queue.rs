@@ -188,8 +188,11 @@ impl ScriptQueue {
                 };
                 // a recompile lists the contents afresh: its saves give the
                 // scripts other item ids, which an older listing does not know
-                let compile = matches!(self.kind, QueueKind::Compile(_));
-                build.request_contents(world, idx, compile);
+                if matches!(self.kind, QueueKind::Compile(_)) {
+                    build.refresh_contents(world, idx);
+                } else {
+                    build.request_contents(world, idx, false);
+                }
                 self.lines.push(aurora_i18n::tr!("script-queue-loading", object = name.clone()));
                 self.current = Some((id, name, now));
                 continue;
@@ -212,6 +215,14 @@ impl ScriptQueue {
                 return;
             }
             self.current = None;
+            // a recompile needs this listing: one that failed is not an
+            // object without scripts (the other queues go on with the
+            // contents as last listed)
+            if matches!(self.kind, QueueKind::Compile(_)) && build.contents.objects[&id].listing_failed() {
+                log::warn!("recompile: the contents of \"{name}\" ({id}) could not be listed");
+                self.missed.push(id);
+                continue;
+            }
             let scripts: Vec<(Uuid, String)> = build.contents.objects[&id]
                 .items
                 .iter()

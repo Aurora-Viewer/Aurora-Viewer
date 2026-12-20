@@ -798,6 +798,15 @@ impl App {
                 self.object_menu_confirmed(confirm);
             }
         }
+        // the objects a recompile still works on stay listed: its saves
+        // read their scripts' rights from the listing
+        self.build.contents.pinned = self
+            .object_menu
+            .queues
+            .iter()
+            .filter_map(|w| w.recompile.as_ref())
+            .flat_map(|r| r.objects.iter().map(|o| o.id).filter(|&id| !r.object_finished(id)))
+            .collect();
         if self.object_menu.queues.is_empty() {
             return;
         }

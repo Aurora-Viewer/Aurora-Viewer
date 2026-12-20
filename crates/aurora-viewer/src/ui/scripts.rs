@@ -264,6 +264,9 @@ struct PendingInclude {
 /// recompile uploaded it).
 fn show_reported(e: &mut Editor, errors: Vec<String>) {
     e.errors = errors;
+    // the compiler's own lines: none was mapped to the source by an
+    // earlier save
+    e.tools.error_in_source.clear();
     e.compile_failed = true;
     e.status = aurora_i18n::tr!("script-compile-failed").into();
     e.tools.diagnostics_processed = e.tools.has_processed;
@@ -684,11 +687,16 @@ impl Editors {
     }
 
     /// The errors a recompile got for `target`, shown in its editor as a
-    /// save's are (now, or once its source has loaded).
+    /// save's are (now, or once its source has loaded). Not while the
+    /// editor saves: its own answer is newer, and the save keeps the way
+    /// its errors are read (processed text or source) until it comes.
     pub fn report_errors(&mut self, target: ScriptTarget, errors: Vec<String>) {
         let Some(e) = self.documents.iter_mut().find(|e| e.target == target) else {
             return;
         };
+        if e.saving.is_some() {
+            return;
+        }
         if e.loaded && e.loading.is_none() {
             show_reported(e, errors);
         } else {
@@ -2077,6 +2085,34 @@ print(\"bye\")"
         assert_eq!(e.source, "#error test");
         assert_eq!(e.baseline, "default {}");
         assert!(!e.tools.diagnostics_processed);
+    }
+
+    /// A recompile's errors shown in an open editor: the compiler's own
+    /// lines, none read in the source by an earlier save; and not while the
+    /// editor saves, whose answer keeps its status and its way of reading.
+    #[test]
+    fn a_recompile_report_shows_raw_errors_but_leaves_a_save_under_way() {
+        let target = target(81);
+        let mut editors = Editors::default();
+        let load = editors.open(target, "Main".into(), true, true, 0).unwrap();
+        editors.loaded(load, target, Ok("default {}".into()));
+        editors.documents[0].tools.error_in_source = vec![true];
+        editors.report_errors(target, vec!["(1, 1) : ERROR : Syntax error".into()]);
+        let e = &editors.documents[0];
+        assert!(e.compile_failed);
+        assert!(e.tools.error_in_source.is_empty(), "the compiler's own lines");
+        editors.documents[0].source = "default { state_entry() {} }".into();
+        assert!(editors.documents[0].save().is_some());
+        let (status, processed) = {
+            let e = &editors.documents[0];
+            (e.status.clone(), e.tools.diagnostics_processed)
+        };
+        editors.report_errors(target, vec!["(2, 2) : ERROR : Other".into()]);
+        let e = &editors.documents[0];
+        assert!(e.saving.is_some());
+        assert_eq!(e.status, status);
+        assert_eq!(e.tools.diagnostics_processed, processed);
+        assert!(e.errors.is_empty(), "the save cleared them; the report is not shown");
     }
 
     #[test]

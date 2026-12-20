@@ -71,6 +71,9 @@ pub struct TaskInventory {
     /// answer under way may list the contents from before, so they are
     /// asked once more when it comes.
     again: bool,
+    /// The last request failed and no listing came since: the items are
+    /// the ones listed before, if any.
+    error: bool,
 }
 
 impl TaskInventory {
@@ -80,6 +83,12 @@ impl TaskInventory {
     pub fn failed(&mut self) {
         self.loading = false;
         self.again = false;
+        self.error = true;
+    }
+
+    /// The last request failed and nothing was listed since.
+    pub fn listing_failed(&self) -> bool {
+        self.error
     }
 }
 
@@ -96,6 +105,9 @@ pub struct Contents {
     pub objects: HashMap<Uuid, TaskInventory>,
     /// ScriptRunningReply: (object, item) -> (running, compile target).
     pub running: HashMap<(Uuid, Uuid), (bool, Option<aurora_net::scripts::CompileTarget>)>,
+    /// Objects a recompile still works on: kept when the listings are
+    /// trimmed, as its saves read their scripts' rights from them.
+    pub pinned: Vec<Uuid>,
 }
 
 /// "YYYY-MM-DD HH:MM:SS lsl2 script" (LLViewerAssetType::generateDescriptionFor:
@@ -161,10 +173,6 @@ impl BuildTool {
         // asked again when the properties announce another serial (once)
         let stale = (serial.is_some() && serial != inv.asked_serial) || inv.requested.is_none();
         let waiting = inv.loading && inv.requested.is_some_and(|t| t.elapsed() < RETRY);
-        if waiting && force {
-            inv.again = true;
-            return;
-        }
         if waiting || !(force || stale) {
             return;
         }
@@ -182,6 +190,27 @@ impl BuildTool {
         });
     }
 
+    /// A listing made after now, for contents just changed on our side (a
+    /// save gives a script another item id): unlike a forced request, one
+    /// under way, even past `RETRY`, does not answer it, as it may list
+    /// the contents from before. Asked once by the caller, never polled:
+    /// each call while a request is under way asks for one more.
+    pub fn refresh_contents(&mut self, world: &World, idx: usize) {
+        let Some(id) = world.objects.get(idx).map(|o| o.full_id) else {
+            return;
+        };
+        let inv = self.contents.objects.entry(id).or_default();
+        let outstanding = inv.loading;
+        if outstanding && inv.requested.is_some_and(|t| t.elapsed() < RETRY) {
+            inv.again = true;
+            return;
+        }
+        self.request_contents(world, idx, true);
+        if outstanding && let Some(inv) = self.contents.objects.get_mut(&id) {
+            inv.again = true;
+        }
+    }
+
     /// NetEvent::TaskInventory.
     pub fn on_task_inventory(&mut self, world: &World, object_id: Uuid, serial: Option<i16>, items: Vec<TaskItem>) {
         let inv = self.contents.objects.entry(object_id).or_default();
@@ -190,6 +219,7 @@ impl BuildTool {
         }
         inv.items = items;
         inv.loading = false;
+        inv.error = false;
         inv.generation = inv.generation.wrapping_add(1);
         let again = std::mem::take(&mut inv.again);
         // A newer successful listing supersedes an earlier request error.
@@ -233,6 +263,7 @@ impl BuildTool {
             if let Some(job) = self.ui.bulk.deep.as_ref() {
                 keep.extend(job.objects());
             }
+            keep.extend(self.contents.pinned.iter().copied());
             self.contents.objects.retain(|k, _| keep.contains(k));
         }
         if again && let Some(idx) = world.objects.index_of_uuid(&object_id) {
@@ -621,7 +652,7 @@ mod tests {
         };
         build.request_contents(&world, idx, true);
         // a save under way: asked again before the first answer came
-        build.request_contents(&world, idx, true);
+        build.refresh_contents(&world, idx);
         assert_eq!(requests(&build), 1);
         assert!(!build.contents.objects[&object].settled());
         build.on_task_inventory(&world, object, Some(1), Vec::new());
@@ -640,10 +671,78 @@ mod tests {
         let (world, mut build, idx) = fixture(true);
         let object = world.objects.get(idx).unwrap().full_id;
         build.request_contents(&world, idx, true);
-        build.request_contents(&world, idx, true);
+        build.refresh_contents(&world, idx);
         assert!(!build.contents.objects[&object].settled());
         build.replacement_task_inventory_error(object, "refused".into());
         assert!(build.contents.objects[&object].settled(), "nothing waits for an answer any more");
+        assert!(build.contents.objects[&object].listing_failed());
+        // a listing that comes after clears it
+        build.request_contents(&world, idx, true);
+        build.on_task_inventory(&world, object, Some(1), Vec::new());
+        assert!(!build.contents.objects[&object].listing_failed());
+    }
+
+    /// A caller that polls with `force` until the listing comes (the
+    /// deep permissions' `read`, the replacement's recovery) gets it: a
+    /// forced request while one is under way is not asked once more.
+    #[test]
+    fn a_forced_request_polled_while_one_is_under_way_lets_the_answer_settle() {
+        let (world, mut build, idx) = fixture(true);
+        let object = world.objects.get(idx).unwrap().full_id;
+        let requests = |b: &BuildTool| {
+            b.out
+                .iter()
+                .filter(|c| matches!(c, aurora_net::NetCommand::Build(BuildCmd::RequestTaskInventory { .. })))
+                .count()
+        };
+        build.request_contents(&world, idx, true);
+        for _ in 0..3 {
+            build.request_contents(&world, idx, true);
+        }
+        build.on_task_inventory(&world, object, Some(1), Vec::new());
+        assert_eq!(requests(&build), 1);
+        assert!(build.contents.objects[&object].settled());
+    }
+
+    /// A fresh listing asked while an older request is still unanswered
+    /// past RETRY: the older answer may come first and list the contents
+    /// from before, so it does not settle them.
+    #[test]
+    fn a_fresh_listing_past_retry_waits_for_an_answer_after_it() {
+        let (world, mut build, idx) = fixture(true);
+        let object = world.objects.get(idx).unwrap().full_id;
+        let requests = |b: &BuildTool| {
+            b.out
+                .iter()
+                .filter(|c| matches!(c, aurora_net::NetCommand::Build(BuildCmd::RequestTaskInventory { .. })))
+                .count()
+        };
+        build.request_contents(&world, idx, true);
+        let inv = build.contents.objects.get_mut(&object).expect("listing");
+        inv.requested = Some(Instant::now() - RETRY - Duration::from_secs(1));
+        build.refresh_contents(&world, idx);
+        assert_eq!(requests(&build), 2);
+        build.on_task_inventory(&world, object, Some(1), Vec::new());
+        assert!(!build.contents.objects[&object].settled(), "it may answer the older request");
+        assert_eq!(requests(&build), 3);
+        build.on_task_inventory(&world, object, Some(2), Vec::new());
+        assert!(build.contents.objects[&object].settled());
+    }
+
+    /// Trimming the listings keeps the objects a recompile works on.
+    #[test]
+    fn trimming_the_listings_keeps_the_pinned_objects() {
+        let (world, mut build, idx) = fixture(true);
+        let object = world.objects.get(idx).unwrap().full_id;
+        let pinned = Uuid::from_u128(0x5eed);
+        for n in 0..300u128 {
+            build.contents.objects.entry(Uuid::from_u128(0x1000 + n)).or_default();
+        }
+        build.contents.objects.entry(pinned).or_default();
+        build.contents.pinned = vec![pinned];
+        build.on_task_inventory(&world, object, Some(1), Vec::new());
+        assert!(build.contents.objects.contains_key(&pinned));
+        assert!(!build.contents.objects.contains_key(&Uuid::from_u128(0x1000)));
     }
 
     /// A slow answer (past RETRY, a request sent anew after a save changed
@@ -661,7 +760,7 @@ mod tests {
         };
         build.request_contents(&world, idx, true);
         // a save: asked again while the first is under way
-        build.request_contents(&world, idx, true);
+        build.refresh_contents(&world, idx);
         // the first is slow: past RETRY, a request goes out again
         let inv = build.contents.objects.get_mut(&object).expect("listing");
         inv.requested = Some(Instant::now() - RETRY - Duration::from_secs(1));

@@ -193,6 +193,11 @@ pub enum Need {
     /// The object's contents listed again (RequestTaskInventory): its
     /// rows follow their scripts to the item ids the listing gives.
     Relist(Uuid),
+    /// The object's last script has its result after one of its scripts
+    /// was saved earlier: its contents are listed once, for the item ids
+    /// the saves gave (the save's own answer lists them when it is the
+    /// last one, `App::recompile_saved`).
+    ListSaved(Uuid),
     Experiences {
         request: Uuid,
         target: ScriptTarget,
@@ -310,6 +315,10 @@ pub struct Recompile {
     includes: HashMap<Uuid, PendingInclude>,
     /// The preprocessor's warnings of a row, until its save's answer.
     warnings: HashMap<usize, Vec<String>>,
+    /// Objects with a script saved while others of theirs still waited:
+    /// listed once when the last one has its result, whatever ends it (a
+    /// skip, an error, a removal), not only another save.
+    saved_unlisted: Vec<Uuid>,
 }
 
 impl Recompile {
@@ -327,6 +336,7 @@ impl Recompile {
             current: None,
             out: Vec::new(),
             includes: HashMap::new(),
+            saved_unlisted: Vec::new(),
             warnings: HashMap::new(),
         }
     }
@@ -724,6 +734,11 @@ impl Recompile {
                 Stage::Experiences(_) | Stage::Loading(_) | Stage::Saving(_) => break,
             }
         }
+        let (done, waiting): (Vec<Uuid>, Vec<Uuid>) = std::mem::take(&mut self.saved_unlisted)
+            .into_iter()
+            .partition(|&o| self.object_finished(o));
+        self.saved_unlisted = waiting;
+        self.out.extend(done.into_iter().map(Need::ListSaved));
         std::mem::take(&mut self.out)
     }
 
@@ -868,7 +883,13 @@ impl Recompile {
             },
             Err(reason) => Outcome::Error(reason.clone()),
         };
+        let object = self.rows[current.row].target.object;
         self.finish(outcome);
+        // the save's answer lists the object when it is its last script;
+        // otherwise the poll does, once the last one has its result
+        if !self.object_finished(object) && !self.saved_unlisted.contains(&object) {
+            self.saved_unlisted.push(object);
+        }
         true
     }
 
@@ -1013,6 +1034,30 @@ mod tests {
         // SLua source compiles only to luau, LSL to the three others
         assert!(compatible(CompileTarget::Luau, SLUA) && !compatible(CompileTarget::Luau, 0));
         assert!(compatible(CompileTarget::LslLuau, 0) && !compatible(CompileTarget::LslLuau, SLUA));
+    }
+
+    /// A script saved while its object still had one to go, which is then
+    /// skipped: the object is listed once all the same, for the item id the
+    /// save gave, and only once.
+    #[test]
+    fn an_object_saved_then_ended_by_a_skip_is_listed_once() {
+        let now = Instant::now();
+        let mut q = queue(CompileTarget::Mono, false);
+        q.add(q.target, [script(1, 0, true, false), script(2, SLUA, true, false)]);
+        let door = q.rows[0].target.object;
+        assert_eq!(next(&mut q, now), vec![Need::AskRunning(q.rows[0].target)]);
+        let [Need::Load { request, .. }] = next(&mut q, now)[..] else {
+            panic!()
+        };
+        assert!(q.loaded(request, Ok("default {}".into()), now));
+        let [Need::Save { request, .. }] = next(&mut q, now)[..] else {
+            panic!()
+        };
+        assert!(q.saved(request, &saved(true, &[])));
+        assert!(!q.object_finished(door), "its other script is still to come");
+        assert_eq!(q.poll(now, |_| Some(false)), vec![Need::ListSaved(door)]);
+        assert_eq!(q.rows[1].outcome, Some(Outcome::Skipped(Skip::Language)));
+        assert!(q.poll(now, |_| Some(false)).is_empty());
     }
 
     #[test]

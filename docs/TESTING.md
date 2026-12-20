@@ -4206,8 +4206,8 @@ the bell again and runs every script for LSL2 (Lua greeter skipped again; the
 Lua targets are not listed in the demo's region). The scripts hang under their
 object, which opens by itself once Visit counter fails: check that it folds,
 that its own refresh button recompiles only its failure, that picking LSL
-Legacy in its own chevron menu recompiles all of it at once and shows
-"· Legacy" beside its name, that right-click › Recompile on the bell again adds
+on Mono in its own chevron menu (the window's target being Legacy by then)
+recompiles all of it at once and shows "· Mono" beside its name, that right-click › Recompile on the bell again adds
 nothing new but lists it again, and that its ✕ closes the window, the last
 object gone. `reset-lod` invokes our avatar's transient worn-mesh LOD reset. Capture these
 windows at frame 860. On the grid, the human should save menus of several types,

@@ -107,7 +107,14 @@ impl App {
             Need::Relist(object) => {
                 log::info!("recompile: no running state yet for a script of object {object}: its contents are listed again");
                 if let Some(idx) = self.world.objects.index_of_uuid(&object) {
-                    self.build.request_contents(&self.world, idx, true);
+                    self.build.refresh_contents(&self.world, idx);
+                }
+            }
+            Need::ListSaved(object) => {
+                log::info!("recompile: object {object} has its results: its contents are listed for its saves' item ids");
+                if let Some(idx) = self.world.objects.index_of_uuid(&object) {
+                    self.build.refresh_contents(&self.world, idx);
+                    self.flush_build();
                 }
             }
             Need::AskRunning(target) => {
@@ -252,7 +259,7 @@ impl App {
             && !target.object.is_nil()
             && let Some(idx) = self.world.objects.index_of_uuid(&target.object)
         {
-            self.build.request_contents(&self.world, idx, true);
+            self.build.refresh_contents(&self.world, idx);
             self.flush_build();
         }
         true
@@ -451,7 +458,7 @@ impl App {
             );
             return;
         };
-        self.build.request_contents(&self.world, idx, true);
+        self.build.refresh_contents(&self.world, idx);
         let asked = self.build.contents.objects.get(&target.object).and_then(|i| i.requested);
         self.object_menu.opening.retain(|o| (o.slot, o.row) != (slot, row));
         self.object_menu.opening.push(Opening {
