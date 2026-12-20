@@ -117,6 +117,7 @@ impl Imports {
             copy.source_folders.clone_from(&original.source_folders);
             copy.material_index = original.material_index;
             copy.loose_maps.clone_from(&original.loose_maps);
+            copy.scanned.clone_from(&original.scanned);
             // what it was read from and first loaded with: Refresh and Reset
             // settings on the row it becomes
             copy.read_stamp.clone_from(&original.read_stamp);

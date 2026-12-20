@@ -33,6 +33,8 @@ pub struct Stored {
     /// them known. The group's other files are not asked about: the slots
     /// they were for may have another map by now.
     stamp: local::Stamp,
+    /// `Entry::scanned` of its row.
+    scanned: Option<Arc<Path>>,
     /// Its size and channels, without the pixels.
     header: Arc<DecodedImage>,
 }
@@ -40,7 +42,7 @@ pub struct Stored {
 impl Stored {
     /// None when the version a file was read in is not known: its pixels are
     /// then kept, since another version could not be told from it.
-    fn new(recipe: Recipe, read: &local::Stamp, image: &DecodedImage) -> Option<Arc<Self>> {
+    fn new(recipe: Recipe, read: &local::Stamp, scanned: Option<Arc<Path>>, image: &DecodedImage) -> Option<Arc<Self>> {
         let files = match &recipe {
             Recipe::File { path, .. } => vec![path.clone()],
             Recipe::Group { maps, slot, .. } => files::loose_material_files(maps, *slot),
@@ -55,6 +57,7 @@ impl Stored {
         Some(Arc::new(Self {
             recipe,
             stamp,
+            scanned,
             header: Arc::new(DecodedImage {
                 width: image.width,
                 height: image.height,
@@ -90,7 +93,20 @@ impl Stored {
     }
 
     /// Its files are there, and no other program keeps them from being read.
+    /// A scanned folder leaves links out, so one put there since is not the
+    /// row's file, wherever it leads.
     fn open(&self) -> Result<(), Unread> {
+        if let Some(folder) = &self.scanned {
+            let linked = |path: &Path| path.symlink_metadata().is_ok_and(|found| found.file_type().is_symlink());
+            let files = self.stamp.iter().map(|(path, _)| path);
+            let linked: Vec<PathBuf> = files
+                .filter(|path| path.ancestors().take_while(|part| *part != &**folder).any(linked))
+                .cloned()
+                .collect();
+            if !linked.is_empty() {
+                return Err(Unread::Changed(linked));
+            }
+        }
         let mut held = Vec::new();
         for (path, _) in &self.stamp {
             match std::fs::File::open(path) {
@@ -103,13 +119,12 @@ impl Stored {
     }
 
     fn decode(&self) -> Result<Arc<DecodedImage>, Unread> {
-        // a file that was replaced may not be an image at all
-        let failed = |error: String| {
-            if self.moved().is_empty() {
-                Unread::Failed(error)
-            } else {
-                self.changed()
-            }
+        // another program took a file since `open`, or a file that was
+        // replaced may not be an image at all
+        let failed = |error: String| match self.open() {
+            Err(held) => held,
+            Ok(()) if self.moved().is_empty() => Unread::Failed(error),
+            Ok(()) => self.changed(),
         };
         let pixels = match &self.recipe {
             Recipe::File { path, hash } => files::read(path)
@@ -160,11 +175,14 @@ impl Stored {
 /// done with it by then.
 const WAITS: [Duration; 3] = [Duration::from_millis(100), Duration::from_millis(300), Duration::from_millis(600)];
 
-/// Tries again, after each of `waits`, while a file is held.
+/// Tries again, after each of `waits`, while a file is held. A decode that
+/// fails is tried again too: its file is the one the row was decoded from, so
+/// what stopped it may pass (a program that took the file since
+/// `Stored::open` and gave it back).
 fn patiently<T>(waits: &mut std::slice::Iter<Duration>, mut attempt: impl FnMut() -> Result<T, Unread>) -> Result<T, Unread> {
     loop {
         let result = attempt();
-        if !matches!(result, Err(Unread::Held(_))) {
+        if !matches!(result, Err(Unread::Held(_) | Unread::Failed(_))) {
             return result;
         }
         let Some(wait) = waits.next() else {
@@ -315,7 +333,7 @@ impl Entry {
                     path: self.path.clone(),
                     hash: known.hash,
                 };
-                let stored = Stored::new(recipe, &self.read_stamp, image)?;
+                let stored = Stored::new(recipe, &self.read_stamp, self.scanned.clone(), image)?;
                 Source::Stored(stored.header.clone(), stored)
             }
             Source::Material { value, images } if !self.loose_maps.is_empty() => {
@@ -331,7 +349,7 @@ impl Entry {
                         slot,
                         key: image.key,
                     };
-                    if let Some(stored) = Stored::new(recipe, &self.read_stamp, &image.pixels) {
+                    if let Some(stored) = Stored::new(recipe, &self.read_stamp, self.scanned.clone(), &image.pixels) {
                         image.pixels = stored.header.clone();
                         image.stored = Some(stored);
                         any = true;
@@ -415,12 +433,10 @@ impl Drop for Turn {
 }
 
 impl Source {
-    /// The images of this row that were let go of, with their material slot.
-    fn stored(&self) -> Vec<(usize, &LocalImage, &Arc<Stored>)> {
+    /// The maps of this material that were let go of.
+    fn stored(&self) -> Vec<Arc<Stored>> {
         match self {
-            Self::Material { images, .. } => map_images(images)
-                .filter_map(|(slot, image)| image.stored.as_ref().map(|stored| (slot, image, stored)))
-                .collect(),
+            Self::Material { images, .. } => map_images(images).filter_map(|(_, image)| image.stored.clone()).collect(),
             _ => Vec::new(),
         }
     }
@@ -480,32 +496,56 @@ impl Imports {
         self.message = error;
     }
 
+    /// The files of the local preview `id` were read: what an earlier try said
+    /// of them is taken back, unless the row it is the twin of says it too.
+    pub(super) fn read_at_last(&mut self, id: Uuid) {
+        let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) else {
+            return;
+        };
+        if !entry.source.as_ref().is_some_and(Source::lets_go) {
+            return;
+        }
+        let row = entry.twin_of.unwrap_or(id);
+        let Some(error) = entry.preview_error.take() else { return };
+        let told = |entry: &Entry| entry.id == row && entry.preview_error.as_ref() == Some(&error);
+        if self.entries.iter().any(told) {
+            return;
+        }
+        if let Some((from, _)) = self.message_preview.as_ref().filter(|(_, message)| *message == error)
+            && (*from == row || *from == id)
+        {
+            self.clear_preview_message(*from);
+        }
+    }
+
     /// Whether the steps of an upload may go on: before the first one, a
-    /// worker looks at the files its rows will be decoded from again. A file
-    /// found changed at its own step would be found once the rows before it
-    /// are paid for. Rows that keep their pixels wait for nothing.
+    /// worker looks at the files they will be decoded from again. A file
+    /// found changed at its own step would be found once the steps before it
+    /// are paid for. Steps that keep their pixels wait for nothing, and files
+    /// no step reads are not asked about: those of a row left out, or of a map
+    /// another row sends.
     pub(super) fn files_checked(&mut self, jobs: &crate::scene::jobs::Jobs, ctx: &egui::Context) -> bool {
         match self.check {
             Check::Done => return true,
             Check::Running(_) => return false,
             Check::Due => {}
         }
+        let read: HashSet<*const Stored> = self
+            .queue
+            .iter()
+            .filter_map(|step| match &step.source {
+                Source::Stored(_, stored) => Some(Arc::as_ptr(stored)),
+                _ => None,
+            })
+            .collect();
         let mut rows = Vec::new();
         for entry in self.entries.iter().filter(|entry| matches!(entry.status, Status::Preparing)) {
-            let files: Vec<Arc<Stored>> = match &entry.source {
+            let mut files: Vec<Arc<Stored>> = match &entry.source {
                 Some(Source::Stored(_, stored)) => vec![stored.clone()],
-                Some(source) => source
-                    .stored()
-                    .into_iter()
-                    // a map sent by an earlier upload is not read again
-                    .filter(|(slot, image, _)| {
-                        let key = image.upload_key(map_options(self.options(entry), *slot));
-                        !self.uploaded.contains_key(&key)
-                    })
-                    .map(|(_, _, stored)| stored.clone())
-                    .collect(),
+                Some(source) => source.stored(),
                 None => Vec::new(),
             };
+            files.retain(|stored| read.contains(&Arc::as_ptr(stored)));
             if !files.is_empty() {
                 rows.push((entry.id, files));
             }

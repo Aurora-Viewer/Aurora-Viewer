@@ -51,7 +51,7 @@ use crossbeam_channel::{Receiver, Sender};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
 };
 use uuid::Uuid;
@@ -526,6 +526,11 @@ pub struct Entry {
     /// own path is only its base colour, so Reload and a saved local preview
     /// build it again from these. Empty for every other row.
     pub loose_maps: Vec<PathBuf>,
+    /// The folder the user picked, for a row found in it: the scan leaves out
+    /// links (`folders::discover`), so its files read again are no links
+    /// either. None for files picked one by one, links or not, and for a row
+    /// loaded again, which is whatever Reload found.
+    pub scanned: Option<Arc<Path>>,
     /// The row's `preview_generation` this twin last took its source from.
     pub twin_synced: u64,
     pub status: Status,
@@ -676,6 +681,7 @@ impl Entry {
             twin_of: None,
             staged: false,
             loose_maps: Vec::new(),
+            scanned: None,
             twin_synced: 0,
             status,
         }
@@ -1871,6 +1877,7 @@ impl Imports {
                                 // worker before the read
                                 entry.read_stamp = std::mem::take(&mut updated.read_stamp);
                                 entry.fingerprint = updated.fingerprint.take();
+                                entry.scanned = None;
                                 let old = entry.watch.take();
                                 // A watched reload keeps the stamp it noticed,
                                 // a manual one the stamp taken before its
@@ -2016,7 +2023,10 @@ impl Imports {
                     if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id) {
                         if generation == entry.preview_generation {
                             match result {
-                                Ok(prepared) => self.local_uploads.push(prepared),
+                                Ok(prepared) => {
+                                    self.local_uploads.push(prepared);
+                                    self.read_at_last(id);
+                                }
                                 Err(error) => {
                                     entry.local_pending = false;
                                     entry.local_failed_generation = Some(generation);

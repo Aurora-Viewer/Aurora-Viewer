@@ -1322,7 +1322,7 @@ pub(super) fn load_paths_within(
     // maps stay textures
     let material = Imports::type_index(Choice::Material).is_some_and(|index| filters[index]);
     let paths = if choice == Choice::Bulk && !local && paths.len() > 1 && material {
-        let (materials, consumed) = loose_material::extract_within(&paths, options, &mut budget);
+        let (materials, consumed) = loose_material::extract_within(&paths, None, options, &mut budget);
         entries.extend(materials.into_iter().map(|(_, entry)| entry));
         paths.into_iter().filter(|path| !consumed.contains(path)).collect()
     } else {

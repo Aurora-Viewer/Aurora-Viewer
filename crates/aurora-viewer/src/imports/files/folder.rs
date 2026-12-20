@@ -25,7 +25,8 @@ pub(in crate::imports) fn load_within(
         Err(reason) => return vec![Entry::new(root.to_owned(), Err(reason), options)],
     };
     let paths: Vec<_> = discovered.iter().map(|(path, _)| path.clone()).collect();
-    let (materials, mut consumed) = super::loose_material::extract_within(&paths, options, &mut budget);
+    let scanned: Arc<Path> = root.into();
+    let (materials, mut consumed) = super::loose_material::extract_within(&paths, Some(&scanned), options, &mut budget);
     let mut consumed: HashSet<_> = consumed.drain().map(|path| lods::identity(&path)).collect();
     let mut loaded_rows = Vec::new();
     // each material in the place of its first map
@@ -44,6 +45,7 @@ pub(in crate::imports) fn load_within(
             .unwrap_or_else(|error| vec![Entry::new(path.clone(), Err(load_error(error)), options)]);
         for entry in &mut loaded {
             entry.source_folders.clone_from(relative);
+            entry.scanned = Some(scanned.clone());
             // each file's pixels go before the next one is decoded
             budget.admit(entry);
             if let Some(Source::Mesh(draft)) = &entry.source {

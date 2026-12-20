@@ -316,14 +316,16 @@ on its worker, one preview at a time. The hash of the pixels, taken by the
 worker that loaded them, tells whether they are still the row's; the files'
 times (`read_stamp`) only tell which file to name, and which to look at. Before
 the first asset of an upload is sent `Imports::files_checked` looks at the
-files of its rows on a worker, so that a changed one is found while nothing is
-paid for. A changed file, found there or by the preview of the row or of its
-twin, fails the row (`Imports::unreadable`), and the queue has no price until
-the row is loaded again or left out; one that another program holds only fails
-that preview or that upload. A new batch is loaded within what the queue leaves
-of the limit. Local previews, glTF materials and meshes keep theirs.
-Resource-size errors report measured and allowed bytes; filesystem reads check
-external sizes before allocating and again after reading.
+files its steps will read on a worker, so that a changed one is found while
+nothing is paid for. A link put in a scanned folder since the scan counts as a
+changed file, since the scan leaves links out. A changed file, found there or
+by the preview of the row or of its twin, fails the row
+(`Imports::unreadable`), and the queue has no price until the row is loaded
+again or left out; one that another program holds only fails that preview or
+that upload. A new batch is loaded within what the queue leaves of the limit.
+Local previews, glTF materials and meshes keep theirs. Resource-size errors
+report measured and allowed bytes; filesystem reads check external sizes before
+allocating and again after reading.
 
 `aurora-assets/src/import_mesh/process/adaptive.rs` simplifies default collision
 hulls by adding their worst-approximated point until the extra distance error

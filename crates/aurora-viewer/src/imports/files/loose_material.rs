@@ -314,8 +314,10 @@ pub(super) fn build_slots(group: &Group, options: import_texture::Options, wante
 /// Splits `paths` into the materials they make and the files left to load
 /// one by one. A material that cannot be read gives its files back. Past the
 /// budget, a material lets go of its maps before the next one is decoded.
+/// `scanned` is the folder the paths were found in (`Entry::scanned`).
 pub(super) fn extract_within(
     paths: &[PathBuf],
+    scanned: Option<&Arc<Path>>,
     options: import_texture::Options,
     budget: &mut Budget,
 ) -> (Vec<(PathBuf, Entry)>, HashSet<PathBuf>) {
@@ -327,6 +329,7 @@ pub(super) fn extract_within(
         match built {
             Ok(mut entry) => {
                 stamp_read(&mut entry, &before, started);
+                entry.scanned = scanned.cloned();
                 budget.admit(&mut entry);
                 consumed.extend(group.paths().cloned());
                 let first = group.paths().min().cloned().unwrap_or_default();
@@ -340,5 +343,5 @@ pub(super) fn extract_within(
 
 #[cfg(test)]
 fn extract(paths: &[PathBuf], options: import_texture::Options) -> (Vec<(PathBuf, Entry)>, HashSet<PathBuf>) {
-    extract_within(paths, options, &mut Budget::default())
+    extract_within(paths, None, options, &mut Budget::default())
 }

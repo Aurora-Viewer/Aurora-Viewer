@@ -1103,3 +1103,208 @@ fn a_buffer_larger_than_its_pixels_is_counted_whole() {
     };
     assert!(Source::Texture(Arc::new(image)).retained_bytes() >= 2 * IMAGE);
 }
+
+#[cfg(unix)]
+fn link(to: &std::path::Path, at: &std::path::Path) -> bool {
+    std::os::unix::fs::symlink(to, at).is_ok()
+}
+/// False where Windows does not let this account make links.
+#[cfg(windows)]
+fn link(to: &std::path::Path, at: &std::path::Path) -> bool {
+    if to.is_dir() {
+        std::os::windows::fs::symlink_dir(to, at).is_ok()
+    } else {
+        std::os::windows::fs::symlink_file(to, at).is_ok()
+    }
+}
+
+/// A picked folder whose rows all let go of their pixels but the first: two
+/// images, one of them in a folder of its own, and two materials.
+fn scanned(folder: &Folder) -> (PathBuf, Vec<Entry>) {
+    let picked = folder.0.join("Kit");
+    let mut maps = folder.material("Crate", 10);
+    maps.extend(folder.material("Rock", 60));
+    for (part, files) in [
+        ("", vec![folder.image("1.png", 1)]),
+        ("Inner", vec![folder.image("2.png", 2)]),
+        ("Maps", maps),
+    ] {
+        let at = picked.join(part);
+        std::fs::create_dir_all(&at).expect("folder");
+        for file in files {
+            std::fs::rename(&file, at.join(file.file_name().expect("name"))).expect("move");
+        }
+    }
+    let prefs = Preferences::default();
+    let entries = files::load_folder_within(&picked, &prefs, prefs.texture(), 30, Budget::of(1));
+    (picked, entries)
+}
+
+fn read_again(entry: &Entry) -> Result<(), Unread> {
+    let mut source = entry.source.as_ref().map(try_on::detached).expect("source");
+    assert!(source.lets_go(), "{}", entry.name);
+    source.load_pixels()
+}
+
+#[test]
+fn a_link_put_in_a_scanned_folder_is_not_followed() {
+    let (folder, elsewhere) = (Folder::new(), Folder::new());
+    let (picked, entries) = scanned(&folder);
+    let row = |name: &str| entries.iter().find(|entry| entry.path.ends_with(name)).expect("row");
+    // the same files, moved away and linked to: their pixels cannot tell
+    for (moved, name, link_changed) in [
+        ("1.png", "1.png", "1.png"),
+        ("Inner", "Inner/2.png", "2.png"),
+        ("Maps/Rock_Metallic.png", "Maps/Rock_BaseColor.png", "Rock_Metallic.png"),
+    ] {
+        read_again(row(name)).expect("its own files");
+        let (at, to) = (picked.join(moved), elsewhere.0.join(link_changed));
+        std::fs::rename(&at, &to).expect("move");
+        if !link(&to, &at) {
+            return;
+        }
+        assert_eq!(read_again(row(name)).expect_err("a link").to_string(), file_changed(link_changed));
+    }
+}
+
+#[test]
+fn a_link_the_user_picked_is_followed() {
+    let (folder, elsewhere) = (Folder::new(), Folder::new());
+    let file = elsewhere.image("1.png", 20);
+    let at = folder.0.join("1.png");
+    if !link(&file, &at) {
+        return;
+    }
+    let entries = load(vec![folder.image("0.png", 0), at], false, 1);
+    read_again(&entries[1]).expect("the file it leads to");
+    // and so is a whole folder behind one
+    let (picked, _) = scanned(&folder);
+    let root = elsewhere.0.join("Linked");
+    if !link(&picked, &root) {
+        return;
+    }
+    let prefs = Preferences::default();
+    let entries = files::load_folder_within(&root, &prefs, prefs.texture(), 30, Budget::of(1));
+    let inner = entries.iter().find(|entry| entry.path.ends_with("Inner/2.png")).expect("row");
+    read_again(inner).expect("its own file");
+}
+
+#[test]
+fn a_row_loaded_again_through_a_link_is_what_reload_found() {
+    let (folder, elsewhere) = (Folder::new(), Folder::new());
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let (picked, entries) = scanned(&folder);
+    let mut imports = Imports {
+        entries,
+        ..Default::default()
+    };
+    let at = picked.join("1.png");
+    let to = elsewhere.0.join("1.png");
+    std::fs::rename(&at, &to).expect("move");
+    if !link(&to, &at) {
+        return;
+    }
+    let index = imports.entries.iter().position(|entry| entry.path == at).expect("row");
+    assert!(imports.reload(imports.entries[index].id, &jobs, &egui::Context::default()));
+    settle(&mut imports, &jobs, |imports| !imports.entries[index].reloading);
+    imports.release_past(Budget::of(1), &jobs);
+    read_again(&imports.entries[index]).expect("the file it leads to");
+}
+
+#[test]
+fn a_file_no_step_reads_does_not_stop_the_upload() {
+    let folder = Folder::new();
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    // two materials of the same base colour, which goes up once
+    let mut paths = folder.material("Crate", 10);
+    paths.extend(folder.material("Rock", 60));
+    folder.map("Rock_BaseColor.png", 10);
+    let texture = folder.images(1).remove(0);
+    let mut entries = load(paths.clone(), false, 1);
+    assert!(
+        entries
+            .iter_mut()
+            .all(|entry| entry.source.as_ref().is_some_and(Source::lets_go) || entry.store_pixels().is_some())
+    );
+    let mut left_out = load(vec![texture.clone()], false, KEPT_BYTES);
+    assert!(left_out[0].store_pixels().is_some());
+    // not ticked, and being loaded again when Upload is pressed
+    left_out[0].selected = false;
+    left_out[0].reloading = true;
+    left_out[0].status = Status::Preparing;
+    entries.extend(left_out);
+    let mut imports = Imports {
+        entries,
+        choice: Choice::Bulk,
+        ..Default::default()
+    };
+    let shared = paths.iter().find(|path| path.ends_with("Rock_BaseColor.png")).expect("map");
+    std::fs::remove_file(shared).expect("remove");
+    std::fs::remove_file(&texture).expect("remove");
+    assert!(first_upload(&mut imports, &jobs).is_some(), "{}", imports.message);
+}
+
+#[test]
+fn a_file_taken_between_two_opens_is_tried_again() {
+    let folder = Folder::new();
+    let mut paths = folder.images(2);
+    paths.extend(folder.material("Crate", 10));
+    paths.extend(folder.material("Rock", 60));
+    let entries = load(paths.clone(), false, 1);
+    let texture = match &entries.iter().find(|entry| entry.path == paths[1]).expect("row").source {
+        Some(Source::Stored(_, stored)) => stored.clone(),
+        _ => panic!("kept"),
+    };
+    let map = entries.iter().find_map(|entry| entry.source.as_ref()?.stored().pop()).expect("map");
+    for (stored, path) in [(texture, &paths[1]), (map, &paths[11])] {
+        stored.open().expect("free");
+        let Some(held) = Held::new(path) else { return };
+        assert_eq!(stored.decode().err(), Some(Unread::Held(vec![path.clone()])));
+        drop(held);
+        // given back before it could be told
+        let mut tries = 0;
+        let read = patiently(&mut WAITS.iter(), || {
+            tries += 1;
+            if tries == 1 {
+                Err(Unread::Failed("cannot be opened".into()))
+            } else {
+                stored.decode()
+            }
+        });
+        assert!(read.is_ok() && tries == 2);
+    }
+}
+
+#[test]
+fn try_it_on_that_works_takes_its_earlier_error_back() {
+    let folder = Folder::new();
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let ctx = egui::Context::default();
+    let paths = folder.images(2);
+    let mut imports = Imports {
+        entries: load(paths.clone(), false, 1),
+        ..Default::default()
+    };
+    let twin = imports.ensure_twin(imports.entries[1].id).expect("twin");
+    let error = aurora_i18n::tr!("import-file-held", file = "1.png");
+    let Some(held) = Held::new(&paths[1]) else { return };
+    imports.publish_local(twin, &jobs, &ctx, None);
+    settle(&mut imports, &jobs, |imports| imports.message_preview.is_some());
+    assert_eq!(imports.message, error);
+    let shown = |imports: &Imports| {
+        imports
+            .entries
+            .iter()
+            .find(|entry| entry.id == twin)
+            .expect("twin")
+            .preview_error
+            .clone()
+    };
+    assert_eq!(shown(&imports), Some(error));
+    drop(held);
+    imports.publish_local(twin, &jobs, &ctx, None);
+    settle(&mut imports, &jobs, |imports| !imports.local_uploads.is_empty());
+    assert_eq!(shown(&imports), None);
+    assert!(imports.message.is_empty(), "{}", imports.message);
+    assert!(imports.message_preview.is_none());
+}
