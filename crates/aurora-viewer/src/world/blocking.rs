@@ -417,7 +417,15 @@ impl World {
         } else {
             let mut idx = self.objects.index_of_uuid(&object);
             if idx.is_none() {
-                return self.derender.sound_blocked(asset, owner, 0);
+                // The emitter is not in the store (outside what the
+                // simulator sends, or not arrived yet), and may never be:
+                // is_sound_blacklisted finds no object there and tests no
+                // category. It is not a gesture, so it is worn or rezzed:
+                // blocked when the owner's two kinds are, whichever it is
+                // (what is left of a full block once its gesture sounds
+                // are let through). With one kind alone it cannot be told
+                // apart, and a guess would silence the other kind for good.
+                return self.derender.sound_blocked(asset, owner, 0) || self.derender.owner_sound_flags(owner) & 3 == 3;
             }
             let mut worn = false;
             let mut unresolved = false;
@@ -721,6 +729,42 @@ mod tests {
             },
         );
         assert!(w.sound_blacklisted(asset, child, other), "rezzed while the ancestry is unresolved");
+    }
+
+    /// An emitter the store does not hold is worn or rezzed: its sound is
+    /// blocked when both kinds of its owner are, not on one kind alone, and
+    /// never as a gesture.
+    #[test]
+    fn a_sound_from_an_unknown_emitter_is_blocked_when_worn_and_rezzed_are() {
+        use crate::world::derender::{Entry, Kind};
+        let (mut w, _child, _root) = worn_world();
+        let (asset, unknown) = (Uuid::from_u128(71), Uuid::from_u128(555));
+        let owner_with = |w: &mut World, n: u128, kinds: &[u8]| {
+            let owner = Uuid::from_u128(n);
+            for &kind in kinds {
+                w.derender.add_sound(
+                    owner,
+                    Entry {
+                        name: String::new(),
+                        region: String::new(),
+                        kind: Kind::Sound(kind),
+                        date: 0,
+                        permanent: false,
+                    },
+                );
+            }
+            owner
+        };
+        let both = owner_with(&mut w, 81, &[1, 2]);
+        let worn_only = owner_with(&mut w, 82, &[1]);
+        let rezzed_and_gesture = owner_with(&mut w, 83, &[2, 4]);
+        assert!(w.objects.index_of_uuid(&unknown).is_none());
+        assert!(w.sound_blacklisted(asset, unknown, both));
+        assert!(!w.sound_blacklisted(asset, unknown, worn_only));
+        assert!(!w.sound_blacklisted(asset, unknown, rezzed_and_gesture));
+        // the owner's own id as the emitter is a gesture: its kind alone
+        assert!(!w.sound_blacklisted(asset, both, both));
+        assert!(w.sound_blacklisted(asset, rezzed_and_gesture, rezzed_and_gesture));
     }
 
     #[test]
