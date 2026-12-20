@@ -474,7 +474,9 @@ pub(super) fn size_choices(
 /// choice, its transparency and lossless compression. Its preview is in the
 /// preview column.
 pub(super) fn texture(ui: &mut egui::Ui, p: &Palette, entry: &mut Entry, prefs: &Preferences, prices: &Prices, actions: &mut Vec<Action>) {
-    let Some(Source::Texture(image)) = &entry.source else { return };
+    let Some(Source::Texture(image) | Source::Stored(image, _)) = &entry.source else {
+        return;
+    };
     let (file_width, file_height, has_alpha) = (image.width, image.height, matches!(image.components, 2 | 4));
     // the sizes as a menu at the header's right end, each with its fee
     // (coherence mockup, board 3)

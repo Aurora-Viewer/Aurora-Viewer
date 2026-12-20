@@ -98,6 +98,19 @@ const XR_IDLE_POLL: std::time::Duration = std::time::Duration::from_millis(250);
 /// export asks for it again within a frame or two.
 const DLSS_ASIDE: std::time::Duration = std::time::Duration::from_secs(2);
 const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// A frame this slow on this thread (`Backend::last_frame_ms`) means the
+/// GPU is already struggling: a whole renderer made on this thread (the
+/// second camera's first one, a remake) compiles every pipeline in a batch,
+/// and that batch is what hung the driver in #6856. Such builds wait for a
+/// frame under this, which the request retries next frame anyway.
+const SLOW_FRAME_MS: f32 = 50.0;
+
+/// A frame this slow on the render thread means the GPU is already
+/// struggling, so a whole renderer made now (its pipeline batch) waits
+/// for a frame under `SLOW_FRAME_MS` (#6856).
+fn frame_is_slow(last_frame_ms: f32) -> bool {
+    last_frame_ms > SLOW_FRAME_MS
+}
 /// `Targets::snow_mask`: one bit a pixel is all it holds.
 const SNOW_MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 /// The G-buffer at the Standard precision: 8 bits per channel.
@@ -3054,6 +3067,17 @@ pub(crate) struct Backend {
     /// (`second_view::Budget`): kept through a remake, given back once the
     /// view has idled (window closed or paused).
     second_budget: crate::second_view::Budget,
+    /// How long the last `render_frame` took on this thread, in ms: the
+    /// renderer's own work, not the GPU's. A whole renderer made on this
+    /// thread (the second camera's first one, a remake) compiles every
+    /// pipeline in a batch; made while frames already run slow, that batch
+    /// is what hung the driver in #6856. `frame_slow` defers those builds
+    /// until a frame comes back under `SLOW_FRAME_MS`.
+    last_frame_ms: f32,
+    /// The world's largest resources already let go for a remake
+    /// (`shed_world`): a deferred remake keeps them reduced until it runs,
+    /// instead of recreating them on every frame it waits.
+    world_shed: bool,
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     vr: Arc<crate::vr_control::Control>,
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -3940,7 +3964,7 @@ fn debris_layout() -> wgpu::VertexBufferLayout<'static> {
 }
 
 fn sprite_layout() -> wgpu::VertexBufferLayout<'static> {
-    const ATTRS: [wgpu::VertexAttribute; 4] = [
+    const ATTRS: [wgpu::VertexAttribute; 5] = [
         wgpu::VertexAttribute {
             format: wgpu::VertexFormat::Float32x3,
             offset: 0,
@@ -3960,6 +3984,11 @@ fn sprite_layout() -> wgpu::VertexBufferLayout<'static> {
             format: wgpu::VertexFormat::Float32x3,
             offset: 28,
             shader_location: 3,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Uint32,
+            offset: std::mem::offset_of!(ImpostorSprite, record) as u64,
+            shader_location: 4,
         },
     ];
     wgpu::VertexBufferLayout {
@@ -5839,6 +5868,8 @@ struct Impostors {
     /// The blended faces' fainter texels, blended over the picture.
     capture_faint: wgpu::RenderPipeline,
     sprite: wgpu::RenderPipeline,
+    /// Camera pick through the same cutout as the scene's card.
+    sprite_pick: wgpu::RenderPipeline,
     /// The cards' depth alone, single sample (contact shadows, and TAA
     /// without the mesh normals' target).
     sprite_depth: wgpu::RenderPipeline,
@@ -5924,9 +5955,10 @@ mod impostor_ab_tests {
 }
 
 /// The impostors' capture (opaque, blended, the blended faces' fainter
-/// texels) and card (colour, depth alone, depth and no motion, still)
+/// texels) and card (colour, camera pick, depth alone, depth and no motion, still)
 /// pipelines.
 type ImpostorPipelines = (
+    wgpu::RenderPipeline,
     wgpu::RenderPipeline,
     wgpu::RenderPipeline,
     wgpu::RenderPipeline,
@@ -5938,6 +5970,7 @@ type ImpostorPipelines = (
 
 /// [`ImpostorPipelines`] in the batch that makes them.
 type ImpostorSlots = (
+    pipeline_batch::Slot,
     pipeline_batch::Slot,
     pipeline_batch::Slot,
     pipeline_batch::Slot,
@@ -6090,7 +6123,7 @@ impl Impostors {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let (capture_opaque, capture_blend, capture_faint, sprite, sprite_depth, sprite_motion, sprite_still) = pipelines;
+        let (capture_opaque, capture_blend, capture_faint, sprite, sprite_pick, sprite_depth, sprite_motion, sprite_still) = pipelines;
         Impostors {
             layout,
             atlas,
@@ -6105,6 +6138,7 @@ impl Impostors {
             capture_blend,
             capture_faint,
             sprite,
+            sprite_pick,
             sprite_depth,
             sprite_motion,
             sprite_still,
@@ -6197,6 +6231,7 @@ impl Impostors {
             self.capture_blend,
             self.capture_faint,
             self.sprite,
+            self.sprite_pick,
             self.sprite_depth,
             self.sprite_motion,
             self.sprite_still,
@@ -6310,6 +6345,15 @@ impl Impostors {
                 )
             },
         );
+        let sprite_pick = batch.add(
+            &parts.module,
+            &parts.layout,
+            PipeDesc {
+                format: Some(crate::drawn_pick::FORMAT),
+                depth_compare: wgpu::CompareFunction::Greater,
+                ..desc("impostor camera pick", "vs_impostor", "fs_pick_impostor", Vb::Sprite, 1, None)
+            },
+        );
         // their depth alone for the contact shadows and TAA (single sample,
         // no color)
         let sprite_depth = batch.add(
@@ -6357,6 +6401,7 @@ impl Impostors {
             capture_blend,
             capture_faint,
             sprite,
+            sprite_pick,
             sprite_depth,
             sprite_motion,
             sprite_still,
@@ -7643,6 +7688,8 @@ impl Backend {
             second_seed,
             second: None,
             second_budget: Default::default(),
+            last_frame_ms: 0.0,
+            world_shed: false,
             #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
             vr,
             #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -9921,12 +9968,13 @@ impl Backend {
             pick_left_visible: pick_left_visible.resolve(&mut done),
             pick_overlay: pick_overlay.resolve(&mut done),
         };
-        let (capture_opaque, capture_blend, capture_faint, sprite, sprite_depth, sprite_motion, sprite_still) = impostors;
+        let (capture_opaque, capture_blend, capture_faint, sprite, sprite_pick, sprite_depth, sprite_motion, sprite_still) = impostors;
         let impostors = (
             capture_opaque.resolve(&mut done),
             capture_blend.resolve(&mut done),
             capture_faint.resolve(&mut done),
             sprite.resolve(&mut done),
+            sprite_pick.resolve(&mut done),
             sprite_depth.resolve(&mut done),
             sprite_motion.resolve(&mut done),
             sprite_still.resolve(&mut done),
@@ -12135,6 +12183,12 @@ impl Backend {
                 u64::from(width) * u64::from(height) * 4 / (1024 * 1024)
             );
             self.shadow_merge.atlas_changed(&self.device, &self.shadow_view, res, SHADOW_FORMAT);
+            // (a settings change remade the full atlas while a remake
+            // waits: the shed is undone, so the next shed_world shrinks
+            // it again before the remake runs)
+            if self.remake {
+                self.world_shed = false;
+            }
         }
         // (the model alone makes only the DLSS feature again, below: the
         // sizes and the targets do not change with it)
@@ -14332,6 +14386,13 @@ impl Backend {
     /// Draw the second camera's view after the window's frame, into its
     /// texture: the renderer is made the first time (as VR's eyes are, on
     /// this thread), and let go once the view is no longer asked for.
+    /// The last frame took too long on this thread to make a whole renderer
+    /// now: its pipeline batch is what hung the driver in #6856, made while
+    /// frames already ran slow.
+    fn frame_slow(&self) -> bool {
+        frame_is_slow(self.last_frame_ms)
+    }
+
     fn render_second_view(&mut self, packet: Option<FramePacket>) {
         let Some(mut packet) = packet else {
             if let Some(second) = &mut self.second {
@@ -14350,6 +14411,16 @@ impl Backend {
             return;
         };
         if self.second.is_none() {
+            // (the first one compiles every pipeline on this thread: made
+            // while frames already run slow, that batch hung the driver in
+            // #6856. The picture is asked for again next frame.)
+            if self.frame_slow() {
+                log::debug!(
+                    "second camera: renderer not made yet, the last frame took {:.0} ms",
+                    self.last_frame_ms
+                );
+                return;
+            }
             let Some(seed) = self.second_seed.as_ref() else {
                 return;
             };
@@ -14545,8 +14616,13 @@ impl Backend {
     /// binds the start's refused resources fails again, and is dropped with
     /// this renderer.
     fn shed_world(&mut self) {
+        // (a deferred remake waits on slow frames: the reduced resources
+        // stay as they are until it runs, not remade every frame it waits)
+        if self.world_shed {
+            return;
+        }
         let device = self.device.clone();
-        let _ = crate::gpu_alloc::scoped(&device, || {
+        let (_, refused) = crate::gpu_alloc::scoped(&device, || {
             // (the size the settings ask for stays recorded: no frame's
             // settings make the full atlas again before the remake)
             self.shadow_view = Self::make_shadow_atlas(&device, 512, 0);
@@ -14554,12 +14630,30 @@ impl Backend {
             self.shadow_merge.atlas_changed(&device, &self.shadow_view, 512, SHADOW_FORMAT);
             let _ = self.make_targets_now(false, Some((1, 1)));
         });
+        // (only a reduction that came through counts: a refused one leaves
+        // the world unshed, so the next try sheds again)
+        if !refused {
+            self.world_shed = true;
+        }
     }
 
     fn render_view(&mut self, packet: FramePacket) -> FrameResult {
+        // (timed here, not in `render`: the second camera's and the VR
+        // eyes' backends call this directly, and their `last_frame_ms` is
+        // what `frame_slow` reads for their own builds)
+        let started = std::time::Instant::now();
+        let result = self.render_view_inner(packet);
+        self.last_frame_ms = started.elapsed().as_secs_f32() * 1000.0;
+        result
+    }
+
+    fn render_view_inner(&mut self, packet: FramePacket) -> FrameResult {
         // (here, not in `render`: the eyes' backends of VR are made, and
         // can be refused, like the window's)
-        if self.remake && self.oom.targets_due(Instant::now()) {
+        // (the remake makes a whole renderer on this thread, pipelines
+        // included: while frames already run slow it waits, as the second
+        // camera's first one does, #6856)
+        if self.remake && self.oom.targets_due(Instant::now()) && !self.frame_slow() {
             self.remake_refused(&packet.scene, packet.settings);
         }
         self.prepare_aurora(&packet.params);
@@ -17406,16 +17500,18 @@ impl Backend {
                         draw_bin(&mut pass, Some(pipe), *b, *b);
                     }
                 }
+                // Last in the opaque layer so the card's depth also hides
+                // the blended surfaces behind it. The next layer rebinds
+                // the mesh buffers. Groups 0..2 come from bind_mesh above.
+                if k == 0 && mode == crate::DrawnMode::LeftVisible && n_sprites > 0 {
+                    pass.set_pipeline(&self.impostors.sprite_pick);
+                    pass.set_bind_group(3, &self.impostors.bind_group, &[]);
+                    pass.set_vertex_buffer(0, self.impostors.sprites.slice(..));
+                    pass.draw(0..6, 0..n_sprites as u32);
+                }
             }
             self.drawn_pick.encode_copy(encoder);
         };
-        // Hi-Z zeros draws hidden behind opaque walls, including ignored
-        // ones. Only a press through such a volume needs the original lists.
-        if let Some((_, _, mode)) = drawn_px
-            && mode.through_ignored()
-        {
-            draw_pick(&mut encoder, mode);
-        }
         prof.mark("setup");
         // GPU timestamps between and inside passes (time by kind of element)
         let marks = self
@@ -18031,6 +18127,78 @@ impl Backend {
                     draw_bin(&mut pass, Some(pipe), b, b);
                 }
             }
+        }
+        // A camera press through an ignored wall needs the original draw
+        // lists before Hi-Z culls them. Pick from the same atlas as the
+        // visible pass, even when a tile is new or reassigned this frame.
+        let capture_impostors = |encoder: &mut wgpu::CommandEncoder| {
+            // ---- impostor pictures, copied into their atlas tile
+            let faint = !impostor_ab_off();
+            for (i, (c, (opaque, blend))) in imp_caps.iter().zip(&imp_ranges).enumerate() {
+                {
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("impostor picture"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &self.impostors.scratch_view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: &self.impostors.depth,
+                            depth_ops: Some(wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(0.0),
+                                store: wgpu::StoreOp::Discard,
+                            }),
+                            stencil_ops: None,
+                        }),
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    bind_mesh(&mut pass, &self.groups.refl[3 + i]);
+                    draw(&mut pass, &self.impostors.capture_opaque, *opaque);
+                    draw(&mut pass, &self.impostors.capture_blend, *blend);
+                    if faint {
+                        draw(&mut pass, &self.impostors.capture_faint, *blend);
+                    }
+                }
+                let tile = c.tile % IMPOSTOR_TILES;
+                encoder.copy_texture_to_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &self.impostors.scratch,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &self.impostors.atlas,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d {
+                            x: (tile % IMPOSTOR_TILES_PER_ROW) * IMPOSTOR_TILE,
+                            y: (tile / IMPOSTOR_TILES_PER_ROW) * IMPOSTOR_TILE,
+                            z: c.tile / IMPOSTOR_TILES,
+                        },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::Extent3d {
+                        width: IMPOSTOR_TILE,
+                        height: IMPOSTOR_TILE,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
+        };
+        let early_pick = drawn_px.filter(|(_, _, mode)| mode.through_ignored());
+        let early_cards = n_sprites > 0 && early_pick.is_some_and(|(_, _, mode)| mode.alpha_mode() == crate::DrawnMode::LeftVisible);
+        if early_cards {
+            capture_impostors(&mut encoder);
+        }
+        if let Some((_, _, mode)) = early_pick {
+            draw_pick(&mut encoder, mode);
         }
         // ---- occlusion: Hi-Z of phase 1, test of every draw, then phase 2
         // adds the draws visible now that phase 1 did not draw
@@ -18971,64 +19139,8 @@ impl Backend {
 
         prof.mark("reflections");
         mark(&mut encoder, MARK_REFL_END);
-        // ---- impostor pictures, copied into their atlas tile
-        let faint = !impostor_ab_off();
-        for (i, (c, (opaque, blend))) in imp_caps.iter().zip(&imp_ranges).enumerate() {
-            {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("impostor picture"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &self.impostors.scratch_view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &self.impostors.depth,
-                        depth_ops: Some(wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(0.0),
-                            store: wgpu::StoreOp::Discard,
-                        }),
-                        stencil_ops: None,
-                    }),
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                bind_mesh(&mut pass, &self.groups.refl[3 + i]);
-                draw(&mut pass, &self.impostors.capture_opaque, *opaque);
-                draw(&mut pass, &self.impostors.capture_blend, *blend);
-                if faint {
-                    draw(&mut pass, &self.impostors.capture_faint, *blend);
-                }
-            }
-            let tile = c.tile % IMPOSTOR_TILES;
-            encoder.copy_texture_to_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &self.impostors.scratch,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                wgpu::TexelCopyTextureInfo {
-                    texture: &self.impostors.atlas,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d {
-                        x: (tile % IMPOSTOR_TILES_PER_ROW) * IMPOSTOR_TILE,
-                        y: (tile / IMPOSTOR_TILES_PER_ROW) * IMPOSTOR_TILE,
-                        z: c.tile / IMPOSTOR_TILES,
-                    },
-                    aspect: wgpu::TextureAspect::All,
-                },
-                wgpu::Extent3d {
-                    width: IMPOSTOR_TILE,
-                    height: IMPOSTOR_TILE,
-                    depth_or_array_layers: 1,
-                },
-            );
+        if !early_cards {
+            capture_impostors(&mut encoder);
         }
         // the cards' and the blended faces' depth and motion, for TAA and
         // FSR (`draw_blend_motion`, above)
@@ -25280,5 +25392,15 @@ mod tests {
         // one of them the bright half's)
         let fresh = resolve(&current, true);
         assert!((fresh - 0.125).abs() < 0.003, "a pixel without a history shows {fresh}");
+    }
+
+    #[test]
+    fn a_frame_is_slow_only_past_the_threshold() {
+        // (whole-renderer builds wait for a frame under SLOW_FRAME_MS, #6856)
+        assert!(!frame_is_slow(0.0));
+        assert!(!frame_is_slow(16.7), "a 60 Hz frame is not slow");
+        assert!(!frame_is_slow(SLOW_FRAME_MS), "at the threshold, not past it");
+        assert!(frame_is_slow(SLOW_FRAME_MS + 0.1));
+        assert!(frame_is_slow(39.5 + 20.0), "the crash report's frame time plus margin");
     }
 }

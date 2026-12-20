@@ -825,6 +825,7 @@ fn prepare(
     let mut textures = Vec::new();
     match source {
         Source::Texture(image) => textures.push((id, image.clone())),
+        Source::Stored(_, stored) => textures.push((id, stored.read()?)),
         Source::Material { value, images } => {
             let mut value = value.clone();
             let mut ids = [
@@ -1094,7 +1095,7 @@ impl Imports {
                 );
                 return;
             }
-            Some(Source::Texture(_)) => LocalAppearance::Texture(entry_id),
+            Some(Source::Texture(_) | Source::Stored(..)) => LocalAppearance::Texture(entry_id),
             Some(Source::Material { .. }) => LocalAppearance::Material(entry_id),
             _ => return,
         };
@@ -1216,7 +1217,7 @@ impl Imports {
             return;
         };
         entry.sync_image_size(self.load_preferences.limit_texture_size);
-        let Some(source) = entry.source.clone() else {
+        let Some(mut source) = entry.source.clone() else {
             return;
         };
         entry.local_pending = true;
@@ -1226,8 +1227,16 @@ impl Imports {
         let tx = self.tx.clone();
         let wake = ctx.clone();
         jobs.execute(move || {
-            let result = prepare(id, generation, &source, options, pool.as_deref());
+            // a twin of a row that let go of its pixels (`try_on`)
+            let read = source.load_pixels();
+            let unreadable = read.as_ref().err().cloned();
+            let result = read
+                .map_err(String::from)
+                .and_then(|()| prepare(id, generation, &source, options, pool.as_deref()));
             let _ = tx.send(Worker::Local(id, generation, result));
+            if let Some(error) = unreadable {
+                let _ = tx.send(Worker::Unreadable(id, generation, error));
+            }
             wake.request_repaint();
         });
     }
@@ -1379,6 +1388,7 @@ mod tests {
             asset: None,
             empty_alpha: false,
             from_group: false,
+            stored: None,
         };
         let material = |max: u32| {
             let source = Source::Material {
@@ -1419,6 +1429,7 @@ mod tests {
                 asset: Some(asset),
                 empty_alpha: false,
                 from_group: false,
+                stored: None,
             },
         );
         let id = Uuid::new_v4();
@@ -1477,6 +1488,7 @@ mod tests {
                     asset: Some(*asset),
                     empty_alpha: false,
                     from_group: false,
+                    stored: None,
                 },
             );
         }

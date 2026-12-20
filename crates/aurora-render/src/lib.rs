@@ -152,6 +152,8 @@ pub mod gpu_alloc;
 pub mod gpu_cull;
 pub mod gpu_diagnostics;
 pub mod gpu_outside;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+mod gpu_validation;
 mod gtao;
 mod helpers;
 mod histogram;
