@@ -306,7 +306,7 @@ fn if_is_statement(scan: &Scan<'_>, cp: usize, enclosing: Option<SpanKind>) -> b
         Lex::Atom => true,
         Lex::Punct => !matches!(
             scan.text(cp - 1),
-            "(" | "[" | "{" | "," | "=" | "+" | "-" | "*" | "/" | "%" | "<" | ">" | "." | ":"
+            "(" | "[" | "{" | "," | "=" | "+" | "-" | "*" | "/" | "%" | "^" | "#" | "~" | "<" | ">" | "." | ":"
         ),
         _ => true,
     }
@@ -324,6 +324,9 @@ fn lua_spans(scan: &Scan<'_>) -> (Vec<(usize, usize)>, Vec<(usize, usize)>) {
         saw_do: bool,
         saw_else: bool,
         branch_start: usize,
+        /// Bracket depth at the push; an expression marker retires when a
+        /// closer drops the depth below it (its enclosing bracket shut).
+        depth: usize,
     }
     fn close(stack: &mut Vec<Open>, at: usize, repeat: bool, spans: &mut Vec<(usize, usize)>, functions: &mut Vec<(usize, usize)>) {
         let found = stack.iter().rposition(|open| {
@@ -350,7 +353,19 @@ fn lua_spans(scan: &Scan<'_>) -> (Vec<(usize, usize)>, Vec<(usize, usize)>) {
     let mut spans = Vec::new();
     let mut functions = Vec::new();
     let mut stack: Vec<Open> = Vec::new();
+    let mut depth = 0usize;
     for cp in 0..scan.code.len() {
+        if scan.lex[scan.code[cp]].kind == Lex::Punct {
+            let text = scan.text(cp);
+            if opener_of(text, true).is_some() {
+                depth += 1;
+            } else if closer_of(text, true).is_some() {
+                depth = depth.saturating_sub(1);
+                while stack.last().is_some_and(|open| open.kind == SpanKind::ExprIf && open.depth > depth) {
+                    stack.pop();
+                }
+            }
+        }
         match scan.word(cp) {
             Some("function") => stack.push(Open {
                 kind: SpanKind::Function,
@@ -358,6 +373,7 @@ fn lua_spans(scan: &Scan<'_>) -> (Vec<(usize, usize)>, Vec<(usize, usize)>) {
                 saw_do: false,
                 saw_else: false,
                 branch_start: cp,
+                depth,
             }),
             Some("if") if if_is_statement(scan, cp, stack.last().map(|open| open.kind)) => stack.push(Open {
                 kind: SpanKind::If,
@@ -365,6 +381,7 @@ fn lua_spans(scan: &Scan<'_>) -> (Vec<(usize, usize)>, Vec<(usize, usize)>) {
                 saw_do: false,
                 saw_else: false,
                 branch_start: cp,
+                depth,
             }),
             Some("if") => stack.push(Open {
                 kind: SpanKind::ExprIf,
@@ -372,6 +389,7 @@ fn lua_spans(scan: &Scan<'_>) -> (Vec<(usize, usize)>, Vec<(usize, usize)>) {
                 saw_do: false,
                 saw_else: false,
                 branch_start: cp,
+                depth,
             }),
             Some("do") => {
                 if stack.last().is_some_and(|open| open.kind == SpanKind::ForWhile && !open.saw_do) {
@@ -383,6 +401,7 @@ fn lua_spans(scan: &Scan<'_>) -> (Vec<(usize, usize)>, Vec<(usize, usize)>) {
                         saw_do: false,
                         saw_else: false,
                         branch_start: cp,
+                        depth,
                     });
                 }
             }
@@ -392,6 +411,7 @@ fn lua_spans(scan: &Scan<'_>) -> (Vec<(usize, usize)>, Vec<(usize, usize)>) {
                 saw_do: false,
                 saw_else: false,
                 branch_start: cp,
+                depth,
             }),
             Some("repeat") => stack.push(Open {
                 kind: SpanKind::Repeat,
@@ -399,6 +419,7 @@ fn lua_spans(scan: &Scan<'_>) -> (Vec<(usize, usize)>, Vec<(usize, usize)>) {
                 saw_do: false,
                 saw_else: false,
                 branch_start: cp,
+                depth,
             }),
             Some("else") | Some("elseif") => {
                 // An `else` after an expression's own `else` belongs to the
@@ -1441,6 +1462,33 @@ mod tests {
                 ("outer".to_owned(), at(source, "(2)") + 1),
             ]
         );
+    }
+
+    #[test]
+    fn lua_if_expression_after_power_opens_no_block() {
+        let source = "local function f(outer) end\nif true then\n    local function f(inner) end\n    local x = 2 ^ if true then 1 else 2\n    f(1)\nend\nf(2)";
+        assert_eq!(
+            found(source, true),
+            vec![
+                ("inner".to_owned(), at(source, "(1)") + 1),
+                ("outer".to_owned(), at(source, "(2)") + 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn lua_parenthesised_if_expression_retires_at_the_paren() {
+        let used =
+            "local function use(first, second) end\nuse(function()\n    while (if true then true else false) do break end\nend, \"x\")";
+        assert_eq!(
+            found(used, true),
+            vec![
+                ("first".to_owned(), at(used, "function()")),
+                ("second".to_owned(), at(used, "\"x\"")),
+            ]
+        );
+        let scoped = "local function f(outer) end\nif (if true then true else false) then\n    if true then\n        local function f(inner) end\n    else\n        f(1)\n    end\nend";
+        assert_eq!(found(scoped, true), vec![("outer".to_owned(), at(scoped, "(1)") + 1)]);
     }
 
     #[test]
