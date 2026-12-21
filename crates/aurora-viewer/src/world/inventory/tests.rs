@@ -564,6 +564,36 @@ fn links_into_a_folder_not_read_yet_are_refused() {
     }
 }
 
+/// More links than one change may carry (`MAX_OPERATIONS`) are refused
+/// before the plan is built, not after, by the network layer (#6429).
+#[test]
+fn links_beyond_one_change_are_refused() {
+    let mut inv = fixture();
+    let none = HashSet::new();
+    let copied = [id(8100), id(8104)];
+    // 1024 folders x 2 entries = 2048 links, the most one change carries
+    let fits = 1024;
+    let folders: Vec<Uuid> = (0..=fits).map(|n| id(20_000 + n)).collect();
+    inv.created_folders(
+        folders
+            .iter()
+            .map(|folder| InvFolder {
+                id: *folder,
+                parent: inv.root,
+                name: "Folder".into(),
+                ..Default::default()
+            })
+            .collect(),
+    );
+    for folder in &folders {
+        inv.folders.get_mut(folder).expect("folder").state = FetchState::Fetched;
+    }
+
+    let plan = paste_links_into(&inv, &copied, &folders[..fits as usize], &none, &none).expect("fits");
+    assert_eq!(plan.operations.len(), 2048);
+    assert!(paste_links_into(&inv, &copied, &folders, &none, &none).is_err());
+}
+
 #[test]
 fn protected_system_worn_and_unknown_elements_cannot_be_deleted() {
     let inv = fixture();

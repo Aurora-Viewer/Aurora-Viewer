@@ -252,6 +252,43 @@ fn links_pasted_into_an_outfit_are_done_again() {
     assert_eq!(links_in(&inv, outfit), 1);
 }
 
+/// The redo of a link pasted into an outfit asks the outfit rule again: a
+/// link whose original went meanwhile is not put back (#6429).
+#[test]
+fn a_link_an_outfit_would_refuse_now_is_not_done_again() {
+    use aurora_net::inventory::InvFolder;
+
+    let (mut inv, ids) = fixture();
+    let mut history = History::default();
+    let (outfits, outfit) = (Uuid::from_u128(40), Uuid::from_u128(41));
+    inv.created_folders(vec![
+        InvFolder {
+            id: outfits,
+            parent: inv.root,
+            name: "My Outfits".into(),
+            type_default: 48,
+            ..Default::default()
+        },
+        InvFolder {
+            id: outfit,
+            parent: outfits,
+            name: "Outfit".into(),
+            type_default: 47,
+            ..Default::default()
+        },
+    ]);
+
+    let links = paste(&inv, &[ids.shirt], outfit, false, true, &none(), &none()).expect("link");
+    user(&mut history, &mut inv, &ids, links);
+    step(&mut history, &mut inv, &ids, true, &none()).expect("undo");
+
+    // the original is gone (a no-copy item given away): the link is broken
+    inv.items.remove(&ids.shirt);
+
+    assert!(step(&mut history, &mut inv, &ids, false, &none()).is_err());
+    assert!(!inv.items.values().any(|it| it.parent == outfit && it.asset_type == 24));
+}
+
 #[test]
 fn the_history_keeps_fifty_steps() {
     let (mut inv, ids) = fixture();

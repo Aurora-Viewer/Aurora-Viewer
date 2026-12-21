@@ -940,12 +940,22 @@ pub(super) fn return_links(inv: &Inventory, ids: &[Uuid], to: Uuid, protected: &
         return Err(aurora_i18n::tr!("world-inventory-actions-this-folder-cannot-receive-the-selection").into());
     }
 
+    let outfit = outfit_destination(inv, to);
     let mut change = Mutation::default();
     for id in ids {
         let link = inv.items.get(id).is_some_and(|it| matches!(it.asset_type, 24 | 25));
         if !link || !relocatable(inv, *id, protected) {
             return Err(aurora_i18n::tr!("world-inventory-actions-the-selection-contains-a-protected-system-or-worn-item").into());
         }
+
+        // the outfit rule of the paste (`paste`), asked again: the original
+        // may have gone or changed since the undo, e.g. a no-copy item
+        // given away leaves a broken link
+        let wearable = original(inv, *id).is_some_and(|target| outfit_link_target(inv, target));
+        if outfit && !wearable {
+            return Err(aurora_i18n::tr!("world-inventory-actions-this-item-type-cannot-be-linked").into());
+        }
+
         push_move(inv, *id, to, &mut change)?;
     }
 
@@ -968,6 +978,10 @@ fn unread(inv: &Inventory, folder: Uuid) -> Result<(), String> {
     }
 }
 
+/// The most operations one change carries: the network layer refuses more
+/// (`aurora_net::inventory::operations`).
+const MAX_OPERATIONS: usize = 2048;
+
 /// Paste as link into every one of `folders`, as one change: each folder
 /// gets a link to each entry of `ids`, or to its original when the entry
 /// is itself a link (`paste`). One folder that refuses refuses them all,
@@ -981,6 +995,14 @@ pub fn paste_links_into(
 ) -> Result<Mutation, String> {
     if folders.is_empty() {
         return Err(aurora_i18n::tr!("world-inventory-actions-the-clipboard-is-empty-or-the-folder-is-protected").into());
+    }
+
+    // one link per entry and per folder: counted before the plan is built,
+    // so that a huge selection (2,000 entries x 2,000 folders = 4,000,000
+    // links) allocates nothing the network layer would refuse anyway
+    let planned = roots(inv, ids).len().saturating_mul(folders.len());
+    if planned > MAX_OPERATIONS {
+        return Err(aurora_i18n::tr!("inventory-operations-the-selection-is-empty-or-too-large").into());
     }
 
     let mut change = Mutation {
