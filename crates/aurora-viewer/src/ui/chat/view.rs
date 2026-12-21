@@ -8,6 +8,9 @@
 //   newview/fschathistory.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Second Life viewer] llui/lltextbase.cpp
+//     Copyright (C) 2009-2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -1637,13 +1640,27 @@ mod tests {
         let mut clock = LineClock::default();
         let mut view = View::default();
         let mut frames = crate::ui::widgets::elide_tests::Frames::new();
-        // how far the last row's bottom is under the area's, and the offset
+        // one frame, with the wheel turned `up` points: how far the last
+        // row's bottom is under the area's, and the offset
         let mut frame = |view: &mut View, lines: &VecDeque<ChatLine>, clock: LineClock, room: f32, up: f32| {
             let mut last = None;
             let mut offset = 0.0;
-            frames.run(Vec::new(), |ui| {
+            // (a real wheel: an offset set from outside leaves egui stuck to
+            // the end, which it goes back to)
+            let mut events = vec![egui::Event::PointerMoved(egui::pos2(100.0, 100.0))];
+            if up > 0.0 {
+                events.push(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, up),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers: Default::default(),
+                });
+            }
+            frames.run(events, |ui| {
                 ui.set_max_width(400.0);
-                let out = crate::ui::widgets::scroll_offset::show(ui, crate::ui::scroll_area::ScrollArea::vertical(), "room")
+                let out = crate::ui::scroll_area::ScrollArea::vertical()
+                    .id_salt("room")
                     .stick_to_bottom(true)
                     .animated(false)
                     .auto_shrink([false, false])
@@ -1669,9 +1686,6 @@ mod tests {
                     });
                 offset = out.state.unclamped_offset().y;
                 last = last.map(|y| y - out.inner_rect.bottom());
-                if up > 0.0 {
-                    crate::ui::widgets::scroll_offset::set(ui.ctx(), out.id, egui::vec2(0.0, offset - up));
-                }
             });
             (last, offset)
         };
@@ -1690,9 +1704,11 @@ mod tests {
             assert!(last.abs() <= 1.0, "step {i}: the last line ends {last} under the room");
             assert_eq!(view.below(), 0.0, "step {i}");
         }
+        let (_, end) = frame(&mut view, &lines, clock, 300.0, 0.0);
         for step in 0..6 {
-            frame(&mut view, &lines, clock, 300.0, 0.4);
-            if step == 2 {
+            let (_, offset) = frame(&mut view, &lines, clock, 300.0, 0.4);
+            assert!(offset < end, "step {step}: the wheel is not undone ({offset}, the end is {end})");
+            if step == 1 {
                 // (still within a point of the end as the room shrinks)
                 frame(&mut view, &lines, clock, 299.0, 0.0);
             }
