@@ -62,9 +62,20 @@ struct StreamHealth {
     worst_mix_us: AtomicU32,
     /// Shortest callback buffer, the device period (µs).
     period_us: AtomicU32,
+    /// When the last callback finished. `record` runs after the mixer lock
+    /// is released, so this is the completion time, not the entry `start`:
+    /// a callback held up on that lock must not look dead. Set to the
+    /// stream's creation in `new`, so a fresh stream gets the full stale
+    /// window for its first callback.
+    last_callback: Mutex<Instant>,
 }
 
 impl StreamHealth {
+    /// No callback for this long means the device stopped calling without
+    /// reporting the stream lost (a Windows audio-service restart leaves
+    /// the stream looking alive); the output thread reopens it.
+    const STALE_AFTER: Duration = Duration::from_secs(2);
+
     fn new(queued: Duration) -> Self {
         Self {
             failed: AtomicBool::new(false),
@@ -73,7 +84,13 @@ impl StreamHealth {
             worst_gap_us: AtomicU32::new(0),
             worst_mix_us: AtomicU32::new(0),
             period_us: AtomicU32::new(u32::MAX),
+            last_callback: Mutex::new(Instant::now()),
         }
+    }
+
+    /// Whether no callback has finished since `STALE_AFTER` before `now`.
+    fn stale(&self, now: Instant) -> bool {
+        now.saturating_duration_since(*self.last_callback.lock()) >= Self::STALE_AFTER
     }
 
     /// Longest wait the device survives: the sound queued, and at least two
@@ -95,6 +112,10 @@ impl StreamHealth {
                 self.gaps.fetch_add(1, Ordering::Relaxed);
             }
         }
+        // Completion, not `start`: `start` predates the mixer lock, so a
+        // callback that only waited on that lock would otherwise look
+        // stale for as long as it waited.
+        *self.last_callback.lock() = Instant::now();
     }
 
     /// Logs and resets what happened since the last report.
@@ -383,6 +404,14 @@ fn output_main(
                         Err(RecvTimeoutError::Timeout) => {
                             if health.failed.load(Ordering::Relaxed) {
                                 log::warn!("audio output lost; reopening the device");
+                                voice.stop();
+                                break;
+                            }
+                            if health.stale(Instant::now()) {
+                                // The device stopped calling without
+                                // reporting the stream lost, as when the
+                                // Windows audio services restart.
+                                log::warn!("audio output: no callback for 2 s; reopening the device");
                                 voice.stop();
                                 break;
                             }
@@ -1127,6 +1156,28 @@ mod tests {
         assert_eq!(h.gaps.load(Ordering::Relaxed), 0);
         h.record(t0 + ms(80), Some(t0 + ms(30)), 1764, 44_100);
         assert_eq!(h.gaps.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn health_is_stale_only_after_two_seconds_without_a_callback() {
+        let h = StreamHealth::new(Duration::ZERO);
+        let now = Instant::now();
+        assert!(
+            !h.stale(now + Duration::from_secs(1)),
+            "a fresh stream has its first callback to come"
+        );
+        assert!(h.stale(now + Duration::from_secs(3)), "no callback at all goes stale");
+
+        // A callback that entered five seconds ago but only finished now
+        // (held up on the mixer lock) is live: staleness runs from when
+        // `record` runs, not from its entry `start`.
+        let entered = Instant::now() - Duration::from_secs(5);
+        h.record(entered, None, 480, 48_000);
+        assert!(
+            !h.stale(Instant::now() + Duration::from_secs(1)),
+            "a callback that just finished is not stale"
+        );
+        assert!(h.stale(Instant::now() + Duration::from_secs(3)), "then it goes stale again");
     }
 
     #[test]
