@@ -110,6 +110,11 @@ impl History {
         self.scope.clone()
     }
 
+    /// The stored generation for a scope: a save or clear elsewhere moves it on.
+    pub(super) fn generation_of(scope: &Scope) -> io::Result<u64> {
+        storage::generation(scope)
+    }
+
     pub fn set_scope(&mut self, scope: Option<Scope>) {
         if self.scope != scope {
             self.close();
@@ -1209,6 +1214,33 @@ mod tests {
         history.writes.push((scope.clone(), None, rx));
         history.poll(&ctx);
         assert!(!history.clear_failed);
+    }
+
+    #[test]
+    fn clear_before_the_first_save_keeps_the_old_baseline_out() {
+        use super::super::Editors;
+
+        let ctx = Context::default();
+        let scope = Scope::new(Uuid::new_v4(), "demo".into(), true);
+        let target = ScriptTarget {
+            object: Uuid::nil(),
+            item: Uuid::new_v4(),
+        };
+        let mut editors = Editors::default();
+        editors.set_history_scope(Some(scope.clone()));
+        let load = editors.open(target, "Test".into(), true, true, 0).unwrap();
+        editors.loaded(load, target, Ok("opened".into()));
+        // Another viewer clears the grid's history after this editor
+        // loaded its baseline: the next save is recorded, but the
+        // pre-clear baseline does not seed the cleared history.
+        storage::clear_grid(&scope).unwrap();
+        save_and_ack(&mut editors, &ctx, &scope, target, "submitted");
+        storage::flush(std::time::Duration::from_secs(2));
+        assert_eq!(recorded_sources(&scope, target), ["submitted"]);
+        save_and_ack(&mut editors, &ctx, &scope, target, "submitted again");
+        storage::flush(std::time::Duration::from_secs(2));
+        assert_eq!(recorded_sources(&scope, target), ["submitted again", "submitted"]);
+        storage::clear_grid(&scope).unwrap();
     }
 
     #[test]
