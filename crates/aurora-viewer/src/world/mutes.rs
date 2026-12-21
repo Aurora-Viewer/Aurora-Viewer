@@ -490,8 +490,18 @@ impl MuteList {
         // an existing entry keeps its flags, a new one starts "nothing muted"
         let mut m = mute;
         m.flags = self.mutes.get(&m.id).map(|e| e.flags).unwrap_or(flag::ALL);
-        if let (true, Some(e)) = (m.name.is_empty(), self.mutes.get(&m.id)) {
-            m.name = e.name.clone();
+        // LLMuteList::add (Second Life viewer and Firestorm, llmutelist.cpp)
+        // re-adds an existing entry under the caller's name, so a renamed
+        // object or resident takes its new name. Aurora keeps the stored name
+        // when the caller has none, and when the longer name would take the
+        // file past the download size (the check above prices new entries
+        // only): the flag change still applies, as for any existing entry.
+        if let Some(e) = self.mutes.get(&m.id) {
+            let grows = m.name.len().saturating_sub(e.name.len());
+            let too_big = m.kind != MuteType::External && self.text_len() + grows > aurora_net::social::MAX_MUTE_FILE;
+            if m.name.is_empty() || too_big {
+                m.name = e.name.clone();
+            }
         }
         m.flags = if flags != 0 { m.flags & !flags } else { 0 };
         let cmd = NetCommand::UpdateMute {
@@ -995,6 +1005,55 @@ mod tests {
         m.remove(&Uuid::nil(), &name(0), 0).expect("removed");
         assert!(m.add(by_name(added), 0).is_ok());
         assert!(m.to_text().len() <= aurora_net::social::MAX_MUTE_FILE);
+    }
+
+    /// LLMuteList::add re-adds an existing entry under the caller's name: a
+    /// rename that fits is taken, one that would take the file past the
+    /// download size keeps the stored name, and the flag change applies
+    /// either way.
+    #[test]
+    fn a_renamed_entry_never_takes_the_file_past_the_download_size() {
+        let mut m = list();
+        m.set_limit(MUTE_LIMIT_MAX);
+        fill(&mut m, 1000, 1);
+        let renamed = |name: String, flags: u32| Mute {
+            id: Uuid::from_u128(1000),
+            name,
+            kind: MuteType::Agent,
+            flags,
+        };
+        // a rename with room to spare is taken, like the reference viewers
+        m.remove(&Uuid::from_u128(1000), "", flag::TEXT_CHAT).expect("chat unblocked");
+        m.add(renamed("Resident Renamed".into(), 0), flag::TEXT_CHAT).expect("renamed");
+        assert_eq!(m.get(&Uuid::from_u128(1000)).map(|e| e.name.as_str()), Some("Resident Renamed"));
+        // fill the file with by-name entries up to the download size
+        let mut n = 0;
+        while m
+            .add(
+                Mute {
+                    id: Uuid::nil(),
+                    name: format!("{n:04}{}", "z".repeat(250)),
+                    kind: MuteType::ByName,
+                    flags: 0,
+                },
+                0,
+            )
+            .is_ok()
+        {
+            n += 1;
+        }
+        // a much longer name near the cap keeps the stored one, flags change
+        m.remove(&Uuid::from_u128(1000), "", flag::OBJECT_SOUNDS).expect("sounds unblocked");
+        let cmd = m.add(renamed("x".repeat(4000), 0), flag::OBJECT_SOUNDS).expect("flags changed");
+        let e = m.get(&Uuid::from_u128(1000)).expect("entry");
+        assert_eq!(e.name, "Resident Renamed");
+        assert!(m.sounds_muted(&Uuid::from_u128(1000)));
+        assert!(matches!(cmd, NetCommand::UpdateMute { ref name, .. } if name == "Resident Renamed"));
+        assert!(
+            m.to_text().len() <= aurora_net::social::MAX_MUTE_FILE,
+            "{} bytes",
+            m.to_text().len()
+        );
     }
 
     /// `remove` widens an entry's flags with no size check (0 to 10 takes
