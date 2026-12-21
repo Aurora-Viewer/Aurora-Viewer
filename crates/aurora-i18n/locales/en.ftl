@@ -18408,7 +18408,7 @@ import-li-reason-physics = Set by physics: its collision shape is heavy to simul
 import-li-levels-head = Where the download weight comes from
 
 ui-options-distant-cull = Distant small-object culling
-ui-options-distant-cull-hint = Skip drawing tiny sub-pixel objects beyond the cull start distance to improve frame rates in busy regions.
+ui-options-distant-cull-hint = Skip drawing tiny distant objects beyond the cull start distance to improve frame rates in busy regions.
 ui-options-distant-cull-distance = Distant cull start distance
 ui-options-distant-cull-distance-hint = Distance in meters beyond which small objects below the size ratio are culled (25 m by default).
 ui-options-distant-cull-ratio = Distant small-object threshold

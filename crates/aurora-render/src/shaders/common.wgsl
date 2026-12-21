@@ -3343,7 +3343,6 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
     var blend_iters = 0u;
     for (var i = next_light(&lights); i >= 0; i = next_light(&lights)) {
         if (in_blend_shade && (blend_lights_done >= 8u || blend_iters >= 16u)) { break; }
-        if (!in_blend_shade && blend_iters >= 16u) { break; }
         blend_iters += 1u;
         let lt = shared_light(i, share);
         let to_l = lt.pos_radius.xyz - world_pos;
@@ -4293,7 +4292,7 @@ fn ll_classic_pbr_local(base: vec3<f32>, metallic: f32, roughness_in: f32, n: ve
     let share = local_share(frag);
     var classic_iters = 0u;
     for (var i = next_light(&lights); i >= 0; i = next_light(&lights)) {
-        if (classic_iters >= select(16u, 8u, in_blend_shade)) { break; }
+        if (in_blend_shade && classic_iters >= 8u) { break; }
         classic_iters += 1u;
         let lt = shared_light(i, share);
         let to_l = lt.pos_radius.xyz - world_pos;

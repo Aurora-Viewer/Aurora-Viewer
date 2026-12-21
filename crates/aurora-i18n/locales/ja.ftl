@@ -18108,3 +18108,5 @@ import-li-reason-near = ダウンロードの重さで決まっています：�
 import-li-reason-download = ダウンロードの重さで決まっています：表示のためにビューアーが受信するデータです。
 import-li-reason-physics = 物理の重さで決まっています：衝突形状のシミュレーションが重くなっています。
 import-li-levels-head = ダウンロードの重さの内訳
+
+ui-options-distant-cull-hint = 混雑したリージョンでフレームレートを向上させるため、カリング開始距離より遠くの小さなオブジェクトを描画しません。
