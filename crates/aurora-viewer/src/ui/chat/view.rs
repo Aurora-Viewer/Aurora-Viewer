@@ -924,8 +924,13 @@ impl View {
         let origin = exact_top(ui, rect, viewport) - viewport.top();
         let (base, view_top) = if anchored {
             // the viewport's top once at the end, where the scroll area
-            // will be at the next frame
-            (origin + lift + viewport.top() - end, self.total - viewport.height())
+            // will be at the next frame, less the fraction of a point a
+            // slow wheel already took: drawn as it goes, not all at once
+            // when the view leaves the end
+            (
+                origin + lift + viewport.top() - (end - short_now),
+                self.total - viewport.height() - short_now,
+            )
         } else {
             (origin + lift - correction, viewport.top() + correction)
         };
@@ -1705,12 +1710,24 @@ mod tests {
             assert_eq!(view.below(), 0.0, "step {i}");
         }
         let (_, end) = frame(&mut view, &lines, clock, 300.0, 0.0);
+        // (where the last row is drawn, before it snaps to the pixels)
+        let drawn = |view: &View| view.positions.last().expect("a row in sight").1;
+        let mut before = drawn(&view);
         for step in 0..6 {
             let (_, offset) = frame(&mut view, &lines, clock, 300.0, 0.4);
             assert!(offset < end, "step {step}: the wheel is not undone ({offset}, the end is {end})");
+            let now = drawn(&view);
+            assert!(
+                (-0.01..=0.45).contains(&(now - before)),
+                "step {step}: the rows jumped by {}",
+                now - before
+            );
+            before = now;
             if step == 1 {
                 // (still within a point of the end as the room shrinks)
                 frame(&mut view, &lines, clock, 299.0, 0.0);
+                frame(&mut view, &lines, clock, 300.0, 0.0);
+                before = drawn(&view);
             }
         }
         assert!(view.below() > 1.0, "the slow wheel left the end: {}", view.below());
