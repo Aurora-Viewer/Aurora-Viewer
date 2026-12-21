@@ -1990,7 +1990,8 @@ impl TextureTable {
     fn ask_for_page(&mut self, key: PageKey) -> bool {
         match self.requests.ask(key, Instant::now()) {
             Ask::Send => {
-                if self.worker.make(key, self.store.next_page_layers(key)) {
+                let layers = if self.requests.failed.contains_key(&key) { 1 } else { self.store.next_page_layers(key) };
+                if self.worker.make(key, layers) {
                     true
                 } else {
                     self.requests.done(key);

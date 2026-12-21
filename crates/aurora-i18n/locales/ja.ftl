@@ -18110,3 +18110,8 @@ import-li-reason-physics = 物理の重さで決まっています：衝突形�
 import-li-levels-head = ダウンロードの重さの内訳
 
 ui-options-distant-cull-hint = 混雑したリージョンでフレームレートを向上させるため、カリング開始距離より遠くの小さなオブジェクトを描画しません。
+ui-options-distant-cull-distance = 遠景カリング開始距離
+ui-options-distant-cull-distance-hint = サイズ比を下回る小さなオブジェクトを描画しない開始距離（メートル、既定値は２５ｍ）。
+ui-options-distant-cull-ratio = 遠景の小さなオブジェクトのしきい値
+ui-options-distant-cull-ratio-hint = 表示を維持する最小の半径対距離比（既定値は０．２５％。値を上げるとより大きな遠景オブジェクトが除外されます）。
+ui-options-distant-cull = 遠景の小さなオブジェクトのカリング

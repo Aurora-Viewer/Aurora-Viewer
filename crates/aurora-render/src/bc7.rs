@@ -409,6 +409,7 @@ pub fn decode_level(blocks: &[u8], w: u32, h: u32) -> Option<Vec<u8>> {
 /// [`MIN_BLOCKS`] is let through: a few texels seen from afar, where one
 /// block off would refuse the texture.
 pub fn harmed(rgba: &[u8], blocks: &[u8], w: u32, h: u32, alpha: bool) -> bool {
+    let tolerance = if is_tangent_normal_map(rgba) { NORMAL_TOLERANCE } else { TOLERANCE };
     let (bw, bh) = (w as usize / 4, h as usize / 4);
     if bw * bh < MIN_BLOCKS {
         return false;
@@ -434,7 +435,7 @@ pub fn harmed(rgba: &[u8], blocks: &[u8], w: u32, h: u32, alpha: bool) -> bool {
             };
             bcdec_rs::bc7(block, &mut decoded, 16);
             checked += 1;
-            if block_off(rgba, &decoded, w as usize, bx, by, alpha, if is_tangent_normal_map(rgba) { NORMAL_TOLERANCE } else { TOLERANCE }) {
+            if block_off(rgba, &decoded, w as usize, bx, by, alpha, tolerance) {
                 off += 1;
                 if off > allowed {
                     return true;
