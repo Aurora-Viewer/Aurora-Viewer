@@ -142,10 +142,16 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   the repository variable `BUGFIX_FREEZE` to `on` (any value but `off`;
   Settings › Secrets and variables › Actions › Variables), and update the
   bugs its comment names (`Format-PrFreezeComment` in
-  `scripts/tools/pr-freeze.ps1`). **To end it**: set the variable to `off`.
-  The PRs already on hold keep their label until a maintainer removes it:
-  remove it from those that carry the freeze's comment (it promises a
-  review once the freeze is over), then run the Review slots sweep
+  `scripts/tools/pr-freeze.ps1`). The job acts on a PR only when it is
+  opened, pushed to or edited, and leaves alone a PR that already has a
+  freeze comment, an earlier freeze's included: put the open PRs that are
+  not bugfixes on hold by hand when the freeze starts, with the same
+  comment (130 of them on 2026-12-09). **To end it**: set the
+  variable to `off`. The PRs already on hold keep their label until a
+  maintainer removes it: remove it from those that carry the freeze's
+  comment (it promises a review once the freeze is over), except a PR also
+  held for another reason (a maintainer's own on-hold comment, a
+  decision still pending), then run the Review slots sweep
   (Actions › Review slots › Run workflow, dry run off), so that an author
   back over 10 PRs in review waits at once rather than at the next daily
   sweep.
