@@ -84,6 +84,7 @@ pub(super) struct History {
     target: Option<ScriptTarget>,
     open: bool,
     pending: Option<Receiver<io::Result<List>>>,
+    reload_after_load: bool,
     writes: Vec<(Scope, Option<ScriptTarget>, Receiver<io::Result<()>>)>,
     list: Option<List>,
     generation_pending: Option<Receiver<io::Result<u64>>>,
@@ -121,6 +122,7 @@ impl History {
         self.open = false;
         self.target = None;
         self.pending = None;
+        self.reload_after_load = false;
         self.list = None;
         self.generation_pending = None;
         self.last_generation_check = None;
@@ -148,8 +150,17 @@ impl History {
         let Some((scope, target)) = self.scope.clone().zip(self.target) else {
             return;
         };
+        if self.pending.is_some() {
+            // A load is already running: ask for one more after it lands
+            // instead of queueing another read behind it.
+            self.reload_after_load = true;
+            return;
+        }
         self.pending = storage::background(ctx, move || storage::list(&scope, target));
         self.failed = self.pending.is_none();
+        if self.failed {
+            self.reload_after_load = false;
+        }
     }
 
     pub fn record(&mut self, capture: Capture<'_>, e: &Editor, pending: &super::PendingSave, result: &ScriptSaved, seed: bool) {
@@ -176,11 +187,8 @@ impl History {
         task: impl FnOnce(&Scope) -> io::Result<()> + Send + 'static,
     ) {
         let destination = scope.clone();
-        if let Some(work) = storage::background(ctx, move || task(&destination)) {
-            self.writes.push((scope, target, work));
-        } else {
-            self.write_failed = true;
-        }
+        let work = storage::write_background(ctx, move || task(&destination));
+        self.writes.push((scope, target, work));
     }
 
     fn poll(&mut self, ctx: &Context) {
@@ -223,6 +231,9 @@ impl History {
                     self.list = Some(list);
                     self.pending = None;
                     self.failed = false;
+                    if std::mem::take(&mut self.reload_after_load) {
+                        self.refresh(ctx);
+                    }
                 }
                 Err(TryRecvError::Empty) => {}
                 _ => {
@@ -230,6 +241,9 @@ impl History {
                     self.list = None;
                     self.preview = Preview::default();
                     self.failed = true;
+                    if std::mem::take(&mut self.reload_after_load) {
+                        self.refresh(ctx);
+                    }
                 }
             }
         }

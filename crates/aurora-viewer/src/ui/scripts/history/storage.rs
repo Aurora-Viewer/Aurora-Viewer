@@ -358,18 +358,55 @@ pub(super) fn clear_grid(scope: &Scope) -> io::Result<()> {
 
 type Job = Box<dyn FnOnce() + Send>;
 static WORKER: OnceLock<Option<crossbeam_channel::Sender<Job>>> = OnceLock::new();
+static WRITE_WORKER: OnceLock<Option<crossbeam_channel::Sender<Job>>> = OnceLock::new();
+
+fn write_worker() -> Option<&'static crossbeam_channel::Sender<Job>> {
+    WRITE_WORKER
+        .get_or_init(|| {
+            let (tx, rx) = crossbeam_channel::unbounded::<Job>();
+            std::thread::Builder::new()
+                .name("aurora-script-history-writes".into())
+                .spawn(move || {
+                    for job in rx {
+                        job();
+                    }
+                })
+                .ok()?;
+            Some(tx)
+        })
+        .as_ref()
+}
+
+/// Record a mutation on the dedicated writer thread, in order. The queue
+/// is unbounded, so an acknowledged save is never turned away because
+/// preview and list work filled the shared reader queue.
+pub(super) fn write_background(
+    ctx: &egui::Context,
+    task: impl FnOnce() -> io::Result<()> + Send + 'static,
+) -> crossbeam_channel::Receiver<io::Result<()>> {
+    let ctx = ctx.clone();
+    let (tx, rx) = crossbeam_channel::bounded(1);
+    let job: Job = Box::new(move || {
+        let _ = tx.send(task());
+        ctx.request_repaint();
+    });
+    match write_worker() {
+        Some(worker) => {
+            let _ = worker.send(job);
+        }
+        None => job(),
+    }
+    rx
+}
 
 pub(super) fn flush(limit: Duration) {
-    let Some(Some(worker)) = WORKER.get() else { return };
+    let Some(worker) = write_worker() else { return };
     let (tx, rx) = crossbeam_channel::bounded(1);
     let started = Instant::now();
     if worker
-        .send_timeout(
-            Box::new(move || {
-                let _ = tx.send(());
-            }),
-            limit,
-        )
+        .send(Box::new(move || {
+            let _ = tx.send(());
+        }))
         .is_err()
         || rx.recv_timeout(limit.saturating_sub(started.elapsed())).is_err()
     {
