@@ -727,6 +727,12 @@ struct Preview {
     current: String,
     rows: Option<Vec<CodeRow>>,
     pending: Option<Receiver<io::Result<Option<Vec<CodeRow>>>>>,
+    widest_number: usize,
+    content_font: f32,
+    /// The widest text laid out for this preview, only ever growing: the
+    /// horizontal scroll width is fixed from it, so scrolling the long
+    /// line out of view cannot shrink the content and reset the offset.
+    content_width: f32,
 }
 
 impl Preview {
@@ -734,6 +740,11 @@ impl Preview {
         if let Some(rx) = self.pending.as_ref() {
             match rx.try_recv() {
                 Ok(Ok(rows)) => {
+                    self.widest_number = rows
+                        .as_ref()
+                        .and_then(|rows| rows.iter().filter_map(|row| row.before.max(row.after)).max())
+                        .unwrap_or(1);
+                    self.content_width = 0.0;
                     self.rows = rows;
                     self.pending = None;
                 }
@@ -755,6 +766,7 @@ impl Preview {
             let archived = revision.source.clone();
             let old_lua = revision.compile == CompileTarget::Luau.name();
             self.rows = None;
+            self.content_width = 0.0;
             self.pending = storage::background(ui.ctx(), move || Ok(code_rows(&archived, comparison.as_deref(), old_lua, new_lua)));
             if self.pending.is_none() {
                 self.stamp = None;
@@ -770,36 +782,53 @@ impl Preview {
             ui.label(tr!("script-history-diff-too-large"));
             return;
         };
-        let font = FontId::monospace(settings.font_size.clamp(8.0, 32.0));
+        let font_size = settings.font_size.clamp(8.0, 32.0);
+        let font = FontId::monospace(font_size);
+        if self.content_font != font_size {
+            // Widths measured at another size no longer fix the scroll width.
+            self.content_font = font_size;
+            self.content_width = 0.0;
+        }
         let line_height = ui.fonts_mut(|fonts| fonts.row_height(&font));
-        let widest = code.iter().filter_map(|row| row.before.max(row.after)).max().unwrap_or(1);
-        let gutter = Gutter::new(ui, &font, p.muted, widest, source);
+        let gutter = Gutter::new(ui, &font, p.muted, self.widest_number.max(1), source);
         ui.visuals_mut().selection.bg_fill = settings.color(ColorRole::Selection, p);
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         // Snap the viewport to whole rows so a line is never sheared by the
         // panel's bottom edge.
         let rows_height = (ui.available_height() / line_height).floor().max(1.0) * line_height;
+        let mut widest_text = self.content_width;
         ScrollArea::both()
             .id_salt(("history_code", revision.id, source))
             .max_height(rows_height)
+            .min_scrolled_width(gutter.width + 8.0 + widest_text)
             .auto_shrink([false, false])
             .show_rows(ui, line_height, code.len(), |ui, rows| {
                 let clip = ui.clip_rect();
                 let divider = clip.left() + gutter.width;
                 let visible = rows.end - rows.start;
                 for row in &code[rows] {
-                    row.show(ui, p, settings, &font, line_height, &gutter, source);
+                    widest_text = widest_text.max(row.show(ui, p, settings, &font, line_height, &gutter, source));
                 }
                 let bottom = (clip.top() + visible as f32 * line_height).min(clip.bottom());
                 ui.painter()
                     .vline(divider, egui::Rangef::new(clip.top(), bottom), egui::Stroke::new(1.0, p.muted_dim));
             });
+        self.content_width = widest_text;
     }
 }
 
 impl CodeRow {
     #[allow(clippy::too_many_arguments)]
-    fn show(&self, ui: &mut Ui, p: &Palette, settings: &ScriptSettings, font: &FontId, height: f32, gutter_width: &Gutter, source: bool) {
+    fn show(
+        &self,
+        ui: &mut Ui,
+        p: &Palette,
+        settings: &ScriptSettings,
+        font: &FontId,
+        height: f32,
+        gutter_width: &Gutter,
+        source: bool,
+    ) -> f32 {
         let clip = ui.clip_rect();
         let gutter = clip.left();
         let marker = match self.kind {
@@ -821,6 +850,7 @@ impl CodeRow {
                 .collect(),
             ..Default::default()
         };
+        let text_width = ui.painter().layout_job(job.clone()).size().x;
         let rect = ui
             .horizontal(|ui| {
                 ui.allocate_space(Vec2::new(gutter_width.width + 8.0, height));
@@ -860,6 +890,7 @@ impl CodeRow {
                 );
             }
         }
+        text_width
     }
 }
 
