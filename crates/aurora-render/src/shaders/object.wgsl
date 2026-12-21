@@ -384,19 +384,20 @@ fn weighted_products(base: u32, j: vec4<u32>, w: vec4<f32>, ws: f32) -> mat4x4<f
 
 // Linear blend skinning.
 fn skin_matrix(rec: DrawRecord, j: vec4<u32>, w: vec4<f32>, invariant_position: bool) -> mat4x4<f32> {
-    if (w.y <= 0.01 && w.z <= 0.01 && w.w <= 0.01) {
-        return joint_matrix(rec, j.x);
-    }
-    let ws = max(w.x + w.y + w.z + w.w, 1e-4);
     let start = product_start(rec.identity.z, j);
     if (invariant_position & (start != 0u)) {
+        let ws = max(w.x + w.y + w.z + w.w, 1e-4);
         return weighted_products(start - 1u, j, w, ws);
     }
+    if (!(w.y > 0.01 || w.z > 0.01 || w.w > 0.01)) {
+        return joint_matrix(rec, j.x);
+    }
     var m = joint_matrix(rec, j.x) * w.x;
-    if (w.y > 0.01) { m += joint_matrix(rec, j.y) * w.y; }
-    if (w.z > 0.01) { m += joint_matrix(rec, j.z) * w.z; }
-    if (w.w > 0.01) { m += joint_matrix(rec, j.w) * w.w; }
-    return m * (1.0 / ws);
+    var ws = w.x;
+    if (w.y > 0.01) { m += joint_matrix(rec, j.y) * w.y; ws += w.y; }
+    if (w.z > 0.01) { m += joint_matrix(rec, j.z) * w.z; ws += w.z; }
+    if (w.w > 0.01) { m += joint_matrix(rec, j.w) * w.w; ws += w.w; }
+    return m * (1.0 / max(ws, 1e-4));
 }
 
 // `m` with its translation counted from `eye`.
