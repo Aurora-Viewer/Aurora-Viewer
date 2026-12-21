@@ -616,43 +616,46 @@ impl App {
     }
 
     fn script_info(&self, target: ScriptTarget) -> Option<ScriptInfo> {
+        Self::script_info_in(&self.world, &self.build, target)
+    }
+
+    fn script_info_in(world: &crate::world::World, build: &crate::build::BuildTool, target: ScriptTarget) -> Option<ScriptInfo> {
         if target.object.is_nil() {
-            let inv = &self.world.inventory;
+            let inv = &world.inventory;
             let it = inv.items.get(&target.item).filter(|it| it.asset_type == 10)?;
             let library = !inv.lib_root.is_nil() && crate::world::inventory::actions::under(inv, it.id, inv.lib_root);
-            let (can_read, can_edit) = permissions(rules::held(inv, it), library, self.world.god_level);
+            let (can_read, can_edit) = permissions(rules::held(inv, it), library, world.god_level);
             Some(ScriptInfo {
                 name: it.name.clone(),
-                handle: self.world.main_region.unwrap_or_default(),
+                handle: world.main_region.unwrap_or_default(),
                 owner: it.owner,
                 asset: it.asset_id,
                 can_read,
                 can_edit,
                 history_owned: !it.group_owned
-                    && personal_script(self.world.agent_id, it.owner, it.creator)
+                    && personal_script(world.agent_id, it.owner, it.creator)
                     && permissions(rules::held(inv, it), library, 0).1,
                 flags: it.flags,
             })
         } else {
-            let idx = self.world.objects.index_of_uuid(&target.object)?;
-            let object = self.world.objects.get(idx)?;
-            let it = self
-                .build
+            let idx = world.objects.index_of_uuid(&target.object)?;
+            let object = world.objects.get(idx)?;
+            let it = build
                 .contents
                 .objects
                 .get(&target.object)?
                 .items
                 .iter()
                 .find(|it| it.item_id == target.item && it.asset_type == 10)?;
-            let group = self.world.groups.group(&it.group_id).filter(|_| !it.group_id.is_nil());
+            let group = world.groups.group(&it.group_id).filter(|_| !it.group_id.is_nil());
             let mask = rules::task_script_mask(
                 it,
-                self.world.agent_id,
+                world.agent_id,
                 group.is_some(),
                 group.is_some_and(|g| g.powers & GP_OBJECT_MANIPULATE != 0),
             );
-            let modify = !task_script_refused(&self.build, &self.world, target.object);
-            let (can_read, can_edit) = task_permissions(mask, self.world.god_level);
+            let modify = !task_script_refused(build, world, target.object);
+            let (can_read, can_edit) = task_permissions(mask, world.god_level);
             Some(ScriptInfo {
                 name: it.name.clone(),
                 handle: object.key.region,
@@ -661,7 +664,7 @@ impl App {
                 can_read: can_read && modify,
                 can_edit: can_edit && modify,
                 history_owned: !it.group_owned
-                    && personal_script(self.world.agent_id, it.owner_id, it.creator_id)
+                    && personal_script(world.agent_id, it.owner_id, it.creator_id)
                     && modify
                     && task_permissions(mask, 0).1,
                 flags: it.flags,
@@ -1311,6 +1314,117 @@ mod tests {
             history_capture(true, Some(scope), None, false, true, 50).is_none(),
             "no such script"
         );
+    }
+
+    /// `history_owned` through the real derivation for inventory scripts:
+    /// only a personally owned and created script this account may modify
+    /// qualifies (the creators' permissions test shapes).
+    #[test]
+    fn history_owned_for_inventory_scripts() {
+        use aurora_net::inventory::InvItem;
+
+        let (me, other) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let full = perm::COPY | perm::MODIFY | perm::TRANSFER;
+        let item = |id: u128, parent: Uuid, owner: Uuid, creator: Uuid, owner_mask: u32, everyone_mask: u32, group_owned: bool| InvItem {
+            id: Uuid::from_u128(id),
+            parent,
+            name: "Test".into(),
+            asset_type: 10,
+            owner,
+            creator,
+            owner_mask,
+            everyone_mask,
+            group_owned,
+            ..Default::default()
+        };
+        let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.agent_id = me;
+        crate::world::inventory::demo::seed(&mut world.inventory, me);
+        world.inventory.owner = me;
+        let lib_folder = world.inventory.lib_root;
+        let mut add = |it: InvItem| {
+            world.inventory.items.insert(it.id, it);
+        };
+        add(item(91, Uuid::nil(), me, me, full, 0, false));
+        add(item(92, Uuid::nil(), me, me, full, 0, true));
+        add(item(93, Uuid::nil(), other, other, full, full, false));
+        add(item(94, lib_folder, me, me, full, 0, false));
+        add(item(95, Uuid::nil(), me, me, perm::COPY | perm::TRANSFER, 0, false));
+        let build = crate::build::BuildTool::default();
+        let owned = |id: u128| {
+            App::script_info_in(
+                &world,
+                &build,
+                ScriptTarget {
+                    object: Uuid::nil(),
+                    item: Uuid::from_u128(id),
+                },
+            )
+            .map(|info| info.history_owned)
+        };
+        assert_eq!(owned(91), Some(true), "own full-permission script");
+        assert_eq!(owned(92), Some(false), "group-owned");
+        assert_eq!(owned(93), Some(false), "someone else's, even if editable through everyone");
+        assert_eq!(owned(94), Some(false), "Library item");
+        assert_eq!(owned(95), Some(false), "no modify");
+    }
+
+    /// The same derivation for a script inside a prim, through
+    /// `script_info` itself.
+    #[test]
+    fn history_owned_for_prim_scripts() {
+        use aurora_net::build::TaskItem;
+
+        let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        for event in crate::demo::events() {
+            world.apply(event);
+        }
+        let idx = world.objects.index_of_uuid(&crate::demo::action_id(118)).unwrap();
+        let object_id = world.objects.get(idx).unwrap().full_id;
+        // Only the items' own rights should decide: make the root modifiable.
+        let root = crate::build::root_of(&world, idx);
+        world.objects.get_mut_untracked(root).unwrap().update_flags |= crate::ui::context::flags::OBJECT_MODIFY;
+        let (me, other) = (Uuid::from_u128(7), Uuid::from_u128(8));
+        world.agent_id = me;
+        let full = perm::COPY | perm::MODIFY | perm::TRANSFER;
+        let task_item = |id: u128, creator: Uuid, owner_id: Uuid, group_owned: bool, mask: u32| TaskItem {
+            item_id: Uuid::from_u128(id),
+            creator_id: creator,
+            owner_id,
+            group_owned,
+            base_mask: mask,
+            owner_mask: mask,
+            group_mask: mask,
+            everyone_mask: mask,
+            next_owner_mask: mask,
+            asset_type: 10,
+            name: "Test".into(),
+            ..Default::default()
+        };
+        let mut build = crate::build::BuildTool::default();
+        let mut contents = crate::build::contents::TaskInventory::default();
+        contents.items = vec![
+            task_item(201, me, me, false, full),
+            task_item(202, me, me, true, full),
+            task_item(203, other, me, false, full),
+            task_item(204, me, me, false, perm::COPY | perm::TRANSFER),
+        ];
+        build.contents.objects.insert(object_id, contents);
+        let owned = |id: u128| {
+            App::script_info_in(
+                &world,
+                &build,
+                ScriptTarget {
+                    object: object_id,
+                    item: Uuid::from_u128(id),
+                },
+            )
+            .map(|info| info.history_owned)
+        };
+        assert_eq!(owned(201), Some(true), "own full-permission prim script");
+        assert_eq!(owned(202), Some(false), "group-owned");
+        assert_eq!(owned(203), Some(false), "created by someone else");
+        assert_eq!(owned(204), Some(false), "no modify");
     }
 
     #[test]
