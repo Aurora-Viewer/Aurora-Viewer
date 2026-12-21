@@ -30,7 +30,8 @@ use aurora_assets::import_mesh::{self, Face, Model, Skin, Vertex, encode};
 use glam::Mat4;
 
 pub const MESH: Uuid = Uuid::from_u128(0xD0D0_B0D1_0000_0000_0000_0000_0000_0001);
-pub const LOCAL: u32 = 9840;
+/// The body's id; its lamps and the roof's boards take the next ones.
+pub const LOCAL: u32 = 9440;
 const JOINTS: [&str; 9] = [
     "mPelvis",
     "mTorso",
@@ -503,6 +504,39 @@ mod tests {
         ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), SLATS + CREASE_LAMPS.len() + 1);
+    }
+
+    /// The whole numbers a source line names, `9_840` and the ends of
+    /// `9800..9840` among them, not the digits of a fraction.
+    fn numbers(line: &str) -> impl Iterator<Item = u32> + '_ {
+        line.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
+            .flat_map(|word| word.split(".."))
+            .filter_map(|word| word.replace('_', "").parse().ok())
+    }
+
+    /// Two demos that give one id each replace the other's object: the
+    /// map's house and fence took two boards of the roof.
+    #[test]
+    fn no_other_demo_names_an_id_of_the_body() {
+        let own = LOCAL..=LOCAL + (CREASE_LAMPS.len() + SLATS) as u32;
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut named = Vec::new();
+        for entry in std::fs::read_dir(&src).expect("the crate's sources") {
+            let path = entry.expect("a source file").path();
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_owned();
+            if !name.starts_with("demo") || !name.ends_with(".rs") || name == "demo_mesh_body.rs" {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).expect("a demo source");
+            for (at, line) in text.lines().enumerate() {
+                named.extend(
+                    numbers(line)
+                        .filter(|id| own.contains(id))
+                        .map(|id| format!("{name}:{}: {id}", at + 1)),
+                );
+            }
+        }
+        assert!(named.is_empty(), "{named:#?}");
     }
 
     /// The triangles of a leg, between its rounded ends, one of whose
