@@ -186,7 +186,7 @@ struct MeshEntry {
     /// Since when nothing uses it, its key in `MeshStreamer::idle`.
     idle_since: Option<Instant>,
     /// Its bytes were read outside the scene (`MeshStreamer::view`) since
-    /// its turn to go last came.
+    /// its last use ended or its turn to go last came.
     looked: AtomicBool,
     header: Option<MeshHeader>,
     /// Declared TE slots in the finest LOD held, shared by every instance.

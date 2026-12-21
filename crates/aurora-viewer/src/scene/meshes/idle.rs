@@ -58,6 +58,8 @@ impl Idle {
             return;
         }
         e.idle_since = Some(now);
+        // (read while it was in use: that is no reason to keep it now)
+        *e.looked.get_mut() = false;
         let held = e.bytes.held();
         self.meshes.insert((now, id), held);
         self.bytes += held;
@@ -273,6 +275,20 @@ mod tests {
         assert_eq!(held(&s, &[id, other]), [false, true]);
     }
 
+    /// Read while the scene still drew it (the footprints of the maps, the
+    /// hover height): that keeps it no longer once nothing uses it.
+    #[test]
+    fn a_mesh_read_while_in_use_goes_at_its_time() {
+        let mut s = streamer();
+        s.idle.budget = 0;
+        let start = Instant::now();
+        let id = drawn(&mut s, 1);
+        let _ = s.view(&id);
+        left(&mut s, id, start);
+        assert!(s.let_idle_go(start + AFTER - Duration::from_millis(1)).is_empty());
+        assert_eq!(s.let_idle_go(start + AFTER).len(), 1);
+    }
+
     /// Let go and gone from the disk cache, its header known: an answer of
     /// the server that is no mesh is refused as at a first visit, neither
     /// held nor saved.
@@ -375,6 +391,7 @@ mod tests {
 
         // its file is gone: downloaded, as at its first visit
         s.want_physics(id, false);
+        let _ = s.view(&id);
         assert!(s.let_idle_go(Instant::now() + AFTER * 2).is_empty(), "looked at meanwhile");
         assert_eq!(s.let_idle_go(Instant::now() + AFTER * 4).len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
