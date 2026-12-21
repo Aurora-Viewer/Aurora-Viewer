@@ -236,13 +236,22 @@ fn cof_targets(inv: &crate::world::inventory::Inventory) -> Vec<Uuid> {
 /// outfit change answered since: `OwnWear::done`). The first answer
 /// that links its items records the Current Outfit's `targets`; a later
 /// change of them (another outfit worn meanwhile) means its portrait would
-/// show something else.
+/// show something else. Links added to the outfit's own items are its wear
+/// still arriving (an attachment is linked once it is worn,
+/// `defer_attachment_links`): they join the record.
 fn old_style_worn(record: &mut Option<(Uuid, Vec<Uuid>)>, outfit: Uuid, wearables: &[Uuid], targets: Vec<Uuid>, done: bool) -> bool {
     if !done {
         return false;
     }
     match record {
-        Some((id, recorded)) if *id == outfit => *recorded == targets,
+        Some((id, recorded)) if *id == outfit => {
+            let grown = recorded.iter().all(|t| targets.binary_search(t).is_ok())
+                && targets.iter().all(|t| recorded.binary_search(t).is_ok() || wearables.contains(t));
+            if grown {
+                *recorded = targets;
+            }
+            grown
+        }
         _ if wearables.iter().any(|w| targets.binary_search(w).is_ok()) => {
             *record = Some((outfit, targets));
             true
@@ -298,6 +307,14 @@ impl OwnWear {
     fn done(&self) -> bool {
         self.answered && !self.superseded
     }
+}
+
+/// An old-style outfit's portrait under way once another outfit change was
+/// answered after its wear (`OwnWear::superseded`): its look may be that
+/// other change's, so it is worn again (`Some(true)`), once; the second
+/// time it is skipped (`Some(false)`), as `LOAD_LIMIT` would in Loading.
+fn portrait_superseded(old_style: bool, superseded: bool, rewore: bool) -> Option<bool> {
+    (old_style && superseded).then_some(!rewore)
 }
 
 /// An outfit change may be sent.
@@ -584,6 +601,15 @@ impl App {
         let state = b.entries[i].state.clone();
         let last_wear = b.last_wear;
         let check_due = b.checked.is_none_or(|t| now.saturating_duration_since(t) >= CHECK_EVERY);
+        let portrait_again = if matches!(state, State::Framing { .. } | State::Shooting { .. }) {
+            portrait_superseded(
+                crate::world::outfit_folders::old_style_outfit(&self.world.inventory, outfit),
+                b.wear.superseded,
+                b.rewore == Some(outfit),
+            )
+        } else {
+            None
+        };
         // the photo mode opened over the batch closes its session: the
         // batch waits for it
         if matches!(state, State::Adjusting { .. } | State::Framing { .. } | State::Shooting { .. })
@@ -741,6 +767,33 @@ impl App {
                     }
                 }
             }
+            // another outfit change answered while the portrait is framed or
+            // shot: what the camera sees may no longer be this outfit
+            State::Framing { .. } | State::Shooting { .. } if portrait_again.is_some() => {
+                self.close_outfit_portrait_batch();
+                let again = portrait_again == Some(true);
+                if again {
+                    log::info!("outfit batch: another outfit change came before {outfit}'s portrait: wearing it again");
+                    if let Some(b) = &mut self.outfit_batch {
+                        b.old_style_worn = None;
+                        b.wear = OwnWear::default();
+                        b.rewore = Some(outfit);
+                    }
+                    Some(State::Loading {
+                        since: now,
+                        sent: false,
+                        wore: false,
+                        adjusted: false,
+                        cof: -1,
+                        ready_since: None,
+                        worn: 0,
+                        total: 0,
+                    })
+                } else {
+                    log::warn!("outfit batch: another outfit change came again before {outfit}'s portrait: skipped");
+                    Some(State::Skipped(window::Skip::Slow(LOAD_LIMIT.as_secs())))
+                }
+            }
             State::Framing { until, missing } => {
                 if !self.outfit_portrait_batch_open() {
                     // (closed by the photo mode, since closed again)
@@ -851,9 +904,11 @@ impl App {
             b.old_style_worn = None;
             b.wear = OwnWear::default();
         }
+        self.appearance_ui.rlva_refused = false;
         self.apply_appearance_action(model::Action::Wear(outfit, false));
         let request = self.appearance_ui.pending.map(|(id, _)| id);
-        let refused = request.is_none() && !self.appearance_ui.message.is_empty();
+        // RLVa refuses with no message; the demo answers at once with none
+        let refused = request.is_none() && (!self.appearance_ui.message.is_empty() || self.appearance_ui.rlva_refused);
         if let Some(b) = &mut self.outfit_batch {
             b.last_wear = Some(now);
             // the demo answers a wear at once, before `pending` is read
@@ -1228,6 +1283,37 @@ mod tests {
         // the next outfit's record replaces it
         assert!(old_style_worn(&mut record, b, &[id(12)], vec![id(12)], true));
         assert_eq!(record.as_ref().map(|r| r.0), Some(b));
+    }
+
+    #[test]
+    fn an_old_style_outfits_own_attachment_linked_later_keeps_it_worn() {
+        let id = Uuid::from_u128;
+        let outfit = id(1);
+        let (shirt, pants, hat, other) = (id(10), id(11), id(12), id(20));
+        let items = [shirt, pants, hat];
+        let mut record = None;
+        // the clothes are linked with the answer, the hat once it is worn
+        assert!(old_style_worn(&mut record, outfit, &items, vec![id(9), shirt, pants], true));
+        assert!(old_style_worn(&mut record, outfit, &items, vec![id(9), shirt, pants, hat], true));
+        assert_eq!(record.as_ref().map(|r| r.1.clone()), Some(vec![id(9), shirt, pants, hat]));
+        // something else linked, or one of its own items gone: changed
+        assert!(!old_style_worn(
+            &mut record,
+            outfit,
+            &items,
+            vec![id(9), shirt, pants, hat, other],
+            true
+        ));
+        assert!(!old_style_worn(&mut record, outfit, &items, vec![id(9), shirt, hat], true));
+    }
+
+    #[test]
+    fn a_superseded_old_style_portrait_is_worn_again_once_then_skipped() {
+        assert_eq!(portrait_superseded(true, true, false), Some(true));
+        assert_eq!(portrait_superseded(true, true, true), Some(false));
+        // its own wear still stands, or an outfit folder (its base link tells)
+        assert_eq!(portrait_superseded(true, false, false), None);
+        assert_eq!(portrait_superseded(false, true, false), None);
     }
 
     #[test]

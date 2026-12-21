@@ -1446,6 +1446,7 @@ impl App {
                     let worn = crate::ui::appearance::items::worn_items(&self.world);
                     crate::world::appearance::folder_originals(&self.world.inventory, id).any(|item| worn.contains(&item))
                 });
+            let category_only = !matches!(update, aurora_net::outfits::categories::Update::Trash(_));
             let plan = if blocked {
                 Err(aurora_i18n::tr!("world-appearance-an-outfit-holding-worn-or-locked-items-cannot-be-deleted").into())
             } else {
@@ -1455,6 +1456,7 @@ impl App {
                 Ok(change) => {
                     let request = uuid::Uuid::new_v4();
                     self.appearance_ui.pending = Some((request, false));
+                    self.appearance_ui.pending_category_only = category_only;
                     self.appearance_ui.message.clear();
                     self.send(NetCommand::UpdateOutfitCategory { request, change });
                 }
@@ -1491,6 +1493,7 @@ impl App {
             Ok((change, sync)) => {
                 let request = uuid::Uuid::new_v4();
                 self.appearance_ui.pending = Some((request, sync));
+                self.appearance_ui.pending_category_only = false;
                 self.appearance_ui.pending_actor = actor;
                 self.appearance_ui.attachments = attachments;
                 self.appearance_ui.worn_before = self.world.outfit_attachment_items();
@@ -1502,6 +1505,7 @@ impl App {
                 self.appearance_ui.attachments.retain(|a| !dropped.contains(&a.item_id));
                 if !self.world.rlva_allows_command(&command, actor) {
                     self.appearance_ui.pending = None;
+                    self.appearance_ui.rlva_refused = true;
                     self.appearance_ui.attachments.clear();
                 } else if let NetCommand::UpdateOutfit { change, .. } = &mut command {
                     crate::world::appearance::defer_attachment_links(

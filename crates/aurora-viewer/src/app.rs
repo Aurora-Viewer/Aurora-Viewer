@@ -5057,8 +5057,11 @@ impl App {
                 let sync = self.appearance_ui.pending.take().is_some_and(|(_, sync)| sync);
                 let actor = std::mem::take(&mut self.appearance_ui.pending_actor);
                 // every answer, an error's too: another change may have
-                // moved the Current Outfit under the outfit batch's wear
-                self.outfit_batch_answered(request, result.is_ok());
+                // moved the Current Outfit under the outfit batch's wear (a
+                // rename, a favourite or a picture moves nothing)
+                if !std::mem::take(&mut self.appearance_ui.pending_category_only) {
+                    self.outfit_batch_answered(request, result.is_ok());
+                }
                 match result {
                     Ok(contents) => {
                         self.world.inventory.apply(contents);
@@ -12870,6 +12873,7 @@ impl App {
                     // Serialize COF writes with the same guard as interactive
                     // outfit changes, including inventory link replacement.
                     self.appearance_ui.pending = Some((*request, false));
+                    self.appearance_ui.pending_category_only = false;
                 }
                 self.send(command);
             }
