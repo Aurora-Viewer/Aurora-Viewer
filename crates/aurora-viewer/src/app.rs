@@ -17631,7 +17631,7 @@ impl App {
             .frame(paced.as_secs_f32().min(0.1) * 1000.0, net, &self.last_render, &self.scene.stats);
         let t_tail = Instant::now();
         self.frame_profile.lap(Lap::Tail);
-        self.end_profile_frame(w, h);
+        self.end_profile_frame(w, h, in_world);
         // before the deep profile, which takes the frame's upload bytes
         self.crash_frame();
         self.end_deep_profile(&gfx.renderer);
@@ -19135,7 +19135,7 @@ impl App {
 
     /// AURORA_PROFILE: the frame's counters and the settings that change its
     /// cost, for the summary line.
-    fn end_profile_frame(&mut self, width: u32, height: u32) {
+    fn end_profile_frame(&mut self, width: u32, height: u32, in_world: bool) {
         let s = &self.settings;
         let present = present_mode_name(self.last_render.present_mode);
         let screen_hz = self.screen_rate.hz();
@@ -19158,7 +19158,10 @@ impl App {
                 s.render_settings(),
             )
         });
-        let in_world = self.in_world();
+        // `in_world` is the frame's own, captured for the scene
+        // section: the screen can change later in the frame (a
+        // cancelled loading) after the lists were built, and this
+        // frame's counts are still this frame's to report
         let lists = &self.scene.lists;
         let st = &self.scene.stats;
         let counts = SceneCounts {

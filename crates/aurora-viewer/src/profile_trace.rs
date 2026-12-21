@@ -932,25 +932,82 @@ impl Recorder {
         }
         self.seen_renders_order.push_back((stats.generation, index));
         self.note_presentation(started, stats.presented, index, stats.draws);
-        // the journal replay counted in `resources` ran before the
-        // acquire step this packet is anchored to (`render_started`):
-        // laid as its own first slice (also named `resources`, so
-        // the replay's nested buffer/texture parts keep nesting in
-        // it), with the `resources` phase keeping only its own
-        // later work; the sample start shifts back by the replay,
-        // so later phases keep their actual offsets
+        // The journal replay counted in `resources` ran before the
+        // acquire step this packet is anchored to (`render_started`),
+        // with presentation setup between its end and that anchor:
+        // laid as its own first slice at its actual start (also
+        // named `resources`), the setup gap as a `setup` slice
+        // after it, and the `resources` phase keeping only its own
+        // later work, so later phases keep their actual offsets.
+        // The replay's nested buffer/texture parts nest in the
+        // replay slice and the rest is split between the two
+        // `resources` slices (the replay's remainder in the first,
+        // the later work in the second): each child stays attached
+        // to its own interval instead of being clamped into the
+        // replay's.
         let writes = stats.writes_ms.max(0.0);
+        let phase_of = |step: &str| RENDER_PHASES.iter().position(|p| *p == step);
+        let phase_ms = |step: &str| phase_of(step).map_or(0.0, |i| stats.cpu_phases[i].max(0.0));
+        let phase_wait = |step: &str| phase_of(step).map_or(0.0, |i| stats.cpu_waits[i]);
+        let buffer_ms = phase_ms("resources_buffer");
+        let texture_ms = phase_ms("resources_texture");
+        let replay_rest = (writes - buffer_ms - texture_ms).max(0.0);
+        let later_rest = (phase_ms("resources_rest") - replay_rest).max(0.0);
+        // the offset of the acquire step from the sample start: the
+        // replay's actual span when its start was stamped (the
+        // setup gap included), else the replay's duration alone,
+        // the sample starting that far before `render_started`
+        let (mut cursor, sample_start) = match stats.writes_started {
+            Some(w0) if writes > 0.0 && w0 <= started => {
+                let prefix = started.duration_since(w0).as_secs_f32() * 1000.0;
+                if prefix >= writes {
+                    (prefix, self.at(w0))
+                } else {
+                    (writes, self.at(started).saturating_sub(us(writes)))
+                }
+            }
+            _ => (writes, self.at(started).saturating_sub(us(writes))),
+        };
+        let gap = (cursor - writes).max(0.0);
         let mut phases = Vec::new();
         let mut submit_us = None;
-        let mut cursor = writes;
         for (i, &name) in RENDER_PHASES.iter().enumerate() {
             if name == "acquire" && us(writes) > 0 {
                 phases.push(("resources", writes, 0.0));
+                if us(gap) > 0 {
+                    phases.push(("setup", gap, 0.0));
+                }
+                if us(buffer_ms) > 0 {
+                    phases.push(("resources_buffer", buffer_ms, phase_wait("resources_buffer")));
+                }
+                if us(texture_ms) > 0 {
+                    phases.push(("resources_texture", texture_ms, phase_wait("resources_texture")));
+                }
+                // the replay's own remainder of `resources_rest`
+                if us(replay_rest) > 0 {
+                    phases.push(("resources_rest", replay_rest, phase_wait("resources_rest")));
+                }
             }
-            let ms = if name == "resources" {
-                (stats.cpu_phases[i] - writes).max(0.0)
-            } else {
-                stats.cpu_phases[i]
+            let ms = match name {
+                "resources" => (stats.cpu_phases[i] - writes).max(0.0),
+                // laid with the replay slice above (or in their
+                // usual place when there was no replay)
+                "resources_buffer" | "resources_texture" => {
+                    if writes > 0.0 {
+                        0.0
+                    } else {
+                        stats.cpu_phases[i]
+                    }
+                }
+                // the later work's share of the rest
+                "resources_rest" => {
+                    if writes > 0.0 {
+                        later_rest
+                    } else {
+                        stats.cpu_phases[i]
+                    }
+                }
+                _ => stats.cpu_phases[i],
             };
             // a nested part (`finish_own` in `finish`, and the
             // other parents' parts) is recorded, but does not
@@ -972,7 +1029,7 @@ impl Recorder {
         let sample = RenderSample {
             generation: stats.generation,
             index,
-            start_us: self.at(started).saturating_sub(us(writes)),
+            start_us: sample_start,
             phases,
             submit_us: submit_us.unwrap_or(u64::MAX),
             submit_at: stats.submit_instant,
@@ -1918,7 +1975,12 @@ impl Recorder {
                     // clamped to the parent's end: each part's µs
                     // rounding can push the last part past it, and
                     // Perfetto spills a partial overlap
-                    let (at, dur) = match nested_parent(name).and_then(|parent| parents.iter_mut().find(|(p, _, _, _)| *p == parent)) {
+                    // the most recent parent of that name: `resources`
+                    // occurs twice (the replay before acquire, the
+                    // later work after it), and each part belongs to
+                    // the slice emitted just before it
+                    let (at, dur) = match nested_parent(name).and_then(|parent| parents.iter_mut().rev().find(|(p, _, _, _)| *p == parent))
+                    {
                         Some((_, start, off, end)) => {
                             let at = *start + *off;
                             let dur = dur.min(end.saturating_sub(at));
@@ -1932,8 +1994,10 @@ impl Recorder {
                     }
                 }
                 if nested_parent(name).is_none() {
-                    // a parent slice opens here for its parts
-                    if NESTED_PHASES.iter().any(|&(_, p)| p == name) && parents.iter().all(|&(p, _, _, _)| p != name) {
+                    // a parent slice opens here for its parts (each
+                    // occurrence registers: the two `resources`
+                    // slices have parts of their own)
+                    if NESTED_PHASES.iter().any(|&(_, p)| p == name) {
                         parents.push((name, cursor, 0, cursor + dur));
                     }
                     cursor += dur;
@@ -3863,6 +3927,53 @@ mod tests {
             json.find(rest).expect("rest"),
         );
         assert!(r < a && a < t, "chronological order: {json}");
+    }
+
+    #[test]
+    fn journal_replay_keeps_its_actual_start_the_setup_gap_and_its_children() {
+        // the replay ran 16-20 ms, presentation setup took the next
+        // 10 ms, then acquire at 30 ms: the replay slice starts at
+        // its actual instant (not derived back from acquire, which
+        // would put it at 26 ms), the gap is preserved before
+        // acquire, and the resource children stay with their own
+        // intervals: buffer/texture and the replay's remainder of
+        // the rest (2 ms) inside the replay slice, the later work's
+        // rest (6 ms) inside the later `resources` slice, so the
+        // exported rest totals its full 8 ms
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let (laps, cycles) = frame(1.0, 0.0);
+        rec.record_main(t0, &laps, &cycles, &Parts::default(), FrameCounts::default(), Vec::new());
+        let mut phases = [0.0; RENDER_PHASES.len()];
+        let mut set = |step: &str, ms: f32| {
+            phases[RENDER_PHASES.iter().position(|p| *p == step).expect("phase")] = ms;
+        };
+        set("acquire", 1.0);
+        set("resources", 10.0);
+        set("resources_buffer", 1.0);
+        set("resources_texture", 1.0);
+        set("resources_rest", 8.0);
+        rec.record_render(&RenderStats {
+            frame_index: 41,
+            render_started: Some(t0 + Duration::from_millis(30)),
+            cpu_phases: phases,
+            writes_ms: 4.0,
+            writes_started: Some(t0 + Duration::from_millis(16)),
+            ..Default::default()
+        });
+        let json = rec.to_json();
+        for slice in [
+            "\"name\":\"resources\",\"cat\":\"render\",\"ph\":\"X\",\"ts\":16000,\"dur\":4000",
+            "\"name\":\"setup\",\"cat\":\"render\",\"ph\":\"X\",\"ts\":20000,\"dur\":10000",
+            "\"name\":\"acquire\",\"cat\":\"render\",\"ph\":\"X\",\"ts\":30000,\"dur\":1000",
+            "\"name\":\"resources\",\"cat\":\"render\",\"ph\":\"X\",\"ts\":31000,\"dur\":6000",
+            "\"name\":\"resources_buffer\",\"cat\":\"render\",\"ph\":\"X\",\"ts\":16000,\"dur\":1000",
+            "\"name\":\"resources_texture\",\"cat\":\"render\",\"ph\":\"X\",\"ts\":17000,\"dur\":1000",
+            "\"name\":\"resources_rest\",\"cat\":\"render\",\"ph\":\"X\",\"ts\":18000,\"dur\":2000",
+            "\"name\":\"resources_rest\",\"cat\":\"render\",\"ph\":\"X\",\"ts\":31000,\"dur\":6000",
+        ] {
+            assert!(json.contains(slice), "missing {slice}: {json}");
+        }
     }
 
     #[test]

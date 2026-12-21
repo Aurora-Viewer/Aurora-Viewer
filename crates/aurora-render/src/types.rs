@@ -3326,6 +3326,12 @@ pub struct RenderStats {
     /// there (before acquire) instead of inside `resources`. The
     /// phase itself keeps the inclusive aggregate for summaries.
     pub writes_ms: f32,
+    /// When those journal writes started: presentation setup runs
+    /// between their end and `render_started`, so the timeline
+    /// starts the replay at its actual instant and preserves the
+    /// setup gap before acquire, instead of deriving the replay's
+    /// start by subtracting `writes_ms` from `render_started`.
+    pub writes_started: Option<std::time::Instant>,
     /// Interface: egui shapes of the frame, the meshes tessellated from
     /// them (one draw each) and their vertices.
     pub ui_shapes: u32,
