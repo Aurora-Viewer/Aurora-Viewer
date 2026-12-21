@@ -1575,14 +1575,6 @@ impl MiniMap {
             let shown = [(Some(floor), fade), (self.floor_before, 1.0 - fade)];
             shown.map(|(f, a)| f.filter(|f| *f != sky::GROUND && tiles.surveys.on()).map(|f| (f, a)))
         };
-        // (dimmed only once a picture of that floor shows: with none yet,
-        // or nothing built up there, the ground stays as it is)
-        let in_sky: f32 = floors
-            .iter()
-            .flatten()
-            .filter(|(f, _)| tiles.surveys.has_sky(*f))
-            .map(|(_, a)| a)
-            .sum();
 
         // --- region tiles (the floater's background shows elsewhere) ---
         let main = world.main_region;
@@ -1593,6 +1585,13 @@ impl MiniMap {
             let (w, h) = (r.heightmap.size_x.max(256), r.heightmap.size_y.max(256));
             let tint = if Some(r.handle) == main { TILE_TINT } else { NEIGHBOUR_TINT };
             let over = tint;
+            // (a region's ground is dimmed only once a picture of that
+            // floor shows over it: with none yet, or nothing built up
+            // there, it stays as it is)
+            let cells = |f: crate::far_terrain::sky::Floor| {
+                (0..h / 256).any(|ty| (0..w / 256).any(|tx| tiles.surveys.has_sky((ox / 256 + tx, oy / 256 + ty), f)))
+            };
+            let in_sky: f32 = floors.iter().flatten().filter(|(f, _)| cells(*f)).map(|(_, a)| a).sum();
             let tint = tint.lerp_to_gamma(Color32::BLACK, GROUND_DIMMED * in_sky);
             let corners = |x0: f64, y0: f64, sx: f64, sy: f64| {
                 [

@@ -192,9 +192,10 @@ impl MapSurveys {
         self.sky_wanted.drain().chain(self.sky.keys().copied()).collect()
     }
 
-    /// Whether a picture of that floor of the sky shows over any region.
-    pub fn has_sky(&self, floor: Floor) -> bool {
-        self.on && self.sky.iter().any(|((_, f), shown)| *f == floor && shown.tex.is_some())
+    /// Whether a picture of that floor of the sky shows over a 256 m cell
+    /// of the grid (asks for nothing, unlike `get_sky`).
+    pub fn has_sky(&self, cell: Cell, floor: Floor) -> bool {
+        self.on && self.sky.get(&(cell, floor)).is_some_and(|shown| shown.tex.is_some())
     }
 
     /// A region's sky as it is now, for a floor a map draws: its picture is
@@ -560,7 +561,7 @@ mod tests {
         assert!(at(10, 10).r() > at(30, 30).r(), "what stands higher is brighter");
         assert!(at(11, 11).r() < at(30, 30).r(), "the post shades what is south-east of it");
         assert_eq!(at(9, 9), at(30, 30), "not what is north-west of it");
-        assert!(!super::MapSurveys::default().has_sky(5), "none shown yet");
+        assert!(!super::MapSurveys::default().has_sky((1000, 1000), 5), "none shown yet");
     }
 
     #[test]

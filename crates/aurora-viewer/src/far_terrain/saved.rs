@@ -4,7 +4,8 @@
 //!
 //! The files are named by a hash of grid and region (heights.rs `path`), so
 //! the list is made by reading each heights file's header (a survey file's
-//! for the maps' pictures kept without far land), in the background.
+//! for the maps' pictures kept without far land, a sky file's for a region
+//! kept by its sky's pictures alone, `sky.rs`), in the background.
 //! Everything goes through `crate::cache`.
 
 use super::heights::{self, Cell};

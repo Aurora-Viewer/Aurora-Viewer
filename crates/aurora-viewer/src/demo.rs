@@ -3555,7 +3555,7 @@ pub fn minimap_skybox_event(center: Vec3, height: f32) -> NetEvent {
 }
 
 /// The local ids of `minimap_skybox_event`'s objects.
-const MINIMAP_SKYBOX_IDS: std::ops::Range<u32> = 9840..9860;
+const MINIMAP_SKYBOX_IDS: std::ops::Range<u32> = 9840..9850;
 
 #[cfg(test)]
 mod minimap_prim_tests {

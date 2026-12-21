@@ -389,6 +389,14 @@ fn square_prints(
         return prints;
     };
     let water = world.main_water_height();
+    // (where the ground's picture ends over the highest land loaded)
+    let highest = world
+        .regions
+        .values()
+        .flat_map(|r| r.heightmap.heights.iter().copied())
+        .filter(|h| h.is_finite())
+        .fold(f32::MIN, f32::max);
+    let highest_top = sky::ground_top(water, Some(highest));
     for (_, o) in world.objects.iter() {
         if o.pcode != aurora_prim::params::LL_PCODE_VOLUME || !in_print(o.update_flags, o.has_motion()) {
             continue;
@@ -415,8 +423,23 @@ fn square_prints(
         // (`Scene::survey` takes objects by their bounds)
         let reach = f64::from(o.scale.length() * 0.5).min(MAX_REACH);
         let at = off + local;
-        let ground_top = sky::ground_top(water, world.ground_height(at));
         let (low, high) = (z - reach as f32, z + reach as f32);
+        let centre_top = sky::ground_top(water, world.ground_height(at));
+        // (the land under all of it, where its centre's does not settle
+        // whether a picture shows it: `sky::print_bound`)
+        let under = |pick: fn(f32, f32) -> f32| {
+            let steps = ((reach / 16.0).ceil() as i32).clamp(1, 4);
+            let d = reach as f32 / steps as f32;
+            (-steps..=steps)
+                .flat_map(|sy| (-steps..=steps).map(move |sx| Vec3::new(sx as f32 * d, sy as f32 * d, 0.0)))
+                .map(|by| sky::ground_top(water, world.ground_height(at + by)))
+                .fold(centre_top, pick)
+        };
+        let ground_top = match sky::print_bound(floor, low, centre_top, highest_top) {
+            sky::Under::Centre => centre_top,
+            sky::Under::Highest => under(f32::max),
+            sky::Under::Lowest => under(f32::min),
+        };
         let layers = sky::layers_shown(floor, (low, high), ground_top);
         if layers == 0 {
             continue;

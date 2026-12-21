@@ -3,9 +3,13 @@
 //   [Second Life viewer] llmath/xform.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Firestorm] newview/llviewerobjectlist.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (prim height filter)
 //   [Firestorm] newview/app_settings/settings.xml
-//     no copyright line in its header: the sources' authors
-//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 //   [Alchemy] newview/app_settings/settings_alchemy.xml
 //     no copyright line in its header: the sources' authors
 //     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
@@ -28,7 +32,8 @@
 //! of 500 m, as skyboxes usually are, stands 50 m over the bottom of its
 //! floor, not across two. 250 m is also how far over and under the avatar
 //! Firestorm and Alchemy show objects on the mini-map
-//! (`MiniMapPrimMaxVertDistance`, 256 m). The lowest floor shown starts
+//! (`MiniMapPrimMaxVertDistance`, 256 m, applied in
+//! indra/newview/llviewerobjectlist.cpp). The lowest floor shown starts
 //! where the ground's picture ends: the floors under it (those under 450 m,
 //! counted from 200 m down so that the changes keep to the fifties) lie
 //! inside the ground's picture, and no map is ever on them.
@@ -153,10 +158,47 @@ pub fn layers_shown(floor: Option<Floor>, (low, high): (f32, f32), ground_top: f
         .fold(0, |m, k| m | 1 << k)
 }
 
+/// The land an object's print goes by (`print_bound`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Under {
+    /// The land under its centre.
+    Centre,
+    /// The highest land under all of it.
+    Highest,
+    /// The lowest.
+    Lowest,
+}
+
+/// Which land says where the ground's picture ends under an object, for its
+/// print (`layers_shown`): the land rises and falls under what is wide, and
+/// a picture goes by the land under each of its points (far_survey.wgsl,
+/// `survey_top`). Where the land under its centre (`centre_top`) does not
+/// settle it, the ground's print (None) goes by the highest under it, a
+/// floor's by the lowest: counted once too often, an object only has its
+/// square compared again; left out, its going would leave it in the picture.
+/// `highest_top` is where the ground's picture ends over the highest land
+/// loaded: what stands over that is in no ground's picture.
+pub fn print_bound(floor: Option<Floor>, low: f32, centre_top: f32, highest_top: f32) -> Under {
+    match floor {
+        None if low > centre_top && low <= highest_top => Under::Highest,
+        Some(floor) if centre_top > bottom(floor) => Under::Lowest,
+        _ => Under::Centre,
+    }
+}
+
 /// A height over a floor's bottom as it is kept: 0 nothing, else one more
-/// than its metres.
+/// than its metres. A layer ends on a half metre (62.5 m): what stands in
+/// the half over it is kept a metre up, so that the metres kept say its
+/// layer (`layer_kept`).
 fn top_of(over: f32) -> u8 {
-    1 + over.clamp(0.0, TALL) as u8
+    let over = over.clamp(0.0, TALL);
+    let metres = over as u8;
+    1 + metres + u8::from(layer_of(f32::from(metres)) < layer_of(over))
+}
+
+/// The layer of a height as it is kept (`top_of`, not 0).
+fn layer_kept(top: u8) -> usize {
+    layer_of(f32::from(top.saturating_sub(1)))
 }
 
 /// One square of a floor taken from its pictures: colours (RGB, one a
@@ -225,9 +267,19 @@ impl SkySquare {
                     (Some((rgb, h, _)), 255) => Some((rgb, h, true)),
                     (Some((rgb, h, grey)), a) => Some((see_through(rgb, [veil[0], veil[1], veil[2]], a), h, grey)),
                     (None, 0) => None,
-                    // (taken as standing in the middle of the layer: kept
-                    // to the metre, its bottom would count in the one under)
-                    (None, a) => Some(([veil[0], veil[1], veil[2]], from + (k as f32 + 0.5) * LAYER, a == 255)),
+                    (None, a) => {
+                        // a cut holds all that is see-through under it, down
+                        // to the floor's bottom: this one stands in the
+                        // lowest layer whose cut shows the same
+                        let mut l = k;
+                        while l > 0 && cuts[l - 1].veil[p * 4..p * 4 + 4] == *veil {
+                            l -= 1;
+                        }
+                        // (taken as standing in the middle of its layer:
+                        // kept to the metre, its bottom would count in the
+                        // one under)
+                        (layers & 1 << l != 0).then(|| ([veil[0], veil[1], veil[2]], from + (l as f32 + 0.5) * LAYER, a == 255))
+                    }
                 };
                 if found.is_some() {
                     break;
@@ -399,7 +451,7 @@ impl RegionSky {
             for col in 0..side {
                 let to = (y0 + row) * COLORS + x0 + col;
                 let held = kept.tops.get_mut(to)?;
-                if *held != 0 && stale & 1 << layer_of(f32::from(*held - 1)) != 0 {
+                if *held != 0 && stale & 1 << layer_kept(*held) != 0 {
                     *held = 0;
                 }
                 if new.parts & 1 << (py * PARTS as usize + col / part) == 0 {
@@ -407,7 +459,7 @@ impl RegionSky {
                 }
                 let from = row * side + col;
                 let top = new.tops[from];
-                let again = *held != 0 && new.layers & 1 << layer_of(f32::from(*held - 1)) != 0;
+                let again = *held != 0 && new.layers & 1 << layer_kept(*held) != 0;
                 if top > *held || again {
                     *held = top;
                     colors
@@ -433,7 +485,14 @@ impl RegionSky {
             .encode(&colors, COLORS as u32, COLORS as u32, image::ExtendedColorType::Rgb8)
             .ok()?;
         sky.floors.push(kept);
-        sky.floors.sort_by(|a, b| b.seen.cmp(&a.seen).then(a.floor.cmp(&b.floor)));
+        // (the one just pictured first, whatever the clock says: put back,
+        // it would be dropped and pictured again for ever)
+        sky.floors.sort_by(|a, b| {
+            (a.floor != floor)
+                .cmp(&(b.floor != floor))
+                .then(b.seen.cmp(&a.seen))
+                .then(a.floor.cmp(&b.floor))
+        });
         sky.floors.truncate(KEPT_FLOORS);
         sky.floors.sort_by_key(|f| f.floor);
         Some(sky)
@@ -1026,8 +1085,10 @@ impl Sky {
         // (a request whose picture never came: its print goes, as the
         // ground's)
         self.taken.retain(|_, (_, at)| now.duration_since(*at) <= LOST * 2);
-        // (for the maps alone: the far land draws nothing of the sky)
-        if !input.survey || !input.maps || ground || floor == GROUND || !self.rounds.due(now) {
+        // (for the maps alone: the far land draws nothing of the sky; nor
+        // while a photo job has the renderer, which draws no survey then:
+        // the square asked for would never come, `Input::survey_held`)
+        if !input.survey || input.survey_held || !input.maps || ground || floor == GROUND || !self.rounds.due(now) {
             return;
         }
         // what is kept of the regions around on this floor (read now, for
@@ -1309,13 +1370,72 @@ mod tests {
         }
         let seen = SkySquare::of(&p, 3, super::super::survey::ALL, WHOLE, false).expect("square");
         assert_eq!(seen.colors[..3], [10, 20, 30]);
-        assert_eq!(layer_of(f32::from(seen.tops[0] - 1)), 1);
-        assert_eq!(layer_of(f32::from(seen.tops[1] - 1)), 3);
+        assert_eq!(layer_kept(seen.tops[0]), 1);
+        assert_eq!(layer_kept(seen.tops[1]), 3);
         // the first layer pictured again, empty: the glass over it stays
         let all = super::super::survey::ALL;
         let sky = RegionSky::with(None, 3, (0, 0), 1000, &seen, true, 0).expect("kept");
         let sky = RegionSky::with(Some(&sky), 3, (0, 0), 1100, &square(all, 0b0001, 0, 0, 0), true, 0).expect("kept");
         assert!(sky.floor(3).is_some_and(|f| f.top(0, 255 - 63).is_some()));
+    }
+
+    #[test]
+    fn glass_seen_in_every_cut_over_it_is_kept_in_its_own_layer() {
+        // floor 3: a glass deck in its first layer, which every cut shows
+        // (a cut holds all that stands under it)
+        let side = PIXELS as usize;
+        let mut p = picture(3, &[]);
+        for cut in &mut p.layers[1..] {
+            for at in [0, 1, side, side + 1] {
+                cut.veil[at * 4..at * 4 + 4].copy_from_slice(&[10, 20, 30, 120]);
+            }
+        }
+        let all = super::super::survey::ALL;
+        let seen = SkySquare::of(&p, 3, all, WHOLE, false).expect("square");
+        assert_eq!(seen.colors[..3], [10, 20, 30]);
+        assert_eq!(layer_kept(seen.tops[0]), 0, "not in the highest layer asked");
+        // (asked for the last layer alone, it is not in it)
+        let last = SkySquare::of(&p, 3, all, 0b1000, false).expect("square");
+        assert_eq!(last.tops[0], 0);
+        // its layer pictured again without it: it goes
+        let sky = RegionSky::with(None, 3, (0, 0), 1000, &seen, true, 0).expect("kept");
+        assert!(sky.floor(3).is_some_and(|f| f.top(0, 255 - 63).is_some()));
+        let sky = RegionSky::with(Some(&sky), 3, (0, 0), 1100, &square(all, 0b0001, 0, 0, 0), true, 0).expect("kept");
+        assert!(sky.floor(3).is_some_and(|f| f.top(0, 255 - 63).is_none()));
+    }
+
+    #[test]
+    fn what_stands_just_over_a_layer_s_end_is_kept_in_its_own_layer() {
+        // (a layer ends on a half metre: 62.5 m over the floor's bottom)
+        assert_eq!((top_of(0.0), top_of(55.0), top_of(250.0)), (1, 56, 251));
+        for (over, layer) in [(62.4, 0), (62.5, 1), (62.6, 1), (63.0, 1), (125.0, 2), (187.4, 2), (187.6, 3)] {
+            assert_eq!(layer_kept(top_of(over)), layer, "{over} m");
+            assert_eq!(layer_kept(top_of(over)), layer_of(over), "{over} m");
+        }
+        // floor 3: a roof 62.6 m over its bottom, in its second layer
+        let all = super::super::survey::ALL;
+        let things: Vec<(usize, usize, f32, u8)> = [(0, 0), (1, 0), (0, 1), (1, 1)].iter().map(|(x, y)| (*x, *y, 512.6, 200)).collect();
+        let seen = SkySquare::of(&picture(3, &things), 3, all, WHOLE, false).expect("square");
+        assert_eq!(layer_kept(seen.tops[0]), 1);
+        // the first layer pictured again, empty: the roof over it stays
+        let sky = RegionSky::with(None, 3, (0, 0), 1000, &seen, true, 0).expect("kept");
+        let sky = RegionSky::with(Some(&sky), 3, (0, 0), 1100, &square(all, 0b0001, 0, 0, 0), true, 0).expect("kept");
+        assert!(sky.floor(3).is_some_and(|f| f.top(0, 255 - 63).is_some()));
+    }
+
+    #[test]
+    fn a_wide_object_s_print_goes_by_the_land_under_all_of_it() {
+        // the ground's: under where its picture ends at the centre, it is in
+        assert_eq!(print_bound(None, 460.0, 470.0, 570.0), Under::Centre);
+        // over it there, but not over where it ends on the highest land
+        assert_eq!(print_bound(None, 480.0, 470.0, 570.0), Under::Highest);
+        // over that too: in no ground's picture
+        assert_eq!(print_bound(None, 600.0, 470.0, 570.0), Under::Centre);
+        // a floor's: where the ground's picture ends over its bottom at the
+        // centre (floor 3 starts at 450 m), the land may be lower beside
+        assert_eq!(print_bound(Some(3), 480.0, 570.0, 570.0), Under::Lowest);
+        assert_eq!(print_bound(Some(3), 480.0, 450.0, 570.0), Under::Centre);
+        assert_eq!(print_bound(Some(5), 1000.0, 570.0, 570.0), Under::Centre);
     }
 
     #[test]
@@ -1410,6 +1530,10 @@ mod tests {
         }
         assert_eq!(sky.floors.len(), KEPT_FLOORS);
         assert!(sky.floor(2).is_none() && sky.floor(10).is_some());
+        // the one just pictured stays, whatever the clock says (put back)
+        let sky = RegionSky::with(Some(&sky), 11, (0, 0), 10, &first, true, 0).expect("kept");
+        assert_eq!(sky.floors.len(), KEPT_FLOORS);
+        assert!(sky.floor(11).is_some() && sky.floor(3).is_none());
     }
 
     #[test]

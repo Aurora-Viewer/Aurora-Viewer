@@ -11991,7 +11991,9 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   change at 450 m, 700 m, 950 m and so on (`far_terrain/sky.rs`):
   `skybox:690` and `skybox:710` are on two floors. Up to 450 m over the
   land a skybox is in the ground's own picture (`skybox:300`): the map
-  shows it with the ground, not dimmed.
+  shows it with the ground, not dimmed. The skybox stands over the default
+  start: with `AURORA_DEMO_POS` our avatar starts on the ground as usual,
+  under it or away from it.
 - **`AURORA_DEMO_MAP=search:<text>`**: the world map with the search
   already typed (`search:o` lists several demo regions). What to see: in the
   full-frame layout (the default), the suggestions grouped under the search:
