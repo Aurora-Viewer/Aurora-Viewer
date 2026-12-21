@@ -98,6 +98,12 @@ pub struct DemoBars {
     pub net_stats: Option<bool>,
     /// The balance shown or hidden, whatever is saved.
     pub show_balance: Option<bool>,
+    /// A tray chicklet's preview card shown at once (the tray demo's
+    /// captures: no hand hovers in a capture).
+    pub tray_preview: bool,
+    /// The first tray chicklet focused (the tray demo's keyboard capture:
+    /// no hand tabs in a capture).
+    pub tray_focus: bool,
     /// The clock's time and seconds, whatever is saved.
     pub clock_zone: Option<crate::settings::ClockZone>,
     pub clock_seconds: Option<bool>,
@@ -221,6 +227,8 @@ pub fn parse(value: &str) -> DemoBars {
             }
             "netgraph" => d.net_stats = Some(true),
             "nobalance" => d.show_balance = Some(false),
+            "traypreview" => d.tray_preview = true,
+            "trayfocus" => d.tray_focus = true,
             "balancemenu" => d.open = Some(Open::Account),
             "clocklocal" => d.clock_zone = Some(crate::settings::ClockZone::Local),
             "clockslt" => d.clock_zone = Some(crate::settings::ClockZone::Slt),
@@ -278,6 +286,8 @@ pub fn parse(value: &str) -> DemoBars {
         || d.tip
         || d.net_stats.is_some()
         || d.perf.is_some()
+        || d.tray_preview
+        || d.tray_focus
         || d.hidden.is_some();
     if d.classic.is_none() && (islands_only || d.chat_width.is_some()) {
         d.classic = Some(false);

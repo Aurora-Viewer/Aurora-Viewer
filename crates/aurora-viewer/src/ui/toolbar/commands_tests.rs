@@ -2535,6 +2535,8 @@ impl Bench {
                     !self.classic,
                     None,
                     &favorites,
+                    true,
+                    true,
                 );
                 bars::side::bars(
                     ui,

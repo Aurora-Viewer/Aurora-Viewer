@@ -52,6 +52,7 @@ pub(super) fn show(
         chat: rect,
         dock: Rect::NOTHING,
         thumbs: Rect::NOTHING,
+        tray: Rect::NOTHING,
         button: super::islands::SLOT + 4.0,
         height: super::islands::HEIGHT,
         widths: Vec::new(),
@@ -628,6 +629,8 @@ mod tests {
                         &row,
                         &mut width,
                         &mut mic,
+                        true,
+                        true,
                     )
                     .2;
                     let area = crate::ui::layout::bars_room(ui.available_rect_before_wrap(), top, false);
@@ -1020,6 +1023,8 @@ mod tests {
                         &row,
                         &mut width,
                         &mut crate::ui::bars::MicButton::default(),
+                        true,
+                        true,
                     )
                     .2;
                     chrome::show(

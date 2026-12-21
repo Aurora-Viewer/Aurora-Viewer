@@ -1344,6 +1344,8 @@ impl Bench {
                     self.islands,
                     None,
                     &bars::favorites::View::default(),
+                    true,
+                    true,
                 );
                 self.action = action;
                 let favorites = bars::favorites::View::default();

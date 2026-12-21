@@ -37,6 +37,9 @@ use egui::{Id, Pos2, Rect, RichText, Sense, Vec2};
 
 /// Room between an island's edge and its buttons, above and below.
 const V_PAD: f32 = 4.0;
+/// Room between the dock's island and the tray's: separate islands, as
+/// the chat island stands from the dock, and counted in the tray's fit.
+pub(super) const TRAY_GAP: f32 = 8.0;
 /// Icons of the dock's buttons (smaller in the reduced buttons).
 pub(crate) const BUTTON_ICON: f32 = 18.0;
 /// The reduced buttons, when the others do not fit in the screen's width.
@@ -77,6 +80,12 @@ pub struct Geometry {
     /// The conversations' thumbnails between them (#1134), none wide when
     /// there are none or no room.
     pub thumbs: Rect,
+    /// The window tray's island (`tray`): the open windows that have no
+    /// button of their own, after the dock, before it for a dock at the
+    /// right end, or above it aligned as the dock is (centred for a dock
+    /// filling the row); none wide when there are none or no room in any
+    /// of the places. Its chicklets are as high as the buttons.
+    pub tray: Rect,
     pub button: f32,
     pub height: f32,
     pub widths: Vec<f32>,
@@ -86,7 +95,14 @@ impl Geometry {
     /// What the windows keep free above the bottom islands: the islands
     /// and the usual 8 px gap (`islands::work_area`).
     pub fn reserved(&self) -> f32 {
-        MARGIN + self.chat.height().max(self.height) + MARGIN
+        // a tray island above the dock (a dock that fills the row) keeps
+        // its own row free as well
+        let above = if self.tray.width() > 0.0 {
+            (self.dock.top() - self.tray.top()).max(0.0)
+        } else {
+            0.0
+        };
+        MARGIN + self.chat.height().max(self.height + above) + MARGIN
     }
 }
 
@@ -149,6 +165,7 @@ pub fn geometry_styled(
         false,
         &[],
         true,
+        0,
     )
 }
 
@@ -166,6 +183,7 @@ fn geometry_fixed(
     blocks: bool,
     scopes: &[sizing::BlockSizing],
     chat_space: bool,
+    tray_count: usize,
 ) -> Geometry {
     let bottom = screen.bottom() - MARGIN;
     let left = screen.left() + MARGIN;
@@ -253,13 +271,64 @@ fn geometry_fixed(
     );
     let chat = Rect::from_min_max(Pos2::new(left, bottom - height), Pos2::new(chat_right, bottom));
     let dock = Rect::from_min_max(Pos2::new(x, bottom - height), Pos2::new(x + width, bottom));
+    // the tray's island, never the dock's own room and never moving it:
+    // after the dock when it fits there, before it when the dock sits at
+    // the right end (right-aligned) with room before it, and above it
+    // aligned as the dock is when neither side has room (right-aligned
+    // over a dock at the right end, centred over one filling the row,
+    // the Old School layout). Only a screen too narrow for one chicklet
+    // leaves it out entirely, and the floating title bars return.
+    let tray_after = tray_width(tray_count, button, right - dock.right() - TRAY_GAP);
+    let tray_before = tray_width(tray_count, button, dock.left() - TRAY_GAP - dock_start);
+    let tray_above = tray_width(tray_count, button, right - left);
+    let tray = if tray_after > 0.0 {
+        Rect::from_min_size(Pos2::new(dock.right() + TRAY_GAP, bottom - height), Vec2::new(tray_after, height))
+    } else if tray_before > 0.0 {
+        Rect::from_min_size(
+            Pos2::new(dock.left() - TRAY_GAP - tray_before, bottom - height),
+            Vec2::new(tray_before, height),
+        )
+    } else if tray_above > 0.0 {
+        // a dock filling its row centres the tray however it aligns its
+        // buttons; otherwise the tray aligns as the dock does
+        let x = if style.sizing == crate::ui::toolbar::Sizing::Fill {
+            ((left + right) / 2.0 - tray_above / 2.0).clamp(left, (right - tray_above).max(left))
+        } else {
+            match style.align {
+                Align::End => (dock.right() - tray_above).max(left),
+                Align::Start => dock.left().min(right - tray_above),
+                Align::Center => ((left + right) / 2.0 - tray_above / 2.0).clamp(left, (right - tray_above).max(left)),
+            }
+        };
+        Rect::from_min_size(Pos2::new(x, dock.top() - TRAY_GAP - height), Vec2::new(tray_above, height))
+    } else {
+        Rect::from_min_size(Pos2::new(dock.right() + TRAY_GAP, bottom - height), Vec2::new(0.0, height))
+    };
     Geometry {
         chat,
         dock,
         thumbs: Rect::from_min_size(Pos2::new(start, bottom - height), Vec2::new(thumbs_w, height)),
+        tray,
         button,
         height,
         widths,
+    }
+}
+
+/// The tray island's width for `count` chicklets `button` wide in `avail`
+/// points after the dock: every chicklet when they fit, one overflow slot
+/// when at least one fits, and none when not even that fits.
+pub(super) fn tray_width(count: usize, button: f32, avail: f32) -> f32 {
+    if count == 0 || avail <= 0.0 {
+        return 0.0;
+    }
+    let wanted = PAD * 2.0 + count as f32 * button + GAP * (count - 1) as f32;
+    if wanted <= avail {
+        wanted
+    } else if avail >= PAD * 2.0 + button {
+        PAD * 2.0 + button
+    } else {
+        0.0
     }
 }
 
@@ -282,6 +351,8 @@ pub fn bottom(
     row: &Row,
     chat_width: &mut f32,
     mic: &mut MicButton,
+    window_tray: bool,
+    window_previews: bool,
 ) -> (Option<crate::ui::chat::OutgoingChat>, BarAction, f32, bool) {
     let ctx = ui.ctx().clone();
     let screen = ui.max_rect();
@@ -299,6 +370,32 @@ pub fn bottom(
     let blocks = buttons
         .iter()
         .any(|button| crate::ui::toolbar::structure::is_block(&button.command));
+    // the window tray (`tray`): the open windows no bar's button toggles,
+    // borrowed from the registry's last completed frame. Published after
+    // the geometry, and only when a chicklet (or the overflow slot that
+    // lists the rest) fits this frame: a window with no reachable
+    // chicklet keeps its floating title bar (none while the toolbars are
+    // edited, so their bars show then, and none with the setting off).
+    let tray_snapshot = if window_tray && !row.editing {
+        Some(crate::ui::widgets::tray::entries(&ctx))
+    } else {
+        None
+    };
+    let tray_entries: Vec<&crate::ui::widgets::tray::Entry> = match &tray_snapshot {
+        Some(snapshot) => {
+            let claimed: std::collections::HashSet<&str> = crate::ui::toolbar::Bar::ALL
+                .iter()
+                .flat_map(|bar| toolbar_settings.bar(*bar, layout))
+                .map(|button| button.command.as_str())
+                .collect();
+            crate::ui::widgets::tray::orphans(snapshot, &claimed)
+        }
+        None => Vec::new(),
+    };
+    let tray_count = tray_entries.len();
+    // the demo's forced preview (`traypreview`) stands in for a hovered
+    // chicklet in captures, so it turns the previews on as the setting would
+    let previews = window_previews || super::demo::get().tray_preview;
     let mut geo = geometry_fixed(
         screen,
         *chat_width,
@@ -317,6 +414,7 @@ pub fn bottom(
         blocks,
         &sizing::block_styles(&ctx, buttons, style.sizing, style.mode != ButtonMode::IconsOnly),
         chat_space,
+        tray_count,
     );
     let mut action = BarAction::None;
     let split = buttons
@@ -336,10 +434,32 @@ pub fn bottom(
         };
         let height = super::chrome::height(&ctx, "bar_chat") + V_PAD * 2.0;
         geo.height = geo.height.max(height);
+        // a tray above the dock stays above the (taller) dock, one beside
+        // it keeps its bottom edge
+        let tray_above = geo.tray.width() > 0.0 && geo.tray.bottom() <= geo.dock.top() + 0.5;
         geo.dock.min.y = geo.dock.bottom() - geo.height;
+        geo.tray.min.y = if tray_above {
+            geo.dock.top() - TRAY_GAP - geo.height
+        } else {
+            geo.tray.bottom() - geo.height
+        };
         // (what the islands keep of the screen: `Geometry::reserved`)
         geo.chat.min.y = geo.chat.bottom() - geo.height - lift;
     }
+    // the suppression list publishes only once the island confirms it
+    // painted a chicklet or the overflow slot (below): a tray clipped to
+    // nothing reachable leaves every floating title bar standing
+    let publish_tray = |painted: bool| {
+        crate::ui::widgets::tray::publish(
+            &ctx,
+            if painted {
+                tray_entries.iter().map(|entry| egui::Id::unique(entry.id.as_str())).collect()
+            } else {
+                std::collections::HashSet::new()
+            },
+            window_tray && previews,
+        );
+    };
     let mut committed = false;
 
     // the conversations' thumbnails between the chat island and the dock
@@ -402,6 +522,7 @@ pub fn bottom(
     // (LLToolBarView::draw), just like the side islands.
     if buttons.is_empty() && !crate::ui::toolbar::ToolbarUi::editing(&ctx) && (!crate::ui::toolbar::ToolbarUi::dragging(&ctx) || row.locked)
     {
+        publish_tray(tray_island(ui, p, icons, &geo, &tray_entries, previews));
         return (out, action, screen.bottom() - geo.reserved(), committed);
     }
     let contents = geo.dock;
@@ -464,7 +585,351 @@ pub fn bottom(
         let full = display.full_rects(&rects);
         toolbar.drop_bar(&drop, row.bar, display.original(), &full, row.locked);
     });
+    publish_tray(tray_island(ui, p, icons, &geo, &tray_entries, previews));
     (out, action, screen.bottom() - geo.reserved(), committed)
+}
+
+/// The tray's island: one chicklet per orphan window (`tray`), the front
+/// one's face lit, a minimized one's icon dimmed, and a dot for the
+/// windows with something waiting. When the chicklets do not fit, the
+/// last slot is an overflow button listing the rest.
+pub(super) fn tray_island(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    icons: &Icons,
+    geo: &Geometry,
+    entries: &[&crate::ui::widgets::tray::Entry],
+    previews: bool,
+) -> bool {
+    if geo.tray.width() <= 0.0 || entries.is_empty() {
+        return false;
+    }
+    let ctx = ui.ctx().clone();
+    // the frontmost floater, by the visible floater layers alone: the one
+    // determination the highlight and the click share
+    let front = crate::ui::widgets::tray::front_floater(&ctx);
+    // the chicklet under the pointer, and the first one's rect (the demo's
+    // forced preview hangs on it: no hand hovers in a capture)
+    let mut hovered: Option<(String, Rect)> = None;
+    let mut first_rect: Option<Rect> = None;
+    // the slots in order and which of them holds keyboard focus, for the
+    // arrow keys below (focus itself is egui's, by the slots' ids)
+    let mut slot_ids: Vec<Id> = Vec::new();
+    let mut focused_slot: Option<usize> = None;
+    // the demo's forced focus also paints its ring on the first slot: the
+    // frame's other focus requests (an editor's text) would win over the
+    // one below, and a capture has no hand at the keyboard either way
+    let demo_first_ring = super::demo::get().tray_focus;
+    // whether a chicklet or the overflow slot actually painted: the dock
+    // publishes suppression only on this, so a clipped tray that painted
+    // nothing reachable leaves the floating title bars standing
+    let mut painted = false;
+    area(&ctx, p, "window_tray", geo.tray, |ui| {
+        let inner = geo.tray.shrink2(Vec2::new(PAD, V_PAD));
+        let slot = geo.button;
+        let h = geo.height - V_PAD * 2.0;
+        let fits = ((inner.width() + GAP) / (slot + GAP)).floor().max(0.0) as usize;
+        if fits == 0 {
+            return;
+        }
+        painted = true;
+        // the chicklet of one window: its icon, its state, its click
+        let mut chicklet = |ui: &mut egui::Ui, entry: &crate::ui::widgets::tray::Entry, at: f32| {
+            let rect = Rect::from_min_size(Pos2::new(at, inner.top()), Vec2::new(slot, h));
+            let resp = ui.interact(rect, Id::unique(("window_tray", &entry.id)), Sense::click());
+            let first_slot = slot_ids.is_empty();
+            slot_ids.push(resp.id);
+            if resp.has_focus() {
+                focused_slot = Some(slot_ids.len() - 1);
+            }
+            if first_rect.is_none() {
+                first_rect = Some(rect);
+            }
+            if resp.hovered() {
+                hovered = Some((entry.id.clone(), rect));
+            }
+            let open_menu = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
+            let is_front = front.as_deref() == Some(entry.id.as_str());
+            let hot = resp.hovered() || resp.has_focus() || open_menu;
+            // filled like a dock button whose window is shown: every open
+            // window, not only the frontmost, so several can stand filled
+            // at once; the frontmost adds its bright glyph and accent below.
+            // A minimized one rests on a faint white-grey ground instead:
+            // the selection wash at a lower opacity, apart from both the
+            // open windows' violet and the empty slots.
+            let open = !entry.minimized;
+            if entry.minimized {
+                let ground = p.ink.gamma_multiply(if hot { 0.20 } else { 0.11 });
+                ui.painter().rect_filled(rect, ui.visuals().window_corner_radius, ground);
+            } else {
+                slot_face(ui, p, rect, hot, open);
+            }
+            let tint = if is_front {
+                p.on_accent
+            } else if entry.minimized {
+                if hot { p.ink } else { p.muted }
+            } else {
+                slot_ink(p, hot || open, true)
+            };
+            paint_icon(ui, icons, entry.icon(), rect, BUTTON_ICON.min(slot - 6.0), tint);
+            if is_front {
+                // the short accent along the chicklet's bottom
+                let half = slot * 0.25;
+                ui.painter().hline(
+                    rect.center().x - half..=rect.center().x + half,
+                    rect.bottom() - 5.0,
+                    egui::Stroke::new(2.0, p.violet_light),
+                );
+            }
+            // two different waits, two different marks: an unsaved script
+            // editor's dirty badge in amber, something new arrived in violet
+            if entry.badge {
+                ui.painter()
+                    .circle_filled(Pos2::new(rect.right() - 5.0, rect.top() + 5.0), 3.0, p.amber);
+            }
+            if entry.attention {
+                let x = if entry.badge { rect.right() - 13.0 } else { rect.right() - 5.0 };
+                ui.painter().circle_filled(Pos2::new(x, rect.top() + 5.0), 3.0, p.violet_light);
+            }
+            // the keyboard focus ring, in the palette like every face here
+            if resp.has_focus() || (demo_first_ring && first_slot) {
+                ui.painter().rect_stroke(
+                    rect.expand(1.5),
+                    ui.visuals().window_corner_radius,
+                    egui::Stroke::new(1.5, p.violet_light),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            let state = if entry.minimized {
+                aurora_i18n::tr!("window-tray-minimized")
+            } else if is_front {
+                aurora_i18n::tr!("window-tray-active")
+            } else {
+                aurora_i18n::tr!("window-tray-open")
+            };
+            let tip = format!("{} — {}", entry.title, state);
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip.clone()));
+            if resp.has_focus() {
+                let tip = tip.clone();
+                egui::Tooltip::for_widget(&resp).show(|ui| {
+                    ui.label(tip);
+                });
+            }
+            let resp = resp.on_hover_text(tip);
+            if resp.clicked() {
+                crate::ui::widgets::tray::click(&ctx, &entry.id);
+            }
+            crate::ui::menu::context_menu(&resp, p, |ui| {
+                if entry.minimized {
+                    if crate::ui::menu::item(ui, p, "square", aurora_i18n::tr!("common-expand")) {
+                        crate::ui::widgets::expand_floater(&ctx, &entry.id);
+                    }
+                } else if crate::ui::menu::item(ui, p, "minus", aurora_i18n::tr!("window-tray-minimize")) {
+                    crate::ui::widgets::minimize_floater(&ctx, &entry.id);
+                }
+                if entry.closable && crate::ui::menu::item(ui, p, "x", aurora_i18n::tr!("common-close")) {
+                    crate::ui::widgets::close_floater(&ctx, &entry.id);
+                }
+            });
+        };
+        if entries.len() <= fits {
+            for (i, entry) in entries.iter().enumerate() {
+                chicklet(ui, entry, inner.left() + i as f32 * (slot + GAP));
+            }
+        } else {
+            let shown = fits - 1;
+            for (i, entry) in entries[..shown].iter().enumerate() {
+                chicklet(ui, entry, inner.left() + i as f32 * (slot + GAP));
+            }
+            let at = inner.left() + shown as f32 * (slot + GAP);
+            let rect = Rect::from_min_size(Pos2::new(at, inner.top()), Vec2::new(slot, h));
+            let resp = ui.interact(rect, Id::unique("window_tray_more"), Sense::click());
+            slot_ids.push(resp.id);
+            if resp.has_focus() {
+                focused_slot = Some(slot_ids.len() - 1);
+            }
+            let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
+            slot_face(ui, p, rect, resp.hovered() || open, false);
+            if resp.has_focus() {
+                ui.painter().rect_stroke(
+                    rect.expand(1.5),
+                    ui.visuals().window_corner_radius,
+                    egui::Stroke::new(1.5, p.violet_light),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            let ink = slot_ink(p, resp.hovered() || open, true);
+            let label = aurora_i18n::tr!("window-tray-more", n = (entries.len() - shown) as i64).to_string();
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
+            let galley = ui.painter().layout_no_wrap(label, egui::FontId::proportional(12.0), ink);
+            ui.painter().galley(rect.center() - galley.size() / 2.0, galley, ink);
+            // what waits hidden shows here too: the same marks as the
+            // chicklets, dirty ahead of an arrived flash
+            if let Some(mark) = crate::ui::widgets::tray::overflow_mark(&entries[shown..]) {
+                let color = match mark {
+                    crate::ui::widgets::tray::Mark::Dirty => p.amber,
+                    crate::ui::widgets::tray::Mark::Attention => p.violet_light,
+                };
+                ui.painter()
+                    .circle_filled(Pos2::new(rect.right() - 5.0, rect.top() + 5.0), 3.0, color);
+            }
+            crate::ui::menu::dropdown_placed(
+                &resp,
+                p,
+                egui::PopupCloseBehavior::CloseOnClickOutside,
+                Some((egui::RectAlign::TOP, 10.0)),
+                |ui| {
+                    for entry in &entries[shown..] {
+                        let state = if entry.minimized {
+                            aurora_i18n::tr!("window-tray-minimized")
+                        } else if front.as_deref() == Some(entry.id.as_str()) {
+                            aurora_i18n::tr!("window-tray-active")
+                        } else {
+                            aurora_i18n::tr!("window-tray-open")
+                        };
+                        let label = format!("{} — {}", entry.title, state);
+                        if crate::ui::menu::item(ui, p, entry.icon(), &label) {
+                            crate::ui::widgets::tray::click(&ctx, &entry.id);
+                        }
+                    }
+                },
+            );
+        }
+    });
+    // the arrow keys while focus is in the tray: left and right move
+    // between the slots (Enter and Space are the click, as egui gives it
+    // to a focused slot)
+    if let Some(i) = focused_slot
+        && !slot_ids.is_empty()
+    {
+        let (left, right) = ctx.input(|input| (input.key_pressed(egui::Key::ArrowLeft), input.key_pressed(egui::Key::ArrowRight)));
+        if left || right {
+            let j = if left {
+                i.saturating_sub(1)
+            } else {
+                (i + 1).min(slot_ids.len() - 1)
+            };
+            if j != i {
+                ctx.memory_mut(|memory| memory.request_focus(slot_ids[j]));
+            }
+        }
+    }
+    // the demo's forced focus (its captures have no hand at the keyboard)
+    if super::demo::get().tray_focus
+        && let Some(id) = slot_ids.first()
+    {
+        let id = *id;
+        ctx.memory_mut(|memory| memory.request_focus(id));
+    }
+    // the hover preview, after its rest: the window's last visible frame
+    // reduced, or nothing (the chicklet's tooltip stands in). Never over
+    // the chicklet's own menu.
+    if previews {
+        let shown = if super::demo::get().tray_preview {
+            first_rect.map(|rect| (entries[0].id.clone(), rect))
+        } else if crate::ui::widgets::tray::hover_aged(&ctx, hovered.as_ref().map(|(id, _)| Id::unique(("window_tray", id.as_str())))) {
+            hovered.clone()
+        } else {
+            None
+        };
+        if let Some((id, anchor)) = shown
+            && let Some(entry) = entries.iter().find(|entry| entry.id == id)
+            && !egui::Popup::is_id_open(&ctx, Id::unique(("window_tray", id.as_str())))
+            && let Some(cached) = crate::ui::widgets::tray::preview(&ctx, &id)
+        {
+            tray_preview_card(ui, p, icons, entry, anchor, &cached);
+        }
+    } else {
+        crate::ui::widgets::tray::hover_aged(&ctx, None);
+    }
+    painted
+}
+
+/// One chicklet's preview card above it: the island's glass under the
+/// window's title (and its muted state when minimized), and the window
+/// itself reduced, its own shapes scaled into the card.
+fn tray_preview_card(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    icons: &Icons,
+    entry: &crate::ui::widgets::tray::Entry,
+    anchor: Rect,
+    cached: &crate::ui::widgets::tray::Cached,
+) {
+    let ctx = ui.ctx().clone();
+    let layout = crate::ui::widgets::tray::preview_layout(anchor, cached.rect, ctx.content_rect());
+    egui::Area::new(Id::unique("window_tray_preview"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(layout.card.min)
+        .interactable(false)
+        .fade_in(false)
+        .show(&ctx, |ui| {
+            let painter = ui.painter();
+            painter.add(crate::ui::widgets::island_shape(&ctx, p, layout.card));
+            let title_rect = Rect::from_min_size(layout.card.min, Vec2::new(layout.card.width(), 24.0));
+            paint_icon(
+                ui,
+                icons,
+                entry.icon(),
+                Rect::from_min_size(Pos2::new(title_rect.left() + 8.0, title_rect.center().y - 8.0), Vec2::splat(16.0)),
+                14.0,
+                p.muted,
+            );
+            // a long title elides rather than running under the state
+            // label at the card's right end
+            let title_font = egui::FontId::proportional(12.0);
+            let mut avail = layout.card.width() - 36.0;
+            if entry.minimized {
+                let label_w = painter
+                    .layout_no_wrap(
+                        aurora_i18n::tr!("window-tray-minimized").to_string(),
+                        egui::FontId::proportional(11.0),
+                        p.muted,
+                    )
+                    .size()
+                    .x;
+                avail -= label_w + 8.0;
+            }
+            let title = crate::ui::widgets::tray::elided(&entry.title, avail.max(8.0), |text| {
+                painter.layout_no_wrap(text.to_string(), title_font.clone(), p.ink).size().x
+            });
+            painter.text(
+                Pos2::new(title_rect.left() + 28.0, title_rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                &title,
+                title_font,
+                p.ink,
+            );
+            if entry.minimized {
+                painter.text(
+                    Pos2::new(title_rect.right() - 8.0, title_rect.center().y),
+                    egui::Align2::RIGHT_CENTER,
+                    aurora_i18n::tr!("window-tray-minimized"),
+                    egui::FontId::proportional(11.0),
+                    p.muted,
+                );
+            }
+            // a minimized window's thumbnail is its last expanded frame
+            // ghosted: replayed slightly transparent, as the window itself
+            // is only a memory until clicked back
+            let replay = if entry.minimized {
+                let mut ghost = painter.clone();
+                ghost.set_opacity(0.55);
+                ghost
+            } else {
+                painter.clone()
+            };
+            for cs in cached.shapes.iter() {
+                let clip =
+                    Rect::from_min_max(layout.transform * cs.clip_rect.min, layout.transform * cs.clip_rect.max).intersect(layout.thumb);
+                if clip.width() <= 0.0 || clip.height() <= 0.0 {
+                    continue;
+                }
+                let mut shape = cs.shape.clone();
+                shape.transform(layout.transform);
+                replay.with_clip_rect(clip).add(shape);
+            }
+        });
 }
 
 /// The chat island: the field with "Nearby chat" as its placeholder and the
@@ -873,6 +1338,7 @@ mod tests {
             false,
             &[],
             true,
+            0,
         );
         let grown = geometry_fixed(
             screen,
@@ -887,6 +1353,7 @@ mod tests {
             false,
             &[],
             true,
+            0,
         );
         assert!(grown.widths[0] > plain.widths[0], "{:?} against {:?}", grown.widths, plain.widths);
         assert!(grown.widths[0] <= 300.0 + 0.5);
@@ -908,6 +1375,7 @@ mod tests {
             false,
             &[],
             true,
+            0,
         );
         assert_eq!(geo.thumbs.width(), 80.0);
         assert!(geo.widths[1] > 12.0);
@@ -940,6 +1408,7 @@ mod tests {
             false,
             &[],
             true,
+            0,
         );
         assert_eq!(stretch.thumbs.width(), 80.0, "{:?}", stretch.thumbs);
         let scopes = [sizing::test_block(0..1, Some(Align::Start)), sizing::test_block(2..4, None)];
@@ -956,8 +1425,492 @@ mod tests {
             true,
             &scopes,
             true,
+            0,
         );
         assert_eq!(aligned.thumbs.width(), 80.0, "{:?}", aligned.thumbs);
+    }
+
+    /// The tray's island stands after the dock, as wide as its chicklets
+    /// allow, and never takes the dock's own room or moves it.
+    #[test]
+    fn the_tray_takes_the_room_after_the_dock_and_nothing_else() {
+        let s = screen(1920.0);
+        let with_tray = geometry_fixed(
+            s,
+            0.0,
+            Style::default(),
+            |square| vec![square; 4],
+            |_, _| {},
+            |_, _, _| 0.0,
+            |_, _, _| 0.0,
+            &[],
+            &[],
+            false,
+            &[],
+            true,
+            3,
+        );
+        let without = geometry(s, 0.0, 4, false);
+        assert_eq!(with_tray.dock, without.dock, "the dock does not move for the tray");
+        assert_eq!(with_tray.tray.left(), with_tray.dock.right() + TRAY_GAP);
+        assert_eq!(with_tray.tray.height(), with_tray.dock.height());
+        assert_eq!(with_tray.tray.width(), PAD * 2.0 + 3.0 * with_tray.button + GAP * 2.0);
+        assert!(with_tray.tray.right() <= s.right() - MARGIN + 0.5);
+        assert_eq!(without.tray.width(), 0.0);
+        // the width rule on its own: all, one overflow slot, or none
+        assert_eq!(tray_width(0, 34.0, 500.0), 0.0);
+        assert_eq!(tray_width(2, 34.0, 500.0), PAD * 2.0 + 2.0 * 34.0 + GAP);
+        assert_eq!(tray_width(20, 34.0, 200.0), PAD * 2.0 + 34.0);
+        assert_eq!(tray_width(2, 34.0, 30.0), 0.0);
+        assert_eq!(tray_width(2, 34.0, -5.0), 0.0);
+    }
+
+    /// A right-aligned dock leaves no room after it: the tray stands
+    /// before it instead, or above it aligned right when the thumbnails
+    /// strip takes the room before it. A dock filling the whole row
+    /// leaves neither side: the tray stands centred above it, and the
+    /// islands then reserve its row too. The dock never moves anywhere.
+    #[test]
+    fn the_tray_before_or_above_a_dock_with_no_room_after_it() {
+        let s = screen(1920.0);
+        let fixed = |tray_count: usize, style: Style| {
+            geometry_fixed(
+                s,
+                0.0,
+                style,
+                |square| vec![square; 4],
+                |_, _| {},
+                |_, _, _| 0.0,
+                |_, _, _| 0.0,
+                &[],
+                &[],
+                false,
+                &[],
+                true,
+                tray_count,
+            )
+        };
+        let end = Style {
+            align: crate::ui::toolbar::Align::End,
+            ..Default::default()
+        };
+        let right_aligned = fixed(3, end);
+        let right_bare = fixed(0, end);
+        assert_eq!(right_aligned.dock, right_bare.dock, "the dock does not move for the tray");
+        assert!(right_aligned.tray.width() > 0.0, "{:?}", right_aligned.tray);
+        assert_eq!(right_aligned.tray.right(), right_aligned.dock.left() - TRAY_GAP);
+        assert_eq!(right_aligned.tray.top(), right_aligned.dock.top());
+
+        // a thumbnails strip taking all the room before a right-aligned
+        // dock: no side has room, so the tray stands above the dock,
+        // aligned right with its right end (and the strip is untouched)
+        let stripped = geometry_fixed(
+            s,
+            0.0,
+            end,
+            |square| vec![square; 4],
+            |_, _| {},
+            |room, _, _| room,
+            |_, _, _| 0.0,
+            &[],
+            &[],
+            false,
+            &[],
+            true,
+            3,
+        );
+        let stripped_bare = geometry_fixed(
+            s,
+            0.0,
+            end,
+            |square| vec![square; 4],
+            |_, _| {},
+            |room, _, _| room,
+            |_, _, _| 0.0,
+            &[],
+            &[],
+            false,
+            &[],
+            true,
+            0,
+        );
+        assert_eq!(stripped.dock, stripped_bare.dock, "the dock does not move for the tray");
+        assert!(stripped.tray.width() > 0.0, "{:?}", stripped.tray);
+        assert_eq!(stripped.tray.bottom(), stripped.dock.top() - TRAY_GAP);
+        assert_eq!(stripped.tray.right(), stripped.dock.right());
+        assert_eq!(stripped.thumbs, stripped_bare.thumbs);
+
+        // a filled dock aligns its buttons from the start, yet the tray
+        // above it stands centred
+        let fill = Style {
+            sizing: crate::ui::toolbar::Sizing::Fill,
+            align: crate::ui::toolbar::Align::Start,
+            ..Default::default()
+        };
+        let filled = fixed(3, fill);
+        let filled_bare = fixed(0, fill);
+        assert_eq!(filled.dock, filled_bare.dock, "the dock does not move for the tray");
+        assert!(filled.tray.width() > 0.0, "{:?}", filled.tray);
+        assert_eq!(filled.tray.bottom(), filled.dock.top() - TRAY_GAP);
+        assert!((filled.tray.center().x - s.center().x).abs() <= 1.0, "{:?}", filled.tray);
+        assert!(
+            filled.reserved() > filled_bare.reserved() + filled.height,
+            "{} vs {}",
+            filled.reserved(),
+            filled_bare.reserved()
+        );
+    }
+
+    /// A chicklet click lands on the release frame, never the press:
+    /// covered raises, frontmost minimizes, minimized restores, with the
+    /// frontmost read from the visible floater layers. The dock's order
+    /// (publish, tray, then the windows) is the frame's order here too.
+    #[test]
+    fn a_chicklet_click_lands_on_release_and_follows_the_front() {
+        use crate::ui::widgets::{Floater, tray};
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let icons = Icons::default();
+        let mut open_a = true;
+        let mut open_b = true;
+        let entry = |id: &str, title: &str| tray::Entry {
+            id: id.into(),
+            title: title.into(),
+            minimized: false,
+            compact: false,
+            headless: false,
+            closable: true,
+            attention: false,
+            badge: false,
+        };
+        let entry_a = entry("tray_a", "Tray A");
+        let entry_b = entry("tray_b", "Tray B");
+        let entries: Vec<&tray::Entry> = vec![&entry_a, &entry_b];
+        let geo = Geometry {
+            chat: Rect::NOTHING,
+            dock: Rect::NOTHING,
+            thumbs: Rect::NOTHING,
+            tray: Rect::from_min_size(Pos2::new(600.0, 500.0), Vec2::new(PAD * 2.0 + 2.0 * 34.0 + GAP, 42.0)),
+            button: 34.0,
+            height: 42.0,
+            widths: Vec::new(),
+        };
+        let center = |i: usize| {
+            let inner = geo.tray.shrink2(Vec2::new(PAD, V_PAD));
+            Pos2::new(inner.left() + i as f32 * (34.0 + GAP) + 17.0, inner.top() + 17.0)
+        };
+        let frame = |events: Vec<egui::Event>, open_a: &mut bool, open_b: &mut bool| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    tray::publish(
+                        ui.ctx(),
+                        [egui::Id::unique("tray_a"), egui::Id::unique("tray_b")].into_iter().collect(),
+                        true,
+                    );
+                    tray_island(ui, &p, &icons, &geo, &entries, true);
+                    Floater::new("tray_a", "Tray A", Pos2::new(40.0, 40.0), Vec2::new(200.0, 120.0)).show(ui.ctx(), &p, open_a, |_| {});
+                    Floater::new("tray_b", "Tray B", Pos2::new(300.0, 40.0), Vec2::new(200.0, 120.0)).show(ui.ctx(), &p, open_b, |_| {});
+                },
+            );
+            out.textures_delta.clear();
+        };
+        let press = |pos: Pos2| {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ]
+        };
+        let release = |pos: Pos2| {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ]
+        };
+        // settle, then hover the chicklet, as a hand arriving does
+        frame(vec![], &mut open_a, &mut open_b);
+        frame(vec![egui::Event::PointerMoved(center(0))], &mut open_a, &mut open_b);
+        frame(vec![], &mut open_a, &mut open_b);
+        assert_eq!(tray::front_floater(&ctx).as_deref(), Some("tray_b"), "drawn last, in front");
+        // covered A: the press alone does nothing, the release raises it
+        frame(press(center(0)), &mut open_a, &mut open_b);
+        assert!(!crate::ui::widgets::floater_is_front(&ctx, "tray_a"), "a press is not a click");
+        frame(release(center(0)), &mut open_a, &mut open_b);
+        frame(vec![], &mut open_a, &mut open_b);
+        assert!(
+            crate::ui::widgets::floater_is_front(&ctx, "tray_a"),
+            "the covered window came front"
+        );
+        assert_eq!(tray::front_floater(&ctx).as_deref(), Some("tray_a"));
+        // frontmost A: press does nothing, release minimizes it into the tray
+        frame(press(center(0)), &mut open_a, &mut open_b);
+        assert!(!crate::ui::widgets::floater_minimized(&ctx, "tray_a"), "still a press");
+        frame(release(center(0)), &mut open_a, &mut open_b);
+        frame(vec![], &mut open_a, &mut open_b);
+        assert!(crate::ui::widgets::floater_minimized(&ctx, "tray_a"), "minimized on the release");
+        assert_eq!(
+            tray::front_floater(&ctx).as_deref(),
+            Some("tray_b"),
+            "the bar-less window is no front"
+        );
+        // minimized A: the click restores it
+        frame(press(center(0)), &mut open_a, &mut open_b);
+        assert!(crate::ui::widgets::floater_minimized(&ctx, "tray_a"), "a press restores nothing");
+        frame(release(center(0)), &mut open_a, &mut open_b);
+        frame(vec![], &mut open_a, &mut open_b);
+        assert!(!crate::ui::widgets::floater_minimized(&ctx, "tray_a"), "restored on the release");
+    }
+
+    /// Suppression follows painting: a tray clipped to not one slot paints
+    /// nothing, the dock publishes an empty set for it, and the minimized
+    /// window's floating title bar draws again that very frame.
+    #[test]
+    fn a_clipped_tray_paints_nothing_and_the_title_bar_stays() {
+        use crate::ui::widgets::{Floater, tray};
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let icons = Icons::default();
+        let entry = tray::Entry {
+            id: "tray_a".into(),
+            title: "Tray A".into(),
+            minimized: true,
+            compact: false,
+            headless: false,
+            closable: true,
+            attention: false,
+            badge: false,
+        };
+        let entries: Vec<&tray::Entry> = vec![&entry];
+        let geo = |width: f32| Geometry {
+            chat: Rect::NOTHING,
+            dock: Rect::NOTHING,
+            thumbs: Rect::NOTHING,
+            tray: Rect::from_min_size(Pos2::new(600.0, 500.0), Vec2::new(width, 42.0)),
+            button: 34.0,
+            height: 42.0,
+            widths: Vec::new(),
+        };
+        let mut open = true;
+        let frame = |publish: &[&str], open: &mut bool| -> (bool, bool) {
+            let mut painted = false;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    tray::publish(ui.ctx(), publish.iter().map(egui::Id::unique).collect(), true);
+                    painted = tray_island(ui, &p, &icons, &geo(PAD * 2.0 + 20.0), &entries, true);
+                    Floater::new("tray_a", "Tray A", Pos2::new(40.0, 40.0), Vec2::new(200.0, 120.0)).show(ui.ctx(), &p, open, |_| {});
+                },
+            );
+            out.textures_delta.clear();
+            let bar_drawn = ctx.memory(|m| {
+                m.layer_ids()
+                    .any(|layer| layer.id == egui::Id::unique("tray_a") && m.areas().is_visible(&layer))
+            });
+            (painted, bar_drawn)
+        };
+        // expanded first, so the window has a frame to minimize from
+        frame(&["tray_a"], &mut open);
+        crate::ui::widgets::minimize_floater(&ctx, "tray_a");
+        // a clipped tray (not one slot fits) paints nothing...
+        let (painted, bar) = frame(&[], &mut open);
+        assert!(!painted, "no slot fits, nothing painted");
+        // ...and with nothing published, the title bar draws
+        assert!(bar, "the floating title bar stays");
+        assert!(crate::ui::widgets::floater_minimized(&ctx, "tray_a"));
+        // published again, the bar is suppressed as before
+        let (_, bar) = frame(&["tray_a"], &mut open);
+        assert!(!bar, "published, the bar is replaced by the chicklet");
+    }
+
+    /// A suppressed tray window never registers with Ctrl+W: while its
+    /// chicklet stands in for it, the key closes the window behind it,
+    /// not the invisible one.
+    #[test]
+    fn a_suppressed_tray_window_never_answers_ctrl_w() {
+        use crate::ui::widgets::{Floater, tray};
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let mut open_a = true;
+        let mut open_b = true;
+        let frame = |events: Vec<egui::Event>, open_a: &mut bool, open_b: &mut bool| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::ui::close_key::begin(ui.ctx());
+                    tray::publish(ui.ctx(), [egui::Id::unique("tray_a")].into_iter().collect(), true);
+                    Floater::new("tray_a", "Tray A", Pos2::new(40.0, 40.0), Vec2::new(200.0, 120.0)).show(ui.ctx(), &p, open_a, |_| {});
+                    Floater::new("tray_b", "Tray B", Pos2::new(300.0, 40.0), Vec2::new(200.0, 120.0)).show(ui.ctx(), &p, open_b, |_| {});
+                },
+            );
+            out.textures_delta.clear();
+        };
+        // both expanded first, so both stand registered with the close key
+        frame(vec![], &mut open_a, &mut open_b);
+        crate::ui::widgets::minimize_floater(&ctx, "tray_a");
+        // A suppressed now: it draws nothing and registers nothing
+        frame(vec![], &mut open_a, &mut open_b);
+        assert!(open_a && open_b, "nothing asked to close yet");
+        // Ctrl+W: B, the last registered window, closes; A stays open in its tray
+        frame(
+            vec![egui::Event::Key {
+                key: egui::Key::W,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }],
+            &mut open_a,
+            &mut open_b,
+        );
+        assert!(open_a, "the invisible tray window did not answer Ctrl+W");
+        assert!(!open_b, "Ctrl+W closed the window behind it");
+    }
+
+    /// The keyboard path over the chicklets: Tab reaches the first one
+    /// (with its focus ring), Space and Enter activate it exactly as a
+    /// mouse click does (covered raises, frontmost minimizes, minimized
+    /// restores), and the arrow keys move between the chicklets.
+    #[test]
+    fn tray_chicklets_take_keyboard_focus_and_arrows() {
+        use crate::ui::widgets::{Floater, tray};
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let icons = Icons::default();
+        let mut open_a = true;
+        let mut open_b = true;
+        let entry = |id: &str, title: &str| tray::Entry {
+            id: id.into(),
+            title: title.into(),
+            minimized: false,
+            compact: false,
+            headless: false,
+            closable: true,
+            attention: false,
+            badge: false,
+        };
+        let entry_a = entry("tray_a", "Tray A");
+        let entry_b = entry("tray_b", "Tray B");
+        let entries: Vec<&tray::Entry> = vec![&entry_a, &entry_b];
+        let geo = Geometry {
+            chat: Rect::NOTHING,
+            dock: Rect::NOTHING,
+            thumbs: Rect::NOTHING,
+            tray: Rect::from_min_size(Pos2::new(600.0, 500.0), Vec2::new(PAD * 2.0 + 2.0 * 34.0 + GAP, 42.0)),
+            button: 34.0,
+            height: 42.0,
+            widths: Vec::new(),
+        };
+        let frame = |events: Vec<egui::Event>, open_a: &mut bool, open_b: &mut bool| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    tray::publish(
+                        ui.ctx(),
+                        [egui::Id::unique("tray_a"), egui::Id::unique("tray_b")].into_iter().collect(),
+                        true,
+                    );
+                    tray_island(ui, &p, &icons, &geo, &entries, false);
+                    Floater::new("tray_a", "Tray A", Pos2::new(40.0, 40.0), Vec2::new(200.0, 120.0)).show(ui.ctx(), &p, open_a, |_| {});
+                    Floater::new("tray_b", "Tray B", Pos2::new(300.0, 40.0), Vec2::new(200.0, 120.0)).show(ui.ctx(), &p, open_b, |_| {});
+                },
+            );
+            out.textures_delta.clear();
+            out.shapes
+        };
+        let key = |k: egui::Key, pressed: bool| egui::Event::Key {
+            key: k,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::default(),
+        };
+        let tap = |k: egui::Key, open_a: &mut bool, open_b: &mut bool| {
+            frame(vec![key(k, true)], open_a, open_b);
+            frame(vec![key(k, false)], open_a, open_b);
+        };
+        let focused = || ctx.memory(|m| m.focused());
+        let id_a = egui::Id::unique(("window_tray", "tray_a"));
+        let id_b = egui::Id::unique(("window_tray", "tray_b"));
+        // settle, so the slots stand in egui's focus order
+        frame(vec![], &mut open_a, &mut open_b);
+        frame(vec![], &mut open_a, &mut open_b);
+        // Tab reaches the first chicklet, and its ring paints
+        tap(egui::Key::Tab, &mut open_a, &mut open_b);
+        assert_eq!(focused(), Some(id_a), "Tab lands on the first chicklet");
+        let shapes = frame(vec![], &mut open_a, &mut open_b);
+        let ring = shapes
+            .iter()
+            .any(|clipped| matches!(&clipped.shape, egui::Shape::Rect(r) if r.stroke.width == 1.5 && r.stroke.color == p.violet_light));
+        assert!(ring, "the focused chicklet draws its focus ring");
+        // Space on the covered A raises it, as a click does. egui fires
+        // the keyboard click on the press, and only there: the release
+        // must not fire again. The tray's own front determination, not
+        // floater_is_front: the focused chicklet's tooltip layer stands
+        // over every floater.
+        frame(vec![key(egui::Key::Space, true)], &mut open_a, &mut open_b);
+        assert_eq!(
+            tray::front_floater(&ctx).as_deref(),
+            Some("tray_a"),
+            "Space pressed raised the covered window"
+        );
+        frame(vec![key(egui::Key::Space, false)], &mut open_a, &mut open_b);
+        frame(vec![], &mut open_a, &mut open_b);
+        assert_eq!(
+            tray::front_floater(&ctx).as_deref(),
+            Some("tray_a"),
+            "the release does not fire again"
+        );
+        // Enter on the frontmost A minimizes it
+        tap(egui::Key::Enter, &mut open_a, &mut open_b);
+        frame(vec![], &mut open_a, &mut open_b);
+        assert!(
+            crate::ui::widgets::floater_minimized(&ctx, "tray_a"),
+            "Enter minimized the frontmost window"
+        );
+        // Right moves to B, and Space minimizes it too (frontmost now)
+        tap(egui::Key::ArrowRight, &mut open_a, &mut open_b);
+        assert_eq!(focused(), Some(id_b), "Right moved to the second chicklet");
+        tap(egui::Key::Space, &mut open_a, &mut open_b);
+        frame(vec![], &mut open_a, &mut open_b);
+        assert!(
+            crate::ui::widgets::floater_minimized(&ctx, "tray_b"),
+            "Space minimized B from the keyboard"
+        );
+        // Left returns to A, and Enter restores the minimized window
+        tap(egui::Key::ArrowLeft, &mut open_a, &mut open_b);
+        assert_eq!(focused(), Some(id_a), "Left moved back to the first chicklet");
+        tap(egui::Key::Enter, &mut open_a, &mut open_b);
+        frame(vec![], &mut open_a, &mut open_b);
+        assert!(
+            !crate::ui::widgets::floater_minimized(&ctx, "tray_a"),
+            "Enter restored the minimized window"
+        );
+        assert_eq!(tray::front_floater(&ctx).as_deref(), Some("tray_a"), "and brought it front");
     }
 
     fn screen(w: f32) -> Rect {
@@ -1180,6 +2133,8 @@ mod tests {
                         &row,
                         &mut self.width,
                         &mut MicButton::default(),
+                        true,
+                        true,
                     );
                     result = (out, top, set);
                 },

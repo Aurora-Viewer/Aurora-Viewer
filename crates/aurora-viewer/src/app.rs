@@ -22325,6 +22325,8 @@ impl App {
                             !classic_bars,
                             Some(&mut self.emoji),
                             &favorites,
+                            self.settings.window_tray,
+                            self.settings.show_window_previews,
                         );
                         (chat, bar, ui::bar_scale::to_screen_coord(ui.ctx(), bottom_top), width_set)
                     })
