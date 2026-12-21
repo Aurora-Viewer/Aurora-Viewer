@@ -257,6 +257,10 @@ struct Sim {
     caps_again_task: Option<JoinHandle<()>>,
     /// Region features belong to this circuit, never to the next account.
     features_task: Option<JoinHandle<()>>,
+    /// Whether the running features request may still publish: cleared,
+    /// under its lock, before its region identity is retired. An abort
+    /// alone cannot stop an answer already on its way to the viewer.
+    features_live: Arc<Mutex<bool>>,
     last_ping: Instant,
     time_dilation: f32,
     /// UseCircuitCode sequence; CompleteAgentMovement waits for its ack.
@@ -312,6 +316,7 @@ impl Sim {
             caps_task: None,
             caps_again_task: None,
             features_task: None,
+            features_live: Arc::new(Mutex::new(false)),
             last_ping: Instant::now(),
             time_dilation: 1.0,
             ucc_seq: None,
@@ -339,6 +344,15 @@ impl Sim {
         });
     }
 
+    /// Stop the features request, and keep an answer already on its way
+    /// from being published.
+    fn cancel_features(&mut self) {
+        if let Some(old) = self.features_task.take() {
+            old.abort();
+        }
+        *self.features_live.lock() = false;
+    }
+
     fn bake_event(&self) -> NetEvent {
         NetEvent::BakeDestination {
             destination: self.bake_destination,
@@ -358,9 +372,7 @@ impl Drop for Sim {
         if let Some(t) = self.caps_again_task.take() {
             t.abort();
         }
-        if let Some(t) = self.features_task.take() {
-            t.abort();
-        }
+        self.cancel_features();
     }
 }
 
@@ -1316,9 +1328,7 @@ impl Session<'_> {
         if let Some(old) = sim.caps_task.take() {
             old.abort();
         }
-        if let Some(old) = sim.features_task.take() {
-            old.abort();
-        }
+        sim.cancel_features();
         sim.caps_task = Some(tokio::spawn(resolve_seed_task(http, tx, addr, seed, self.second_life)));
     }
 
@@ -1571,9 +1581,9 @@ impl Session<'_> {
     /// server type, hover support and RenderMaterials limits.
     fn request_features(&mut self, addr: SocketAddr, handle: RegionHandle, url: String) {
         let Some(sim) = self.sims.get_mut(&addr) else { return };
-        if let Some(old) = sim.features_task.take() {
-            old.abort();
-        }
+        sim.cancel_features();
+        let live = Arc::new(Mutex::new(true));
+        sim.features_live = live.clone();
         let http = self.sh.caps_http.clone();
         let events = self.sh.events.clone();
         sim.features_task = Some(tokio::spawn(async move {
@@ -1599,6 +1609,13 @@ impl Session<'_> {
                     let currency_symbol = extras["currency"].to_string_value();
                     let export_supported = extras["ExportSupported"].as_bool();
                     log::info!("SimulatorFeatures received: avatar hover height {avatar_hover_height}");
+                    // (held through the send: the region is retired after
+                    // this answer reaches the viewer, or it is not sent)
+                    let live = live.lock();
+                    if !*live {
+                        log::info!("SimulatorFeatures for region {handle:x} dropped: the region identity was retired");
+                        return;
+                    }
                     let _ = events.send(NetEvent::SimulatorFeatures {
                         handle,
                         animated_object_max_tris: v["AnimatedObjects"]["AnimatedObjectMaxTris"].as_i32().max(0) as u32,
@@ -1886,15 +1903,12 @@ impl Session<'_> {
     /// again for the new one, as a new LLViewerRegion gets its region
     /// state once it has capabilities (setCapabilitiesReceived ->
     /// requestSimulatorFeatures). The seed may stay the same, so nothing
-    /// else would do it. A request still running for the old handle is
-    /// cancelled: it would bring the retired region back.
+    /// else would do it. The caller has cancelled the features request of
+    /// the old handle before retiring it.
     fn move_region(&mut self, addr: SocketAddr, handle: RegionHandle) {
         let Some(sim) = self.sims.get_mut(&addr) else { return };
         sim.handle = handle;
         sim.bake_destination = crate::local_bakes::Destination::new(handle);
-        if let Some(old) = sim.features_task.take() {
-            old.abort();
-        }
         let caps = sim.caps.clone();
         if !self.shadows_main(addr, handle) {
             if !caps.is_empty() {
@@ -1916,7 +1930,8 @@ impl Session<'_> {
 
     fn remove_sim(&mut self, addr: SocketAddr) {
         self.object_cache.forget(addr);
-        if let Some(sim) = self.sims.remove(&addr) {
+        if let Some(mut sim) = self.sims.remove(&addr) {
+            sim.cancel_features();
             transition::link(|| {
                 format!(
                     "circuit to region {} ({addr}) closed after {:.0} s",
@@ -5072,7 +5087,11 @@ impl Session<'_> {
                                 // World keys its objects and region state
                                 // by handle. Retire the old identity before
                                 // the entry changes, or those objects
-                                // outlive it.
+                                // outlive it; a features answer for it is
+                                // stopped first, or it brings it back.
+                                if let Some(sim) = self.sims.get_mut(&addr) {
+                                    sim.cancel_features();
+                                }
                                 self.retire_region(addr, previous);
                                 self.move_region(addr, handle);
                             }
@@ -9533,10 +9552,12 @@ mod event_queue_tests {
         let caps: HashMap<String, String> = [("InterestList".to_string(), "http://127.0.0.1:9/interest".to_string())].into();
         let pending = tokio::spawn(std::future::pending::<()>());
         let old_features = pending.abort_handle();
+        let old_gate = Arc::new(Mutex::new(true));
         {
             let sim = session.sims.get_mut(&neighbour_addr).expect("neighbour");
             sim.caps = Arc::new(caps);
             sim.features_task = Some(pending);
+            sim.features_live = old_gate.clone();
         }
         session.interest_regions = vec![30];
         sock.writable().await.expect("socket ready");
@@ -9565,6 +9586,10 @@ mod event_queue_tests {
         assert!(retired < republished, "{events:?}");
         tokio::task::yield_now().await;
         assert!(old_features.is_finished(), "the request for the old handle is cancelled");
+        assert!(
+            !*old_gate.lock(),
+            "an answer already on its way for the old handle is not published"
+        );
         assert_eq!(messages_at(&neighbour).await, ["UseCircuitCode"]);
     }
 
