@@ -28,7 +28,43 @@ use uuid::Uuid;
 
 const WINDOW: &str = "script_local_history";
 const WINDOW_SIZE: Vec2 = Vec2::new(750.0, 500.0);
-const GUTTER_WIDTH: f32 = 56.0;
+
+/// The line-number columns of the code preview, sized to the widest number
+/// it shows so short scripts do not carry a wide empty gutter.
+struct Gutter {
+    width: f32,
+    before: f32,
+    after: f32,
+    marker: f32,
+}
+
+impl Gutter {
+    fn new(ui: &Ui, font: &FontId, color: egui::Color32, widest: usize, source: bool) -> Self {
+        let measure = |text: &str| ui.painter().layout_no_wrap(text.to_owned(), font.clone(), color).size().x;
+        let number = measure(&widest.to_string());
+        let pad = 10.0;
+        let before = pad + number;
+        if source {
+            Gutter {
+                width: before + 8.0,
+                before,
+                after: 0.0,
+                marker: 0.0,
+            }
+        } else {
+            let gap = 12.0;
+            let after = before + gap + number;
+            let sign = measure("+");
+            let marker = after + 4.0 + sign / 2.0;
+            Gutter {
+                width: marker + sign / 2.0 + 8.0,
+                before,
+                after,
+                marker,
+            }
+        }
+    }
+}
 
 pub(super) struct Capture<'a> {
     pub ctx: &'a Context,
@@ -673,7 +709,8 @@ impl Preview {
         };
         let font = FontId::monospace(settings.font_size.clamp(8.0, 32.0));
         let line_height = ui.fonts_mut(|fonts| fonts.row_height(&font));
-        let gutter_width = if source { GUTTER_WIDTH } else { GUTTER_WIDTH + 48.0 };
+        let widest = code.iter().filter_map(|row| row.before.max(row.after)).max().unwrap_or(1);
+        let gutter = Gutter::new(ui, &font, p.muted, widest, source);
         ui.visuals_mut().selection.bg_fill = settings.color(ColorRole::Selection, p);
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         ScrollArea::both()
@@ -682,9 +719,9 @@ impl Preview {
             .auto_shrink([false, false])
             .show_rows(ui, line_height, code.len(), |ui, rows| {
                 let clip = ui.clip_rect();
-                let divider = clip.left() + gutter_width - 4.0;
+                let divider = clip.left() + gutter.width;
                 for row in &code[rows] {
-                    row.show(ui, p, settings, &font, line_height, gutter_width, source);
+                    row.show(ui, p, settings, &font, line_height, &gutter, source);
                 }
                 ui.painter().vline(divider, clip.y_range(), egui::Stroke::new(1.0, p.muted_dim));
             });
@@ -693,7 +730,7 @@ impl Preview {
 
 impl CodeRow {
     #[allow(clippy::too_many_arguments)]
-    fn show(&self, ui: &mut Ui, p: &Palette, settings: &ScriptSettings, font: &FontId, height: f32, width: f32, source: bool) {
+    fn show(&self, ui: &mut Ui, p: &Palette, settings: &ScriptSettings, font: &FontId, height: f32, gutter_width: &Gutter, source: bool) {
         let clip = ui.clip_rect();
         let gutter = clip.left();
         let marker = match self.kind {
@@ -717,15 +754,15 @@ impl CodeRow {
         };
         let rect = ui
             .horizontal(|ui| {
-                ui.allocate_space(Vec2::new(width, height));
-                ui.set_clip_rect(clip.with_min_x(gutter + width - 3.0));
+                ui.allocate_space(Vec2::new(gutter_width.width + 8.0, height));
+                ui.set_clip_rect(clip.with_min_x(gutter + gutter_width.width));
                 ui.add(egui::Label::new(job).extend());
             })
             .response
             .rect;
         if let Some((color, shape)) = fill {
             let highlight = Rect::from_min_max(
-                egui::pos2(gutter + width - 4.0, rect.top()),
+                egui::pos2(gutter + gutter_width.width, rect.top()),
                 egui::pos2(clip.right(), rect.bottom()),
             );
             let tint = settings.color(ColorRole::Background, p).lerp_to_gamma(color, 0.20);
@@ -739,13 +776,13 @@ impl CodeRow {
             }
         };
         if source {
-            number(width - 10.0, self.before);
+            number(gutter_width.before, self.before);
         } else {
-            number(36.0, self.before);
-            number(76.0, self.after);
+            number(gutter_width.before, self.before);
+            number(gutter_width.after, self.after);
             if let Some((sign, ink)) = marker {
                 ui.painter().text(
-                    egui::pos2(gutter + width - 13.0, center),
+                    egui::pos2(gutter + gutter_width.marker, center),
                     egui::Align2::CENTER_CENTER,
                     sign,
                     font.clone(),
