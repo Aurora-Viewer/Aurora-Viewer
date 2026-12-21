@@ -1102,7 +1102,6 @@ import-suffix-games = Spillmotorstandard
 import-suffix-words = Beskrivende suffikser
 import-show-payment = Vis opplastingsbetalinger
 import-preview-weights = Hudvekter
-import-preview-joints = Ledd
 import-preview-overrides = Importerte leddposisjoner
 import-explode-hulls = Spre hylstrene
 import-local-free = Frigi lokal forhåndsvisning

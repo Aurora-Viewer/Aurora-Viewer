@@ -2705,6 +2705,9 @@ impl Scene {
         if matches!(state, GeomState::Pending) {
             self.geom_pending += 1;
         }
+        if let GeomKey::Mesh { id, .. } = key {
+            self.meshes.enter_scene(&id);
+        }
         let old = self.geoms.insert(
             key,
             GeomEntry {
@@ -2810,9 +2813,7 @@ impl Scene {
             })
         {
             self.skin_binds.release(&id);
-            if !self.meshes.wanted_outside_scene(&id) {
-                self.meshes.unwant(&id);
-            }
+            self.meshes.leave_scene(&id);
         }
     }
 
