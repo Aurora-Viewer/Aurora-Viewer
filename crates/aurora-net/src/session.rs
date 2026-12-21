@@ -1881,6 +1881,39 @@ impl Session<'_> {
         }
     }
 
+    /// A neighbour's known host now answers for region `handle`: what was
+    /// published for its old handle (retired by the caller) is published
+    /// again for the new one, as a new LLViewerRegion gets its region
+    /// state once it has capabilities (setCapabilitiesReceived ->
+    /// requestSimulatorFeatures). The seed may stay the same, so nothing
+    /// else would do it. A request still running for the old handle is
+    /// cancelled: it would bring the retired region back.
+    fn move_region(&mut self, addr: SocketAddr, handle: RegionHandle) {
+        let Some(sim) = self.sims.get_mut(&addr) else { return };
+        sim.handle = handle;
+        sim.bake_destination = crate::local_bakes::Destination::new(handle);
+        if let Some(old) = sim.features_task.take() {
+            old.abort();
+        }
+        let caps = sim.caps.clone();
+        if !self.shadows_main(addr, handle) {
+            if !caps.is_empty() {
+                emit(
+                    self.sh,
+                    NetEvent::Capabilities {
+                        handle,
+                        caps: caps.clone(),
+                    },
+                );
+            }
+            if let Some(url) = caps.get("SimulatorFeatures").cloned() {
+                self.request_features(addr, handle, url);
+            }
+        }
+        // the 360° snapshot's mode is chosen by handle
+        self.post_interest_list(addr);
+    }
+
     fn remove_sim(&mut self, addr: SocketAddr) {
         self.object_cache.forget(addr);
         if let Some(sim) = self.sims.remove(&addr) {
@@ -4893,7 +4926,13 @@ impl Session<'_> {
 
     // --------------------------------------------------------- event queue
 
+    /// The simulator of a region. A previous simulator retained as a
+    /// neighbour can share the agent's region handle (`shadows_main`): the
+    /// agent's own circuit answers then, never the first one the map yields.
     fn sim_for_handle(&self, handle: RegionHandle) -> Option<SocketAddr> {
+        if let Some(main) = self.main.filter(|main| self.sims.get(main).is_some_and(|sim| sim.handle == handle)) {
+            return Some(main);
+        }
         self.sims.iter().find(|(_, s)| s.handle == handle).map(|(a, _)| *a)
     }
 
@@ -5010,29 +5049,36 @@ impl Session<'_> {
                         format!("EnableSimulator region {} ({addr}){known}", transition::grid(handle))
                     });
                     if self.sims.contains_key(&addr) {
-                        // Known host, possibly a new handle: the circuit
-                        // and its event queue stay, only what the host is
-                        // now is rewritten (as switch_region does for an
-                        // arrival), and UseCircuitCode is resent below.
-                        // Another entry holding the new handle is closed
-                        // first, as in add_sim.
-                        self.close_handle_holder(handle, addr);
                         let previous = self.sims.get(&addr).map(|sim| sim.handle);
-                        if let Some(previous) = previous.filter(|previous| *previous != handle) {
-                            // World keys its objects and region state by
-                            // handle. Retire the old identity before the
-                            // entry changes, or those objects outlive it.
-                            self.retire_region(addr, previous);
-                        }
-                        if let Some(sim) = self.sims.get_mut(&addr) {
-                            if sim.handle != handle {
-                                sim.handle = handle;
-                                sim.bake_destination = crate::local_bakes::Destination::new(handle);
-                                if self.main == Some(addr) {
-                                    emit(self.sh, sim.bake_event());
-                                }
+                        if self.main == Some(addr) && previous != Some(handle) {
+                            // The agent's own region keeps its identity:
+                            // in the Second Life viewer addRegion only adds
+                            // a second region for the host, and the host's
+                            // messages still reach the agent's region (the
+                            // first one getRegion finds). Only an arrival
+                            // (switch_region) changes the agent's region.
+                            log::warn!(
+                                "EnableSimulator announces region {handle:x} on {addr}, the agent's region {:x}: kept",
+                                previous.unwrap_or_default()
+                            );
+                        } else {
+                            // Known host, possibly a new handle: the circuit
+                            // and its event queue stay, only what the host
+                            // is now is rewritten, and UseCircuitCode is
+                            // resent below. Another entry holding the new
+                            // handle is closed first, as in add_sim.
+                            self.close_handle_holder(handle, addr);
+                            if let Some(previous) = previous.filter(|previous| *previous != handle) {
+                                // World keys its objects and region state
+                                // by handle. Retire the old identity before
+                                // the entry changes, or those objects
+                                // outlive it.
+                                self.retire_region(addr, previous);
+                                self.move_region(addr, handle);
                             }
-                            sim.size = size;
+                            if let Some(sim) = self.sims.get_mut(&addr) {
+                                sim.size = size;
+                            }
                         }
                         self.use_circuit_again(addr, "EnableSimulator");
                     } else {
@@ -9481,6 +9527,18 @@ mod event_queue_tests {
         let (events, received) = crossbeam_channel::unbounded();
         let sh = shared(crate::EventSender(events));
         let mut session = two_regions(&sh, sock.clone(), main_addr, neighbour_addr);
+        // the neighbour's retained capabilities, a SimulatorFeatures request
+        // still running for its old handle, and a 360° snapshot that covers
+        // the new handle
+        let caps: HashMap<String, String> = [("InterestList".to_string(), "http://127.0.0.1:9/interest".to_string())].into();
+        let pending = tokio::spawn(std::future::pending::<()>());
+        let old_features = pending.abort_handle();
+        {
+            let sim = session.sims.get_mut(&neighbour_addr).expect("neighbour");
+            sim.caps = Arc::new(caps);
+            sim.features_task = Some(pending);
+        }
+        session.interest_regions = vec![30];
         sock.writable().await.expect("socket ready");
 
         session.on_eq_event(enable_simulator(main_addr, neighbour_addr, 30, (512, 256)));
@@ -9489,24 +9547,33 @@ mod event_queue_tests {
         assert_eq!(sim.handle, 30, "the announced handle replaces the stale one");
         assert_eq!(sim.size, (512, 256));
         assert_eq!(sim.bake_destination.handle, 30, "bakes follow the new region identity");
+        assert!(sim.features_task.is_none(), "no SimulatorFeatures capability to ask again");
+        assert_eq!(sim.interest_list, InterestListMode::Capture360, "the new handle's mode is posted");
         assert_eq!(session.sim_for_handle(30), Some(neighbour_addr));
         assert_eq!(session.sim_for_handle(20), None);
         assert_eq!(session.sims.len(), 2, "no second circuit for the same host");
         assert_eq!(session.sims[&main_addr].handle, 10);
-        assert!(
-            received
-                .try_iter()
-                .any(|(_, event)| matches!(event, NetEvent::RegionRemoved { handle: 20 })),
-            "the old region identity is retired"
-        );
+        let events: Vec<_> = received.try_iter().map(|(_, event)| event).collect();
+        let retired = events
+            .iter()
+            .position(|event| matches!(event, NetEvent::RegionRemoved { handle: 20 }))
+            .expect("the old region identity is retired");
+        let republished = events
+            .iter()
+            .position(|event| matches!(event, NetEvent::Capabilities { handle: 30, caps } if caps.contains_key("InterestList")))
+            .expect("the retained capabilities are published for the new handle");
+        assert!(retired < republished, "{events:?}");
+        tokio::task::yield_now().await;
+        assert!(old_features.is_finished(), "the request for the old handle is cancelled");
         assert_eq!(messages_at(&neighbour).await, ["UseCircuitCode"]);
     }
 
-    /// A handle change on the agent's own region also retires the old map
-    /// and moves the bake destination, so a later arrival cannot be accepted
-    /// for the region that has already changed.
+    /// EnableSimulator announcing another handle on the agent's own host
+    /// leaves the agent's region as it is, as the Second Life viewer keeps
+    /// gAgent's region: World keeps its main region (inventory writes need
+    /// it), the bakes keep their destination, and UseCircuitCode is resent.
     #[tokio::test]
-    async fn enable_simulator_for_the_main_region_retires_its_old_handle() {
+    async fn enable_simulator_for_the_main_region_keeps_the_agents_region() {
         let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
         let main = UdpSocket::bind("127.0.0.1:0").await.expect("simulator");
         let neighbour = UdpSocket::bind("127.0.0.1:0").await.expect("neighbour simulator");
@@ -9518,23 +9585,22 @@ mod event_queue_tests {
         sock.writable().await.expect("socket ready");
         let old_destination = session.sims[&main_addr].bake_destination;
 
-        session.on_eq_event(enable_simulator(neighbour_addr, main_addr, 11, (256, 256)));
+        session.on_eq_event(enable_simulator(neighbour_addr, main_addr, 11, (512, 512)));
 
         let sim = &session.sims[&main_addr];
-        assert_eq!(sim.handle, 11);
-        assert_ne!(sim.bake_destination, old_destination);
-        assert_eq!(sim.bake_destination.handle, 11);
+        assert_eq!(sim.handle, 10);
+        assert_eq!(sim.size, (256, 256));
+        assert_eq!(sim.bake_destination, old_destination);
+        assert_eq!(session.main, Some(main_addr));
+        assert_eq!(session.sim_for_handle(10), Some(main_addr));
         let events: Vec<_> = received.try_iter().map(|(_, event)| event).collect();
         assert!(
-            events.iter().any(|event| matches!(event, NetEvent::RegionRemoved { handle: 10 })),
-            "the old main region is removed from World: {events:?}"
-        );
-        assert!(
-            events
+            !events
                 .iter()
-                .any(|event| matches!(event, NetEvent::BakeDestination { destination, .. } if destination.handle == 11)),
-            "the new bake destination is published: {events:?}"
+                .any(|event| matches!(event, NetEvent::RegionRemoved { .. } | NetEvent::BakeDestination { .. })),
+            "the agent's region stays in World: {events:?}"
         );
+        assert_eq!(messages_at(&main).await, ["UseCircuitCode"]);
     }
 
     /// The new handle of a known address closes another entry holding
@@ -9568,10 +9634,48 @@ mod event_queue_tests {
 
         // announcing the agent's own handle on the neighbour keeps the
         // main region, as add_sim keeps it
+        // (with capabilities of its own, which must not replace the agent's
+        // region's in World)
+        session.sims.get_mut(&neighbour_addr).expect("neighbour").caps =
+            Arc::new([("SimulatorFeatures".to_string(), "http://127.0.0.1:9/features".to_string())].into());
+        received.try_iter().for_each(drop);
         session.on_eq_event(enable_simulator(main_addr, neighbour_addr, 10, (256, 256)));
         assert!(session.sims.contains_key(&main_addr));
         assert_eq!(session.main, Some(main_addr));
         assert_eq!(session.sims[&neighbour_addr].handle, 10);
+        assert_eq!(
+            session.sim_for_handle(10),
+            Some(main_addr),
+            "the agent's circuit answers for its handle"
+        );
+        assert!(
+            session.sims[&neighbour_addr].features_task.is_none(),
+            "no features asked for the agent's handle"
+        );
+        let events: Vec<_> = received.try_iter().map(|(_, event)| event).collect();
+        assert!(
+            !events.iter().any(|event| matches!(event, NetEvent::Capabilities { .. })),
+            "{events:?}"
+        );
+    }
+
+    /// The agent's circuit answers for its handle whatever the map's order,
+    /// when a retained neighbour shares it.
+    #[tokio::test]
+    async fn sim_for_handle_prefers_the_agents_circuit() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main_addr: SocketAddr = "127.0.0.1:13010".parse().expect("address");
+        let (events, _received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        // each map has its own hash order: several of them cover both orders
+        for n in 0..16u16 {
+            let neighbour_addr: SocketAddr = format!("127.0.0.1:{}", 13100 + n).parse().expect("address");
+            let mut session = two_regions(&sh, sock.clone(), main_addr, neighbour_addr);
+            session.sims.get_mut(&neighbour_addr).expect("neighbour").handle = 10;
+            assert_eq!(session.sim_for_handle(10), Some(main_addr));
+            session.main = None;
+            assert!(session.sim_for_handle(10).is_some());
+        }
     }
 }
 
