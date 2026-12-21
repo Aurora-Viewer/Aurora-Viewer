@@ -1886,16 +1886,31 @@ impl Session<'_> {
         }
     }
 
-    /// Retire a region identity after its circuit or handle is gone. A
-    /// neighbour with the same handle as the main region must not remove the
-    /// main region's map.
+    /// Retire a region identity after its circuit or handle is gone.
+    /// World keys a region by handle, where the Second Life viewer has one
+    /// LLViewerRegion per circuit: while another circuit still holds the
+    /// handle (the agent's region, or a neighbour retained after two
+    /// handoffs on the same handle), the region stays in World, and only
+    /// the last holder removes it. A remaining neighbour's capabilities are
+    /// published again, even when it has none yet, since the retired
+    /// circuit's may be the ones World has; the agent's region never had a
+    /// neighbour's (`shadows_main`).
     fn retire_region(&mut self, addr: SocketAddr, handle: RegionHandle) {
-        if !self.shadows_main(addr, handle) {
+        let mut holders = self.sims.iter().filter(|(other, sim)| **other != addr && sim.handle == handle);
+        let Some((&holder, _)) = holders.next() else {
             emit(self.sh, NetEvent::RegionRemoved { handle });
             if crate::worn_trace::enabled() {
                 self.sh.stats.worn.lock().region_gone(handle);
             }
+            return;
+        };
+        if self.shadows_main(addr, handle) {
+            return;
         }
+        // (even none yet: World must not keep the retired circuit's)
+        let caps = self.sims.get(&holder).map(|sim| sim.caps.clone()).unwrap_or_default();
+        log::info!("region {handle:x}: circuit {addr} retired, {holder} still holds it");
+        emit(self.sh, NetEvent::Capabilities { handle, caps });
     }
 
     /// A neighbour's known host now answers for region `handle`: what was
@@ -9686,6 +9701,80 @@ mod event_queue_tests {
 
     /// The agent's circuit answers for its handle whatever the map's order,
     /// when a retained neighbour shares it.
+    /// After two handoffs on the same handle (A/10, then B/10, then the
+    /// agent leaves for C/30), A and B are both neighbours holding handle
+    /// 10. Closing A keeps the region in World, with B's capabilities; the
+    /// region goes only with its last holder.
+    #[tokio::test]
+    async fn a_region_stays_while_another_circuit_holds_its_handle() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let c = UdpSocket::bind("127.0.0.1:0").await.expect("simulator C");
+        let b = UdpSocket::bind("127.0.0.1:0").await.expect("simulator B");
+        let a = UdpSocket::bind("127.0.0.1:0").await.expect("simulator A");
+        let c_addr = c.local_addr().expect("address C");
+        let b_addr = b.local_addr().expect("address B");
+        let a_addr = a.local_addr().expect("address A");
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock.clone(), c_addr, b_addr);
+        session.sims.get_mut(&c_addr).expect("C").handle = 30;
+        let b_caps: Arc<HashMap<String, String>> = Arc::new([("EventQueueGet".to_string(), "http://127.0.0.1:9/b".to_string())].into());
+        {
+            let sim = session.sims.get_mut(&b_addr).expect("B");
+            sim.handle = 10;
+            sim.caps = b_caps.clone();
+        }
+        session.sims.insert(a_addr, Sim::new(a_addr, 10));
+        sock.writable().await.expect("socket ready");
+
+        session.on_eq_event(enable_simulator(c_addr, b_addr, 10, (256, 256)));
+
+        assert!(!session.sims.contains_key(&a_addr), "A's circuit is closed");
+        assert_eq!(session.sim_for_handle(10), Some(b_addr));
+        let events: Vec<_> = received.try_iter().map(|(_, event)| event).collect();
+        assert!(
+            !events.iter().any(|event| matches!(event, NetEvent::RegionRemoved { .. })),
+            "B still holds region 10: {events:?}"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, NetEvent::Capabilities { handle: 10, caps } if Arc::ptr_eq(caps, &b_caps))),
+            "World gets B's capabilities for the region: {events:?}"
+        );
+
+        // B has no capabilities yet (its seed is still asked) and another
+        // retained circuit published its own: closing that one leaves World
+        // with B's, none, rather than the closed circuit's
+        let d = UdpSocket::bind("127.0.0.1:0").await.expect("simulator D");
+        let d_addr = d.local_addr().expect("address D");
+        let mut d_sim = Sim::new(d_addr, 10);
+        d_sim.caps = Arc::new([("EventQueueGet".to_string(), "http://127.0.0.1:9/d".to_string())].into());
+        session.sims.insert(d_addr, d_sim);
+        session.sims.get_mut(&b_addr).expect("B").caps = Arc::default();
+        session.on_eq_event(enable_simulator(c_addr, b_addr, 10, (256, 256)));
+        assert!(!session.sims.contains_key(&d_addr), "D's circuit is closed");
+        let events: Vec<_> = received.try_iter().map(|(_, event)| event).collect();
+        assert!(
+            !events.iter().any(|event| matches!(event, NetEvent::RegionRemoved { .. })),
+            "B still holds region 10: {events:?}"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, NetEvent::Capabilities { handle: 10, caps } if caps.is_empty())),
+            "the closed circuit's capabilities are cleared: {events:?}"
+        );
+
+        session.remove_sim(b_addr);
+        assert!(
+            received
+                .try_iter()
+                .any(|(_, event)| matches!(event, NetEvent::RegionRemoved { handle: 10 })),
+            "the last holder removes the region"
+        );
+    }
+
     #[tokio::test]
     async fn sim_for_handle_prefers_the_agents_circuit() {
         let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
