@@ -17,8 +17,9 @@
 //! oldest-first history. Unmatched transcript lines survive archive gaps
 //! (#5728). Port of readStitched,
 //! serviceMessage and legacyWallEpoch (indra/newview/llchatservicehistory.cpp,
-//! LL viewer 26.5, LGPL 2.1). Reads and merges stay ordered on the transcript
-//! thread; only the archive read holds the archive storage lock.
+//! LL viewer 26.5, LGPL 2.1). The transcript worker captures the disk inputs
+//! for one view read at a time. Reconciliation runs outside that worker
+//! and the archive storage lock.
 
 use super::ViewRead;
 #[cfg(test)]
@@ -600,14 +601,45 @@ mod tests {
     }
 
     #[test]
-    fn saved_offline_copies_reconcile_by_their_send_minute_and_body() {
+    fn the_im_tab_keeps_older_history_after_filtering_a_live_copy() {
+        use crate::world::chat_log::service::merge::History;
+
+        let agent = Uuid::from_u128(1);
+        let peer = Uuid::from_u128(7);
+        let rows = [
+            entry("2026/08/12 05:00", "Some One", "older"),
+            entry("2026/08/12 05:01", "Some One", "newer"),
+            entry("2026/08/12 05:02", "Some One", "already visible"),
+        ];
+        let live_row = row_from(peer, "2026-08-12T12:02:05Z", "already visible", 0);
+        let mut live = service_message(&live_row, agent, peer);
+        live.msg_id = None;
+        live.is_history = false;
+        let live = [live];
+        let mut history = History::default();
+        history.set_loaded(stitch(
+            rows.iter().map(|row| legacy_message(row, agent)).collect(),
+            &[],
+            &[],
+            History::read_limit(2, live.len()),
+            agent,
+            peer,
+        ));
+        let composed = history.compose(&[], &live, 2, true);
+        assert_eq!(
+            composed.iter().map(|message| message.message.as_str()).collect::<Vec<_>>(),
+            ["older", "newer"]
+        );
+    }
+
+    #[test]
+    fn saved_offline_wording_does_not_identify_a_plaintext_copy() {
         let agent = Uuid::from_u128(1);
         let peer = Uuid::from_u128(7);
         let service = row_from(peer, "2026-08-12T12:00:05Z", "while away", 0);
         let stamp = created_at_seconds(&service.created_at).unwrap() as u32;
         let saved = crate::world::saved_prefix(stamp) + "while away";
         let legacy = [
-            entry("2026/08/14 05:00", "Some One", &saved),
             entry("2026/08/14 05:00", "Some One", &saved),
             entry("2026/08/14 05:01", "Some One", "after login"),
         ]
@@ -620,7 +652,7 @@ mod tests {
         assert_eq!(all[0].message, "while away");
         assert_eq!(
             all[1].message, saved,
-            "a second occurrence cannot be consumed by the same service row"
+            "the transcript wording alone cannot distinguish an ordinary message"
         );
         assert_eq!(all[2].message, "after login");
     }

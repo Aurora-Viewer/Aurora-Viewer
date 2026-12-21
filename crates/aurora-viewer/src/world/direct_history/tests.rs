@@ -28,6 +28,45 @@ use std::path::{Path, PathBuf};
 const ME: Uuid = Uuid::from_u128(1);
 const JANE: Uuid = Uuid::from_u128(2);
 
+#[test]
+fn reopened_history_and_the_im_tab_have_distinct_read_tokens() {
+    let mut service = ChatService::default();
+    let tab = service.next_read_token();
+    service.views.insert(
+        JANE,
+        DirectView {
+            token: tab,
+            loading: true,
+            ..DirectView::default()
+        },
+    );
+    let old_preview = service.next_read_token();
+    service.preview = Some((
+        JANE,
+        DirectView {
+            token: old_preview,
+            loading: true,
+            ..DirectView::default()
+        },
+    ));
+    let new_preview = service.next_read_token();
+    service.preview = Some((
+        JANE,
+        DirectView {
+            token: new_preview,
+            loading: true,
+            ..DirectView::default()
+        },
+    ));
+
+    assert!(!service.read_is_current(JANE, old_preview));
+    assert!(service.read_is_current(JANE, tab));
+    assert!(service.read_is_current(JANE, new_preview));
+    service.views.clear();
+    assert!(!service.read_is_current(JANE, tab));
+    assert!(service.read_is_current(JANE, new_preview));
+}
+
 fn temp() -> PathBuf {
     let dir = std::env::temp_dir().join(format!("aurora-direct-history-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -268,7 +307,7 @@ fn a_provisional_receipt_reconciles_the_same_live_line_after_clock_refinement() 
         is_history: true,
         ..HistoryMessage::default()
     };
-    let stored = stitch::service_message(&row(0, text));
+    let stored = stitch::service_message(&row(0, text), ME, JANE);
     w.chat_service
         .views
         .get_mut(&JANE)
@@ -299,7 +338,7 @@ fn a_provisional_receipt_reconciles_the_same_live_line_after_clock_refinement() 
         "the plaintext was written in the previous minute"
     );
     assert_eq!(texts(&w), [(text.to_owned(), Origin::Live)]);
-    let repeat = stitch::service_message(&row(1, text));
+    let repeat = stitch::service_message(&row(1, text), ME, JANE);
     w.chat_service
         .views
         .get_mut(&JANE)

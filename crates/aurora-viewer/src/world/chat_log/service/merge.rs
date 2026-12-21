@@ -221,52 +221,6 @@ fn same_live_plaintext(line: &HistoryMessage, delivery: &HistoryMessage) -> bool
             }))
 }
 
-/// The saved IM prefix contains the original send minute, which can be
-/// days before the transcript's logging minute. Extract a possible body
-/// only for indexing; the complete localized prefix is verified below.
-fn saved_body(text: &str) -> Option<&str> {
-    if text.starts_with('(') {
-        text.split_once(") ").map(|(_, body)| body)
-    } else if text.starts_with('（') {
-        text.split_once("） ").map(|(_, body)| body)
-    } else {
-        None
-    }
-}
-
-fn reconcile_saved(legacy: &mut Messages, remaining: &BTreeMap<i64, Vec<&HistoryMessage>>) {
-    if !legacy.iter().any(|line| saved_body(&line.message).is_some()) {
-        return;
-    }
-    let mut by_body: BTreeMap<&str, Vec<&HistoryMessage>> = BTreeMap::new();
-    for &row in remaining.values().flatten() {
-        if matches!(row.dialog, None | Some(0)) && row.timestamp.is_some_and(|t| t > 0) {
-            by_body.entry(&row.message).or_default().push(row);
-        }
-    }
-    legacy.retain(|line| {
-        let Some(wall) = line.legacy_wall_time else { return true };
-        let Some(candidates) = saved_body(&line.message).and_then(|body| by_body.get_mut(body)) else {
-            return true;
-        };
-        let found = candidates.iter().position(|row| {
-            let timestamp = row.timestamp.unwrap_or(0);
-            let same_sender = match (line.from_id, row.from_id) {
-                (Some(left), Some(right)) => left == right,
-                _ => same_direct_sender_name(&line.from, &row.from),
-            };
-            same_sender
-                && f64::from(timestamp) < wall + SLT_OFFSETS[1] as f64 + 60.0
-                && line.message == crate::world::saved_prefix(timestamp as u32) + &row.message
-        });
-        if let Some(found) = found {
-            candidates.remove(found);
-            return false;
-        }
-        true
-    });
-}
-
 /// Interpret a dated SLT minute using the same Pacific time rule as the
 /// displayed transcript. A repeated autumn hour uses its first occurrence.
 fn legacy_order_time(wall: f64) -> i64 {
@@ -827,7 +781,6 @@ fn reconcile(legacy: &mut Messages, own: &BTreeMap<TimeUuidKey, HistoryMessage>,
         }
         true
     });
-    reconcile_saved(legacy, &added);
 }
 
 /// Union two oldest-first seams, each already reconciled with its own
@@ -845,14 +798,18 @@ pub fn merge_direct_history(loaded: &[HistoryMessage], incoming: &[HistoryMessag
     reconcile(&mut left.legacy, &left.service, &right.service);
     reconcile(&mut right.legacy, &right.service, &left.service);
 
-    let mut unmatched = left.legacy.clone();
-    for row in right.legacy {
-        match unmatched.iter().position(|candidate| *candidate == row) {
-            Some(found) => {
-                unmatched.remove(found);
+    if !right.legacy.is_empty() {
+        let mut unmatched: Vec<_> = left.legacy.iter().collect();
+        let mut additional = Vec::new();
+        for row in right.legacy {
+            match unmatched.iter().position(|&candidate| *candidate == row) {
+                Some(found) => {
+                    unmatched.swap_remove(found);
+                }
+                None => additional.push(row),
             }
-            None => left.legacy.push(row),
         }
+        left.legacy.extend(additional);
     }
     left.legacy.sort_by(|a, b| match (a.legacy_wall_time, b.legacy_wall_time) {
         (Some(a), Some(b)) => a.partial_cmp(&b).unwrap_or(Ordering::Equal),
@@ -894,6 +851,12 @@ pub struct History {
 }
 
 impl History {
+    /// The read must leave room for the live-duplicate pass before it cuts
+    /// off older rows. Each delivery can consume one service and one plaintext row.
+    pub fn read_limit(limit: usize, live_rows: usize) -> usize {
+        limit.saturating_add(live_rows.saturating_mul(2))
+    }
+
     /// A new disk read; an empty one also drops the retained context.
     pub fn set_loaded(&mut self, messages: Messages) {
         if messages.is_empty() {
