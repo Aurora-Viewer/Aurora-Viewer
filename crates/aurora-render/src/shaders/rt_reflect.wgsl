@@ -79,7 +79,8 @@ struct Params {
     changed: array<vec4<f32>, 8>,
     changes: vec4<f32>,
     // x: the indirect light's strength, as the view's pixels take it
-    // (Indirect light intensity: rt_gi.wgsl `half.z`).
+    // (Indirect light intensity: rt_gi.wgsl `half.z`); y: the rays of a
+    // glossy pixel that lost its history (`cs_gloss`), 0 for the frame's.
     indirect: vec4<f32>,
 };
 
@@ -893,31 +894,42 @@ fn cs_gloss(@builtin(global_invocation_id) id: vec3<u32>) {
     let origin = ray_origin(world, face, dist);
     let alpha = g.z * g.z;
     let frame = u32(params.half.z);
-    let rays = max(u32(params.gloss.y), 1u);
-    var sum = vec3<f32>(0.0);
-    var moment = 0.0;
-    var met = 0.0;
-    // how far the rays went, one that met nothing counting for their reach
-    var reached = 0.0;
-    for (var i = 0u; i < rays; i++) {
-        let facet = ggx_facet(n, v, alpha, disc_point(id.xy, frame + i));
-        let dir = mirrored_above(reflect(-v, facet), face);
-        // one hit: what it mirrors is the probes' or the sky's, blurred as this is
-        var first = 0.0;
-        let back = traced(origin, dir, dist, 1u, &first);
-        reached += min(first, params.mode.x);
-        let light = gloss_capped(back.rgb);
-        sum += light;
-        met += back.a;
-        let l = luma(light);
-        moment += l * l;
-    }
     var back = back_from(pixel, prev_pixel_through(params.prev_clip_from_clip, pixel, depth), world, dist);
     // (`AURORA_RT_AB`'s `height` taken out)
     if (params.ab.x > 0.5) {
         back = back_of(pixel, world, dist);
     }
     let k = gloss_kept(back, face);
+    // A pixel that lost its history in a frame that has one (a face
+    // something moved away from, the edge a turn brings in) sends a first
+    // frame's rays, fewer as the turn uncovers more (rt_shadows.rs
+    // `gloss_fill_rays`): the frame's one ray left it a speck among its
+    // settled neighbours until its history grew. Its rays are those of the
+    // frames before, which it has not got: the next frames' would bring it
+    // the same again.
+    var rays = max(u32(params.gloss.y), 1u);
+    let lost = k.count <= 0.0 && params.gloss.x > 0.5;
+    if (lost) {
+        rays = max(rays, u32(params.indirect.y));
+    }
+    var sum = vec3<f32>(0.0);
+    var moment = 0.0;
+    var met = 0.0;
+    // how far the rays went, one that met nothing counting for their reach
+    var reached = 0.0;
+    for (var i = 0u; i < rays; i++) {
+        let facet = ggx_facet(n, v, alpha, disc_point(id.xy, select(frame + i, frame - i, lost)));
+        let dir = mirrored_above(reflect(-v, facet), face);
+        // one hit: what it mirrors is the probes' or the sky's, blurred as this is
+        var first = 0.0;
+        let seen = traced(origin, dir, dist, 1u, &first);
+        reached += min(first, params.mode.x);
+        let light = gloss_capped(seen.rgb);
+        sum += light;
+        met += seen.a;
+        let l = luma(light);
+        moment += l * l;
+    }
     // The frames the history averages: as many as it may for a wide spread,
     // fewer for a narrow one, and no more than the eye's move lets the
     // reflection stand still within its own spread (the angle the eye

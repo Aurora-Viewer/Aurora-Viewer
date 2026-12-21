@@ -16577,6 +16577,20 @@ What the inventory must show with these scenarios:
     `AURORA_RT_SHADOWS=1 AURORA_RT_LIGHTS=1 AURORA_DEMO_LIGHTS=8` on a body
     that moves under lamps: the grain of its shadows is a still body's, and
     its arm's shadow crosses its chest without a trail.
+  - `fill`: a glossy pixel (a roughness of 0.1 to 0.6) that lost its
+    history in a frame that has one, a face something moved away from or
+    the edge a turn brings in, sends the 4 rays of a frame without any
+    where it sent the frame's one, a speck among its settled neighbours
+    until its history grew (rt_reflect.wgsl `cs_gloss`, rt_shadows.rs
+    `gloss_fill_rays`): fewer as the view's own turn uncovers more of the
+    screen, down to the one in a fast turn, as the sun's further rays. A
+    still view pays for none. To see with `AURORA_DEMO_NEON_ROOM=1
+    AURORA_DEMO_GLITTER=1 AURORA_RT_REFLECTIONS=1 AURORA_AA=5
+    AURORA_DEMO_CAMERA=drift,800,500,20,3,640`, frame 640 against the
+    settled 1400: the fine error of the 40 pixels the turn brought in is
+    5.0 against 6.7 with `AURORA_RT_AB=fill,off`, the rest of the view the
+    same; the glossy trace 0.084 ms against 0.078 while the view drifts
+    (an NVIDIA RTX 5090, 800 × 500 glossy rays).
 
   The camera's motion's name (ray tracing or not, every anti-aliasing):
   - `motion`: where the camera's move alone puts a point on the last

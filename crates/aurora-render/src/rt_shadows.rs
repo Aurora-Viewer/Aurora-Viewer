@@ -3197,6 +3197,9 @@ struct Ab {
     /// `calm`: the lamps' and the sun's shadows on a moving surface kept as
     /// long as a still one's while their last few frames agree with them.
     calm: bool,
+    /// `fill`: a glossy pixel that lost its history sends a first frame's
+    /// rays.
+    fill: bool,
     /// `still`, `facing`, `twin`, `glow`, `crease`, `stretch`: the traced
     /// indirect light's parts (`PART_*`).
     parts: u32,
@@ -3235,6 +3238,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
         around: false,
         guide: false,
         calm: false,
+        fill: false,
         parts: 0,
         seconds: 5.0,
     };
@@ -3264,6 +3268,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
             "around" => ab.around = true,
             "guide" => ab.guide = true,
             "calm" => ab.calm = true,
+            "fill" => ab.fill = true,
             "records" => ab.records = true,
             "still" => ab.parts |= PART_STILL,
             "facing" => ab.parts |= PART_FACING,
@@ -3378,6 +3383,12 @@ pub(crate) fn ab_around_off() -> bool {
 /// (rt_reflect.wgsl `cs_gloss`; the bounced light reads the part itself).
 fn ab_settle_off() -> bool {
     ab_out().is_some_and(|ab| ab.parts & PART_SETTLE != 0)
+}
+
+/// Whether `fill` is taken out this frame: a glossy pixel that lost its
+/// history then sends the frame's one ray, as before (`gloss_fill_rays`).
+fn ab_fill_off() -> bool {
+    ab_out().is_some_and(|ab| ab.fill)
 }
 
 /// Whether `calm` is taken out this frame: the lamps' and the sun's shadows
@@ -4241,6 +4252,16 @@ const GLOSS_NOISE_FLOOR: f32 = 1e-6;
 const GLOSS_FIRST_RAYS: u32 = 4;
 const GLOSS_STILL_RAYS: u32 = STILL_ROUNDS;
 
+/// The rays of a glossy pixel that lost its history in a frame that has
+/// one (rt_reflect.wgsl `cs_gloss`): a first frame's, and fewer once the
+/// view's own turn uncovers more of the screen than the sun's further rays
+/// are paid for there (`uncovered_rays`), down to the frame's one in a fast
+/// turn, which shows no speck: nothing stays a frame. A still view pays
+/// for none: no pixel of it has lost anything.
+fn gloss_fill_rays(reproj: glam::Mat4) -> u32 {
+    (1 + uncovered_rays(reproj)).min(GLOSS_FIRST_RAYS)
+}
+
 /// The reflection pass's constants (must match `Params` in rt_reflect.wgsl).
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -4266,6 +4287,8 @@ struct ReflectU {
     gloss: [f32; 4],
     changed: [[f32; 4]; crate::rt_light_changes::MAX_CHANGES],
     changes: [f32; 4],
+    /// x: the bounced light's strength, y: the rays of a glossy pixel that
+    /// lost its history (`gloss_fill_rays`; 0 for the frame's own).
     indirect: [f32; 4],
 }
 
@@ -9540,6 +9563,14 @@ impl RtShadows {
             (false, true) => GLOSS_STILL_RAYS,
         };
         let (w, h) = (t.size.0 as f32, t.size.1 as f32);
+        let reproj = prev_clip_from_clip(
+            light.clip_from_world,
+            light.camera,
+            glam::Vec2::ZERO,
+            r.prev_clip_from_world,
+            r.prev_camera,
+            glam::Vec2::ZERO,
+        );
         let u = ReflectU {
             clip_from_world: light.clip_from_world.to_cols_array_2d(),
             world_from_clip: light.clip_from_world.inverse().to_cols_array_2d(),
@@ -9553,15 +9584,7 @@ impl RtShadows {
                 if lamps_shadowed { 1.0 } else { 0.0 },
             ],
             prev_clip_from_world: r.prev_clip_from_world.to_cols_array_2d(),
-            prev_clip_from_clip: prev_clip_from_clip(
-                light.clip_from_world,
-                light.camera,
-                glam::Vec2::ZERO,
-                r.prev_clip_from_world,
-                r.prev_camera,
-                glam::Vec2::ZERO,
-            )
-            .to_cols_array_2d(),
+            prev_clip_from_clip: reproj.to_cols_array_2d(),
             still_clip_from_clip: prev_clip_from_clip(
                 light.clip_from_world,
                 light.camera,
@@ -9595,7 +9618,16 @@ impl RtShadows {
             ],
             changed: [[0.0; 4]; crate::rt_light_changes::MAX_CHANGES],
             changes: [0.0; 4],
-            indirect: [light.indirect_strength, 0.0, 0.0, 0.0],
+            indirect: [
+                light.indirect_strength,
+                if valid && !ab_fill_off() {
+                    gloss_fill_rays(reproj) as f32
+                } else {
+                    0.0
+                },
+                0.0,
+                0.0,
+            ],
         };
         queue.write_buffer(&r.buffer, 0, bytemuck::bytes_of(&u));
         let params = wgpu::BindGroupEntry {
@@ -10780,6 +10812,44 @@ mod tests {
         assert_eq!(ab_of("calm").map(|ab| ab.calm), Ok(true));
     }
 
+    /// A glossy pixel that lost its history in a frame that has one (a face
+    /// something moved away from, the edge a turn brings in) sends the rays
+    /// of a frame without any, where the frame's one ray left it a speck
+    /// until its history grew: fewer as the view's own turn uncovers more,
+    /// as the sun's further rays (`uncovered_rays`).
+    #[test]
+    fn a_glossy_pixel_that_lost_its_history_sends_a_first_frames_rays() {
+        let eye = glam::Vec3::new(80.0, 100.0, 24.0);
+        let turned = |by: f32| {
+            let before = view_from(eye, eye + glam::Vec3::new(1.0, 0.0, 0.0));
+            let now = view_from(eye, eye + glam::Vec3::new(by.cos(), by.sin(), 0.0));
+            gloss_fill_rays(lights_reprojection(now, eye, glam::Vec2::ZERO, before, eye))
+        };
+        assert_eq!(turned(0.0), GLOSS_FIRST_RAYS);
+        assert_eq!(turned(0.02), GLOSS_FIRST_RAYS);
+        // half the screen new: the frame's ray alone
+        assert_eq!(turned(0.8), 1);
+        let between = [0.05, 0.1, 0.2, 0.4].map(turned);
+        assert!(between.windows(2).all(|w| w[0] >= w[1]), "{between:?}");
+
+        let reflect = include_str!("shaders/rt_reflect.wgsl").replace("\r\n", "\n");
+        let from = reflect.find("fn cs_gloss(").expect("the glossy pass");
+        let gloss = &reflect[from..reflect.find("fn cs_gloss_filter(").expect("its filter")];
+        // the history is read before the rays are sent
+        let read = gloss.find("    let k = gloss_kept(back, face);").expect("the history's read");
+        let sent = gloss
+            .find("        let seen = traced(origin, dir, dist, 1u, &first);")
+            .expect("the rays");
+        assert!(read < sent);
+        assert!(gloss.contains(
+            "    let lost = k.count <= 0.0 && params.gloss.x > 0.5;\n    if (lost) {\n        rays = max(rays, u32(params.indirect.y));\n    }"
+        ));
+        // its rays are those of the frames before, which it has not got:
+        // the next frames' would bring it the same again
+        assert!(gloss.contains("disc_point(id.xy, select(frame + i, frame - i, lost))"));
+        assert_eq!(ab_of("fill").map(|ab| ab.fill), Ok(true));
+    }
+
     /// Ray Reconstruction keeps a reflection through a move of the view by
     /// how far its ray went (Streamline's guide, 4.1.9); told nothing, it
     /// keeps it as a print on its surface.
@@ -11154,6 +11224,7 @@ fn rule(v: vec4<f32>) -> f32 {{
             around: false,
             guide: false,
             calm: false,
+            fill: false,
             parts: 0,
             seconds: 5.0,
         };
@@ -11211,6 +11282,7 @@ fn rule(v: vec4<f32>) -> f32 {{
                 around: false,
                 guide: false,
                 calm: false,
+                fill: false,
                 parts: PARTS_DEFAULT,
                 seconds: 8.0,
             })
