@@ -359,7 +359,7 @@ impl State {
             let values = world
                 .avatar_lib
                 .shape_params
-                .edit_values(world.server_visual_params(), &physics_weights(&draft.edited));
+                .edit_values(world.editor_base_params(), &physics_weights(&draft.edited));
             world.preview_shape(Some(values));
         }
     }

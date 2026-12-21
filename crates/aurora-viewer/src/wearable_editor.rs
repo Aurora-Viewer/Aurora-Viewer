@@ -593,8 +593,11 @@ impl State {
                 draft.original = draft.edited.clone();
                 self.preview.cache(item.id, item.asset_id, draft.edited.clone());
                 // closing the editor must not bring the old look back while the
-                // region's answer is on its way
-                world.hold_saved_shape(Some(edited_values(world, &draft.edited)));
+                // region's answer is on its way: only for the worn item itself
+                // (a copy has to be worn first, an item taken off shows nothing)
+                if old == new && worn(world, old) {
+                    world.hold_saved_shape(Some(edited_values(world, &draft.edited)));
+                }
                 world.inventory.add_items(vec![item]);
                 self.copy_name = None;
                 self.message = aurora_i18n::tr!("wearable-saved").into();
@@ -621,5 +624,5 @@ fn edited_values(world: &World, edited: &Wearable) -> Vec<u8> {
         .filter(|param| param.kind == edited.kind)
         .filter_map(|param| edited.params.get(&param.id).map(|value| (param.id, *value)))
         .collect();
-    world.avatar_lib.shape_params.edit_values(world.server_visual_params(), &values)
+    world.avatar_lib.shape_params.edit_values(world.editor_base_params(), &values)
 }

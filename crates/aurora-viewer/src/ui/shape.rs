@@ -286,7 +286,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
                     let weights = world
                         .avatar_lib
                         .shape_params
-                        .weights_with(world.server_visual_params(), &draft.edited.params);
+                        .weights_with(world.editor_base_params(), &draft.edited.params);
                     let shape = world.avatar_lib.shape_params.shape_weights(&weights, &world.avatar_lib.rig);
                     let (_, height) = crate::scene::shape::body_size(&world.avatar_lib.rig, &shape.local_pos, &shape.scale);
                     // LLPanelEditWearable::updateTypeSpecificControls adds 0.195 m

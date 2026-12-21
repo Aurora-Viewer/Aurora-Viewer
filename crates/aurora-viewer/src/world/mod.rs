@@ -796,8 +796,9 @@ pub struct World {
     /// Bakes the scene swapped in, by avatar (`refresh_bakes`).
     bake_refreshes: HashMap<Uuid, u64>,
     shape_preview: Option<Vec<u8>>,
-    /// The shape just saved from an editor, drawn for our own avatar until
-    /// the region sends the appearance that carries it (`hold_saved_shape`).
+    /// The look just saved from an editor, drawn for our own avatar until the
+    /// region sends an appearance that brings news about the parameters
+    /// (`hold_saved_shape`).
     shape_saved: Option<Vec<u8>>,
     preview_bakes: HashMap<usize, Uuid>,
     /// Our own bakes as last sent (local_bakes.rs). The region does not send
@@ -3375,16 +3376,24 @@ impl World {
         }
     }
 
-    /// Our own avatar keeps showing a shape that was just saved until the
-    /// region's next appearance of ours arrives: closing the editor must not
-    /// bring the old shape back while the bake is under way (the Legacy Viewer
-    /// draws its own avatar from its wearables, not from the region's answer).
-    /// `None` drops it.
+    /// Our own avatar keeps showing a look that was just saved until the
+    /// region's appearance of ours brings news about the parameters: closing
+    /// the editor must not bring the old look back while the bake is under way
+    /// (the Legacy Viewer draws its own avatar from its wearables, not from
+    /// the region's answer). `None` drops it.
     pub fn hold_saved_shape(&mut self, values: Option<Vec<u8>>) {
         if self.shape_saved != values {
             self.shape_saved = values;
             self.shape_preview_generation = self.shape_preview_generation.wrapping_add(1);
         }
+    }
+
+    /// What an editor lays its draft over: the look saved and not yet
+    /// answered by the region, else the region's last appearance of ours. A
+    /// second save before the answer then keeps the first one. A draft in
+    /// progress is not part of it.
+    pub fn editor_base_params(&self) -> &[u8] {
+        self.shape_saved.as_deref().unwrap_or_else(|| self.server_visual_params())
     }
 
     pub fn server_visual_params(&self) -> &[u8] {
@@ -4408,7 +4417,15 @@ impl World {
                 }
                 self.appearance_counter += 1;
                 if own {
-                    self.hold_saved_shape(None);
+                    // An answer from before the save, still on its way, has the
+                    // old values again: it must not bring the old look back.
+                    if self
+                        .appearances
+                        .get(&id)
+                        .is_none_or(|(old, _)| old.visual_params != a.visual_params)
+                    {
+                        self.hold_saved_shape(None);
+                    }
                     // (with the outfit restore lines: when our bakes came; the
                     // hover height is the one the region tells the other
                     // viewers: after a region change, what the region left

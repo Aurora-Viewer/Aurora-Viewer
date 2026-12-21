@@ -423,6 +423,110 @@ fn saving_a_copy_replaces_only_the_edited_layer_and_preserves_layer_order() {
     );
 }
 
+/// A parameter of `kind` that the avatar transmits, and a value that changes it.
+fn visible_param(world: &World, kind: u8) -> Option<(i32, f32)> {
+    let base = world.editor_base_params();
+    catalog::PARAMS.iter().filter(|param| param.kind == kind).find_map(|param| {
+        let at = |weight: f32| {
+            world
+                .avatar_lib
+                .shape_params
+                .edit_values(base, &BTreeMap::from([(param.id, weight)]))
+        };
+        (at(param.min) != at(param.max)).then_some((param.id, param.max))
+    })
+}
+
+fn own_appearance(world: &mut World, visual_params: Vec<u8>, cof_version: i32) {
+    world.apply(aurora_net::NetEvent::Appearance(aurora_net::AvatarAppearance {
+        avatar_id: world.agent_id,
+        visual_params,
+        texture_entry: None,
+        cof_version,
+        appearance_version: 1,
+        hover_height: 0.0,
+        attachments: Vec::new(),
+    }));
+}
+
+/// An edit of the draft and the request that saves it.
+fn edit_and_save(world: &mut World, state: &mut State, kind: u8) -> (Uuid, (i32, f32)) {
+    let (param, weight) = visible_param(world, kind).expect("a transmitted parameter");
+    state.draft.as_mut().expect("draft").edited.params.insert(param, weight);
+    state.changed(world);
+    let NetCommand::SaveWearable { request, .. } = state.save(world, None).expect("save") else {
+        panic!("wearable save");
+    };
+    (request, (param, weight))
+}
+
+fn weight_of(world: &World, id: i32) -> f32 {
+    world
+        .avatar_lib
+        .shape_params
+        .weights(world.visual_params(&world.agent_id).expect("look"))[&id]
+}
+
+#[test]
+fn a_saved_wearable_look_stays_until_the_region_answers_and_keeps_an_earlier_save() {
+    let (mut world, mut state, id) = fixture(2);
+    let before = world.avatar_lib.shape_params.values_with(&[(33, -1.0)]);
+    own_appearance(&mut world, before.clone(), 1);
+    // an earlier save of another editor, not answered yet
+    let earlier = world
+        .avatar_lib
+        .shape_params
+        .edit_values(world.editor_base_params(), &BTreeMap::from([(33, 1.0)]));
+    world.hold_saved_shape(Some(earlier));
+    let (request, (param, weight)) = edit_and_save(&mut world, &mut state, 2);
+    let item = world.inventory.items[&id].clone();
+    assert_eq!(state.saved(&mut world, request, Ok(item)), Some((id, id)));
+    state.close(&mut world);
+    assert!((weight_of(&world, param) - weight).abs() < 0.05, "the saved edit stays");
+    assert!((weight_of(&world, 33) - 1.0).abs() < 0.05, "the earlier save stays");
+    // an answer from before the saves does not bring the old look back
+    own_appearance(&mut world, before, 2);
+    assert!((weight_of(&world, param) - weight).abs() < 0.05);
+    // the one with news does
+    let answer = world.avatar_lib.shape_params.values_with(&[(33, 0.0)]);
+    own_appearance(&mut world, answer.clone(), 3);
+    assert_eq!(world.visual_params(&world.agent_id), Some(answer.as_slice()));
+}
+
+#[test]
+fn a_wearable_saved_as_a_copy_holds_nothing() {
+    let (mut world, mut state, id) = fixture(2);
+    let before = world.avatar_lib.shape_params.values_with(&[(33, -1.0)]);
+    own_appearance(&mut world, before.clone(), 1);
+    let (request, _) = edit_and_save(&mut world, &mut state, 2);
+    let mut copy = world.inventory.items[&id].clone();
+    copy.id = Uuid::from_u128(60003);
+    assert_eq!(state.saved(&mut world, request, Ok(copy)), Some((id, Uuid::from_u128(60003))));
+    assert_eq!(world.visual_params(&world.agent_id), Some(before.as_slice()));
+}
+
+#[test]
+fn a_wearable_taken_off_while_it_saved_holds_nothing() {
+    for kind in 4..=12 {
+        let (mut world, mut state, id) = fixture(kind);
+        let before = world.avatar_lib.shape_params.values_with(&[(33, -1.0)]);
+        own_appearance(&mut world, before.clone(), 1);
+        if visible_param(&world, kind).is_none() {
+            continue;
+        }
+        let (request, _) = edit_and_save(&mut world, &mut state, kind);
+        let (change, _) = appearance::plan(&world.inventory, Action::Remove(id), &HashMap::new()).expect("take it off while it saves");
+        appearance::demo_mutate(&mut world.inventory, world.agent_id, &change).expect("taken off");
+        assert!(!worn(&world, id));
+        let item = world.inventory.items[&id].clone();
+        assert!(state.saved(&mut world, request, Ok(item)).is_some());
+        state.close(&mut world);
+        assert_eq!(world.visual_params(&world.agent_id), Some(before.as_slice()), "kind {kind}");
+        return;
+    }
+    panic!("no clothing kind has a transmitted parameter");
+}
+
 #[test]
 fn blank_and_transparent_textures_are_allowed_on_tattoo_skin_and_universal_layers() {
     for kind in [1, 14, 16] {
