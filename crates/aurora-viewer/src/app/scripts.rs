@@ -106,6 +106,32 @@ fn history_demo() -> bool {
     *ENABLED.get_or_init(|| std::env::var("AURORA_DEMO_SCRIPTS").is_ok_and(|mode| mode == "history"))
 }
 
+/// Whether a script may enter the local history: personally owned and
+/// authored (see [`ScriptInfo::history_owned`]), not hidden by RLVa, and
+/// saveable in its object.
+fn history_eligible(info: &ScriptInfo, view_blocked: bool, can_save: bool) -> bool {
+    info.history_owned && !view_blocked && can_save
+}
+
+/// The capture for an acknowledged save when recording applies: the scope
+/// to record under and the revision limit. The caller supplies the RLVa
+/// answers read from the world.
+fn history_capture(
+    recording: bool,
+    scope: Option<crate::ui::scripts::HistoryScope>,
+    info: Option<&ScriptInfo>,
+    view_blocked: bool,
+    can_save: bool,
+    limit: usize,
+) -> Option<(crate::ui::scripts::HistoryScope, usize)> {
+    if !recording {
+        return None;
+    }
+    let info = info?;
+    let scope = scope?;
+    history_eligible(info, view_blocked, can_save).then_some((scope, limit))
+}
+
 struct ScriptInfo {
     name: String,
     handle: u64,
@@ -716,7 +742,11 @@ impl App {
     }
 
     fn script_history_allowed(&self, target: ScriptTarget, info: &ScriptInfo) -> bool {
-        info.history_owned && !self.world.rlva.has("viewscript") && self.world.rlva_can_save_script(target.object)
+        history_eligible(
+            info,
+            self.world.rlva.has("viewscript"),
+            self.world.rlva_can_save_script(target.object),
+        )
     }
 
     pub(super) fn show_scripts(&mut self, ctx: &egui::Context, p: &Palette) {
@@ -1080,15 +1110,18 @@ impl App {
     }
 
     pub(super) fn script_saved(&mut self, request: Uuid, target: ScriptTarget, result: Result<ScriptSaved, String>) {
-        let capture = if result.is_ok()
-            && (self.settings.script_editor.local_history || self.demo && history_demo())
-            && self
-                .script_info(target)
-                .as_ref()
-                .is_some_and(|info| self.script_history_allowed(target, info))
-        {
-            self.script_history_scope()
-                .map(|scope| (&self.egui_ctx, scope, usize::from(self.settings.script_editor.local_history_limit)))
+        let recording = self.settings.script_editor.local_history || self.demo && history_demo();
+        let capture = if result.is_ok() && recording {
+            let info = self.script_info(target);
+            history_capture(
+                recording,
+                self.script_history_scope(),
+                info.as_ref(),
+                self.world.rlva.has("viewscript"),
+                self.world.rlva_can_save_script(target.object),
+                usize::from(self.settings.script_editor.local_history_limit),
+            )
+            .map(|(scope, limit)| (&self.egui_ctx, scope, limit))
         } else {
             None
         };
@@ -1217,6 +1250,67 @@ mod tests {
         assert!(!personal_script(agent, other, agent));
         assert!(!personal_script(agent, agent, other));
         assert!(!personal_script(Uuid::nil(), Uuid::nil(), Uuid::nil()));
+    }
+
+    fn history_info(history_owned: bool) -> ScriptInfo {
+        ScriptInfo {
+            name: "Test".into(),
+            handle: 0,
+            owner: Uuid::from_u128(1),
+            asset: Uuid::from_u128(2),
+            can_read: true,
+            can_edit: true,
+            history_owned,
+            flags: 0,
+        }
+    }
+
+    #[test]
+    fn history_capture_allows_eligible_inventory_and_prim_scripts() {
+        use crate::ui::scripts::HistoryScope;
+
+        let scope = HistoryScope::new(Uuid::from_u128(1), "demo".into(), true);
+        // Inventory and prim scripts decide on the same ScriptInfo fields:
+        // script_info derives history_owned for both shapes.
+        let info = history_info(true);
+        assert_eq!(
+            history_capture(true, Some(scope.clone()), Some(&info), false, true, 50),
+            Some((scope.clone(), 50))
+        );
+        assert!(history_eligible(&info, false, true));
+        assert_eq!(
+            history_capture(true, Some(scope), Some(&info), false, true, 7).map(|(_, limit)| limit),
+            Some(7)
+        );
+    }
+
+    #[test]
+    fn history_capture_refuses_recording_off_and_revoked_permission() {
+        use crate::ui::scripts::HistoryScope;
+
+        let scope = HistoryScope::new(Uuid::from_u128(1), "demo".into(), true);
+        let info = history_info(true);
+        assert!(
+            history_capture(false, Some(scope.clone()), Some(&info), false, true, 50).is_none(),
+            "recording off"
+        );
+        assert!(
+            history_capture(true, Some(scope.clone()), Some(&history_info(false)), false, true, 50).is_none(),
+            "not personally owned and authored"
+        );
+        assert!(
+            history_capture(true, Some(scope.clone()), Some(&info), true, true, 50).is_none(),
+            "viewscript blocked"
+        );
+        assert!(
+            history_capture(true, Some(scope.clone()), Some(&info), false, false, 50).is_none(),
+            "cannot save"
+        );
+        assert!(history_capture(true, None, Some(&info), false, true, 50).is_none(), "no scope");
+        assert!(
+            history_capture(true, Some(scope), None, false, true, 50).is_none(),
+            "no such script"
+        );
     }
 
     #[test]
