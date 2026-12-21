@@ -17332,21 +17332,26 @@ impl Backend {
             while sz < ir_bytes {
                 sz *= 2;
             }
-            self.instance_records = self.device.create_buffer(&wgpu::BufferDescriptor {
+            let scope = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+            let next = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("instance records"),
                 size: sz,
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
-            self.records_bind_group = Self::make_records_bg(
-                &self.device,
-                &self.records_layout,
-                &scene,
-                self.cull.masks().0,
-                &self.instance_records,
-            );
+            if pollster::block_on(scope.pop()).is_none() {
+                let bg = Self::make_records_bg(
+                    &self.device,
+                    &self.records_layout,
+                    &scene,
+                    self.cull.masks().0,
+                    &next,
+                );
+                self.instance_records = next;
+                self.records_bind_group = bg;
+            }
         }
-        if ir_bytes > 0 {
+        if ir_bytes > 0 && ir_bytes <= self.instance_records.size() {
             self.queue
                 .write_buffer(&self.instance_records, 0, bytemuck::cast_slice(&self.instance_records_cpu));
         }
@@ -20702,7 +20707,7 @@ impl Backend {
                 "scene b",
                 last && whole,
                 into,
-                ts_span(&self.timer, Some(MARK_GLOW_END), (!split && !st_on).then_some(MARK_BLEND_END)),
+                ts_span(&self.timer, Some(MARK_GLOW_END), (!split && !st_on && whole).then_some(MARK_BLEND_END)),
             );
             bind_mesh(&mut pass, &self.groups.b);
             if let Some((ssr, gbg)) = reflections {
@@ -20742,7 +20747,14 @@ impl Backend {
                 } else {
                     "scene b, reflections on"
                 };
-                pass = begin_scene_b(&mut encoder, &self.targets, label, last, false);
+                pass = begin_scene_b_into(
+                    &mut encoder,
+                    &self.targets,
+                    label,
+                    last,
+                    false,
+                    ts_span(&self.timer, None, (!split && !st_on).then_some(MARK_BLEND_END)),
+                );
                 bind_mesh(&mut pass, water_copy.map_or(&self.groups.b, |(water_group, _)| water_group));
             }
             let (water_pipe, water_unclipped) = match &folded_water {
