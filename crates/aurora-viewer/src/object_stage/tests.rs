@@ -140,6 +140,22 @@ fn an_extra_rigged_mesh_is_worn_on_the_wearers_joints() {
     });
     let model = input.prepare(&world.avatar_lib, None).expect("worn");
     let group = model.groups.iter().position(|g| g.root == id).expect("a group of its own");
+    // a piece the file left unrigged stands still, where it is drawn
+    let (_, mut loose) = worn_input();
+    let mut unrigged = part(None);
+    unrigged.skin = None;
+    loose.extra = Some(super::Extra {
+        id,
+        model: Arc::new(Model {
+            parts: vec![part(None), unrigged],
+            center: Vec3::ZERO,
+            radius: 1.0,
+        }),
+    });
+    let both = loose.prepare(&world.avatar_lib, None).expect("worn");
+    let unit = both.units.iter().find(|u| u.id == id).expect("the mesh");
+    let drawn = both.model.parts.len() - model.model.parts.len();
+    assert_eq!(drawn, 1, "the unrigged piece too: {unit:?}", unit = unit.id);
     assert_eq!(group, model.groups.len() - 1, "after the outfit");
     let units: Vec<_> = model.units.iter().filter(|u| u.group == group).collect();
     assert_eq!(units.len(), 1);

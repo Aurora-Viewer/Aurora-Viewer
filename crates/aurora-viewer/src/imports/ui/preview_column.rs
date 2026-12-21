@@ -338,6 +338,7 @@ fn stage(
     if response.double_clicked() {
         view.reset_camera();
     }
+    stage_keys(ui, &response, view);
     // framed in the room between the tools and the caption, as the stage
     // frames what it shows (object_stage's view)
     let free = egui::Rect::from_min_max(
@@ -875,21 +876,40 @@ fn mesh_preview(
     let id = entry.id;
     // the body the Weights view shows the mesh on, as it can be shown: the
     // standard one stands in for our own avatar out of the world
+    // our own avatar wears it: Inspect's stage of our outfit, posed by the
+    // import copy, with the mesh among what it wears (`App::import_own_stage`)
+    let wants_own = chosen == MeshBody::Own
+        && own.possible
+        && matches!(&entry.source, Some(Source::Mesh(draft))
+            if draft.inspector.avatar.valid() && draft.options.skin && draft.preview_weights && !draft.preview_physics);
+    if wants_own {
+        // (asked while the standard body stands in for a stage RLVa
+        // refuses: the copy stays, and with it the answer)
+        *own.wanted = Some(id);
+    }
+    // where our outfit cannot be shown (RLVa, nothing to show), the
+    // standard body stands in for it, as out of the world
+    let shut = matches!(
+        own.stage.stage.model(),
+        Err(crate::object_stage::Absent::Refused | crate::object_stage::Absent::Nothing)
+    );
     let body = match chosen {
-        MeshBody::Own if !own.possible => MeshBody::Standard,
+        MeshBody::Own if !own.possible || (wants_own && shut) => MeshBody::Standard,
         body => body,
     };
     if let Some(Source::Mesh(draft)) = &mut entry.source
         && draft.preview_body != body
     {
+        // (only the standard body changes what the preview is made of)
+        let remade = draft.preview_body == MeshBody::Standard || body == MeshBody::Standard;
         draft.preview_body = body;
-        entry.invalidate_preview();
+        if remade {
+            entry.invalidate_preview();
+        }
     }
     let Some(Source::Mesh(draft)) = &entry.source else { return };
     let rigged = draft.inspector.avatar.valid() && draft.options.skin;
-    // our own avatar wears it: Inspect's stage of our outfit, posed by the
-    // import copy, with the mesh among what it wears (`App::import_own_stage`)
-    let on_own = body == MeshBody::Own && rigged && draft.preview_weights && !draft.preview_physics;
+    let on_own = wants_own && body == MeshBody::Own;
     let before = (entry.view.edges, draft.preview_physics, draft.preview_weights, draft.preview_lod);
     // the studio's light in every view, so that switching views changes
     // what is shown, never the light; but a see-through collision fill is
@@ -906,15 +926,14 @@ fn mesh_preview(
     let mut switched = false;
     // the levels alone at the stage's foot: no figures over them (the fee
     // and the land impact are in the settings and the footer) nor a bar of
-    // camera buttons under them, the mouse and the keys turn the view
-    // (human request, 2026-12-21)
+    // camera buttons under them: the pointer turns the view, and the arrow
+    // keys once it has the focus (human request, 2026-12-21)
     let strip = 44.0;
     let caption = rect.bottom() - INSET - strip - 8.0;
     mesh_panel::prepare_view(entry, p, prefs);
     let failed = entry.preview_error.is_some() && !entry.preview_pending;
     let mut own_drawn = false;
     if on_own {
-        *own.wanted = Some(id);
         let (ground, light) = ground(ui, p);
         if own.stage.stage.model().is_ok() {
             ui.painter().rect_filled(rect, egui::CornerRadius::ZERO, ground);
@@ -1021,8 +1040,12 @@ fn mesh_preview(
             ui.add_space(4.0);
             let (_, light) = ground(ui, p);
             let start = aurora_render::preview::View::default();
-            let moved = (entry.view.yaw, entry.view.pitch, entry.view.distance, entry.view.pan)
-                != (start.yaw, start.pitch, start.distance, start.pan);
+            let moved = if own_drawn {
+                own.stage.camera_moved()
+            } else {
+                (entry.view.yaw, entry.view.pitch, entry.view.distance, entry.view.pan)
+                    != (start.yaw, start.pitch, start.distance, start.pan)
+            };
             widgets::icon_menu_tinted(ui, p, "settings-filled", aurora_i18n::tr!("import-preview-settings"), p.ink, |ui| {
                 ui.set_min_width(230.0);
                 // the view switch beside it already shows the edges, the
@@ -1129,6 +1152,45 @@ fn mesh_preview(
     if changed_view && (after.1 != before.1 || after.2 != before.2 || draft.preview_lod != before.3) {
         entry.invalidate_preview();
     }
+}
+
+/// The arrow keys turn the view once it has the focus (Shift: they move
+/// it), + and - bring it nearer and further, as the camera buttons it lost
+/// did and as the object stage's keys do (ui/object_stage.rs).
+fn stage_keys(ui: &egui::Ui, response: &egui::Response, view: &mut aurora_render::preview::View) {
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, aurora_i18n::tr!("stage-hint")));
+    if !response.has_focus() {
+        return;
+    }
+    ui.memory_mut(|m| {
+        m.set_focus_lock_filter(
+            response.id,
+            egui::EventFilter {
+                horizontal_arrows: true,
+                vertical_arrows: true,
+                ..Default::default()
+            },
+        );
+    });
+    let shift = ui.input(|i| i.modifiers.shift);
+    let pressed = |key| ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, key) || i.consume_key(egui::Modifiers::NONE, key));
+    let [left, right, up, down, nearer, further] = [
+        egui::Key::ArrowLeft,
+        egui::Key::ArrowRight,
+        egui::Key::ArrowUp,
+        egui::Key::ArrowDown,
+        egui::Key::Plus,
+        egui::Key::Minus,
+    ]
+    .map(|key| f32::from(u8::from(pressed(key))));
+    if shift {
+        view.pan[0] += (right - left) * 0.06;
+        view.pan[1] += (down - up) * 0.06;
+    } else {
+        view.yaw += (left - right) * 0.5;
+        view.pitch = (view.pitch + (up - down) * 0.25).clamp(-1.2, 1.4);
+    }
+    view.distance = (view.distance * 0.8f32.powf(nearer - further)).clamp(0.2, 20.0);
 }
 
 /// The menu of what wears a rigged mesh in the Weights view: our own

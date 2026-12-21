@@ -40,6 +40,8 @@ const FOOTER: f32 = 58.0;
 /// The price's own row over Options at the queue's foot, while the preview
 /// is expanded (`Imports::preview_expanded`).
 const PRICE_ROW: f32 = 86.0;
+/// A message's line over the price, in that room.
+const MESSAGE_ROW: f32 = 24.0;
 /// How long the settings column takes to step aside, or to come back.
 const EXPAND_TIME: f32 = 0.24;
 /// The grip on the preview's left edge.
@@ -166,12 +168,21 @@ pub(super) fn show(
             ui.data_mut(|d| d.insert_temp(demo_key, true));
             imports.preview_expanded = true;
         }
-        if !(with_preview && imports.active.is_some() && imports.tab != Tab::Permissions && !busy) {
+        // only a mesh's preview has the button that expands it
+        let mesh = imports
+            .active
+            .and_then(|id| imports.entries.iter().find(|e| e.id == id))
+            .is_some_and(|e| matches!(e.source, Some(Source::Mesh(_))));
+        if !(with_preview && mesh && imports.tab != Tab::Permissions && !busy) {
             imports.preview_expanded = false;
         }
+        // Esc is this window's while it is the one in front, with nothing
+        // over it (a menu, a dialog, a text being typed)
         if imports.preview_expanded
             && !ui.ctx().text_edit_focused()
             && !egui::Popup::is_any_open(ui.ctx())
+            && ui.ctx().memory(|m| m.top_modal_layer()).is_none()
+            && ui.ctx().top_layer_id() == Some(ui.layer_id())
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
             imports.preview_expanded = false;
@@ -196,7 +207,9 @@ pub(super) fn show(
         // moves over Options at the queue's foot
         let settings_w = (full.width() - queue_w - preview_w).max(0.0);
         let shown_w = preview_w + settings_w * expanded;
-        let footer_h = FOOTER + PRICE_ROW * expanded;
+        // (a message stands over the price)
+        let price_row = PRICE_ROW + if imports.message.is_empty() { 0.0 } else { MESSAGE_ROW };
+        let footer_h = FOOTER + price_row * expanded;
         let left = egui::Rect::from_min_size(full.min, Vec2::new(queue_w, full.height() - footer_h));
         let right = egui::Rect::from_min_max(egui::pos2(full.right() - shown_w, full.top()), full.max);
         let middle = egui::Rect::from_min_max(egui::pos2(left.right(), full.top()), egui::pos2(right.left(), left.bottom()));

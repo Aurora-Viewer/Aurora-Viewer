@@ -750,43 +750,54 @@ impl Building {
         });
     }
 
-    /// `extra`'s skinned parts as the group `group`: a bone per joint of
-    /// each skin, on the wearer's joint of that index, as a rigged mesh
-    /// worn (its guides and diagnostic parts are the import preview's own).
+    /// `extra`'s parts as the group `group`: a bone per joint of each skin,
+    /// on the wearer's joint of that index, as a rigged mesh worn; a part
+    /// without a skin (a level or piece the file left unrigged) stands where
+    /// the import preview draws it, as its Weights view shows it unposed.
+    /// Its guides and diagnostic parts are the import preview's own. Never
+    /// cut for the outfit's vertices: it is what the view is for.
     fn extra(&mut self, extra: &Extra, group: usize) {
         let (first_bone, first_part, first_cluster) = (self.bind.len(), self.parts.len(), self.clusters.len());
         let shown = extra.model.parts.iter().filter(|part| part.guide.is_none() && !part.diagnostic);
         let mut skins: Vec<(*const Skin, Arc<Skin>)> = Vec::new();
+        let mut still: Option<Arc<Skin>> = None;
         for part in shown {
-            let Some(skin) = &part.skin else { continue };
-            if self.vertices + part.vertices.len() > MAX_VERTICES {
-                break;
-            }
-            let ours = match skins.iter().find(|(at, _)| std::ptr::eq(*at, Arc::as_ptr(skin))) {
-                Some((_, ours)) => ours.clone(),
-                None => {
-                    let start = self.bind.len();
-                    for (joint, matrix) in skin.joints.iter().zip(&skin.inverse_bind) {
-                        self.drivers.push(Driver::Joint(*joint));
-                        self.bind.push(*matrix);
-                    }
-                    let ours = Arc::new(Skin {
-                        joints: (start..self.bind.len()).collect(),
-                        inverse_bind: self.bind[start..].to_vec(),
-                        rest: vec![Mat4::IDENTITY; self.bind.len() - start],
-                    });
-                    skins.push((Arc::as_ptr(skin), ours.clone()));
-                    ours
-                }
+            let ours = match &part.skin {
+                Some(skin) => self.extra_skin(&mut skins, skin),
+                None => still
+                    .get_or_insert_with(|| {
+                        let bone = self.bind.len();
+                        self.drivers.push(Driver::Still(Mat4::IDENTITY));
+                        self.bind.push(Mat4::IDENTITY);
+                        Arc::new(Skin {
+                            joints: vec![bone],
+                            inverse_bind: vec![Mat4::IDENTITY],
+                            rest: vec![Mat4::IDENTITY],
+                        })
+                    })
+                    .clone(),
+            };
+            // (a part without a skin: its vertices on the one still bone)
+            let vertices: Arc<[Vertex]> = if part.skin.is_some() {
+                part.vertices.clone()
+            } else {
+                part.vertices
+                    .iter()
+                    .map(|v| Vertex {
+                        joints: [0; 4],
+                        weights: [1.0, 0.0, 0.0, 0.0],
+                        ..*v
+                    })
+                    .collect()
             };
             let start = ours.joints.first().copied().unwrap_or(first_bone);
             self.clusters
-                .extend(clusters(&part.vertices, &part.indices, start, ours.joints.len(), self.parts.len()));
-            self.vertices += part.vertices.len();
+                .extend(clusters(&vertices, &part.indices, start, ours.joints.len(), self.parts.len()));
+            self.vertices += vertices.len();
             self.parts.push(Part {
                 diagnostic: false,
                 guide: None,
-                vertices: part.vertices.clone(),
+                vertices,
                 indices: part.indices.clone(),
                 textures: part.textures.clone(),
                 material: part.material,
@@ -805,6 +816,28 @@ impl Building {
             bones: first_bone..self.bind.len(),
             parts: first_part..self.parts.len(),
         });
+    }
+
+    /// The bones of an extra part's skin (shared by the parts that share
+    /// it): the wearer's joints it names.
+    fn extra_skin(&mut self, skins: &mut Vec<(*const Skin, Arc<Skin>)>, skin: &Arc<Skin>) -> Arc<Skin> {
+        match skins.iter().find(|(at, _)| std::ptr::eq(*at, Arc::as_ptr(skin))) {
+            Some((_, ours)) => ours.clone(),
+            None => {
+                let start = self.bind.len();
+                for (joint, matrix) in skin.joints.iter().zip(&skin.inverse_bind) {
+                    self.drivers.push(Driver::Joint(*joint));
+                    self.bind.push(*matrix);
+                }
+                let ours = Arc::new(Skin {
+                    joints: (start..self.bind.len()).collect(),
+                    inverse_bind: self.bind[start..].to_vec(),
+                    rest: vec![Mat4::IDENTITY; self.bind.len() - start],
+                });
+                skins.push((Arc::as_ptr(skin), ours.clone()));
+                ours
+            }
+        }
     }
 
     fn finish(

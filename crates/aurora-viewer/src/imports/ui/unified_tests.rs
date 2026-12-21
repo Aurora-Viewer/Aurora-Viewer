@@ -1298,6 +1298,30 @@ fn the_expanded_preview_takes_the_settings_room_until_esc_a_question_or_options(
     f.imports.tab = Tab::Permissions;
     f.frame(Vec::new());
     assert!(!f.imports.preview_expanded, "Options");
+    f.imports.tab = Default::default();
+    // a row whose preview has no expand button (the texture)
+    expand(&mut f);
+    let texture = f.imports.entries[1].id;
+    f.click_row(texture);
+    f.frame(Vec::new());
+    assert_eq!(f.imports.active, Some(texture));
+    assert!(!f.imports.preview_expanded, "a texture's preview has no button to set it back");
+    // a message, in the price's place where the queue has no room for
+    // both, over the button and whole (its line's room is added)
+    let mesh = f.imports.entries[0].id;
+    f.click_row(mesh);
+    f.frame(Vec::new());
+    f.imports.message = "Something went wrong".into();
+    f.ctx
+        .data_mut(|d| d.remove::<egui::Rect>(egui::Id::unique("import_footer_message")));
+    expand(&mut f);
+    let message = rect(&f, "import_footer_message");
+    let options = rect(&f, "import_options_button");
+    assert!(
+        message.bottom() < options.top() && message.height() > 10.0,
+        "{message:?} over {options:?}"
+    );
+    assert!(message.top() > column(&f).top() + 400.0, "in the footer: {message:?}");
 }
 
 fn rigged_entry() -> Entry {

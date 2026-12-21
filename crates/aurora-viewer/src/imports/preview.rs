@@ -714,13 +714,6 @@ pub(super) fn build(
             // and never for weights that cannot go up (unknown joints: the
             // Weights view is off then, whatever preview_weights says).
             let rigged = draft.inspector.avatar.valid() && draft.options.skin;
-            // the standard body under the mesh, on the same skeleton and
-            // pose as the Weights view's (human request, 2026-12-21)
-            if draft.preview_body == super::MeshBody::Standard && draft.preview_weights && rigged && !unposed && !draft.preview_physics {
-                let skins = draft.scene.models.iter().filter_map(|model| model.skin.as_ref());
-                let world = mesh_joint_world(&avatars.rig, skins, draft.show_overrides, draft.options.pelvis, draft.preview_bend);
-                parts.extend(standard_body(avatars, &world));
-            }
             if draft.show_joints && draft.preview_weights && rigged && !unposed && !draft.preview_physics {
                 // in the order of the models, as the Weights view's pose
                 // takes the imported positions (mesh::preview::imported_base)
@@ -742,6 +735,14 @@ pub(super) fn build(
                     );
                     parts.extend(overlay);
                 }
+            }
+            // the standard body under the mesh, on the same skeleton and
+            // pose as the Weights view's (human request, 2026-12-21); after
+            // the overlay, which marks the joints the mesh's own skins use
+            if draft.preview_body == super::MeshBody::Standard && draft.preview_weights && rigged && !unposed && !draft.preview_physics {
+                let skins = draft.scene.models.iter().filter_map(|model| model.skin.as_ref());
+                let world = mesh_joint_world(&avatars.rig, skins, draft.show_overrides, draft.options.pelvis, draft.preview_bend);
+                parts.extend(standard_body(avatars, &world));
             }
         }
         Source::Material { value, images } => {
@@ -1261,6 +1262,20 @@ mod tests {
             ..draft.clone()
         });
         assert!(super::ui::lowest(&worn) < super::ui::lowest(&alone));
+        // the rig preview marks the joints the mesh uses, not the body's
+        draft.show_joints = true;
+        let marked = render(&draft);
+        let rigged = marked
+            .parts
+            .iter()
+            .filter(|part| {
+                part.guide
+                    .is_some_and(|g| g.color == rig_colors::RIGGED || g.color == rig_colors::SELECTED)
+            })
+            .flat_map(|part| part.vertices.iter().map(|v| v.joints[0]))
+            .collect::<std::collections::HashSet<_>>();
+        assert!(rigged.len() <= 2, "the pelvis alone (and the selected joint): {rigged:?}");
+        draft.show_joints = false;
         // nowhere else than the Weights view, and only rigged
         for (weights, physics, skinned) in [(false, false, true), (true, true, true), (true, false, false)] {
             let mut other = draft.clone();

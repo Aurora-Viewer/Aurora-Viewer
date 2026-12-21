@@ -439,7 +439,7 @@ impl Draft {
             // Rig preview: on until the creator turns it off
             show_joints: true,
             show_overrides: false,
-            preview_body: super::MeshBody::Skeleton,
+            preview_body: super::MeshBody::Own,
         };
         draft.clamp_scale();
         draft

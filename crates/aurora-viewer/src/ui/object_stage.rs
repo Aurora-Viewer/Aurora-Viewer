@@ -193,6 +193,11 @@ impl StageUi {
         self.camera = CAMERA;
     }
 
+    /// Whether the camera was turned, moved or brought nearer.
+    pub fn camera_moved(&self) -> bool {
+        self.camera != CAMERA
+    }
+
     /// Other objects: the view starts over.
     pub fn restart(&mut self) {
         self.camera = CAMERA;

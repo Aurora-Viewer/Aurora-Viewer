@@ -133,7 +133,10 @@ impl App {
         let w = &self.world;
         let group = |root: &Uuid| super::inspect::stage_group(w, root);
         let stage = &mut self.imports.own_stage;
-        stage.stage.extra = None;
+        // (a mesh worn for another row: not shown on this animation)
+        if stage.stage.extra.take().is_some() {
+            stage.stage.clear(&self.scene);
+        }
         stage.stage.update(w, &self.scene, &roots, group, Place::Worn(own), ctx, now);
         stage.worn = true;
         stage.single = false;
@@ -177,6 +180,10 @@ impl App {
         let w = &self.world;
         let group = |root: &Uuid| super::inspect::stage_group(w, root);
         let stage = &mut self.imports.own_stage;
+        // (another row's mesh, or none: never shown on this one)
+        if stage.stage.extra.as_ref().is_none_or(|extra| extra.id != mesh.0) && stage.stage.model().is_ok() {
+            stage.stage.clear(&self.scene);
+        }
         match mesh.1 {
             Some(model) => stage.stage.extra = Some(crate::object_stage::Extra { id: mesh.0, model }),
             None if stage.stage.extra.as_ref().is_some_and(|extra| extra.id == mesh.0) => {}
