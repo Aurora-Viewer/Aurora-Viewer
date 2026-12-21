@@ -3084,6 +3084,9 @@ pub(crate) struct ReflectTargets {
 /// written), and the sun's mask before the share joins it.
 pub(crate) struct LightTargets {
     share: [wgpu::TextureView; 2],
+    /// The means of the lamps' share and of the sun's over each pixel's
+    /// last few frames, beside the history (rt_lights.wgsl `calm_frames`).
+    fast: [wgpu::TextureView; 2],
     /// The share's denoiser guide, beside it (rt_denoise.wgsl).
     guide: [wgpu::TextureView; 2],
     /// The denoiser's two images, one read while the other is written.
@@ -3191,6 +3194,9 @@ struct Ab {
     around: bool,
     /// `guide`: how far a reflection's ray went, told to Ray Reconstruction.
     guide: bool,
+    /// `calm`: the lamps' and the sun's shadows on a moving surface kept as
+    /// long as a still one's while their last few frames agree with them.
+    calm: bool,
     /// `still`, `facing`, `twin`, `glow`, `crease`, `stretch`: the traced
     /// indirect light's parts (`PART_*`).
     parts: u32,
@@ -3228,6 +3234,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
         smooth: false,
         around: false,
         guide: false,
+        calm: false,
         parts: 0,
         seconds: 5.0,
     };
@@ -3256,6 +3263,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
             "smooth" => ab.smooth = true,
             "around" => ab.around = true,
             "guide" => ab.guide = true,
+            "calm" => ab.calm = true,
             "records" => ab.records = true,
             "still" => ab.parts |= PART_STILL,
             "facing" => ab.parts |= PART_FACING,
@@ -3370,6 +3378,13 @@ pub(crate) fn ab_around_off() -> bool {
 /// (rt_reflect.wgsl `cs_gloss`; the bounced light reads the part itself).
 fn ab_settle_off() -> bool {
     ab_out().is_some_and(|ab| ab.parts & PART_SETTLE != 0)
+}
+
+/// Whether `calm` is taken out this frame: the lamps' and the sun's shadows
+/// on a surface that moves then keep their few frames whatever they show,
+/// as before (rt_lights.wgsl `calm_frames`).
+fn ab_calm_off() -> bool {
+    ab_out().is_some_and(|ab| ab.calm)
 }
 
 /// Whether `guide` is taken out this frame: Ray Reconstruction is then told
@@ -3766,6 +3781,9 @@ pub(crate) struct GiTargets {
 }
 
 const GI_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// The lamps' and the sun's means over a pixel's last few frames, twelve
+/// bits each in the one float (`LightTargets::fast`).
+const LIGHT_FAST_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 /// The mean luminance of a pixel's last few frames (`GiTargets::fast`).
 const GI_FAST_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 pub(crate) struct GiReceivers<'a> {
@@ -5829,6 +5847,10 @@ impl Targets {
             let tint = |label: &'static str| sized(label, SHARE_FORMAT, if options.lights { size } else { (1, 1) });
             LightTargets {
                 share: [view("rt light share", SHARE_FORMAT), view("rt light share", SHARE_FORMAT)],
+                fast: [
+                    view("rt light last frames", LIGHT_FAST_FORMAT),
+                    view("rt light last frames", LIGHT_FAST_FORMAT),
+                ],
                 guide: [view("rt light guide", GUIDE_FORMAT), view("rt light guide", GUIDE_FORMAT)],
                 ping: [view("rt light denoise", DENOISE_FORMAT), view("rt light denoise", DENOISE_FORMAT)],
                 mid: view("rt light samples", MID_FORMAT),
@@ -7890,6 +7912,8 @@ impl Lights {
             storage_texture_entry(22, SHARE_FORMAT),
             storage_entry(25, false),
             storage_entry(30, false),
+            texture_entry(33, unfiltered),
+            storage_texture_entry(34, LIGHT_FAST_FORMAT),
         ];
         if noted {
             reuse_entries.push(storage_texture_entry(29, NOTE_FORMAT));
@@ -8398,8 +8422,9 @@ impl RtShadows {
                     tuning.lamp_softness.max(0.0),
                     sun_more_budget(t.size, LampQuality::of(tuning).sun_more),
                     LampQuality::of(tuning).reuse as f32,
-                    // (16 more for the history's old place, `ab_off`)
-                    uncovered as f32 + if old_place { 16.0 } else { 0.0 },
+                    // (16 more for the history's old place, `ab_off`; 32
+                    // more for a moving surface's few frames, `ab_calm_off`)
+                    uncovered as f32 + if old_place { 16.0 } else { 0.0 } + if ab_calm_off() { 32.0 } else { 0.0 },
                 ]
             },
             sun: self.sun.light,
@@ -8564,6 +8589,8 @@ impl RtShadows {
             view(20, &lt.sun_glass),
             view(21, &lt.glass[read]),
             view(22, &lt.glass[write]),
+            view(33, &lt.fast[read]),
+            view(34, &lt.fast[write]),
             wgpu::BindGroupEntry {
                 binding: 25,
                 resource: l.sun_asks.as_entire_binding(),
@@ -10405,6 +10432,56 @@ mod tests {
         assert_eq!(ab_of("settle").map(|ab| ab.parts), Ok(PART_SETTLE));
     }
 
+    /// The lamps' and the sun's shadows on a surface that moves keep a still
+    /// surface's frames while their last few agree with them, as the bounced
+    /// light does (`settled_frames`): a share of light between 0 and 1,
+    /// whose few frames' mean strays by what that share's rays would.
+    #[test]
+    fn a_moving_surfaces_shadows_keep_a_long_history_while_their_last_frames_agree() {
+        // rt_lights.wgsl `calm_frames`
+        fn calm(slow: f32, fast: f32, long: f32, short: f32) -> f32 {
+            let sigma = (slow * (1.0 - slow)).max(0.0).sqrt() / short.sqrt();
+            let lag = (slow - fast).abs() / sigma.max(1e-4 + 0.02 * slow.max(fast));
+            let t = (lag - 1.0).clamp(0.0, 1.0);
+            long + (short.min(long) - long) * t * t * (3.0 - 2.0 * t)
+        }
+        // in full light, in full shadow, and in a penumbra whose few frames
+        // stray as its rays do: a still surface's frames
+        assert_eq!(calm(1.0, 1.0, 32.0, 4.0), 32.0);
+        assert_eq!(calm(0.0, 0.0, 12.0, 4.0), 12.0);
+        assert_eq!(calm(0.5, 0.7, 12.0, 4.0), 12.0);
+        // a shadow comes over full light: the few frames at its first ray
+        assert_eq!(calm(1.0, 0.75, 32.0, 4.0), 4.0);
+        // and leaves: the same
+        assert_eq!(calm(0.0, 0.25, 12.0, 4.0), 4.0);
+        // a penumbra that goes dark: the few frames once they say so
+        assert_eq!(calm(0.5, 0.0, 12.0, 4.0), 4.0);
+
+        let lights = include_str!("shaders/rt_lights.wgsl").replace("\r\n", "\n");
+        assert!(lights.contains("fn calm_frames(slow: f32, fast: f32, long: f32) -> f32 {"));
+        assert!(lights.contains("    let sigma = sqrt(max(slow * (1.0 - slow), 0.0) / HISTORY_MOVING);"));
+        assert!(lights.contains("    return settled_frames(slow, fast, sigma, long, HISTORY_MOVING);"));
+        assert!(lights.contains("@group(0) @binding(33) var prev_fast: texture_2d<f32>;"));
+        assert!(lights.contains("@group(0) @binding(34) var out_fast: texture_storage_2d<r32float, write>;"));
+        // (two shares of twelve bits each in the one float, read back whole)
+        fn pack(a: f32, b: f32) -> f32 {
+            (a.clamp(0.0, 1.0) * 4095.0).round() * 4096.0 + (b.clamp(0.0, 1.0) * 4095.0).round()
+        }
+        fn unpack(p: f32) -> (f32, f32) {
+            let a = (p / 4096.0).floor();
+            (a / 4095.0, (p - a * 4096.0) / 4095.0)
+        }
+        for (a, b) in [(0.0, 0.0), (1.0, 1.0), (0.25, 0.75), (1.0, 0.0), (0.0, 1.0), (0.3337, 0.9991)] {
+            let (x, y) = unpack(pack(a, b));
+            assert!((x - a).abs() < 2e-4 && (y - b).abs() < 2e-4, "{a} {b}: {x} {y}");
+        }
+        assert!(lights.contains("    let q = round(clamp(v, vec2<f32>(0.0), vec2<f32>(1.0)) * 4095.0);"));
+        assert!(lights.contains("    return q.x * 4096.0 + q.y;"));
+        assert!(lights.contains("            longest = calm_frames(h.r, fast.x, HISTORY);"));
+        assert!(lights.contains("            sun_longest = calm_frames(h.g, fast.y, HISTORY_SUN);"));
+        assert_eq!(ab_of("calm").map(|ab| ab.calm), Ok(true));
+    }
+
     /// Ray Reconstruction keeps a reflection through a move of the view by
     /// how far its ray went (Streamline's guide, 4.1.9); told nothing, it
     /// keeps it as a print on its surface.
@@ -10778,6 +10855,7 @@ fn rule(v: vec4<f32>) -> f32 {{
             smooth: false,
             around: false,
             guide: false,
+            calm: false,
             parts: 0,
             seconds: 5.0,
         };
@@ -10834,6 +10912,7 @@ fn rule(v: vec4<f32>) -> f32 {{
                 smooth: false,
                 around: false,
                 guide: false,
+                calm: false,
                 parts: PARTS_DEFAULT,
                 seconds: 8.0,
             })

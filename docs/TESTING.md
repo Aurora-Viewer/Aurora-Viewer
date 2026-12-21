@@ -16565,6 +16565,18 @@ What the inventory must show with these scenarios:
     `AURORA_DEMO_PHYSICS=rock`): its bounced light is as even as a still
     body's; and one that steps from shade into light takes its new light
     as fast as with `AURORA_RT_AB=settle,off`.
+  - `calm`: the same for the lamps' and the sun's traced shadows on a
+    surface that moves on its own, which kept 4 frames of them: it keeps a
+    still surface's (12 of the lamps', 32 of the sun's) while the mean of
+    its last 4 frames is no further from its history than rays of that
+    share of light stray over 4 frames, and its 4 frames once it is twice
+    that far: a shadow came over it or left (rt_lights.wgsl `calm_frames`).
+    The shadow of something that moves keeps its own few frames as before.
+    Each pixel keeps the two means beside its history (`rt light last
+    frames`, twelve bits each in one float). To see with
+    `AURORA_RT_SHADOWS=1 AURORA_RT_LIGHTS=1 AURORA_DEMO_LIGHTS=8` on a body
+    that moves under lamps: the grain of its shadows is a still body's, and
+    its arm's shadow crosses its chest without a trail.
 
   The camera's motion's name (ray tracing or not, every anti-aliasing):
   - `motion`: where the camera's move alone puts a point on the last

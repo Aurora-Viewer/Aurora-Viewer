@@ -154,6 +154,33 @@ const HISTORY_MOVING: f32 = 4.0;
 // (`history_taps`): a curve's turn over a frame of motion stays above it,
 // the other wall of a corner does not.
 const HISTORY_FACING: f32 = 0.7;
+// The frames a share of light (the lamps', the sun's: 0 to 1) is averaged
+// over at most on a surface that moves on its own: `long`, a still
+// surface's, while the mean of its last `HISTORY_MOVING` frames (`fast`)
+// is no further from its history (`slow`) than rays of that share stray
+// over as many frames; `HISTORY_MOVING` once it is twice that far
+// (rt_history.wgsl `settled_frames`). A body that dances under a lamp kept
+// four frames of its shadows wherever it stood, in full light as under a
+// shadow that sweeps over it, and their grain with them. The shadow of what
+// moves keeps its own few frames (`HASTE_MOVING`), and the rays around a
+// pixel still bring its history to them where they all disagree with it.
+fn calm_frames(slow: f32, fast: f32, long: f32) -> f32 {
+    let sigma = sqrt(max(slow * (1.0 - slow), 0.0) / HISTORY_MOVING);
+    return settled_frames(slow, fast, sigma, long, HISTORY_MOVING);
+}
+// (`AURORA_RT_AB`'s `calm` taken out: 32 in `params.tuning.w`)
+fn calm() -> bool {
+    return (u32(params.tuning.w) & 32u) == 0u;
+}
+// The two means in the one float of `out_fast`: twelve bits each.
+fn pack_fast(v: vec2<f32>) -> f32 {
+    let q = round(clamp(v, vec2<f32>(0.0), vec2<f32>(1.0)) * 4095.0);
+    return q.x * 4096.0 + q.y;
+}
+fn unpack_fast(p: f32) -> vec2<f32> {
+    let x = floor(p / 4096.0);
+    return vec2<f32>(x, p - x * 4096.0) / 4095.0;
+}
 const MAX_LIGHTS: u32 = 64u;
 // Rays a pixel traces on a frame with no history (cs_lights).
 const RESET_RAYS: u32 = 8u;
@@ -304,6 +331,12 @@ const LAMP_MOVING_KEPT: f32 = 6.0;
 @group(0) @binding(14) var out_guide: texture_storage_2d<rgba16float, write>;
 // the depth prepass's motion (rt_history.wgsl), or black without it
 @group(0) @binding(12) var motion_tex: texture_2d<f32>;
+// `cs_lights_reuse`: the means of the lamps' share and of the sun's over
+// each pixel's last `HISTORY_MOVING` frames (`pack_fast`), beside the
+// history: what `calm_frames` holds a moving surface's long history
+// against. A still pixel stores its history's.
+@group(0) @binding(33) var prev_fast: texture_2d<f32>;
+@group(0) @binding(34) var out_fast: texture_storage_2d<r32float, write>;
 // A pixel's sample, from cs_lights to cs_lights_reuse: x the light's index
 // with `MID_SEEN` when its ray found it and `MID_DRAWN` when there is one,
 // y its weight, z the width of the penumbra where its
@@ -908,7 +941,7 @@ fn history_taps(pixel: vec2<i32>, depth: f32, world: vec3<f32>, dist: f32, n: ve
     let still = prev_pixel_through(params.prev_clip_from_clip, pixel, depth);
     var came = back_from(pixel, still, world, dist);
     // (`AURORA_RT_AB`'s `height` taken out)
-    if (params.tuning.w > 15.5) {
+    if ((u32(params.tuning.w) & 16u) != 0u) {
         came = back_of(pixel, world, dist);
     }
     if (params.mode.w < 0.5 || came.at.x < 0.0) {
@@ -1769,6 +1802,7 @@ fn lights_reuse(id: vec3<u32>, phase: u32) {
     }
     if (depth <= 0.0) {
         textureStore(out_share, pixel, vec4<f32>(1.0, 1.0, 0.0, 0.0));
+        textureStore(out_fast, pixel, vec4<f32>(pack_fast(vec2<f32>(1.0)), 0.0, 0.0, 0.0));
         textureStore(out_guide, pixel, vec4<f32>(0.0));
         textureStore(out_glass_history, pixel, vec4<f32>(1.0, 1.0, 1.0, 0.0));
         if (tinted) {
@@ -1942,12 +1976,28 @@ fn lights_reuse(id: vec3<u32>, phase: u32) {
     var note = NOTE_NEW;
     var note_rays = 1.0;
     let back = history_taps(pixel, depth, world, dist, n);
+    // the means of the lamps' share and of the sun's over the last few
+    // frames, on a surface that moves (`out_fast`)
+    var fast = vec2<f32>(sample, sun_now);
+    let calmed = back.moving && calm();
     if (has_history(back)) {
         note = select(0u, NOTE_SURFACE, back.moving);
         let past = share_history(back);
         let h = past.kept;
-        let longest = select(HISTORY, HISTORY_MOVING, back.moving);
-        let sun_longest = select(HISTORY_SUN, HISTORY_MOVING, back.moving);
+        var longest = select(HISTORY, HISTORY_MOVING, back.moving);
+        var sun_longest = select(HISTORY_SUN, HISTORY_MOVING, back.moving);
+        if (calmed) {
+            var was = vec2<f32>(0.0);
+            for (var k = 0; k < 4; k++) {
+                if (back.weight[k] > 0.0) {
+                    was += unpack_fast(textureLoad(prev_fast, back.at + vec2<i32>(k & 1, k >> 1u), 0).r) * back.weight[k];
+                }
+            }
+            let few = min(vec2<f32>(h.a, h.b) + 1.0, vec2<f32>(HISTORY_MOVING));
+            fast = mix(was, fast, 1.0 / few);
+            longest = calm_frames(h.r, fast.x, HISTORY);
+            sun_longest = calm_frames(h.g, fast.y, HISTORY_SUN);
+        }
         var kept = longest;
         if (total > 0.0) {
             kept = min(kept, total / fresh);
@@ -2227,6 +2277,7 @@ fn lights_reuse(id: vec3<u32>, phase: u32) {
     note |= select(0u, NOTE_SHADOW, kept_moving > 0.5) | select(0u, NOTE_SHARP, sharp);
     diag_note(pixel, vec4<u32>(u32(clamp(sun_frames, 0.0, 255.0)), note, u32(note_rays), u32(clamp(frames, 0.0, 255.0))));
     textureStore(out_glass_history, pixel, glass);
+    textureStore(out_fast, pixel, vec4<f32>(pack_fast(select(vec2<f32>(share, sun), fast, calmed)), 0.0, 0.0, 0.0));
     textureStore(out_guide, pixel, vec4<f32>(pack_normal(n), dist, moment));
     if (tinted) {
         textureStore(out_tint, pixel, vec4<f32>(tint, 0.0));
