@@ -1112,8 +1112,9 @@ pub struct World {
     /// On an OpenSim grid, the login grid as a Hypergrid address
     /// (`grids::home`, set by the app); None on Second Life.
     pub home_grid: Option<String>,
-    /// A region of this session named its grid (OpenSim's GridURL): one
-    /// that names none may be on another grid, reached by Hypergrid.
+    /// A region of this session gave a GridURL that is not blank, readable
+    /// or not (OpenSim): one that gives none may be on another grid, reached
+    /// by Hypergrid.
     pub grid_named: bool,
     /// Between the change of region of a border crossing and its arrival.
     crossing: bool,
@@ -3901,9 +3902,11 @@ impl World {
                 group_chat_post_links,
                 game_control,
             } => {
-                // (a GridURL that names a grid, as `App::grid_said` reads the
-                // region's: one that is blank or does not read names none)
-                self.grid_named |= crate::grids::names_grid(Some(&opensim));
+                // (any GridURL that is not blank, even one `grids::authority`
+                // cannot read: the grid gives one, so a later region whose
+                // GridURL is blank may be on another grid. The region's own
+                // `named` is stricter, `App::grid_said`.)
+                self.grid_named |= !opensim.grid_url.trim().is_empty();
                 let r = self.ensure_region(handle, (256, 256));
                 r.features_known = true;
                 r.animated_object_max_tris = animated_object_max_tris;
@@ -11499,6 +11502,50 @@ mod motion_tests {
         assert_eq!(world.agent.velocity, Vec3::new(-15.0, 0.0, 0.0));
         assert_eq!(world.agent.yaw, yaw);
         assert_eq!(world.take_origin_shift(), Vec3::ZERO);
+    }
+
+    /// The session remembers that a region gave a GridURL, even one that
+    /// does not read as an address (`grids::names_grid` refuses it), so that
+    /// a later region whose GridURL is blank is not taken for the login grid
+    /// (`far_terrain::grid_sure`). A blank one, spaces included, gives none.
+    #[test]
+    fn any_grid_url_that_is_not_blank_marks_the_session_as_named() {
+        for (url, named) in [
+            ("", false),
+            ("  ", false),
+            ("http://", true),
+            ("ftp://other.example/", true),
+            ("http://other.example:8002/", true),
+        ] {
+            let (mut world, here) = teleport_fixture();
+            assert!(!world.grid_named);
+            let features = |grid_url: &str| NetEvent::SimulatorFeatures {
+                handle: here,
+                animated_object_max_tris: 0,
+                voice_server_type: String::new(),
+                avatar_hover_height: false,
+                materials_rate: None,
+                materials_max: None,
+                lsl_syntax_id: Uuid::nil(),
+                lua_scripts: false,
+                grid_status_feed: String::new(),
+                grid_status_page: String::new(),
+                currency_base_uri: String::new(),
+                opensim: aurora_net::types::OpenSimExtras {
+                    grid_url: grid_url.to_owned(),
+                    ..Default::default()
+                },
+                currency_symbol: String::new(),
+                export_supported: false,
+                group_chat_post_links: false,
+                game_control: false,
+            };
+            world.apply(features(url));
+            assert_eq!(world.grid_named, named, "{url:?}");
+            // a later region with a blank GridURL does not clear it
+            world.apply(features(""));
+            assert_eq!(world.grid_named, named, "{url:?} then blank");
+        }
     }
 
     #[test]
