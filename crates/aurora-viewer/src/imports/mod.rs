@@ -148,6 +148,68 @@ pub enum MeshBody {
     Skeleton,
 }
 
+/// What the body of a rigged mesh's Weights view does (human request,
+/// 2026-12-21): a still T-pose or A-pose, made by this viewer, or a move,
+/// played from the Aurora AO's list for that state while it is on (the
+/// animation its list is on now), otherwise the stock one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum MeshPose {
+    TPose,
+    APose,
+    #[default]
+    Standing,
+    Walking,
+    Running,
+    Sitting,
+    Flying,
+}
+
+impl MeshPose {
+    pub const ALL: [Self; 7] = [
+        Self::TPose,
+        Self::APose,
+        Self::Standing,
+        Self::Walking,
+        Self::Running,
+        Self::Sitting,
+        Self::Flying,
+    ];
+    /// The moves, in `Imports::ao_moves`' order.
+    pub const MOVES: [crate::ao::State; 5] = [
+        crate::ao::State::Standing,
+        crate::ao::State::Walking,
+        crate::ao::State::Running,
+        crate::ao::State::Sitting,
+        crate::ao::State::Flying,
+    ];
+
+    /// The AO state of a move; None for the still poses.
+    pub fn state(self) -> Option<crate::ao::State> {
+        match self {
+            Self::TPose | Self::APose => None,
+            Self::Standing => Some(Self::MOVES[0]),
+            Self::Walking => Some(Self::MOVES[1]),
+            Self::Running => Some(Self::MOVES[2]),
+            Self::Sitting => Some(Self::MOVES[3]),
+            Self::Flying => Some(Self::MOVES[4]),
+        }
+    }
+
+    /// The animation it plays: the still poses' own, the AO's for the move
+    /// (`ao`: `Imports::ao_moves`, while the AO is on), else the stock one.
+    pub fn animation(self, ao: Option<&[Option<Uuid>; 5]>) -> Uuid {
+        match self {
+            Self::TPose => mesh::preview::T_POSE,
+            Self::APose => mesh::preview::A_POSE,
+            _ => {
+                let state = self.state().unwrap_or_default();
+                let index = Self::MOVES.iter().position(|s| *s == state).unwrap_or(0);
+                ao.and_then(|moves| moves[index]).unwrap_or_else(|| state.motion())
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
@@ -195,6 +257,8 @@ pub struct Preferences {
     /// default, as the animation preview; the standard body stands in while
     /// we are not in the world).
     pub mesh_preview_body: MeshBody,
+    /// What that body does (T-pose, A-pose or a move).
+    pub mesh_preview_pose: MeshPose,
     pub mesh_auto_weights: bool,
     pub mesh_auto_preview_weights: bool,
     pub mesh_reliable_default: bool,
@@ -237,6 +301,7 @@ impl Default for Preferences {
             animation_models: Vec::new(),
             animation_model_last: None,
             mesh_preview_body: MeshBody::Own,
+            mesh_preview_pose: MeshPose::Standing,
             mesh_auto_weights: true,
             mesh_auto_preview_weights: true,
             mesh_reliable_default: false,
@@ -906,6 +971,9 @@ pub struct Imports {
     /// Our avatar is in the world: the own stage can be made (else the
     /// chosen model stands in). Set by the app each frame.
     pub own_stage_possible: bool,
+    /// The Aurora AO's animation for each of `MeshPose::MOVES`, the one its
+    /// list is on now; None while the AO is off (set by the app each frame).
+    pub ao_moves: Option<[Option<Uuid>; 5]>,
     /// The animation the own stage's copy put in the scene's store.
     pub own_stage_bound: Option<Uuid>,
     /// The preview fills the window beside the queue, the settings column
@@ -1002,6 +1070,7 @@ impl Default for Imports {
             own_stage: Default::default(),
             own_stage_wanted: None,
             own_stage_possible: false,
+            ao_moves: None,
             own_stage_bound: None,
             preview_expanded: false,
             animation_model_cache: HashMap::new(),

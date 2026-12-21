@@ -41,7 +41,7 @@ impl Player {
             return false;
         }
         let playing = [crate::world::PlayingAnimation::from_signal(
-            crate::own_motion::ANIM_STAND,
+            draft.preview_motion,
             0,
             self.started,
             None,
@@ -53,6 +53,64 @@ impl Player {
         finish_pose(rig, &mut pose, draft.options.pelvis, draft.preview_bend);
         self.pose = Some(pose.into());
         true
+    }
+}
+
+/// The still poses of the Weights view's pose menu, made by this viewer and
+/// kept in the animation store under these ids (no asset of the grid).
+pub const T_POSE: uuid::Uuid = uuid::uuid!("a0e0a5e1-7f05-4e00-9a11-000000000001");
+pub const A_POSE: uuid::Uuid = uuid::uuid!("a0e0a5e1-7f05-4e00-9a11-000000000002");
+/// How far the A-pose lowers the arms from the T-pose, in degrees.
+const A_POSE_ARMS: f32 = 45.0;
+
+/// A still pose held over everything: every bone of the skeleton at rest
+/// (the T-pose the skeleton is made in), the upper arms lowered by `arms`
+/// degrees for the A-pose.
+pub fn still_pose(rig: &Rig, arms: f32) -> aurora_assets::anim::Animation {
+    use aurora_assets::anim::{Animation, JointMotion, RotKey};
+    let lowered = arms.to_radians();
+    let mut names: Vec<&String> = rig.names.keys().filter(|name| name.starts_with('m')).collect();
+    names.sort();
+    let joints = names
+        .into_iter()
+        .map(|name| {
+            // the left arm out along +Y, the right one along -Y: down is a
+            // turn about the forward axis
+            let rotation = match name.as_str() {
+                "mShoulderLeft" => Quat::from_rotation_x(-lowered),
+                "mShoulderRight" => Quat::from_rotation_x(lowered),
+                _ => Quat::IDENTITY,
+            };
+            JointMotion {
+                joint_name: name.clone(),
+                priority: 4,
+                rot_keys: vec![RotKey { time: 0.0, rotation }],
+                pos_keys: Vec::new(),
+            }
+        })
+        .collect();
+    Animation {
+        base_priority: 4,
+        duration: 1.0,
+        emote_name: String::new(),
+        loop_in: 0.0,
+        loop_out: 1.0,
+        looping: true,
+        ends_after: None,
+        ease_in: 0.3,
+        ease_out: 0.3,
+        hand_pose: 1,
+        joints,
+    }
+}
+
+/// The still poses in the animation store, once.
+pub fn keep_still_poses(streamer: &mut AnimStreamer, rig: &Rig) {
+    for (id, arms) in [(T_POSE, 0.0), (A_POSE, A_POSE_ARMS)] {
+        if streamer.peek(&id).is_none() {
+            let bound = crate::scene::anim::BoundAnim::bind(still_pose(rig, arms), rig);
+            streamer.insert(id, std::sync::Arc::new(bound));
+        }
     }
 }
 

@@ -439,6 +439,10 @@ impl App {
                 .filter(|a| self.ao_runtime.plays(&a.id))
                 .map(|a| a.id)
                 .collect();
+            // the mesh preview's pose menu: its still poses, and our AO's
+            // moves
+            crate::imports::mesh::preview::keep_still_poses(&mut self.scene.anims, &self.scene.avatar_lib.rig);
+            self.imports.ao_moves = self.import_ao_moves();
             for entry in &mut self.imports.entries {
                 if active_before.contains(&entry.id)
                     && let Some(Source::Mesh(draft)) = &entry.source

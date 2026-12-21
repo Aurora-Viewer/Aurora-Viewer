@@ -154,19 +154,34 @@ impl App {
 
     /// The import copy wearing the rigged mesh `mesh` (its row's id and its
     /// preview model, None while it is being made again: the last one stays
-    /// on) over our outfit: the
-    /// copy plays what we play now (our AO, or the server's standing), as
-    /// the animation preview's AO base pose does.
+    /// on) over our outfit: the copy plays the pose menu's choice (a still
+    /// pose, or our AO's move for it, or the stock one) over what we play
+    /// ourselves that it keeps.
     fn import_own_mesh(&mut self, ctx: &egui::Context, mesh: (Uuid, Option<Arc<aurora_render::preview::Model>>)) {
         // (an animation's preview put in the store goes)
         self.release_import_stage_bound();
         let now = std::time::Instant::now();
-        let base: Vec<_> = self.world.animations_of(&self.world.agent_id).to_vec();
-        let posed = base
+        // what we play ourselves that the preview keeps (face, tail,
+        // deformers, gestures), not what our AO or the server plays for a
+        // state: the pose menu's choice plays instead (`MeshPose`)
+        let base: Vec<_> = self
+            .world
+            .animations_of(&self.world.agent_id)
             .iter()
-            .any(|a| self.ao_runtime.plays(&a.id) || crate::ao::State::from_motion(a.id).is_some());
-        let stock: Vec<(Uuid, i32)> = (!posed).then(|| (crate::imports::animation::stand(), 0)).into_iter().collect();
-        let Some(copy) = self.world.update_import_preview_still(base, &stock, now) else {
+            .filter(|a| !self.ao_runtime.plays(&a.id) && crate::ao::State::from_motion(a.id).is_none())
+            .copied()
+            .collect();
+        let motion = self
+            .imports
+            .entries
+            .iter()
+            .find(|e| e.id == mesh.0)
+            .and_then(|e| match &e.source {
+                Some(crate::imports::Source::Mesh(draft)) => Some(draft.preview_motion),
+                _ => None,
+            })
+            .unwrap_or_else(crate::imports::animation::stand);
+        let Some(copy) = self.world.update_import_preview_still(base, &[(motion, 0)], now) else {
             return;
         };
         self.scene.watched.insert(copy);
@@ -202,6 +217,23 @@ impl App {
             crate::object_stage::shown_joints(w, &copy, model.map(|m| &**m))
         });
         stage.set_joints(joints.flatten());
+    }
+
+    /// The Aurora AO's animation for each of the mesh preview's moves, the
+    /// one its list for that state is on now (as the AO window's mini strip
+    /// shows it); None while it is off or has no set.
+    pub(super) fn import_ao_moves(&self) -> Option<[Option<Uuid>; 5]> {
+        let account = self.settings.ao.accounts.get(&self.world.agent_id).filter(|a| a.enabled)?;
+        let set = self.ao_catalog.selected(account.selected)?;
+        Some(crate::imports::MeshPose::MOVES.map(|state| {
+            let config = set.animation_config(state)?;
+            let index = self.ao_runtime.index(state, config.folder).min(config.steps.len().checked_sub(1)?);
+            config.steps[index]
+                .members
+                .iter()
+                .find(|animation| !animation.asset.is_nil())
+                .map(|animation| animation.asset)
+        }))
     }
 
     /// What we wear on a preview stage (not the HUDs), with our own body

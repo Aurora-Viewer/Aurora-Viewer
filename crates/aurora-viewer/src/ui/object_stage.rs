@@ -12,6 +12,21 @@ use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
+static CAMERA_BUTTONS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Preferences › Accessibility › Camera buttons under previews: the camera's
+/// buttons in the bars of every 3D preview from now on (set by the app from
+/// the settings).
+pub fn set_camera_buttons(on: bool) {
+    CAMERA_BUTTONS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the previews' bars show the camera's buttons (off: the pointer
+/// and the keys turn the view; the bar keeps its light and its player).
+pub fn camera_buttons() -> bool {
+    CAMERA_BUTTONS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Height of the bar of controls under the view.
 const BAR: f32 = 34.0;
 const BUTTON: f32 = 26.0;
@@ -678,23 +693,27 @@ impl StageUi {
         // on a light ground with no face of their own, dark buttons
         let dark = self.light && !self.bar_face;
         let camera = &mut self.camera;
-        if tool(ui, p, dark, "rotate", aurora_i18n::tr!("stage-turn-left")) {
-            camera.yaw += 0.5;
-        }
-        if tool(ui, p, dark, "rotate-clockwise", aurora_i18n::tr!("stage-turn-right")) {
-            camera.yaw -= 0.5;
-        }
-        if tool(ui, p, dark, "arrow-up", aurora_i18n::tr!("stage-higher")) {
-            camera.pitch = (camera.pitch + 0.25).min(1.4);
-        }
-        if tool(ui, p, dark, "arrow-down", aurora_i18n::tr!("stage-lower")) {
-            camera.pitch = (camera.pitch - 0.25).max(-1.2);
-        }
-        if tool(ui, p, dark, "plus", aurora_i18n::tr!("stage-nearer")) {
-            camera.zoom_at(1.25, Vec2::ZERO, Vec2::ZERO);
-        }
-        if tool(ui, p, dark, "minus", aurora_i18n::tr!("stage-further")) {
-            camera.zoom_at(0.8, Vec2::ZERO, Vec2::ZERO);
+        // the camera's own buttons only with Preferences › Accessibility ›
+        // Camera buttons under previews: the pointer and the keys turn it
+        if crate::ui::object_stage::camera_buttons() {
+            if tool(ui, p, dark, "rotate", aurora_i18n::tr!("stage-turn-left")) {
+                camera.yaw += 0.5;
+            }
+            if tool(ui, p, dark, "rotate-clockwise", aurora_i18n::tr!("stage-turn-right")) {
+                camera.yaw -= 0.5;
+            }
+            if tool(ui, p, dark, "arrow-up", aurora_i18n::tr!("stage-higher")) {
+                camera.pitch = (camera.pitch + 0.25).min(1.4);
+            }
+            if tool(ui, p, dark, "arrow-down", aurora_i18n::tr!("stage-lower")) {
+                camera.pitch = (camera.pitch - 0.25).max(-1.2);
+            }
+            if tool(ui, p, dark, "plus", aurora_i18n::tr!("stage-nearer")) {
+                camera.zoom_at(1.25, Vec2::ZERO, Vec2::ZERO);
+            }
+            if tool(ui, p, dark, "minus", aurora_i18n::tr!("stage-further")) {
+                camera.zoom_at(0.8, Vec2::ZERO, Vec2::ZERO);
+            }
         }
         if *camera != CAMERA && tool(ui, p, dark, "restore", aurora_i18n::tr!("stage-reset")) {
             *camera = CAMERA;

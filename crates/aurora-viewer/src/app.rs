@@ -2380,6 +2380,7 @@ impl App {
         crate::disable_glass::set(wanted_disable_glass(&settings));
         crate::interface_colors::set(wanted_interface_colors(&settings));
         crate::scroll_bars::set(wanted_scroll_bars(&settings));
+        ui::object_stage::set_camera_buttons(settings.preview_camera_buttons);
         ui::surface_opacity::set(wanted_opacity(&settings));
         ui::widgets::title_buttons::publish(&wanted_title_buttons(&settings));
         let skin = Skin::load(&egui_ctx, "aurora", text_scale(&settings));
@@ -16131,6 +16132,7 @@ impl App {
             self.cursors.set_preferences(&self.palette, &self.settings.pointer);
             // before the theme, which takes the scroll bars from there
             crate::scroll_bars::set(wanted_scroll_bars(&self.settings));
+            ui::object_stage::set_camera_buttons(self.settings.preview_camera_buttons);
             ui::surface_opacity::set(wanted_opacity(&self.settings));
             ui::widgets::title_buttons::publish(&wanted_title_buttons(&self.settings));
             self.skin.theme.apply(&self.egui_ctx, text_scale(&self.settings));

@@ -88,11 +88,28 @@ pub(super) fn show(
                 Some("skeleton") => MeshBody::Skeleton,
                 _ => prefs.mesh_preview_body,
             };
+            // `AURORA_DEMO_IMPORT_POSE` the same for the pose
+            let demo_pose = imports
+                .demo_started
+                .then(|| std::env::var("AURORA_DEMO_IMPORT_POSE").ok())
+                .flatten();
+            let pose = match demo_pose.as_deref().map(str::trim) {
+                Some("t") => MeshPose::TPose,
+                Some("a") => MeshPose::APose,
+                Some("standing") => MeshPose::Standing,
+                Some("walking") => MeshPose::Walking,
+                Some("running") => MeshPose::Running,
+                Some("sitting") => MeshPose::Sitting,
+                Some("flying") => MeshPose::Flying,
+                _ => prefs.mesh_preview_pose,
+            };
+            let ao = imports.ao_moves;
             let own = OwnStage {
                 stage: &mut imports.own_stage,
                 wanted: &mut imports.own_stage_wanted,
                 possible,
             };
+            let chosen = Chosen { body: chosen, pose, ao };
             mesh_preview(&mut child, p, entry, prefs, full, &mut imports.preview_expanded, own, chosen);
         }
         Some(Source::Texture(_) | Source::Stored(..)) => texture_preview(&mut child, p, entry, prefs, actions, full, &caption),
@@ -355,18 +372,17 @@ fn stage(
     shown.studio = studio.then(|| aurora_render::preview::Studio {
         floor: Some(floor(ui, model)),
     });
-    let from = (caption - FADE - rect.top()) / rect.height().max(1.0);
-    aurora_render::preview::paint_stage_veiled(
-        ui,
-        id.with("picture"),
-        model.clone(),
-        shown,
-        rect,
-        pose,
-        None,
-        Some(aurora_render::preview::Veil { from, depth: VEIL_DEPTH }),
-    );
+    let veil = veil(rect, caption);
+    aurora_render::preview::paint_stage_veiled(ui, id.with("picture"), model.clone(), shown, rect, pose, None, Some(veil));
     response
+}
+
+/// The picture's veil: blurred toward the foot from above the caption.
+fn veil(rect: egui::Rect, caption: f32) -> aurora_render::preview::Veil {
+    aurora_render::preview::Veil {
+        from: (caption - FADE - rect.top()) / rect.height().max(1.0),
+        depth: VEIL_DEPTH,
+    }
 }
 
 /// The fade to the ground from above the caption to the foot, under the
@@ -406,23 +422,27 @@ fn stage_bar(ui: &mut egui::Ui, p: &Palette, rect: egui::Rect, view: &mut aurora
     ui.spacing_mut().item_spacing.x = 2.0;
     // on the light ground the buttons are dark, as the stage's
     let dark = light;
-    if tool(ui, p, dark, "rotate", aurora_i18n::tr!("stage-turn-left")) {
-        view.yaw += 0.5;
-    }
-    if tool(ui, p, dark, "rotate-clockwise", aurora_i18n::tr!("stage-turn-right")) {
-        view.yaw -= 0.5;
-    }
-    if tool(ui, p, dark, "arrow-up", aurora_i18n::tr!("stage-higher")) {
-        view.pitch = (view.pitch + 0.25).min(1.4);
-    }
-    if tool(ui, p, dark, "arrow-down", aurora_i18n::tr!("stage-lower")) {
-        view.pitch = (view.pitch - 0.25).max(-1.2);
-    }
-    if tool(ui, p, dark, "plus", aurora_i18n::tr!("stage-nearer")) {
-        view.distance = (view.distance * 0.8).max(0.2);
-    }
-    if tool(ui, p, dark, "minus", aurora_i18n::tr!("stage-further")) {
-        view.distance = (view.distance * 1.25).min(20.0);
+    // the camera's own buttons only with Preferences › Accessibility ›
+    // Camera buttons under previews: the pointer and the keys turn it
+    if crate::ui::object_stage::camera_buttons() {
+        if tool(ui, p, dark, "rotate", aurora_i18n::tr!("stage-turn-left")) {
+            view.yaw += 0.5;
+        }
+        if tool(ui, p, dark, "rotate-clockwise", aurora_i18n::tr!("stage-turn-right")) {
+            view.yaw -= 0.5;
+        }
+        if tool(ui, p, dark, "arrow-up", aurora_i18n::tr!("stage-higher")) {
+            view.pitch = (view.pitch + 0.25).min(1.4);
+        }
+        if tool(ui, p, dark, "arrow-down", aurora_i18n::tr!("stage-lower")) {
+            view.pitch = (view.pitch - 0.25).max(-1.2);
+        }
+        if tool(ui, p, dark, "plus", aurora_i18n::tr!("stage-nearer")) {
+            view.distance = (view.distance * 0.8).max(0.2);
+        }
+        if tool(ui, p, dark, "minus", aurora_i18n::tr!("stage-further")) {
+            view.distance = (view.distance * 1.25).min(20.0);
+        }
     }
     let start = aurora_render::preview::View::default();
     let moved = (view.yaw, view.pitch, view.distance, view.pan) != (start.yaw, start.pitch, start.distance, start.pan);
@@ -710,6 +730,15 @@ fn material_preview(
 
 /// The animation preview's stage of our own outfit (`Imports::own_stage`),
 /// and where the column says it drew it.
+/// What the Weights view of a rigged mesh shows, as chosen (or a demo
+/// capture's): the body, its pose, and our AO's moves while it is on.
+#[derive(Clone, Copy)]
+struct Chosen {
+    body: MeshBody,
+    pose: MeshPose,
+    ao: Option<[Option<Uuid>; 5]>,
+}
+
 struct OwnStage<'a> {
     stage: &'a mut crate::ui::object_stage::StageUi,
     wanted: &'a mut Option<Uuid>,
@@ -752,8 +781,7 @@ fn animation_preview(
         if own.stage.stage.model().is_ok() {
             ui.painter().rect_filled(rect, egui::CornerRadius::ZERO, ground);
             own.stage.light = light;
-            let from = (caption - FADE - rect.top()) / rect.height().max(1.0);
-            own.stage.veil = Some(aurora_render::preview::Veil { from, depth: VEIL_DEPTH });
+            own.stage.veil = Some(veil(rect, caption));
             own.stage.keep_bottom = rect.bottom() - caption + 8.0 - STAGE_BAR - EDGE;
             let spoken = aurora_i18n::tr!("import-animation-model-own");
             let _ = own.stage.show(ui, p, rect, TOOLS_ROOM, Default::default(), spoken, &|_| None);
@@ -871,9 +899,15 @@ fn mesh_preview(
     rect: egui::Rect,
     expanded: &mut bool,
     own: OwnStage,
-    chosen: MeshBody,
+    chosen: Chosen,
 ) {
     let id = entry.id;
+    // the animation the body plays, as the pose menu chose it
+    let motion = chosen.pose.animation(chosen.ao.as_ref());
+    if let Some(Source::Mesh(draft)) = &mut entry.source {
+        draft.preview_motion = motion;
+    }
+    let (chosen, pose, ao) = (chosen.body, chosen.pose, chosen.ao);
     // the body the Weights view shows the mesh on, as it can be shown: the
     // standard one stands in for our own avatar out of the world
     // our own avatar wears it: Inspect's stage of our outfit, posed by the
@@ -929,7 +963,11 @@ fn mesh_preview(
     // camera buttons under them: the pointer turns the view, and the arrow
     // keys once it has the focus (human request, 2026-12-21)
     let strip = 44.0;
-    let caption = rect.bottom() - INSET - strip - 8.0;
+    // Preferences › Accessibility › Camera buttons under previews: the
+    // camera's bar at the foot, the levels over it
+    let buttons = crate::ui::object_stage::camera_buttons();
+    let under = if buttons { EDGE + STAGE_BAR + 6.0 } else { INSET };
+    let caption = rect.bottom() - under - strip - 8.0;
     mesh_panel::prepare_view(entry, p, prefs);
     let failed = entry.preview_error.is_some() && !entry.preview_pending;
     let mut own_drawn = false;
@@ -938,8 +976,7 @@ fn mesh_preview(
         if own.stage.stage.model().is_ok() {
             ui.painter().rect_filled(rect, egui::CornerRadius::ZERO, ground);
             own.stage.light = light;
-            let from = (caption - FADE - rect.top()) / rect.height().max(1.0);
-            own.stage.veil = Some(aurora_render::preview::Veil { from, depth: VEIL_DEPTH });
+            own.stage.veil = Some(veil(rect, caption));
             own.stage.keep_bottom = rect.bottom() - caption + 8.0 - STAGE_BAR - EDGE;
             let spoken = aurora_i18n::tr!("import-animation-model-own");
             let _ = own
@@ -1072,6 +1109,13 @@ fn mesh_preview(
             own.stage.reset_camera();
         }
     }
+    if buttons {
+        if own_drawn {
+            own.stage.show_bar(ui, p, rect);
+        } else if entry.model.is_some() {
+            stage_bar(ui, p, rect, &mut entry.view);
+        }
+    }
     // what wears it, under the views, while the Weights view poses it
     if rigged && mode == 3 {
         let at = egui::Rect::from_min_size(
@@ -1085,6 +1129,8 @@ fn mesh_preview(
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
         body_menu(&mut row, p, prefs, chosen, own.possible);
+        row.add_space(6.0);
+        pose_menu(&mut row, p, prefs, pose, ao.is_some());
     }
     if switched {
         entry.view.edges = mode == 1;
@@ -1191,6 +1237,58 @@ fn stage_keys(ui: &egui::Ui, response: &egui::Response, view: &mut aurora_render
         view.pitch = (view.pitch + (up - down) * 0.25).clamp(-1.2, 1.4);
     }
     view.distance = (view.distance * 0.8f32.powf(nearer - further)).clamp(0.2, 20.0);
+}
+
+/// The pose menu of a rigged mesh's Weights view: the still T-pose and
+/// A-pose, then the moves, our AO's while it is on (its pill says so).
+fn pose_menu(ui: &mut egui::Ui, p: &Palette, prefs: &mut Preferences, chosen: MeshPose, ao: bool) {
+    let name = |pose: MeshPose| -> String {
+        match pose.state() {
+            Some(state) => state.label().to_owned(),
+            None if pose == MeshPose::TPose => aurora_i18n::tr!("import-mesh-pose-t").to_owned(),
+            None => aurora_i18n::tr!("import-mesh-pose-a").to_owned(),
+        }
+    };
+    let icon = |pose: MeshPose| match pose {
+        MeshPose::TPose => "letter-t",
+        MeshPose::APose => "letter-a",
+        MeshPose::Standing => "man-filled",
+        MeshPose::Walking => "walk",
+        MeshPose::Running => "run",
+        MeshPose::Sitting => "armchair",
+        MeshPose::Flying => "plane-filled",
+    };
+    let shown = if ao && chosen.state().is_some() {
+        aurora_i18n::tr!("import-mesh-pose-from-ao", pose = name(chosen)).to_owned()
+    } else {
+        name(chosen)
+    };
+    let response = super::animation_controls::menu_pill(
+        ui,
+        p,
+        aurora_i18n::tr!("import-mesh-pose"),
+        icon(chosen),
+        shown,
+        p.ink,
+        false,
+        false,
+    );
+    let rect = response.rect;
+    let response = response.on_hover_text(aurora_i18n::tr!("import-mesh-pose-help"));
+    crate::ui::menu::dropdown(&response, p, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+        ui.set_min_width(rect.width().max(200.0));
+        for (index, pose) in MeshPose::ALL.into_iter().enumerate() {
+            if index == 2 {
+                crate::ui::menu::separator(ui, p);
+                if ao {
+                    crate::ui::menu::heading(ui, p, aurora_i18n::tr!("import-mesh-pose-ao"));
+                }
+            }
+            if crate::ui::menu::check(ui, p, icon(pose), &name(pose), chosen == pose, true) {
+                prefs.mesh_preview_pose = pose;
+            }
+        }
+    });
 }
 
 /// The menu of what wears a rigged mesh in the Weights view: our own
