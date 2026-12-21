@@ -317,7 +317,10 @@ impl Scene {
     /// The lights of `objects` that may enter the frame's list, appended to
     /// `lights` (`objects` is left empty). An object that is not loaded
     /// (Advanced › Rendering types) gives no light: its drawing was taken
-    /// away, and with it the centre the light would be placed at.
+    /// away, and with it the centre the light would be placed at. Nor does
+    /// one loaded again until the sync that draws it lists it
+    /// (`ObjGpu::is_light`) and places it, which can come frames after the
+    /// option is turned back on.
     fn light_candidates(&self, world: &World, view: &LightView, now: Instant, objects: &mut Vec<usize>, lights: &mut Vec<Candidate>) {
         let eye = view.eye;
         for idx in objects.drain(..) {
@@ -330,10 +333,10 @@ impl Scene {
             let Some(l) = o.extra.light else {
                 continue;
             };
-            let Some((center, hud)) = self.gpu.get(idx).map(|g| (g.center, g.hud)) else {
+            let Some((center, hud, listed)) = self.gpu.get(idx).map(|g| (g.center, g.hud, g.is_light)) else {
                 continue;
             };
-            if hud || !gives_light(l.color, l.radius) || self.hidden_types.unloads_object(world, idx) {
+            if hud || !listed || !gives_light(l.color, l.radius) || self.hidden_types.unloads_object(world, idx) {
                 continue;
             }
             // the wearer is looked up only while a switch drops worn lights
@@ -709,9 +712,13 @@ mod tests {
             cutoff: 0.0,
             falloff: 0.75,
         });
-        scene.light_objects.insert(prim);
+        // (as the sync leaves an object it draws: listed, and placed)
+        let draw = |scene: &mut Scene, center| {
+            scene.light_objects.insert(prim);
+            (scene.gpu[prim].is_light, scene.gpu[prim].center) = (true, center);
+        };
         let center = world.objects.get(prim).unwrap().position;
-        scene.gpu[prim].center = center;
+        draw(&mut scene, center);
         // near the corner of the region, where the light of an object not
         // loaded was placed
         let view = camera(Vec3::new(1.0, 1.0, 2.0), Vec3::X);
@@ -730,9 +737,12 @@ mod tests {
         scene.gpu[prim] = Default::default();
         let off = lit(&scene);
         assert!(off.is_empty(), "not loaded, yet lit at {off:?}");
+        // loaded again, before the full sync reaches it (frames later in a
+        // busy region): its centre is still zero
         scene.hidden_types = Hidden::default();
-        // (as the full sync draws it again)
-        scene.gpu[prim].center = center;
+        let waiting = lit(&scene);
+        assert!(waiting.is_empty(), "not drawn again yet, yet lit at {waiting:?}");
+        draw(&mut scene, center);
         assert_eq!(lit(&scene), [(prim, center)], "loaded again");
     }
 }
