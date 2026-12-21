@@ -48,6 +48,7 @@ const MAGIC: &[u8; 4] = b"AUTX";
 /// 7: BC7 chains name the JPEG 2000 bytes they came from. A rejection
 /// can then discard a bad chain without hiding a good offline fallback.
 const VERSION: u8 = 8;
+const SOURCE_VERSION: u8 = 7;
 const ALPHA_VERSION: u8 = 6;
 const SOURCE_BYTES: usize = 32;
 /// First version whose exact plane is the one [`VERSION`] writes.
@@ -218,7 +219,7 @@ pub(super) fn read_guarded(path: &Path, want: u8, rejected: &[[u8; 32]], residen
 const PREFIX: usize = HEADER + MAX_LEVELS * 8 + SOURCE_BYTES;
 
 fn trusted_source(head: &[u8], rejected: &[[u8; 32]]) -> bool {
-    if head.len() < HEADER || &head[..4] != MAGIC || head[4] != VERSION || head[5] != KIND_BC7 {
+    if head.len() < HEADER || &head[..4] != MAGIC || !matches!(head[4], SOURCE_VERSION..=VERSION) || head[5] != KIND_BC7 {
         return false;
     }
     let at = HEADER + usize::from(head[11]) * 8;
@@ -440,7 +441,7 @@ fn parse(head: &[u8], file_len: u64, want: u8) -> Option<Parsed> {
     if !TexelFormat::Bc7.fits(w0, h0) || !halves {
         return None;
     }
-    let mask_at = HEADER + count * 8 + if head[4] == VERSION { SOURCE_BYTES } else { 0 };
+    let mask_at = HEADER + count * 8 + if head[4] >= SOURCE_VERSION { SOURCE_BYTES } else { 0 };
     if head.len() < mask_at {
         return None;
     }
@@ -539,7 +540,7 @@ mod tests {
     }
 
     fn legacy(bytes: &mut Vec<u8>, version: u8) {
-        if bytes[4] == VERSION && version < VERSION {
+        if bytes[4] >= SOURCE_VERSION && version < SOURCE_VERSION {
             let at = HEADER + usize::from(bytes[11]) * 8;
             bytes.drain(at..at + SOURCE_BYTES);
         }

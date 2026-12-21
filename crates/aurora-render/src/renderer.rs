@@ -17251,7 +17251,7 @@ impl Backend {
                 rg.blend.0 + u64::from(n_rigged_blend) * stride as u64,
                 rg.blend.1 - n_rigged_blend,
             );
-            let main_coalesce_ranges = [rg.opaque, rg.opaque_2s, rg.mask, rg.mask_2s, blend_rigged, blend_static, rg.blend_under];
+            let main_coalesce_ranges = [rg.opaque, rg.opaque_2s, rg.mask, rg.mask_2s];
             for r in main_coalesce_ranges {
                 sort_range(r);
             }

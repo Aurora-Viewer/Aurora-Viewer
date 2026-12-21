@@ -37,14 +37,11 @@ fn is_tangent_normal_map(rgba: &[u8]) -> bool {
     let step = (texels.len() / 512).max(1);
     let (mut checked, mut unit) = (0usize, 0usize);
     for t in texels.iter().step_by(step) {
-        if t[2] < 128 {
-            return false;
-        }
         let nx = (t[0] as f32 - 127.5) / 127.5;
         let ny = (t[1] as f32 - 127.5) / 127.5;
         let nz = (t[2] as f32 - 127.5) / 127.5;
         let len_sq = nx * nx + ny * ny + nz * nz;
-        if (0.78..=1.24).contains(&len_sq) {
+        if t[2] >= 128 && (0.78..=1.24).contains(&len_sq) {
             unit += 1;
         }
         checked += 1;
@@ -409,7 +406,8 @@ pub fn decode_level(blocks: &[u8], w: u32, h: u32) -> Option<Vec<u8>> {
 /// [`MIN_BLOCKS`] is let through: a few texels seen from afar, where one
 /// block off would refuse the texture.
 pub fn harmed(rgba: &[u8], blocks: &[u8], w: u32, h: u32, alpha: bool) -> bool {
-    let tolerance = if is_tangent_normal_map(rgba) { NORMAL_TOLERANCE } else { TOLERANCE };
+    let normal = is_tangent_normal_map(rgba);
+    let tolerance = if normal { NORMAL_TOLERANCE } else { TOLERANCE };
     let (bw, bh) = (w as usize / 4, h as usize / 4);
     if bw * bh < MIN_BLOCKS {
         return false;
@@ -435,7 +433,7 @@ pub fn harmed(rgba: &[u8], blocks: &[u8], w: u32, h: u32, alpha: bool) -> bool {
             };
             bcdec_rs::bc7(block, &mut decoded, 16);
             checked += 1;
-            if block_off(rgba, &decoded, w as usize, bx, by, alpha, tolerance) {
+            if block_off(rgba, &decoded, w as usize, bx, by, alpha, normal, tolerance) {
                 off += 1;
                 if off > allowed {
                     return true;
@@ -446,7 +444,7 @@ pub fn harmed(rgba: &[u8], blocks: &[u8], w: u32, h: u32, alpha: bool) -> bool {
     off * 1000 > checked * MAX_OFF_PER_MILLE
 }
 
-fn block_off(rgba: &[u8], decoded: &[u8; 64], w: usize, bx: usize, by: usize, alpha: bool, tolerance: u32) -> bool {
+fn block_off(rgba: &[u8], decoded: &[u8; 64], w: usize, bx: usize, by: usize, alpha: bool, normal: bool, tolerance: u32) -> bool {
     for y in 0..4 {
         let row = ((by * 4 + y) * w + bx * 4) * 4;
         let Some(src) = rgba.get(row..row + 16) else {
@@ -455,7 +453,7 @@ fn block_off(rgba: &[u8], decoded: &[u8; 64], w: usize, bx: usize, by: usize, al
         let (src, _) = src.as_chunks::<4>();
         let (decoded, _) = decoded[y * 16..y * 16 + 16].as_chunks::<4>();
         for (s, d) in src.iter().zip(decoded) {
-            let shown = if alpha { s[3] as u32 } else { 255 };
+            let shown = if alpha && !normal { s[3] as u32 } else { 255 };
             for c in 0..3 {
                 if (s[c] as u32).abs_diff(d[c] as u32) * shown > tolerance * 255 {
                     return true;
