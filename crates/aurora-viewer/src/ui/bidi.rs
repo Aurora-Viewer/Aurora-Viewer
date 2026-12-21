@@ -502,10 +502,19 @@ fn visual_rows(job: &LayoutJob, base: Base, measure: &mut dyn FnMut(&str, &Layou
         let last_para = p + 1 == paragraphs.len();
         for (r, range) in ranges.iter().enumerate() {
             let soft = r + 1 < ranges.len();
-            // a wrapped row does not draw the spaces it ends on
+            // a wrapped row does not draw the spaces it ends on, by grapheme
+            // cluster: a mark sitting on a space (kept with it by
+            // `break_rows`) is held with that space
             let mut shown = range.clone();
-            while soft && shown.end > shown.start && chars[shown.end - 1].1.is_whitespace() {
-                shown.end -= 1;
+            while soft && shown.end > shown.start {
+                let mut s = shown.end - 1;
+                while s > shown.start && joins(chars[s - 1].1, chars[s].1) {
+                    s -= 1;
+                }
+                if !chars[s].1.is_whitespace() {
+                    break;
+                }
+                shown.end = s;
             }
             // in the analysed text (the name's marks counted)
             let byte = |k: usize| chars.get(k).map_or(para.len(), |c| c.0) + shift(k);
@@ -1154,6 +1163,16 @@ mod tests {
         let chars: Vec<(usize, char)> = "بب \u{64B}بب".char_indices().collect();
         assert_eq!(chars.len(), 6);
         assert_eq!(break_rows(&chars, &wrap(4.0), 0.0, usize::MAX, &mut width), [0..4, 4..6]);
+        assert_eq!(break_rows(&chars, &wrap(2.0), 0.0, usize::MAX, &mut width), [0..4, 4..6]);
+        // and is held with it: the row shows its word alone, as wide as
+        // the row allows
+        let mut j = job("بب \u{64B}بب");
+        j.wrap = wrap(2.0);
+        let rows = visual_rows(&j, Base::Auto, &mut units);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].hidden, vec![2, 3]);
+        assert!(rows.iter().all(|r| row_width(&j, r, &mut units) <= 2.0));
+        assert_eq!(shown(&j, Base::Auto), ["[*بب]", "[*بب]"]);
     }
 
     /// An oversized last letter keeps the spaces after it: no blank row
