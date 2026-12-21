@@ -1928,6 +1928,9 @@ impl Session<'_> {
     /// else would do it. The caller has cancelled the features request of
     /// the old handle before retiring it.
     fn move_region(&mut self, addr: SocketAddr, handle: RegionHandle) {
+        // the object cache of the region the host was is written and let go:
+        // the next handshake reads the file of the region it is now
+        self.object_cache.forget(addr);
         let Some(sim) = self.sims.get_mut(&addr) else { return };
         sim.handle = handle;
         sim.bake_destination = crate::local_bakes::Destination::new(handle);
@@ -5059,6 +5062,14 @@ impl Session<'_> {
             }
             "EnableSimulator" => {
                 for info in b["SimulatorInfo"].as_array() {
+                    // queued by the poller of a circuit closed since: the
+                    // Second Life viewer's poller (LLEventPoll) stops with
+                    // its region; this check is Aurora's own guard on what
+                    // was already queued
+                    if !self.sims.contains_key(&e.sim) {
+                        log::info!("EnableSimulator from {}, whose circuit is closed: ignored", e.sim);
+                        break;
+                    }
                     let handle = info["Handle"].as_u64();
                     let Some(ip) = ip_from_llsd(&info["IP"]) else {
                         continue;
@@ -9830,6 +9841,33 @@ mod event_queue_tests {
         session.on_eq_event(enable_simulator(c_addr, e_addr, 30, (256, 256)));
         assert!(session.sims.contains_key(&c_addr));
         assert_eq!(session.sim_for_handle(30), Some(c_addr));
+    }
+
+    /// An EnableSimulator its poller queued before the circuit closed is not
+    /// applied: it can neither open a circuit nor move a neighbour.
+    #[tokio::test]
+    async fn enable_simulator_from_a_closed_circuit_is_ignored() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main = UdpSocket::bind("127.0.0.1:0").await.expect("simulator");
+        let neighbour = UdpSocket::bind("127.0.0.1:0").await.expect("neighbour simulator");
+        let gone = UdpSocket::bind("127.0.0.1:0").await.expect("closed simulator");
+        let other = UdpSocket::bind("127.0.0.1:0").await.expect("announced simulator");
+        let main_addr = main.local_addr().expect("simulator address");
+        let neighbour_addr = neighbour.local_addr().expect("neighbour address");
+        let gone_addr = gone.local_addr().expect("closed address");
+        let other_addr = other.local_addr().expect("announced address");
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock.clone(), main_addr, neighbour_addr);
+        sock.writable().await.expect("socket ready");
+
+        session.on_eq_event(enable_simulator(gone_addr, neighbour_addr, 30, (256, 256)));
+        session.on_eq_event(enable_simulator(gone_addr, other_addr, 40, (256, 256)));
+
+        assert_eq!(session.sims[&neighbour_addr].handle, 20, "the neighbour keeps its region");
+        assert!(!session.sims.contains_key(&other_addr), "no circuit opened");
+        assert!(received.try_iter().next().is_none());
+        assert!(messages_at(&neighbour).await.is_empty());
     }
 
     #[tokio::test]

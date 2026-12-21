@@ -451,6 +451,28 @@ mod tests {
             SUPPORTS_SELF_APPEARANCE | SEND_ALL_CACHEABLE | CACHE_EMPTY
         );
 
+        // a neighbour announced as another region: the cache of the region
+        // it was is let go, and its next handshake reads the new region's
+        assert!(session.object_cache.get(addrs[1]).is_some());
+        session.on_eq_event(crate::caps::EqEvent {
+            sim: addrs[0],
+            message: "EnableSimulator".into(),
+            body: aurora_llsd::llsd_map! {
+                "SimulatorInfo" => Llsd::Array(vec![aurora_llsd::llsd_map! {
+                    "Handle" => Llsd::Binary(20u64.to_be_bytes().to_vec()),
+                    "IP" => Llsd::Binary(vec![127, 0, 0, 1]),
+                    "Port" => i32::from(addrs[1].port()),
+                    "RegionSizeX" => 256,
+                    "RegionSizeY" => 256,
+                }]),
+            },
+        });
+        assert_eq!(session.sims[&addrs[1]].handle, 20);
+        assert!(session.object_cache.get(addrs[1]).is_none(), "the old region's cache is let go");
+        session.on_region_handshake(addrs[1], handshake(cached));
+        session.on_object_cache_loaded(next(&mut files).await);
+        assert!(session.object_cache.get(addrs[1]).is_some_and(|c| c.get(7, 1).is_some()));
+
         // a simulator that left while its file was being read gets nothing
         session.remove_sim(addrs[1]);
         session.add_sim(addrs[1], 10, (256, 256), false);
