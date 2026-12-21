@@ -2582,7 +2582,8 @@ impl GpuTimer {
                                 };
                                 if v.is_finite() && (0.0..500.0).contains(&v) { v } else { 0.0 }
                             };
-                            let sh = span(MARK_SHADOW_BEGIN, MARK_SHADOWS_END) + span(MARK_SHADOWS_END, MARK_DEPTH_END);
+                            let sh_start = if ts[MARK_SHADOW_BEGIN as usize] > 0 { MARK_SHADOW_BEGIN } else { 0 };
+                            let sh = span(sh_start, MARK_SHADOWS_END) + span(MARK_SHADOWS_END, MARK_DEPTH_END);
                             let ssao = span(MARK_DEPTH_END, MARK_SSAO_END);
                             let obj = span(MARK_TERRAIN_END, MARK_OBJECTS_END);
                             let tr = span(MARK_GLOW_END, MARK_BLEND_END);
@@ -18756,7 +18757,7 @@ impl Backend {
                         },
                     })],
                     depth_stencil_attachment: None,
-                    timestamp_writes: None,
+                    timestamp_writes: ts_span(&self.timer, None, Some(MARK_SSAO_END)),
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });

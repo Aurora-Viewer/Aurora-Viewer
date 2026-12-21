@@ -541,7 +541,17 @@ impl CullFrame {
             dist: [view.shadow_distance, view.reflection_distance, view.pixel_scale, merge_size],
             sizes: [0, 0, 0, flags],
             groups: [0, view.first_person.and_then(|(id, _)| id.checked_add(1)).unwrap_or(0), 0, 0],
-            edge: [view.edge[0], view.edge[1], 0.0, 0.0],
+            edge: {
+                let (dc_dist, dc_ratio) = if crate::DISTANT_CULL_ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
+                    (
+                        f32::from_bits(crate::DISTANT_CULL_DIST_BITS.load(std::sync::atomic::Ordering::Relaxed)),
+                        f32::from_bits(crate::DISTANT_CULL_RATIO_BITS.load(std::sync::atomic::Ordering::Relaxed)),
+                    )
+                } else {
+                    (0.0, 0.0)
+                };
+                [view.edge[0], view.edge[1], dc_dist, dc_ratio]
+            },
             shadow_cone: [[0.0; 4]; 4],
             shadow_reach: [0.0; 4],
         }
