@@ -1145,6 +1145,20 @@ impl Session<'_> {
 
     fn set_main(&mut self, addr: SocketAddr, seed: String) {
         let changed = self.main != Some(addr);
+        // the agent's region moves to another circuit on the same handle (a
+        // retained neighbour taking over): World's features of that handle
+        // are now the new circuit's
+        let same_handle_takeover = changed
+            && self
+                .main
+                .and_then(|old| self.sims.get(&old))
+                .zip(self.sims.get(&addr))
+                .is_some_and(|(old, new)| old.handle == new.handle);
+        if same_handle_takeover && let Some(previous) = self.main.and_then(|old| self.sims.get_mut(&old)) {
+            // a SimulatorFeatures answer still on its way from the former
+            // main would replace the new main's
+            previous.cancel_features();
+        }
         if changed {
             self.inventory_folder_scope = Arc::default();
             // A retained neighbour can become main again with the same
@@ -1155,6 +1169,16 @@ impl Session<'_> {
         }
         self.main = Some(addr);
         self.set_seed(addr, seed);
+        // its features were not asked while it shared the former main's
+        // handle (on_caps); with the same seed its capabilities stay, and
+        // nothing else asks them (a new seed's answer does)
+        if same_handle_takeover
+            && let Some(sim) = self.sims.get(&addr)
+            && let Some(url) = sim.caps.get("SimulatorFeatures").cloned()
+        {
+            let handle = sim.handle;
+            self.request_features(addr, handle, url);
+        }
         if changed {
             self.sync_inventory_reader(false);
             self.agent_parcel = None;
@@ -9899,6 +9923,81 @@ mod event_queue_tests {
         sim.caps = Arc::default();
         session.on_caps(neighbour_addr, &seed, Ok(caps));
         assert!(session.sims[&neighbour_addr].features_task.is_some());
+    }
+
+    /// A retained neighbour taking over the agent's region on the same
+    /// handle: the former main's SimulatorFeatures answer still on its way is
+    /// dropped, and the new main's features, not asked while it shared the
+    /// handle, are asked with its capabilities as they are (same seed).
+    #[tokio::test]
+    async fn a_same_handle_takeover_moves_the_features_to_the_new_main() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let a_addr: SocketAddr = "127.0.0.1:13030".parse().expect("address");
+        let b_addr: SocketAddr = "127.0.0.1:13031".parse().expect("address");
+        let (events, _received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock, a_addr, b_addr);
+        let seed = "http://127.0.0.1:9/seed-b".to_owned();
+        let pending = tokio::spawn(std::future::pending::<()>());
+        let a_request = pending.abort_handle();
+        let a_gate = Arc::new(Mutex::new(true));
+        {
+            let a = session.sims.get_mut(&a_addr).expect("A");
+            a.features_task = Some(pending);
+            a.features_live = a_gate.clone();
+        }
+        {
+            let b = session.sims.get_mut(&b_addr).expect("B");
+            b.handle = 10;
+            b.seed = Some(seed.clone());
+            b.caps_requested = true;
+            b.caps = Arc::new(HashMap::from([(
+                "SimulatorFeatures".to_owned(),
+                "http://127.0.0.1:9/features-b".to_owned(),
+            )]));
+        }
+
+        session.set_main(b_addr, seed);
+
+        assert!(!*a_gate.lock(), "A's late answer is not published");
+        tokio::task::yield_now().await;
+        assert!(a_request.is_finished(), "A's request is cancelled");
+        assert!(session.sims[&b_addr].features_task.is_some(), "B's features are asked");
+        assert!(!session.sims[&b_addr].caps.is_empty(), "B keeps its capabilities");
+    }
+
+    /// The agent's region moving to a circuit on another handle leaves the
+    /// former main's features request alone: it is that region's.
+    #[tokio::test]
+    async fn a_takeover_on_another_handle_keeps_the_former_mains_features() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let a_addr: SocketAddr = "127.0.0.1:13032".parse().expect("address");
+        let b_addr: SocketAddr = "127.0.0.1:13033".parse().expect("address");
+        let (events, _received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock, a_addr, b_addr);
+        let seed = "http://127.0.0.1:9/seed-b".to_owned();
+        let a_gate = Arc::new(Mutex::new(true));
+        {
+            let a = session.sims.get_mut(&a_addr).expect("A");
+            a.features_task = Some(tokio::spawn(std::future::pending::<()>()));
+            a.features_live = a_gate.clone();
+        }
+        {
+            let b = session.sims.get_mut(&b_addr).expect("B");
+            b.seed = Some(seed.clone());
+            b.caps_requested = true;
+            b.caps = Arc::new(HashMap::from([(
+                "SimulatorFeatures".to_owned(),
+                "http://127.0.0.1:9/features-b".to_owned(),
+            )]));
+        }
+
+        session.set_main(b_addr, seed);
+
+        assert!(*a_gate.lock(), "A's region still gets its features");
+        assert!(session.sims[&a_addr].features_task.is_some());
+        assert!(session.sims[&b_addr].features_task.is_none(), "asked when its capabilities came");
     }
 
     #[tokio::test]
