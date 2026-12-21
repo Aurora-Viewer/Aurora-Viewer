@@ -17302,7 +17302,7 @@ impl Backend {
                 }
             };
             if !occl {
-                for r in main_coalesce_ranges {
+                for r in [rg.opaque, rg.opaque_2s, rg.mask, rg.mask_2s] {
                     coalesce_range(r);
                 }
             }
