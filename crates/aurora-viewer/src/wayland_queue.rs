@@ -1,17 +1,22 @@
 //! An event queue of the viewer's own on winit's Wayland connection, for
 //! what winit does not ask the compositor for the viewer: a window outside
-//! brought in front (outside/activation.rs), and the frame callbacks that
-//! tell whether the main window is drawn (window_hidden.rs).
+//! brought in front (outside/activation.rs), the frame callbacks that
+//! tell whether the main window is drawn (window_hidden.rs), and those a
+//! Fifo present waits for (present_gate.rs).
 //!
 //! winit reads the connection; a queue only hands its objects what was
-//! read for them, once a frame (`Queue::pump`). The surfaces are winit's:
+//! read for them, once a frame (`Queue::pump`). The present gate, on the
+//! render thread, reads it itself, a bounded time (`Queue::read_for`):
+//! winit's thread may be waiting for that thread meanwhile. The surfaces are winit's:
 //! they are named by their address, and read as objects only from a window
 //! that is open when they are used.
 
 use std::ffi::c_void;
+use std::os::fd::AsRawFd;
 use std::ptr::NonNull;
+use std::time::Duration;
 
-use wayland_client::backend::{Backend, ObjectId};
+use wayland_client::backend::{Backend, ObjectId, WaylandError};
 use wayland_client::protocol::wl_surface;
 use wayland_client::{Connection, DispatchError, EventQueue, Proxy, QueueHandle};
 use winit::event_loop::ActiveEventLoop;
@@ -54,6 +59,48 @@ impl<S> Queue<S> {
         let dispatched = self.queue.dispatch_pending(state);
         self.flush();
         dispatched
+    }
+
+    /// Hands our objects the events read for them, without sending.
+    pub fn dispatch_pending(&mut self, state: &mut S) -> Result<usize, DispatchError> {
+        self.queue.dispatch_pending(state)
+    }
+
+    /// Sends what our objects asked, and waits for the compositor to
+    /// answer all of it (the registry's globals).
+    pub fn roundtrip(&mut self, state: &mut S) -> Result<usize, DispatchError> {
+        self.queue.roundtrip(state)
+    }
+
+    /// Sends what our objects asked, then reads the connection, waiting at
+    /// most `timeout` for something to read; events already read for this
+    /// queue return at once ([`dispatch_pending`](Self::dispatch_pending)
+    /// hands them on). libwayland's reads from several threads: each prepared
+    /// reader waits for the others to read or give up, and winit's thread
+    /// reads the same socket as soon as it is readable; a read given up
+    /// drops its guard, which cancels it.
+    pub fn read_for(&self, timeout: Duration) -> Result<(), WaylandError> {
+        self.flush();
+        let Some(guard) = self.queue.prepare_read() else {
+            return Ok(());
+        };
+        let mut poll = libc::pollfd {
+            fd: guard.connection_fd().as_raw_fd(),
+            events: libc::POLLIN | libc::POLLERR,
+            revents: 0,
+        };
+        let ms = libc::c_int::try_from(timeout.as_millis()).unwrap_or(libc::c_int::MAX).max(1);
+        // SAFETY: one `pollfd`, alive for the call, on the connection's
+        // socket, which the guard keeps open.
+        let ready = unsafe { libc::poll(&raw mut poll, 1, ms) };
+        // (timed out, or interrupted: the caller asks again)
+        if ready <= 0 {
+            return Ok(());
+        }
+        match guard.read() {
+            Err(WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(()),
+            read => read.map(drop),
+        }
     }
 
     pub fn flush(&self) {
