@@ -11,6 +11,8 @@
 //   newview/llviewercamera.h, newview/llviewermenu.cpp
 //     Copyright (C) 2010-2020, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, zoom time and smoothing
+//     in camera presets)
 //   newview/app_settings/camera/Front.xml,
 //   newview/app_settings/camera/Rear.xml,
 //   newview/app_settings/camera/Side.xml, newview/app_settings/camera/TPP.xml,
@@ -20,6 +22,15 @@
 //   newview/skins/default/xui/en/panel_preferences_move.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by PanteraPolnocy (FS:PP, camera and mouselook options),
+//     Ansariel Hiller (FS:Ansariel, mouselook options), Cinder Roxley (FS:CR,
+//     no camera reset on movement), Liny Odell (no camera reset on teleport),
+//     JogiTE Clip (patch provided, that option's checkbox), Zi Ree (FS:Zi,
+//     view reset turns the avatar; FIRE-360, camera kept on a click on
+//     oneself), Selo Jacobus (patch provided, mouselook
+//     instructions), Ayamo Nozaki (Exodus Viewer, mouselook combat),
+//     Chalice Yao (NaCl viewer, mouselook zoom) and paperwork (FIRE-6004,
+//     Phototools camera smoothing)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

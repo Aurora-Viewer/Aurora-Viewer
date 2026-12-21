@@ -24,15 +24,13 @@ pub enum MaterialShape {
     #[default]
     Sphere,
     Cube,
-    Aurora,
 }
 impl MaterialShape {
-    pub const ALL: [Self; 3] = [Self::Sphere, Self::Cube, Self::Aurora];
+    pub const ALL: [Self; 2] = [Self::Sphere, Self::Cube];
     pub fn label(self) -> &'static str {
         match self {
             Self::Sphere => aurora_i18n::tr!("import-preview-sphere"),
             Self::Cube => aurora_i18n::tr!("import-preview-cube"),
-            Self::Aurora => aurora_i18n::tr!("import-preview-aurora"),
         }
     }
 }
@@ -65,50 +63,6 @@ pub(crate) fn material_geometry(shape: MaterialShape) -> Result<Vec<(Arc<[Vertex
                     )
                 })
                 .collect())
-        }
-        MaterialShape::Aurora => {
-            // Cache the bundled geometry once on a worker. Its embedded branding
-            // material is replaced by the material being inspected on every face.
-            static GEOMETRY: std::sync::OnceLock<Result<Vec<(Arc<[Vertex]>, Arc<[u32]>)>, String>> = std::sync::OnceLock::new();
-            GEOMETRY
-                .get_or_init(|| {
-                    let result = (|| {
-                        let doc =
-                            aurora_assets::import_gltf::Document::parse(include_bytes!("../../../../assets/models/aurora-3d.glb"), |_| {
-                                Err(aurora_assets::AssetError::invalid("bundled model must be self-contained"))
-                            })?;
-                        let skeleton = aurora_assets::Skeleton::parse(crate::scene::avatar::AvatarLibrary::skeleton_xml())?;
-                        let scene = aurora_assets::import_mesh::gltf::parse(&doc, &skeleton)?;
-                        let mut parts = Vec::new();
-                        // The GLB's front faces -Y. Present the emblem near face-on
-                        // with the shared reset camera, keeping a visible bevel.
-                        let orientation =
-                            glam::Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2 + aurora_render::preview::View::default().yaw - 0.25);
-                        for instance in &scene.instances {
-                            let model = &scene.models[instance.model];
-                            let transform = orientation * instance.transform;
-                            let normal = transform.inverse().transpose();
-                            for face in &model.faces {
-                                let vertices = face
-                                    .vertices
-                                    .iter()
-                                    .map(|v| {
-                                        Vertex::new(
-                                            transform.transform_point3(Vec3::from_array(v.position)).to_array(),
-                                            normal.transform_vector3(Vec3::from_array(v.normal)).normalize_or_zero().to_array(),
-                                            [v.uv[0], 1.0 - v.uv[1]],
-                                        )
-                                    })
-                                    .collect::<Vec<_>>();
-                                parts.push((vertices.into(), face.indices.clone().into()));
-                            }
-                        }
-                        Ok(parts)
-                    })();
-                    result.map_err(|error: aurora_assets::AssetError| error.to_string())
-                })
-                .clone()
-                .map_err(aurora_assets::AssetError::invalid)
         }
     }
 }
@@ -222,8 +176,9 @@ pub(crate) fn bounds(parts: &[Part]) -> (Vec3, f32) {
 }
 
 fn classic_morphs(vertices: &mut [Vertex], part: &str, hand: u32, emote: &str) {
-    // Port of LLHandMotion (indra/llcharacter/llhandmotion.cpp) and
-    // LLPolyMorphTarget (indra/newview/llpolymorph.cpp), originally LGPL 2.1.
+    // Port of LLHandMotion (Firestorm, indra/llcharacter/llhandmotion.cpp) and
+    // LLPolyMorphTarget (Firestorm, indra/llappearance/llpolymorph.cpp),
+    // originally LGPL 2.1.
     // Deltas are static between edits; apply them once on the worker.
     const HANDS: [&str; 14] = [
         "",
@@ -556,6 +511,8 @@ pub(super) fn build(
                 });
             }
         }
+        // decoded again by the caller (`Source::load_pixels`)
+        Source::Stored(..) => return Err(aurora_assets::AssetError::invalid("texture pixels are not loaded")),
         Source::Texture(pixels) if target == 9 => {
             let params = aurora_prim::VolumeParams {
                 sculpt: Some(aurora_prim::params::SculptParams {
@@ -747,6 +704,8 @@ impl Imports {
         }
         entry.material_large_pending[slot] = true;
         let image = image.clone();
+        // asked for by hand, it never waits; previews wait for it
+        let turn = image.stored.is_some().then(|| self.reading.clone());
         let options = if image.asset.is_none() {
             entry.options
         } else {
@@ -763,15 +722,22 @@ impl Imports {
         jobs.execute(move || {
             // The loupe keeps native detail when it already fits. Larger maps
             // show the actual upload reduction instead of a 2K-only preview.
-            let pixels = if image.pixels.width <= options.max_width && image.pixels.height <= options.max_height {
-                Some(image.pixels.clone())
-            } else {
-                import_texture::prepare(&image.pixels, options).ok().map(Arc::new)
-            };
+            let pixels = image.loaded().map_err(|error| {
+                log::warn!("import: no large map preview: {error}");
+                let _ = tx.send(Worker::Unreadable(id, generation, error));
+            });
+            let pixels = pixels.ok().and_then(|pixels| {
+                if pixels.width <= options.max_width && pixels.height <= options.max_height {
+                    Some(pixels)
+                } else {
+                    import_texture::prepare(&pixels, options).ok().map(Arc::new)
+                }
+            });
             let pixels = pixels.map(|pixels| {
                 let rgba = crate::scene::jobs::to_rgba(pixels.components, &pixels.data, pixels.width as usize * pixels.height as usize);
                 egui::ColorImage::from_rgba_unmultiplied([pixels.width as usize, pixels.height as usize], &rgba)
             });
+            drop(turn);
             let _ = tx.send(Worker::MaterialLargePreview(id, generation, slot, image.key, pixels));
             wake.request_repaint();
         });
@@ -807,6 +773,13 @@ impl Imports {
             entry.preview_error = None;
             return;
         }
+        let Some(turn) = self.preview_turn(&source, ctx) else {
+            // the window asks again for a model of another generation
+            let entry = self.entries.iter_mut().find(|e| e.id == id).expect("entry exists");
+            entry.preview_error = None;
+            entry.model_generation = None;
+            return;
+        };
         let options = self.options(entry);
         let target = entry.texture_target;
         let shape = entry.material_shape;
@@ -817,7 +790,14 @@ impl Imports {
         entry.preview_pending = true;
         entry.preview_job_generation = generation;
         entry.preview_error = None;
+        self.clear_preview_message(id);
         jobs.execute(move || {
+            if let Err(error) = source.load_pixels() {
+                drop(turn);
+                let _ = tx.send(Worker::Unreadable(id, generation, error));
+                wake.request_repaint();
+                return;
+            }
             let result = (|| {
                 let prepared = if let Source::Mesh(draft) = &mut source {
                     if draft.prepared.is_none() {
@@ -834,7 +814,9 @@ impl Imports {
                     if matches!(source, Source::Material { .. }) {
                         let _ = tx.send(Worker::MaterialPreviews(id, generation, material_thumbnails(&source)));
                     }
-                    let _ = tx.send(Worker::Model(id, generation, Arc::new(model), prepared));
+                    // its floor measured here, off the frame loop
+                    let floor = super::ui::lowest(&model);
+                    let _ = tx.send(Worker::Model(id, generation, Arc::new(model), prepared, floor));
                 }
                 Err(error) => {
                     let _ = tx.send(Worker::PreviewFailed(id, generation, error.to_string()));
@@ -1062,38 +1044,12 @@ mod tests {
             triangles.push(model.parts.iter().map(|part| part.indices.len() / 3).sum::<usize>());
         }
         assert!(triangles[1] >= 12 && triangles[1] < triangles[0]);
-        assert_eq!(triangles[2], 2342);
         let thumbs = material_thumbnails(&source);
         assert!(
             thumbs
                 .iter()
                 .all(|thumb| thumb.as_ref().is_some_and(|(key, image)| *key == map.key && image.size == [1, 1]))
         );
-    }
-
-    #[test]
-    fn bundled_aurora_model_resource_names_are_consistent_and_self_contained() {
-        let doc = aurora_assets::import_gltf::Document::parse(include_bytes!("../../../../assets/models/aurora-3d.glb"), |_| {
-            panic!("bundled model must not load external resources")
-        })
-        .expect("bundled GLB");
-        for key in [
-            "scenes",
-            "nodes",
-            "meshes",
-            "materials",
-            "images",
-            "textures",
-            "buffers",
-            "bufferViews",
-            "accessors",
-            "samplers",
-        ] {
-            for resource in doc.json[key].as_array().expect("resource array") {
-                assert!(resource["name"].as_str().expect("name").starts_with("Aurora 3D"));
-                assert!(resource.get("uri").is_none());
-            }
-        }
     }
 
     #[test]

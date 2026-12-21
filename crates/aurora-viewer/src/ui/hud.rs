@@ -9,6 +9,9 @@
 //   newview/llviewerobject.h, newview/llvoavatar.cpp, newview/llvoavatar.h
 //     Copyright (C) 2002-2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by minerjr (FS:minerjr, floating text background) and
+//     Ansariel Hiller (FS:Ansariel, name tag typing and distance, name tag
+//     complexity and floating text fading)
 //   newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.cpp,
 //   newview/rlvcommon.h
 //     Copyright (c) 2009-2020, Kitty Barnett
@@ -757,7 +760,7 @@ pub fn draw(
         // (AURORA_PROFILE: the avatars' turns and the texts' apart)
         let _scope = crate::frame_profile::Scope::new(if o.is_avatar() { "tags_avatars" } else { "tags_texts" });
         // the animation editor's mirror of us has no name tag
-        if !label_visible(world, idx, &o.full_id) {
+        if !label_visible(world, idx, &o.full_id) || scene.hides_loading_label(world, idx) {
             continue;
         }
         if !o.is_avatar() && !world.rlva.hover_visible(o.full_id, scene.gpu.get(idx).is_some_and(|g| g.hud)) {

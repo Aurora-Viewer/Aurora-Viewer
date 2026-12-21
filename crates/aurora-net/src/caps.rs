@@ -25,11 +25,16 @@
 //   newview/llvoavatarself.cpp, newview/llvoavatarself.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (SL:KB, COF version synced before a
+//     rebake) and Ansariel Hiller (FS:Ansariel, as a coroutine)
 //   [Second Life viewer] newview/llviewerregion.cpp
 //     Copyright (C) 2010-2013, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   [Second Life viewer] newview/llaisapi.cpp
 //     Copyright (C) 2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llfloaterperms.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   [Second Life viewer] newview/llpbrterrainfeatures.cpp
 //     Copyright (C) 2024, Linden Research, Inc.
@@ -44,6 +49,7 @@
 
 use crate::http_body;
 use crate::probe::{self, HttpKind};
+use aurora_llsd::detect::Format;
 use aurora_llsd::{Llsd, from_xml, llsd_map, to_xml};
 use std::collections::HashMap;
 use std::time::Duration;
@@ -602,7 +608,7 @@ pub async fn post_llsd_as(http: &reqwest::Client, url: &str, body: &Llsd, kind: 
     send_llsd(req, kind).await
 }
 
-/// GET of an LLSD XML document (getAndSuspend).
+/// GET of an LLSD document (getAndSuspend).
 pub async fn get_llsd(http: &reqwest::Client, url: &str) -> Result<Llsd, CapsError> {
     send_llsd(http.get(url), HttpKind::Cap).await
 }
@@ -614,11 +620,21 @@ pub async fn get_llsd_as(http: &reqwest::Client, url: &str, kind: HttpKind) -> R
 /// POST, or PUT (RenderMaterials writes, LLMaterialMgr::processPutQueue), of LLSD XML.
 pub async fn request_llsd(http: &reqwest::Client, url: &str, body: &Llsd, put: bool) -> Result<Llsd, CapsError> {
     let req = if put { http.put(url) } else { http.post(url) };
+    send_cap_body(req, body).await
+}
+
+/// Keep request-specific deadlines inside the HTTP probe, including
+/// failures before the first response headers.
+pub(crate) async fn send_cap_body(req: reqwest::RequestBuilder, body: &Llsd) -> Result<Llsd, CapsError> {
     send_llsd(req.header("Content-Type", "application/llsd+xml").body(to_xml(body)), HttpKind::Cap).await
 }
 
-/// Send a capability request that answers in LLSD XML, timed by the HTTP
-/// probe under `kind` (AURORA_PROFILE).
+/// Send a capability request that answers in LLSD, timed by the HTTP probe
+/// under `kind` (AURORA_PROFILE).
+///
+/// XML is asked for, but the reply is read in the format it comes in, like
+/// responseToLLSD (Second Life viewer, indra/llmessage/llcorehttputil.cpp),
+/// and decompressed first when it is a gzip file (`http_body::gunzip`).
 async fn send_llsd(req: reqwest::RequestBuilder, kind: HttpKind) -> Result<Llsd, CapsError> {
     let timed = probe::HttpRequest::start(kind);
     let finish = |timed: Option<probe::HttpRequest>, status: u16, bytes: usize, ok: bool| {
@@ -638,6 +654,8 @@ async fn send_llsd(req: reqwest::RequestBuilder, kind: HttpKind) -> Result<Llsd,
         finish(timed, status.as_u16(), 0, false);
         return Err(CapsError::Status(status.as_u16()));
     }
+    let header = |name| resp.headers().get(name).cloned();
+    let (content_type, encoding) = (header(reqwest::header::CONTENT_TYPE), header(reqwest::header::CONTENT_ENCODING));
     // an inventory read is the largest answer a capability gives
     let limit = if matches!(kind, HttpKind::Inventory) {
         http_body::INVENTORY_REPLY
@@ -652,10 +670,32 @@ async fn send_llsd(req: reqwest::RequestBuilder, kind: HttpKind) -> Result<Llsd,
         }
     };
     finish(timed, status.as_u16(), bytes.len(), true);
+    let received = bytes.len();
+    let bytes = http_body::gunzip(bytes, limit).map_err(|e| CapsError::Http(e.to_string()))?;
     if bytes.is_empty() {
         return Ok(Llsd::Undef);
     }
-    Ok(from_xml(&bytes)?)
+    // (neither line names the URL: it is a capability)
+    let (format, _) = aurora_llsd::detect::detect(&bytes);
+    match aurora_llsd::deserialize(&bytes) {
+        Ok(reply) => {
+            if format != Format::Xml || received != bytes.len() {
+                log::debug!(
+                    "capability reply of {received} bytes (type {content_type:?}, encoding {encoding:?}) read as {} bytes of LLSD {format:?}",
+                    bytes.len()
+                );
+            }
+            Ok(reply)
+        }
+        Err(e) => {
+            log::warn!(
+                "capability reply of {received} bytes (type {content_type:?}, encoding {encoding:?}) not read as LLSD {format:?}: {} bytes that start with \"{}\"",
+                bytes.len(),
+                bytes[..bytes.len().min(16)].escape_ascii()
+            );
+            Err(e.into())
+        }
+    }
 }
 
 /// How long the seed capability is asked for before the region is given up.

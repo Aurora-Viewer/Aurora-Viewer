@@ -1,10 +1,11 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//   [Firestorm] newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
-//   newview/llagent.cpp, newview/llagent.h, newview/llagentlanguage.cpp,
+//   [Firestorm] newview/llagent.cpp, newview/llagent.h,
+//   newview/llagentlanguage.cpp,
 //   newview/llagentlanguage.h, newview/llappearancemgr.cpp,
 //   newview/llappearancemgr.h, newview/llappviewer.cpp, newview/llappviewer.h,
 //   llmessage/llassetstorage.cpp, llmessage/llassetstorage.h,
@@ -55,12 +56,20 @@
 //   llmessage/net.cpp
 //     Copyright (C) 2002-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (SL:KB, outfit version sync before a
+//     rebake), Ansariel Hiller (that sync as a coroutine; legacy baking
+//     and region sizes on OpenSim), Cinder Roxley (FS:CR, variable region
+//     sizes, after nhede Core and Revolution Smythe of the Angstrom Viewer)
+//     and PanteraPolnocy (FS:PP, only the agent's region)
 //   [Second Life viewer] llmessage/llmessagetemplate.cpp,
 //   llmessage/lltemplatemessagereader.cpp, llmessage/message.cpp,
 //   newview/llagent.cpp, newview/llagentlanguage.cpp, newview/llstartup.cpp,
 //   newview/llstatusbar.cpp, newview/llviewercamera.cpp,
 //   newview/llviewermessage.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llappviewer.cpp
+//     Copyright (C) 2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   [Second Life viewer] newview/llviewerregion.cpp
 //     Copyright (C) 2010-2013, Linden Research, Inc.
@@ -71,9 +80,11 @@
 //   [Second Life viewer] newview/llviewerinventory.cpp
 //     Copyright (C) 2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
+//   [Firestorm] newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
 //     Copyright (C) 2013 Liru Færs
 //     originally LGPL 2.1 or later
+//     with changes by Beq Janus (grid status feed) and Christopher Colosi
+//     (COLOSI, OpenSim currency)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -230,6 +241,7 @@ impl ParcelVoice {
 struct Sim {
     circuit: Circuit,
     handle: RegionHandle,
+    bake_destination: crate::local_bakes::Destination,
     region_id: Uuid,
     /// Voice permission arriving before the initial agent-parcel properties.
     pending_voice: Option<ParcelVoice>,
@@ -288,6 +300,7 @@ impl Sim {
         Sim {
             circuit: Circuit::new(addr),
             handle,
+            bake_destination: crate::local_bakes::Destination::new(handle),
             region_id: Uuid::nil(),
             pending_voice: None,
             name: String::new(),
@@ -317,6 +330,19 @@ impl Sim {
             inventory_api_retry_at: None,
             interest_list: InterestListMode::Default,
             interest_tx: None,
+        }
+    }
+
+    fn tick_circuit(&mut self, sock: &CircuitSocket, stats: &NetStats, is_main: bool) {
+        self.circuit.tick_with_bakes(sock, stats, |destination| {
+            is_main && self.bake_destination == destination && crate::local_bakes::supported(&self.caps)
+        });
+    }
+
+    fn bake_event(&self) -> NetEvent {
+        NetEvent::BakeDestination {
+            destination: self.bake_destination,
+            caps: self.caps.clone(),
         }
     }
 }
@@ -357,6 +383,8 @@ pub(crate) struct Shared {
     pub viewer_stats_posts: Arc<crate::viewer_stats::PostsInFlight>,
     /// The avatars the viewer sees (`NetClient::set_seen_avatars`).
     pub seen_avatars: Arc<Mutex<Vec<crate::render_info::SeenAvatar>>>,
+    /// The cancel of the login in progress (`NetClient::cancel_login`).
+    pub login_cancel: Arc<crate::login_cancel::LoginCancel>,
 }
 
 /// How long one appearance request may hold the queue.
@@ -645,7 +673,7 @@ fn ip_from_llsd(v: &Llsd) -> Option<Ipv4Addr> {
 }
 
 /// Run one complete session (login .. logout/disconnect).
-pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mpsc::UnboundedReceiver<NetCommand>) {
+pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, attempt: u64, cmd_rx: &mut mpsc::UnboundedReceiver<NetCommand>) {
     emit(
         sh,
         NetEvent::LoginProgress {
@@ -655,14 +683,26 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
     );
     // The proxy first (LLStartUp::startLLProxy, before the login): a proxy
     // that cannot be used stops here, before any request leaves.
-    let mut association = match proxy::start(sh).await {
+    // Both waits stop on a cancel by hand (#5035): nothing has been sent to
+    // the grid's simulators yet, and dropping the request ends it.
+    let Some(proxy) = sh.login_cancel.until(attempt, proxy::start(sh)).await else {
+        log::info!("login cancelled while starting the proxy");
+        emit(sh, NetEvent::LoginCanceled);
+        return;
+    };
+    let mut association = match proxy {
         Ok(association) => association,
         Err(error) => {
             emit(sh, login_failed(error));
             return;
         }
     };
-    let login = match login::login(&sh.login_http, &req).await {
+    let Some(answer) = sh.login_cancel.until(attempt, login::login(&sh.login_http, &req)).await else {
+        log::info!("login cancelled while waiting for the login server");
+        emit(sh, NetEvent::LoginCanceled);
+        return;
+    };
+    let login = match answer {
         Ok(l) => Arc::new(l),
         Err(e) => {
             let (mfa, tos) = (matches!(e, LoginError::MfaRequired(_)), matches!(e, LoginError::TosRequired(_)));
@@ -899,15 +939,7 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
     }
     s.object_cache.save();
     sh.stats.connectivity.observe(Instant::now(), None);
-    // Close every circuit politely.
-    for (addr, sim) in s.sims.iter_mut() {
-        let m = CloseCircuit::default();
-        let _ = sim.circuit.send(&s.sock, &s.sh.stats, &m, false);
-        log::debug!("closed circuit {addr}");
-    }
-    sh.stats.sim_count.store(0, Ordering::Relaxed);
-    *sh.stats.simulator_motion.lock() = Default::default();
-    sh.stats.simulators.lock().clear();
+    s.end(Instant::now());
     // The next session reads the files this one leaves.
     s.object_cache.flush().await;
 }
@@ -995,6 +1027,28 @@ impl Session<'_> {
         }
     }
 
+    /// Once the session's loop is over (logout, lost connection, login
+    /// abandoned, arrival timed out): the circuits end here. The Second Life
+    /// viewer never sends CloseCircuit (it only handles one, close_circuit
+    /// in llmessage/message.cpp): its quit relies on LogoutRequest and
+    /// LogoutReply (LLAppViewer::sendLogoutRequest, process_logout_reply's
+    /// forceQuit), and LLMessageSystem::disableCircuit forgets a circuit
+    /// locally. Aurora sent one on every circuit, which made a simulator
+    /// drop the agent or its child presence at once where it would have
+    /// timed them out (#5950). What it still sends is the last ack pass of
+    /// the frame that ended the session ([`Circuit::flush_collected_acks`]):
+    /// the acks that waited past the collection time at `now`, as
+    /// PacketAck.
+    fn end(&mut self, now: Instant) {
+        for (addr, sim) in &mut self.sims {
+            let acked = sim.circuit.flush_collected_acks(now, &self.sock, &self.sh.stats);
+            log::debug!("circuit {addr} ended{}", if acked { " (its last acks sent)" } else { "" });
+        }
+        self.sh.stats.sim_count.store(0, Ordering::Relaxed);
+        *self.sh.stats.simulator_motion.lock() = Default::default();
+        self.sh.stats.simulators.lock().clear();
+    }
+
     /// LLAppViewer::sendLogoutRequest: the region ends this session.
     fn send_logout_request(&mut self) {
         let mut m = LogoutRequest::default();
@@ -1075,6 +1129,11 @@ impl Session<'_> {
         let changed = self.main != Some(addr);
         if changed {
             self.inventory_folder_scope = Arc::default();
+            // A retained neighbour can become main again with the same
+            // seed before the viewer has processed either handoff.
+            if let Some(previous) = self.main.and_then(|old| self.sims.get_mut(&old)) {
+                previous.bake_destination = crate::local_bakes::Destination::new(previous.handle);
+            }
         }
         self.main = Some(addr);
         self.set_seed(addr, seed);
@@ -1108,19 +1167,26 @@ impl Session<'_> {
             return;
         };
         let seed = crate::curl_url::ensure_scheme_owned(seed);
-        if sim.seed.as_deref() == Some(seed.as_str()) {
-            self.ask_seed(addr);
-            return;
+        // set_main also comes through here for an already connected
+        // neighbour. Publish its identity before any requests from it.
+        if sim.bake_destination.handle != sim.handle || sim.seed.as_ref().is_some_and(|old| old != &seed) {
+            sim.bake_destination = crate::local_bakes::Destination::new(sim.handle);
         }
-        sim.seed = Some(seed);
-        sim.caps_requested = false;
-        sim.caps = Arc::default();
-        if let Some(old) = sim.caps_again_task.take() {
-            old.abort();
+        let changed = sim.seed.as_ref() != Some(&seed);
+        if changed {
+            sim.seed = Some(seed);
+            sim.caps_requested = false;
+            sim.caps = Arc::default();
+            if let Some(old) = sim.caps_again_task.take() {
+                old.abort();
+            }
         }
         if self.main == Some(addr) {
-            self.inventory_folder_scope = Arc::default();
-            self.sync_inventory_reader(false);
+            emit(self.sh, sim.bake_event());
+            if changed {
+                self.inventory_folder_scope = Arc::default();
+                self.sync_inventory_reader(false);
+            }
         }
         self.ask_seed(addr);
     }
@@ -1270,6 +1336,13 @@ impl Session<'_> {
         sim.caps_again_task = Some(tokio::spawn(resolve_seed_task(http, tx, addr, seed, self.second_life)));
     }
 
+    // The viewer keys regions by handle. A previous simulator retained
+    // as a neighbour must not replace or remove the current region's map.
+    fn shadows_main(&self, addr: SocketAddr, handle: RegionHandle) -> bool {
+        self.main
+            .is_some_and(|main| main != addr && self.sims.get(&main).is_some_and(|sim| sim.handle == handle))
+    }
+
     fn on_caps(&mut self, addr: SocketAddr, seed: &str, r: Result<HashMap<String, String>, String>) {
         // the region has another seed since: the answer of a stale request
         // (mHttpResponderID in LLViewerRegionImpl::requestBaseCapabilitiesCoro)
@@ -1321,7 +1394,9 @@ impl Session<'_> {
                         }
                         self.sync_inventory_reader(true);
                     }
-                    emit(self.sh, NetEvent::Capabilities { handle, caps });
+                    if !self.shadows_main(addr, handle) {
+                        emit(self.sh, NetEvent::Capabilities { handle, caps });
+                    }
                     if let Some(handle) = terrain_handle {
                         self.request_terrain_transforms(handle);
                     }
@@ -1390,7 +1465,9 @@ impl Session<'_> {
         if self.main == Some(addr) {
             self.sync_inventory_reader(true);
         }
-        emit(self.sh, NetEvent::Capabilities { handle, caps });
+        if !self.shadows_main(addr, handle) {
+            emit(self.sh, NetEvent::Capabilities { handle, caps });
+        }
         // LLAvatarRenderInfoAccountant::scanNewRegion (setCapabilitiesReceived)
         self.render_info.new_region(handle, Instant::now());
         if let Some(handle) = terrain_handle {
@@ -1798,9 +1875,11 @@ impl Session<'_> {
                     sim.ucc_sent_at.elapsed().as_secs_f32()
                 )
             });
-            emit(self.sh, NetEvent::RegionRemoved { handle: sim.handle });
-            if crate::worn_trace::enabled() {
-                self.sh.stats.worn.lock().region_gone(sim.handle);
+            if !self.shadows_main(addr, sim.handle) {
+                emit(self.sh, NetEvent::RegionRemoved { handle: sim.handle });
+                if crate::worn_trace::enabled() {
+                    self.sh.stats.worn.lock().region_gone(sim.handle);
+                }
             }
         }
         if self.main == Some(addr) {
@@ -1998,7 +2077,7 @@ impl Session<'_> {
         let mut ping_targets = Vec::new();
         let mut dead = Vec::new();
         for (addr, sim) in self.sims.iter_mut() {
-            sim.circuit.tick(&self.sock, &stats);
+            sim.tick_circuit(&self.sock, &stats, self.main == Some(*addr));
             unacked += sim.circuit.unacked_count();
             if now.duration_since(sim.last_ping) > PING_INTERVAL {
                 sim.last_ping = now;
@@ -2187,7 +2266,11 @@ impl Session<'_> {
             NetCommand::SimConsole(command) => self.send_sim_console(command),
             NetCommand::ModerateVoice { target, mute } => self.moderate_voice(target, mute),
             NetCommand::FetchLslSyntax { id, cache_dir } => self.fetch_lsl_syntax(id, cache_dir),
-            NetCommand::Login(_) => log::warn!("already logged in"),
+            NetCommand::Login(_) => {
+                // still numbered, so the logins after it keep their cancels
+                self.sh.login_cancel.next_attempt();
+                log::warn!("already logged in");
+            }
             NetCommand::Logout => {
                 if self.logout_started.is_none() {
                     // LLAppViewer::requestQuit: a last report, then the logout
@@ -3611,8 +3694,11 @@ impl Session<'_> {
                     let _ = events.send(NetEvent::OutfitUpdated { request, result });
                 });
             }
-            NetCommand::UploadBake { request, j2c } => {
-                let Some(cap) = self.main_cap("UploadBakedTexture") else {
+            NetCommand::UploadBake { permit, request, j2c } => {
+                let Some(cap) = self
+                    .bake_region(&permit)
+                    .and_then(|addr| self.sims.get(&addr)?.caps.get("UploadBakedTexture").cloned())
+                else {
                     emit(
                         self.sh,
                         NetEvent::BakeUploaded {
@@ -3625,22 +3711,37 @@ impl Session<'_> {
                 let http = self.sh.caps_http.clone();
                 let events = self.sh.events.clone();
                 tokio::spawn(async move {
-                    let result = crate::local_bakes::upload(&http, &cap, j2c).await;
+                    let result = crate::local_bakes::upload(&http, &cap, j2c, &permit).await;
                     if let Err(e) = &result {
                         log::warn!("local bake: {e}");
                     }
                     let _ = events.send(NetEvent::BakeUploaded { request, result });
                 });
             }
-            NetCommand::SetAppearance(appearance) => {
+            NetCommand::SetAppearance {
+                permit,
+                appearance,
+                dispatched,
+            } => {
+                let agent = self.agent_id();
+                let session = self.session_id();
+                let Some(sim) = self.bake_region(&permit).and_then(|addr| self.sims.get_mut(&addr)) else {
+                    let _ = dispatched.try_send(crate::local_bakes::Dispatch::Stale);
+                    return;
+                };
                 // pre-incremented: the first is 1 (LLAgent::sendAgentSetAppearance)
                 self.appearance_serial = self.appearance_serial.wrapping_add(1);
-                let m = crate::local_bakes::agent_set_appearance(self.agent_id(), self.session_id(), self.appearance_serial, &appearance);
-                self.send_main(&m, true);
+                let m = crate::local_bakes::agent_set_appearance(agent, session, self.appearance_serial, &appearance);
+                sim.circuit.send_bake(&self.sock, &self.sh.stats, &m, permit, Some(dispatched));
             }
-            NetCommand::QueryCachedBakes { serial, keys } => {
-                let m = crate::local_bakes::agent_cached_texture(self.agent_id(), self.session_id(), serial, &keys);
-                self.send_main(&m, true);
+            NetCommand::QueryCachedBakes { permit, serial, keys } => {
+                let agent = self.agent_id();
+                let session = self.session_id();
+                let Some(sim) = self.bake_region(&permit).and_then(|addr| self.sims.get_mut(&addr)) else {
+                    return;
+                };
+                let m = crate::local_bakes::agent_cached_texture(agent, session, serial, &keys);
+                sim.circuit.send_bake(&self.sock, &self.sh.stats, &m, permit, None);
             }
             NetCommand::RequestServerAppearance { cof_version } => self.request_server_appearance(cof_version),
             NetCommand::IncrementCofVersion => self.increment_cof_version(),
@@ -4241,6 +4342,14 @@ impl Session<'_> {
             tx
         });
         let _ = tx.send((url, mode));
+    }
+
+    /// Only the current simulator may receive this round's bakes. The
+    /// viewer revokes the permit when it cancels the round.
+    fn bake_region(&self, permit: &crate::local_bakes::Permit) -> Option<SocketAddr> {
+        let addr = self.main?;
+        let sim = self.sims.get(&addr)?;
+        (permit.destination()? == sim.bake_destination && crate::local_bakes::supported(&sim.caps)).then_some(addr)
     }
 
     /// The capability of the agent's region (cloned for a request task).
@@ -5672,6 +5781,9 @@ impl Session<'_> {
                 },
             );
         } else if id == AgentCachedTextureResponse::ID {
+            if self.main != Some(from) {
+                return Ok(());
+            }
             let m: AgentCachedTextureResponse = pkt.decode()?;
             emit(
                 self.sh,
@@ -5681,8 +5793,18 @@ impl Session<'_> {
                 },
             );
         } else if id == RebakeAvatarTextures::ID {
+            let Some(sim) = self.sims.get(&from).filter(|_| self.main == Some(from)) else {
+                return Ok(());
+            };
             let m: RebakeAvatarTextures = pkt.decode()?;
-            emit(self.sh, NetEvent::RebakeRequested(m.texture_data.texture_id));
+            let source = sim.bake_destination;
+            emit(
+                self.sh,
+                NetEvent::RebakeRequested {
+                    source,
+                    texture: m.texture_data.texture_id,
+                },
+            );
         } else if id == AvatarPropertiesReply::ID {
             let m: AvatarPropertiesReply = pkt.decode()?;
             let pd = &m.properties_data;
@@ -5781,6 +5903,11 @@ impl Session<'_> {
                 transition::step(|| format!("RegionHandshake from region {}, reply sent", transition::grid(self.handle_of(from))));
             }
         } else if id == AgentMovementComplete::ID {
+            // A late arrival from the region left would switch the viewer
+            // back while its bakes still belong to the current circuit.
+            if self.main != Some(from) {
+                return Ok(());
+            }
             let m: AgentMovementComplete = pkt.decode()?;
             transition::step(|| format!("AgentMovementComplete from region {}", transition::grid(m.data.region_handle)));
             // (a crossing settles in a few seconds; a teleport ends when the
@@ -5805,7 +5932,11 @@ impl Session<'_> {
                 }),
             );
             if let Some(sim) = self.sims.get_mut(&from) {
-                sim.handle = m.data.region_handle;
+                if sim.handle != m.data.region_handle {
+                    sim.handle = m.data.region_handle;
+                    sim.bake_destination = crate::local_bakes::Destination::new(sim.handle);
+                    emit(self.sh, sim.bake_event());
+                }
                 sim.arrived_at.get_or_insert_with(Instant::now);
             }
             emit(
@@ -6552,6 +6683,10 @@ impl Session<'_> {
                 ),
             );
         } else if id == TeleportLocal::ID {
+            // This emits AgentMovementComplete too.
+            if self.main != Some(from) {
+                return Ok(());
+            }
             let m: TeleportLocal = pkt.decode()?;
             transition::step(|| "TeleportLocal (inside the region)".to_string());
             transition::arrived(Duration::from_secs(2));
@@ -7854,6 +7989,270 @@ mod event_queue_tests {
     }
 
     #[tokio::test]
+    async fn only_the_main_circuit_can_request_a_rebake_or_answer_the_cache_query() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let main = "127.0.0.1:13001".parse().unwrap();
+        let neighbour = "127.0.0.1:13002".parse().unwrap();
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock, main, neighbour);
+        let mut rebake = RebakeAvatarTextures::default();
+        rebake.texture_data.texture_id = Uuid::from_u128(42);
+        let mut cache = AgentCachedTextureResponse::default();
+        cache.agent_data.agent_id = session.agent_id();
+        cache.agent_data.session_id = session.session_id();
+        cache.agent_data.serial_num = 7;
+        let mut request = Vec::new();
+        let mut answer = Vec::new();
+        aurora_msg::build_packet(&rebake, 1, true, false, &[], &mut request);
+        aurora_msg::build_packet(&cache, 2, true, false, &[], &mut answer);
+        for (current, other) in [(main, neighbour), (neighbour, main)] {
+            session.main = Some(current);
+            for from in [other, current] {
+                session.dispatch(from, &parse_packet(&request).unwrap()).unwrap();
+                session.dispatch(from, &parse_packet(&answer).unwrap()).unwrap();
+                if from == other {
+                    assert!(received.is_empty(), "neighbour or former main circuit");
+                    continue;
+                }
+                let sim = &session.sims[&current];
+                assert!(matches!(
+                    received.try_recv(),
+                    Ok((_, NetEvent::RebakeRequested { source, texture }))
+                        if source == sim.bake_destination && texture == rebake.texture_data.texture_id
+                ));
+                assert!(matches!(received.try_recv(), Ok((_, NetEvent::CachedBakes { serial: 7, .. }))));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_corrected_arrival_handle_updates_the_bake_destination_once() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let main = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let here = main.local_addr().unwrap();
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let old = "127.0.0.1:13002".parse().unwrap();
+        let mut session = two_regions(&sh, sock, here, old);
+        let mut arrival = AgentMovementComplete::default();
+        arrival.data.region_handle = 33;
+        for sequence in 1..=2 {
+            let mut bytes = Vec::new();
+            aurora_msg::build_packet(&arrival, sequence, true, false, &[], &mut bytes);
+            session.dispatch(here, &parse_packet(&bytes).unwrap()).unwrap();
+        }
+        let destination = session.sims[&here].bake_destination;
+        assert_eq!(destination.handle, 33);
+        let mut updates = received.try_iter().filter_map(|(_, event)| match event {
+            NetEvent::BakeDestination { destination: d, .. } => Some(d),
+            _ => None,
+        });
+        assert_eq!(updates.next(), Some(destination));
+        assert_eq!(updates.next(), None);
+        arrival.data.region_handle = session.sims[&old].handle;
+        let mut bytes = Vec::new();
+        aurora_msg::build_packet(&arrival, 3, true, false, &[], &mut bytes);
+        session.dispatch(old, &parse_packet(&bytes).unwrap()).unwrap();
+        bytes.clear();
+        aurora_msg::build_packet(&TeleportLocal::default(), 4, true, false, &[], &mut bytes);
+        session.dispatch(old, &parse_packet(&bytes).unwrap()).unwrap();
+        assert!(received.is_empty(), "a late arrival cannot change the viewer's bake region");
+    }
+
+    fn enable_local_bakes(sim: &mut Sim) {
+        sim.caps = Arc::new(HashMap::from([
+            ("UploadBakedTexture".to_owned(), "https://cap.invalid/".to_owned()),
+            ("FetchInventoryDescendents2".to_owned(), "https://cap.invalid/".to_owned()),
+        ]));
+    }
+
+    fn bake_query(round: &crate::local_bakes::Round, serial: i32) -> NetCommand {
+        NetCommand::QueryCachedBakes {
+            permit: round.permit(),
+            serial,
+            keys: vec![(Uuid::from_u128(42), 11)],
+        }
+    }
+
+    fn retry_bake_queries(session: &mut Session<'_>, addr: SocketAddr) {
+        let sim = session.sims.get_mut(&addr).unwrap();
+        crate::circuit::rewind(&mut sim.circuit, Duration::from_secs(6));
+        sim.tick_circuit(&session.sock, &session.sh.stats, session.main == Some(addr));
+    }
+
+    #[tokio::test]
+    async fn a_bake_destination_publishes_only_its_own_seed_capabilities() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let (here, old) = ("127.0.0.1:9001".parse().unwrap(), "127.0.0.1:9002".parse().unwrap());
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock, here, old);
+        let seed = "http://127.0.0.1:9/seed".to_owned();
+        let sim = session.sims.get_mut(&here).unwrap();
+        sim.pending_cam = true;
+        sim.seed = Some(seed.clone());
+        enable_local_bakes(sim);
+        let previous = sim.bake_destination;
+        session.set_seed(here, seed.clone());
+        assert!(received.try_iter().any(|(_, ev)| matches!(ev,
+            NetEvent::BakeDestination { destination, caps } if destination == previous && crate::local_bakes::supported(&caps))));
+        session.set_seed(here, "http://127.0.0.1:9/replacement".to_owned());
+        assert!(received.try_iter().any(|(_, ev)| matches!(ev,
+            NetEvent::BakeDestination { destination, caps } if destination != previous && caps.is_empty())));
+
+        // The previous simulator still answers its seed on the same handle.
+        let mut neighbour = Sim::new(old, previous.handle);
+        neighbour.seed = Some(seed.clone());
+        session.sims.insert(old, neighbour);
+        let mut caps = HashMap::from([("UpdateAvatarAppearance".to_owned(), "https://cap.invalid/".to_owned())]);
+        session.on_caps(old, &seed, Ok(caps.clone()));
+        caps.insert("ViewerAsset".to_owned(), "https://cap.invalid/".to_owned());
+        session.on_caps(old, &seed, Ok(caps));
+        assert_eq!(session.sims[&old].caps.len(), 2);
+        session.remove_sim(old);
+        assert!(
+            !received
+                .try_iter()
+                .any(|(_, ev)| matches!(ev, NetEvent::Capabilities { .. } | NetEvent::RegionRemoved { .. }))
+        );
+    }
+
+    #[tokio::test]
+    async fn bake_query_waiting_for_its_first_write_expires_with_the_round() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        sock.writable().await.unwrap();
+        let main = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let here = main.local_addr().unwrap();
+        let (events, _received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock, here, "127.0.0.1:9".parse().unwrap());
+        let sim = session.sims.get_mut(&here).unwrap();
+        enable_local_bakes(sim);
+        // The IPv4 socket cannot write to an IPv6 peer. Queue two rounds
+        // before restoring the socket, then cancel just the first one.
+        sim.circuit.addr = "[::1]:9".parse().unwrap();
+        let old = crate::local_bakes::Round::new(sim.bake_destination);
+        let current = crate::local_bakes::Round::new(sim.bake_destination);
+        session.on_command(bake_query(&old, 1));
+        session.on_command(bake_query(&current, 2));
+        assert_eq!(sh.stats.packets_out.load(Ordering::Relaxed), 0);
+        let circuit = &mut session.sims.get_mut(&here).unwrap().circuit;
+        assert_eq!(circuit.unacked_count(), 2);
+        circuit.addr = here;
+        drop(old);
+        retry_bake_queries(&mut session, here);
+        assert_eq!(sh.stats.packets_out.load(Ordering::Relaxed), 1);
+        assert_eq!(session.sims[&here].circuit.unacked_count(), 1);
+
+        // After the first write the reliable packet survives round release.
+        drop(current);
+        retry_bake_queries(&mut session, here);
+        assert_eq!(sh.stats.packets_out.load(Ordering::Relaxed), 2);
+    }
+
+    #[tokio::test]
+    async fn bake_query_cannot_reuse_an_earlier_activation_of_the_same_main_circuit() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        sock.writable().await.unwrap();
+        let main = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let (here, there) = (main.local_addr().unwrap(), "127.0.0.1:9".parse().unwrap());
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock, here, there);
+        let seed = "http://127.0.0.1:9/seed".to_owned();
+        for sim in session.sims.values_mut() {
+            sim.pending_cam = true; // defer seed requests
+            sim.seed = Some(seed.clone());
+        }
+        let sim = session.sims.get_mut(&here).unwrap();
+        enable_local_bakes(sim);
+        sim.circuit.addr = "[::1]:9".parse().unwrap();
+        let old = crate::local_bakes::Round::new(sim.bake_destination);
+        session.set_main(here, seed.clone());
+        session.on_command(bake_query(&old, 1));
+        assert_eq!(session.sims[&here].circuit.unacked_count(), 1, "duplicate seed");
+        session.sims.get_mut(&here).unwrap().circuit.addr = here;
+        session.set_main(there, seed.clone());
+        session.set_main(here, seed);
+        // The viewer still owns the old round until it drains the events.
+        let current = crate::local_bakes::Round::new(session.sims[&here].bake_destination);
+        assert_ne!(old.destination(), current.destination());
+        assert!(
+            received
+                .try_iter()
+                .any(|(_, ev)| matches!(ev, NetEvent::BakeDestination { destination: d, .. } if d == current.destination()))
+        );
+        retry_bake_queries(&mut session, here);
+        assert_eq!(sh.stats.packets_out.load(Ordering::Relaxed), 0, "queued before handoff");
+        session.on_command(bake_query(&old, 2));
+        assert_eq!(session.sims[&here].circuit.unacked_count(), 0, "late command from the old round");
+        session.on_command(bake_query(&current, 3));
+        assert_eq!(session.sims[&here].circuit.unacked_count(), 1);
+        assert_eq!(sh.stats.packets_out.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn local_bakes_require_the_original_circuit_and_a_live_round_at_dispatch() {
+        use crate::local_bakes::{Appearance, Dispatch};
+
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        sock.writable().await.unwrap();
+        let main = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let other = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let (here, there) = (main.local_addr().unwrap(), other.local_addr().unwrap());
+        let (events, _received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock, here, there);
+        // A Hypergrid handoff can reuse the handle while changing the circuit.
+        session.sims.insert(there, Sim::new(there, 10));
+        for sim in session.sims.values_mut() {
+            enable_local_bakes(sim);
+        }
+        let round = crate::local_bakes::Round::new(session.sims[&here].bake_destination);
+        let target = round.permit();
+        let queue = |session: &mut Session<'_>| {
+            let (dispatched, receipt) = crossbeam_channel::bounded(1);
+            session.on_command(NetCommand::SetAppearance {
+                permit: target.clone(),
+                appearance: Box::new(Appearance {
+                    size: Vec3::ONE,
+                    cache: vec![],
+                    texture_entry: vec![],
+                    params: vec![1],
+                }),
+                dispatched,
+            });
+            receipt
+        };
+        let dispatch = |session: &mut Session<'_>| queue(session).try_recv().unwrap();
+        let query = bake_query(&round, 7);
+        session.on_command(query.clone());
+        assert_eq!(dispatch(&mut session), Dispatch::Sent);
+        assert_eq!(sh.stats.packets_out.load(Ordering::Relaxed), 2);
+        session.main = Some(there);
+        assert_eq!(dispatch(&mut session), Dispatch::Stale);
+        session.on_command(query);
+        session.main = Some(here);
+        let caps = session.sims[&here].caps.clone();
+        Arc::make_mut(&mut session.sims.get_mut(&here).unwrap().caps)
+            .insert("UpdateAvatarAppearance".to_owned(), "https://cap.invalid/".to_owned());
+        assert_eq!(dispatch(&mut session), Dispatch::Stale, "the region now provides central baking");
+        session.sims.get_mut(&here).unwrap().caps = caps;
+        // The IPv4 socket cannot write to this IPv6 peer. Enqueuing the
+        // reliable packet alone cannot make the viewer mark the outfit sent.
+        session.sims.get_mut(&here).unwrap().circuit.addr = "[::1]:9".parse().unwrap();
+        let pending = queue(&mut session);
+        assert_eq!(pending.try_recv(), Err(crossbeam_channel::TryRecvError::Empty));
+        drop(round);
+        assert_eq!(dispatch(&mut session), Dispatch::Stale, "the outfit changed before dispatch");
+        session.remove_sim(here);
+        assert_eq!(pending.try_recv(), Ok(Dispatch::Unsent));
+        assert_eq!(session.appearance_serial, 2);
+        assert_eq!(sh.stats.packets_out.load(Ordering::Relaxed), 2);
+    }
+
+    #[tokio::test]
     async fn remote_teleport_flags_reach_the_viewer_and_old_circuits_cannot_replace_own_animations() {
         let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
         let main: SocketAddr = "127.0.0.1:13001".parse().unwrap();
@@ -7938,6 +8337,7 @@ mod event_queue_tests {
             viewer_stats: Default::default(),
             viewer_stats_posts: Default::default(),
             seen_avatars: Default::default(),
+            login_cancel: Default::default(),
         }
     }
 
@@ -8285,6 +8685,12 @@ mod event_queue_tests {
         );
         assert_eq!(session.main, Some(neighbour_addr));
         assert_eq!(previous_read.strong_count(), 0, "the old region's folder read expired");
+        let destination = session.sims[&neighbour_addr].bake_destination;
+        assert!(
+            received
+                .try_iter()
+                .any(|(_, ev)| matches!(ev, NetEvent::BakeDestination { destination: d, .. } if d == destination))
+        );
         // asked again once CompleteAgentMovement has gone to the region
         assert!(session.sims[&neighbour_addr].caps_again_task.is_none());
         session.tick();
@@ -8297,6 +8703,10 @@ mod event_queue_tests {
         // the second answer grants more: it takes the place of the first;
         // a smaller or failed one afterwards changes nothing
         session.on_caps(neighbour_addr, &seed, Ok(agent.clone()));
+        assert_eq!(
+            session.sims[&neighbour_addr].bake_destination, destination,
+            "same seed with more capabilities"
+        );
         assert!(session.main_cap("InventoryAPIv3").is_some());
         assert_eq!(session.fetch_without_ais(), None);
         session.on_caps(neighbour_addr, &seed, Ok(child));
@@ -8309,6 +8719,7 @@ mod event_queue_tests {
         let active_read = Arc::downgrade(&session.inventory_folder_scope);
         let new_seed = "http://127.0.0.1:9/new-seed".to_owned();
         session.set_seed(neighbour_addr, new_seed.clone());
+        assert_ne!(session.sims[&neighbour_addr].bake_destination, destination);
         assert_eq!(
             active_read.strong_count(),
             0,
@@ -9022,6 +9433,7 @@ mod script_dialog_tests {
             viewer_stats: Default::default(),
             viewer_stats_posts: Default::default(),
             seen_avatars: Default::default(),
+            login_cancel: Default::default(),
         }
     }
 
@@ -9352,6 +9764,85 @@ mod script_dialog_tests {
                 return packet.decode().expect("LogoutRequest");
             }
         }
+    }
+
+    /// #5950: a logout asks the agent's region with LogoutRequest; once its
+    /// LogoutReply ends the session, no region gets a CloseCircuit. The
+    /// last ack pass sends only the acks that waited past the collection
+    /// time (LLCircuit::sendAcks): the neighbour's old one goes out as a
+    /// PacketAck, the LogoutReply's own, just collected, does not.
+    #[tokio::test]
+    async fn the_end_of_a_session_sends_no_close_circuit() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main = UdpSocket::bind("127.0.0.1:0").await.expect("main simulator");
+        let neighbour = UdpSocket::bind("127.0.0.1:0").await.expect("neighbour simulator");
+        let (main_addr, neighbour_addr) = (main.local_addr().expect("main"), neighbour.local_addr().expect("neighbour"));
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = test_shared(events);
+        sock.writable().await.expect("socket ready");
+        /// What a region receives within a short wait: each packet's message
+        /// and the ids a PacketAck acknowledges.
+        async fn received_by(sim: &UdpSocket) -> Vec<(aurora_msg::MsgId, Vec<u32>)> {
+            let mut packets = Vec::new();
+            let mut datagram = [0; 1500];
+            while let Ok(Ok((size, _))) = tokio::time::timeout(Duration::from_millis(300), sim.recv_from(&mut datagram)).await {
+                let packet = parse_packet(&datagram[..size]).expect("datagram");
+                let acked = if packet.id == PacketAck::ID {
+                    packet
+                        .decode::<PacketAck>()
+                        .expect("PacketAck")
+                        .packets
+                        .iter()
+                        .map(|p| p.id)
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                packets.push((packet.id, acked));
+            }
+            packets
+        }
+        let sims = [(main_addr, Sim::new(main_addr, 10)), (neighbour_addr, Sim::new(neighbour_addr, 20))].into();
+        let mut session = test_session(&sh, sock.clone(), sims, main_addr);
+        session.sh.stats.sim_count.store(2, Ordering::Relaxed);
+        // a reliable message from the neighbour, acked long ago by now
+        let mut bytes = Vec::new();
+        aurora_msg::build_packet(&SimulatorViewerTimeMessage::default(), 41, true, false, &[], &mut bytes);
+        session.on_datagram(&bytes, neighbour_addr);
+        let neighbour_circuit = &mut session.sims.get_mut(&neighbour_addr).expect("neighbour").circuit;
+        assert_eq!(neighbour_circuit.pending_ack_count(), 1);
+        // one clock for the whole test: the end reads no time of its own
+        let now = Instant::now();
+        neighbour_circuit.date_acks(now.checked_sub(Duration::from_secs(1)).expect("uptime"));
+
+        session.on_command(NetCommand::Logout);
+        logout_request_from(&main).await;
+        let mut reply = LogoutReply::default();
+        reply.agent_data.agent_id = Uuid::from_u128(1);
+        reply.agent_data.session_id = Uuid::from_u128(2);
+        reply.inventory_data.push(Default::default());
+        let mut bytes = Vec::new();
+        aurora_msg::build_packet(&reply, 7, true, false, &[], &mut bytes);
+        session.on_datagram(&bytes, main_addr);
+        assert!(session.finished);
+        assert!(received.try_iter().any(|(_, event)| matches!(event, NetEvent::LoggedOut)));
+        let main_circuit = &mut session.sims.get_mut(&main_addr).expect("main").circuit;
+        assert_eq!(main_circuit.pending_ack_count(), 1, "the reply's ack waits");
+        // collected as the session ends, whatever time the test took
+        main_circuit.date_acks(now);
+        session.end(now);
+
+        let to_main = received_by(&main).await;
+        let to_neighbour = received_by(&neighbour).await;
+        for (name, packets) in [("main", &to_main), ("neighbour", &to_neighbour)] {
+            assert!(
+                packets.iter().all(|(id, _)| *id != CloseCircuit::ID && *id != LogoutRequest::ID),
+                "no CloseCircuit, no second LogoutRequest to the {name} region: {packets:?}"
+            );
+        }
+        assert!(to_main.is_empty(), "the LogoutReply's fresh ack goes with the circuit: {to_main:?}");
+        assert_eq!(to_neighbour, [(PacketAck::ID, vec![41])], "the neighbour's waited ack is sent");
+        assert_eq!(sh.stats.sim_count.load(Ordering::Relaxed), 0);
     }
 
     #[tokio::test]
@@ -9956,5 +10447,77 @@ mod interest_list_tests {
         })
         .await;
         assert_eq!(*log.lock(), vec![InterestListMode::Capture360]);
+    }
+}
+
+#[cfg(test)]
+mod login_cancel_tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// A login stuck on a server that never answers ends at once on a
+    /// cancel by hand (#5035): `LoginCanceled`, the request dropped, no
+    /// `LoginFailed` and no 90-second wait.
+    #[tokio::test]
+    async fn a_login_waiting_for_the_server_ends_on_a_cancel() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("listener");
+        let url = format!("http://{}/login", listener.local_addr().expect("address"));
+        let (held_tx, mut held_rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            // accept and hold the connections, never answering
+            while let Ok((socket, _)) = listener.accept().await {
+                if held_tx.send(socket).is_err() {
+                    return;
+                }
+            }
+        });
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let sh = super::script_dialog_tests::test_shared(tx);
+        let req = LoginRequest {
+            login_uri: url,
+            username: "synthetic".into(),
+            password: "x".into(),
+            start: login::StartLocation::Last,
+            agree_to_tos: false,
+            read_critical: false,
+            mfa_token: String::new(),
+            mfa_hash: String::new(),
+            mac: String::new(),
+            id0: String::new(),
+            last_exec: Default::default(),
+            platform: Default::default(),
+            accepted_next_servers: Vec::new(),
+            accepted_unencrypted: Vec::new(),
+        };
+        let (_cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        let started = Instant::now();
+        let attempt = sh.login_cancel.send();
+        assert_eq!(sh.login_cancel.next_attempt(), attempt);
+        let session = run_session(&sh, req, attempt, &mut cmd_rx);
+        let cancel = async {
+            // the request has reached the server: the session waits for it
+            let mut socket = held_rx.recv().await.expect("the login reached the server");
+            sh.login_cancel.cancel();
+            // the dropped request closes its connection
+            let mut buf = [0u8; 4096];
+            loop {
+                match tokio::io::AsyncReadExt::read(&mut socket, &mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+        };
+        let ((), ()) = tokio::time::timeout(Duration::from_secs(20), async { tokio::join!(session, cancel) })
+            .await
+            .expect("the cancel ends the session and its request");
+        assert!(started.elapsed() < Duration::from_secs(20));
+        let events: Vec<NetEvent> = rx.try_iter().map(|(_, e)| e).collect();
+        assert!(matches!(events.last(), Some(NetEvent::LoginCanceled)), "{events:?}");
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, NetEvent::LoginFailed { .. } | NetEvent::LoggedIn(_))),
+            "{events:?}"
+        );
     }
 }

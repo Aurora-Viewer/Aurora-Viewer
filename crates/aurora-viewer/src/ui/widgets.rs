@@ -8,12 +8,17 @@
 //   llui/llresizebar.h, llui/llresizehandle.cpp, llui/llresizehandle.h,
 //   llui/llscrollcontainer.cpp, llui/llscrollcontainer.h, llui/llslider.cpp,
 //   llui/llslider.h, llui/llspinctrl.cpp, llui/llspinctrl.h,
-//   llui/lltabcontainer.cpp, llui/lltabcontainer.h
+//   llui/lltabcontainer.cpp, llui/lltabcontainer.h, llwindow/llwindowsdl.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kadah Coba (FS:KC, spinner key steps) and minerjr
+//     (FS:minerjr, FIRE-36603, full tab label as tooltip)
 //   [Second Life viewer] llui/llfolderviewitem.cpp
 //   [Firestorm] llui/llfolderviewitem.cpp
 //     Copyright (C) 2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llviewerwindow.cpp, newview/llviewerwindow.h
+//     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
@@ -60,6 +65,8 @@ pub(crate) mod keycap;
 pub(crate) mod local_texture;
 mod modal_keys;
 pub(crate) mod pills;
+#[cfg(test)]
+mod pointer_over_ui_tests;
 pub(crate) mod reorder;
 mod resize;
 mod restricted_text;
@@ -92,8 +99,8 @@ pub use pills::{
 };
 pub use text_field::text_field;
 pub use tracks::{
-    TRACK_INSET, TrackFace, TrackLit, button_track, help_tag, icon_track, labelled_choice, paint_tile_button, track_button,
-    wide_button_track,
+    TRACK_INSET, TrackFace, TrackLit, button_track, help_tag, icon_track, icon_track_inline, labelled_choice, paint_tile_button,
+    track_button, wide_button_track,
 };
 pub use unread::{CountSize, UnreadCount, unread_count};
 pub use volume::{VolumeScale, perceptual_override, set_perceptual_volume, volume_slider, volume_slider_with};
@@ -108,11 +115,51 @@ pub(crate) use workspace::{
     organization_typography, overlay, overlay_frame, paint_world_label,
 };
 
-/// Whether UI owns a world-pointer event at `pos` (logical points). Resize
-/// grips consume the press outside their window too, as LLResizeHandle and
+/// Whether UI owns a world-pointer event at `pos` (logical points), decided
+/// at `pos` itself, like LLViewerWindow::handleAnyMouseClick (Second Life
+/// viewer, indra/newview/llviewerwindow.cpp, unchanged in Firestorm and
+/// Alchemy), which hands the press to the views under its own coordinates
+/// before any tool sees it. egui's pointer can be elsewhere or gone when a
+/// press comes: typing clears it (`PointerGone`, app/typing_pointer.rs) until
+/// the mouse moves, and a press made before egui's next pass still has the
+/// previous position; read there, a click on a Build field went through to
+/// the object behind the window (#6657). Resize grips consume the press
+/// outside their window too, as LLResizeHandle and
 /// LLResizeBar::handleMouseDown do, and egui retains the subsequent drag.
 pub(crate) fn pointer_over_ui(ctx: &egui::Context, pos: egui::Pos2) -> bool {
-    ctx.is_pointer_over_egui() || ctx.egui_wants_pointer_input() || resize::contains_pointer(ctx, pos) || solid_background_at(ctx, pos)
+    interface_at(ctx, pos) || ctx.egui_is_using_pointer() || resize::contains_pointer(ctx, pos) || solid_background_at(ctx, pos)
+}
+
+/// `Context::is_pointer_over_egui` asked at `pos` (logical points) instead
+/// of egui's last pointer: the topmost interactable area there, as last
+/// shown, is the interface; a background area only outside the room the
+/// root Ui left free (`record_root_room`), egui's own rule, so the chat
+/// lines and the labels over the world leave it the world's.
+pub(crate) fn interface_at(ctx: &egui::Context, pos: egui::Pos2) -> bool {
+    let Some(layer) = ctx.layer_id_at(pos) else {
+        return false;
+    };
+    if layer.order != egui::Order::Background {
+        return true;
+    }
+    // (none recorded yet: the whole screen is free, as when nothing was
+    // laid out in the root Ui)
+    let room = ctx
+        .data(|d| d.get_temp::<egui::Rect>(root_room_id()))
+        .unwrap_or_else(|| ctx.content_rect());
+    !room.contains(pos)
+}
+
+fn root_room_id() -> egui::Id {
+    egui::Id::unique("aurora_root_ui_room")
+}
+
+/// At the end of the root `run_ui` closure: the room its Ui leaves free,
+/// which egui records for `is_pointer_over_egui` but keeps to itself
+/// (`PassState::root_ui_available_rect`, read the same way by `interface_at`).
+pub(crate) fn record_root_room(ui: &egui::Ui) {
+    let room = ui.available_rect_before_wrap();
+    ui.ctx().data_mut(|d| d.insert_temp(root_room_id(), room));
 }
 
 /// The background areas that are panels of their own, by layer id.
@@ -121,8 +168,8 @@ pub(crate) fn pointer_over_ui(ctx: &egui::Context, pos: egui::Pos2) -> bool {
 /// the floor, a body taller than the room took the height egui's window
 /// had last frame, so a window squeezed once (the viewer's window made tiny,
 /// a tester's report of 2026-11-17) kept its small height for good.
-pub(crate) fn auto_height_body(room: f32) -> egui::ScrollArea {
-    egui::ScrollArea::vertical()
+pub(crate) fn auto_height_body(room: f32) -> crate::ui::scroll_area::ScrollArea {
+    crate::ui::scroll_area::ScrollArea::vertical()
         .max_height(room)
         .min_scrolled_height(room)
         .auto_shrink([false, true])
@@ -466,7 +513,8 @@ impl WheelSteps {
 /// LLSpinCtrl::handleScrollWheel (indra/llui/llspinctrl.cpp) calls onDownBtn
 /// for a positive click count and onUpBtn for a negative one, and returns
 /// true so the panel does not also scroll. The Legacy Viewer negates the
-/// platform wheel (llwindowsdl2.cpp), so rolling it up raises the value.
+/// platform wheel (llwindowsdl.cpp, llwindowsdl2.cpp before Firestorm's SDL
+/// rename), so rolling it up raises the value.
 /// winit reports that roll as a positive delta.y. Each whole notch is scaled
 /// like onUpBtn. While the pointer stays on an enabled field the smoothed
 /// scroll is eaten, including the frames after the notch, so the build panel
@@ -1220,8 +1268,16 @@ impl<'a> Floater<'a> {
         self
     }
 
-    /// Show the floater; `open` is cleared by the close button.
-    pub fn show<R>(mut self, ctx: &egui::Context, p: &Palette, open: &mut bool, body: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
+    /// Show the floater; `open` is cleared by the close button. `None` when
+    /// the body was not drawn (closed, hidden, minimized).
+    pub fn show<R>(self, ctx: &egui::Context, p: &Palette, open: &mut bool, body: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
+        let mut out = None;
+        self.show_dyn(ctx, p, open, &mut dyn_body(body, &mut out));
+        out
+    }
+
+    /// `show` for every window: one copy, not one per body (`dyn_body`).
+    fn show_dyn(mut self, ctx: &egui::Context, p: &Palette, open: &mut bool, body: &mut dyn FnMut(&mut egui::Ui)) {
         let window_id = egui::Id::unique(self.id);
         super::layout::set_partial_outside(ctx, window_id, self.partial_outside);
         let role = if self.chat { HideKeep::Chat } else { HideKeep::None };
@@ -1248,14 +1304,14 @@ impl<'a> Floater<'a> {
             if !self.silent {
                 super::sound_cues::floater_shown(ctx, egui::Id::unique(self.id));
             }
-            return None;
+            return;
         }
         if !*open {
             crate::outside::clear_start_drag(ctx, window_id);
             if self.cascade.is_some() {
                 cascade::hidden(ctx, egui::Id::unique(self.id));
             }
-            return None;
+            return;
         }
         if outside {
             if !super::layout::reset_pending(ctx, window_id) {
@@ -1380,7 +1436,6 @@ impl<'a> Floater<'a> {
         let mut go_outside = false;
         let mut drag_outside = None;
         let mut reset_one = false;
-        let mut out = None;
         // a drag past the edge tears off only when the user asked for it
         // (Preferences): otherwise the window slides off the screen, as a
         // Firestorm floater does
@@ -1641,7 +1696,7 @@ impl<'a> Floater<'a> {
             }
             if self.headless {
                 // the body alone: the cross is in its box outside the window
-                out = Some(body(ui));
+                body(ui);
                 if let Some(rect) = held {
                     outer.advance_cursor_after_rect(rect);
                 }
@@ -1935,7 +1990,7 @@ impl<'a> Floater<'a> {
             if compact {
                 divider(ui, p);
                 ui.add_space(UNDER_DIVIDER);
-                out = Some(body(ui));
+                body(ui);
             } else if !minimized {
                 if flush {
                     ui.add_space(5.0);
@@ -1953,15 +2008,14 @@ impl<'a> Floater<'a> {
                     let room = (work.height() - above - BODY_CHROME).max(MIN_SCROLLED_BODY);
                     // exactly the room tall while it scrolls, not the
                     // smaller room a squeeze left (`auto_height_body`)
-                    let shown = egui::ScrollArea::vertical()
+                    let shown = crate::ui::scroll_area::ScrollArea::vertical()
                         .id_salt("floater_body")
                         .max_height(room)
                         .min_scrolled_height(room)
-                        .show(ui, body);
+                        .show(ui, &mut *body);
                     still_too_tall = shown.content_size.y > room + 0.5;
-                    out = Some(shown.inner);
                 } else {
-                    out = Some(body(ui));
+                    body(ui);
                 }
             }
             if let Some(rect) = held {
@@ -2083,14 +2137,13 @@ impl<'a> Floater<'a> {
                 super::sound_cues::request(ctx, crate::ui_sound::UiSound::WindowClose);
             }
         }
-        out
     }
 
     /// The window in a window of the system, outside the viewer's
     /// (outside.rs): the same body on the palette's solid panel, under one
     /// row of the title bar's buttons. The system's title bar names it,
     /// moves it and closes it; the first button brings it back inside.
-    fn show_outside<R>(mut self, ctx: &egui::Context, p: &Palette, open: &mut bool, body: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
+    fn show_outside(mut self, ctx: &egui::Context, p: &Palette, open: &mut bool, body: &mut dyn FnMut(&mut egui::Ui)) {
         let window_id = egui::Id::unique(self.id);
         if !self.silent {
             super::sound_cues::floater_shown(ctx, window_id);
@@ -2103,7 +2156,7 @@ impl<'a> Floater<'a> {
         if close_key || close_asked(ctx, self.id) {
             crate::outside::clear_start_drag(ctx, window_id);
             *open = false;
-            return None;
+            return;
         }
         // (no longer at its place among the windows inside)
         if self.cascade.is_some() {
@@ -2143,7 +2196,7 @@ impl<'a> Floater<'a> {
                     content_sized: !self.resizable,
                 },
             );
-            return None;
+            return;
         }
         crate::outside::seen(ctx, window_id);
         // An expand asked for (`expand_floater`: its toolbar button, a tab
@@ -2171,7 +2224,6 @@ impl<'a> Floater<'a> {
         // drawn the height of the window's head and the window's width
         let ratio = self.aspect.map(|(ratio, _)| ratio);
         let mut shape = None;
-        let mut body = Some(body);
         let mut back = false;
         let mut reset_one = false;
         // the click area of the right-click menu (`title_buttons::menu`)
@@ -2185,7 +2237,7 @@ impl<'a> Floater<'a> {
         let mut title_draft = title_draft_of(ctx, window_id, self.title_rename.as_ref());
         let mut title_finished: Option<bool> = None;
         let builder = egui::ViewportBuilder::default().with_title(self.title.clone());
-        let out = ctx.show_viewport_immediate(crate::outside::viewport(window_id), builder, |ui, _| {
+        ctx.show_viewport_immediate(crate::outside::viewport(window_id), builder, |ui, _| {
             super::close_key::pressed_outside(ui.ctx(), window_id);
             // the window's own width, and the room at its right for what
             // sits beside it inside (`side_outside`)
@@ -2240,202 +2292,198 @@ impl<'a> Floater<'a> {
                 ui.set_max_width(own);
                 ui.set_clip_rect(ui.clip_rect().intersect(egui::Rect::from_min_size(whole.min, size)));
             }
-            egui::Frame::new()
-                .inner_margin(margin)
-                .show(ui, |ui| {
-                    if !content_sized {
-                        ui.set_min_size(ui.available_size());
+            egui::Frame::new().inner_margin(margin).show(ui, |ui| {
+                if !content_sized {
+                    ui.set_min_size(ui.available_size());
+                }
+                // An inspector's header (`framed_header`) has a row of
+                // states under its title inside. Outside the title is
+                // the system's: its buttons end the row of the states,
+                // where a row of their own is a dark band that holds
+                // nothing else.
+                let on_states_row = framed
+                    && (!self.header_status.is_empty() || self.header_status_action.is_some())
+                    && self.title_state.is_none()
+                    && self.title_rename.is_none()
+                    && self.title_note.is_none();
+                // (from the right, in a row laid out that way)
+                let kind = title_buttons::window_kind(self.id);
+                let shows = |key: &str| title_buttons::shown_in(kind, key);
+                let mut buttons = |ui: &mut egui::Ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if shows(title_buttons::INSIDE)
+                        && title_button(ui, p, INSIDE_ICON)
+                            .on_hover_text(aurora_i18n::tr!("common-window-inside"))
+                            .clicked()
+                    {
+                        back = true;
                     }
-                    // An inspector's header (`framed_header`) has a row of
-                    // states under its title inside. Outside the title is
-                    // the system's: its buttons end the row of the states,
-                    // where a row of their own is a dark band that holds
-                    // nothing else.
-                    let on_states_row = framed
-                        && (!self.header_status.is_empty() || self.header_status_action.is_some())
-                        && self.title_state.is_none()
-                        && self.title_rename.is_none()
-                        && self.title_note.is_none();
-                    // (from the right, in a row laid out that way)
-                    let kind = title_buttons::window_kind(self.id);
-                    let shows = |key: &str| title_buttons::shown_in(kind, key);
-                    let mut buttons = |ui: &mut egui::Ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        if shows(title_buttons::INSIDE)
-                            && title_button(ui, p, INSIDE_ICON)
-                                .on_hover_text(aurora_i18n::tr!("common-window-inside"))
-                                .clicked()
-                        {
-                            back = true;
-                        }
-                        if self.compact_minimized.is_some()
-                            && shows(if compact.is_some() {
-                                title_buttons::EXPAND
-                            } else {
-                                title_buttons::COLLAPSE
-                            })
-                        {
-                            let tip = if compact.is_some() {
-                                aurora_i18n::tr!("common-full-view")
-                            } else {
-                                aurora_i18n::tr!("common-compact-view")
-                            };
-                            if title_button(ui, p, minimize_title_icon(true, compact.is_some()))
-                                .on_hover_text(tip)
-                                .clicked()
-                            {
-                                toggle_compact = true;
-                            }
-                        }
-                        for (icon, tip, clicked) in &mut self.actions {
-                            if title_button(ui, p, icon).on_hover_text(*tip).clicked() {
-                                **clicked = true;
-                            }
-                        }
-                        if let Some(h) = self.help.filter(|_| shows(title_buttons::HELP)) {
-                            title_button(ui, p, "help-circle-filled").on_hover_text(h);
-                        }
-                        // as inside (#4756): back inside the viewer's
-                        // window, at its default place and size
-                        if shows(title_buttons::RESET)
-                            && title_button(ui, p, RESET_ICON)
-                                .on_hover_text(aurora_i18n::tr!("common-window-reset"))
-                                .clicked()
-                        {
-                            reset_one = true;
-                        }
-                        if let Some((label, on)) = &mut self.title_switch {
-                            ui.add_space(4.0);
-                            switch(ui, p, on).on_hover_text(*label);
-                            ui.label(RichText::new(*label).size(12.0).color(p.ink));
-                        }
-                        if let Some((dot, text)) = &self.title_state {
-                            ui.add_space(4.0);
-                            ui.label(RichText::new(text).size(12.0).color(p.muted));
-                            ui.spacing_mut().item_spacing.x = 0.0;
-                            status_dot(ui, *dot);
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                        }
-                        if self.title_rename.is_none() && self.title_note.is_none() {
-                            return;
-                        }
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            if let Some((name, allowed)) = &self.title_rename {
-                                let rect = floater_title_name(
-                                    ui,
-                                    RichText::new(name).size(TITLE_SIZE).strong().color(p.ink),
-                                    name,
-                                    true,
-                                    &mut title_draft,
-                                    &mut title_finished,
-                                    title_field_id,
-                                );
-                                if *allowed
-                                    && title_draft.is_none()
-                                    && ui
-                                        .interact(rect, window_id.with("title_double_click"), Sense::click())
-                                        // (the title bar above holds the name too, and is the system's)
-                                        .on_hover_text(aurora_i18n::tr!("common-window-rename-name"))
-                                        .double_clicked()
-                                {
-                                    title_draft = Some(FloaterTitleDraft {
-                                        text: name.clone(),
-                                        focus: true,
-                                    });
-                                    ui.ctx().request_repaint();
-                                }
-                            }
-                            if let Some(note) = &self.title_note {
-                                ui.add(egui::Label::new(RichText::new(note).size(12.0).color(p.muted)).truncate());
-                            }
-                        });
-                    };
-                    let mut header = |ui: &mut egui::Ui| {
-                        // under the row of buttons, given first so that they
-                        // keep their clicks: the right-click menu's place
-                        // (the title above is the system's)
-                        let row = egui::Rect::from_min_size(ui.max_rect().min, Vec2::new(ui.available_width(), TITLE_ROW_MIN));
-                        title_bg = Some(ui.interact(row, window_id.with("title_menu"), Sense::click()));
-                        if !on_states_row {
-                            ui.horizontal(|ui| {
-                                ui.set_min_height(if framed { 20.0 } else { TITLE_ROW_MIN });
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), &mut buttons);
-                            });
-                        }
-                        header_rows(
-                            ui,
-                            p,
-                            &self.header_status,
-                            &mut self.header_status_action,
-                            self.header_summary.as_ref(),
-                            &mut self.header_summary_action,
-                            &mut self.header_summary_icon,
-                            on_states_row.then_some(&mut buttons as &mut dyn FnMut(&mut egui::Ui)),
-                        );
-                    };
-                    if framed {
-                        // an inspector's dark bar, from edge to edge as inside
-                        let bar = egui::Frame::new()
-                            .fill(p.bar)
-                            .inner_margin(egui::Margin {
-                                left: 12,
-                                right: 12,
-                                top: 10,
-                                bottom: 10,
-                            })
-                            .show(ui, header)
-                            .response;
-                        ui.painter().hline(bar.rect.x_range(), bar.rect.bottom(), divider_stroke(p));
-                    } else if flush {
-                        // the row keeps the margins the body gives up
-                        egui::Frame::new().inner_margin(egui::Margin::symmetric(10, 0)).show(ui, header);
-                        ui.add_space(5.0);
-                    } else {
-                        header(ui);
-                        divider(ui, p);
-                        ui.add_space(UNDER_DIVIDER);
-                    }
-                    // in this window's own pass: its pointer, and the menu
-                    // drawn in it rather than in the viewer's window
-                    if let Some(bg) = &title_bg {
-                        crate::ui::menu::context_menu(bg, p, |ui| {
-                            outside_pick = title_buttons::menu(ui, p, &self.menu_window(false, compact.is_some(), true));
-                        });
-                    }
-                    if let Some(ratio) = ratio {
-                        // the system sizes the window as the user likes,
-                        // to the whole screen too, and no system holds a
-                        // window to a ratio the same way: the picture
-                        // keeps its shape in the room it has, as in any
-                        // player, where the edges held it inside
-                        let room = ui.available_rect_before_wrap();
-                        shape = Some((room.top(), ui.ctx().content_rect().width()));
-                        ui.allocate_rect(room, Sense::hover());
-                        let picture = egui::Rect::from_center_size(room.center(), letterboxed(room.size(), ratio));
-                        return ui
-                            .scope_builder(egui::UiBuilder::new().max_rect(picture), |ui| body.take().map(|body| body(ui)))
-                            .inner;
-                    }
-                    if !content_sized {
-                        return body.take().map(|body| body(ui));
-                    }
-                    // its window takes the size of what it shows, and it
-                    // scrolls where the screen is too small for that
-                    // (`outside::fitting`), as inside a small viewer
-                    let above = ui.cursor().top();
-                    let shown = sized_body(ui, |ui| body.take().map(|body| body(ui)));
-                    let sides = f32::from(margin.left) + f32::from(margin.right);
-                    content = Some(Vec2::new(
-                        if auto_height {
-                            width
+                    if self.compact_minimized.is_some()
+                        && shows(if compact.is_some() {
+                            title_buttons::EXPAND
                         } else {
-                            width.max(shown.content_size.x + sides)
-                        },
-                        above + shown.content_size.y + f32::from(margin.bottom),
-                    ));
-                    shown.inner
-                })
-                .inner
+                            title_buttons::COLLAPSE
+                        })
+                    {
+                        let tip = if compact.is_some() {
+                            aurora_i18n::tr!("common-full-view")
+                        } else {
+                            aurora_i18n::tr!("common-compact-view")
+                        };
+                        if title_button(ui, p, minimize_title_icon(true, compact.is_some()))
+                            .on_hover_text(tip)
+                            .clicked()
+                        {
+                            toggle_compact = true;
+                        }
+                    }
+                    for (icon, tip, clicked) in &mut self.actions {
+                        if title_button(ui, p, icon).on_hover_text(*tip).clicked() {
+                            **clicked = true;
+                        }
+                    }
+                    if let Some(h) = self.help.filter(|_| shows(title_buttons::HELP)) {
+                        title_button(ui, p, "help-circle-filled").on_hover_text(h);
+                    }
+                    // as inside (#4756): back inside the viewer's
+                    // window, at its default place and size
+                    if shows(title_buttons::RESET)
+                        && title_button(ui, p, RESET_ICON)
+                            .on_hover_text(aurora_i18n::tr!("common-window-reset"))
+                            .clicked()
+                    {
+                        reset_one = true;
+                    }
+                    if let Some((label, on)) = &mut self.title_switch {
+                        ui.add_space(4.0);
+                        switch(ui, p, on).on_hover_text(*label);
+                        ui.label(RichText::new(*label).size(12.0).color(p.ink));
+                    }
+                    if let Some((dot, text)) = &self.title_state {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(text).size(12.0).color(p.muted));
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        status_dot(ui, *dot);
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                    }
+                    if self.title_rename.is_none() && self.title_note.is_none() {
+                        return;
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        if let Some((name, allowed)) = &self.title_rename {
+                            let rect = floater_title_name(
+                                ui,
+                                RichText::new(name).size(TITLE_SIZE).strong().color(p.ink),
+                                name,
+                                true,
+                                &mut title_draft,
+                                &mut title_finished,
+                                title_field_id,
+                            );
+                            if *allowed
+                                && title_draft.is_none()
+                                && ui
+                                    .interact(rect, window_id.with("title_double_click"), Sense::click())
+                                    // (the title bar above holds the name too, and is the system's)
+                                    .on_hover_text(aurora_i18n::tr!("common-window-rename-name"))
+                                    .double_clicked()
+                            {
+                                title_draft = Some(FloaterTitleDraft {
+                                    text: name.clone(),
+                                    focus: true,
+                                });
+                                ui.ctx().request_repaint();
+                            }
+                        }
+                        if let Some(note) = &self.title_note {
+                            ui.add(egui::Label::new(RichText::new(note).size(12.0).color(p.muted)).truncate());
+                        }
+                    });
+                };
+                let mut header = |ui: &mut egui::Ui| {
+                    // under the row of buttons, given first so that they
+                    // keep their clicks: the right-click menu's place
+                    // (the title above is the system's)
+                    let row = egui::Rect::from_min_size(ui.max_rect().min, Vec2::new(ui.available_width(), TITLE_ROW_MIN));
+                    title_bg = Some(ui.interact(row, window_id.with("title_menu"), Sense::click()));
+                    if !on_states_row {
+                        ui.horizontal(|ui| {
+                            ui.set_min_height(if framed { 20.0 } else { TITLE_ROW_MIN });
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), &mut buttons);
+                        });
+                    }
+                    header_rows(
+                        ui,
+                        p,
+                        &self.header_status,
+                        &mut self.header_status_action,
+                        self.header_summary.as_ref(),
+                        &mut self.header_summary_action,
+                        &mut self.header_summary_icon,
+                        on_states_row.then_some(&mut buttons as &mut dyn FnMut(&mut egui::Ui)),
+                    );
+                };
+                if framed {
+                    // an inspector's dark bar, from edge to edge as inside
+                    let bar = egui::Frame::new()
+                        .fill(p.bar)
+                        .inner_margin(egui::Margin {
+                            left: 12,
+                            right: 12,
+                            top: 10,
+                            bottom: 10,
+                        })
+                        .show(ui, header)
+                        .response;
+                    ui.painter().hline(bar.rect.x_range(), bar.rect.bottom(), divider_stroke(p));
+                } else if flush {
+                    // the row keeps the margins the body gives up
+                    egui::Frame::new().inner_margin(egui::Margin::symmetric(10, 0)).show(ui, header);
+                    ui.add_space(5.0);
+                } else {
+                    header(ui);
+                    divider(ui, p);
+                    ui.add_space(UNDER_DIVIDER);
+                }
+                // in this window's own pass: its pointer, and the menu
+                // drawn in it rather than in the viewer's window
+                if let Some(bg) = &title_bg {
+                    crate::ui::menu::context_menu(bg, p, |ui| {
+                        outside_pick = title_buttons::menu(ui, p, &self.menu_window(false, compact.is_some(), true));
+                    });
+                }
+                if let Some(ratio) = ratio {
+                    // the system sizes the window as the user likes,
+                    // to the whole screen too, and no system holds a
+                    // window to a ratio the same way: the picture
+                    // keeps its shape in the room it has, as in any
+                    // player, where the edges held it inside
+                    let room = ui.available_rect_before_wrap();
+                    shape = Some((room.top(), ui.ctx().content_rect().width()));
+                    ui.allocate_rect(room, Sense::hover());
+                    let picture = egui::Rect::from_center_size(room.center(), letterboxed(room.size(), ratio));
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(picture), &mut *body);
+                    return;
+                }
+                if !content_sized {
+                    body(ui);
+                    return;
+                }
+                // its window takes the size of what it shows, and it
+                // scrolls where the screen is too small for that
+                // (`outside::fitting`), as inside a small viewer
+                let above = ui.cursor().top();
+                let shown = sized_body(ui, &mut *body);
+                let sides = f32::from(margin.left) + f32::from(margin.right);
+                content = Some(Vec2::new(
+                    if auto_height {
+                        width
+                    } else {
+                        width.max(shown.content_size.x + sides)
+                    },
+                    above + shown.content_size.y + f32::from(margin.bottom),
+                ));
+            });
         });
         {
             match outside_pick {
@@ -2486,7 +2534,34 @@ impl<'a> Floater<'a> {
                 ctx.data_mut(|d| d.insert_temp(asked_id, (content, zoom)));
             }
         }
-        out
+    }
+}
+
+/// A generic helper's body as one `dyn` closure, so that the helper itself
+/// is compiled once instead of once per caller's closure. Every window,
+/// menu and row of the interface has a closure of its own: when
+/// `Floater::show` was generic over it, the compiler made one copy of its
+/// 1,300 lines (and of the egui code under it) per window, about 7 % of
+/// the viewer crate's code before optimisation (TASKS.md, task
+/// `compile-cost`). The helper keeps a small generic shell that hands this
+/// closure to its `dyn` body, which calls it at most once; `out` holds
+/// what the caller's closure returned, `None` when it was not called.
+pub(crate) fn dyn_body<'a, R>(body: impl FnOnce(&mut egui::Ui) -> R + 'a, out: &'a mut Option<R>) -> impl FnMut(&mut egui::Ui) + 'a {
+    let mut body = Some(body);
+    move |ui| {
+        if let Some(body) = body.take() {
+            *out = Some(body(ui));
+        }
+    }
+}
+
+/// [`dyn_body`] of a body that returns nothing (a menu's, a section's).
+pub(crate) fn dyn_once<'a>(body: impl FnOnce(&mut egui::Ui) + 'a) -> impl FnMut(&mut egui::Ui) + 'a {
+    let mut body = Some(body);
+    move |ui| {
+        if let Some(body) = body.take() {
+            body(ui);
+        }
     }
 }
 
@@ -2520,7 +2595,7 @@ const OUTSIDE_SLACK: f32 = 1.0;
 fn sized_body<R>(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui) -> R) -> egui::scroll_area::ScrollAreaOutput<R> {
     // (more room below, what is above staying where it is)
     ui.expand_to_include_y(ui.max_rect().bottom() + OUTSIDE_SLACK);
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("floater_body")
         .auto_shrink([false, true])
         .show(ui, body)
@@ -3392,8 +3467,20 @@ pub fn toggle_floater(ctx: &egui::Context, id: &str, open: &mut bool) {
     *open = !*open;
     if !*open {
         forget_keyboard(ctx, id);
+        // the close itself, for a window whose closing does something
+        // (`take_toggled_closed`): a toggle opening it again before its
+        // next frame leaves no trace in its open flag
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique(id).with(TOGGLED_CLOSED), true));
     }
     unminimize_quietly(ctx, id);
+}
+
+/// `toggle_floater` closed the floater `id` since the last call: true once,
+/// even when a later toggle opened it again (the toolbar button, the menu
+/// entry or a shortcut pressed twice between two frames).
+pub fn take_toggled_closed(ctx: &egui::Context, id: &str) -> bool {
+    ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(id).with(TOGGLED_CLOSED)))
+        .unwrap_or(false)
 }
 
 /// The toolbar button of a floater the app opens itself (its opening loads
@@ -3569,6 +3656,10 @@ pub(crate) const EXPAND: &str = "expand";
 
 /// Temporary frame of a floater asked to close (`close_floater`).
 const CLOSE: &str = "close";
+
+/// Temporary flag of a floater closed by `toggle_floater`
+/// (`take_toggled_closed`).
+const TOGGLED_CLOSED: &str = "toggled_closed";
 
 /// Temporary flag of a floater shown by a button or a link (`show_floater`).
 const SHOWN: &str = "shown";
@@ -3747,17 +3838,11 @@ fn paint_title_button(ui: &egui::Ui, p: &Palette, icon: &str, resp: &egui::Respo
 /// at rest. The content stops where the drag that scrolls it leaves it, at
 /// the edge of the list (egui 0.37 lets it coast on and spring back past the
 /// edge). `ui/theme_guard.rs` keeps windows from setting another style.
+/// The width is Preferences › Accessibility › Scrolling's
+/// (`crate::scroll_bars`); Aurora's bar paints over the strip
+/// (`ui::scroll_area`).
 pub fn reserved_scroll_style() -> egui::style::ScrollStyle {
-    egui::style::ScrollStyle {
-        dormant_background_opacity: 0.2,
-        dormant_handle_opacity: 0.6,
-        kinetic: egui::style::KineticScrollStyle {
-            decay_time: 0.0,
-            rubber_band: false,
-            ..Default::default()
-        },
-        ..egui::style::ScrollStyle::solid()
-    }
+    crate::scroll_bars::style(&crate::scroll_bars::current())
 }
 
 /// The width left to the rows of a vertical scroll area opened next in `ui`
@@ -3884,15 +3969,23 @@ pub fn switch(ui: &mut egui::Ui, p: &Palette, on: &mut bool) -> egui::Response {
         resp.mark_changed();
     }
     let t = ui.ctx().animate_bool_responsive(resp.id, *on);
-    let track = if *on { p.violet } else { p.raised };
+    switch_face(ui, p, rect, KNOB, t, *on, true);
+    resp
+}
+
+/// The face of a `switch` in `rect`, its knob `knob` points wide at `t`
+/// (0 off, 1 on, animated by the caller), greyed out when not `enabled`:
+/// a compact switch inside a larger click target (the import window's
+/// Textures) draws the same track and knob.
+pub fn switch_face(ui: &egui::Ui, p: &Palette, rect: egui::Rect, knob: f32, t: f32, on: bool, enabled: bool) {
+    let fade = |colour: Color32| if enabled { colour } else { colour.gamma_multiply(0.4) };
     let radius = ui.visuals().window_corner_radius;
     let painter = ui.painter();
-    painter.rect_filled(rect, radius, track);
+    painter.rect_filled(rect, radius, fade(if on { p.violet } else { p.raised }));
     let half = rect.height() / 2.0;
     let x = egui::lerp(rect.left() + half..=rect.right() - half, t);
-    let knob = egui::Rect::from_center_size(egui::pos2(x, rect.center().y), Vec2::splat(KNOB));
-    painter.rect_filled(knob, inner_radius(ui.visuals()), if *on { p.on_accent } else { p.muted });
-    resp
+    let knob = egui::Rect::from_center_size(egui::pos2(x, rect.center().y), Vec2::splat(knob));
+    painter.rect_filled(knob, inner_radius(ui.visuals()), fade(if on { p.on_accent } else { p.muted }));
 }
 
 pub const TEXT_BUTTON_HEIGHT: f32 = 18.0;
@@ -4302,6 +4395,25 @@ fn segmented_track(
     disabled: &[Option<&str>],
     height: f32,
 ) -> bool {
+    segmented_pressed_track(ui, p, selected, options, disabled, height).0
+}
+
+/// `segmented` that also says which segment was activated this frame (by
+/// a click or the keyboard), the one already chosen included: a segment
+/// whose second press reopens its settings (the import window's Custom
+/// collision quality). Returns (selection changed, segment activated).
+pub fn segmented_pressed(ui: &mut egui::Ui, p: &Palette, selected: &mut usize, options: &[(&str, bool)]) -> (bool, Option<usize>) {
+    segmented_pressed_track(ui, p, selected, options, &[], SEGMENT_H)
+}
+
+fn segmented_pressed_track(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    selected: &mut usize,
+    options: &[(&str, bool)],
+    disabled: &[Option<&str>],
+    height: f32,
+) -> (bool, Option<usize>) {
     let galleys = segment_galleys(ui, options);
     let widths: Vec<f32> = galleys.iter().map(|g| g.size().x + SEGMENT_PAD_X).collect();
     let size = Vec2::new(segmented_size(ui, options).x, height);
@@ -4335,6 +4447,7 @@ fn segmented_track(
         ui.painter().rect_filled(lit, inner_radius(ui.visuals()), face);
     }
     let mut changed = false;
+    let mut pressed = None;
     for (i, ((label, accent), galley)) in options.iter().zip(galleys).enumerate() {
         let rect = rects[i];
         let off = off(i);
@@ -4360,12 +4473,15 @@ fn segmented_track(
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, off.is_none(), sel, *label));
         if let Some(tip) = off {
             resp.on_hover_text(tip);
-        } else if resp.clicked() && !sel {
-            *selected = i;
-            changed = true;
+        } else if resp.clicked() {
+            pressed = Some(i);
+            if !sel {
+                *selected = i;
+                changed = true;
+            }
         }
     }
-    changed
+    (changed, pressed)
 }
 
 /// Where to paint a one-line galley so that its letters, from the baseline
@@ -4387,6 +4503,19 @@ fn letters_in_middle(painter: &egui::Painter, galley: &egui::Galley, rect: egui:
 /// after its label (Aurora's Places, the money tracker): the chosen one is
 /// lit in `raised`. Returns true when the selection changed.
 pub fn count_tabs(ui: &mut egui::Ui, p: &Palette, id_salt: &str, selected: &mut usize, tabs: &[(&str, usize)]) -> bool {
+    let marked: Vec<_> = tabs.iter().map(|(label, count)| (*label, Some(*count), false)).collect();
+    count_tabs_marked(ui, p, id_salt, selected, &marked)
+}
+
+/// `count_tabs` where a tab may have no count, and may carry a dot in the
+/// warning colour (something there wants a look: an update to install).
+pub fn count_tabs_marked(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    id_salt: &str,
+    selected: &mut usize,
+    tabs: &[(&str, Option<usize>, bool)],
+) -> bool {
     let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::hover());
     let radius = ui.visuals().widgets.inactive.corner_radius;
     ui.painter().rect_filled(bar, radius, p.field);
@@ -4412,7 +4541,7 @@ pub fn count_tabs(ui: &mut egui::Ui, p: &Palette, id_salt: &str, selected: &mut 
         ui.painter().layout_job(job)
     };
     let mut changed = false;
-    for (i, (label, count)) in tabs.iter().enumerate() {
+    for (i, (label, count, dot)) in tabs.iter().enumerate() {
         let r = egui::Rect::from_min_size(
             egui::pos2(bar.left() + 2.0 + i as f32 * (tab_w + 2.0), bar.top() + 2.0),
             Vec2::new(tab_w, bar.height() - 4.0),
@@ -4426,11 +4555,19 @@ pub fn count_tabs(ui: &mut egui::Ui, p: &Palette, id_salt: &str, selected: &mut 
         }
         let ink = if on { p.ink } else { p.muted };
         let name = line(label, 12.5, on, tab_w - 30.0);
-        let num = line(&count.to_string(), 11.0, false, 30.0);
-        let (nw, total) = (name.size().x, name.size().x + 6.0 + num.size().x);
+        let num = count.map(|count| line(&count.to_string(), 11.0, false, 30.0));
+        let num_w = num.as_ref().map_or(0.0, |num| 6.0 + num.size().x);
+        let dot_w = if *dot { 11.0 } else { 0.0 };
+        let (nw, total) = (name.size().x, name.size().x + num_w + dot_w);
         let x = r.center().x - total * 0.5;
         paint_row_text(ui.painter(), name, x, r.center().y, ink);
-        paint_row_text(ui.painter(), num, x + nw + 6.0, r.center().y, p.muted);
+        if let Some(num) = num {
+            paint_row_text(ui.painter(), num, x + nw + 6.0, r.center().y, p.muted);
+        }
+        if *dot {
+            ui.painter()
+                .circle_filled(egui::pos2(x + nw + num_w + 8.0, r.center().y), 3.0, p.warn);
+        }
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, *label));
         if resp.clicked() && !on {
             *selected = i;
@@ -4807,6 +4944,16 @@ pub enum ActionKind {
     /// A wash of the danger color with its text in it, full when hovered:
     /// a destructive action that stays in view among flat ones (Leave).
     SoftDanger,
+    /// A wash of the accent with its text in pale violet: an action that
+    /// leads its own area of a window whose one solid violet button is
+    /// elsewhere (the import window's Preview beside Calculate price).
+    SoftAccent,
+    /// A wash of the caution color with its text in it, lit when hovered:
+    /// the fix of a tip on its faint amber face (the import window's checks).
+    SoftCaution,
+    /// A wash of the live color (teal) with its icon in it, lit when
+    /// hovered: an action on a live preview's tile (Remove Preview).
+    SoftTeal,
 }
 
 /// Filled button with a Tabler icon before its label: every kind is a plain
@@ -5028,6 +5175,9 @@ fn action_button_inner(
         ActionKind::FlatDanger if hot => (p.danger.gamma_multiply(0.88), p.navy),
         ActionKind::SoftDanger if hot => (p.danger.gamma_multiply(0.88), p.navy),
         ActionKind::SoftDanger => (p.danger.gamma_multiply(0.14), p.danger),
+        ActionKind::SoftAccent => (p.violet.gamma_multiply(if hot { 0.34 } else { 0.22 }), p.violet_pale),
+        ActionKind::SoftCaution => (p.amber.gamma_multiply(if hot { 0.30 } else { 0.18 }), p.amber),
+        ActionKind::SoftTeal => (p.teal.gamma_multiply(if hot { 0.24 } else { 0.10 }), p.teal),
         ActionKind::Flat | ActionKind::FlatDanger => (if hot { p.raised.lerp_to_gamma(p.ink, 0.16) } else { p.raised }, p.ink),
     };
     let fade = if enabled { 1.0 } else { 0.45 };
@@ -5035,7 +5185,17 @@ fn action_button_inner(
     ui.painter().rect_filled(rect, radius, fill.gamma_multiply(fade));
     // high contrast: the dark faces get the buttons' light border, white
     // when hovered (the accent's and the states' faces stand out already)
-    if p.high_contrast && matches!(kind, ActionKind::Flat | ActionKind::FlatDanger | ActionKind::SoftDanger) {
+    if p.high_contrast
+        && matches!(
+            kind,
+            ActionKind::Flat
+                | ActionKind::FlatDanger
+                | ActionKind::SoftDanger
+                | ActionKind::SoftAccent
+                | ActionKind::SoftCaution
+                | ActionKind::SoftTeal
+        )
+    {
         let edge = if hot { p.ink } else { p.muted_dim };
         ui.painter()
             .rect_stroke(rect, radius, Stroke::new(1.0, edge.gamma_multiply(fade)), egui::StrokeKind::Inside);
@@ -5181,6 +5341,16 @@ pub struct DialogButton<'a> {
     pub label: &'a str,
     pub kind: ActionKind,
     pub enabled: bool,
+}
+
+/// A well cut into `surface` for the buttons it holds: about ten steps under
+/// it, toward the bar, so the buttons' face stands out. The near-black field
+/// was seventeen steps under the glass and too harsh, and frosted blocks
+/// lighter than the glass hid the buttons (human request, import window
+/// round 14 grid test, measured on captures: glass 41 44 54, field 24 27 35;
+/// LiveMesh grid test of 2026-12-18).
+pub fn recess(p: &Palette, surface: Color32) -> Color32 {
+    surface.lerp_to_gamma(p.bar, 0.45)
 }
 
 /// The width `action_button` gives `label` with `icon` when it fits its content.

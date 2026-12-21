@@ -657,7 +657,7 @@ impl OutfitRestore {
                 }
             }
             // the Legacy Viewer creates the standard wearables
-            // (createStandardWearables); not done yet, see TASKS.md
+            // (createStandardWearables); not done yet, see the AV plan
             None => log::warn!("outfit: first login, the initial outfit {name:?} is in neither My Outfits nor the Library"),
         }
     }

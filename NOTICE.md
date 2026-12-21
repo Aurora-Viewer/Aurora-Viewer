@@ -9,7 +9,9 @@ later version** (see [LICENSE](LICENSE)). A modified version must keep these
 notices, including where the viewer shows them in its About window, and say
 that it was modified (sections 4 and 5 of the licence).
 
-The licence covers the code and the assets; it grants no right to the name
+The licence covers the code and Aurora's own assets (the third-party files
+named under "Second Life viewer artwork" and "Bundled assets" keep their own
+licences); it grants no right to the name
 "Aurora Viewer" or to the Aurora logo as trademarks. What a modified version may
 do with them is in [TRADEMARKS.md](TRADEMARKS.md).
 
@@ -38,6 +40,12 @@ contributors translated it from C++ to Rust and changed it, from October 2026
 on. The date and the author of every change to a file are in the project's
 Git history (<https://github.com/Aurora-Viewer/Aurora-Viewer>).
 
+The interface texts of `crates/aurora-i18n/locales/` that follow those viewers
+take their wording, in English and in its translations, from the same
+sources' `skins/default/xui/` files (Copyright © Linden Research, Inc. and The
+Phoenix Firestorm Project, Inc.; those files carry no notice of their own and
+fall under the sources' LICENSE, LGPL 2.1). Each catalogue says so at its top.
+
 As permitted by section 3 of the LGPL 2.1, the copy of that code included in
 this program is distributed under the GNU General Public License, version 3 or
 any later version. The original code remains available under the LGPL 2.1 from
@@ -57,6 +65,13 @@ The Maya plug-in's ZIP bundles the same `avatar_skeleton.xml`, as does the
 Blender extension, which retains its
 provenance in `blender/aurora_live/SKELETON-NOTICE.txt`.
 
+The settings table `docs/legacy-settings.csv` lists the settings of
+Firestorm's `indra/newview/app_settings/settings.xml` and quotes, in its
+`legacy_comment` column, each one's description as that file words it
+(Copyright © Linden Research, Inc. and The Phoenix Firestorm Project, Inc.,
+written by the authors of each setting; originally LGPL 2.1, distributed here
+under GPL-3.0-or-later as described above).
+
 The terrain alpha ramp (`crates/aurora-render/src/terrain_alpha_ramp.r8`) is the
 decoded 256-square linear grayscale image from Firestorm's
 `indra/newview/skins/default/textures/alpha_gradient_2d.j2c` (source revision
@@ -66,13 +81,15 @@ artwork" below says. Rows are retained top-down.
 
 The RLVa command parser, restriction rules, inventory conventions and camera
 behaviors in `crates/aurora-viewer/src/world/rlva/` and `world/rlva.rs` follow
-Firestorm's `indra/newview/rlv*.cpp` and `rlv*.h`, and
-`world/rlva/legacy_strings.rs` the texts of its
-`skins/default/xui/*/rlva_strings.xml`; the outfit link comparison in
+Firestorm's `indra/newview/rlv*.cpp` and `rlv*.h`; the outfit link comparison in
 `crates/aurora-net/src/outfits.rs` follows its `sync_inventory_folder`
 (`indra/newview/llviewerinventory.cpp`) and `RlvPredIsEqualOrLinkedItem`
 (`rlvcommon.cpp`): Copyright © 2009-2020 Kitty Barnett, originally LGPL 2.1, distributed here under
-GPL-3.0-or-later as described above. Other files apply the same restrictions
+GPL-3.0-or-later as described above. `world/rlva/legacy_strings.rs` takes the
+texts of RLVa's `skins/default/xui/*/rlva_strings.xml`, which have no
+copyright line in their header: like the other headerless sources, they are
+credited to Linden Research, Inc. and The Phoenix Firestorm Project, Inc.,
+under the sources' LICENSE (LGPL 2.1). Other files apply the same restrictions
 where they act (menus, windows, chat, inventory); each names the RLVa files
 it follows, with their notices, at its top.
 
@@ -88,9 +105,11 @@ animations rather than source code:
 - the terrain alpha ramp `crates/aurora-render/src/terrain_alpha_ramp.r8`:
   the image `alpha_gradient_2d.j2c` decoded to raw 8-bit rows, top-down;
 - the parcel permission and pathfinding icons `assets/icons/Parcel_*_Light.png`
-  and `assets/icons/Pathfinding_*.png`, changed from the viewer's
-  `skins/default/textures/icons/` images of the same names (recoloured, the
-  badge in their corner removed).
+  and `assets/icons/Pathfinding_*.png`, unchanged copies of the Alchemy
+  viewer's `skins/alchemy/textures/icons/` images of the same names, which
+  the Alchemy Viewer Project changed from the Second Life viewer's
+  `skins/default/textures/icons/` ones (recoloured, the badge in their corner
+  removed). Alchemy ships them with the same artwork notice.
 
 They carry no notice of their own. The sources hold two: the LGPL 2.1 for the
 source code (`LICENSE`, `doc/LICENSE-source.txt`), under which this file
@@ -137,7 +156,8 @@ above.
 
 | Original code (`indra/`) and its authors | Ported in (`crates/`) | Licence |
 |---|---|---|
-| Region tracker, `newview/alfloaterregiontracker.cpp` — Copyright © 2014 Alchemy Viewer Project | `aurora-viewer/src/world/region_tracker.rs`, `ui/region_tracker.rs` | Originally LGPL 2.1 |
+| Bevy MikkTSpace, altered vertex grouping — Copyright © 2011 Morten S. Mikkelsen and © 2017 The mikktspace Library Developers | `aurora-viewer/src/scene/tangents/p16.rs` | [zlib and MIT notices](#mesh-tangent-generation) |
+| Region tracker, `newview/alfloaterregiontracker.cpp` — Copyright © 2014 Alchemy Viewer Project, written by Drake Arconis and Cinder Roxley | `aurora-viewer/src/world/region_tracker.rs`, `ui/region_tracker.rs` | Originally LGPL 2.1 |
 | JPEG 2000 codec use (pnj2k: a decoder and an encoder a thread kept warm, one thread pool shared by every decode, the decode limits, uploads resized by content), `llimagej2crs/alimagej2crs.cpp` of the Alchemy viewer (https://github.com/AlchemyViewer/Alchemy) — Copyright © 2026 Rye | `aurora-assets/src/j2k.rs`, `j2k/encode.rs`, `j2k/pool.rs`, `import_texture.rs` | Originally LGPL 2.1 |
 | Alchemy's pose files, `newview/bdfloaterposer.cpp`, `bdanimator.cpp` (Alchemy Viewer) — Copyright © 2018 NiranV Dean | `aurora-viewer/src/ik_edit/poser/legacy_pose.rs` | Originally LGPL 2.1 |
 | Animation overrider, `newview/aoengine.cpp`, `aoengine.h`, `aoset.cpp`, `ao.cpp` — Copyright © 2011 Zi Ree | `aurora-viewer/src/ao/`, `ui/ao/`, `movement.rs`, `movement/water_walk.rs`, `world/friend_join.rs` | Originally LGPL 2.1 |
@@ -177,9 +197,10 @@ above.
 | Media lists, `newview/floatermedialists.cpp` — Copyright © 2011 Sione Lomu | `aurora-viewer/src/media/filter.rs` | Originally LGPL 2.1 |
 | Simulator features, `newview/lfsimfeaturehandler.cpp` — Copyright © 2013 Liru Færs | `aurora-viewer/src/grid_status.rs`, `world/inventory/actions.rs` | Originally LGPL 2.1 or later |
 | Region settings of Aurora-Sim based grids, `newview/llpanelopenregionsettings.cpp` — Copyright © 2011 Patrick Sapinski, Matthew Beardmore | `aurora-net/src/open_region.rs`; `aurora-viewer/src/ui/region/opensim.rs` | Originally LGPL 2.1 |
-| Interface sounds, `newview/fspanelpreferenceuisounds.cpp` — Copyright © 2026 Firestorm Viewer Project | `aurora-viewer/src/ui_sound.rs`, `ui/options/pages/sound.rs` | Originally LGPL 2.1 |
+| Interface sounds, `newview/fspanelpreferenceuisounds.cpp` — Copyright © 2026 Firestorm Viewer Project, written by PanteraPolnocy after ideas of Zi Ree | `aurora-viewer/src/ui_sound.rs`, `ui/options/pages/sound.rs` | Originally LGPL 2.1 |
 | Avatar alignment (Compass, Face nearest avatar), `newview/fsfloateravataralign.cpp` — Copyright © 2026 Ayane Lyla | `aurora-viewer/src/avatar_align.rs`, `app/avatar_align.rs`, `ui/avatar_align.rs` | Originally LGPL 2.1 |
 | Chat bar command line, `newview/chatbar_as_cmdline.cpp` — Copyright © 2010 Modular Systems | `aurora-viewer/src/cmdline/`, `app/chat_commands.rs` | BSD-3-Clause, retained alongside this GPL-3.0-or-later adaptation (section "Chat bar command line" below) |
+| LSL preprocessor, `newview/fslslpreproc.cpp`, `fslslpreproc.h` — Copyright © 2010 Modular Systems | `aurora-viewer/src/ui/scripts/preprocessor/`, `app/scripts.rs` | BSD-3-Clause, retained alongside this GPL-3.0-or-later adaptation (section "Chat bar command line" below) |
 | Calculator, `llmath/llcalc.cpp`, `llcalcparser.h` — Copyright © 2008 Aimee Walton | `aurora-viewer/src/cmdline/calc.rs` | Originally LGPL 2.1 |
 | Search and replace, `newview/llfloatersearchreplace.cpp` — Copyright © 2010-2013 Kitty Barnett | `aurora-viewer/src/ui/scripts/dialogs.rs`, `ui/inventory/find.rs` | Originally LGPL 2.1 |
 | Script recovery, `newview/llfloaterscriptrecover.cpp` — Copyright © 2011-2012 Kitty Barnett | `aurora-net/src/session/asset_imports.rs`; `aurora-viewer/src/app/script_recovery.rs`, `ui/scripts/recovery.rs` | Originally LGPL 2.1 |
@@ -188,14 +209,100 @@ above.
 | Wet look, drips and avatar splashes, `newview/rdwetlook.cpp`, `newview/rdwetdrip.cpp`, `newview/rdwatercontact.cpp`, `newview/rdwatersplash.cpp`, `app_settings/shaders/class1/deferred/rdWetLookF.glsl` (PyKat Resident's Radiance Viewer, ported with the author's permission) — Copyright © 2026 PyKat Resident | `aurora-viewer/src/scene/avatar_wet.rs`, `scene/avatar_drip.rs`, `scene/water_contacts.rs`; `aurora-render/src/shaders/object.wgsl`, `shaders/env.wgsl` | Originally LGPL 2.1 |
 | Pose stand, `newview/fsfloaterposestand.cpp`, `fsfloaterposestand.h`, `fspose.cpp`, `fspose.h` — by Cinder Roxley | `aurora-viewer/src/pose_stand.rs`, `ui/pose_stand.rs`, `app/pose_stand.rs` | Beer-Ware Licence (Revision 42) |
 | Area search menu and block list menu, `newview/fsareasearchmenu.cpp`, `fsblocklistmenu.cpp` — Copyright © 2014 Ansariel Hiller; radar window and console helpers, `newview/fsfloaterradar.cpp`, `fsconsoleutils.cpp` — Copyright © 2013 Ansariel Hiller | `aurora-viewer/src/ui/area_search.rs`, `ui/area_search/tests.rs`, `ui/people.rs`, `ui/people/blocked.rs`, `app.rs` | Originally LGPL 2.1 |
-| Group chat blocks and snoozes, `newview/exogroupmutelist.cpp`, `exogroupmutelist.h` — Copyright © 2012 Katharine Berry | `aurora-viewer/src/world/groups.rs`, `world/mutes.rs`, `ui/context.rs`, `ui/group_profile/home.rs` | Originally LGPL 2.1 |
-| Progressive draw distance, the `FS:Ansariel` changes of `newview/llagent.cpp`, `llstartup.cpp` and `llviewerdisplay.cpp`, originally based on SpeedRez by Henri Beauchamp | `aurora-viewer/src/settings/draw_stepping.rs` | Originally LGPL 2.1 |
+| Group chat blocks, `newview/exogroupmutelist.cpp`, `exogroupmutelist.h` — Copyright © 2012 Katharine Berry | `aurora-viewer/src/world/groups.rs`, `world/mutes.rs`, `ui/context.rs`, `ui/group_profile/home.rs` | Originally LGPL 2.1 |
+| Group chat snoozes, the `FS:Ansariel` changes of `newview/llimview.cpp`, `llgroupactions.cpp` and `fsfloaterim.cpp` — original code by Kitty Barnett (Catznip viewer), adapted by Ansariel Hiller, with a patch by Sei Lisa | `aurora-viewer/src/world/groups.rs`, `ui/chat/snooze.rs` | Originally LGPL 2.1 |
+| Progressive draw distance, the `FS:Ansariel` changes of `newview/llagent.cpp`, `llstartup.cpp` and `llviewerdisplay.cpp` — written by Techwolf Lupindo for Phoenix, ported to Firestorm by Ansariel Hiller, originally based on SpeedRez by Henri Beauchamp | `aurora-viewer/src/settings/draw_stepping.rs`, `app/draw_stepping.rs` | Originally LGPL 2.1 |
 | LSL bridge script, `newview/fs_resources/EBEDD1D2-A320-43f5-88CF-DD47BBCA5DFB.lsltxt` — by Tozh Taurog, Arrehn Oberlander and Tonya Souther | `aurora-viewer/src/world/bridge/bridge.lsl`, `world/bridge/query.lsl`; `aurora-net/src/bridge/query.rs` | Originally LGPL 2.1 |
+| The viewer side of the LSL bridge, `newview/fslslbridge.cpp`, `fslslbridge.h` — Copyright © 2011-2017 The Phoenix Firestorm Project, written by Tozh Taurog | `aurora-viewer/src/world/bridge.rs`; `aurora-net/src/bridge.rs` | Originally LGPL 2.1 |
 | Selection and give beams, `newview/lggbeammaps.cpp`, `lggbeammaps.h` — Copyright © 2011 LordGregGreg Back | `aurora-viewer/src/world/beams.rs`, `demo_beams.rs` | WTFPL, version 2 (its notice asks for nothing to be kept) |
 | Currency symbol of OpenSim grids, `llcommon/tea.cpp`, `tea.h` — Copyright © 2012 arminweatherwax | `aurora-i18n/src/lib.rs`; `aurora-viewer/src/app/buy_currency.rs` | Boost Software License 1.0, retained alongside this GPL-3.0-or-later adaptation (section "Currency symbol" below) |
 | Irradiance filtering, `newview/app_settings/shaders/class2/interface/irradianceGenF.glsl`, derived there from the Khronos glTF Sample Viewer's `ibl_filtering.frag` (The Khronos Group), with the Hammersley points by Holger Dammertz | `aurora-render/src/shaders/probe_filter.wgsl` | Originally LGPL 2.1; the Sample Viewer's code Apache-2.0 (section "Apache License 2.0 code" below), the Hammersley points CC BY 3.0 (section "Hammersley points" below) |
 | Khronos PBR Neutral tone mapper (The Khronos Group, KhronosGroup/ToneMapping), as `newview/app_settings/shaders/class1/deferred/tonemapUtilF.glsl` ships it | `aurora-render/src/shaders/post.wgsl`, `shaders/preview.wgsl` | Apache-2.0, retained alongside this GPL-3.0-or-later adaptation (section "Apache License 2.0 code" below) |
 | ACES tone curve fitted by Stephen Hill, from `ACES.hlsl` of BakingLab (TheRealMJP/BakingLab, by MJP and David Neubelt) — Copyright © 2016 MJP, as `newview/app_settings/shaders/class1/deferred/tonemapUtilF.glsl` ships it | `aurora-render/src/shaders/post.wgsl` | MIT, retained alongside this GPL-3.0-or-later adaptation (section "MIT notices" below) |
+| Physically based shading, `newview/app_settings/shaders/class1/deferred/deferredUtil.glsl`, `class1/interface/radianceGenF.glsl`, parts taken from Sascha Willems' Vulkan glTF PBR — Copyright © 2018 Sascha Willems | `aurora-render/src/shaders/common.wgsl`, `shaders/env.wgsl`, `shaders/object.wgsl`, `shaders/probe_filter.wgsl` | Originally LGPL 2.1; the parts by Sascha Willems MIT, retained alongside this GPL-3.0-or-later adaptation (section "Vulkan glTF PBR by Sascha Willems" below) |
+| Triplanar mapping of the PBR terrain, `newview/app_settings/shaders/class1/deferred/pbrterrainUtilF.glsl`, adapted there from Inigo Quilez' example shader — Copyright © 2015 Inigo Quilez | `aurora-render/src/shaders/env.wgsl` | Originally LGPL 2.1; Inigo Quilez' code MIT, retained alongside this GPL-3.0-or-later adaptation (section "Triplanar mapping by Inigo Quilez" below) |
+| SMAA, as Firestorm ships it in `newview/app_settings/shaders/class1/deferred/SMAA.glsl` — Copyright © 2013 Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro and Diego Gutierrez | `aurora-render/src/shaders/smaa.wgsl` | MIT, retained alongside this GPL-3.0-or-later adaptation (section "SMAA" below) |
+| Contrast adaptive sharpening (AMD FidelityFX CAS, `ffx_cas.h`), the sharpening as `newview/app_settings/shaders/class1/deferred/CASF.glsl` ships it — Copyright © 2017-2019, 2021 Advanced Micro Devices, Inc.; Copyright © 2014 Michal Drobot | `aurora-render/src/shaders/post.wgsl`, `shaders/rlva_resolution.wgsl` | MIT, retained alongside this GPL-3.0-or-later adaptation (section "AMD FidelityFX CAS" below) |
+| Meshoptimizer 1.3 vertex cache ordering, `vcacheoptimizer.cpp` as shipped in meshopt 0.7.0 — Copyright (c) 2016-2026 Arseny Kapoulkine | `aurora-assets/src/mesh/order16.rs` | MIT, retained alongside this GPL-3.0-or-later adaptation (section "Mesh triangle ordering" below) |
+
+**Contributors to the sources.** The Linden files of these sources also hold
+changes by Firestorm's and Alchemy's developers and by residents, marked in
+the code with their tags (`<FS:Name>`, `[RLVa:KB]`, `[SL:KB]`, `<AW: …>`…)
+or credited in the viewers' commit messages ("patch by", "original code by",
+"ported from Phoenix by"). Their code is covered by the notices of the files
+it sits in (Firestorm's changes: Copyright © The Phoenix Firestorm Project,
+Inc.; Alchemy's: Copyright © Alchemy Viewer Project). Every Aurora file that
+follows one of their changes names them in its notice block ("with changes
+by"); they are listed here with what Aurora follows of their work and the
+files that follow it.
+
+| Original code's contributor and the changes Aurora follows | Followed in (`crates/`) | Licence |
+|---|---|---|
+| Alexie Birman (patch provided): rez under land group. Their changes to `newview/skins/default/xui/en/panel_preferences_firestorm.xml`, `newview/lltoolplacer.cpp`, `newview/fscommon.cpp` | `aurora-viewer/src/build/mod.rs`, `ui/options/pages/build.rs`, `world/groups.rs` | Originally LGPL 2.1 |
+| AmyLynnLaville (`FS:Amy`): favorite wearables folders. Their changes to `newview/llwearableitemslist.cpp` | `aurora-viewer/src/ui/appearance/items.rs`, `ui/appearance/wearable_favorites.rs` | Originally LGPL 2.1 |
+| Ansariel Hiller (`FS:Ansariel`): progressive draw distance port; teleport to landing point; group access kept; experiences tab on OpenSim; notecard search button; last amount paid; no confirmation to pay oneself; place traffic and area; protected folders; clearing teleport history; Teleport/Map/Profile buttons; empty folders hidden by filter; mini-map dragging; display name reset; filter kept on search clear; screenshot refresh button; avatar markers; place buttons under RLVa; pay message under @sendim; payment confirmation; screenshot without the window; My Suitcase icons; configurable columns; view reset button; small camera window; no Block for own objects; group chat snooze; snooze duration per group; typing chevron prefix; typing animation during emotes; typing indicator options; name tag typing and distance; name tag complexity; floating text fading; name tag distance and complexity; name tag distance colours; name tag Z-offset; chat button flashing; mini-map opacity; pick radius; double-click action; prim height filter; audio stream fading; friend list name options; L$ balance hiding; the (You) label; clock format choice; unread count in the window title; Show Friends Only (FIRE-20288); double-click on scripted objects (FIRE-1765); draw distance stepping port (after Henri Beauchamp's SpeedRez); upload cost toast (FIRE-10628); complexity in Inspect; parcel stream fading (FIRE-7032); payment confirmation threshold, none to self (FIRE-16092, FIRE-24208); private point-at fix (FIRE-949); optional region restart alert; stop animations keeping script permissions (FIRE-12148); turn to selected object option (FIRE-8039); grass and tree selection port (FIRE-7802); select only locked/copyable, group-owned (FIRE-17696, FIRE-14593, FIRE-304); group-owned selection option (FIRE-304); Buy click action only when modifiable (FIRE-5273); avatar marks (FIRE-1483); block report in nearby chat (FIRE-15746); walking backwards without turning (FIRE-1385); complete names of those invited (FIRE-7923); seconds in timestamps; IMs in the nearby log (FIRE-1086); legacy IM log names; collisions in chat and to scripts (FIRE-7563, FIRE-7567); experience log days expire (FIRE-21781); friends-only rule spares group chats (FIRE-14564); group chats wait for the mute list (FIRE-24171), muted starter (FIRE-13613); invitations to joined groups (FIRE-20385); mute all group chats (FIRE-1032); announce incoming IMs (FIRE-1399); 1 m self stare (FIRE-32882); look-at lines port (FIRE-16912); never muting oneself (FIRE-8540); script count and server version notices (FIRE-2184, FIRE-1384); auto reply once per conversation; global online status change (FIRE-17317); sit on away fix (FIRE-1568); @showloc rule for teleport offers; teleport offer shows its place (FIRE-6786); object IMs in the nearby chat log (FIRE-12590); OpenSim restart notices (RESTART_X_*); whole-word keywords (FIRE-15131); viewer-to-bridge requests, current form; mouselook options (FSEnableRightclickMenuInMouselook, FSScrollWheelExitsMouselook, FSMouselookCombatFeatures); graphic preset controls list (graphic_preset_controls.xml); graphic preset controls list; COF version sync as a coroutine; region sizes on OpenSim; OpenSimExtras service addresses (search, map, destination guide, avatar picker); legacy baking kept for OpenSim (Legacy Bake); advanced object tooltips (FIRE-694, FSAdvancedTooltips); double-click walk/teleport on scripted objects (FIRE-1765); legacy baking on OpenSim (AgentSetAppearance, cached bakes); the Exodus mouselook combat, IMs announced, stream fading, mouselook menu, chat flash, no turn to selection, letter keys to chat, snooze length; inventory over UDP for OpenSim; IMs by e-mail kept for OpenSim (FIRE-1071); mesh creator from the header (DAE export); parcel UUID in About Land; radian functions in calc (FIRE-14618); floating text fade distance (FIRE-17393); profiles over UDP kept for OpenSim; Pause Clouds button; environment quick selection lists; last amount paid kept (FIRE-16812); wear folder link label (FIRE-24262, FSUrlEntryWear); scroll list sort order kept; zoom time and smoothing in camera presets; UI sounds panel improvements; per-group snooze duration (FIRE-16343); turn to selected object (FIRE-8039); fly after teleport (FIRE-5127), crouch toggle (FIRE-1554); stream title display and announce to chat; display name notices optional (FIRE-3605); permission and agent parcel filters (FIRE-15755); agent parcel filter (FIRE-15755); payment confirmation, script count, simulator version and restart notices, collision messages; COF version sync as a coroutine. Their changes to `newview/llviewerdisplay.cpp`, `newview/llfloaterland.cpp`, `newview/llpreviewnotecard.cpp`, `newview/llfloaterpay.cpp`, `newview/llpanelplaceinfo.cpp`, `newview/llinventorybridge.cpp`, `newview/llpanelteleporthistory.cpp`, `newview/llpanelplaces.cpp`, `newview/llpanellandmarks.cpp`, `newview/llnetmap.cpp`, `newview/llfloaterdisplayname.cpp`, `newview/llpanelmaininventory.cpp`, `newview/llfloaterreporter.cpp`, `newview/llviewerfoldertype.cpp`, `newview/llfloaterinspect.cpp`, `newview/llfloatercamera.cpp`, `newview/lltoastnotifypanel.cpp`, `newview/fsfloaterim.cpp`, `newview/fsnearbychathub.cpp`, `newview/skins/default/xui/en/panel_preferences_chat.xml`, `newview/llvoavatar.cpp`, `newview/llhudtext.cpp`, `newview/llimview.cpp`, `newview/llfloaterpreference.cpp`, `newview/llfloatermap.cpp`, `newview/llviewerobjectlist.cpp`, `newview/llvieweraudio.cpp`, `newview/fsfloatercontacts.cpp`, `newview/skins/default/xui/en/menu_hide_navbar.xml`, `llui/llurlentry.cpp`, `newview/llstatusbar.cpp`, `newview/llchiclet.cpp`, `newview/llviewercontrol.cpp`, `newview/lltoolpie.cpp`, `newview/llagent.cpp`, `newview/llassetuploadresponders.cpp`, `newview/llagentcamera.cpp`, `newview/llviewermessage.cpp`, `newview/lltoolselect.cpp`, `newview/lltoolplacer.cpp`, `newview/llselectmgr.cpp`, `newview/llpanelpermissions.cpp`, `newview/llmutelist.cpp`, `newview/llavataractions.cpp`, `newview/lllogchat.cpp`, `newview/llexperiencelog.cpp`, `newview/llimprocessing.cpp`, `newview/llhudeffectlookat.cpp`, `newview/fsfloaternearbychat.cpp`, `newview/fskeywords.cpp`, `newview/fslslbridge.cpp`, `newview/app_settings/settings.xml`, `newview/app_settings/graphic_preset_controls.xml`, `newview/llappearancemgr.cpp`, `newview/lfsimfeaturehandler.cpp`, `newview/llviewertexlayer.cpp`, `newview/llagentwearables.cpp`, `newview/llviewerinventory.cpp`, `newview/llmeshrepository.cpp`, `llmath/llcalcparser.h`, `newview/llavatarpropertiesprocessor.cpp`, `floater_phototools.xml`, `llui/llscrolllistctrl.cpp`, `newview/llpresetsmanager.cpp`, `newview/fspanelpreferenceuisounds.cpp`, `newview/llviewerdisplayname.cpp`, `newview/fsareasearch.cpp` | `aurora-assets/src/mesh.rs`; `aurora-net/src/bridge.rs`, `caps.rs`, `inventory/operations.rs`, `local_bakes.rs`, `outfits.rs`, `outfits/categories.rs`, `profile.rs`, `region_restart.rs`, `session.rs`, `session/account.rs`, `session/asset_imports.rs`, `session/inventory_udp.rs`, `session/wearable_save.rs`, `session_land.rs`, `types.rs`, `user_info.rs`; `aurora-viewer/src/app.rs`, `app/area_search.rs`, `app/attention.rs`, `app/derender.rs`, `app/double_click.rs`, `app/draw_stepping.rs`, `app/imports.rs`, `app/inspect.rs`, `app/parcel_music.rs`, `app/pay.rs`, `app/pointing.rs`, `app/region_restart.rs`, `app/reset_skeleton.rs`, `app/selection_turn.rs`, `autopilot.rs`, `build/mod.rs`, `build/selection_tests.rs`, `build/shapes.rs`, `build/ui/general.rs`, `build/ui/tools.rs`, `camera/settings.rs`, `cmdline/calc.rs`, `demo_floating_text.rs`, `graphics_presets.rs`, `graphics_presets/saved.rs`, `hover_tips.rs`, `interaction.rs`, `keywords.rs`, `local_bakes.rs`, `scene/inspect.rs`, `settings.rs`, `settings/area_search.rs`, `settings/draw_stepping.rs`, `slapp.rs`, `snapshot/light.rs`, `ui/area_search/table.rs`, `ui/avatar_marks.rs`, `ui/bars/clock.rs`, `ui/bars/islands.rs`, `ui/chat.rs`, `ui/chat/conversation_options.rs`, `ui/chat/flash.rs`, `ui/chat/snooze.rs`, `ui/chat/typing.rs`, `ui/colors.rs`, `ui/contacts.rs`, `ui/context/multi.rs`, `ui/controls.rs`, `ui/display_name.rs`, `ui/hud.rs`, `ui/inspect/details.rs`, `ui/inspect/mod.rs`, `ui/inventory.rs`, `ui/inventory/context_catalog.rs`, `ui/inventory/dialogs.rs`, `ui/inventory/tree.rs`, `ui/land/access.rs`, `ui/land/mod.rs`, `ui/land/options.rs`, `ui/land/overview.rs`, `ui/land/sections.rs`, `ui/minimap.rs`, `ui/minimap/prims.rs`, `ui/nameplate.rs`, `ui/nameplate/paint.rs`, `ui/notifications.rs`, `ui/options/pages/avatars.rs`, `ui/options/pages/chat.rs`, `ui/options/pages/confirmations.rs`, `ui/options/pages/controls.rs`, `ui/options/pages/layout.rs`, `ui/options/pages/sound.rs`, `ui/pay.rs`, `ui/pay/terminal.rs`, `ui/place_details.rs`, `ui/places.rs`, `ui/places/aurora.rs`, `ui/quick_prefs.rs`, `ui/report_abuse.rs`, `ui/surface_opacity.rs`, `ui_sound.rs`, `world/avatar_marks.rs`, `world/blocking.rs`, `world/body.rs`, `world/calls.rs`, `world/chat_log/format.rs`, `world/chat_log/import.rs`, `world/chat_log/names.rs`, `world/collisions.rs`, `world/derender.rs`, `world/experience_log.rs`, `world/friends_only.rs`, `world/groups.rs`, `world/im_announce.rs`, `world/inventory/actions.rs`, `world/lookat.rs`, `world/mod.rs`, `world/mutes.rs`, `world/region_alerts.rs`, `world/region_restart.rs`, `world/status.rs`, `world/teleport_invites.rs`, `world/transcripts.rs` | Originally LGPL 2.1 |
+| Arcane Portal (patch provided): improved inspect figures; improved inspect floater (FIRE-21793). Their changes to `newview/llfloaterinspect.cpp` | `aurora-viewer/src/app/inspect.rs`, `scene/inspect.rs`, `ui/inspect/details.rs`, `ui/inspect/mod.rs` | Originally LGPL 2.1 |
+| Armin Weatherwax (Kokua, `FS:AW`): private lookat; OpenSim guide URL; OpenSim welcome pack URL; private point-at (from Kokua); private look-at (from Kokua); OpenSim limits in refreshLimits; OpenSim hollow and hole limits (opensim-limits). Their changes to `newview/llhudeffectlookat.cpp`, `newview/llfloaterdestinations.cpp`, `newview/llfloateravatarwelcomepack.cpp`, `newview/llagentcamera.cpp`, `newview/llworld.cpp`, `llmath/llvolume.cpp` | `aurora-net/src/open_region.rs`; `aurora-prim/src/volume/mod.rs`; `aurora-viewer/src/app/pointing.rs`, `ui/avatar_welcome.rs`, `ui/destinations.rs`, `ui/lookat_targets.rs`, `world/lookat.rs` | Originally LGPL 2.1 |
+| Arrehn Oberlander (`FS:AO`, NaCl viewer): fly override; sit when away; align tool backport; texture lag protection (FIRE-713); anti-spam framework import; private local look-at (FIRE-1452); always fly (FIRE-729); radar chat channel; Invisible status (global online status); quit after being away; script info request (FIRE-3405). Their changes to `newview/llagent.cpp`, `newview/skins/default/xui/en/panel_preferences_general.xml`, `newview/qtoolalign.cpp`, `newview/llvovolume.cpp`, `newview/NACLantispam.cpp`, `newview/llagentcamera.cpp`, `newview/fsradar.cpp`, `newview/llviewercontrol.cpp`, `newview/llappviewer.cpp`, `newview/llavataractions.cpp`, `newview/skins/default/xui/en/panel_preferences_firestorm.xml`, `newview/app_settings/settings.xml` | `aurora-net/src/bridge/query.rs`; `aurora-viewer/src/build/align.rs`, `scene/surface_area.rs`, `settings.rs`, `ui/bars.rs`, `ui/fly_override.rs`, `ui/options/pages/chat.rs`, `ui/options/pages/protections.rs`, `world/anti_spam.rs`, `world/lookat.rs`, `world/mod.rs`, `world/radar.rs`, `world/status.rs` | Originally LGPL 2.1 |
+| Ayamo Nozaki (Exodus Viewer): mouselook combat trackers; mouselook combat options; lookat lines; look-at lines (FIRE-16912); mouselook combat and IFF (FIRE-12530); mouselook combat features. Their changes to `newview/llviewerwindow.cpp`, `newview/skins/default/xui/en/panel_preferences_move.xml`, `newview/llhudeffectlookat.cpp`, `newview/lltracker.cpp` | `aurora-viewer/src/app.rs`, `camera/settings.rs`, `ui/lookat_targets.rs`, `ui/mouselook_combat.rs`, `ui/options/pages/camera.rs`, `world/lookat.rs` | Originally LGPL 2.1 |
+| Beq Janus (`FS:Beq`): teleport history time zone; changed-setting marker and filter; sounds auto-unmute (FIRE-30947); friends only: toolbar, cancel on teleport (FIRE-20977); focus lock, free aim (FIRE-16728), focal point (FIRE-32023); DAE export single UV map; physics shape in edit; mesh information, LOD in edit (FIRE-21445); avatar turn speed (FIRE-29851); manual environment transition time (FIRE-29926); inviter named in the ignored ad-hoc notice (FIRE-21385); focus lock and focus point; layer data size estimate (FIRE-35987); OpenSim grid status feed (FIRE-30562); physics presets, LOD suffixes, LOD material subsets; LOD suffix presets, My preset; physics shape presets (cube, hexagon); configurable LOD suffixes; bakes on mesh on OpenSim; optional timestamps in snapshot names (FIRE-35391); OpenSim grid status feed from OpenSimExtras; hypergrid address from GridURL (FIRE-10549); UDP profiles restored for OpenSim; configurable LOD suffixes (sLODSuffix); Friends Only kept after teleport (FIRE-20977); focus point options (FIRE-16728, FIRE-32023). Their changes to `newview/llpanelteleporthistory.cpp`, `newview/llfloatersettingsdebug.cpp`, `newview/llviewermenu.cpp`, `newview/pipeline.cpp`, `newview/daeexport.cpp`, `newview/llviewerwindow.cpp`, `newview/llpanelobject.cpp`, `newview/llvoavatar.cpp`, `newview/llenvironment.cpp`, `newview/llimview.cpp`, `llimage/llimagej2c.cpp`, `newview/llfloatergridstatus.cpp`, `newview/llmodelpreview.cpp`, `newview/llfloatermodelpreview.cpp`, `newview/llagent.cpp`, `newview/llvoavatarself.cpp`, `newview/lfsimfeaturehandler.cpp`, `newview/llpanelprofile.cpp`, `llprimitive/lldaeloader.cpp`, `newview/app_settings/settings.xml` | `aurora-assets/src/j2k.rs`; `aurora-net/src/local_bakes.rs`, `profile.rs`, `session.rs`, `types.rs`; `aurora-viewer/src/app/audio_mute.rs`, `app/derender.rs`, `app/dof.rs`, `build/export/mod.rs`, `build/mod.rs`, `build/ui/mesh.rs`, `dof.rs`, `grid_status.rs`, `imports/files.rs`, `imports/files/lods.rs`, `imports/mesh.rs`, `imports/ui/mesh_panel/cards.rs`, `local_bakes.rs`, `scene/mesh_inspection.rs`, `settings.rs`, `snapshot/mod.rs`, `ui/debug_settings.rs`, `ui/options/pages/controls.rs`, `ui/options/pages/graphics.rs`, `ui/options/pages/sound.rs`, `ui/places.rs`, `ui/places/model.rs`, `world/body.rs`, `world/eep_env.rs`, `world/friends_only.rs`, `world/groups.rs`, `world/tphistory.rs` | Originally LGPL 2.1 |
+| Chalice Yao (NaCl viewer): improved inspect figures; improved inspect floater (FIRE-21793); graphics crasher protection; anti-spam; mouselook zoom (_NACL_MLFovValues); right-button + wheel zoom in mouselook; crouch toggle (FIRE-1554). Their changes to `newview/llfloaterinspect.cpp`, `newview/llvovolume.cpp`, `newview/NACLantispam.cpp`, `newview/lltoolcomp.cpp`, `newview/app_settings/settings.xml` | `aurora-viewer/src/app/inspect.rs`, `camera/mouselook_zoom.rs`, `camera/settings.rs`, `scene/inspect.rs`, `scene/surface_area.rs`, `ui/inspect/details.rs`, `ui/inspect/mod.rs`, `ui/options/pages/controls.rs`, `world/anti_spam.rs` | Originally LGPL 2.1 |
+| Chanayane (`FS:Chanayane`): camera roll from Alchemy. Their changes to `newview/llfloatercamera.cpp` | `aurora-viewer/src/ui/controls.rs` | Originally LGPL 2.1 |
+| Chaser Zaks (`FS:Chaser`): texture UUID field; look-at target limit (FIRE-23524); look-at target distance limit ("Care of Chaser Zaks"); textures applied by UUID in the picker (FIRE-14230; FIRE-24113). Their changes to `newview/lltexturectrl.cpp`, `newview/llagentcamera.cpp`, `newview/llhudeffectlookat.cpp` | `aurora-viewer/src/app.rs`, `ui/texture_picker.rs`, `wearable_editor.rs`, `world/lookat.rs` | Originally LGPL 2.1 |
+| Christopher Colosi: OpenSim multi-currency (currency-base-uri, currency); OpenSim multi-currency; OpenSim multi-currency support. Their changes to `newview/lfsimfeaturehandler.cpp` | `aurora-net/src/session.rs`, `types.rs`; `aurora-viewer/src/app/buy_currency.rs` | Originally LGPL 2.1 |
+| Cinder Roxley (`FS:CR`, Alchemy viewer): predictive name completion; saved stream URLs; own attachments with RLVa; member list export; original improved inspect code; phantom prim opacity; build decimal precision; Conversations on offline messages; chat history format options; timestamp options; friend and Linden colours; contact set dot colours; Milkshake-style radar alerts; radar names by distance; flash on messages and script dialogs (FIRE-11865); undeformer id setting; rezplat size limit; upload payment toast option (FIRE-10628); original inspect floater code (FIRE-21793); build tool decimal precision; grass and tree selection (FIRE-6934); Copy Keys of root or prims (FIRE-2423); archetype XML save dialog (FIRE-8893); conversation log lifetime; per-grid chat log folders (FIRE-7343); asset blacklist obfuscation; conversations open on offline messages; per-grid account folders; flash on script dialogs; region tracker; teleport back SLURL notice; Resident name toggle (FIRE-6659); mini-map object colours (FIRE-1846); Aurora-Sim region settings (DispatchOpenRegionSettings); Aurora-Sim region settings and limits; no camera reset on movement (FIRE-8798); variable region sizes (FIRE-8046); simplified LLSyntaxIdLSL and LLKeywords; legacy search action on teleport; IM window on offline messages; stream list import and export; OpenSim export permission (PERM_EXPORT); terrain patches of var regions (32-bit patch ids); name prediction option (FSChatbarNamePrediction, FIRE-3192); map tiles of variable size regions, V3 port (FIRE-13902); name colours by relation (FIRE-1061). Their changes to `newview/fsnearbychathub.cpp`, `newview/llpanellandaudio.cpp`, `newview/llviewermenu.cpp`, `newview/llpanelgrouproles.cpp`, `newview/llfloaterinspect.cpp`, `newview/llviewerobjectlist.cpp`, `newview/llpanelface.cpp`, `newview/llimview.cpp`, `newview/fschathistory.cpp`, `newview/fsfloaterim.cpp`, `newview/fsfloaternearbychat.cpp`, `newview/llviewerchat.cpp`, `newview/llnetmap.cpp`, `newview/fsradar.cpp`, `newview/llimprocessing.cpp`, `newview/chatbar_as_cmdline.cpp`, `newview/llassetuploadresponders.cpp`, `newview/llpanelobject.cpp`, `newview/lltoolplacer.cpp`, `newview/llpanelpermissions.cpp`, `newview/llvoavatar.cpp`, `newview/llconversationlog.cpp`, `llfilesystem/lldir.cpp`, `newview/fsassetblacklist.cpp`, `newview/llscriptfloater.cpp`, `newview/alfloaterregiontracker.cpp`, `newview/llviewermessage.cpp`, `llmessage/llcachename.cpp`, `newview/llfloaterregioninfo.cpp`, `newview/llagentcamera.cpp`, `newview/llsyntaxid.cpp`, `newview/llstartup.cpp`, `llinventory/llpermissionsflags.h`, `llmessage/patch_code.cpp`, `newview/app_settings/settings.xml`, `newview/llviewerregion.cpp` | `aurora-net/src/build.rs`, `estate.rs`, `lsl_syntax.rs`, `open_region.rs`, `session.rs`, `session/estate.rs`, `terrain.rs`; `aurora-viewer/src/app.rs`, `app/attention.rs`, `app/avatar_health.rs`, `app/chat_commands.rs`, `app/imports.rs`, `app/inspect.rs`, `build/mod.rs`, `build/shapes.rs`, `build/ui/general.rs`, `build/ui/mod.rs`, `build/ui/object.rs`, `build/ui/tools.rs`, `camera/mod.rs`, `camera/settings.rs`, `lsl_keywords.rs`, `scene/inspect.rs`, `settings.rs`, `settings/stream_list.rs`, `ui/chat/conversation_options.rs`, `ui/chat/suggest.rs`, `ui/chat/workspace.rs`, `ui/colors.rs`, `ui/context/entries.rs`, `ui/group_profile/admin_members.rs`, `ui/group_profile/members.rs`, `ui/inspect/details.rs`, `ui/inspect/mod.rs`, `ui/land/sections.rs`, `ui/land/sound.rs`, `ui/map_tiles.rs`, `ui/minimap.rs`, `ui/minimap/prims.rs`, `ui/nameplate.rs`, `ui/options/pages/build.rs`, `ui/options/pages/chat.rs`, `ui/people/radar.rs`, `world/appearance_xml.rs`, `world/attention.rs`, `world/chat_log/conversations.rs`, `world/chat_log/place.rs`, `world/derender.rs`, `world/groups.rs`, `world/legacy_lists.rs`, `world/mod.rs`, `world/names.rs`, `world/objects.rs`, `world/omnifilter.rs`, `world/region_tracker.rs`, `world/social.rs` | Originally LGPL 2.1 |
+| Cron Stardust (patch provided): area search columns, zoom to. Their changes to `newview/fsareasearch.cpp` | `aurora-viewer/src/app/area_search.rs` | Originally LGPL 2.1 |
+| Dan Threebeards (patch provided): exact position copy (FIRE-12659). Their changes to `newview/llpanelobject.cpp` | `aurora-viewer/src/build/ui/object.rs` | Originally LGPL 2.1 |
+| Darl (Second Life viewer, `FS:Darl`): mute list fallback to its cached copy; restart cancellation announced on the channel. Their changes to `newview/llmutelist.cpp`, `newview/llviewermessage.cpp` | `aurora-net/src/region_restart.rs`; `aurora-viewer/src/world/mutes.rs` | Originally LGPL 2.1 |
+| Drake Arconis (Alchemy viewer): region tracker. Their changes to `newview/alfloaterregiontracker.cpp` | `aurora-viewer/src/world/mod.rs`, `world/region_tracker.rs` | Originally LGPL 2.1 |
+| Greatfox Snowpaw (patch provided): one option per chat type key (FIRE-14973). Their changes to `newview/fsnearbychatcontrol.cpp` | `aurora-viewer/src/keybinds.rs` | Originally LGPL 2.1 |
+| Hecklezz (`FS:TJ`): hidden help buttons; Conversations opacity; SL Marketplace menu entry; folder from selection on recent tabs (FIRE-35996); group search maturity; crosshair hidden without depth of field; CEF cache purge thread; group search maturity (FSSearchGroupMaturity); minimap tiles of OpenSim regions over 256 m. Their changes to `llui/llfloater.cpp`, `newview/fsfloaterimcontainer.cpp`, `newview/llviewermenu.cpp`, `newview/llinventorybridge.cpp`, `newview/fsfloatersearch.cpp`, `newview/pipeline.cpp`, `newview/llappviewer.cpp`, `newview/llnetmap.cpp`, `newview/app_settings/settings.xml` | `aurora-net/src/search.rs`; `aurora-viewer/src/dof.rs`, `media/cef_cache.rs`, `settings.rs`, `ui/marketplace.rs`, `ui/minimap.rs`, `ui/options/pages/layout.rs`, `ui/surface_opacity.rs`, `ui/widgets/title_buttons.rs`, `world/inventory/actions.rs`, `world/search.rs` | Originally LGPL 2.1 |
+| Holy Gavenkrantz (`FS:HG`): moderator name and text styles; enter-only radar reports; bandwidth command (FIRE-6340, FIRE-6567); optional gesture completion (FIRE-2716). Their changes to `newview/fschathistory.cpp`, `newview/fsradar.cpp`, `newview/chatbar_as_cmdline.cpp`, `newview/app_settings/settings.xml` | `aurora-viewer/src/cmdline/mod.rs`, `settings.rs`, `ui/chat/conversation_options.rs`, `ui/options/pages/chat.rs`, `ui/people/radar.rs` | Originally LGPL 2.1 |
+| Ima Mechanique: LSL syntax served by the region. Their changes to `newview/llsyntaxid.cpp` | `aurora-net/src/lsl_syntax.rs`; `aurora-viewer/src/lsl_keywords.rs` | Originally LGPL 2.1 |
+| JogiTE Clip (patch provided): camera kept after teleport; preferences checkbox for FSResetCameraOnTP. Their changes to `newview/skins/default/xui/en/panel_preferences_move.xml` | `aurora-viewer/src/camera/settings.rs`, `ui/options/pages/camera.rs` | Originally LGPL 2.1 |
+| Jonathan Yap: region restart countdown (seconds, region name, cancellation); graphics presets (LLPresetsManager); camera presets. Their changes to `newview/llviewermessage.cpp`, `newview/llpresetsmanager.cpp` | `aurora-net/src/region_restart.rs`; `aurora-viewer/src/camera/presets.rs`, `graphics_presets/saved.rs` | Originally LGPL 2.1 |
+| Kadah Coba (`FS:KC`): spinner key steps; lookat names and own hiding; lookat display options; #FS folders sorting; click-to-sit blocking; flash on object IM (FIRE-19696); keyword alerts; block left-click sit; static eyes (FIRE-18250); revoke permissions on sit; pivot point controls; Copy Keys button; default size and material of new prims; toolbox expand/collapse; worn child spinners; spinner steps (Alt/Ctrl/Shift); group notices to the IM log; look-at per account, own hidden, name schemes; llOwnerSay to script debug (FIRE-15988); __UNIXTIME__ macro (FIRE-22866). Their changes to `llui/llspinctrl.cpp`, `newview/llhudeffectlookat.cpp`, `newview/skins/default/xui/en/panel_preferences_privacy.xml`, `newview/llinventorybridge.cpp`, `newview/lltoolpie.cpp`, `newview/llimprocessing.cpp`, `newview/fskeywords.cpp`, `newview/llvoavatar.cpp`, `newview/llselectmgr.cpp`, `newview/llpanelpermissions.cpp`, `newview/lltoolplacer.cpp`, `newview/llfloatertools.cpp`, `newview/llpanelobject.cpp`, `newview/llnotificationhandlerutil.cpp`, `newview/llfloaterscriptdebug.cpp`, `newview/llstartup.cpp`, `newview/fslslpreproc.cpp`, `newview/app_settings/settings.xml` | `aurora-viewer/src/app.rs`, `app/attention.rs`, `app/object_actions.rs`, `app/reset_skeleton.rs`, `app/revoke_on_sit.rs`, `build/manip.rs`, `build/mod.rs`, `build/ui/common.rs`, `build/ui/general.rs`, `build/ui/mod.rs`, `build/ui/object.rs`, `build/worn_tests.rs`, `keywords.rs`, `settings.rs`, `ui/color_picker.rs`, `ui/inventory/view.rs`, `ui/lookat_targets.rs`, `ui/options/pages/avatars.rs`, `ui/options/pages/controls.rs`, `ui/scripts/preprocessor/mod.rs`, `ui/widgets.rs`, `world/attention.rs`, `world/groups.rs`, `world/lookat.rs`, `world/mod.rs`, `world/script_debug.rs` | Originally LGPL 2.1 |
+| Kitty Barnett (Catznip viewer, `SL:KB`, `RLVa:KB`): group chat snooze; group session ejection; take off or detach entry; parcel and estate actions; zoom-in check; mini-map avatar menus; remote object name hiding; @setgroup greying; @shownames Near Me tab; @shownames in voice lists; @sendim busy reply lock; @showloc hidden region; @showloc and @tplm checks; @showloc landmark refusal; @shownames and @showloc filters; @shownames offer giver; camera preset lock; build, edit and fartouch checks; camera FOV limits; @tplocal on double-click walk; @rez, @interact on drops; delete, edit and fartouch checks; @temprun check; teleport and @showloc checks; @showloc in location strings; script view and save checks; @showloc in photo names; build mode checks; @rez check; edit checks; link checks; duplicate check; selection checks; locked contents; contents locks and previews; build check; texture toggle (@setcam_textures); attachment locks; @shownames in notices; @shownames on object names; @startim checks; IM checks; Refresh Attachments; @startim, @shownames in notices; @showloc in region messages; @showloc in SLURLs and history; script save and edit checks; @showloc in SLURLs and lures; teleport offer and request checks; chat filters in transcripts; @showloc and @tploc on the map; spell checking (LLSpellChecker, dictionaries); spell checking (dictionaries, import, removal); spell checking (word scan in line editor and text base); outfit (COF) version sync before a rebake; folder sync without AIS (sync_inventory_folder); render resolution multiplier (Catznip); group chat snooze (GroupSnoozeTime, FIRE-11724); legacy IM log names setting; COF version synced before a rebake. Their changes to `newview/fsfloaterim.cpp`, `newview/llgroupactions.cpp`, `newview/llpanelwearing.cpp`, `newview/llavataractions.cpp`, `newview/llnetmap.cpp`, `newview/llinspectremoteobject.cpp`, `newview/llgrouplist.cpp`, `newview/llfloateravatarpicker.cpp`, `newview/llavatarlist.cpp`, `newview/llfloaterpreference.cpp`, `newview/llslurl.cpp`, `newview/llfloaterworldmap.cpp`, `newview/lllocationinputctrl.cpp`, `newview/llfloaterimnearbychathandler.cpp`, `newview/llimprocessing.cpp`, `newview/llfloatercamera.cpp`, `newview/lltoolmgr.cpp`, `newview/llviewercamera.cpp`, `newview/lltoolpie.cpp`, `newview/lltooldraganddrop.cpp`, `newview/llselectmgr.cpp`, `newview/llagent.cpp`, `newview/llagentui.cpp`, `newview/llpreviewscript.cpp`, `newview/lltoolface.cpp`, `newview/llglsandbox.cpp`, `newview/llpanelobjectinventory.cpp`, `newview/llpanelcontents.cpp`, `newview/llviewerobjectlist.cpp`, `newview/lldrawpooltree.cpp`, `newview/lldrawpoolterrain.cpp`, `newview/llimview.cpp`, `newview/llattachmentsmgr.cpp`, `newview/llviewermessage.cpp`, `llui/llspellcheck.cpp`, `newview/llappearancemgr.cpp`, `newview/llviewerinventory.cpp`, `newview/pipeline.cpp`, `newview/app_settings/settings.xml` | `aurora-net/src/caps.rs`, `outfits.rs`, `session.rs`; `aurora-render/src/rlva/resolution.rs`; `aurora-viewer/src/app.rs`, `app/camera_presets.rs`, `app/context_menu.rs`, `app/director.rs`, `app/double_click.rs`, `app/inventory_drag.rs`, `app/object_menu.rs`, `app/own_motion.rs`, `app/portals.rs`, `app/rlva_location_tests.rs`, `app/scripts.rs`, `app/snapshot.rs`, `build/bar_click_tests.rs`, `build/deep_perms.rs`, `build/face_buttons.rs`, `build/linking.rs`, `build/manip.rs`, `build/selection_tests.rs`, `build/task_inventory.rs`, `build/tool_windows.rs`, `build/ui/contents.rs`, `build/ui/keyboard.rs`, `scene/mod.rs`, `scene/plants.rs`, `scene/terrain_surface.rs`, `spelling.rs`, `spelling/dictionaries.rs`, `spelling/words.rs`, `ui/appearance/items.rs`, `ui/avatar_picker.rs`, `ui/chat.rs`, `ui/chat/console.rs`, `ui/chat/moderation.rs`, `ui/chat/offer_card.rs`, `ui/chat/snooze.rs`, `ui/context.rs`, `ui/landmark_create.rs`, `ui/minimap.rs`, `ui/options/pages/chat.rs`, `ui/people/groups.rs`, `ui/people/radar.rs`, `ui/place_details.rs`, `ui/places.rs`, `ui/remote_object.rs`, `ui/voice_controls.rs`, `ui/worldmap/overlay.rs`, `world/attachment_inventory.rs`, `world/attention.rs`, `world/automated_chat_tests.rs`, `world/calls.rs`, `world/chat_log/names.rs`, `world/groups.rs`, `world/mod.rs`, `world/notifications.rs`, `world/region_messages.rs`, `world/rlva_location_tests.rs`, `world/rlva_selftest/cases_int.rs`, `world/rlva_selftest/cases_privacy/location.rs`, `world/teleport_invites.rs`, `world/transcripts.rs`, `world/worldmap.rs` | Originally LGPL 2.1 |
+| Liny Odell (`FS:LO`, Phoenix): minimap chat range rings; browser home page; camera kept after teleport; faded IM text in nearby chat; quickjump; double-click to add objects; script dialogs in mouselook; Growl notifications; chat bar command line port; Qarl's align tool port; look-at target limit (FIRE-23524); teleport cancel always shown; IMs kept out of the nearby chat log; snapshot folder kept between sessions (FIRE-22853); no camera reset on teleport (FSResetCameraOnTP); no camera reset on teleport; look-at target distance limit; Firestorm port of chatbar_as_cmdline; mapto coordinates (FIRE-23939); ignore finish animations (FSIgnoreFinishAnimation); teleport cancel button always shown (FSAlwaysShowTPCancel). Their changes to `newview/llnetmap.cpp`, `newview/llviewermenu.cpp`, `newview/skins/default/xui/en/panel_preferences_setup.xml`, `newview/skins/default/xui/en/panel_preferences_move.xml`, `newview/fschathistory.cpp`, `newview/llagent.cpp`, `newview/llinventorybridge.cpp`, `newview/growlmanager.cpp`, `newview/chatbar_as_cmdline.cpp`, `newview/qtoolalign.cpp`, `newview/llagentcamera.cpp`, `newview/llviewermessage.cpp`, `newview/fsfloaternearbychat.cpp`, `newview/llstartup.cpp`, `newview/app_settings/settings.xml`, `newview/llhudeffectlookat.cpp` | `aurora-viewer/src/app.rs`, `app/attention.rs`, `app/chat_commands.rs`, `build/align.rs`, `build/mod.rs`, `build/ui/held.rs`, `build/ui/tools.rs`, `camera/mod.rs`, `camera/settings.rs`, `cmdline/mod.rs`, `settings.rs`, `snapshot/mod.rs`, `ui/bars.rs`, `ui/chat/conversation_options.rs`, `ui/inventory/context.rs`, `ui/minimap.rs`, `ui/notifications.rs`, `ui/options/pages/camera.rs`, `ui/options/pages/controls.rs`, `ui/options/pages/network.rs`, `ui/web_browser.rs`, `world/attention.rs`, `world/lookat.rs`, `world/teleport_cancel.rs`, `world/transcripts.rs` | Originally LGPL 2.1 |
+| Liru Færs (Singularity Viewer): map tiles of variable size regions (FIRE-13902). Their changes to `newview/llviewerregion.cpp` | `aurora-viewer/src/ui/map_tiles.rs` | Originally LGPL 2.1 |
+| Manami Hokkigai (patch provided): keyword alerts in background group chats (FIRE-10178). Their changes to `newview/fskeywords.cpp` | `aurora-viewer/src/world/groups.rs` | Originally LGPL 2.1 |
+| McCabe Maxsted (InWorldz viewer): grass and tree selection (FIRE-6934). Their changes to `newview/lltoolplacer.cpp` | `aurora-viewer/src/build/mod.rs`, `build/shapes.rs`, `build/ui/tools.rs` | Originally LGPL 2.1 |
+| minerjr (`FS:minerjr`, `FS:MJR`): floating text background; Copy Name menu item; Omnifilter dialog buttons (FIRE-36647, FIRE-36590); full tab label as tooltip (FIRE-36603). Their changes to `newview/llhudtext.cpp`, `newview/skins/default/xui/en/menu_inventory.xml`, `newview/llscriptfloater.cpp`, `llui/lltabcontainer.cpp`, `llui/llbutton.cpp`, `newview/app_settings/settings.xml` | `aurora-viewer/src/demo_floating_text.rs`, `settings.rs`, `ui/floating_text.rs`, `ui/floating_text_tests.rs`, `ui/hud.rs`, `ui/inventory/context_catalog/extra.rs`, `ui/inventory/menu_layout.rs`, `ui/options/pages/layout.rs`, `ui/widgets.rs`, `world/omnifilter.rs` | Originally LGPL 2.1 |
+| Mister Acacia (patch provided): replat box (FIRE-21504). Their changes to `newview/chatbar_as_cmdline.cpp` | `aurora-viewer/src/app/chat_commands.rs` | Originally LGPL 2.1 |
+| nhede Core (Angstrom Viewer): variable region sizes (adapted by Cinder Roxley); Aurora-Sim region limits in LLWorld (adapted by Cinder Roxley, FIRE-8046); terrain patches of var regions. Their changes to `newview/llviewermessage.cpp`, `newview/llworld.cpp`, `llmessage/patch_code.cpp` | `aurora-net/src/open_region.rs`, `session.rs`, `terrain.rs` | Originally LGPL 2.1 |
+| Nicky Dasmijn (`FS:ND`): text paste truncation; command lines in gestures (FIRE-1624); legacy bake uploader (FSTexlayerUpload); FIRE-12216 normals for meshes without them; SDL2 key mapping (mapSDL2toWin, 616 of 646 lines). Their changes to `llui/lltexteditor.cpp`, `newview/llgesturemgr.cpp`, `newview/llviewertexlayer.cpp`, `llprimitive/lldaeloader.cpp`, `llwindow/llkeyboardsdl2.cpp` | `aurora-assets/src/import_mesh/process.rs`; `aurora-net/src/local_bakes.rs`; `aurora-viewer/src/app/gestures.rs`, `media/keys.rs`, `ui/profile.rs` | Originally LGPL 2.1 |
+| NiranV Dean (Black Dragon viewer): focus point lock idea (FIRE-16728); the focus lock feature Beq's follows. Their changes to `newview/pipeline.cpp` | `aurora-viewer/src/app/dof.rs`, `dof.rs` | Originally LGPL 2.1 |
+| Oren Hurvitz (`FS:Oren`): var region SLURLs (FIRE-30768). Their changes to `newview/llagentui.cpp` | `aurora-viewer/src/world/mod.rs` | Originally LGPL 2.1 |
+| PanteraPolnocy (`FS:PP`): translucent menus; interface in mouselook; Transparent texture button; ban from all groups; group pinning; teleport offer rejection; friend colours by contact set; region corner beacons; Landmarks folder by default; optional IM chiclets; Description column; ban and access lists to CSV; contact sets in profiles; interface sounds panel; Conversations and Radar in mouselook; contact set icons option; radar alert sounds; radar bridge option; restore open IMs; flash on teleport requests; keyword alert sound (FIRE-9871); gestures switch (FIRE-36169); Inspect description column (FIRE-12854); region restart: no shake (FIRE-12900), chat channel; snapshot UI sound (FIRE-8190); linkset cycle buttons (FIRE-14493); chat range spheres, region corner beacons (FIRE-33085); voice calls declined (FIRE-6522); group notice text out of group chat (FIRE-10940); ad-hoc chats ignored (FIRE-11799), friends bypass (FIRE-16035); group IM sound (FIRE-3747); keyword alerts in background group chats (FIRE-10178); pinned favorite groups; inventory offer UI sound; bridge Movelock, script info, error tags; experience notice UI sound; friend online sounds (FIRE-2731), nearby chat sound (FIRE-36367); object return notice off (FIRE-6406); open IMs restored at login; region restart notices (FIRE-6307), chat channel, OpenSim sound; region-based group titles; away autoresponse (FIRE-10500); friendship requests refused (FIRE-15233); teleport offers from friends kept; teleport requests rejected (FIRE-1245); restart announced on a chat channel; ban from every manageable group; access and ban list import; punctuation in autoreplace keywords (FIRE-36304); trusted-domain links; case-sensitive and speaker's-name options (FIRE-13628, FIRE-15130); extended script info (FSScriptInfoExtended); camera and mouselook options (FSDisableMouseWheelCameraZoom, FSResetCameraOnMovement, FSShowInterfaceInMouselook); no camera reset on movement (FIRE-8798); chat type key options (FSUseCtrlShout, FSUseShiftWhisper, FSUseAltOOC); only the agent's region (FSDisableNeighbourRegionConnections); no voice from neighbouring regions; group notices in IM logs; camera reset on movement; no object return notices; open IMs restored; only the agent's region; refusal modes (group invites, friendship, teleport offers), conferences ignored, away response; RAND(min,max) in calc; dice rolls and modifiers (FIRE-13757); dice, camera paste, position tracking, output on a channel (FIRE-35479); area search links (FIRE-36702, buildSlappLink/applySlappParams); UI sounds list (fspanelpreferenceuisounds.cpp, 578 of ~625 lines); configurable UI sounds (FIRE-7556); OpenSim restart, move lock, radar, experience sounds; ad-hoc session ignoring (FIRE-11799, FIRE-16035); mention autocomplete option; refusal modes and ad-hoc options in the Online status menu; configurable IM sounds; no neighbour region connections. Their changes to `llui/llmenugl.cpp`, `newview/llagent.cpp`, `newview/lltexturectrl.cpp`, `newview/llgroupactions.cpp`, `newview/llgrouplist.cpp`, `newview/fsfavoritegroups.cpp`, `newview/llavataractions.cpp`, `newview/lggcontactsets.cpp`, `newview/pipeline.cpp`, `newview/llfloatercreatelandmark.cpp`, `newview/llchicletbar.cpp`, `newview/llfloaterinspect.cpp`, `newview/fsparticipantlist.cpp`, `newview/llfloaterland.cpp`, `newview/llfloaterregioninfo.cpp`, `newview/llpanelprofile.cpp`, `newview/fspanelpreferenceuisounds.cpp`, `newview/fspanelcontactsets.cpp`, `newview/fsradar.cpp`, `newview/fsfloaterimcontainer.cpp`, `newview/llimprocessing.cpp`, `newview/fskeywords.cpp`, `newview/llgesturemgr.cpp`, `newview/llfloaterregionrestarting.cpp`, `newview/llviewerwindow.cpp`, `newview/skins/default/xui/en/floater_tools.xml`, `newview/llviewerdisplay.cpp`, `newview/llimview.cpp`, `newview/llnotificationhandlerutil.cpp`, `newview/llnotificationofferhandler.cpp`, `newview/fslslbridge.cpp`, `newview/llviewermessage.cpp`, `newview/llcallingcard.cpp`, `newview/fsgrouptitleregionmgr.cpp`, `newview/llautoreplace.cpp`, `llui/llurlentry.cpp`, `newview/fs_resources/EBEDD1D2-A320-43f5-88CF-DD47BBCA5DFB.lsltxt`, `newview/app_settings/settings.xml`, `newview/fsnearbychatcontrol.cpp`, `newview/llworld.cpp`, `newview/llvoicewebrtc.cpp`, `newview/app_settings/settings_per_account.xml`, `newview/chatbar_as_cmdline.cpp`, `newview/fsareasearch.cpp`, `newview/skins/default/xui/en/menu_viewer.xml` | `aurora-net/src/bridge/query.rs`, `estate.rs`, `groups.rs`, `region_restart.rs`, `session.rs`, `session_groups.rs`; `aurora-viewer/src/app.rs`, `app/attention.rs`, `app/gestures.rs`, `app/inspect.rs`, `app/region_restart.rs`, `app/snapshot.rs`, `autoreplace.rs`, `build/ui/legacy.rs`, `build/ui/mod.rs`, `camera/mod.rs`, `camera/settings.rs`, `cmdline/calc.rs`, `cmdline/dice.rs`, `cmdline/mod.rs`, `keybinds.rs`, `keywords.rs`, `link_trust.rs`, `settings.rs`, `settings/area_search.rs`, `settings/autoresponse_account.rs`, `ui/bars.rs`, `ui/beacons.rs`, `ui/chat/moderation.rs`, `ui/chat/thumbnails.rs`, `ui/contacts.rs`, `ui/context.rs`, `ui/group_profile/notices.rs`, `ui/group_profile/tests.rs`, `ui/inspect/details.rs`, `ui/inspect/mod.rs`, `ui/interface.rs`, `ui/land/access.rs`, `ui/landmark_create.rs`, `ui/menu.rs`, `ui/options/pages/chat.rs`, `ui/options/pages/network.rs`, `ui/options/pages/sound.rs`, `ui/people/groups.rs`, `ui/people/radar.rs`, `ui/profile.rs`, `ui/profile/aurora.rs`, `ui/region/people.rs`, `ui/stand_fly.rs`, `ui/texture_picker.rs`, `ui_sound.rs`, `voice.rs`, `world/attention.rs`, `world/beacons.rs`, `world/calls.rs`, `world/group_notice_tests.rs`, `world/groups.rs`, `world/inventory_offers.rs`, `world/lslbridge.rs`, `world/mod.rs`, `world/object_im_filter.rs`, `world/open_ims.rs`, `world/radar.rs`, `world/region_restart.rs`, `world/region_titles.rs`, `world/status.rs` | Originally LGPL 2.1 |
+| paperwork: the Phototools design (attached lights, shadow detail, SSAO, quick environments); Phototools camera smoothing slider. Their changes to `newview/skins/default/xui/en/floater_phototools.xml`, `floater_phototools.xml` | `aurora-viewer/src/camera/settings.rs`, `snapshot/light.rs` | Originally LGPL 2.1 |
+| Peyton Menges (patch provided): friend online notices in nearby chat; friends online in nearby chat (OnlineOfflinetoNearbyChat). Their changes to `newview/llcallingcard.cpp`, `newview/app_settings/settings.xml` | `aurora-viewer/src/ui/options/pages/chat.rs`, `world/mod.rs`, `world/social.rs` | Originally LGPL 2.1 |
+| Qarl Fizz: prim alignment tool. Their changes to `newview/qtoolalign.cpp` | `aurora-viewer/src/build/align.rs`, `build/mod.rs`, `build/ui/held.rs`, `build/ui/tools.rs` | Originally LGPL 2.1 |
+| Rebecca Ashbourne (patch provided): sounds auto-unmute (FIRE-30947). Their changes to `newview/llviewermenu.cpp`, `newview/app_settings/settings.xml` | `aurora-viewer/src/app/audio_mute.rs`, `settings.rs`, `ui/options/pages/sound.rs` | Originally LGPL 2.1 |
+| Revolution Smythe (Angstrom Viewer): variable region sizes (adapted by Cinder Roxley); Aurora-Sim region limits in LLWorld (adapted by Cinder Roxley, FIRE-8046); terrain patches of var regions. Their changes to `newview/llviewermessage.cpp`, `newview/llworld.cpp`, `llmessage/patch_code.cpp` | `aurora-net/src/open_region.rs`, `session.rs`, `terrain.rs` | Originally LGPL 2.1 |
+| Robin Cornelius: SOCKS 5 proxy handshake; SOCKS 5 UDP associate; SOCKS 5 proxy for the viewer. Their changes to `llmessage/llproxy.cpp` | `aurora-proxy/src/lib.rs`, `socks5.rs`, `udp.rs` | Originally LGPL 2.1 |
+| Rye (Second Life viewer, Alchemy viewer): the Animation Overrides folder; browser undo, redo, delete and select all; a region's keyword files read from their bytes. Their changes to `newview/aoengine.h`, `newview/llviewermedia.cpp`, `newview/llsyntaxid.cpp` | `aurora-net/src/lsl_syntax.rs`; `aurora-viewer/src/ao/inventory.rs`, `media/keys.rs` | Originally LGPL 2.1 |
+| Satomi Ahn (patch provided): MU* poses and OOC closing; typing bubbles; double-click to add clothing; name completion; notecard text search; MU* poses and OOC options (AllowMUpose, AutoCloseOOC). Their changes to `newview/fscommon.cpp`, `newview/llvoavatar.cpp`, `newview/llinventorybridge.cpp`, `newview/fsnearbychathub.cpp`, `newview/llfloatersearchreplace.cpp`, `newview/app_settings/settings.xml` | `aurora-viewer/src/settings.rs`, `ui/chat.rs`, `ui/chat/suggest.rs`, `ui/chat_bubbles.rs`, `ui/inventory/context.rs`, `ui/inventory/find.rs`, `ui/options/pages/chat.rs` | Originally LGPL 2.1 |
+| Scratchapixel: sphereIntersect, ray-sphere intersection (no licence stated). Carried in `newview/app_settings/shaders/class3/deferred/reflectionProbeF.glsl` | `aurora-render/src/shaders/common.wgsl`, `shaders/rt_probes.wgsl` | As the Second Life viewer's shader ships it (originally LGPL 2.1); the snippet states no licence of its own |
+| Sébastien Lagarde: boxIntersect, parallax-corrected cubemaps (no licence stated). Carried in `newview/app_settings/shaders/class3/deferred/reflectionProbeF.glsl` | `aurora-render/src/shaders/common.wgsl`, `shaders/rt_probes.wgsl` | As the Second Life viewer's shader ships it (originally LGPL 2.1); the snippet states no licence of its own |
+| Sei Lisa (patch provided): individual prim keys (FIRE-2423); search page start never below zero (FIRE-10677); switch statements (nested, optimized, no default); FIRE-16091 snooze timed from the button press. Their changes to `newview/llpanelpermissions.cpp`, `newview/fsfloatersearch.cpp`, `newview/fslslpreproc.cpp`, `newview/llimview.cpp` | `aurora-net/src/search.rs`; `aurora-viewer/src/build/ui/mod.rs`, `ui/scripts/preprocessor/lsl.rs`, `world/groups.rs` | Originally LGPL 2.1 |
+| Selo Jacobus (patch provided): contact set notice settings (FIRE-3547); objects marked (No Name) (FIRE-2434); mouselook instructions option (FSShowMouselookInstructions, FIRE-513); unnamed objects marked (FSMarkObjects); contact set notice placement (FIRE-3547); unnamed objects marked (FSMarkObjects, FIRE-2434). Their changes to `newview/app_settings/settings.xml`, `newview/llviewermessage.cpp` | `aurora-viewer/src/app.rs`, `camera/settings.rs`, `settings.rs`, `ui/contacts/set_options.rs`, `ui/options/pages/chat.rs`, `world/contact_sets.rs`, `world/contact_sets/notices.rs`, `world/mod.rs`, `world/object_name_tests.rs` | Originally LGPL 2.1 |
+| Shyotl Kuhr (Singularity Viewer): map tiles of variable size regions (FIRE-13902). Their changes to `newview/llviewerregion.cpp` | `aurora-viewer/src/ui/map_tiles.rs` | Originally LGPL 2.1 |
+| Sione Lomu (Phoenix): media filter. Their changes to `newview/skins/default/xui/en/panel_preferences_sound.xml` | `aurora-viewer/src/ui/options/pages/media.rs` | Originally LGPL 2.1 |
+| Tankmaster Finesmith (NaCl viewer, `FS:TM`, Kokua import): Sound Explorer port; stream switch only on URL change (FIRE-7093); private point-at port; graphics crasher protection update; private look-at port; preprocessor port from the NaCl viewer. Their changes to `newview/NACLfloaterexploresounds.cpp`, `newview/llvieweraudio.cpp`, `newview/llagentcamera.cpp`, `newview/llvovolume.cpp`, `newview/llhudeffectlookat.cpp`, `newview/fslslpreproc.cpp` | `aurora-viewer/src/app/parcel_music.rs`, `app/pointing.rs`, `app/sound_explorer.rs`, `scene/surface_area.rs`, `ui/scripts/preprocessor/clock.rs`, `ui/scripts/preprocessor/expression.rs`, `ui/scripts/preprocessor/lex.rs`, `ui/scripts/preprocessor/lsl.rs`, `ui/scripts/preprocessor/macros.rs`, `ui/scripts/preprocessor/mod.rs`, `ui/sound_explorer.rs`, `world/lookat.rs`, `world/rlva/privacy.rs` | Originally LGPL 2.1 |
+| Techwolf Lupindo (Phoenix, `FS:Techwolf`): progressive draw distance; uploader and upload date; /sysinfo in a conversation; draw distance stepping on teleport (from Phoenix); default build preferences of new objects; draw distance stepping toggle. Their changes to `newview/llviewerdisplay.cpp`, `newview/llpreviewtexture.cpp`, `newview/fsfloaterim.cpp`, `newview/llagent.cpp`, `newview/fscommon.cpp`, `newview/app_settings/settings.xml` | `aurora-viewer/src/app/about.rs`, `app/draw_stepping.rs`, `build/mod.rs`, `build/new_defaults.rs`, `settings/draw_stepping.rs`, `ui/options/pages/graphics.rs`, `ui/texture_library/texture_view.rs`, `ui/texture_library/windows.rs` | Originally LGPL 2.1 |
+| Testicular Slingshot (`FS:Testy`): rejected stream URL cleanup; trimmed keywords (FIRE-29244). Their changes to `newview/llpanellandaudio.cpp`, `newview/fskeywords.cpp` | `aurora-viewer/src/keywords.rs`, `ui/land/mod.rs`, `ui/land/sections.rs`, `ui/land/sound.rs` | Originally LGPL 2.1 |
+| Tinker (`FS:TP`): outfit list sort order. Their changes to `newview/lloutfitslist.cpp`, `newview/app_settings/settings.xml` | `aurora-viewer/src/settings.rs`, `world/outfit_folders.rs` | Originally LGPL 2.1 |
+| Tonya Souther (`FS:TS`): autoreplace in the chat bar; chat channel selector; media filter rework; teleport offset to avatars (FIRE-20862); attachment position limits (FIRE-8205); bridge AO switch (FIRE-962); separate autoresponses (FIRE-49); seconds in chat timestamps; bridge AO tag (FIRE-962); friend online notices in nearby chat; legacy usernames in name tags; autoresponse modes and texts (FSAutorespondMode, FSAutorespondNonFriendsMode, FSAutorespondModeResponse, FSSendMutedAvatarResponse); FIRE-787 long IMs split; FIRE-787 long chat lines split; friends online in nearby chat (OnlineOfflinetoNearbyChat); auto reply modes in Communicate > Online status (FIRE-49). Their changes to `llui/lllineeditor.cpp`, `newview/fsfloaternearbychat.cpp`, `newview/skins/default/xui/en/panel_preferences_sound.xml`, `newview/llavataractions.cpp`, `newview/llpanelobject.cpp`, `newview/fslslbridge.cpp`, `newview/llimprocessing.cpp`, `newview/lllogchat.cpp`, `newview/llcallingcard.cpp`, `newview/llvoavatar.cpp`, `newview/app_settings/settings_per_account.xml`, `newview/llimview.cpp`, `newview/fsnearbychathub.cpp`, `newview/app_settings/settings.xml`, `newview/skins/default/xui/en/menu_viewer.xml` | `aurora-net/src/message_split.rs`; `aurora-viewer/src/app/chat_commands.rs`, `build/ui/object.rs`, `settings.rs`, `settings/autoresponse_account.rs`, `ui/bars.rs`, `ui/chat/channel.rs`, `ui/options/pages/chat.rs`, `ui/options/pages/media.rs`, `ui/spelling.rs`, `world/appearance.rs`, `world/blocking.rs`, `world/chat_log/import.rs`, `world/lslbridge.rs`, `world/mod.rs`, `world/names.rs`, `world/social.rs`, `world/status.rs`, `world/worldmap.rs` | Originally LGPL 2.1 |
+| Tozh Taurog (`FS:TT`): the original LSL bridge; LSL bridge; viewer-to-bridge requests (viewerToLSL). Their changes to `newview/fslslbridge.cpp` | `aurora-net/src/bridge.rs`; `aurora-viewer/src/world/bridge.rs`, `world/lslbridge.rs` | Originally LGPL 2.1 |
+| Trish (`FS:Trish`): @tplocal distance (FIRE-37059). Their changes to `newview/rlvactions.cpp` | `aurora-viewer/src/app/chat_commands.rs`, `world/rlva/policy.rs` | Originally LGPL 2.1 |
+| Ubit Umarov (patch provided): bakes on mesh only with a universal; region origin for var regions in the parcel UUID request ("from Ubit Umarov"). Their changes to `newview/llagent.cpp`, `newview/llfloaterland.cpp` | `aurora-net/src/session_land.rs`; `aurora-viewer/src/local_bakes.rs` | Originally LGPL 2.1 |
+| Whirly Fizzle (`FS:WF`): terraform checkbox (FIRE-6604); glow toggle in Preferences (FIRE-4460). Their changes to `newview/llfloaterland.cpp`, `newview/skins/default/xui/en/panel_preferences_graphics1.xml` | `aurora-viewer/src/ui/land/options.rs`, `ui/options/pages/graphics.rs` | Originally LGPL 2.1 |
+| William Weaver (`FS:William_W`): Phototools 2.0 exposure control. Their changes to `floater_phototools.xml` | `aurora-viewer/src/snapshot/light.rs` | Originally LGPL 2.1 |
+| WoLf Loonie (`FS:WoLf`): IM sound when not focused (play mode 3); IM sound when not focused. Their changes to `newview/app_settings/settings.xml`, `newview/llimview.cpp` | `aurora-viewer/src/ui/options/pages/sound.rs`, `ui_sound.rs` | Originally LGPL 2.1 |
+| WolfGang Senizen (patch provided): __UNIXTIME__ macro (FIRE-22866). Their changes to `newview/fslslpreproc.cpp` | `aurora-viewer/src/ui/scripts/preprocessor/mod.rs` | Originally LGPL 2.1 |
+| Xenhat Liamano (patch provided): temporary blocks listed (FIRE-19956). Their changes to `newview/fsassetblacklist.cpp` | `aurora-viewer/src/world/derender.rs` | Originally LGPL 2.1 |
+| Zi Ree (`FS:Zi`): ban list filter; 12/24-hour clock; avatar hitboxes; settings backup; default Bento pose; IM tabs grouped by type; Send system information button; no stand over a ground sit; Bento idle pose restart; reset view turns avatar (FIRE-6357); attachment spinners (FIRE-3186); select faces with the same texture; walking backwards option; no-copy items not restored (FIRE-13672); Bento idle pose asked on arrival; the Omnifilter hooks; ban from every manageable group (the idea); [Alchemy] aoengine.h entry added (ROOT_AO_FOLDER); view reset turns the avatar (ResetViewTurnsAvatar, FIRE-6357); view reset turns the avatar; framing an avatar's face (FIRE-6357, FIRE-4563); Shift+Esc resets camera angles (FIRE-6591); group title in avatar tooltips; default Bento idle animation; settings backup and restore; camera position copy (cpcampos); Linux keyboard input of the CEF plugin; numpad keys; Ctrl / Shift wheel camera offsets (FIRE-5537); click on oneself keeps camera (FIRE-360); ClickOnAvatarKeepsCamera setting (FIRE-360). Their changes to `newview/llpanelgrouproles.cpp`, `newview/llstatusbar.cpp`, `newview/lldrawpoolavatar.cpp`, `newview/skins/default/xui/en/panel_preferences_backup.xml`, `newview/skins/default/xui/en/panel_preferences_firestorm.xml`, `newview/fsfloaterimcontainer.cpp`, `newview/fsfloaterim.cpp`, `newview/llagent.cpp`, `newview/llagentcamera.cpp`, `newview/llpanelobject.cpp`, `newview/llpanelface.cpp`, `newview/llvoavatar.cpp`, `newview/llinventorybridge.cpp`, `newview/llimprocessing.cpp`, `newview/llgroupactions.cpp`, `newview/aoengine.h`, `newview/llviewermenu.cpp`, `newview/lltoolpie.cpp`, `newview/llvoavatarself.cpp`, `newview/llfloaterpreference.cpp`, `newview/chatbar_as_cmdline.cpp`, `media_plugins/cef/media_plugin_cef.cpp`, `newview/app_settings/settings.xml` | `aurora-net/src/groups.rs`, `session_groups.rs`; `aurora-viewer/src/ao/inventory.rs`, `app.rs`, `app/about.rs`, `app/reset_skeleton.rs`, `app/rlva.rs`, `build/mod.rs`, `build/ui/object.rs`, `build/ui/texture.rs`, `build/worn_tests.rs`, `camera/mod.rs`, `camera/settings.rs`, `cmdline/mod.rs`, `hover_tips.rs`, `keybinds.rs`, `media/keys.rs`, `settings.rs`, `settings/backup.rs`, `ui/bars/clock.rs`, `ui/chat/conversation_options.rs`, `ui/debug_overlay.rs`, `ui/group_profile/administration.rs`, `ui/options/backup.rs`, `ui/options/pages/avatars.rs`, `ui/options/pages/chat.rs`, `ui/options/pages/system.rs`, `world/body.rs`, `world/inventory/actions.rs`, `world/lookat.rs`, `world/omnifilter.rs` | Originally LGPL 2.1 |
+| Zwagoth Klaar (patch provided): texture lag protection. Their changes to `newview/llvovolume.cpp`, `newview/app_settings/settings.xml` | `aurora-viewer/src/scene/surface_area.rs`, `settings.rs` | Originally LGPL 2.1 |
 
 ## Ideas from other viewers and projects
 
@@ -215,9 +322,9 @@ thanked here.
 |---|---|---|
 | Tabler Icons — Copyright © 2020-2026 Paweł Kuna | `assets/tabler-icons/`, `crates/aurora-viewer/assets/icons/tabler/`, `assets/icons/aurora/folders/` and `assets/icons/aurora/links/` (Tabler icons combined by `scripts/generate-inventory-icons.py`) | MIT ([LICENSE](assets/tabler-icons/LICENSE)) |
 | Pants, skirt, underpants and undershirt icons, drawn for Aurora by Zakka in the Tabler filled style and dedicated by them to the public domain on 2026-11-20 ("I Zakka approve the use of the pants, skirt, and undies icons that I designed for the Aurora Viewer to the public domain under CC0 1.0"; "undies" came as one drawing of a set, split afterwards into the underpants and the undershirt icons); their link icons add the shortcut corner (`scripts/generate-inventory-icons.py`) | `assets/icons/aurora/clothing/`, `assets/icons/aurora/links/{pants,skirt,underpants,undershirt}-link.svg` | CC0 1.0 |
-| Inter typeface, Regular and SemiBold, version 4.001 | `crates/aurora-viewer/assets/fonts/` | SIL Open Font License 1.1 ([LICENSE-Inter.txt](crates/aurora-viewer/assets/fonts/LICENSE-Inter.txt)) |
-| Noto Sans, Regular and SemiBold, version 2.015 (notofonts/latin-greek-cyrillic, hinted) | `crates/aurora-viewer/assets/fonts/` | SIL Open Font License 1.1 ([LICENSE-NotoSans.txt](crates/aurora-viewer/assets/fonts/LICENSE-NotoSans.txt)) |
-| Roboto, Regular and Medium, version 3.011 (googlefonts/roboto-3-classic, hinted) | `crates/aurora-viewer/assets/fonts/` | SIL Open Font License 1.1 ([LICENSE-Roboto.txt](crates/aurora-viewer/assets/fonts/LICENSE-Roboto.txt)) |
+| Inter typeface, Regular and SemiBold, version 4.001 — Copyright © 2016 The Inter Project Authors | `crates/aurora-viewer/assets/fonts/` (built into the executable; the licences ship in `assets/fonts/`) | SIL Open Font License 1.1 ([LICENSE-Inter.txt](crates/aurora-viewer/assets/fonts/LICENSE-Inter.txt)) |
+| Noto Sans, Regular and SemiBold, version 2.015 — Copyright 2022 The Noto Project Authors (notofonts/latin-greek-cyrillic, hinted) | `crates/aurora-viewer/assets/fonts/` | SIL Open Font License 1.1 ([LICENSE-NotoSans.txt](crates/aurora-viewer/assets/fonts/LICENSE-NotoSans.txt)) |
+| Roboto, Regular and Medium, version 3.011 — Copyright 2011 The Roboto Project Authors (googlefonts/roboto-3-classic, hinted) | `crates/aurora-viewer/assets/fonts/` | SIL Open Font License 1.1 ([LICENSE-Roboto.txt](crates/aurora-viewer/assets/fonts/LICENSE-Roboto.txt)) |
 | OpenDyslexic, Regular and Bold, version 0.910.12 — Copyright 2012-2019 Abbie Gonzalez, Reserved Font Name OpenDyslexic (antijingoist/opendyslexic, release `v0.91.12`, unmodified) | `crates/aurora-viewer/assets/fonts/` | SIL Open Font License 1.1 ([LICENSE-OpenDyslexic.txt](crates/aurora-viewer/assets/fonts/LICENSE-OpenDyslexic.txt)) |
 | PromptFont, version 1.10 — Copyright 2018-2023 Yukari Hafner, 2011-2016 Severin Meyer (Shinmera/promptfont, release `v1.10`, unmodified): the game controller pictograms of Preferences › Game Controls | `crates/aurora-viewer/assets/fonts/` | SIL Open Font License 1.1 ([LICENSE-Promptfont.txt](crates/aurora-viewer/assets/fonts/LICENSE-Promptfont.txt)) |
 | Noto Color Emoji font, version 2.057 — Copyright 2022 Google Inc. (googlefonts/noto-emoji, tag `v2026-09-24-unicode18_0`, built into the executable) | `assets/emoji/` | SIL Open Font License 1.1 ([LICENSE-OFL.txt](assets/emoji/LICENSE-OFL.txt)) |
@@ -230,14 +337,18 @@ thanked here.
 | Photo LUTs by Czar Fenris (20 looks made in Adobe Premiere Pro and DaVinci Resolve), packed by `scripts/generate-photo-luts.py` (built into the executable; origin and changes in [README.md](assets/photo-luts/README.md)) | `assets/photo-luts/czar-fenris.bin` | Shared with the viewer and its users by their creator, Czar Fenris, who remains their author (agreed on 2026-11-10) |
 | Photo LUTs by Nanner Pudding (45 looks made in DaVinci Resolve), packed by `scripts/generate-photo-luts.py` (built into the executable; origin and changes in [README.md](assets/photo-luts/README.md)) | `assets/photo-luts/nanner-pudding.bin` | Shared with the viewer and its users by their creator, Nanner Pudding, who remains their author (agreed on 2026-11-10) |
 | Photo LUTs by JuicyBomb (30 looks in three sets: Heritage, Muse, Retro), packed by `scripts/generate-photo-luts.py` (built into the executable; origin and changes in [README.md](assets/photo-luts/README.md)) | `assets/photo-luts/juicybomb.bin` | Shared with the viewer and its users by their creator, JuicyBomb, who remains their author (full permission to include, use and distribute them as part of the viewer, granted on 2026-11-20) |
+| ATLAS Agni 1.0 by Veyrn Ashrynthal (Persistence Lab): 394 named sectors of Second Life's main grid, the author's `ATLAS_394_v1.0.json` of 2026-12-17, unchanged, and its 417 acceptance cases (`ATLAS_Recette_XY_v1.0.csv`, unchanged, a test fixture) (built into the executable, drawn by the world map; origin in [README.md](crates/aurora-viewer/assets/worldmap/README.md)) | `crates/aurora-viewer/assets/worldmap/atlas-agni-1.0.json`, `crates/aurora-viewer/src/ui/worldmap/fixtures/atlas-agni-1.0-cases.csv` | CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/) |
 | Hand presets of the Firestorm poser, `indra/newview/app_settings/poses/hand_presets/` (Tight_Grip, Flat, Relaxed, Okay and Pointing; the joint rotations rewritten as one JSON file; built into the executable) | `crates/aurora-viewer/src/ik_edit/poser/presets.json` | Originally LGPL 2.1, distributed here under GPL-3.0-or-later as described above |
 | Swimming and diving clips (six QAvimator BVH files) contributed by the project's maintainer, and a cannonball clip made by `scripts/author-water-cannonball.py` (built into the executable; [README.md](crates/aurora-viewer/assets/animations/swimming/README.md)) | `crates/aurora-viewer/assets/animations/swimming/` | Part of Aurora Viewer, GPL-3.0-or-later |
-| LSL keyword names, signatures and help from Firestorm `indra/newview/app_settings/keywords_lsl_default.xml` | `crates/aurora-viewer/assets/lsl/keywords.json`, `reference.json` | Originally LGPL 2.1, distributed here under GPL-3.0-or-later as described above |
+| LSL keyword names — Copyright (c) 2025 Linden Research, Inc. (secondlife/lsl-definitions, `lsl_keywords.xml`, which Firestorm's build copies to `indra/newview/app_settings/keywords_lsl_default.xml`; converted to JSON) | `crates/aurora-viewer/assets/lsl/keywords.json` | MIT ([LICENSE-lsl-definitions.txt](crates/aurora-viewer/assets/slua/LICENSE-lsl-definitions.txt)) |
+| LSL signatures and help of the Second Life viewer's `indra/newview/app_settings/keywords_lsl_default.xml`, as Firestorm carried it in its sources until March 2026, before both took the file from secondlife/lsl-definitions (Linden Research, Inc.; the file has no notice of its own; converted to JSON) | `crates/aurora-viewer/assets/lsl/reference.json` | Originally the sources' LICENSE (LGPL 2.1), distributed here under GPL-3.0-or-later as described above |
 | SLua keyword names, signatures and help — Copyright (c) 2025 Linden Research, Inc. (secondlife/lsl-definitions, release `v0.6.12`, `generated/lua_keywords_pretty.xml` with the whitespace between tags removed; built into the executable) | `crates/aurora-viewer/assets/slua/keywords_lua_default.xml` | MIT ([LICENSE-lsl-definitions.txt](crates/aurora-viewer/assets/slua/LICENSE-lsl-definitions.txt)) |
 | Windlight presets of Firestorm `indra/newview/app_settings/windlight` (`days`, `skies`, `water`; XML files unchanged, commit `c33bfee2`), made by Linden Lab and by Second Life residents for the Phoenix / Firestorm viewers (their names and tags are in the preset names); the files carry no notice of their own and are distributed in the Firestorm sources under its LGPL 2.1 (`LICENSE`, `doc/LICENSE-source.txt`) | `crates/aurora-viewer/assets/windlight/windlight.zip` (built into the executable) | Originally LGPL 2.1, distributed here under GPL-3.0-or-later as described above |
 | Hunspell spelling dictionaries of ten languages (wooorm/dictionaries, commit `8cfea406`, unchanged; built into the executable, the list and the origin of each in [README.md](crates/aurora-viewer/assets/dictionaries/README.md)) | `crates/aurora-viewer/assets/dictionaries/` | Their own licences, each next to its dictionary (`LICENSE.txt`) and shipped in `assets/dictionaries/`: MIT AND BSD (English), MPL-2.0 (French), GPL-2.0 OR GPL-3.0 (German), GPL-3.0 OR LGPL-3.0 OR MPL-1.1 (Spanish), GPL-3.0 OR LGPL-3.0 OR MPL-2.0 (Polish), LGPL-3.0 OR MPL-2.0 (Portuguese), BSD-3-Clause (Russian), GPL-2.0 OR LGPL-2.1 OR MPL-1.1 (Danish) |
-| Second Life glossary of Firestorm's dictionaries (`sl.dic`) and its auto-replace lists (`indra/newview/app_settings/autoreplace.xml`, unchanged) | `crates/aurora-viewer/assets/dictionaries/sl/`, `crates/aurora-viewer/assets/autoreplace.xml` | Originally LGPL 2.1, distributed here under GPL-3.0-or-later as described above |
-| LSL preprocessor rules from Modular Systems / Firestorm `indra/newview/fslslpreproc.cpp` | `crates/aurora-viewer/src/ui/scripts/preprocessor/` | BSD-3-Clause ([notice](crates/aurora-viewer/assets/lsl/PREPROCESSOR-LICENSE.txt)), retained alongside this GPL-3.0-or-later adaptation |
+| Second Life glossary (`sl.dic`): a list of 226 Second Life terms, one per line, taken from the `dictionaries` package Firestorm downloads at build time (its licence there: "various open source"), sorted, with "Aurora" added | `crates/aurora-viewer/assets/dictionaries/sl/` | A word list; distributed here under GPL-3.0-or-later |
+| Auto-replace lists of Firestorm `indra/newview/app_settings/autoreplace.xml` (unchanged) | `crates/aurora-viewer/assets/autoreplace.xml` | Originally LGPL 2.1, distributed here under GPL-3.0-or-later as described above |
+| The Second Life viewer's open source contributors, its `doc/contributions.txt` (unchanged), shown in Help › About › Credits | `crates/aurora-viewer/assets/credits/secondlife-contributions.txt` | Originally LGPL 2.1, distributed here under GPL-3.0-or-later as described above |
+| LSL preprocessor rules from Modular Systems / Firestorm `indra/newview/fslslpreproc.cpp` | `crates/aurora-viewer/src/ui/scripts/preprocessor/`, `crates/aurora-viewer/src/app/scripts.rs` | BSD-3-Clause ([notice](crates/aurora-viewer/assets/lsl/PREPROCESSOR-LICENSE.txt)), retained alongside this GPL-3.0-or-later adaptation |
 | Colour and dithering code of egui-wgpu's `egui.wgsl` — Copyright © Emil Ernerfeldt and the egui contributors | `crates/aurora-render/src/shaders/labels.wgsl` | MIT OR Apache-2.0, retained alongside this GPL-3.0-or-later adaptation |
 | Screen space shadows of Bend Studio (`bend_sss_gpu.h`, `bend_sss_cpu.h`, as shipped in Days Gone) — Copyright © 2023 Sony Interactive Entertainment, ported to WGSL and Rust | `crates/aurora-render/src/shaders/contact_shadows.wgsl`, `crates/aurora-render/src/contact_shadows.rs` | Apache-2.0, notice retained at the top of `contact_shadows.wgsl` |
 | Ground-truth ambient occlusion of Intel's XeGTAO (`XeGTAO.hlsli`, `vaGTAO.hlsl`, GameTechDev/XeGTAO), with its bent normals — Copyright © 2016-2021 Intel Corporation, ported to WGSL | `crates/aurora-render/src/shaders/gtao.wgsl`, `crates/aurora-render/src/gtao.rs` | MIT, notice retained at the top of `gtao.wgsl` |
@@ -290,6 +401,89 @@ trees and the build script). No nonfree code is built in.
 | libvpx (webmproject/libvpx), linked statically | BSD-3-Clause, with Google's patent grant (`PATENTS`) |
 | libopus (xiph/opus), linked statically | BSD-3-Clause |
 
+## Mesh tangent generation
+
+Aurora's P16 generator in `scene/tangents/p16.rs` includes an altered
+implementation of the legacy vertex grouping in Bevy MikkTSpace 1.0.0.
+The original notices follow.
+
+```
+Copyright (C) 2011 by Morten S. Mikkelsen
+
+This software is provided 'as-is', without any express or implied
+warranty.  In no event will the authors be held liable for any damages
+arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose,
+including commercial applications, and to alter it and redistribute it
+freely, subject to the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not
+   claim that you wrote the original software. If you use this software
+   in a product, an acknowledgment in the product documentation would be
+   appreciated but is not required.
+2. Altered source versions must be plainly marked as such, and must not be
+   misrepresented as being the original software.
+3. This notice may not be removed or altered from any source distribution.
+
+Copyright (c) 2017 The mikktspace Library Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+```
+
+## Mesh triangle ordering
+
+The 16-bit triangle ordering in `crates/aurora-assets/src/mesh/order16.rs`
+adapts `vcacheoptimizer.cpp` from meshoptimizer 1.3, bundled with meshopt
+0.7.0. The original MIT notice from `meshoptimizer.h` follows.
+
+```
+Copyright (c) 2016-2026 Arseny Kapoulkine
+
+Permission is hereby granted, free of charge, to any person
+obtaining a copy of this software and associated documentation
+files (the "Software"), to deal in the Software without
+restriction, including without limitation the rights to use,
+copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES
+OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+OTHER DEALINGS IN THE SOFTWARE.
+```
+
 ## Rust dependencies
 
 The crates built into Aurora Viewer (see `Cargo.lock`) are under licenses
@@ -307,100 +501,6 @@ cryptography (`aws-lc-sys`, `ring`: ISC, Apache-2.0 and the OpenSSL and
 BoringSSL notices they carry), the OpenXR loader (`openxr-sys`, Apache-2.0) and
 egui's default fonts (`epaint_default_fonts`: Ubuntu Font Licence 1.0 and SIL
 Open Font License 1.1).
-
-## JPEG 2000 decoder (neo-j2k and OpenJPEG)
-
-The texture decoder before pnj2k, `crates/aurora-j2k/` (kept behind
-`AURORA_J2K=aurora-j2k` until the grid has validated pnj2k), is a Rust port of neo-j2k by Anne
-Skydancer (https://github.com/anne-skydancer/neo-j2k, revision `16eb836d`),
-a C++ decoder derived from OpenJPEG 2.5.4
-(https://github.com/uclouvain/openjpeg). Each ported file names the files it
-follows and keeps their copyright notices at its top: `src/header.rs`,
-`decode.rs`, `tile.rs`, `t2.rs`, `t1.rs`, `t1_luts.rs`, `dwt.rs` and `mct.rs`.
-Both are under the BSD 2-Clause License; this port is distributed under
-GPL-3.0-or-later with the rest of Aurora Viewer, and their notices follow.
-
-neo-j2k:
-
-```text
-BSD 2-Clause License
-
-Copyright (c) 2026, Anne Skydancer (neo-j2k)
-All rights reserved.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are met:
-
-1. Redistributions of source code must retain the above copyright notice, this
-   list of conditions and the following disclaimer.
-
-2. Redistributions in binary form must reproduce the above copyright notice,
-   this list of conditions and the following disclaimer in the documentation
-   and/or other materials provided with the distribution.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
-DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
-FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
-DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
-SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
-CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
-OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-```
-
-OpenJPEG, whose code neo-j2k ports (the ported files carry these notices as
-well):
-
-```text
-The copyright in this software is being made available under the 2-clauses
-BSD License, included below. This software may be subject to other third
-party and contributor rights, including patent rights, and no such rights
-are granted under this license.
-
-Copyright (c) 2002-2014, Universite catholique de Louvain (UCL), Belgium
-Copyright (c) 2002-2014, Professor Benoit Macq
-Copyright (c) 2003-2014, Antonin Descampe
-Copyright (c) 2003-2009, Francois-Olivier Devaux
-Copyright (c) 2005, Herve Drolon, FreeImage Team
-Copyright (c) 2002-2003, Yannick Verschueren
-Copyright (c) 2001-2003, David Janssens
-Copyright (c) 2011-2012, Centre National d'Etudes Spatiales (CNES), France
-Copyright (c) 2012, CS Systemes d'Information, France
-Copyright (c) 2006-2007, Parvatha Elangovan
-Copyright (c) 2008, Jerome Fimes, Communications & Systemes <jerome.fimes@c-s.fr>
-Copyright (c) 2010-2011, Kaori Hagihara
-Copyright (c) 2008, 2011-2012, Centre National d'Etudes Spatiales (CNES), FR
-Copyright (c) 2017, IntoPIX SA <support@intopix.com>
-Copyright (c) 2003-2007, Francois-Olivier Devaux
-Copyright (c) 2007, Callum Lerwick <seg@haxxed.com>
-Copyright (c) 2007, Jonathan Ballard <dzonatas@dzonux.net>
-Copyright (c) 2012, Carl Hetherington
-
-All rights reserved.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions
-are met:
-1. Redistributions of source code must retain the above copyright
-   notice, this list of conditions and the following disclaimer.
-2. Redistributions in binary form must reproduce the above copyright
-   notice, this list of conditions and the following disclaimer in the
-   documentation and/or other materials provided with the distribution.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS `AS IS'
-AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
-LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-POSSIBILITY OF SUCH DAMAGE.
-```
 
 ## HIDAPI
 
@@ -687,7 +787,8 @@ SOFTWARE.
 ## Pose stand by Cinder Roxley
 
 The pose stand (`crates/aurora-viewer/src/pose_stand.rs`,
-`ui/pose_stand.rs`, `app/pose_stand.rs`) is a port of Firestorm's
+`ui/pose_stand.rs`, `app/pose_stand.rs`; also followed in `app.rs` and
+`app/avatar_health.rs`) is a port of Firestorm's
 `newview/fsfloaterposestand.cpp`, `fsfloaterposestand.h`, `fspose.cpp` and
 `fspose.h`, which are not LGPL: their author released them under the Beer-Ware Licence (Revision 42),
 whose only condition is to retain this notice, kept here and at the top of
@@ -701,7 +802,7 @@ stuff is worth it, you can buy me a beer in return <cinder.roxley@phoenixviewer.
 ## Desktop notifications by Katharine Berry, Greg Hendrickson and Discrete Dreamscape
 
 The system notifications (`crates/aurora-viewer/src/system_notify.rs`,
-`app/attention.rs`, `world/attention.rs`) follow Firestorm's
+`app/attention.rs`, `world/attention.rs`, `world/mod.rs`) follow Firestorm's
 `newview/growlmanager.cpp`, `growlnotifierwin.cpp` and
 `desktopnotifierlinux.cpp`, which are not LGPL: their authors released them
 under the 3-clause BSD licence. Their notices are kept here and at the top of
@@ -839,11 +940,13 @@ THE POSSIBILITY OF SUCH DAMAGE.
 ## Chat bar command line by Modular Systems
 
 The chat bar's commands (`crates/aurora-viewer/src/cmdline/`,
-`app/chat_commands.rs`) are a port of Firestorm's
+`app/chat_commands.rs`; also followed in `camera/mod.rs`,
+`world/rlva/policy.rs`, `world/rlva/sitting.rs` and
+`world/rlva/interaction_parity_tests.rs`) are a port of Firestorm's
 `newview/chatbar_as_cmdline.cpp`, which is not LGPL: Modular Systems released
 it under the 3-clause BSD licence. Its notice is kept here and at the top of
 `cmdline/mod.rs`. The LSL preprocessor
-(`crates/aurora-viewer/src/ui/scripts/preprocessor/`), a port of
+(`crates/aurora-viewer/src/ui/scripts/preprocessor/`, `app/scripts.rs`), a port of
 `newview/fslslpreproc.cpp`, is under the same notice, word for word, also
 kept in
 [PREPROCESSOR-LICENSE.txt](crates/aurora-viewer/assets/lsl/PREPROCESSOR-LICENSE.txt):
@@ -881,9 +984,14 @@ THE POSSIBILITY OF SUCH DAMAGE.
 ## Contact set windows by Cinder Roxley
 
 The contact sets panel, the editor of a set and the "Add to contact set" list
-(`crates/aurora-viewer/src/ui/people/sets.rs`, `ui/contacts.rs`,
-`ui/contacts/set_editor.rs`, `ui/context.rs`, `ui/context/entries.rs`,
-`world/contact_sets/notices.rs`) follow Firestorm's
+(`crates/aurora-viewer/src/ui/people/sets.rs`, `ui/people/sets/sidebar.rs`,
+`ui/people/sheet.rs`, `ui/contacts.rs`, `ui/contacts/set_editor.rs`,
+`ui/contacts/set_options.rs`, `ui/contacts/drag.rs`,
+`ui/contacts/importing.rs`, `ui/contacts/quick_sort.rs`,
+`ui/contacts/visuals.rs`, `ui/contacts/window_tests.rs`, `ui/colors.rs`,
+`ui/context.rs`, `ui/context/entries.rs`, `world/contact_sets.rs`,
+`world/contact_sets/appearance.rs`, `world/contact_sets/appearance_tests.rs`,
+`world/contact_sets/importing.rs`, `world/contact_sets/notices.rs`) follow Firestorm's
 `newview/fspanelcontactsets.cpp`, `fsfloatercontactsetconfiguration.cpp` and
 `fsfloateraddtocontactset.cpp`, which are not LGPL: their author released
 them under the Boost Software License, Version 1.0. Its notice, the same in
@@ -935,7 +1043,8 @@ The symbol an OpenSim grid or region names in place of "L$"
 them under the Boost Software License, Version 1.0. Its notice is kept here
 and at the top of `crates/aurora-i18n/src/lib.rs`:
 
-Copyright (C) 2012 arminweatherwax
+Copyright (C) 2012 arminweatherwax (at) lavabit.com
+You can use it under the following license:
 
 Boost Software License - Version 1.0 - August 17th, 2003
 
@@ -988,8 +1097,8 @@ are these, each with the permission notice that follows the list:
   Devices, Inc.
 - BakingLab (the ACES fit): Copyright (c) 2016 MJP
 - Tabler Icons: Copyright (c) 2020-2026 Paweł Kuna
-- SLua keyword definitions (secondlife/lsl-definitions): Copyright (c) 2025
-  Linden Research, Inc.
+- LSL and SLua keyword definitions (secondlife/lsl-definitions): Copyright (c)
+  2025 Linden Research, Inc.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

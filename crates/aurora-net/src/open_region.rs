@@ -4,6 +4,9 @@
 //   newview/llworld.cpp, newview/llworld.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Armin Weatherwax (AW, OpenSim limits) and Cinder
+//     Roxley (FS:CR, Aurora-Sim region settings, after nhede Core and
+//     Revolution Smythe of the Angstrom Viewer)
 //   newview/llpanelopenregionsettings.cpp
 //     Copyright (C) 2011, Patrick Sapinski, Matthew Beardmore
 //     originally LGPL 2.1 only

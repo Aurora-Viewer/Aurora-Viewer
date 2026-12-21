@@ -25,6 +25,7 @@
 //! 20 s, `Retry-After` honoured below 30 s).
 
 use crate::fetch_pace::{self, Answer, Pace};
+use crate::http_body::{self, BodyError};
 use crate::probe::{self, HttpKind};
 use crate::stats::NetStats;
 use std::cmp::Ordering as CmpOrdering;
@@ -40,6 +41,18 @@ use tokio::time::Instant as Deadline;
 /// is Linden Lab's own service, not a CDN, and the 24 of before were never
 /// its limit (a few hundred bakes in a whole crowd).
 const BAKE_SLOTS: usize = 24;
+
+/// High four bits of the viewer's keys for originals requested by Object
+/// Export. A normal texture request can use the same URL and Accept header.
+pub const FETCH_KIND_EXPORT: u64 = 8 << 60;
+
+fn export_original(key: u64) -> bool {
+    key & (0xF << 60) == FETCH_KIND_EXPORT
+}
+
+/// Bound each direct download before the exporter sees it. Even an
+/// uncompressed 2048 × 2048 RGBA image takes only half this many bytes.
+pub const MAX_EXPORT_ORIGINAL_BYTES: usize = 32 * 1024 * 1024;
 
 /// A bake from the appearance service: `…/texture/<avatar>/<bake>/<id>`,
 /// with no query (the CDN's assets always have one, `?texture_id=…`).
@@ -117,7 +130,8 @@ pub enum Lane {
 
 #[derive(Debug, Clone)]
 pub struct FetchRequest {
-    /// Caller-defined key, echoed in the result.
+    /// Caller-defined key, echoed in the result. The prefix
+    /// [`FETCH_KIND_EXPORT`] is reserved for bounded original downloads.
     pub key: u64,
     pub url: String,
     pub range: Option<ByteRange>,
@@ -143,21 +157,20 @@ pub struct FetchResult {
     /// host and attempts. It never contains the URL path or query (asset
     /// URLs are capabilities, which are secrets).
     pub data: Result<Vec<u8>, String>,
-    /// The request was cancelled while it still waited for a slot: it was
-    /// never sent (`Fetcher::cancel`), and `data` holds no failure of the
-    /// asset.
+    /// A queued request or an export's next attempt was cancelled
+    /// ([`Fetcher::cancel`]). The error in `data` is no failure of the asset.
     pub cancelled: bool,
 }
 
 impl FetchResult {
-    /// The answer to a request cancelled before it was sent.
+    /// The answer when cancellation prevents sending an attempt.
     fn cancelled(key: u64) -> FetchResult {
         FetchResult {
             key,
             status: 0,
             complete: false,
             offset: 0,
-            data: Err("cancelled before it was sent".to_owned()),
+            data: Err("request cancelled".to_owned()),
             cancelled: true,
         }
     }
@@ -405,7 +418,8 @@ struct FetchQueue {
     heap: BinaryHeap<Node>,
     // JoinSet IDs distinguish concurrent attempts for the same key. Retain
     // only live owners, never a generation history of downloaded assets.
-    owners: HashMap<u64, tokio::task::Id>,
+    // The rank can change in flight. Only a retry needs the new value.
+    owners: HashMap<u64, Owner>,
     // No sleeping worker per failed request. Keep delayed requests indexed
     // both by deadline and by key for cancellation and priority changes.
     deadlines: std::collections::BTreeSet<(Deadline, u64)>,
@@ -419,24 +433,68 @@ struct FetchQueue {
     queued_at: HashMap<u64, Instant>,
 }
 
+struct Owner {
+    id: tokio::task::Id,
+    priority: f32,
+    // Keep an abandoned original's slot until its worker returns. A
+    // priority update cannot revive it, and a replacement gets a new owner.
+    abandoned: bool,
+}
+
+impl Owner {
+    fn new(id: tokio::task::Id, priority: f32) -> Self {
+        Self {
+            id,
+            priority,
+            abandoned: false,
+        }
+    }
+}
+
 enum WorkerResult {
     Done(FetchResult),
-    Retry(FetchRequest, Deadline, u32),
+    Retry(FetchRequest, Deadline, u32, Option<HttpKind>),
 }
 
 impl FetchQueue {
-    fn finish(&mut self, id: tokio::task::Id, result: WorkerResult) -> Option<FetchResult> {
+    /// A JoinError has no request key. Look it up only on failure. A new
+    /// request under that key has already removed or replaced this owner.
+    fn worker_stopped(&mut self, id: tokio::task::Id) -> Option<FetchResult> {
+        let (key, _) = self.owners.extract_if(|_, owner| owner.id == id).next()?;
+        Some(FetchResult {
+            key,
+            status: 0,
+            complete: false,
+            offset: 0,
+            data: Err("asset worker stopped unexpectedly".to_owned()),
+            cancelled: false,
+        })
+    }
+
+    fn finish(&mut self, id: tokio::task::Id, result: WorkerResult, stats: &NetStats) -> Option<FetchResult> {
         let key = match &result {
             WorkerResult::Done(result) => result.key,
             WorkerResult::Retry(req, ..) => req.key,
         };
-        if self.owners.get(&key) != Some(&id) {
+        let std::collections::hash_map::Entry::Occupied(owner) = self.owners.entry(key) else {
+            return None;
+        };
+        if owner.get().id != id {
             return None;
         }
-        self.owners.remove(&key);
+        let owner = owner.remove();
         match result {
             WorkerResult::Done(result) => Some(result),
-            WorkerResult::Retry(req, due, retry) => {
+            WorkerResult::Retry(mut req, due, retry, kind) => {
+                if owner.abandoned {
+                    return Some(FetchResult::cancelled(key));
+                }
+                // Only count retries that still have a live request.
+                stats.http_retries.fetch_add(1, Ordering::Relaxed);
+                if let Some(kind) = kind {
+                    probe::http_retry(kind);
+                }
+                req.priority = owner.priority;
                 self.park(req, due, retry);
                 None
             }
@@ -493,14 +551,18 @@ impl FetchQueue {
         }
     }
 
-    /// New priority for a request still waiting (false when it is not).
+    /// New priority for a live request, including an attempt that may retry.
     fn reprioritise(&mut self, key: u64, priority: f32) -> bool {
         if let Some((_, r)) = self.delayed.get_mut(&key) {
             r.priority = priority;
             return true;
         }
         let Some(lane) = self.waiting.get(&key).map(|(r, _)| r.lane) else {
-            return false;
+            let Some(owner) = self.owners.get_mut(&key) else {
+                return false;
+            };
+            owner.priority = priority;
+            return true;
         };
         let generation = self.insert_node(key, lane, priority);
         if let Some((r, g)) = self.waiting.get_mut(&key) {
@@ -560,6 +622,11 @@ impl FetchQueue {
                 if self.cancel(k) {
                     return Some(FetchResult::cancelled(k));
                 }
+                if export_original(k)
+                    && let Some(owner) = self.owners.get_mut(&k)
+                {
+                    owner.abandoned = true;
+                }
             }
         }
         None
@@ -612,16 +679,16 @@ impl Fetcher {
         let _ = self.tx.send(Msg::Request(r));
     }
 
-    /// Give a request still waiting for a slot another priority; nothing
-    /// happens once it is sent.
+    /// Update the rank for the next available slot. A transfer already
+    /// under way keeps running and uses the new rank if it needs a retry.
     pub fn reprioritise(&self, key: u64, priority: f32) {
         let _ = self.tx.send(Msg::Priority(key, priority));
     }
 
     /// Drop a request still waiting for a slot: it is answered at once,
-    /// with `FetchResult::cancelled` set. One already sent runs to its end
-    /// and its result is delivered as usual. Either way one result comes
-    /// back for the key; a caller that forgets the key ignores it.
+    /// with `FetchResult::cancelled` set. An active transfer finishes as
+    /// usual. Only an Object Export original skips further retries and
+    /// returns a cancellation result when the attempt would have retried.
     pub fn cancel(&self, key: u64) {
         let _ = self.tx.send(Msg::Cancel(key));
     }
@@ -685,16 +752,16 @@ async fn dispatcher(
                     if let Some(r)=queue.apply(msg){let _=res_tx.send(r);}
                 }
                 Some(done) = jobs.join_next_with_id(), if !jobs.is_empty() => {
-                    match done {
-                        Ok((id, result)) => {
-                            if let Some(result) = queue.finish(id, result) {
-                                let _ = res_tx.send(result);
-                            }
-                        }
+                    let result = match done {
+                        Ok((id, result)) => queue.finish(id, result, &stats),
                         Err(error) => {
-                            queue.owners.retain(|_, id| *id != error.id());
+                            stats.http_failed.fetch_add(1, Ordering::Relaxed);
                             log::warn!("asset worker stopped unexpectedly");
+                            queue.worker_stopped(error.id())
                         }
+                    };
+                    if let Some(result) = result {
+                        let _ = res_tx.send(result);
                     }
                 }
                 _=async {if let Some(at)=wake{tokio::time::sleep_until(at).await;}},if wake.is_some()=>{}
@@ -724,21 +791,17 @@ async fn dispatcher(
             probe::http_waited(kind, waited);
         }
         let http = http.clone();
-        let key = req.key;
+        let (key, priority) = (req.key, req.priority);
         let stats = stats.clone();
         let paced = paced.clone();
         let worker = jobs.spawn(async move {
             let _bake = bake;
             let _active = InFlight::start(&stats);
             let timed = kind.and_then(probe::HttpRequest::start);
-            let result = match attempt(&http, &req, retry + 1, Some(&paced)).await {
+            let result = match attempt(&http, &req, asset_kind, retry + 1, Some(&paced)).await {
                 Attempt::Done(result) => result,
                 Attempt::Retry { retry_after, .. } if retry < policy.retries => {
-                    stats.http_retries.fetch_add(1, Ordering::Relaxed);
-                    if let Some(kind) = kind {
-                        probe::http_retry(kind);
-                    }
-                    return WorkerResult::Retry(req, Deadline::now() + policy.delay(retry, retry_after), retry + 1);
+                    return WorkerResult::Retry(req, Deadline::now() + policy.delay(retry, retry_after), retry + 1, kind);
                 }
                 Attempt::Retry { status, why, .. } => FetchResult {
                     key: req.key,
@@ -770,7 +833,7 @@ async fn dispatcher(
             }
             WorkerResult::Done(result)
         });
-        queue.owners.insert(key, worker.id());
+        queue.owners.insert(key, Owner::new(worker.id(), priority));
     }
 }
 
@@ -845,7 +908,7 @@ pub(crate) fn cut_when_stalled(builder: reqwest::ClientBuilder, stall: Duration)
     builder.read_timeout(stall)
 }
 
-async fn attempt(http: &reqwest::Client, req: &FetchRequest, attempts: u32, paced: Option<&Paced>) -> Attempt {
+async fn attempt(http: &reqwest::Client, req: &FetchRequest, kind: HttpKind, attempts: u32, paced: Option<&Paced>) -> Attempt {
     // Like llcorehttp's GET: Accept from the caller, Range when asked, and
     // no Accept-Encoding (the client does not decode content). The URL gets
     // the scheme libcurl would guess when the grid omitted it.
@@ -853,7 +916,7 @@ async fn attempt(http: &reqwest::Client, req: &FetchRequest, attempts: u32, pace
     let mut rb = http
         .get(url.as_ref())
         .header(reqwest::header::ACCEPT, req.accept)
-        .timeout(transfer_timeout(HttpKind::of_asset(&req.url, req.accept), req.range));
+        .timeout(transfer_timeout(kind, req.range));
     if let Some(range) = req.range {
         rb = rb.header(reqwest::header::RANGE, range.header());
     }
@@ -957,7 +1020,24 @@ async fn attempt(http: &reqwest::Client, req: &FetchRequest, attempts: u32, pace
         .get(reqwest::header::CONTENT_RANGE)
         .and_then(|v| v.to_str().ok())
         .and_then(parse_content_range);
-    match resp.bytes().await {
+    // Keep the bounded reader out of ordinary streaming, including the
+    // space for its future. Only direct exports can retain a set of whole
+    // downloads through verification. A size refusal is final, a broken
+    // body after the headers arrived is a retryable transport failure.
+    let body = if export_original(req.key) {
+        Box::pin(http_body::read(resp, MAX_EXPORT_ORIGINAL_BYTES))
+            .await
+            .map_err(|error| match error {
+                BodyError::TooLarge => ("export original too large".to_owned(), false),
+                BodyError::Transport(_) => ("body read failed".to_owned(), true),
+            })
+    } else {
+        resp.bytes()
+            .await
+            .map(|body| body.to_vec())
+            .map_err(|e| (describe_transport_error(&e), transport_retryable(&e)))
+    };
+    match body {
         Ok(body) => {
             probe::host_response(&host, status, ttfb, body.len());
             let (offset, complete) = body_extent(status, req.range, content_range, body.len() as u64);
@@ -966,14 +1046,14 @@ async fn attempt(http: &reqwest::Client, req: &FetchRequest, attempts: u32, pace
                 status,
                 complete,
                 offset,
-                data: Ok(body.to_vec()),
+                data: Ok(body),
                 cancelled: false,
             })
         }
-        Err(e) => {
+        Err((reason, retryable)) => {
             probe::host_response(&host, 0, ttfb, 0);
-            let why = format!("status {status}, {}, host {host}", describe_transport_error(&e));
-            if transport_retryable(&e) {
+            let why = format!("status {status}, {reason}, host {host}");
+            if retryable {
                 Attempt::Retry {
                     status,
                     why,
@@ -1149,9 +1229,114 @@ mod tests {
         q.push(request(2, 50.0, Lane::Bulk));
         assert_eq!(q.len(), 3);
         assert_eq!(q.pop().map(|r| (r.key, r.priority)), Some((1, 100.0)));
-        // once sent, nothing more happens to it
+        // No queued request or active worker owns this key.
         assert!(!q.reprioritise(1, 1.0));
         assert_eq!(drain(&mut q), [2, 4]);
+    }
+
+    #[tokio::test]
+    async fn cancelling_an_in_flight_export_waits_for_the_attempt_and_prevents_its_retry() {
+        let mut q = FetchQueue::default();
+        let worker = tokio::spawn(async {});
+        let stats = NetStats::default();
+        let key = FETCH_KIND_EXPORT | 9;
+        q.owners.insert(key, Owner::new(worker.id(), 1.0));
+        assert!(q.apply(Msg::Cancel(key)).is_none());
+        assert!(q.apply(Msg::Cancel(key)).is_none());
+        q.apply(Msg::Priority(key, 9.0));
+        assert_eq!(q.owners[&key].id, worker.id());
+        let due = Deadline::now() + Duration::from_secs(29);
+        let retry = WorkerResult::Retry(request(key, 1.0, Lane::Bulk), due, 1, None);
+        let result = q.finish(worker.id(), retry, &stats).expect("one terminal result");
+        assert!(result.key == key && result.cancelled && result.data.is_err());
+        assert!(q.owners.is_empty() && q.delayed.is_empty() && q.retries.is_empty());
+        assert_eq!(stats.http_retries.load(Ordering::Relaxed), 0);
+        assert!(q.apply(Msg::Cancel(key)).is_none());
+        assert!(q.due(due).is_none() && q.pop().is_none());
+    }
+
+    #[tokio::test]
+    async fn cancelling_an_export_does_not_replace_a_terminal_response() {
+        let mut q = FetchQueue::default();
+        let worker = tokio::spawn(async {});
+        let key = FETCH_KIND_EXPORT | 15;
+        q.owners.insert(key, Owner::new(worker.id(), 1.0));
+        assert!(q.apply(Msg::Cancel(key)).is_none());
+        let response = FetchResult {
+            key,
+            status: 200,
+            complete: true,
+            offset: 0,
+            data: Ok(vec![15]),
+            cancelled: false,
+        };
+        let result = q.finish(worker.id(), WorkerResult::Done(response), &NetStats::default()).unwrap();
+        assert!(result.key == key && result.complete && !result.cancelled);
+        assert_eq!(result.data.unwrap(), [15]);
+        assert!(q.owners.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_retry_uses_the_last_rank_received_in_flight_or_during_backoff() {
+        let worker = tokio::spawn(async {});
+        let now = Deadline::now();
+        let due = now + Duration::from_secs(2);
+        for (in_flight, parked, order) in [(8.0, None, [1, 2]), (2.0, None, [2, 1]), (8.0, Some(1.0), [2, 1])] {
+            let mut q = FetchQueue::default();
+            let sent = request(1, 1.0, Lane::Bulk);
+            q.owners.insert(sent.key, Owner::new(worker.id(), sent.priority));
+            // Ordinary streaming keeps its in-flight retry policy.
+            assert!(q.apply(Msg::Cancel(sent.key)).is_none());
+            q.push(request(2, 5.0, Lane::Bulk));
+            q.apply(Msg::Priority(1, 10.0));
+            q.apply(Msg::Priority(1, in_flight));
+            assert_eq!(q.len(), 1);
+            assert!(
+                q.finish(worker.id(), WorkerResult::Retry(sent, due, 1, None), &NetStats::default())
+                    .is_none()
+            );
+            assert!(q.owners.is_empty());
+            assert_eq!(q.due(now), Some(due));
+            assert_eq!(q.retries[&1], 1);
+            if let Some(priority) = parked {
+                q.apply(Msg::Priority(1, priority));
+            }
+            assert_eq!(q.due(due), None);
+            assert_eq!(drain(&mut q), order);
+        }
+    }
+
+    #[tokio::test]
+    async fn finishing_an_attempt_drops_its_rank() {
+        let mut q = FetchQueue::default();
+        let worker = tokio::spawn(async {});
+        q.owners.insert(1, Owner::new(worker.id(), 1.0));
+        assert!(q.reprioritise(1, 8.0));
+        assert!(
+            q.finish(worker.id(), WorkerResult::Done(FetchResult::cancelled(1)), &NetStats::default())
+                .is_some()
+        );
+        assert!(!q.reprioritise(1, 20.0));
+        assert!(q.owners.is_empty());
+        q.push(request(1, 1.0, Lane::Bulk));
+        assert_eq!(q.pop().unwrap().priority, 1.0);
+    }
+
+    #[tokio::test]
+    async fn a_lost_worker_releases_its_export_slot_once() {
+        let mut q = FetchQueue::default();
+        let mut workers = tokio::task::JoinSet::new();
+        let worker = workers.spawn(std::future::pending::<()>());
+        let key = FETCH_KIND_EXPORT | 42;
+        q.owners.insert(key, Owner::new(worker.id(), 1.0));
+        assert!(q.apply(Msg::Cancel(key)).is_none());
+        worker.abort();
+        let error = workers.join_next_with_id().await.unwrap().expect_err("worker stopped");
+        let failure = q.worker_stopped(error.id()).expect("terminal result");
+        assert_eq!(failure.key, key);
+        assert!(failure.data.is_err() && !failure.cancelled && !failure.complete);
+        assert!(q.owners.is_empty());
+        assert!(q.worker_stopped(error.id()).is_none());
     }
 
     #[tokio::test]
@@ -1160,24 +1345,37 @@ mod tests {
         let old = tokio::spawn(async {});
         let new = tokio::spawn(async {});
         let now = Deadline::now();
-        let stale = || WorkerResult::Retry(request(7, 1.0, Lane::Bulk), now, 3);
-        q.owners.insert(7, old.id());
-        q.apply(Msg::Request(request(7, 8.0, Lane::Urgent)));
-        assert!(q.finish(old.id(), stale()).is_none());
+        let stats = NetStats::default();
+        let key = FETCH_KIND_EXPORT | 7;
+        let stale = || WorkerResult::Retry(request(key, 1.0, Lane::Bulk), now, 3, None);
+        q.owners.insert(key, Owner::new(old.id(), 1.0));
+        q.apply(Msg::Priority(key, 100.0));
+        assert!(q.apply(Msg::Cancel(key)).is_none());
+        q.apply(Msg::Request(request(key, 8.0, Lane::Urgent)));
+        assert!(q.worker_stopped(old.id()).is_none());
+        assert!(q.finish(old.id(), stale(), &stats).is_none());
         assert_eq!(q.len(), 1);
         assert!(q.deadlines.is_empty() && q.retries.is_empty());
         let replacement = q.pop().unwrap();
         assert_eq!(replacement.lane, Lane::Urgent);
-        q.owners.insert(7, new.id());
-        assert!(q.finish(old.id(), WorkerResult::Done(FetchResult::cancelled(7))).is_none());
+        assert_eq!(replacement.priority, 8.0);
+        q.owners.insert(key, Owner::new(new.id(), replacement.priority));
+        q.apply(Msg::Priority(key, 9.0));
+        assert!(q.worker_stopped(old.id()).is_none());
+        assert!(
+            q.finish(old.id(), WorkerResult::Done(FetchResult::cancelled(key)), &stats)
+                .is_none()
+        );
         let due = now + Duration::from_secs(2);
-        q.finish(new.id(), WorkerResult::Retry(replacement, due, 1));
-        q.finish(old.id(), stale());
+        q.finish(new.id(), WorkerResult::Retry(replacement, due, 1, None), &stats);
+        q.finish(old.id(), stale(), &stats);
         assert_eq!(q.due(now), Some(due));
-        assert_eq!(q.retries[&7], 1);
+        assert_eq!(stats.http_retries.load(Ordering::Relaxed), 1);
+        assert_eq!(q.retries[&key], 1);
+        assert_eq!(q.delayed[&key].1.priority, 9.0);
         assert!(q.owners.is_empty());
-        assert!(q.cancel(7));
-        q.finish(old.id(), stale());
+        assert!(q.apply(Msg::Cancel(key)).unwrap().cancelled);
+        q.finish(old.id(), stale(), &stats);
         assert_eq!(q.due(due), None);
         assert_eq!(q.len(), 0);
     }
@@ -1375,12 +1573,13 @@ mod tests {
                 lane: Lane::Bulk,
                 accept: "application/vnd.ll.mesh",
             };
+            let kind = HttpKind::of_asset(&req.url, req.accept);
             assert_eq!(
-                transfer_timeout(HttpKind::of_asset(&req.url, req.accept), req.range),
+                transfer_timeout(kind, req.range),
                 MESH_WHOLE_XFER_TIMEOUT,
                 "{what}: a whole mesh, with the longest transfer timeout"
             );
-            let outcome = tokio::time::timeout(Duration::from_secs(5), attempt(&http, &req, 1, None))
+            let outcome = tokio::time::timeout(Duration::from_secs(5), attempt(&http, &req, kind, 1, None))
                 .await
                 .unwrap_or_else(|_| panic!("{what}: the attempt still waits after 25 times the stall timeout"));
             match outcome {
@@ -1413,6 +1612,33 @@ mod tests {
         };
         fetcher.request(req);
         tokio::task::spawn_blocking(move || rx.recv().unwrap()).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn export_originals_refuse_oversize_bodies_but_retry_broken_downloads() {
+        let large = MAX_EXPORT_ORIGINAL_BYTES + 1;
+        let (base, server) = serve(vec![
+            format!("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {large}\r\n\r\n").into_bytes(),
+            b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 4\r\n\r\nabc".to_vec(),
+            b"HTTP/1.1 200 OK\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n2\r\ncd\r\n0\r\n\r\n".to_vec(),
+        ])
+        .await;
+        let http = client();
+        let mut req = request(FETCH_KIND_EXPORT | 7, 1.0, Lane::Bulk);
+        req.url = format!("{base}/cap/?texture_id=1");
+        req.accept = "image/x-j2c";
+        let kind = HttpKind::of_asset(&req.url, req.accept);
+        let Attempt::Done(r) = attempt(&http, &req, kind, 1, None).await else {
+            panic!("the length alone should refuse this download");
+        };
+        assert!(r.data.unwrap_err().contains("too large"));
+        assert!(matches!(attempt(&http, &req, kind, 1, None).await, Attempt::Retry { .. }));
+        let Attempt::Done(r) = attempt(&http, &req, kind, 2, None).await else {
+            panic!("a complete chunked body should succeed");
+        };
+        assert_eq!(r.data.unwrap(), b"abcd");
+        assert!(r.complete && !r.cancelled);
+        assert_eq!(server.await.unwrap().len(), 3);
     }
 
     #[tokio::test]

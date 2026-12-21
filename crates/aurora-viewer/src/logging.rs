@@ -23,7 +23,7 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
@@ -52,6 +52,35 @@ pub fn logs_dir() -> PathBuf {
 
 pub fn log_path() -> PathBuf {
     logs_dir().join(format!("{}.log", log_stem()))
+}
+
+/// The files `init` could open for this start's lines: its own log, and the
+/// crash session's copy. Set by `init`: before it, neither is open.
+struct Opened {
+    own: bool,
+    session: Option<PathBuf>,
+}
+
+static OPENED: OnceLock<Opened> = OnceLock::new();
+
+/// A write or a flush of the log at [`log_path`], and of the crash
+/// session's copy, failed (a full disk lets a file be created, then refuses
+/// what is written to it): the file no longer holds every line.
+static OWN_FAILED: AtomicBool = AtomicBool::new(false);
+static SESSION_FAILED: AtomicBool = AtomicBool::new(false);
+
+/// [`log_path`], when it holds every line put so far: `init` opened it
+/// (a profile whose logs folder cannot be written runs without it) and no
+/// write or flush of it failed.
+pub fn written_log() -> Option<PathBuf> {
+    let opened = OPENED.get()?;
+    (opened.own && !OWN_FAILED.load(Ordering::Relaxed)).then(log_path)
+}
+
+/// The crash session's copy of this start's lines (`crash::session_log`),
+/// under the same rule as [`written_log`].
+pub fn session_copy() -> Option<PathBuf> {
+    OPENED.get()?.session.clone().filter(|_| !SESSION_FAILED.load(Ordering::Relaxed))
 }
 
 /// The offline demo logs apart, so it never rotates a live session's log;
@@ -240,16 +269,22 @@ trait LogSink: Send {
     fn sync(&mut self) {}
 }
 
-struct LogFile(std::fs::File);
+/// A log file, and the flag its first failed write or flush sets
+/// ([`written_log`]): the lines go on to the other sinks either way.
+struct LogFile(std::fs::File, &'static AtomicBool);
 
 impl LogSink for LogFile {
     fn put(&mut self, bytes: &[u8]) {
-        let _ = self.0.write_all(bytes);
+        if self.0.write_all(bytes).is_err() {
+            self.1.store(true, Ordering::Relaxed);
+        }
         crate::disk_io::written(crate::disk_io::Origin::Logs, bytes.len());
     }
 
     fn sync(&mut self) {
-        let _ = self.0.sync_data();
+        if self.0.sync_data().is_err() {
+            self.1.store(true, Ordering::Relaxed);
+        }
     }
 }
 
@@ -268,6 +303,11 @@ enum Message {
     Line(String),
     /// Lines dropped while the queue was full, before the next one.
     Dropped(u64),
+    /// The files synced now, then the sender told ([`sync_files`]): a
+    /// full disk can take the writes into memory and refuse them only at
+    /// the flush. Its own answer, not the progress count, which another
+    /// thread's line queued just before can make reached early.
+    Sync(SyncSender<()>),
 }
 
 fn dropped_line(count: u64) -> String {
@@ -347,6 +387,20 @@ impl Queue {
         }
     }
 
+    /// What was queued so far written and synced to the disk, `timeout` at
+    /// most; false when it was not (the queue full, a stalled disk).
+    fn sync(&self, timeout: Duration) -> bool {
+        if std::thread::current().id() == self.writer {
+            return false;
+        }
+        let (done, synced) = std::sync::mpsc::sync_channel(1);
+        if self.sender.try_send(Message::Sync(done)).is_err() {
+            return false;
+        }
+        self.sent.fetch_add(1, Ordering::Release);
+        synced.recv_timeout(timeout).is_ok()
+    }
+
     /// Wait at most `timeout` for what was queued so far to reach the
     /// sinks; false when it did not (a stalled disk, or the writer itself).
     fn drain(&self, timeout: Duration) -> bool {
@@ -395,25 +449,40 @@ fn write_lines(receiver: &Receiver<Message>, mut sinks: Vec<Box<dyn LogSink>>, p
         };
         if let Some(first) = first {
             batch.clear();
+            let mut sync_now = Vec::new();
             let mut next = Some(first);
             while let Some(message) = next {
                 match message {
                     Message::Line(line) => batch.push_str(&line),
                     Message::Dropped(count) => batch.push_str(&dropped_line(count)),
+                    Message::Sync(done) => sync_now.push(done),
                 }
                 written += 1;
-                next = if batch.len() < BATCH_BYTES {
+                next = if batch.len() < BATCH_BYTES && sync_now.is_empty() {
                     receiver.try_recv().ok()
                 } else {
                     None
                 };
             }
-            for sink in &mut sinks {
-                sink.put(batch.as_bytes());
+            if !batch.is_empty() {
+                for sink in &mut sinks {
+                    sink.put(batch.as_bytes());
+                }
+                unsynced = true;
+            }
+            if !sync_now.is_empty() {
+                for sink in &mut sinks {
+                    sink.sync();
+                }
+                unsynced = false;
+                synced = Instant::now();
             }
             *progress.written.lock().unwrap_or_else(PoisonError::into_inner) = written;
             progress.advanced.notify_all();
-            unsynced = true;
+            // after every line queued before it and the sync: `Queue::sync`
+            for done in sync_now {
+                let _ = done.try_send(());
+            }
         }
         if unsynced && synced.elapsed() >= FLUSH_PERIOD {
             for sink in &mut sinks {
@@ -435,6 +504,15 @@ static QUEUE: OnceLock<Queue> = OnceLock::new();
 /// files (at a panic, at exit). False when they did not.
 pub fn drain(timeout: Duration) -> bool {
     QUEUE.get().is_none_or(|queue| queue.drain(timeout))
+}
+
+/// Wait at most `timeout` for the lines logged so far to be written and
+/// synced to the log files, so that a write or a flush they refuse is
+/// known ([`written_log`]). False when they were not. Without the writer
+/// thread (it could not start) the lines are written as logged, a write
+/// refused known at once, and true.
+pub fn sync_files(timeout: Duration) -> bool {
+    QUEUE.get().is_none_or(|queue| queue.sync(timeout))
 }
 
 /// env_logger's target. env_logger writes each record with one call, in the
@@ -579,8 +657,16 @@ pub fn init() {
             let _ = file.try_lock_shared();
         }
     }
-    for file in [own, crate::crash::session_log()].into_iter().flatten() {
-        sinks.push(Box::new(LogFile(file)));
+    let session = crate::crash::session_log();
+    let _ = OPENED.set(Opened {
+        own: own.is_some(),
+        session: session.as_ref().map(|(_, path)| path.clone()),
+    });
+    let files = [(own, &OWN_FAILED), (session.map(|(file, _)| file), &SESSION_FAILED)];
+    for (file, failed) in files {
+        if let Some(file) = file {
+            sinks.push(Box::new(LogFile(file, failed)));
+        }
     }
     let tee = match Queue::start(sinks, QUEUE_LINES) {
         Ok(queue) => Tee::Queued(QUEUE.get_or_init(|| queue)),
@@ -619,6 +705,16 @@ pub fn init() {
         // other panic there is reported
         if aurora_render::in_guarded_drop() && info.payload_as_str().is_some_and(aurora_render::is_drop_loss_panic) {
             log::error!("GPU recovery: wgpu failed dropping the lost renderer, taken: {info}");
+            return;
+        }
+        // a driver refusing a device asked to keep its fault report:
+        // taken as a refused open by `refusal_as_error` (aurora-render
+        // gpu_diagnostics), which opens it again without; any other panic
+        // there is reported
+        if aurora_render::gpu_diagnostics::in_guarded_open()
+            && info.payload_as_str().is_some_and(aurora_render::gpu_diagnostics::is_refusal_panic)
+        {
+            log::warn!("GPU device refused: {info}");
             return;
         }
         // egui-wgpu's interface upload on a device lost since the frame's
@@ -661,6 +757,33 @@ mod tests {
     use std::sync::mpsc::{Receiver, Sender, channel};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
+
+    /// A log file that refuses what is written to it (a full disk lets it
+    /// be created first) is marked, so the start's message box names
+    /// another log or none (`app/graphics_start.rs`); one whose writes go
+    /// through is not.
+    #[test]
+    fn a_log_file_whose_writes_fail_is_marked() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static REFUSED: AtomicBool = AtomicBool::new(false);
+        static WRITTEN: AtomicBool = AtomicBool::new(false);
+        let dir = std::env::temp_dir().join(format!("aurora-log-refused-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("refused.log");
+        std::fs::write(&path, b"").unwrap();
+        // opened for reading only: every write fails, as on a full disk
+        let mut refused = super::LogFile(std::fs::File::open(&path).unwrap(), &REFUSED);
+        let mut written = super::LogFile(std::fs::File::create(dir.join("written.log")).unwrap(), &WRITTEN);
+        for sink in [&mut refused as &mut dyn LogSink, &mut written] {
+            sink.put(b"renderer initialisation failed\n");
+            sink.sync();
+        }
+        assert!(REFUSED.load(Ordering::Relaxed), "the refused file is marked");
+        assert!(!WRITTEN.load(Ordering::Relaxed), "the written one is not");
+        assert_eq!(std::fs::read(dir.join("written.log")).unwrap(), b"renderer initialisation failed\n");
+        drop((refused, written));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     /// What the writer put, as text.
     #[derive(Clone, Default)]
@@ -729,6 +852,71 @@ mod tests {
             record.lines(),
             ["line 0", "line 1", "line 2", "line 3", "line 4", marker.trim_end(), "line 8"]
         );
+    }
+
+    /// A sink that notes its syncs among its writes.
+    struct Syncing(Recorded);
+
+    impl LogSink for Syncing {
+        fn put(&mut self, bytes: &[u8]) {
+            self.0.put(bytes);
+        }
+
+        fn sync(&mut self) {
+            self.0.put(b"synced\n");
+        }
+    }
+
+    /// `sync_files`' wait ends only once the lines queued before it were
+    /// written and the files synced, without waiting for the
+    /// once-a-second flush.
+    #[test]
+    fn a_sync_waits_for_the_lines_and_the_flush() {
+        let record = Recorded::default();
+        let queue = Queue::start(vec![Box::new(Syncing(record.clone()))], 16).ok().unwrap();
+        queue.push(line(0));
+        queue.push(line(1));
+        assert!(queue.sync(Duration::from_secs(10)));
+        // (a periodic flush may slip in between on a slow machine)
+        let lines = record.lines();
+        let written: Vec<_> = lines.iter().filter(|l| l.starts_with("line")).collect();
+        assert_eq!(written, ["line 0", "line 1"]);
+        assert_eq!(lines.last().map(String::as_str), Some("synced"), "synced after them: {lines:?}");
+        // a later line is written as usual
+        queue.push(line(2));
+        assert!(queue.drain(Duration::from_secs(10)));
+        assert!(record.lines().iter().any(|l| l == "line 2"));
+    }
+
+    /// A sync asked from another thread while the disk stalls on an
+    /// earlier line waits for that line and its own flush, not for the
+    /// progress count; and gives up at its bound.
+    #[test]
+    fn a_sync_waits_for_its_own_flush_while_the_disk_stalls() {
+        let record = Recorded::default();
+        let (began_tx, began) = channel();
+        let (leave, leave_rx) = channel();
+        let sink = Stalled {
+            record: record.clone(),
+            began: began_tx,
+            leave: Arc::new(Mutex::new(leave_rx)),
+        };
+        let queue = Arc::new(Queue::start(vec![Box::new(sink)], 16).ok().unwrap());
+        queue.push(line(0));
+        began.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(!queue.sync(Duration::from_millis(50)), "not synced while the disk stalls");
+        let (answered_tx, answered) = channel();
+        let asking = queue.clone();
+        let thread = std::thread::spawn(move || {
+            let _ = answered_tx.send(asking.sync(Duration::from_secs(10)));
+        });
+        assert!(answered.recv_timeout(Duration::from_millis(100)).is_err(), "it waits");
+        for _ in 0..4 {
+            let _ = leave.send(());
+        }
+        assert_eq!(answered.recv_timeout(Duration::from_secs(10)), Ok(true));
+        thread.join().unwrap();
+        assert_eq!(record.lines(), ["line 0"]);
     }
 
     #[test]
@@ -800,7 +988,13 @@ mod tests {
         }
         let direct = start.elapsed();
         let sinks: Vec<Box<dyn LogSink>> = (0..2)
-            .map(|n| Box::new(super::LogFile(std::fs::File::create(dir.join(format!("queued-{n}.log"))).unwrap())) as Box<dyn LogSink>)
+            .map(|n| {
+                static FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                Box::new(super::LogFile(
+                    std::fs::File::create(dir.join(format!("queued-{n}.log"))).unwrap(),
+                    &FAILED,
+                )) as Box<dyn LogSink>
+            })
             .collect();
         let queue = Queue::start(sinks, super::QUEUE_LINES).ok().unwrap();
         let start = Instant::now();

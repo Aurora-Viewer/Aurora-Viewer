@@ -16,10 +16,15 @@
 //! rate, memory, graphics; numbers and fixed names only, see `State`).
 //! When the window stops answering (Windows' own test, the one behind
 //! "Not responding"; on Linux the main loop not going round for as long),
-//! it saves the stacks of the main and render threads in `freeze.txt`,
-//! removed again if the window answers once more; that freeze's length and
-//! the time the window answered again then go into `alive.txt`, written at
-//! once, so a session ended seconds later still tells it.
+//! it saves the stacks of the main and render threads in `freeze.txt`;
+//! if the window answers once more, they move to `freeze-answered.txt`
+//! (`FREEZE_ANSWERED`, under the freeze's number in the session), and that
+//! freeze's number, its length and the time the window answered again go
+//! into `alive.txt`, written at once, so a session ended seconds later
+//! still tells it, with the stacks of what held the window.
+//! Until the window first answers, the sign of life also tells how far the
+//! renderer's start went, and a start that shows no window for
+//! `START_STACKS_AFTER` saves the same stacks in `start.txt`.
 //! Legacy Viewer reference: llwatchdog.cpp (LLWatchdogTimeout), which ends
 //! a frozen viewer itself; this one only observes, the user decides.
 
@@ -46,6 +51,21 @@ const RECAPTURE: Duration = Duration::from_secs(15);
 pub const HUNG_AFTER: u64 = 5;
 /// The threads whose stacks a freeze report shows, after the main one.
 const THREADS: &[&str] = &["aurora-render"];
+/// A start that has shown no window for this long has its stacks saved
+/// (`START_STACKS`), then again every `RECAPTURE` while it stays: the
+/// reports of starts that never showed a window (#3351, #5177, #5529,
+/// #5923) said nothing of where they stood. As long as an update's helper
+/// waits for a sign of the start (aurora-updater's `START_STALL`). A slow
+/// first start can still be making its pipelines then: the stacks are only
+/// published when the window never showed, and the last ones, read again
+/// while it waits, say where it stayed. The file is no record of the
+/// viewer's own (`super::own_record`): a start the helper ended stays
+/// unreported (`super::ended_by_update`).
+#[cfg(any(windows, target_os = "linux"))]
+const START_STACKS_AFTER: Duration = Duration::from_secs(90);
+/// The stacks of a start that showed no window, removed once it shows one:
+/// the report gives them only when the window was never shown.
+pub const START_STACKS: &str = "start.txt";
 
 static WINDOW: AtomicUsize = AtomicUsize::new(0);
 /// Linux: the main loop's last pass, in milliseconds since [`EPOCH`].
@@ -54,6 +74,11 @@ static PUMPED: AtomicU64 = AtomicU64::new(0);
 #[cfg(target_os = "linux")]
 static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 static STATE: Mutex<Option<State>> = Mutex::new(None);
+/// The session's `START_STACKS`, removed by `watch_window` itself: the
+/// watchdog only sees the window at its next tick, and a viewer ended in
+/// between would leave stacks of a start that went through.
+#[cfg(any(windows, target_os = "linux"))]
+static START_FILE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
 /// What the viewer was doing, noted by the app every few seconds. Only
 /// numbers and names fixed in the code: the report publishes it.
@@ -303,6 +328,7 @@ pub const OPTION_WORDS: &[&str] = &[
     "reflex",
     "fsr-sharpness",
     "fsr-fg",
+    "metalfx-fg",
     "hdr",
     "tonemapper",
     "tonemap-mix",
@@ -431,14 +457,20 @@ pub fn watch_window(window: &winit::window::Window) {
         if let Ok(handle) = window.window_handle()
             && let RawWindowHandle::Win32(handle) = handle.as_raw()
         {
-            WINDOW.store(handle.hwnd.get() as usize, Ordering::Relaxed);
+            WINDOW.store(handle.hwnd.get() as usize, Ordering::SeqCst);
         }
     }
     #[cfg(target_os = "linux")]
     {
         let _ = window;
         pumped();
-        WINDOW.store(1, Ordering::Relaxed);
+        WINDOW.store(1, Ordering::SeqCst);
+    }
+    // after the window is told (`save_start` asks it after writing): the
+    // start's stacks go whichever of the two comes last
+    #[cfg(any(windows, target_os = "linux"))]
+    if let Some(path) = START_FILE.get() {
+        let _ = std::fs::remove_file(path);
     }
     #[cfg(not(any(windows, target_os = "linux")))]
     let _ = window;
@@ -474,6 +506,7 @@ pub fn start(dir: &Path) {
     #[cfg(any(windows, target_os = "linux"))]
     {
         let main = super::native::Thread::current();
+        let _ = START_FILE.set(dir.join(START_STACKS));
         let dir = dir.to_owned();
         if let Err(error) = std::thread::Builder::new()
             .name("aurora-watchdog".into())
@@ -496,7 +529,22 @@ fn run(dir: &Path, main: Option<&super::native::Thread>) {
     let mut captured: Option<Instant> = None;
     let mut responsive: Option<u64> = None;
     let mut answered: Option<Answered> = None;
+    // the freezes begun this session: the number of the last one
+    let mut begun: u64 = 0;
     let mut written: Option<Instant> = None;
+    // whether this freeze's stacks were saved once: a `freeze.txt` left
+    // by an earlier one (its removal failed) is not this freeze's
+    let mut freeze_saved = false;
+    let started = Instant::now();
+    let mut start_captured: Option<Instant> = None;
+    let mut shown = false;
+    // the demo's start that never shows its window waits less
+    // (`AURORA_DEMO_CRASH=start-hang`, `super::demo_start_hang`)
+    let start_stacks_after = if super::demo_mode() == Some("start-hang") {
+        Duration::from_secs(10)
+    } else {
+        START_STACKS_AFTER
+    };
     loop {
         std::thread::sleep(TICK);
         // A graphics driver gives a fatal signal its own handler when it
@@ -504,12 +552,36 @@ fn run(dir: &Path, main: Option<&super::native::Thread>) {
         #[cfg(target_os = "linux")]
         super::native::reclaim_lasting();
         let window = WINDOW.load(Ordering::Relaxed);
-        if window != 0 {
+        if window == 0 {
+            if started.elapsed() >= start_stacks_after && start_captured.is_none_or(|at| at.elapsed() >= RECAPTURE) {
+                start_captured = Some(Instant::now());
+                let stacks = stacks(&format!("Start: no window after {} s", started.elapsed().as_secs()), main);
+                save_start(dir, stacks, || WINDOW.load(Ordering::SeqCst) != 0);
+            }
+        } else {
+            if !shown {
+                shown = true;
+                // the start went through: its stacks no longer say anything,
+                // and the sign of life tells the window at once, not at its
+                // next 5 s note (a session ended in between would read
+                // "never shown" with no stacks, as before them)
+                let _ = std::fs::remove_file(dir.join(START_STACKS));
+                written = None;
+            }
             if window_hung(window) {
-                let since = *hung_since.get_or_insert_with(Instant::now);
+                let since = match hung_since {
+                    Some(since) => since,
+                    None => {
+                        // a new freeze: the last one's stacks are no longer
+                        // the ones to show, whether this one saves any or not
+                        begun += 1;
+                        written = freeze_began(dir, responsive, begun, answered).then(Instant::now);
+                        *hung_since.insert(Instant::now())
+                    }
+                };
                 if captured.is_none_or(|at| at.elapsed() >= RECAPTURE) {
                     captured = Some(Instant::now());
-                    save_freeze(dir, main, since.elapsed().as_secs() + HUNG_AFTER);
+                    freeze_saved |= save_freeze(dir, main, since.elapsed().as_secs() + HUNG_AFTER);
                 }
             } else {
                 let now = unix();
@@ -517,51 +589,113 @@ fn run(dir: &Path, main: Option<&super::native::Thread>) {
                 if let Some(since) = hung_since.take() {
                     captured = None;
                     let after_s = since.elapsed().as_secs() + HUNG_AFTER;
-                    answered = Some(came_out_of_freeze(dir, now, after_s));
-                    written = Some(Instant::now());
+                    let (out, told) = came_out_of_freeze(dir, begun, now, after_s, freeze_saved);
+                    freeze_saved = false;
+                    answered = Some(out);
+                    // a sign of life that could not be written is tried
+                    // again below, then at each tick until one is
+                    written = told.then(Instant::now);
                     // Only now: the frozen thread may have held the logger.
                     log::warn!("the window did not answer for about {after_s} s, then answered again");
                 }
             }
         }
         if written.is_none_or(|at| at.elapsed() >= ALIVE_EVERY) {
-            written = Some(Instant::now());
-            write_alive(dir, responsive, answered);
+            written = write_alive(dir, responsive, begun, answered).then(Instant::now);
         }
     }
+}
+
+/// The stacks of the last freeze the window came out of: no longer a
+/// freeze at the end (`freeze.txt` is that), but what held the window when
+/// Windows ends it seconds after it answered again (0xCFFFFFFF, #5718),
+/// which the report shows then only (`summary.rs`, `LATE_FREEZE`). Its
+/// first line ([`FREEZE_NUMBER`]) names that freeze by its number in the
+/// session (1 for the first), the `answered_freeze` of `alive.txt`.
+pub const FREEZE_ANSWERED: &str = "freeze-answered.txt";
+
+/// The first line of [`FREEZE_ANSWERED`], before the number.
+const FREEZE_NUMBER: &str = "Freeze number: ";
+
+/// The number of the freeze [`FREEZE_ANSWERED`]'s stacks were taken in.
+/// The report shows them only for the freeze `alive.txt` tells as the last
+/// one the window came out of, and only while no later one began
+/// (`freezes`): a viewer ended between the two files, or a file that could
+/// not be written, replaced or removed, never gives a freeze another's
+/// stacks. A number, not a time: the clock can step back, and two freezes
+/// would share a second; each session has a folder of its own, so the
+/// numbers never meet another session's.
+pub fn freeze_number(text: &str) -> Option<u64> {
+    text.lines().next()?.strip_prefix(FREEZE_NUMBER)?.trim().parse().ok()
+}
+
+/// Freeze number `begun` began: the last freeze's stacks go, and the sign
+/// of life says at once that a later freeze began (`freezes`), in
+/// `alive.txt` or at least in one of its copies on the way, which the
+/// report reads too ([`freezes_begun`]): it leaves the last freeze's stacks
+/// out even when they could not be removed and this freeze saves none of
+/// its own. Only a folder that refuses the removal and every copy of the
+/// sign of life until the viewer ends keeps them shown. Returns whether
+/// `alive.txt` was written.
+fn freeze_began(dir: &Path, responsive: Option<u64>, begun: u64, answered: Option<Answered>) -> bool {
+    let _ = std::fs::remove_file(dir.join(FREEZE_ANSWERED));
+    write_alive(dir, responsive, begun, answered)
 }
 
 /// The window answered again at `now` after `after_s` s: the sign of life
 /// tells it at once, not at its next 5 s note, as Windows may end a window
 /// it took for hung seconds after it answers again (0xCFFFFFFF, #5278) and
 /// the report would then read "answering until the end". Written before
-/// the freeze's stacks go and before the log line, which can block on a
+/// the freeze's stacks move and before the log line, which can block on a
 /// logger the main thread holds: a viewer ended in between keeps the
-/// freeze told one way or the other.
-fn came_out_of_freeze(dir: &Path, now: u64, after_s: u64) -> Answered {
-    let answered = Answered { at: now, after_s };
-    write_alive(dir, Some(now), Some(answered));
+/// freeze told one way or the other. The stacks are then kept under the
+/// freeze's number (`id`, [`freeze_number`]), when this freeze saved some
+/// (`saved`): a `freeze.txt` left by an earlier freeze is never kept as
+/// this one's. The second value says whether the sign of life was written.
+fn came_out_of_freeze(dir: &Path, id: u64, now: u64, after_s: u64, saved: bool) -> (Answered, bool) {
+    let answered = Answered { id, at: now, after_s };
+    let told = write_alive(dir, Some(now), id, Some(answered));
+    let kept = saved
+        && std::fs::read(dir.join("freeze.txt")).is_ok_and(|stacks| {
+            let mut text = format!("{FREEZE_NUMBER}{id}\n").into_bytes();
+            text.extend_from_slice(&stacks);
+            let pending = dir.join("freeze-answered.pending");
+            std::fs::write(&pending, text).is_ok() && std::fs::rename(pending, dir.join(FREEZE_ANSWERED)).is_ok()
+        });
+    if !kept {
+        // an earlier freeze's would not be shown (another number), but has
+        // nothing more to tell
+        let _ = std::fs::remove_file(dir.join(FREEZE_ANSWERED));
+    }
+    // never a live freeze left behind, whatever stopped the copy
     let _ = std::fs::remove_file(dir.join("freeze.txt"));
-    answered
+    (answered, told)
 }
 
-/// The last freeze the window came out of: when it answered again (Unix
-/// seconds) and how long it had not answered, as the log line gives it.
+/// The last freeze the window came out of: its number in the session,
+/// when it answered again (Unix seconds) and how long it had not answered,
+/// as the log line gives it.
 #[derive(Clone, Copy)]
 struct Answered {
+    id: u64,
     at: u64,
     after_s: u64,
 }
 
-/// Written apart then renamed: a session stopped midway leaves the last
-/// complete one.
-fn write_alive(dir: &Path, responsive: Option<u64>, answered: Option<Answered>) {
+/// Written apart then renamed, twice: a session stopped midway leaves the
+/// last complete one, in `alive.txt` or one of its copies. `begun`: the number of the last freeze begun (0: none
+/// yet). Returns whether `alive.txt` now holds this one.
+fn write_alive(dir: &Path, responsive: Option<u64>, begun: u64, answered: Option<Answered>) -> bool {
     use std::fmt::Write;
     let mut text = format!("tick={}\n", unix());
     if let Some(at) = responsive {
         let _ = writeln!(text, "responsive={at}");
     }
-    if let Some(Answered { at, after_s }) = answered {
+    if begun > 0 {
+        let _ = writeln!(text, "freezes={begun}");
+    }
+    if let Some(Answered { id, at, after_s }) = answered {
+        let _ = writeln!(text, "answered_freeze={id}");
         let _ = writeln!(text, "answered_at={at}");
         let _ = writeln!(text, "answered_after_s={after_s}");
     }
@@ -580,15 +714,92 @@ fn write_alive(dir: &Path, responsive: Option<u64>, answered: Option<Answered>) 
     if let Some(state) = STATE.try_lock().ok().and_then(|s| s.clone()) {
         state.lines(&mut text);
     }
+    if responsive.is_none() {
+        start_lines(&mut text, aurora_render::start_progress::snapshot());
+    }
+    // Each attempt writes a new copy beside (`alive-<n>.tmp`), never a file
+    // an earlier attempt left, then renames it to the pending copy, then
+    // into place: a complete copy is only ever replaced by a later complete
+    // one, so a write cut short or refused never takes back the word that
+    // a later freeze began ([`freezes_begun`]), wherever a refused rename
+    // left it. Once this copy is complete, those earlier attempts left go:
+    // `begun` only grows, so this one tells at least as much, and a refusal
+    // that lasts keeps one copy beside, not one per second.
+    let copy = dir.join(format!(
+        "{ALIVE_COPY}{}.tmp",
+        ALIVE_COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     let pending = dir.join("alive.pending");
-    if std::fs::write(&pending, text).is_ok() {
-        let _ = std::fs::rename(pending, dir.join("alive.txt"));
+    if std::fs::write(&copy, text).is_err() {
+        // cut short: a number in it can only read lower than the truth
+        let _ = std::fs::remove_file(&copy);
+        return false;
+    }
+    // refused, the complete copy stays beside until a later one is pending
+    let moved = std::fs::rename(&copy, &pending).is_ok();
+    // whether pending or beside, this copy is newer than any other (a look
+    // at the session's own folder, a few files)
+    for older in alive_copies(dir).into_iter().filter(|older| older.file_name() != copy.file_name()) {
+        let _ = std::fs::remove_file(older);
+    }
+    moved && std::fs::rename(pending, dir.join("alive.txt")).is_ok()
+}
+
+/// The start of the name of a copy of `alive.txt` on its way ([`write_alive`]).
+const ALIVE_COPY: &str = "alive-";
+
+/// The number of the next copy of `alive.txt` ([`write_alive`]): never one
+/// an earlier attempt left.
+static ALIVE_COPIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The copies of `alive.txt` a refused rename left beside ([`write_alive`]).
+fn alive_copies(dir: &Path) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with(ALIVE_COPY) && name.ends_with(".tmp"))
+        })
+        .map(|entry| entry.path())
+        .collect()
+}
+
+/// Until the window first answers: the renderer's step and its pipelines
+/// made, of those expected (`aurora_render::start_progress`), so a start
+/// ended before it showed anything says where it stood. Fixed words and
+/// numbers only: the report publishes them (the Startup step row).
+fn start_lines(out: &mut String, progress: aurora_render::start_progress::Snapshot) {
+    use aurora_render::start_progress::Phase;
+    use std::fmt::Write;
+    let step = match progress.phase {
+        Phase::Starting => "starting",
+        Phase::GpuDevice => "gpu-device",
+        Phase::Pipelines => "pipelines",
+        Phase::Ready => "ready",
+    };
+    let _ = writeln!(out, "start_step={step}");
+    let _ = writeln!(out, "start_pipelines={}/{}", progress.pipelines, progress.expected);
+}
+
+/// A start's stacks (`START_STACKS`), unless its window showed while they
+/// were read (`shown`, asked after): they would then tell a start that went
+/// through as one that never showed its window.
+#[cfg(any(windows, target_os = "linux"))]
+fn save_start(dir: &Path, stacks: Vec<u8>, shown: impl FnOnce() -> bool) {
+    write_stacks(dir, START_STACKS.trim_end_matches(".txt"), stacks);
+    if shown() {
+        let _ = std::fs::remove_file(dir.join(START_STACKS));
     }
 }
 
 #[cfg(any(windows, target_os = "linux"))]
-fn save_freeze(dir: &Path, main: Option<&super::native::Thread>, seconds: u64) {
-    save_stacks(dir, "freeze", &format!("Freeze: no answer for {seconds} s"), main);
+/// Returns whether `freeze.txt` now holds them.
+fn save_freeze(dir: &Path, main: Option<&super::native::Thread>, seconds: u64) -> bool {
+    save_stacks(dir, "freeze", &format!("Freeze: no answer for {seconds} s"), main)
 }
 
 /// `gpu-stall.txt`'s line when the renderer drawing at the stall was a
@@ -618,7 +829,7 @@ pub fn stall_header(seconds: u64, setup: Option<&str>, software: bool) -> String
 /// its stack in `gpu-stall.txt`.
 #[cfg(windows)]
 pub fn save_gpu_stall(dir: &Path, header: &str) {
-    save_stacks(dir, "gpu-stall", header, None);
+    let _ = save_stacks(dir, "gpu-stall", header, None);
 }
 
 /// On Linux the render thread's stack is asked for by a signal, which a
@@ -640,7 +851,7 @@ pub fn save_gpu_stall(dir: &Path, header: &str) {
     let _ = std::thread::Builder::new().name("aurora-crash-stall".into()).spawn(move || {
         let out = stacks(&header, None);
         if GPU_ANSWERS.load(Ordering::SeqCst) == answers && dir.join("gpu-stall.txt").exists() {
-            write_stacks(&dir, "gpu-stall", out);
+            let _ = write_stacks(&dir, "gpu-stall", out);
             // an answer between the test and the rename may have removed
             // the header before the stacks took its place
             if GPU_ANSWERS.load(Ordering::SeqCst) != answers {
@@ -675,8 +886,8 @@ pub fn save_gpu_stall(dir: &Path, header: &str) {
 /// `<name>.txt`: a header line, then the main thread's stack when given and
 /// those of [`THREADS`].
 #[cfg(any(windows, target_os = "linux"))]
-fn save_stacks(dir: &Path, name: &str, header: &str, main: Option<&super::native::Thread>) {
-    write_stacks(dir, name, stacks(header, main));
+fn save_stacks(dir: &Path, name: &str, header: &str, main: Option<&super::native::Thread>) -> bool {
+    write_stacks(dir, name, stacks(header, main))
 }
 
 #[cfg(any(windows, target_os = "linux"))]
@@ -698,16 +909,35 @@ fn stacks(header: &str, main: Option<&super::native::Thread>) -> Vec<u8> {
 }
 
 #[cfg(any(windows, target_os = "linux"))]
-fn write_stacks(dir: &Path, name: &str, out: Vec<u8>) {
+fn write_stacks(dir: &Path, name: &str, out: Vec<u8>) -> bool {
     let pending = dir.join(format!("{name}.pending"));
-    if std::fs::write(&pending, out).is_ok() {
-        let _ = std::fs::rename(pending, dir.join(format!("{name}.txt")));
-    }
+    std::fs::write(&pending, out).is_ok() && std::fs::rename(pending, dir.join(format!("{name}.txt"))).is_ok()
 }
 
 /// The values of `alive.txt`, by key.
 pub fn read_alive(dir: &Path) -> Vec<(String, String)> {
     read_values(&dir.join("alive.txt"))
+}
+
+/// The number of the last freeze begun: the largest `freezes` of
+/// `alive.txt`, its pending copy and the copies a refused rename left
+/// beside ([`write_alive`]). A viewer ended between a copy and its rename,
+/// a rename refused, or a later attempt cut short still leaves the word
+/// that a later freeze began. Any number found is a freeze that began
+/// (they only grow, and a number cut short reads lower), so the largest
+/// can only leave out stacks of a freeze another one followed.
+pub fn freezes_begun(dir: &Path) -> Option<u64> {
+    let begun = |path: &Path| {
+        read_values(path)
+            .into_iter()
+            .find(|(k, _)| k == "freezes")
+            .and_then(|(_, v)| v.parse::<u64>().ok())
+    };
+    [dir.join("alive.txt"), dir.join("alive.pending")]
+        .into_iter()
+        .chain(alive_copies(dir))
+        .filter_map(|path| begun(&path))
+        .max()
 }
 
 /// The values of `state-at-loss.txt` (`super::note_state_at_loss`), by key.
@@ -731,11 +961,12 @@ fn read_values(path: &Path) -> Vec<(String, String)> {
 /// (every 5 s, a flush would cost the disk): a system that stops at once
 /// (Windows crash, power cut, forced restart) can leave it empty or full of
 /// zeros, while its date, journaled with the rename, survives. The pending
-/// copy counts too: a rename lost with the system leaves only it.
+/// copies count too: a rename lost with the system leaves only them.
 pub fn alive_written(dir: &Path) -> Option<u64> {
-    ["alive.txt", "alive.pending"]
-        .iter()
-        .filter_map(|name| std::fs::metadata(dir.join(name)).and_then(|m| m.modified()).ok())
+    [dir.join("alive.txt"), dir.join("alive.pending")]
+        .into_iter()
+        .chain(alive_copies(dir))
+        .filter_map(|path| std::fs::metadata(path).and_then(|m| m.modified()).ok())
         .filter_map(|at| at.duration_since(UNIX_EPOCH).ok())
         .map(|at| at.as_secs())
         .max()
@@ -750,10 +981,21 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("aurora-watchdog-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&dir).unwrap();
         let value = |key: &str| read_alive(&dir).into_iter().find(|(k, _)| k == key).map(|(_, v)| v);
-        write_alive(&dir, Some(1099), None);
+        write_alive(&dir, Some(1099), 0, None);
         assert_eq!(value("responsive").as_deref(), Some("1099"));
-        assert_eq!(value("answered_at"), None);
-        write_alive(&dir, Some(1099), Some(Answered { at: 1099, after_s: 12 }));
+        assert_eq!((value("freezes"), value("answered_at")), (None, None));
+        write_alive(
+            &dir,
+            Some(1099),
+            1,
+            Some(Answered {
+                id: 1,
+                at: 1099,
+                after_s: 12,
+            }),
+        );
+        assert_eq!(value("freezes").as_deref(), Some("1"));
+        assert_eq!(value("answered_freeze").as_deref(), Some("1"));
         assert_eq!(value("answered_at").as_deref(), Some("1099"));
         assert_eq!(value("answered_after_s").as_deref(), Some("12"));
         assert!(!dir.join("alive.pending").exists());
@@ -761,19 +1003,241 @@ mod tests {
     }
 
     #[test]
-    fn a_window_that_answers_again_is_told_at_once_and_its_freeze_cleared() {
+    fn a_window_that_answers_again_is_told_at_once_and_its_freeze_stacks_kept_apart() {
         let dir = std::env::temp_dir().join(format!("aurora-watchdog-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&dir).unwrap();
         let value = |key: &str| read_alive(&dir).into_iter().find(|(k, _)| k == key).map(|(_, v)| v);
+        let kept = || std::fs::read_to_string(dir.join(FREEZE_ANSWERED)).unwrap();
         // the 5 s note before the freeze, then the freeze's stacks
-        write_alive(&dir, Some(1080), None);
+        write_alive(&dir, Some(1080), 0, None);
+        assert!(freeze_began(&dir, Some(1080), 1, None));
         std::fs::write(dir.join("freeze.txt"), "Freeze: no answer for 7 s\n").unwrap();
-        came_out_of_freeze(&dir, 1092, 12);
+        let (first, told) = came_out_of_freeze(&dir, 1, 1092, 12, true);
+        assert!(told);
         // no 5 s note in between: the viewer may be ended right after
         assert_eq!(value("responsive").as_deref(), Some("1092"));
+        assert_eq!(value("freezes").as_deref(), Some("1"));
+        assert_eq!(value("answered_freeze").as_deref(), Some("1"));
         assert_eq!(value("answered_at").as_deref(), Some("1092"));
         assert_eq!(value("answered_after_s").as_deref(), Some("12"));
+        // no live freeze, its stacks kept for a window Windows ends next,
+        // under the number `alive.txt` tells
         assert!(!dir.join("freeze.txt").exists());
+        assert_eq!(kept(), "Freeze number: 1\nFreeze: no answer for 7 s\n");
+        assert_eq!(freeze_number(&kept()), Some(1));
+        // a later freeze the window comes out of replaces them
+        freeze_began(&dir, Some(1100), 2, Some(first));
+        std::fs::write(dir.join("freeze.txt"), "Freeze: no answer for 20 s\n").unwrap();
+        let (second, _) = came_out_of_freeze(&dir, 2, 1130, 25, true);
+        assert_eq!(kept(), "Freeze number: 2\nFreeze: no answer for 20 s\n");
+        // answering again with no stacks saved (none could be written)
+        // leaves none, not the earlier freeze's
+        freeze_began(&dir, Some(1131), 3, Some(second));
+        came_out_of_freeze(&dir, 3, 1140, 6, true);
+        assert!(!dir.join("freeze.txt").exists() && !dir.join(FREEZE_ANSWERED).exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// CodeRabbit on #6627: a later freeze that saves no stacks, in a
+    /// viewer ended before the window answers again, kept the earlier
+    /// freeze's stacks and their `answered_at`, which the report showed as
+    /// the later one's. The new freeze removes them and says it began.
+    #[test]
+    fn a_new_freeze_drops_the_last_ones_stacks_and_says_it_began() {
+        let dir = std::env::temp_dir().join(format!("aurora-watchdog-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let value = |key: &str| read_alive(&dir).into_iter().find(|(k, _)| k == key).map(|(_, v)| v);
+        freeze_began(&dir, Some(990), 1, None);
+        std::fs::write(dir.join("freeze.txt"), "Freeze: no answer for 7 s\n").unwrap();
+        let (first, _) = came_out_of_freeze(&dir, 1, 1000, 12, true);
+        assert!(dir.join(FREEZE_ANSWERED).exists());
+        assert!(freeze_began(&dir, Some(1005), 2, Some(first)));
+        assert!(!dir.join(FREEZE_ANSWERED).exists());
+        // the Window row still tells the freeze the window came out of,
+        // and `alive.txt` that a later one began
+        assert_eq!(value("freezes").as_deref(), Some("2"));
+        assert_eq!(value("answered_freeze").as_deref(), Some("1"));
+        assert_eq!(value("answered_at").as_deref(), Some("1000"));
+        // the stacks cannot be removed (a folder in their place): the
+        // sign of life is written all the same, and tells the later freeze
+        std::fs::create_dir_all(dir.join(FREEZE_ANSWERED).join("held")).unwrap();
+        assert!(freeze_began(&dir, Some(1005), 3, Some(first)));
+        assert_eq!(value("freezes").as_deref(), Some("3"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// CodeRabbit on #6627: two freezes the window came out of in the same
+    /// second (or at a time the clock stepped back to) are told apart by
+    /// their numbers.
+    #[test]
+    fn two_freezes_answered_in_the_same_second_keep_their_own_numbers() {
+        let dir = std::env::temp_dir().join(format!("aurora-watchdog-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let value = |key: &str| read_alive(&dir).into_iter().find(|(k, _)| k == key).map(|(_, v)| v);
+        freeze_began(&dir, Some(990), 1, None);
+        std::fs::write(dir.join("freeze.txt"), "Freeze: no answer for 7 s\n").unwrap();
+        let (first, _) = came_out_of_freeze(&dir, 1, 1000, 7, true);
+        // the second freeze's stacks are kept, but its sign of life cannot
+        // be written (a folder in the way of its pending copy)
+        freeze_began(&dir, Some(1000), 2, Some(first));
+        std::fs::create_dir(dir.join("alive.pending")).unwrap();
+        std::fs::write(dir.join("freeze.txt"), "Freeze: no answer for 6 s\n").unwrap();
+        assert!(!came_out_of_freeze(&dir, 2, 1000, 6, true).1);
+        // same second, but `alive.txt` tells freeze 1 and the stacks are
+        // freeze 2's: the report shows none (summary.rs)
+        assert_eq!(value("answered_at").as_deref(), Some("1000"));
+        assert_eq!(value("answered_freeze").as_deref(), Some("1"));
+        let kept = std::fs::read_to_string(dir.join(FREEZE_ANSWERED)).unwrap();
+        assert_eq!(freeze_number(&kept), Some(2));
+        assert!(!dir.join("freeze.txt").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Codex on #6627: a new freeze whose stacks could not be removed and
+    /// whose sign of life stopped before its rename still tells it began,
+    /// from the pending copy.
+    #[test]
+    fn the_last_freeze_begun_is_read_from_the_pending_copy_too() {
+        let dir = std::env::temp_dir().join(format!("aurora-watchdog-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        assert_eq!(freezes_begun(&dir), None);
+        write_alive(&dir, Some(1000), 1, None);
+        assert_eq!(freezes_begun(&dir), Some(1));
+        // the copy written, its rename never done
+        std::fs::write(dir.join("alive.pending"), "tick=1006\nfreezes=2\n").unwrap();
+        assert_eq!(freezes_begun(&dir), Some(2));
+        // an older copy left by a refused rename tells nothing new
+        std::fs::write(dir.join("alive.pending"), "tick=990\n").unwrap();
+        assert_eq!(freezes_begun(&dir), Some(1));
+        // a copy written beside, the viewer ended before its first rename
+        std::fs::write(dir.join("alive-7.tmp"), "tick=1006\nfreezes=2\n").unwrap();
+        assert_eq!(freezes_begun(&dir), Some(2));
+        // cut short within the number: it reads lower, never higher; a
+        // file of another name is no copy
+        std::fs::write(dir.join("alive-7.tmp"), "tick=1006\nfreezes=1").unwrap();
+        std::fs::write(dir.join("alive-8.txt"), "freezes=9\n").unwrap();
+        assert_eq!(freezes_begun(&dir), Some(1));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Codex on #6627: a retry after a refused rename emptied the only copy
+    /// telling that a later freeze began. Each attempt writes a new copy:
+    /// a complete one is only ever replaced by a later complete one.
+    #[test]
+    fn a_complete_copy_of_the_sign_of_life_stays_until_a_later_one_replaces_it() {
+        let dir = std::env::temp_dir().join(format!("aurora-watchdog-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        write_alive(&dir, Some(990), 1, None);
+        // the rename onto the pending copy refused (a folder holding a file
+        // in its place): the later freeze's copy stays beside
+        std::fs::create_dir_all(dir.join("alive.pending").join("held")).unwrap();
+        assert!(!freeze_began(&dir, Some(1000), 2, None));
+        assert_eq!(alive_copies(&dir).len(), 1);
+        assert_eq!(freezes_begun(&dir), Some(2));
+        // one cut short (empty: a viewer ended mid-write) takes nothing back
+        std::fs::write(dir.join("alive-999999.tmp"), "").unwrap();
+        assert_eq!(alive_copies(&dir).len(), 2);
+        assert_eq!(freezes_begun(&dir), Some(2));
+        // CodeRabbit on #6627: the next attempts, refused too, each keep a
+        // copy of their own and drop the ones it supersedes, so a refusal
+        // that lasts (one attempt a second) leaves one copy, not thousands
+        for _ in 0..50 {
+            assert!(!write_alive(&dir, Some(1000), 2, None));
+            assert_eq!(alive_copies(&dir).len(), 1);
+            assert_eq!(freezes_begun(&dir), Some(2));
+        }
+        // and the one kept tells the latest freeze begun
+        assert!(!freeze_began(&dir, Some(1000), 3, None));
+        assert_eq!(alive_copies(&dir).len(), 1);
+        assert_eq!(freezes_begun(&dir), Some(3));
+        // the rename into place refused too: the pending copy keeps it
+        std::fs::remove_dir_all(dir.join("alive.pending")).unwrap();
+        std::fs::remove_file(dir.join("alive.txt")).unwrap();
+        std::fs::create_dir_all(dir.join("alive.txt").join("held")).unwrap();
+        assert!(!write_alive(&dir, Some(1001), 3, None));
+        assert!(std::fs::read_to_string(dir.join("alive.pending")).unwrap().contains("freezes=3"));
+        // once a copy is pending, those left beside go: it is newer
+        assert!(alive_copies(&dir).is_empty(), "{:?}", alive_copies(&dir));
+        assert_eq!(freezes_begun(&dir), Some(3));
+        // and once one is in place, nothing is left on the way
+        std::fs::remove_dir_all(dir.join("alive.txt")).unwrap();
+        assert!(write_alive(&dir, Some(1002), 3, None));
+        assert!(!dir.join("alive.pending").exists() && alive_copies(&dir).is_empty());
+        assert_eq!(freezes_begun(&dir), Some(3));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_freeze_that_saved_no_stacks_keeps_none_even_with_an_earlier_freeze_txt_left() {
+        let dir = std::env::temp_dir().join(format!("aurora-watchdog-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("freeze.txt"), "Freeze: no answer for 7 s\n").unwrap();
+        came_out_of_freeze(&dir, 1, 1000, 12, true);
+        // the first freeze's `freeze.txt` could not be removed, and the
+        // second freeze could not replace it: it is not the second's
+        std::fs::write(dir.join("freeze.txt"), "Freeze: no answer for 7 s\n").unwrap();
+        assert!(came_out_of_freeze(&dir, 2, 1030, 25, false).1);
+        assert!(!dir.join(FREEZE_ANSWERED).exists() && !dir.join("freeze.txt").exists());
+        // stacks of its own that cannot be kept (a folder in the way of the
+        // pending copy) leave none, nor a live freeze
+        std::fs::create_dir(dir.join("freeze-answered.pending")).unwrap();
+        std::fs::write(dir.join("freeze.txt"), "Freeze: no answer for 9 s\n").unwrap();
+        came_out_of_freeze(&dir, 3, 1060, 9, true);
+        assert!(!dir.join(FREEZE_ANSWERED).exists() && !dir.join("freeze.txt").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_a_well_formed_first_line_names_the_freeze() {
+        assert_eq!(freeze_number("Freeze number: 3\nFreeze: no answer for 7 s\n"), Some(3));
+        // no number, a damaged one, or the time an earlier version wrote
+        assert_eq!(freeze_number("Freeze: no answer for 7 s\n"), None);
+        assert_eq!(freeze_number("Freeze number: soon\n"), None);
+        assert_eq!(freeze_number("Answered at: 1092\n"), None);
+        assert_eq!(freeze_number(""), None);
+    }
+
+    #[test]
+    fn the_sign_of_life_tells_the_start_until_the_window_answers() {
+        use aurora_render::start_progress::{Phase, Snapshot};
+        let mut out = String::new();
+        start_lines(
+            &mut out,
+            Snapshot {
+                phase: Phase::Pipelines,
+                pipelines: 37,
+                expected: 140,
+            },
+        );
+        assert_eq!(out, "start_step=pipelines\nstart_pipelines=37/140\n");
+        let dir = std::env::temp_dir().join(format!("aurora-watchdog-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let value = |key: &str| read_alive(&dir).into_iter().find(|(k, _)| k == key).map(|(_, v)| v);
+        write_alive(&dir, None, 0, None);
+        assert!(value("start_step").is_some());
+        assert!(value("start_pipelines").is_some());
+        // once the window answered, the start is over
+        write_alive(&dir, Some(1099), 0, None);
+        assert_eq!(value("start_step"), None);
+        assert_eq!(value("start_pipelines"), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn a_start_s_stacks_are_kept_only_while_its_window_never_showed() {
+        let dir = std::env::temp_dir().join(format!("aurora-watchdog-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        save_start(&dir, b"Start: no window after 90 s\n".to_vec(), || false);
+        assert_eq!(
+            std::fs::read_to_string(dir.join(START_STACKS)).unwrap(),
+            "Start: no window after 90 s\n"
+        );
+        // the window showed while the stacks were read: none kept, not
+        // even the earlier ones
+        save_start(&dir, b"Start: no window after 105 s\n".to_vec(), || true);
+        assert!(!dir.join(START_STACKS).exists());
+        assert!(!dir.join("start.pending").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
