@@ -77,7 +77,8 @@
 //     invitations), Cinder Roxley (FS:CR, offline IM conversations, script
 //     dialog flash, back SLURL), PanteraPolnocy (FS:PP, return notice off,
 //     online and chat sounds, experience notice sound; keyword alerts in
-//     nearby chat and object IMs after a patch by Manami Hokkigai), Kadah Coba (FS:KC,
+//     nearby chat, object IMs and friends' online lines after a patch by
+//     Manami Hokkigai), Kadah Coba (FS:KC,
 //     static eyes, object IM flash), Tonya Souther (FS:TS, online notices in
 //     chat) after a patch by Peyton Menges, Kitty Barnett (SL:KB, Refresh
 //     Attachments), Arrehn Oberlander (FS:AO, always fly), Selo Jacobus

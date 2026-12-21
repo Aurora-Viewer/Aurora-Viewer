@@ -3224,7 +3224,6 @@ ui-options-script-errors-to-channel = Auch in einem Chatkanal ausgeben
 ui-options-script-errors-to-channel-hint = Jeder Skriptfehler wird auch auf dem Kanal unten als „Objekt: Fehler“ ausgegeben, für ein Skript, das ihn abhört. Höchstens ein paar pro Sekunde.
 ui-options-script-errors-channel-hint = Jeder Kanal, auch negative. 0 ist der öffentliche Chat: Jeder in Ihrer Nähe hört sie.
 ui-options-compact-automated-chat = Nachrichten, die nicht von einer Person stammen, kompakt anzeigen
-ui-options-compact-automated-chat-hint = Was Objekte und Skripte sagen und die Hinweise des Viewers nehmen eine kleine Zeile mit einem Symbol ihrer Art ein; nur die Nachrichten von Personen behalten ihre volle Größe. Sie zählen nicht mehr als ungelesen und lösen keine Benachrichtigung mehr aus (Stichwortton, Blinken, Systembenachrichtigung): Das tun nur die Nachrichten von Personen.
 ui-options-compact-im-system-lines = Auch die Systemzeilen der Unterhaltungen kompakt anzeigen
 ui-options-compact-im-system-lines-hint = Die Zeilen des Viewers in einer Unterhaltung (ein gestarteter oder beendeter Anruf, eine gesendete automatische Antwort) nehmen dieselbe kleine Zeile mit ihrem Symbol ein.
 ui-options-blocked-chat = Chat blockierter Einwohner

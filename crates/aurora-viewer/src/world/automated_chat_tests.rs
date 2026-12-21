@@ -1,14 +1,14 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Firestorm sources (indra/):
-//   [Firestorm] newview/llimprocessing.cpp, newview/llimprocessing.h,
-//   [Firestorm] newview/llinspectremoteobject.cpp, newview/llinspectremoteobject.h,
-//   [Firestorm] newview/llviewermessage.cpp, newview/llworld.cpp,
-//   newview/llworld.h
+//   [Firestorm] newview/llcallingcard.cpp, newview/llimprocessing.cpp,
+//   newview/llimprocessing.h, newview/llinspectremoteobject.cpp,
+//   newview/llinspectremoteobject.h, newview/llviewermessage.cpp,
+//   newview/llworld.cpp, newview/llworld.h
 //     Copyright (C) 2010-2018, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by Kitty Barnett (RLVa:KB, @shownames on object names)
-//     and PanteraPolnocy (FS:PP, keyword alerts in nearby chat and object
-//     IMs after a patch by Manami Hokkigai)
+//     and PanteraPolnocy (FS:PP, keyword alerts in nearby chat, object IMs
+//     and friends' online lines after a patch by Manami Hokkigai)
 //   [Firestorm] newview/fskeywords.cpp, newview/fskeywords.h
 //     Copyright (C) 2011, The Phoenix Firestorm Project, Inc.
 //     originally LGPL 2.1 only

@@ -3255,7 +3255,6 @@ ui-options-script-errors-to-channel = Wypowiadaj je też na kanale czatu
 ui-options-script-errors-to-channel-hint = Każdy błąd skryptu jest też wypowiadany na kanale poniżej, jako „Obiekt: błąd”, dla skryptu, który go nasłuchuje. Najwyżej kilka na sekundę.
 ui-options-script-errors-channel-hint = Dowolny kanał, także ujemny. 0 to czat publiczny: słyszą je wszyscy w pobliżu.
 ui-options-compact-automated-chat = Kompaktowe wiadomości, które nie pochodzą od osób
-ui-options-compact-automated-chat-hint = To, co mówią obiekty i skrypty, oraz powiadomienia przeglądarki zajmują jeden mały wiersz z ikoną swojego rodzaju; tylko wiadomości od osób zachowują pełny rozmiar. Nie liczą się już jako nieprzeczytane i nie wywołują alertów (dźwięk słowa kluczowego, mignięcie, powiadomienie systemowe): robią to tylko wiadomości od osób.
 ui-options-compact-im-system-lines = Kompaktuj też systemowe wiersze rozmów
 ui-options-compact-im-system-lines-hint = Wiersze przeglądarki w rozmowie (rozpoczęte lub zakończone połączenie, wysłana automatyczna odpowiedź) zajmują ten sam mały wiersz, ze swoją ikoną.
 ui-options-blocked-chat = Czat zablokowanych rezydentów

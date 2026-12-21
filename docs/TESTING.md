@@ -9964,9 +9964,12 @@ Viewer's upload window.
   with Preferences › Chat › "Compact messages that do not come from a
   person" on for the run (#741): the object's two lines are compact rows,
   still orange, without the keyword sound. `quiet-alerts` adds its
-  "Keyword alerts for compact messages too" (#6291): they play it as well
-  (with `RUST_LOG=info,ui_sound=debug` the log has one `UISndFSKeywordSound`
-  per keyword line: three with `quiet`, five with `quiet-alerts`). `sets` is
+  "Keyword alerts for compact messages too" (#6291): they play it as well.
+  Both force that second option for the run, whatever Preferences saved.
+  With `RUST_LOG=info,ui_sound=debug` the log has one `UISndFSKeywordSound`
+  per keyword line: three with `quiet`, five with `quiet-alerts`; this needs
+  Preferences › Sound and voice › Interface sounds on (with it off, no
+  interface sound is played nor logged, in either mode). `sets` is
   `1` with Tess and Nova in a Family contact set that colours their chat
   text green (in memory only, from frame 60): their keyword lines must
   still be orange, the keyword colour winning as in LLViewerChat::getChatColor
