@@ -3,9 +3,12 @@
 //   newview/app_settings/graphic_preset_controls.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Ansariel Hiller (the preset controls list)
 //   newview/llpresetsmanager.cpp, newview/llpresetsmanager.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Jonathan Yap (STORM-2082, graphics presets) and
+//     Ansariel Hiller (FS:Ansariel, preset controls apart from the XUI)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
