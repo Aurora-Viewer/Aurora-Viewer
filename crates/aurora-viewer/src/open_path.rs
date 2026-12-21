@@ -127,10 +127,55 @@ fn launch_url(url: &str) -> std::io::Result<()> {
     spawn(Command::new("open").arg(url))
 }
 
-/// `xdg-open`, as SDL_OpenURL (LLWindowSDL::spawnWebBrowser).
+/// `xdg-open`, as SDL_OpenURL (LLWindowSDL::spawnWebBrowser); xdg-open
+/// itself follows `BROWSER` on a desktop it does not know. Where xdg-open is
+/// not installed, the browsers `BROWSER` names, in turn: the reference
+/// viewers open nothing there, and Aurora's links followed `BROWSER` before
+/// (the `webbrowser` crate), so a minimal desktop keeps its browser.
 #[cfg(all(unix, not(target_os = "macos")))]
 fn launch_url(url: &str) -> std::io::Result<()> {
-    spawn(Command::new("xdg-open").arg(url))
+    let first = match spawn(Command::new("xdg-open").arg(url)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => e,
+        other => return other,
+    };
+    let browser = std::env::var("BROWSER").unwrap_or_default();
+    for (program, args) in browser_commands(&browser, url) {
+        match spawn(Command::new(program).args(args)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            other => return other,
+        }
+    }
+    Err(first)
+}
+
+/// The commands of a `BROWSER` value: browsers separated by `:`, each a
+/// program and its arguments split on spaces, the link in place of a `%s`
+/// or after them. The link is always one argument of its own, never parsed
+/// as part of the command line, and no shell runs it.
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+fn browser_commands(browser: &str, url: &str) -> Vec<(String, Vec<String>)> {
+    browser
+        .split(':')
+        .filter_map(|entry| {
+            let mut words = entry.split_whitespace();
+            let program = words.next()?.to_owned();
+            let mut placed = false;
+            let mut args: Vec<String> = words
+                .map(|word| {
+                    if word.contains("%s") {
+                        placed = true;
+                        word.replace("%s", url)
+                    } else {
+                        word.to_owned()
+                    }
+                })
+                .collect();
+            if !placed {
+                args.push(url.to_owned());
+            }
+            Some((program, args))
+        })
+        .collect()
 }
 
 /// Takes the links egui asks the system to open out of a frame's commands
@@ -201,6 +246,25 @@ mod url_tests {
         for url in ["https://example.org/", "HTTP://example.org/x", " https://example.org/ "] {
             assert!(crate::link_trust::refused_scheme(url.trim()).is_none(), "{url}");
         }
+    }
+
+    /// `BROWSER` names browsers in turn, the link in place of `%s` or last,
+    /// always one argument even when it holds spaces or a `:`.
+    #[test]
+    fn browser_names_its_browsers_with_the_link_as_one_argument() {
+        let url = "https://example.org/a b?c=1&d=%s";
+        let commands = super::browser_commands("firefox:: chromium --new-window %s :lynx", url);
+        let owned = |args: &[&str]| args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            commands,
+            [
+                ("firefox".to_owned(), owned(&[url])),
+                ("chromium".to_owned(), owned(&["--new-window", url])),
+                ("lynx".to_owned(), owned(&[url])),
+            ]
+        );
+        assert!(super::browser_commands("", url).is_empty());
+        assert!(super::browser_commands(" : ", url).is_empty());
     }
 }
 
