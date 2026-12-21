@@ -147,11 +147,14 @@ pub(super) struct Batch {
     /// An old-style outfit has no base link to tell it is worn: the Current
     /// Outfit's link targets as its own wear left them (`old_style_worn`).
     old_style_worn: Option<(Uuid, Vec<Uuid>)>,
-    /// The request of the batch's last wear, and whether its own answer came
-    /// back without an error (`outfit_batch_answered`): only that answer
-    /// may record `old_style_worn`.
-    wear_request: Option<Uuid>,
-    wear_answered: bool,
+    /// The batch's last wear, followed through the answers of outfit
+    /// changes (`outfit_batch_answered`): only its own answer, with no other
+    /// outfit change answered after it, may record `old_style_worn`.
+    wear: OwnWear,
+    /// The old-style outfit already worn again once after another change
+    /// superseded its wear: a second time (a script that answers every
+    /// outfit change with its own, say) it is left to `LOAD_LIMIT`.
+    rewore: Option<Uuid>,
     /// The loading's signals last read.
     checked: Option<Instant>,
     open: bool,
@@ -229,7 +232,8 @@ fn cof_targets(inv: &crate::world::inventory::Inventory) -> Vec<Uuid> {
 }
 
 /// Whether the old-style `outfit` is still worn as its own wear left it,
-/// once that wear is `done` (answered without an error). The first answer
+/// once that wear is `done` (its own answer without an error, and no other
+/// outfit change answered since: `OwnWear::done`). The first answer
 /// that links its items records the Current Outfit's `targets`; a later
 /// change of them (another outfit worn meanwhile) means its portrait would
 /// show something else.
@@ -244,6 +248,55 @@ fn old_style_worn(record: &mut Option<(Uuid, Vec<Uuid>)>, outfit: Uuid, wearable
             true
         }
         _ => false,
+    }
+}
+
+/// The batch's own wear, as the answers of outfit changes come back. Every
+/// change of the Current Outfit made through the Appearance window, the
+/// inventory or RLVa is one request answered by `NetEvent::OutfitUpdated`,
+/// one at a time (`AppearanceUi::pending`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct OwnWear {
+    /// The request of the batch's last wear; none before it is sent, or
+    /// when the demo answered it at once.
+    request: Option<Uuid>,
+    /// Its own answer came back without an error.
+    answered: bool,
+    /// Another outfit change was answered after it: the Current Outfit is no
+    /// longer as the batch's wear left it, so an old-style outfit, which has
+    /// no base link to tell, is worn again rather than recorded from the
+    /// other change (it can share a wearable, and the portrait would show
+    /// that other look).
+    superseded: bool,
+}
+
+impl OwnWear {
+    /// The wear sent as `request`; none and not `refused` when the demo
+    /// answered it before `pending` was read.
+    fn sent(request: Option<Uuid>, refused: bool) -> Self {
+        Self {
+            request,
+            answered: request.is_none() && !refused,
+            superseded: false,
+        }
+    }
+
+    /// An outfit change's answer, `ok` without an error.
+    fn answer(&mut self, request: Uuid, ok: bool) {
+        if self.request == Some(request) {
+            self.answered = ok;
+        } else if self.request.is_some() || self.answered {
+            *self = Self {
+                superseded: true,
+                ..Self::default()
+            };
+        }
+    }
+
+    /// The Current Outfit is as the batch's own wear left it (its attachment
+    /// links aside, which `old_style_worn`'s caller waits for).
+    fn done(&self) -> bool {
+        self.answered && !self.superseded
     }
 }
 
@@ -389,8 +442,8 @@ impl App {
             start_parts: Vec::new(),
             last_wear: None,
             old_style_worn: None,
-            wear_request: None,
-            wear_answered: false,
+            wear: OwnWear::default(),
+            rewore: None,
             checked: None,
             open: true,
             hd_confirm: None,
@@ -495,14 +548,13 @@ impl App {
     }
 
     /// Every frame, before the auto portrait's: the batch's next step.
-    /// The answer of an outfit change without an error: marks the batch's
-    /// own wear answered, so that an old-style outfit's record
-    /// (`old_style_worn`) is never taken from another request's answer.
-    pub(super) fn outfit_batch_answered(&mut self, request: Uuid) {
-        if let Some(b) = &mut self.outfit_batch
-            && b.wear_request == Some(request)
-        {
-            b.wear_answered = true;
+    /// The answer of an outfit change, `ok` without an error: the batch's
+    /// own wear answered, or superseded by another change (`OwnWear`), so
+    /// that an old-style outfit's record (`old_style_worn`) is only ever
+    /// taken from the Current Outfit its own wear left.
+    pub(super) fn outfit_batch_answered(&mut self, request: Uuid, ok: bool) {
+        if let Some(b) = &mut self.outfit_batch {
+            b.wear.answer(request, ok);
         }
     }
 
@@ -572,6 +624,33 @@ impl App {
             }
             State::Loading { sent: false, since, .. } => self.outfit_batch_wear(outfit, since, paused, last_wear, now),
             State::Loading { .. } if !check_due => None,
+            // another outfit change answered after the batch's own wear: an
+            // old-style outfit cannot tell its own look from that one
+            // (`OwnWear::superseded`), so it is worn again, once
+            State::Loading { since, .. }
+                if crate::world::outfit_folders::old_style_outfit(&self.world.inventory, outfit)
+                    && self
+                        .outfit_batch
+                        .as_ref()
+                        .is_some_and(|b| b.wear.superseded && b.rewore != Some(outfit)) =>
+            {
+                log::info!("outfit batch: another outfit change came after {outfit}'s wear: wearing it again");
+                if let Some(b) = &mut self.outfit_batch {
+                    b.old_style_worn = None;
+                    b.wear = OwnWear::default();
+                    b.rewore = Some(outfit);
+                }
+                Some(State::Loading {
+                    since,
+                    sent: false,
+                    wore: false,
+                    adjusted: false,
+                    cof: -1,
+                    ready_since: None,
+                    worn: 0,
+                    total: 0,
+                })
+            }
             State::Loading {
                 since,
                 wore,
@@ -597,7 +676,7 @@ impl App {
                                 outfit,
                                 &items,
                                 cof_targets(inv),
-                                wore && b.wear_answered && !self.world.attachment_inventory.linking(),
+                                wore && b.wear.done() && !self.world.attachment_inventory.linking(),
                             )
                         }));
                 let signals = Signals {
@@ -770,17 +849,15 @@ impl App {
         self.appearance_ui.message.clear();
         if let Some(b) = &mut self.outfit_batch {
             b.old_style_worn = None;
-            b.wear_request = None;
-            b.wear_answered = false;
+            b.wear = OwnWear::default();
         }
         self.apply_appearance_action(model::Action::Wear(outfit, false));
         let request = self.appearance_ui.pending.map(|(id, _)| id);
         let refused = request.is_none() && !self.appearance_ui.message.is_empty();
         if let Some(b) = &mut self.outfit_batch {
             b.last_wear = Some(now);
-            b.wear_request = request;
             // the demo answers a wear at once, before `pending` is read
-            b.wear_answered = request.is_none() && !refused;
+            b.wear = OwnWear::sent(request, refused);
         }
         // the demo answers a wear at once: an old-style outfit, which gets
         // no base link, is worn when its items are linked without an error
@@ -788,7 +865,7 @@ impl App {
         let linking = self.world.attachment_inventory.linking();
         let answered = crate::world::outfit_folders::old_style_outfit(inv, outfit)
             && self.outfit_batch.as_mut().is_some_and(|b| {
-                let done = b.wear_answered && !linking;
+                let done = b.wear.done() && !linking;
                 old_style_worn(&mut b.old_style_worn, outfit, &wearables(inv, outfit), cof_targets(inv), done)
             });
         if answered || self.appearance_ui.pending.is_some() || model::base(&self.world.inventory) == Some(outfit) {
@@ -1151,6 +1228,56 @@ mod tests {
         // the next outfit's record replaces it
         assert!(old_style_worn(&mut record, b, &[id(12)], vec![id(12)], true));
         assert_eq!(record.as_ref().map(|r| r.0), Some(b));
+    }
+
+    #[test]
+    fn another_outfit_change_answered_before_the_poll_is_never_recorded() {
+        let id = Uuid::from_u128;
+        let (outfit, batch, other) = (id(1), id(20), id(21));
+        let (shirt, skirt) = (id(10), id(12));
+        let mut wear = OwnWear::sent(Some(batch), false);
+        assert!(!wear.done(), "sent, not answered");
+        wear.answer(batch, true);
+        assert!(wear.done());
+        // the user wears another outfit that shares the shirt; its answer
+        // lands before the throttled poll reads the Current Outfit
+        wear.answer(other, true);
+        assert!(wear.superseded && !wear.done());
+        let mut record = None;
+        assert!(!old_style_worn(&mut record, outfit, &[shirt], vec![shirt, skirt], wear.done()));
+        assert!(record.is_none(), "the other outfit's targets are never recorded");
+        // an error answer moves nothing, but the Current Outfit is no longer
+        // known to be the batch's either
+        let mut wear = OwnWear::sent(Some(batch), false);
+        wear.answer(batch, true);
+        wear.answer(other, false);
+        assert!(!wear.done());
+        // once recorded, a later change ends it too
+        let mut wear = OwnWear::sent(Some(batch), false);
+        wear.answer(batch, true);
+        assert!(old_style_worn(&mut record, outfit, &[shirt], vec![shirt], wear.done()));
+        wear.answer(other, true);
+        assert!(!old_style_worn(&mut record, outfit, &[shirt], vec![shirt, skirt], wear.done()));
+    }
+
+    #[test]
+    fn only_the_batchs_own_answer_counts() {
+        let id = Uuid::from_u128;
+        // a refused or failed wear never counts
+        let mut wear = OwnWear::sent(Some(id(20)), false);
+        wear.answer(id(20), false);
+        assert!(!wear.done() && !wear.superseded);
+        assert!(!OwnWear::sent(None, true).done());
+        // nothing sent yet (the demo's own answer comes before `pending` is
+        // read): another answer neither counts nor supersedes
+        let mut wear = OwnWear::default();
+        wear.answer(id(21), true);
+        assert_eq!(wear, OwnWear::default());
+        // the demo answered at once: a later change supersedes it
+        let mut wear = OwnWear::sent(None, false);
+        assert!(wear.done());
+        wear.answer(id(21), true);
+        assert!(wear.superseded && !wear.done());
     }
 
     fn loaded() -> Signals {

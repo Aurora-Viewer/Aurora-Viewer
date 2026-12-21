@@ -5056,10 +5056,12 @@ impl App {
             if self.appearance_ui.pending.is_some_and(|(id, _)| id == request) {
                 let sync = self.appearance_ui.pending.take().is_some_and(|(_, sync)| sync);
                 let actor = std::mem::take(&mut self.appearance_ui.pending_actor);
+                // every answer, an error's too: another change may have
+                // moved the Current Outfit under the outfit batch's wear
+                self.outfit_batch_answered(request, result.is_ok());
                 match result {
                     Ok(contents) => {
                         self.world.inventory.apply(contents);
-                        self.outfit_batch_answered(request);
                         self.appearance_ui.message.clear();
                         self.appearance_ui.save_as = None;
                         if self.appearance_ui.saved_new {
