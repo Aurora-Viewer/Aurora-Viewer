@@ -224,7 +224,7 @@ pub fn creation_hit(world: &World, scene: &Scene, s: &BuildSettings, ray: (Vec3,
             prim: None,
         };
     }
-    let face = target.and_then(|i| scene.left_touch_surface(world, i, ray));
+    let face = target.and_then(|i| scene.place_touch_surface(world, i, ray));
     let normal = face
         .map(|t| t.normal)
         .filter(|n| n.is_finite() && n.length_squared() > 1e-6)
@@ -346,7 +346,7 @@ impl BuildTool {
                 .filter(|i| !moving.contains(i) && world.objects.get(*i).is_some_and(|o| !o.is_avatar()))
                 .find_map(|i| {
                     let o = world.objects.get(i)?;
-                    let t = scene.left_touch_surface(world, i, ray)?;
+                    let t = scene.place_touch_surface(world, i, ray)?;
                     Some((t.position + world.region_offset(o.key.region)?, t.normal))
                 })
         });

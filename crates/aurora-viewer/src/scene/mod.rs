@@ -1402,9 +1402,13 @@ pub struct Scene {
     complexity_rules: u64,
     /// Debug "Show transparency": Some(rigged faces too).
     debug_alpha: Option<bool>,
-    /// The build tools' selection clicks take every face, invisible ones
-    /// and texture holes included (`picking.rs`, `set_pick_transparent`).
-    pick_transparent: bool,
+    /// Build is open with Select invisible objects on: every pick takes
+    /// every face, invisible ones and texture holes included (`picking.rs`,
+    /// `set_pick_transparent`).
+    build_transparent: bool,
+    /// Build is open with the Grab tool, whose own click always takes every
+    /// face (`set_pick_transparent`).
+    grab_transparent: bool,
     beacon_highlights: HashSet<usize>,
     pub beacon_markers: Vec<(Vec3, crate::world::beacons::Kind)>,
     /// The lights' boxes while Beacons > Bounding boxes for lights is on.
@@ -2525,7 +2529,8 @@ impl Scene {
             face_pattern: Default::default(),
             selection_changed: None,
             debug_alpha: None,
-            pick_transparent: false,
+            build_transparent: false,
+            grab_transparent: false,
             beacon_highlights: Default::default(),
             beacon_markers: Vec::new(),
             light_boxes: Vec::new(),

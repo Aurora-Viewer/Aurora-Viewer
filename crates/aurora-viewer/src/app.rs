@@ -7097,13 +7097,15 @@ impl App {
             // Alt+click (LLToolCamera): lock the camera on the clicked point
             // (our avatar too, to look at a part of it closely); keep holding
             // to zoom, Ctrl to orbit, Ctrl+Shift to pan
-            if let (Some(p), Some(ray)) = (hit, ray) {
-                let idx = match picked.drawn.blend.or(picked.drawn.opaque) {
+            let invisible = self.transparent_focus(&picked);
+            if let (Some(p), Some(ray)) = (invisible.map(|(p, _)| p).or(hit), ray) {
+                let idx = match (invisible, picked.drawn.blend.or(picked.drawn.opaque)) {
+                    (Some((_, idx)), _) => Some(idx),
                     // Terrain has no object: do not bind the camera to an
                     // invisible prim whose box happens to enclose its point.
-                    Some(d) => self.scene.record_object(d.record).map(|(idx, _)| idx),
-                    None if on_avatar => own_idx,
-                    None => self.scene.interaction_at(&self.world, p, now, self.build.open),
+                    (None, Some(d)) => self.scene.record_object(d.record).map(|(idx, _)| idx),
+                    (None, None) if on_avatar => own_idx,
+                    (None, None) => self.scene.interaction_at(&self.world, p, now, self.build.open),
                 };
                 let object = idx.and_then(|i| crate::camera::pick_focus_object(&self.world, i, now));
                 self.camera.alt_focus(p, object, ray, &mut self.world.agent, &self.settings.camera);
@@ -10232,18 +10234,36 @@ impl App {
 
     /// Focus tool press (LLToolCamera): focus on the clicked point, then
     /// the drag zooms, orbits or pans as the tool's radio or Ctrl / Shift say.
+    /// The camera focus (LLToolCamera) while every pick takes invisible
+    /// faces (`Scene::transparent_picks`: Build open with Select invisible
+    /// objects on, as LLViewerWindow::pickAsync forces `pick_transparent`):
+    /// the first face along the ray in front of the drawn depth, a clear one
+    /// included. None otherwise, or when the search meets no object (a
+    /// rigged mesh, the terrain): the drawn pick stands.
+    fn transparent_focus(&self, picked: &click_pick::Picked) -> Option<(Vec3, usize)> {
+        if !self.scene.transparent_picks() {
+            return None;
+        }
+        let (point, idx) = self
+            .scene
+            .selection_pick(&self.world, picked.ray, picked.depth, true, false, self.settings.draw_distance);
+        Some((point?, idx?))
+    }
+
     fn focus_tool_down(&mut self) -> bool {
         let Some(picked) = self.click_pick() else {
             return false;
         };
         let (x, y) = self.cursor_pos;
-        let hit = picked.visible_point();
+        let invisible = self.transparent_focus(&picked);
+        let hit = invisible.map(|(p, _)| p).or_else(|| picked.visible_point());
         let ray = picked.ray.unwrap_or_else(|| self.build.cam.ray(x, y));
         let now = Instant::now();
         if let Some(p) = hit {
-            let idx = match picked.drawn.blend.or(picked.drawn.opaque) {
-                Some(d) => self.scene.record_object(d.record).map(|(idx, _)| idx),
-                None => self.scene.pick_at(&self.world, p, now),
+            let idx = match (invisible, picked.drawn.blend.or(picked.drawn.opaque)) {
+                (Some((_, idx)), _) => Some(idx),
+                (None, Some(d)) => self.scene.record_object(d.record).map(|(idx, _)| idx),
+                (None, None) => self.scene.pick_at(&self.world, p, now),
             };
             let object = idx.and_then(|i| crate::camera::pick_focus_object(&self.world, i, now));
             self.camera.alt_focus(p, object, ray, &mut self.world.agent, &self.settings.camera);
@@ -13753,8 +13773,10 @@ impl App {
             // LLToolGrab::handleMouseDown always picks transparent ("scripters
             // rely on this"), whatever Select invisible objects says
             let select_invisible = self.settings.build.select_invisible && !(self.demo && world_click_demo::build_select_invisible_off());
-            self.scene
-                .set_pick_transparent(self.build.open && (select_invisible || self.build.tool == crate::build::Tool::Grab));
+            self.scene.set_pick_transparent(
+                self.build.open && select_invisible,
+                self.build.open && self.build.tool == crate::build::Tool::Grab,
+            );
             self.scene.set_pass_view(&mut self.world, self.settings.debug.pass_view);
             // finished jobs only leave cheap work to the main thread (their
             // data is staged for the GPU by the jobs): a short budget is

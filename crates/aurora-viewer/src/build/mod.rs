@@ -364,8 +364,9 @@ pub struct BuildSettings {
     /// Actual-root pivot: primary linkset root, or primary prim in linked editing.
     pub actual_root: bool,
     /// SelectInvisibleObjects (on, saved; Build › Options): with the build
-    /// floater open, its selection clicks take invisible faces and texture
-    /// holes too (`Scene::set_pick_transparent`, #6696).
+    /// floater open, every pick takes invisible faces and texture holes too,
+    /// the selection clicks and the other tools' picks
+    /// (`Scene::set_pick_transparent`, #6696).
     pub select_invisible: bool,
     /// SelectReflectionProbes: off at each start (settings.xml, Persist=0).
     #[serde(skip)]

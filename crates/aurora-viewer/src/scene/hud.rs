@@ -217,7 +217,7 @@ impl Scene {
         self.hud_pick_impl(
             world,
             cursor,
-            include_hidden || self.debug_alpha.is_some(),
+            include_hidden || self.transparent_picks(),
             false,
             picking::FacePick::Surface,
         )
@@ -227,12 +227,12 @@ impl Scene {
     /// buttons take the press; a plain alpha-zero media panel lets the next
     /// HUD surface take it.
     pub fn hud_click_pick(&self, world: &World, cursor: (f32, f32)) -> Option<(usize, Vec3, (Vec3, Vec3))> {
-        self.hud_pick_impl(world, cursor, self.debug_alpha.is_some(), false, picking::FacePick::HudClick)
+        self.hud_pick_impl(world, cursor, self.transparent_picks(), false, picking::FacePick::HudClick)
     }
 
     /// The HUD move gesture reaches IGNORE prims, but respects texture holes.
     pub fn hud_move_pick(&self, world: &World, cursor: (f32, f32)) -> Option<usize> {
-        self.hud_pick_impl(world, cursor, self.debug_alpha.is_some(), true, picking::FacePick::HudMove)
+        self.hud_pick_impl(world, cursor, self.transparent_picks(), true, picking::FacePick::HudMove)
             .map(|(idx, _, _)| idx)
     }
 
@@ -243,7 +243,7 @@ impl Scene {
     /// action does not decide what a drop lands on (as `inventory_surface`),
     /// and a drop on a HUD must not go to the object behind it.
     pub fn hud_drop_pick(&self, world: &World, cursor: (f32, f32)) -> Option<(usize, Vec3)> {
-        self.hud_pick_impl(world, cursor, self.debug_alpha.is_some(), true, picking::FacePick::HudDrop)
+        self.hud_pick_impl(world, cursor, self.transparent_picks(), true, picking::FacePick::HudDrop)
             .map(|(idx, point, _)| (idx, point))
     }
 
