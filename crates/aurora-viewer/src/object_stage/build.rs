@@ -993,6 +993,15 @@ impl Frame {
     }
 }
 
+/// How much larger an upright figure has to show before it is framed again
+/// (`Steady::upright`): more of its outfit arrived, past what a pose
+/// spreading its arms or legs makes of it.
+const UPRIGHT_GROWN: f32 = 1.5;
+
+/// How far an upright figure's body goes before it is framed again, in radii
+/// of its frame: past a sit's lowered hip and a walk's bob.
+const UPRIGHT_AWAY: f32 = 0.6;
+
 /// The frame of a moving avatar: held by its body, so that nothing that moves
 /// on it (a tail, wings, arms, a swaying hip) moves the picture.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1016,6 +1025,26 @@ impl Steady {
             frame.radius = half.length().clamp(frame.radius, frame.radius * 1.2);
         }
         Steady { frame, body }
+    }
+
+    /// The frame of an upright figure in its own view (`StageUi::upright`):
+    /// `held` as it is while the figure moves in it, framed again only when
+    /// it changes size a lot (its outfit still arriving; not a pose that
+    /// spreads its arms), or when its body is far from where it was framed
+    /// (an animation that moved the hip, or left it moved): the view would
+    /// turn about an empty spot, and its reset would show nothing.
+    pub fn upright(held: Option<Steady>, bounds: &Bounds, body: Vec3) -> Steady {
+        let now = Steady::of(bounds, body);
+        match held {
+            Some(held)
+                if now.frame.radius < held.frame.radius * UPRIGHT_GROWN
+                    && now.frame.radius > held.frame.radius * 0.6
+                    && body.distance(held.body) < held.frame.radius * UPRIGHT_AWAY =>
+            {
+                held
+            }
+            _ => now,
+        }
     }
 
     /// What is shown now is of another size (more of it has arrived).

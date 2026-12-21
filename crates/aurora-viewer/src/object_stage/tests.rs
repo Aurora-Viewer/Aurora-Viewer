@@ -207,6 +207,38 @@ fn a_moving_avatar_does_not_glide_in_the_view() {
     assert!(away > 3.0 && away < 5.0, "a body elsewhere is followed: {away}");
 }
 
+/// An upright figure's frame stays still while it sits or walks, and goes with
+/// a body an animation moved away: the view would turn about an empty spot and
+/// its reset show nothing (the import window's preview, 2026-12-21).
+#[test]
+fn an_upright_figure_moved_away_is_framed_again() {
+    let (world, model) = worn_model();
+    let rest: Vec<Mat4> = world.avatar_lib.rig.default_world_inv.iter().map(|m| m.inverse()).collect();
+    let shown = |by: Vec3| {
+        let joints: Vec<Mat4> = rest.iter().map(|m| Mat4::from_translation(by) * *m).collect();
+        (model.bounds(&model.bones(&joints)), model.body(&joints))
+    };
+    let (bounds, body) = shown(Vec3::ZERO);
+    let start = Steady::upright(None, &bounds, body);
+    let radius = start.frame.radius;
+    let (bounds, body) = shown(Vec3::NEG_Z * radius * 0.45);
+    assert_eq!(
+        Steady::upright(Some(start), &bounds, body),
+        start,
+        "a lowered hip: the picture holds still"
+    );
+    for away in [Vec3::NEG_Z, Vec3::Z, Vec3::X] {
+        let by = away * radius * 3.0;
+        let (bounds, body) = shown(by);
+        let frame = Steady::upright(Some(start), &bounds, body).frame;
+        assert!(
+            frame.center.distance(start.frame.center + by) < 1e-3,
+            "moved by {by}: in the middle again, not {}",
+            frame.center
+        );
+    }
+}
+
 /// A worn animesh follows the joints of its own skeleton, from the place of its
 /// attachment; on the ground too.
 #[test]

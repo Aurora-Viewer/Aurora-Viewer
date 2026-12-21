@@ -15,7 +15,7 @@
 
 use super::Draft;
 use crate::scene::anim::{AnimStreamer, Controller, Rig, SkeletonBase};
-use glam::{Mat4, Quat};
+use glam::{Mat4, Quat, Vec3};
 use std::time::Instant;
 
 pub struct Player {
@@ -65,9 +65,11 @@ const A_POSE_ARMS: f32 = 45.0;
 
 /// A still pose held over everything: every bone of the skeleton at rest
 /// (the T-pose the skeleton is made in), the upper arms lowered by `arms`
-/// degrees for the A-pose.
+/// degrees for the A-pose. The pelvis's place is held too: our copy takes
+/// the one a stopped animation left on us (`Controller::hold_positions`),
+/// and with nothing to set it the body would stay away from its place.
 pub fn still_pose(rig: &Rig, arms: f32) -> aurora_assets::anim::Animation {
-    use aurora_assets::anim::{Animation, JointMotion, RotKey};
+    use aurora_assets::anim::{Animation, JointMotion, PosKey, RotKey};
     let lowered = arms.to_radians();
     let mut names: Vec<&String> = rig.names.keys().filter(|name| name.starts_with('m')).collect();
     names.sort();
@@ -81,11 +83,15 @@ pub fn still_pose(rig: &Rig, arms: f32) -> aurora_assets::anim::Animation {
                 "mShoulderRight" => Quat::from_rotation_x(lowered),
                 _ => Quat::IDENTITY,
             };
+            let place = (name == "mPelvis").then_some(PosKey {
+                time: 0.0,
+                position: Vec3::ZERO,
+            });
             JointMotion {
                 joint_name: name.clone(),
                 priority: 4,
                 rot_keys: vec![RotKey { time: 0.0, rotation }],
-                pos_keys: Vec::new(),
+                pos_keys: place.into_iter().collect(),
             }
         })
         .collect();
