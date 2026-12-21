@@ -350,6 +350,13 @@ impl State {
                 draft.item = item.clone();
                 draft.original = draft.edited.clone();
                 world.inventory.add_items(vec![item]);
+                if !copied {
+                    let values = world
+                        .avatar_lib
+                        .shape_params
+                        .edit_values(world.server_visual_params(), &draft.edited.params);
+                    world.hold_saved_shape(Some(values));
+                }
                 self.message = aurora_i18n::tr!("shape-saved").into();
                 self.copy_name = None;
                 // A copied shape is worn through the regular confirmed COF path.

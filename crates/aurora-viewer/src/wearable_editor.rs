@@ -301,13 +301,7 @@ impl State {
         {
             // Only this wearable's editable controls may affect the avatar.
             // Preserve every other parameter and unknown asset field on disk.
-            let values: BTreeMap<_, _> = catalog::PARAMS
-                .iter()
-                .filter(|param| param.kind == draft.edited.kind)
-                .filter_map(|param| draft.edited.params.get(&param.id).map(|value| (param.id, *value)))
-                .collect();
-            let preview = world.avatar_lib.shape_params.edit_values(world.server_visual_params(), &values);
-            world.preview_shape(Some(preview));
+            world.preview_shape(Some(edited_values(world, &draft.edited)));
         }
     }
 
@@ -598,6 +592,9 @@ impl State {
                 draft.item = item.clone();
                 draft.original = draft.edited.clone();
                 self.preview.cache(item.id, item.asset_id, draft.edited.clone());
+                // closing the editor must not bring the old look back while the
+                // region's answer is on its way
+                world.hold_saved_shape(Some(edited_values(world, &draft.edited)));
                 world.inventory.add_items(vec![item]);
                 self.copy_name = None;
                 self.message = aurora_i18n::tr!("wearable-saved").into();
@@ -613,4 +610,16 @@ impl State {
             }
         }
     }
+}
+
+/// The own avatar's visual parameters with this wearable's edits applied.
+/// Only this wearable's editable controls may affect the avatar; every other
+/// parameter and unknown asset field stays as it is.
+fn edited_values(world: &World, edited: &Wearable) -> Vec<u8> {
+    let values: BTreeMap<_, _> = catalog::PARAMS
+        .iter()
+        .filter(|param| param.kind == edited.kind)
+        .filter_map(|param| edited.params.get(&param.id).map(|value| (param.id, *value)))
+        .collect();
+    world.avatar_lib.shape_params.edit_values(world.server_visual_params(), &values)
 }

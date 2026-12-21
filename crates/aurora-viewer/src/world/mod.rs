@@ -796,6 +796,9 @@ pub struct World {
     /// Bakes the scene swapped in, by avatar (`refresh_bakes`).
     bake_refreshes: HashMap<Uuid, u64>,
     shape_preview: Option<Vec<u8>>,
+    /// The shape just saved from an editor, drawn for our own avatar until
+    /// the region sends the appearance that carries it (`hold_saved_shape`).
+    shape_saved: Option<Vec<u8>>,
     preview_bakes: HashMap<usize, Uuid>,
     /// Our own bakes as last sent (local_bakes.rs). The region does not send
     /// our appearance back after a change (OpenSim sends it to the others),
@@ -1412,6 +1415,7 @@ impl World {
             appearance_counter: 1,
             bake_refreshes: HashMap::new(),
             shape_preview: None,
+            shape_saved: None,
             preview_bakes: HashMap::new(),
             local_bakes: HashMap::new(),
             shape_preview_generation: 0,
@@ -3314,6 +3318,11 @@ impl World {
         {
             return Some(values);
         }
+        if *avatar == self.agent_id
+            && let Some(values) = &self.shape_saved
+        {
+            return Some(values);
+        }
         if let Some(values) = self.shape_tweens.shown(avatar) {
             return Some(values);
         }
@@ -3362,6 +3371,18 @@ impl World {
     pub fn preview_shape(&mut self, values: Option<Vec<u8>>) {
         if self.shape_preview != values {
             self.shape_preview = values;
+            self.shape_preview_generation = self.shape_preview_generation.wrapping_add(1);
+        }
+    }
+
+    /// Our own avatar keeps showing a shape that was just saved until the
+    /// region's next appearance of ours arrives: closing the editor must not
+    /// bring the old shape back while the bake is under way (the Legacy Viewer
+    /// draws its own avatar from its wearables, not from the region's answer).
+    /// `None` drops it.
+    pub fn hold_saved_shape(&mut self, values: Option<Vec<u8>>) {
+        if self.shape_saved != values {
+            self.shape_saved = values;
             self.shape_preview_generation = self.shape_preview_generation.wrapping_add(1);
         }
     }
@@ -4387,6 +4408,7 @@ impl World {
                 }
                 self.appearance_counter += 1;
                 if own {
+                    self.hold_saved_shape(None);
                     // (with the outfit restore lines: when our bakes came; the
                     // hover height is the one the region tells the other
                     // viewers: after a region change, what the region left

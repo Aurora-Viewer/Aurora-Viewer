@@ -40,6 +40,36 @@ fn edit_then_cancel_restores_the_latest_authoritative_appearance() {
 }
 
 #[test]
+fn a_saved_shape_stays_drawn_until_the_region_answers() {
+    let (mut world, mut state) = fixture();
+    let old = world.visual_params(&world.agent_id).map(<[u8]>::to_vec);
+    state.draft.as_mut().expect("draft").set(height(), 2.0);
+    state.changed(&mut world);
+    let edited = world.visual_params(&world.agent_id).expect("preview").to_vec();
+    let request = Uuid::from_u128(77);
+    let draft = state.draft.as_mut().expect("draft");
+    draft.pending = Some(request);
+    let item = draft.item.clone();
+    state.close_after_save = true;
+    assert!(state.saved(&mut world, request, Ok(item)).is_none());
+    // closed, and no appearance came yet: the saved shape stays, not the old one
+    assert_eq!(world.visual_params(&world.agent_id).map(<[u8]>::to_vec), Some(edited.clone()));
+    assert_ne!(old.as_deref(), Some(edited.as_slice()));
+    // the region's answer takes over
+    let answer = world.avatar_lib.shape_params.values_with(&[(33, 1.0)]);
+    world.apply(NetEvent::Appearance(AvatarAppearance {
+        avatar_id: world.agent_id,
+        visual_params: answer.clone(),
+        texture_entry: None,
+        cof_version: 9,
+        appearance_version: 1,
+        hover_height: 0.0,
+        attachments: Vec::new(),
+    }));
+    assert_eq!(world.visual_params(&world.agent_id), Some(answer.as_slice()));
+}
+
+#[test]
 fn bounds_and_nonfinite_input_do_not_corrupt_the_shape() {
     let (_, mut state) = fixture();
     let draft = state.draft.as_mut().expect("draft");
