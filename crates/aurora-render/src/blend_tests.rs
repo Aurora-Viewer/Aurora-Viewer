@@ -1869,7 +1869,7 @@ fn the_lighting_depth_passes_leave_out_the_lying_texels() {
             .unwrap_or_else(|| panic!("pipeline {name}"));
         let described = &renderer[renderer[..at].rfind("pipe(PipeDesc {").expect("its description")..at];
         assert!(
-            described.contains(&format!("(\"LAYER_BEHIND\", if cfg!(target_os = \"macos\") {{ 0.0 }} else {{ {behind} }})")),
+            described.contains(&format!("(\"LAYER_BEHIND\", {behind})")),
             "{name}: {described}"
         );
     }

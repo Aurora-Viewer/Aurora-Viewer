@@ -3244,7 +3244,7 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
     // Share this calculation across both lighting branches: duplicating its
     // wave/shadow code crashes Apple's Metal pipeline compiler.
     var caustic_light = vec3<f32>(0.0);
-    if ((rec.flags.x & FLAG_FULLBRIGHT) == 0u && !black && in.world_pos.z < frame.params.y) {
+    if ((rec.flags.x & FLAG_FULLBRIGHT) == 0u && !black) {
         caustic_light = m.color.rgb * (1.0-m.unlit) * water_caustics(in.world_pos,m.n);
     }
     var col: vec3<f32>;

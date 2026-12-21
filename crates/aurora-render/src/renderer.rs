@@ -9490,7 +9490,7 @@ impl Backend {
                 depth_compare: wgpu::CompareFunction::Greater,
                 constants: &[
                     ("DEPTH_FACE_CULL", 1.0),
-                    ("LAYER_BEHIND", if cfg!(target_os = "macos") { 0.0 } else { 2.0 }),
+                    ("LAYER_BEHIND", 2.0),
                 ],
                 ..base("prepass contact", depth_vs, "fs_opaque")
             })
@@ -9506,7 +9506,7 @@ impl Backend {
                     ("DEPTH_CONTACT_ALPHA", SCREEN_SOLID_ALPHA),
                     ("TRACE_RECEIVER_PASS", 1.0),
                     ("DEPTH_FACE_CULL", 1.0),
-                    ("LAYER_BEHIND", if cfg!(target_os = "macos") { 0.0 } else { 1.0 }),
+                    ("LAYER_BEHIND", 1.0),
                 ],
                 ..base("prepass solid", depth_vs, "fs_opaque")
             })
@@ -9585,7 +9585,7 @@ impl Backend {
                     ("DEPTH_CONTACT_ALPHA", SCREEN_BLEND_ALPHA),
                     ("TRACE_RECEIVER_PASS", 1.0),
                     ("DEPTH_FACE_CULL", 1.0),
-                    ("LAYER_BEHIND", if cfg!(target_os = "macos") { 0.0 } else { 2.0 }),
+                    ("LAYER_BEHIND", 2.0),
                 ],
                 ..base("prepass contact normals", depth_normal_vs, "fs_depth_contact_normal")
             })
@@ -9616,7 +9616,7 @@ impl Backend {
                     ("DEPTH_CONTACT_ALPHA", SCREEN_SOLID_ALPHA),
                     ("TRACE_RECEIVER_PASS", 1.0),
                     ("DEPTH_FACE_CULL", 1.0),
-                    ("LAYER_BEHIND", if cfg!(target_os = "macos") { 0.0 } else { 1.0 }),
+                    ("LAYER_BEHIND", 1.0),
                 ],
                 ..base("prepass solid normals", depth_normal_vs, "fs_depth_contact_normal")
             })
