@@ -7397,10 +7397,6 @@ impl Scene {
                 }
                 match pass {
                     Pass::Blend => {
-                        #[cfg(target_os = "macos")]
-                        if g.rigged && !g.is_avatar && (blend_d > 14.0 || (blend_d > 7.5 && cmd.index_count > 3600)) {
-                            continue;
-                        }
                         let entry = blend_order::BlendEntry {
                             distance: blend_order::filed_at(
                                 view.eye,

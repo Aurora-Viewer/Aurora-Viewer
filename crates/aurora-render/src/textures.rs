@@ -1707,7 +1707,8 @@ pub struct TextureTable {
 }
 
 /// Vertex reads of material textures add the location table to the
-/// scene's seven vertex storage buffers (frame and six record bindings).
+/// scene's seven base vertex storage buffers (frame and six record bindings;
+/// record binding 7 is enabled on macOS only when the limit is >= 9).
 pub(crate) fn vertex_textures(limits: &wgpu::Limits) -> bool {
     limits.max_storage_buffers_per_shader_stage >= 8
 }
