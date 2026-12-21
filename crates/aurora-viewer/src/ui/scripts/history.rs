@@ -303,7 +303,7 @@ impl History {
         let mut open = self.open;
         let mut floater = Floater::new(
             WINDOW,
-            format!("{} — {}", tr!("script-history-title"), e.name),
+            tr!("script-history-title-named", script = e.name.as_str()),
             ctx.content_rect().center() - WINDOW_SIZE / 2.0,
             WINDOW_SIZE,
         );
