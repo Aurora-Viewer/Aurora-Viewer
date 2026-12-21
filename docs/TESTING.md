@@ -17431,8 +17431,10 @@ What the inventory must show with these scenarios:
   floating texts, the labels of beacons and guides) where the next real
   frame has them, as before (`fg_labels.rs`). Unset, the window's image is
   copied right after the labels and they are drawn again on the generated
-  frame, each moved half way back to where the last real frame had it by
-  the camera's motion, hidden where the real frame hid it; the HUD
+  frame, each moved half way back to where the last real frame had it (a
+  tag, a floating text or a chat bubble half way between where the two
+  real frames drew it; any other label by the camera's motion), hidden
+  where the real frame hid it; the HUD
   attachments and the windows stay the real frame's. To see it:
   `AURORA_DEMO_CROWD=30 AURORA_DEMO_POS=150,127 AURORA_AA=7
   AURORA_FG_PROTO=present AURORA_FPS_LIMIT=60
@@ -17443,8 +17445,13 @@ What the inventory must show with these scenarios:
   `AURORA_FG_PROTO_FRAMES=900-907`, compare a tag's place in
   `shown_live_<n>` with its places in `shown_<n-1>` and `shown_<n>`: half
   way between them (0.03 of the step on average on 2026-12-18, against
-  0.51 with the variable), less half the avatar's own motion in a frame
-  (the labels move with the camera alone). With `AURORA_PROFILE=1` the
+  0.51 with the variable). Our own tag barely moves on screen while the
+  camera turns round us, or follows us walking
+  (`AURORA_DEMO_DOUBLECLICK=walk` without the camera variable, frames
+  715-722): on the generated frames it stays on our head (0.5 and 0.2 px
+  off, against 5.2 and 3.7 px when it was moved by the camera alone). The
+  orbit is a mouse drag: if the window loses the focus the drag ends and
+  the camera stops. With `AURORA_PROFILE=1` the
   copies and the second label pass are in `g_interface` (about 0.11 ms a
   drawn frame at 1920 x 1080 on an RTX 4090).
   Windows' DLSS frame generation (Streamline) recomposes the interface

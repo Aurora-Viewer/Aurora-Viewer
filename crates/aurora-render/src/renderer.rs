@@ -15864,6 +15864,9 @@ impl Backend {
         }
         // while the depth is jittered, the world labels are steadied over the
         // frames (label_depth.rs); their history goes with TAA's and DLSS's
+        // (and frame generation's frame moves the keyed ones from their
+        // last places, which a cut makes another view's)
+        let label_cut = self.motion_cut || self.prev_motion_view.is_none();
         let label_steady = self.taa.as_ref().map(|taa| crate::label_depth::Steady {
             reproj: Mat4::from_cols_array_2d(&main.motion_reproj),
             frame: self.frame_index,
@@ -21888,6 +21891,8 @@ impl Backend {
                         jitter: depth_jitter,
                         steady: label_steady,
                         to_last: Mat4::from_cols_array_2d(&main.motion_reproj),
+                        frame: self.frame_index,
+                        cut: label_cut,
                     },
                 );
             } else {

@@ -440,8 +440,8 @@ DLSS makes the frame from the drawn one before
 the interface; the interface on the generated frame is the drawn frame's,
 laid over it wherever the interface drew, except the world labels (name
 tags, floating texts): those are drawn again on the generated frame, each
-moved half way back to the last drawn frame's place by the camera, so that
-they move with the scene (`fg_labels.rs`; `AURORA_FG_LABELS=0` lays the
+moved half way back to where the last drawn frame drew it, so that they
+move with the scene (`fg_labels.rs`; `AURORA_FG_LABELS=0` lays the
 drawn frame's over it, as before). While it runs the window presents under Fifo,
 whatever the vsync setting (not an `AURORA_PRESENT_MODE` forced for a
 test: *For a test*, below). The frame rate limit of Preferences counts the

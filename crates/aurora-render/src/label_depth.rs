@@ -40,18 +40,28 @@
 //! from the scene before the labels (fg_labels.rs): the labels are drawn
 //! on it again, each moved where that frame has it
 //! ([`LabelDepth::render_moved`]), so that they move with the heads at the
-//! rate frames are shown, not at the rate they are drawn.
+//! rate frames are shown, not at the rate they are drawn. A label that
+//! follows something ([`world_label_of`]: an avatar's tag, an object's
+//! floating text) goes half way between where the last frame and this one
+//! drew it, whatever moved it: the avatar walking, its point pulled toward
+//! an eye that moves (our own tag, the camera following us). Any other is
+//! moved by the camera alone, its point taken as still.
 
 use crate::gpu_alloc::{Backoff, grow_upload_buffer};
 use crate::pipeline_cache::CachedPipelines;
 use bytemuck::{Pod, Zeroable};
 use egui::epaint::{ClippedPrimitive, Primitive};
 use glam::{Mat4, Vec2, Vec3};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-/// Where the shapes that follow stand in the world; None for nowhere.
-struct At(Option<Vec3>);
+/// Where the shapes that follow stand in the world, None for nowhere; and
+/// what they follow from frame to frame, when known ([`world_label_of`]).
+struct At {
+    at: Option<Vec3>,
+    key: Option<u64>,
+}
 
 /// A guide segment has a different depth at each endpoint. Depth is linear
 /// in screen space; its egui vertices retain that slope across the line.
@@ -64,7 +74,26 @@ struct Along(Vec3, Vec3);
 pub fn world_label_at(ctx: &egui::Context, at: Option<Vec3>) {
     ctx.layer_painter(egui::LayerId::background()).add(egui::PaintCallback {
         rect: ctx.content_rect(),
-        callback: Arc::new(At(at)),
+        callback: Arc::new(At { at, key: None }),
+    });
+}
+
+/// [`world_label_at`] for a label that follows something from frame to
+/// frame, `key` telling it from the others (an avatar's name tag, an
+/// object's floating text): frame generation's frame shows what is painted
+/// after this call half way between where the last frame and this one drew
+/// it, whatever moved it (the camera, the avatar, its point pulled toward
+/// the eye). A label without a key is moved by the camera alone, its point
+/// taken as still.
+pub fn world_label_of<K: std::hash::Hash + ?Sized>(ctx: &egui::Context, at: Vec3, key: &K) {
+    use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+    let key = BuildHasherDefault::<DefaultHasher>::default().hash_one(key);
+    ctx.layer_painter(egui::LayerId::background()).add(egui::PaintCallback {
+        rect: ctx.content_rect(),
+        callback: Arc::new(At {
+            at: Some(at),
+            key: Some(key),
+        }),
     });
 }
 
@@ -130,6 +159,8 @@ fn beacon_line_depth_tracks_both_ends_and_clips_the_near_plane() {
         jitter: Vec2::ZERO,
         steady: None,
         to_last: Mat4::IDENTITY,
+        frame: 1,
+        cut: false,
     };
     let a = Vec3::new(-1.0, 0.0, -2.0);
     let b = Vec3::new(1.0, 0.0, -10.0);
@@ -157,6 +188,8 @@ fn move_guide_depth_stays_accurate_across_the_camera_plane_in_both_directions() 
         jitter: Vec2::ZERO,
         steady: None,
         to_last: Mat4::IDENTITY,
+        frame: 1,
+        cut: false,
     };
     let pivot = Vec3::new(1.0, 0.0, -5.0);
     let a = pivot + Vec3::Z * 256.0;
@@ -186,7 +219,8 @@ struct Vertex {
     color: [u8; 4],
     depth: f32,
     /// Where it stands on frame generation's frame, from where it is
-    /// drawn, in pixels (y down): [`half_way_back`] ([`LabelDepth::render_moved`]).
+    /// drawn, in pixels (y down): [`half_way_back`], or [`half_way`] for a
+    /// keyed label ([`LabelDepth::render_moved`]).
     shift: [f32; 2],
 }
 
@@ -218,6 +252,91 @@ fn label_shift(at: Vec3, view: &LabelView) -> Vec2 {
         return Vec2::ZERO;
     }
     half_way_back(view.to_last, clip.truncate() / clip.w, view.size).round()
+}
+
+/// A label that moved farther than this part of the surface's larger side
+/// between two frames did not move: it jumped (a teleport within the
+/// region, an avatar that sat down far away, another label taking its key).
+/// Frame generation's frame then shows it where this frame has it.
+const LABEL_JUMP: f32 = 0.125;
+
+/// Where a keyed label stands on frame generation's frame, from where this
+/// frame draws it (`now`, in pixels, y down): half way back to where the
+/// last frame drew it (`was`), in whole pixels as [`label_shift`]. Zero
+/// after a jump ([`LABEL_JUMP`]).
+fn half_way(was: Vec2, now: Vec2, size: [u32; 2]) -> Vec2 {
+    let back = was - now;
+    let jump = size[0].max(size[1]) as f32 * LABEL_JUMP;
+    if !back.is_finite() || back.length() > jump {
+        return Vec2::ZERO;
+    }
+    (back * 0.5).round()
+}
+
+/// The keyed labels' places, this frame's and the last frame's: each label
+/// known by its key and, for labels sharing one (a speaker's chat bubbles),
+/// its rank among them in the frame.
+#[derive(Default)]
+struct Places {
+    last: HashMap<(u64, u32), Vec2>,
+    now: HashMap<(u64, u32), Vec2>,
+    ranks: HashMap<u64, u32>,
+    /// The frame whose places `now` holds.
+    frame: Option<u64>,
+    /// `last` holds the frame just before this one, with no cut between.
+    usable: bool,
+}
+
+impl Places {
+    /// Frame `frame` begins: the last frame's places are kept for it, unless
+    /// it was not the frame just before or the view was cut (`cut`: a
+    /// teleport, a camera jump, the scene moved as a whole).
+    fn begin(&mut self, frame: u64, cut: bool) {
+        std::mem::swap(&mut self.last, &mut self.now);
+        self.now.clear();
+        self.ranks.clear();
+        self.usable = !cut && self.frame.is_some_and(|last| last.wrapping_add(1) == frame);
+        self.frame = Some(frame);
+    }
+
+    /// The label keyed `key` is drawn around `now` this frame (pixels, y
+    /// down; None: nothing of it): kept for the next, and where frame
+    /// generation's frame has it ([`half_way`]); zero when the last frame
+    /// had no such label or did not count.
+    fn shift(&mut self, key: u64, now: Option<Vec2>, size: [u32; 2]) -> Vec2 {
+        let rank = self.ranks.entry(key).or_insert(0);
+        let id = (key, *rank);
+        *rank += 1;
+        let Some(now) = now.filter(|now| now.is_finite()) else {
+            return Vec2::ZERO;
+        };
+        self.now.insert(id, now);
+        match self.last.get(&id) {
+            Some(&was) if self.usable => half_way(was, now, size),
+            _ => Vec2::ZERO,
+        }
+    }
+}
+
+/// A keyed label's `vertices`, all collected: they move together by its
+/// [`Places::shift`], from its foot, the middle of the bottom of what they
+/// cover on the surface. What the frame drew, not where its point projects:
+/// a tag stands on its avatar's root and head
+/// (`ui::hud::Projector::project_name_tag`), and its foot is where it stands
+/// on screen. A tag, a floating text and a chat bubble grow upward from
+/// their foot (a line more, a bubble under the tag): what grows does not
+/// move it.
+fn move_keyed(key: u64, vertices: &mut [Vertex], view: &LabelView, places: &mut Places) {
+    let (lo, hi) = vertices.iter().fold((Vec2::INFINITY, Vec2::NEG_INFINITY), |(lo, hi), v| {
+        let p = Vec2::from(v.pos);
+        (lo.min(p), hi.max(p))
+    });
+    let foot = Vec2::new((lo.x + hi.x) * 0.5, hi.y);
+    let now = (!vertices.is_empty()).then(|| foot * view.pixels_per_point);
+    let shift = places.shift(key, now, view.size).to_array();
+    for v in vertices {
+        v.shift = shift;
+    }
 }
 
 /// [`half_way_back`] for a vertex of a line drawn in the world (`depth` at
@@ -307,8 +426,13 @@ pub(crate) struct LabelView {
     pub steady: Option<Steady>,
     /// This frame's clip space, without the jitter, to the last frame's
     /// (renderer.rs `camera_reproj`, the identity after a cut): where frame
-    /// generation's frame has each label ([`half_way_back`]).
+    /// generation's frame has each label without a key ([`half_way_back`]).
     pub to_last: Mat4,
+    /// The renderer's frame number: one more at each frame.
+    pub frame: u64,
+    /// The last frame showed another view (a teleport, a camera jump, the
+    /// scene moved as a whole): the keyed labels' last places do not count.
+    pub cut: bool,
 }
 
 /// `clip` in whole pixels of a surface of `size`, as egui-wgpu's
@@ -327,6 +451,7 @@ fn scissor(clip: egui::Rect, pixels_per_point: f32, size: [u32; 2]) -> Option<[u
 fn collect(
     primitives: &mut [ClippedPrimitive],
     view: &LabelView,
+    places: &mut Places,
     vertices: &mut Vec<Vertex>,
     indices: &mut Vec<u32>,
     draws: &mut Vec<Draw>,
@@ -335,18 +460,33 @@ fn collect(
     // (what stands nowhere is not moved: drawn where it is, as before)
     let mut shift = Vec2::ZERO;
     let mut along = None;
+    // the keyed label being collected: its key and its first vertex, moved
+    // once all of it is in (`move_keyed`)
+    let mut keyed: Option<(u64, usize)> = None;
     for p in primitives {
         match &p.primitive {
             Primitive::Callback(c) => {
-                if let Some(At(at)) = c.callback.downcast_ref::<At>() {
+                let mark = c.callback.downcast_ref::<At>();
+                let line = c.callback.downcast_ref::<Along>();
+                if (mark.is_some() || line.is_some())
+                    && let Some((key, first)) = keyed.take()
+                {
+                    move_keyed(key, &mut vertices[first..], view, places);
+                }
+                if let Some(&At { at, key }) = mark {
                     along = None;
-                    depth = at
-                        .map(|at| view.view_proj * at.extend(1.0))
-                        // (behind the camera: its label is not on screen)
-                        .filter(|clip| clip.w > 1e-6)
-                        .map_or(NEVER_HIDDEN, |clip| clip.z / clip.w);
-                    shift = at.map_or(Vec2::ZERO, |at| label_shift(at, view));
-                } else if let Some(Along(a, b)) = c.callback.downcast_ref::<Along>() {
+                    // (behind the camera: its label is not on screen)
+                    let clip = at.map(|at| view.view_proj * at.extend(1.0)).filter(|clip| clip.w > 1e-6);
+                    depth = clip.map_or(NEVER_HIDDEN, |clip| clip.z / clip.w);
+                    shift = match (at, key) {
+                        (Some(_), Some(key)) if clip.is_some() => {
+                            keyed = Some((key, vertices.len()));
+                            Vec2::ZERO
+                        }
+                        (Some(at), None) => label_shift(at, view),
+                        _ => Vec2::ZERO,
+                    };
+                } else if let Some(Along(a, b)) = line {
                     along = line_plane(*a, *b, view);
                 }
             }
@@ -398,6 +538,9 @@ fn collect(
         p.primitive = Primitive::Mesh(egui::Mesh::default());
         p.clip_rect = egui::Rect::NOTHING;
     }
+    if let Some((key, first)) = keyed {
+        move_keyed(key, &mut vertices[first..], view, places);
+    }
 }
 
 pub(crate) struct LabelDepth {
@@ -417,6 +560,8 @@ pub(crate) struct LabelDepth {
     /// The history this frame's pass read, for [`Self::render_moved`]: the
     /// index of its view, None when the frame took its own test.
     moved_history: Option<usize>,
+    /// Where the keyed labels stood in this frame and the last one.
+    places: Places,
     layout: wgpu::BindGroupLayout,
     history_layout: wgpu::BindGroupLayout,
     /// Made while the scene's depth is jittered, let go once it is not.
@@ -661,6 +806,7 @@ impl LabelDepth {
             texture_layout,
             format,
             moved_history: None,
+            places: Places::default(),
             layout,
             history_layout,
             history: None,
@@ -713,7 +859,15 @@ impl LabelDepth {
             // no jitter (none, FXAA, SMAA, MSAA): the frame's own test
             self.history = None;
         }
-        collect(primitives, view, &mut self.vertices, &mut self.indices, &mut self.draws);
+        self.places.begin(view.frame, view.cut);
+        collect(
+            primitives,
+            view,
+            &mut self.places,
+            &mut self.vertices,
+            &mut self.indices,
+            &mut self.draws,
+        );
         if self.draws.is_empty() {
             return;
         }
@@ -1043,6 +1197,8 @@ mod tests {
             jitter: Vec2::ZERO,
             steady: None,
             to_last: Mat4::IDENTITY,
+            frame: 1,
+            cut: false,
         };
         let mesh = |vertices| {
             vec![ClippedPrimitive {
@@ -1111,6 +1267,8 @@ mod tests {
             jitter: Vec2::ZERO,
             steady: None,
             to_last: Mat4::IDENTITY,
+            frame: 1,
+            cut: false,
         }
     }
 
@@ -1144,7 +1302,7 @@ mod tests {
 
     fn collected(primitives: &mut [ClippedPrimitive]) -> (Vec<Vertex>, Vec<u32>, Vec<Draw>) {
         let (mut vertices, mut indices, mut draws) = (Vec::new(), Vec::new(), Vec::new());
-        collect(primitives, &view(), &mut vertices, &mut indices, &mut draws);
+        collect(primitives, &view(), &mut Places::default(), &mut vertices, &mut indices, &mut draws);
         (vertices, indices, draws)
     }
 
@@ -1514,7 +1672,7 @@ mod tests {
         let (near, far) = (Vec3::new(5.0, 0.0, 1.0), Vec3::new(40.0, 3.0, 1.0));
         let mut primitives = labels(&[Some(far), Some(near), None]);
         let (mut vertices, mut indices, mut draws) = (Vec::new(), Vec::new(), Vec::new());
-        collect(&mut primitives, &v, &mut vertices, &mut indices, &mut draws);
+        collect(&mut primitives, &v, &mut Places::default(), &mut vertices, &mut indices, &mut draws);
         // the square before any mark and the one after `None` stand
         // nowhere: drawn where they are
         for (square, at) in [(0, None), (1, Some(far)), (2, Some(near)), (3, None)] {
@@ -1527,6 +1685,187 @@ mod tests {
         }
         // (the camera's turn moves both a fair way: the test means something)
         assert!(Vec2::from(vertices.iter().find(|v| square_of(v) == 2).map(|v| v.shift).unwrap_or_default()).length() > 5.0);
+    }
+
+    /// What the interface painted for the world in a frame: after each keyed
+    /// mark ([`world_label_of`]) a square where `vp` draws its point on the
+    /// 800 x 600 surface, `lift` pixels higher (a tag drawn over its avatar),
+    /// or in a corner for a point behind the camera.
+    fn keyed_labels(marks: &[(Vec3, &str)], vp: Mat4, lift: f32) -> Vec<ClippedPrimitive> {
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(Default::default(), |_| {
+            let painter = ctx.layer_painter(egui::LayerId::background());
+            for (at, key) in marks {
+                world_label_of(&ctx, *at, key);
+                let centre = if (vp * at.extend(1.0)).w > 1e-6 {
+                    pixel(vp, *at).round() - Vec2::new(0.0, lift)
+                } else {
+                    Vec2::splat(20.0)
+                };
+                painter.rect_filled(
+                    Rect::from_center_size(pos2(centre.x, centre.y), vec2(20.0, 20.0)),
+                    0.0,
+                    Color32::GREEN,
+                );
+            }
+            crate::end_world_labels(&ctx);
+        });
+        // no renderer applies the texture changes here
+        output.textures_delta.clear();
+        let mut primitives = ctx.tessellate(output.shapes, output.pixels_per_point);
+        let end = crate::ui_world::take_end(&mut primitives);
+        primitives.truncate(end);
+        primitives
+    }
+
+    /// A frame drawn by `view` with `marks` after the frames `places` kept:
+    /// each square's shift on frame generation's frame.
+    fn keyed_shifts(marks: &[(Vec3, &str)], view: &LabelView, places: &mut Places, lift: f32) -> Vec<Vec2> {
+        places.begin(view.frame, view.cut);
+        let mut primitives = keyed_labels(marks, view.view_proj, lift);
+        let (mut vertices, mut indices, mut draws) = (Vec::new(), Vec::new(), Vec::new());
+        collect(&mut primitives, view, places, &mut vertices, &mut indices, &mut draws);
+        // the squares, in the order painted, each with as many vertices
+        assert_eq!(vertices.len() % marks.len(), 0);
+        vertices
+            .chunks(vertices.len() / marks.len())
+            .map(|square| {
+                let shift = Vec2::from(square[0].shift);
+                assert!(square.iter().all(|v| Vec2::from(v.shift) == shift), "a label moves whole");
+                shift
+            })
+            .collect()
+    }
+
+    fn frame(n: u64, view_proj: Mat4) -> LabelView {
+        LabelView {
+            view_proj,
+            frame: n,
+            ..view()
+        }
+    }
+
+    /// Half the way back from where `now` draws `at_now` to where `was`
+    /// drew `at_was`, in whole pixels, as the squares are drawn.
+    fn half_back(was: Mat4, at_was: Vec3, now: Mat4, at_now: Vec3) -> Vec2 {
+        ((pixel(was, at_was).round() - pixel(now, at_now).round()) * 0.5).round()
+    }
+
+    #[test]
+    fn a_keyed_label_stands_half_way_between_where_the_two_frames_drew_it() {
+        // our own plate, the camera following us as we walk: its point,
+        // pulled toward the eye, moves with the camera, and the plate
+        // barely moves on screen
+        let pulled = |head: Vec3, eye: Vec3| head.lerp(eye, 0.3);
+        let (eye1, eye2) = (Vec3::new(0.0, 0.0, 0.5), Vec3::new(0.2, 0.25, 0.5));
+        let (head1, head2) = (Vec3::new(4.0, 0.0, 0.8), Vec3::new(4.2, 0.3, 0.8));
+        let (vp1, vp2) = (camera(eye1, Vec3::X), camera(eye2, Vec3::new(1.0, 0.02, 0.0)));
+        let (at1, at2) = (pulled(head1, eye1), pulled(head2, eye2));
+        let mut places = Places::default();
+        let first = keyed_shifts(&[(at1, "me")], &frame(1, vp1), &mut places, 0.0);
+        assert_eq!(first, [Vec2::ZERO], "no last place yet");
+        let now = frame(2, vp2);
+        let shift = keyed_shifts(&[(at2, "me")], &now, &mut places, 0.0)[0];
+        let want = half_back(vp1, at1, vp2, at2);
+        assert_eq!(shift, want);
+        assert!(shift.length() < 3.0, "the plate barely moves on screen: {shift}");
+        // the camera alone, the point taken as still, puts it far from there
+        let mut camera_only = now;
+        camera_only.to_last = (vp1.as_dmat4() * vp2.as_dmat4().inverse()).as_mat4();
+        assert!(label_shift(at2, &camera_only).distance(want) > 20.0);
+    }
+
+    #[test]
+    fn a_keyed_label_goes_by_where_it_was_drawn_not_by_its_point() {
+        // a still avatar's tag, lifted 12 pixels over a new chat bubble
+        let vp = view().view_proj;
+        let at = Vec3::new(5.0, 0.0, 1.0);
+        let mut places = Places::default();
+        keyed_shifts(&[(at, "tag")], &frame(1, vp), &mut places, 0.0);
+        let shift = keyed_shifts(&[(at, "tag")], &frame(2, vp), &mut places, 12.0);
+        assert_eq!(shift, [Vec2::new(0.0, 6.0)], "half way down to where it was");
+        assert_eq!(label_shift(at, &view()), Vec2::ZERO, "the camera alone does not move it");
+    }
+
+    #[test]
+    fn a_keyed_label_that_grows_upward_does_not_move() {
+        // a tag that gains a line (or a bubble under it): its foot stays
+        let vertices = |top: f32| -> Vec<Vertex> {
+            [(390.0, top), (410.0, top), (410.0, 300.0), (390.0, 300.0)]
+                .map(|(x, y)| Vertex {
+                    pos: [x, y],
+                    uv: [0.0; 2],
+                    color: [255; 4],
+                    depth: 0.5,
+                    shift: [9.0; 2],
+                })
+                .to_vec()
+        };
+        let mut places = Places::default();
+        places.begin(1, false);
+        move_keyed(7, &mut vertices(280.0), &view(), &mut places);
+        places.begin(2, false);
+        let mut taller = vertices(250.0);
+        move_keyed(7, &mut taller, &view(), &mut places);
+        assert!(taller.iter().all(|v| v.shift == [0.0; 2]));
+        // its foot moving moves it
+        places.begin(3, false);
+        let mut lower: Vec<Vertex> = vertices(250.0)
+            .into_iter()
+            .map(|v| Vertex {
+                pos: [v.pos[0] + 8.0, v.pos[1] + 4.0],
+                ..v
+            })
+            .collect();
+        move_keyed(7, &mut lower, &view(), &mut places);
+        assert!(lower.iter().all(|v| v.shift == [-4.0, -2.0]));
+    }
+
+    #[test]
+    fn a_keyed_label_stays_where_this_frame_draws_it_without_a_last_place() {
+        let vp = view().view_proj;
+        let (a, b) = (Vec3::new(5.0, 0.0, 1.0), Vec3::new(5.0, 0.3, 1.0));
+        let moved = half_back(vp, a, vp, b);
+        assert!(moved.length() > 5.0);
+        let run = |second: LabelView, key2: &str, to: Vec3| {
+            let mut places = Places::default();
+            keyed_shifts(&[(a, "tag")], &frame(1, vp), &mut places, 0.0);
+            keyed_shifts(&[(to, key2)], &second, &mut places, 0.0)[0]
+        };
+        assert_eq!(run(frame(2, vp), "tag", b), moved, "the next frame, same key");
+        assert_eq!(run(frame(2, vp), "other", b), Vec2::ZERO, "a label new this frame");
+        assert_eq!(run(LabelView { cut: true, ..frame(2, vp) }, "tag", b), Vec2::ZERO, "after a cut");
+        assert_eq!(run(frame(3, vp), "tag", b), Vec2::ZERO, "a frame without labels between");
+        // farther than an eighth of the surface's larger side (100 pixels
+        // here) in a frame: a jump, not a motion
+        let far = Vec3::new(5.0, 1.5, 1.0);
+        assert!(pixel(vp, a).distance(pixel(vp, far)) > 100.0);
+        assert_eq!(run(frame(2, vp), "tag", far), Vec2::ZERO, "a jump");
+        // behind the camera: not kept, nothing to move
+        let mut places = Places::default();
+        let behind = keyed_shifts(&[(Vec3::new(-5.0, 0.0, 1.0), "tag")], &frame(1, vp), &mut places, 0.0);
+        assert_eq!(behind, [Vec2::ZERO]);
+        assert_eq!(keyed_shifts(&[(a, "tag")], &frame(2, vp), &mut places, 0.0), [Vec2::ZERO]);
+    }
+
+    #[test]
+    fn labels_sharing_a_key_keep_their_own_places() {
+        // a speaker's two bubbles, one above the other, both drifting right
+        let vp = view().view_proj;
+        let (low, high) = (Vec3::new(5.0, 0.0, 1.0), Vec3::new(5.0, 0.0, 1.6));
+        let drift = Vec3::new(0.0, -0.2, 0.0);
+        let mut places = Places::default();
+        keyed_shifts(&[(low, "bubble"), (high, "bubble")], &frame(1, vp), &mut places, 0.0);
+        let shifts = keyed_shifts(
+            &[(low + drift, "bubble"), (high + drift, "bubble")],
+            &frame(2, vp),
+            &mut places,
+            0.0,
+        );
+        for (shift, at) in shifts.iter().zip([low, high]) {
+            assert_eq!(*shift, half_back(vp, at, vp, at + drift));
+        }
+        assert!(shifts[0].length() > 3.0);
     }
 
     #[test]
@@ -1548,7 +1887,7 @@ mod tests {
         let end = crate::ui_world::take_end(&mut primitives);
         primitives.truncate(end);
         let (mut vertices, mut indices, mut draws) = (Vec::new(), Vec::new(), Vec::new());
-        collect(&mut primitives, &v, &mut vertices, &mut indices, &mut draws);
+        collect(&mut primitives, &v, &mut Places::default(), &mut vertices, &mut indices, &mut draws);
         let end_shift = |p: Vec2| {
             let nearest = vertices
                 .iter()
