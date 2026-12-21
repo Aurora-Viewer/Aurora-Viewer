@@ -104,10 +104,3 @@ jobs:
       - name: Fixture tests
         shell: pwsh
         run: ./scripts/test-pr-slots.ps1
-      # TEMPORARY, dropped before the merge: the sweep's dry run with a token
-      # that cannot see private memberships, like the balance job's
-      - name: Dry run with this token
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: ./scripts/pr-slots.ps1 -Sweep -DryRun
