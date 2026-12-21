@@ -298,7 +298,17 @@ pub fn parse(value: &str) -> DemoBars {
 /// The demo's request, read once.
 pub fn get() -> DemoBars {
     static DEMO: OnceLock<DemoBars> = OnceLock::new();
-    *DEMO.get_or_init(|| std::env::var("AURORA_DEMO_BARS").map(|v| parse(&v)).unwrap_or_default())
+    *DEMO.get_or_init(|| {
+        let mut d = std::env::var("AURORA_DEMO_BARS").map(|v| parse(&v)).unwrap_or_default();
+        // the forced tray preview and focus are capture aids for the
+        // offline demo only: in a live session they must not bypass the
+        // saved "Show window previews" opt-out
+        if std::env::var_os("AURORA_DEMO").is_none() {
+            d.tray_preview = false;
+            d.tray_focus = false;
+        }
+        d
+    })
 }
 
 #[cfg(test)]

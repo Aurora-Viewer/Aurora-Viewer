@@ -861,9 +861,10 @@ fn tray_preview_card(
     cached: &crate::ui::widgets::tray::Cached,
 ) {
     let ctx = ui.ctx().clone();
-    let layout = crate::ui::widgets::tray::preview_layout(anchor, cached.rect, ctx.content_rect());
+    let layout = crate::ui::widgets::tray::preview_layout(anchor, cached.rect, crate::ui::bar_scale::screen(&ctx));
     crate::ui::bar_scale::mark_local(&ctx, egui::LayerId::new(egui::Order::Foreground, Id::unique("window_tray_preview")));
     egui::Area::new(Id::unique("window_tray_preview"))
+        .constrain_to(crate::ui::bar_scale::screen(&ctx))
         .order(egui::Order::Foreground)
         .fixed_pos(layout.card.min)
         .interactable(false)
