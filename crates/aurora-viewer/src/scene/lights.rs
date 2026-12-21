@@ -733,6 +733,10 @@ mod tests {
             unloaded: true,
             ..Default::default()
         };
+        // turned off, before the sync takes its drawing away: still listed
+        // and placed, so only the option leaves it out
+        let listed = lit(&scene);
+        assert!(listed.is_empty(), "not loaded, still listed, yet lit at {listed:?}");
         // (as `stop_drawing` leaves it)
         scene.gpu[prim] = Default::default();
         let off = lit(&scene);
