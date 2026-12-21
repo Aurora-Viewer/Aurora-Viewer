@@ -1674,7 +1674,6 @@ script-save-unavailable = Esta região não suporta guardar scripts.
 script-saving = A guardar e a compilar…
 script-saved = Script guardado e compilado.
 script-saved-not-compiled = Script guardado. Este grid compila os scripts quando são colocados num objeto.
-script-compile-failed = Código-fonte guardado, mas a compilação falhou. Corrija os erros abaixo.
 script-save-hint = Guardar e compilar o script (Ctrl+S).
 script-running = Em execução
 script-target-mono = LSL no Mono

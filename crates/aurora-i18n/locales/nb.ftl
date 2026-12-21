@@ -1673,7 +1673,6 @@ script-save-unavailable = Denne regionen støtter ikke lagring av skript.
 script-saving = Lagrer og kompilerer…
 script-saved = Skriptet er lagret og kompilert.
 script-saved-not-compiled = Skriptet er lagret. Dette gridet kompilerer skript når de legges i et objekt.
-script-compile-failed = Kildekoden er lagret, men kompileringen mislyktes. Rett feilene nedenfor.
 script-save-hint = Lagre og kompiler skriptet (Ctrl+S).
 script-running = Kjører
 script-target-mono = LSL på Mono

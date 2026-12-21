@@ -1665,7 +1665,6 @@ script-save-unavailable = 此区域不支持保存脚本。
 script-saving = 正在保存并编译…
 script-saved = 脚本已保存并编译。
 script-saved-not-compiled = 脚本已保存。此服务器会在脚本放入物件时进行编译。
-script-compile-failed = 源文本已保存，但编译失败。请修正下面的错误。
 script-save-hint = 保存并编译脚本（Ctrl+S）。
 script-running = 运行中
 script-target-mono = LSL（Mono）

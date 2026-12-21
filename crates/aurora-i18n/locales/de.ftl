@@ -1687,7 +1687,6 @@ script-save-unavailable = Diese Region unterstützt das Speichern von Skripts ni
 script-saving = Speichern und kompilieren…
 script-saved = Skript gespeichert und kompiliert.
 script-saved-not-compiled = Skript gespeichert. Dieses Grid kompiliert Skripte, wenn sie in einem Objekt platziert werden.
-script-compile-failed = Quelle gespeichert, aber die Kompilierung ist fehlgeschlagen. Korrigieren Sie die folgenden Fehler.
 script-save-hint = Speichern und kompilieren Sie das Skript (Strg+S).
 script-running = Läuft
 script-target-mono = LSL auf Mono

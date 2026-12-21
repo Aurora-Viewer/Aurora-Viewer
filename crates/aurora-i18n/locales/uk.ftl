@@ -1703,7 +1703,6 @@ script-save-unavailable = Цей регіон не підтримує збере
 script-saving = Збереження й компіляція…
 script-saved = Скрипт збережено й скомпільовано.
 script-saved-not-compiled = Скрипт збережено. Цей грід компілює скрипти, коли їх кладуть в об'єкт.
-script-compile-failed = Джерело збережено, але компіляція не вдалася. Виправте помилки нижче.
 script-save-hint = Зберегти й скомпілювати скрипт (Ctrl+S).
 script-running = Виконується
 script-target-mono = LSL на Mono

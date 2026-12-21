@@ -1701,7 +1701,6 @@ script-save-unavailable = Ten region nie obsługuje zapisywania skryptów.
 script-saving = Zapisywanie i kompilowanie…
 script-saved = Skrypt zapisany i skompilowany.
 script-saved-not-compiled = Skrypt zapisany. Ten świat kompiluje skrypty dopiero po umieszczeniu ich w obiekcie.
-script-compile-failed = Źródło zapisane, ale kompilacja nie powiodła się. Popraw błędy poniżej.
 script-save-hint = Zapisz i skompiluj skrypt (Ctrl+S).
 script-running = Uruchomiony
 script-target-mono = LSL na Mono

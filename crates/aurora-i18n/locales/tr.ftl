@@ -1672,7 +1672,6 @@ script-save-unavailable = Bu bölge komut dosyalarının kaydedilmesini destekle
 script-saving = Kaydediliyor ve derleniyor…
 script-saved = Komut dosyası kaydedildi ve derlendi.
 script-saved-not-compiled = Komut dosyası kaydedildi. Bu grid komut dosyalarını bir nesneye konduklarında derler.
-script-compile-failed = Kaynak kaydedildi ama derleme başarısız oldu. Aşağıdaki hataları düzeltin.
 script-save-hint = Komut dosyasını kaydedin ve derleyin (Ctrl+S).
 script-running = Çalışıyor
 script-target-mono = Mono üzerinde LSL

@@ -1717,7 +1717,6 @@ script-save-unavailable = Этот регион не поддерживает с
 script-saving = Сохранение и компиляция…
 script-saved = Скрипт сохранён и скомпилирован.
 script-saved-not-compiled = Скрипт сохранён. В этом гриде скрипты компилируются при помещении в объект.
-script-compile-failed = Исходный код сохранён, но компиляция завершилась ошибкой. Исправьте ошибки ниже.
 script-save-hint = Сохранить и скомпилировать скрипт (Ctrl+S).
 script-running = Выполняется
 script-target-mono = LSL на Mono

@@ -87,6 +87,18 @@ struct PendingSave {
     running: bool,
 }
 
+/// How the current status word should read in the strip over the source.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum StatusTone {
+    /// Progress: saving, loading, preprocessing.
+    #[default]
+    Plain,
+    /// Done: a saved script, a file outcome.
+    Good,
+    /// Something the reader should act on, or at least not miss.
+    Bad,
+}
+
 pub struct Editor {
     pub target: ScriptTarget,
     /// Inventory list that opened this editor, if any.
@@ -109,6 +121,7 @@ pub struct Editor {
     lua_scripts: bool,
     running: Option<bool>,
     status: String,
+    status_tone: StatusTone,
     errors: Vec<String>,
     compile_failed: bool,
     close_prompt: bool,
@@ -123,6 +136,35 @@ pub struct Editor {
 }
 
 impl Editor {
+    /// A progress word for the strip over the source: a new word brings
+    /// the strip back even if the last one was put away.
+    fn say(&mut self, text: impl Into<String>) {
+        self.status = text.into();
+        self.status_tone = StatusTone::Plain;
+        self.tools.strip_put_away = None;
+    }
+
+    /// A done word for the strip over the source.
+    fn good(&mut self, text: impl Into<String>) {
+        self.status = text.into();
+        self.status_tone = StatusTone::Good;
+        self.tools.strip_put_away = None;
+    }
+
+    /// A failure for the strip over the source, replacing any ordinary word.
+    fn fail(&mut self, text: impl Into<String>) {
+        self.status = text.into();
+        self.status_tone = StatusTone::Bad;
+        self.tools.strip_put_away = None;
+    }
+
+    /// No word at all: the strip then only carries a standing condition.
+    fn clear_status(&mut self) {
+        self.status.clear();
+        self.status_tone = StatusTone::Plain;
+        self.tools.strip_put_away = None;
+    }
+
     /// SLua source: Lua colors, words and help.
     fn lua(&self) -> bool {
         self.compile == CompileTarget::Luau
@@ -182,13 +224,13 @@ impl Editor {
             experience: self.experience.selected,
             running: self.running.unwrap_or(false),
         });
-        self.status = aurora_i18n::tr!("script-saving").into();
+        self.say(aurora_i18n::tr!("script-saving"));
         self.errors.clear();
         self.tools.error_in_source.clear();
         self.tools.diagnostics_processed = false;
         // the LSL preprocessor would mangle SLua source
         if self.processor_settings.preprocessor && self.compile != CompileTarget::Luau {
-            self.status = aurora_i18n::tr!("script-preproc-processing").into();
+            self.say(aurora_i18n::tr!("script-preproc-processing"));
             self.processing = Some(preprocessor::start(
                 self.source.clone(),
                 self.name.clone(),
@@ -332,7 +374,7 @@ impl Editors {
             e.running = None;
             e.close_prompt = false;
             e.close_after_save = false;
-            e.status = aurora_i18n::tr!("script-disconnected").into();
+            e.fail(aurora_i18n::tr!("script-disconnected"));
         }
     }
 
@@ -346,6 +388,13 @@ impl Editors {
             }
         }
         ready
+    }
+
+    /// A point on the strip over the source, for the demo pointer to rest
+    /// on so captures show the panel faded under the pointer.
+    pub fn demo_strip_point(&self) -> Option<egui::Pos2> {
+        let rect = self.documents.first()?.tools.source_rect?;
+        Some(egui::pos2(rect.right() - 140.0, rect.top() + 17.0))
     }
 
     pub fn demo_edit(&mut self, target: ScriptTarget, source: String, save: bool) -> Option<Action> {
@@ -676,6 +725,7 @@ impl Editors {
                 aurora_i18n::tr!("script-no-permission")
             }
             .into(),
+            status_tone: if can_read { StatusTone::Plain } else { StatusTone::Bad },
             errors: Vec::new(),
             compile_failed: false,
             close_prompt: false,
@@ -717,9 +767,9 @@ impl Editors {
                 e.loaded = true;
                 e.compile_failed = false;
                 e.errors.clear();
-                e.status.clear();
+                e.clear_status();
             }
-            Err(reason) => e.status = reason,
+            Err(reason) => e.fail(reason),
         }
     }
 
@@ -792,19 +842,18 @@ impl Editors {
                 } else {
                     (saved.errors.clone(), Vec::new())
                 };
-                e.status = if !saved.compiled {
-                    aurora_i18n::tr!("script-compile-failed")
+                if !saved.compiled {
+                    e.fail(aurora_i18n::tr!("script-saved-compile-failed"));
                 } else if saved.checked {
-                    aurora_i18n::tr!("script-saved")
+                    e.good(aurora_i18n::tr!("script-saved"));
                 } else {
-                    aurora_i18n::tr!("script-saved-not-compiled")
+                    e.good(aurora_i18n::tr!("script-saved-not-compiled"));
                 }
-                .into();
                 if e.close_after_save && saved.compiled && !e.dirty() {
                     e.closed = true;
                 }
             }
-            Err(reason) => e.status.clone_from(reason),
+            Err(reason) => e.fail(reason.clone()),
         }
         e.close_after_save = false;
         true
@@ -923,7 +972,7 @@ impl Editors {
                         e.close_after_save = false;
                         e.compile_failed = true;
                         e.errors = vec![reason];
-                        e.status = aurora_i18n::tr!("script-preproc-failed").into();
+                        e.fail(aurora_i18n::tr!("script-preproc-failed"));
                     }
                 }
             }
@@ -2649,5 +2698,688 @@ print(\"bye\")"
                 errors: vec![]
             })
         ));
+    }
+
+    fn strip_word_count(output: &egui::FullOutput, word: &str) -> usize {
+        output
+            .shapes
+            .iter()
+            .filter(|shape| matches!(&shape.shape, egui::Shape::Text(t) if t.galley.job.text == word))
+            .count()
+    }
+
+    fn strip_word_top(output: &egui::FullOutput, word: &str) -> Option<f32> {
+        output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(t) if t.galley.job.text == word => Some(t.pos.y),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn status_words_ride_over_the_source_without_moving_it() {
+        let ctx = egui::Context::default();
+        let _icons = crate::ui::icons::Icons::load(&ctx, None);
+        let mut editors = Editors::default();
+        let target = target(41);
+        let request = editors.open(target, "Strip".into(), true, true, 0).expect("load");
+        editors.loaded(request, target, Ok("default {}\n".into()));
+        let mut settings = settings::ScriptSettings::default();
+        let mut output = frame_settings(&ctx, &mut editors, &mut settings, vec![]);
+        for _ in 0..3 {
+            output = frame_settings(&ctx, &mut editors, &mut settings, vec![]);
+        }
+        let laid_out = editors.documents[0].tools.source_rect.expect("source frame");
+        assert_eq!(strip_word_count(&output, aurora_i18n::tr!("script-saved")), 0);
+
+        // A failed selection edit: the word appears once, over the source
+        // top, and the laid-out source rect does not move.
+        ctx.data_mut(|d| d.insert_temp(source_id(target).with("selection_error"), true));
+        for _ in 0..3 {
+            output = frame_settings(&ctx, &mut editors, &mut settings, vec![]);
+        }
+        let edit_failed = aurora_i18n::tr!("script-selection-edit-failed").to_string();
+        assert_eq!(strip_word_count(&output, &edit_failed), 1, "the failed edit is shown once");
+        assert!(
+            strip_word_top(&output, &edit_failed).expect("word painted") < laid_out.top() + 60.0,
+            "the word rides over the source top, not under it"
+        );
+        assert_eq!(editors.documents[0].tools.source_rect, Some(laid_out), "the source did not move");
+
+        // Putting the strip away hides the word; the source still does not move.
+        let texture = crate::ui::icons::global("x").expect("close glyph").id();
+        let cross = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Mesh(mesh) if mesh.texture_id == texture && laid_out.contains(mesh.calc_bounds().center()) => {
+                    Some(mesh.calc_bounds().center())
+                }
+                _ => None,
+            })
+            .expect("the strip's cross is over the source");
+        for events in [
+            vec![
+                egui::Event::PointerMoved(cross),
+                egui::Event::PointerButton {
+                    pos: cross,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            vec![egui::Event::PointerButton {
+                pos: cross,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            vec![],
+        ] {
+            output = frame_settings(&ctx, &mut editors, &mut settings, events);
+        }
+        assert_eq!(strip_word_count(&output, &edit_failed), 0, "put away means hidden");
+        assert_eq!(editors.documents[0].tools.source_rect, Some(laid_out));
+
+        // A save the server refuses replaces the put-away word, once.
+        editors.documents[0].source = "changed".into();
+        let Action::Save { request, .. } = editors.documents[0].save().expect("save") else {
+            panic!("save action")
+        };
+        editors.saved(request, target, &Err("the server refused it".into()));
+        for _ in 0..3 {
+            output = frame_settings(&ctx, &mut editors, &mut settings, vec![]);
+        }
+        assert_eq!(strip_word_count(&output, "the server refused it"), 1);
+        assert_eq!(strip_word_count(&output, &edit_failed), 0, "one word at a time");
+        assert_eq!(editors.documents[0].tools.source_rect, Some(laid_out));
+
+        // A file failure arriving over the job channel lands in the same strip.
+        let (sender, receiver) = std::sync::mpsc::channel();
+        editors.documents[0].tools.file_job = Some(files::Job(receiver));
+        sender.send(files::Done::Failed("could not write the file".into())).expect("send");
+        for _ in 0..3 {
+            output = frame_settings(&ctx, &mut editors, &mut settings, vec![]);
+        }
+        assert_eq!(strip_word_count(&output, "could not write the file"), 1);
+        assert_eq!(strip_word_count(&output, "the server refused it"), 0);
+
+        // A successful save is a word in the strip too, in place of the failure.
+        editors.documents[0].source = "changed again".into();
+        let Action::Save { request, .. } = editors.documents[0].save().expect("save") else {
+            panic!("save action")
+        };
+        editors.saved(
+            request,
+            target,
+            &Ok(ScriptSaved {
+                asset: Uuid::from_u128(42),
+                compiled: true,
+                checked: true,
+                errors: vec![],
+            }),
+        );
+        for _ in 0..3 {
+            output = frame_settings(&ctx, &mut editors, &mut settings, vec![]);
+        }
+        assert_eq!(strip_word_count(&output, aurora_i18n::tr!("script-saved")), 1);
+        assert_eq!(strip_word_count(&output, "could not write the file"), 0);
+        assert_eq!(editors.documents[0].tools.source_rect, Some(laid_out));
+
+        // A compile failure: its word in the strip and the diagnostic
+        // line itself under it, each once, over the source top.
+        editors.documents[0].source = "zero()\nstring broken;\nthird()\nfourth()\n".into();
+        let Action::Save { request, .. } = editors.documents[0].save().expect("save") else {
+            panic!("save action")
+        };
+        editors.saved(
+            request,
+            target,
+            &Ok(ScriptSaved {
+                asset: Uuid::from_u128(43),
+                compiled: false,
+                checked: true,
+                errors: vec!["(2, 3) Syntax error".into()],
+            }),
+        );
+        for _ in 0..3 {
+            output = frame_settings(&ctx, &mut editors, &mut settings, vec![]);
+        }
+        let compile_failed = aurora_i18n::tr!("script-saved-compile-failed").to_string();
+        assert_eq!(strip_word_count(&output, &compile_failed), 1);
+        assert_eq!(
+            strip_word_count(&output, "Syntax error"),
+            1,
+            "the readable message rides in the strip"
+        );
+        let place = aurora_i18n::tr!("script-top-diag-location", line = 2i64, column = 3i64).to_string();
+        assert_eq!(strip_word_count(&output, &place), 1, "its place rides muted beside it");
+        assert_eq!(
+            strip_word_count(&output, "(2, 3) Syntax error"),
+            0,
+            "the raw compiler line does not show"
+        );
+        let word_top = strip_word_top(&output, &compile_failed).expect("word painted");
+        let diag_top = strip_word_top(&output, "Syntax error").expect("diagnostic painted");
+        assert!(word_top < laid_out.top() + 60.0, "the compile word rides over the source top");
+        assert!(
+            diag_top > word_top && diag_top < laid_out.top() + 120.0,
+            "the diagnostic sits under the word, still over the source"
+        );
+        // The place is on its own line below the message, aligned with it.
+        let place_top = strip_word_top(&output, &place).expect("place painted");
+        assert!(
+            place_top > diag_top + 12.0 && place_top < laid_out.top() + 160.0,
+            "the place sits on the line below the message"
+        );
+        let left_of = |word: &str| {
+            output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.job.text == word => Some(t.pos.x),
+                _ => None,
+            })
+        };
+        let msg_x = left_of("Syntax error").expect("message painted");
+        let place_x = left_of(&place).expect("place painted");
+        assert!(
+            (msg_x - place_x).abs() < 2.0,
+            "message and place start aligned: {msg_x} vs {place_x}"
+        );
+        assert_eq!(
+            editors.documents[0].tools.source_rect,
+            Some(laid_out),
+            "diagnostics in the strip do not move the source"
+        );
+        // The word is centred on its row's middle line, with its icon.
+        let word_center = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.job.text == compile_failed => Some(t.pos.y + t.galley.size().y / 2.0),
+                _ => None,
+            })
+            .expect("word painted");
+        let alert = crate::ui::icons::global("alert-triangle-filled").expect("alert glyph").id();
+        let icon_center = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Mesh(mesh) if mesh.texture_id == alert && mesh.calc_bounds().center().y < laid_out.top() + 60.0 => {
+                    Some(mesh.calc_bounds().center().y)
+                }
+                _ => None,
+            })
+            .expect("row icon painted");
+        assert!(
+            (word_center - icon_center).abs() < 3.0,
+            "word {word_center} and icon {icon_center} share the middle line"
+        );
+        // Clicking the diagnostic lands the caret on its line. A known
+        // caret first, so a click landing in the source under the strip
+        // (instead of on the diagnostic) cannot pass this.
+        editing::select(&ctx, source_id(target), 5..5, true);
+        output = frame_settings(&ctx, &mut editors, &mut settings, vec![]);
+        let diag_center = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.job.text == "Syntax error" => Some(t.pos + t.galley.size() / 2.0),
+                _ => None,
+            })
+            .expect("diagnostic painted");
+        for events in [
+            vec![
+                egui::Event::PointerMoved(diag_center),
+                egui::Event::PointerButton {
+                    pos: diag_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            vec![egui::Event::PointerButton {
+                pos: diag_center,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            vec![],
+        ] {
+            frame_settings(&ctx, &mut editors, &mut settings, events).textures_delta.clear();
+        }
+        // Line 3 (index 2) at column 3: after "zero()\n" (7) and
+        // "string broken;\n" (15), three characters in.
+        assert_eq!(
+            editing::cursor(&ctx, source_id(target)).primary.index.0,
+            25,
+            "clicking the diagnostic lands the caret exactly on its place"
+        );
+
+        // A diagnostic with no place in it only hovers: the click goes
+        // through to the source under the strip instead.
+        editors.documents[0].errors = vec!["no place in this one".into()];
+        for _ in 0..3 {
+            output = frame_settings(&ctx, &mut editors, &mut settings, vec![]);
+        }
+        assert_eq!(strip_word_count(&output, "no place in this one"), 1);
+        let diag_center = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.job.text == "no place in this one" => Some(t.pos + t.galley.size() / 2.0),
+                _ => None,
+            })
+            .expect("locationless diagnostic painted");
+        editing::select(&ctx, source_id(target), 0..0, true);
+        for events in [
+            vec![
+                egui::Event::PointerMoved(diag_center),
+                egui::Event::PointerButton {
+                    pos: diag_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            vec![egui::Event::PointerButton {
+                pos: diag_center,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            vec![],
+        ] {
+            frame_settings(&ctx, &mut editors, &mut settings, events).textures_delta.clear();
+        }
+        assert!(
+            editing::cursor(&ctx, source_id(target)).primary.index.0 > 0,
+            "the click reached the source under the locationless row"
+        );
+
+        // Under the pointer the panel goes half clear, so the source
+        // behind it shows through; away from it, it is opaque again.
+        editors.documents[0].errors = vec!["(2, 3) Syntax error".into()];
+        for _ in 0..3 {
+            output = frame_settings(&ctx, &mut editors, &mut settings, vec![]);
+        }
+        let diag_center = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.job.text == "Syntax error" => Some(t.pos + t.galley.size() / 2.0),
+                _ => None,
+            })
+            .expect("diagnostic painted");
+        // The panel's fill rides inside the frame's shadow Vec shape.
+        let faded = |output: &egui::FullOutput| {
+            output.shapes.iter().any(|shape| match &shape.shape {
+                egui::Shape::Rect(r) => r.fill.a() == 128 && r.rect.contains(diag_center),
+                egui::Shape::Vec(parts) => parts.iter().any(|part| match part {
+                    egui::Shape::Rect(r) => r.fill.a() == 128 && r.rect.contains(diag_center),
+                    _ => false,
+                }),
+                _ => false,
+            })
+        };
+        output = frame_settings(
+            &ctx,
+            &mut editors,
+            &mut settings,
+            vec![egui::Event::PointerMoved(egui::pos2(10.0, 10.0))],
+        );
+        assert!(!faded(&output), "opaque while the pointer is elsewhere");
+        output = frame_settings(&ctx, &mut editors, &mut settings, vec![egui::Event::PointerMoved(diag_center)]);
+        assert!(faded(&output), "half clear while the pointer is over the strip");
+        // The close button is the small one: its glyph fits in 18 points.
+        let close = crate::ui::icons::global("x").expect("close glyph").id();
+        let glyph = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Mesh(mesh)
+                    if mesh.texture_id == close
+                        && (diag_center.y - mesh.calc_bounds().center().y).abs() < 40.0
+                        && mesh.calc_bounds().center().y < diag_center.y =>
+                {
+                    Some(mesh.calc_bounds())
+                }
+                _ => None,
+            })
+            .expect("close glyph painted");
+        assert!(
+            glyph.width() <= 18.0 && glyph.height() <= 18.0,
+            "the close glyph stays small: {glyph:?}"
+        );
+        output = frame_settings(
+            &ctx,
+            &mut editors,
+            &mut settings,
+            vec![egui::Event::PointerMoved(egui::pos2(10.0, 10.0))],
+        );
+        assert!(!faded(&output), "opaque again once the pointer leaves");
+    }
+
+    #[test]
+    fn the_sixth_diagnostic_is_reachable_in_a_short_editor() {
+        let ctx = egui::Context::default();
+        let _icons = crate::ui::icons::Icons::load(&ctx, None);
+        let mut editors = Editors::default();
+        let target = target(46);
+        let request = editors.open(target, "Short".into(), true, true, 0).expect("load");
+        editors.loaded(request, target, Ok("default {}\n".into()));
+        editors.documents[0].source = "one()\ntwo()\nthree()\nfour()\nfive()\nsix()\n".into();
+        let Action::Save { request, .. } = editors.documents[0].save().expect("save") else {
+            panic!("save action")
+        };
+        editors.saved(
+            request,
+            target,
+            &Ok(ScriptSaved {
+                asset: Uuid::from_u128(47),
+                compiled: false,
+                checked: true,
+                errors: vec![
+                    "(0, 1) first error".into(),
+                    "(0, 2) second error".into(),
+                    "(1, 1) third error".into(),
+                    "(1, 2) fourth error".into(),
+                    "(2, 1) fifth error".into(),
+                    "(2, 2) sixth error".into(),
+                ],
+            }),
+        );
+        super::super::widgets::place_floater(&ctx, &window(target), egui::pos2(100.0, 100.0), Vec2::new(660.0, 300.0));
+        let mut settings = settings::ScriptSettings::default();
+        let mut output = frame_settings(&ctx, &mut editors, &mut settings, vec![]);
+        for _ in 0..3 {
+            output = frame_settings(&ctx, &mut editors, &mut settings, vec![]);
+        }
+        let laid_out = editors.documents[0].tools.source_rect.expect("source frame");
+        let centre_of = |output: &egui::FullOutput, word: &str| {
+            output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.job.text == word => Some(t.pos + t.galley.size() / 2.0),
+                _ => None,
+            })
+        };
+        let first = centre_of(&output, "first error").expect("first diagnostic painted");
+        assert!(
+            first.y < laid_out.bottom(),
+            "the first diagnostic stays over the source, not the footer"
+        );
+        // Collapsed: only the first shows, until the whole list is opened.
+        assert_eq!(centre_of(&output, "sixth error"), None);
+        let show_all = aurora_i18n::tr!("script-top-all-errors", count = 6i64).to_string();
+        let opener = centre_of(&output, &show_all).expect("show-all action painted");
+        for events in [
+            vec![
+                egui::Event::PointerMoved(opener),
+                egui::Event::PointerButton {
+                    pos: opener,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            vec![egui::Event::PointerButton {
+                pos: opener,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            vec![],
+        ] {
+            frame_settings(&ctx, &mut editors, &mut settings, events).textures_delta.clear();
+        }
+        output = frame_settings(&ctx, &mut editors, &mut settings, vec![]);
+        let first = centre_of(&output, "first error").expect("first diagnostic painted after opening");
+        // Scroll the list inside the strip until the sixth row is in view.
+        for _ in 0..3 {
+            frame_settings(
+                &ctx,
+                &mut editors,
+                &mut settings,
+                vec![
+                    egui::Event::PointerMoved(first),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: Vec2::new(0.0, -240.0),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                    },
+                ],
+            )
+            .textures_delta
+            .clear();
+            output = frame_settings(&ctx, &mut editors, &mut settings, vec![]);
+        }
+        let sixth = centre_of(&output, "sixth error").expect("sixth diagnostic painted");
+        assert!(
+            sixth.y < laid_out.bottom(),
+            "the sixth diagnostic is reachable inside the source frame"
+        );
+        editing::select(&ctx, source_id(target), 0..0, true);
+        for events in [
+            vec![
+                egui::Event::PointerMoved(sixth),
+                egui::Event::PointerButton {
+                    pos: sixth,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            vec![egui::Event::PointerButton {
+                pos: sixth,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            vec![],
+        ] {
+            frame_settings(&ctx, &mut editors, &mut settings, events).textures_delta.clear();
+        }
+        // Line 3 (index 2) at column 2: after "one()\n" and "two()\n".
+        assert_eq!(editing::cursor(&ctx, source_id(target)).primary.index.0, 14);
+    }
+
+    #[test]
+    fn the_opener_survives_a_short_strip_full_of_summary_rows() {
+        let ctx = egui::Context::default();
+        let _icons = crate::ui::icons::Icons::load(&ctx, None);
+        let mut editors = Editors::default();
+        // An object script, read-only, running state unknown: the word
+        // row plus two condition rows compete with the diagnostics.
+        let target = ScriptTarget {
+            object: Uuid::from_u128(48),
+            item: Uuid::from_u128(49),
+        };
+        let request = editors.open(target, "Short".into(), true, false, 0).expect("load");
+        editors.loaded(request, target, Ok("one()\ntwo()\nthree()\n".into()));
+        editors.documents[0].fail("Source saved. Compilation failed.");
+        editors.documents[0].errors = vec![
+            "(0, 1) first error".into(),
+            "(1, 1) second error".into(),
+            "(2, 1) third error".into(),
+        ];
+        super::super::widgets::place_floater(&ctx, &window(target), egui::pos2(100.0, 100.0), Vec2::new(660.0, 260.0));
+        let mut settings = settings::ScriptSettings::default();
+        let mut output = frame_settings(&ctx, &mut editors, &mut settings, vec![]);
+        for _ in 0..3 {
+            output = frame_settings(&ctx, &mut editors, &mut settings, vec![]);
+        }
+        let laid_out = editors.documents[0].tools.source_rect.expect("source frame");
+        let centre_of = |output: &egui::FullOutput, word: &str| {
+            output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.job.text == word => Some(t.pos + t.galley.size() / 2.0),
+                _ => None,
+            })
+        };
+        assert_eq!(
+            strip_word_count(&output, "Source saved. Compilation failed."),
+            1,
+            "the word row always shows"
+        );
+        let opener = centre_of(&output, &aurora_i18n::tr!("script-top-all-errors", count = 3i64)).expect("the opener is painted");
+        assert!(opener.y < laid_out.bottom(), "the opener stays reachable inside the source frame");
+    }
+
+    #[test]
+    fn the_waiting_word_retry_asks_for_the_running_state_again() {
+        let ctx = egui::Context::default();
+        let _icons = crate::ui::icons::Icons::load(&ctx, None);
+        let mut editors = Editors::default();
+        let target = ScriptTarget {
+            object: Uuid::from_u128(44),
+            item: Uuid::from_u128(45),
+        };
+        let request = editors.open(target, "Waiting".into(), true, true, 0).expect("load");
+        editors.loaded(request, target, Ok("default {}\n".into()));
+        let mut settings = settings::ScriptSettings::default();
+        let theme = crate::theme::Theme::default();
+        let mut run = |events: Vec<egui::Event>| {
+            theme.apply(&ctx, 1.0);
+            let mut actions = Vec::new();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1600.0, 1000.0))),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    super::super::layout::frame(ui.ctx(), &theme.palette(), false);
+                    actions = editors.show(
+                        ui.ctx(),
+                        &theme.palette(),
+                        &mut settings,
+                        &mut super::super::color_picker::Preferences::default(),
+                    );
+                },
+            );
+            output.textures_delta.clear();
+            (output, actions)
+        };
+        let (mut output, _) = run(vec![]);
+        for _ in 0..3 {
+            (output, _) = run(vec![]);
+        }
+        assert_eq!(strip_word_count(&output, aurora_i18n::tr!("script-waiting-running")), 1);
+        let retry = aurora_i18n::tr!("script-retry").to_string();
+        let button = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.job.text == retry => Some(t.pos + t.galley.size() / 2.0),
+                _ => None,
+            })
+            .expect("the retry button is painted");
+        let (_, pressed) = run(vec![
+            egui::Event::PointerMoved(button),
+            egui::Event::PointerButton {
+                pos: button,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        let (_, released) = run(vec![egui::Event::PointerButton {
+            pos: button,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        assert!(
+            pressed
+                .iter()
+                .chain(released.iter())
+                .any(|action| matches!(action, Action::QueryRunning(t) if *t == target)),
+            "retry asks for the running state again"
+        );
+
+        // Putting the strip away must not strand the editor without a
+        // retry: the status bar keeps one while the state is unknown.
+        let texture = crate::ui::icons::global("x").expect("close glyph").id();
+        let word_top = strip_word_top(&output, aurora_i18n::tr!("script-waiting-running")).expect("waiting word painted");
+        let cross = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Mesh(mesh) if mesh.texture_id == texture && (mesh.calc_bounds().center().y - word_top).abs() < 25.0 => {
+                    Some(mesh.calc_bounds().center())
+                }
+                _ => None,
+            })
+            .expect("the strip's cross is on the word's row");
+        for events in [
+            vec![
+                egui::Event::PointerMoved(cross),
+                egui::Event::PointerButton {
+                    pos: cross,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            vec![egui::Event::PointerButton {
+                pos: cross,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            vec![],
+        ] {
+            (output, _) = run(events);
+        }
+        assert_eq!(
+            strip_word_count(&output, aurora_i18n::tr!("script-waiting-running")),
+            0,
+            "the strip is put away"
+        );
+        let button = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.job.text == retry => Some(t.pos + t.galley.size() / 2.0),
+                _ => None,
+            })
+            .expect("the status bar retry is still there");
+        let (_, pressed) = run(vec![
+            egui::Event::PointerMoved(button),
+            egui::Event::PointerButton {
+                pos: button,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        let (_, released) = run(vec![egui::Event::PointerButton {
+            pos: button,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        assert!(
+            pressed
+                .iter()
+                .chain(released.iter())
+                .any(|action| matches!(action, Action::QueryRunning(t) if *t == target)),
+            "the status bar retry asks again after the strip was put away"
+        );
+
+        // The reply it asks for is what lets the editor save again.
+        use aurora_net::scripts::experiences::ScriptExperiences;
+        let Action::Experiences { request, .. } = editors.load_experiences(target).expect("experiences") else {
+            panic!("load experiences")
+        };
+        editors.experiences_loaded(
+            request,
+            target,
+            ScriptExperiences {
+                associated: Ok(Uuid::nil()),
+                available: Ok(vec![]),
+            },
+        );
+        editors.running(target, false, Some(CompileTarget::Mono));
+        editors.documents[0].source = "changed".into();
+        assert!(editors.documents[0].can_save(), "the reply re-enables save");
     }
 }

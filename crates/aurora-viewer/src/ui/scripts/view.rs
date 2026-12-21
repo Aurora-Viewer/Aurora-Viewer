@@ -24,7 +24,7 @@ use crate::{
     theme::Palette,
     ui::{
         menu,
-        widgets::{Floater, flat_button, icon_button_sized, overlay},
+        widgets::{Floater, flat_button, icon_button_sized, overlay, overlay_opaque},
     },
 };
 use egui::{Id, RichText, Vec2};
@@ -114,6 +114,13 @@ pub(super) struct Tools {
     pub error_in_source: Vec<bool>,
     pub reset_history: bool,
     footer_height: f32,
+    /// What the strip over the source last showed when it was put away:
+    /// it stays away until that key changes or a new word arrives.
+    pub(super) strip_put_away: Option<String>,
+    /// The strip key for which the full diagnostic list was opened.
+    pub(super) strip_expanded_for: Option<String>,
+    /// Where the source frame was laid out last frame, to anchor the strip.
+    pub(super) source_rect: Option<egui::Rect>,
     can_undo: bool,
     can_redo: bool,
     history_cursor: Option<egui::text::CCursorRange>,
@@ -285,7 +292,7 @@ fn run(
             let request = uuid::Uuid::new_v4();
             e.loading = Some(request);
             e.loaded = false;
-            e.status = aurora_i18n::tr!("common-loading-2").into();
+            e.say(aurora_i18n::tr!("common-loading-2"));
             actions.push(Action::Reload { request, target: e.target });
         }
         Command::Revert => e.tools.revert = true,
@@ -361,7 +368,7 @@ fn run(
                 _ => unreachable!("selection command"),
             };
             if !editing::selection_command(ctx, id, &mut e.source, command) {
-                e.status = aurora_i18n::tr!("script-selection-edit-failed").into();
+                e.fail(aurora_i18n::tr!("script-selection-edit-failed"));
             }
         }
         Command::FoldAll => {
@@ -419,12 +426,9 @@ pub(super) fn body(
         let header = ui.scope(|ui| header(ui, p, e, id, &mut *settings, prefs, actions));
         e.tools.header_height = header.response.rect.height();
     }
-    if e.loaded && !e.can_edit {
-        ui.label(RichText::new(aurora_i18n::tr!("script-read-only")).color(p.warn));
-    }
-    // Measure the actual controls: the tabs, object-only rows and
-    // diagnostics. Repaint after a width/status change, without
-    // replaying asynchronous actions.
+    // Measure the actual controls: the tabs and diagnostics.
+    // Repaint after a width/status change, without replaying
+    // asynchronous actions.
     let footer_height = if e.tools.footer_height > 0.0 {
         e.tools.footer_height
     } else {
@@ -432,6 +436,9 @@ pub(super) fn body(
     };
     let height = (ui.available_height() - footer_height - ui.spacing().item_spacing.y - 8.0).max(120.0);
     source(ui, p, e, id, settings, height, &prefs.search);
+    // Over the source's top, below the toolbar: painting it last over the
+    // source frame leaves its layout, scroll and caret where they were.
+    top_strip(ui, p, e, id, actions);
     // The tabs ride under the source, over the footer: they stay in the
     // measured room so the source never slides under them.
     let footer = ui.scope(|ui| {
@@ -752,52 +759,461 @@ fn word_width(ui: &egui::Ui, text: &str) -> f32 {
     ui.fonts_mut(|fonts| fonts.layout_no_wrap(text.to_owned(), font, egui::Color32::PLACEHOLDER).size().x) + 22.0
 }
 
-/// The row under the source: the save status on the left and, where the
-/// preprocessor is in play, the Source/Preprocessed tabs floated right.
+/// The row under the source: where the preprocessor is in play, the
+/// Source/Preprocessed tabs floated right. Status words ride over the
+/// source instead (see `top_strip`), so they never appear here too.
 /// One small size for the whole row, like the status bar below it.
 fn tabs_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, settings: &ScriptSettings) {
     let tabs = settings.preprocessor || e.tools.has_processed || e.tools.processed;
     if !tabs {
         e.tools.processed = false;
-    }
-    if e.status.is_empty() && !tabs {
         return;
     }
     // Inset from the window's edges like the status bar below, so the
     // row never runs past the source sink above it.
     ui.horizontal(|ui| {
         ui.add_space(8.0);
-        if !e.status.is_empty() {
-            ui.label(
-                RichText::new(&e.status)
-                    .small()
-                    .color(if e.compile_failed { p.danger } else { p.muted }),
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_space(8.0);
+            // Right to left, so Source stays left of Preprocessed.
+            ui.spacing_mut().interact_size.y = 18.0;
+            for (value, label) in [
+                (true, aurora_i18n::tr!("script-tab-processed")),
+                (false, aurora_i18n::tr!("script-tab-source")),
+            ] {
+                let color = if e.tools.processed == value {
+                    p.ink
+                } else {
+                    p.ink.gamma_multiply(0.6)
+                };
+                if ui
+                    .add(egui::Button::new(egui::RichText::new(label).small().color(color)).frame(false))
+                    .clicked()
+                {
+                    e.tools.processed = value;
+                }
+            }
+        });
+    });
+}
+
+/// What a row of the strip over the source reports.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StripRow {
+    /// The editor's current status word.
+    Word,
+    /// The source is over the size the server accepts.
+    TooLarge,
+    /// The item gives no modify right.
+    ReadOnly,
+    /// The running state is still unknown.
+    Waiting,
+}
+
+/// The readable parts of a compiler diagnostic: its message without the
+/// "(line, column)" prefix and severity word, and the place to show muted
+/// beside it. No location the parser can read means no parts to show.
+fn diagnostic_parts(error: &str) -> Option<(String, String)> {
+    let (line, column) = editing::error_location(error)?;
+    let after = error.split_once(')')?.1.trim().trim_start_matches(':').trim();
+    let message = match after.split_once(':') {
+        Some((head, tail)) if matches!(head.trim().to_ascii_uppercase().as_str(), "ERROR" | "WARNING" | "WARN" | "CRITICAL") => tail.trim(),
+        _ => after,
+    };
+    if message.is_empty() {
+        return None;
+    }
+    Some((
+        message.to_string(),
+        aurora_i18n::tr!("script-top-diag-location", line = line as i64, column = column as i64).to_string(),
+    ))
+}
+
+/// The place line under a diagnostic's message: muted, with a jump cue,
+/// aligned with the message. True when clicked.
+fn strip_place_row(ui: &mut egui::Ui, p: &Palette, error: &str, place: &str) -> bool {
+    let mut clicked = false;
+    ui.allocate_ui_with_layout(
+        Vec2::new(ui.available_width(), 18.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.allocate_exact_size(Vec2::new(16.0, 16.0), egui::Sense::hover());
+            if ui
+                .add(egui::Label::new(RichText::new(place).small().color(p.muted)).sense(egui::Sense::click()))
+                .on_hover_text(error.to_string())
+                .clicked()
+            {
+                clicked = true;
+            }
+            crate::ui::widgets::glyph(ui, "chevron-right", p.muted, 11.0);
+        },
+    );
+    clicked
+}
+
+/// One diagnostic of the strip, aligned under the summary text (the
+/// danger triangle there is the only one): the readable message in the
+/// ordinary foreground on its own line, its place muted with a jump cue
+/// on the line below it (`with_place`), the whole original line on hover.
+/// A diagnostic that cannot jump only hovers, so clicks pass through it
+/// to the source below. Returns (clicked, put_away).
+fn strip_diag_row(ui: &mut egui::Ui, p: &Palette, error: &str, first: bool, with_place: bool) -> (bool, bool) {
+    let mut clicked = false;
+    let mut put_away = false;
+    let close = |ui: &mut egui::Ui, put_away: &mut bool| {
+        if crate::ui::widgets::icon_button_sized(ui, p, "x", aurora_i18n::tr!("script-top-hide"), true, 18.0) {
+            *put_away = true;
+        }
+    };
+    match diagnostic_parts(error) {
+        Some((message, place)) => {
+            // The message gets the whole row width; the place underneath
+            // never has to compete with it on a narrow editor.
+            ui.allocate_ui_with_layout(
+                Vec2::new(ui.available_width(), 20.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let reserve = if first { 24.0 } else { 0.0 };
+                    let main_width = (ui.available_width() - reserve).max(40.0);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(main_width, 20.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            // The summary's icon slot, empty here, keeps the texts aligned.
+                            ui.allocate_exact_size(Vec2::new(16.0, 16.0), egui::Sense::hover());
+                            if ui
+                                .add(
+                                    egui::Label::new(RichText::new(&message).small().color(p.ink))
+                                        .truncate()
+                                        .sense(egui::Sense::click()),
+                                )
+                                .on_hover_text(error.to_string())
+                                .clicked()
+                            {
+                                clicked = true;
+                            }
+                        },
+                    );
+                    if first {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| close(ui, &mut put_away));
+                    }
+                },
+            );
+            if with_place && strip_place_row(ui, p, error, &place) {
+                clicked = true;
+            }
+        }
+        None => {
+            ui.allocate_ui_with_layout(
+                Vec2::new(ui.available_width(), 20.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let reserve = if first { 24.0 } else { 0.0 };
+                    let main_width = (ui.available_width() - reserve).max(40.0);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(main_width, 20.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.allocate_exact_size(Vec2::new(16.0, 16.0), egui::Sense::hover());
+                            ui.add(
+                                egui::Label::new(RichText::new(error).small().monospace().color(p.danger))
+                                    .truncate()
+                                    .sense(egui::Sense::hover()),
+                            )
+                            .on_hover_text(error.to_string());
+                        },
+                    );
+                    if first {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| close(ui, &mut put_away));
+                    }
+                },
             );
         }
-        if tabs {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(8.0);
-                // Right to left, so Source stays left of Preprocessed.
-                ui.spacing_mut().interact_size.y = 18.0;
-                for (value, label) in [
-                    (true, aurora_i18n::tr!("script-tab-processed")),
-                    (false, aurora_i18n::tr!("script-tab-source")),
-                ] {
-                    let color = if e.tools.processed == value {
-                        p.ink
-                    } else {
-                        p.ink.gamma_multiply(0.6)
-                    };
-                    if ui
-                        .add(egui::Button::new(egui::RichText::new(label).small().color(color)).frame(false))
-                        .clicked()
-                    {
-                        e.tools.processed = value;
+    }
+    (clicked, put_away)
+}
+
+/// The strip over the top of the source: the status word (progress, done
+/// or failed), any standing condition and the diagnostics themselves
+/// (clicking one lands the caret on its line), on the shared overlay.
+/// It is painted into a child over the laid-out source, so appearing or
+/// being put away never moves the editor; only its own controls take
+/// input, the rest of the rect passes through to the source below.
+fn top_strip(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, actions: &mut Vec<Action>) {
+    let ctx = ui.ctx().clone();
+    let Some(source_rect) = e.tools.source_rect else { return };
+    if ui.is_sizing_pass() || source_rect.width() < 80.0 {
+        return;
+    }
+    let too_large_text = aurora_i18n::tr!("script-source-too-large").to_string();
+    let too_large = e.source.len() > aurora_net::scripts::MAX_SOURCE;
+    let read_only = e.loaded && !e.can_edit;
+    let waiting = !e.target.object.is_nil() && e.loaded && e.can_read && e.running.is_none();
+    let mut rows: Vec<(StripRow, &'static str, egui::Color32, String, bool)> = Vec::new();
+    if !e.status.is_empty() {
+        let (icon, tint) = match e.status_tone {
+            super::StatusTone::Plain => ("info-circle-filled", p.muted),
+            super::StatusTone::Good => ("circle-check-filled", p.success),
+            super::StatusTone::Bad => ("alert-triangle-filled", p.danger),
+        };
+        // A failure word reads a touch heavier than the conditions under it.
+        let strong = matches!(e.status_tone, super::StatusTone::Bad);
+        rows.push((StripRow::Word, icon, tint, e.status.clone(), strong));
+    }
+    if too_large && e.status != too_large_text {
+        rows.push((StripRow::TooLarge, "alert-triangle-filled", p.danger, too_large_text, false));
+    }
+    if read_only {
+        rows.push((
+            StripRow::ReadOnly,
+            "lock-filled",
+            p.warn,
+            aurora_i18n::tr!("script-read-only").to_string(),
+            false,
+        ));
+    }
+    if waiting {
+        rows.push((
+            StripRow::Waiting,
+            "hourglass-filled",
+            p.warn,
+            aurora_i18n::tr!("script-waiting-running").to_string(),
+            false,
+        ));
+    }
+    if rows.is_empty() && e.errors.is_empty() {
+        e.tools.strip_put_away = None;
+        e.tools.strip_expanded_for = None;
+        return;
+    }
+    // A new word (say/good/fail) clears this; a condition or a changed
+    // diagnostic list changes the key, bringing the strip back with it.
+    let key = format!(
+        "{}|{}|{}|{}|{}|{}|{}",
+        e.status,
+        matches!(e.status_tone, super::StatusTone::Bad),
+        too_large,
+        read_only,
+        waiting,
+        e.errors.len(),
+        e.errors.first().map_or(0, String::len)
+    );
+    if e.tools.strip_put_away.as_deref() == Some(key.as_str()) {
+        return;
+    }
+    let expanded = e.tools.strip_expanded_for.as_deref() == Some(key.as_str());
+    // The panel never grows past the source frame: however many rows the
+    // words and conditions take, the diagnostics get what height is left
+    // and scroll inside it, so a short window shows no strip over its footer.
+    // Collapsed, it holds the summary, the first diagnostic and the way
+    // to open the whole list; opened, up to four diagnostic rows show.
+    // On a frame too short for all of that, the diagnostic block (message
+    // and opener) is reserved first and condition rows yield to it: the
+    // word row always shows, conditions only while the reserve still fits.
+    let inset = 6.0;
+    if !expanded && !e.errors.is_empty() {
+        let reserve_diag = 46.0 + if e.errors.len() > 1 { 24.0 } else { 0.0 };
+        let avail = (source_rect.height() - inset * 2.0 - 10.0).max(0.0);
+        let mut used = 0.0;
+        rows.retain(|(kind, ..)| {
+            let h = if *kind == StripRow::Waiting { 28.0 } else { 24.0 } + 4.0;
+            if *kind == StripRow::Word || used + h + reserve_diag <= avail {
+                used += h;
+                true
+            } else {
+                false
+            }
+        });
+    }
+    let main_est: f32 = rows
+        .iter()
+        .map(|(kind, ..)| if *kind == StripRow::Waiting { 28.0 } else { 24.0 } + 4.0)
+        .sum();
+    // A located diagnostic takes two lines (message, then its place under
+    // it); a locationless one stays a single row, but budget for two.
+    let want_diag = if e.errors.is_empty() {
+        0.0
+    } else if expanded {
+        (e.errors.len() as f32 * 42.0).min(168.0) + 4.0
+    } else {
+        46.0 + if e.errors.len() > 1 { 24.0 } else { 0.0 }
+    };
+    let panel_h = (10.0 + main_est + want_diag).min((source_rect.height() - inset * 2.0).max(0.0));
+    // Two points of slack inside the clip on the far edges, so the
+    // panel's own border and shadow are not shaved by the clip edge.
+    let rect = egui::Rect::from_min_max(
+        egui::pos2(source_rect.left() + inset, source_rect.top() + inset),
+        egui::pos2(
+            source_rect.right() - inset - 2.0,
+            (source_rect.top() + inset + panel_h).min(source_rect.bottom() - inset - 2.0),
+        ),
+    );
+    let mut put_away = false;
+    let mut retry = false;
+    let mut expand = false;
+    let mut jump_to: Option<usize> = None;
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("top_strip")
+            .max_rect(rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    child.set_clip_rect(rect.expand(2.0).intersect(source_rect));
+    // Under the pointer the panel goes half clear, so the source lines
+    // behind it stay readable; the words themselves stay fully opaque.
+    // In high contrast it never fades: that palette is opaque by design.
+    let hovered = ctx.input(|input| input.pointer.hover_pos().is_some_and(|pos| rect.contains(pos)));
+    let panel_alpha = if hovered && !p.high_contrast { 128 } else { 255 };
+    overlay_opaque(&mut child, p, egui::Margin::symmetric(8, 5), panel_alpha, |ui| {
+        ui.set_width(rect.width() - 20.0);
+        ui.spacing_mut().item_spacing.y = 4.0;
+        // Rows are centred across their own height: the summary at 24,
+        // a condition carrying a button at the buttons' height, and the
+        // diagnostics at 20 (in `strip_diag_row`).
+        let btn_row_h = ui.spacing().interact_size.y.max(20.0);
+        let retry_text = aurora_i18n::tr!("script-retry").to_string();
+        let retry_width = ui.fonts_mut(|fonts| {
+            fonts
+                .layout_no_wrap(
+                    retry_text.clone(),
+                    egui::TextStyle::Button.resolve(ui.style()),
+                    egui::Color32::PLACEHOLDER,
+                )
+                .size()
+                .x
+        }) + 28.0;
+        let mut first_row = true;
+        for (kind, icon, tint, text, strong) in rows.iter() {
+            let first = first_row;
+            first_row = false;
+            let this_h = if *kind == StripRow::Waiting { btn_row_h } else { 24.0 };
+            let mut reserve = 0.0;
+            if first {
+                reserve += 24.0;
+            }
+            if *kind == StripRow::Waiting {
+                reserve += retry_width + 6.0;
+            }
+            ui.allocate_ui_with_layout(
+                Vec2::new(ui.available_width(), this_h),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let main_width = (ui.available_width() - reserve).max(40.0);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(main_width, this_h),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            let (icon_rect, _) = ui.allocate_exact_size(Vec2::new(16.0, 16.0), egui::Sense::hover());
+                            crate::ui::sheet::icon_at(ui, icon, icon_rect.center(), 14.0, *tint);
+                            if *strong {
+                                let small = egui::TextStyle::Small.resolve(ui.style()).size;
+                                ui.add(egui::Label::new(crate::ui::sheet::semibold(ui, text, small, p.ink)).truncate())
+                                    .on_hover_text(text.as_str());
+                            } else {
+                                ui.add(egui::Label::new(RichText::new(text).small().color(p.ink)).truncate())
+                                    .on_hover_text(text.as_str());
+                            }
+                        },
+                    );
+                    if first || *kind == StripRow::Waiting {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if first && crate::ui::widgets::icon_button_sized(ui, p, "x", aurora_i18n::tr!("script-top-hide"), true, 18.0) {
+                                put_away = true;
+                            }
+                            if *kind == StripRow::Waiting && flat_button(ui, p, &retry_text).clicked() {
+                                retry = true;
+                            }
+                        });
                     }
-                }
-            });
+                },
+            );
+        }
+        // The diagnostics themselves, under the word. Collapsed, only the
+        // first shows, with the way to open the whole list; opened, the
+        // list scrolls in what height the panel has left. Clicking a
+        // located one lands the caret on its line.
+        if expanded {
+            if !e.errors.is_empty() && ui.available_height() > 8.0 {
+                let diag_h = ui.available_height();
+                crate::ui::scroll_area::ScrollArea::vertical()
+                    .id_salt((id, "top_strip_errors"))
+                    .max_height(diag_h)
+                    .show(ui, |ui| {
+                        for (index, error) in e.errors.iter().enumerate() {
+                            let first = first_row;
+                            first_row = false;
+                            let (clicked, away) = strip_diag_row(ui, p, error, first, true);
+                            if clicked {
+                                jump_to = Some(index);
+                            }
+                            if away {
+                                put_away = true;
+                            }
+                        }
+                    });
+            }
+        } else if let Some(error) = e.errors.first() {
+            let first = first_row;
+            // The opener's height was reserved before the condition rows
+            // above (see the panel budgeting); the place line only shows
+            // when what is left after it still fits the place row.
+            let opener_h = if e.errors.len() > 1 { 24.0 } else { 0.0 };
+            let with_place = ui.available_height() >= 42.0 + opener_h;
+            let (clicked, away) = strip_diag_row(ui, p, error, first, with_place);
+            if clicked {
+                jump_to = Some(0);
+            }
+            if away {
+                put_away = true;
+            }
+            if e.errors.len() > 1 {
+                ui.allocate_ui_with_layout(
+                    Vec2::new(ui.available_width(), 20.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.spacing_mut().interact_size.y = 20.0;
+                        ui.allocate_exact_size(Vec2::new(16.0, 16.0), egui::Sense::hover());
+                        let label = aurora_i18n::tr!("script-top-all-errors", count = e.errors.len() as i64).to_string();
+                        if ui
+                            .add(egui::Button::new(RichText::new(&label).small().color(p.muted)).frame(false))
+                            .clicked()
+                        {
+                            expand = true;
+                        }
+                    },
+                );
+            }
         }
     });
+    if let Some(index) = jump_to
+        && let Some(error) = e.errors.get(index).cloned()
+        && let Some((line, column)) = editing::error_location(&error)
+    {
+        let in_source = e.tools.error_in_source.get(index).copied().unwrap_or(false);
+        e.tools.processed = !in_source && e.tools.diagnostics_processed && !e.tools.processed_source.is_empty();
+        // a Lua error's line counts from 1
+        let at = editing::line_cursor(
+            if e.tools.processed { &e.tools.processed_source } else { &e.source },
+            line.saturating_sub(e.first_line()),
+            column,
+        );
+        editing::select(&ctx, visible_id(id, e.tools.processed), at..at, true);
+        e.tools.scroll_to_cursor = true;
+    }
+    if retry {
+        actions.push(Action::QueryRunning(e.target));
+    }
+    if expand {
+        e.tools.strip_expanded_for = Some(key.clone());
+    }
+    if put_away {
+        e.tools.strip_put_away = Some(key);
+    }
 }
 
 /// The subtle 1px edge of the editor's sunken surfaces, like the rest of
@@ -909,8 +1325,7 @@ fn zoom_unit(ui: &mut egui::Ui, p: &Palette, settings: &mut ScriptSettings, acti
 /// The strip pinned to the editor's bottom: the caret's place on the left,
 /// and on the right the zoom unit, the wrap and minimap toggles, the
 /// running state and the runtime picker, in fixed slots.
-/// The save status shares the tabs row above it; running queries and
-/// errors keep their own rows in the footer.
+/// Status words and diagnostics ride over the source (`top_strip`).
 fn status_bar(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, settings: &mut ScriptSettings, actions: &mut Vec<Action>) {
     egui::Frame::new()
         .fill(p.bar)
@@ -956,6 +1371,22 @@ fn status_bar(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, settings: &mut Scr
                             ui.label(RichText::new("·").small().color(p.muted));
                             ui.label(RichText::new(state).small().color(p.muted));
                             crate::ui::widgets::status_dot(ui, color);
+                        } else if !e.target.object.is_nil() && e.loaded && e.can_read {
+                            // The running state is still unknown: ask again
+                            // from here too, so putting the strip over the
+                            // source away never strands the save (it needs
+                            // the reply) without a way to retry.
+                            ui.label(RichText::new("·").small().color(p.muted));
+                            let clicked = ui
+                                .scope(|ui| {
+                                    plain_face(ui, p);
+                                    ui.add(egui::Button::new(RichText::new(aurora_i18n::tr!("script-retry")).small()).frame(false))
+                                })
+                                .inner
+                                .clicked();
+                            if clicked {
+                                actions.push(Action::QueryRunning(e.target));
+                            }
                         }
                         bar_separator(ui, p);
                         if crate::ui::widgets::icon_toggle_sized(
@@ -988,42 +1419,9 @@ fn status_bar(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, settings: &mut Scr
         });
 }
 
-fn footer(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &mut ScriptSettings, actions: &mut Vec<Action>) {
-    let ctx = ui.ctx().clone();
-    if !e.target.object.is_nil() && e.loaded && e.can_read && e.running.is_none() {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(aurora_i18n::tr!("script-waiting-running")).color(p.warn));
-            if flat_button(ui, p, aurora_i18n::tr!("script-retry")).clicked() {
-                actions.push(Action::QueryRunning(e.target));
-            }
-        });
-    }
-    if e.source.len() > aurora_net::scripts::MAX_SOURCE {
-        ui.label(RichText::new(aurora_i18n::tr!("script-source-too-large")).color(p.danger));
-    }
-    if !e.errors.is_empty() {
-        crate::ui::scroll_area::ScrollArea::vertical()
-            .id_salt((id, "errors"))
-            .max_height(65.0)
-            .show(ui, |ui| {
-                for (index, error) in e.errors.iter().enumerate() {
-                    let location = editing::error_location(error);
-                    if ui
-                        .selectable_label(false, RichText::new(error).monospace().color(p.danger))
-                        .clicked()
-                        && let Some((line, column)) = location
-                    {
-                        let in_source = e.tools.error_in_source.get(index).copied().unwrap_or(false);
-                        e.tools.processed = !in_source && e.tools.diagnostics_processed && !e.tools.processed_source.is_empty();
-                        let text = if e.tools.processed { &e.tools.processed_source } else { &e.source };
-                        // LLScriptEdCore::onErrorList: a Lua error's line counts from 1
-                        let at = editing::line_cursor(text, line.saturating_sub(e.first_line()), column);
-                        editing::select(&ctx, visible_id(id, e.tools.processed), at..at, true);
-                        e.tools.scroll_to_cursor = true;
-                    }
-                }
-            });
-    }
+fn footer(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, _id: Id, settings: &mut ScriptSettings, actions: &mut Vec<Action>) {
+    // Every word — status, conditions and diagnostics — rides over the
+    // source now (`top_strip`); only the status bar stays down here.
     status_bar(ui, p, e, settings, actions);
 }
 
@@ -1112,7 +1510,7 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
     e.folding.reveal(editing::cursor(ui.ctx(), id).primary);
     // The same sink as the Build Contents list: the same fill, window
     // radius and inset.
-    egui::Frame::new()
+    let framed = egui::Frame::new()
         .fill(settings.color(ColorRole::Background, p))
         .stroke(surface_stroke(p))
         .corner_radius(ui.visuals().window_corner_radius)
@@ -1543,14 +1941,12 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                         if settings.completion_popup && editable && !ui.is_sizing_pass() {
                                             popup_clicked = completion_popup(ui, p, &mut e.tools, id, settings, &output, lua);
                                         }
-                                        let text = if e.tools.processed { &e.tools.processed_source } else { &e.source };
-                                        if ui
+                                        // Taken now, applied once `text` is no longer borrowed.
+                                        let selection_failed = ui
                                             .ctx()
                                             .data_mut(|d| d.remove_temp::<bool>(id.with("selection_error")))
-                                            .unwrap_or(false)
-                                        {
-                                            e.status = aurora_i18n::tr!("script-selection-edit-failed").into();
-                                        }
+                                            .unwrap_or(false);
+                                        let text = if e.tools.processed { &e.tools.processed_source } else { &e.source };
                                         e.colors.draw(ui, p, text, &output, &e.highlighter.colors, color_editable);
                                         if settings.param_pills && e.loaded && !e.tools.processed && !ui.is_sizing_pass() {
                                             let tags = e.tools.pill_cache.cached(text);
@@ -1750,6 +2146,9 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                         if let Some(candidate) = &popup_clicked {
                                             accept_candidate(ui.ctx(), e, id, lua, settings.preprocessor, candidate);
                                         }
+                                        if selection_failed {
+                                            e.fail(aurora_i18n::tr!("script-selection-edit-failed"));
+                                        }
                                         e.tools.prev_focus = output.response.has_focus();
                                         e.tools.prev_source = e.source.clone();
                                         if let Some(range) = output.cursor_range {
@@ -1769,6 +2168,7 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                 });
             });
         });
+    e.tools.source_rect = Some(framed.response.rect);
 }
 
 /// Accept a candidate through the editor's own undo-aware replace: the
@@ -2649,7 +3049,7 @@ fn insertion(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &
             e.tools.scroll_to_cursor = true;
             e.tools.help.visit(&name);
         } else {
-            e.status = aurora_i18n::tr!("script-source-too-large").into();
+            e.fail(aurora_i18n::tr!("script-source-too-large"));
         }
     }
 }
@@ -2798,7 +3198,7 @@ pub(super) fn dialogs(
                             actions.extend(e.save());
                         }
                     } else {
-                        e.status = aurora_i18n::tr!("script-selection-edit-failed").into();
+                        e.fail(aurora_i18n::tr!("script-selection-edit-failed"));
                     }
                 }
                 if flat_button(ui, p, aurora_i18n::tr!("common-cancel")).clicked() {
@@ -2881,22 +3281,22 @@ fn poll_files(ctx: &egui::Context, e: &mut Editor, id: Id, settings: &ScriptSett
                 let end = e.source.chars().count();
                 if editing::replace(ctx, id, &mut e.source, 0..end, &source) {
                     clear_transient(e);
-                    e.status = aurora_i18n::tr!("script-file-opened").into();
+                    e.good(aurora_i18n::tr!("script-file-opened"));
                 } else {
-                    e.status = aurora_i18n::tr!("script-selection-edit-failed").into();
+                    e.fail(aurora_i18n::tr!("script-selection-edit-failed"));
                 }
             }
             files::Done::Opened(source) => {
                 e.tools.incoming = Some(source);
                 e.tools.incoming_external = false;
             }
-            files::Done::Saved => e.status = aurora_i18n::tr!("script-file-saved").into(),
+            files::Done::Saved => e.good(aurora_i18n::tr!("script-file-saved")),
             files::Done::External(watch) => {
                 e.tools.external = Some(watch);
                 e.tools.external_snapshot.clone_from(&e.tools.file_snapshot);
-                e.status = aurora_i18n::tr!("script-external-started").into();
+                e.good(aurora_i18n::tr!("script-external-started"));
             }
-            files::Done::Failed(reason) => e.status = reason,
+            files::Done::Failed(reason) => e.fail(reason),
             files::Done::Cancelled => {}
         }
     }
@@ -2917,14 +3317,14 @@ fn poll_files(ctx: &egui::Context, e: &mut Editor, id: Id, settings: &ScriptSett
                         actions.push(action);
                     }
                 } else {
-                    e.status = aurora_i18n::tr!("script-selection-edit-failed").into();
+                    e.fail(aurora_i18n::tr!("script-selection-edit-failed"));
                 }
             }
             Ok(source) => {
                 e.tools.incoming = Some(source);
                 e.tools.incoming_external = true;
             }
-            Err(reason) => e.status = reason,
+            Err(reason) => e.fail(reason),
         }
     }
     let _ = settings;

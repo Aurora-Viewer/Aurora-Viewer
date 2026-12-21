@@ -3464,8 +3464,16 @@ files of `language.syntax*`, read on the runtime's blocking threads.
 (`ui/scripts/files.rs`): one private folder per run, the name the editors
 read the script's id from.
 
-`ui/scripts/view.rs` composes the menus, the toolbar, the line gutter and the
-clickable diagnostics. `editing.rs` shares the native cursor and history
+`ui/scripts/view.rs` composes the menus, the toolbar and the line gutter.
+Its strip over the top of the source carries the editor's status word
+(progress, done or failed), any standing condition (too large, read-only,
+running state unknown) and the diagnostics themselves (collapsed to the
+first, with a show-all action opening a bounded scrolling list in the
+height the panel has left inside the source frame; clicking a located one
+lands the caret on its line), on the shared opaque overlay surface:
+painted over the laid-out source, it never moves the editor's layout, scroll
+or caret, and putting it away hides it until the next word or condition.
+`editing.rs` shares the native cursor and history
 between the commands and typing; `dialogs.rs` carries search/replace, the
 preferences and the keyword help.
 Object-script reset availability follows the live object/item, independently

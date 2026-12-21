@@ -196,6 +196,20 @@ impl App {
             return;
         }
         let Ok(mode) = std::env::var("AURORA_DEMO_SCRIPTS") else { return };
+        // Resting on the strip would also settle the source's hover docs
+        // popover over the capture, so the demo pointer toggles on and
+        // off it every other frame: settled on neither, faded on even ones.
+        if mode == "error-hover"
+            && self.frame_count > 340
+            && let Some(pos) = self.script_editors.demo_strip_point()
+        {
+            let pos = if self.frame_count.is_multiple_of(2) {
+                pos
+            } else {
+                pos - egui::vec2(0.0, 30.0)
+            };
+            raw.events.push(egui::Event::PointerMoved(pos));
+        }
         if matches!(mode.as_str(), "insert-filter" | "insert-empty" | "insert-docs" | "hover-docs") {
             raw.events
                 .extend(self.script_editors.demo_insertion_events(&self.egui_ctx, self.frame_count, &mode));
@@ -554,7 +568,7 @@ impl App {
         // save-status edits after the world shows, so the save button's
         // spinner can be caught on screen; the others save through the
         // loading overlay.
-        if (self.frame_count == 320 && matches!(mode.as_str(), "error" | "save" | "object-save"))
+        if (self.frame_count == 320 && matches!(mode.as_str(), "error" | "error-hover" | "save" | "object-save"))
             || (self.frame_count == 800 && mode == "save-status")
         {
             let target = if mode == "object-save" {
@@ -574,7 +588,7 @@ impl App {
                     item: Uuid::from_u128(8102),
                 }
             };
-            let source = if mode == "error" {
+            let source = if matches!(mode.as_str(), "error" | "error-hover") {
                 DEFAULT_SOURCE.replace("llSay(0, \"Hello, Avatar!\");", "AURORA_DEMO_SYNTAX_ERROR")
             } else {
                 DEFAULT_SOURCE.replace("Hello, Avatar!", "Bonjour, Aurora !")

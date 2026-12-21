@@ -888,6 +888,27 @@ pub(crate) fn overlay<R>(
     egui::InnerResponse::new(out.expect("overlay_dyn draws its body"), response)
 }
 
+/// `overlay` with the panel colour at `alpha` and no glass over it:
+/// for a small panel drawn over a window's own surface, where the world
+/// showing through would only vary the ground the words sit on. A caller
+/// that lets the panel fade under the pointer passes a lower alpha then.
+pub(crate) fn overlay_opaque<R>(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    margin: egui::Margin,
+    alpha: u8,
+    body: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
+    let mut out = None;
+    let mut frame = overlay_frame(ui.ctx(), p);
+    frame.fill = Color32::from_rgba_unmultiplied(p.panel.r(), p.panel.g(), p.panel.b(), alpha);
+    let response = {
+        let mut body = super::dyn_body(body, &mut out);
+        frame.inner_margin(margin).show(ui, |ui| body(ui))
+    };
+    egui::InnerResponse::new(out.expect("overlay_opaque draws its body"), response.response)
+}
+
 /// `overlay` for every panel: one copy, not one per body
 /// (`widgets::dyn_body`). The panel's response.
 fn overlay_dyn(ui: &mut egui::Ui, p: &Palette, margin: egui::Margin, body: &mut dyn FnMut(&mut egui::Ui)) -> egui::Response {

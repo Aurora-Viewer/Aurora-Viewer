@@ -1670,7 +1670,6 @@ script-save-unavailable = 此區域不支援儲存指令碼。
 script-saving = 正在儲存並編譯…
 script-saved = 指令碼已儲存並編譯。
 script-saved-not-compiled = 指令碼已儲存。此伺服器會在指令碼放入物件時進行編譯。
-script-compile-failed = 原始文字已儲存，但編譯失敗。請修正下面的錯誤。
 script-save-hint = 儲存並編譯指令碼（Ctrl+S）。
 script-running = 執行中
 script-target-mono = LSL（Mono）
