@@ -1470,7 +1470,7 @@ when unfocused") is ignored during a screenshot.
   with an empty inventory, `director demo: no animation in the inventory`),
   and the second, selected, has a lens and a time of its own (f/2, focused
   at 3 m, 18:30, in its "Lens and time of day" rows; the other keyframes'
-  rows say "Track’s value" and "Live"). Play it: our avatar plays the animation from
+  rows say "Track value" and "Live"). Play it: our avatar plays the animation from
   the first keyframe to the third and stops, the sun sinks toward the
   evening around the second keyframe and comes back, the depth of field
   narrows there, and the user's own sky and the track's lens are back once
