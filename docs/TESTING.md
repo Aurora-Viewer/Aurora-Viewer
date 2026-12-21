@@ -13069,9 +13069,15 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   window the width of the compact layout (380 px). `:narrow` gives it the
   narrowest width that keeps the full header, just above the compact layout
   (660 px; 500 px, the classic window's least width, with `:classic`, which
-  must name the look: the Preferences style alone does not place it): in the
-  header the status ("Online · region") goes under the birth date, cut with "…" when even
-  that is too long, never under the Conversation button (#6729). `:stack`
+  must name the look: the Preferences style alone does not place it). In the
+  Aurora window (`friend:narrow`), another resident's status ("Online ·
+  region") shares the birth date's line while both fit, goes under it
+  otherwise, and is cut with "…" when even that is too long, never drawn
+  under the Conversation button (#6729); our own profile (`self:narrow`)
+  shows no status there, the top bar has it. In the classic window
+  (`friend:classic:narrow`) the status ("Connected", "Disconnected") ends
+  the Key row, above the birth date: as wide as its text, at most half the
+  row, cut with "…" past it. `:stack`
   opens the other demo residents' profiles too: each opens a step down and
   right from the one before, as Firestorm's do (#6658). With this variable the
   three residents of the scenarios have a profile picture, so a banner:

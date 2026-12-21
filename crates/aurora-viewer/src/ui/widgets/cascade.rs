@@ -187,7 +187,13 @@ pub(super) fn prepare(ctx: &Context, id: Id, group: Group, default: Rect, work: 
                 size: None,
             });
         }
-        let anchor = windows.0.iter().rev().find(|w| w.group == group && w.visible && !w.minimized);
+        // A reset window opens again as the first of its group, at its
+        // default place: the siblings it leaves where they are are no anchor
+        // (a profile reset beside another one opened a step past it, #6658).
+        // Those reset on this same frame are ("Reset window positions and
+        // sizes"): the group cascades again from its first window.
+        let steps_from = |w: &Window| w.group == group && w.visible && !w.minimized && (!reset || w.born == frame);
+        let anchor = windows.0.iter().rev().find(|w| steps_from(w));
         let primary = anchor.is_none();
         // Nearby only: egui keeps pivot_pos across sessions but drops size.
         // Until Nearby has a save_rect, keep that place so a cold start does
@@ -246,7 +252,7 @@ pub(super) fn prepare(ctx: &Context, id: Id, group: Group, default: Rect, work: 
         // first one (#4964 review: their title bars were all covered)
         if anchor.is_some()
             && group.keeps_step()
-            && let Some(first) = windows.0.iter().find(|w| w.group == group && w.visible && !w.minimized)
+            && let Some(first) = windows.0.iter().find(|w| steps_from(w))
         {
             let right = work.max.x - size.x;
             if work.max.y - target.y < column_floor(&windows.0, group, first.rect.height(), least.y) {
@@ -263,6 +269,13 @@ pub(super) fn prepare(ctx: &Context, id: Id, group: Group, default: Rect, work: 
             size = size.min(room);
         }
         let pos = super::fit_in(work, target, size);
+        if reset && primary {
+            // the group remembers its first window's rect (`shown`): the
+            // reset one's from now on, not also the sibling's that was first
+            for w in windows.0.iter_mut().filter(|w| w.group == group) {
+                w.primary = false;
+            }
+        }
         windows.0.push(Window {
             id,
             group,

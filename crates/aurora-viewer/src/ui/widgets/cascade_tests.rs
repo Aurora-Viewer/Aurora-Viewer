@@ -476,3 +476,68 @@ fn person_profiles_stack_from_the_last_one_in_their_own_group() {
     let aurora = f.open(CascadeGroup::Person { classic: false }, egui::vec2(300.0, 250.0));
     same(f.rect(aurora).min.to_vec2(), egui::vec2(100.0, 80.0));
 }
+
+/// A window's own reset while its group's other windows stay open: it opens
+/// again as the first of its group, at its default place and size, not a
+/// step past a sibling (#6658: a profile reset beside another profile), and
+/// from then on the group remembers its rect, not the old first one's.
+#[test]
+fn a_window_reset_beside_its_siblings_takes_the_first_place() {
+    let default_pos = egui::pos2(100.0, 80.0);
+    let default_size = egui::vec2(300.0, 250.0);
+    for group in [
+        CascadeGroup::Person { classic: true },
+        CascadeGroup::Person { classic: false },
+        CascadeGroup::Notecard,
+        CascadeGroup::Texture,
+    ] {
+        let mut f = Fixture::default();
+        let first = f.open(group, default_size);
+        let second = f.open(group, default_size);
+        place_floater(&f.ctx, &f.windows[second].id, egui::pos2(420.0, 260.0), egui::vec2(380.0, 300.0));
+        f.settle();
+        let kept = f.rect(first);
+        reset_window(&f.ctx, &f.windows[second].id);
+        f.settle();
+        same(f.rect(second).min.to_vec2(), default_pos.to_vec2());
+        same(f.rect(second).size(), default_size);
+        assert_eq!(f.rect(first), kept, "{group:?}: the sibling stays where it was");
+        // (a texture preview remembers no rect)
+        if group == CascadeGroup::Texture {
+            continue;
+        }
+        // the reset one is the group's first now: the old first one, moved
+        // once it is gone, is not where the group's next window opens
+        f.move_to(second, egui::pos2(240.0, 180.0));
+        f.windows[second].open = false;
+        f.settle();
+        f.move_to(first, egui::pos2(500.0, 300.0));
+        f.windows[first].open = false;
+        f.settle();
+        let next = f.open(group, default_size);
+        same(f.rect(next).min.to_vec2(), egui::vec2(240.0, 180.0));
+    }
+}
+
+/// "Reset window positions and sizes" with several windows of a group open:
+/// the first takes its default place and the others cascade from it again,
+/// rather than the first stepping from a sibling not reset yet.
+#[test]
+fn cascade_reset_windows_stacks_a_group_again_from_its_default() {
+    let default_pos = egui::pos2(100.0, 80.0);
+    let default_size = egui::vec2(300.0, 250.0);
+    for group in [CascadeGroup::Person { classic: false }, CascadeGroup::Texture] {
+        let mut f = Fixture::default();
+        let first = f.open(group, default_size);
+        let second = f.open(group, default_size);
+        place_floater(&f.ctx, &f.windows[first].id, egui::pos2(420.0, 260.0), egui::vec2(380.0, 300.0));
+        place_floater(&f.ctx, &f.windows[second].id, egui::pos2(500.0, 120.0), egui::vec2(380.0, 300.0));
+        f.settle();
+        reset_windows(&f.ctx);
+        f.settle();
+        same(f.rect(first).min.to_vec2(), default_pos.to_vec2());
+        same(f.rect(second).min - f.rect(first).min, Vec2::splat(32.0));
+        same(f.rect(first).size(), default_size);
+        same(f.rect(second).size(), default_size);
+    }
+}
