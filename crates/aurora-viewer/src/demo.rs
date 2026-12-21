@@ -339,6 +339,9 @@ pub mod outfit_restore;
 /// (AURORA_DEMO_PARKED).
 #[path = "demo_parked.rs"]
 pub mod parked;
+/// AURORA_DEMO_PATHING: a walk round obstacles (src/pathing).
+#[path = "demo_pathing.rs"]
+pub mod pathing;
 #[path = "demo_people.rs"]
 pub mod people;
 /// Avatar body physics: a physics layer and balls on the body (AURORA_DEMO_PHYSICS).

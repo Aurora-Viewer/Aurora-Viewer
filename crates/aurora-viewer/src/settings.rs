@@ -2059,6 +2059,10 @@ pub struct Settings {
     pub double_click: crate::autopilot::DoubleClick,
     /// Allow the configured double-click action on scripted objects, except Sit (Legacy Viewer default: on).
     pub double_click_scripted: bool,
+    /// The walks of the autopilot (double-click Walk and Run, Go to, Follow)
+    /// go round obstacles (src/pathing). Off by default: the reference
+    /// viewers walk straight.
+    pub walk_around_obstacles: bool,
     pub follow: crate::autopilot::FollowSettings,
     /// Look-at: what we send of where we look, the crosshairs of where the
     /// avatars look, how our head follows the cursor (Preferences ›
@@ -3440,6 +3444,7 @@ impl Default for Settings {
             revoke_permissions: 0,
             double_click: crate::autopilot::DoubleClick::Nothing,
             double_click_scripted: true,
+            walk_around_obstacles: false,
             follow: Default::default(),
             lookat: Default::default(),
             beams: Default::default(),
@@ -6438,6 +6443,16 @@ mod tests {
         .expect("separate switches");
         let apart = apart.sanitized();
         assert_eq!((apart.chat_timestamps_nearby, apart.chat_timestamps_im), (false, true));
+    }
+
+    #[test]
+    fn walking_around_obstacles_defaults_off_and_round_trips() {
+        let mut settings: Settings = serde_json::from_str("{}").expect("old settings without preference");
+        assert!(!settings.walk_around_obstacles);
+        settings.walk_around_obstacles = true;
+        let saved = serde_json::to_value(&settings).expect("save preference");
+        let loaded: Settings = serde_json::from_value(saved).expect("reload preference");
+        assert!(loaded.walk_around_obstacles);
     }
 
     #[test]

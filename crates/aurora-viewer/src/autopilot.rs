@@ -30,6 +30,9 @@
 //! no action, walk or teleport; "run" is the walk with running on
 //! (SetAlwaysRun), Aurora's own.
 
+mod route;
+
+use crate::pathing::nav::Navigator;
 use aurora_net::control;
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
@@ -247,6 +250,9 @@ pub struct AutoPilot {
     /// A second blocked arrival must stop, rather than teleport in a loop.
     /// Genuine travel of at least a metre permits a later recovery.
     recovery_origin: Option<Vec3>,
+    /// The way round the obstacles, when the walk plans one (route.rs).
+    route: route::Route,
+    pub nav: Navigator,
 }
 
 /// The finish callback of a walk: run when it ends within its stop
@@ -390,6 +396,8 @@ impl AutoPilot {
             horizontal_thrust: FlightAxis::default(),
             vertical_thrust: FlightAxis::default(),
             recovery_origin: None,
+            route: route::Route::default(),
+            nav: Navigator::default(),
         }
     }
 
@@ -423,6 +431,8 @@ impl AutoPilot {
     pub fn shift(&mut self, delta: Vec3) {
         self.target += delta;
         self.previous_position += delta;
+        self.route.shift(delta);
+        self.nav.shift(delta);
         if let Some(destination) = &mut self.flight_destination {
             *destination += delta;
         }
@@ -479,6 +489,7 @@ impl AutoPilot {
     pub fn set_flying(&mut self, flying: bool, position: Vec3) {
         if self.flying != flying {
             self.flying = flying;
+            self.route = route::Route::default();
             self.reset_progress(position);
         }
     }
@@ -517,6 +528,9 @@ impl AutoPilot {
     /// A landing must finish on
     /// confirmed support before proximity alone can end the approach.
     pub fn reached(&self, position: Vec3) -> bool {
+        if self.leads() {
+            return self.route_reached(position);
+        }
         let awaiting_flight =
             self.avatar_flight.is_some_and(|f| f.flying.is_none()) && (self.target.z - position.z).abs() > self.stop_distance;
         !awaiting_flight
@@ -549,6 +563,9 @@ impl AutoPilot {
         }
         let dt = dt.clamp(0.0, 0.1);
         let at = Vec3::new(yaw.cos(), yaw.sin(), 0.0);
+        if self.leads() {
+            return self.step_route(position, at, dt);
+        }
         let landing = self.landing();
         let braking = self.flying && self.avatar_flight.is_some() && response.speed > 0.0;
         if braking && self.flight_destination.is_none_or(|goal| goal.distance(self.goal()) > 1.0) {

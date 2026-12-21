@@ -1344,6 +1344,7 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_FIDGET=1` | The stock stand signalled, so the standing avatar's variants start |
 | `AURORA_DEMO_URL_FLOATER=1` | The simulator asks for a web window (llOpenFloater) |
 | `AURORA_DEMO_AVATAR_TRAVEL=<mode>` | Avatar navigation menu, approach, persistent follow and automatic flight |
+| `AURORA_DEMO_PATHING=<course>[,follow]` | A walk around obstacles, judged against the boxes it goes round |
 | `AURORA_DEMO_AVATAR_ALIGN=nearest\|full\|mini` | Face nearest avatar and the Compass window turn the avatar (see Details) |
 | `AURORA_DEMO_RCLICK="x,y"` or `tag` | Right click (context menu) |
 | `AURORA_DEMO_PIE=1` | Right-click pie menu |
@@ -1531,6 +1532,23 @@ when unfocused") is ignored during a screenshot.
   the narrow box ahead; arrows on the edges of the window point toward the
   avatars in range out of view, in their minimap colours (the demo's avatars
   all stand in view, so none shows there).
+- **`AURORA_DEMO_PATHING=<course>[,follow]`**: "Walk around obstacles" on a
+  bare deck, whatever the setting says. The courses: `wall`, `dead-end` (the
+  walk starts inside it), `doorway` (1.2 m wide, off the straight line),
+  `stairs` (15 steps to a floor 3 m up, the goal over the start's level),
+  `bridge` (over a wall as long as the deck) and `dense` (about 900 boxes and
+  cylinders, for the times). The course is built at frame 400 and the walk
+  starts at frame 600, as a double-click walk does; with `,follow` a resident
+  walks the course first and we follow them (the switch of the Follow window
+  shows the setting, not the demo's override). The demo has no collisions:
+  its avatar would cross a wall, so do not judge by eye that it arrived. At
+  the end the log says `demo pathing: PASS` or `FAIL` with the number of
+  routes and the least distance, measured on the boxes, from the middle of the
+  body to one in its way: `planned` along the routes, `walked` along the
+  avatar's own path. Both must be 0.28 m or more (a body is 0.30 m from its
+  middle to its side). Each `pathing:` line gives the main thread's time for
+  the snapshot and the worker's for the plan. Image: the remaining route in
+  small teal dots at frame 700 (`AURORA_CAPTURE_FRAMES=700`).
 - **`AURORA_DEMO_AVATAR_TRAVEL=<mode>`**: at frame 600, `menu` opens
   the violet wolf's avatar menu; the other modes dispatch Go to or Follow. `go`
   keeps the initial destination and ends within 2 m; `follow` keeps the

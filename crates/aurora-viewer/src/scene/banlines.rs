@@ -40,6 +40,20 @@ use layout::{Art, Tint};
 use std::time::{Duration, Instant};
 
 const REGION_FLAGS_BLOCK_FLYOVER: u32 = 1 << 27;
+
+/// Cells on a side of a region's collision bitmap.
+pub(super) fn cells_per_edge(size: u32) -> u32 {
+    size / layout::STEP as u32
+}
+
+/// How high over the ground a parcel refuses us, `kind` being why (BA_*).
+pub(super) fn refused_height(kind: u8, region_flags: u32) -> f32 {
+    if kind == 1 || region_flags & REGION_FLAGS_BLOCK_FLYOVER != 0 {
+        layout::BAN_HEIGHT
+    } else {
+        layout::PARCEL_HEIGHT
+    }
+}
 /// How long the pictures wait when their layers were refused for good (the
 /// page table full) before they are made again.
 const REFUSED_RETRY: Duration = Duration::from_secs(2);
@@ -292,21 +306,14 @@ impl BanLines {
             return 0;
         };
         let hm = &region.heightmap;
-        let per_edge = hm.size_x / layout::STEP as u32;
+        let per_edge = cells_per_edge(hm.size_x);
         let border = hm.size_x as f32 - 0.1;
-        let flyover = region
-            .info
-            .as_ref()
-            .is_some_and(|i| i.region_flags & REGION_FLAGS_BLOCK_FLYOVER != 0);
+
         let view = layout::View {
             cell: &|x, y| c.cell(x as u32, y as u32, per_edge),
             per_edge: per_edge as i32,
             ground: &|x, y| hm.sample(x.min(border), y.min(border)),
-            height: if c.kind == 1 || flyover {
-                layout::BAN_HEIGHT
-            } else {
-                layout::PARCEL_HEIGHT
-            },
+            height: refused_height(c.kind, region.info.as_ref().map_or(0, |i| i.region_flags)),
             me: world.agent.position - offset,
             eye: eye - offset,
             time,

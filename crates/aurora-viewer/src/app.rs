@@ -344,6 +344,7 @@ mod outfit_hd;
 mod outfit_portrait;
 mod outside;
 mod own_motion;
+mod pathing;
 mod pay;
 mod photo_isolate;
 mod photo_reel;
@@ -911,6 +912,8 @@ pub struct App {
     double_click: crate::autopilot::DoubleClickDetector,
     double_press: bool,
     autopilot: Option<crate::autopilot::AutoPilot>,
+    /// Its ways round the obstacles (app/pathing.rs).
+    pathing: pathing::Pathing,
     /// The yaw the avatar turns to, facing what it selected
     /// (FSTurnAvatarToSelectedObject, app/selection_turn.rs).
     selection_turn: Option<f32>,
@@ -2631,6 +2634,7 @@ impl App {
             double_click: Default::default(),
             double_press: false,
             autopilot: None,
+            pathing: Default::default(),
             selection_turn: None,
             photo_gaze: false,
             stand_fidget: Default::default(),
@@ -13351,6 +13355,7 @@ impl App {
                 // no simulator offline: move the avatar locally
                 let p = self.world.agent.position;
                 let floor = crate::demo::floor_at(p.x, p.y);
+                let floor = self.demo_pathing_floor().unwrap_or(floor);
                 let floor = std::env::var("AURORA_DEMO_GROUNDING")
                     .ok()
                     .filter(|_| self.frame_count >= 600)
@@ -17448,6 +17453,7 @@ impl App {
             self.demo_double_click_steps();
             self.demo_rt_walk_steps();
             self.demo_avatar_travel_steps();
+            self.demo_pathing_steps();
         }
         self.demo_hud_drag_steps();
         // AURORA_DEMO_INVENTORY=offer|offer-reject: the sample offer's item
@@ -21780,6 +21786,7 @@ impl App {
                         &self.settings.beams,
                         self.settings.lookat.show_names,
                     );
+                    self.draw_route(&ctx, &p, projector);
                     self.draw_walk_mark(&ctx, &p, projector);
                     self.draw_focus_point(&ctx, projector);
                 }

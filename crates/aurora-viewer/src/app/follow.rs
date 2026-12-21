@@ -34,9 +34,14 @@ impl App {
             .world
             .person_name(&id)
             .unwrap_or_else(|| aurora_i18n::tr!("common-follow").into());
-        let actions = self
-            .follow_ui
-            .show(ctx, p, &name, self.follow_recovery.is_some(), &mut self.settings.follow);
+        let actions = self.follow_ui.show(
+            ctx,
+            p,
+            &name,
+            self.follow_recovery.is_some(),
+            &mut self.settings.follow,
+            &mut self.settings.walk_around_obstacles,
+        );
         if actions.stop {
             self.stop_autopilot(true);
         } else if actions.changed

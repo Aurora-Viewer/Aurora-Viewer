@@ -283,6 +283,7 @@ impl App {
         let Some(ap) = self.autopilot.take() else {
             return;
         };
+        self.end_pathing();
         self.autopilot_flags = control::STOP;
         self.autopilot_stop_pending = true;
         if ap.run {
@@ -368,6 +369,7 @@ impl App {
             self.movement_runtime.cancel_water_exit();
             self.world.agent.flying = true;
         }
+        self.update_pathing();
         let Some(ap) = self.autopilot.as_mut() else {
             return;
         };
@@ -388,7 +390,7 @@ impl App {
         self.autopilot_flags = step.flags;
         if let Some(finish) = step.finish {
             if finish == Finish::NoProgress {
-                if self.recover_blocked_follow() {
+                if self.reroute_autopilot() || self.recover_blocked_follow() {
                     return;
                 }
                 log::info!("autopilot: no nearer for too long, stopped");

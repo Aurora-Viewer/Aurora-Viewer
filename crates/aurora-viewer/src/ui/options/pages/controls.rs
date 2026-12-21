@@ -61,6 +61,12 @@ pub fn page(cx: &mut Cx) {
             tr!("ui-options-double-click-scripted-help"),
             &field!(double_click_scripted),
         );
+        // Aurora's own (src/pathing): the reference viewers walk straight
+        cx.toggle(
+            tr!("walk-around-obstacles"),
+            tr!("walk-around-obstacles-help"),
+            &field!(walk_around_obstacles),
+        );
         // Legacy Viewer › Protection (FSBlockClickSit)
         cx.toggle(
             tr!("ui-options-block-click-sit"),
