@@ -120,6 +120,8 @@ mod first_person_tests {
         let defaults: CameraSettings = serde_json::from_str("{}").expect("defaults");
         assert!(!defaults.vr.mouse_look);
         assert_eq!(defaults.vr.resolution, None);
+        assert_eq!(defaults.vr.sync_mode, VrSyncMode::Off);
+        assert_eq!(defaults.vr.sync_port, DEFAULT_VR_SYNC_PORT);
         assert!(serde_json::from_str::<CameraSettings>(r#"{"vr_view":"DesktopCamera"}"#).is_ok());
         let saved = CameraSettings {
             vr: VrSettings {
@@ -128,6 +130,14 @@ mod first_person_tests {
                 resolution_custom: true,
                 gamma: 0.8,
                 vibrancy: 1.1,
+                show_body: false,
+                track_avatar: false,
+                snap_turn: true,
+                snap_turn_angle: 45,
+                sync_mode: VrSyncMode::Host,
+                sync_port: 25565,
+                sync_host: "192.168.1.50".to_owned(),
+                sync_room: "friends".to_owned(),
             },
             ..defaults
         };
@@ -136,6 +146,8 @@ mod first_person_tests {
         let loaded: CameraSettings = serde_json::from_str(&serde_json::to_string(&saved).expect("save")).expect("load");
         assert!(loaded.vr.mouse_look && loaded.vr.resolution_custom);
         assert_eq!(loaded.vr.resolution, Some([2048, 2304]));
+        assert!(loaded.vr.snap_turn);
+        assert_eq!(loaded.vr.snap_turn_angle, 45);
     }
 
     #[test]
@@ -530,6 +542,16 @@ pub struct CameraSettings {
     pub vr: VrSettings,
 }
 
+pub const DEFAULT_VR_SYNC_PORT: u16 = 25565;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum VrSyncMode {
+    #[default]
+    Off,
+    Host,
+    Join,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VrSettings {
@@ -543,6 +565,22 @@ pub struct VrSettings {
     pub gamma: f32,
     #[serde(rename = "vr_vibrancy")]
     pub vibrancy: f32,
+    #[serde(rename = "vr_show_body")]
+    pub show_body: bool,
+    #[serde(rename = "vr_track_avatar")]
+    pub track_avatar: bool,
+    #[serde(rename = "vr_snap_turn")]
+    pub snap_turn: bool,
+    #[serde(rename = "vr_snap_turn_angle")]
+    pub snap_turn_angle: u16,
+    #[serde(rename = "vr_sync_mode")]
+    pub sync_mode: VrSyncMode,
+    #[serde(rename = "vr_sync_port")]
+    pub sync_port: u16,
+    #[serde(rename = "vr_sync_host")]
+    pub sync_host: String,
+    #[serde(rename = "vr_sync_room")]
+    pub sync_room: String,
 }
 
 impl Default for VrSettings {
@@ -553,6 +591,14 @@ impl Default for VrSettings {
             resolution_custom: false,
             gamma: 1.0,
             vibrancy: 1.0,
+            show_body: true,
+            track_avatar: true,
+            snap_turn: false,
+            snap_turn_angle: 30,
+            sync_mode: VrSyncMode::Off,
+            sync_port: DEFAULT_VR_SYNC_PORT,
+            sync_host: String::new(),
+            sync_room: String::new(),
         }
     }
 }

@@ -3828,6 +3828,86 @@ impl BuildTool {
             .collect()
     }
 
+    pub fn vr_update_ray(
+        &mut self,
+        world: &mut World,
+        s: &BuildSettings,
+        ray: (Vec3, Vec3),
+        eye: Vec3,
+        over_ui: bool,
+        mods: Mods,
+    ) -> Option<f32> {
+        if !self.open || self.tool != Tool::Edit || self.replacement_active() {
+            return None;
+        }
+        let mode = self.effective_mode(mods);
+        if !mode.is_manip() && self.manip.drag.is_none() {
+            return None;
+        }
+        let now = Instant::now();
+        let mut cmds = Vec::new();
+        let hit = self.manip.vr_update_ray(
+            world,
+            s,
+            &self.selection,
+            self.selection_linked,
+            mode,
+            eye,
+            ray,
+            over_ui,
+            now,
+            &mut cmds,
+        );
+        for c in cmds {
+            self.send(c);
+        }
+        for idx in self.manip.take_te_dirty() {
+            self.send_te(world, idx);
+        }
+        hit
+    }
+
+    pub fn vr_try_grab_ray(&mut self, world: &mut World, s: &BuildSettings, ray: (Vec3, Vec3), eye: Vec3, mods: Mods) -> bool {
+        if !self.open || self.tool != Tool::Edit || self.replacement_active() || self.place.active {
+            return false;
+        }
+        let mode = self.effective_mode(mods);
+        if !mode.is_manip() {
+            return false;
+        }
+        self.manip
+            .vr_try_grab_ray(world, s, &self.cam, &self.selection, self.selection_linked, mode, eye, ray, Instant::now())
+    }
+
+    pub fn vr_release(&mut self, world: &mut World, s: &BuildSettings) {
+        if self.manip.drag.is_none() {
+            return;
+        }
+        let mut cmds = Vec::new();
+        self.manip.release(world, s, self.selection_linked, &mut cmds);
+        for c in cmds {
+            self.send(c);
+        }
+        for idx in self.manip.take_te_dirty() {
+            self.send_te(world, idx);
+        }
+    }
+
+    pub fn vr_overlay_verts(
+        &self,
+        world: &World,
+        s: &BuildSettings,
+        pal: &crate::theme::Palette,
+        eye: Vec3,
+        mods: Mods,
+    ) -> Vec<aurora_render::VrWorldVert> {
+        if !self.open || self.tool != Tool::Edit || self.replacement_active() || self.ui.color_picker.pipette {
+            return Vec::new();
+        }
+        self.manip
+            .vr_build_overlay_verts(world, s, pal, &self.selection, self.selection_linked, self.effective_mode(mods), eye, Instant::now())
+    }
+
     pub fn draw_world_guides(&self, ctx: &egui::Context, pal: &crate::theme::Palette, world: &World, s: &BuildSettings, mods: Mods) {
         if !self.open || self.tool != Tool::Edit || self.cam.hud.is_some() || self.replacement_active() || self.ui.color_picker.pipette {
             return;

@@ -190,12 +190,14 @@ impl App {
         if self.world.agent.is_sitting() {
             // The simulator/vehicle owns seated motion. Preserve its controls;
             // camera orbit remains independent of the seated avatar heading.
+            let vr_delta = self.vr_turn.take_delta();
             if self.vr_mode == Some(crate::camera::VrView::FirstPerson) {
-                self.vr_rig_yaw += std::mem::take(&mut self.input.joystick_yaw) * dt.clamp(0.0, 0.2);
+                self.vr_rig_yaw += std::mem::take(&mut self.input.joystick_yaw) * dt.clamp(0.0, 0.05) + vr_delta;
             }
             self.world.agent.yaw = previous_body_yaw;
             return;
         }
+        let vr_delta = self.vr_turn.take_delta();
         // VR first person with mouse look off turns the rig with the turn
         // keys, so the pad's gradual turn joins them there. The pad's Left
         // and Right buttons are already left out of the held buttons while
@@ -210,14 +212,16 @@ impl App {
             self.input.keyboard_yaw() + pad_yaw,
             std::mem::take(&mut self.input.joystick_yaw),
         );
-        let turn = yaw_rate * dt.clamp(0.0, 0.2);
+        let turn_dt = dt.clamp(0.0, 0.05);
+        let turn = yaw_rate * turn_dt + vr_delta;
         let avatar = self.vr_mode == Some(crate::camera::VrView::Avatar);
         self.vr_rig_yaw = self.world.agent.yaw;
         if avatar {
             // Desktop Avatar steers with the right stick while walking. Route
             // the same yaw into the VR boom, even when focus is unlocked.
             self.camera.vr_request_orbit_framing(key_yaw != 0.0);
-            self.camera.joystick_orbit_yaw(orbit_rate, dt, &mut self.world.agent);
+            self.camera.joystick_orbit_yaw(orbit_rate, turn_dt, &mut self.world.agent);
+            self.camera.joystick_orbit_yaw_delta(vr_delta, &mut self.world.agent);
         } else {
             self.vr_rig_yaw += turn;
         }
@@ -228,7 +232,7 @@ impl App {
             self.input.turn_right = false;
         }
         let translating = self.input.forward || self.input.back || self.input.strafe_left || self.input.strafe_right;
-        self.world.agent.yaw = if translating || key_yaw != 0.0 {
+        self.world.agent.yaw = if translating || key_yaw != 0.0 || (!avatar && turn != 0.0) {
             crate::camera::vr_walk_yaw(self.camera.vr_view(self.vr_rig_yaw), self.vr_head_rotation) + if avatar { turn } else { 0.0 }
         } else {
             previous_body_yaw
@@ -276,7 +280,9 @@ impl App {
         let facing = head.map_or(self.world.agent.yaw, |pose| {
             crate::camera::vr_walk_yaw(self.camera.vr_view(self.vr_rig_yaw), pose.rotation)
         });
-        if allowed && head.is_some() {
+        // Keep the avatar's body facing aligned with the headset in First Person
+        // even when synthetic BodyFollow walking is paused by flying or bridge.
+        if first && !seated && self.vr_focused && self.autopilot.is_none() && !text_input && !travelling && head.is_some() {
             self.world.agent.yaw = facing;
         }
         let command = self.vr_body_follow.step_facing(
@@ -509,9 +515,14 @@ impl App {
             }
             let mut axes = m.axes;
             if self.vr_camera.is_some() {
+                let mut vr_delta = 0.0;
                 if self.vr_focused {
-                    axes[0] += (i32::from(keys.forward) - i32::from(keys.back)) as f32;
-                    axes[1] += (i32::from(keys.strafe_left) - i32::from(keys.strafe_right)) as f32;
+                    axes[0] += (i32::from(keys.forward) - i32::from(keys.back)) as f32 * VR_FLYCAM_MOVE_SPEED;
+                    axes[1] += (i32::from(keys.strafe_left) - i32::from(keys.strafe_right)) as f32 * VR_FLYCAM_MOVE_SPEED;
+                    let (vr_fwd, vr_left, _) = vr_flycam_stick_axes(self.vr_ui_move_stick, 0.0);
+                    vr_delta = self.vr_turn.take_delta();
+                    axes[0] += vr_fwd;
+                    axes[1] += vr_left;
                     axes[5] += keys.keyboard_yaw();
                 }
                 axes = crate::joystick::flycam::vr_axes(axes, self.vr_head_rotation);
@@ -521,6 +532,9 @@ impl App {
                 let forward = cam.forward();
                 let heading = glam::Vec3::new(forward.x, forward.y, 0.0).normalize_or(glam::Vec3::X);
                 cam.rotation = crate::joystick::flycam::Flycam::from_direction(cam.position, heading, glam::Vec3::Z, cam.fov).rotation;
+                if vr_delta != 0.0 {
+                    cam.rotation = glam::Quat::from_rotation_z(vr_delta) * cam.rotation;
+                }
             }
             axes[2] += (f32::from(u8::from(m.rise)) - f32::from(u8::from(m.fall))) * 2.0;
             let profile = if self.joystick.flycam_gamepad {
@@ -1151,9 +1165,41 @@ pub(super) fn vr_sends_digital_turns(vr: bool, sitting: bool, grabbed: bool) -> 
     vr && (sitting || grabbed)
 }
 
+const VR_FLYCAM_MOVE_SPEED: f32 = 3.2;
+
+fn vr_flycam_stick_axes(move_stick: [f32; 2], turn_stick: f32) -> (f32, f32, f32) {
+    const DEADZONE: f32 = 0.15;
+    let forward = if move_stick[1].abs() > DEADZONE {
+        move_stick[1] * VR_FLYCAM_MOVE_SPEED
+    } else {
+        0.0
+    };
+    let left = if move_stick[0].abs() > DEADZONE {
+        -move_stick[0] * VR_FLYCAM_MOVE_SPEED
+    } else {
+        0.0
+    };
+    let yaw = super::vr_turn_yaw_rate(turn_stick);
+    (forward, left, yaw)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vr_flycam_stick_axes_matches_first_person_move_and_turn() {
+        assert_eq!(vr_flycam_stick_axes([0.1, -0.15], 0.15), (0.0, 0.0, 0.0));
+        let (fwd, left, yaw_left) = vr_flycam_stick_axes([-0.5, 1.0], -1.0);
+        assert!((fwd - VR_FLYCAM_MOVE_SPEED).abs() < 1e-5);
+        assert!((left - 0.5 * VR_FLYCAM_MOVE_SPEED).abs() < 1e-5);
+        assert!((yaw_left - super::super::VR_TURN_RATE_RAD_S).abs() < 1e-5);
+
+        let (back, right, yaw_right) = vr_flycam_stick_axes([0.5, -0.75], 1.0);
+        assert!((back + 0.75 * VR_FLYCAM_MOVE_SPEED).abs() < 1e-5);
+        assert!((right + 0.5 * VR_FLYCAM_MOVE_SPEED).abs() < 1e-5);
+        assert!((yaw_right + super::super::VR_TURN_RATE_RAD_S).abs() < 1e-5);
+    }
 
     /// #3450: a script that took left and right also holds them in standing
     /// VR: the keys and the stick turn neither the body nor the rig, the

@@ -1984,6 +1984,30 @@ impl Renderer {
     pub fn set_vr_enabled(&self, on: bool) -> bool {
         self.vr.request(on)
     }
+    pub fn vr_ui_input(&self) -> crate::VrUiInput {
+        self.vr.ui_input()
+    }
+    pub fn vr_ui_visible(&self) -> bool {
+        self.vr.ui_visible()
+    }
+    pub fn toggle_vr_ui(&self) {
+        self.vr.request_ui_toggle();
+    }
+    pub fn show_vr_ui(&self) {
+        self.vr.request_ui_show();
+    }
+    pub fn set_vr_world_target(&self, target: crate::VrWorldTarget) {
+        self.vr.set_world_target(target);
+    }
+    pub fn set_vr_world_overlay(&self, verts: Vec<crate::VrWorldVert>) {
+        self.vr.set_world_overlay(verts);
+    }
+    pub fn set_vr_name_tags(&self, batch: Option<crate::VrNameTagBatch>) {
+        self.vr.set_name_tags(batch);
+    }
+    pub fn recenter_vr_ui(&self) {
+        self.vr.request_ui_recenter();
+    }
 
     pub fn render(&mut self, params: FrameParams, lists: &DrawLists, ui: Option<crate::EguiFrame>) -> RenderStats {
         self.render_with_texture_update(params, lists, ui, &mut |_| {})

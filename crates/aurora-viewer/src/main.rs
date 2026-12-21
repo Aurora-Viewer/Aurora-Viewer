@@ -160,6 +160,7 @@ mod updater;
 mod url_scheme;
 mod vehicle_hud;
 mod voice;
+mod vr_sync;
 #[cfg(target_os = "linux")]
 mod wayland_queue;
 mod wearable_editor;

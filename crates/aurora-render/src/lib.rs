@@ -249,7 +249,10 @@ mod water_wake;
 pub use rt_shadows::LampQuality;
 pub use rt_shadows::ab_records_off;
 pub use thumbnail::{THUMBNAIL_MAX, Thumbnail};
-pub use vr_control::{HeadPose, VrState};
+pub use vr_control::{
+    HeadPose, MAX_VR_NAME_TAGS, TrackedHand, VR_UI_CYL_HEIGHT_MULT, VR_UI_CYL_WIDTH_MULT, VrNameTagBatch, VrNameTagQuad, VrState,
+    VrUiInput, VrWorldTarget, VrWorldVert, vr_cylinder_rect,
+};
 /// Whether a VR headset is ready now (`xr_device::headset_ready`), for the
 /// restart that brings VR when the headset came after startup; not probed
 /// on macOS yet (its Metal path is unvalidated).

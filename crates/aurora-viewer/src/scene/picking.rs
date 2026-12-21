@@ -455,7 +455,7 @@ impl Scene {
         select_probes: bool,
         far: f32,
     ) -> (Option<Vec3>, Option<usize>) {
-        self.selection_pick_mode(world, ray, depth, build, select_probes, far, FacePick::Surface, false)
+        self.selection_pick_mode(world, ray, depth, build, select_probes, far, FacePick::Surface, false, false)
     }
 
     pub fn left_selection_pick(
@@ -467,14 +467,14 @@ impl Scene {
         select_probes: bool,
         far: f32,
     ) -> (Option<Vec3>, Option<usize>) {
-        self.selection_pick_mode(world, ray, depth, build, select_probes, far, FacePick::Left, false)
+        self.selection_pick_mode(world, ray, depth, build, select_probes, far, FacePick::Left, false, false)
     }
 
     /// The photo camera's probe: the first object face within `far` m along
     /// `ray`, as Build's search finds it, what is not drawn included (a wall
     /// left out of the picture still stops the camera).
     pub fn photo_probe(&self, world: &World, ray: (Vec3, Vec3), far: f32) -> Option<Vec3> {
-        self.selection_pick_mode(world, Some(ray), None, true, false, far, FacePick::Surface, true)
+        self.selection_pick_mode(world, Some(ray), None, true, false, far, FacePick::Surface, true, false)
             .0
     }
 
@@ -489,6 +489,7 @@ impl Scene {
         far: f32,
         mode: FacePick,
         meets_hidden: bool,
+        skip_own_attachments: bool,
     ) -> (Option<Vec3>, Option<usize>) {
         let now = Instant::now();
         let mut candidates = Vec::new();
@@ -528,6 +529,7 @@ impl Scene {
                     || (!meets_hidden && (g.hidden || g.unseen || g.rlva_hidden))
                     || g.is_avatar
                     || g.rigged
+                    || (skip_own_attachments && self.agent_idx.is_some() && g.owner_avatar == self.agent_idx)
                     || (g.owner_avatar.is_some() && o.visual_volume().is_mesh() && !worn_unrigged_mesh(o, g))
                     || (!select_probes && o.extra.reflection_probe.is_some())
                     || (!build && o.click_action == crate::interaction::code::IGNORE)
@@ -842,6 +844,67 @@ impl Scene {
         });
         hits.sort_unstable_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
         hits.into_iter().map(|(idx, _)| idx).collect()
+    }
+
+    /// Pure-CPU 3D world ray pick for VR controllers (no GPU depth readback).
+    /// Checks visible objects, avatars (skipping our own avatar in first person),
+    /// and terrain occlusion/hits along `ray`.
+    pub fn vr_world_pick(
+        &self,
+        world: &World,
+        ray: (Vec3, Vec3),
+        left: bool,
+        build: bool,
+        select_probes: bool,
+        far: f32,
+    ) -> (Option<Vec3>, Option<usize>) {
+        let Some(dir) = ray.1.try_normalize() else {
+            return (None, None);
+        };
+        if !ray.0.is_finite() || !dir.is_finite() || !far.is_finite() || far <= 0.0 {
+            return (None, None);
+        }
+        let ray = (ray.0, dir);
+        let skip_own = self.first_person.is_some();
+        let (mut hit_point, mut hit_idx) = if left && !build {
+            self.selection_pick_mode(world, Some(ray), None, false, false, far, FacePick::Left, false, skip_own)
+        } else {
+            self.selection_pick_mode(world, Some(ray), None, build, select_probes, far, FacePick::Surface, false, skip_own)
+        };
+        let mut nearest = hit_point
+            .map(|p| (p - ray.0).dot(dir))
+            .filter(|&d| d.is_finite() && d > 0.0 && d < far)
+            .unwrap_or(far);
+
+        for (idx, g) in self.pick_objects(None) {
+            if !g.is_avatar || g.hud || g.hidden || g.unseen || g.rlva_hidden {
+                continue;
+            }
+            if skip_own && Some(idx) == self.agent_idx {
+                continue;
+            }
+            let center = avatar_center(world, idx, g);
+            if let Some(t) = ray_box(
+                ray.0,
+                dir,
+                center - Vec3::new(0.35, 0.35, 1.0),
+                center + Vec3::new(0.35, 0.35, 1.0),
+            ) && t > 0.12
+                && t < nearest
+            {
+                nearest = t;
+                hit_point = Some(ray.0 + dir * t);
+                hit_idx = Some(idx);
+            }
+        }
+
+        let ground_limit = if hit_idx.is_some() { (nearest - 0.05).max(0.0) } else { nearest };
+        if ground_limit > 0.0
+            && let Some(ground_point) = Self::inventory_ground(world, ray, ground_limit)
+        {
+            return (Some(ground_point), None);
+        }
+        (hit_point, hit_idx)
     }
 
     /// Inventory placement follows LLToolDragAndDrop::pick: hidden and rigged
@@ -4543,6 +4606,41 @@ pub(crate) mod tests {
         let terrain = scene.inventory_surface(&world, down, 50.0, &mut candidates).unwrap();
         assert!(terrain.1.is_none());
         assert!((terrain.0.z - world.ground_height(terrain.0).unwrap()).abs() < 0.001);
+    }
+
+    #[test]
+    fn vr_world_pick_hits_ground_and_rejects_invalid_rays() {
+        let (world, scene, _, _) = scene_with_two_objects();
+        let down = (Vec3::new(140.0, 130.0, 60.0), -Vec3::Z);
+        let (hit, obj) = scene.vr_world_pick(&world, down, true, false, false, 128.0);
+        assert!(obj.is_none(), "ground hit should have no object index");
+        let p = hit.expect("downward ray should hit terrain");
+        assert!((p.z - world.ground_height(p).unwrap()).abs() < 0.05);
+
+        assert_eq!(scene.vr_world_pick(&world, (Vec3::ZERO, Vec3::ZERO), true, false, false, 64.0), (None, None));
+        assert_eq!(scene.vr_world_pick(&world, (Vec3::NAN, Vec3::X), false, false, false, 64.0), (None, None));
+    }
+
+    #[test]
+    fn vr_world_pick_skips_own_attachments_in_first_person() {
+        let (world, mut scene, front, back) = scene_with_two_objects();
+        for idx in [front, back] {
+            scene.gpu[idx].center = world.objects.get(idx).unwrap().position;
+            scene.gpu[idx].radius = 1.0;
+            scene.pick.set(idx, super::super::hover::PickEntry::of(&scene.gpu[idx]));
+        }
+        let own = back + 1;
+        scene.agent_idx = Some(own);
+        scene.gpu[front].owner_avatar = Some(own);
+        scene.first_person = Some(true);
+
+        let ray = (Vec3::new(0.0, 0.0, 50.0), Vec3::X);
+        let (_, obj) = scene.vr_world_pick(&world, ray, true, false, false, 64.0);
+        assert_eq!(obj, Some(back), "own attachment must not block VR world pick in first person");
+
+        scene.first_person = None;
+        let (_, obj_3p) = scene.vr_world_pick(&world, ray, true, false, false, 64.0);
+        assert_eq!(obj_3p, Some(front), "outside first person, unrigged attachment remains pickable");
     }
 
     #[test]

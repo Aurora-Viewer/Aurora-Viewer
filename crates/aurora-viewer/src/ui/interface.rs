@@ -174,6 +174,16 @@ impl Interface {
     /// keyboard requests.
     pub fn follow_mouselook(&mut self, ctx: &egui::Context, mouselook: bool, keep_interface: bool) -> Option<bool> {
         if mouselook == self.mouselook {
+            if mouselook {
+                if keep_interface && self.mouselook_pushed {
+                    self.mouselook_pushed = false;
+                    super::widgets::hide_windows(ctx, self.hidden, self.hide_keep());
+                } else if !keep_interface && !self.mouselook_pushed {
+                    egui::Popup::close_all(ctx);
+                    self.mouselook_pushed = true;
+                    super::widgets::hide_windows(ctx, true, self.hide_keep());
+                }
+            }
             return None;
         }
         self.mouselook = mouselook;
@@ -822,6 +832,36 @@ mod tests {
             "still away in mouselook, mini-map stays"
         );
         ui.follow_mouselook(&ctx, false, false);
+        assert_eq!(mouselook_frame(&ctx), (true, true, true));
+    }
+
+    /// Entering VR flips `keep_interface` on/off while already in mouselook
+    /// (for example during the 3-frame VR startup delay or when toggling VR UI
+    /// with B/Y). Windows hidden by mouselook must unhide when `keep_interface`
+    /// becomes true and re-hide when it becomes false.
+    #[test]
+    fn keep_interface_toggle_while_in_mouselook_restores_and_hides_windows() {
+        let ctx = egui::Context::default();
+        let mut ui = Interface::default();
+        assert_eq!(mouselook_frame(&ctx), (true, true, true));
+        assert_eq!(ui.follow_mouselook(&ctx, true, false), Some(true));
+        assert_eq!(mouselook_frame(&ctx), (false, false, true), "mouselook hid windows");
+
+        assert_eq!(ui.follow_mouselook(&ctx, true, true), None);
+        assert_eq!(
+            mouselook_frame(&ctx),
+            (true, true, true),
+            "enabling VR UI in mouselook restores windows"
+        );
+
+        assert_eq!(ui.follow_mouselook(&ctx, true, false), None);
+        assert_eq!(
+            mouselook_frame(&ctx),
+            (false, false, true),
+            "toggling VR UI off in mouselook hides windows again"
+        );
+
+        assert_eq!(ui.follow_mouselook(&ctx, false, false), Some(false));
         assert_eq!(mouselook_frame(&ctx), (true, true, true));
     }
 }

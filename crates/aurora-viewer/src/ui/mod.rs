@@ -195,6 +195,8 @@ pub mod update;
 pub mod vehicle_hud;
 pub mod viewfinder;
 pub mod voice_tag;
+pub mod vr_keyboard;
+pub mod vr_name_tags;
 pub mod wearable;
 pub mod weather_window;
 pub mod web_browser;

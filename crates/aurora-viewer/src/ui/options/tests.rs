@@ -596,12 +596,16 @@ fn camera_and_vr_page_resets_are_independent() {
     s.camera.vr.resolution = Some([2560, 2560]);
     s.camera.vr.gamma = 1.5;
     s.camera.vr.vibrancy = 0.7;
+    s.camera.vr.snap_turn = true;
+    s.camera.vr.snap_turn_angle = 45;
     s.camera.smoothing = 8.0;
     reset_page_settings(Page::Camera, &mut s);
     assert!(s.camera.vr.mouse_look);
     assert_eq!(s.camera.vr.resolution, Some([2560, 2560]));
     assert_eq!(s.camera.vr.gamma, 1.5);
     assert_eq!(s.camera.vr.vibrancy, 0.7);
+    assert!(s.camera.vr.snap_turn);
+    assert_eq!(s.camera.vr.snap_turn_angle, 45);
     assert_eq!(s.camera.smoothing, Settings::default().camera.smoothing);
     s.camera.smoothing = 8.0;
     reset_page_settings(Page::Vr, &mut s);
@@ -609,6 +613,8 @@ fn camera_and_vr_page_resets_are_independent() {
     assert_eq!(s.camera.vr.resolution, None);
     assert_eq!(s.camera.vr.gamma, 1.0);
     assert_eq!(s.camera.vr.vibrancy, 1.0);
+    assert!(!s.camera.vr.snap_turn);
+    assert_eq!(s.camera.vr.snap_turn_angle, 30);
     assert_eq!(s.camera.smoothing, 8.0);
 }
 

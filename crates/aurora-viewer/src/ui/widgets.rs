@@ -1284,12 +1284,14 @@ impl<'a> Floater<'a> {
         // (stepped aside for this frame, unless minimised: `hide_this_frame`)
         let stepped_aside = hidden_this_frame(ctx, window_id) && !(!self.headless && floater_minimized(ctx, self.id));
         let hidden = window_hidden(ctx, egui::Id::unique(self.id), *open, role) || stepped_aside;
+        let vr_active = ctx.data(|d| d.get_temp::<bool>(egui::Id::unique("vr-active")).unwrap_or(false));
         // A window outside the viewer's stays up while the interface is
         // hidden (mouselook, immersive mode, "Hide the interface"): it
         // covers nothing of the world. It is still counted with the hidden
         // ones (`window_hidden`, above): brought back inside meanwhile, it
-        // is hidden with them and comes back with the interface.
-        let outside = self.goes_outside() && crate::outside::wanted(ctx, window_id);
+        // is hidden with them and comes back with the interface. In VR, native
+        // outside windows are invisible, so keep every floater inside the panel.
+        let outside = !vr_active && self.goes_outside() && crate::outside::wanted(ctx, window_id);
         let stays_outside = *open && outside && !super::layout::reset_pending(ctx, window_id);
         if hidden && !stays_outside {
             // its toolbar button still closes it with the interface hidden,
@@ -1439,7 +1441,7 @@ impl<'a> Floater<'a> {
         // a drag past the edge tears off only when the user asked for it
         // (Preferences): otherwise the window slides off the screen, as a
         // Firestorm floater does
-        let tearoff_origin = if self.goes_outside() && !self.headless && super::layout::window_tear_off(ctx) {
+        let tearoff_origin = if !vr_active && self.goes_outside() && !self.headless && super::layout::window_tear_off(ctx) {
             Self::title_drag_origin(ctx, window_id)
         } else {
             None
@@ -1711,7 +1713,7 @@ impl<'a> Floater<'a> {
             if framed_header.is_some() {
                 ui.spacing_mut().item_spacing.y = 0.0;
             }
-            let goes_outside = self.goes_outside();
+            let goes_outside = !vr_active && self.goes_outside();
             // (its title for Preferences' list of windows)
             title_buttons::saw(self.id, &self.title);
             let mut header_content = |ui: &mut egui::Ui| {

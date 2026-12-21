@@ -506,6 +506,7 @@ pub struct OptionsUi {
     /// Auto calibrate under way (sampled by the app).
     pub game_control_calibration: Option<pages::game_controls::Calibration>,
     pub vr_default_resolution: Option<[u32; 2]>,
+    pub vr_sync_status: String,
     pub flycam_active: bool,
     pub anti_spam_blocks: Vec<(crate::world::anti_spam::Queue, uuid::Uuid, String)>,
     pub anti_spam_version: u64,

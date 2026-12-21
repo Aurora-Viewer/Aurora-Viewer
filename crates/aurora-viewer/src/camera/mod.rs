@@ -67,7 +67,8 @@ pub mod vr;
 pub use focus::FocusObject;
 pub use free::FreeCamera;
 pub use settings::{
-    CameraFollowJoint, CameraPreset, CameraSettings, CameraShot, DEFAULT_FOV, FOV_RANGE, SMOOTHING_RANGE, SavedViews, VrView, zoom_lens,
+    CameraFollowJoint, CameraPreset, CameraSettings, CameraShot, DEFAULT_FOV, FOV_RANGE, SMOOTHING_RANGE, SavedViews, VrSettings, VrSyncMode,
+    VrView, zoom_lens,
 };
 
 /// Reference for a rolled view, shared with flycam handoff and AgentUpdate.
@@ -769,7 +770,7 @@ impl Camera {
     }
 
     pub fn needs_animated_eyes(&self, agent: &AgentState, s: &CameraSettings) -> bool {
-        self.mouselook() && (agent.is_sitting() || s.mouselook_follow_eyes)
+        self.mouselook() && (agent.is_sitting() || (s.mouselook_follow_eyes && self.vr_mode != Some(VrView::FirstPerson)))
     }
 
     /// Body-part tracking needs the current skeleton pose before computing
@@ -2555,25 +2556,34 @@ impl Camera {
         self.gamepad_pan(glam::Vec2::new(0.0, meters), agent, s);
     }
 
-    /// Turn the third-person view with a gamepad while the avatar is idle.
-    /// Once movement starts, the caller routes this input to the avatar instead.
-    pub fn joystick_orbit_yaw(&mut self, rate: f32, dt: f32, agent: &mut AgentState) {
-        if rate != 0.0 {
-            self.prepare_gamepad_seated_camera();
+    /// Apply a discrete or pre-smoothed yaw delta (radians) to the third-person orbit.
+    pub fn joystick_orbit_yaw_delta(&mut self, radians: f32, agent: &mut AgentState) {
+        if radians == 0.0 {
+            return;
         }
-        if self.vr_mode == Some(VrView::Avatar) && rate != 0.0 {
+        self.prepare_gamepad_seated_camera();
+        if self.vr_mode == Some(VrView::Avatar) {
             self.vr_native_input();
             self.vr_travel_heading = None;
         }
-        if self.mouselook() || rate == 0.0 {
+        if self.mouselook() {
             return;
         }
-        let radians = rate * dt.clamp(0.0, 0.2);
         if self.focus_on_avatar && self.third_person() {
             self.orbit_yaw += radians;
         } else {
             self.orbit_around(radians, agent);
         }
+    }
+
+    /// Turn the third-person view with a gamepad while the avatar is idle.
+    /// Once movement starts, the caller routes this input to the avatar instead.
+    pub fn joystick_orbit_yaw(&mut self, rate: f32, dt: f32, agent: &mut AgentState) {
+        if rate == 0.0 {
+            return;
+        }
+        let max_dt = if self.vr_mode.is_some() { 0.05 } else { 0.2 };
+        self.joystick_orbit_yaw_delta(rate * dt.clamp(0.0, max_dt), agent);
     }
 
     // ------------------------------------------------------------------ frame
@@ -3481,6 +3491,10 @@ impl Camera {
     pub fn vr_body_root(&self) -> Vec3 {
         self.avatar.position
     }
+    /// Current-frame First Person VR rig eye origin (`head + vr_body_offset`).
+    pub fn vr_first_person_rig_position(&self) -> Vec3 {
+        self.head + self.vr_body_offset
+    }
     pub fn vr_body_offset(&mut self, offset: Vec3) {
         if !offset.is_finite() {
             return;
@@ -3757,12 +3771,24 @@ impl Camera {
         self.avatar.rotation.map(|rotation| rotation * Vec3::Z)
     }
 
+    /// World-space VR headset orientation in Aurora/SL axes (+X forward, +Y left, +Z up).
+    pub fn vr_head_world_rotation(&self) -> Option<Quat> {
+        let head = self.vr_head?;
+        (self.vr_mode.is_some() && head.world_rotation.is_finite() && head.world_rotation.length_squared() > 0.5)
+            .then(|| head.world_rotation.normalize())
+    }
+
     /// LLAgent::getHeadRotation (indra/newview/llagent.cpp, LGPL 2.1): a
     /// complete orientation, not a pitch offset. Outside mouselook use the
     /// avatar object's facing, independent of camera orbit and body lag.
     /// Seated orientations are local to the seat in AgentUpdate.
     pub fn head_rotation(&self, agent: &AgentState) -> Quat {
-        let rotation = if self.mouselook() {
+        let rotation = if let Some(vr_rot) = self
+            .vr_head_world_rotation()
+            .filter(|_| self.vr_mode == Some(VrView::FirstPerson) || self.mouselook())
+        {
+            vr_rot
+        } else if self.mouselook() {
             let at = self.forward();
             let left = self.view_up().cross(at).normalize_or(Vec3::Y);
             let up = at.cross(left).normalize_or(Vec3::Z);
@@ -7410,14 +7436,42 @@ mod tests {
     ) -> aurora_render::HeadPose {
         aurora_render::HeadPose {
             rotation: anchor.relative_head_rotation(head).expect("rotation"),
+            world_rotation: anchor.world_head_rotation(head).unwrap_or(Quat::IDENTITY),
             position: anchor.head_position(head).expect("head"),
             rig_position: view.inverse().w_axis.truncate(),
+            hands: [None, None],
             generation: 1,
             origin: None,
             revision: 0,
             sampled: Instant::now(),
             mode,
         }
+    }
+
+    #[test]
+    fn vr_head_rotation_reports_world_and_seat_local_headset_pose() {
+        let settings = CameraSettings::default();
+        let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut camera = Camera::default();
+        let yaw = camera.enter_vr_mode(VrView::FirstPerson, &mut world.agent, &settings, 0.0);
+        let view = camera.vr_view(yaw);
+        let start = aurora_render::stereo_view::Pose {
+            position: Vec3::new(0.0, 1.6, 0.0),
+            orientation: Quat::IDENTITY,
+        };
+        let head = aurora_render::stereo_view::Pose {
+            position: start.position,
+            orientation: Quat::from_rotation_y(0.5) * Quat::from_rotation_x(0.3),
+        };
+        let anchor = aurora_render::stereo_view::Anchor::new(view, start).expect("anchor");
+        let sample = vr_sample(&anchor, head, view, aurora_render::stereo_view::RigMode::FirstPerson);
+        camera.vr_tracking(Some(sample));
+        assert!(camera.head_rotation(&world.agent).angle_between(sample.world_rotation) < 1e-5);
+
+        let seat = Quat::from_rotation_z(0.8);
+        camera.avatar.seat = Some(seat);
+        let expected_local = (seat.inverse() * sample.world_rotation).normalize();
+        assert!(camera.head_rotation(&world.agent).angle_between(expected_local) < 1e-5);
     }
     #[test]
     fn vr_avatar_uses_native_controller_orbit_pan_and_zoom_without_zoom_height_drift() {
