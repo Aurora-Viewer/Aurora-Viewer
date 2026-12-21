@@ -18603,9 +18603,9 @@ import-li-reason-physics = Fixé par la physique : sa forme de collision est lou
 import-li-levels-head = D’où vient le poids du téléchargement
 
 script-history-title = Historique local
+script-history-title-named = Historique local — { $script }
 script-history-revisions = Révisions
 script-history-refresh = Actualiser l’historique
-script-history-actions = Actions de l’historique
 script-history-keep = Conserver un historique local des scripts
 script-history-keep-hint = Conserve sur cet ordinateur des révisions chiffrées de vos propres scripts modifiables.
 script-history-limit = Révisions par script
