@@ -6499,7 +6499,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_DECK=1`, `below`, `map` or `map-below` | A wide pale deck 3 m over a white floor, 60 m above the plaza, seen from beside or from under it; `map`: its material has a white emissive colour and a black emissive map (no glow) |
 | `AURORA_DEMO_NEON_ROOM=1`, `closed` or `dark` | A room with a doorway, a red wall and two emissive neons, a covered porch outside, our avatar inside: the traced global illumination against `AURORA_GI=0` and `AURORA_RT_GI=0` |
 | `AURORA_DEMO_GLITTER=1\|close\|rods\|pebble\|gentle\|large` | With `AURORA_DEMO_NEON_ROOM`: four polished panels with a grain normal map, three thin polished rods and a white emissive strip in the room (ray-traced reflections); `close`: the grain drawn large; `rods`: the view on the rods; `pebble`: a pebbled map; `gentle`: the grain tilted under 10°; `large`: the pebbles thirty pixels wide |
-| `AURORA_DEMO_PARKED=1`, `solid`, `open`, `balls` or `slit`, then `,polished[=<roughness>]`, `,clearance=<m>`, `,frame`, `,round`, `,sheet`, `,lamps` or `,gap=<mm>` | A body the size of a parked van low over a slab, spheres hovering over it or two sheets a gap apart: the traced light, the shadows and the reflections under them |
+| `AURORA_DEMO_PARKED=1`, `solid`, `open`, `balls` or `slit`, then `,polished[=<roughness>]`, `,metal`, `,clearance=<m>`, `,frame`, `,round`, `,sheet`, `,lamps` or `,gap=<mm>` | A body the size of a parked van low over a slab, spheres hovering over it or two sheets a gap apart: the traced light, the shadows and the reflections under them |
 | `AURORA_DEMO_GEOMETRY=<mb>[,<mb per second>]` | Geometry load: meshes filling the geometry arena |
 | `AURORA_GPU_OOM=<mb>[,<seconds>[,<after>]]` | Video memory full: every growth of a GPU buffer or texture page of at least that size fails, for the whole run or that long, from the start or `after` seconds |
 | `AURORA_GPU_OOM_TARGETS=<seconds>` | Video memory full for the render targets, that long after the start |
@@ -16591,7 +16591,6 @@ What the inventory must show with these scenarios:
     5.0 against 6.7 with `AURORA_RT_AB=fill,off`, the rest of the view the
     same; the glossy trace 0.084 ms against 0.078 while the view drifts
     (an NVIDIA RTX 5090, 800 × 500 glossy rays).
-
   The camera's motion's name (ray tracing or not, every anti-aliasing):
   - `motion`: where the camera's move alone puts a point on the last
     frame's screen is told from the two frames' eyes (renderer.rs
@@ -18072,7 +18071,8 @@ What the inventory must show with these scenarios:
   in through its open windows. `solid`: one closed box; `open`: that box
   without its underside. `,polished` after one of them (`solid,polished`)
   gives the slab a PBR material of roughness 0.3, or of the one given
-  (`solid,polished=0.45`). `,clearance=<m>` sets the body's height over
+  (`solid,polished=0.45`); `,metal` with it makes that slab a metal, which
+  shows nothing but what it reflects. `,clearance=<m>` sets the body's height over
   the slab (0.05 to 1 m, 0.3 by default): at `solid,clearance=0.15` about
   one ray in a hundred from the floor under its middle sees the sky, the
   hardest case for the sky's share. `,frame` hangs a chassis under the

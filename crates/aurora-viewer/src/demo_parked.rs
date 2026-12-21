@@ -24,7 +24,10 @@
 //! `,polished` after one of them (`solid,polished`) gives the slab a PBR
 //! material of roughness 0.3, or of the one given (`solid,polished=0.45`),
 //! for what the floor reflects under the body (the default reflection
-//! probe's share, common.wgsl `default_probe_outside`). `,clearance=0.15`
+//! probe's share, common.wgsl `default_probe_outside`); `,metal` with it
+//! makes that slab a metal, which shows nothing but what it reflects (the
+//! glossy reflections' own noise and lag, `solid,polished=0.2,metal`).
+//! `,clearance=0.15`
 //! sets the body's height over the slab (m, 0.05 to 1): at 0.15 m about one
 //! ray in a hundred from the floor under its middle sees the sky, as under
 //! a low car. `,frame` hangs a chassis under the body (two rails, three
@@ -94,11 +97,13 @@ pub const POLISHED: Uuid = Uuid::from_u128(0xDE40_3A70_0000_0000_0000_0000_0000_
 /// roughness when it is, whether a chassis hangs under the body, whether
 /// its wheels are round, the body's clearance over the slab (m), the
 /// width of the gap between `slit`'s sheets (m), whether the slab has no
-/// underside, and whether lamps stand about the body.
+/// underside, and whether lamps stand about the body. `metal`: the polished
+/// slab is a metal, which shows nothing but what it reflects.
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Asked {
     variant: Variant,
     polished: Option<f32>,
+    metal: bool,
     frame: bool,
     round: bool,
     clearance: f32,
@@ -136,6 +141,7 @@ fn asked(value: &str) -> Option<Asked> {
     Some(Asked {
         variant,
         polished,
+        metal: rest.contains(&"metal"),
         frame: rest.contains(&"frame"),
         round: rest.contains(&"round"),
         clearance,
@@ -150,12 +156,13 @@ fn variant() -> Option<Asked> {
 }
 
 pub fn materials() -> Option<(Uuid, aurora_assets::PbrMaterial)> {
-    variant()?.polished.map(|roughness_factor| {
+    let asked = variant()?;
+    asked.polished.map(|roughness_factor| {
         (
             POLISHED,
             aurora_assets::PbrMaterial {
                 base_color_factor: [0.55, 0.56, 0.6, 1.0],
-                metallic_factor: 0.0,
+                metallic_factor: if asked.metal { 1.0 } else { 0.0 },
                 roughness_factor,
                 ..Default::default()
             },
@@ -167,6 +174,7 @@ pub fn events() -> Vec<NetEvent> {
     let Some(Asked {
         variant,
         polished,
+        metal: _,
         frame,
         round,
         clearance: floor,
@@ -396,6 +404,7 @@ mod tests {
         let plain = |variant| Asked {
             variant,
             polished: None,
+            metal: false,
             frame: false,
             round: false,
             clearance: CLEARANCE,
@@ -428,6 +437,15 @@ mod tests {
                 ..solid
             })
         );
+        assert_eq!(
+            asked("solid,polished=0.2, metal"),
+            Some(Asked {
+                polished: polished(0.2),
+                metal: true,
+                ..solid
+            })
+        );
+        assert_eq!(asked("solid,metallic"), Some(solid));
         assert_eq!(asked("solid,polished=x"), Some(solid));
         assert_eq!(asked("solid,polishedfloor"), Some(solid));
         assert_eq!(asked("solid,frame"), Some(Asked { frame: true, ..solid }));
