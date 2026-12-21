@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer sources (indra/):
+//   [Second Life viewer] llmath/llvolumemgr.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llmeshrepository.cpp
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Translated to Rust and modified by the Aurora Viewer contributors from
+// October 2026 on (dates in the Git history). LGPL 2.1 code is distributed
+// here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The bytes of the meshes nothing uses any more.
 //!
 //! They stayed in memory until the viewer closed: a club where avatars come
@@ -10,9 +23,10 @@
 //! answer, and wanted again, its bytes are read back from the disk cache.
 //!
 //! The Second Life viewer, Firestorm and Alchemy free the triangles of a mesh
-//! with the last object that used it (`LLVolumeMgr::unrefVolume`), drop the
-//! skins nothing refers to every 10 seconds and keep the headers
-//! (`LLMeshRepository::notifyLoadedMeshes`); they read the mesh again from
+//! with the last object that used it (`LLVolumeMgr::unrefVolume`,
+//! `indra/llmath/llvolumemgr.cpp`), drop the skins nothing refers to every
+//! 10 seconds and keep the headers (`LLMeshRepository::notifyLoadedMeshes`,
+//! `indra/newview/llmeshrepository.cpp`); they read the mesh again from
 //! their disk cache too.
 
 use super::{Instant, MeshBytes, MeshEntry, MeshStreamer, Ordering, Stage, Uuid};
@@ -408,6 +422,93 @@ mod tests {
         assert!(s.entries[&id].stage == Stage::Failed && s.entries[&id].has_work());
         s.update(&jobs, &fetcher, cap, &rig);
         assert_eq!((s.entries[&id].stage == Stage::Known, s.requests), (true, 2));
+    }
+
+    /// A part downloaded before the last use of its mesh ended, still parsed
+    /// when its time to go comes: the mesh stays until the part is kept,
+    /// then goes like the others with all it holds.
+    #[test]
+    fn a_mesh_whose_part_is_still_parsed_stays_until_it_is_kept() {
+        let dir = std::env::temp_dir().join(format!("aurora-mesh-idle-{}", Uuid::new_v4()));
+        let mut s = MeshStreamer::new(dir.clone());
+        s.idle.budget = 0;
+        let (jobs, rx) = Jobs::new();
+        let start = Instant::now();
+        let id = drawn(&mut s, 1);
+        let key = super::super::FETCH_KIND_MESH | 1;
+        s.by_key.insert(key, id);
+        let e = s.entries.get_mut(&id).expect("entry");
+        e.bytes = MeshBytes::default();
+        e.bytes.add(0, Arc::new(vec![0; HELD]));
+        e.inflight.push((key, Some((HELD, HELD))));
+        let reply = aurora_net::FetchResult {
+            key,
+            status: 206,
+            complete: true,
+            offset: HELD as u64,
+            data: Ok(vec![0; HELD]),
+            cancelled: false,
+        };
+        s.on_fetch(reply, &jobs);
+        left(&mut s, id, start);
+        assert!(s.let_idle_go(start + AFTER * 2).is_empty());
+        let (id, arrival) = loop {
+            match rx.recv_timeout(Duration::from_secs(30)).expect("job result") {
+                JobResult::MeshPart { id, arrival } => break (id, arrival),
+                _ => continue,
+            }
+        };
+        s.clock = start + AFTER * 2;
+        s.on_part(id, *arrival, &jobs);
+        let e = &s.entries[&id];
+        assert!(e.stage == Stage::Known && e.bytes.holds((HELD, HELD)));
+        assert_eq!(s.idle.bytes, 2 * HELD);
+        assert_eq!(s.let_idle_go(start + AFTER * 3).len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A generated level asked for while the scene loads, taken at once
+    /// because its blocks let go are on disk: its file gone, it waits like
+    /// the others, and is downloaded once the scene is calm.
+    #[test]
+    fn a_generated_level_taken_from_disk_waits_after_a_cache_miss() {
+        let dir = std::env::temp_dir().join(format!("aurora-mesh-idle-{}", Uuid::new_v4()));
+        let mut s = MeshStreamer::new(dir.clone());
+        s.idle.budget = 0;
+        let (jobs, _rx) = Jobs::new();
+        let rt = tokio::runtime::Builder::new_current_thread().build().expect("runtime");
+        let (fetcher, _results) = aurora_net::Fetcher::new(rt.handle(), reqwest::Client::new(), 1, Default::default());
+        let rig = crate::scene::avatar::AvatarLibrary::load().rig.clone();
+        let cap = Some("https://assets.example/cap");
+        let asset = crate::scene::physics_shapes::demo_asset(false).expect("asset");
+        let header = aurora_assets::parse_mesh_header(&asset).expect("header");
+        let start = Instant::now();
+        let id = drawn(&mut s, 1);
+        let e = s.entries.get_mut(&id).expect("entry");
+        e.header = Some(header);
+        e.bytes = MeshBytes::whole(Arc::new(asset));
+        e.made[super::super::made_slot(2, 0)].store(super::super::MADE_GENERATED, Ordering::Relaxed);
+        left(&mut s, id, start);
+        assert_eq!(s.let_idle_go(start + AFTER).len(), 1);
+        assert!(s.entries[&id].has_level(2) && !s.entries[&id].holds_level(2));
+
+        s.after_load = true;
+        s.set_hold(true, start + AFTER);
+        s.want_variant(id, 2, 0);
+        assert!(s.entries[&id].wanted_lods.contains(&2), "taken at once");
+        s.update(&jobs, &fetcher, cap, &rig);
+        assert!(s.entries[&id].stage == Stage::Reading);
+        // the file is gone
+        s.on_cache(id, None);
+        let e = &s.entries[&id];
+        assert!(e.wanted_lods.is_empty() && e.held.contains(&2));
+        s.update(&jobs, &fetcher, cap, &rig);
+        assert_eq!(s.requests, 0);
+        // calm: downloaded
+        s.set_hold(false, start + AFTER);
+        s.update(&jobs, &fetcher, cap, &rig);
+        assert_eq!((s.entries[&id].stage == Stage::Fetching, s.requests), (true, 1));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A level asked for again after its mesh was let go, held back while

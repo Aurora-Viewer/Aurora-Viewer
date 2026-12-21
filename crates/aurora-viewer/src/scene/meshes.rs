@@ -188,6 +188,9 @@ struct MeshEntry {
     /// Its bytes were read outside the scene (`MeshStreamer::view`) since
     /// its last use ended or its turn to go last came.
     looked: AtomicBool,
+    /// Its downloaded parts whose job has not ended: they are kept when it
+    /// ends (`on_part`), so the mesh is in use until then.
+    parses: u16,
     header: Option<MeshHeader>,
     /// Declared TE slots in the finest LOD held, shared by every instance.
     face_count: Option<(usize, usize)>,
@@ -289,6 +292,7 @@ impl MeshEntry {
             && self.held.is_empty()
             && self.building.is_empty()
             && self.inflight.is_empty()
+            && self.parses == 0
             && self.stage != Stage::Reading
     }
 
@@ -999,27 +1003,33 @@ impl MeshStreamer {
                     continue;
                 };
                 e.watched = false;
-                let back: Vec<u8> = e
-                    .wanted_lods
-                    .iter()
-                    .copied()
-                    .filter(|&code| e.generates(code) && !e.quick(code, keeps_levels(&self.tangents.dir, &id, code)))
-                    .filter(|&code| e.kept_tries & (1 << code) == 0)
-                    .collect();
-                for code in back {
-                    if e.tries_kept(code, keeps_levels(&self.tangents.dir, &id, code)) {
-                        e.kept_tries |= 1 << code;
-                        continue;
-                    }
-                    e.wanted_lods.remove(&code);
-                    e.held.insert(code);
-                }
-                if !e.held.is_empty() {
-                    Self::park(&mut self.held, id, e, now);
-                }
+                Self::hold_back(&mut self.held, &self.tangents.dir, id, e, now);
             }
         }
         self.hold = hold;
+    }
+
+    /// While the scene loads, the generated levels `e` wants that are not
+    /// taken at once wait (`set_hold`).
+    fn hold_back(held: &mut VecDeque<(Uuid, Instant)>, dir: &std::path::Path, id: Uuid, e: &mut MeshEntry, now: Instant) {
+        let back: Vec<u8> = e
+            .wanted_lods
+            .iter()
+            .copied()
+            .filter(|&code| e.generates(code) && !e.quick(code, keeps_levels(dir, &id, code)))
+            .filter(|&code| e.kept_tries & (1 << code) == 0)
+            .collect();
+        for code in back {
+            if e.tries_kept(code, keeps_levels(dir, &id, code)) {
+                e.kept_tries |= 1 << code;
+                continue;
+            }
+            e.wanted_lods.remove(&code);
+            e.held.insert(code);
+        }
+        if !e.held.is_empty() {
+            Self::park(held, id, e, now);
+        }
     }
 
     /// The wait of the held levels of a mesh begins, unless it waits
@@ -1949,6 +1959,7 @@ impl MeshStreamer {
                 let header = e.header.clone();
                 let want_skin = e.skin.is_none() && !e.skin_bad;
                 self.parsing += usize::from(!extra);
+                e.parses = e.parses.saturating_add(1);
                 jobs.spawn_or(
                     move || {
                         let timer = crate::deep_profile::timer();
@@ -1988,16 +1999,24 @@ impl MeshStreamer {
     /// Bytes downloaded, parsed by their job.
     pub fn on_part(&mut self, id: Uuid, a: MeshArrival, jobs: &Jobs) {
         self.parsing = self.parsing.saturating_sub(usize::from(!a.extra));
-        if self.keep(id, a, true) {
-            let (Some(e), Some(path)) = (self.entries.get(&id), cache_path(&self.tangents.dir, &id)) else {
-                return;
-            };
-            let bytes = e.bytes.clone();
-            jobs.kept().spawn(move || {
-                let _ = bytes.save(&path);
-                JobResult::Done
-            });
+        if let Some(e) = self.entries.get_mut(&id) {
+            e.parses = e.parses.saturating_sub(1);
         }
+        if !self.keep(id, a, true) {
+            // (its last use may have ended while the part was parsed)
+            if let Some(e) = self.entries.get_mut(&id) {
+                self.idle.add(id, e, self.clock);
+            }
+            return;
+        }
+        let (Some(e), Some(path)) = (self.entries.get(&id), cache_path(&self.tangents.dir, &id)) else {
+            return;
+        };
+        let bytes = e.bytes.clone();
+        jobs.kept().spawn(move || {
+            let _ = bytes.save(&path);
+            JobResult::Done
+        });
     }
 
     /// The disk cache file of a mesh, parsed by its job (None: not there,
@@ -2013,7 +2032,12 @@ impl MeshStreamer {
         let kept = a.is_some_and(|a| self.keep(id, a, false));
         if let Some(e) = self.entries.get_mut(&id) {
             if !kept || e.header.is_none() {
-                e.on_disk = Vec::new();
+                // A generated level taken at once while the scene loads,
+                // its blocks let go and on disk (`MeshEntry::quick`): they
+                // are to be downloaded now, so it waits like the others.
+                if !std::mem::take(&mut e.on_disk).is_empty() && self.hold {
+                    Self::hold_back(&mut self.held, &self.tangents.dir, id, e, self.clock);
+                }
                 // A last object can leave during the disk read. Keep its
                 // cache miss for next time without launching a download.
                 e.stage = if e.wanted_lods.is_empty() && !e.wanted_physics {
