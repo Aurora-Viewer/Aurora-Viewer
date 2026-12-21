@@ -83,6 +83,10 @@ pub(crate) struct Inputs<'a> {
     /// occlusion's depth and the motion beside it, every blended face
     /// drawn over both. It reads the nearer of the two surfaces (`FgIn`)
     pub fg: Option<(&'a wgpu::TextureView, &'a wgpu::TextureView)>,
+    /// how far each pixel's reflection ray went (m, rt_reflect.wgsl
+    /// `out_hit`), where the traced reflections write it for Ray
+    /// Reconstruction; a frame that traced them says so (`Frame::spec_hit`)
+    pub spec_hit: Option<&'a wgpu::TextureView>,
 }
 
 /// The frame's values (fsr.rs `FrameInputs`).
@@ -105,6 +109,9 @@ pub(crate) struct Frame {
     pub far: f32,
     /// vertical field of view, radians
     pub fov_y: f32,
+    /// this frame traced its reflections: `Inputs::spec_hit` is this
+    /// frame's, and Ray Reconstruction is told of it
+    pub spec_hit: bool,
 }
 
 /// Streamline's render sizes already asked, of one start of Streamline: a new start (a
@@ -304,6 +311,11 @@ mod sl {
         pub const EXPOSURE: u32 = 13;
         /// normals with the roughness in w (`DLSSDNormalRoughnessMode::ePacked`)
         pub const NORMAL_ROUGHNESS: u32 = 14;
+        /// `kBufferTypeSpecularHitDistance` (sl_core_types.h): "World
+        /// Space distance between the Specular Ray Origin and Hit Point"
+        /// (Streamline's RR guide, 4.1.9), with which Ray Reconstruction
+        /// moves a reflection as the image behind its surface it is.
+        pub const SPECULAR_HIT_DISTANCE: u32 = 42;
         /// `kBufferTypeUIColorAndAlpha`: the interface alone, premultiplied,
         /// alpha 0 where there is none (DLSS-G guide, UI handling)
         #[cfg_attr(not(windows), allow(dead_code))]
@@ -1773,6 +1785,9 @@ mod imp {
     /// Ray Reconstruction's albedo guides, and its normals with roughness
     const GUIDE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
     const NORMAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+    /// (a ray that met nothing is the furthest a half float holds:
+    /// rt_reflect.wgsl `HIT_FAR`)
+    const HIT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
     /// The viewer's exposure, one float (the automatic exposure's state)
     const EXPOSURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
     /// The file the user downloads starts with this (a version follows on
@@ -5936,6 +5951,10 @@ mod imp {
         diffuse: wgpu::TextureView,
         specular: wgpu::TextureView,
         normals: wgpu::TextureView,
+        /// how far the reflections' rays went, where the renderer traces
+        /// them for it (`Inputs::spec_hit`): the guides' pass then draws
+        /// this fourth target, 0 off the surfaces they were traced on
+        hit: Option<wgpu::TextureView>,
         pipeline: wgpu::RenderPipeline,
         group: wgpu::BindGroup,
         buffer: wgpu::Buffer,
@@ -6295,20 +6314,23 @@ mod imp {
             binding,
             resource: wgpu::BindingResource::TextureView(view),
         };
+        let mut entries = vec![
+            view(0, inputs.depth),
+            view(1, gbuf),
+            view(2, albedo),
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: buffer.as_entire_binding(),
+            },
+            view(5, inputs.motion),
+            view(6, inputs.color),
+        ];
+        // (`fs_main_hit`'s: `Rr::hit`)
+        entries.extend(inputs.spec_hit.map(|hit| view(7, hit)));
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("DLSS guides"),
             layout: &pipeline.get_bind_group_layout(0),
-            entries: &[
-                view(0, inputs.depth),
-                view(1, gbuf),
-                view(2, albedo),
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: buffer.as_entire_binding(),
-                },
-                view(5, inputs.motion),
-                view(6, inputs.color),
-            ],
+            entries: &entries,
         })
     }
 
@@ -6469,6 +6491,9 @@ mod imp {
                         let diffuse = texture("DLSS RR diffuse albedo", render, GUIDE_FORMAT, drawn_and_read);
                         let specular = texture("DLSS RR specular albedo", render, GUIDE_FORMAT, drawn_and_read);
                         let normals = texture("DLSS RR normals", render, NORMAL_FORMAT, drawn_and_read);
+                        let hit = inputs
+                            .spec_hit
+                            .map(|_| texture("DLSS RR reflection reach", render, HIT_FORMAT, drawn_and_read));
                         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                             label: Some("DLSS guides"),
                             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/dlss_guides.wgsl").into()),
@@ -6500,12 +6525,14 @@ mod imp {
                                 cache: None,
                             })
                         };
-                        let pipeline = make(
-                            "DLSS guides",
-                            "fs_main",
-                            &[],
-                            &[Some(GUIDE_FORMAT.into()), Some(GUIDE_FORMAT.into()), Some(NORMAL_FORMAT.into())],
-                        );
+                        let three = [Some(GUIDE_FORMAT.into()), Some(GUIDE_FORMAT.into()), Some(NORMAL_FORMAT.into())];
+                        let pipeline = match &hit {
+                            Some(_) => {
+                                let [a, b, c] = three;
+                                make("DLSS guides", "fs_main_hit", &[], &[a, b, c, Some(HIT_FORMAT.into())])
+                            }
+                            None => make("DLSS guides", "fs_main", &[], &three),
+                        };
                         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                             label: Some("DLSS guides"),
                             size: std::mem::size_of::<GuidesU>() as u64,
@@ -6520,6 +6547,7 @@ mod imp {
                                 "specular" => (&specular, 0.0),
                                 "normals" => (&normals, 1.0),
                                 "roughness" => (&normals, 2.0),
+                                "reach" => (hit.as_ref()?, 3.0),
                                 "albedo" => (albedo, 0.0),
                                 _ => return None,
                             };
@@ -6542,6 +6570,7 @@ mod imp {
                             diffuse,
                             specular,
                             normals,
+                            hit,
                             pipeline,
                             group,
                             buffer,
@@ -6762,7 +6791,11 @@ mod imp {
             models: (crate::DlssModel, crate::DlssRrModel),
             inputs: &Inputs,
         ) -> bool {
-            !self.failed && same(&self.device, device) && self.shape == shape(render, display, models, guides(device, inputs).is_some())
+            !self.failed
+                && same(&self.device, device)
+                && self.shape == shape(render, display, models, guides(device, inputs).is_some())
+                // (the guides' pass draws the reflections' reach or not: `Rr::hit`)
+                && self.rr.as_ref().is_none_or(|rr| rr.hit.is_some() == inputs.spec_hit.is_some())
         }
 
         /// Reads the scene from `inputs` (the targets made again at the same
@@ -6816,6 +6849,7 @@ mod imp {
             [&self.motion, &self.safe, &self.output]
                 .into_iter()
                 .chain(guides.into_iter().flatten())
+                .chain(self.rr.as_ref().and_then(|rr| rr.hit.as_ref()))
                 .map(|view| {
                     let t = view.texture();
                     u64::from(t.width()) * u64::from(t.height()) * u64::from(t.format().block_copy_size(None).unwrap_or(0))
@@ -6946,7 +6980,8 @@ mod imp {
             if let Some(rr) = &self.rr {
                 let u = GuidesU {
                     inv_view_proj: (f.proj * f.view).inverse().to_cols_array_2d(),
-                    eye: f.camera_pos.extend(1.0).to_array(),
+                    // (w: the reflections' reach is this frame's, `fs_main_hit`)
+                    eye: f.camera_pos.extend(if f.spec_hit { 1.0 } else { 0.0 }).to_array(),
                 };
                 queue.write_buffer(&rr.buffer, 0, bytemuck::bytes_of(&u));
                 let target = |view| {
@@ -6960,9 +6995,11 @@ mod imp {
                         },
                     })
                 };
+                let mut targets = vec![target(&rr.diffuse), target(&rr.specular), target(&rr.normals)];
+                targets.extend(rr.hit.as_ref().map(target));
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("DLSS guides"),
-                    color_attachments: &[target(&rr.diffuse), target(&rr.specular), target(&rr.normals)],
+                    color_attachments: &targets,
                     depth_stencil_attachment: None,
                     timestamp_writes: None,
                     occlusion_query_set: None,
@@ -7135,6 +7172,13 @@ mod imp {
                 )),
                 None => None,
             };
+            // (only of a frame that traced its reflections: without the
+            // tag, Ray Reconstruction keeps them by their surface's motion)
+            let told = self.rr.as_ref().and_then(|rr| rr.hit.as_ref()).filter(|_| f.spec_hit);
+            let mut reach = match told {
+                Some(hit) => Some(resource(hit, &self.adapter, false).ok_or(lost)?),
+                None => None,
+            };
             // NVIDIA's RR guide (3.4.9): "All matrices are Row Major Order
             // and use left multiplication", a row vector times the matrix
             // (Streamline's `float4x4`). That matrix is the transpose of
@@ -7174,6 +7218,7 @@ mod imp {
                         .iter()
                         .flat_map(|rr| [read(&rr.diffuse), read(&rr.specular), read(&rr.normals)]),
                 )
+                .chain(told.map(read))
                 .chain(self.exposure.iter().map(|(view, _)| read(view))),
             );
             let mut own = self
@@ -7269,6 +7314,9 @@ mod imp {
                             sl::ResourceTag::new(specular, sl::buffer::SPECULAR_ALBEDO, extent(render)),
                             sl::ResourceTag::new(normals, sl::buffer::NORMAL_ROUGHNESS, extent(render)),
                         ]);
+                    }
+                    if let Some(reach) = &mut reach {
+                        tags.push(sl::ResourceTag::new(reach, sl::buffer::SPECULAR_HIT_DISTANCE, extent(render)));
                     }
                     // the viewer's exposure: tagged, DLSS works with it
                     // instead of its own (Streamline's DLSS guide, §4.0)
@@ -8293,7 +8341,7 @@ mod imp {
             let guides = self
                 .rr
                 .as_ref()
-                .map(|rr| (rr.diffuse.clone(), rr.specular.clone(), rr.normals.clone()));
+                .map(|rr| (rr.diffuse.clone(), rr.specular.clone(), rr.normals.clone(), rr.hit.clone()));
             let exposure = self.exposure.as_ref().map(|(view, _)| view.clone());
             #[cfg(windows)]
             let fg_inputs = self.fg_win.inputs.clone();

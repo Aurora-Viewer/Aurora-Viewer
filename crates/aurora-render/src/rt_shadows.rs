@@ -3065,6 +3065,15 @@ pub(crate) struct ReflectTargets {
     /// history takes its light from it.
     ping: [wgpu::TextureView; 2],
     fed: wgpu::TextureView,
+    /// How far each pixel's reflection ray went, for DLSS Ray Reconstruction
+    /// (rt_reflect.wgsl `out_hit`), and the glossy rays' mean at half
+    /// resolution, kept from frame to frame as their cover is. A single
+    /// pixel each unless `told`: nothing is written to them then.
+    pub hit: wgpu::TextureView,
+    reach: [wgpu::TextureView; 2],
+    /// Ray Reconstruction draws the frame and reads `hit`
+    /// (`RenderSettings::rr_guides`).
+    pub told: bool,
 }
 
 /// The traced point lights' share (two: one read while the other is
@@ -3172,6 +3181,8 @@ struct Ab {
     /// `around`: the ambient occlusion's frame taken with its surface around
     /// where its history is short.
     around: bool,
+    /// `guide`: how far a reflection's ray went, told to Ray Reconstruction.
+    guide: bool,
     /// `still`, `facing`, `twin`, `glow`, `crease`, `stretch`: the traced
     /// indirect light's parts (`PART_*`).
     parts: u32,
@@ -3208,6 +3219,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
         motion: false,
         smooth: false,
         around: false,
+        guide: false,
         parts: 0,
         seconds: 5.0,
     };
@@ -3235,6 +3247,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
             "motion" => ab.motion = true,
             "smooth" => ab.smooth = true,
             "around" => ab.around = true,
+            "guide" => ab.guide = true,
             "records" => ab.records = true,
             "still" => ab.parts |= PART_STILL,
             "facing" => ab.parts |= PART_FACING,
@@ -3341,6 +3354,13 @@ pub(crate) fn ab_motion_off() -> bool {
 /// (gtao.rs `surface_gate`).
 pub(crate) fn ab_around_off() -> bool {
     ab_out().is_some_and(|ab| ab.around)
+}
+
+/// Whether `guide` is taken out this frame: Ray Reconstruction is then told
+/// nothing of how far a reflection's ray went, as before (rt_reflect.wgsl
+/// `tell`, dlss.rs `Inputs::spec_hit`).
+pub(crate) fn ab_guide_off() -> bool {
+    ab_out().is_some_and(|ab| ab.guide)
 }
 
 /// Whether `grain` is taken out this frame: the reflections then choose
@@ -4197,7 +4217,8 @@ struct ReflectU {
     /// The same without either's: the mirror rays' memory.
     still_clip_from_clip: [[f32; 4]; 4],
     /// x: 1 for the history read at its old place (`ab_off`), y: 1 for the
-    /// mirror rays without their memory (`ab_steady_off`).
+    /// mirror rays without their memory (`ab_steady_off`), z: 1 when Ray
+    /// Reconstruction reads how far the rays went (`ReflectTargets::told`).
     ab: [f32; 4],
     prev_camera: [f32; 4],
     half: [f32; 4],
@@ -5579,7 +5600,14 @@ fn geometry_flags(opaque: bool) -> wgpu::AccelerationStructureGeometryFlags {
 impl Targets {
     /// The mask and what the other traced effects of `options` write
     /// ([`traced`]), when the sun's shadows are traced.
-    pub(crate) fn new(device: &wgpu::Device, width: u32, height: u32, options: crate::RayTracing, gi_step: u32) -> Option<Self> {
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+        options: crate::RayTracing,
+        gi_step: u32,
+        told: bool,
+    ) -> Option<Self> {
         if !options.shadows {
             return None;
         }
@@ -5638,6 +5666,15 @@ impl Targets {
                 cover: pair("rt reflections cover", REFLECT_COVER_FORMAT),
                 ping: pair("rt reflections denoise", DENOISE_FORMAT),
                 fed: view("rt reflections denoise fed", half, DENOISE_FORMAT),
+                hit: view("rt reflections reach", if told { size } else { (1, 1) }, REFLECT_COVER_FORMAT),
+                reach: {
+                    let half = if told { half } else { (1, 1) };
+                    [
+                        view("rt reflections glossy reach", half, REFLECT_COVER_FORMAT),
+                        view("rt reflections glossy reach", half, REFLECT_COVER_FORMAT),
+                    ]
+                },
+                told,
             }
         });
         let step = gi_grid_step_at(gi_step, size.0, size.1);
@@ -6701,6 +6738,7 @@ impl Reflect {
                 probe_cubes_entry(24),
                 texture_entry(25, unfiltered),
                 texture_entry(26, unfiltered),
+                storage_texture_entry(27, REFLECT_COVER_FORMAT),
             ],
         });
         let gloss_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -6726,6 +6764,8 @@ impl Reflect {
                 probe_sampler_entry(23),
                 probe_cubes_entry(24),
                 texture_entry(25, unfiltered),
+                texture_entry(28, unfiltered),
+                storage_texture_entry(29, REFLECT_COVER_FORMAT),
             ],
         });
         let filter_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -6739,6 +6779,8 @@ impl Reflect {
                 texture_entry(18, unfiltered),
                 texture_entry(19, unfiltered),
                 storage_texture_entry(20, REFLECT_FORMAT),
+                storage_texture_entry(27, REFLECT_COVER_FORMAT),
+                texture_entry(30, unfiltered),
             ],
         });
         let pipeline = |label: &'static str, layouts: &[Option<&wgpu::BindGroupLayout>], entry: &'static str| {
@@ -9250,7 +9292,7 @@ impl RtShadows {
             ab: [
                 if ab_off().0 { 1.0 } else { 0.0 },
                 if ab_steady_off() { 1.0 } else { 0.0 },
-                0.0,
+                if rt.told && !ab_guide_off() { 1.0 } else { 0.0 },
                 0.0,
             ],
             prev_camera: r.prev_camera.extend(if reflect_own() { 0.0 } else { 1.0 }).to_array(),
@@ -9326,6 +9368,7 @@ impl RtShadows {
                 probe_irradiance.clone(),
                 view(25, light.snow_memory),
                 view(26, &rt.sharp[read]),
+                view(27, &rt.hit),
             ],
         });
         let gloss_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -9352,6 +9395,8 @@ impl RtShadows {
                 probe_sampler.clone(),
                 probe_irradiance.clone(),
                 view(25, light.snow_memory),
+                view(28, &rt.reach[read]),
+                view(29, &rt.reach[write]),
             ],
         });
         let timer = r.timer.as_ref();
@@ -9426,6 +9471,8 @@ impl RtShadows {
                 view(18, &rt.guide[write]),
                 view(19, &rt.cover[write]),
                 view(20, &rt.gloss),
+                view(27, &rt.hit),
+                view(30, &rt.reach[write]),
             ],
         });
         {
@@ -10273,6 +10320,60 @@ mod tests {
         ));
     }
 
+    /// Ray Reconstruction keeps a reflection through a move of the view by
+    /// how far its ray went (Streamline's guide, 4.1.9); told nothing, it
+    /// keeps it as a print on its surface.
+    #[test]
+    fn a_reflections_ray_tells_ray_reconstruction_how_far_it_went() {
+        const HIT_FAR: f32 = 65504.0;
+        // what a mirror pixel tells: nothing where it sends no ray, its
+        // first hit's distance, and the furthest a half float holds for a
+        // ray that meets nothing (NVIDIA's Vulkan sample, `DLSS_INF_DISTANCE`)
+        fn mirror(sent: bool, t: f32) -> f32 {
+            match (sent, t < 0.0) {
+                (false, _) => 0.0,
+                (true, true) => HIT_FAR,
+                (true, false) => t,
+            }
+        }
+        assert_eq!(mirror(false, 3.0), 0.0);
+        assert_eq!(mirror(true, 3.0), 3.0);
+        assert_eq!(mirror(true, -1.0), HIT_FAR);
+        // a glossy pixel's rays go many ways: the mean of how far they
+        // went, one that met nothing counting for the rays' reach
+        fn glossy(ts: &[f32], reach: f32) -> f32 {
+            ts.iter().map(|t| mirror(true, *t).min(reach)).sum::<f32>() / ts.len() as f32
+        }
+        assert_eq!(glossy(&[2.0, 4.0], 64.0), 3.0);
+        assert_eq!(glossy(&[2.0, -1.0], 64.0), 33.0);
+
+        let reflect = include_str!("shaders/rt_reflect.wgsl").replace("\r\n", "\n");
+        assert!(reflect.contains(&format!("const HIT_FAR: f32 = {HIT_FAR:.1};")));
+        assert!(reflect.contains("@group(0) @binding(27) var out_hit: texture_storage_2d<r32float, write>;"));
+        assert!(
+            reflect.contains(
+                "fn traced(start: vec3<f32>, toward: vec3<f32>, dist: f32, bounces: u32, first: ptr<function, f32>) -> vec4<f32> {"
+            )
+        );
+        assert!(
+            reflect.contains("            if (bounce == 0u) {\n                *first = HIT_FAR;\n                return vec4<f32>(0.0);")
+        );
+        assert!(reflect.contains("        if (bounce == 0u) {\n            *first = t;\n        }"));
+        assert!(reflect.contains("        reached += min(first, params.mode.x);"));
+        // only where Ray Reconstruction reads them (`ReflectTargets::told`)
+        assert!(reflect.contains("fn tell(pixel: vec2<i32>, far: f32) {\n    if (params.ab.z > 0.5) {\n        textureStore(out_hit, pixel, vec4<f32>(far, 0.0, 0.0, 0.0));"));
+        // a pixel both passes shade keeps the mirror ray's own distance
+        assert!(reflect.contains("    if (g.z >= TRACED_ROUGH_MAX) {\n        tell(pixel, reach / weight);\n    }"));
+        let source = include_str!("rt_shadows.rs").replace("\r\n", "\n");
+        assert!(source.contains("if rt.told && !ab_guide_off() { 1.0 } else { 0.0 },"));
+        assert_eq!(ab_of("guide").map(|ab| ab.guide), Ok(true));
+        assert_eq!(ab_of("turn").map(|ab| ab.guide), Ok(false));
+
+        let guides = include_str!("shaders/dlss_guides.wgsl").replace("\r\n", "\n");
+        assert!(guides.contains("@group(0) @binding(7) var hit_tex: texture_2d<f32>;"));
+        assert!(guides.contains("    @location(3) hit: vec4<f32>,"));
+    }
+
     // A ray from a face turned from the light meets the faces from both
     // sides (rt_common.wgsl `shadows_at`). A one-sided face met from the side
     // the other rays' culling leaves out casts nothing by itself, as for
@@ -10591,6 +10692,7 @@ fn rule(v: vec4<f32>) -> f32 {{
             motion: false,
             smooth: false,
             around: false,
+            guide: false,
             parts: 0,
             seconds: 5.0,
         };
@@ -10646,6 +10748,7 @@ fn rule(v: vec4<f32>) -> f32 {{
                 motion: false,
                 smooth: false,
                 around: false,
+                guide: false,
                 parts: PARTS_DEFAULT,
                 seconds: 8.0,
             })
@@ -10957,7 +11060,7 @@ fn rule(v: vec4<f32>) -> f32 {{
             "texture_entry(26, unfiltered),",
             "view(6, &rt.sharp[write]),",
             "view(26, &rt.sharp[read]),",
-            "ab: [if ab_off().0 { 1.0 } else { 0.0 }, if ab_steady_off() { 1.0 } else { 0.0 }, 0.0, 0.0],",
+            "if ab_steady_off() { 1.0 } else { 0.0 },",
         ] {
             assert!(rust.contains(line), "{line}");
         }

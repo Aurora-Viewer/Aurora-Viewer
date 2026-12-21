@@ -3281,6 +3281,9 @@ pub(crate) struct Backend {
     /// made again until ray tracing is turned off and on.
     rt_failed: bool,
     rt_now: bool,
+    /// The last frame traced its reflections: how far their rays went is
+    /// this frame's (`ReflectTargets::hit`), for Ray Reconstruction.
+    reflect_traced: bool,
     /// Aurora Weather's fog (fog.rs), made while it is on.
     fog: Option<crate::fog::Fog>,
     /// Aurora Weather's debris (debris.rs): made while it is on.
@@ -7826,6 +7829,7 @@ impl Backend {
             rt_build: None,
             rt_failed: false,
             rt_now: false,
+            reflect_traced: false,
             fog: None,
             debris: None,
             debris_last: None,
@@ -10228,6 +10232,7 @@ impl Backend {
             h,
             crate::rt_shadows::traced(device, external, s.ray_tracing),
             s.rt_tuning.gi_step,
+            s.rr_guides(),
         );
         // The sun, local lights and GI need the visible receiver even with
         // AO and contact shadows off (#5004). FSR reads its depth and motion too
@@ -11292,6 +11297,13 @@ impl Backend {
             fg,
             gbuf: rr_here.then_some(self.targets.gbuf.as_ref()).flatten(),
             albedo: rr_here.then_some(self.targets.albedo.as_ref()).flatten(),
+            spec_hit: self
+                .targets
+                .rt
+                .as_ref()
+                .and_then(|t| t.reflect.as_ref())
+                .filter(|r| rr_here && r.told)
+                .map(|r| &r.hit),
         }
     }
 
@@ -20056,6 +20068,7 @@ impl Backend {
                 }
                 _ => false,
             };
+        self.reflect_traced = rt_reflect;
 
         // (the cards' and the blended faces' depth and motion for frame
         // interpolation alone: the reflections have read the normals)
@@ -20963,6 +20976,7 @@ impl Backend {
                             near: f.near,
                             far: f.far,
                             fov_y: f.fov_y,
+                            spec_hit: self.reflect_traced && !crate::rt_shadows::ab_guide_off(),
                         },
                     )
                 });

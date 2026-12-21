@@ -23,7 +23,7 @@
 struct U {
     // this frame's unjittered clip space to world space
     inv_view_proj: mat4x4<f32>,
-    // the camera, world space
+    // the camera, world space; w: 1 when `hit_tex` is this frame's
     eye: vec4<f32>,
 };
 @group(0) @binding(0) var depth_tex: texture_depth_2d;
@@ -35,6 +35,11 @@ struct U {
 @group(0) @binding(5) var motion_tex: texture_2d<f32>;
 // the scene, HDR, at the render size
 @group(0) @binding(6) var color_tex: texture_2d<f32>;
+// How far each pixel's reflection ray went (m, in r: rt_reflect.wgsl
+// `out_hit`), where the reflections are traced: `fs_main_hit` copies it as a
+// fourth guide (Streamline's specular hit distance, RR guide 4.1.9), 0 off
+// the surface they were traced on (the sky, a blended face drawn over it).
+@group(0) @binding(7) var hit_tex: texture_2d<f32>;
 
 // object.wgsl NORMAL_RR_FACE, common.wgsl NORMAL_COMPOSITION
 const NORMAL_RR_FACE: f32 = 2.0;
@@ -77,9 +82,12 @@ struct Guides {
     @location(2) normals: vec4<f32>,
 };
 
-@fragment fn fs_main(in: Out) -> Guides {
+// The guides of the pixel at `in`; `traced` takes whether it shows the
+// surface the reflections were traced on.
+fn guides(in: Out, traced: ptr<function, bool>) -> Guides {
     let p = vec2<i32>(in.pos.xy);
     let depth = textureLoad(depth_tex, p, 0);
+    *traced = false;
     // the sky (reversed Z: nothing drawn is 0): no surface
     if (depth <= 0.0) {
         return Guides(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0, 0.0, 1.0, 1.0));
@@ -87,6 +95,7 @@ struct Guides {
     var g = textureLoad(gbuf_tex, p, 0);
     var base = textureLoad(albedo_tex, p, 0).rgb;
     let m = textureLoad(motion_tex, p, 0).xy;
+    *traced = m.y < NORMAL_RR_FACE - 0.5;
     if (m.y >= NORMAL_RR_FACE - 0.5) {
         let e = m - vec2<f32>(select(0.0, NORMAL_COMPOSITION, m.x >= NORMAL_COMPOSITION - 0.5), NORMAL_RR_FACE);
         g = vec4<f32>(e, 1.0, 0.0);
@@ -108,9 +117,31 @@ struct Guides {
     );
 }
 
+@fragment fn fs_main(in: Out) -> Guides {
+    var traced = false;
+    return guides(in, &traced);
+}
+
+struct GuidesHit {
+    @location(0) diffuse: vec4<f32>,
+    @location(1) specular: vec4<f32>,
+    @location(2) normals: vec4<f32>,
+    @location(3) hit: vec4<f32>,
+};
+
+@fragment fn fs_main_hit(in: Out) -> GuidesHit {
+    var traced = false;
+    let g = guides(in, &traced);
+    var far = 0.0;
+    if (traced && u.eye.w > 0.5) {
+        far = textureLoad(hit_tex, vec2<i32>(in.pos.xy), 0).r;
+    }
+    return GuidesHit(g.diffuse, g.specular, g.normals, vec4<f32>(far, 0.0, 0.0, 0.0));
+}
+
 // one guide, drawn whole (debug)
 @group(0) @binding(4) var show_tex: texture_2d<f32>;
-// 0 rgb, 1 xyz as colour (normals), 2 w (roughness)
+// 0 rgb, 1 xyz as colour (normals), 2 w (roughness), 3 r as grey (metres)
 override show_mode: f32 = 0.0;
 // the post pass's exposure and tone map follow: the guide is scaled down
 // by this to be seen (AURORA_DLSS_RR_SHOW_SCALE)
@@ -121,7 +152,9 @@ override show_scale: f32 = 0.1;
     let p = clamp(vec2<i32>(in.uv * vec2<f32>(size)), vec2<i32>(0), size - vec2<i32>(1));
     let t = textureLoad(show_tex, p, 0);
     var c = t.rgb;
-    if (show_mode > 1.5) {
+    if (show_mode > 2.5) {
+        c = vec3<f32>(t.r);
+    } else if (show_mode > 1.5) {
         c = vec3<f32>(t.w);
     } else if (show_mode > 0.5) {
         c = t.xyz * 0.5 + vec3<f32>(0.5);

@@ -60,7 +60,8 @@ struct Params {
     still_clip_from_clip: mat4x4<f32>,
     // x: 1 for the history read at its old place (rt_shadows.rs `ab_off`:
     // the diagnosis `AURORA_RT_AB`), y: 1 for the mirror rays without their
-    // memory (`ab_steady_off`)
+    // memory (`ab_steady_off`), z: 1 when Ray Reconstruction reads how far
+    // the rays went (`tell`)
     ab: vec4<f32>,
     prev_camera: vec4<f32>,
     // half resolution: width, height; z: the frame's number, w: the frames
@@ -123,6 +124,18 @@ struct Params {
 // `cs_reflect`: last frame's mirror reflection (`out_tex` then), rgb, and in
 // a its surface's distance from that frame's eye plus 1, 0 without a hit
 @group(0) @binding(26) var kept_tex: texture_2d<f32>;
+// How far each pixel's reflection ray went (m, in r), for DLSS Ray
+// Reconstruction (dlss.rs `Inputs::spec_hit`): it keeps a reflection through
+// a move of the view as an image that far behind its surface, where it kept
+// it as a print on the surface (Streamline's guide, 4.1.9). `cs_reflect`
+// writes every pixel, 0 where it sends no ray; `cs_gloss_filter` then the
+// glossy ones. Written only where it is read (`tell`).
+@group(0) @binding(27) var out_hit: texture_storage_2d<r32float, write>;
+// `cs_gloss`, at half resolution: the mean of how far the glossy rays went,
+// kept as their cover is; `cs_gloss_filter` reads this frame's
+@group(0) @binding(28) var prev_reach: texture_2d<f32>;
+@group(0) @binding(29) var out_reach: texture_storage_2d<r32float, write>;
+@group(0) @binding(30) var gloss_reach: texture_2d<f32>;
 
 fn oct_decode(e_in: vec2<f32>) -> vec3<f32> {
     let e = e_in * 2.0 - vec2<f32>(1.0);
@@ -204,6 +217,19 @@ struct Sent {
 
 // The hits of a ray: a mirror met off the screen sends it on once.
 const BOUNCES: u32 = 2u;
+// What a ray that meets nothing tells Ray Reconstruction of how far it went:
+// the furthest a half float holds, as NVIDIA's Vulkan sample has it
+// (nvpro-samples/vk_denoise_dlssrr, `DLSS_INF_DISTANCE`).
+const HIT_FAR: f32 = 65504.0;
+
+// How far the reflection ray of `pixel` went, for Ray Reconstruction: stored
+// only when it reads it (`params.ab.z`, rt_shadows.rs `ReflectTargets::told`;
+// the texture is one pixel otherwise).
+fn tell(pixel: vec2<i32>, far: f32) {
+    if (params.ab.z > 0.5) {
+        textureStore(out_hit, pixel, vec4<f32>(far, 0.0, 0.0, 0.0));
+    }
+}
 // The share of a pixel's reflection under which what a hit mirrors is the
 // sky's own colour (rt_light.wgsl `sky_along`), no ray.
 const MIRROR_MIN: f32 = 0.02;
@@ -459,7 +485,8 @@ fn base_under(world: vec3<f32>, v: vec3<f32>, dist: f32, metallic: f32) -> vec4<
 // hits in all: a chrome ball behind the camera shows the room in a mirror,
 // where it showed the sky's hemisphere. A ray that meets nothing after a
 // mirror shows the sky as the view's mirrors do (rt_light.wgsl `sky_along`).
-fn traced(start: vec3<f32>, toward: vec3<f32>, dist: f32, bounces: u32) -> vec4<f32> {
+// `first` takes how far it went before its first hit, `HIT_FAR` without one.
+fn traced(start: vec3<f32>, toward: vec3<f32>, dist: f32, bounces: u32, first: ptr<function, f32>) -> vec4<f32> {
     var origin = start;
     var dir = toward;
     var along = 0.0;
@@ -472,10 +499,14 @@ fn traced(start: vec3<f32>, toward: vec3<f32>, dist: f32, bounces: u32) -> vec4<
             // the first ray's miss is the caller's to answer; a later one's
             // is the sky
             if (bounce == 0u) {
+                *first = HIT_FAR;
                 return vec4<f32>(0.0);
             }
             color += worth * sky_along(params.lit, dir);
             break;
+        }
+        if (bounce == 0u) {
+            *first = t;
         }
         let hit = origin + dir * t;
         let s = surface_at(near.record, near.primitive, near.bary, dir);
@@ -653,6 +684,7 @@ fn cs_reflect(@builtin(global_invocation_id) id: vec3<u32>) {
     if (depth <= 0.0 || g.z > GLOSS_ROUGH_MAX) {
         textureStore(out_tex, pixel, vec4<f32>(0.0));
         textureStore(out_base, pixel, vec4<f32>(0.0));
+        tell(pixel, 0.0);
         return;
     }
     let world = unproject(pixel, depth);
@@ -660,14 +692,17 @@ fn cs_reflect(@builtin(global_invocation_id) id: vec3<u32>) {
     let v = normalize(params.camera.xyz - world);
     let dist = distance(world, params.camera.xyz);
     textureStore(out_base, pixel, base_under(world, v, dist, g.w));
-    // (`cs_gloss` has the others)
+    // (`cs_gloss` has the others, and `cs_gloss_filter` tells of them)
     if (g.z >= TRACED_ROUGH_MAX) {
         textureStore(out_tex, pixel, vec4<f32>(0.0));
+        tell(pixel, 0.0);
         return;
     }
     let facing = normalize(n + v * max(FACING_MIN - dot(n, v), 0.0));
     let r = kept_above(pixel, depth, reflect(-v, facing));
-    var now = traced(world + n * (0.01 + 0.002 * dist), r, dist, BOUNCES);
+    var first = 0.0;
+    var now = traced(world + n * (0.01 + 0.002 * dist), r, dist, BOUNCES, &first);
+    tell(pixel, first);
     let turn = select(mirror_turn(pixel, depth, n), 0.0, params.ab.y > 0.5);
     if (turn > MIRROR_TURN_FROM) {
         let back = back_from(pixel, prev_pixel_through(params.still_clip_from_clip, pixel, depth), world, dist);
@@ -729,6 +764,8 @@ struct GlossKept {
     count: f32,
     moment: f32,
     cover: f32,
+    // how far its rays went (`out_reach`)
+    reach: f32,
 };
 
 // Whether last frame's half resolution pixel `q` held the surface `back`
@@ -747,7 +784,9 @@ fn gloss_held(q: vec2<i32>, back: Back, n: vec3<f32>, g: ptr<function, vec4<f32>
 // those that held it, or the nine nearest where none of them did (beside an
 // outline once the view moves), as rt_gi.wgsl `kept`.
 fn gloss_kept(back: Back, n: vec3<f32>) -> GlossKept {
-    var k = GlossKept(vec3<f32>(0.0), 0.0, 0.0, 0.0);
+    var k = GlossKept(vec3<f32>(0.0), 0.0, 0.0, 0.0, 0.0);
+    // (a one pixel stand-in where nothing reads it: `tell`)
+    let told = params.ab.z > 0.5;
     if (params.gloss.x < 0.5 || back.at.x < 0.0) {
         return k;
     }
@@ -767,6 +806,9 @@ fn gloss_kept(back: Back, n: vec3<f32>) -> GlossKept {
         k.count += textureLoad(prev_color, corner + o, 0).a * w;
         k.moment += g.w * w;
         k.cover += textureLoad(prev_cover, corner + o, 0).r * w;
+        if (told) {
+            k.reach += textureLoad(prev_reach, corner + o, 0).r * w;
+        }
         weight += w;
     }
     if (weight < 1e-3) {
@@ -782,6 +824,9 @@ fn gloss_kept(back: Back, n: vec3<f32>) -> GlossKept {
                 k.count += textureLoad(prev_color, q, 0).a;
                 k.moment += g.w;
                 k.cover += textureLoad(prev_cover, q, 0).r;
+                if (told) {
+                    k.reach += textureLoad(prev_reach, q, 0).r;
+                }
                 weight += 1.0;
             }
         }
@@ -791,6 +836,7 @@ fn gloss_kept(back: Back, n: vec3<f32>) -> GlossKept {
         k.count /= weight;
         k.moment /= weight;
         k.cover /= weight;
+        k.reach /= weight;
     }
     return k;
 }
@@ -816,6 +862,7 @@ fn cs_gloss(@builtin(global_invocation_id) id: vec3<u32>) {
         textureStore(out_cover, hp, vec4<f32>(0.0));
         return;
     }
+    let told = params.ab.z > 0.5;
     let world = unproject(pixel, depth);
     let n = oct_decode(g.xy);
     let v = normalize(params.camera.xyz - world);
@@ -832,11 +879,15 @@ fn cs_gloss(@builtin(global_invocation_id) id: vec3<u32>) {
     var sum = vec3<f32>(0.0);
     var moment = 0.0;
     var met = 0.0;
+    // how far the rays went, one that met nothing counting for their reach
+    var reached = 0.0;
     for (var i = 0u; i < rays; i++) {
         let facet = ggx_facet(n, v, alpha, disc_point(id.xy, frame + i));
         let dir = mirrored_above(reflect(-v, facet), face);
         // one hit: what it mirrors is the probes' or the sky's, blurred as this is
-        let back = traced(origin, dir, dist, 1u);
+        var first = 0.0;
+        let back = traced(origin, dir, dist, 1u, &first);
+        reached += min(first, params.mode.x);
         let light = gloss_capped(back.rgb);
         sum += light;
         met += back.a;
@@ -871,6 +922,11 @@ fn cs_gloss(@builtin(global_invocation_id) id: vec3<u32>) {
     textureStore(out_color, hp, vec4<f32>(mean, count));
     textureStore(out_guide, hp, vec4<f32>(pack_normal(face), dist, mix(k.moment, moment / f32(rays), share)));
     textureStore(out_cover, hp, vec4<f32>(mix(k.cover, met / f32(rays), share), 0.0, 0.0, 0.0));
+    if (told) {
+        // (a history that held none starts from this frame's)
+        let before = select(reached / f32(rays), k.reach, k.count > 0.0);
+        textureStore(out_reach, hp, vec4<f32>(mix(before, reached / f32(rays), share), 0.0, 0.0, 0.0));
+    }
 }
 
 // The glossy reflection at the full resolution: each pixel's from the half
@@ -899,6 +955,9 @@ fn cs_gloss_filter(@builtin(global_invocation_id) id: vec3<u32>) {
     var weight = 0.0;
     var cover = 0.0;
     var cover_weight = 0.0;
+    let g = textureLoad(gbuf_tex, pixel, 0);
+    let told = params.ab.z > 0.5 && g.z >= TRACED_ROUGH_MAX;
+    var reach = 0.0;
     for (var y = -2; y <= 3; y++) {
         for (var x = -2; x <= 3; x++) {
             let q = base + vec2<i32>(x, y);
@@ -916,6 +975,9 @@ fn cs_gloss_filter(@builtin(global_invocation_id) id: vec3<u32>) {
             let w = exp(-far) * same;
             sum += textureLoad(gloss_color, q, 0).rgb * w;
             weight += w;
+            if (told) {
+                reach += textureLoad(gloss_reach, q, 0).r * w;
+            }
             let wide = exp(-far / 4.0) * same;
             cover += textureLoad(gloss_cover, q, 0).r * wide;
             cover_weight += wide;
@@ -926,4 +988,8 @@ fn cs_gloss_filter(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     textureStore(out_gloss, pixel, vec4<f32>(sum / weight, cover / cover_weight));
+    // (a pixel the mirror rays shade too keeps their own distance)
+    if (g.z >= TRACED_ROUGH_MAX) {
+        tell(pixel, reach / weight);
+    }
 }

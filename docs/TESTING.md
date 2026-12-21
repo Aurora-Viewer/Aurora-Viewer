@@ -16491,6 +16491,28 @@ What the inventory must show with these scenarios:
     but for single pixels along the outlines, whose history starts again
     with the jitter.
 
+  DLSS Ray Reconstruction's name (`dlss` feature):
+  - `guide`: the traced reflections tell Ray Reconstruction how far each
+    pixel's reflection ray went (Streamline's specular hit distance, tag
+    42; RR guide 4.1.9), with which it moves a reflection through a turn of
+    the view as the image behind its surface it is; without it, as before,
+    it moves it as a print on the surface. A mirror ray tells its first
+    hit's distance, a glossy pixel the mean of its rays' (kept from frame
+    to frame as their cover is), a ray that meets nothing 65504 (the
+    furthest a half float holds, as NVIDIA's Vulkan sample has it), and a
+    pixel with no traced reflection 0 (rt_reflect.wgsl `tell`,
+    dlss_guides.wgsl `fs_main_hit`). Nothing is written or tagged without
+    Ray Reconstruction, nor without the traced reflections. On Linux the
+    tag needs an sl-ngx that hands it on (its log line "Ray
+    Reconstruction's reflection guide: hit distance tagged"); one that does
+    not ignores it. To see with `AURORA_AA=7 AURORA_DLSS=1 AURORA_DLSS_RR=1
+    AURORA_RT_SHADOWS=1 AURORA_RT_REFLECTIONS=1 AURORA_SSR=1
+    AURORA_DEMO_MIRROR=1 AURORA_DEMO_MIRROR_METAL=1 AURORA_FPS_LIMIT=60
+    AURORA_DEMO_CAMERA=drift,800,330,20,3,700` (a 1600 x 1000 window: the
+    view turns round the metal mirror until frame 700, where it stays): a
+    capture at frame 700 against one at 1100, the same view settled.
+    `AURORA_DLSS_RR_SHOW=reach` draws the distances.
+
   The traced indirect light's names:
   - `facing` and `twin`: a hit takes the screen's colour only from the
     face the view shows, met from its front (rt_gi.wgsl `seen_before`),
@@ -16702,9 +16724,11 @@ What the inventory must show with these scenarios:
   order). A level built from other geometry than its last build is built
   in full, and a level here is made again when its faces change.
 - **Ray Reconstruction debugging** (`dlss` feature, docs/DLSS.md):
-  `AURORA_DLSS_RR_SHOW=diffuse`, `specular`, `normals`, `roughness` or
-  `albedo` draws that guide over the image (the specular one times
-  `AURORA_DLSS_RR_SHOW_SCALE`, 0.1 by default).
+  `AURORA_DLSS_RR_SHOW=diffuse`, `specular`, `normals`, `roughness`,
+  `albedo` or `reach` draws that guide over the image (the specular one
+  times `AURORA_DLSS_RR_SHOW_SCALE`, 0.1 by default; `reach`, how far the
+  reflections' rays went in metres, where they are traced: `guide` of
+  `AURORA_RT_AB`).
   `AURORA_DLSS_RR_TRANSPOSED=1` hands Streamline the camera matrices transposed,
   to compare with the row-major layout NVIDIA documents: they matter where
   the reflections move with the camera, so look at the reflections on
