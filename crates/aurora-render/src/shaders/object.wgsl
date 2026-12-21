@@ -2470,7 +2470,7 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
     // A glTF face with just its base colour keeps the UV, tint and
     // coverage rules of glTF, even when the light is diffuse only.
     let lean = read_skip() || ((rec.flags.x & FLAG_PBR) != 0u && rec.legacy.w < 0.0);
-    let transparent_empty = ((rec.flags.x & FLAG_ALPHA_BLEND) != 0u) && (base_s.a * rec.base_color.a < 0.005) && (rec.emissive.w <= 0.0);
+    let transparent_empty = ((rec.flags.x & FLAG_ALPHA_BLEND) != 0u) && (base_s.a * rec.base_color.a < 0.004) && (rec.emissive.w <= 0.0) && ((rec.flags.x & FLAG_PBR) == 0u || all(rec.emissive.rgb <= vec3<f32>(0.0)));
     let wboit_fast = WBOIT_MACOS && in_blend_shade && rec.legacy.w <= 0.0 && (rec.flags.x & FLAG_PBR) == 0u;
     let skip_maps = wboit_fast || transparent_empty || (((rec.flags.x & FLAG_ALPHA_BLEND) != 0u) && in.view_depth > 6.0) || in.view_depth > 48.0;
     var nrm_s = vec4<f32>(128.0 / 255.0, 128.0 / 255.0, 1.0, 1.0);
@@ -3538,7 +3538,7 @@ fn fs_reflect_blend(in: VsOut, @builtin(front_facing) front: bool) -> @location(
         discard;
     }
     // premultiplied alpha
-    return vec4<f32>(c.rgb * c.a, c.a);
+    return vec4<f32>(rain_veiled(c.rgb, in.world_pos) * c.a, c.a);
 }
 
 // Blended faces: invisible fragments leave before the lighting, as in
@@ -3563,7 +3563,7 @@ fn fs_blend(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<
     if ((records[in.record].flags.x & FLAG_PORTAL_EFFECT) != 0u) {
         let surface = portal_surface(records[in.record], in.uv, portal_aa);
         if (surface.alpha < 0.004) { discard; }
-        let color = apply_fog(surface.color * frame.sky_cloud_pd2.w, in.world_pos);
+        let color = rain_veiled(apply_fog(surface.color * frame.sky_cloud_pd2.w, in.world_pos), in.world_pos);
         return vec4<f32>(color * surface.alpha, surface.alpha);
     }
     // (not the portal surfaces above: they are not split by the water, and
