@@ -126,11 +126,23 @@ function Set-SlotLabel([int]$Number, [bool]$On) {
         }
         Invoke-Gh api -X POST "repos/$repo/issues/$Number/labels" -f "labels[]=$PrSlotLabel" | Out-Null
     } else {
-        & gh api -X DELETE "repos/$repo/issues/$Number/labels/$PrSlotLabel" --silent 2>$null
+        # a label already gone is what we want; any other failure stops
+        # this author, the label kept so that the next run tries again
+        $ErrorActionPreference = 'Continue'
+        $out = @(& gh api -X DELETE "repos/$repo/issues/$Number/labels/$PrSlotLabel" --silent 2>&1 | ForEach-Object { "$_" })
+        if ($LASTEXITCODE -ne 0 -and ($out -join ' ') -notmatch 'HTTP 404') {
+            throw "Could not remove $PrSlotLabel from #${Number}: $($out -join ' ')"
+        }
     }
 }
 function Remove-WaitComments($Item) {
     foreach ($c in $Item.Comments) { Invoke-Gh api -X DELETE "repos/$repo/issues/comments/$($c.databaseId)" | Out-Null }
+}
+# A PR leaves the waiting list: its waiting comments first, then the label,
+# so that a failure in between leaves the label, and the next run, in place.
+function Remove-Wait($Items, [int]$Number) {
+    Remove-WaitComments ($Items | Where-Object { $_.Number -eq $Number })
+    Set-SlotLabel $Number $false
 }
 
 function Update-Author([string]$Login, [int]$Event, [int]$Prefer) {
@@ -140,10 +152,7 @@ function Update-Author([string]$Login, [int]$Event, [int]$Prefer) {
         $plan = Get-PrSlotPlan $items -Team
         Write-Host ("{0}: team, no limit; label to drop: {1}" -f $Login, (($plan.Unlabel | ForEach-Object { "#$_" }) -join ' '))
         if ($DryRun) { return }
-        foreach ($n in $plan.Unlabel) {
-            Set-SlotLabel $n $false
-            Remove-WaitComments ($items | Where-Object { $_.Number -eq $n })
-        }
+        foreach ($n in $plan.Unlabel) { Remove-Wait $items $n }
         return
     }
     $preferredArg = $null
@@ -161,14 +170,10 @@ function Update-Author([string]$Login, [int]$Event, [int]$Prefer) {
         if (-not $item.Comments.Count) { Send-Comment $n (Format-PrSlotWait $Login $open $links) }
     }
     foreach ($n in $plan.Back) {
-        Set-SlotLabel $n $false
-        Remove-WaitComments ($items | Where-Object { $_.Number -eq $n })
+        Remove-Wait $items $n
         Send-Comment $n (Format-PrSlotBack $Login)
     }
-    foreach ($n in $plan.Unlabel) {
-        Set-SlotLabel $n $false
-        Remove-WaitComments ($items | Where-Object { $_.Number -eq $n })
-    }
+    foreach ($n in $plan.Unlabel) { Remove-Wait $items $n }
 }
 
 if ($Author) { Update-Author $Author $Pr $Preferred; exit 0 }
