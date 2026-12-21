@@ -97,6 +97,11 @@ enum Confirmation {
 }
 
 impl History {
+    /// The scope new saves are recorded under, as last set by the app.
+    pub(super) fn current_scope(&self) -> Option<Scope> {
+        self.scope.clone()
+    }
+
     pub fn set_scope(&mut self, scope: Option<Scope>) {
         if self.scope != scope {
             self.close();
@@ -137,8 +142,8 @@ impl History {
         self.failed = self.pending.is_none();
     }
 
-    pub fn record(&mut self, capture: Capture<'_>, e: &Editor, pending: &super::PendingSave, result: &ScriptSaved) {
-        let opened = Revision::new(Uuid::new_v4(), e.baseline.clone(), e.baseline_compile, Outcome::Opened);
+    pub fn record(&mut self, capture: Capture<'_>, e: &Editor, pending: &super::PendingSave, result: &ScriptSaved, seed: bool) {
+        let opened = seed.then(|| Revision::new(Uuid::new_v4(), e.baseline.clone(), e.baseline_compile, Outcome::Opened));
         let outcome = if !result.compiled {
             Outcome::CompileFailed
         } else if result.checked {
@@ -865,6 +870,7 @@ mod tests {
             item: Uuid::new_v4(),
         };
         let mut editors = Editors::default();
+        editors.set_history_scope(Some(scope.clone()));
         let load = editors.open(target, "Test".into(), true, true, 0).unwrap();
         editors.loaded(load, target, Ok("opened".into()));
         editors.documents[0].source = "submitted".into();
@@ -898,6 +904,99 @@ mod tests {
         editing::undo(&ctx, Id::unique((&window, "source_text")), &mut e.source, false);
         assert_eq!(e.source, "typed while saving");
         storage::clear_grid(&scope).unwrap();
+    }
+
+    fn save_and_ack(editors: &mut super::super::Editors, ctx: &Context, scope: &Scope, target: ScriptTarget, text: &str) {
+        use super::super::Action;
+
+        editors.documents[0].source = text.into();
+        let Some(Action::Save { request, .. }) = editors.documents[0].save() else {
+            panic!("no save queued");
+        };
+        let reply = ScriptSaved {
+            asset: Uuid::new_v4(),
+            compiled: true,
+            checked: true,
+            errors: Vec::new(),
+        };
+        assert!(editors.saved_with_history(request, target, &Ok(reply), Some((ctx, scope.clone(), 50))));
+    }
+
+    fn recorded_sources(scope: &Scope, target: ScriptTarget) -> Vec<String> {
+        storage::list(scope, target)
+            .unwrap()
+            .revisions
+            .iter()
+            .map(|revision| revision.source.clone())
+            .collect()
+    }
+
+    #[test]
+    fn retained_editor_records_again_after_reconnect_in_the_same_scope() {
+        use super::super::Editors;
+
+        let ctx = Context::default();
+        let scope = Scope::new(Uuid::new_v4(), "demo".into(), true);
+        let target = ScriptTarget {
+            object: Uuid::nil(),
+            item: Uuid::new_v4(),
+        };
+        let mut editors = Editors::default();
+        editors.set_history_scope(Some(scope.clone()));
+        let load = editors.open(target, "Test".into(), true, true, 0).unwrap();
+        editors.loaded(load, target, Ok("opened".into()));
+        editors.documents[0].source = "edited".into();
+        editors.disconnected();
+        // The same account and grid again: the retained editor is raised
+        // without reloading, and its baseline still belongs to this scope.
+        editors.set_history_scope(Some(scope.clone()));
+        assert!(editors.open(target, "Test".into(), true, true, 0).is_none());
+        let e = &mut editors.documents[0];
+        e.can_edit = true;
+        e.history_allowed = e.history_baseline_is(&scope);
+        assert!(e.history_allowed);
+        save_and_ack(&mut editors, &ctx, &scope, target, "edited");
+        storage::flush(std::time::Duration::from_secs(2));
+        assert_eq!(recorded_sources(&scope, target), ["edited", "opened"]);
+        save_and_ack(&mut editors, &ctx, &scope, target, "edited again");
+        storage::flush(std::time::Duration::from_secs(2));
+        assert_eq!(recorded_sources(&scope, target), ["edited again", "edited", "opened"]);
+        storage::clear_grid(&scope).unwrap();
+    }
+
+    #[test]
+    fn retained_editor_saved_to_another_scope_keeps_no_old_baseline() {
+        use super::super::Editors;
+
+        let ctx = Context::default();
+        let agent = Uuid::new_v4();
+        let before = Scope::new(agent, "demo".into(), true);
+        let after = Scope::new(agent, "other-grid".into(), true);
+        let target = ScriptTarget {
+            object: Uuid::nil(),
+            item: Uuid::new_v4(),
+        };
+        let mut editors = Editors::default();
+        editors.set_history_scope(Some(before.clone()));
+        let load = editors.open(target, "Test".into(), true, true, 0).unwrap();
+        editors.loaded(load, target, Ok("opened".into()));
+        editors.documents[0].source = "edited".into();
+        editors.disconnected();
+        // Another scope: the save is archived there, but the baseline from
+        // the first scope does not seed it.
+        editors.set_history_scope(Some(after.clone()));
+        let e = &mut editors.documents[0];
+        e.can_edit = true;
+        e.history_allowed = e.history_baseline_is(&after);
+        assert!(!e.history_allowed);
+        save_and_ack(&mut editors, &ctx, &after, target, "edited");
+        storage::flush(std::time::Duration::from_secs(2));
+        assert_eq!(recorded_sources(&after, target), ["edited"]);
+        assert!(recorded_sources(&before, target).is_empty());
+        save_and_ack(&mut editors, &ctx, &after, target, "edited again");
+        storage::flush(std::time::Duration::from_secs(2));
+        assert_eq!(recorded_sources(&after, target), ["edited again", "edited"]);
+        storage::clear_grid(&after).unwrap();
     }
 
     #[test]
