@@ -578,7 +578,9 @@ fn break_rows(
             end += 1;
         }
         let word_end = end;
-        while end < chars.len() && chars[end].1.is_whitespace() {
+        // the spaces, and a mark that sits on one: a row never starts with
+        // the second half of a cluster
+        while end < chars.len() && (chars[end].1.is_whitespace() || joins(chars[end - 1].1, chars[end].1)) {
             end += 1;
         }
         let w = width(k..word_end);
@@ -600,10 +602,14 @@ fn break_rows(
             while cut < word_end && used + width(k..next(cut)) <= wrap.max_width {
                 cut = next(cut);
             }
-            rows.push(start..cut);
-            start = cut;
+            // a word's last cluster on a row of its own keeps the spaces
+            // after it, as a fitting word does: alone they would be a blank
+            // row counted toward `wrap.max_rows`
+            let row_end = if cut == word_end { end } else { cut };
+            rows.push(start..row_end);
+            start = row_end;
             used = 0.0;
-            k = cut;
+            k = row_end;
             continue;
         }
         used += w + if end > word_end { width(word_end..end) } else { 0.0 };
@@ -617,6 +623,15 @@ fn break_rows(
         rows.push(start..chars.len());
     }
     rows
+}
+
+/// Whether `b` after `a` stays in `a`'s grapheme cluster (UAX #29): a
+/// combining mark after a space, which a word break must not part.
+fn joins(a: char, b: char) -> bool {
+    let mut buf = [0u8; 8];
+    let n = a.encode_utf8(&mut buf).len();
+    let m = b.encode_utf8(&mut buf[n..]).len();
+    std::str::from_utf8(&buf[..n + m]).is_ok_and(|s| s.graphemes(true).nth(1).is_none())
 }
 
 /// By character of `chars`, and one past its end: whether a grapheme
@@ -1134,6 +1149,30 @@ mod tests {
         let mut j = job("بَبَ");
         j.wrap = wrap(0.5);
         assert_eq!(shown(&j, Base::Auto), ["[*بَ]", "[*بَ]"]);
+
+        // a mark on a space stays with it when the row breaks there
+        let chars: Vec<(usize, char)> = "بب \u{64B}بب".char_indices().collect();
+        assert_eq!(chars.len(), 6);
+        assert_eq!(break_rows(&chars, &wrap(4.0), 0.0, usize::MAX, &mut width), [0..4, 4..6]);
+    }
+
+    /// An oversized last letter keeps the spaces after it: no blank row
+    /// that `wrap.max_rows` would count and elide a letter for.
+    #[test]
+    fn an_oversized_last_letter_keeps_its_trailing_spaces() {
+        let wrap = TextWrapping {
+            max_width: 0.5,
+            max_rows: 3,
+            break_anywhere: false,
+            overflow_character: Some('…'),
+        };
+        let mut width = |r: Range<usize>| r.len() as f32;
+        let chars: Vec<(usize, char)> = "ببب ".char_indices().collect();
+        assert_eq!(break_rows(&chars, &wrap, 0.0, usize::MAX, &mut width), [0..1, 1..2, 2..4]);
+        let mut j = job("ببب ");
+        j.wrap = wrap;
+        assert_eq!(shown(&j, Base::Auto).len(), 3);
+        assert!(shown(&j, Base::Auto).iter().all(|r| !r.contains('…')));
     }
 
     /// Under a row limit, a long unspaced word is wrapped only as far as
