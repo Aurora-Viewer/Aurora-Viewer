@@ -813,19 +813,9 @@ impl Renderer {
             let adapters = pollster::block_on(instance.enumerate_adapters(crate::BACKENDS));
             // SAFETY: as above
             listing = unsafe { Listing::of(&instance, adapters, &*window) }?;
-            // (each card of the new list matched once: two of one model
-            // may give no bus id)
-            let mut ids: Vec<_> = listing.adapters.iter().map(|a| Some(identity(a))).collect();
-            let order: Vec<usize> = planned
-                .iter()
-                .filter_map(|id| {
-                    let i = ids.iter().position(|other| other.as_ref() == Some(id))?;
-                    ids[i] = None;
-                    Some(i)
-                })
-                .filter(|&i| listing.candidates[i].surface)
-                .collect();
-            if order.len() == planned.len() {
+            let listed: Vec<_> = listing.adapters.iter().map(identity).collect();
+            let presents: Vec<bool> = listing.candidates.iter().map(|c| c.surface).collect();
+            if let Some(order) = found_again(&planned, &listed, &presents) {
                 // the same cards in the same order, for the same reason: a card
                 // refused before the first that opens is still tried and
                 // counted as it was
@@ -2946,6 +2936,22 @@ const MEMORY_BLOCK: u64 = 16 << 20;
 #[cfg(windows)]
 const NVIDIA_VENDOR: u32 = 0x10DE;
 
+/// Where each planned card sits in a new list, in the plan's order, or
+/// `None` when one is missing or cannot present there. Each card of the new
+/// list matches once: two of one model may give no bus id.
+#[cfg(any(windows, test))]
+fn found_again<T: PartialEq>(planned: &[T], listed: &[T], presents: &[bool]) -> Option<Vec<usize>> {
+    let mut taken = vec![false; listed.len()];
+    planned
+        .iter()
+        .map(|id| {
+            let i = (0..listed.len()).find(|&i| !taken[i] && listed[i] == *id)?;
+            taken[i] = true;
+            presents[i].then_some(i)
+        })
+        .collect()
+}
+
 /// The adapters an instance lists, with the window's surface on that
 /// instance and what the adapter choice reads of each.
 struct Listing {
@@ -3457,6 +3463,30 @@ mod tests {
         assert_eq!(follow_window(size, 0, 600), (size, true));
         assert_eq!(follow_window(size, 1920, 1009), (size, false));
         assert_eq!(follow_window(size, 1280, 720), ((1280, 720), false));
+    }
+
+    /// The plan's cards are found again in a new list by identity, in the
+    /// plan's order, each listed card used once.
+    #[test]
+    fn planned_cards_are_found_again() {
+        let presents = [true; 3];
+        assert_eq!(
+            found_again(&["intel", "nvidia"], &["nvidia", "intel"], &presents[..2]),
+            Some(vec![1, 0])
+        );
+        assert_eq!(
+            found_again(&["a", "a"], &["a", "b", "a"], &presents),
+            Some(vec![0, 2]),
+            "twins match once each"
+        );
+        assert_eq!(found_again(&["a", "a"], &["a", "b"], &presents[..2]), None, "one twin missing");
+        assert_eq!(found_again(&["intel"], &["nvidia"], &presents[..1]), None, "card gone");
+        assert_eq!(
+            found_again(&["intel", "nvidia"], &["intel", "nvidia"], &[false, true]),
+            None,
+            "cannot present"
+        );
+        assert_eq!(found_again::<&str>(&[], &["a"], &presents[..1]), Some(vec![]));
     }
 
     /// A wait is named when it is long, and long for this GPU.
