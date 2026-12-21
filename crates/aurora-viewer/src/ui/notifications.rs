@@ -12,6 +12,9 @@
 //     originally LGPL 2.1 only
 //     with changes by Liny Odell (FS:LO, script dialogs in mouselook) and
 //     Ansariel Hiller (FS:Ansariel, no Block for own objects)
+//   newview/llfloatersnapshot.cpp
+//     Copyright (C) 2016, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -102,8 +105,13 @@ pub struct ToastEnv<'a> {
     pub emoji: &'a mut super::emoji::Emoji,
     pub hidden: bool,
     /// While `hidden`, the scripted objects' windows still show
-    /// (`clear_view_shows`): mouselook, not the photo's full frame.
+    /// (`clear_view_shows`): mouselook, and the photo viewfinder with its
+    /// interface in sight (`scripts_in_view`).
     pub scripts_in_view: bool,
+    /// Over the photo viewfinder, the room its controls leave free
+    /// (`ui::viewfinder::notices_room`): the toasts and cards stay inside
+    /// it, at its top right, instead of under the bars' bell.
+    pub room: Option<egui::Rect>,
     /// Seconds a message toast stays (NotificationToastLifeTime).
     pub message_seconds: f64,
     /// Seconds a friend's online / offline toast stays
@@ -146,6 +154,29 @@ pub fn open_conversations(ctx: &egui::Context, open: &mut bool) {
 /// its own choice, and shows what awaits an answer.
 pub fn clear_view_shows(n: &Notification, hidden: bool, scripts_in_view: bool) -> bool {
     !hidden || (scripts_in_view && n.stays_until_answered())
+}
+
+/// Where the Legacy toasts stand, from the screen's top right corner: at
+/// the right edge under the bell, or at the top right of the room the photo
+/// viewfinder leaves (`ToastEnv::room`).
+pub fn toasts_offset(screen: egui::Rect, anchor_y: f32, room: Option<egui::Rect>) -> Vec2 {
+    match room {
+        Some(r) => Vec2::new(r.right() - screen.right(), r.top() - screen.top()),
+        None => Vec2::new(-10.0, anchor_y.min(screen.height()) + 6.0),
+    }
+}
+
+/// Whether the scripted objects' windows show while the view is kept clear
+/// (`clear_view_shows`). In mouselook, always (#4363). Over the photo's
+/// full frame, only in the viewfinder with its interface in sight
+/// (`viewfinder_dialogs`: display Full or Essential), so that a furniture's
+/// llDialog menu can change the pose without leaving the photo mode; the
+/// display Hidden, the photo window's full-frame view and a photo that
+/// takes the interface keep the view clear. Firestorm and the Second Life
+/// viewer never hide them while their snapshot floater is open
+/// (LLFloaterSnapshot is an ordinary floater, indra/newview/llfloatersnapshot.cpp).
+pub fn scripts_in_view(mouselook: bool, full_frame: bool, viewfinder_dialogs: bool) -> bool {
+    if full_frame { viewfinder_dialogs } else { mouselook }
 }
 
 /// The "+ N more — see all" link under the toasts or cards: not while the
@@ -1344,7 +1375,7 @@ pub fn show(
         egui::Area::new(egui::Id::unique("notification_toasts"))
             .fade_in(false)
             .order(egui::Order::Foreground)
-            .anchor(egui::Align2::RIGHT_TOP, Vec2::new(-10.0, anchor.y.min(screen.height()) + 6.0))
+            .anchor(egui::Align2::RIGHT_TOP, toasts_offset(screen, anchor.y, env.room))
             .show(ctx, |ui| {
                 // ToastGap between the toasts of the channel
                 // (LLScreenChannel::redrawToasts)
@@ -1413,6 +1444,42 @@ mod tests {
 
     /// NotificationTipToastLifeTime's default (settings.xml).
     const TOAST_TIP: f64 = 10.0;
+
+    /// The Legacy toasts stand at the right edge under the bell, or at the
+    /// top right of the viewfinder's free room, clear of its dock.
+    #[test]
+    fn legacy_toasts_keep_to_the_viewfinder_room() {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1600.0, 900.0));
+        assert_eq!(toasts_offset(screen, 40.0, None), Vec2::new(-10.0, 46.0));
+        // an anchor below the screen keeps the toasts on it
+        assert_eq!(toasts_offset(screen, 2000.0, None), Vec2::new(-10.0, 906.0));
+        let room = egui::Rect::from_min_max(egui::pos2(0.0, 48.0), egui::pos2(1524.0, 680.0));
+        assert_eq!(toasts_offset(screen, 40.0, Some(room)), Vec2::new(-76.0, 48.0));
+    }
+
+    /// The scripted objects' windows over a clear view: mouselook shows
+    /// them; over the photo's full frame only the viewfinder with its
+    /// interface in sight does, mouselook in the viewfinder included; the
+    /// world view never hides anything.
+    #[test]
+    fn script_windows_show_in_mouselook_and_over_the_viewfinder_with_its_interface() {
+        // (mouselook, full frame, viewfinder dialogs) → shown
+        for (mouselook, full_frame, dialogs, shown) in [
+            (true, false, false, true),
+            (false, false, false, false),
+            (false, true, true, true),
+            (true, true, true, true),
+            // display Hidden, the window's full-frame view, a photo with the interface
+            (false, true, false, false),
+            (true, true, false, false),
+        ] {
+            assert_eq!(
+                scripts_in_view(mouselook, full_frame, dialogs),
+                shown,
+                "mouselook {mouselook}, full frame {full_frame}, viewfinder dialogs {dialogs}"
+            );
+        }
+    }
 
     /// Close Window reaches the Legacy Viewer's script floaters (a dialog,
     /// a text box, a URL, an object's offer) and Aurora's stacked permission
@@ -1529,6 +1596,7 @@ mod tests {
                             emoji: &mut emoji,
                             hidden: false,
                             scripts_in_view: false,
+                            room: None,
                             message_seconds: 30.0,
                             tip_seconds: TOAST_TIP,
                             restart: None,
@@ -1869,6 +1937,7 @@ mod tests {
                             emoji: &mut emoji,
                             hidden: false,
                             scripts_in_view: false,
+                            room: None,
                             message_seconds: 30.0,
                             tip_seconds: TOAST_TIP,
                             restart: None,

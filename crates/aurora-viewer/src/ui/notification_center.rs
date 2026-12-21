@@ -435,8 +435,13 @@ pub fn show(
         nui.open = false;
     }
     nui.was_listed = listed_now;
-    let screen = ctx.content_rect();
-    let bell = bell_anchor(nui.bell, screen);
+    // over the photo viewfinder, the room its controls leave: the cards
+    // from its top right corner (the bars' bell is not drawn there)
+    let (screen, bell) = match env.room {
+        Some(room) => (room, Rect::from_min_max(room.right_top(), room.right_top())),
+        None => (ctx.content_rect(), bell_anchor(nui.bell, ctx.content_rect())),
+    };
+    let column = column.filter(|_| env.room.is_none());
     // with the islands, exactly under the system and bell islands, the
     // overlay's margins and border within that width; with Firestorm's bars
     // its own width, ending under the bell. Either widens to the left to the

@@ -3669,7 +3669,13 @@ stay drawn and the information does not (#4363): with
 `AURORA_DEMO_CAMERA=ml` and a capture at frame 650, the newest three at
 the top right, without the "+ N more" link;
 with `AURORA_DEMO_CAMERA=ml-alt` Alt frees the cursor from frame 620 to
-click them (`alt free=true` in the log). `repeat`: a fountain's menu sent three times on one channel, once on
+click them (`alt free=true` in the log). Over the photo mode the windows
+show too while its interface does: with `AURORA_DEMO_DIALOG=4`,
+`AURORA_DEMO_SNAPSHOT=viewfinder` and a capture after frame 600, the menu
+left of the viewfinder's dock and under its histogram
+(`viewfinder-essential` too, `AURORA_DEMO_NOTIFS=legacy` as a Legacy
+toast); with `viewfinder-hidden` the view stays clear, the menu waiting
+until the interface shows again. `repeat`: a fountain's menu sent three times on one channel, once on
 another, and a game table's menu on the first channel, as a HUD or vendor
 clicked several times. With Preferences › Chat › Notifications › "Script
 dialogs per object" on its default (one per channel) three stay: the

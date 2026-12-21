@@ -7515,6 +7515,213 @@ impl App {
         }
     }
 
+    /// The toasts or the notification center, their answers and the
+    /// history: in the world, and over the photo mode, where only the
+    /// scripted objects' windows show (`notifications::scripts_in_view`).
+    fn notifications_ui(&mut self, ctx: &egui::Context, p: &crate::theme::Palette) {
+        // nothing over the view in mouselook or the photo's full frame,
+        // but the scripted objects' windows in mouselook (#4363) and over
+        // the viewfinder with its interface in sight; in do not disturb
+        // only the script menus come out, in both styles (#491)
+        let aurora = self.notifications_aurora();
+        let dnd = self.world.status.dnd;
+        let full_frame = self.photo_full_frame();
+        let toasts_hidden = self.camera.mouselook() || full_frame;
+        let viewfinder_dialogs = self.viewfinder_on()
+            && self.settings.snapshot.viewfinder.display != crate::snapshot::viewfinder::Display::Hidden
+            && !self.snapshots.capturing.is_some_and(|c| c.interface);
+        let scripts_in_view = ui::notifications::scripts_in_view(self.camera.mouselook(), full_frame, viewfinder_dialogs);
+        // (clear of the viewfinder's top bar and dock)
+        let room = (full_frame && self.viewfinder_on()).then(|| ui::viewfinder::notices_room(ctx.content_rect()));
+        self.world.notifications.aurora = aurora;
+        // #465: a friendship offer in the middle of the screen, before
+        // the toasts it replaces (AURORA_DEMO_FRIEND_PROMPT: on for the run)
+        let prompt_on = self.settings.friend_request_prompt || (self.demo && crate::demo::friend_prompt::mode().is_some());
+        let prompt_allowed = !toasts_hidden && !dnd && self.world.notifications.started;
+        // #1404: a message to the whole region there too, first: the
+        // friendship offers wait behind it
+        // (AURORA_DEMO_REGION_MESSAGE: on for the run)
+        let region_on = self.settings.region_message_prompt || (self.demo && crate::demo::region_message::enabled());
+        let mut region_action = None;
+        let region_shown = self
+            .region_message_prompt
+            .next(&mut self.world.notifications, region_on, prompt_allowed);
+        if let Some((id, from)) = region_shown {
+            let name = Some(self.world.social.display_name_of(&from))
+                .filter(|n| n != "…")
+                .or_else(|| self.world.avatar_name(&from));
+            if name.is_none() {
+                self.world.social.want_name(from);
+            }
+            let env = ui::region_message_prompt::PromptEnv {
+                name,
+                motion: !self.settings.reduce_motion,
+            };
+            region_action = self
+                .region_message_prompt
+                .show(ctx, p, &self.skin.icons, &self.world.notifications, id, &env);
+        }
+        let mut prompt_action = None;
+        let friend_allowed = prompt_allowed && region_shown.is_none();
+        if let Some((id, from)) = self.friend_prompt.next(&mut self.world.notifications, prompt_on, friend_allowed) {
+            self.notif_ui.wanted_pics.insert(from);
+            // an offer of friendship names who makes it whatever
+            // `@shownames` (process_improved_im tests nothing for
+            // IM_FRIENDSHIP_OFFERED, llimprocessing.cpp)
+            let scope = crate::world::names::NameScope::Roster;
+            let name = Some(self.world.social.display_name_in(scope, &from))
+                .filter(|n| n != "…")
+                .or_else(|| self.world.person_name_in(scope, &from));
+            if name.is_none() {
+                self.world.social.want_name(from);
+            }
+            let env = ui::friend_prompt::PromptEnv {
+                pics: &self.avatar_pics,
+                name,
+                motion: !self.settings.reduce_motion,
+            };
+            prompt_action = self
+                .friend_prompt
+                .show(ctx, p, &self.skin.icons, &self.world.notifications, id, &env);
+        }
+        let restart = self.restart_bell_info(p);
+        // AURORA_DEMO_PRESENCE: a place for this run only
+        let presence_at = crate::demo::presence::position()
+            .filter(|_| self.demo)
+            .unwrap_or(self.settings.presence_position);
+        let classic_bars = self.bars_look().0;
+        // the center's width dragged by the user; AURORA_DEMO_NOTIF_WIDTH
+        // sets it for this run only, nothing saved
+        let demo_notif_width = self
+            .demo
+            .then(|| std::env::var("AURORA_DEMO_NOTIF_WIDTH").ok()?.trim().parse::<f32>().ok())
+            .flatten()
+            .filter(|w| w.is_finite());
+        self.notif_ui.width = demo_notif_width.unwrap_or(self.settings.notification_width);
+        let mut toast_env = ui::notifications::ToastEnv {
+            pics: &self.avatar_pics,
+            images: &self.ui_images,
+            emoji: &mut self.emoji,
+            hidden: toasts_hidden,
+            scripts_in_view,
+            room,
+            message_seconds: f64::from(self.settings.im_toast_seconds),
+            tip_seconds: f64::from(self.settings.tip_toast_seconds),
+            restart,
+            presence_at,
+            classic_bars,
+            toast_gap: crate::settings::toast_gap(self.settings.toast_gap),
+        };
+        // the cards read the world for their links' names (#898): the
+        // lists leave it while they are drawn, then come back
+        let mut list = std::mem::take(&mut self.world.notifications);
+        let mut hist = std::mem::take(&mut self.world.notification_history);
+        let (mut answers, asks) = if aurora {
+            ui::notification_center::show(
+                ctx,
+                p,
+                &self.skin.icons,
+                &self.world,
+                &mut list,
+                &mut hist,
+                &mut self.notif_ui,
+                &mut toast_env,
+                dnd,
+            )
+        } else {
+            ui::notifications::show(
+                ctx,
+                p,
+                &self.skin.icons,
+                &self.world,
+                &mut list,
+                &mut hist,
+                &mut self.notif_ui,
+                &mut toast_env,
+                dnd,
+            )
+        };
+        self.world.notifications = list;
+        self.world.notification_history = hist;
+        // the grip moved the center's width: kept, and saved when released
+        let width_committed = std::mem::take(&mut self.notif_ui.width_committed);
+        if demo_notif_width.is_none() {
+            self.settings.notification_width = self.notif_ui.width;
+            if width_committed {
+                self.settings.save();
+            }
+        }
+        for ask in asks {
+            self.on_notification_ask(ctx, ask);
+        }
+        match prompt_action {
+            Some(ui::friend_prompt::PromptAction::Answer(id, r)) => answers.push((id, r)),
+            Some(ui::friend_prompt::PromptAction::Profile(id)) => {
+                self.profile_ui.open_in(&mut self.world, crate::world::names::NameScope::Roster, id)
+            }
+            None => {}
+        }
+        match region_action {
+            Some(ui::region_message_prompt::PromptAction::Answer(id, r)) => answers.push((id, r)),
+            Some(ui::region_message_prompt::PromptAction::Profile(id)) => self.profile_ui.open(&mut self.world, id),
+            None => {}
+        }
+        let had_notifications = self.world.notifications.listed().next().is_some();
+        for (id, r) in answers {
+            if self.region_restart_bell_answer(id, &r) {
+                continue;
+            }
+            self.update_notice_answer(id, &r);
+            if matches!(r, crate::world::notifications::Response::Open)
+                && let Some(object) = self.world.notifications.list.iter().find_map(|n| match n.data {
+                    crate::world::notifications::Data::Delivery { object } if n.id == id => Some(object),
+                    _ => None,
+                })
+            {
+                self.show_delivery(id, object);
+                continue;
+            }
+            if matches!(r, crate::world::notifications::Response::Open) {
+                let presence = self
+                    .world
+                    .notifications
+                    .list
+                    .iter()
+                    .any(|n| n.id == id && matches!(n.data, crate::world::notifications::Data::Presence { .. }));
+                if open_notification_to_type(ctx, &mut self.world, &mut self.panels.chat, id).is_some() && presence {
+                    self.world.ui_sounds.push(UiSound::StartIm);
+                }
+                continue;
+            }
+            let (cmds, url) = self.world.respond_notification(id, r);
+            for c in cmds {
+                if matches!(c, NetCommand::AcceptLure { .. }) {
+                    self.request_user_teleport(c, String::new(), false);
+                } else {
+                    self.send(c);
+                }
+            }
+            // only web links (llLoadURL / goto URL), opened after the user's click
+            if let Some(u) = url.filter(|u| u.starts_with("https://") || u.starts_with("http://")) {
+                self.open_web_link(u, None);
+            }
+        }
+        // an Omnifilter rule's "Gotopage" (callback_load_url ->
+        // LLWeb::loadURL): web links only, through the same link
+        // checks and browser routing as a click on "Go to page"
+        for u in self.world.take_omnifilter_urls() {
+            if u.starts_with("https://") || u.starts_with("http://") {
+                self.open_web_link(u, None);
+            }
+        }
+        let listed_now = self.world.notifications.listed().next().is_some();
+        if self.notif_ui.open && ui::notifications::list_emptied(had_notifications, listed_now, self.notif_ui.center.tab) {
+            self.notif_ui.open = false;
+            ctx.request_repaint();
+        }
+        self.world.record_notification_history();
+    }
+
     /// Aurora's notification center (Preferences › Aurora › Notifications),
     /// or Firestorm's toasts; AURORA_DEMO_NOTIFS=legacy shows the latter for
     /// the session without saving it.
@@ -21540,6 +21747,19 @@ impl App {
                         let reset = self.personal_lighting(&ctx, &p, true);
                         self.env_actions(reset);
                     }
+                    // the scripted objects' windows over the viewfinder: a
+                    // furniture's llDialog menu changes the pose without
+                    // leaving it (`notifications::scripts_in_view`); the
+                    // other notices wait in the list, as in mouselook. No
+                    // bars here: their room is the whole window. The full
+                    // list has no bell to close it from here: it closes.
+                    self.notif_ui.open = false;
+                    if !self.snapshots.capturing.is_some_and(|c| c.interface) {
+                        let screen = ctx.content_rect();
+                        ui::layout::set_work_area(&ctx, screen);
+                        ui::layout::set_move_area(&ctx, screen);
+                        self.notifications_ui(&ctx, &p);
+                    }
                     // the exit's question still shows over the photo mode
                     a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
                     // (the windows outside the viewer's stay as they are)
@@ -23952,204 +24172,12 @@ impl App {
                         n.read = true;
                     }
                 }
-                // nothing over the view in mouselook or the photo's full frame,
-                // but the scripted objects' windows in mouselook (#4363); in
-                // do not disturb only the script menus come out, in both
-                // styles (#491)
                 let aurora = self.notifications_aurora();
-                let dnd = self.world.status.dnd;
-                let full_frame = self.photo_full_frame();
-                let toasts_hidden = self.camera.mouselook() || full_frame;
-                self.world.notifications.aurora = aurora;
-                // #465: a friendship offer in the middle of the screen, before
-                // the toasts it replaces (AURORA_DEMO_FRIEND_PROMPT: on for the run)
-                let prompt_on = self.settings.friend_request_prompt || (self.demo && crate::demo::friend_prompt::mode().is_some());
-                let prompt_allowed = !toasts_hidden && !dnd && self.world.notifications.started;
-                // #1404: a message to the whole region there too, first: the
-                // friendship offers wait behind it
-                // (AURORA_DEMO_REGION_MESSAGE: on for the run)
-                let region_on = self.settings.region_message_prompt || (self.demo && crate::demo::region_message::enabled());
-                let mut region_action = None;
-                let region_shown = self
-                    .region_message_prompt
-                    .next(&mut self.world.notifications, region_on, prompt_allowed);
-                if let Some((id, from)) = region_shown {
-                    let name = Some(self.world.social.display_name_of(&from))
-                        .filter(|n| n != "…")
-                        .or_else(|| self.world.avatar_name(&from));
-                    if name.is_none() {
-                        self.world.social.want_name(from);
-                    }
-                    let env = ui::region_message_prompt::PromptEnv {
-                        name,
-                        motion: !self.settings.reduce_motion,
-                    };
-                    region_action = self
-                        .region_message_prompt
-                        .show(&ctx, &p, &self.skin.icons, &self.world.notifications, id, &env);
-                }
-                let mut prompt_action = None;
-                let friend_allowed = prompt_allowed && region_shown.is_none();
-                if let Some((id, from)) = self.friend_prompt.next(&mut self.world.notifications, prompt_on, friend_allowed) {
-                    self.notif_ui.wanted_pics.insert(from);
-                    // an offer of friendship names who makes it whatever
-                    // `@shownames` (process_improved_im tests nothing for
-                    // IM_FRIENDSHIP_OFFERED, llimprocessing.cpp)
-                    let scope = crate::world::names::NameScope::Roster;
-                    let name = Some(self.world.social.display_name_in(scope, &from))
-                        .filter(|n| n != "…")
-                        .or_else(|| self.world.person_name_in(scope, &from));
-                    if name.is_none() {
-                        self.world.social.want_name(from);
-                    }
-                    let env = ui::friend_prompt::PromptEnv {
-                        pics: &self.avatar_pics,
-                        name,
-                        motion: !self.settings.reduce_motion,
-                    };
-                    prompt_action = self
-                        .friend_prompt
-                        .show(&ctx, &p, &self.skin.icons, &self.world.notifications, id, &env);
-                }
-                let restart = self.restart_bell_info(&p);
-                // AURORA_DEMO_PRESENCE: a place for this run only
-                let presence_at = crate::demo::presence::position()
-                    .filter(|_| self.demo)
-                    .unwrap_or(self.settings.presence_position);
-                let classic_bars = self.bars_look().0;
-                // the center's width dragged by the user; AURORA_DEMO_NOTIF_WIDTH
-                // sets it for this run only, nothing saved
-                let demo_notif_width = self
-                    .demo
-                    .then(|| std::env::var("AURORA_DEMO_NOTIF_WIDTH").ok()?.trim().parse::<f32>().ok())
-                    .flatten()
-                    .filter(|w| w.is_finite());
-                self.notif_ui.width = demo_notif_width.unwrap_or(self.settings.notification_width);
-                let mut toast_env = ui::notifications::ToastEnv {
-                    pics: &self.avatar_pics,
-                    images: &self.ui_images,
-                    emoji: &mut self.emoji,
-                    hidden: toasts_hidden,
-                    scripts_in_view: self.camera.mouselook() && !full_frame,
-                    message_seconds: f64::from(self.settings.im_toast_seconds),
-                    tip_seconds: f64::from(self.settings.tip_toast_seconds),
-                    restart,
-                    presence_at,
-                    classic_bars,
-                    toast_gap: crate::settings::toast_gap(self.settings.toast_gap),
-                };
-                // the cards read the world for their links' names (#898): the
-                // lists leave it while they are drawn, then come back
-                let mut list = std::mem::take(&mut self.world.notifications);
-                let mut hist = std::mem::take(&mut self.world.notification_history);
-                let (mut answers, asks) = if aurora {
-                    ui::notification_center::show(
-                        &ctx,
-                        &p,
-                        &self.skin.icons,
-                        &self.world,
-                        &mut list,
-                        &mut hist,
-                        &mut self.notif_ui,
-                        &mut toast_env,
-                        dnd,
-                    )
-                } else {
-                    ui::notifications::show(
-                        &ctx,
-                        &p,
-                        &self.skin.icons,
-                        &self.world,
-                        &mut list,
-                        &mut hist,
-                        &mut self.notif_ui,
-                        &mut toast_env,
-                        dnd,
-                    )
-                };
-                self.world.notifications = list;
-                self.world.notification_history = hist;
-                // the grip moved the center's width: kept, and saved when released
-                let width_committed = std::mem::take(&mut self.notif_ui.width_committed);
-                if demo_notif_width.is_none() {
-                    self.settings.notification_width = self.notif_ui.width;
-                    if width_committed {
-                        self.settings.save();
-                    }
-                }
+                self.notifications_ui(&ctx, &p);
                 // the region restart over the toasts, under the open list
                 self.show_region_restart(&ctx, &p);
                 self.show_link_health(&ctx, &p);
                 self.order_region_restart(&ctx, aurora);
-                for ask in asks {
-                    self.on_notification_ask(&ctx, ask);
-                }
-                match prompt_action {
-                    Some(ui::friend_prompt::PromptAction::Answer(id, r)) => answers.push((id, r)),
-                    Some(ui::friend_prompt::PromptAction::Profile(id)) => {
-                        self.profile_ui.open_in(&mut self.world, crate::world::names::NameScope::Roster, id)
-                    }
-                    None => {}
-                }
-                match region_action {
-                    Some(ui::region_message_prompt::PromptAction::Answer(id, r)) => answers.push((id, r)),
-                    Some(ui::region_message_prompt::PromptAction::Profile(id)) => self.profile_ui.open(&mut self.world, id),
-                    None => {}
-                }
-                let had_notifications = self.world.notifications.listed().next().is_some();
-                for (id, r) in answers {
-                    if self.region_restart_bell_answer(id, &r) {
-                        continue;
-                    }
-                    self.update_notice_answer(id, &r);
-                    if matches!(r, crate::world::notifications::Response::Open)
-                        && let Some(object) = self.world.notifications.list.iter().find_map(|n| match n.data {
-                            crate::world::notifications::Data::Delivery { object } if n.id == id => Some(object),
-                            _ => None,
-                        })
-                    {
-                        self.show_delivery(id, object);
-                        continue;
-                    }
-                    if matches!(r, crate::world::notifications::Response::Open) {
-                        let presence = self
-                            .world
-                            .notifications
-                            .list
-                            .iter()
-                            .any(|n| n.id == id && matches!(n.data, crate::world::notifications::Data::Presence { .. }));
-                        if open_notification_to_type(&ctx, &mut self.world, &mut self.panels.chat, id).is_some() && presence {
-                            self.world.ui_sounds.push(UiSound::StartIm);
-                        }
-                        continue;
-                    }
-                    let (cmds, url) = self.world.respond_notification(id, r);
-                    for c in cmds {
-                        if matches!(c, NetCommand::AcceptLure { .. }) {
-                            self.request_user_teleport(c, String::new(), false);
-                        } else {
-                            self.send(c);
-                        }
-                    }
-                    // only web links (llLoadURL / goto URL), opened after the user's click
-                    if let Some(u) = url.filter(|u| u.starts_with("https://") || u.starts_with("http://")) {
-                        self.open_web_link(u, None);
-                    }
-                }
-                // an Omnifilter rule's "Gotopage" (callback_load_url ->
-                // LLWeb::loadURL): web links only, through the same link
-                // checks and browser routing as a click on "Go to page"
-                for u in self.world.take_omnifilter_urls() {
-                    if u.starts_with("https://") || u.starts_with("http://") {
-                        self.open_web_link(u, None);
-                    }
-                }
-                let listed_now = self.world.notifications.listed().next().is_some();
-                if self.notif_ui.open && ui::notifications::list_emptied(had_notifications, listed_now, self.notif_ui.center.tab) {
-                    self.notif_ui.open = false;
-                    ctx.request_repaint();
-                }
-                self.world.record_notification_history();
                 t = self.ui_parts.lap(Part::UiMenus, t);
                 // RlvUIEnabler::filterFloaterShowLoc, asked again for what the window shows
                 self.land_ui.buy_land_holds = self.buy_land_ui.open && self.buy_land_source == buy_land::BuyLandSource::Parcel;
