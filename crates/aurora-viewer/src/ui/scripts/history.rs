@@ -803,6 +803,10 @@ impl Preview {
             .min_scrolled_width(gutter.width + 8.0 + widest_text)
             .auto_shrink([false, false])
             .show_rows(ui, line_height, code.len(), |ui, rows| {
+                // The viewport child does not inherit this Ui's spacing:
+                // without this the rows stack with the default vertical
+                // item spacing on top of their slot height.
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
                 let clip = ui.clip_rect();
                 let divider = clip.left() + gutter.width;
                 let visible = rows.end - rows.start;
@@ -836,7 +840,6 @@ impl CodeRow {
             Kind::Removed => Some(("−", p.danger)),
             Kind::Added => Some(("+", p.success)),
         };
-        let fill = marker.map(|(_, color)| (color, ui.painter().add(egui::Shape::Noop)));
         let job = egui::text::LayoutJob {
             text: self.text.clone(),
             sections: self
@@ -850,23 +853,29 @@ impl CodeRow {
                 .collect(),
             ..Default::default()
         };
-        let text_width = ui.painter().layout_job(job.clone()).size().x;
-        let rect = ui
-            .horizontal(|ui| {
-                ui.allocate_space(Vec2::new(gutter_width.width + 8.0, height));
-                ui.set_clip_rect(clip.with_min_x(gutter + gutter_width.width));
-                ui.add(egui::Label::new(job).extend());
-            })
-            .response
-            .rect;
-        if let Some((color, shape)) = fill {
+        let galley = ui.painter().layout_job(job);
+        let text_width = galley.size().x;
+        // Allocate the exact slot and paint by hand: a horizontal layout
+        // here reports a taller row than its contents, which would space
+        // the lines wider than the editor's.
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), egui::Sense::hover());
+        if let Some((_, color)) = marker {
             let highlight = Rect::from_min_max(
                 egui::pos2(gutter + gutter_width.width, rect.top()),
                 egui::pos2(clip.right(), rect.bottom()),
             );
             let tint = settings.color(ColorRole::Background, p).lerp_to_gamma(color, 0.15);
-            ui.painter().set(shape, egui::Shape::rect_filled(highlight, 0.0, tint));
+            ui.painter().rect_filled(highlight, 0.0, tint);
         }
+        let text_top = rect.top() + (height - galley.size().y) / 2.0;
+        let clipped = ui.clip_rect();
+        ui.set_clip_rect(clipped.with_min_x(gutter + gutter_width.width));
+        ui.painter().galley(
+            egui::pos2(gutter + gutter_width.width + 8.0, text_top),
+            galley,
+            egui::Color32::TRANSPARENT,
+        );
+        ui.set_clip_rect(clipped);
         let center = rect.center().y;
         let number = |x, value: Option<usize>, ink: egui::Color32| {
             if let Some(n) = value {
