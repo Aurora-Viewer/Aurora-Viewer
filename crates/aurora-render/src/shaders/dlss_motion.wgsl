@@ -18,7 +18,9 @@ struct U {
     // where the jitter moved the image, in uv
     jitter_uv: vec2<f32>,
     motion_on: f32,
-    pad: f32,
+    // fs_depth_motion (metalfx_fg.rs): the near plane over the far one
+    // MetalFX is told; 0 for the others
+    near_over_far: f32,
 };
 @group(0) @binding(0) var depth_tex: texture_depth_2d;
 // xy: the encoded normal (object.wgsl depth_normal, oct_encode in [0, 1]
@@ -78,6 +80,16 @@ struct FgOut {
         return FgOut(card, motion_of(pos, textureLoad(card_motion_tex, p, 0), card));
     }
     return FgOut(depth, motion_of(pos, textureLoad(motion_tex, p, 0), depth));
+}
+
+// MetalFX's frame interpolation (metalfx_fg.rs): the occlusion's depth and
+// its motion, in textures of its own, since it reads them after the frame's
+// last pass. The depth of a projection that ends at the far plane MetalFX is
+// told (the renderer's has none: near / z), 0 from that plane on.
+@fragment fn fs_depth_motion(@builtin(position) pos: vec4<f32>) -> FgOut {
+    let depth = textureLoad(depth_tex, vec2<i32>(pos.xy), 0);
+    let ended = max(depth - u.near_over_far, 0.0) / (1.0 - u.near_over_far);
+    return FgOut(ended, motion_at(pos));
 }
 
 @fragment fn fs_alpha(in: Out) -> @location(0) vec4<f32> {

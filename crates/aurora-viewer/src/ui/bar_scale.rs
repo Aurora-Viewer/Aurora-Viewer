@@ -264,9 +264,22 @@ fn reserve(ui: &mut Ui, id: Id, outer: Rect, left: Rect) {
     }
 }
 
+/// The layers a scope's code may have drawn in: those shown in this frame or
+/// the last (every area, popup and tooltip is one). egui's whole list
+/// (`Memory::layer_ids`) also holds the tooltips and popups shown long ago:
+/// walking it twice a scope cost 13 ms a frame at 15,000 layers, 53 ms at
+/// 40,000, in a bench of egui alone (#6602). `AURORA_UI_LAYERS=all` walks it
+/// all, as before.
+fn drawn_layers(ctx: &Context) -> Vec<LayerId> {
+    if crate::ui::layout::keep_all_layers() {
+        return ctx.memory(|m| m.layer_ids().collect());
+    }
+    ctx.memory(|m| m.areas().visible_layer_ids().into_iter().collect())
+}
+
 /// How many shapes each layer held before a scope.
 fn paint_lengths(ctx: &Context) -> HashMap<LayerId, usize> {
-    let layers = ctx.memory(|m| m.layer_ids().collect::<Vec<_>>());
+    let layers = drawn_layers(ctx);
     ctx.graphics(|g| {
         layers
             .into_iter()
@@ -278,7 +291,7 @@ fn paint_lengths(ctx: &Context) -> HashMap<LayerId, usize> {
 /// After a scope: each layer it drew in gets its scale, and its new text is
 /// laid out again.
 fn finish(ctx: &Context, ratio: f32, before: &HashMap<LayerId, usize>) {
-    let mut layers = ctx.memory(|m| m.layer_ids().collect::<Vec<_>>());
+    let mut layers = drawn_layers(ctx);
     let (marked, done) = with_state(ctx, |s| (s.local.clone(), s.done.clone()));
     let mut seen: HashSet<LayerId> = layers.iter().copied().collect();
     layers.extend(marked.into_iter().filter(|layer| seen.insert(*layer)));
