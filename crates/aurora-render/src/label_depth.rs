@@ -416,6 +416,8 @@ struct Draw {
     base_vertex: i32,
     /// Its vertices, in the collected list.
     vertices: Range<usize>,
+    /// The label its first mesh belongs to: one more at each mark.
+    label: u32,
 }
 
 /// The camera and the surface of a frame.
@@ -453,21 +455,30 @@ fn scissor(clip: egui::Rect, pixels_per_point: f32, size: [u32; 2]) -> Option<[u
 /// moved there by their `shift` (pixels of a surface of `size`). A local
 /// clip moves with what it clips: a plate changing size cross-fades its two
 /// faces inside the plate (`ui::nameplate::paint`), and a clip left where
-/// the real frame has it would cut them at the plate's old edge. A clip
-/// over the whole surface stays as it is, and so does one over vertices
-/// moved apart (labels of different keys in one draw): moving it by one
-/// would show or cut the others. None when nothing of it is on the surface.
+/// the real frame has it would cut them at the plate's old edge. An edge on
+/// the surface's own stays there: egui cuts a painter's clip to its
+/// parent's, the screen, so the plate may go on beyond it (a clip over the
+/// whole surface stays whole). A draw holds one label when its clip is
+/// local (`collect`); one whose vertices still move apart (a line drawn in
+/// the world, each end by its own point) has no one place to move its clip
+/// to, and keeps it where the real frame has it. None when nothing of it is
+/// on the surface.
 fn moved_scissor(scissor: [u32; 4], vertices: &[Vertex], size: [u32; 2]) -> Option<[u32; 4]> {
     let Some(first) = vertices.first() else {
         return Some(scissor);
     };
-    if scissor == [0, 0, size[0], size[1]] || vertices.iter().any(|v| v.shift != first.shift) {
+    if vertices.iter().any(|v| v.shift != first.shift) {
         return Some(scissor);
     }
     let [dx, dy] = first.shift.map(|s| s.round() as i64);
     let [x, y, w, h] = scissor.map(i64::from);
-    let (x0, y0) = ((x + dx).max(0), (y + dy).max(0));
-    let (x1, y1) = ((x + w + dx).min(i64::from(size[0])), (y + h + dy).min(i64::from(size[1])));
+    let [sw, sh] = size.map(i64::from);
+    // (`edge` on the surface's own `open` edge stays there)
+    let moved = |edge: i64, d: i64, side: i64, open: i64| {
+        if edge == open { open } else { (edge + d).clamp(0, side) }
+    };
+    let (x0, y0) = (moved(x, dx, sw, 0), moved(y, dy, sh, 0));
+    let (x1, y1) = (moved(x + w, dx, sw, sw), moved(y + h, dy, sh, sh));
     (x1 > x0 && y1 > y0).then(|| [x0, y0, x1 - x0, y1 - y0].map(|v| v as u32))
 }
 
@@ -490,11 +501,17 @@ fn collect(
     // the keyed label being collected: its key and its first vertex, moved
     // once all of it is in (`move_keyed`)
     let mut keyed: Option<(u64, usize)> = None;
+    // the label being collected, one more at each mark
+    let mut label = 0u32;
+    let whole = [0, 0, view.size[0], view.size[1]];
     for p in primitives {
         match &p.primitive {
             Primitive::Callback(c) => {
                 let mark = c.callback.downcast_ref::<At>();
                 let line = c.callback.downcast_ref::<Along>();
+                if mark.is_some() || line.is_some() {
+                    label = label.wrapping_add(1);
+                }
                 if (mark.is_some() || line.is_some())
                     && let Some((key, first)) = keyed.take()
                 {
@@ -539,8 +556,12 @@ fn collect(
                     // The marks keep the labels in meshes of their own.
                     // Here the depth is in the vertices: what follows a mesh
                     // with the same texture and clip joins its draw (the far
-                    // names of a crowd, one after the other).
-                    match draws.last_mut().filter(|d| d.texture == mesh.texture_id && d.scissor == scissor) {
+                    // names of a crowd, one after the other). A local clip
+                    // joins one label's meshes only: frame generation's frame
+                    // moves it with them (`moved_scissor`).
+                    let joins =
+                        |d: &&mut Draw| d.texture == mesh.texture_id && d.scissor == scissor && (scissor == whole || d.label == label);
+                    match draws.last_mut().filter(joins) {
                         Some(draw) => {
                             let offset = (first_vertex as i32 - draw.base_vertex) as u32;
                             indices.extend(mesh.indices.iter().map(|i| i + offset));
@@ -556,6 +577,7 @@ fn collect(
                                 indices: first_index as u32..indices.len() as u32,
                                 base_vertex: first_vertex as i32,
                                 vertices: first_vertex..vertices.len(),
+                                label,
                             });
                         }
                     }
@@ -1640,14 +1662,52 @@ mod tests {
             moved_scissor([0, 0, 800, 600], &[moved([-4.0, 3.0]); 4], size),
             Some([0, 0, 800, 600])
         );
-        // at the edge, cut to the surface; off it, not drawn
+        // an edge on the surface's may be its cut: it stays open there
+        assert_eq!(moved_scissor([0, 5, 5, 10], &[moved([5.0, 0.0]); 2], size), Some([0, 5, 10, 10]));
         assert_eq!(
             moved_scissor([790, 10, 10, 10], &[moved([6.0, 0.0]); 2], size),
             Some([796, 10, 4, 10])
         );
+        assert_eq!(
+            moved_scissor([790, 590, 10, 10], &[moved([-6.0, -4.0]); 2], size),
+            Some([784, 586, 16, 14])
+        );
+        // moved off the surface: not drawn
         assert_eq!(moved_scissor([795, 10, 5, 10], &[moved([9.0, 0.0]); 2], size), None);
-        // labels moved apart: the clip stays where the real frame has it
+        // vertices moved apart (a line in the world): no one place to move to
         assert_eq!(moved_scissor(plate, &[moved([-4.0, 3.0]), moved([2.0, 0.0])], size), Some(plate));
+    }
+
+    #[test]
+    fn labels_sharing_a_local_clip_keep_draws_of_their_own() {
+        // two tags clipped alike, at different distances: the camera
+        // stepping aside moves them apart
+        let (near, far) = (Vec3::new(5.0, 0.0, 1.0), Vec3::new(12.0, 1.0, 1.0));
+        let (vp1, vp2) = (view().view_proj, camera(Vec3::new(0.0, 0.3, 0.0), Vec3::X));
+        let mut places = Places::default();
+        let mut draws_of = |n: u64, vp: Mat4| {
+            let view = frame(n, vp);
+            places.begin(view.frame, view.cut);
+            let mut primitives = keyed_labels(&[(near, "near"), (far, "far")], vp, 0.0);
+            let (a, b) = (pixel(vp, near), pixel(vp, far));
+            let clip = Rect::from_min_max(pos2(a.x.min(b.x) - 30.0, 100.0), pos2(a.x.max(b.x) + 30.0, 500.0));
+            for p in &mut primitives {
+                p.clip_rect = clip;
+            }
+            let (mut vertices, mut indices, mut draws) = (Vec::new(), Vec::new(), Vec::new());
+            collect(&mut primitives, &view, &mut places, &mut vertices, &mut indices, &mut draws);
+            (vertices, draws)
+        };
+        draws_of(1, vp1);
+        let (vertices, draws) = draws_of(2, vp2);
+        assert_eq!(draws.len(), 2, "a local clip joins one label's meshes only");
+        let shifts: Vec<Vec2> = draws.iter().map(|d| Vec2::from(vertices[d.vertices.start].shift)).collect();
+        assert!(shifts[0].distance(shifts[1]) > 2.0, "the labels move apart: {shifts:?}");
+        for (d, shift) in draws.iter().zip(&shifts) {
+            let [x, y, w, h] = d.scissor;
+            let want = [x as f32 + shift.x, y as f32 + shift.y].map(|v| v.round() as u32);
+            assert_eq!(d.moved, Some([want[0], want[1], w, h]));
+        }
     }
 
     #[test]
