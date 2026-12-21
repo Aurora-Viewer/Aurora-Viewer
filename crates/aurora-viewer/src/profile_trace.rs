@@ -634,7 +634,14 @@ fn render_events(sample: &RenderSample) -> u64 {
 /// still overlaps it, so expiry and snapshot filtering go by this
 /// end, not by the start (as frames expire by their end).
 fn render_end_us(sample: &RenderSample) -> u64 {
-    sample.start_us + sample.phases.iter().map(|&(_, ms, _)| us(ms)).sum::<u64>()
+    // Children occupy time inside a parent and do not extend the packet.
+    sample.start_us
+        + sample
+            .phases
+            .iter()
+            .filter(|&&(name, _, _)| nested_parent(name).is_none())
+            .map(|&(_, ms, _)| us(ms))
+            .sum::<u64>()
 }
 
 fn gpu_events(sample: &GpuSample) -> u64 {
@@ -1077,8 +1084,7 @@ fn laid_render(sample: &RenderSample, scalars: PacketScalars, counts_on: &str, r
             // clamped to the parent's end: each part's µs
             // rounding can push the last part past it. Use the most
             // recent parent so replay and later resources have separate children.
-            let (at, dur) = match nested_parent(name).and_then(|parent| parents.iter_mut().rev().find(|(p, _, _, _)| *p == parent))
-            {
+            let (at, dur) = match nested_parent(name).and_then(|parent| parents.iter_mut().rev().find(|(p, _, _, _)| *p == parent)) {
                 Some((_, start, off, end)) => {
                     let at = *start + *off;
                     let dur = dur.min(end.saturating_sub(at));
@@ -4911,6 +4917,15 @@ mod tests {
             writes_started: Some(t0 + Duration::from_millis(16)),
             ..Default::default()
         });
+        assert_eq!(render_end_us(rec.renders.back().expect("replay packet")), 37_000);
+        let live = rec.live_data(20_000).expect("recording").lay();
+        let resource_rest: Vec<_> = live
+            .events
+            .iter()
+            .filter(|ev| ev.lane == 2 && ev.name == "resources_rest")
+            .map(|ev| (ev.start_us, ev.dur_us))
+            .collect();
+        assert_eq!(resource_rest, [(18_000, 2_000), (31_000, 6_000)]);
         let json = rec.to_json();
         for slice in [
             "\"name\":\"resources\",\"cat\":\"render\",\"ph\":\"X\",\"ts\":16000,\"dur\":4000",
