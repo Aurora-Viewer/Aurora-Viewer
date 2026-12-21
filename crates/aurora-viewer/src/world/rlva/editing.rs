@@ -317,6 +317,11 @@ impl World {
         })
     }
 
+    /// The source object must remain editable and its contents unlocked.
+    pub(crate) fn rlva_allows_task_contents(&self, index: usize) -> bool {
+        self.rlva_can_edit(index) && !self.rlva_contents_locked(index)
+    }
+
     pub fn rlva_allows_build(&self, command: &BuildCmd) -> bool {
         if !self.rlva.enabled() {
             return true;
@@ -351,7 +356,7 @@ impl World {
         let uuid = |id: &uuid::Uuid| self.objects.index_of_uuid(id).is_some_and(|i| self.rlva_can_edit(i));
         // The contents of a locked attachment and of the restraining seat
         // keep the script that restrains (`rlva_contents_locked`).
-        let contents = |i: usize| self.rlva_can_edit(i) && !self.rlva_contents_locked(i);
+        let contents = |i| self.rlva_allows_task_contents(i);
         // What an inventory drop sends: LLToolDragAndDrop::dad3dApplyToObject,
         // dad3dUpdateInventory and dad3dRezScript (lltooldraganddrop.cpp) ask
         // willObjectAcceptInventory alone, never RlvActions::canEdit, so a

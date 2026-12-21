@@ -43,7 +43,11 @@ impl App {
         // (named only while profiling: a slow one says which event it was)
         let name = self.frame_profile.enabled().then(|| crate::frame_profile::debug_head(&event, 48));
         let started = Instant::now();
+        let progress = self.world.rlva.enabled().then(|| self.contents_copies.active_progress()).flatten();
+        let guard = progress.as_ref().map(|progress| progress.hold_for_policy_update());
         let app_event = self.bridge_runtime.receive(&mut self.world, event, started, sent);
+        self.contents_copies.recheck_dispatch_context(&self.world);
+        drop(guard);
         if let Some(name) = &name {
             crate::frame_profile::slow_step(&format!("world event {name}"), started);
         }

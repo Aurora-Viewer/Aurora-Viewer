@@ -4421,10 +4421,58 @@ focused Delete/Ctrl+A before world shortcuts, and shares the existing batch
 transfer and inventory-drop rules. `app/contents_copy.rs` rechecks mutations
 against the current object before dispatch and refreshes the contents after drops.
 Copies also observe the destination's received records, matching names/types
-with multiplicity despite the server assigning new IDs. Folder creation and
-content arrival have bounded waits; late creation replies cannot start a timed-out
-transfer. Inventory feedback changes from pending to success/error, then expires
-after five seconds; request IDs keep older copies from replacing newer feedback.
+with multiplicity despite the server assigning new IDs. Folder copies run one
+at a time. The network session's `task_move_pacing` FIFO spaces original
+MoveTaskInventory requests toward a six-millisecond mean interval on every
+platform, compensating for timer wake latency while enforcing a four-millisecond
+minimum actual dispatch separation. Stalls longer than the target interval
+restart the schedule. Reliable retransmission is unchanged. Entirely copyable transfers
+queue every request once in the network session, independently of the viewer's
+polling cycle and inventory arrivals. Mixed/no-copy transfers and Copy and wear
+retain arrival confirmation in batches of up to 16 items, refilled at the next
+viewer frame instead of the half-second social poll once the batch is confirmed.
+Each submission rechecks source permissions. A new source listing can also
+cancel queued sends when the transfer mode changes. Dispatch uses the latest
+viewer authorization, including RLVa console changes. A shared local dispatch ticket knows the total requested
+count and counts attempted sends, not arrivals. The network session retains
+the original circuit across empty queues between batches, cancels undispatched
+requests on failure, timeout, logout, main-region change or circuit loss, and
+releases the circuit binding after the final original send. The stricter
+main-region rule prevents sending delayed requests using a stale source
+context; after the last send a region change does not stop receipt tracking.
+It logs one pacing summary per transfer: original dispatch attempts,
+first-to-last elapsed time, mean spacing, and queue starvation count/time past
+the send deadline when submitted work is absent (not intentional waits for
+arrivals). The viewer logs the terminal state, requested, received and
+dispatched counts and elapsed time separately; logout ends observation.
+Single-item transfers retain their existing immediate request path.
+A stalled copy requests a fresh destination snapshot every ten seconds;
+sixty seconds without a new receipt ends the transfer. Receipt counts only
+increase, even when a resident moves an item out of the destination. Copy and
+wear checks the folder's current items before wearing. The acknowledged
+destination can receive transfers during a failed first listing or refresh.
+The viewer retries the read within the same inactivity limit. A no-copy batch
+needs both matching destination records and a fresh source listing without
+those original item IDs. The source confirmation read waits for its result
+or network timeout before starting the ten-second retry interval; automatic
+Build Contents polling does not replace that outstanding read. Source listings
+update both Contents views. Legacy ReplyTaskInventory has no per-read ID:
+a replacement waits for the outstanding reply for that object, discards that
+obsolete listing and then requests the newest read. Repeated replacements
+coalesce without extending the original 30-second timeout. A timeout fails
+the deferred read instead of immediately opening another reply slot; replies
+arriving after timeout and a later retry cannot be distinguished by this
+protocol. Obsolete legacy Xfer packets are acknowledged without applying
+the superseded listing.
+Ambiguous items are not resent. The Second Life viewer's `move_task_inventory_callback`
+(indra/newview/llinventorybridge.cpp), shared by Firestorm and Alchemy, sends
+an unbounded burst. The measured simulator load rejections and missing items justify
+Aurora's pacing, readback, inactivity stop and same-source duplicate refusal
+(#5250). Folder creation has its own bounded wait; late
+creation replies cannot start a timed-out transfer. Queued copies report that
+they are waiting. Inventory feedback changes from pending to success/error, then expires
+after five seconds. Per-request notices retain active copy progress while an
+overlapping copy displays its result.
 `app/inventory.rs` checks the permissions again before the
 `MoveTaskInventory` message, with two persistent warning preferences
 (ordinary object or object containing scripts).
