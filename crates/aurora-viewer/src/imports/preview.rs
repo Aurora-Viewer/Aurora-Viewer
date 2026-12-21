@@ -341,7 +341,7 @@ pub(crate) mod rig_colors {
 /// open; Aurora's joint list sits on the mesh card, so it always is.
 fn joint_overlay<'a>(
     avatars: &crate::scene::avatar::AvatarLibrary,
-    skins: impl IntoIterator<Item = &'a aurora_assets::import_mesh::Skin> + Clone,
+    skins: impl IntoIterator<Item = &'a aurora_assets::import_mesh::Skin>,
     imported: bool,
     pelvis: f32,
     bend: f32,
@@ -354,12 +354,14 @@ fn joint_overlay<'a>(
     };
     let rig = &avatars.rig;
     let count = rig.local_pos.len();
-    let positions = imported_positions(rig, skins.clone(), imported);
+    let positions = imported_positions(rig, skins, imported);
     let world = joint_world(rig, &positions, pelvis, bend);
-    let rigged = skins
-        .into_iter()
-        .flat_map(|skin| &skin.names)
-        .filter_map(|name| rig.names.get(name).copied())
+    // rigged as drawn: the skins of the shown parts, a level read from its
+    // own file included
+    let rigged = mesh
+        .iter()
+        .filter_map(|part| part.skin.as_ref())
+        .flat_map(|skin| skin.joints.iter().copied())
         .collect::<std::collections::HashSet<_>>();
     let skin = Arc::new(aurora_render::preview::Skin {
         joints: (0..count).collect(),
@@ -526,6 +528,9 @@ pub(super) fn build(
     match source {
         Source::Mesh(draft) => {
             let mut cache = HashMap::new();
+            // a shown level whose skin names a joint the rig lacks is drawn
+            // at its file pose: no rig over it
+            let mut unposed = false;
             for instance in &draft.scene.instances {
                 let Some(high) = draft.scene.models.get(instance.model) else {
                     continue;
@@ -589,11 +594,15 @@ pub(super) fn build(
                 }
                 let skin = if draft.preview_weights && !draft.preview_physics {
                     model.skin.as_ref().and_then(|skin| {
-                        let joints = skin
+                        let Some(joints) = skin
                             .names
                             .iter()
                             .map(|name| avatars.rig.names.get(name).copied())
-                            .collect::<Option<Vec<_>>>()?;
+                            .collect::<Option<Vec<_>>>()
+                        else {
+                            unposed = true;
+                            return None;
+                        };
                         let inverse = skin.inverse_bind.iter().map(|m| *m * skin.bind_shape).collect::<Vec<_>>();
                         // one skeleton for every piece, as the Weights view's
                         // pose (mesh::preview::imported_base): the floor and
@@ -702,7 +711,7 @@ pub(super) fn build(
             // and never for weights that cannot go up (unknown joints: the
             // Weights view is off then, whatever preview_weights says).
             let rigged = draft.inspector.avatar.valid() && draft.options.skin;
-            if draft.show_joints && draft.preview_weights && rigged && !draft.preview_physics {
+            if draft.show_joints && draft.preview_weights && rigged && !unposed && !draft.preview_physics {
                 // in the order of the models, as the Weights view's pose
                 // takes the imported positions (mesh::preview::imported_base)
                 let skins = draft
@@ -1304,6 +1313,33 @@ mod tests {
         assert_eq!(selected_parts(&draft), std::collections::HashSet::from([avatars.rig.pelvis as u32]));
         draft.inspector.selected_joint = "PELVIS".into();
         assert_eq!(selected_parts(&draft), std::collections::HashSet::from([pelvis_volume as u32]));
+        // a level read from its own file: its skin says what is rigged as
+        // drawn, and a joint the rig lacks there leaves the mesh unposed,
+        // so no rig over it
+        draft.inspector.selected_joint = "mPelvis".into();
+        let with_level = |names: Vec<String>| {
+            let mut draft = draft.clone();
+            let mut level = draft.scene.models[0].clone();
+            level.skin.as_mut().expect("skinned").names = names;
+            draft.prepared = Some(Arc::new(super::super::mesh::Prepared {
+                lods: vec![[None, None, None, Some(level)]],
+                physics: vec![None],
+                hulls: Vec::new(),
+                degenerate_triangles: 0,
+            }));
+            draft.preview_lod = 3;
+            draft
+        };
+        let torso = avatars.rig.names["mTorso"] as u32;
+        let rigged_torso = render(&with_level(vec!["mTorso".into()])).parts.into_iter().any(|part| {
+            part.guide.is_some_and(|g| g.color == rig_colors::RIGGED && !g.lines) && part.vertices.iter().all(|v| v.joints[0] == torso)
+        });
+        assert!(rigged_torso, "the shown level's joint is marked rigged");
+        assert_eq!(
+            render(&with_level(vec!["Bip01 Spine".into()])).parts.len(),
+            faces,
+            "no rig over a level the rig cannot pose"
+        );
         // weights that cannot go up (unknown joints turn them off): no rig
         draft.options.skin = false;
         assert_eq!(render(&draft).parts.len(), faces, "no rig without weights to upload");
