@@ -2749,8 +2749,9 @@ pub(super) fn dialogs(
             ui.horizontal(|ui| {
                 if flat_button(ui, p, aurora_i18n::tr!("script-menu-revert")).clicked() {
                     let end = e.source.chars().count();
-                    editing::replace(ctx, original_id, &mut e.source, 0..end, &e.baseline);
-                    clear_transient(e);
+                    if editing::replace(ctx, original_id, &mut e.source, 0..end, &e.baseline) {
+                        clear_transient(e);
+                    }
                     e.compile = e.baseline_compile;
                     e.experience.selected = e.experience.baseline;
                     e.tools.revert = false;
@@ -2783,11 +2784,14 @@ pub(super) fn dialogs(
                     && let Some(source) = e.tools.incoming.take()
                 {
                     let end = e.source.chars().count();
-                    editing::replace(ctx, original_id, &mut e.source, 0..end, &source);
-                    clear_transient(e);
-                    e.tools.external_snapshot.clone_from(&e.source);
-                    if e.tools.incoming_external {
-                        actions.extend(e.save());
+                    if editing::replace(ctx, original_id, &mut e.source, 0..end, &source) {
+                        clear_transient(e);
+                        e.tools.external_snapshot.clone_from(&e.source);
+                        if e.tools.incoming_external {
+                            actions.extend(e.save());
+                        }
+                    } else {
+                        e.status = aurora_i18n::tr!("script-selection-edit-failed").into();
                     }
                 }
                 if flat_button(ui, p, aurora_i18n::tr!("common-cancel")).clicked() {
@@ -2868,9 +2872,12 @@ fn poll_files(ctx: &egui::Context, e: &mut Editor, id: Id, settings: &ScriptSett
         match done {
             files::Done::Opened(source) if e.can_edit && e.loaded && e.saving.is_none() && e.source == e.tools.file_snapshot => {
                 let end = e.source.chars().count();
-                editing::replace(ctx, id, &mut e.source, 0..end, &source);
-                clear_transient(e);
-                e.status = aurora_i18n::tr!("script-file-opened").into();
+                if editing::replace(ctx, id, &mut e.source, 0..end, &source) {
+                    clear_transient(e);
+                    e.status = aurora_i18n::tr!("script-file-opened").into();
+                } else {
+                    e.status = aurora_i18n::tr!("script-selection-edit-failed").into();
+                }
             }
             files::Done::Opened(source) => {
                 e.tools.incoming = Some(source);
@@ -2896,11 +2903,14 @@ fn poll_files(ctx: &egui::Context, e: &mut Editor, id: Id, settings: &ScriptSett
         match result {
             Ok(source) if e.can_edit && e.loaded && e.saving.is_none() && e.source == e.tools.external_snapshot => {
                 let end = e.source.chars().count();
-                editing::replace(ctx, id, &mut e.source, 0..end, &source);
-                clear_transient(e);
-                e.tools.external_snapshot.clone_from(&e.source);
-                if let Some(action) = e.save() {
-                    actions.push(action);
+                if editing::replace(ctx, id, &mut e.source, 0..end, &source) {
+                    clear_transient(e);
+                    e.tools.external_snapshot.clone_from(&e.source);
+                    if let Some(action) = e.save() {
+                        actions.push(action);
+                    }
+                } else {
+                    e.status = aurora_i18n::tr!("script-selection-edit-failed").into();
                 }
             }
             Ok(source) => {
