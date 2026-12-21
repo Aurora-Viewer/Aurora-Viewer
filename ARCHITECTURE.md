@@ -3530,7 +3530,8 @@ pending source when a save is acknowledged and restores a revision through
 the editor's undo history. The storage worker keeps bounded sealed records
 under the account's `script-history` folder using a persistent OS-vault key
 and a file lock for concurrent viewers. Records are scoped to the account,
-grid, item and containing prim. The active account must own, have created
+grid and item, so they follow a script when its attachment is taken off
+and worn again under a new prim id. The active account must own, have created
 and still be able to edit the script. Crash recovery keeps unsaved drafts.
 `reference.rs` exposes the signatures and descriptions of the viewers'
 former in-tree `keywords_lsl_default.xml`, embedded in
