@@ -1628,7 +1628,8 @@ attachments to compile the corrected query source through the usual factory.
 through the ordinary teleport/RLVa path. Saved `autopilot::FollowSettings` default
 to 2 m and stopping on an obstacle. Recovery waits for arrival and precise target
 geometry, expires after 30 seconds, and cancels on failure, manual movement,
-Escape, Stop or closing the controller. A recovered pilot requires at least
+Stop, closing the controller, or Escape once the camera is back on the
+avatar (a recentring Escape leaves it running). A recovered pilot requires at least
 one metre of actual travel before another automatic recovery can be requested.
 
 `ui/inspect/` draws Inspect, a board of tiles: `mod.rs` the window and its
@@ -4606,6 +4607,21 @@ explicit-normal/PBR controls; `matrix` adds all four Shininess levels.
 
 ### Window surfaces
 
+Windows opened or raised through the shared floater helpers in
+`ui/widgets.rs` request the front, including viewer-driven opens.
+On a press and release delivered in one pass, egui can raise both the source
+window and the destination, keeping their previous relative order. The
+latest pending ordinary internal floater gets one correction within egui's
+root pass budget when a different ordinary area above it receives a
+pointer press or pending helper requests compete. Uncontested opens and
+repeated raises do not request a second layout. A destination already drawn
+before the request is raised on its next draw; undelivered requests expire after the
+next root frame, and retries never extend to a later displayed frame.
+Direct panel flags and direct layer raises bypass this mechanism; the
+single retry slot does not serialize all opens in one pass. Foreground
+precedence, keyboard focus and detached-window raising retain their
+existing rules.
+
 `ui/widgets.rs::window_dragging` identifies a move or resize of any floater or
 bare window from its active move ID or the grips of `ui/widgets/resize.rs`.
 The shared `ui/menu.rs` entry points dismiss context menus and their popup
@@ -5419,10 +5435,12 @@ the next frame and the report names the thread.
 
 `watchdog.rs` is the session's sign of life, on its own thread: every
 5 seconds `alive.txt` (the time, the last time the window answered, the
-process memory and the state `app/crash_state.rs` notes every 2 seconds:
-screen, frame rate, window size, graphics preset, video memory, texture
-pressure, objects, avatars, regions, swapchain recreations in the last 10 s
-or before a GPU loss; numbers and fixed names only). When
+process memory, on Windows the allocator's part of it
+(`allocator::committed`), and the state `app/crash_state.rs` notes every
+2 seconds: screen, frame rate, window size, graphics preset, video memory,
+texture pressure, objects, avatars, regions, mesh assets in memory,
+swapchain recreations in the last 10 s or before a GPU loss; numbers and
+fixed names only). When
 Windows considers the window hung (`IsHungAppWindow`, the test behind "Not
 responding"), it suspends the main and render threads one after the other,
 unwinds their stacks from their registers into a fixed array

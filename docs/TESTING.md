@@ -1529,10 +1529,23 @@ when unfocused") is ignored during a screenshot.
   must stop without teleporting. A failed teleport cancels recovery; a successful
   arrival that is still blocked cannot request another teleport until the
   follower has actually travelled at least 1 m. Recovery waits at most 30 s
-  for arrival/target loading, and movement, Escape, Stop or closing cancels it.
-  `follow-menu` shows the active follow's menu at 1400. `manual`, `escape`,
-  `stop` and `lost` start a follow, then cancel it at 1500 through the movement
-  controls, Escape's reset action, Stop following or target removal respectively.
+  for arrival/target loading, and movement, Stop or closing cancels it (Escape
+  cancels it only once the camera is settled on the avatar, as below).
+  `follow-menu` shows the active follow's menu at 1400. `manual`, `stop` and
+  `lost` start a follow, then cancel it at 1500 through the movement controls,
+  Stop following or target removal respectively. `escape` starts a follow,
+  cams round at 1400, then presses Escape itself (through `on_input`, as a
+  real key press, so the scenario fails if the ResetCamera action is ever
+  unwired from the staged reset) at 1500: the camera comes back to the
+  avatar and the follow stays active (the milestone logs still show
+  `following=true` at 2000); Escape again once the camera is settled
+  (pressed from 2650 when `on_avatar`, since the glide runs on elapsed
+  time; the press itself logs `following=false`) cancels the follow.
+  `escape-sit`
+  starts a ground-sit walk at 700, cams round at 720 and presses Escape at
+  740 (the 14 m walk is still running at any frame rate): the walk is
+  cancelled with its sit suppressed (`active=false` at
+  901), unlike the pure-travel `escape` above.
   `flight` follows the wolf through takeoff at 900, landing at 1500, a
   second takeoff at 2100 and landing at 2700. Capture at 1400, 2000, 2600
   and 3200; flight must follow the leader and remain active after each landing.
@@ -16634,8 +16647,10 @@ What the inventory must show with these scenarios:
   development builds only, `dev`, `ci`, `debugging`: a published build has
   neither the tool nor the variable). To test a WGSL change while logged in,
   without a restart: edit the file in the checkout the viewer was built
-  from, then press **T2** (or run with `AURORA_SHADER_RELOAD=watch`, which
-  reloads within half a second of a save). With `1` or `watch` the files
+  from (the one `cargo run` started it from, else the first checkout above
+  the executable, else the working directory's), then press **T2** (or run with
+  `AURORA_SHADER_RELOAD=watch`, which reloads within half a second of a
+  save). With `1` or `watch` the files
   are read from the checkout from the start, unchecked; otherwise the build's
   copy stays until a reload validates. The renderer reads `common.wgsl`,
   `water_spectrum.wgsl`, `object.wgsl`, `env.wgsl`, `water_sim.wgsl`,
@@ -20596,7 +20611,7 @@ Wind-driven sea (`:sea`): the camera looks from the dunes over the lagoon, and a
 
 `:sea-kelp` looks along a bed of kelp on the lagoon's floor from under the water: 25 flexible blades some 4.7 m down, half with the wind sensitivity at 0 (the Legacy Viewer's default). Under the water a flexible prim takes the water's motion instead of the air's wind (`scene/flexible.rs` `FlexiWater`): the swell's surge, back and forth under each crest and trough, fading with the depth as the swell's orbital motion does (all the way to the bed in the shallows), with a little buoyancy so the blades stand up rather than droop; all of them sway, whatever their wind sensitivity. Compare with `AURORA_FLEXI_WATER=0`: the blades droop and stand still (no wind) or lean with the air's wind. On the grid, check kelp, seaweed and hair under the water, and a flexible prim half out of the water (its part above keeps the air's wind).
 
-With `AURORA_DEMO_WATER_SHADERS=1`, an offline viewer loads common/spectrum, scene object/environment, water simulation, swept-wake and caustics WGSL from its own source checkout when pipelines are created. Restart the demo after editing shaders, or reload them in place with Dev Toolbox T2 (development builds, `AURORA_SHADER_RELOAD` in the rendering table); no build is needed for each visual comparison. This switch is ignored without `AURORA_DEMO`; normal viewers and final acceptance runs use baked shaders. Missing source files fall back to the baked version.
+With `AURORA_DEMO_WATER_SHADERS=1`, an offline viewer loads common/spectrum, scene object/environment, water simulation, swept-wake and caustics WGSL from the source checkout the viewer was built in (the one `cargo run` started it from, else the first checkout above the executable; never the working directory's) when pipelines are created, and names it in the log (`demo water shaders: WGSL from …`); an executable outside its checkout keeps the baked shaders. Restart the demo after editing shaders, or reload them in place with Dev Toolbox T2 (development builds, `AURORA_SHADER_RELOAD` in the rendering table); no build is needed for each visual comparison. This switch is ignored without `AURORA_DEMO`; normal viewers and final acceptance runs use baked shaders. Missing source files fall back to the baked version.
 
 Water contact checks: foam must have continuous torn edges without a regular dotted pore pattern, including close views and low quality. Static terrain must not acquire object-contact foam. Walking/running and surface swimming must leave a visible short wake and modest bow spray even with a pose without foot downstrokes. Individual shallow downstrokes add droplets; deeply submerged bodies/limbs create no spray through the surface. Only the head releases air while immersed and moving/entering, at most one packet every 1.25 seconds: two small bubbles at low quality, three at medium, four at high/ultra. The water underside must show the exterior crossbar and sky through a wave-distorted window, with submerged-scene reflection toward grazing angles. Moving a target farther along the same ray after its exit into air must not add underwater fog. Idle avatars emit none. Ripples can remain active with spray and bubbles disabled; switching particle effects must not change displacement. The GPU packs particle emitters separately from particle-free events and honours the shared particle budget.
 

@@ -3683,6 +3683,7 @@ impl Drop for Backend {
             self.outside.leak();
             return;
         }
+        self.pipeline_build = None;
         self.wait_pipeline_workers();
         // Windows: frame generation asked off and DLSS's feature let go
         // (`Dlss::retire`: off without its memory, then freed) before the
@@ -5996,6 +5997,9 @@ struct ImpostorParts {
 /// 9 s on amdvlk, 36 s on an Intel Arc, reported as a GPU stall. The frames keep their samples and SSR meanwhile, and take the
 /// new ones with their targets on the frame the set arrives.
 struct PipelineBuild {
+    /// Only this receiver keeps the worker's request alive. Replacing
+    /// the build or dropping the renderer withdraws it automatically.
+    _ticket: Arc<()>,
     samples: u32,
     /// The G-buffer's format, none without it (`gbuf_drawn`).
     gbuf: Option<wgpu::TextureFormat>,
@@ -7527,7 +7531,9 @@ impl Backend {
                 gbuf_drawn(gbuf_pipelines, rr),
                 rr,
                 paths,
+                pipeline_batch::Schedule::Immediate,
             )
+            .expect("immediate pipelines cannot be cancelled")
         };
         let failed_before = pipelines_failed();
         let (mut pipelines, mut impostor_pipelines) = make(shader_paths);
@@ -8271,7 +8277,11 @@ impl Backend {
         gbuf: Option<wgpu::TextureFormat>,
         albedo: bool,
         paths: ShaderPaths,
-    ) -> (Pipelines, ImpostorPipelines) {
+        schedule: pipeline_batch::Schedule<'_>,
+    ) -> Option<(Pipelines, ImpostorPipelines)> {
+        if schedule.cancelled() {
+            return None;
+        }
         let ssr = gbuf.is_some();
         // (without the stochastic transparency's passes: its own module,
         // `make_st`, when the method is first on)
@@ -9837,7 +9847,7 @@ impl Backend {
                 unclipped_depth: false,
             },
         );
-        let mut done = batch.run(device);
+        let mut done = batch.compile(device, schedule)?;
         let pipelines = Pipelines {
             fold: fold.finish(pipeline_fold::foldable(&src), read),
             creation_preview: creation_preview.resolve(&mut done),
@@ -9982,7 +9992,7 @@ impl Backend {
             sprite_motion.resolve(&mut done),
             sprite_still.resolve(&mut done),
         );
-        (pipelines, impostors)
+        Some((pipelines, impostors))
     }
 
     fn make_ssao(device: &wgpu::Device) -> Ssao {
@@ -11187,7 +11197,9 @@ impl Backend {
             gbuf,
             false,
             paths,
-        );
+            pipeline_batch::Schedule::Immediate,
+        )
+        .expect("immediate pipelines cannot be cancelled");
         self.rr_compiled = false;
         // (makes the targets again, `rebuild_targets`)
         self.apply_settings_with(self.settings, Some((samples, gbuf, scene, impostors)));
@@ -11762,7 +11774,9 @@ impl Backend {
                     gbuf_drawn(gbuf, albedo),
                     albedo,
                     paths,
-                );
+                    pipeline_batch::Schedule::Immediate,
+                )
+                .expect("immediate pipelines cannot be cancelled");
                 self.shader_paths = paths;
                 self.rr_compiled = albedo;
                 self.apply_settings_with(s, Some((samples, gbuf, scene, impostors)));
@@ -11807,11 +11821,15 @@ impl Backend {
         // this renderer's cache, kept by the worker: one that outlives it (a
         // lost device, `Backend::drop`) never takes the next renderer's (#5387)
         let cache = crate::pipeline_cache::capture(&device);
+        let ticket = Arc::new(());
+        let waiting = Arc::downgrade(&ticket);
         let spawned = std::thread::Builder::new().name("aurora-pipelines".into()).spawn(move || {
+            let schedule = pipeline_batch::Schedule::Settings(&waiting);
+            schedule.set_priority();
             let _cache = crate::pipeline_cache::enter(&cache);
             let [frame, records, tex, shadow, post, bloom, gbuf_layout, impostor] = &layouts;
             let failed_before = pipelines_failed();
-            let (scene, impostors) = Self::make_pipelines(
+            let Some((scene, impostors)) = Self::make_pipelines(
                 &device,
                 frame,
                 records,
@@ -11825,7 +11843,10 @@ impl Backend {
                 gbuf_drawn(gbuf, albedo),
                 albedo,
                 paths,
-            );
+                schedule,
+            ) else {
+                return;
+            };
             // (refused when other settings came meanwhile: the set is dropped)
             let _ = tx.send((scene, impostors, pipelines_failed() != failed_before));
         });
@@ -11837,6 +11858,7 @@ impl Backend {
             .ok();
         let set = crate::pipeline_cache::set_key(&format!("scene|{samples}|{gbuf:?}|{albedo}|{paths:?}|{format:?}"));
         let build = PipelineBuild {
+            _ticket: ticket,
             samples,
             gbuf,
             albedo,
@@ -12022,7 +12044,9 @@ impl Backend {
                             drawn,
                             albedo,
                             paths,
-                        );
+                            pipeline_batch::Schedule::Immediate,
+                        )
+                        .expect("immediate pipelines cannot be cancelled");
                         Reloaded {
                             scene,
                             impostors,
