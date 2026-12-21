@@ -154,15 +154,29 @@ fn name_after(suffix: &str, lua: bool, prev_core: bool) -> String {
 /// letters before the caret; the manual request (Ctrl+Space) passes 0.
 #[cfg(test)]
 pub(super) fn typed_word(source: &str, caret: usize, lua: bool) -> Option<(usize, String, Range<usize>)> {
-    typed_word_min(source, caret, lua, 2)
+    typed_word_min(source, caret, lua, 2, false)
 }
 
 /// As [`typed_word`] with the caller's minimum letter count. A
 /// digit-leading name never qualifies, and neither does a caret in a
-/// comment, a string or a directive.
+/// comment or a string; a directive counts only when the preprocessor
+/// is enabled (`preprocessor`).
 #[cfg(test)]
-pub(super) fn typed_word_min(source: &str, caret: usize, lua: bool, min_letters: usize) -> Option<(usize, String, Range<usize>)> {
-    typed_word_token(source, &editing::lex_chars(source, lua), caret, lua, min_letters)
+pub(super) fn typed_word_min(
+    source: &str,
+    caret: usize,
+    lua: bool,
+    min_letters: usize,
+    preprocessor: bool,
+) -> Option<(usize, String, Range<usize>)> {
+    typed_word_token(
+        source,
+        &editing::lex_chars(source, lua),
+        caret,
+        lua,
+        min_letters,
+        preprocessor && !lua,
+    )
 }
 
 fn typed_word_token(
@@ -171,6 +185,7 @@ fn typed_word_token(
     caret: usize,
     lua: bool,
     min_letters: usize,
+    allow_directive: bool,
 ) -> Option<(usize, String, Range<usize>)> {
     use egui::TextBuffer as _;
     let byte = source.byte_index_from_char_index(egui::text::CharIndex(caret)).0;
@@ -187,7 +202,7 @@ fn typed_word_token(
     let prev_core = source[..byte].chars().last().is_some_and(is_name_core);
     let end = caret + name_after(&source[byte..], lua, prev_core).chars().count();
     if let Some(kind) = token_kind_at(tokens, caret)
-        && matches!(kind, Lex::Comment | Lex::Directive | Lex::Atom)
+        && (matches!(kind, Lex::Comment | Lex::Atom) || (kind == Lex::Directive && !allow_directive))
     {
         return None;
     }
@@ -282,8 +297,9 @@ impl Document {
         caret: usize,
         lua: bool,
         min_letters: usize,
+        preprocessor: bool,
     ) -> Option<(usize, String, Range<usize>)> {
-        typed_word_token(source, &self.tokens, caret, lua, min_letters)
+        typed_word_token(source, &self.tokens, caret, lua, min_letters, preprocessor && !lua)
     }
 
     pub(super) fn word_at(&self, source: &str, caret: usize, lua: bool) -> Option<(Range<usize>, String)> {
@@ -1048,28 +1064,109 @@ fn kind_of(entry: &Entry) -> Kind {
 /// Candidates for typing: at least two letters before the caret.
 #[cfg(test)]
 pub(super) fn candidates(source: &str, caret: usize, lua: bool, entries: &[Entry]) -> Vec<Candidate> {
-    candidates_min(source, caret, lua, entries, 2)
+    candidates_min(source, caret, lua, entries, 2, false, false)
 }
 
 /// Candidates with the caller's minimum letter count (0 for Ctrl+Space).
 #[cfg(test)]
-pub(super) fn candidates_min(source: &str, caret: usize, lua: bool, entries: &[Entry], min_letters: usize) -> Vec<Candidate> {
-    Document::build(source, lua, entries).candidates_min(source, caret, lua, entries, min_letters)
+pub(super) fn candidates_min(
+    source: &str,
+    caret: usize,
+    lua: bool,
+    entries: &[Entry],
+    min_letters: usize,
+    preprocessor: bool,
+    switches: bool,
+) -> Vec<Candidate> {
+    Document::build(source, lua, entries).candidates_min(source, caret, lua, entries, min_letters, preprocessor, switches)
+}
+
+/// The preprocessor directives, with a short form of each one's argument.
+const DIRECTIVES: &[(&str, &str)] = &[
+    ("include", "#include \"file\""),
+    ("define", "#define NAME value"),
+    ("undef", "#undef NAME"),
+    ("if", "#if condition"),
+    ("ifdef", "#ifdef NAME"),
+    ("ifndef", "#ifndef NAME"),
+    ("elif", "#elif condition"),
+    ("else", "#else"),
+    ("endif", "#endif"),
+    ("pragma", "#pragma once"),
+    ("line", "#line number \"file\""),
+    ("error", "#error message"),
+    ("warning", "#warning message"),
+];
+
+/// Names defined by this source's own `#define` directives.
+fn defined_macros(source: &str, tokens: &[(Range<usize>, Lex, Range<usize>)]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for (_, kind, bytes) in tokens {
+        if *kind != Lex::Directive {
+            continue;
+        }
+        let Some(rest) = source[bytes.clone()].trim_start().strip_prefix('#') else {
+            continue;
+        };
+        let mut words = rest.split_whitespace();
+        if words.next() != Some("define") {
+            continue;
+        }
+        let Some(arg) = words.next() else { continue };
+        let name: String = arg.chars().take_while(|c| is_name_core(*c)).collect();
+        if !name.is_empty() && !name.chars().next().is_some_and(|c| c.is_ascii_digit()) && !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    out
 }
 
 impl Document {
-    pub(super) fn candidates_min(&self, source: &str, caret: usize, lua: bool, entries: &[Entry], min_letters: usize) -> Vec<Candidate> {
+    pub(super) fn candidates_min(
+        &self,
+        source: &str,
+        caret: usize,
+        lua: bool,
+        entries: &[Entry],
+        min_letters: usize,
+        preprocessor: bool,
+        switches: bool,
+    ) -> Vec<Candidate> {
         let blocks = &self.blocks;
         let decls = &self.decls;
         let code = &self.code;
-        let Some((start, before, whole)) = self.typed_word_min(source, caret, lua, min_letters) else {
+        let Some((start, before, whole)) = self.typed_word_min(source, caret, lua, min_letters, preprocessor) else {
             return Vec::new();
         };
+        if token_kind_at(&self.tokens, caret) == Some(Lex::Directive) {
+            // Only reachable with the preprocessor enabled: inside a
+            // directive line the candidates are the directive names.
+            let mut out: Vec<Candidate> = DIRECTIVES
+                .iter()
+                .filter(|(name, _)| prefix_ci(name, &before))
+                .map(|(name, signature)| Candidate {
+                    name: name.to_string(),
+                    kind: Kind::Control,
+                    signature: signature.to_string(),
+                    help: String::new(),
+                    declared: false,
+                    is_function: false,
+                })
+                .collect();
+            out.sort_by(|a, b| (a.name != before).cmp(&(b.name != before)).then_with(|| a.name.cmp(&b.name)));
+            return out;
+        }
         let here = caret_block(blocks, code, caret);
+        let macros: Vec<String> = if preprocessor && !lua {
+            defined_macros(source, &self.tokens)
+        } else {
+            Vec::new()
+        };
         let mut catalogue: HashSet<&str> = entries.iter().map(|e| e.name.as_str()).collect();
         if !lua {
             catalogue.extend(["default", "switch", "case", "break"]);
         }
+        catalogue.extend(macros.iter().map(|name| name.as_str()));
         let declared_anywhere: HashSet<&str> = decls.iter().map(|d| d.name.as_str()).collect();
         let typed_whole = &source[source.char_indices().nth(whole.start).map_or(0, |(b, _)| b)
             ..source.char_indices().nth(whole.end).map_or(source.len(), |(b, _)| b)];
@@ -1121,6 +1218,30 @@ impl Document {
         for name in snippet_names(lua) {
             if prefix_ci(name, &before) {
                 out.push(Candidate::bare(name.to_string(), Kind::Snippet));
+            }
+        }
+        if preprocessor && !lua {
+            for name in &macros {
+                if prefix_ci(name, &before) {
+                    out.push(Candidate {
+                        name: name.clone(),
+                        kind: Kind::Constant,
+                        signature: format!("#define {name}"),
+                        help: String::new(),
+                        declared: true,
+                        is_function: false,
+                    });
+                }
+            }
+            if switches && prefix_ci("switch", &before) {
+                out.push(Candidate {
+                    name: "switch".to_owned(),
+                    kind: Kind::Function,
+                    signature: "switch (value) { case ... }".to_owned(),
+                    help: String::new(),
+                    declared: false,
+                    is_function: true,
+                });
             }
         }
         let mut seen_words: HashSet<&str> = HashSet::new();
@@ -1773,7 +1894,7 @@ local function f(c)\n    local chosen = if c then good_value else other_value\n 
         let joined = "local t = {}\nlocal v = t.greet\n";
         let at = joined.find("t.greet").unwrap() + "t.greet".len();
         assert_eq!(
-            typed_word_min(joined, at, true, 0).map(|t| t.1),
+            typed_word_min(joined, at, true, 0, false).map(|t| t.1),
             Some("t.greet".into()),
             "member access still joins"
         );
@@ -1898,14 +2019,17 @@ local function f(c)\n    local chosen = if c then good_value else other_value\n 
 
     #[test]
     fn manual_completion_relaxes_only_the_letter_count() {
-        assert_eq!(typed_word_min("llSay", 0, false, 0).map(|t| t.1), Some(String::new()));
-        assert_eq!(typed_word_min("llSay", 1, false, 0).map(|t| t.1), Some("l".into()));
-        assert!(typed_word_min("1abc", 2, false, 0).is_none(), "digit-leading still never opens");
-        assert!(typed_word_min("// abc", 4, false, 0).is_none(), "in a comment");
-        assert!(typed_word_min("\"abc\"", 2, false, 0).is_none(), "in a string");
+        assert_eq!(typed_word_min("llSay", 0, false, 0, false).map(|t| t.1), Some(String::new()));
+        assert_eq!(typed_word_min("llSay", 1, false, 0, false).map(|t| t.1), Some("l".into()));
+        assert!(
+            typed_word_min("1abc", 2, false, 0, false).is_none(),
+            "digit-leading still never opens"
+        );
+        assert!(typed_word_min("// abc", 4, false, 0, false).is_none(), "in a comment");
+        assert!(typed_word_min("\"abc\"", 2, false, 0, false).is_none(), "in a string");
         // an empty prefix offers the full ordered list, capped as today
         let source = "integer total;\ndefault { state_entry() { ";
-        let found = candidates_min(source, source.len(), false, &catalogue(), 0);
+        let found = candidates_min(source, source.len(), false, &catalogue(), 0, false, false);
         assert_eq!(found.first().map(|c| c.name.as_str()), Some("total"), "declared names first");
         assert!(found.len() > 5 && found.len() <= 64);
         let one = candidates_min(
@@ -1914,8 +2038,40 @@ local function f(c)\n    local chosen = if c then good_value else other_value\n 
             false,
             &catalogue(),
             0,
+            false,
+            false,
         );
         assert!(one.iter().any(|c| c.name == "total"));
+    }
+
+    #[test]
+    fn preprocessor_names_complete_only_when_enabled() {
+        // directive names inside a directive line
+        let on = candidates_min("#inc", 4, false, &catalogue(), 0, true, true);
+        assert!(
+            on.iter().any(|c| c.name == "include"),
+            "the directive completes: {:?}",
+            on.iter().map(|c| c.name.as_str()).collect::<Vec<_>>()
+        );
+        let off = candidates_min("#inc", 4, false, &catalogue(), 0, false, false);
+        assert!(off.is_empty(), "nothing completes in a directive while disabled");
+        // switch is a candidate only when switches are on
+        let on = candidates_min("sw", 2, false, &catalogue(), 2, true, true);
+        let switch = on.iter().find(|c| c.name == "switch").expect("switch offered");
+        assert!(switch.is_function, "accepting it opens the call");
+        let off = candidates_min("sw", 2, false, &catalogue(), 2, true, false);
+        assert!(
+            !off.iter().any(|c| c.name == "switch"),
+            "no switch candidate without the switches option"
+        );
+        // this source's own #define names, as constants
+        let source = "#define CHANNEL 0\nCHAN";
+        let on = candidates_min(source, source.len(), false, &catalogue(), 2, true, true);
+        let channel = on.iter().find(|c| c.name == "CHANNEL").expect("the macro is offered");
+        assert_eq!(channel.kind, Kind::Constant);
+        assert_eq!(channel.signature, "#define CHANNEL");
+        let off = candidates_min(source, source.len(), false, &catalogue(), 2, false, false);
+        assert!(!off.iter().any(|c| c.name == "CHANNEL"), "no macro candidate while disabled");
     }
 
     #[test]

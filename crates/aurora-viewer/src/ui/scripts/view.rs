@@ -1178,7 +1178,7 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                             {
                                                 let caret = editing::cursor(&ctx, id).primary.index.0;
                                                 let source = e.source.clone();
-                                                if e.tools.document(&source, lua).typed_word_min(&source, caret, lua, 0).is_some() {
+                                                if e.tools.document(&source, lua).typed_word_min(&source, caret, lua, 0, settings.preprocessor).is_some() {
                                                     super::focus::claim_completion(&ctx, id);
                                                 } else {
                                                     super::focus::release_completion(&ctx, id);
@@ -1193,8 +1193,8 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                                 let caret = editing::cursor(&ctx, id).primary.index.0;
                                                 let source = e.source.clone();
                                                 let doc = e.tools.document(&source, lua);
-                                                if let Some((start, before, _)) = doc.typed_word_min(&source, caret, lua, 0) {
-                                                    let items = doc.candidates_min(&source, caret, lua, reference::all(lua), 0);
+                                                if let Some((start, before, _)) = doc.typed_word_min(&source, caret, lua, 0, settings.preprocessor) {
+                                                    let items = doc.candidates_min(&source, caret, lua, reference::all(lua), 0, settings.preprocessor, settings.switches);
                                                     e.tools.popup_dismissed = None;
                                                     e.tools.popup = if items.is_empty() {
                                                         None
@@ -1257,7 +1257,7 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                             }
                                         }
                                         if let Some(candidate) = &accepted_candidate {
-                                            snippet_began = accept_candidate(ui.ctx(), e, id, lua, candidate);
+                                            snippet_began = accept_candidate(ui.ctx(), e, id, lua, settings.preprocessor, candidate);
                                         }
                                         if !editable || e.tools.processed || !settings.completion_popup {
                                             e.tools.popup = None;
@@ -1463,7 +1463,7 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                                     } else {
                                                         let source_text = e.source.clone();
                                                         let typed = caret_now.and_then(|caret| {
-                                                            e.tools.document(&source_text, lua).typed_word_min(&source_text, caret, lua, 0)
+                                                            e.tools.document(&source_text, lua).typed_word_min(&source_text, caret, lua, 0, settings.preprocessor)
                                                         });
                                                         // a dismissal lasts for its token only
                                                         if e.tools.popup_dismissed.as_ref().is_some_and(|(dstart, dbefore)| {
@@ -1495,7 +1495,7 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                                                         let items = e
                                                                             .tools
                                                                             .document(&source_text, lua)
-                                                                            .candidates_min(&source_text, caret, lua, reference::all(lua), 0);
+                                                                            .candidates_min(&source_text, caret, lua, reference::all(lua), 0, settings.preprocessor, settings.switches);
                                                                         e.tools.popup = if items.is_empty() {
                                                                             None
                                                                         } else {
@@ -1517,7 +1517,7 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                                     let token = e.tools.popup.as_ref().map(|popup| (popup.start, popup.before.clone()));
                                                     let source_text = e.source.clone();
                                                     let typed =
-                                                        caret_now.and_then(|caret| e.tools.document(&source_text, lua).typed_word_min(&source_text, caret, lua, 0));
+                                                        caret_now.and_then(|caret| e.tools.document(&source_text, lua).typed_word_min(&source_text, caret, lua, 0, settings.preprocessor));
                                                     let same = typed.as_ref().is_some_and(|(start, before, _)| {
                                                         token.as_ref().is_some_and(|(pstart, pbefore)| start == pstart && before == pbefore)
                                                     });
@@ -1748,7 +1748,7 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                             }
                                         }
                                         if let Some(candidate) = &popup_clicked {
-                                            accept_candidate(ui.ctx(), e, id, lua, candidate);
+                                            accept_candidate(ui.ctx(), e, id, lua, settings.preprocessor, candidate);
                                         }
                                         e.tools.prev_focus = output.response.has_focus();
                                         e.tools.prev_source = e.source.clone();
@@ -1774,12 +1774,19 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
 /// Accept a candidate through the editor's own undo-aware replace: the
 /// whole typed word goes, the caret lands after the insertion, and one
 /// undo takes it back. Returns true when a snippet fill began.
-fn accept_candidate(ctx: &egui::Context, e: &mut Editor, id: Id, lua: bool, candidate: &super::completion::Candidate) -> bool {
+fn accept_candidate(
+    ctx: &egui::Context,
+    e: &mut Editor,
+    id: Id,
+    lua: bool,
+    preprocessor: bool,
+    candidate: &super::completion::Candidate,
+) -> bool {
     let caret = editing::cursor(ctx, id).primary.index.0;
     let source = e.source.clone();
     // the same token rules that opened the list, minimum 0 included:
     // a Ctrl+Space list accepts at zero or one typed letters too
-    let Some((start, before, whole)) = e.tools.document(&source, lua).typed_word_min(&source, caret, lua, 0) else {
+    let Some((start, before, whole)) = e.tools.document(&source, lua).typed_word_min(&source, caret, lua, 0, preprocessor) else {
         e.tools.popup = None;
         return false;
     };
@@ -4002,6 +4009,60 @@ mod tests {
         assert_eq!(e.source.chars().nth(caret_at), Some(' '), "and the space is typed");
         frame(e, vec![command_space], 0.6);
         assert!(e.tools.popup.is_some(), "Command+Space opens it too (macOS)");
+    }
+
+    #[test]
+    fn directives_complete_inside_a_directive_line_when_the_preprocessor_is_on() {
+        use aurora_net::scripts::ScriptTarget;
+        use uuid::Uuid;
+
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let _icons = crate::ui::icons::Icons::load(&ctx, None);
+        let target = ScriptTarget {
+            object: Uuid::nil(),
+            item: Uuid::from_u128(28),
+        };
+        let mut editors = super::super::Editors::default();
+        let request = editors.open(target, "Script".into(), true, true, 0).expect("load");
+        editors.loaded(request, target, Ok("#in".into()));
+        let e = &mut editors.documents[0];
+        e.tools.focus_start = false;
+        let mut settings = ScriptSettings {
+            preprocessor: true,
+            ..Default::default()
+        };
+        let mut prefs = Panels::default();
+        let id = Id::unique("directive_completion_test");
+        let end = e.source.chars().count();
+        editing::select(&ctx, id, end..end, true);
+        let mut frame = |e: &mut Editor, events: Vec<egui::Event>, time: f64| {
+            let mut actions = Vec::new();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(900.0, 600.0))),
+                    events,
+                    time: Some(time),
+                    focused: true,
+                    ..Default::default()
+                },
+                |ui| body(ui, &p, e, id, &mut settings, &mut prefs, &mut actions),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        frame(e, vec![], 0.0);
+        frame(e, vec![egui::Event::Text("c".into())], 0.1);
+        let popup = e.tools.popup.as_ref().expect("the directive list opens");
+        assert!(
+            popup.items.iter().any(|c| c.name == "include"),
+            "include is offered: {:?}",
+            popup.items.iter().map(|c| c.name.as_str()).collect::<Vec<_>>()
+        );
+        frame(e, vec![key(egui::Key::Enter)], 0.2);
+        assert!(e.source.starts_with("#include"), "accepting completes the directive: {}", e.source);
     }
 
     #[test]
