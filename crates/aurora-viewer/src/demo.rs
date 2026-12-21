@@ -501,6 +501,9 @@ pub mod veils;
 /// (AURORA_DEMO_VOICE_CONTROLS).
 #[path = "demo_voice_controls.rs"]
 pub mod voice_controls;
+/// Rigged meshes of a folder worn by our avatar (AURORA_DEMO_WEAR).
+#[path = "demo_wear.rs"]
+pub mod wear;
 /// Transparent shells with a shiny blended legacy material, the wet layers
 /// of mesh bodies (AURORA_DEMO_WET_LAYER).
 #[path = "demo_wet_layer.rs"]
@@ -1410,6 +1413,11 @@ fn demo_raw() -> Llsd {
         && let Llsd::Map(m) = &mut raw
     {
         m.insert("max-agent-groups".to_owned(), Llsd::from(limit));
+    }
+    // service:refine: the slow login's provisional clock reading (#6215)
+    if chatlog::service_refine() {
+        let seconds = crate::ui::bars::clock::now_unix().saturating_sub(8);
+        raw.insert("seconds_since_epoch", seconds.to_string());
     }
     // AURORA_DEMO_GROUP_CREATE: the membership's fee and group limit
     for (key, value) in group::login_benefits().unwrap_or_default() {

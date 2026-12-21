@@ -1131,7 +1131,6 @@ import-suffix-games = Стандарт игровых движков
 import-suffix-words = Понятные суффиксы
 import-show-payment = Показывать платежи за загрузку
 import-preview-weights = Веса привязки
-import-preview-joints = Суставы
 import-preview-overrides = Импортированные положения суставов
 import-explode-hulls = Раздвинуть оболочки
 import-local-free = Бесплатный локальный предпросмотр

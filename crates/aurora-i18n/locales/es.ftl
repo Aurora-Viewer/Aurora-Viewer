@@ -1103,7 +1103,6 @@ import-suffix-games = Estándar de motores de juego
 import-suffix-words = Sufijos descriptivos
 import-show-payment = Mostrar los pagos de subida
 import-preview-weights = Pesos de piel
-import-preview-joints = Articulaciones
 import-preview-overrides = Posiciones de articulaciones importadas
 import-explode-hulls = Separar los cascos
 import-local-free = Vista previa local gratuita

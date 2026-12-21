@@ -156,6 +156,7 @@ above.
 
 | Original code (`indra/`) and its authors | Ported in (`crates/`) | Licence |
 |---|---|---|
+| Bevy MikkTSpace, altered vertex grouping — Copyright © 2011 Morten S. Mikkelsen and © 2017 The mikktspace Library Developers | `aurora-viewer/src/scene/tangents/p16.rs` | [zlib and MIT notices](#mesh-tangent-generation) |
 | Region tracker, `newview/alfloaterregiontracker.cpp` — Copyright © 2014 Alchemy Viewer Project, written by Drake Arconis and Cinder Roxley | `aurora-viewer/src/world/region_tracker.rs`, `ui/region_tracker.rs` | Originally LGPL 2.1 |
 | JPEG 2000 codec use (pnj2k: a decoder and an encoder a thread kept warm, one thread pool shared by every decode, the decode limits, uploads resized by content), `llimagej2crs/alimagej2crs.cpp` of the Alchemy viewer (https://github.com/AlchemyViewer/Alchemy) — Copyright © 2026 Rye | `aurora-assets/src/j2k.rs`, `j2k/encode.rs`, `j2k/pool.rs`, `import_texture.rs` | Originally LGPL 2.1 |
 | Alchemy's pose files, `newview/bdfloaterposer.cpp`, `bdanimator.cpp` (Alchemy Viewer) — Copyright © 2018 NiranV Dean | `aurora-viewer/src/ik_edit/poser/legacy_pose.rs` | Originally LGPL 2.1 |
@@ -164,6 +165,7 @@ above.
 | Particle editor, `newview/particleeditor.cpp` — Copyright © 2011 Zi Ree | `aurora-viewer/src/app/particle_editor.rs`, `build/particle_editor.rs`, `build/ui/particles.rs`, `scene/particles.rs` | Originally LGPL 2.1 |
 | Pie menu, `newview/piemenu.cpp` — Copyright © 2011 Zi Ree | `aurora-viewer/src/ui/context/pie.rs` | Originally LGPL 2.1 |
 | Nearby chat, `newview/fsnearbychathub.cpp`, `fsfloaternearbychat.cpp` — Copyright © 2012 Zi Ree | `aurora-net/src/message_split.rs`, `session.rs`; `aurora-viewer/src/ui/chat.rs`, `ui/chat/`, `app/gestures.rs`, `world/bridge.rs`, `world/transcripts.rs`, `world/rlva/chat.rs` | Originally LGPL 2.1 |
+| Redirect chat channel messages, `newview/fsfloaterim.cpp` (`FS:Zi`, FIRE-24133) — Zi Ree | `aurora-viewer/src/app.rs`, `ui/chat.rs` | Originally LGPL 2.1 |
 | Texture tab, `newview/fspanelface.cpp` — Copyright © 2024 Zi Ree | `aurora-viewer/src/build/ui/texture.rs`, `build/ui/texture_drop.rs`, `build/contents_drop.rs` | Originally LGPL 2.1 |
 | Face selection cycling, `newview/llviewermenu.cpp`, `LLToolsSelectNextPartFace` (`FS:Zi` contributions) — Zi Ree | `aurora-viewer/src/build/ui/mod.rs` | Originally LGPL 2.1 |
 | Omnifilter and object message filter, `newview/omnifilterengine.cpp`, `omnifilterengine.h`, `omnifilter.cpp` — Copyright © 2025 Zi Ree | `aurora-viewer/src/omnifilter.rs`, `omnifilter/file.rs`, `ui/omnifilter.rs`, `world/omnifilter.rs`, `world/object_im_filter.rs` | Originally LGPL 2.1 |
@@ -222,6 +224,7 @@ above.
 | Triplanar mapping of the PBR terrain, `newview/app_settings/shaders/class1/deferred/pbrterrainUtilF.glsl`, adapted there from Inigo Quilez' example shader — Copyright © 2015 Inigo Quilez | `aurora-render/src/shaders/env.wgsl` | Originally LGPL 2.1; Inigo Quilez' code MIT, retained alongside this GPL-3.0-or-later adaptation (section "Triplanar mapping by Inigo Quilez" below) |
 | SMAA, as Firestorm ships it in `newview/app_settings/shaders/class1/deferred/SMAA.glsl` — Copyright © 2013 Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro and Diego Gutierrez | `aurora-render/src/shaders/smaa.wgsl` | MIT, retained alongside this GPL-3.0-or-later adaptation (section "SMAA" below) |
 | Contrast adaptive sharpening (AMD FidelityFX CAS, `ffx_cas.h`), the sharpening as `newview/app_settings/shaders/class1/deferred/CASF.glsl` ships it — Copyright © 2017-2019, 2021 Advanced Micro Devices, Inc.; Copyright © 2014 Michal Drobot | `aurora-render/src/shaders/post.wgsl`, `shaders/rlva_resolution.wgsl` | MIT, retained alongside this GPL-3.0-or-later adaptation (section "AMD FidelityFX CAS" below) |
+| Meshoptimizer 1.3 vertex cache ordering, `vcacheoptimizer.cpp` as shipped in meshopt 0.7.0 — Copyright (c) 2016-2026 Arseny Kapoulkine | `aurora-assets/src/mesh/order16.rs` | MIT, retained alongside this GPL-3.0-or-later adaptation (section "Mesh triangle ordering" below) |
 
 **Contributors to the sources.** The Linden files of these sources also hold
 changes by Firestorm's and Alchemy's developers and by residents, marked in
@@ -278,7 +281,7 @@ files that follow it.
 | Rebecca Ashbourne (patch provided): sounds auto-unmute (FIRE-30947). Their changes to `newview/llviewermenu.cpp`, `newview/app_settings/settings.xml` | `aurora-viewer/src/app/audio_mute.rs`, `settings.rs`, `ui/options/pages/sound.rs` | Originally LGPL 2.1 |
 | Revolution Smythe (Angstrom Viewer): variable region sizes (adapted by Cinder Roxley); Aurora-Sim region limits in LLWorld (adapted by Cinder Roxley, FIRE-8046); terrain patches of var regions. Their changes to `newview/llviewermessage.cpp`, `newview/llworld.cpp`, `llmessage/patch_code.cpp` | `aurora-net/src/open_region.rs`, `session.rs`, `terrain.rs` | Originally LGPL 2.1 |
 | Robin Cornelius: SOCKS 5 proxy handshake; SOCKS 5 UDP associate; SOCKS 5 proxy for the viewer. Their changes to `llmessage/llproxy.cpp` | `aurora-proxy/src/lib.rs`, `socks5.rs`, `udp.rs` | Originally LGPL 2.1 |
-| Rye (Second Life viewer): the Animation Overrides folder; browser undo, redo, delete and select all. Their changes to `newview/aoengine.h`, `newview/llviewermedia.cpp` | `aurora-viewer/src/ao/inventory.rs`, `media/keys.rs` | Originally LGPL 2.1 |
+| Rye (Second Life viewer, Alchemy viewer): the Animation Overrides folder; browser undo, redo, delete and select all; a region's keyword files read from their bytes. Their changes to `newview/aoengine.h`, `newview/llviewermedia.cpp`, `newview/llsyntaxid.cpp` | `aurora-net/src/lsl_syntax.rs`; `aurora-viewer/src/ao/inventory.rs`, `media/keys.rs` | Originally LGPL 2.1 |
 | Satomi Ahn (patch provided): MU* poses and OOC closing; typing bubbles; double-click to add clothing; name completion; notecard text search; MU* poses and OOC options (AllowMUpose, AutoCloseOOC). Their changes to `newview/fscommon.cpp`, `newview/llvoavatar.cpp`, `newview/llinventorybridge.cpp`, `newview/fsnearbychathub.cpp`, `newview/llfloatersearchreplace.cpp`, `newview/app_settings/settings.xml` | `aurora-viewer/src/settings.rs`, `ui/chat.rs`, `ui/chat/suggest.rs`, `ui/chat_bubbles.rs`, `ui/inventory/context.rs`, `ui/inventory/find.rs`, `ui/options/pages/chat.rs` | Originally LGPL 2.1 |
 | Scratchapixel: sphereIntersect, ray-sphere intersection (no licence stated). Carried in `newview/app_settings/shaders/class3/deferred/reflectionProbeF.glsl` | `aurora-render/src/shaders/common.wgsl`, `shaders/rt_probes.wgsl` | As the Second Life viewer's shader ships it (originally LGPL 2.1); the snippet states no licence of its own |
 | Sébastien Lagarde: boxIntersect, parallax-corrected cubemaps (no licence stated). Carried in `newview/app_settings/shaders/class3/deferred/reflectionProbeF.glsl` | `aurora-render/src/shaders/common.wgsl`, `shaders/rt_probes.wgsl` | As the Second Life viewer's shader ships it (originally LGPL 2.1); the snippet states no licence of its own |
@@ -335,6 +338,7 @@ thanked here.
 | Photo LUTs by Czar Fenris (20 looks made in Adobe Premiere Pro and DaVinci Resolve), packed by `scripts/generate-photo-luts.py` (built into the executable; origin and changes in [README.md](assets/photo-luts/README.md)) | `assets/photo-luts/czar-fenris.bin` | Shared with the viewer and its users by their creator, Czar Fenris, who remains their author (agreed on 2026-11-10) |
 | Photo LUTs by Nanner Pudding (45 looks made in DaVinci Resolve), packed by `scripts/generate-photo-luts.py` (built into the executable; origin and changes in [README.md](assets/photo-luts/README.md)) | `assets/photo-luts/nanner-pudding.bin` | Shared with the viewer and its users by their creator, Nanner Pudding, who remains their author (agreed on 2026-11-10) |
 | Photo LUTs by JuicyBomb (30 looks in three sets: Heritage, Muse, Retro), packed by `scripts/generate-photo-luts.py` (built into the executable; origin and changes in [README.md](assets/photo-luts/README.md)) | `assets/photo-luts/juicybomb.bin` | Shared with the viewer and its users by their creator, JuicyBomb, who remains their author (full permission to include, use and distribute them as part of the viewer, granted on 2026-11-20) |
+| ATLAS Agni 1.0 by Veyrn Ashrynthal (Persistence Lab): 394 named sectors of Second Life's main grid, the author's `ATLAS_394_v1.0.json` of 2026-12-17, unchanged, and its 417 acceptance cases (`ATLAS_Recette_XY_v1.0.csv`, unchanged, a test fixture) (built into the executable, drawn by the world map; origin in [README.md](crates/aurora-viewer/assets/worldmap/README.md)) | `crates/aurora-viewer/assets/worldmap/atlas-agni-1.0.json`, `crates/aurora-viewer/src/ui/worldmap/fixtures/atlas-agni-1.0-cases.csv` | CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/) |
 | Hand presets of the Firestorm poser, `indra/newview/app_settings/poses/hand_presets/` (Tight_Grip, Flat, Relaxed, Okay and Pointing; the joint rotations rewritten as one JSON file; built into the executable) | `crates/aurora-viewer/src/ik_edit/poser/presets.json` | Originally LGPL 2.1, distributed here under GPL-3.0-or-later as described above |
 | Swimming and diving clips (six QAvimator BVH files) contributed by the project's maintainer, and a cannonball clip made by `scripts/author-water-cannonball.py` (built into the executable; [README.md](crates/aurora-viewer/assets/animations/swimming/README.md)) | `crates/aurora-viewer/assets/animations/swimming/` | Part of Aurora Viewer, GPL-3.0-or-later |
 | LSL keyword names — Copyright (c) 2025 Linden Research, Inc. (secondlife/lsl-definitions, `lsl_keywords.xml`, which Firestorm's build copies to `indra/newview/app_settings/keywords_lsl_default.xml`; converted to JSON) | `crates/aurora-viewer/assets/lsl/keywords.json` | MIT ([LICENSE-lsl-definitions.txt](crates/aurora-viewer/assets/slua/LICENSE-lsl-definitions.txt)) |
@@ -397,6 +401,89 @@ trees and the build script). No nonfree code is built in.
 | x264 (videolan/x264), linked statically | GPL version 2 or later |
 | libvpx (webmproject/libvpx), linked statically | BSD-3-Clause, with Google's patent grant (`PATENTS`) |
 | libopus (xiph/opus), linked statically | BSD-3-Clause |
+
+## Mesh tangent generation
+
+Aurora's P16 generator in `scene/tangents/p16.rs` includes an altered
+implementation of the legacy vertex grouping in Bevy MikkTSpace 1.0.0.
+The original notices follow.
+
+```
+Copyright (C) 2011 by Morten S. Mikkelsen
+
+This software is provided 'as-is', without any express or implied
+warranty.  In no event will the authors be held liable for any damages
+arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose,
+including commercial applications, and to alter it and redistribute it
+freely, subject to the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not
+   claim that you wrote the original software. If you use this software
+   in a product, an acknowledgment in the product documentation would be
+   appreciated but is not required.
+2. Altered source versions must be plainly marked as such, and must not be
+   misrepresented as being the original software.
+3. This notice may not be removed or altered from any source distribution.
+
+Copyright (c) 2017 The mikktspace Library Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+```
+
+## Mesh triangle ordering
+
+The 16-bit triangle ordering in `crates/aurora-assets/src/mesh/order16.rs`
+adapts `vcacheoptimizer.cpp` from meshoptimizer 1.3, bundled with meshopt
+0.7.0. The original MIT notice from `meshoptimizer.h` follows.
+
+```
+Copyright (c) 2016-2026 Arseny Kapoulkine
+
+Permission is hereby granted, free of charge, to any person
+obtaining a copy of this software and associated documentation
+files (the "Software"), to deal in the Software without
+restriction, including without limitation the rights to use,
+copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES
+OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+OTHER DEALINGS IN THE SOFTWARE.
+```
 
 ## Rust dependencies
 
