@@ -138,36 +138,40 @@ fn launch_url(url: &str) -> std::io::Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => e,
         other => return other,
     };
+    // the next browser after any one that cannot start (missing, not
+    // executable), the last error reported when none starts
     let browser = std::env::var("BROWSER").unwrap_or_default();
+    let mut last = first;
     for (program, args) in browser_commands(&browser, url) {
-        match spawn(Command::new(program).args(args)) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            other => return other,
+        match spawn(Command::new(&program).args(args)) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                log::debug!("open: BROWSER entry {program} could not be started ({e})");
+                last = e;
+            }
         }
     }
-    Err(first)
+    Err(last)
 }
 
 /// The commands of a `BROWSER` value: browsers separated by `:`, each a
 /// program and its arguments split on spaces, the link in place of a `%s`
-/// or after them. The link is always one argument of its own, never parsed
-/// as part of the command line, and no shell runs it.
+/// or after them, `%c` read as `:` and `%%` as `%` (the convention the
+/// `webbrowser` crate followed). The link is always one argument of its
+/// own, never parsed as part of the command line, and no shell runs it.
 #[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
 fn browser_commands(browser: &str, url: &str) -> Vec<(String, Vec<String>)> {
     browser
         .split(':')
         .filter_map(|entry| {
             let mut words = entry.split_whitespace();
-            let program = words.next()?.to_owned();
+            let program = expand_browser_word(words.next()?, url).0;
             let mut placed = false;
             let mut args: Vec<String> = words
                 .map(|word| {
-                    if word.contains("%s") {
-                        placed = true;
-                        word.replace("%s", url)
-                    } else {
-                        word.to_owned()
-                    }
+                    let (arg, has_link) = expand_browser_word(word, url);
+                    placed |= has_link;
+                    arg
                 })
                 .collect();
             if !placed {
@@ -176,6 +180,39 @@ fn browser_commands(browser: &str, url: &str) -> Vec<(String, Vec<String>)> {
             Some((program, args))
         })
         .collect()
+}
+
+/// One word of a `BROWSER` entry with its `%s`, `%c` and `%%` expanded, in
+/// one pass from left to right (the link's own text is never read again),
+/// and whether the link went into it. An unknown `%` code stays as it is.
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+fn expand_browser_word(word: &str, url: &str) -> (String, bool) {
+    let mut out = String::with_capacity(word.len());
+    let mut has_link = false;
+    let mut chars = word.chars();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            out.push(c);
+            continue;
+        }
+        match chars.clone().next() {
+            Some('s') => {
+                chars.next();
+                out.push_str(url);
+                has_link = true;
+            }
+            Some('c') => {
+                chars.next();
+                out.push(':');
+            }
+            Some('%') => {
+                chars.next();
+                out.push('%');
+            }
+            _ => out.push('%'),
+        }
+    }
+    (out, has_link)
 }
 
 /// Takes the links egui asks the system to open out of a frame's commands
@@ -265,6 +302,24 @@ mod url_tests {
         );
         assert!(super::browser_commands("", url).is_empty());
         assert!(super::browser_commands(" : ", url).is_empty());
+    }
+
+    /// `%c` is a `:` and `%%` a `%` in a `BROWSER` word; the link's own `%`
+    /// codes are never expanded; an unknown code stays as it is.
+    #[test]
+    fn browser_codes_are_expanded_once_from_left_to_right() {
+        let url = "https://example.org/?q=%s%c%%";
+        let commands = super::browser_commands("chromium --proxy-server=socks5%c//127.0.0.1%c1080 --x=100%% %d", url);
+        let owned = |args: &[&str]| args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            commands,
+            [(
+                "chromium".to_owned(),
+                owned(&["--proxy-server=socks5://127.0.0.1:1080", "--x=100%", "%d", url])
+            )]
+        );
+        assert_eq!(super::expand_browser_word("--url=%s%%s", url), (format!("--url={url}%s"), true));
+        assert_eq!(super::expand_browser_word("trailing%", url), ("trailing%".to_owned(), false));
     }
 }
 
