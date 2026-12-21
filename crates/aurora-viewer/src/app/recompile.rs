@@ -216,7 +216,9 @@ impl App {
     /// of the contents, no GetScriptRunning, where an editor's save asks
     /// both (`script_asset_saved`). The new asset is kept on the listed
     /// item, and the object's contents are listed once when its last
-    /// script has its result, for the item ids its saves gave.
+    /// script has its result, for the item ids its saves gave. A script
+    /// open in an editor has its running state asked, as the editor's own
+    /// save does: the listing asks it only for its first scripts.
     pub(super) fn recompile_saved(&mut self, request: Uuid, target: ScriptTarget, result: &Result<ScriptSaved, String>) -> bool {
         let mut finished = None;
         for r in self
@@ -245,14 +247,30 @@ impl App {
         if let Ok(saved) = result {
             if target.object.is_nil() {
                 self.script_asset_saved(target, saved);
-            } else if let Some(item) = self
-                .build
-                .contents
-                .objects
-                .get_mut(&target.object)
-                .and_then(|inv| inv.items.iter_mut().find(|it| it.item_id == target.item))
-            {
-                item.asset_id = saved.asset;
+            } else {
+                if let Some(item) = self
+                    .build
+                    .contents
+                    .objects
+                    .get_mut(&target.object)
+                    .and_then(|inv| inv.items.iter_mut().find(|it| it.item_id == target.item))
+                {
+                    item.asset_id = saved.asset;
+                }
+                if self.script_editors.holds(target)
+                    && let Some(handle) = self
+                        .world
+                        .objects
+                        .index_of_uuid(&target.object)
+                        .and_then(|idx| self.world.objects.get(idx))
+                        .map(|o| o.key.region)
+                {
+                    self.send(NetCommand::Build(BuildCmd::GetScriptRunning {
+                        handle,
+                        object_id: target.object,
+                        item_id: target.item,
+                    }));
+                }
             }
         }
         if finished
@@ -566,12 +584,12 @@ impl App {
 
     fn recompile_open_now(&mut self, slot: usize, row: u64, target: ScriptTarget) {
         let report = self.recompile_ref(slot).and_then(|r| r.row(row)).and_then(|r| match &r.outcome {
-            Some(Outcome::Failed { errors, .. }) => Some((errors.clone(), r.processed.clone())),
+            Some(Outcome::Failed { errors, .. }) => Some((errors.clone(), r.uploaded.clone())),
             _ => None,
         });
         self.open_script(target);
-        if let Some((errors, processed)) = report {
-            self.script_editors.report_errors(target, errors, processed);
+        if let Some((errors, uploaded)) = report {
+            self.script_editors.report_errors(target, errors, uploaded);
         }
     }
 }

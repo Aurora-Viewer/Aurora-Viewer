@@ -229,27 +229,30 @@ impl BuildTool {
         // rejected answer never lowers the serial loaded, so several out of
         // date answers in a row cannot let one of them through. The serial
         // is 16 bits and wraps, so "older" is a wrapping difference, where
-        // they compare plainly. A capability answer without its serial reads
-        // as serial 0, as `result["inventory_serial"].asInteger()` does
-        // there.
-        let compared = serial.unwrap_or(0);
-        if let Some(expected) = inv.expected_serial
-            && compared.wrapping_sub(expected) < 0
-        {
-            if inv.loaded_serial == Some(compared) {
-                log::info!("contents of {object_id}: serial {compared} came twice after serial {expected}: the next listing loads");
-                inv.expected_serial = Some(compared);
-            } else {
-                log::info!("contents of {object_id}: a listing of serial {serial:?} came after serial {expected}, out of date: not loaded");
-                inv.loaded_serial = Some(compared);
+        // they compare plainly. A capability answer without its serial is
+        // loaded, as their capability path (fetchInventoryFromCapCoro) loads
+        // every answer: with nothing to order it by, holding it back could
+        // keep a change of the contents (a copy permission) from the
+        // windows that check them. It leaves the serials as they were.
+        if let Some(serial) = serial {
+            if let Some(expected) = inv.expected_serial
+                && serial.wrapping_sub(expected) < 0
+            {
+                if inv.loaded_serial == Some(serial) {
+                    log::info!("contents of {object_id}: serial {serial} came twice after serial {expected}: the next listing loads");
+                    inv.expected_serial = Some(serial);
+                } else {
+                    log::info!(
+                        "contents of {object_id}: a listing of serial {serial} came after serial {expected}, out of date: not loaded"
+                    );
+                    inv.loaded_serial = Some(serial);
+                }
+                return;
             }
-            return;
+            inv.serial = serial;
+            inv.loaded_serial = Some(serial);
+            inv.expected_serial = Some(serial);
         }
-        if let Some(s) = serial {
-            inv.serial = s;
-        }
-        inv.loaded_serial = Some(compared);
-        inv.expected_serial = Some(compared);
         inv.items = items;
         inv.loading = false;
         inv.error = false;
@@ -795,14 +798,20 @@ mod tests {
         assert!(!inv.settled(), "the request is still under way");
         build.on_task_inventory(&world, object, Some(5), vec![item(2)]);
         assert!(build.contents.objects[&object].settled());
-        // an older answer without its serial reads as serial 0: not loaded
-        build.refresh_contents(&world, idx);
-        build.on_task_inventory(&world, object, None, vec![item(1)]);
+        // an answer without its serial is loaded, as their capability path
+        // loads it, and leaves the serials as they were
+        build.on_task_inventory(&world, object, None, vec![item(6)]);
         let inv = &build.contents.objects[&object];
-        assert_eq!(inv.items[0].item_id, Uuid::from_u128(2), "the newer listing stays");
-        assert!(!inv.settled(), "the request is still under way");
+        assert_eq!(inv.items[0].item_id, Uuid::from_u128(6), "loaded");
+        assert_eq!(inv.serial, 5);
+        build.on_task_inventory(&world, object, Some(4), vec![item(1)]);
+        assert_eq!(
+            build.contents.objects[&object].items[0].item_id,
+            Uuid::from_u128(6),
+            "4 is still older than 5"
+        );
         build.on_task_inventory(&world, object, Some(5), vec![item(2)]);
-        assert!(build.contents.objects[&object].settled());
+        assert_eq!(build.contents.objects[&object].items[0].item_id, Uuid::from_u128(2));
         // a serial that went back for good: once it came twice, the next
         // listing loads
         for _ in 0..2 {

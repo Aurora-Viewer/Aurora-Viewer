@@ -135,11 +135,12 @@ pub struct Row {
     /// Its text went through the preprocessor: compile errors count the
     /// lines of the uploaded (processed) text.
     pub preprocessed: bool,
-    /// That uploaded text, kept while the row's result stands: its errors
-    /// are read in it when the script is opened from the row. Also the
-    /// text of a script uploaded as it is when an earlier save processed
-    /// it (it differs from the source the editor shows).
-    pub processed: Option<String>,
+    /// The text it uploaded, kept while the row's result stands: when the
+    /// script is opened from the row, its errors are shown only if the
+    /// editor still holds that text, and are read in it when it differs
+    /// from the source the editor shows (processed by this run or by an
+    /// earlier save).
+    pub uploaded: Option<String>,
     pub outcome: Option<Outcome>,
     flags: u32,
     can_edit: bool,
@@ -357,7 +358,7 @@ impl Recompile {
                 object: c.object,
                 script: c.name,
                 preprocessed: false,
-                processed: None,
+                uploaded: None,
                 outcome: None,
                 flags: c.flags,
                 can_edit: c.can_edit,
@@ -580,7 +581,7 @@ impl Recompile {
                     row.experiences = c.experiences;
                     row.compile = compile;
                     row.preprocessed = false;
-                    row.processed = None;
+                    row.uploaded = None;
                     row.outcome = None;
                 }
             }
@@ -713,9 +714,7 @@ impl Recompile {
                             };
                             current.stage = Stage::Saving(request);
                             current.since = now;
-                            if self.rows[current.row].preprocessed {
-                                self.rows[current.row].processed = Some(output.uploaded.clone());
-                            }
+                            self.rows[current.row].uploaded = Some(output.uploaded.clone());
                             self.includes.clear();
                             self.out.push(Need::Save {
                                 request,
@@ -847,11 +846,10 @@ impl Recompile {
                 self.environment.clone(),
             ));
         } else {
-            // LLQueuedScriptAssetUpload: the text as it is. One preprocessed
-            // by an earlier save keeps its processed text and the original
-            // in its unprocessed block: its errors count the lines of that
-            // text, which the editor shows decoded
-            row.processed = (preprocessor::decode(&source) != source).then(|| source.clone());
+            // LLQueuedScriptAssetUpload: the text as it is (one processed by
+            // an earlier save included: its errors count the lines of that
+            // text, which the editor shows decoded)
+            row.uploaded = Some(source.clone());
             let request = Uuid::new_v4();
             current.stage = Stage::Saving(request);
             self.out.push(Need::Save {
@@ -1530,7 +1528,7 @@ mod tests {
     }
 
     #[test]
-    fn a_script_processed_by_an_earlier_save_keeps_its_uploaded_text_without_the_preprocessor() {
+    fn a_script_uploaded_as_it_is_keeps_its_uploaded_text() {
         let now = Instant::now();
         let wrapped = "//start_unprocessed_text\n/*default {}*/\n//end_unprocessed_text\ndefault { }\n";
         for (text, kept) in [(wrapped, Some(wrapped)), ("default {}\n", None)] {
@@ -1546,7 +1544,9 @@ mod tests {
             };
             assert_eq!(source, text, "uploaded as it is");
             assert!(!q.rows[0].preprocessed);
-            assert_eq!(q.rows[0].processed.as_deref(), kept, "errors read in the uploaded text");
+            assert_eq!(q.rows[0].uploaded.as_deref(), Some(text), "the uploaded text is kept");
+            let read_in = q.rows[0].uploaded.clone().filter(|u| preprocessor::decode(u) != *u);
+            assert_eq!(read_in.as_deref(), kept, "errors read in the uploaded text");
         }
     }
 

@@ -260,10 +260,21 @@ struct PendingInclude {
 }
 
 /// A recompile's errors in the editor: the status and list of a failed
-/// save, counted in the text that recompile uploaded: its own processed
-/// text when it preprocessed the script (an include may have changed since
-/// the editor's last save), else the source.
-fn show_reported(e: &mut Editor, (errors, processed): (Vec<String>, Option<String>)) {
+/// save, counted in the text that recompile uploaded: a processed text
+/// (by that recompile, where an include may have changed since the
+/// editor's last save, or by an earlier save) when it differs from the
+/// source it decodes to, else the source. Only while the editor still
+/// holds the revision the recompile uploaded: once the script was saved
+/// again, by the editor or elsewhere, the errors are of an older text and
+/// the editor keeps its own state.
+fn show_reported(e: &mut Editor, (errors, uploaded): (Vec<String>, Option<String>)) {
+    if let Some(text) = &uploaded
+        && preprocessor::decode(text) != e.baseline
+    {
+        log::info!("script editor: a recompile's errors are of an older revision of the script: not shown");
+        return;
+    }
+    let processed = uploaded.filter(|text| preprocessor::decode(text) != *text);
     e.errors = errors;
     // the compiler's own lines: none was mapped to the source by an
     // earlier save
@@ -692,11 +703,17 @@ impl Editors {
         }
     }
 
-    /// The errors a recompile got for `target`, shown in its editor as a
-    /// save's are (now, or once its source has loaded). Not while the
+    /// Whether an editor of `target` is open.
+    pub fn holds(&self, target: ScriptTarget) -> bool {
+        self.documents.iter().any(|e| e.target == target)
+    }
+
+    /// The errors a recompile got for `target` with the text it uploaded,
+    /// shown in its editor as a save's are (now, or once its source has
+    /// loaded), if the editor still holds that revision. Not while the
     /// editor saves: its own answer is newer, and the save keeps the way
     /// its errors are read (processed text or source) until it comes.
-    pub fn report_errors(&mut self, target: ScriptTarget, errors: Vec<String>, processed: Option<String>) {
+    pub fn report_errors(&mut self, target: ScriptTarget, errors: Vec<String>, uploaded: Option<String>) {
         let Some(e) = self.documents.iter_mut().find(|e| e.target == target) else {
             return;
         };
@@ -704,9 +721,9 @@ impl Editors {
             return;
         }
         if e.loaded && e.loading.is_none() {
-            show_reported(e, (errors, processed));
+            show_reported(e, (errors, uploaded));
         } else {
-            e.reported = Some((errors, processed));
+            e.reported = Some((errors, uploaded));
         }
     }
 
@@ -2094,39 +2111,70 @@ print(\"bye\")"
     }
 
     /// A recompile's errors shown in an open editor: the compiler's own
-    /// lines, none read in the source by an earlier save; and not while the
-    /// editor saves, whose answer keeps its status and its way of reading.
+    /// lines, none read in the source by an earlier save; only for the
+    /// revision it uploaded; and not while the editor saves, whose answer
+    /// keeps its status and its way of reading.
     #[test]
-    fn a_recompile_report_shows_raw_errors_but_leaves_a_save_under_way() {
+    fn a_recompile_report_shows_raw_errors_of_its_revision_but_leaves_a_save_under_way() {
         let target = target(81);
         let mut editors = Editors::default();
         let load = editors.open(target, "Main".into(), true, true, 0).unwrap();
         editors.loaded(load, target, Ok("default {}".into()));
         editors.documents[0].tools.error_in_source = vec![true];
-        // the recompile preprocessed it: its errors count in its own text,
-        // not in what the editor's last save processed
+        // the recompile uploaded a processed text of this source: its errors
+        // count in that text, not in what the editor's last save processed
         editors.documents[0].tools.processed_source = "older upload".into();
-        editors.report_errors(target, vec!["(1, 1) : ERROR : Syntax error".into()], Some("new upload".into()));
+        let processed = "//start_unprocessed_text\n/*default {}*/\n//end_unprocessed_text\ndefault { }\n";
+        editors.report_errors(target, vec!["(1, 1) : ERROR : Syntax error".into()], Some(processed.into()));
         let e = &editors.documents[0];
         assert!(e.compile_failed);
         assert!(e.tools.error_in_source.is_empty(), "the compiler's own lines");
         assert!(e.tools.diagnostics_processed);
-        assert_eq!(e.tools.processed_source, "new upload");
-        // not preprocessed: they count in the source
-        editors.report_errors(target, vec!["(1, 1) : ERROR : Syntax error".into()], None);
+        assert_eq!(e.tools.processed_source, processed);
+        // uploaded as the source: they count in the source
+        editors.report_errors(target, vec!["(1, 1) : ERROR : Syntax error".into()], Some("default {}".into()));
         assert!(!editors.documents[0].tools.diagnostics_processed);
+        // the errors of an older revision leave the editor as it is
+        let e = &mut editors.documents[0];
+        e.compile_failed = false;
+        e.errors.clear();
+        e.status.clear();
+        editors.report_errors(target, vec!["(3, 3) : ERROR : Old".into()], Some("default { old() {} }".into()));
+        let e = &editors.documents[0];
+        assert!(
+            !e.compile_failed && e.errors.is_empty() && e.status.is_empty(),
+            "an older revision's errors"
+        );
+        // while the editor saves: not shown
         editors.documents[0].source = "default { state_entry() {} }".into();
         assert!(editors.documents[0].save().is_some());
         let (status, processed) = {
             let e = &editors.documents[0];
             (e.status.clone(), e.tools.diagnostics_processed)
         };
-        editors.report_errors(target, vec!["(2, 2) : ERROR : Other".into()], Some("other".into()));
+        editors.report_errors(target, vec!["(2, 2) : ERROR : Other".into()], Some("default {}".into()));
         let e = &editors.documents[0];
         assert!(e.saving.is_some());
         assert_eq!(e.status, status);
         assert_eq!(e.tools.diagnostics_processed, processed);
         assert!(e.errors.is_empty(), "the save cleared them; the report is not shown");
+    }
+
+    /// A report waiting for the source is dropped when the source loaded
+    /// is another revision than the one the recompile uploaded.
+    #[test]
+    fn a_waiting_recompile_report_is_dropped_for_another_revision() {
+        let (older, current) = (target(82), target(83));
+        let mut editors = Editors::default();
+        for (t, uploaded) in [(older, "default { old() {} }"), (current, "default {}")] {
+            let load = editors.open(t, "Main".into(), true, true, 0).unwrap();
+            editors.report_errors(t, vec!["(1, 1) : ERROR : Syntax error".into()], Some(uploaded.into()));
+            editors.loaded(load, t, Ok("default {}".into()));
+        }
+        let e = editors.documents.iter().find(|e| e.target == older).unwrap();
+        assert!(!e.compile_failed && e.errors.is_empty(), "another revision's errors");
+        let e = editors.documents.iter().find(|e| e.target == current).unwrap();
+        assert!(e.compile_failed && e.errors.len() == 1, "the revision loaded");
     }
 
     #[test]
