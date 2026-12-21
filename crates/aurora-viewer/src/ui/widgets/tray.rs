@@ -11,6 +11,7 @@
 use egui::emath::TSTransform;
 use egui::{Context, Id, LayerId, Pos2, Rect, Vec2, ViewportId};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 /// One open window, as the tray needs it.
@@ -224,11 +225,19 @@ const MAX_SHAPES: usize = 8000;
 /// capture costs the hover nothing later. Only published orphans are
 /// captured (a claimed window has its dock button and never a preview),
 /// and shapes unchanged since the last capture keep the stored copy:
-/// compared in place, never cloned twice. Windows that closed drop out
-/// with the next capture of any floater.
+/// compared in place, never cloned twice. Recapture runs at most every
+/// sixth frame per window, staggered by id, so many editors never all
+/// capture in the same frame: a hover thumbnail does not need every
+/// frame. Windows that closed drop out with the next capture of any
+/// floater.
 pub fn capture(ctx: &Context, id: Id, layer: LayerId, rect: Rect) {
     let reachable = previews_enabled(ctx) && published(ctx).is_some_and(|published| published.ids.contains(&id));
     if !reachable {
+        return;
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    id.hash(&mut hasher);
+    if !(frame_of(ctx) + hasher.finish()).is_multiple_of(6) {
         return;
     }
     let painter = ctx.layer_painter(layer);
@@ -789,14 +798,27 @@ mod tests {
             );
             out.textures_delta.clear();
         };
-        frame(true, "one", false);
+        // capture runs at most every sixth frame, so run until one lands
+        for _ in 0..8 {
+            frame(true, "one", false);
+            if preview(&ctx, "one").is_some() {
+                break;
+            }
+        }
         let first = preview(&ctx, "one").expect("a published orphan is captured");
         // the same shapes again: the stored copy stands (no second clone)
-        frame(true, "one", false);
+        for _ in 0..8 {
+            frame(true, "one", false);
+        }
         let again = preview(&ctx, "one").expect("still captured");
         assert!(Arc::ptr_eq(&first, &again), "unchanged shapes keep the stored thumbnail");
-        // changed shapes recapture
-        frame(true, "one", true);
+        // changed shapes recapture, on the next due frame at the latest
+        for _ in 0..8 {
+            frame(true, "one", true);
+            if preview(&ctx, "one").is_some_and(|now| !Arc::ptr_eq(&first, &now)) {
+                break;
+            }
+        }
         let changed = preview(&ctx, "one").expect("recaptured");
         assert!(!Arc::ptr_eq(&first, &changed), "changed shapes replace the thumbnail");
         // an unpublished window is never captured, previews on or not
