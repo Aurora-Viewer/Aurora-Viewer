@@ -85,8 +85,8 @@ behaviour of the Legacy Viewer — same protocol, same rules, same defaults —
 while rethinking the user interface.
 
 > **Status:** early development (0.x). Usable for exploring, chatting and
-> testing. Some implemented features still await live-grid validation — see
-> [TASKS.md](TASKS.md).
+> testing. Some implemented features still await live-grid validation — they sit
+> in the Grid check column of the team's plan (the AV project on It's a Plan).
 
 ## Why Aurora
 
@@ -111,36 +111,40 @@ while rethinking the user interface.
   </tr>
 </table>
 
-### New in 0.9.14 <img src="docs/readme/pill-new.svg" alt="New" height="18" align="absmiddle">
+### New in 0.9.15 <img src="docs/readme/pill-new.svg" alt="New" height="18" align="absmiddle">
 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <h3>Your own interface</h3>
-      Put any button or menu command on four bars, group them into blocks,
-      drawers or floating blocks, save your interfaces and switch in one
-      click, with undo and redo in the editor.
+      <h3>Steadier and faster</h3>
+      More than 360 fixes, with fewer crashes and graphics card losses, and
+      more than 50 changes made only for speed: cheaper foliage and
+      transparent faces, textures decoded about 2.5 times faster with
+      <a href="https://github.com/AlchemyViewer/pnj2k">pnj2k</a>, and a much
+      shorter first start.
     </td>
     <td width="50%" valign="top">
-      <h3>An inventory like a file manager</h3>
-      The wide inventory gets Back and Forward, a breadcrumb, columns,
-      filters, a preview pane, tabs, a split view and undo. Inspect and
-      Area Search are redesigned, with a 3D view.
+      <h3>A living sea, snow and far terrain</h3>
+      The sea of Enhanced water (experimental) follows the wind, snow
+      settles as fresh powder and keeps footprints, and Far terrain
+      (experimental) takes the land to the horizon. Objects fade in and out
+      instead of popping.
     </td>
   </tr>
   <tr>
     <td valign="top">
-      <h3>LiveMesh for Maya, a new AO</h3>
-      LiveMesh works with Maya 2022 and later, and its Fit lab shows a
-      garment on several bodies at once. The AO window is rebuilt with a 3D
-      preview of your avatar. Voice carries across region borders.
+      <h3>New maps and windows</h3>
+      A mini-map that draws buildings as the ground they cover, a globe for
+      the world map, About Land in three pages, one Import window for
+      meshes, textures, materials, sounds and animations, vehicle
+      instruments and a new login screen.
     </td>
     <td valign="top">
-      <h3>Light, weather and credits</h3>
-      Sun and moon rays (experimental), adjustable motion blur and fog for
-      Aurora Weather. Ported files carry their authors' copyright notices,
-      listed on the <a href="https://aurora-viewer.org/attributions/">Attributions page</a>.
-      <a href="docs/DLSS.md">NVIDIA DLSS</a> is optional, for a viewer you build yourself.
+      <h3>For every graphics card</h3>
+      FSR Frame Generation on Windows and Linux (experimental), Apple MetalFX
+      on Macs, lighter shaders on integrated graphics. On Windows, the
+      <a href="docs/DLSS.md#the-dlss-compilerupdater-windows">DLSS Compiler/Updater</a>
+      builds your own viewer with NVIDIA DLSS.
     </td>
   </tr>
 </table>
@@ -749,8 +753,8 @@ frame on your own PC.
 
 Voice calls, photo uploads, environment saving and several group / region
 operations are implemented and tested in the offline demo, but still need
-end-to-end validation on the main grid. [TASKS.md](TASKS.md) distinguishes
-completed work from features awaiting that validation.
+end-to-end validation on the main grid. The team's plan (the AV project on It's a Plan)
+distinguishes completed work from features awaiting that validation.
 
 
 ## Roadmap
@@ -772,8 +776,9 @@ Voice is WebRTC only; Vivox is not supported.
 - Immersive sound out of its experimental stage.
 - VR beyond viewing: controllers, menus and moving around in the headset.
 
-The detailed list of what is done, in progress and to do is in
-[TASKS.md](TASKS.md).
+The detailed list of what is done, in progress and to do is the team's plan,
+the AV project on It's a Plan; tasks archived at releases before it are in
+[docs/TASKS_ARCHIVE.md](docs/TASKS_ARCHIVE.md).
 
 ## Using Aurora
 
@@ -1274,8 +1279,9 @@ cargo build --release -p aurora-viewer
 Run the same checks as the CI with `./scripts/check.ps1` (rustfmt, clippy
 with warnings as errors, tests). Day-to-day development uses the default
 profile (`cargo run -p aurora-viewer`): it behaves like the release build
-without its slow link-time optimization. `./scripts/build-release.ps1`
-builds GitHub's latest `main` with `--release` into `..\RELEASE\`.
+without its slower full optimization of Aurora's own crates.
+`./scripts/build-release.ps1` builds GitHub's latest `main` with `--release`
+into `..\RELEASE\`.
 
 Every build carries the emoji font (Noto Color Emoji, 10.7 MB) inside the
 exe, so the exe works from any folder.
@@ -1329,11 +1335,18 @@ exe before publishing; the local build also writes it to `version.txt`.
 | `-h`, `--help` | Shows the help |
 | `-V`, `--version` | Prints the built version then exits, with no window, log or network |
 | `--uninstall` | Removes what Aurora registered on this computer, prints it and the folders left, then exits, with no window |
+| `--safe` | Starts on the safe graphics (the Potato level); your graphics settings are kept aside and the login screen offers them back |
 
 - `--title`: the build profile ends the title (Dev, Release, Debug); the log
   file is `aurora-<text>.log` (`aurora-demo-<text>.log` in demo mode).
 - `--fps-limit`: applies an extra limit to this process, including captures
   and online sessions; a lower user preference remains effective.
+- `--safe`: for graphics that leave the window black or close the viewer at
+  every start, which reinstalling does not reset (the settings stay in the
+  profile folder). On Windows, open the Start menu's Run (Win+R) and type the
+  path of `aurora-viewer.exe` followed by ` --safe`. The Second Life viewer,
+  Firestorm and Alchemy list a `--safe` argument too, which no longer does
+  anything there.
 - `--vr`: what the VR button's "Restart in VR" passes when the headset was
   connected after the viewer started (VR is set up at startup).
 - `--language`: also accepts `--language=fr`. An unavailable language falls
@@ -1416,8 +1429,9 @@ its own task in its own git worktree:
 - [AGENTS.md](AGENTS.md) — rules for AI agents (testing, safety, PRs, reviews)
 - [HUMANS.md](HUMANS.md) — how the repository works for humans
 - [ARCHITECTURE.md](ARCHITECTURE.md) — scope, crates and file layout
-- [TASKS.md](TASKS.md) — what is in progress and to do; finished work is in
-  [docs/TASKS_ARCHIVE.md](docs/TASKS_ARCHIVE.md)
+- [docs/TASKS_ARCHIVE.md](docs/TASKS_ARCHIVE.md) — tasks archived at
+  releases before 2026-12-18; everything else, open or finished, is in the
+  AV plan (AGENTS.md section 6)
 - [docs/BRANDING.md](docs/BRANDING.md) — palette, logos, icons and UI rules
 - [docs/TESTING.md](docs/TESTING.md) — test switches (demo scenarios,
   captures, diagnostics) and profiling

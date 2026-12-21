@@ -3,6 +3,10 @@
 //   newview/llfloaterinspect.cpp, newview/llfloaterinspect.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (FS:PP, Description column), Ansariel
+//     Hiller (FS:Ansariel, configurable columns), Chalice Yao (PoundLife,
+//     improved inspect figures), Arcane Portal (PoundLife, improved inspect
+//     figures) and Cinder Roxley (original improved inspect code)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -98,7 +102,7 @@ pub(super) fn table(state: &mut InspectUi, ui: &mut egui::Ui, p: &Palette, list:
         .map(|c| c.fixed_width().unwrap_or(if *c == Column::Name { 170.0 } else { 130.0 }))
         .sum();
     let width = ui.available_width().max(least + 30.0);
-    egui::ScrollArea::horizontal()
+    crate::ui::scroll_area::ScrollArea::horizontal()
         .id_salt("inspect_prims_across")
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -154,66 +158,68 @@ fn header(state: &mut InspectUi, ui: &mut egui::Ui, p: &Palette, columns: &[Colu
 fn rows(state: &mut InspectUi, ui: &mut egui::Ui, p: &Palette, rows: Vec<&Row>, columns: &[Column]) {
     let list = sorted(rows, state.sort);
     let grouped = state.sort.is_none();
-    let out = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 1.0;
-        if list.is_empty() {
-            ui.add_space(8.0);
-            ui.label(RichText::new(aurora_i18n::tr!("inspect-empty")).size(12.0).color(p.muted));
-        }
-        let radius = ui.visuals().widgets.inactive.corner_radius;
-        let nav = crate::ui::board::Nav::begin(ui, "inspect_prims", list.len(), 10);
-        for (i, row) in list.into_iter().enumerate() {
-            let (_, rect) = ui.allocate_space(Vec2::new(ui.available_width(), 24.0));
-            // what is out of sight is neither drawn nor sensed
-            if !ui.is_rect_visible(rect) && i != nav.at() {
-                continue;
+    let out = crate::ui::scroll_area::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            if list.is_empty() {
+                ui.add_space(8.0);
+                ui.label(RichText::new(aurora_i18n::tr!("inspect-empty")).size(12.0).color(p.muted));
             }
-            let resp = nav.row(ui, rect, i);
-            if ui.is_rect_visible(rect) {
-                if state.selected == Some(row.id) {
-                    ui.painter().rect_filled(rect, radius, p.violet.gamma_multiply(0.18));
-                    ui.painter()
-                        .rect_stroke(rect, radius, Stroke::new(1.0, p.violet), egui::StrokeKind::Inside);
-                } else if resp.hovered() {
-                    ui.painter().rect_filled(rect, radius, p.raised.gamma_multiply(0.6));
+            let radius = ui.visuals().widgets.inactive.corner_radius;
+            let nav = crate::ui::board::Nav::begin(ui, "inspect_prims", list.len(), 10);
+            for (i, row) in list.into_iter().enumerate() {
+                let (_, rect) = ui.allocate_space(Vec2::new(ui.available_width(), 24.0));
+                // what is out of sight is neither drawn nor sensed
+                if !ui.is_rect_visible(rect) && i != nav.at() {
+                    continue;
                 }
-                for (column, cell) in cells(columns, rect) {
-                    let text = cell_text(row, column);
-                    if column.numeric() {
-                        text_right(ui, text, cell, p.muted);
-                        continue;
+                let resp = nav.row(ui, rect, i);
+                if ui.is_rect_visible(rect) {
+                    if state.selected == Some(row.id) {
+                        ui.painter().rect_filled(rect, radius, p.violet.gamma_multiply(0.18));
+                        ui.painter()
+                            .rect_stroke(rect, radius, Stroke::new(1.0, p.violet), egui::StrokeKind::Inside);
+                    } else if resp.hovered() {
+                        ui.painter().rect_filled(rect, radius, p.raised.gamma_multiply(0.6));
                     }
-                    // sorted, the prims leave their linkset: no indent
-                    let indent = if column == Column::Name && grouped && !row.root {
-                        22.0
-                    } else {
-                        8.0
-                    };
-                    let color = if column == Column::Name { p.ink } else { p.muted };
-                    let left = egui::pos2(cell.left() + indent, cell.center().y);
-                    widgets::paint_elided(
-                        ui,
-                        text.trim(),
-                        left,
-                        cell.width() - indent - 4.0,
-                        egui::FontId::proportional(12.5),
-                        color,
-                    );
+                    for (column, cell) in cells(columns, rect) {
+                        let text = cell_text(row, column);
+                        if column.numeric() {
+                            text_right(ui, text, cell, p.muted);
+                            continue;
+                        }
+                        // sorted, the prims leave their linkset: no indent
+                        let indent = if column == Column::Name && grouped && !row.root {
+                            22.0
+                        } else {
+                            8.0
+                        };
+                        let color = if column == Column::Name { p.ink } else { p.muted };
+                        let left = egui::pos2(cell.left() + indent, cell.center().y);
+                        widgets::paint_elided(
+                            ui,
+                            text.trim(),
+                            left,
+                            cell.width() - indent - 4.0,
+                            egui::FontId::proportional(12.5),
+                            color,
+                        );
+                    }
+                }
+                let label = format!(
+                    "{}, {} {}",
+                    row.name.trim(),
+                    aurora_i18n::integer(i64::from(row.triangles)),
+                    aurora_i18n::tr!("inspect-col-triangles")
+                );
+                let outlined = state.selected == Some(row.id);
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, outlined, &label));
+                if resp.clicked() {
+                    state.selected = Some(row.id);
                 }
             }
-            let label = format!(
-                "{}, {} {}",
-                row.name.trim(),
-                aurora_i18n::integer(i64::from(row.triangles)),
-                aurora_i18n::tr!("inspect-col-triangles")
-            );
-            let outlined = state.selected == Some(row.id);
-            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, outlined, &label));
-            if resp.clicked() {
-                state.selected = Some(row.id);
-            }
-        }
-    });
+        });
     widgets::remember_scroll_bar(ui, ui.scope_id().with("inspect_rows"), &out);
 }
 

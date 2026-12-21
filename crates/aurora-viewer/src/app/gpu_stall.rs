@@ -122,7 +122,7 @@ impl App {
     /// Each frame, after the renderer was asked for one.
     pub(super) fn gpu_stall_frame(&mut self, renderer: &aurora_render::Renderer) {
         let now = Instant::now();
-        // a VR session is not recovered yet (TASKS.md): it closes as before
+        // a VR session is not recovered yet (the AV plan): it closes as before
         let recovers = super::gpu_recovery::enabled(self.settings.gpu_recovery) && !renderer.vr_engaged();
         // once per loss, whether it is recovered or closes the viewer
         if renderer.device_lost() && !self.gpu_stall.lost {
@@ -232,12 +232,16 @@ impl App {
     /// thread may never give the GPU back, and whatever waits for it at
     /// exit would keep the process alive: it ends at the latest 10 s later.
     pub(super) fn close_while_gpu_stalled(&mut self, event_loop: &ActiveEventLoop) {
+        crate::crash::closing_on_card_trouble();
         let _ = std::thread::Builder::new().name("aurora-exit-guard".into()).spawn(|| {
             std::thread::sleep(Duration::from_secs(10));
             log::warn!("the graphics card kept the viewer from closing: ended");
             withdraw_all(Duration::from_secs(1));
             crate::logging::drain(crate::logging::DRAIN_WAIT);
-            std::process::exit(0);
+            // without the libraries' exit and detach, which can fault in
+            // the graphics driver after a loss (crash::end_process), and
+            // without a flush a stuck thread's lock could hold up
+            crate::crash::end_unflushed(0);
         });
         self.shutdown(event_loop);
     }
