@@ -823,7 +823,10 @@ impl Camera {
         }
         match self.mode {
             CameraMode::ThirdPerson => {
-                !self.distance_target_pending && self.orbit_yaw == 0.0 && self.pitch == 0.0 && self.zoom_fraction == 1.0
+                !self.distance_target_pending
+                    && self.orbit_yaw == 0.0
+                    && self.pitch.abs() <= ON_AVATAR_TOLERANCE
+                    && self.zoom_fraction == 1.0
             }
             CameraMode::Follow => self.follow_available,
             CameraMode::Mouselook => false,
@@ -5915,6 +5918,31 @@ mod tests {
         cam.handle_reset_view(&mut w.agent, &s);
         settle(&mut cam, &mut w, &s);
         assert!(cam.on_avatar(), "the reset put it back on the avatar");
+    }
+
+    #[test]
+    fn walking_off_a_tilt_leaves_the_view_on_the_avatar() {
+        let s = CameraSettings::default();
+        let mut w = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut cam = Camera::default();
+        settle(&mut cam, &mut w, &s);
+        assert!(cam.on_avatar(), "the settled view behind the avatar");
+        cam.pitch = 0.4;
+        assert!(!cam.on_avatar(), "tilted away from the avatar view");
+        // Walking calls reset_view every frame (movement keys), which
+        // only fades the pitch by a factor: after 3 s at 60 FPS a
+        // residue is still there, but so far below the tolerance that
+        // it moves the eye by well under a millimetre — settled.
+        for _ in 0..180 {
+            cam.dt = 1.0 / 60.0;
+            cam.reset_view(&mut w.agent, &s, true, false, true, false);
+        }
+        assert!(
+            cam.pitch > 0.0 && cam.pitch.abs() <= ON_AVATAR_TOLERANCE,
+            "pitch faded to a residue, not zero: {}",
+            cam.pitch
+        );
+        assert!(cam.on_avatar(), "the walked-off tilt is within tolerance");
     }
 
     #[test]

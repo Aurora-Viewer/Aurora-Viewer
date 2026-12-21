@@ -1612,7 +1612,8 @@ attachments to compile the corrected query source through the usual factory.
 through the ordinary teleport/RLVa path. Saved `autopilot::FollowSettings` default
 to 2 m and stopping on an obstacle. Recovery waits for arrival and precise target
 geometry, expires after 30 seconds, and cancels on failure, manual movement,
-Escape, Stop or closing the controller. A recovered pilot requires at least
+Stop, closing the controller, or Escape once the camera is back on the
+avatar (a recentring Escape leaves it running). A recovered pilot requires at least
 one metre of actual travel before another automatic recovery can be requested.
 
 `ui/inspect/` draws Inspect, a board of tiles: `mod.rs` the window and its
