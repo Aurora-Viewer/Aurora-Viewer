@@ -18740,9 +18740,9 @@ prefs-keywords-received-auto-accept = 自動で受け取る, 持ち物を自動�
 prefs-keywords-ui-options-confirm-delete-items = 削除の確認, 削除前に確認
 
 script-history-title = ローカル履歴
+script-history-title-named = ローカル履歴 — { $script }
 script-history-revisions = リビジョン
 script-history-refresh = 履歴を更新
-script-history-actions = 履歴の操作
 script-history-keep = スクリプトのローカル履歴を保存する
 script-history-keep-hint = 自分が作成し、編集できるスクリプトのリビジョンを暗号化してこのコンピューターに保存します。
 script-history-limit = スクリプトごとの保存数

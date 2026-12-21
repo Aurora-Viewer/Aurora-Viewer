@@ -19072,9 +19072,9 @@ prefs-keywords-received-auto-accept = auto accept, accept inventory automaticall
 prefs-keywords-ui-options-confirm-delete-items = delete confirmation, ask before delete
 
 script-history-title = Local History
+script-history-title-named = Local History — { $script }
 script-history-revisions = Revisions
 script-history-refresh = Refresh history
-script-history-actions = History actions
 script-history-keep = Keep local script history
 script-history-keep-hint = Store sealed revisions of your own editable scripts on this computer.
 script-history-limit = Revisions per script
