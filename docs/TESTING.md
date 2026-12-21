@@ -16091,6 +16091,7 @@ What the inventory must show with these scenarios:
 | `AURORA_FG_PRESENT_QUEUE=0` | Frame generation's presents on wgpu's queue instead of a second one |
 | `AURORA_FG_END_APART=1` | Frame generation's second queue (Vulkan) is always ended on a thread of its own, as when the GPU hangs |
 | `AURORA_FG_PROTO_DEBUG=1\|2\|3` | The generated frames replaced by the optical flow, game motion or disocclusion |
+| `AURORA_FG_LABELS=0` | Frame generation's frames with the name tags and floating texts of the next real frame over them, as before, instead of moved with the scene |
 | `AURORA_SSIL=1`, `0` or `alt` | GTAO's screen-space indirect light forced on or off for this launch |
 | `AURORA_SSIL_INTENSITY=<0-8>` | Strength of GTAO's indirect light for this launch |
 | `AURORA_CONTACT_SHADOWS=0`, `1`, `alt`, `prepass` or `shell` | Sun contact shadows off, on, by turns, cast by the depth prepass alone, or by thin shells |
@@ -17419,6 +17420,42 @@ What the inventory must show with these scenarios:
     time); `AURORA_FG_PROTO_DEBUG=1|2|3` writes the optical flow's vector
     field, the game motion (inpainted) or the disocclusion in the generated
     frames' place (motion: red right, green down, 16 pixels full).
+  - In `present`, the files also hold the frames as they are shown:
+    `shown_<n>` (the real frame, with its interface) and `shown_live_<n>`
+    (the generated frame before it, as presented), and, when the world
+    labels were moved onto it (below), `moved_<n>` (the generated frame
+    with them) and `labelled_<n>` (the real frame's image right after its
+    labels).
+- **`AURORA_FG_LABELS=0`**: frame generation (FSR's and MetalFX's, and
+  DLSS's on Linux) shows its frames with the world labels (name tags,
+  floating texts, the labels of beacons and guides) where the next real
+  frame has them, as before (`fg_labels.rs`). Unset, the window's image is
+  copied right after the labels and they are drawn again on the generated
+  frame, each moved half way back to where the last real frame had it (a
+  tag, a floating text or a chat bubble half way between where the two
+  real frames drew it; any other label by the camera's motion), hidden
+  where the real frame hid it; the HUD
+  attachments and the windows stay the real frame's. To see it:
+  `AURORA_DEMO_CROWD=30 AURORA_DEMO_POS=150,127 AURORA_AA=7
+  AURORA_FG_PROTO=present AURORA_FPS_LIMIT=60
+  AURORA_DEMO_CAMERA=drift,960,620,10,12,1200` (the crowd's plates, the
+  camera turning round our avatar): with the variable, the tags step once
+  every two frames shown while the heads move at each; without, they
+  follow the heads. With `AURORA_FG_PROTO_DIR` and
+  `AURORA_FG_PROTO_FRAMES=900-907`, compare a tag's place in
+  `shown_live_<n>` with its places in `shown_<n-1>` and `shown_<n>`: half
+  way between them (0.03 of the step on average on 2026-12-18, against
+  0.51 with the variable). Our own tag barely moves on screen while the
+  camera turns round us, or follows us walking
+  (`AURORA_DEMO_DOUBLECLICK=walk` without the camera variable, frames
+  715-722): on the generated frames it stays on our head (0.5 and 0.2 px
+  off, against 5.2 and 3.7 px when it was moved by the camera alone). The
+  orbit is a mouse drag: if the window loses the focus the drag ends and
+  the camera stops. With `AURORA_PROFILE=1` the
+  copies and the second label pass are in `g_interface` (about 0.11 ms a
+  drawn frame at 1920 x 1080 on an RTX 4090).
+  Windows' DLSS frame generation (Streamline) recomposes the interface
+  itself: its labels stay where the real frame has them.
 - **`AURORA_SSIL=1|0|alt`**: Preferences › Graphics › Indirect light
   (GTAO) for this launch, without changing the saved setting; it needs the
   GTAO method. A pass after GTAO's gathers the light on a visibility
