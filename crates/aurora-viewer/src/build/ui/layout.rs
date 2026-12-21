@@ -860,6 +860,7 @@ pub(super) fn control(
             }
             Item::ShowDetailedSelection => response.on_hover_text(aurora_i18n::tr!("build-show-detailed-selection-tip")),
             Item::OccludeSelection => response.on_hover_text(aurora_i18n::tr!("build-occlude-selection-tip")),
+            Item::SelectInvisible => response.on_hover_text(aurora_i18n::tr!("build-options-invisible-tip")),
             _ => response,
         };
         if let Some(number) = link {

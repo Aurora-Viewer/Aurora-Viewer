@@ -2134,11 +2134,23 @@ impl Scene {
     /// the cursor: the transparent texture (IMG_TRANSPARENT), clear
     /// everywhere, which the GPU does not draw here (Pass::Hidden). The
     /// `Left` rule took both, as it reads no texel of a face it does not draw.
+    /// A face drawn with a glTF material is not passed for its alpha 0: the
+    /// material's own base colour decides what is drawn (`classify`), and a
+    /// visible face stays clickable. The Second Life viewer tests the
+    /// texture entry's alpha alone and passes it; Aurora differs on purpose:
+    /// a click on a face the user sees takes that face. A face with
+    /// no draw record (alpha 0 under a touch script: never drawn) is read
+    /// from the object: the transparent texture still lets the click through.
     fn build_passes_invisible(o: &Object, g: &ObjGpu, face: usize, hidden: bool) -> bool {
-        (hidden && !crate::interaction::special_hover_cursor(o))
-            || g.faces
-                .iter()
-                .any(|f| usize::from(f.te_index) == face && f.pass == Pass::Hidden && f.tex_id == aurora_prim::te::TRANSPARENT_TEXTURE)
+        let material = o.visual_material(face).is_some();
+        if hidden && !material && !crate::interaction::special_hover_cursor(o) {
+            return true;
+        }
+        let mut records = g.faces.iter().filter(|f| usize::from(f.te_index) == face).peekable();
+        if records.peek().is_none() {
+            return hidden && !material && o.visual_texture_face(face).texture == aurora_prim::te::TRANSPARENT_TEXTURE;
+        }
+        records.any(|f| f.pass == Pass::Hidden && f.tex_id == aurora_prim::te::TRANSPARENT_TEXTURE)
     }
 
     /// Whether face `face` of `g` is built but never drawn (Pass::Hidden):
@@ -5243,6 +5255,50 @@ pub(crate) mod tests {
                 assert_eq!(scene.build_touch_surface(&world, front, ray).is_some(), takes, "{case}");
                 assert_eq!(scene.edit_touch_surface(&world, front, ray).is_some(), takes, "{case}");
                 assert_eq!(scene.edit_hit_point(&world, front, ray).is_some(), takes, "{case}");
+            }
+        }
+    }
+
+    /// With Select invisible objects off, a face at alpha 0 under a touch
+    /// script has no draw record: the transparent texture, read from the
+    /// object, still lets the click through, as its mask is clear in the
+    /// Second Life viewer whatever the cursor. A face drawn with a glTF
+    /// material at texture entry alpha 0 is visible and stays clickable.
+    #[test]
+    fn build_selection_reads_undrawn_faces_and_materials_with_select_invisible_off() {
+        let ray = (Vec3::new(0.0, 0.0, 50.0), Vec3::X);
+        let depth = Vec3::new(6.5, 0.0, 50.0);
+        for material in [false, true] {
+            let (mut world, mut scene, front, back) = scene_with_two_objects();
+            let o = world.objects.get_mut(front).unwrap();
+            o.click_action = crate::interaction::code::NONE;
+            o.update_flags = if material { 0 } else { crate::ui::context::flags::HANDLE_TOUCH };
+            let te = Arc::make_mut(o.te.as_mut().unwrap());
+            te.faces[0].color[3] = 0.0;
+            if material {
+                let mat = Uuid::from_u128(8895);
+                o.extra.render_materials = vec![(0, mat)];
+                scene.materials.insert(mat, aurora_assets::PbrMaterial::default());
+            } else {
+                te.faces[0].texture = aurora_prim::te::TRANSPARENT_TEXTURE;
+                scene.gpu[front].faces.clear();
+            }
+            for idx in [front, back] {
+                scene.gpu[idx].center = world.objects.get(idx).unwrap().position;
+                scene.gpu[idx].radius = 1.0;
+                scene.pick.set(idx, super::super::hover::PickEntry::of(&scene.gpu[idx]));
+            }
+            for select_invisible in [false, true] {
+                scene.set_pick_transparent(select_invisible, false);
+                let takes = select_invisible || material;
+                let case = format!("material {material}, select invisible {select_invisible}");
+                let (_, picked) = scene.left_selection_pick(&world, Some(ray), Some(depth), true, false, 100.0);
+                assert_eq!(picked, Some(if takes { front } else { back }), "{case}");
+                assert_eq!(
+                    scene.face_edit_ray_hits(&world, ray, false, false, None).first(),
+                    Some(&if takes { front } else { back }),
+                    "{case}"
+                );
             }
         }
     }

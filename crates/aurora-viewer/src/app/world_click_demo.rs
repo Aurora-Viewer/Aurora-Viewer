@@ -24,7 +24,9 @@ fn mode() -> Option<&'static str> {
 }
 
 /// `build-zero-off`: the build click of `build-zero` with Select invisible
-/// objects off for this launch only, without touching the saved setting.
+/// objects off for this launch only, without touching the saved setting
+/// (Build's control keeps showing the saved value). Select only locked and
+/// Select only copyable objects are expected off, their defaults.
 pub(super) fn build_select_invisible_off() -> bool {
     mode() == Some("build-zero-off")
 }

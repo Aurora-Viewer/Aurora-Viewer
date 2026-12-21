@@ -11264,6 +11264,7 @@ build-options-menu = Options
 build-options-locked-only = Sélectionner les objets verrouillés uniquement
 build-options-copyable-only = Sélectionner les objets copiables uniquement
 build-options-invisible = Sélectionner les objets invisibles
+build-options-invisible-tip = Tant que la fenêtre Construire est ouverte, les clics, la création, les pipettes et la mise au point de la caméra prennent aussi les faces invisibles et les parties transparentes des textures.
 build-options-group-owned = Inclure les objets cédés à un groupe
 build-options-hidden-selection = Afficher la sélection cachée
 build-options-light-radius = Afficher la portée des lumières sélectionnées

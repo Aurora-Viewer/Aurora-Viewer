@@ -11124,6 +11124,7 @@ build-options-menu = オプション
 build-options-locked-only = ロックされたオブジェクトだけを選択する
 build-options-copyable-only = コピー可能なオブジェクトだけを選択する
 build-options-invisible = 非表示のオブジェクトを選択する
+build-options-invisible-tip = ビルドウィンドウを開いている間、クリック、作成、スポイト、カメラのフォーカスでも非表示の面やテクスチャの透明な部分を対象にします。
 build-options-group-owned = グループ所有のオブジェクトを含める
 build-options-hidden-selection = 隠れた選択部分を表示
 build-options-light-radius = 選択したライトの半径を表示

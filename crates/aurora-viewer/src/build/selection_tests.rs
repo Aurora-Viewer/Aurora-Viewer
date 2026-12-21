@@ -2731,6 +2731,36 @@ fn select_by_surrounding_is_saved_and_on_when_a_profile_lacks_it() {
     assert!(profile.options.surrounding, "a notecard from before the option keeps the default");
 }
 
+/// #6696: a layout profile carries Select invisible objects, like the
+/// selection style; a notecard from before the option leaves it as it is.
+#[test]
+fn select_invisible_travels_with_a_layout_profile() {
+    let (mut world, mut tool, _) = fixture();
+    let saved = BuildSettings {
+        select_invisible: false,
+        ..BuildSettings::default()
+    };
+    let mut text = serde_json::to_value(layout::Profile::capture(&tool, &saved)).unwrap();
+    assert_eq!(text["options"]["selectInvisible"], false);
+    let mut settings = BuildSettings {
+        select_invisible: true,
+        ..BuildSettings::default()
+    };
+    layout::Profile::read(&text.to_string())
+        .unwrap()
+        .apply(&mut tool, &mut world, &mut settings);
+    assert!(!settings.select_invisible);
+    text["options"].as_object_mut().unwrap().remove("selectInvisible");
+    let mut settings = BuildSettings {
+        select_invisible: true,
+        ..BuildSettings::default()
+    };
+    layout::Profile::read(&text.to_string())
+        .unwrap()
+        .apply(&mut tool, &mut world, &mut settings);
+    assert!(settings.select_invisible, "an older notecard keeps the current choice");
+}
+
 #[test]
 fn scripts_and_derez_send_the_current_active_group_instead_of_the_parcel_group() {
     let (mut world, mut tool, settings) = fixture();

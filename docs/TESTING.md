@@ -2955,7 +2955,10 @@ texture before the Buy cube 971): with Select invisible objects on (its
 default), `demo world click build` logs `selected=[976]`, the panel, as the
 Second Life viewer's pick_transparent takes it (#6696). `build-zero-off`
 turns the option off for that launch only (the saved setting is not
-touched): the click goes through the texture hole, `selected=[971]`.
+touched, so Build's Select invisible objects control still shows it on):
+the click goes through the texture hole, `selected=[971]`. Both modes
+expect Select only locked objects and Select only copyable objects off
+(their defaults): either filter can refuse the click on 976 or 971.
 Add `-ctrl` to any `camera-*` mode to press Ctrl + Alt together. Repeat with
 `AURORA_DEMO_DEBUG=alpha`: all four modes must focus the highlighted panel
 (976) instead of the cube (971), including Mask holes and invisible TE faces;

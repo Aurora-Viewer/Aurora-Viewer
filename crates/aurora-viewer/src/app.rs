@@ -10239,7 +10239,11 @@ impl App {
     /// objects on, as LLViewerWindow::pickAsync forces `pick_transparent`):
     /// the first face along the ray in front of the drawn depth, a clear one
     /// included. None otherwise, or when the search meets no object (a
-    /// rigged mesh, the terrain): the drawn pick stands.
+    /// rigged mesh, the terrain): the drawn pick stands. None too when the
+    /// surface drawn under the cursor is nearer than the face found: the
+    /// search skips rigged meshes, and a rigged blended face (hair) writes no
+    /// depth, so the search would reach a wall behind the hair the user
+    /// clicked.
     fn transparent_focus(&self, picked: &click_pick::Picked) -> Option<(Vec3, usize)> {
         if !self.scene.transparent_picks() {
             return None;
@@ -10247,7 +10251,13 @@ impl App {
         let (point, idx) = self
             .scene
             .selection_pick(&self.world, picked.ray, picked.depth, true, false, self.settings.draw_distance);
-        Some((point?, idx?))
+        let (point, idx) = (point?, idx?);
+        if let (Some((origin, dir)), Some(visible)) = (picked.ray, picked.visible_point())
+            && nearer_along(origin, dir, visible, point)
+        {
+            return None;
+        }
+        Some((point, idx))
     }
 
     fn focus_tool_down(&mut self) -> bool {
@@ -30327,16 +30337,39 @@ fn dlss_update_dialog(update: &aurora_render::DlssUpdate, dlss_wanted: bool) -> 
     dlss_wanted && matches!(update, DlssUpdate::Done | DlssUpdate::Licence | DlssUpdate::Failed(_))
 }
 
+/// Whether `a` lies nearer than `b` along the ray from `origin` towards
+/// `dir`, by more than a millimetre: the same face found by both searches
+/// counts as one.
+fn nearer_along(origin: Vec3, dir: Vec3, a: Vec3, b: Vec3) -> bool {
+    let dir = dir.normalize_or_zero();
+    (a - origin).dot(dir) + 0.001 < (b - origin).dot(dir)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         RightGesture, UiActions, WindowedGeometry, capture_files, drawn_cap, exit_prompt_key, exit_prompt_modifiers, frame_cap,
-        frame_generation_allowed, fullscreen_shortcut, paced_by_vsync, presents_in_vsync, restore_suppressed_sounds, shown_per_drawn,
-        shown_rate,
+        frame_generation_allowed, fullscreen_shortcut, nearer_along, paced_by_vsync, presents_in_vsync, restore_suppressed_sounds,
+        shown_per_drawn, shown_rate,
     };
     use crate::keybinds::Mods;
     use crate::settings::Settings;
     use std::path::{Path, PathBuf};
+
+    /// Select invisible objects' camera focus: visible rigged hair in front
+    /// of a wall keeps the focus on the hair; the wall found through a clear
+    /// face in front of the drawn surface, or the same face, keeps the
+    /// search's point.
+    #[test]
+    fn a_visible_surface_nearer_than_the_search_keeps_the_focus() {
+        use glam::Vec3;
+        let (eye, dir) = (Vec3::ZERO, Vec3::new(0.0, 2.0, 0.0));
+        let hair = Vec3::new(0.0, 1.0, 0.0);
+        let wall = Vec3::new(0.0, 5.0, 0.0);
+        assert!(nearer_along(eye, dir, hair, wall));
+        assert!(!nearer_along(eye, dir, wall, hair));
+        assert!(!nearer_along(eye, dir, wall, wall + Vec3::new(0.0, 0.0005, 0.0)));
+    }
 
     /// A sound suppressed while its object's ancestry was unresolved
     /// (a parent not arrived yet, matching worn-only and rezzed-only

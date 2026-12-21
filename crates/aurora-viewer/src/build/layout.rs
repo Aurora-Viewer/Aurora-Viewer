@@ -590,6 +590,8 @@ pub struct Options {
     /// Older layout notecards leave the current selection style in place.
     pub show_detailed_selection: Option<bool>,
     pub occlude_selection: Option<bool>,
+    /// Older layout notecards leave Select invisible objects as it is.
+    pub select_invisible: Option<bool>,
     pub probes: bool,
     /// Absent from notecards exported before these options existed.
     #[serde(default)]
@@ -662,6 +664,7 @@ impl Profile {
                 highlight: s.show_highlight,
                 show_detailed_selection: Some(s.show_detailed_selection),
                 occlude_selection: Some(s.occlude_selection),
+                select_invisible: Some(s.select_invisible),
                 probes: s.select_probes,
                 owned_only: s.select_owned_only,
                 movable_only: s.select_movable_only,
@@ -745,6 +748,9 @@ impl Profile {
         }
         if let Some(occluded) = self.options.occlude_selection {
             s.occlude_selection = occluded;
+        }
+        if let Some(invisible) = self.options.select_invisible {
+            s.select_invisible = invisible;
         }
         s.select_probes = self.options.probes;
         s.select_owned_only = self.options.owned_only;
