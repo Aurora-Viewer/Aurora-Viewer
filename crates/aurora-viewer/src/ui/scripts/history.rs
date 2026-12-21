@@ -168,8 +168,15 @@ impl History {
         }
     }
 
-    pub fn record(&mut self, capture: Capture<'_>, e: &Editor, pending: &super::PendingSave, result: &ScriptSaved, seed: bool) {
-        let opened = seed.then(|| Revision::new(Uuid::new_v4(), e.baseline.clone(), e.baseline_compile, Outcome::Opened));
+    pub fn record(
+        &mut self,
+        capture: Capture<'_>,
+        e: &Editor,
+        pending: &super::PendingSave,
+        result: &ScriptSaved,
+        seed_epoch: Option<u64>,
+    ) {
+        let opened = seed_epoch.map(|_| Revision::new(Uuid::new_v4(), e.baseline.clone(), e.baseline_compile, Outcome::Opened));
         let outcome = if !result.compiled {
             Outcome::CompileFailed
         } else if result.checked {
@@ -180,7 +187,7 @@ impl History {
         let saved = Revision::new(pending.request, pending.source.clone(), pending.compile, outcome);
         let target = e.target;
         self.write(capture.ctx, capture.scope, Some(target), move |scope| {
-            storage::append(scope, target, opened, saved, capture.limit.min(MAX_HISTORY_REVISIONS))
+            storage::append(scope, target, opened, seed_epoch, saved, capture.limit.min(MAX_HISTORY_REVISIONS))
         });
     }
 

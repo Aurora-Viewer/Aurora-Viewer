@@ -786,16 +786,17 @@ impl Editors {
                     None => self.history.current_scope(),
                 };
                 if let Some((ctx, scope, limit)) = capture {
-                    // Seed only from this scope's own baseline, and only
-                    // when no clear elsewhere has moved the clear epoch on
-                    // since that baseline was set: after a clear, the
-                    // pre-clear text stays out of the history. Ordinary
-                    // saves of other scripts do not affect this baseline.
-                    let seed = e.baseline_scope.as_ref() == Some(&scope)
-                        && e.baseline_clear_epoch
-                            .is_some_and(|base| history::History::clear_epoch_of(&scope).is_ok_and(|now| now == base));
+                    // Seed only from this scope's own baseline when the
+                    // clear epoch has not moved on since it was set: the
+                    // epoch travels to the writer, which rechecks it under
+                    // the account lock, so a clear racing this append
+                    // still wins. Ordinary saves of other scripts do not
+                    // affect this baseline.
+                    let seed_epoch = (e.baseline_scope.as_ref() == Some(&scope))
+                        .then_some(e.baseline_clear_epoch)
+                        .flatten();
                     self.history
-                        .record(history::Capture { ctx, scope, limit }, e, &pending, saved, seed);
+                        .record(history::Capture { ctx, scope, limit }, e, &pending, saved, seed_epoch);
                 }
                 e.baseline = pending.source;
                 e.baseline_clear_epoch = baseline_scope
