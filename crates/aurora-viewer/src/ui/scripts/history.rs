@@ -15,9 +15,9 @@ use super::{
     syntax,
 };
 use crate::theme::Palette;
+use crate::ui::fonts;
 use crate::ui::scroll_area::ScrollArea;
 use crate::ui::widgets::{self, Floater, Modal};
-use crate::ui::{fonts, menu};
 use aurora_i18n::tr;
 use aurora_net::scripts::{CompileTarget, ScriptSaved, ScriptTarget};
 use chrono::Datelike;
@@ -42,22 +42,24 @@ impl Gutter {
     fn new(ui: &Ui, font: &FontId, color: egui::Color32, widest: usize, source: bool) -> Self {
         let measure = |text: &str| ui.painter().layout_no_wrap(text.to_owned(), font.clone(), color).size().x;
         let number = measure(&widest.to_string());
-        let pad = 10.0;
+        // Spacing in character widths, so the gutter stays tight at any
+        // editor font size.
+        let ch = measure("0");
+        let pad = ch * 0.75;
         let before = pad + number;
         if source {
             Gutter {
-                width: before + 8.0,
+                width: before + pad,
                 before,
                 after: 0.0,
                 marker: 0.0,
             }
         } else {
-            let gap = 12.0;
-            let after = before + gap + number;
+            let after = before + ch + number;
             let sign = measure("+");
-            let marker = after + 4.0 + sign / 2.0;
+            let marker = after + ch * 0.4 + sign / 2.0;
             Gutter {
-                width: marker + sign / 2.0 + 8.0,
+                width: marker + sign / 2.0 + pad,
                 before,
                 after,
                 marker,
@@ -92,7 +94,6 @@ pub(super) struct History {
 #[derive(Clone, Copy)]
 enum Confirmation {
     Restore,
-    Clear,
 }
 
 impl History {
@@ -234,11 +235,15 @@ impl History {
         let mut open = self.open;
         let mut floater = Floater::new(
             WINDOW,
-            tr!("script-history-title"),
+            format!("{} — {}", tr!("script-history-title"), e.name),
             ctx.content_rect().center() - WINDOW_SIZE / 2.0,
             WINDOW_SIZE,
         );
         floater.min_size = Vec2::new(510.0, 320.0);
+        let mut refresh = false;
+        let mut clear = false;
+        floater.actions.push(("refresh", tr!("script-history-refresh"), &mut refresh));
+        floater.actions.push(("trash-filled", tr!("script-history-clear"), &mut clear));
         let command = floater
             .show(ctx, p, &mut open, |ui| self.body(ui, p, e, settings, capture_enabled))
             .flatten();
@@ -246,10 +251,15 @@ impl History {
             self.close();
             return;
         }
+        if refresh {
+            self.refresh(ctx);
+        }
+        if clear {
+            self.request_clear();
+        }
         match command {
             Some(Confirmation::Restore) if !e.dirty() => self.restore(ctx, e),
             Some(Confirmation::Restore) => self.restore_confirmation = self.selection().map(|revision| revision.id),
-            Some(Confirmation::Clear) => self.request_clear(),
             None => {}
         }
         if let Some(selected) = self.restore_confirmation {
@@ -349,7 +359,7 @@ impl History {
             .writes
             .iter()
             .any(|(scope, target, _)| Some(scope) == self.scope.as_ref() && target.is_none());
-        let mut command = self.toolbar(ui, p, &e.name, busy);
+        let mut command = None;
         if !enabled {
             ui.label(RichText::new(tr!("script-history-disabled")).color(p.muted));
         }
@@ -413,43 +423,6 @@ impl History {
         command
     }
 
-    fn toolbar(&mut self, ui: &mut Ui, p: &Palette, name: &str, busy: bool) -> Option<Confirmation> {
-        let size = Vec2::new(ui.available_width(), 32.0);
-        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-        let mut tools = ui.new_child(
-            egui::UiBuilder::new()
-                .id_salt("history_tools")
-                .max_rect(rect)
-                .layout(Layout::right_to_left(Align::Center)),
-        );
-        let mut command = None;
-        let mut refresh = false;
-        tools.add_enabled_ui(!busy, |ui| {
-            widgets::icon_menu(ui, p, "dots", tr!("script-history-actions"), |ui| {
-                if menu::item(ui, p, "refresh", tr!("script-history-refresh")) {
-                    refresh = true;
-                }
-                if menu::item(ui, p, "trash-filled", tr!("script-history-clear")) {
-                    command = Some(Confirmation::Clear);
-                }
-            });
-        });
-        if refresh {
-            self.refresh(ui.ctx());
-        }
-
-        let title = rect.with_max_x(tools.min_rect().left() - 8.0);
-        ui.scope_builder(
-            egui::UiBuilder::new().max_rect(title).layout(Layout::left_to_right(Align::Center)),
-            |ui| {
-                let font = FontId::new(18.0, fonts::semibold(ui.ctx()));
-                ui.add(egui::Label::new(RichText::new(name).font(font).color(p.ink)).truncate())
-                    .on_hover_text(name);
-            },
-        );
-        command
-    }
-
     fn revision_list(&mut self, ui: &mut Ui, p: &Palette) {
         let Some(list) = self.list.as_ref() else { return };
         ui.label(RichText::new(tr!("script-history-revisions")).strong().color(p.ink));
@@ -487,8 +460,7 @@ impl History {
         ui.add_space(3.0);
         let rect = ui.available_rect_before_wrap();
         let background = settings.color(ColorRole::Background, p);
-        ui.painter()
-            .rect_filled(rect, ui.visuals().widgets.inactive.corner_radius, background);
+        ui.painter().rect_filled(rect, ui.visuals().window_corner_radius, background);
         let inner = rect - egui::Margin::same(4);
         let mut code = ui.new_child(
             egui::UiBuilder::new()
@@ -786,17 +758,18 @@ impl CodeRow {
             ui.painter().set(shape, egui::Shape::rect_filled(highlight, 0.0, tint));
         }
         let center = rect.center().y;
-        let number = |x, value: Option<usize>| {
+        let number = |x, value: Option<usize>, ink: egui::Color32| {
             if let Some(n) = value {
                 ui.painter()
-                    .text(egui::pos2(gutter + x, center), egui::Align2::RIGHT_CENTER, n, font.clone(), p.muted);
+                    .text(egui::pos2(gutter + x, center), egui::Align2::RIGHT_CENTER, n, font.clone(), ink);
             }
         };
         if source {
-            number(gutter_width.before, self.before);
+            number(gutter_width.before, self.before, p.muted);
         } else {
-            number(gutter_width.before, self.before);
-            number(gutter_width.after, self.after);
+            // The revision's own numbers recede; the current editor's lead.
+            number(gutter_width.before, self.before, p.muted_dim);
+            number(gutter_width.after, self.after, p.muted);
             if let Some((sign, ink)) = marker {
                 ui.painter().text(
                     egui::pos2(gutter + gutter_width.marker, center),
