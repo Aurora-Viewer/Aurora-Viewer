@@ -2150,6 +2150,9 @@ impl<'a> Floater<'a> {
         super::close_key::shown_extra(ctx, window_id);
         if close_key || close_asked(ctx, self.id) {
             crate::outside::clear_start_drag(ctx, window_id);
+            // closed by the user: it opens inside the viewer's window the
+            // next time, and only a drag or its button sends it out again
+            crate::outside::want(ctx, window_id, false);
             *open = false;
             return;
         }
