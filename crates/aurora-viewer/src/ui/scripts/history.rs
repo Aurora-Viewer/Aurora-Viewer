@@ -892,8 +892,10 @@ impl CodeRow {
         let text_top = rect.top() + (height - galley.size().y) / 2.0;
         let clipped = ui.clip_rect();
         ui.set_clip_rect(clipped.with_min_x(gutter + gutter_width.width));
+        // The text starts at the row's own (scrolling) left edge; the
+        // gutter numbers stay anchored to the clip's left edge.
         ui.painter().galley(
-            egui::pos2(gutter + gutter_width.width + 8.0, text_top),
+            egui::pos2(rect.left() + gutter_width.width + 8.0, text_top),
             galley,
             egui::Color32::TRANSPARENT,
         );
