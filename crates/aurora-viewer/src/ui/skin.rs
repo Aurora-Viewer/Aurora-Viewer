@@ -102,14 +102,24 @@ fn skin_dirs(name: &str) -> Vec<PathBuf> {
     if let Some(exe) = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)) {
         v.push(exe.join("skins").join(name));
     }
-    if let Some(dir) = checkout_skins() {
+    if looks_in_checkout(env!("AURORA_BUILD_PROFILE"))
+        && let Some(dir) = checkout_skins()
+    {
         v.push(dir.join(name));
     }
     v
 }
 
-/// The `skins` folder of the checkout this viewer was built from, found at
-/// run time: above the package `cargo run` names in the environment
+/// Whether a build of this profile looks for skins in its source checkout:
+/// development builds alone (every profile folder but `release`), as the
+/// shader reload does. A published build reads the user's and the
+/// executable's `skins` folders only, even when started inside a checkout.
+fn looks_in_checkout(profile: &str) -> bool {
+    profile != "release"
+}
+
+/// The `skins` folder of the checkout a development build was built from,
+/// found at run time: above the package `cargo run` names in the environment
 /// (`CARGO_MANIFEST_DIR`, read when the viewer starts, so the checkout that
 /// ran it even when two checkouts share a `target`), else above the
 /// executable (`<checkout>/target/<profile>/`), else above the working
@@ -258,12 +268,21 @@ mod tests {
     }
 
     #[test]
+    fn only_development_builds_look_for_skins_in_their_checkout() {
+        for profile in ["debug", "ci", "debugging"] {
+            assert!(looks_in_checkout(profile), "{profile}");
+        }
+        assert!(!looks_in_checkout("release"));
+    }
+
+    #[test]
     fn the_checkout_skins_are_found_above_the_executable_or_the_working_directory() {
         let skins = Path::new("/co/crates/aurora-viewer/skins");
         let exists = |dir: &Path| dir == skins;
         let exe = Path::new("/co/target/debug/aurora-viewer.exe");
         assert_eq!(find_checkout_skins([exe], exists).as_deref(), Some(skins));
-        // an executable outside the checkout: the working directory decides
+        // an executable outside the checkout: the package `cargo run` names,
+        // or the working directory, decides
         let elsewhere = Path::new("/apps/aurora-viewer.exe");
         let package = Path::new("/co/crates/aurora-viewer");
         assert_eq!(find_checkout_skins([elsewhere, package], exists).as_deref(), Some(skins));
