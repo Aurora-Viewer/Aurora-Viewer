@@ -17759,15 +17759,28 @@ What the inventory must show with these scenarios:
   quality's count leaves each its three.
   **`AURORA_RT_SUN_MORE_PASS=reuse|own|alt`** forces the pass that traces
   those further rays (rt_shadows.rs `SunMorePass`). Unset, the viewer
-  chooses: the reuse sends each pixel's rays in its own thread, and where
-  six tenths of the rays test alpha-masked faces (foliage, lace) they go
-  in a pass of their own, a ray a thread, until under four tenths do.
+  chooses, by the GPU's clock where the device marks time between passes
+  (`SunTrial`; not on Metal): two seconds in, then every 1800 frames, and
+  within 300 of a change in what the rays meet, it times the passes over
+  32 frames as they are, 32 with the rays in the other pass and 32 as
+  they were, and the other pass takes them when it is the faster by 3 %
+  (a comparison whose first and last windows are a tenth apart says
+  nothing, and another follows). Until its first comparison, and where
+  there is no such clock, it goes by what the rays meet: the reuse sends
+  each pixel's rays in its own thread, and where six tenths of the rays
+  test alpha-masked faces (foliage, lace) they go in a pass of their own,
+  a ray a thread, until under four tenths do. That rule was measured on
+  an NVIDIA RTX 3090; on an RTX 5090 the pass of their own is the faster
+  on opaque faces too (all the traced passes 1.86 ms against 2.04 on a
+  body's close-up, `AURORA_DEMO_MESH_BODY=1 AURORA_DEMO_SKY=midday
+  AURORA_DEMO_CAMERA=close,570,800,40`), where the rule kept the reuse.
   Both send the same rays: the image is the same. `reuse` keeps them in
   the reuse, as before; `own` always lists them; `alt` keeps the reuse
   while the clock's seconds, divided by `AURORA_ALT_SECONDS` (five by
   default), are even and lets the viewer choose otherwise, for a
-  comparison within one session. The log says each change (`rt lights:
-  the sun's further rays now go in ...`); read the `rt lights:` line's
+  comparison within one session (a forced launch times nothing). The log
+  says each change (`rt lights: the sun's further rays now go in ...`, with
+  the share of masked faces or the clock's ratio); read the `rt lights:` line's
   `reuse` under `AURORA_PROFILE=1`, which times the three passes
   together. **`AURORA_RT_GLASS=along|apart|sun|lamps|alt`** forces how
   the sun's and the lamps' rays trace the glass (rt_shadows.rs

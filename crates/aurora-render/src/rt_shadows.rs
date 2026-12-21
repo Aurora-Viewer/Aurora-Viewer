@@ -7196,6 +7196,142 @@ impl MaskedShare {
     }
 }
 
+/// Which of the two passes is the faster for the sun's further rays, by the
+/// GPU's clock: every [`SunTrial::WAIT`] frames the passes are timed over
+/// [`SunTrial::WINDOW`] frames with the rays where they go, as many with
+/// them in the other pass, and as many where they go again. The other pass
+/// takes them when its median is under the mean of the two around it by
+/// [`SunTrial::MARGIN`]. Both send the same rays: a comparison changes no
+/// pixel. The share of masked faces ([`sun_more_own`]) says which is the
+/// faster on the card it was measured on (an RTX 3090); on an RTX 5090 the
+/// pass of their own is, by 0.19 ms of 2.04 on a body's close-up, where
+/// that rule keeps the reuse (2026-12-20).
+#[derive(Debug, Default)]
+struct SunTrial {
+    /// Frames until the next comparison.
+    wait: u32,
+    /// Frames the comparison under way has lasted.
+    age: u32,
+    /// The window being filled: the choice, the other, the choice again.
+    step: usize,
+    windows: [Vec<f32>; 3],
+}
+
+impl SunTrial {
+    const FIRST: u32 = 120;
+    const WAIT: u32 = 1800;
+    const SOON: u32 = 300;
+    const WINDOW: usize = 32;
+    const MARGIN: f32 = 0.03;
+    /// The two windows of the choice further apart than this: the view
+    /// changed under the comparison, which says nothing.
+    const DRIFT: f32 = 0.1;
+    const GIVE_UP: u32 = 600;
+
+    fn new() -> Self {
+        SunTrial {
+            wait: Self::FIRST,
+            ..Default::default()
+        }
+    }
+
+    /// Where this frame's rays go, of a choice of `own`: in the other pass
+    /// for the comparison's middle window.
+    fn wants(&self, own: bool) -> bool {
+        own != (self.wait == 0 && self.step == 1)
+    }
+
+    /// Once a frame. A comparison that gets no time (no free read back, a
+    /// list too short for the pass of their own) is given up.
+    fn frame(&mut self) {
+        if self.wait > 0 {
+            self.wait -= 1;
+        } else {
+            self.age += 1;
+            if self.age > Self::GIVE_UP {
+                self.rest(Self::WAIT);
+            }
+        }
+    }
+
+    fn rest(&mut self, wait: u32) {
+        *self = SunTrial {
+            wait,
+            ..Default::default()
+        };
+    }
+
+    /// The next comparison within [`Self::SOON`] frames: the view changed.
+    fn sooner(&mut self) {
+        self.wait = self.wait.min(Self::SOON);
+    }
+
+    /// A frame's time on the clock (any unit), with its rays in the pass
+    /// of their own or not (`ran_own`), under a choice of `own`. The new
+    /// choice, when a comparison ends: (it, the other pass's time over the
+    /// choice's).
+    fn sample(&mut self, ran_own: bool, own: bool, time: f32) -> Option<(bool, f32)> {
+        if self.wait > 0 || ran_own != self.wants(own) || !(time > 0.0 && time.is_finite()) {
+            return None;
+        }
+        self.windows[self.step].push(time);
+        if self.windows[self.step].len() < Self::WINDOW {
+            return None;
+        }
+        self.step += 1;
+        if self.step < self.windows.len() {
+            return None;
+        }
+        // (the median: a frame the GPU spent elsewhere does not count)
+        let [before, other, after] = std::mem::take(&mut self.windows).map(|mut window| {
+            window.sort_by(f32::total_cmp);
+            window[window.len() / 2]
+        });
+        let ours = 0.5 * (before + after);
+        if (before - after).abs() > Self::DRIFT * ours {
+            self.rest(Self::SOON);
+            return None;
+        }
+        self.rest(Self::WAIT);
+        Some((own != (other < ours * (1.0 - Self::MARGIN)), other / ours))
+    }
+}
+
+/// The GPU's clock around the passes that differ by where the sun's further
+/// rays go (the reuse, or the asking, the rays' own and the list's reuse):
+/// two marks a frame, read back with the rays' counts a few frames late.
+struct SunClock {
+    queries: wgpu::QuerySet,
+    resolve: wgpu::Buffer,
+    /// Last frame's marks were written, its rays in the pass of their own
+    /// or not.
+    marked: Option<bool>,
+}
+
+impl SunClock {
+    const BYTES: u64 = 16;
+
+    /// None where the device writes no mark between passes, and on Metal,
+    /// whose marks between passes are not the passes' times.
+    fn new(device: &wgpu::Device) -> Option<Self> {
+        let marks = wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
+        (device.features().contains(marks) && device.adapter_info().backend != wgpu::Backend::Metal).then(|| SunClock {
+            queries: device.create_query_set(&wgpu::QuerySetDescriptor {
+                label: Some("rt lights sun more clock"),
+                ty: wgpu::QueryType::Timestamp,
+                count: 2,
+            }),
+            resolve: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("rt lights sun more clock"),
+                size: Self::BYTES,
+                usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            }),
+            marked: None,
+        })
+    }
+}
+
 /// Whether the sun's further rays go in a pass of their own, from the share
 /// of them that tested an alpha-masked face and from where they go now:
 /// above six tenths they move there, under four tenths they come back.
@@ -7209,8 +7345,11 @@ fn sun_more_own(own: bool, share: f64) -> bool {
 /// Which pass traces the sun's further rays: the reuse, each pixel its own
 /// (rt_lights.wgsl `cs_lights_reuse`), or a pass of their own
 /// (`cs_lights_ask`, `cs_sun_more_trace`, `cs_lights_reuse_list`), whichever
-/// is the faster for what they meet (`sun_more_own`). Both send the same
-/// rays and add them in the same order: the choice never changes the image.
+/// is the faster for what they meet: by the GPU's clock where it has one
+/// ([`SunTrial`], [`SunClock`]), by the share of masked faces until its
+/// first comparison and where it has none (`sun_more_own`). Both send the
+/// same rays and add them in the same order: the choice never changes the
+/// image.
 /// The shader counts the rays of one pixel in sixteen (`sun_more_tally`);
 /// the counts come back a few frames late, without waiting on the GPU.
 struct SunMorePass {
@@ -7219,6 +7358,16 @@ struct SunMorePass {
     forced: SunMoreForced,
     own: bool,
     share: MaskedShare,
+    clock: Option<SunClock>,
+    /// Each read back's frame: timed with its rays in the pass of their
+    /// own or not (None: not timed).
+    tags: Vec<Option<bool>>,
+    trial: SunTrial,
+    /// The clock has chosen once: the share of masked faces no longer
+    /// does, and a change of what it says brings the next comparison
+    /// forward (`hint`: what it said last).
+    timed: bool,
+    hint: bool,
     /// Frames since the choice last changed: it holds for `HOLD` at least.
     since: u32,
     /// Frames left in the reuse after a list that was too short.
@@ -7238,7 +7387,7 @@ impl SunMorePass {
             .map(|_| {
                 let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("rt lights sun more read back"),
-                    size: crate::readback::readback_size(Self::BYTES),
+                    size: crate::readback::readback_size(Self::BYTES + SunClock::BYTES),
                     usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 });
@@ -7256,6 +7405,11 @@ impl SunMorePass {
             forced,
             own: false,
             share: MaskedShare::default(),
+            clock: SunClock::new(device).filter(|_| forced == SunMoreForced::Chosen),
+            tags: vec![None; 3],
+            trial: SunTrial::new(),
+            timed: false,
+            hint: false,
             since: Self::HOLD,
             rest: 0,
             last: None,
@@ -7270,7 +7424,10 @@ impl SunMorePass {
         use std::sync::atomic::Ordering;
         self.since = self.since.saturating_add(1);
         self.rest = self.rest.saturating_sub(1);
-        for (buffer, state) in &self.ring {
+        if self.clock.is_some() {
+            self.trial.frame();
+        }
+        for (slot, (buffer, state)) in self.ring.iter().enumerate() {
             match state.load(Ordering::Acquire) {
                 WRITTEN => {
                     state.store(MAPPING, Ordering::Release);
@@ -7281,7 +7438,13 @@ impl SunMorePass {
                 }
                 MAPPED => {
                     let (mut listed, mut traced, mut masked) = (0u32, 0u64, 0u64);
+                    let mut time = None;
                     if let Ok(data) = buffer.slice(..).get_mapped_range() {
+                        if let Some(ran) = self.tags[slot].take() {
+                            let at = Self::BYTES as usize;
+                            let [begin, end] = crate::readback::u64_array::<2>(&data[at..at + SunClock::BYTES as usize]);
+                            time = (end > begin).then(|| (ran, (end - begin) as f32));
+                        }
                         let words: &[u32] = bytemuck::cast_slice(&data[..Self::BYTES as usize]);
                         listed = words[0];
                         for pair in words[(SunList::TALLY - SunList::COUNT) as usize..].as_chunks::<2>().0 {
@@ -7297,17 +7460,40 @@ impl SunMorePass {
                         log::warn!("rt lights: {listed} further rays to the sun for a list of {room}: the reuse traces them for a while");
                         self.rest = Self::REST;
                     }
-                    if let Some(share) = self.share.add(traced, masked)
+                    let share = self.share.add(traced, masked);
+                    if let Some(share) = share
+                        && self.timed
+                    {
+                        if sun_more_own(self.hint, share) != self.hint {
+                            self.hint = !self.hint;
+                            self.trial.sooner();
+                        }
+                    } else if let Some(share) = share
                         && self.since >= Self::HOLD
                         && sun_more_own(self.own, share) != self.own
                     {
                         self.own = !self.own;
+                        self.hint = self.own;
                         self.since = 0;
                         log::info!(
                             "rt lights: the sun's further rays now go in {} ({:.0} % of those counted tested an alpha-masked face)",
                             if self.own { "a pass of their own" } else { "the reuse" },
                             100.0 * share
                         );
+                    }
+                    if let Some((ran, time)) = time
+                        && let Some((own, ratio)) = self.trial.sample(ran, self.own, time)
+                    {
+                        self.timed = true;
+                        if own != self.own {
+                            self.own = own;
+                            self.since = 0;
+                            log::info!(
+                                "rt lights: the sun's further rays now go in {} ({:.0} % of the other's time on the GPU's clock)",
+                                if self.own { "a pass of their own" } else { "the reuse" },
+                                100.0 * ratio
+                            );
+                        }
                     }
                 }
                 _ => {}
@@ -7316,12 +7502,20 @@ impl SunMorePass {
         let (readback, state) = &self.ring[self.next];
         if state.load(Ordering::Acquire) == FREE {
             encoder.copy_buffer_to_buffer(sun_asks, Self::AT, readback, 0, Self::BYTES);
+            self.tags[self.next] = None;
+            if let Some(clock) = &mut self.clock
+                && let Some(ran) = clock.marked.take()
+            {
+                encoder.copy_buffer_to_buffer(&clock.resolve, 0, readback, Self::BYTES, SunClock::BYTES);
+                self.tags[self.next] = Some(ran);
+            }
             state.store(WRITTEN, Ordering::Release);
             self.next = (self.next + 1) % self.ring.len();
         }
         encoder.clear_buffer(sun_asks, SunList::TALLY * 4, Some(2 * SunList::TALLY_SLOTS * 4));
         let own = self.rest == 0
             && match self.forced {
+                SunMoreForced::Chosen if self.clock.is_some() => self.trial.wants(self.own),
                 SunMoreForced::Chosen => self.own,
                 SunMoreForced::Reuse => false,
                 SunMoreForced::Own => true,
@@ -7335,6 +7529,22 @@ impl SunMorePass {
             );
         }
         own
+    }
+
+    /// Before and after the passes that differ by where the rays go
+    /// (`ran_own`: in the pass of their own this frame): the clock's marks.
+    fn mark_begin(&self, encoder: &mut wgpu::CommandEncoder) {
+        if let Some(clock) = &self.clock {
+            encoder.write_timestamp(&clock.queries, 0);
+        }
+    }
+
+    fn mark_end(&mut self, encoder: &mut wgpu::CommandEncoder, ran_own: bool) {
+        if let Some(clock) = &mut self.clock {
+            encoder.write_timestamp(&clock.queries, 1);
+            encoder.resolve_query_set(&clock.queries, 0..2, &clock.resolve, 0);
+            clock.marked = Some(ran_own);
+        }
     }
 }
 
@@ -8627,6 +8837,9 @@ impl RtShadows {
                 pass.dispatch_workgroups(groups.0, groups.1, 1);
             }
         }
+        if round.first() {
+            l.sun_pass.mark_begin(encoder);
+        }
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("rt lights reuse"),
@@ -8668,6 +8881,9 @@ impl RtShadows {
             pass.set_bind_group(1, &scene_group, &[]);
             pass.set_bind_group(2, &scene.textures, &[]);
             pass.dispatch_workgroups(groups.0, groups.1, 1);
+        }
+        if round.first() {
+            l.sun_pass.mark_end(encoder, list.is_some());
         }
         l.denoise.passes = LampQuality::of(tuning).denoise as usize;
         l.denoise.prepare(device, queue, encoder, t.size, tinted, None, round);
@@ -10430,6 +10646,78 @@ mod tests {
         assert_eq!(PART_SETTLE, 64);
         assert_eq!(PARTS_DEFAULT & PART_SETTLE, PART_SETTLE);
         assert_eq!(ab_of("settle").map(|ab| ab.parts), Ok(PART_SETTLE));
+    }
+
+    /// The sun's further rays go in whichever pass the GPU's clock finds the
+    /// faster: the choice is timed, then the other, then the choice again.
+    #[test]
+    fn the_suns_further_rays_go_where_the_clock_says() {
+        // a comparison under a choice of `own`, the choice at `ours` and
+        // the other pass at `theirs` (any unit): what it decides
+        fn run(own: bool, ours: f32, theirs: f32) -> Option<(bool, f32)> {
+            let mut trial = SunTrial::new();
+            for _ in 0..SunTrial::FIRST {
+                assert!(trial.wants(own) == own, "no comparison yet");
+                assert_eq!(trial.sample(own, own, ours), None, "nor a time taken");
+                trial.frame();
+            }
+            let mut flipped = 0;
+            for _ in 0..4 * SunTrial::WINDOW {
+                let ran = trial.wants(own);
+                flipped += u32::from(ran != own);
+                // (a frame late, as the times come back: one of before the
+                // switch is not counted for the pass after it)
+                if let Some(end) = trial.sample(ran, own, if ran == own { ours } else { theirs }) {
+                    assert_eq!(flipped as usize, SunTrial::WINDOW, "a window in the other pass");
+                    assert!(trial.wants(end.0) == end.0, "then the choice alone");
+                    return Some(end);
+                }
+                trial.frame();
+            }
+            None
+        }
+        // the other pass a fifth faster: it takes the rays
+        let end = run(false, 1.0, 0.8).expect("a comparison");
+        assert!(end.0 && (end.1 - 0.8).abs() < 1e-6, "{end:?}");
+        assert_eq!(run(true, 1.0, 0.8).map(|end| end.0), Some(false));
+        // slower, or faster by less than the margin: they stay
+        assert_eq!(run(false, 1.0, 1.2).map(|end| end.0), Some(false));
+        assert_eq!(run(true, 1.0, 0.98).map(|end| end.0), Some(true));
+
+        // a time of the pass that is not wanted counts for nothing
+        let mut trial = SunTrial::new();
+        (0..SunTrial::FIRST).for_each(|_| trial.frame());
+        for _ in 0..10 * SunTrial::WINDOW {
+            assert_eq!(trial.sample(true, false, 0.1), None);
+        }
+        assert!(!trial.wants(false), "still the first window");
+        // and a comparison that gets no time is given up
+        (0..=SunTrial::GIVE_UP).for_each(|_| trial.frame());
+        assert_eq!(trial.wait, SunTrial::WAIT);
+
+        // the view changed under it (the choice's two windows a fifth
+        // apart): nothing decided, and another one soon
+        let mut trial = SunTrial::new();
+        (0..SunTrial::FIRST).for_each(|_| trial.frame());
+        let mut decided = None;
+        for i in 0..3 * SunTrial::WINDOW {
+            let ran = trial.wants(false);
+            let time = if ran {
+                0.5
+            } else if i < SunTrial::WINDOW {
+                1.0
+            } else {
+                1.25
+            };
+            decided = decided.or(trial.sample(ran, false, time));
+        }
+        assert_eq!(decided, None);
+        assert_eq!(trial.wait, SunTrial::SOON);
+        // a change of what the rays meet brings the next one forward
+        let mut trial = SunTrial::new();
+        trial.wait = SunTrial::WAIT;
+        trial.sooner();
+        assert_eq!(trial.wait, SunTrial::SOON);
     }
 
     /// The lamps' and the sun's shadows on a surface that moves keep a still
