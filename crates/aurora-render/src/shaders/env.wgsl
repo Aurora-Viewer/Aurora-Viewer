@@ -1670,8 +1670,13 @@ fn water_mirror(surface: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
         let depth = textureLoad(water_refl_depth, min(vec2<i32>(at * size), last), 0);
         if (depth * c.w > c.z) {
             // (met on this step only if it is no nearer than the last one
-            // reached: else the ray passes behind it)
-            if (depth * reached * 0.9 < c.z) {
+            // reached: else the ray passes behind it. With some room, as
+            // the step's pixel may show a surface a little nearer than where
+            // the ray crossed it (the ground, seen low), but less than a
+            // quarter of the step: on the first ones, a post just before
+            // the wave stays out of its reflection)
+            let floor_w = reached - min(0.1 * reached, 0.25 * max(c.w - reached, 0.0));
+            if (depth * floor_w < c.z) {
                 var lo = before;
                 var hi = t;
                 var hit = at;
@@ -1679,7 +1684,9 @@ fn water_mirror(surface: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
                     let mid = (lo + hi) * 0.5;
                     let m = start + (way - bend * mid) * mid;
                     let u = m.xy / m.w * vec2<f32>(0.5, -0.5) + 0.5;
-                    if (textureLoad(water_refl_depth, clamp(vec2<i32>(u * size), vec2<i32>(0), last), 0) * m.w > m.z) {
+                    let d = textureLoad(water_refl_depth, clamp(vec2<i32>(u * size), vec2<i32>(0), last), 0);
+                    // (the same rule: what the ray passes behind is not met)
+                    if (d * m.w > m.z && d * floor_w < m.z) {
                         hi = mid;
                         hit = u;
                     } else {

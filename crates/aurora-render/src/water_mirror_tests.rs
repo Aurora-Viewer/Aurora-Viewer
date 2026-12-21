@@ -8,7 +8,7 @@ use glam::Vec3;
 
 /// The picture's stand-ins and the cases: what the shader found, and what
 /// tracing the scene itself meets (0 the sky, 1 the boat, 2 the island).
-/// `frame.eye.w` puts the boat in the scene.
+/// `frame.eye.w` is how far off the boat stands (0: no boat).
 const HARNESS: &str = r#"
 struct Frame { view_proj: mat4x4<f32>, inv_view_proj: mat4x4<f32>, curvature: vec4<f32>, params: vec4<f32>, eye: vec4<f32> };
 struct Fx { counts: vec4<u32> };
@@ -19,8 +19,8 @@ const SIZE = vec2<f32>(400.0, 225.0);
 
 // x how far, y what
 fn scene(from_at: vec3<f32>, dir: vec3<f32>) -> vec2<f32> {
-    let walls = array<vec4<f32>, 2>(vec4<f32>(8.0, 2.0, 1.5, 1.0), vec4<f32>(60.0, 20.0, 25.0, 2.0));
-    for (var i = select(1, 0, frame.eye.w > 0.5); i < 2; i++) {
+    let walls = array<vec4<f32>, 2>(vec4<f32>(frame.eye.w, 2.0, 1.5, 1.0), vec4<f32>(60.0, 20.0, 25.0, 2.0));
+    for (var i = select(1, 0, frame.eye.w > 0.0); i < 2; i++) {
         let wall = walls[i];
         let t = (wall.x - from_at.y) / dir.y;
         let p = from_at + dir * t;
@@ -52,9 +52,10 @@ const CASES: &str = r#"
 fn cases(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x;
     if (i >= arrayLength(&results)) { return; }
-    let quality = i % 4u;
-    let tilt = f32((i / 4u) % 8u) * 0.04;
-    let at = vec3<f32>(f32((i / 32u) % 13u) - 6.0, 10.0 + f32((i / 416u) % 41u), 0.0);
+    // (Low water quality has no trace)
+    let quality = 1u + i % 3u;
+    let tilt = f32((i / 3u) % 8u) * 0.04;
+    let at = vec3<f32>(f32((i / 24u) % 13u) - 6.0, 10.0 + f32((i / 312u) % 41u), 0.0);
     water_fx.counts = vec4<u32>(0u, 0u, 0u, quality);
     let view = normalize(at - frame.eye.xyz);
     let dir = reflect(view, normalize(vec3<f32>(0.0, -tilt, 1.0)));
@@ -62,7 +63,7 @@ fn cases(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 "#;
 
-const COUNT: u32 = 4 * 8 * 13 * 41;
+const COUNT: u32 = 3 * 8 * 13 * 41;
 
 #[test]
 fn a_waves_ray_finds_what_it_truly_meets_on_gpu() {
@@ -98,17 +99,19 @@ fn a_waves_ray_finds_what_it_truly_meets_on_gpu() {
         cache: None,
     });
 
-    // The boat stands before every wave looked at: none of them may show it.
-    // (Behind it, the picture lacks part of the island: there the sky is the
-    // answer, as a screen-space reflection has nothing else to give.)
-    let with_boat = run(&device, &queue, &pipeline, true);
-    let ghosts = with_boat.iter().filter(|r| r[0] == 1.0).count();
-    assert_eq!(ghosts, 0, "waves showing the boat in front of them");
+    // The boat stands before every wave looked at, 8 m off or just before
+    // the nearest ones (10 m): none of them may show it. (Behind it, the
+    // picture lacks part of the island: there the sky is the answer, as a
+    // screen-space reflection has nothing else to give.)
+    for boat in [8.0, 9.6] {
+        let ghosts = run(&device, &queue, &pipeline, boat).iter().filter(|r| r[0] == 1.0).count();
+        assert_eq!(ghosts, 0, "waves showing the boat {boat} m off in front of them");
+    }
 
     // With the island alone, every ray finds what it meets: the picture's
     // pixels are coarse, so a few rays along its outline differ.
-    let alone = run(&device, &queue, &pipeline, false);
-    for quality in 0..4 {
+    let alone = run(&device, &queue, &pipeline, 0.0);
+    for quality in 1..4 {
         for flat in [true, false] {
             let rays: Vec<_> = alone.iter().filter(|r| r[3] == quality as f32 && (r[2] == 0.0) == flat).collect();
             let island = rays.iter().filter(|r| r[1] == 2.0).count();
@@ -123,8 +126,8 @@ fn a_waves_ray_finds_what_it_truly_meets_on_gpu() {
     }
 }
 
-/// Every case, with or without the boat: `[found, truth, tilt, quality]`.
-fn run(device: &wgpu::Device, queue: &wgpu::Queue, pipeline: &wgpu::ComputePipeline, boat: bool) -> Vec<[f32; 4]> {
+/// Every case, the boat `boat` m off (0: none): `[found, truth, tilt, quality]`.
+fn run(device: &wgpu::Device, queue: &wgpu::Queue, pipeline: &wgpu::ComputePipeline, boat: f32) -> Vec<[f32; 4]> {
     let eye = Vec3::new(0.0, 0.0, 3.0);
     let view = glam::camera::rh::view::look_to_mat4(eye, Vec3::new(0.0, 1.0, -0.1).normalize(), Vec3::Z);
     let view_proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(60f32.to_radians(), 400.0 / 225.0, 0.1) * view;
@@ -132,7 +135,7 @@ fn run(device: &wgpu::Device, queue: &wgpu::Queue, pipeline: &wgpu::ComputePipel
     words.extend(view_proj.to_cols_array());
     words.extend(view_proj.inverse().to_cols_array());
     words.extend([0.0; 8]);
-    words.extend([eye.x, eye.y, eye.z, if boat { 1.0 } else { 0.0 }]);
+    words.extend([eye.x, eye.y, eye.z, boat]);
     let uniform = device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
         size: (words.len() * 4) as u64,
