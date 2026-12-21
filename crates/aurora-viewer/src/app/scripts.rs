@@ -452,6 +452,90 @@ impl App {
         if self.frame_count == 430 && mode == "processed" {
             self.script_editors.demo_processed(&self.egui_ctx);
         }
+        // `tray`: a second editor at frame 300 (the first opened at 280),
+        // the first minimized at 380, for the dock tray's captures.
+        // `tray-kinds` adds the other orphan kinds (a notecard, a texture)
+        // and a profile window (claimed by the People button, so it stays
+        // out of the tray), each with its own chicklet glyph
+        if self.frame_count == 300
+            && (mode == "tray" || mode == "tray-kinds")
+            && let Some(mut second) = self.world.inventory.items.get(&Uuid::from_u128(8102)).cloned()
+        {
+            second.id = Uuid::from_u128(8102_0001);
+            second.asset_id = Uuid::from_u128(8102_0002);
+            second.name = format!("{} B", second.name);
+            let target = ScriptTarget {
+                object: Uuid::nil(),
+                item: second.id,
+            };
+            self.world.inventory.add_items(vec![second]);
+            self.demo_script_sources.insert(target, SYNTAX_DEMO_SOURCE.into());
+            self.open_script(target);
+        }
+        if self.frame_count == 320
+            && mode == "tray-kinds"
+            && let Some(mut card) = self.world.inventory.items.get(&Uuid::from_u128(8102)).cloned()
+        {
+            let id = Uuid::from_u128(8201);
+            card.id = id;
+            card.asset_id = Uuid::from_u128(8201_0002);
+            card.asset_type = 7;
+            card.name = "Demo notecard".into();
+            self.world.inventory.add_items(vec![card]);
+            let ctx = self.egui_ctx.clone();
+            self.inventory_pane(Uuid::from_u128(8200)).open_document(&ctx, id, 7, None);
+        }
+        if self.frame_count == 340
+            && mode == "tray-kinds"
+            && let Some(mut tex) = self.world.inventory.items.get(&Uuid::from_u128(8102)).cloned()
+        {
+            let id = Uuid::from_u128(8202);
+            tex.id = id;
+            tex.asset_id = Uuid::from_u128(8202_0002);
+            tex.asset_type = 0;
+            tex.name = "Demo texture".into();
+            self.world.inventory.add_items(vec![tex]);
+            let ctx = self.egui_ctx.clone();
+            self.inventory_pane(Uuid::from_u128(8200)).open_document(&ctx, id, 0, None);
+        }
+        if self.frame_count == 360 && mode == "tray-kinds" {
+            let agent = self.world.agent_id;
+            self.profile_ui.open(&mut self.world, agent);
+        }
+        if self.frame_count == 380
+            && (mode == "tray" || mode == "tray-overflow" || mode == "tray-kinds")
+            && let Some(id) = self.script_editors.open_window_ids().into_iter().next()
+        {
+            crate::ui::widgets::minimize_floater(&self.egui_ctx, &id);
+        }
+        // `tray-overflow`: twenty-three more editors at frame 300, so the
+        // chicklets overflow into the tray's `+N` menu
+        if self.frame_count == 300
+            && mode == "tray-overflow"
+            && let Some(base) = self.world.inventory.items.get(&Uuid::from_u128(8102)).cloned()
+        {
+            for n in 1..=23u128 {
+                let mut second = base.clone();
+                second.id = Uuid::from_u128(8103_0000 + n);
+                second.asset_id = Uuid::from_u128(8103_1000 + n);
+                second.name = format!("{} {}", base.name, n + 1);
+                let target = ScriptTarget {
+                    object: Uuid::nil(),
+                    item: second.id,
+                };
+                self.world.inventory.add_items(vec![second]);
+                self.demo_script_sources.insert(target, SYNTAX_DEMO_SOURCE.into());
+                self.open_script(target);
+            }
+        }
+        // `tray-gone`: the one editor closes at frame 500; the capture
+        // after it has no tray island at all
+        if self.frame_count == 500
+            && mode == "tray-gone"
+            && let Some(id) = self.script_editors.open_window_ids().into_iter().next()
+        {
+            crate::ui::widgets::close_floater(&self.egui_ctx, &id);
+        }
         if self.frame_count == 320
             && matches!(
                 mode.as_str(),

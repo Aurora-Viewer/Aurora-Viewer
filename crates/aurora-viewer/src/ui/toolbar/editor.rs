@@ -926,6 +926,15 @@ pub fn demo_settings(settings: &mut ToolbarSettings, layout: &Layout) {
     }
     // Existing fixtures describe the earlier implicit chat island explicitly.
     settings.chat_composed = false;
+    // `tray-end`: the defaults with the dock at the screen's right end
+    // (the tray demo's no-room layout: no chicklet fits after it)
+    if mode == "tray-end" {
+        *settings = ToolbarSettings::default();
+        settings.compose_top();
+        settings.compose_chat(layout);
+        settings.bottom_style.align = Some(Align::End);
+        return;
+    }
     if mode == "defaults" || mode.starts_with("chat-") || mode.starts_with("contexts-") {
         *settings = ToolbarSettings::default();
         settings.compose_top();
@@ -2231,7 +2240,8 @@ pub fn demo_events(ctx: &egui::Context, frame: u64, state: &mut ToolbarUi) -> Ve
         }
         return Vec::new();
     }
-    if matches!(mode, "side" | "empty-left" | "empty-right") {
+    // `tray-end` is only the tray demo's right-aligned dock: no editor
+    if matches!(mode, "side" | "empty-left" | "empty-right" | "tray-end") {
         return Vec::new();
     }
     // the side toolbar's right click, without the window
