@@ -2391,6 +2391,18 @@ impl ObjectStore {
         self.index_of(&o.parent_key()?)
     }
 
+    /// The avatar at the head of an attachment's parent chain, if known.
+    pub fn attachment_avatar(&self, mut idx: usize) -> Option<Uuid> {
+        for _ in 0..MAX_PARENT_DEPTH {
+            let object = self.get(idx)?;
+            if object.is_avatar() {
+                return Some(object.full_id);
+            }
+            idx = self.parent_of(object)?;
+        }
+        None
+    }
+
     /// The root of the linkset of `idx`: the prim whose parent is an avatar
     /// (an attachment) or nothing.
     pub fn linkset_root(&self, mut idx: usize) -> usize {
