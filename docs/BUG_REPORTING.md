@@ -288,11 +288,15 @@ What each part tells the one who fixes it:
 - **Last state**: screen, frame rate, frame time, window size, graphics
   preset, memory (the viewer's working set, and what it has committed,
   resident or paged out; of that, on Windows, what its own allocator has
-  committed: the rest belongs to the graphics driver and the libraries),
+  committed: the rest comes from outside that allocator, such as the
+  graphics driver, the libraries, thread stacks and mapped files, and the
+  report doesn't say how much each has),
   the mesh assets in memory (how many, their MB, and the MB of those nothing
-  uses any more, added up a part at a time: a few seconds old, up to about a
-  minute with very many meshes, so just after a teleport it can still be the
-  last region's), the PC's memory (available /
+  uses any more; "not counted yet" when the session ended before the first
+  count of them was finished. They are counted in passes, 2 seconds and 2
+  more for every 2,048 meshes, and the number can be up to two passes old: 8
+  seconds with 2,000 meshes, a minute with 28,000. Just after a teleport it
+  can still be the last region's), the PC's memory (available /
   total, and on Windows the commit charge of all programs against its limit,
   RAM and page file: at the limit every allocation fails, so an out of
   memory with a viewer far below it means another program filled the PC), video

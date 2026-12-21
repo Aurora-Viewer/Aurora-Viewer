@@ -64,6 +64,8 @@ fn start_step(step: Option<&str>, pipelines: Option<&str>) -> Option<String> {
 fn shown(key: &str, value: String) -> String {
     if key == "loss_cause" && value == "other" {
         "unexpected Vulkan result (code not kept by wgpu-hal)".to_owned()
+    } else if key == "meshes" && value == "unknown" {
+        "not counted yet".to_owned()
     } else {
         value
     }
@@ -2881,6 +2883,29 @@ mod tests {
         ] {
             assert_eq!(state_value(private), None, "{private:?}");
         }
+    }
+
+    /// A session that ended before its meshes were counted once does not
+    /// read as one that held none.
+    #[test]
+    fn mesh_assets_not_counted_yet_are_not_a_zero() {
+        let row = |meshes| {
+            let (dir, record) = session();
+            let mut state = String::new();
+            let noted = super::super::watchdog::State {
+                meshes,
+                ..Default::default()
+            };
+            noted.lines(&mut state);
+            std::fs::write(dir.join("alive.txt"), state).unwrap();
+            let body = build_at(&record, &dir, Some(10)).body;
+            std::fs::remove_dir_all(dir).unwrap();
+            body.lines()
+                .find_map(|l| l.strip_prefix("| Mesh assets in memory (count / MB / MB nothing uses any more) | "))
+                .map(str::to_owned)
+        };
+        assert_eq!(row(None).as_deref(), Some("not counted yet |"));
+        assert_eq!(row(Some((0, 0, 0))).as_deref(), Some("0/0/0 |"));
     }
 
     #[test]

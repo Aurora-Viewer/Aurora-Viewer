@@ -610,6 +610,8 @@ struct HeldPass {
     sum: HeldBytes,
     /// The result of the last whole pass.
     last: HeldBytes,
+    /// That pass had meshes to count: those of the login screen have none.
+    any: bool,
 }
 
 pub struct MeshStreamer {
@@ -2044,6 +2046,12 @@ impl MeshStreamer {
         self.held_pass.last
     }
 
+    /// `held_bytes`, or None while there are meshes and no pass has counted
+    /// any yet: its zero is not one that was measured.
+    pub fn held_counted(&self) -> Option<HeldBytes> {
+        (self.held_pass.any || self.entries.is_empty()).then(|| self.held_bytes())
+    }
+
     /// Goes on with the sum of what the meshes hold (every 2 seconds,
     /// `app/crash_state.rs`); true when all of them have been seen, and the
     /// next call starts again.
@@ -2075,7 +2083,7 @@ impl MeshStreamer {
         pass.counted = end;
         let done = end == pass.ids.len();
         if done {
-            (pass.started, pass.last) = (false, pass.sum);
+            (pass.started, pass.last, pass.any) = (false, pass.sum, !pass.ids.is_empty());
         }
         done
     }
@@ -3097,6 +3105,33 @@ mod tests {
         s.entries.clear();
         assert!(s.count_held());
         assert_eq!(s.held_bytes(), HeldBytes::default());
+    }
+
+    /// Until a pass has counted meshes, there is no number: the passes of
+    /// the login screen, which has none, don't make it a zero.
+    #[test]
+    fn what_the_meshes_hold_is_not_known_before_the_first_pass_over_them() {
+        let mut s = mesh_streamer();
+        assert_eq!(s.held_counted(), Some(HeldBytes::default()));
+        assert!(s.count_held());
+        assert_eq!(s.held_counted(), Some(HeldBytes::default()));
+        for n in 0..3000 {
+            let e = s.entries.entry(Uuid::from_u128(n)).or_default();
+            e.bytes = MeshBytes::whole(Arc::new(vec![0; 10]));
+        }
+        assert_eq!(s.held_counted(), None);
+        // the keys, then the first 2,048 of them
+        assert!(!s.count_held() && !s.count_held());
+        assert_eq!(s.held_counted(), None);
+        assert!(s.count_held());
+        assert_eq!(s.held_counted().map(|h| (h.meshes, h.bytes)), Some((3000, 30_000)));
+        // the next pass leaves the number of the last one
+        assert!(!s.count_held());
+        assert_eq!(s.held_counted().map(|h| h.meshes), Some(3000));
+        // meshes known, none of them held: a zero that was counted
+        s.entries.values_mut().for_each(|e| e.bytes = MeshBytes::default());
+        while !s.count_held() {}
+        assert_eq!(s.held_counted(), Some(HeldBytes::default()));
     }
 
     /// A geometry that reaches the scene without having been asked for by
