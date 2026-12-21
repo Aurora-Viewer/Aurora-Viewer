@@ -52,6 +52,10 @@ static PROMOTED: AtomicU64 = AtomicU64::new(0);
 /// made later reads (a settings change, the stochastic transparency turned
 /// on), so that it draws like the rest.
 static VALIDATED: parking_lot::Mutex<Option<HashMap<&'static str, Arc<str>>>> = parking_lot::Mutex::new(None);
+/// A module was made from the baked copy because a checkout file could not
+/// be read (missing at start): the first complete look of `watch` then asks
+/// for a reload. Cleared once a reload validates.
+static FELL_BACK: AtomicBool = AtomicBool::new(false);
 /// What the interface has not shown yet.
 static OUTCOME: parking_lot::Mutex<Option<Outcome>> = parking_lot::Mutex::new(None);
 
@@ -218,7 +222,12 @@ pub(crate) fn read(file: &str) -> std::io::Result<Arc<str>> {
     if let Some(text) = VALIDATED.lock().as_ref().and_then(|m| m.get(file).cloned()) {
         return Ok(text);
     }
-    std::fs::read_to_string(checkout_file(file)?).map(Arc::from)
+    let text = checkout_file(file).and_then(std::fs::read_to_string).map(Arc::from);
+    // (the caller then keeps the baked copy)
+    if text.is_err() {
+        FELL_BACK.store(true, Ordering::Relaxed);
+    }
+    text
 }
 
 /// The files of one reload, read once: what it checks is what it compiles,
@@ -249,6 +258,13 @@ impl std::fmt::Display for Failure {
 
 /// Reads every file of [`files`] from the checkout.
 pub(crate) fn load() -> Result<Candidate, Failure> {
+    // (no file to name: the whole folder is missing)
+    if folder().is_none() {
+        return Err(Failure {
+            place: None,
+            message: NO_CHECKOUT.to_string(),
+        });
+    }
     let before = VALIDATED.lock().clone();
     let mut texts = HashMap::new();
     let mut changed = Vec::new();
@@ -286,6 +302,7 @@ pub(crate) fn promote(candidate: &Candidate, generation: u64) {
     }
     *validated = Some(candidate.texts.clone());
     FROM_CHECKOUT.store(true, Ordering::Relaxed);
+    FELL_BACK.store(false, Ordering::Relaxed);
 }
 
 /// Has naga parse and validate a module made from the candidate (`label`
@@ -412,11 +429,23 @@ pub(crate) fn watch_tick() {
     // (a file being replaced is missing for a moment: the next look, half a
     // second later, has it)
     let Some(times) = times else { return };
-    let saved = last.1.as_ref().is_some_and(|before| *before != times);
+    let saved = asks_for_reload(last.1.as_deref(), &times, FELL_BACK.load(Ordering::Relaxed));
     last.1 = Some(times);
     drop(last);
     if saved {
         request();
+    }
+}
+
+/// Whether a complete look of `watch` asks for a reload: a file saved since
+/// the last complete look; or, at the first one, a module that fell back to
+/// its baked copy (a file was missing when it was made). A first look after
+/// a start that read every file asks for nothing: it would reload the same
+/// text.
+fn asks_for_reload(before: Option<&[std::time::SystemTime]>, times: &[std::time::SystemTime], fell_back: bool) -> bool {
+    match before {
+        Some(before) => before != times,
+        None => fell_back,
     }
 }
 
@@ -487,6 +516,18 @@ mod tests {
             find_checkout([exe], &not_a_checkout).as_deref(),
             Some(Path::new("/outer/crates/aurora-render/src/shaders"))
         );
+    }
+
+    #[test]
+    fn watch_reloads_a_saved_file_or_a_start_that_fell_back() {
+        let t = |s: u64| std::time::UNIX_EPOCH + std::time::Duration::from_secs(s);
+        let now = [t(1), t(2)];
+        // first complete look: nothing, unless a module kept its baked copy
+        assert!(!asks_for_reload(None, &now, false));
+        assert!(asks_for_reload(None, &now, true));
+        // later looks: a saved file, whatever happened at start
+        assert!(!asks_for_reload(Some(&now), &now, true));
+        assert!(asks_for_reload(Some(&[t(1), t(1)]), &now, false));
     }
 
     #[test]
