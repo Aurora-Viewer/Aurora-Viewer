@@ -5267,6 +5267,55 @@ fn an_object_update_while_typing_keeps_the_typed_digits() {
     }
 }
 
+/// The value typed over the one the entry started on still reaches the
+/// object when an update moved it meanwhile: the held value is not the
+/// object's.
+#[test]
+fn the_starting_value_typed_again_after_an_update_reaches_the_object() {
+    for (legacy, end) in [(false, egui::Key::Enter), (true, egui::Key::Tab)] {
+        let mut inspector = object_inspector(legacy, glam::Vec3::new(11.5, 22.5, 33.5), glam::Vec3::ZERO);
+        let (_, texts) = inspector.show(vec![]);
+        let z = fields_showing(&texts, "33.500");
+        assert_eq!(z.len(), 1, "legacy={legacy}: {texts:?}");
+        press(&mut inspector, z[0].center());
+        for c in "33.".chars() {
+            inspector.show(vec![text_event(&c.to_string())]);
+        }
+        let idx = inspector.tool.sel_prims(&inspector.world)[0];
+        inspector.world.objects.get_mut(idx).unwrap().position = glam::Vec3::new(11.5, 22.5, 31.5);
+        inspector.show(vec![]);
+        inspector.show(vec![text_event("5")]);
+        key(&mut inspector, end);
+        for _ in 0..3 {
+            inspector.show(vec![]);
+        }
+        assert_eq!(
+            object_position(&inspector),
+            glam::Vec3::new(11.5, 22.5, 33.5),
+            "legacy={legacy} {end:?}"
+        );
+    }
+}
+
+/// A number entered through an input method (its commit, not a Text event)
+/// is an entry like a typed one: Enter sends it instead of reverting it.
+#[test]
+fn a_number_committed_by_an_input_method_reaches_the_object() {
+    for legacy in [false, true] {
+        let mut inspector = object_inspector(legacy, glam::Vec3::new(11.5, 22.5, 33.5), glam::Vec3::ZERO);
+        let (_, texts) = inspector.show(vec![]);
+        let z = fields_showing(&texts, "33.500");
+        assert_eq!(z.len(), 1, "legacy={legacy}: {texts:?}");
+        press(&mut inspector, z[0].center());
+        inspector.show(vec![egui::Event::Ime(egui::ImeEvent::Commit("25.75".into()))]);
+        key(&mut inspector, egui::Key::Enter);
+        for _ in 0..3 {
+            inspector.show(vec![]);
+        }
+        assert_eq!(object_position(&inspector), glam::Vec3::new(11.5, 22.5, 25.75), "legacy={legacy}");
+    }
+}
+
 /// A field only clicked into, with nothing typed, follows an object update
 /// and sends nothing when left, as LLSpinCtrl::onEditorLostFocus reverts a
 /// clean editor to the newer value: the hold of #6641 starts with typing.

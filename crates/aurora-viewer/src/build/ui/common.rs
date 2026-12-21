@@ -73,14 +73,15 @@ fn wheel_targets(ui: &egui::Ui, r: &egui::Response) -> (bool, bool) {
     (true, typed)
 }
 
-/// Whether this pass brings a key that edits a field's text: typed text, a
-/// paste, a cut, Backspace or Delete.
+/// Whether this pass brings a key that edits a field's text: typed text, an
+/// input method's committed text, a paste, a cut, Backspace or Delete.
 fn edits_text(ui: &egui::Ui) -> bool {
     ui.input(|i| {
         i.events.iter().any(|e| {
             matches!(
                 e,
                 egui::Event::Text(_)
+                    | egui::Event::Ime(egui::ImeEvent::Commit(_))
                     | egui::Event::Paste(_)
                     | egui::Event::Cut
                     | egui::Event::Key {
@@ -336,6 +337,8 @@ fn spinner(
     let typing_id = ui.next_auto_id().with("build_spinner_typing");
     let held = ui.data(|data| data.get_temp::<SpinnerTyping>(typing_id));
     let typing = held.filter(|typing| ui.is_enabled() && ui.ctx().memory(|m| m.has_focus(typing.widget)));
+    // the object's own value, which a typed entry is committed against
+    let incoming = *v;
     if let Some(typing) = typing {
         *v = typing.value;
     }
@@ -455,6 +458,13 @@ fn spinner(
         if !r.dragged() {
             e.commit = true;
         }
+    }
+    // An entry typed over the value it started on (33.5 over 33.5) while an
+    // object update moved the object (to 31.5) still goes to the object:
+    // `before` is the held value, so compare with the object's own.
+    if typing.is_some() && written.get() && !r.dragged() && *v != incoming {
+        e.changed = true;
+        e.commit = true;
     }
     if r.drag_stopped() {
         e.changed |= draft.is_some_and(|d| d.changed);
