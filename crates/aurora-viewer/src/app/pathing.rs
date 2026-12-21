@@ -226,10 +226,9 @@ impl App {
                 self.pathing.taking = None;
             } else if self.scene.continue_path_snapshot(&self.world, taking, BUDGET)
                 && let Some(taken) = self.pathing.taking.take()
+                && !self.pathing.ask(taken, self.scene.path_detail_longest())
             {
-                if !self.pathing.ask(taken, self.scene.path_detail_longest()) {
-                    ap.nav.failed();
-                }
+                ap.nav.failed();
             }
         }
         // (at rest beside the leader nothing is planned)

@@ -332,7 +332,7 @@ mod tests {
     /// The planner on the boxes of a course, without the viewer around it.
     #[test]
     fn a_way_is_planned_through_each_course() {
-        use crate::pathing::{Outcome, Piece, Request, Snapshot, UnitBox, plan, window};
+        use crate::pathing::{Land, Outcome, Piece, Request, Snapshot, UnitBox, plan, window};
         for course in ALL {
             let (start, goal) = (course.start(), course.goal());
             let deck = block([0.0, 0.0, -0.5], [SIZE.x, SIZE.y, 0.0]);
@@ -347,7 +347,17 @@ mod tests {
                         model: glam::Mat4::from_scale_rotation_translation(b.to - b.from, Quat::IDENTITY, DECK + (b.from + b.to) * 0.5),
                     })
                     .collect(),
-                lands: Vec::new(),
+                // (a region under it all, its ground far below the deck)
+                lands: vec![Land {
+                    corner: Vec2::ZERO,
+                    size: Vec2::splat(256.0),
+                    x0: 0,
+                    y0: 0,
+                    width: 256,
+                    heights: vec![DECK.z - 30.0; 256 * 256],
+                    water: None,
+                    refused: None,
+                }],
                 avatars: Vec::new(),
                 request: Request {
                     generation: 1,

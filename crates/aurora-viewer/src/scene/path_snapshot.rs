@@ -407,6 +407,7 @@ mod tests {
         assert!(matches!(route(&world, &scene), Outcome::Route { .. }), "a wall");
         for f in &mut scene.gpu[front].faces {
             f.te_alpha = 0.0;
+            f.pass = super::super::Pass::Hidden;
         }
         assert!(
             scene.visible_triangles(&world, front, Instant::now()).is_some_and(|t| t.is_empty()),
