@@ -88,6 +88,7 @@ fn the_plan_lists_only_what_is_ours_and_each_login_once() {
             Part::Links(vec![r"HKEY_CURRENT_USER\Software\Classes\secondlife".into()]),
             Part::NotificationId("AppUserModelId".into()),
             Part::Secret(Secret::CacheKey),
+            Part::Secret(Secret::ScriptHistoryKey),
             Part::Secret(Secret::Password(login(AGNI, "Jane Resident"))),
             Part::Secret(Secret::SecondFactor(login(AGNI, "Jane Resident"))),
             Part::Secret(Secret::Password(login(ADITI, "Jane Resident"))),
@@ -119,6 +120,13 @@ fn the_store_entries_are_the_ones_the_viewer_writes() {
     assert_eq!(mfa.0, "Aurora Viewer MFA");
     assert_eq!(password.1, format!("{AGNI}|jane resident"));
     assert_eq!(Secret::CacheKey.entry(), ("Aurora Viewer cache", "disk cache key v1".to_owned()));
+    assert_eq!(
+        Secret::ScriptHistoryKey.entry(),
+        (
+            crate::ui::scripts::HISTORY_STORE_ENTRY.0,
+            crate::ui::scripts::HISTORY_STORE_ENTRY.1.to_owned()
+        )
+    );
     assert_eq!(Secret::CrashReports.entry(), ("Aurora Viewer GitHub", "crash-reports".to_owned()));
     assert_eq!(Secret::Proxy.entry(), ("Aurora Viewer Proxy", "SOCKS5".to_owned()));
 }
@@ -151,9 +159,10 @@ fn the_run_removes_every_part_and_reports_absent_and_failed_ones() {
             &Done::Failed("access denied".into()),
             &Done::Removed,
             &Done::Failed("store locked".into()),
+            // never saved: the script history key
+            &Done::Absent,
             &Done::Removed,
-            // never saved: the cache key, the crash reports' and the
-            // proxy's credentials
+            // never saved: the crash reports' and the proxy's credentials
             &Done::Absent,
             &Done::Absent,
             &Done::Absent,
