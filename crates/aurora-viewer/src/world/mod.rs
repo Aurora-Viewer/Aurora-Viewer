@@ -830,6 +830,12 @@ pub struct World {
     pub water_float: crate::movement::water_float::Follower,
     /// Floating objects drawn riding the wind's sea (scene/water_ride.rs).
     pub water_ride: crate::movement::water_ride::Rides,
+    /// Visual-only world-space offset shifting our own avatar (and its worn
+    /// attachments) so the avatar's eyes stay anchored to the live VR headset
+    /// in First Person without fighting server authority.
+    pub vr_visual_shift: Vec3,
+    /// Visual-only world-space head-alignment offsets received from remote VR Sync peers.
+    pub vr_remote_shifts: HashMap<Uuid, Vec3>,
     /// Drawn body orientation per standing avatar (LLVOAvatar::updateOrientation).
     pub bodies: HashMap<Uuid, body::Body>,
     /// The seated avatars turned on purpose, drawn so until the simulator
@@ -1399,6 +1405,8 @@ impl World {
             animesh_fixups: HashMap::new(),
             water_float: Default::default(),
             water_ride: Default::default(),
+            vr_visual_shift: Vec3::ZERO,
+            vr_remote_shifts: HashMap::new(),
             bodies: HashMap::new(),
             seat_snaps: HashMap::new(),
             look_at: lookat::LookAts::default(),

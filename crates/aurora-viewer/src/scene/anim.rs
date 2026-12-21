@@ -838,6 +838,10 @@ fn animated_body_dz(rig: &Rig, base: &SkeletonBase, delta: &[Vec3]) -> f32 {
 pub struct Controller {
     pub(super) poser: Option<(Arc<crate::ik_edit::poser::SubjectPose>, Mat4)>,
     pub(super) ik: super::ik::Pose,
+    pub(super) vr_ik: Option<super::vr_ik::VrLocalTargets>,
+    /// Left system eye captured before VR head/chest IK so the seated First
+    /// Person VR camera never chases its own headset rotation.
+    pub(super) pre_vr_eye_pos: Option<Vec3>,
     /// LLControlAvatar disables default head / eye motions.
     pub control: bool,
     pub(super) ground: Option<grounding::Frame>,
@@ -1548,6 +1552,11 @@ impl Controller {
     /// frame: the left system eye (`camera_eye`).
     pub fn camera_eye_pos(&self) -> Option<Vec3> {
         camera_eye(self.posed.eye_l.map(|e| e.1), self.posed.head)
+    }
+
+    /// Skeleton-space eye point before live VR head/chest IK was applied.
+    pub fn camera_eye_pos_untracked(&self) -> Option<Vec3> {
+        self.pre_vr_eye_pos.or_else(|| self.camera_eye_pos())
     }
 
     /// The live morph weights of the last frame: the expressions and hand
@@ -2541,6 +2550,26 @@ impl Controller {
         });
         let bent = self.preview_bend.apply(rig, rotations);
         let rotations = bent.as_deref().unwrap_or(rotations);
+        let vr_targets = (!self.ik.edit.active && self.poser.is_none())
+            .then_some(self.vr_ik.as_ref())
+            .flatten();
+        if self.sitting && vr_targets.is_some() {
+            let base_world = rig.world_with(rotations, pelvis, positions, scale);
+            let eye_l = lj.eye_l.and_then(|j| base_world.get(j).map(|m| m.w_axis.truncate()));
+            let head = lj.head.and_then(|j| {
+                let m = base_world.get(j)?;
+                Some((Quat::from_mat4(m).normalize(), m.w_axis.truncate()))
+            });
+            self.pre_vr_eye_pos = camera_eye(eye_l, head);
+        } else {
+            self.pre_vr_eye_pos = None;
+        }
+        let vr_rotations = vr_targets.map(|targets| {
+            let mut out = rotations.to_vec();
+            super::vr_ik::apply(rig, &mut out, positions, pelvis, scale, targets);
+            out
+        });
+        let rotations = vr_rotations.as_deref().unwrap_or(rotations);
         // Procedural motion needs the full skeleton even when the caller
         // requests only a prefix. A normal frame already has room for it.
         let mut full = Vec::new();

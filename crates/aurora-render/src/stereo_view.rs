@@ -69,6 +69,36 @@ pub struct EyeView {
     pub projection: Mat4,
     pub position: Vec3,
 }
+/// Maps an OpenXR controller grip world transform (where -Z is forward along the grip,
+/// +Y is thumb/up, +X is right) into Second Life T-pose wrist basis (`mWristLeft`:
+/// +X thumb, +Y fingertips, +Z back of hand; `mWristRight`: +X thumb, -Y fingertips,
+/// +Z back of hand).
+pub fn xr_grip_to_sl_wrist(world_mat: Mat4, right_hand: bool) -> Option<Quat> {
+    let xr_right = world_mat.x_axis.truncate().try_normalize()?;
+    let xr_up = world_mat.y_axis.truncate().try_normalize()?;
+    let xr_back = world_mat.z_axis.truncate().try_normalize()?;
+    let basis = if right_hand {
+        glam::Mat3::from_cols(xr_up, xr_back, xr_right)
+    } else {
+        glam::Mat3::from_cols(xr_up, -xr_back, -xr_right)
+    };
+    let q = Quat::from_mat3(&basis).normalize();
+    q.is_finite().then_some(q)
+}
+
+/// Prefer OpenXR `aim/pose` orientation (calibrated by the runtime to point
+/// `-Z` straight along natural finger extension) while callers keep `grip/pose`
+/// palm position. When only `grip/pose` is available, pitch downward by 40°
+/// around local `+X` to cancel the physical controller handle tilt.
+pub fn xr_hand_to_sl_wrist(aim_world: Option<Mat4>, grip_world: Mat4, right_hand: bool) -> Option<Quat> {
+    const GRIP_HANDLE_PITCH_RAD: f32 = -40.0_f32.to_radians();
+    let oriented = match aim_world {
+        Some(aim) => aim,
+        None => grip_world * Mat4::from_rotation_x(GRIP_HANDLE_PITCH_RAD),
+    };
+    xr_grip_to_sl_wrist(oriented, right_hand)
+}
+
 /// Preserve horizontal heading at vertical gaze using the view's right axis.
 pub fn horizontal_heading(forward: Vec3, right: Vec3) -> Vec3 {
     let flat = forward.with_z(0.0);
@@ -192,6 +222,32 @@ impl Anchor {
         pose.matrix()?;
         let position = (self.rig * self.tracking).transform_point3(pose.position) + self.correction;
         position.is_finite().then_some(position)
+    }
+
+    pub fn world_matrix(&self, pose: Pose) -> Option<Mat4> {
+        let world = Mat4::from_translation(self.correction) * self.rig * self.tracking * pose.matrix()?;
+        world.is_finite().then_some(world)
+    }
+
+    /// Transform a ray `(origin, dir)` from OpenXR LOCAL space into Aurora world coordinates.
+    pub fn local_ray_to_world(&self, origin: Vec3, dir: Vec3) -> Option<(Vec3, Vec3)> {
+        if !origin.is_finite() || !dir.is_finite() {
+            return None;
+        }
+        let m = Mat4::from_translation(self.correction) * self.rig * self.tracking;
+        let wo = m.transform_point3(origin);
+        let wd = m.transform_vector3(dir).try_normalize()?;
+        (wo.is_finite() && wd.is_finite()).then_some((wo, wd))
+    }
+
+    /// World-space head orientation in Aurora/Second Life axes (+X forward, +Y left, +Z up).
+    pub fn world_head_rotation(&self, pose: Pose) -> Option<Quat> {
+        let m = self.world_matrix(pose)?;
+        let forward = (-m.z_axis.truncate()).try_normalize()?;
+        let left = (-m.x_axis.truncate()).try_normalize()?;
+        let up = m.y_axis.truncate().try_normalize()?;
+        let q = Quat::from_mat3(&glam::Mat3::from_cols(forward, left, up)).normalize();
+        q.is_finite().then_some(q)
     }
 
     /// Physical VIEW-space head orientation after entry-yaw cancellation.
@@ -541,6 +597,101 @@ mod tests {
             let at = world.transform_vector3(Vec3::NEG_Z);
             assert!(at.z.abs() < 1e-5, "resting tilt {tilt}: {at:?}");
             assert!(world.transform_vector3(Vec3::Y).dot(Vec3::Z) > 0.9999);
+        }
+    }
+
+    #[test]
+    fn stereo_world_head_and_grip_to_sl_wrist_bases() {
+        let desktop = rig_view(Vec3::new(10.0, 20.0, 30.0), 0.0);
+        let level_head = Pose {
+            position: Vec3::new(0.0, 1.6, 0.0),
+            orientation: Quat::IDENTITY,
+        };
+        let anchor = Anchor::new(desktop, level_head).expect("anchor");
+        let head_q = anchor.world_head_rotation(level_head).expect("world head rot");
+        assert!(
+            head_q.angle_between(Quat::IDENTITY) < 1e-5,
+            "level head at yaw 0 should be identity: {head_q:?}"
+        );
+
+        let pitched_yawed = Pose {
+            position: level_head.position,
+            orientation: Quat::from_rotation_y(std::f32::consts::FRAC_PI_2) * Quat::from_rotation_x(0.35),
+        };
+        let py_q = anchor.world_head_rotation(pitched_yawed).expect("pitched/yawed rot");
+        let fwd = py_q * Vec3::X;
+        assert!(fwd.y > 0.9, "yaw +90 deg left should face +Y: {fwd:?}");
+        assert!(fwd.z > 0.3, "pitch up should have +Z: {fwd:?}");
+
+        // Head tilt (roll) right and left must tilt SL up (+Z) toward right (-Y) and left (+Y).
+        let tilt_right = Pose {
+            position: level_head.position,
+            orientation: Quat::from_rotation_z(-0.5),
+        };
+        let tr_q = anchor.world_head_rotation(tilt_right).expect("tilt right rot");
+        let tr_up = tr_q * Vec3::Z;
+        let tr_left = tr_q * Vec3::Y;
+        assert!(tr_up.y < -0.4 && tr_up.z > 0.8, "right tilt up should lean -Y: {tr_up:?}");
+        assert!(tr_left.z > 0.4, "right tilt should raise left side (+Z): {tr_left:?}");
+
+        let tilt_left = Pose {
+            position: level_head.position,
+            orientation: Quat::from_rotation_z(0.5),
+        };
+        let tl_q = anchor.world_head_rotation(tilt_left).expect("tilt left rot");
+        let tl_up = tl_q * Vec3::Z;
+        let tl_left = tl_q * Vec3::Y;
+        assert!(tl_up.y > 0.4 && tl_up.z > 0.8, "left tilt up should lean +Y: {tl_up:?}");
+        assert!(tl_left.z < -0.4, "left tilt should lower left side (-Z): {tl_left:?}");
+
+        // Forward-held OpenXR controller: -Z points along SL +X, +Y points along SL +Z, +X points along SL -Y.
+        let xr_world = Mat4::from_cols(
+            Vec4::new(0.0, -1.0, 0.0, 0.0), // xr_right = SL -Y
+            Vec4::new(0.0, 0.0, 1.0, 0.0),  // xr_up = SL +Z
+            Vec4::new(-1.0, 0.0, 0.0, 0.0), // xr_back = SL -X
+            Vec4::new(0.5, 0.2, 1.2, 1.0),
+        );
+        let left_q = xr_grip_to_sl_wrist(xr_world, false).expect("left wrist");
+        let right_q = xr_grip_to_sl_wrist(xr_world, true).expect("right wrist");
+        let (ray_o, ray_d) = anchor
+            .local_ray_to_world(level_head.position, Vec3::NEG_Z)
+            .expect("local ray to world");
+        assert!(ray_o.abs_diff_eq(Vec3::new(10.0, 20.0, 30.0), 1e-4));
+        assert!(ray_d.abs_diff_eq(Vec3::X, 1e-4), "forward -Z maps to world +X: {ray_d:?}");
+        assert!(glam::Mat3::from_quat(left_q).determinant() > 0.999);
+        assert!(glam::Mat3::from_quat(right_q).determinant() > 0.999);
+        assert!((left_q * Vec3::Y).abs_diff_eq(Vec3::X, 1e-5), "left fingers forward");
+        assert!((left_q * Vec3::X).abs_diff_eq(Vec3::Z, 1e-5), "left thumb up");
+        assert!((left_q * Vec3::Z).abs_diff_eq(Vec3::Y, 1e-5), "left back-of-hand left");
+        assert!((right_q * Vec3::NEG_Y).abs_diff_eq(Vec3::X, 1e-5), "right fingers forward");
+        assert!((right_q * Vec3::X).abs_diff_eq(Vec3::Z, 1e-5), "right thumb up");
+        assert!((right_q * Vec3::Z).abs_diff_eq(Vec3::NEG_Y, 1e-5), "right back-of-hand right");
+    }
+
+    #[test]
+    fn stereo_hand_to_sl_wrist_prefers_aim_and_pitches_grip_fallback_down() {
+        // Level forward aim pose (-Z along SL +X, +Y along SL +Z, +X along SL -Y).
+        let aim_world = Mat4::from_cols(
+            Vec4::new(0.0, -1.0, 0.0, 0.0),
+            Vec4::new(0.0, 0.0, 1.0, 0.0),
+            Vec4::new(-1.0, 0.0, 0.0, 0.0),
+            Vec4::new(0.6, 0.2, 1.2, 1.0),
+        );
+        // Grip pose pitched +40° upward around its local +X axis.
+        let grip_world = aim_world * Mat4::from_rotation_x(40.0_f32.to_radians());
+
+        for (is_right, finger_axis) in [(false, Vec3::Y), (true, Vec3::NEG_Y)] {
+            let from_aim = xr_hand_to_sl_wrist(Some(aim_world), grip_world, is_right).expect("aim wrist");
+            assert!(
+                (from_aim * finger_axis).abs_diff_eq(Vec3::X, 1e-4),
+                "aim orientation should keep fingers level forward"
+            );
+
+            let from_grip = xr_hand_to_sl_wrist(None, grip_world, is_right).expect("grip fallback wrist");
+            assert!(
+                (from_grip * finger_axis).abs_diff_eq(Vec3::X, 1e-4),
+                "grip fallback should cancel +40 deg upward handle tilt"
+            );
         }
     }
 
