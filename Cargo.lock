@@ -525,6 +525,7 @@ dependencies = [
  "flate2",
  "glam 0.34.3",
  "image",
+ "libdeflater",
  "log",
  "meshopt",
  "openjpeg-sys",
@@ -765,6 +766,7 @@ dependencies = [
  "block2 0.6.2",
  "chrono",
  "chrono-tz",
+ "crc32fast",
  "crossbeam-channel",
  "directories",
  "dispatch2",
@@ -787,6 +789,7 @@ dependencies = [
  "libc",
  "libmimalloc-sys",
  "log",
+ "lz4_flex",
  "md5",
  "memmap2",
  "meshopt",
@@ -3387,6 +3390,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
+name = "libdeflate-sys"
+version = "1.27.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1be553e65dd566bc924b53a099b6ada959e724965b3599d4414f8e472ef393a0"
+dependencies = [
+ "cc",
+]
+
+[[package]]
+name = "libdeflater"
+version = "1.27.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5820a4ffd7233da18345b0e2e3566baaf126e05ca6a373036dd21299427ef6c9"
+dependencies = [
+ "libdeflate-sys",
+]
+
+[[package]]
 name = "libloading"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3508,6 +3529,12 @@ name = "lru-slab"
 version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
+
+[[package]]
+name = "lz4_flex"
+version = "0.14.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f56455fff36934a9500d69062aec1c77037179b6f0669e4d5d6b72b84722d6a3"
 
 [[package]]
 name = "mach2"

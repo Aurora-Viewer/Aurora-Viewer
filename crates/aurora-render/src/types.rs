@@ -159,6 +159,23 @@ pub fn pack_skin_weight(w: f32) -> u16 {
     ((twice + 1) >> 1) as u16
 }
 
+/// Pack the four influences of a vertex in parallel. Keep the same
+/// half-step rule as [`pack_skin_weight`], including tiny weights.
+#[inline(always)]
+pub fn pack_skin_weights(weights: [f32; 4]) -> [u16; 4] {
+    let v = Vec4::from_array(weights);
+    // An unordered lane maps to zero, matching the scalar integer cast.
+    let twice = Vec4::select(v.cmpgt(Vec4::ZERO), v.min(Vec4::ONE), Vec4::ZERO) * 131070.;
+    // In [2^23, 2^24) adjacent f32 values are consecutive integers.
+    // Adding the bias gives either floor(twice) or its successor.
+    // Move to the successor exactly when we got the floor. The low
+    // 17 bits now hold floor(twice)+1, including 131071 for weight 1.
+    let bias = Vec4::splat(8388608.);
+    let biased = twice + bias;
+    let increment = Vec4::select((biased - bias).cmple(twice), Vec4::ONE, Vec4::ZERO);
+    (biased + increment).to_array().map(|value| (value.to_bits() >> 1) as u16)
+}
+
 /// Terrain has no skeleton: its parallel stream holds octahedral
 /// normal/tangent directions (two snorm16 values each): the normal in the
 /// joint bytes, the tangent in the first two weights (the last two stay 0).
@@ -3729,6 +3746,20 @@ mod tests {
         for v in [-1.0, 1.0, -0.0, 0.0, -1.5, 1.5, f32::NEG_INFINITY, f32::INFINITY, f32::NAN] {
             check(v);
         }
+    }
+
+    #[test]
+    fn four_skin_weights_match_independent_packing() {
+        let check = |w: [f32; 4]| assert_eq!(pack_skin_weights(w), w.map(pack_skin_weight), "{w:?}");
+        for step in 0..u16::MAX {
+            let code = f32::from(step);
+            let tie = (code + 0.5) / 65535.0;
+            check([tie.next_down(), tie, tie.next_up(), code / 65535.0]);
+        }
+        check([1., 0., 0., 0.]);
+        check([1., -0., f32::MIN_POSITIVE, 0.]);
+        check([f32::from_bits(1), -0.8, 1.3, 1.]);
+        check([f32::INFINITY, f32::NEG_INFINITY, f32::NAN, -f32::NAN]);
     }
 
     #[test]

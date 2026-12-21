@@ -53,6 +53,8 @@ try {
     # own contributors.
     $whole = @(
         @{ Crate = 'aws-lc-sys'; File = 'LICENSE' },
+        # The C library bundled with the Apache-2.0 bindings is MIT licensed.
+        @{ Crate = 'libdeflate-sys'; File = 'libdeflate/COPYING' },
         @{ Crate = 'rusty-opus'; File = 'NOTICE' }
     )
     $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME '.cargo' }

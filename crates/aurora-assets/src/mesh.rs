@@ -42,6 +42,8 @@
 #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
 mod order16;
 
+mod inflate;
+
 use aurora_llsd::{Llsd, LlsdError};
 use glam::Mat4;
 
@@ -231,6 +233,16 @@ fn u16_at(b: &[u8], i: usize) -> u16 {
     }
 }
 
+/// Expand a complete 16-bit position, normal or UV stream with a common
+/// domain on all axes. Derived levels use the same rounding as the asset
+/// reader, but a truncated cache record must be rejected, never padded.
+pub fn expand_grid<const N: usize>(bytes: &[u8], scale: f32, offset: f32) -> Option<Vec<[f32; N]>> {
+    if !matches!(N, 2 | 3) || !bytes.len().is_multiple_of(2 * N) {
+        return None;
+    }
+    Some(decode_components(bytes, bytes.len() / (2 * N), [scale; N], [offset; N]))
+}
+
 /// Decode full little-endian records without a bounds check per component.
 /// As before, a short normal/UV stream contributes zero for any missing word.
 #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
@@ -238,19 +250,25 @@ fn decode_components<const N: usize>(bytes: &[u8], count: usize, scale: [f32; N]
     use glam::Vec4;
     let words = bytes.as_chunks::<2>().0;
     let records = words.as_chunks::<N>().0;
-    // Four N-component records form N consecutive groups of four words.
+    // Eight records form two sets of N consecutive groups of four words.
     // Cycle the scale and offset in stream order to avoid a transpose.
-    let (batches, _) = records[..records.len().min(count)].as_chunks::<4>();
+    let (batches, _) = records[..records.len().min(count)].as_chunks::<8>();
     let factors = std::array::from_fn::<_, N, _>(|k| Vec4::from_array(std::array::from_fn(|i| scale[(k * 4 + i) % N])));
     let offsets = std::array::from_fn::<_, N, _>(|k| Vec4::from_array(std::array::from_fn(|i| offset[(k * 4 + i) % N])));
-    let mut out = Vec::with_capacity(count.div_ceil(4));
+    // Dividing by 65536 is exact. Add the small residual separately
+    // because multiplying by a single rounded reciprocal of 65535 changes
+    // 512 of the 65536 inputs. The exhaustive test checks the final bits.
+    const BASE: f32 = 1.0 / 65536.0;
+    const RESIDUAL: f32 = BASE / 65535.0;
+    let mut out = Vec::with_capacity(count.div_ceil(8));
     for batch in batches {
         let lanes = batch.as_flattened().as_chunks::<4>().0;
-        let mut group = [[0.0; N]; 4];
+        let mut group = [[0.0; N]; 8];
         let dest = group.as_flattened_mut().as_chunks_mut::<4>().0;
-        for k in 0..N {
+        for k in 0..2 * N {
             let x = Vec4::from_array(lanes[k].map(|v| u16::from_le_bytes(v) as f32));
-            dest[k] = (x / 65535.0 * factors[k] + offsets[k]).to_array();
+            let unit = x * BASE + x * RESIDUAL;
+            dest[k] = (unit * factors[k % N] + offsets[k % N]).to_array();
         }
         out.push(group);
     }
@@ -328,7 +346,32 @@ pub fn mesh_lod_face_count(section: &[u8]) -> Result<usize, AssetError> {
 /// Face order matches the texture entry order; `NoGeometry` submeshes are kept as
 /// empty faces.
 pub fn decode_mesh_lod(section: &[u8]) -> Result<Vec<MeshFace>, AssetError> {
-    let mdl = unzip_llsd(section)?;
+    inflate::with_bytes(section, parse_lod)?
+}
+
+/// Decode a level in a shared reply. When the same level is needed again
+/// for a generated variant, its expanded bytes may still be available.
+/// The range is relative to the beginning of the reply.
+pub fn decode_mesh_lod_part(part: &std::sync::Arc<Vec<u8>>, range: std::ops::Range<usize>) -> Result<Vec<MeshFace>, AssetError> {
+    inflate::from_part(part, range, parse_lod)?
+}
+
+const BLOB_KEYS: [&str; 5] = ["Position", "Normal", "TexCoord0", "TriangleList", "Weights"];
+
+fn parse_lod(raw: &[u8]) -> Result<Vec<MeshFace>, AssetError> {
+    let bad = |e| llsd_err(e, "mesh section llsd");
+    if let Some(records) = aurora_llsd::binary::from_binary_records(raw, &BLOB_KEYS, MAX_MESH_FACES).map_err(bad)?
+        && !records.is_empty()
+    {
+        return records
+            .iter()
+            .enumerate()
+            .map(|(i, r)| decode_face(i, &r.fields, r.blobs))
+            .collect();
+    }
+    // Preserve the usual diagnostics and handling of non-map entries
+    // and surplus faces in non-standard assets.
+    let (mdl, _) = aurora_llsd::from_binary(raw).map_err(bad)?;
     let submeshes = match &mdl {
         Llsd::Array(a) => a.as_slice(),
         _ => return Err(AssetError::invalid("mesh LOD is not an array")),
@@ -343,19 +386,19 @@ pub fn decode_mesh_lod(section: &[u8]) -> Result<Vec<MeshFace>, AssetError> {
         .iter()
         .take(MAX_MESH_FACES)
         .enumerate()
-        .map(|(i, s)| decode_face(i, s))
+        .map(|(i, s)| decode_face(i, s, [None; 5]))
         .collect()
 }
 
-fn decode_face(face_index: usize, sm: &Llsd) -> Result<MeshFace, AssetError> {
+fn decode_face(face_index: usize, sm: &Llsd, [pos, norm, tc, idx, weights]: [Option<&[u8]>; 5]) -> Result<MeshFace, AssetError> {
     let mut face = MeshFace::default();
     if sm.has("NoGeometry") {
         return Ok(face);
     }
-    let pos = sm["Position"].as_binary();
-    let norm = sm["Normal"].as_binary();
-    let tc = sm["TexCoord0"].as_binary();
-    let idx = sm["TriangleList"].as_binary();
+    let pos = pos.unwrap_or_else(|| sm["Position"].as_binary());
+    let norm = norm.unwrap_or_else(|| sm["Normal"].as_binary());
+    let tc = tc.unwrap_or_else(|| sm["TexCoord0"].as_binary());
+    let idx = idx.unwrap_or_else(|| sm["TriangleList"].as_binary());
 
     let mut num_indices = idx.len() / 2;
     if !num_indices.is_multiple_of(3) {
@@ -419,8 +462,8 @@ fn decode_face(face_index: usize, sm: &Llsd) -> Result<MeshFace, AssetError> {
         face.uvs = decode_components(tc, num_verts, tc_range, min_tc);
     }
 
-    if sm.has("Weights") {
-        let (joints, weights) = unpack_weights(face_index, sm["Weights"].as_binary(), num_verts);
+    if let Some(values) = weights.or_else(|| sm.has("Weights").then(|| sm["Weights"].as_binary())) {
+        let (joints, weights) = unpack_weights(face_index, values, num_verts);
         face.joints = joints;
         face.weights = weights;
     }
@@ -446,11 +489,11 @@ pub fn legacy_triangle_order(indices: &mut [u16], vertex_count: usize) {
 }
 
 /// Produce the same draw order as [`legacy_triangle_order`]. Returns true
-/// when the 16-bit path handled this face, false for the library fallback
+/// when the native u16 index path handled this face, false for the library fallback
 /// or invalid input. The caller never needs to repeat the sort.
 pub fn adaptive_triangle_order(indices: &mut [u16], vertex_count: usize) -> bool {
     #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
-    if order16::choose(indices, vertex_count) && order16::reorder(indices, vertex_count) {
+    if order16::reorder(indices, vertex_count) {
         return true;
     }
     legacy_triangle_order(indices, vertex_count);
@@ -461,9 +504,41 @@ pub fn adaptive_triangle_order(indices: &mut [u16], vertex_count: usize) -> bool
 /// terminated by a 0xFF joint byte unless all 4 influences are present.
 fn unpack_weights(face_index: usize, mut w: &[u8], num_verts: usize) -> (Vec<[u8; 4]>, Vec<[f32; 4]>) {
     const FULL: [f32; 4] = [1.0, 0.0, 0.0, 0.0];
+
+    #[inline]
+    fn weight(lo: u8, hi: u8) -> f32 {
+        (f32::from(u16::from_le_bytes([lo, hi])) / 65535.0).clamp(0.001, 0.999)
+    }
+
     let mut joints = Vec::with_capacity(num_verts);
     let mut weights = Vec::with_capacity(num_verts);
     while !w.is_empty() && joints.len() < num_verts {
+        // One and two influences are frequent. Check every joint byte:
+        // a terminator in an earlier slot belongs to a shorter record.
+        if let [joint, _, _, 0xff, rest @ ..] = w
+            && *joint != 0xff
+        {
+            joints.push([*joint, 0, 0, 0]);
+            weights.push(FULL);
+            w = rest;
+            continue;
+        }
+        if let [j0, a0, b0, j1, a1, b1, 0xff, rest @ ..] = w
+            && *j0 != 0xff
+            && *j1 != 0xff
+        {
+            let (x, y) = (weight(*a0, *b0), weight(*a1, *b1));
+            let sum = x + y;
+            let pair = if sum == 1.0 {
+                [x, y, 0.0, 0.0]
+            } else {
+                [x / sum, y / sum, 0.0, 0.0]
+            };
+            joints.push([*j0, *j1, 0, 0]);
+            weights.push(pair);
+            w = rest;
+            continue;
+        }
         let mut j = [0; 4];
         let mut a = [0.0; 4];
         for k in 0..4 {
@@ -474,7 +549,7 @@ fn unpack_weights(face_index: usize, mut w: &[u8], num_verts: usize) -> (Vec<[u8
                 }
                 [joint, lo, hi, rest @ ..] => {
                     j[k] = *joint;
-                    a[k] = (u16::from_le_bytes([*lo, *hi]) as f32 / 65535.0).clamp(0.001, 0.999);
+                    a[k] = weight(*lo, *hi);
                     w = rest;
                 }
                 _ => {
@@ -489,7 +564,9 @@ fn unpack_weights(face_index: usize, mut w: &[u8], num_verts: usize) -> (Vec<[u8
             a = FULL;
         } else {
             let sum: f32 = a.iter().sum();
-            a = a.map(|v| v / sum);
+            if sum != 1.0 {
+                a = a.map(|v| v / sum);
+            }
         }
         joints.push(j);
         weights.push(a);
@@ -545,7 +622,14 @@ fn mat4_from_llsd(v: &Llsd) -> Mat4 {
 
 /// Decode a compressed skin block (port of `LLMeshSkinInfo::fromLLSD`).
 pub fn decode_skin(section: &[u8]) -> Result<SkinInfo, AssetError> {
-    let skin = unzip_llsd(section)?;
+    inflate::with_skin(section, parse_skin)?
+}
+
+fn parse_skin(raw: &[u8]) -> Result<SkinInfo, AssetError> {
+    let record = aurora_llsd::binary::from_binary_rows::<16, 2>(raw, &["inverse_bind_matrix", "alt_inverse_bind_matrix"], MAX_SKIN_JOINTS)
+        .map_err(|e| llsd_err(e, "mesh section llsd"))?;
+    let mut skin = record.fields;
+    let [inverse, alternate] = record.tables;
     if !skin.is_map() {
         return Err(AssetError::invalid("mesh skin is not a map"));
     }
@@ -555,12 +639,24 @@ pub fn decode_skin(section: &[u8]) -> Result<SkinInfo, AssetError> {
         return Err(AssetError::TooLarge("mesh skin joint count"));
     }
 
-    if skin.has("joint_names") {
-        info.joint_names = skin["joint_names"].as_array().iter().map(Llsd::to_string_value).collect();
+    if let Llsd::Map(map) = &mut skin
+        && let Some(Llsd::Array(names)) = map.remove("joint_names")
+    {
+        info.joint_names = names
+            .into_iter()
+            .map(|name| match name {
+                Llsd::String(s) | Llsd::Uri(s) => s,
+                value => value.to_string_value(),
+            })
+            .collect();
     }
 
-    if skin.has("inverse_bind_matrix") {
-        info.inverse_bind = skin["inverse_bind_matrix"].as_array().iter().map(mat4_from_llsd).collect();
+    let matrices = |rows: Option<aurora_llsd::binary::RealRows<'_, 16>>, key: &str| match rows {
+        Some(table) => table.into_f32().map(|row| Mat4::from_cols_array(&row)).collect(),
+        None => skin[key].as_array().iter().map(mat4_from_llsd).collect(),
+    };
+    if inverse.is_some() || skin.has("inverse_bind_matrix") {
+        info.inverse_bind = matrices(inverse, "inverse_bind_matrix");
         if info.joint_names.len() != info.inverse_bind.len() {
             log::warn!("mesh skin: joints vs bind matrix count mismatch, dropping joint bindings");
             info.joint_names.clear();
@@ -578,9 +674,7 @@ pub fn decode_skin(section: &[u8]) -> Result<SkinInfo, AssetError> {
         }
     }
 
-    if skin.has("alt_inverse_bind_matrix") {
-        info.alt_inverse_bind = skin["alt_inverse_bind_matrix"].as_array().iter().map(mat4_from_llsd).collect();
-    }
+    info.alt_inverse_bind = matrices(alternate, "alt_inverse_bind_matrix");
 
     if skin.has("pelvis_offset") {
         info.pelvis_offset = skin["pelvis_offset"].as_f32();
@@ -629,6 +723,7 @@ mod tests {
             }
             verify(src, 32768, [1.0; 2], [0.0; 2]);
             verify(src, 21846, [2.0; 3], [-1.0; 3]);
+            verify(src, 21846, [1.0; 3], [-0.5; 3]);
         }
     }
 
@@ -707,10 +802,34 @@ mod tests {
             "TexCoord0" => Llsd::Binary(vec![255, 255, 23]),
             "TexCoord0Domain" => domain(&[0.0, -0.5], &[2.0, 0.5])
         };
-        let face = decode_face(0, &face).unwrap();
+        let face = decode_face(0, &face, [None; 5]).unwrap();
         assert_eq!(face.indices, [0, 1, 2, 2, 1, 0]);
         assert_eq!(face.normals, [[-1.0, 1.0, -1.0], [1.0, -1.0, -1.0], [-1.0; 3]]);
         assert_eq!(face.uvs, [[2.0, -0.5], [0.0, -0.5], [0.0, -0.5]]);
+    }
+
+    #[test]
+    fn short_weight_records_respect_terminators_and_normalize_only_complete_pairs() {
+        let bytes = [
+            0xff, // empty, followed by a two-joint vertex
+            12, 0xff, 0x7f, 4, 0x00, 0x80, 0xff, 1, 0x00, 0x00, 2, 0xff, 0xff, 0xff, // both clamps
+            3, 0xff, 0xff, 0xff, // one joint, all three bytes are ff
+            4, 0x80, 0, 5, 0, 1, 0xff, // not normalized
+            6, 0, 1, 7, 0xff, // truncated
+        ];
+        let (joints, weights) = unpack_weights(0, &bytes, 6);
+        assert_eq!(
+            joints,
+            [[0; 4], [12, 4, 0, 0], [1, 2, 0, 0], [3, 0, 0, 0], [4, 5, 0, 0], [6, 0, 0, 0]]
+        );
+        for i in [0, 3, 5] {
+            assert_eq!(weights[i], [1.0, 0.0, 0.0, 0.0]);
+        }
+        for (i, x, y) in [(1, 32767, 32768), (2, 0, 65535), (4, 128, 256)] {
+            let [x, y] = [x, y].map(|v| (v as f32 / 65535.0).clamp(0.001, 0.999));
+            let sum = x + y;
+            assert_eq!(weights[i].map(f32::to_bits), [x / sum, y / sum, 0.0, 0.0].map(f32::to_bits));
+        }
     }
 
     #[test]
@@ -799,6 +918,28 @@ mod tests {
     }
 
     #[test]
+    fn borrowed_blobs_and_the_full_tree_decode_the_same_faces() {
+        let triangle = llsd_map! {
+            "Position" => u16s(&[0, 0, 0, 65535, 0, 0, 0, 65535, 65535]),
+            "PositionDomain" => domain(&[-1.0; 3], &[1.0; 3]),
+            "TriangleList" => u16s(&[0, 1, 2]),
+            "Weights" => Llsd::Binary(Vec::new()),
+            "Normal" => Llsd::String("short".to_owned()),
+            "TexCoord0" => u16s(&[0, 65535, 0]),
+        };
+        let expected = decode_face(0, &triangle, [None; 5]).unwrap();
+        assert_eq!(expected.joints.len(), 3);
+        for count in [1, MAX_MESH_FACES, MAX_MESH_FACES + 1] {
+            let data = zip(&Llsd::Array(vec![triangle.clone(); count]));
+            let faces = decode_mesh_lod(&data).unwrap();
+            assert_eq!(faces.len(), count.min(MAX_MESH_FACES));
+            assert!(faces.iter().all(|face| *face == expected));
+        }
+        let mixed = zip(&Llsd::Array(vec![Llsd::Undef, triangle]));
+        assert_eq!(decode_mesh_lod(&mixed).unwrap(), [MeshFace::default(), expected]);
+    }
+
+    #[test]
     fn lod_rejects_garbage() {
         assert!(decode_mesh_lod(&[]).is_err());
         assert!(decode_mesh_lod(b"not zlib at all").is_err());
@@ -884,6 +1025,32 @@ mod tests {
         // The size in its array header is only a declaration until the
         // geometry decoder checks the positions in the body.
         assert_eq!(mesh_lod_face_count(&zip(&lod)).unwrap(), 2);
+    }
+
+    #[test]
+    fn dense_skin_matrices_match_llsd_and_irregular_rows_still_convert() {
+        let mut values = (0..16).map(|i| Llsd::Real(0.1 * (i as f64 - 6.))).collect::<Vec<_>>();
+        values[0] = Llsd::Real(-0.);
+        values[3] = Llsd::Real(f64::from_bits(0xfff8_0000_1234_5678));
+        let dense = Llsd::Array(values);
+        let short = Llsd::Array(vec![Llsd::Integer(3), Llsd::String("2.5".into())]);
+        let names = Llsd::Array(vec![Llsd::Uri("mPelvis".into()), Llsd::Integer(7)]);
+        let block = llsd_map! {
+            "joint_names" => names,
+            "inverse_bind_matrix" => Llsd::Array(vec![dense.clone(); 2]),
+            "alt_inverse_bind_matrix" => Llsd::Array(vec![short.clone(),dense.clone()]),
+            "pelvis_offset" => 1.25,
+            "lock_scale_if_joint_position" => true
+        };
+        let skin = decode_skin(&zip(&block)).unwrap();
+        assert_eq!(skin.joint_names, ["mPelvis", "7"]);
+        assert_eq!((skin.inverse_bind.len(), skin.alt_inverse_bind.len()), (2, 2));
+        let bits = |m: Mat4| m.to_cols_array().map(f32::to_bits);
+        assert_eq!(bits(skin.inverse_bind[1]), bits(mat4_from_llsd(&dense)));
+        assert_eq!(bits(skin.alt_inverse_bind[0]), bits(mat4_from_llsd(&short)));
+        assert_eq!(bits(skin.alt_inverse_bind[1]), bits(skin.inverse_bind[0]));
+        assert_eq!(skin.pelvis_offset, 1.25);
+        assert!(skin.lock_scale_if_joint_position);
     }
 
     #[test]
