@@ -239,9 +239,11 @@ viewer does not have the focus (the lock screen takes it).
 
 With vsync on (`AURORA_PRESENT_MODE=fifo`), the mute was checked on
 Hyprland 0.56 with the NVIDIA 610 driver: a hide mutes in 0.68 s, as with
-vsync off. With a Mesa driver on a compositor without the fifo-v1
-protocol (sway, labwc, niri, COSMIC), vsync on is untested: there a
-present may wait for a frame callback that a hidden window never gets.
+vsync off. On a compositor without the fifo-v1 protocol (sway, labwc,
+niri, COSMIC), the driver would wait for a hidden window without end; the
+viewer waits itself, 50 ms at most, and skips its frames until the window
+shows. Checked on sway without a screen, with a Radeon 610M and Mesa
+26.3: the hidden window is found not drawn in about a second.
 
 Under X11 the viewer reads the window manager's hidden state (X11 is not
 tested yet).
