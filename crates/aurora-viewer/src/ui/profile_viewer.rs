@@ -52,7 +52,7 @@ use serde::de::{Deserialize, Deserializer, IgnoredAny, MapAccess, SeqAccess, Vis
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
 use std::fmt;
-use std::fs::File;
+use std::fs::OpenOptions;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -771,7 +771,24 @@ fn parse_trace<R: Read>(reader: R) -> Result<LoadedTrace, String> {
 
 fn load_trace_file(path: &Path, cancelled: &AtomicBool) -> Result<Cache, String> {
     check_load_cancelled(Some(cancelled))?;
-    let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let path_error = |e: std::io::Error| format!("{}: {e}", path.display());
+    let regular_file = |metadata: std::fs::Metadata| {
+        metadata
+            .is_file()
+            .then_some(())
+            .ok_or_else(|| aurora_i18n::tr!("profile-viewer-load-not-file").to_owned())
+    };
+    regular_file(std::fs::metadata(path).map_err(path_error)?)?;
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // A path can be replaced with a pipe after the metadata check.
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path).map_err(path_error)?;
+    regular_file(file.metadata().map_err(path_error)?)?;
     let reader: Box<dyn Read> = if path.extension().is_some_and(|ext| ext == "gz") {
         Box::new(flate2::read::MultiGzDecoder::new(file))
     } else {
@@ -3466,6 +3483,7 @@ enum WireFromChild {
     },
     SetRecording {
         on: bool,
+        expected_id: Option<u64>,
     },
     /// The window closed (its X, or its loop ending): the panel
     /// toggle comes back down.
@@ -3500,7 +3518,7 @@ enum WireFromParent {
     VersionUpdate {
         version_key: Option<String>,
         epoch_key: Option<String>,
-        trace_on: bool,
+        recording_id: Option<u64>,
         ui_perf_ms: Option<f32>,
     },
     RecordingError {
@@ -3535,7 +3553,7 @@ enum WireFromParent {
 /// thread: a fetch (`data_span` none for the version check).
 enum ToMain {
     Fetch { id: u64, data_span: Option<u64> },
-    SetRecording(bool),
+    SetRecording { on: bool, expected_id: Option<u64> },
     Closed,
     Failed,
     Export { id: u64, svg: String, suggested: String },
@@ -3547,7 +3565,7 @@ fn wire_to_main(msg: WireFromChild) -> ToMain {
             id,
             data_span: (kind == "data").then_some(span),
         },
-        WireFromChild::SetRecording { on } => ToMain::SetRecording(on),
+        WireFromChild::SetRecording { on, expected_id } => ToMain::SetRecording { on, expected_id },
         WireFromChild::Closed => ToMain::Closed,
         WireFromChild::Failed => ToMain::Failed,
         WireFromChild::Export { id, svg, suggested } => ToMain::Export { id, svg, suggested },
@@ -3601,6 +3619,7 @@ struct RemoteSource {
     stash: VecDeque<WireFromParent>,
     next_id: u64,
     trace_on: bool,
+    recording_id: Option<u64>,
     ui_perf_ms: Option<f32>,
     version: Option<LiveVersion>,
     version_base: Instant,
@@ -3916,7 +3935,10 @@ impl ProfileSource for RemoteSource {
     }
 
     fn set_trace(&mut self, on: bool) -> Result<(), String> {
-        self.send(&WireFromChild::SetRecording { on });
+        self.send(&WireFromChild::SetRecording {
+            on,
+            expected_id: self.recording_id,
+        });
         Ok(())
     }
 
@@ -4001,7 +4023,7 @@ pub struct ProfileHost {
     /// key, recording on): a change is pushed again, so the
     /// window's cached state follows even while it asks for no
     /// snapshot (paused, or showing a saved trace).
-    last_status: Option<(Option<LiveVersion>, bool, Instant)>,
+    last_status: Option<(Option<LiveVersion>, Option<u64>, Instant)>,
     recording_error: Option<String>,
 }
 
@@ -4053,6 +4075,14 @@ fn reap_soon(child: Child) {
         let _ = guard.kill();
         let _ = guard.wait();
     }
+}
+
+/// Only change the recorder the hosted window saw when the operator clicked.
+fn apply_recording_request(profile: &mut FrameProfile, on: bool, expected_id: Option<u64>) -> Result<(), String> {
+    if profile.recording_id() != expected_id {
+        return Err(aurora_i18n::tr!("profile-viewer-recording-changed").to_owned());
+    }
+    LocalSource { profile }.set_trace(on)
 }
 
 impl ProfileHost {
@@ -4300,8 +4330,8 @@ impl ProfileHost {
                         },
                     }
                 }
-                ToMain::SetRecording(on) => {
-                    self.recording_error = LocalSource { profile }.set_trace(on).err();
+                ToMain::SetRecording { on, expected_id } => {
+                    self.recording_error = apply_recording_request(profile, on, expected_id).err();
                 }
                 ToMain::Export { id, svg, suggested } => {
                     // the dialog and its write run on their own
@@ -4343,24 +4373,24 @@ impl ProfileHost {
         }
         if let Some(writer) = &self.writer {
             let version = profile.live_version();
-            let on = profile.trace_on();
+            let recording_id = profile.recording_id();
             let now = Instant::now();
             // Send recording transitions immediately. A newer sample only
             // needs advertising at the same pace as snapshot fetches.
-            let due = self.last_status.is_none_or(|(last, was_on, sent)| {
-                on != was_on || version.map(|v| v.0) != last.map(|v| v.0) || (version != last && now - sent >= REFRESH)
+            let due = self.last_status.is_none_or(|(last, last_id, sent)| {
+                recording_id != last_id || version.map(|v| v.0) != last.map(|v| v.0) || (version != last && now - sent >= REFRESH)
             });
             if due
                 && writer
                     .try_send(WireFromParent::VersionUpdate {
                         version_key: version_key(version),
                         epoch_key: epoch_key(version),
-                        trace_on: on,
+                        recording_id,
                         ui_perf_ms: profile.averages().map(|a| a.part(Part::UiPerf)),
                     })
                     .is_ok()
             {
-                self.last_status = Some((version, on, now));
+                self.last_status = Some((version, recording_id, now));
             }
             if let Some(error) = &self.recording_error
                 && writer.try_send(WireFromParent::RecordingError { error: error.clone() }).is_ok()
@@ -4540,6 +4570,7 @@ impl ProfileWindowApp {
     /// should exit (its panel was toggled off).
     fn poll_host(&mut self) -> bool {
         let mut exit = false;
+        let mut recording_error = None;
         // Keep the sidebar current while the plot is frozen. Polling the
         // scan does not need a draw unless the file list actually changed.
         let mut repaint = self.state.sidebar_open && refresh_files(&mut self.state);
@@ -4554,9 +4585,13 @@ impl ProfileWindowApp {
                 WireFromParent::VersionUpdate {
                     version_key,
                     epoch_key,
-                    trace_on,
+                    recording_id,
                     ui_perf_ms,
-                } => self.source.apply_status_update(version_key, epoch_key, trace_on, ui_perf_ms),
+                } => {
+                    self.source.recording_id = recording_id;
+                    self.source
+                        .apply_status_update(version_key, epoch_key, recording_id.is_some(), ui_perf_ms);
+                }
                 WireFromParent::Focus => {
                     if let Some(window) = &self.window {
                         window.focus_window();
@@ -4571,7 +4606,7 @@ impl ProfileWindowApp {
                     repaint = true;
                 }
                 WireFromParent::RecordingError { error } => {
-                    self.state.recording_error = Some(error);
+                    recording_error = Some(error);
                     repaint = true;
                 }
                 WireFromParent::FetchReply { .. } => {}
@@ -4581,6 +4616,9 @@ impl ProfileWindowApp {
         if previous_recording != recording {
             sync_recording(&mut self.state, recording);
             repaint = true;
+        }
+        if recording_error.is_some() {
+            self.state.recording_error = recording_error;
         }
         if self.state.loaded_name.is_none() && (self.state.follow || self.state.playing) && previous_version != self.source.live_version() {
             repaint = true;
@@ -5009,6 +5047,7 @@ pub fn run_child() {
         stash: VecDeque::new(),
         next_id: 0,
         trace_on: false,
+        recording_id: None,
         ui_perf_ms: None,
         version: None,
         version_base: Instant::now(),
@@ -5313,6 +5352,30 @@ mod tests {
     }
 
     #[test]
+    fn trace_import_rejects_a_non_regular_path() {
+        let error = load_trace_file(&std::env::temp_dir(), &AtomicBool::new(false))
+            .err()
+            .expect("a directory cannot be imported");
+        assert_eq!(error, aurora_i18n::tr!("profile-viewer-load-not-file"));
+    }
+
+    #[test]
+    fn stale_hosted_stop_cannot_stop_the_successor_recording() {
+        let mut profile = FrameProfile::new(false);
+        profile.set_trace(true);
+        let first = profile.recording_id();
+        assert!(first.is_some());
+        profile.set_trace(false);
+        profile.set_trace(true);
+        let second = profile.recording_id();
+        assert!(second.is_some());
+        assert_ne!(first, second);
+        assert!(apply_recording_request(&mut profile, false, first).is_err());
+        assert_eq!(profile.recording_id(), second);
+        profile.set_trace(false);
+    }
+
+    #[test]
     fn another_trace_selection_cancels_the_worker_and_keeps_only_the_latest_path() {
         let (_result, rx) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -5398,6 +5461,7 @@ mod tests {
             stash: VecDeque::new(),
             next_id: 0,
             trace_on: true,
+            recording_id: None,
             ui_perf_ms: Some(0.5),
             version: None,
             version_base: Instant::now(),

@@ -31,7 +31,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::fmt::Write as _;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// How much timeline the ring keeps (seconds of frames).
@@ -184,8 +184,12 @@ type WorkerReading = (
     Option<crate::power_state::State>,
 );
 
+static NEXT_RECORDING_ID: AtomicU64 = AtomicU64::new(1);
+
 /// The last [`WINDOW_US`] of frames, in arrival order in each lane.
 pub struct Recorder {
+    /// Stable from creation, before the first frame establishes the time origin.
+    id: u64,
     epoch: Option<Instant>,
     /// The first recorded frame's start: what may enter the capture
     /// (render packets, compiles, marks). Kept apart from `epoch`,
@@ -282,6 +286,7 @@ pub struct Recorder {
 impl Default for Recorder {
     fn default() -> Self {
         Recorder {
+            id: NEXT_RECORDING_ID.fetch_add(1, Ordering::Relaxed),
             epoch: None,
             capture_at: None,
             seq: 0,
@@ -644,6 +649,15 @@ fn render_end_us(sample: &RenderSample) -> u64 {
             .sum::<u64>()
 }
 
+/// Submission origin on the trace clock, shared by live and exported GPU slices.
+fn gpu_submit_us(sample: &RenderSample, epoch: Option<Instant>) -> Option<u64> {
+    if let Some(submitted) = sample.submit_at {
+        let offset = epoch.and_then(|epoch| submitted.checked_duration_since(epoch)).unwrap_or_default();
+        return Some(offset.as_micros() as u64);
+    }
+    (sample.submit_us != u64::MAX).then(|| sample.start_us + sample.submit_us)
+}
+
 fn gpu_events(sample: &GpuSample) -> u64 {
     1 + sample.spans.len() as u64
 }
@@ -792,8 +806,8 @@ impl LiveData {
         let mut render_end = 0u64;
         let mut submit_at: std::collections::HashMap<(u64, u64), u64> = std::collections::HashMap::new();
         for sample in &self.renders {
-            if sample.submit_us != u64::MAX {
-                submit_at.insert((sample.generation, sample.index), sample.start_us + sample.submit_us);
+            if let Some(at) = gpu_submit_us(sample, Some(self.epoch)) {
+                submit_at.insert((sample.generation, sample.index), at);
             }
             let scalars = self
                 .scalars
@@ -1146,6 +1160,10 @@ impl BaselineGate {
 }
 
 impl Recorder {
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+
     fn at(&self, t: Instant) -> u64 {
         self.epoch
             .and_then(|e| t.checked_duration_since(e))
@@ -2109,7 +2127,7 @@ impl Recorder {
         let mut submit_keys: std::collections::HashSet<(u64, u64)> = std::collections::HashSet::new();
         for sample in &renders {
             keys.insert((sample.generation, sample.index));
-            if sample.submit_us != u64::MAX {
+            if gpu_submit_us(sample, Some(epoch)).is_some() {
                 submit_keys.insert((sample.generation, sample.index));
             }
         }
@@ -2538,11 +2556,7 @@ impl Recorder {
             .renders
             .iter()
             .filter_map(|r| {
-                let at = match r.submit_at {
-                    Some(t) => self.at(t),
-                    None if r.submit_us != u64::MAX => r.start_us + r.submit_us,
-                    None => return None,
-                };
+                let at = gpu_submit_us(r, self.epoch)?;
                 Some(((r.generation, r.index), at))
             })
             .collect();
@@ -4806,6 +4820,13 @@ mod tests {
             !json.contains("\"ts\":6000,\"dur\":1500"),
             "not the render-start submit offset fallback: {json}"
         );
+        let live = rec.live_data(20_000).expect("recording").lay();
+        let span = live
+            .events
+            .iter()
+            .find(|event| event.lane == 3 && event.frame == 41)
+            .expect("live GPU span");
+        assert_eq!((span.start_us, span.dur_us), (12_000, 1_500));
     }
 
     #[test]

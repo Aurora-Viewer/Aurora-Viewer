@@ -1760,6 +1760,11 @@ impl FrameProfile {
         self.trace.is_some()
     }
 
+    /// Identify the active recorder even before it has a timeline origin.
+    pub(crate) fn recording_id(&self) -> Option<u64> {
+        self.trace.as_ref().map(crate::profile_trace::Recorder::id)
+    }
+
     /// The cheap version of the snapshot `live_data` would lay now
     /// (`None` while not recording): the profile viewer compares it
     /// before laying, so an idle recording costs a counter read, not
