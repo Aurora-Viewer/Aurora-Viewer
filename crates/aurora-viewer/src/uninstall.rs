@@ -242,6 +242,10 @@ pub enum Kind {
     /// The running viewers' status files (`instances.rs`).
     Instances,
     MediaPlugins,
+    /// The chat translation's downloaded models
+    /// (`settings::translate_models_dir`). Listed in a build without the
+    /// translation too: an earlier one may have left them.
+    TranslateModels,
     /// The ffmpeg pack the Director's recording downloads
     /// (`director_ffmpeg::pack_root`).
     FfmpegPack,
@@ -361,6 +365,7 @@ pub fn folder_candidates(chosen_cache: &[PathBuf], transcripts: &[PathBuf], blen
     out.push((Kind::Logs, crate::logging::logs_dir()));
     out.push((Kind::Instances, crate::instances::folder()));
     out.push((Kind::MediaPlugins, crate::settings::media_plugins_dir()));
+    out.push((Kind::TranslateModels, crate::settings::translate_models_dir()));
     out.push((Kind::FfmpegPack, crate::director_ffmpeg::pack_root()));
     out.extend(transcripts.iter().cloned().map(|dir| (Kind::Transcripts, dir)));
     out.extend(
@@ -450,6 +455,7 @@ pub fn kind_label(kind: Kind) -> &'static str {
         Kind::Logs => tr!("uninstall-kind-logs"),
         Kind::Instances => tr!("uninstall-kind-instances"),
         Kind::MediaPlugins => tr!("uninstall-kind-media-plugins"),
+        Kind::TranslateModels => tr!("uninstall-kind-translate-models"),
         Kind::FfmpegPack => tr!("uninstall-kind-ffmpeg-pack"),
         Kind::Transcripts => tr!("uninstall-kind-transcripts"),
         Kind::BlenderBackups => tr!("uninstall-kind-blender-backups"),

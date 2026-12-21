@@ -4035,6 +4035,7 @@ uninstall-kind-chosen-cache = Cache (dossier choisi)
 uninstall-kind-logs = Journaux
 uninstall-kind-instances = Fichiers d’état des viewers ouverts
 uninstall-kind-media-plugins = Plugins média
+uninstall-kind-translate-models = Modèles de traduction du chat
 uninstall-kind-ffmpeg-pack = ffmpeg téléchargé pour l’enregistrement du Director
 uninstall-kind-transcripts = Historique des conversations (dossier choisi)
 uninstall-kind-blender-backups = Sauvegardes des préférences de Blender faites par l'installeur du module

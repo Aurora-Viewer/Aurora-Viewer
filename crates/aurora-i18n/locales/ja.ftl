@@ -3952,6 +3952,7 @@ uninstall-kind-chosen-cache = キャッシュ（選択したフォルダ）
 uninstall-kind-logs = ログ
 uninstall-kind-instances = 起動中のビューアの状態ファイル
 uninstall-kind-media-plugins = メディアプラグイン
+uninstall-kind-translate-models = チャット翻訳のモデル
 uninstall-kind-ffmpeg-pack = ディレクターの録画用にダウンロードしたffmpeg
 uninstall-kind-transcripts = 会話履歴（選択したフォルダ）
 uninstall-kind-blender-backups = アドオンのインストーラが作成したBlender設定のバックアップ

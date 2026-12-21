@@ -228,7 +228,7 @@ pub fn license_modal(ctx: &egui::Context, p: &Palette, st: &mut DownloadUi) {
                 );
                 ui.add_space(4.0);
                 widgets::surface(ui, p, |ui| {
-                    egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                    crate::ui::scroll_area::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.label(RichText::new(text.as_str()).small());
                     });
