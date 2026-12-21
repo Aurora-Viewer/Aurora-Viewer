@@ -593,6 +593,9 @@ pub(super) fn build(
                     }
                 }
                 let skin = if draft.preview_weights && !draft.preview_physics {
+                    // a level read from a file without the skin its High
+                    // model has is drawn unposed too
+                    unposed |= model.skin.is_none() && high.skin.is_some();
                     model.skin.as_ref().and_then(|skin| {
                         let Some(joints) = skin
                             .names
@@ -1317,10 +1320,13 @@ mod tests {
         // drawn, and a joint the rig lacks there leaves the mesh unposed,
         // so no rig over it
         draft.inspector.selected_joint = "mPelvis".into();
-        let with_level = |names: Vec<String>| {
+        let with_level = |names: Option<Vec<String>>| {
             let mut draft = draft.clone();
             let mut level = draft.scene.models[0].clone();
-            level.skin.as_mut().expect("skinned").names = names;
+            match names {
+                Some(names) => level.skin.as_mut().expect("skinned").names = names,
+                None => level.skin = None,
+            }
             draft.prepared = Some(Arc::new(super::super::mesh::Prepared {
                 lods: vec![[None, None, None, Some(level)]],
                 physics: vec![None],
@@ -1331,14 +1337,19 @@ mod tests {
             draft
         };
         let torso = avatars.rig.names["mTorso"] as u32;
-        let rigged_torso = render(&with_level(vec!["mTorso".into()])).parts.into_iter().any(|part| {
+        let rigged_torso = render(&with_level(Some(vec!["mTorso".into()]))).parts.into_iter().any(|part| {
             part.guide.is_some_and(|g| g.color == rig_colors::RIGGED && !g.lines) && part.vertices.iter().all(|v| v.joints[0] == torso)
         });
         assert!(rigged_torso, "the shown level's joint is marked rigged");
         assert_eq!(
-            render(&with_level(vec!["Bip01 Spine".into()])).parts.len(),
+            render(&with_level(Some(vec!["Bip01 Spine".into()]))).parts.len(),
             faces,
             "no rig over a level the rig cannot pose"
+        );
+        assert_eq!(
+            render(&with_level(None)).parts.len(),
+            faces,
+            "no rig over a level read without its skin"
         );
         // weights that cannot go up (unknown joints turn them off): no rig
         draft.options.skin = false;
