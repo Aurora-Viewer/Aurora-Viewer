@@ -122,7 +122,12 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   author may ask in a comment), remove its label by hand: it takes a slot
   and the author's newest other PR in review waits instead. PRs a
   maintainer has started reviewing, or in the merge queue, keep their slot;
-  the team's PRs never wait. To see the
+  the team's PRs never wait. The team is the organisation's members and the
+  repository's collaborators. The workflow cannot see a private
+  membership, so it also counts anyone with write access to the repository
+  as the team; a member with read or triage access and a private membership
+  counts as outside until they make their membership public (the
+  organisation's People page). To see the
   plan without changing anything: Actions › Review slots › Run workflow
   (dry run ticked), or `./scripts/pr-slots.ps1 -Sweep -DryRun`.
 - **Bugfix freeze** (since 2026-12-09): until the major bugs are fixed,
