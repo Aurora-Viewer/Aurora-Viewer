@@ -215,6 +215,19 @@ What each part tells the one who fixes it:
   `gpu-device-fault-private.txt` in the session's crash folder, on the PC,
   never into the report. Shown when the card was lost, the report itself
   keeping that the loss happened.
+- **GPU pass at the first loss**: only when the viewer ran with
+  `AURORA_GPU_MARKERS=1` (testers chasing a loss; off by default, as the
+  markers cost a little every frame). The render pass the card stopped in
+  at the first loss of the session, as for the driver's report (the GPU
+  work row's loss can be a later one, after a recovery). It is inferred
+  from the markers: the first pass of the frame not finished, though later
+  passes can overlap it on the card. It is named from a fixed list (`the
+  ray-traced passes [ray-traced]`), or reads `after the frame's last pass,
+  or at the next frame's start` when the frame had ended (work outside the
+  frame's passes, or the next frame lost before its first marker: the
+  markers cannot tell which), or says why there is none (the driver does
+  not offer the markers, the loss simulated or not confirmed by Vulkan, no
+  pass finished, values no frame sent). Shown when the card was lost.
 - **GPU recoveries**: the graphics card resets the viewer recovered from
   during the session (Preferences › Graphics, on by default), how many, and for the first
   five when in the session, how long the recovery took and whether it came
@@ -377,19 +390,24 @@ driver or the last state seen, not the cause. Its signature is the card
 family from the GPU row (`NVIDIA RTX 30`, `AMD RX 9000`, `AMD integrated`,
 `Intel Arc`, `Apple M2`, with ` laptop` for a laptop chip) and the system
 (Windows, macOS, Linux). A GPU loss adds the work the card had in hand
-(`hang`, `fault`, `at startup`, from the "GPU work at the loss" row). An
-unexpected shutdown adds how it ended (system restarted, out-of-memory
-kill, viewer and watcher stopped together, ended from outside, or the exit
-code) and the window (never shown, not answering, answering). A `Freeze`
-or a `GPU not responding` whose "End of session" row names the
-out-of-memory killer (Linux) is grouped the same way, as an unexpected
-shutdown by an out-of-memory kill: its stack is where the viewer waited
-while the system ran out of memory. The version, the driver and the model
-inside the family stay out, so the reports of one group land on one issue,
-renamed for example
-`Crash: GPU device lost, NVIDIA RTX 30, hang (Windows)`. The comment of
-each duplicate on it also gives its risk factors (the settings that were
-on), so what tells the reports of a group apart stays visible.
+(`hang`, `fault`, `at startup`, from the "GPU work at the loss" row) and,
+when the "GPU pass at the first loss" row names one, the render pass the
+card stopped in (`pass ray-traced`, or `between frames`). That row needs
+`AURORA_GPU_MARKERS=1`, off by default: a report without it, or whose row
+says why there is no pass, stays in the group without a pass, and a loss at
+startup never has one. After a recovery the pass is the session's first
+loss's, while the work can be a later one's. An unexpected shutdown adds how
+it ended (system restarted, out-of-memory kill, viewer and watcher stopped
+together, ended from outside, or the exit code) and the window (never shown,
+not answering, answering). A `Freeze` or a `GPU not responding` whose "End
+of session" row names the out-of-memory killer (Linux) is grouped the same
+way, as an unexpected shutdown by an out-of-memory kill: its stack is where
+the viewer waited while the system ran out of memory. The version, the
+driver and the model inside the family stay out, so the reports of one group
+land on one issue, renamed for example
+`Crash: GPU device lost, NVIDIA RTX 30, hang (Windows)`. The comment of each
+duplicate on it also gives its risk factors (the settings that were on), so
+what tells the reports of a group apart stays visible.
 
 The signature lives in a hidden comment, the last line of the triage
 section. An open issue is a reference only when it carries the
@@ -400,12 +418,17 @@ issue signed before the label existed becomes a reference again once
 "Run workflow" triages it again. A
 closed issue is not a reference: a crash that comes back after its fix
 opens a new issue. "Run workflow" with an issue number triages it again,
-for example once the symbols of its version are published. Locally, on a
+for example once the symbols of its version are published. Runs take
+turns, one at a time: a report is never closed against a reference
+that another run is triaging again. Start "Run workflow" from `main`:
+a run from a branch whose workflow has no `crash-triage` concurrency
+group does not wait its turn. Locally, on a
 crash session's `public-report.md` and an unzipped symbol file:
 `./scripts/crash-triage.ps1 -ReportFile <public-report.md> -SymbolFile <aurora_viewer.sym>`
 prints the section, title and signature without writing to GitHub.
 `scripts/test-crash-triage.ps1` holds the fixture tests; the workflow runs
-them on the pull requests that change the triage.
+them on the pull requests that change the triage or the viewer's list of GPU
+passes (`gpu_diagnostics/model.rs`).
 
 The issue templates are in `.github/ISSUE_TEMPLATE/`; they set the issue
 type (Bug or Feature); the area labels (`chat`, `ui`, `avatar`…) are added

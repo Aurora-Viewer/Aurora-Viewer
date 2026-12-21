@@ -534,6 +534,14 @@ impl Rez {
         self.sweeping.len()
     }
 
+    /// Switching presentation while the first grid is already visible
+    /// must cover that resident too, without hiding later outfit changes.
+    pub(super) fn arriving(&self, idx: usize, id: Uuid) -> bool {
+        self.units
+            .get(&idx)
+            .is_some_and(|u| u.avatar && !u.outfit && u.id == id && matches!(u.phase, Phase::Waiting | Phase::Hologram(_)))
+    }
+
     /// Avatar `idx` is drawn by the effect (its grid, its line or its
     /// fade), or was shown by the grid's time limit: no cloud for it, and
     /// not hidden while it loads.
@@ -711,6 +719,7 @@ impl Scene {
             .keys()
             .chain(self.rez.revealed.iter())
             .filter(|&&i| self.rez.shows_avatar(i))
+            .chain(self.loading.deferred.iter())
             .filter_map(|&i| world.objects.get(i).map(|o| o.full_id))
             .collect();
         if !ids.is_empty() {
@@ -814,6 +823,11 @@ impl Scene {
                 continue;
             };
             let wearer = self.gpu.get(root).and_then(|g| g.owner_avatar);
+            // These are the old draw records. The resident may already
+            // have left the world or their slot may have been reused.
+            if self.loading.hides_derez(root, wearer) {
+                continue;
+            }
             if wearer.is_some_and(|a| taken_off.get(&a).copied().unwrap_or(0) >= OUTFIT_ITEMS) {
                 continue;
             }
@@ -1186,6 +1200,15 @@ impl Scene {
             present.insert(o.full_id);
             let look = Self::own_look(world, idx);
             let ours = o.full_id == world.agent_id;
+            if self.defers_avatar(idx) {
+                // The first complete frame goes straight to the normal
+                // appearance. Do not start a grid for late attachments.
+                rez.avatars_seen.insert(o.full_id, (now, look));
+                if let Some(unit) = rez.remove_unit(idx) {
+                    self.write_rez(renderer, &unit.members, [0; 4], false);
+                }
+                continue;
+            }
             // the animation editor's mirror of us (or a Fit lab mannequin) is
             // a copy made of what is
             // already on the screen: no arrival grid or line over it (nor
@@ -1220,7 +1243,7 @@ impl Scene {
                 continue;
             };
             let region_since = *rez.regions.entry(o.key.region).or_insert(now);
-            if rez.member_of.contains_key(&idx) || rez.units.contains_key(&idx) {
+            if self.defers_avatar(idx) || rez.member_of.contains_key(&idx) || rez.units.contains_key(&idx) {
                 continue;
             }
             if o.parent_id != 0 {
@@ -1250,6 +1273,9 @@ impl Scene {
                 let Some(avatar) = parent.filter(|&p| world.objects.get(p).is_some_and(|a| a.is_avatar())) else {
                     continue;
                 };
+                if self.defers_avatar(avatar) {
+                    continue;
+                }
                 // (the region's object of a copy drawn from the cache takes
                 // its place as it is: it was on the screen already)
                 if world

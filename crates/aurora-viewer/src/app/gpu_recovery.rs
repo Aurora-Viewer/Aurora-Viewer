@@ -100,6 +100,13 @@ impl App {
     /// A first launch: the graphics level from the card, like Firestorm's
     /// recommended settings; the test overrides still win.
     fn first_graphics_level(&mut self, info: &aurora_render::GpuInfo) {
+        let system_mb = {
+            use sysinfo::{MemoryRefreshKind, RefreshKind, System};
+            let system = System::new_with_specifics(RefreshKind::nothing().with_memory(MemoryRefreshKind::nothing().with_ram()));
+            Some(system.total_memory() / 1024 / 1024).filter(|&mb| mb > 0)
+        };
+        self.modest_texture_hardware =
+            crate::scene::texture_loading::modest_hardware(info.integrated && info.vendor_id != 0x106b, info.vram_mb, system_mb);
         if !std::mem::take(&mut self.settings.new_profile) {
             return;
         }
@@ -109,11 +116,6 @@ impl App {
             self.settings.save();
             return;
         }
-        let system_mb = {
-            use sysinfo::{MemoryRefreshKind, RefreshKind, System};
-            let system = System::new_with_specifics(RefreshKind::nothing().with_memory(MemoryRefreshKind::nothing().with_ram()));
-            Some(system.total_memory() / 1024 / 1024).filter(|&mb| mb > 0)
-        };
         let level = crate::graphics_presets::Preset::for_machine(info.integrated, info.vram_mb, system_mb);
         log::info!(
             "new profile: graphics level {level:?} (integrated {}, video memory {}, system memory {:?} MB)",

@@ -274,7 +274,7 @@ impl Recovery {
                     .inner_margin(12.0)
                     .corner_radius(radius)
                     .show(ui, |ui| {
-                        egui::ScrollArea::both()
+                        crate::ui::scroll_area::ScrollArea::both()
                             .id_salt("crash-trace")
                             .auto_shrink([false, false])
                             .max_height(height)
@@ -397,7 +397,7 @@ impl Recovery {
             .inner_margin(12.0)
             .corner_radius(radius)
             .show(ui, |ui| {
-                egui::ScrollArea::vertical()
+                crate::ui::scroll_area::ScrollArea::vertical()
                     .id_salt("crash-preview")
                     .auto_shrink([false, false])
                     .max_height(height)

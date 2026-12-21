@@ -1029,6 +1029,8 @@ pub struct App {
     frozen_cull: Option<CullView>,
     /// The camera's recent speed, for the textures' importance to it.
     texture_motion: crate::scene::texture_importance::CameraMotion,
+    /// Re-evaluated at device creation, including for existing profiles.
+    modest_texture_hardware: bool,
     /// Interface sounds caused by the widgets (clicks, keys, windows).
     sound_cues: ui::sound_cues::SoundCues,
     /// Last frame: microphone on, context menu open, interactive script
@@ -2405,11 +2407,19 @@ impl App {
                     ui: ci,
                     icon: Some((icon.into_raw(), w, h)),
                 });
+                crate::scene::loading_logo::prepare(ui_img);
             }
             Err(e) => log::warn!("logo decode failed: {e}"),
         });
 
-        let panels = Panels::from_settings(&settings);
+        let mut panels = Panels::from_settings(&settings);
+        if std::env::var_os("AURORA_DEMO").is_some() {
+            panels.prepare_demo(
+                std::env::var_os("AURORA_DEMO_SNAP").is_some(),
+                std::env::var_os("AURORA_DEMO_MINIMIZED").is_some(),
+                std::env::var("AURORA_DEMO_RESIZE").ok().as_deref(),
+            );
+        }
         let appearance_ui = ui::appearance::AppearanceUi::restored(settings.appearance_tab);
         let chat_ui = ChatUi::from_settings(&settings);
         let mut scene = Scene::new(cache, lib.clone());
@@ -2418,6 +2428,7 @@ impl App {
         });
         scene.draw_distance = settings.draw_distance;
         scene.lod_factor = settings.lod_factor;
+        scene.pbr_enabled = settings.pbr_enabled;
         scene.lod_repair = settings.lod_repair;
         scene.lod_lighten = settings.lod_lighten;
         scene.worn_near = settings.lod_worn_near();
@@ -2658,6 +2669,7 @@ impl App {
             tp_checks: Vec::new(),
             frozen_cull: None,
             texture_motion: Default::default(),
+            modest_texture_hardware: false,
             sound_cues: Default::default(),
             mic_was: false,
             context_menu_was: false,
@@ -4395,8 +4407,10 @@ impl App {
         self.options_ui.chat_log_share_offer = None;
         self.follow_ui = Default::default();
         self.portal_ui = Default::default();
+        // A preview can already own large buffered downloads.
+        self.scene.jobs.discard(std::mem::take(&mut self.object_export_job));
         self.object_export = Default::default();
-        self.object_export_job = Default::default();
+        self.cancel_unused_originals();
         self.particle_editor = Default::default();
         self.particle_inject = Default::default();
         self.portal_drop = None;
@@ -4914,6 +4928,10 @@ impl App {
             self.inventory_result(request, result);
             return;
         }
+        if let NetEvent::BakeDestination { destination, .. } = &ev {
+            self.local_bakes.set_destination(*destination, Instant::now());
+            return;
+        }
         if let NetEvent::BakeUploaded { request, result } = &ev {
             self.local_bakes.uploaded(*request, result);
             return;
@@ -4922,8 +4940,8 @@ impl App {
             self.local_bakes.cached_answer(*serial, faces);
             return;
         }
-        if let NetEvent::RebakeRequested(texture) = &ev {
-            if self.local_bakes.rebake(Instant::now()) {
+        if let NetEvent::RebakeRequested { source, texture } = &ev {
+            if self.local_bakes.rebake_from(&self.world, source, Instant::now()) {
                 log::info!("local bake: the region lacks a bake ({texture}), baking again");
             }
             return;
@@ -5526,6 +5544,7 @@ impl App {
                     self.world.social.avatar_names.load(&path);
                 }
                 self.screen = Screen::Loading { since: Instant::now() };
+                self.scene.textures.start_arrival();
                 self.world.notifications.started = false;
                 self.loading_frac = 0.0;
                 self.loading_target = 0.0;
@@ -5541,10 +5560,15 @@ impl App {
                 ));
                 self.restore_local_environment();
             }
-            NetEvent::TeleportLocal { .. } | NetEvent::TeleportStarted { .. } => {
+            NetEvent::TeleportLocal { .. } => {
+                self.scene.textures.start_arrival();
+                self.vr_rebase_after_travel();
+            }
+            NetEvent::TeleportStarted { .. } => {
                 self.vr_rebase_after_travel();
             }
             NetEvent::TeleportFinished { .. } => {
+                self.scene.textures.start_arrival();
                 self.vr_rebase_after_travel();
                 self.stop_local_typing();
                 // (TeleportFinish is the arrival in another region)
@@ -5850,7 +5874,7 @@ impl App {
             || self.mouse_mode != MouseMode::None
             || self.camera.mouselook()
             || !(focus_tool || alt)
-            || ctx.is_pointer_over_egui()
+            || self.interface_under_cursor()
             || ctx.egui_wants_pointer_input()
         {
             return None;
@@ -5877,7 +5901,9 @@ impl App {
     }
 
     /// Mouse motion: mouselook, camera drags (steering, Alt), right drag orbit.
-    fn camera_mouse_delta(&mut self, dx: f32, dy: f32) {
+    /// `absolute`: from a device that gives a position (raw_mouse.rs), in
+    /// screen pixels, not counts (camera::drag_width).
+    fn camera_mouse_delta(&mut self, dx: f32, dy: f32, absolute: bool) {
         if self.studio_transition.busy() {
             return;
         }
@@ -5916,7 +5942,7 @@ impl App {
         }
         if self.clicks.waiting() {
             // behind the click that will say what this motion drags
-            self.clicks.hold(click_pick::Held::Motion(dx, dy));
+            self.clicks.hold(click_pick::Held::Motion(dx, dy, absolute));
             return;
         }
         if self.hud_drag.is_some() {
@@ -5938,9 +5964,12 @@ impl App {
             // modifiers held now choose the drag (AltGr: Ctrl + Alt)
             let (_, ctrl) = self.mouse_alt_ctrl();
             let focus_tool = self.build.open && self.build.tool == crate::build::Tool::Focus && !ctrl && !self.shift;
-            let width = self.gfx.as_ref().map(|g| g.renderer.size().0 as f32).unwrap_or(1280.0);
+            // the width in UI points, as LLToolCamera's, or in pixels for a
+            // tablet's or a remote desktop's motion (camera::drag_width)
+            let physical = self.gfx.as_ref().map(|g| g.renderer.size().0 as f32).unwrap_or(1280.0);
+            let width = crate::camera::drag_width(physical, self.egui_ctx.pixels_per_point(), absolute);
             if self.mouse_mode == MouseMode::AvatarKeepOrbit {
-                self.camera.avatar_keep_orbit_drag(dx, dy, width, &mut self.world.agent);
+                self.camera.avatar_keep_orbit_drag(dx, dy, width, s, &mut self.world.agent);
             } else {
                 let mode = match self.mouse_mode {
                     MouseMode::Steer => crate::camera::ToolMode::Zoom,
@@ -5951,7 +5980,7 @@ impl App {
                     },
                     _ => crate::camera::ToolMode::from_mods(ctrl, self.shift),
                 };
-                self.camera.drag(mode, dx, dy, width, &mut self.world.agent);
+                self.camera.drag(mode, dx, dy, width, s, &mut self.world.agent);
             }
         } else if self.right_drag {
             if !self.right_gesture.motion(dx, dy, self.egui_ctx.pixels_per_point()) {
@@ -6068,7 +6097,7 @@ impl App {
                 Step::Press => self.with_mouse_mods(Self::on_left_press),
                 Step::Release => self.on_left_release(),
                 Step::RightButton(pressed) => self.mouse_input(MouseButton::Right, pressed, false),
-                Step::Drag(dx, dy) => self.camera_mouse_delta(dx, dy),
+                Step::Drag(dx, dy) => self.camera_mouse_delta(dx, dy, false),
                 Step::Walk(on) => {
                     if on {
                         self.down.insert(Input::key(KeyCode::ArrowUp));
@@ -8400,6 +8429,7 @@ impl App {
     /// grown to what the region needs while a loading or teleport screen
     /// (`covered`) hides what that costs (scene/geometry_need.rs).
     fn grow_geometry_ahead(&mut self, renderer: &mut Renderer, covered: bool) {
+        renderer.geometry.set_loading_region(self.world.main_region.filter(|_| covered));
         let Some(region) = self.world.main_region else {
             return;
         };
@@ -11170,8 +11200,16 @@ impl App {
         // the hold to the script but must not start automatic fly.
         // (held under @jump too: agent_jump still calls setFlying, only
         // LLAgent::moveUp refuses the jump itself)
+        // Walking on water, Aurora's bridge takes Up outright itself (its
+        // mode 13 capture, world/bridge/bridge.lsl syncControls): that hold
+        // is ours, not a script's upGrabbed, and must not stop the take-off
+        // (#3827). It is left out only once the simulator's count has it
+        // (ScriptControls::up_grabbed_by_scripts) and while the bridge's
+        // acknowledged capture lasts; another script that took Up still
+        // stops it, as in the Second Life viewer.
+        let bridge_holds_up = self.movement_runtime.water_walk.active() && self.bridge_runtime.captures_motion(now);
         if automatic_fly_held(&mut self.up_since, up_held, self.settings.automatic_fly, now)
-            && !self.world.script_controls.up_grabbed()
+            && !self.world.script_controls.up_grabbed_by_scripts(bridge_holds_up)
             && self.movement_runtime.native_fly_allowed()
             && !self.world.agent.flying
             && !self.world.agent.seated
@@ -12719,8 +12757,10 @@ impl App {
         if self.demo {
             crate::demo::tangents::tick(&mut self.world, &mut self.scene, self.frame_count);
             crate::demo::rigged_prop::tick(&mut self.world, &mut self.scene, self.frame_count);
+            crate::demo::wear::tick(&mut self.world, &mut self.scene, self.frame_count);
             crate::demo::coplanar_layers::tick(&mut self.world, &mut self.scene, self.frame_count);
             crate::demo::alpha_sort::tick(&mut self.world, &mut self.scene, self.frame_count);
+            crate::demo::mirror::tick(&mut self.world, self.frame_count);
             crate::demo::deck::tick(&mut self.world, self.frame_count);
             if let Some((eye, at)) = crate::demo::deck::view(self.frame_count).or_else(|| crate::demo::dome::view(self.frame_count)) {
                 self.camera.set_view(eye, at, &mut self.world.agent, &self.settings.camera);
@@ -12900,6 +12940,13 @@ impl App {
                 && let Some(event) = crate::demo::chatlog::delayed_mute_list(self.frame_count)
             {
                 self.world.apply(event);
+            }
+            if self.demo {
+                crate::demo::chatlog::poll_service_clock();
+                // AURORA_DEMO_CHATLOG=restore:echo: one message by both paths (#6319)
+                for event in crate::demo::chatlog::restore_echo_events(self.frame_count, self.world.agent_id) {
+                    self.world.apply(event);
+                }
             }
             // AURORA_DEMO_CHATLOG=service:recvim: Nova's burst, when due
             if self.demo
@@ -13546,6 +13593,7 @@ impl App {
         // weather, no shadows (`FrameParams::scene_paused`)
         let scene_paused = self.scene_paused();
         self.scene.drawing_paused = scene_paused;
+        let mut texture_frame = None;
         if in_world {
             self.step_draw_distance();
             let wanted = self.settings.draw_stepping.map_or(self.settings.draw_distance, |s| s.user);
@@ -13570,6 +13618,7 @@ impl App {
                 pixel_angle: lod_height as f32 / self.camera.fov_y.max(1e-3),
             };
             self.scene.lod_factor = self.settings.lod_factor;
+            self.scene.set_pbr_enabled(&mut self.world, self.settings.pbr_enabled);
             let (repair, lighten) = self.lod_options();
             self.scene
                 .set_lod_options(&mut self.world, repair, lighten, self.settings.lod_worn_near());
@@ -13619,6 +13668,20 @@ impl App {
             // behind a loading or teleport screen, whose frames show nothing
             let covered = matches!(self.screen, Screen::Loading { .. }) || self.tp_overlay.as_ref().is_some_and(|o| o.end.is_none());
             self.scene.sync_budget = if covered { Duration::from_millis(8) } else { results_budget };
+            let adaptive = crate::scene::texture_loading::enabled(
+                self.settings.adaptive_texture_loading,
+                self.modest_texture_hardware,
+                self.settings.max_texture_resolution,
+            );
+            self.scene.held_at = hold.map(|h| h.at);
+            let focus = self.camera.focus_object_id().and_then(|id| self.world.objects.index_of_uuid(&id));
+            self.scene.set_geometry_policy(
+                &mut gfx.renderer,
+                &self.world,
+                adaptive,
+                self.modest_texture_hardware || self.settings.max_texture_resolution <= 512,
+                focus,
+            );
             self.grow_geometry_ahead(&mut gfx.renderer, covered);
             self.scene.process_results(&mut gfx.renderer, &self.net, results_budget);
             self.frame_profile.lap(Lap::Results);
@@ -13729,6 +13792,12 @@ impl App {
                 log::info!("demo animation edit: {} frozen skeletons", self.scene.paused_skeletons.len());
             }
             // poses first: attachments follow their bone in the same frame
+            self.scene.textures.set_scene_priority(self.settings.prioritize_world_textures);
+            // Most demo residents have no appearance to wait for.
+            static DEMO_CLOUD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            let skip_demo_loading = self.demo && !*DEMO_CLOUD.get_or_init(|| std::env::var_os("AURORA_DEMO_CLOUD").is_some());
+            let appearance = if skip_demo_loading { 0 } else { self.settings.avatar_loading_mode };
+            self.scene.prepare_avatar_loading(&self.world, appearance);
             self.scene.update_foot_scope(&self.world, cull, world_frame);
             let completed = self.scene.update_poses(&mut self.world, self.camera.position, world_frame);
             self.scene.set_auto_hover_second_life(matches!(
@@ -14008,7 +14077,6 @@ impl App {
                 );
             }
             self.scene.update_beacons(&mut self.world, &self.settings.beacons, &cull);
-            self.scene.held_at = hold.map(|h| h.at);
             if studio_view.is_some() {
                 self.scene.fov_y = render_fov;
             }
@@ -14055,7 +14123,7 @@ impl App {
                 // mouse moves over the focused media
                 self.media_cursor = None;
                 if self.media.focus.is_some()
-                    && !self.egui_ctx.is_pointer_over_egui()
+                    && !self.interface_under_cursor()
                     && let Some(ray) = gfx.renderer.cursor_ray(self.cursor_pos.0, self.cursor_pos.1)
                 {
                     let mods = aurora_media::Modifiers {
@@ -14114,12 +14182,7 @@ impl App {
             let t_part = self.scene.parts.lap(Part::ExtrasLodFades, t_part);
             // the demo avatars have no real bakes: no clouds offline unless
             // AURORA_DEMO_CLOUD is set
-            static DEMO_CLOUD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-            let mode = if self.demo && !*DEMO_CLOUD.get_or_init(|| std::env::var_os("AURORA_DEMO_CLOUD").is_some()) {
-                2
-            } else {
-                self.settings.loading_avatars
-            };
+            let mode = if skip_demo_loading { 2 } else { self.settings.loading_avatars };
             self.scene.hide_loading = mode == 0;
             self.scene.loading_bars = mode < 2;
             let clouds: Vec<uuid::Uuid> = if mode == 0 {
@@ -14129,7 +14192,11 @@ impl App {
                     .loading_avatars()
                     .keys()
                     .copied()
-                    .filter(|id| objects.index_of_uuid(id).is_none_or(|i| !rez.shows_avatar(i)))
+                    .filter(|id| {
+                        objects
+                            .index_of_uuid(id)
+                            .is_none_or(|i| !rez.shows_avatar(i) && !self.scene.defers_avatar(i))
+                    })
                     .collect()
             } else {
                 Vec::new()
@@ -14158,6 +14225,11 @@ impl App {
             self.spinning_cat_frame(&mut gfx.renderer, dt);
             self.scene.parts.lap(Part::ExtrasLines, t_part);
             self.frame_profile.lap(Lap::Extras);
+            let focus = self
+                .camera
+                .look_at_focus_object_id()
+                .and_then(|id| self.world.objects.index_of_uuid(&id));
+            self.scene.prepare_texture_loading(adaptive, camera_fast, focus);
             // the 3D drawing paused (gaming mode, busy_pause.rs): no culling
             // and no draw lists, nor what the build tools and the weather add
             // to them: the frame draws the empty lists (`empty_lists`, below)
@@ -14339,6 +14411,7 @@ impl App {
             );
             self.scene
                 .stream(&mut gfx.renderer, &self.net, &self.world, texture_budget * 1024 * 1024, frame_time);
+            texture_frame = Some(frame_time);
         }
         self.perf.update_ms = t_up.elapsed().as_secs_f32() * 1000.0;
         self.frame_profile.lap(Lap::Stream);
@@ -15462,6 +15535,7 @@ impl App {
                 .extend(ui::toolbar::demo_events(&ctx, self.frame_count, &mut self.toolbar_ui));
             raw.events.extend(ui::bars::favorites::demo_events(&ctx, self.frame_count));
             raw.events.extend(ui::chat::demo_events(&ctx, self.frame_count));
+            raw.events.extend(ui::contacts::demo_events(&ctx, self.frame_count));
             raw.events.extend(crate::demo::conv_button::input_events(&ctx, self.frame_count));
             raw.events.extend(crate::demo::chatlog::input_events(self.frame_count));
             raw.events.extend(ui::appearance::demo_events(self.frame_count));
@@ -15690,6 +15764,8 @@ impl App {
                 ui::menu::glaze(ui.ctx(), &self.palette);
             }
             windows_ms += t.elapsed().as_secs_f32() * 1000.0;
+            // last: the room egui's own pointer test reads (#6657)
+            ui::widgets::record_root_room(ui);
         });
         // the layers of tooltips and popups no longer shown, a capture's too
         self.layout_autosave.prune_layers(&ctx);
@@ -15787,7 +15863,7 @@ impl App {
             && self.mouse_mode == MouseMode::None
             && !self.camera.mouselook()
             && self.media_cursor.is_none()
-            && !ctx.is_pointer_over_egui()
+            && !self.interface_under_cursor()
             && !ctx.egui_wants_pointer_input()
         {
             let hud = self.scene.hover_hud(&self.world, self.cursor_pos);
@@ -15867,7 +15943,7 @@ impl App {
             full.platform_output.cursor_icon = egui::CursorIcon::PointingHand;
             full.platform_output.cursor_image = self.cursors.image(crate::interaction::Action::Touch, false);
         }
-        if !ctx.is_pointer_over_egui() && !ctx.egui_wants_pointer_input() && self.beacon_hover() {
+        if !self.interface_under_cursor() && !ctx.egui_wants_pointer_input() && self.beacon_hover() {
             full.platform_output.cursor_icon = egui::CursorIcon::PointingHand;
             full.platform_output.cursor_image = self.cursors.image(crate::interaction::Action::Touch, false);
         }
@@ -15893,7 +15969,7 @@ impl App {
                 && matches!(self.screen, Screen::World)
                 && self.mouse_mode == MouseMode::None
                 && !self.camera.mouselook()
-                && !ctx.is_pointer_over_egui()
+                && !self.interface_under_cursor()
                 && !ctx.egui_wants_pointer_input()
                 && self
                     .scene
@@ -15912,7 +15988,7 @@ impl App {
             || self.report_abuse.picking
             || self.particle_editor.picking
             || self.build.capturing_shape())
-            && !ctx.is_pointer_over_egui()
+            && !self.interface_under_cursor()
         {
             full.platform_output.cursor_icon = egui::CursorIcon::Crosshair;
             full.platform_output.cursor_image = self.cursors.pipette();
@@ -16271,10 +16347,19 @@ impl App {
         }
         // the second camera's view, drawn after this frame
         gfx.renderer.second_view = self.second_camera_job;
+        // HUD and UI demand are now known. A skipped frame leaves the
+        // reductions in the streamer for a fresh eligibility check.
+        let textures = &mut self.scene.textures;
+        let mut reduce_textures = |renderer: &mut Renderer| {
+            if let Some(frame) = texture_frame {
+                textures.reduce_for_render(renderer, frame);
+            }
+        };
         let stats = if self.demo && gfx.renderer.capture_request && std::env::var_os("AURORA_DEMO_RENDER_TEXTURE").is_some() {
-            gfx.renderer.render_world_texture_capture(fp, lists)
+            gfx.renderer.capture_world_with_texture_update(fp, lists, &mut reduce_textures)
         } else {
-            gfx.renderer.render(fp, lists, Some(egui_frame))
+            gfx.renderer
+                .render_with_texture_update(fp, lists, Some(egui_frame), &mut reduce_textures)
         };
         self.window_hidden.presented(stats.presented);
         self.photo_gpu_time(&stats);
@@ -18556,7 +18641,7 @@ impl App {
         self.frame_profile.settings(|| {
             format!(
                 "{width}x{height} vsync={} present={present} screen_hz={screen_hz:.0} fps_cap={} draw_distance={:.0} lod_factor={:.2} \
-                 max_avatars={} shadows={} shadow_quality={} probes={} mirrors={} {:?}",
+                 max_avatars={} shadows={} shadow_quality={} probes={} mirrors={} pbr_enabled={} {:?}",
                 s.vsync,
                 if s.fps_cap { s.fps_limit } else { 0 },
                 s.draw_distance,
@@ -18566,6 +18651,7 @@ impl App {
                 s.shadow_quality,
                 s.reflection_probes,
                 s.mirrors,
+                s.pbr_enabled,
                 s.render_settings(),
             )
         });
@@ -18687,10 +18773,10 @@ impl App {
     fn end_deep_profile(&mut self, renderer: &aurora_render::Renderer) {
         self.monitor_feed.upload_bytes = self.scene.textures.stats.uploaded_bytes_frame;
         // (the probes are read once a second for the resource monitor too)
-        if !self.deep_profile.tick() {
+        let in_world = self.in_world();
+        if !self.deep_profile.tick(in_world.then_some(&self.camera)) {
             return;
         }
-        let in_world = self.in_world();
         let texture_upload_bytes = std::mem::take(&mut self.scene.textures.stats.uploaded_bytes_frame);
         let st = &self.scene.stats;
         let tex = &self.scene.textures.stats;
@@ -18713,6 +18799,11 @@ impl App {
                 + render.index_used * 2;
             crate::deep_profile::PeriodSample {
                 avatars: scene.avatar_sample(),
+                added: self.world.objects.take_additions(),
+                known: self.world.objects.len(),
+                missing_roots: self.worn_complete.missing_roots,
+                sync_wait: st.sync_backlog,
+                visible: st.visible_objects,
                 gpu: crate::deep_profile::GpuMemory {
                     video: renderer.video_memory.read(&renderer.device),
                     textures: render.textures,
@@ -20662,6 +20753,16 @@ impl App {
         crate::login_accounts::second_life(&self.settings.grid, &self.settings.login_uri()) && !(self.demo && crate::demo::home::opensim())
     }
 
+    /// The session's grid is Second Life's main grid (Agni): Second Life's,
+    /// and neither the beta grid nor a typed Aditi address. The demo follows
+    /// the grid chosen, as for `second_life`: on Agni (the default) its map
+    /// shows the sectors, and `--grid aditi` shows their pill greyed.
+    fn agni(&self) -> bool {
+        self.second_life()
+            && self.settings.grid != crate::settings::GridChoice::SecondLifeBeta
+            && !self.settings.login_uri().to_ascii_lowercase().contains(".aditi.")
+    }
+
     /// The preferences window, in the world and over the login screen. Every
     /// setting is the viewer's own (settings.rs), so all of them can change
     /// before login; only the transcripts folder belongs to an account, and
@@ -21060,7 +21161,7 @@ impl App {
         let island = self.system_island();
         ui::bars::clock::set_chat_format(island.clock_format);
         ui::bars::clock::set_zone(island.clock_zone);
-        let beacon_hovered = !ctx.is_pointer_over_egui() && !ctx.egui_wants_pointer_input() && self.beacon_hover();
+        let beacon_hovered = !self.interface_under_cursor() && !ctx.egui_wants_pointer_input() && self.beacon_hover();
         self.beacon_hit = None;
         let mut t = Instant::now();
         if self.exit_prompt.open {
@@ -24695,6 +24796,7 @@ impl App {
                 };
                 self.worldmap_ui.history_zone = self.places_ui.demo_zone.unwrap_or(self.settings.tp_history_zone);
                 self.worldmap_ui.second_life = self.second_life();
+                self.worldmap_ui.agni = self.agni();
                 let wm = self.worldmap_ui.show(
                     &ctx,
                     &p,
@@ -26991,6 +27093,9 @@ impl ApplicationHandler for App {
                 }
                 match mode {
                     Mode::Restore => {
+                        if let Some(dir) = self.world.chat_log.dir() {
+                            chatlog::clear_restore_echo(dir, self.world.agent_id);
+                        }
                         chatlog::seed_restore(&mut self.world);
                         self.world.restore_open_ims(true);
                     }
@@ -27009,11 +27114,11 @@ impl ApplicationHandler for App {
                     // the offline messages open Nova's conversation; the
                     // Chat Service's pages come through `demo_reply`
                     Mode::Offline => {}
-                    // service:skew: a live IM the demo service keeps too
-                    // (#4233)
+                    // The clock scenarios: a live IM the demo service
+                    // keeps too (#4233, #6215).
                     Mode::Service => {
-                        if chatlog::service_skew() {
-                            self.world.apply(chatlog::skewed_live_message(me));
+                        if chatlog::service_skew() || chatlog::service_refine() {
+                            self.world.apply(chatlog::service_live_message(me));
                         }
                         // service:recvim (#5246): an IM of Nova's shown as
                         // sent, then @recvim=n; her burst arrives later,
@@ -28213,6 +28318,7 @@ impl ApplicationHandler for App {
                     self.world.apply(ev);
                 }
             }
+            self.demo_worn_complete(true);
             // AURORA_DEMO_CLOUD=self: our avatar with an invisible head bake,
             // wearing a mesh that cannot be downloaded (issue #121)
             if std::env::var("AURORA_DEMO_CLOUD").is_ok_and(|v| v == "self") {
@@ -29593,7 +29699,7 @@ impl ApplicationHandler for App {
     fn device_event(&mut self, _el: &ActiveEventLoop, _id: winit::event::DeviceId, event: DeviceEvent) {
         if let DeviceEvent::MouseMotion { delta } = event {
             // a remote desktop's or a tablet's position: its motion (raw_mouse.rs)
-            let Some(delta) = crate::raw_mouse::motion(delta) else {
+            let Some(crate::raw_mouse::Motion { delta, absolute }) = crate::raw_mouse::motion(delta) else {
                 return;
             };
             // the warp to the centre that preceded a macOS lock
@@ -29625,7 +29731,7 @@ impl ApplicationHandler for App {
                 return;
             }
             let dy = if self.settings.invert_mouse { -delta.1 } else { delta.1 };
-            self.camera_mouse_delta(delta.0 as f32, dy as f32);
+            self.camera_mouse_delta(delta.0 as f32, dy as f32, absolute);
         }
     }
 

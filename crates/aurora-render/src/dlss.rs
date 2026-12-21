@@ -3691,7 +3691,11 @@ mod imp {
             Ok((raw, rr)) => {
                 INSTANCE.store(true, Ordering::Relaxed);
                 RR_INSTANCE.store(rr, Ordering::Relaxed);
-                // Linux's is wgpu-hal's own, with the layer when asked
+                // Linux's is wgpu-hal's own, with the layer when asked.
+                // Windows' stays without it: once the instance has the
+                // layer and debug_utils, Streamline 2.14 registers its own
+                // messenger, which passes each message to its log as a
+                // printf format, and the `%` of SPIR-V messages crash it
                 #[cfg(windows)]
                 if let Some(text) = crate::main_thread::validation_unreached(
                     desc.flags,
@@ -3947,15 +3951,15 @@ mod imp {
             #[cfg(not(target_os = "linux"))]
             let _ = with_fg;
             // the driver's fault report, where it is offered (gpu_diagnostics)
-            let mut fault_feature = fault.feature();
+            let mut fault_feature = fault.features();
             // SAFETY: features, limits and hints are the descriptor's, as
             // wgpu's own `request_device` passes them; the callback asks
             // the library with this adapter's live instance and physical
             // device, and only adds extensions, queues and features the
             // device supports, the feature structure outliving the call;
             // a refusal is wgpu-hal's panic, taken as the error while the
-            // fault report is asked for (gpu_diagnostics::refusal_as_error)
-            let opened = crate::gpu_diagnostics::refusal_as_error(fault.enabled, || unsafe {
+            // fault report or the markers are asked for (gpu_diagnostics::refusal_as_error)
+            let opened = crate::gpu_diagnostics::refusal_as_error(fault.asks(), || unsafe {
                 raw_adapter.open_with_callback(
                     desc.required_features,
                     &limits,
@@ -4002,7 +4006,7 @@ mod imp {
         let attempt = |with_rr: bool, with_fg: bool| {
             let tried = open(with_rr, with_fg, fault);
             match &tried.0 {
-                Err(e) if fault.enabled => {
+                Err(e) if fault.asks() => {
                     log::warn!("DLSS: device with the driver's fault report failed: {e}: opening it without");
                     let mut without = *fault;
                     without.disable();

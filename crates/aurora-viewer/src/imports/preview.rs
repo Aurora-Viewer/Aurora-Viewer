@@ -511,6 +511,8 @@ pub(super) fn build(
                 });
             }
         }
+        // decoded again by the caller (`Source::load_pixels`)
+        Source::Stored(..) => return Err(aurora_assets::AssetError::invalid("texture pixels are not loaded")),
         Source::Texture(pixels) if target == 9 => {
             let params = aurora_prim::VolumeParams {
                 sculpt: Some(aurora_prim::params::SculptParams {
@@ -702,6 +704,8 @@ impl Imports {
         }
         entry.material_large_pending[slot] = true;
         let image = image.clone();
+        // asked for by hand, it never waits; previews wait for it
+        let turn = image.stored.is_some().then(|| self.reading.clone());
         let options = if image.asset.is_none() {
             entry.options
         } else {
@@ -718,15 +722,22 @@ impl Imports {
         jobs.execute(move || {
             // The loupe keeps native detail when it already fits. Larger maps
             // show the actual upload reduction instead of a 2K-only preview.
-            let pixels = if image.pixels.width <= options.max_width && image.pixels.height <= options.max_height {
-                Some(image.pixels.clone())
-            } else {
-                import_texture::prepare(&image.pixels, options).ok().map(Arc::new)
-            };
+            let pixels = image.loaded().map_err(|error| {
+                log::warn!("import: no large map preview: {error}");
+                let _ = tx.send(Worker::Unreadable(id, generation, error));
+            });
+            let pixels = pixels.ok().and_then(|pixels| {
+                if pixels.width <= options.max_width && pixels.height <= options.max_height {
+                    Some(pixels)
+                } else {
+                    import_texture::prepare(&pixels, options).ok().map(Arc::new)
+                }
+            });
             let pixels = pixels.map(|pixels| {
                 let rgba = crate::scene::jobs::to_rgba(pixels.components, &pixels.data, pixels.width as usize * pixels.height as usize);
                 egui::ColorImage::from_rgba_unmultiplied([pixels.width as usize, pixels.height as usize], &rgba)
             });
+            drop(turn);
             let _ = tx.send(Worker::MaterialLargePreview(id, generation, slot, image.key, pixels));
             wake.request_repaint();
         });
@@ -762,6 +773,13 @@ impl Imports {
             entry.preview_error = None;
             return;
         }
+        let Some(turn) = self.preview_turn(&source, ctx) else {
+            // the window asks again for a model of another generation
+            let entry = self.entries.iter_mut().find(|e| e.id == id).expect("entry exists");
+            entry.preview_error = None;
+            entry.model_generation = None;
+            return;
+        };
         let options = self.options(entry);
         let target = entry.texture_target;
         let shape = entry.material_shape;
@@ -772,12 +790,14 @@ impl Imports {
         entry.preview_pending = true;
         entry.preview_job_generation = generation;
         entry.preview_error = None;
-        if let Some((_, error)) = self.message_preview.take_if(|(from, _)| *from == id)
-            && error == self.message
-        {
-            self.message.clear();
-        }
+        self.clear_preview_message(id);
         jobs.execute(move || {
+            if let Err(error) = source.load_pixels() {
+                drop(turn);
+                let _ = tx.send(Worker::Unreadable(id, generation, error));
+                wake.request_repaint();
+                return;
+            }
             let result = (|| {
                 let prepared = if let Source::Mesh(draft) = &mut source {
                     if draft.prepared.is_none() {

@@ -101,6 +101,12 @@ impl SessionLog {
     pub(super) fn opened_by(&mut self, opener: Opener) {
         self.opener = Some(opener);
     }
+
+    /// Where the server's history will stop, for the tests.
+    #[cfg(test)]
+    pub(super) fn opener(&self) -> Option<&Opener> {
+        self.opener.as_ref()
+    }
 }
 
 /// What a view needs to follow a list of lines without reading them all

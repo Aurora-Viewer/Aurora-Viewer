@@ -2069,7 +2069,7 @@ impl Viewfinder {
                             v
                         }),
                     ];
-                    egui::ScrollArea::vertical()
+                    crate::ui::scroll_area::ScrollArea::vertical()
                         .id_salt("vf_help_scroll")
                         .max_height((screen.height() - 112.0).max(80.0))
                         .show(ui, |ui| {

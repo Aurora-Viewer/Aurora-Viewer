@@ -331,38 +331,6 @@ impl ScrollArea {
     }
 }
 
-/// The offset part of the builder, for helpers that take egui's
-/// `ScrollArea` or this one while some windows still use egui's.
-pub trait Offsets: Sized {
-    fn animated(self, animated: bool) -> Self;
-    fn vertical_scroll_offset(self, offset: f32) -> Self;
-    fn horizontal_scroll_offset(self, offset: f32) -> Self;
-}
-
-impl Offsets for ScrollArea {
-    fn animated(self, animated: bool) -> Self {
-        ScrollArea::animated(self, animated)
-    }
-    fn vertical_scroll_offset(self, offset: f32) -> Self {
-        ScrollArea::vertical_scroll_offset(self, offset)
-    }
-    fn horizontal_scroll_offset(self, offset: f32) -> Self {
-        ScrollArea::horizontal_scroll_offset(self, offset)
-    }
-}
-
-impl Offsets for egui::ScrollArea {
-    fn animated(self, animated: bool) -> Self {
-        egui::ScrollArea::animated(self, animated)
-    }
-    fn vertical_scroll_offset(self, offset: f32) -> Self {
-        egui::ScrollArea::vertical_scroll_offset(self, offset)
-    }
-    fn horizontal_scroll_offset(self, offset: f32) -> Self {
-        egui::ScrollArea::horizontal_scroll_offset(self, offset)
-    }
-}
-
 /// What a scroll area's pass carries from `prepare` to `finish`.
 struct Prepared {
     id: Id,
@@ -1009,8 +977,11 @@ pub fn stop_autoscroll(ctx: &egui::Context) {
 fn autoscroll_velocity(ui: &Ui, id: Id, bar: &Bar) -> Option<Vec2> {
     let ctx = ui.ctx();
     let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
+    // (as in `stop_autoscroll`: a second read while another thread waits to
+    // write never returns)
+    let key = autoscroll_key(ctx.viewport_id());
     let run = ctx
-        .data(|d| d.get_temp::<Autoscroll>(autoscroll_key(ctx.viewport_id())))
+        .data(|d| d.get_temp::<Autoscroll>(key))
         .filter(|a| !a.ended_by_input)
         .and_then(|a| a.run)
         .filter(|r| r.area == id && r.seen + 1 >= pass)?;
