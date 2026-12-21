@@ -1641,8 +1641,10 @@ pub(super) fn rigging(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh
                 !avatar.unknown,
             ) {
                 draft.preview_weights = draft.options.skin;
-                // Rig preview comes back on with the weights
+                // Rig preview comes back on with the weights, in the
+                // Weights view (not under the collision one)
                 draft.show_joints = draft.options.skin;
+                draft.preview_physics &= !draft.options.skin;
                 if !draft.options.skin {
                     draft.options.joints = false;
                     draft.options.lock_scale = false;

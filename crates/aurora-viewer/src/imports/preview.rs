@@ -257,18 +257,19 @@ fn classic_morphs(vertices: &mut [Vertex], part: &str, hand: u32, emote: &str) {
     }
 }
 
-fn mesh_joint_world(
+fn mesh_joint_world<'a>(
     rig: &crate::scene::anim::Rig,
-    skin: &aurora_assets::import_mesh::Skin,
+    skins: impl IntoIterator<Item = &'a aurora_assets::import_mesh::Skin>,
     imported: bool,
     pelvis: f32,
     bend: f32,
 ) -> Vec<glam::Mat4> {
-    joint_world(rig, &imported_positions(rig, std::iter::once(skin), imported), pelvis, bend)
+    joint_world(rig, &imported_positions(rig, skins, imported), pelvis, bend)
 }
 
 /// The joints' local positions: the skeleton's, or the ones the skins
-/// import when `imported` (the first skin that names a joint wins).
+/// import when `imported` (the last skin that names a joint wins: one
+/// skeleton for every piece, as worn).
 fn imported_positions<'a>(
     rig: &crate::scene::anim::Rig,
     skins: impl IntoIterator<Item = &'a aurora_assets::import_mesh::Skin>,
@@ -594,7 +595,11 @@ pub(super) fn build(
                             .map(|name| avatars.rig.names.get(name).copied())
                             .collect::<Option<Vec<_>>>()?;
                         let inverse = skin.inverse_bind.iter().map(|m| *m * skin.bind_shape).collect::<Vec<_>>();
-                        let world = mesh_joint_world(&avatars.rig, skin, draft.show_overrides, draft.options.pelvis, draft.preview_bend);
+                        // one skeleton for every piece, as the Weights view's
+                        // pose (mesh::preview::imported_base): the floor and
+                        // the drawing agree when files disagree on a joint
+                        let skins = draft.scene.models.iter().filter_map(|model| model.skin.as_ref());
+                        let world = mesh_joint_world(&avatars.rig, skins, draft.show_overrides, draft.options.pelvis, draft.preview_bend);
                         let rest = joints.iter().zip(&inverse).map(|(j, m)| world[*j] * *m).collect();
                         Some(Arc::new(aurora_render::preview::Skin {
                             joints,
@@ -1318,6 +1323,36 @@ mod tests {
         );
     }
 
+    /// Two files that place the pelvis differently: every piece takes the
+    /// last one, as the Weights view's pose does (imported_base), so the
+    /// floor measured on the pieces is the floor under the drawn pose.
+    #[test]
+    fn pieces_share_one_skeleton_when_files_disagree_on_a_joint() {
+        let avatars = crate::scene::avatar::AvatarLibrary::load();
+        let rig = &avatars.rig;
+        let skin = |z: f32| aurora_assets::import_mesh::Skin {
+            names: vec!["mPelvis".into()],
+            inverse_bind: vec![glam::Mat4::IDENTITY],
+            alternate_bind: vec![glam::Mat4::from_translation(Vec3::new(0.0, 0.0, z))],
+            bind_shape: glam::Mat4::IDENTITY,
+            pelvis_offset: 0.0,
+        };
+        let (low, high) = (skin(1.0), skin(1.4));
+        let both = super::mesh_joint_world(rig, [&low, &high], true, 0.0, 0.0);
+        assert!((both[rig.pelvis].w_axis.z - 1.4).abs() < 0.0001, "the last file wins");
+        let mut draft = crate::imports::tests::mesh_fixture();
+        let scene = Arc::make_mut(&mut draft.scene);
+        scene.models[0].skin = Some(low.clone());
+        let mut second = scene.models[0].clone();
+        second.skin = Some(high.clone());
+        scene.models.push(second);
+        let base = crate::imports::mesh::preview::imported_base(&draft, rig);
+        assert!(
+            (base.local_pos[rig.pelvis].z - both[rig.pelvis].w_axis.z).abs() < 0.0001,
+            "the pose agrees"
+        );
+    }
+
     #[test]
     fn mesh_lod_bend_diagnostic_moves_wrists_and_ankles_without_editing_the_upload_geometry() {
         let avatars = crate::scene::avatar::AvatarLibrary::load();
@@ -1329,8 +1364,8 @@ mod tests {
             bind_shape: glam::Mat4::IDENTITY,
             pelvis_offset: 0.0,
         };
-        let neutral = super::mesh_joint_world(&avatars.rig, &skin, false, 0.0, 0.0);
-        let bent = super::mesh_joint_world(&avatars.rig, &skin, false, 0.0, 60.0);
+        let neutral = super::mesh_joint_world(&avatars.rig, [&skin], false, 0.0, 0.0);
+        let bent = super::mesh_joint_world(&avatars.rig, [&skin], false, 0.0, 60.0);
         for name in ["mWristLeft", "mWristRight", "mAnkleLeft", "mAnkleRight"] {
             let joint = avatars.rig.names[name];
             assert!((neutral[joint].w_axis - bent[joint].w_axis).length() > 0.05, "{name}");
