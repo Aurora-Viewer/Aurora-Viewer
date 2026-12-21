@@ -127,6 +127,9 @@
 //     originally LGPL 2.1 only
 //     with changes by Ansariel Hiller (FIRE-3605, display name notices
 //     optional)
+//   newview/llagentwearables.cpp, llappearance/llwearable.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -3378,9 +3381,12 @@ impl World {
 
     /// Our own avatar keeps showing a look that was just saved until the
     /// region's appearance of ours brings news about the parameters: closing
-    /// the editor must not bring the old look back while the bake is under way
-    /// (the Legacy Viewer draws its own avatar from its wearables, not from
-    /// the region's answer). `None` drops it.
+    /// the editor must not bring the old look back while the bake is under way.
+    /// Follows Firestorm, whose own avatar never waits for the region's answer:
+    /// `LLAgentWearables::saveWearable` (indra/newview/llagentwearables.cpp)
+    /// makes the saved copy the worn one and `LLWearable::writeToAvatar`
+    /// (indra/llappearance/llwearable.cpp) writes its values into the avatar
+    /// (originally LGPL 2.1). `None` drops it.
     pub fn hold_saved_shape(&mut self, values: Option<Vec<u8>>) {
         if self.shape_saved != values {
             self.shape_saved = values;
