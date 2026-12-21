@@ -357,14 +357,17 @@ impl MuteList {
         s
     }
 
-    /// The length of `to_text`, without writing it.
+    /// The longest `to_text` can get without a new entry, without writing it.
+    /// Each entry is priced at its widest flags: `remove` sets bits of
+    /// `flag::ALL` with no size check (0 to 10 takes one more digit) and
+    /// `add` only clears bits, so its flags never pass `flags | ALL`.
     fn text_len(&self) -> usize {
         let legacy: usize = self.legacy.iter().map(|n| by_name_line_len(n)).sum();
         let mutes: usize = self
             .mutes
             .values()
             .filter(|m| m.kind != MuteType::External)
-            .map(|m| entry_line_len(m.kind, &m.name, m.flags))
+            .map(|m| entry_line_len(m.kind, &m.name, m.flags | flag::ALL))
             .sum();
         legacy + mutes
     }
@@ -444,6 +447,11 @@ impl MuteList {
         // A difference from LLMuteList::add, which checks the size before
         // anything else: on a full list an existing entry can still block one
         // more property (People › Blocked's checkboxes), as that adds no entry.
+        // For the same reason a by-name entry already on the list is a
+        // duplicate, not "list full".
+        if mute.kind == MuteType::ByName && self.legacy.contains(&mute.name) {
+            return Err(AddError::Duplicate);
+        }
         let existing = mute.kind != MuteType::ByName && self.mutes.contains_key(&mute.id);
         if !existing && self.len() >= self.limit {
             return Err(AddError::Limit(self.limit));
@@ -975,16 +983,81 @@ mod tests {
         };
         assert!(added > 3000 && added < MUTE_LIMIT_MAX - 1, "{added} entries");
         assert_eq!(full, AddError::Limit(added + 1));
-        assert_eq!(m.text_len(), m.to_text().len());
+        assert!(m.to_text().len() <= m.text_len());
         assert!(m.text_len() <= aurora_net::social::MAX_MUTE_FILE);
+        // a name already on the list is a duplicate, not "list full"
+        assert!(matches!(m.add(by_name(0), 0), Err(AddError::Duplicate)));
         // an entry already on the list can still block one more property
         m.remove(&Uuid::from_u128(1), "", flag::OBJECT_SOUNDS).expect("sounds unblocked");
         assert!(m.add(agent(1), flag::OBJECT_SOUNDS).is_ok());
-        assert_eq!(m.text_len(), m.to_text().len());
+        assert!(m.to_text().len() <= m.text_len());
         // room freed lets the refused entry in
         m.remove(&Uuid::nil(), &name(0), 0).expect("removed");
         assert!(m.add(by_name(added), 0).is_ok());
         assert!(m.to_text().len() <= aurora_net::social::MAX_MUTE_FILE);
+    }
+
+    /// `remove` widens an entry's flags with no size check (0 to 10 takes
+    /// one more digit): the size check prices every entry at its widest
+    /// flags, so a list filled to the download size stays under it however
+    /// its entries' flags change afterwards.
+    #[test]
+    fn widened_flags_stay_under_the_download_size() {
+        let mut m = list();
+        m.set_limit(MUTE_LIMIT_MAX);
+        fill(&mut m, 1000, 1000);
+        let mut n = 0;
+        while m
+            .add(
+                Mute {
+                    id: Uuid::nil(),
+                    name: format!("{n:04}{}", "z".repeat(250)),
+                    kind: MuteType::ByName,
+                    flags: 0,
+                },
+                0,
+            )
+            .is_ok()
+        {
+            n += 1;
+        }
+        let priced = m.text_len();
+        for id in 1000..2000u128 {
+            m.remove(&Uuid::from_u128(id), "", flag::VOICE_CHAT).expect("voice unblocked");
+            m.remove(&Uuid::from_u128(id), "", flag::OBJECT_SOUNDS).expect("sounds unblocked");
+            assert_eq!(m.get(&Uuid::from_u128(id)).map(|e| e.flags), Some(10));
+        }
+        assert_eq!(m.text_len(), priced);
+        assert!(
+            m.to_text().len() <= aurora_net::social::MAX_MUTE_FILE,
+            "{} bytes",
+            m.to_text().len()
+        );
+        // every entry at its widest flags is exactly the priced length
+        for id in 1000..2000u128 {
+            m.remove(&Uuid::from_u128(id), "", flag::TEXT_CHAT).expect("text unblocked");
+        }
+        assert_eq!(m.to_text().len(), priced);
+    }
+
+    /// LLMuteList::add's duplicate: a by-name entry already on the list is
+    /// refused as one, on a full list too, and nothing changes.
+    #[test]
+    fn a_by_name_duplicate_on_a_full_list_is_a_duplicate() {
+        let mut m = list();
+        fill(&mut m, 1000, MUTE_LIMIT_DEFAULT - 1);
+        let by_name = Mute {
+            id: Uuid::nil(),
+            name: "Spammer".into(),
+            kind: MuteType::ByName,
+            flags: 0,
+        };
+        assert!(m.add(by_name.clone(), 0).is_ok());
+        assert_eq!(m.len(), MUTE_LIMIT_DEFAULT);
+        let version = m.version;
+        assert!(matches!(m.add(by_name, 0), Err(AddError::Duplicate)));
+        assert_eq!(m.version, version);
+        assert!(matches!(m.add(agent(9000), 0), Err(AddError::Limit(_))));
     }
 
     /// Only adding checks the limit: a list from the server longer than it
