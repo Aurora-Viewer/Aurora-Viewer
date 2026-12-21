@@ -3,7 +3,7 @@
 //! the `block_notes` setting is on, with Save and Skip; and the same
 //! editor for "Edit note…" in People › Blocked. A reason is picked from a
 //! short list (Other… for one of your own), with an optional text. The
-//! note stays on this PC (`world::block_notes`).
+//! note stays with the account's settings (`world::block_notes`).
 
 use crate::theme::Palette;
 use crate::ui::widgets;
@@ -69,11 +69,7 @@ impl Dialog {
             };
             ui.label(RichText::new(title).size(17.0).color(p.ink));
             ui.add_space(4.0);
-            ui.label(
-                RichText::new(aurora_i18n::tr!("ui-block-note-local-only"))
-                    .size(11.5)
-                    .color(p.muted),
-            );
+            ui.label(RichText::new(aurora_i18n::tr!("ui-block-note-not-sent")).size(11.5).color(p.muted));
             ui.add_space(8.0);
             let chosen = self.reason.map_or(aurora_i18n::tr!("ui-block-note-reason"), reason_label);
             let mut picked_other = false;

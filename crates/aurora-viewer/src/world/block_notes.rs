@@ -2,7 +2,7 @@
 //! addition behind the `block_notes` setting (off by default, #6782).
 //!
 //! The server's block list keeps only `type id name|flags` per entry, so
-//! the note ("why") and the date are kept on this PC only, in the
+//! the note ("why") and the date are kept by the viewer alone, in the
 //! account's settings folder (`accounts/<agent>/block_notes.txt`), with the
 //! account's other preference files: the settings backup carries it to
 //! another PC (`settings/backup.rs`). Nothing of it is ever sent to the server nor
@@ -21,7 +21,7 @@
 //! leaves the list loses its note at the next sync. While the setting is
 //! off nothing is read or written.
 
-use super::mutes::{LoadState, Mute, MuteList, MuteType};
+use super::mutes::{Mute, MuteList, MuteType};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
@@ -194,7 +194,7 @@ impl BlockNotes {
             return;
         }
         let seen = (mutes.version, mutes.is_loaded_from_server());
-        if mutes.state == LoadState::Loaded && self.synced != Some(seen) {
+        if mutes.is_loaded() && self.synced != Some(seen) {
             self.synced = Some(seen);
             self.follow(&mutes.entries(), seen.1, now);
         }
@@ -203,10 +203,11 @@ impl BlockNotes {
 
     /// Follow a change of the block list. Only the server's list (or the
     /// cache it said to use) is the truth, matched in full by `sync`. A list
-    /// that a local block made "loaded" while the server's is awaited (or
-    /// never comes) holds only what was blocked here: matching it would
-    /// drop the note of every entry it lacks. There, only an entry that was
-    /// on the list and left it (an unblock made here) loses its note.
+    /// that a local block made "loaded" while the server's is awaited holds
+    /// only what was blocked here, and the cached copy used when the server
+    /// stays silent may be an old one: matching either would drop the note
+    /// of every entry it lacks. There, only an entry that was on the list
+    /// and left it (an unblock made here) loses its note.
     fn follow(&mut self, entries: &[Mute], from_server: bool, now: i64) {
         if from_server {
             self.sync(entries, now);
@@ -222,8 +223,19 @@ impl BlockNotes {
         }
     }
 
-    /// Write a change not written yet: each tick, and before the viewer
-    /// ends or the session does (a note saved since the last tick).
+    /// Before the session or the viewer ends: write a note saved since the
+    /// last tick. One made before the account's notes were first read (the
+    /// tick runs with the social poll, the setting takes effect at once)
+    /// has them read and joined here, so that it is not lost with the
+    /// session; a file that does not read is still left as it is.
+    pub fn finish(&mut self, agent: Uuid, accounts: Option<&Path>) {
+        if self.enabled && self.dirty && self.agent.is_nil() && !agent.is_nil() && accounts.is_some() {
+            self.load(accounts, agent);
+        }
+        self.flush(accounts);
+    }
+
+    /// Write a change not written yet, each tick.
     pub fn flush(&mut self, accounts: Option<&Path>) {
         // without the folder (a frame that did not ask for it) the change
         // waits for the next tick
@@ -237,7 +249,13 @@ impl BlockNotes {
     /// read: the notes stay as they are (nobody's yet), so that a passing
     /// failure never has the saved notes replaced by an empty set.
     fn load(&mut self, accounts: Option<&Path>, agent: Uuid) -> bool {
-        let mut notes = match accounts.map(|dir| read(&Self::file(dir, &agent))) {
+        let mut notes = match accounts.map(|dir| {
+            let path = Self::file(dir, &agent);
+            // a write of these notes still queued (a session that just
+            // ended) lands before the file is read
+            crate::saves::wait_for(&path, crate::saves::BEFORE_READ);
+            read(&path)
+        }) {
             None => BTreeMap::new(),
             Some(Ok(text)) => text.map(|t| parse(&t)).unwrap_or_default(),
             Some(Err(e)) => {
@@ -586,6 +604,62 @@ mod tests {
         let mut fresh = on();
         assert!(fresh.load(Some(&dir), other));
         assert_eq!(fresh.agent, other);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The cached copy used when the server stays silent is followed like
+    /// a local list: an unblock made there takes its note, and the notes of
+    /// entries the copy lacks stay.
+    #[test]
+    fn an_unblock_on_the_fallback_list_drops_its_note() {
+        let me = Uuid::from_u128(99);
+        let mut mutes = MuteList::default();
+        mutes.reset(me);
+        mutes.request(None);
+        assert!(mutes.add(agent(3, "Cy"), 0).is_ok());
+        mutes.state = super::super::mutes::LoadState::Degraded;
+        assert!(mutes.is_loaded() && !mutes.is_loaded_from_server());
+        let mut n = on();
+        n.memory_only = true;
+        n.set_note(Key::Id(Uuid::from_u128(1)), None, "not on the copy", 100);
+        n.set_note(Key::Id(Uuid::from_u128(3)), None, "noisy", 100);
+        n.tick(&mutes, me, None, 100);
+        assert_eq!(n.notes.len(), 2);
+        mutes.remove(&Uuid::from_u128(3), "Cy", 0).expect("unblocked");
+        n.tick(&mutes, me, None, 200);
+        assert!(n.get(&Key::Id(Uuid::from_u128(3))).is_none(), "unblocked here: the note goes");
+        assert!(n.get(&Key::Id(Uuid::from_u128(1))).is_some(), "not on the copy, kept");
+    }
+
+    /// A note made before the account's notes were first read is joined to
+    /// its file when the session ends, and a file that does not read is
+    /// not written over.
+    #[test]
+    fn finish_reads_the_account_before_writing_an_early_note() {
+        let dir = cache_dir("finish");
+        let me = Uuid::from_u128(99);
+        let path = BlockNotes::file(&dir, &me);
+        let (ann, bob) = (Key::Id(Uuid::from_u128(1)), Key::Id(Uuid::from_u128(2)));
+        let mut saved = BTreeMap::new();
+        saved.insert(ann.clone(), Note::dated(50, false));
+        std::fs::create_dir_all(path.parent().expect("account folder")).expect("folder");
+        std::fs::write(&path, to_text(&saved)).expect("file");
+        let mut n = on();
+        n.set_note(bob.clone(), Some(Reason::Spam), "early", 100);
+        n.finish(me, Some(&dir));
+        assert!(!n.dirty && n.agent == me);
+        assert!(crate::saves::wait_for(&path, std::time::Duration::from_secs(10)));
+        let written = parse(&std::fs::read_to_string(&path).expect("written"));
+        assert_eq!(written.get(&bob).map(|x| x.text.as_str()), Some("early"));
+        assert!(written.contains_key(&ann), "the saved notes stay");
+        // a file that does not read: nothing is written over it
+        let other = Uuid::from_u128(98);
+        let unread = BlockNotes::file(&dir, &other);
+        std::fs::create_dir_all(&unread).expect("a folder in the file's place");
+        let mut early = on();
+        early.set_note(bob, None, "early", 100);
+        early.finish(other, Some(&dir));
+        assert!(early.dirty && early.agent.is_nil() && unread.is_dir());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

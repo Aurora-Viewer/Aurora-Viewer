@@ -8772,7 +8772,9 @@ impl App {
         self.world.chat_log.flush(Duration::from_secs(2));
         self.world.flush_social_history();
         // a block note saved just before, which the social poll had not written yet
-        self.world.block_notes.flush(self.world.block_notes_dir().as_deref());
+        self.world
+            .block_notes
+            .finish(self.world.agent_id, self.world.block_notes_dir().as_deref());
         // the recent emojis of a message sent just before
         self.chat_ui.recent_emojis.finish(Duration::from_secs(1));
         // and the files handed to the save threads theirs (the settings, the
