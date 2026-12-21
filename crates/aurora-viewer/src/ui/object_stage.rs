@@ -28,6 +28,12 @@ pub fn camera_buttons() -> bool {
 }
 
 /// Height of the bar of controls under the view.
+/// The margin under an empty bar (`bar_empty`).
+const EMPTY_BAR: f32 = 14.0;
+/// The fade over the view's foot, above the bar (as the import window's).
+const FADE: f32 = 36.0;
+/// How far the picture's foot is blurred (as the import window's).
+const VEIL_DEPTH: f32 = 4.0;
 const BAR: f32 = 34.0;
 const BUTTON: f32 = 26.0;
 /// Smallest tile with its controls.
@@ -85,10 +91,12 @@ pub struct StageUi {
     /// What the pointer is on is outlined, named and clicked (Inspect, Area
     /// Search); off, the view only turns (the AO window's preview).
     pub picking: bool,
-    /// The bar of buttons on a face of its own, drawn with the view; off, on
-    /// the view's ground and drawn by the caller (`show_bar`) over what it
-    /// lays on the view (the AO window's preview, its caption on a fade).
-    pub bar_face: bool,
+    /// The bar of buttons drawn with the view, over its foot blurred and
+    /// faded to the ground (Inspect, Area Search; human request, 2026-12-21:
+    /// no face of its own, the import window's blur); off, drawn by the
+    /// caller (`show_bar`) over what it lays on the view (the AO window's
+    /// preview, its caption on a fade).
+    pub own_bar: bool,
     /// The ground's switch (sun / moon) at the bar's end; off, the caller
     /// lays it elsewhere (the AO window's preview: in its title's row).
     pub ground_in_bar: bool,
@@ -159,7 +167,7 @@ impl Default for StageUi {
             worn: false,
             single: false,
             picking: true,
-            bar_face: true,
+            own_bar: true,
             veil: None,
             ground_in_bar: true,
             player: true,
@@ -292,7 +300,7 @@ impl StageUi {
         let free = if controls {
             Rect::from_min_max(
                 egui::pos2(view_rect.left(), view_rect.top() + top),
-                egui::pos2(view_rect.right(), view_rect.bottom() - BAR - 8.0 - self.keep_bottom),
+                egui::pos2(view_rect.right(), view_rect.bottom() - self.bar_room() - self.keep_bottom),
             )
         } else {
             view_rect
@@ -332,7 +340,15 @@ impl StageUi {
         } else {
             None
         };
+        if self.own_bar {
+            // the picture blurred toward the bar, as the import window's
+            let from = (Self::bar_rect(rect).top() - FADE - view_rect.top()) / view_rect.height().max(1.0);
+            self.veil = controls.then_some(aurora_render::preview::Veil { from, depth: VEIL_DEPTH });
+        }
         aurora_render::preview::paint_stage_veiled(ui, id, model.model.clone(), view, view_rect, Some(pose), highlight, self.veil);
+        if controls && self.own_bar {
+            self.foot(ui, p, view_rect);
+        }
         let clicked = resp.clicked() && self.picking;
         let hit = clicked.then(|| resp.interact_pointer_pos()).flatten().and_then(|at| {
             let (from, dir) = view.ray(&model.model, view_rect, at);
@@ -353,10 +369,54 @@ impl StageUi {
         if controls && self.animated() {
             self.badge(ui, p, free);
         }
-        if controls && self.bar_face {
+        if controls && self.own_bar {
             self.bar(ui, p, Self::bar_rect(rect));
         }
         hit
+    }
+
+    /// Whether the bar holds nothing: no camera buttons (Preferences ›
+    /// Accessibility), no ground switch (laid elsewhere) and no player; the
+    /// caller's caption then takes its room (the AO window's preview).
+    pub fn bar_empty(&self) -> bool {
+        !camera_buttons() && !self.ground_in_bar && !self.player
+    }
+
+    /// The room the bar takes at the view's foot (a margin when it is empty).
+    fn bar_room(&self) -> f32 {
+        if self.bar_empty() { EMPTY_BAR } else { BAR + 8.0 }
+    }
+
+    /// The view's foot faded to its ground under the bar, its bottom corners
+    /// rounded as the tile's.
+    fn foot(&self, ui: &egui::Ui, p: &Palette, view_rect: Rect) {
+        let ground = self.ground(p);
+        let radius = f32::from(ui.visuals().window_corner_radius.sw);
+        let top = Self::bar_rect(view_rect).top() - FADE;
+        let solid = ground.gamma_multiply(0.92);
+        let bend = view_rect.bottom() - radius;
+        let mut mesh = egui::Mesh::default();
+        for (pos, color) in [
+            (egui::pos2(view_rect.left(), top), ground.gamma_multiply(0.0)),
+            (egui::pos2(view_rect.right(), top), ground.gamma_multiply(0.0)),
+            (egui::pos2(view_rect.right(), bend), solid),
+            (egui::pos2(view_rect.left(), bend), solid),
+        ] {
+            mesh.colored_vertex(pos, color);
+        }
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(0, 2, 3);
+        ui.painter().add(egui::Shape::mesh(mesh));
+        let corners = egui::CornerRadius {
+            sw: ui.visuals().window_corner_radius.sw,
+            se: ui.visuals().window_corner_radius.se,
+            ..Default::default()
+        };
+        ui.painter().rect_filled(
+            Rect::from_min_max(egui::pos2(view_rect.left(), bend), view_rect.right_bottom()),
+            corners,
+            solid,
+        );
     }
 
     /// Where the bar of buttons lies over a view of `rect`.
@@ -368,7 +428,7 @@ impl StageUi {
     }
 
     /// The bar of buttons over the view of `rect`, for a caller that drew the
-    /// view without it (`bar_face` off): after what it lays on the view.
+    /// view without it (`own_bar` off): after what it lays on the view.
     pub fn show_bar(&mut self, ui: &mut egui::Ui, p: &Palette, rect: Rect) {
         if rect.height() >= WITH_BAR && self.stage.model().is_ok() {
             self.bar(ui, p, Self::bar_rect(rect));
@@ -683,15 +743,6 @@ impl StageUi {
     /// The controls: turn, look from higher or lower, nearer or further, and
     /// back to the start; what dragging does, written at their right.
     fn bar(&mut self, ui: &mut egui::Ui, p: &Palette, rect: Rect) {
-        if self.bar_face {
-            let radius = ui.visuals().window_corner_radius;
-            let face = if self.light {
-                p.bar.to_opaque()
-            } else {
-                p.bar.gamma_multiply(0.78)
-            };
-            ui.painter().rect_filled(rect, radius, face);
-        }
         let mut child = ui.new_child(
             egui::UiBuilder::new()
                 .id_salt("object_stage_bar")
@@ -700,8 +751,8 @@ impl StageUi {
         );
         let ui = &mut child;
         ui.spacing_mut().item_spacing.x = 2.0;
-        // on a light ground with no face of their own, dark buttons
-        let dark = self.light && !self.bar_face;
+        // on a light ground, dark buttons
+        let dark = self.light;
         let camera = &mut self.camera;
         // the camera's own buttons only with Preferences › Accessibility ›
         // Camera buttons under previews: the pointer and the keys turn it
@@ -749,7 +800,7 @@ impl StageUi {
         let width = ui.painter().layout_no_wrap(hint.to_owned(), font.clone(), p.muted).size().x;
         if width < room {
             let at = egui::pos2(rect.right() - 8.0 - width, rect.center().y);
-            widgets::paint_elided(ui, hint, at, width + 1.0, font, p.muted);
+            widgets::paint_elided(ui, hint, at, width + 1.0, font, self.muted(p));
         }
     }
 
@@ -996,12 +1047,18 @@ pub(crate) fn tool_lit(ui: &mut egui::Ui, p: &Palette, dark: bool, icon: &str, t
 /// on the light ground (to the dark one), drawn to stand out from the ground
 /// it sits on (human request, 2026-12-21: no bulb).
 pub(crate) fn ground_switch(ui: &mut egui::Ui, p: &Palette, light: bool) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(BUTTON), Sense::click());
     let (icon, tip) = if light {
         ("moon-filled", aurora_i18n::tr!("stage-dark"))
     } else {
         ("sun-filled", aurora_i18n::tr!("stage-light"))
     };
+    ground_tool(ui, p, light, icon, tip)
+}
+
+/// A bare icon over a preview, no face of its own: dark on the light ground,
+/// light on the dark one (the ground's switch, the import preview's expand).
+pub(crate) fn ground_tool(ui: &mut egui::Ui, p: &Palette, light: bool, icon: &str, tip: &str) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(BUTTON), Sense::click());
     if resp.hovered() {
         let face = if light { p.navy.gamma_multiply(0.12) } else { p.raised };
         ui.painter().rect_filled(rect, ui.visuals().widgets.inactive.corner_radius, face);

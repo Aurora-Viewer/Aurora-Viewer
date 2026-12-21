@@ -141,7 +141,7 @@ impl App {
         stage.worn = true;
         stage.single = false;
         stage.picking = false;
-        stage.bar_face = false;
+        stage.own_bar = false;
         stage.player = false;
         stage.follow_player = true;
         stage.upright = true;
@@ -208,7 +208,7 @@ impl App {
         stage.worn = true;
         stage.single = false;
         stage.picking = false;
-        stage.bar_face = false;
+        stage.own_bar = false;
         stage.player = false;
         stage.follow_player = true;
         stage.upright = true;
@@ -317,7 +317,7 @@ impl App {
         stage.worn = true;
         stage.single = false;
         stage.picking = false;
-        stage.bar_face = false;
+        stage.own_bar = false;
         stage.player = false;
         stage.upright = true;
         // the stage's ground, light or dark, shared with Inspect's: a change

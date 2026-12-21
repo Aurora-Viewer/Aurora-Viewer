@@ -131,7 +131,9 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, set: Option<&Set>, runtime: &
     let layers = set.and_then(|s| s.states.get(&state.state)).map_or(0, |c| c.tracks.len().min(2));
     let segments = if names.len() > 1 { SEGMENTS + 6.0 } else { 0.0 };
     let height = EYEBROW + HERO + layers as f32 * LAYER + segments;
-    let bottom = rect.bottom() - STAGE_BAR;
+    // the bar's room only while it holds something (the camera's buttons):
+    // without, the caption comes down into it (human request, 2026-12-21)
+    let bottom = rect.bottom() - if state.stage.bar_empty() { 14.0 } else { STAGE_BAR };
     let caption = egui::Rect::from_min_max(
         egui::pos2(rect.left() + 18.0, bottom - height),
         egui::pos2(rect.right() - 18.0, bottom),

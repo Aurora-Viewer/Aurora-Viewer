@@ -1054,18 +1054,20 @@ fn mesh_preview(
             }
         },
         |ui| {
-            // two tools: expand and the options, which keep the light, the
-            // colours and the view's reset (human request, 2026-12-21)
+            // three tools (human request, 2026-12-21): expand, a bare icon
+            // in the ground's opposite colour; the options, on a face of
+            // their own, which keep the colours and the view's reset; the
+            // ground's sun or moon, as the AO window's
+            let (_, light) = ground(ui, p);
             let (icon, tip) = if *expanded {
                 ("arrows-minimize", aurora_i18n::tr!("import-preview-collapse"))
             } else {
                 ("arrows-maximize", aurora_i18n::tr!("import-preview-expand"))
             };
-            if widgets::icon_button(ui, p, icon, tip, true) {
+            if crate::ui::object_stage::ground_tool(ui, p, light, icon, tip) {
                 *expanded = !*expanded;
             }
-            ui.add_space(4.0);
-            let (_, light) = ground(ui, p);
+            ui.add_space(2.0);
             let start = aurora_render::preview::View::default();
             let moved = if own_drawn {
                 own.stage.camera_moved()
@@ -1073,15 +1075,12 @@ fn mesh_preview(
                 (entry.view.yaw, entry.view.pitch, entry.view.distance, entry.view.pan)
                     != (start.yaw, start.pitch, start.distance, start.pan)
             };
-            widgets::icon_menu_tinted(ui, p, "settings-filled", aurora_i18n::tr!("import-preview-settings"), p.ink, |ui| {
+            widgets::icon_menu_framed(ui, p, "settings-filled", aurora_i18n::tr!("import-preview-settings"), |ui| {
                 ui.set_min_width(230.0);
                 // the view switch beside it already shows the edges, the
                 // collision shape and the weights
                 mesh_panel::preview_controls(ui, p, entry, false);
                 crate::ui::menu::separator(ui, p);
-                if crate::ui::menu::check(ui, p, "sun-filled", aurora_i18n::tr!("stage-light"), light, true) {
-                    ui.data_mut(|data| data.insert_persisted(egui::Id::unique(LIGHT), !light));
-                }
                 if crate::ui::menu::item(ui, p, "palette-filled", aurora_i18n::tr!("import-preview-colors")) {
                     super::toggle_preview_colors(ui.ctx(), id);
                 }
@@ -1090,6 +1089,10 @@ fn mesh_preview(
                     reset = true;
                 }
             });
+            ui.add_space(4.0);
+            if crate::ui::object_stage::ground_switch(ui, p, light) {
+                ui.data_mut(|data| data.insert_persisted(egui::Id::unique(LIGHT), !light));
+            }
         },
     );
     super::preview_colors_window(ui, p, id, prefs, colors_at);
