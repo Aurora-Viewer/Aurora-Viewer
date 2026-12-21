@@ -18614,5 +18614,6 @@ script-history-unreadable = Some or all of the revisions could not be read.
 script-history-write-failed = Aurora could not update script revisions.
 script-history-clear-failed = This grid’s revisions could not be cleared. Some may remain.
 script-history-changed = The revisions changed in another window. The list is refreshing.
+script-history-unverified = Aurora could not verify the revisions. The list is refreshing.
 uninstall-script-history-key = Script history key, in the credential store
 uninstall-script-history-key-warning = Removing the script history key makes any remaining revisions unreadable, even if their files are kept.

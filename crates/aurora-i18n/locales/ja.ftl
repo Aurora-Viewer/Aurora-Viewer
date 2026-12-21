@@ -18305,5 +18305,6 @@ script-history-unreadable = リビジョンの一部または全部を読み込�
 script-history-write-failed = Aurora はスクリプトのリビジョンを更新できませんでした。
 script-history-clear-failed = このグリッドのリビジョンを消去できませんでした。一部が残っている可能性があります。
 script-history-changed = 別のウィンドウでリビジョンが変更されました。一覧を更新しています。
+script-history-unverified = リビジョンを確認できませんでした。一覧を更新しています。
 uninstall-script-history-key = 資格情報ストア内のスクリプト履歴のキー
 uninstall-script-history-key-warning = スクリプト履歴のキーを削除すると、ファイルが残っていてもリビジョンを読めなくなります。

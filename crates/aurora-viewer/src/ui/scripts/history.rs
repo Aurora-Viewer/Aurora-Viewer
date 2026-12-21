@@ -415,10 +415,18 @@ impl History {
         // generation, and refresh rather than restore a vanished revision.
         let listed = self.list.as_ref().map(|list| list.generation);
         let current = self.scope.as_ref().map(storage::generation);
-        if !matches!((listed, current), (Some(listed), Some(Ok(now))) if listed == now) {
-            e.status = tr!("script-history-changed").into();
-            self.refresh(ctx);
-            return;
+        match (listed, current) {
+            (Some(listed), Some(Ok(now))) if listed == now => {}
+            (Some(_), Some(Ok(_))) => {
+                e.status = tr!("script-history-changed").into();
+                self.refresh(ctx);
+                return;
+            }
+            _ => {
+                e.status = tr!("script-history-unverified").into();
+                self.refresh(ctx);
+                return;
+            }
         }
         let window = format!("script_editor_{}_{}", e.target.object, e.target.item);
         let id = Id::unique((&window, "source_text"));
