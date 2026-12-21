@@ -1,28 +1,37 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/fsfloateraddtocontactset.cpp, newview/fsfloateraddtocontactset.h,
-//   newview/fsfloatercontactsetconfiguration.cpp,
-//   newview/fspanelcontactsets.cpp
+// Firestorm sources (indra/):
+//   [Firestorm] newview/fsfloateraddtocontactset.cpp,
+//     newview/fsfloateraddtocontactset.h,
+//     newview/fsfloatercontactsetconfiguration.cpp,
+//     newview/fspanelcontactsets.cpp
 //     (C) 2013 Cinder Roxley @ Second Life
 //     Boost Software License 1.0
-//   newview/fsradarmenu.cpp, newview/fsradarmenu.h
+//   [Firestorm] newview/fsradarmenu.cpp, newview/fsradarmenu.h
 //     Copyright (c) 2013 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
-//   newview/lggcontactsets.cpp
+//   [Firestorm] newview/lggcontactsets.cpp
 //     Copyright (C) 2011 Greg Hendrickson (LordGregGreg Back)
 //     originally LGPL 2.1 or later
-//   newview/llagent.cpp, newview/llagent.h, newview/llavataractions.cpp,
-//   newview/llavataractions.h, newview/llviewermenu.cpp,
-//   newview/llvoavatar.cpp, newview/llvoavatar.h, newview/llvoavatarself.cpp,
-//   newview/llvoavatarself.h
+//   [Firestorm] newview/llagent.cpp, newview/llagent.h,
+//     newview/llavataractions.cpp, newview/llavataractions.h,
+//     newview/llviewermenu.cpp, newview/llvoavatar.cpp, newview/llvoavatar.h,
+//     newview/llvoavatarself.cpp, newview/llvoavatarself.h
 //     Copyright (C) 2010-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//     with changes by Cinder Roxley (FS:CR, own attachments with RLVa)
-//   newview/rlvactions.cpp, newview/rlvactions.h
+//     with changes by Cinder Roxley (FS:CR, own attachments with RLVa) and
+//     Ansariel Hiller (FS:Ansariel, derender of an object and of an avatar)
+//   [Firestorm] newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
-//   newview/skins/default/xui/en/menu_attachment_other.xml,
-//   newview/skins/default/xui/en/menu_avatar_other.xml
+//   [Firestorm] newview/skins/default/xui/en/menu_attachment_other.xml,
+//     newview/skins/default/xui/en/menu_attachment_self.xml,
+//     newview/skins/default/xui/en/menu_avatar_other.xml,
+//     newview/skins/default/xui/en/menu_avatar_self.xml,
+//     newview/skins/default/xui/en/menu_fs_radar.xml,
+//     newview/skins/default/xui/en/menu_inspect_avatar_gear.xml,
+//     newview/skins/default/xui/en/menu_land.xml,
+//     newview/skins/default/xui/en/menu_object.xml,
+//     newview/skins/default/xui/en/menu_pie_avatar_self.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -931,21 +940,32 @@ fn avatar_groups(ui: &mut Builder, f: &Facts, id: Uuid, attachment: Option<Uuid>
             CtxAction::ToggleVoiceMute(id),
         );
         ui.separator();
-        // The resident, whatever was clicked: like every other row of this
-        // group, and like the same two rows of the radar and mini-map menus
-        // (Avatar.Derender, LLAvatarActions::derender). On a worn object this
-        // is an Aurora addition: Firestorm's menu_attachment_other.xml only
-        // derenders the clicked attachment (Object.Derender, derenderObject
-        // on the selection's root) and Alchemy offers no derender there, so
-        // on a mesh avatar, where nearly every click lands on something
-        // worn, the resident could only be derendered piece by piece.
-        derender_items(ui, id, aurora_i18n::tr!("ui-context-derender-temporarily"), true);
-        if let Some(object) = attachment {
-            // Firestorm's rows on a clicked attachment: that object alone,
-            // not its wearer. Kept apart so the two cannot be mistaken.
-            ui.submenu("box", aurora_i18n::tr!("ui-context-clicked-object"), true, |ui| {
-                derender_items(ui, object, aurora_i18n::tr!("ui-context-derender-temporarily"), true);
-            });
+        match attachment {
+            // A click on the avatar itself: Firestorm's menu_avatar_other.xml
+            // (Object.Derender, derenderObject on the selection's root, the
+            // avatar here; indra/newview/llviewermenu.cpp).
+            None => derender_items(ui, id, aurora_i18n::tr!("ui-context-derender-temporarily"), true),
+            Some(object) => {
+                // The wearer of the clicked object: an Aurora addition.
+                // Firestorm's menu_attachment_other.xml only derenders the
+                // clicked attachment and Alchemy offers no derender there,
+                // so on a mesh avatar, where nearly every click lands on
+                // something worn, the resident could only be derendered
+                // piece by piece, or from the radar (Avatar.Derender of
+                // menu_fs_radar.xml, LLAvatarActions::derender,
+                // indra/newview/llavataractions.cpp). One submenu deeper
+                // than on a bare avatar, and named: a slip must not derender
+                // a whole resident where only the clicked piece was meant.
+                ui.submenu("user-filled", aurora_i18n::tr!("ui-context-wearer"), true, |ui| {
+                    derender_items(ui, id, aurora_i18n::tr!("ui-context-derender-temporarily"), true);
+                });
+                // Firestorm's rows on a clicked attachment: that object
+                // alone, not its wearer (menu_attachment_other.xml,
+                // Object.Derender, derenderObject).
+                ui.submenu("box", aurora_i18n::tr!("ui-context-clicked-object"), true, |ui| {
+                    derender_items(ui, object, aurora_i18n::tr!("ui-context-derender-temporarily"), true);
+                });
+            }
         }
         ui.check(
             "sparkles-filled",
@@ -1530,9 +1550,6 @@ mod tests {
             let Kind::Submenu(children) = disturbance.kind else {
                 panic!("submenu")
             };
-            // the group's own rows: the resident on an avatar menu, whatever
-            // was clicked, the object on the object menus
-            let direct = if matches!(target, Target::Avatar { .. }) { avatar } else { object };
             let derenders = |entries: &[Entry]| -> Vec<(Uuid, bool)> {
                 entries
                     .iter()
@@ -1542,36 +1559,44 @@ mod tests {
                     })
                     .collect()
             };
-            assert_eq!(derenders(&children), [(direct, false), (direct, true)], "{target:?}");
-            // "Clicked object", on a resident's worn object only: that
-            // object alone
-            let clicked: Vec<&Entry> = children
+            // the two submenus of a resident's worn object, in the group's
+            // order: (label, the two rows' target)
+            let submenus: Vec<(&str, Vec<(Uuid, bool)>)> = children
                 .iter()
-                .filter(|e| e.label == aurora_i18n::tr!("ui-context-clicked-object"))
+                .filter_map(|e| match &e.kind {
+                    Kind::Submenu(rows) if !derenders(rows).is_empty() => {
+                        assert_eq!(rows.len(), 2, "{}", e.label);
+                        Some((e.label.as_str(), derenders(rows)))
+                    }
+                    _ => None,
+                })
                 .collect();
             if matches!(target, Target::Avatar { attachment: Some(_), .. }) {
-                let [submenu] = clicked[..] else {
-                    panic!("one Clicked object submenu")
-                };
-                let Kind::Submenu(worn) = &submenu.kind else { panic!("submenu") };
-                assert_eq!(derenders(worn), [(object, false), (object, true)]);
-                assert_eq!(worn.len(), 2);
-                // the wearer's rows come first, straight after the separator
-                let first = children
-                    .iter()
-                    .position(|e| matches!(e.kind, Kind::Action(CtxAction::Derender { .. })));
-                let sub = children.iter().position(|e| std::ptr::eq(e, submenu));
-                assert!(first < sub);
+                // no row of the group itself: a slip must derender neither
+                // the resident nor the object. "Avatar" is the wearer,
+                // "Clicked object" that object alone.
+                assert_eq!(derenders(&children), [], "{target:?}");
+                let (wearer, clicked) = (aurora_i18n::tr!("ui-context-wearer"), aurora_i18n::tr!("ui-context-clicked-object"));
+                assert_eq!(
+                    submenus,
+                    [
+                        (wearer, vec![(avatar, false), (avatar, true)]),
+                        (clicked, vec![(object, false), (object, true)]),
+                    ]
+                );
             } else {
-                assert!(clicked.is_empty(), "{target:?}");
+                // the group's own rows: the avatar or the object clicked
+                let direct = if matches!(target, Target::Avatar { .. }) { avatar } else { object };
+                assert_eq!(derenders(&children), [(direct, false), (direct, true)], "{target:?}");
+                assert!(submenus.is_empty(), "{target:?}");
             }
         }
     }
 
     /// The customisable menu names a row by its parent and its action
     /// (ui/context/customize.rs): the wearer's rows and the clicked
-    /// object's, both `Derender`, sit under different parents, and the
-    /// wearer's keep the place they have in the group on a bare avatar.
+    /// object's, both `Derender`, sit under different submenus, each with
+    /// its own icon, so a customised menu tells the four apart.
     #[test]
     fn wearer_and_clicked_object_derender_rows_keep_distinct_menu_ids() {
         use super::super::customize::Catalog;
@@ -1600,9 +1625,9 @@ mod tests {
         assert_eq!(worn.len(), 4);
         let unique: std::collections::BTreeSet<&String> = worn.iter().map(|(id, _)| id).collect();
         assert_eq!(unique.len(), 4, "{worn:?}");
-        // the wearer's rows carry the ids of the bare avatar's
+        // one submenu deeper than the bare avatar's rows
         for row in &bare {
-            assert!(worn.contains(row), "{row:?} in {worn:?}");
+            assert!(!worn.contains(row), "{row:?} in {worn:?}");
         }
     }
 
@@ -1905,8 +1930,8 @@ mod tests {
             let e = find(world_menu(&on_avatar, &wearing, Vec3::ZERO), key, permanent);
             assert!(e.enabled);
             assert!(matches!(e.kind, Kind::Action(CtxAction::Derender { id, permanent: p }) if id == avatar && p == permanent));
-            // on a worn object: the wearer too, always enabled, and under
-            // "Clicked object" that object alone
+            // on a worn object: the wearer under "Avatar", always enabled,
+            // and under "Clicked object" that object alone
             let on_worn = Target::Avatar {
                 id: avatar,
                 own: false,

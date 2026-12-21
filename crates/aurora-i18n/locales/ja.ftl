@@ -4459,6 +4459,7 @@ ui-context-information-options = アバター情報
 ui-context-reset-options = リセット
 ui-context-moderation-options = モデレーション
 ui-context-clicked-object = クリックしたオブジェクト
+ui-context-wearer = アバター
 ui-audio-disable = 無効にする
 common-disabled = 無効
 ui-options-disabled = 無効
