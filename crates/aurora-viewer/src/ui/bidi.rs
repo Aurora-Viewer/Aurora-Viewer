@@ -36,6 +36,7 @@ use egui::{Pos2, Rect, Vec2};
 use std::ops::Range;
 use std::sync::Arc;
 use unicode_bidi::{BidiClass, Level, ParagraphBidiInfo, bidi_class};
+use unicode_segmentation::UnicodeSegmentation as _;
 
 /// The direction of a paragraph.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -494,7 +495,10 @@ fn visual_rows(job: &LayoutJob, base: Base, measure: &mut dyn FnMut(&str, &Layou
             Some(s) if p == 0 && s.byte_range.start.0 == 0 => s.leading_space,
             _ => 0.0,
         };
-        let ranges = break_rows(&chars, wrap, indent, &mut width);
+        // the rows `elide` keeps (at least one): the rest of the text is
+        // only counted, in one row, without being wrapped
+        let rows_left = wrap.max_rows.max(1).saturating_sub(rows.len());
+        let ranges = break_rows(&chars, wrap, indent, rows_left, &mut width);
         let last_para = p + 1 == paragraphs.len();
         for (r, range) in ranges.iter().enumerate() {
             let soft = r + 1 < ranges.len();
@@ -544,7 +548,20 @@ fn visual_rows(job: &LayoutJob, base: Base, measure: &mut dyn FnMut(&str, &Layou
 /// first word's width) a first word that does not fit starts the next row
 /// and leaves the first one empty, as egui's line break does for a label
 /// that starts after the previous widget of a wrapping row.
-fn break_rows(chars: &[(usize, char)], wrap: &TextWrapping, indent: f32, width: &mut dyn FnMut(Range<usize>) -> f32) -> Vec<Range<usize>> {
+///
+/// A cut falls between two grapheme clusters (UAX #29, as epaint groups
+/// its glyphs): a mark stays with its letter, and a cluster wider than the
+/// row alone keeps its row. Once `rows_left` rows are made, the rest of the
+/// text is one last row, not wrapped: `elide` drops it (the rows kept are
+/// the same), so a long text under a row limit (a chat bubble's 11 rows)
+/// is not measured past it.
+fn break_rows(
+    chars: &[(usize, char)],
+    wrap: &TextWrapping,
+    indent: f32,
+    rows_left: usize,
+    width: &mut dyn FnMut(Range<usize>) -> f32,
+) -> Vec<Range<usize>> {
     if !wrap.max_width.is_finite() || chars.is_empty() {
         return std::iter::once(0..chars.len()).collect();
     }
@@ -552,7 +569,9 @@ fn break_rows(chars: &[(usize, char)], wrap: &TextWrapping, indent: f32, width: 
     let mut start = 0;
     let mut used = 0.0;
     let mut k = 0;
-    while k < chars.len() {
+    // where a cluster starts, found at the first cut
+    let mut cluster_starts: Option<Vec<bool>> = None;
+    while k < chars.len() && rows.len() < rows_left {
         // a word and the spaces after it
         let mut end = k;
         while end < chars.len() && !chars[end].1.is_whitespace() {
@@ -573,10 +592,13 @@ fn break_rows(chars: &[(usize, char)], wrap: &TextWrapping, indent: f32, width: 
             used = 0.0;
         }
         if used + w > wrap.max_width {
-            // the word alone does not fit: cut it where it overflows
-            let mut cut = k + 1;
-            while cut < word_end && used + width(k..cut + 1) <= wrap.max_width {
-                cut += 1;
+            // the word alone does not fit: cut it where it overflows, its
+            // first cluster kept on the row even when wider than it
+            let starts = cluster_starts.get_or_insert_with(|| clusters(chars));
+            let next = |at: usize| (at + 1..word_end).find(|&n| starts[n]).unwrap_or(word_end);
+            let mut cut = next(k);
+            while cut < word_end && used + width(k..next(cut)) <= wrap.max_width {
+                cut = next(cut);
             }
             rows.push(start..cut);
             start = cut;
@@ -587,13 +609,28 @@ fn break_rows(chars: &[(usize, char)], wrap: &TextWrapping, indent: f32, width: 
         used += w + if end > word_end { width(word_end..end) } else { 0.0 };
         k = end;
     }
-    // a cut that ends the text (its last glyph wider than the row alone)
-    // leaves nothing after it: an empty row there would show as a blank
-    // line and count toward `wrap.max_rows`
+    // the last row, or the rest past `rows_left`; a cut that ends the text
+    // (its last glyph wider than the row alone) leaves nothing after it: an
+    // empty row there would show as a blank line and count toward
+    // `wrap.max_rows`
     if start < chars.len() {
         rows.push(start..chars.len());
     }
     rows
+}
+
+/// By character of `chars`, and one past its end: whether a grapheme
+/// cluster (extended, UAX #29) starts there.
+fn clusters(chars: &[(usize, char)]) -> Vec<bool> {
+    let text: String = chars.iter().map(|&(_, c)| c).collect();
+    let mut starts = vec![false; chars.len() + 1];
+    let mut k = 0;
+    for g in text.graphemes(true) {
+        starts[k] = true;
+        k += g.chars().count();
+    }
+    starts[chars.len()] = true;
+    starts
 }
 
 /// Rule of `wrap.max_rows`: the rows beyond it go, and the last one kept
@@ -1058,7 +1095,10 @@ mod tests {
             overflow_character: Some('…'),
         };
         let mut width = |r: Range<usize>| r.len() as f32;
-        assert_eq!(break_rows(&chars, &wrap(usize::MAX), 0.0, &mut width), [0..1, 1..2, 2..3]);
+        assert_eq!(
+            break_rows(&chars, &wrap(usize::MAX), 0.0, usize::MAX, &mut width),
+            [0..1, 1..2, 2..3]
+        );
 
         let mut j = job("ببب");
         j.wrap = wrap(3);
@@ -1068,6 +1108,74 @@ mod tests {
             rows.iter().all(|r| r.segments.iter().all(|s| s.at != [usize::MAX])),
             "fits its 3 rows: no overflow character"
         );
+    }
+
+    /// A long word is cut between grapheme clusters: a mark (the fatha of
+    /// "بَ") stays with its letter, even on a row narrower than the letter.
+    #[test]
+    fn a_cut_word_keeps_each_mark_with_its_letter() {
+        let wrap = |max_width| TextWrapping {
+            max_width,
+            max_rows: usize::MAX,
+            break_anywhere: false,
+            overflow_character: None,
+        };
+        let mut width = |r: Range<usize>| r.len() as f32;
+        let chars: Vec<(usize, char)> = "بَبَ".char_indices().collect();
+        assert_eq!(chars.len(), 4);
+        assert_eq!(break_rows(&chars, &wrap(0.5), 0.0, usize::MAX, &mut width), [0..2, 2..4]);
+        // room for three characters: the third would part a letter and its mark
+        let chars: Vec<(usize, char)> = "بَبَبَ".char_indices().collect();
+        assert_eq!(break_rows(&chars, &wrap(3.0), 0.0, usize::MAX, &mut width), [0..2, 2..4, 4..6]);
+        // without marks, every character is a cut
+        let chars: Vec<(usize, char)> = "بببب".char_indices().collect();
+        assert_eq!(break_rows(&chars, &wrap(3.0), 0.0, usize::MAX, &mut width), [0..3, 3..4]);
+
+        let mut j = job("بَبَ");
+        j.wrap = wrap(0.5);
+        assert_eq!(shown(&j, Base::Auto), ["[*بَ]", "[*بَ]"]);
+    }
+
+    /// Under a row limit, a long unspaced word is wrapped only as far as
+    /// the rows kept: the rest is measured once, not row by row, and the
+    /// last row still ends with the overflow character.
+    #[test]
+    fn a_row_limit_stops_the_wrapping_of_a_long_word() {
+        const N: usize = 20_000;
+        let mut j = job(&"ب".repeat(N));
+        j.wrap = TextWrapping {
+            max_width: 10.0,
+            max_rows: 11,
+            break_anywhere: false,
+            overflow_character: Some('…'),
+        };
+        let mut measured = 0;
+        let mut counted = |text: &str, s: &LayoutSection| {
+            measured += text.chars().count();
+            units(text, s)
+        };
+        let rows = visual_rows(&j, Base::Auto, &mut counted);
+        // wrapped to the end, each of its 2000 rows would measure what is
+        // left of the word: about N * 1000 characters
+        assert!(measured < 12 * N, "{measured} characters measured");
+        assert_eq!(rows.len(), 11, "{} rows", rows.len());
+        assert!(rows.iter().all(|r| row_width(&j, r, &mut units) <= 10.0));
+        assert!(
+            rows[..10]
+                .iter()
+                .all(|r| r.segments.iter().map(|s| s.text.chars().count()).sum::<usize>() == 10)
+        );
+        assert!(
+            rows[10].segments.iter().any(|s| s.at == [usize::MAX]),
+            "ends with the overflow character"
+        );
+        let mut seen: Vec<usize> = rows
+            .iter()
+            .flat_map(|r| r.segments.iter().flat_map(|s| s.at.clone()).chain(r.hidden.clone()))
+            .filter(|&at| at != usize::MAX)
+            .collect();
+        seen.sort_unstable();
+        assert_eq!(seen, (0..N).collect::<Vec<_>>(), "every letter shown or held once");
     }
 
     #[test]
