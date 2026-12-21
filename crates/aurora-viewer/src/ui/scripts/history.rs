@@ -9,7 +9,11 @@ pub(crate) fn flush(limit: std::time::Duration) {
 }
 use storage::{List, Outcome, Revision};
 
-use super::{Editor, editing, settings::MAX_HISTORY_REVISIONS};
+use super::{
+    Editor, editing,
+    settings::{ColorRole, MAX_HISTORY_REVISIONS, ScriptSettings},
+    syntax,
+};
 use crate::theme::Palette;
 use crate::ui::scroll_area::ScrollArea;
 use crate::ui::widgets::{self, Floater, Modal};
@@ -19,11 +23,12 @@ use aurora_net::scripts::{CompileTarget, ScriptSaved, ScriptTarget};
 use chrono::Datelike;
 use crossbeam_channel::{Receiver, TryRecvError};
 use egui::{Align, Context, FontId, Id, Layout, Rect, RichText, Sense, Ui, Vec2};
-use std::io;
+use std::{io, ops::Range};
 use uuid::Uuid;
 
 const WINDOW: &str = "script_local_history";
 const WINDOW_SIZE: Vec2 = Vec2::new(750.0, 500.0);
+const GUTTER_WIDTH: f32 = 56.0;
 
 pub(super) struct Capture<'a> {
     pub ctx: &'a Context,
@@ -173,14 +178,14 @@ impl History {
         self.list.as_ref()?.revisions.get(self.selected)
     }
 
-    pub fn show(&mut self, ctx: &Context, p: &Palette, documents: &mut [Editor], capture_enabled: bool) -> bool {
+    pub fn show(&mut self, ctx: &Context, p: &Palette, documents: &mut [Editor], settings: &ScriptSettings, demo_capture: bool) -> bool {
         self.poll(ctx);
         if self.open {
             if let Some(e) = documents
                 .iter_mut()
                 .find(|e| Some(e.target) == self.target && e.history_allowed && e.loaded && !e.closed)
             {
-                self.window(ctx, p, e, capture_enabled);
+                self.window(ctx, p, e, settings, settings.local_history || demo_capture);
             } else {
                 self.close();
             }
@@ -189,7 +194,7 @@ impl History {
         std::mem::take(&mut self.write_failed)
     }
 
-    fn window(&mut self, ctx: &Context, p: &Palette, e: &mut Editor, capture_enabled: bool) {
+    fn window(&mut self, ctx: &Context, p: &Palette, e: &mut Editor, settings: &ScriptSettings, capture_enabled: bool) {
         let mut open = self.open;
         let mut floater = Floater::new(
             WINDOW,
@@ -198,7 +203,9 @@ impl History {
             WINDOW_SIZE,
         );
         floater.min_size = Vec2::new(510.0, 320.0);
-        let command = floater.show(ctx, p, &mut open, |ui| self.body(ui, p, e, capture_enabled)).flatten();
+        let command = floater
+            .show(ctx, p, &mut open, |ui| self.body(ui, p, e, settings, capture_enabled))
+            .flatten();
         if !open {
             self.close();
             return;
@@ -301,7 +308,7 @@ impl History {
         self.close();
     }
 
-    fn body(&mut self, ui: &mut Ui, p: &Palette, e: &Editor, enabled: bool) -> Option<Confirmation> {
+    fn body(&mut self, ui: &mut Ui, p: &Palette, e: &Editor, settings: &ScriptSettings, enabled: bool) -> Option<Confirmation> {
         let busy = self
             .writes
             .iter()
@@ -317,6 +324,7 @@ impl History {
         ui.add_space(6.0);
 
         let area = ui.available_rect_before_wrap();
+        ui.allocate_rect(area, Sense::hover());
         if !has_revisions {
             let (label, color) = if self.failed || self.list.as_ref().is_some_and(|list| list.unreadable) {
                 (tr!("script-history-unreadable"), p.warn)
@@ -329,34 +337,37 @@ impl History {
             empty.with_layout(Layout::centered_and_justified(egui::Direction::TopDown), |ui| {
                 ui.label(RichText::new(label).color(color));
             });
-            ui.advance_cursor_after_rect(area);
             return command;
         }
 
         // Keep the action outside both scrolling panes.
-        let panes = area.with_max_y(area.bottom() - 40.0);
+        let footer_height = 30.0;
+        let footer = area.with_min_y(area.bottom() - footer_height);
+        let panes = area.with_max_y(footer.top() - 8.0);
         let sidebar_width = (panes.width() * 0.30).clamp(145.0, 216.0);
         let sidebar = panes.with_max_x(panes.left() + sidebar_width);
         let detail = panes.with_min_x(sidebar.right() + 8.0);
         self.revision_list(&mut pane(ui, p, "history_list", sidebar, p.bar), p);
-        self.revision_preview(&mut pane(ui, p, "history_preview", detail, p.bar), p, &e.source);
-        ui.advance_cursor_after_rect(panes);
-        ui.add_space(6.0);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if widgets::action_button_if(
-                ui,
-                p,
-                "restore",
-                tr!("script-history-use"),
-                widgets::ActionKind::Primary,
-                Vec2::new(0.0, 30.0),
-                !busy && self.can_restore(e),
-            )
-            .clicked()
-            {
-                command = Some(Confirmation::Restore);
-            }
-        });
+        self.revision_preview(&mut pane(ui, p, "history_preview", detail, p.bar), p, e, settings);
+        let mut footer = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("history_footer")
+                .max_rect(footer)
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        if widgets::action_button_if(
+            &mut footer,
+            p,
+            "restore",
+            tr!("script-history-use"),
+            widgets::ActionKind::Primary,
+            Vec2::new(0.0, footer_height),
+            !busy && self.can_restore(e),
+        )
+        .clicked()
+        {
+            command = Some(Confirmation::Restore);
+        }
         command
     }
 
@@ -414,7 +425,7 @@ impl History {
             });
     }
 
-    fn revision_preview(&mut self, ui: &mut Ui, p: &Palette, current: &str) {
+    fn revision_preview(&mut self, ui: &mut Ui, p: &Palette, editor: &Editor, settings: &ScriptSettings) {
         let Some(revision) = self.list.as_ref().and_then(|list| list.revisions.get(self.selected)) else {
             return;
         };
@@ -427,8 +438,18 @@ impl History {
         }
         ui.add_space(3.0);
         let rect = ui.available_rect_before_wrap();
-        let mut code = pane(ui, p, "history_code_panel", rect, p.field);
-        self.preview.show(&mut code, p, revision, current, self.source_view);
+        let background = settings.color(ColorRole::Background, p);
+        ui.painter()
+            .rect_filled(rect, ui.visuals().widgets.inactive.corner_radius, background);
+        let inner = rect - egui::Margin::same(4);
+        let mut code = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("history_code_panel")
+                .max_rect(inner)
+                .layout(Layout::top_down(Align::Min)),
+        );
+        code.set_clip_rect(rect.intersect(ui.clip_rect()));
+        self.preview.show(&mut code, p, revision, editor, settings, self.source_view);
     }
 }
 
@@ -504,18 +525,113 @@ enum Kind {
     Added,
 }
 
-type CodeRows = Vec<(Kind, String)>;
+type Highlights = Vec<(Range<usize>, ColorRole)>;
+
+struct CodeRow {
+    kind: Kind,
+    before: Option<usize>,
+    after: Option<usize>,
+    text: String,
+    highlights: Highlights,
+}
+
+/// Follow the original tokens across line boundaries so a comment or string
+/// keeps the editor's syntax color even where one of its lines has changed.
+struct Lines {
+    tokens: std::iter::Peekable<std::vec::IntoIter<(Range<usize>, ColorRole)>>,
+    offset: usize,
+    number: usize,
+}
+
+impl Lines {
+    fn new(source: &str, lua: bool) -> Self {
+        let tokens = if lua {
+            syntax::highlight_lua(source)
+        } else {
+            syntax::highlight(source)
+        };
+        Self {
+            tokens: tokens.into_iter().peekable(),
+            offset: 0,
+            number: 1,
+        }
+    }
+
+    fn take(&mut self, len: usize, color: bool) -> (usize, Highlights) {
+        let start = self.offset;
+        let end = start + len;
+        let number = self.number;
+        self.offset = end + 1;
+        self.number += 1;
+        let mut spans = Vec::new();
+        if color {
+            while let Some((range, role)) = self.tokens.peek() {
+                if range.start >= end {
+                    break;
+                }
+                let first = range.start.max(start);
+                let last = range.end.min(end);
+                if first < last {
+                    spans.push((first - start..last - start, *role));
+                }
+                if range.end > end {
+                    break;
+                }
+                self.tokens.next();
+            }
+        }
+        (number, spans)
+    }
+}
+
+fn code_rows(archived: &str, current: Option<&str>, old_lua: bool, new_lua: bool) -> Option<Vec<CodeRow>> {
+    let rows = match current {
+        Some(current) => diff(archived, current)?,
+        None => archived.split('\n').map(|line| (Kind::Same, line.to_owned())).collect(),
+    };
+    let mut before = Lines::new(archived, old_lua);
+    let mut after = current.map(|text| Lines::new(text, new_lua));
+    Some(
+        rows.into_iter()
+            .map(|(kind, text)| {
+                let len = text.len();
+                let (before, after, highlights) = match kind {
+                    Kind::Same => {
+                        let (old, highlights) = before.take(len, true);
+                        let new = after.as_mut().map(|lines| lines.take(len, false).0);
+                        (Some(old), new, highlights)
+                    }
+                    Kind::Removed => {
+                        let (old, highlights) = before.take(len, true);
+                        (Some(old), None, highlights)
+                    }
+                    Kind::Added => {
+                        let (new, highlights) = after.as_mut().expect("diff has a current source").take(len, true);
+                        (None, Some(new), highlights)
+                    }
+                };
+                CodeRow {
+                    kind,
+                    before,
+                    after,
+                    text,
+                    highlights,
+                }
+            })
+            .collect(),
+    )
+}
 
 #[derive(Default)]
 struct Preview {
-    stamp: Option<(Uuid, bool)>,
+    stamp: Option<(Uuid, bool, bool, u64)>,
     current: String,
-    rows: Option<CodeRows>,
-    pending: Option<Receiver<io::Result<Option<CodeRows>>>>,
+    rows: Option<Vec<CodeRow>>,
+    pending: Option<Receiver<io::Result<Option<Vec<CodeRow>>>>>,
 }
 
 impl Preview {
-    fn show(&mut self, ui: &mut Ui, p: &Palette, revision: &Revision, current: &str, source: bool) {
+    fn show(&mut self, ui: &mut Ui, p: &Palette, revision: &Revision, editor: &Editor, settings: &ScriptSettings, source: bool) {
         if let Some(rx) = self.pending.as_ref() {
             match rx.try_recv() {
                 Ok(Ok(rows)) => {
@@ -529,20 +645,18 @@ impl Preview {
                 }
             }
         }
-        let changed = self.stamp != Some((revision.id, source)) || (!source && self.current != current);
+        let current = (!source).then_some(editor.source.as_str());
+        let new_lua = !source && editor.lua();
+        let stamp = (revision.id, source, new_lua, crate::lsl_keywords::generation());
+        let changed = self.stamp != Some(stamp) || current.is_some_and(|text| self.current != text);
         if changed && self.pending.is_none() {
-            self.stamp = Some((revision.id, source));
-            self.current = if source { String::new() } else { current.to_owned() };
-            let comparison = self.current.clone();
+            self.stamp = Some(stamp);
+            self.current = current.unwrap_or_default().to_owned();
+            let comparison = current.map(str::to_owned);
             let archived = revision.source.clone();
+            let old_lua = revision.compile == CompileTarget::Luau.name();
             self.rows = None;
-            self.pending = storage::background(ui.ctx(), move || {
-                Ok(if source {
-                    Some(archived.split('\n').map(|s| (Kind::Same, s.to_owned())).collect())
-                } else {
-                    diff(&archived, &comparison)
-                })
-            });
+            self.pending = storage::background(ui.ctx(), move || Ok(code_rows(&archived, comparison.as_deref(), old_lua, new_lua)));
             if self.pending.is_none() {
                 self.stamp = None;
                 ui.label(tr!("script-history-unreadable"));
@@ -557,42 +671,88 @@ impl Preview {
             ui.label(tr!("script-history-diff-too-large"));
             return;
         };
-        let line_height = ui.text_style_height(&egui::TextStyle::Monospace).max(18.0);
+        let font = FontId::monospace(settings.font_size.clamp(8.0, 32.0));
+        let line_height = ui.fonts_mut(|fonts| fonts.row_height(&font));
+        let gutter_width = if source { GUTTER_WIDTH } else { GUTTER_WIDTH + 48.0 };
+        ui.visuals_mut().selection.bg_fill = settings.color(ColorRole::Selection, p);
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
         ScrollArea::both()
             .id_salt(("history_code", revision.id, source))
             .max_height(ui.available_height())
             .auto_shrink([false, false])
             .show_rows(ui, line_height, code.len(), |ui, rows| {
-                for index in rows {
-                    let (kind, text) = &code[index];
-                    let (prefix, color, fill) = match kind {
-                        Kind::Same if source => (format!("{:>4}  ", index + 1), p.ink, None),
-                        Kind::Same => ("   ".to_owned(), p.ink, None),
-                        Kind::Removed => (" − ".to_owned(), p.danger, Some(p.field.lerp_to_gamma(p.danger, 0.13))),
-                        Kind::Added => (" + ".to_owned(), p.success, Some(p.field.lerp_to_gamma(p.success, 0.13))),
-                    };
-                    let font = egui::TextStyle::Monospace.resolve(ui.style());
-                    let mut line = egui::text::LayoutJob::default();
-                    line.append(
-                        &prefix,
-                        0.0,
-                        egui::TextFormat::simple(font.clone(), if source { p.muted } else { color }),
-                    );
-                    line.append(text, 0.0, egui::TextFormat::simple(font, color));
-                    let fill = fill.map(|color| (color, ui.painter().add(egui::Shape::Noop)));
-                    let rect = ui
-                        .allocate_ui_with_layout(
-                            Vec2::new(ui.available_width(), line_height),
-                            Layout::left_to_right(Align::Center),
-                            |ui| ui.add(egui::Label::new(line).extend()),
-                        )
-                        .response
-                        .rect;
-                    if let Some((color, shape)) = fill {
-                        ui.painter().set(shape, egui::Shape::rect_filled(rect, 0.0, color));
-                    }
+                let clip = ui.clip_rect();
+                let divider = clip.left() + gutter_width - 4.0;
+                for row in &code[rows] {
+                    row.show(ui, p, settings, &font, line_height, gutter_width, source);
                 }
+                ui.painter().vline(divider, clip.y_range(), egui::Stroke::new(1.0, p.muted_dim));
             });
+    }
+}
+
+impl CodeRow {
+    #[allow(clippy::too_many_arguments)]
+    fn show(&self, ui: &mut Ui, p: &Palette, settings: &ScriptSettings, font: &FontId, height: f32, width: f32, source: bool) {
+        let clip = ui.clip_rect();
+        let gutter = clip.left();
+        let marker = match self.kind {
+            Kind::Same => None,
+            Kind::Removed => Some(("−", p.danger)),
+            Kind::Added => Some(("+", p.success)),
+        };
+        let fill = marker.map(|(_, color)| (color, ui.painter().add(egui::Shape::Noop)));
+        let job = egui::text::LayoutJob {
+            text: self.text.clone(),
+            sections: self
+                .highlights
+                .iter()
+                .map(|(range, role)| egui::text::LayoutSection {
+                    leading_space: 0.0,
+                    byte_range: range.start.into()..range.end.into(),
+                    format: egui::TextFormat::simple(font.clone(), settings.color(*role, p)),
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let rect = ui
+            .horizontal(|ui| {
+                ui.allocate_space(Vec2::new(width, height));
+                ui.set_clip_rect(clip.with_min_x(gutter + width - 3.0));
+                ui.add(egui::Label::new(job).extend());
+            })
+            .response
+            .rect;
+        if let Some((color, shape)) = fill {
+            let highlight = Rect::from_min_max(
+                egui::pos2(gutter + width - 4.0, rect.top()),
+                egui::pos2(clip.right(), rect.bottom()),
+            );
+            let tint = settings.color(ColorRole::Background, p).lerp_to_gamma(color, 0.20);
+            ui.painter().set(shape, egui::Shape::rect_filled(highlight, 0.0, tint));
+        }
+        let center = rect.center().y;
+        let number = |x, value: Option<usize>| {
+            if let Some(n) = value {
+                ui.painter()
+                    .text(egui::pos2(gutter + x, center), egui::Align2::RIGHT_CENTER, n, font.clone(), p.muted);
+            }
+        };
+        if source {
+            number(width - 10.0, self.before);
+        } else {
+            number(36.0, self.before);
+            number(76.0, self.after);
+            if let Some((sign, ink)) = marker {
+                ui.painter().text(
+                    egui::pos2(gutter + width - 13.0, center),
+                    egui::Align2::CENTER_CENTER,
+                    sign,
+                    font.clone(),
+                    ink,
+                );
+            }
+        }
     }
 }
 
@@ -648,6 +808,24 @@ fn diff(old: &str, current: &str) -> Option<Vec<(Kind, String)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_keeps_line_numbers_and_multiline_colors_across_a_change() {
+        let rows = code_rows(
+            "/* comment\nold */\nstate_entry()",
+            Some("/* comment\nnew */\nstate_entry()"),
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            rows.iter().map(|row| (row.before, row.after)).collect::<Vec<_>>(),
+            [(Some(1), Some(1)), (Some(2), None), (None, Some(2)), (Some(3), Some(3)),]
+        );
+        for changed in &rows[1..=2] {
+            assert_eq!(changed.highlights, [(0..changed.text.len(), ColorRole::Comment)]);
+        }
+    }
 
     #[test]
     fn confirmed_save_keeps_submitted_text_and_restore_is_undoable() {

@@ -754,7 +754,7 @@ impl App {
         }
         if self
             .script_editors
-            .show_history(ctx, p, self.settings.script_editor.local_history || self.demo && history_demo())
+            .show_history(ctx, p, &self.settings.script_editor, self.demo && history_demo())
         {
             self.world.system_notice(
                 aurora_i18n::tr!("script-history-write-failed"),

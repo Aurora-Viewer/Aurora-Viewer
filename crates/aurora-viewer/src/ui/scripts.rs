@@ -717,8 +717,8 @@ impl Editors {
         self.history.open(ctx, target);
     }
 
-    pub fn show_history(&mut self, ctx: &egui::Context, p: &Palette, enabled: bool) -> bool {
-        self.history.show(ctx, p, &mut self.documents, enabled)
+    pub fn show_history(&mut self, ctx: &egui::Context, p: &Palette, settings: &settings::ScriptSettings, demo_capture: bool) -> bool {
+        self.history.show(ctx, p, &mut self.documents, settings, demo_capture)
     }
 
     pub fn saved_with_history(

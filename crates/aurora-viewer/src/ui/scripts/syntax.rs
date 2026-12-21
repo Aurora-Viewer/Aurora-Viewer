@@ -589,6 +589,14 @@ pub(super) struct Highlighter {
     matches: Vec<Range<usize>>,
 }
 
+/// SLua semantic colors for read-only previews.
+pub(super) fn highlight_lua(source: &str) -> Vec<(Range<usize>, ColorRole)> {
+    tokens(source, true)
+        .into_iter()
+        .map(|token| (token.bytes, token.kind.role()))
+        .collect()
+}
+
 impl Highlighter {
     #[cfg(test)]
     pub(super) fn layout(&mut self, source: &str, p: &Palette, font: FontId) -> LayoutJob {
