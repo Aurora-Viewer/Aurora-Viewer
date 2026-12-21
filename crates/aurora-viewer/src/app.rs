@@ -4227,7 +4227,8 @@ impl App {
             match login_start::start(&self.settings, location) {
                 Ok(start) => start,
                 Err(error) => {
-                    self.login_form.error = Some(error.text().to_owned());
+                    self.login_form.refuse(error.text().to_owned());
+                    self.login_progress = None;
                     return;
                 }
             }

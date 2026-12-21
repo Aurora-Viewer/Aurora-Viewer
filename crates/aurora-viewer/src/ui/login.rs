@@ -243,6 +243,16 @@ impl LoginForm {
         self.transition.is_some() || self.pending_connect.is_some() || (self.auto_login.is_some() && !self.auto_login_refused)
     }
 
+    /// The login asked for is refused here, before anything is sent (a start
+    /// location this grid cannot use): the form comes back with the reason,
+    /// its animation over, since no answer will end it.
+    pub fn refuse(&mut self, reason: String) {
+        self.busy = false;
+        self.transition = None;
+        self.pending_connect = None;
+        self.error = Some(reason);
+    }
+
     /// Another account or grid: no other login server is agreed to any more,
     /// and the unencrypted login step of the previous one goes (the servers
     /// agreed to over plain http stay agreed to).

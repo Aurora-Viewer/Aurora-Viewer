@@ -1995,6 +1995,13 @@ mod tests {
             }),
             "the chosen name must be fully visible during validation"
         );
+        // refused before anything is sent: no answer would end the
+        // animation, and an update's notice would wait for it (#4168)
+        assert!(form.login_queued());
+        form.refuse("not on this grid".into());
+        assert!(!form.login_queued() && !form.busy && form.error.is_some());
+        draw_fixture(&ctx, &mut settings, &mut form, 21, vec![]);
+        assert!(form.transition.is_none() && form.editing, "the form is back with the reason");
     }
 
     #[test]
