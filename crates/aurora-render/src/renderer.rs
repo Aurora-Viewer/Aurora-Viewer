@@ -17245,6 +17245,16 @@ impl Backend {
                     self.indirect_cpu[a..b].sort_unstable_by_key(|d| (d.first_index, d.index_count, d.base_vertex, d.first_instance));
                 }
             };
+            let n_rigged_blend = (lists.blend_depth as u32).min(rg.blend.1);
+            let blend_rigged = (rg.blend.0, n_rigged_blend);
+            let blend_static = (
+                rg.blend.0 + u64::from(n_rigged_blend) * stride as u64,
+                rg.blend.1 - n_rigged_blend,
+            );
+            let main_coalesce_ranges = [rg.opaque, rg.opaque_2s, rg.mask, rg.mask_2s, blend_rigged, blend_static, rg.blend_under];
+            for r in main_coalesce_ranges {
+                sort_range(r);
+            }
             for r in [rg.refl_water, rg.water_air, rg.probe, rg.probe_shadow] {
                 sort_range(r);
             }
@@ -17291,6 +17301,11 @@ impl Backend {
                     lead = Some(idx);
                 }
             };
+            if !occl {
+                for r in main_coalesce_ranges {
+                    coalesce_range(r);
+                }
+            }
             let mut shadow_ranges = vec![rg.probe_shadow];
             shadow_ranges.extend_from_slice(&rg.shadow);
             shadow_ranges.extend_from_slice(&rg.shadow_alpha);
