@@ -166,6 +166,9 @@ const PART_TWIN: u32 = 4u;
 const PART_CREASE: u32 = 8u;
 const PART_STRETCH: u32 = 16u;
 const PART_TURN: u32 = 32u;
+// A surface that moves keeps a still one's frames while its last few agree
+// with them (rt_history.wgsl `settled_frames`).
+const PART_SETTLE: u32 = 64u;
 fn part(which: u32) -> bool {
     return (u32(params.jitter_back.z) & which) != 0u;
 }
@@ -293,6 +296,11 @@ const WEIGHT_MAX: f32 = 1.0e4;
 // last frame's history after the denoiser's first pass (rt_denoise.wgsl
 // `cs_atrous` at a step of one pixel): rgb
 @group(0) @binding(13) var prev_fed: texture_2d<f32>;
+// The mean luminance of each pixel's last `HISTORY_MOVING` frames' light
+// (in r), beside the history: what `settled_frames` holds a moving
+// surface's long history against. A still pixel stores its history's.
+@group(0) @binding(31) var prev_fast: texture_2d<f32>;
+@group(0) @binding(32) var out_fast: texture_storage_2d<r32float, write>;
 // this frame's picks, as `cs_gi` left them (cs_gi_sky reads the hits' too,
 // for `ray_missed`)
 @group(0) @binding(18) var hit_tex: texture_2d<f32>;
@@ -545,6 +553,9 @@ struct Kept {
     color: vec3<f32>,
     count: f32,
     moment: f32,
+    // the mean luminance of its last few frames (`prev_fast`), read only on
+    // a surface that moves
+    fast: f32,
     // the history came from the leaves around (`kept`'s last resort)
     loose: bool,
 };
@@ -598,10 +609,11 @@ fn spread(world: vec3<f32>, n: vec3<f32>, back: Back) -> f32 {
 // the view moves: the neighbours' of the same face serve then, where
 // starting again leaves one ray's noise.
 fn kept(back: Back, n: vec3<f32>) -> Kept {
-    var k = Kept(vec3<f32>(0.0), 0.0, 0.0, false);
+    var k = Kept(vec3<f32>(0.0), 0.0, 0.0, 0.0, false);
     if (params.mode.w < 0.5 || back.at.x < 0.0) {
         return k;
     }
+    let moving = back.moving && part(PART_SETTLE);
     // a half resolution pixel is the first of its 2×2
     let c = (back.at - vec2<f32>(0.5)) * params.grid.y;
     let corner = vec2<i32>(floor(c));
@@ -617,6 +629,9 @@ fn kept(back: Back, n: vec3<f32>) -> Kept {
         k.color += textureLoad(prev_fed, corner + o, 0).rgb * w;
         k.count += textureLoad(prev_color, corner + o, 0).a * w;
         k.moment += g.w * w;
+        if (moving) {
+            k.fast += textureLoad(prev_fast, corner + o, 0).r * w;
+        }
         weight += w;
     }
     if (weight < 1e-3) {
@@ -631,6 +646,9 @@ fn kept(back: Back, n: vec3<f32>) -> Kept {
                 k.color += textureLoad(prev_fed, q, 0).rgb;
                 k.count += textureLoad(prev_color, q, 0).a;
                 k.moment += g.w;
+                if (moving) {
+                    k.fast += textureLoad(prev_fast, q, 0).r;
+                }
                 weight += 1.0;
             }
         }
@@ -659,6 +677,9 @@ fn kept(back: Back, n: vec3<f32>) -> Kept {
                     k.color += textureLoad(prev_fed, q, 0).rgb;
                     k.count += textureLoad(prev_color, q, 0).a;
                     k.moment += was.w;
+                    if (moving) {
+                        k.fast += textureLoad(prev_fast, q, 0).r;
+                    }
                     weight += 1.0;
                 }
             }
@@ -669,6 +690,7 @@ fn kept(back: Back, n: vec3<f32>) -> Kept {
         k.color /= weight;
         k.count /= weight;
         k.moment /= weight;
+        k.fast /= weight;
     }
     if (loose) {
         k.count = min(k.count, LOOSE_FRAMES);
@@ -1450,11 +1472,25 @@ fn cs_gi_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
     var color = sample;
     let rays = select(1.0, f32(RESET_RAYS), params.mode.w < 0.5);
     var count = min(rays, params.half.w);
+    // the mean luminance of the last few frames (`out_fast`): the history's
+    // own on a still surface
+    var fast = -1.0;
     if (past.count > 0.0) {
         // (a moving surface's few frames, never more than `half.w`: that is
         // AURORA_RT_RAW's cap of one, rt_shadows.rs `history_cap`, and
         // otherwise at least 32, above HISTORY_MOVING)
         var most = min(select(params.half.w, HISTORY_MOVING, back.moving), params.half.w);
+        if (back.moving && part(PART_SETTLE)) {
+            // its last few frames against a still surface's history of it
+            let short = min(HISTORY_MOVING, params.half.w);
+            let few = min(past.count + 1.0, short);
+            fast = mix(past.fast, luma(sample), 1.0 / few);
+            let long = min(past.count + 1.0, params.half.w);
+            let slow = mix(luma(past.color), luma(sample), 1.0 / long);
+            let spread_of = max(mix(past.moment, moment, 1.0 / long) - slow * slow, 0.0);
+            let sigma = sqrt(spread_of / few);
+            most = settled_frames(slow, fast, sigma, params.half.w, short);
+        }
         most = 1.0 / lamps_fresh(world, 1.0 / most);
         if (light_changed(world)) {
             most = min(most, params.changes.z);
@@ -1464,6 +1500,7 @@ fn cs_gi_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
         moment = mix(past.moment, moment, 1.0 / count);
     }
     let toss = vec3<f32>(chance(id.xy, u32(params.mode.z), 30u), chance(id.xy, u32(params.mode.z), 31u).x);
+    textureStore(out_fast, hp, vec4<f32>(select(luma(color), fast, fast >= 0.0), 0.0, 0.0, 0.0));
     textureStore(out_color, hp, vec4<f32>(dithered(color, toss), count));
     textureStore(out_guide, hp, vec4<f32>(pack_normal(n), dist, moment));
 }

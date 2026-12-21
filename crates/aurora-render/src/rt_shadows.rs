@@ -3071,6 +3071,10 @@ pub(crate) struct ReflectTargets {
     /// pixel each unless `told`: nothing is written to them then.
     pub hit: wgpu::TextureView,
     reach: [wgpu::TextureView; 2],
+    /// The mean luminance of a glossy pixel's last few frames, beside its
+    /// history: a surface that moves keeps the long one while the two agree
+    /// (rt_history.wgsl `settled_frames`).
+    fast: [wgpu::TextureView; 2],
     /// Ray Reconstruction draws the frame and reads `hit`
     /// (`RenderSettings::rr_guides`).
     pub told: bool,
@@ -3127,7 +3131,11 @@ const PART_TWIN: u32 = 4;
 const PART_CREASE: u32 = 8;
 const PART_STRETCH: u32 = 16;
 const PART_TURN: u32 = 32;
-const PARTS_DEFAULT: u32 = PART_STILL | PART_FACING | PART_TWIN | PART_CREASE | PART_STRETCH | PART_TURN;
+/// `settle`: a moving surface's history as long as a still one's while its
+/// last few frames agree with it (rt_history.wgsl `settled_frames`); the
+/// glossy reflections read it too ([`ab_settle_off`]).
+const PART_SETTLE: u32 = 64;
+const PARTS_DEFAULT: u32 = PART_STILL | PART_FACING | PART_TWIN | PART_CREASE | PART_STRETCH | PART_TURN | PART_SETTLE;
 
 /// What `AURORA_RT_AB` names (`ab_of`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -3256,6 +3264,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
             "crease" => ab.parts |= PART_CREASE,
             "stretch" => ab.parts |= PART_STRETCH,
             "turn" => ab.parts |= PART_TURN,
+            "settle" => ab.parts |= PART_SETTLE,
             _ => return Err(name),
         }
     }
@@ -3354,6 +3363,13 @@ pub(crate) fn ab_motion_off() -> bool {
 /// (gtao.rs `surface_gate`).
 pub(crate) fn ab_around_off() -> bool {
     ab_out().is_some_and(|ab| ab.around)
+}
+
+/// Whether `settle` is taken out this frame: a surface that moves then
+/// keeps its few frames of glossy reflection whatever they show, as before
+/// (rt_reflect.wgsl `cs_gloss`; the bounced light reads the part itself).
+fn ab_settle_off() -> bool {
+    ab_out().is_some_and(|ab| ab.parts & PART_SETTLE != 0)
 }
 
 /// Whether `guide` is taken out this frame: Ray Reconstruction is then told
@@ -3707,6 +3723,10 @@ pub(crate) struct GiTargets {
     /// The screen pixels a side of a traced pixel (`RtTuning::gi_step`).
     step: u32,
     color: [wgpu::TextureView; 2],
+    /// The mean luminance of each pixel's last few frames, beside the
+    /// history: a surface that moves keeps the long one while the two agree
+    /// (rt_history.wgsl `settled_frames`).
+    fast: [wgpu::TextureView; 2],
     /// The history's denoiser guide, beside it (rt_denoise.wgsl).
     guide: [wgpu::TextureView; 2],
     /// The denoiser's two images at half resolution.
@@ -3746,6 +3766,8 @@ pub(crate) struct GiTargets {
 }
 
 const GI_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// The mean luminance of a pixel's last few frames (`GiTargets::fast`).
+const GI_FAST_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 pub(crate) struct GiReceivers<'a> {
     pub depth: &'a wgpu::TextureView,
     pub opaque_depth: &'a wgpu::TextureView,
@@ -4218,7 +4240,8 @@ struct ReflectU {
     still_clip_from_clip: [[f32; 4]; 4],
     /// x: 1 for the history read at its old place (`ab_off`), y: 1 for the
     /// mirror rays without their memory (`ab_steady_off`), z: 1 when Ray
-    /// Reconstruction reads how far the rays went (`ReflectTargets::told`).
+    /// Reconstruction reads how far the rays went (`ReflectTargets::told`),
+    /// w: 0 for a moving surface's few frames as before (`ab_settle_off`).
     ab: [f32; 4],
     prev_camera: [f32; 4],
     half: [f32; 4],
@@ -5674,6 +5697,7 @@ impl Targets {
                         view("rt reflections glossy reach", half, REFLECT_COVER_FORMAT),
                     ]
                 },
+                fast: pair("rt reflections last frames", REFLECT_COVER_FORMAT),
                 told,
             }
         });
@@ -5754,6 +5778,10 @@ impl Targets {
                 half,
                 step,
                 color: [view("rt gi history", half, GI_FORMAT), view("rt gi history", half, GI_FORMAT)],
+                fast: [
+                    view("rt gi last frames", half, GI_FAST_FORMAT),
+                    view("rt gi last frames", half, GI_FAST_FORMAT),
+                ],
                 guide: [view("rt gi guide", half, GUIDE_FORMAT), view("rt gi guide", half, GUIDE_FORMAT)],
                 ping: [
                     view("rt gi denoise", half, DENOISE_FORMAT),
@@ -6766,6 +6794,8 @@ impl Reflect {
                 texture_entry(25, unfiltered),
                 texture_entry(28, unfiltered),
                 storage_texture_entry(29, REFLECT_COVER_FORMAT),
+                texture_entry(31, unfiltered),
+                storage_texture_entry(32, REFLECT_COVER_FORMAT),
             ],
         });
         let filter_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -7617,6 +7647,8 @@ impl Gi {
                 texture_entry(19, unfiltered),
                 storage_entry(20, true),
                 texture_entry(25, unfiltered),
+                texture_entry(31, unfiltered),
+                storage_texture_entry(32, GI_FAST_FORMAT),
             ],
         });
         let filter_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -8985,6 +9017,8 @@ impl RtShadows {
                     binding: 20,
                     resource: self.lamps.as_entire_binding(),
                 },
+                view(31, &gt.fast[read]),
+                view(32, &gt.fast[write]),
             ],
         });
         // the trace, then the reuse, each its own pass so that the profile
@@ -9293,7 +9327,7 @@ impl RtShadows {
                 if ab_off().0 { 1.0 } else { 0.0 },
                 if ab_steady_off() { 1.0 } else { 0.0 },
                 if rt.told && !ab_guide_off() { 1.0 } else { 0.0 },
-                0.0,
+                if ab_settle_off() { 0.0 } else { 1.0 },
             ],
             prev_camera: r.prev_camera.extend(if reflect_own() { 0.0 } else { 1.0 }).to_array(),
             half: [
@@ -9397,6 +9431,8 @@ impl RtShadows {
                 view(25, light.snow_memory),
                 view(28, &rt.reach[read]),
                 view(29, &rt.reach[write]),
+                view(31, &rt.fast[read]),
+                view(32, &rt.fast[write]),
             ],
         });
         let timer = r.timer.as_ref();
@@ -10099,10 +10135,11 @@ mod tests {
             ("PART_CREASE", PART_CREASE),
             ("PART_STRETCH", PART_STRETCH),
             ("PART_TURN", PART_TURN),
+            ("PART_SETTLE", PART_SETTLE),
         ] {
             assert!(gi.contains(&format!("const {name}: u32 = {value}u;")), "{name}");
         }
-        let launch = PART_STILL | PART_FACING | PART_TWIN | PART_CREASE | PART_STRETCH | PART_TURN;
+        let launch = PART_STILL | PART_FACING | PART_TWIN | PART_CREASE | PART_STRETCH | PART_TURN | PART_SETTLE;
         assert_eq!(gi_parts_of(0, true), launch);
         assert_eq!(gi_parts_of(0, false), launch);
         fn parts(names: &str) -> Result<u32, &str> {
@@ -10116,6 +10153,7 @@ mod tests {
             ("crease", PART_CREASE),
             ("stretch", PART_STRETCH),
             ("turn", PART_TURN),
+            ("settle", PART_SETTLE),
         ] {
             assert_eq!(parts(name), Ok(part), "{name}");
             assert_eq!(gi_parts_of(part, true), launch, "{name}");
@@ -10123,12 +10161,12 @@ mod tests {
         }
         assert_eq!(
             parts("glow").map(|named| gi_parts_of(named, false)),
-            Ok(PART_CREASE | PART_STRETCH | PART_TURN)
+            Ok(PART_CREASE | PART_STRETCH | PART_TURN | PART_SETTLE)
         );
         assert_eq!(parts("twin + crease").map(|named| gi_parts_of(named, true)), Ok(launch));
         assert_eq!(
             parts("twin + crease").map(|named| gi_parts_of(named, false)),
-            Ok(PART_STILL | PART_FACING | PART_STRETCH | PART_TURN)
+            Ok(PART_STILL | PART_FACING | PART_STRETCH | PART_TURN | PART_SETTLE)
         );
         // (the shadows' own names switch none of them)
         assert_eq!(parts("both+turned+own+lift"), Ok(0));
@@ -10318,6 +10356,53 @@ mod tests {
         assert!(gi.contains(
             "let again = vec2<u32>(min(sky_start.lost + select(vec2<f32>(0.0), sky_start.turned, wide), vec2<f32>(f32(RESET_RAYS))));"
         ));
+    }
+
+    /// A surface that moves kept a few frames of light whatever the light
+    /// did; it keeps a still surface's while its last few frames agree with
+    /// them (rt_history.wgsl `settled_frames`).
+    #[test]
+    fn a_moving_surface_keeps_a_long_history_while_its_last_frames_agree_with_it() {
+        // rt_history.wgsl `settled_frames`
+        fn settled(slow: f32, fast: f32, sigma: f32, long: f32, short: f32) -> f32 {
+            let lag = (slow - fast).abs() / sigma.max(1e-4 + 0.02 * slow.max(fast));
+            let t = ((lag - 1.0) / (2.0 - 1.0)).clamp(0.0, 1.0);
+            let s = t * t * (3.0 - 2.0 * t);
+            long + (short.min(long) - long) * s
+        }
+        // the last frames agree with the long history within their own
+        // noise: a still surface's frames
+        assert_eq!(settled(0.50, 0.52, 0.05, 32.0, 8.0), 32.0);
+        // they are two of it apart: the light changed, the few frames as before
+        assert_eq!(settled(0.50, 0.60, 0.05, 32.0, 8.0), 8.0);
+        assert_eq!(settled(0.50, 0.10, 0.05, 32.0, 8.0), 8.0);
+        // between the two, fewer the further apart
+        let (near, far) = (settled(0.50, 0.56, 0.05, 32.0, 8.0), settled(0.50, 0.59, 0.05, 32.0, 8.0));
+        assert!(8.0 < far && far < near && near < 32.0, "{near} {far}");
+        // light without noise: a hundredth's difference is no lag, a tenth's is
+        assert_eq!(settled(0.50, 0.505, 0.0, 32.0, 8.0), 32.0);
+        assert_eq!(settled(0.50, 0.55, 0.0, 32.0, 8.0), 8.0);
+        // (AURORA_RT_RAW's cap of one frame stays one)
+        assert_eq!(settled(0.5, 0.9, 0.05, 1.0, 8.0), 1.0);
+
+        let history = include_str!("shaders/rt_history.wgsl").replace("\r\n", "\n");
+        assert!(history.contains("fn settled_frames(slow: f32, fast: f32, sigma: f32, long: f32, short: f32) -> f32 {"));
+        assert!(history.contains("    let lag = abs(slow - fast) / max(sigma, 1e-4 + 0.02 * max(slow, fast));"));
+        assert!(history.contains("    return mix(long, min(short, long), smoothstep(1.0, 2.0, lag));"));
+        // the bounced light: the last frames' mean beside the history
+        let gi = include_str!("shaders/rt_gi.wgsl").replace("\r\n", "\n");
+        assert!(gi.contains("const PART_SETTLE: u32 = 64u;"));
+        assert!(gi.contains("@group(0) @binding(31) var prev_fast: texture_2d<f32>;"));
+        assert!(gi.contains("@group(0) @binding(32) var out_fast: texture_storage_2d<r32float, write>;"));
+        assert!(gi.contains("        if (back.moving && part(PART_SETTLE)) {"));
+        assert!(gi.contains("            most = settled_frames(slow, fast, sigma, params.half.w, short);"));
+        // the glossy reflections
+        let reflect = include_str!("shaders/rt_reflect.wgsl").replace("\r\n", "\n");
+        assert!(reflect.contains("@group(0) @binding(31) var prev_fast: texture_2d<f32>;"));
+        assert!(reflect.contains("        most = min(most, settled_frames(slow, fast, sigma, most, GLOSS_HISTORY_MOVING));"));
+        assert_eq!(PART_SETTLE, 64);
+        assert_eq!(PARTS_DEFAULT & PART_SETTLE, PART_SETTLE);
+        assert_eq!(ab_of("settle").map(|ab| ab.parts), Ok(PART_SETTLE));
     }
 
     /// Ray Reconstruction keeps a reflection through a move of the view by
@@ -10724,7 +10809,7 @@ fn rule(v: vec4<f32>) -> f32 {{
         assert_eq!(ab_of("smooth"), Ok(Ab { smooth: true, ..none }));
         assert_eq!(ab_of("around"), Ok(Ab { around: true, ..none }));
         assert_eq!(
-            ab_of("both+turned+own+beside+glow+crease+stretch+turn,8"),
+            ab_of("both+turned+own+beside+glow+crease+stretch+turn+settle,8"),
             Ok(Ab {
                 height: true,
                 new: true,
@@ -10804,9 +10889,11 @@ fn rule(v: vec4<f32>) -> f32 {{
         assert!(gi.contains("RayDesc(0u, SOLID, max(far - FOLLOW, 0.0), far + FOLLOW, origin, to / max(far, 1e-6))"));
         let reuse = gi.split("fn cs_gi_reuse(").nth(1).expect("cs_gi_reuse");
         let reuse = reuse.split("\n}\n").next().expect("its body");
-        // (the history's length: the frame's, a moving surface's, a lamp's
-        // that moves, a light's that changed, and no other)
-        assert_eq!(reuse.matches("most = ").count(), 3, "the history's length follows something more");
+        // (the history's length: the frame's, a moving surface's and what
+        // its own last frames make of it (`settled_frames`), a lamp's that
+        // moves, a light's that changed, and no other)
+        assert_eq!(reuse.matches("most = ").count(), 4, "the history's length follows something more");
+        assert!(reuse.contains("most = settled_frames(slow, fast, sigma, params.half.w, short);"));
         assert!(!reuse.contains("pick_moves"), "the history's length follows what the pick met");
     }
 

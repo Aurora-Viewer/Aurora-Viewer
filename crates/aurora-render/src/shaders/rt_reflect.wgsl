@@ -61,7 +61,8 @@ struct Params {
     // x: 1 for the history read at its old place (rt_shadows.rs `ab_off`:
     // the diagnosis `AURORA_RT_AB`), y: 1 for the mirror rays without their
     // memory (`ab_steady_off`), z: 1 when Ray Reconstruction reads how far
-    // the rays went (`tell`)
+    // the rays went (`tell`), w: 1 when a surface that moves keeps a still
+    // one's frames while its last few agree with them (`settled_frames`)
     ab: vec4<f32>,
     prev_camera: vec4<f32>,
     // half resolution: width, height; z: the frame's number, w: the frames
@@ -136,6 +137,12 @@ struct Params {
 @group(0) @binding(28) var prev_reach: texture_2d<f32>;
 @group(0) @binding(29) var out_reach: texture_storage_2d<r32float, write>;
 @group(0) @binding(30) var gloss_reach: texture_2d<f32>;
+// `cs_gloss`: the mean luminance of each glossy pixel's last
+// `GLOSS_HISTORY_MOVING` frames (in r), beside its history: what
+// rt_history.wgsl `settled_frames` holds a moving surface's long history
+// against. A still pixel stores its history's.
+@group(0) @binding(31) var prev_fast: texture_2d<f32>;
+@group(0) @binding(32) var out_fast: texture_storage_2d<r32float, write>;
 
 fn oct_decode(e_in: vec2<f32>) -> vec3<f32> {
     let e = e_in * 2.0 - vec2<f32>(1.0);
@@ -766,6 +773,9 @@ struct GlossKept {
     cover: f32,
     // how far its rays went (`out_reach`)
     reach: f32,
+    // the mean luminance of its last few frames (`prev_fast`), read only on
+    // a surface that moves
+    fast: f32,
 };
 
 // Whether last frame's half resolution pixel `q` held the surface `back`
@@ -784,7 +794,8 @@ fn gloss_held(q: vec2<i32>, back: Back, n: vec3<f32>, g: ptr<function, vec4<f32>
 // those that held it, or the nine nearest where none of them did (beside an
 // outline once the view moves), as rt_gi.wgsl `kept`.
 fn gloss_kept(back: Back, n: vec3<f32>) -> GlossKept {
-    var k = GlossKept(vec3<f32>(0.0), 0.0, 0.0, 0.0, 0.0);
+    var k = GlossKept(vec3<f32>(0.0), 0.0, 0.0, 0.0, 0.0, 0.0);
+    let moving = back.moving && params.ab.w > 0.5;
     // (a one pixel stand-in where nothing reads it: `tell`)
     let told = params.ab.z > 0.5;
     if (params.gloss.x < 0.5 || back.at.x < 0.0) {
@@ -809,6 +820,9 @@ fn gloss_kept(back: Back, n: vec3<f32>) -> GlossKept {
         if (told) {
             k.reach += textureLoad(prev_reach, corner + o, 0).r * w;
         }
+        if (moving) {
+            k.fast += textureLoad(prev_fast, corner + o, 0).r * w;
+        }
         weight += w;
     }
     if (weight < 1e-3) {
@@ -827,6 +841,9 @@ fn gloss_kept(back: Back, n: vec3<f32>) -> GlossKept {
                 if (told) {
                     k.reach += textureLoad(prev_reach, q, 0).r;
                 }
+                if (moving) {
+                    k.fast += textureLoad(prev_fast, q, 0).r;
+                }
                 weight += 1.0;
             }
         }
@@ -837,6 +854,7 @@ fn gloss_kept(back: Back, n: vec3<f32>) -> GlossKept {
         k.moment /= weight;
         k.cover /= weight;
         k.reach /= weight;
+        k.fast /= weight;
     }
     return k;
 }
@@ -907,8 +925,22 @@ fn cs_gloss(@builtin(global_invocation_id) id: vec3<u32>) {
     let turned = length(v - normalize(params.prev_camera.xyz - world));
     var most = mix(GLOSS_HISTORY_NARROW, params.half.w, smoothstep(0.0, GLOSS_HISTORY_ALPHA, alpha));
     most = min(most, GLOSS_DRIFT * alpha / max(turned, 1e-6));
-    if (back.moving) {
+    // the mean luminance of the last few frames (`out_fast`): the history's
+    // own on a still surface
+    var fast = -1.0;
+    if (back.moving && (params.ab.w < 0.5 || k.count <= 0.0)) {
         most = min(most, GLOSS_HISTORY_MOVING);
+    } else if (back.moving) {
+        // its last few frames against a still surface's history of it
+        // (rt_history.wgsl `settled_frames`)
+        let now = sum / f32(rays);
+        let few = min(k.count + f32(rays), max(GLOSS_HISTORY_MOVING, f32(rays)));
+        fast = mix(k.fast, luma(now), f32(rays) / few);
+        let long = min(k.count + f32(rays), max(most, f32(rays)));
+        let slow = mix(luma(k.color), luma(now), f32(rays) / long);
+        let spread_of = max(mix(k.moment, moment / f32(rays), f32(rays) / long) - slow * slow, 0.0);
+        let sigma = sqrt(spread_of / few);
+        most = min(most, settled_frames(slow, fast, sigma, most, GLOSS_HISTORY_MOVING));
     }
     most = max(most, GLOSS_HISTORY_MIN);
     // (the cap last: a raw test wants each frame's rays alone, not the
@@ -920,6 +952,7 @@ fn cs_gloss(@builtin(global_invocation_id) id: vec3<u32>) {
     let share = f32(rays) / count;
     let mean = mix(k.color, sum / f32(rays), share);
     textureStore(out_color, hp, vec4<f32>(mean, count));
+    textureStore(out_fast, hp, vec4<f32>(select(luma(mean), fast, fast >= 0.0), 0.0, 0.0, 0.0));
     textureStore(out_guide, hp, vec4<f32>(pack_normal(face), dist, mix(k.moment, moment / f32(rays), share)));
     textureStore(out_cover, hp, vec4<f32>(mix(k.cover, met / f32(rays), share), 0.0, 0.0, 0.0));
     if (told) {

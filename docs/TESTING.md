@@ -16550,6 +16550,21 @@ What the inventory must show with these scenarios:
     of a body that dances was lit for half a second as it had faced, in
     cloudy patches darker or lighter than it should be (the demo of
     `AURORA_DEMO_MESH_BODY` with `AURORA_DEMO_PHYSICS=rock`).
+  - `settle`: a surface that moves on its own (a body that walks or
+    dances) keeps a still surface's frames of bounced light, and of glossy
+    reflection, while the mean of its last few frames agrees with them
+    within that mean's own noise; it goes down to its few frames (8 of
+    bounced light, 6 of reflection) once the two are twice that apart: its
+    light changed (rt_history.wgsl `settled_frames`; the anti-lag of
+    NVIDIA's ReBLUR, Ray Tracing Gems II, chapter 49). It kept the few
+    frames whatever they showed, and their noise with them. Each pixel
+    keeps that mean beside its history (`rt gi last frames`, `rt
+    reflections last frames`). To see with `AURORA_RT_GI=1
+    AURORA_RT_SHADOWS=1 AURORA_RT_REFLECTIONS=1` on a body that moves under
+    even light (`AURORA_DEMO_RT_WALK=1`, `AURORA_DEMO_MESH_BODY=1` with
+    `AURORA_DEMO_PHYSICS=rock`): its bounced light is as even as a still
+    body's; and one that steps from shade into light takes its new light
+    as fast as with `AURORA_RT_AB=settle,off`.
 
   The camera's motion's name (ray tracing or not, every anti-aliasing):
   - `motion`: where the camera's move alone puts a point on the last

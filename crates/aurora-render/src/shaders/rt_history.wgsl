@@ -92,6 +92,22 @@ fn back_from(pixel: vec2<i32>, still: vec2<f32>, world: vec3<f32>, dist: f32) ->
     return b;
 }
 
+// The frames the history of a surface that moves on its own may average:
+// `long`, a still surface's, while the mean of its last `short` frames
+// (`fast`, a luminance) agrees with the long history's (`slow`) within that
+// mean's own noise (`sigma`, its standard error), down to `short` once the
+// two are twice that apart. Its light changes as it goes, and a long
+// history trailed behind it: it kept `short` frames whatever they showed,
+// and their noise with them, on a body that walks through even light as on
+// one that steps out of a shadow. The anti-lag of NVIDIA's ReBLUR (Ray
+// Tracing Gems II, chapter 49: the history's length follows how far the
+// fast history is from the slow one). A light without noise: 2 % of it
+// apart is no lag, which the two means' rounding alone could be.
+fn settled_frames(slow: f32, fast: f32, sigma: f32, long: f32, short: f32) -> f32 {
+    let lag = abs(slow - fast) / max(sigma, 1e-4 + 0.02 * max(slow, fast));
+    return mix(long, min(short, long), smoothstep(1.0, 2.0, lag));
+}
+
 // The same as it was read until 2026-12-06, through the place's coordinates
 // in the region (`prev_pixel`): what the diagnosis `AURORA_RT_AB` compares
 // `back_from` with (its `height`, rt_shadows.rs `ab_off`).
