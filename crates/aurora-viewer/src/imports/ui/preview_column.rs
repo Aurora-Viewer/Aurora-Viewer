@@ -406,7 +406,7 @@ fn foot(ui: &egui::Ui, p: &Palette, rect: egui::Rect, caption: f32) {
 /// closer or further, back to the start, and the ground's bulb; its hint at
 /// the right when there is room. The buttons are Inspect's.
 fn stage_bar(ui: &mut egui::Ui, p: &Palette, rect: egui::Rect, view: &mut aurora_render::preview::View) {
-    use crate::ui::object_stage::{tool, tool_lit};
+    use crate::ui::object_stage::tool;
     let (_, light) = ground(ui, p);
     let bar = egui::Rect::from_min_max(
         egui::pos2(rect.left() + EDGE, rect.bottom() - EDGE - STAGE_BAR),
@@ -444,20 +444,10 @@ fn stage_bar(ui: &mut egui::Ui, p: &Palette, rect: egui::Rect, view: &mut aurora
             view.distance = (view.distance * 1.25).min(20.0);
         }
     }
-    let start = aurora_render::preview::View::default();
-    let moved = (view.yaw, view.pitch, view.distance, view.pan) != (start.yaw, start.pitch, start.distance, start.pan);
-    if moved && tool(ui, p, dark, "restore", aurora_i18n::tr!("stage-reset")) {
-        view.reset_camera();
-    }
-    let tip = if light {
-        aurora_i18n::tr!("stage-dark")
-    } else {
-        aurora_i18n::tr!("stage-light")
-    };
-    if tool_lit(ui, p, dark, "bulb-filled", tip, light) {
+    if crate::ui::object_stage::ground_switch(ui, p, light) {
         ui.data_mut(|data| data.insert_persisted(egui::Id::unique(LIGHT), !light));
     }
-    let hint = aurora_i18n::tr!("stage-hint");
+    let hint = aurora_i18n::tr!("stage-hint-short");
     let font = egui::FontId::proportional(11.0);
     let muted = if light { p.bar.lerp_to_gamma(p.muted, 0.25) } else { p.muted };
     let width = ui.painter().layout_no_wrap(hint.to_owned(), font.clone(), muted).size().x;
@@ -1089,7 +1079,7 @@ fn mesh_preview(
                 // collision shape and the weights
                 mesh_panel::preview_controls(ui, p, entry, false);
                 crate::ui::menu::separator(ui, p);
-                if crate::ui::menu::check(ui, p, "bulb-filled", aurora_i18n::tr!("stage-light"), light, true) {
+                if crate::ui::menu::check(ui, p, "sun-filled", aurora_i18n::tr!("stage-light"), light, true) {
                     ui.data_mut(|data| data.insert_persisted(egui::Id::unique(LIGHT), !light));
                 }
                 if crate::ui::menu::item(ui, p, "palette-filled", aurora_i18n::tr!("import-preview-colors")) {

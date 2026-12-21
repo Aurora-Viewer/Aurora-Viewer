@@ -5413,6 +5413,7 @@ stage-nearer = Closer
 stage-further = Further away
 stage-reset = Reset view
 stage-hint = Drag to turn, right-drag to move.
+stage-hint-short = Drag: turn · Right-drag: move · Double-click: reset
 stage-light = Light background
 stage-dark = Dark background
 stage-playing = AO

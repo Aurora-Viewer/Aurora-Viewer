@@ -89,6 +89,9 @@ pub struct StageUi {
     /// the view's ground and drawn by the caller (`show_bar`) over what it
     /// lays on the view (the AO window's preview, its caption on a fade).
     pub bar_face: bool,
+    /// The ground's switch (sun / moon) at the bar's end; off, the caller
+    /// lays it elsewhere (the AO window's preview: in its title's row).
+    pub ground_in_bar: bool,
     /// The view's bottom band blurred more and more toward its bottom edge
     /// (the AO window's preview, under its caption).
     pub veil: Option<aurora_render::preview::Veil>,
@@ -158,6 +161,7 @@ impl Default for StageUi {
             picking: true,
             bar_face: true,
             veil: None,
+            ground_in_bar: true,
             player: true,
             upright: false,
             keep_bottom: 0.0,
@@ -374,6 +378,12 @@ impl StageUi {
     /// Drag to turn, right or middle drag (or Shift) to move, wheel to come
     /// closer; the arrows do the same with the keyboard.
     fn steer(&mut self, ui: &egui::Ui, resp: &egui::Response, rect: Rect, middle: Vec2) {
+        // a double-click on the ground (not on a part to pick) puts the
+        // camera back, as the import window's previews do: the bars have no
+        // reset button (human request, 2026-12-21)
+        if resp.double_clicked() && !(self.picking && self.over.is_some()) {
+            self.camera = CAMERA;
+        }
         let camera = &mut self.camera;
         let shift = ui.input(|i| i.modifiers.shift);
         let d = resp.drag_delta();
@@ -715,31 +725,25 @@ impl StageUi {
                 camera.zoom_at(0.8, Vec2::ZERO, Vec2::ZERO);
             }
         }
-        if *camera != CAMERA && tool(ui, p, dark, "restore", aurora_i18n::tr!("stage-reset")) {
-            *camera = CAMERA;
-        }
-        let tip = if self.light {
-            aurora_i18n::tr!("stage-dark")
-        } else {
-            aurora_i18n::tr!("stage-light")
-        };
         if !self.player {
             // nothing follows: the ground's switch at the bar's right end
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if tool_lit(ui, p, dark, "bulb-filled", tip, self.light) {
-                    self.light = !self.light;
-                }
-            });
+            if self.ground_in_bar {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ground_switch(ui, p, self.light) {
+                        self.light = !self.light;
+                    }
+                });
+            }
             return;
         }
-        if tool_lit(ui, p, dark, "bulb-filled", tip, self.light) {
+        if self.ground_in_bar && ground_switch(ui, p, self.light) {
             self.light = !self.light;
         }
         if self.animated() {
             self.player(ui, p, rect);
             return;
         }
-        let hint = aurora_i18n::tr!("stage-hint");
+        let hint = aurora_i18n::tr!("stage-hint-short");
         let room = ui.available_width() - 8.0;
         let font = egui::FontId::proportional(11.0);
         let width = ui.painter().layout_no_wrap(hint.to_owned(), font.clone(), p.muted).size().x;
@@ -985,6 +989,33 @@ pub(crate) fn tool_lit(ui: &mut egui::Ui, p: &Palette, dark: bool, icon: &str, t
     };
     super::sheet::icon_at(ui, icon, rect.center(), 16.0, ink);
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, tip));
+    resp.on_hover_text(tip).clicked()
+}
+
+/// The ground's switch: a sun on the dark ground (to the light one), a moon
+/// on the light ground (to the dark one), drawn to stand out from the ground
+/// it sits on (human request, 2026-12-21: no bulb).
+pub(crate) fn ground_switch(ui: &mut egui::Ui, p: &Palette, light: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(BUTTON), Sense::click());
+    let (icon, tip) = if light {
+        ("moon-filled", aurora_i18n::tr!("stage-dark"))
+    } else {
+        ("sun-filled", aurora_i18n::tr!("stage-light"))
+    };
+    if resp.hovered() {
+        let face = if light { p.navy.gamma_multiply(0.12) } else { p.raised };
+        ui.painter().rect_filled(rect, ui.visuals().widgets.inactive.corner_radius, face);
+    }
+    // the ground's opposite: the dark ink on the light ground, the light
+    // one on the dark ground
+    let ink = match (light, resp.hovered()) {
+        (true, true) => p.navy,
+        (true, false) => p.navy.gamma_multiply(0.8),
+        (false, true) => p.ink,
+        (false, false) => p.ink.gamma_multiply(0.85),
+    };
+    super::sheet::icon_at(ui, icon, rect.center(), 16.0, ink);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
     resp.on_hover_text(tip).clicked()
 }
 

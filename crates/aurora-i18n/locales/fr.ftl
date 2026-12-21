@@ -5422,6 +5422,7 @@ stage-nearer = Plus près
 stage-further = Plus loin
 stage-reset = Revenir au début
 stage-hint = Glisser pour tourner, clic droit pour déplacer
+stage-hint-short = Glisser : tourner · Clic droit : déplacer · Double-clic : rétablir
 stage-light = Fond clair
 stage-dark = Fond sombre
 stage-playing = AO

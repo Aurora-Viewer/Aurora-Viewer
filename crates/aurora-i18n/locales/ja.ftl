@@ -5327,6 +5327,7 @@ stage-nearer = 近づける
 stage-further = 遠ざける
 stage-reset = 最初の位置に戻す
 stage-hint = ドラッグで回転、右ドラッグで移動
+stage-hint-short = ドラッグ：回転・右ドラッグ：移動・ダブルクリック：リセット
 stage-light = 明るい背景
 stage-dark = 暗い背景
 stage-playing = AO
