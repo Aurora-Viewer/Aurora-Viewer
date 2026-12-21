@@ -4232,6 +4232,8 @@ ui-options-system-notifications-when-active = Even in front
 system-notification-open = Open
 # Why the display is kept awake, shown by the desktop beside the viewer (#5698).
 keep-awake-reason = Viewing a virtual world
+ui-options-keep-display-awake = Keep the screen awake
+ui-options-keep-display-awake-tip = The screen does not turn off while a viewer window is in front, even if you don’t touch the mouse or the keyboard. With another program in front, it turns off as usual.
 ui-options-keywords = Keyword alerts
 ui-options-keywords-on = Enable keyword alerts
 ui-options-keywords-on-hint = Colors the messages that hold one of your words and plays a sound when they arrive.

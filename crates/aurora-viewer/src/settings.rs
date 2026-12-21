@@ -2199,6 +2199,10 @@ pub struct Settings {
     /// Firestorm yields BackgroundYieldTime every frame in the background).
     pub background_fps_cap: bool,
     pub background_fps_limit: u32,
+    /// The display stays awake while a viewer window is in front
+    /// (keep_awake.rs, #5698). Off by default, the human's choice of
+    /// 2026-12-21: the reference viewers always do it, with no option.
+    pub keep_display_awake: bool,
     /// A window behind whose GPU frames crawl (another program in front
     /// keeps the card busy) stops drawing its 3D until it has the focus
     /// again, before Windows resets the card (app/busy_pause.rs). On by
@@ -3442,6 +3446,7 @@ impl Default for Settings {
             graphics_saved_active: None,
             background_fps_cap: true,
             background_fps_limit: 15,
+            keep_display_awake: false,
             background_gpu_pause: true,
             gpu_recovery: true,
             gaming_mode_leave_on_focus: true,

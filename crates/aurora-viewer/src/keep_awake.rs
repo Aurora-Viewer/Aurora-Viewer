@@ -16,7 +16,10 @@
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
 
-//! The display stays awake while a viewer window is in front (#5698).
+//! The display stays awake while a viewer window is in front (#5698), when
+//! Preferences › Graphics › "Keep the screen awake" is on. It is off by
+//! default, unlike the reference viewers, which always do it: a screen that
+//! never sleeps costs power, so the user asks for it.
 //!
 //! The Second Life viewer and Firestorm eat the screen saver and monitor
 //! power commands in their window procedure (LLWindowWin32::mainWindowProc,
@@ -54,6 +57,10 @@ pub(crate) trait Hold {
 /// that changes, and again, spaced out, while it refuses: a hold wanted and
 /// not held, or a release wanted while the display is still held.
 pub(crate) struct KeepAwake<H: Hold = imp::System> {
+    /// Preferences › Graphics › "Keep the screen awake"
+    /// (`Settings::keep_display_awake`): off, nothing is held, and what
+    /// was held is let go of at the next update.
+    pub(crate) enabled: bool,
     /// The display was last asked to stay awake (`true`) or to sleep.
     asked: bool,
     retry: Retry,
@@ -69,6 +76,7 @@ impl Default for KeepAwake {
 impl<H: Hold> KeepAwake<H> {
     fn with(hold: H) -> Self {
         Self {
+            enabled: false,
             asked: false,
             retry: Retry::default(),
             hold,
@@ -78,7 +86,7 @@ impl<H: Hold> KeepAwake<H> {
     /// Called between frames: `in_front` is a viewer window (the main one or
     /// one taken out of it) having the focus.
     pub(crate) fn update(&mut self, in_front: bool, now: Instant) {
-        let Some(awake) = ask(in_front, self.asked, self.hold.holding(), self.retry.due(now)) else {
+        let Some(awake) = ask(self.enabled && in_front, self.asked, self.hold.holding(), self.retry.due(now)) else {
             return;
         };
         // (a new wish starts its spacing over; the same one asked again
@@ -509,13 +517,20 @@ mod tests {
         }
     }
 
+    /// The option turned on.
+    fn on(hold: Calls) -> KeepAwake<Calls> {
+        let mut k = KeepAwake::with(hold);
+        k.enabled = true;
+        k
+    }
+
     fn secs(start: Instant, s: u64) -> Instant {
         start + Duration::from_secs(s)
     }
 
     #[test]
     fn the_system_is_asked_only_when_the_front_changes() {
-        let mut k = KeepAwake::with(Calls::default());
+        let mut k = on(Calls::default());
         let t = Instant::now();
         for (i, in_front) in [false, true, true, true, false, false, true].into_iter().enumerate() {
             k.update(in_front, secs(t, 60 * i as u64));
@@ -525,8 +540,24 @@ mod tests {
     }
 
     #[test]
-    fn a_window_never_in_front_never_holds_the_display() {
+    fn the_display_is_held_only_while_the_option_is_on() {
+        assert!(!crate::settings::Settings::default().keep_display_awake, "off by default");
         let mut k = KeepAwake::with(Calls::default());
+        let t = Instant::now();
+        k.update(true, t);
+        assert!(k.hold.asks.is_empty(), "off: nothing is asked");
+        k.enabled = true;
+        k.update(true, secs(t, 1));
+        assert!(k.hold.held, "turned on in front: held at once");
+        k.enabled = false;
+        k.update(true, secs(t, 2));
+        assert_eq!(k.hold.asks, [true, false], "turned off: let go of at once");
+        assert!(!k.hold.held);
+    }
+
+    #[test]
+    fn a_window_never_in_front_never_holds_the_display() {
+        let mut k = on(Calls::default());
         let t = Instant::now();
         k.update(false, t);
         k.update(false, secs(t, 600));
@@ -535,7 +566,7 @@ mod tests {
 
     #[test]
     fn a_refused_hold_is_asked_again_spaced_out_while_in_front() {
-        let mut k = KeepAwake::with(Calls {
+        let mut k = on(Calls {
             accepts: false,
             ..Calls::default()
         });
@@ -556,7 +587,7 @@ mod tests {
 
     #[test]
     fn going_behind_stops_the_retries_and_starts_them_over() {
-        let mut k = KeepAwake::with(Calls {
+        let mut k = on(Calls {
             accepts: false,
             ..Calls::default()
         });
@@ -575,7 +606,7 @@ mod tests {
 
     #[test]
     fn a_refused_release_is_asked_again_spaced_out_while_behind() {
-        let mut k = KeepAwake::with(Calls::default());
+        let mut k = on(Calls::default());
         let t = Instant::now();
         k.update(true, t);
         k.hold.accepts = false;
@@ -595,7 +626,7 @@ mod tests {
 
     #[test]
     fn coming_back_in_front_while_a_release_was_refused_asks_for_the_hold() {
-        let mut k = KeepAwake::with(Calls::default());
+        let mut k = on(Calls::default());
         let t = Instant::now();
         k.update(true, t);
         k.hold.accepts = false;

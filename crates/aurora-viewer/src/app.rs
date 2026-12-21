@@ -29679,6 +29679,7 @@ impl ApplicationHandler for App {
             return;
         }
         // (before the return below: Quit's hidden windows let go of it)
+        self.keep_awake.enabled = self.settings.keep_display_awake;
         self.keep_awake.update(
             crate::keep_awake::wanted(self.exit_windows_hidden, self.focus_heard, self.focused, self.outside.focused()),
             Instant::now(),

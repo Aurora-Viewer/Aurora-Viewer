@@ -723,6 +723,11 @@ fn frames_per_second(cx: &mut Cx) {
                 tr!("status-fps"),
             );
         });
+        cx.unfolded().toggle(
+            tr!("ui-options-keep-display-awake"),
+            tr!("ui-options-keep-display-awake-tip"),
+            &field!(keep_display_awake),
+        );
         // only where the system reports a power state: elsewhere the two
         // switches would do nothing, on their page or found by a search,
         // but a reset still covers them
