@@ -332,25 +332,40 @@ pub(super) fn list(scope: &Scope, target: ScriptTarget) -> io::Result<List> {
     Ok(list)
 }
 
-pub(super) fn append(scope: &Scope, target: ScriptTarget, opened: Option<Revision>, saved: Revision, limit: usize) -> io::Result<()> {
+pub(super) fn append(
+    scope: &Scope,
+    target: ScriptTarget,
+    opened: Option<Revision>,
+    seed_epoch: Option<u64>,
+    saved: Revision,
+    limit: usize,
+) -> io::Result<()> {
     let _lock = scope.lock()?;
     let (key, created) = vault_key_inner(scope, true)?;
     if created && scope.account.is_dir() {
         // The old key is gone for good (an uninstall that kept the
         // files): those sealed files can never be read again, and
         // leaving them would block recording forever. Remove them so
-        // recording starts from an empty store under the new key.
+        // recording starts from an empty store under the new key,
+        // invalidating each affected grid's cached lists first.
+        let mut bumped = std::collections::HashSet::new();
         for file in account_files(scope)? {
+            if let Some(grid_folder) = file.path.parent()
+                && bumped.insert(grid_folder.to_path_buf())
+            {
+                bump_generation_in(grid_folder)?;
+            }
             fs::remove_file(file.path)?;
         }
     }
-    append_with_key(scope, target, opened, saved, limit, &key)
+    append_with_key(scope, target, opened, seed_epoch, saved, limit, &key)
 }
 
 fn append_with_key(
     scope: &Scope,
     target: ScriptTarget,
     opened: Option<Revision>,
+    seed_epoch: Option<u64>,
     saved: Revision,
     limit: usize,
     key: &Key,
@@ -377,9 +392,13 @@ fn append_with_key(
             .map_or(saved.time, |file| saved.time.max(file.order.saturating_add(1)));
         let path = |order| folder.join(format!("{prefix}-{order}.{EXTENSION}"));
         // The text the editor opened with, kept as the first revision to
-        // roll back to; absent when it belongs to another scope.
+        // roll back to; absent when it belongs to another scope, or when
+        // a clear elsewhere moved the clear epoch on after the baseline
+        // was set (rechecked here, under the account lock, so a clear
+        // racing this append still wins).
+        let cleared_now = clear_epoch(scope).unwrap_or(u64::MAX);
         let seed = if files.is_empty() && limit > 1 {
-            opened.filter(|opened| opened.source != saved.source)
+            opened.filter(|opened| opened.source != saved.source && seed_epoch == Some(cleared_now))
         } else {
             None
         };
@@ -567,7 +586,7 @@ mod tests {
                     let opened = Revision::new(Uuid::new_v4(), "opened".into(), CompileTarget::Mono, Outcome::Opened);
                     let saved = Revision::new(Uuid::new_v4(), text.into(), CompileTarget::Mono, Outcome::Compiled);
                     barrier.wait();
-                    append(scope, target, Some(opened), saved, 50).unwrap();
+                    append(scope, target, Some(opened), Some(0), saved, 50).unwrap();
                 });
             }
         });
@@ -597,12 +616,12 @@ mod tests {
         let revision = |source: &str, outcome| Revision::new(Uuid::new_v4(), source.into(), CompileTarget::Mono, outcome);
         let opened = revision("previous saved source", Outcome::Opened);
         let saved = revision("new source", Outcome::Compiled);
-        append_with_key(&scope, target, Some(opened.clone()), saved.clone(), 2, &key).unwrap();
+        append_with_key(&scope, target, Some(opened.clone()), Some(0), saved.clone(), 2, &key).unwrap();
         assert_eq!(list(&scope, target).unwrap().revisions, [saved.clone(), opened.clone()]);
-        append_with_key(&scope, target, Some(opened.clone()), saved.clone(), 2, &key).unwrap();
+        append_with_key(&scope, target, Some(opened.clone()), Some(0), saved.clone(), 2, &key).unwrap();
         assert_eq!(list(&scope, target).unwrap().revisions.len(), 2);
         let failed = revision("saved with a compile error", Outcome::CompileFailed);
-        append_with_key(&scope, target, Some(opened), failed.clone(), 2, &key).unwrap();
+        append_with_key(&scope, target, Some(opened), Some(0), failed.clone(), 2, &key).unwrap();
         assert_eq!(list(&scope, target).unwrap().revisions, [failed, saved]);
         let stored = generation(&scope).unwrap();
         assert!(stored > 0);
