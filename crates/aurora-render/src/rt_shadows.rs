@@ -3066,9 +3066,11 @@ pub(crate) struct ReflectTargets {
     ping: [wgpu::TextureView; 2],
     fed: wgpu::TextureView,
     /// How far each pixel's reflection ray went, for DLSS Ray Reconstruction
-    /// (rt_reflect.wgsl `out_hit`), and the glossy rays' mean at half
-    /// resolution, kept from frame to frame as their cover is. A single
-    /// pixel each unless `told`: nothing is written to them then.
+    /// (rt_reflect.wgsl `out_hit`): a single pixel unless `told`, nothing
+    /// is written to it then. And the glossy rays' own at half resolution
+    /// (one over it, `out_reach`), kept from frame to frame as their cover
+    /// is: their history is read where their image was by it
+    /// (`image_back`).
     pub hit: wgpu::TextureView,
     reach: [wgpu::TextureView; 2],
     /// The mean luminance of a glossy pixel's last few frames, beside its
@@ -3200,6 +3202,8 @@ struct Ab {
     /// `fill`: a glossy pixel that lost its history sends a first frame's
     /// rays.
     fill: bool,
+    /// `image`: a glossy reflection's history read where its image was.
+    image: bool,
     /// `still`, `facing`, `twin`, `glow`, `crease`, `stretch`: the traced
     /// indirect light's parts (`PART_*`).
     parts: u32,
@@ -3239,6 +3243,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
         guide: false,
         calm: false,
         fill: false,
+        image: false,
         parts: 0,
         seconds: 5.0,
     };
@@ -3269,6 +3274,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
             "guide" => ab.guide = true,
             "calm" => ab.calm = true,
             "fill" => ab.fill = true,
+            "image" => ab.image = true,
             "records" => ab.records = true,
             "still" => ab.parts |= PART_STILL,
             "facing" => ab.parts |= PART_FACING,
@@ -3383,6 +3389,13 @@ pub(crate) fn ab_around_off() -> bool {
 /// (rt_reflect.wgsl `cs_gloss`; the bounced light reads the part itself).
 fn ab_settle_off() -> bool {
     ab_out().is_some_and(|ab| ab.parts & PART_SETTLE != 0)
+}
+
+/// Whether `image` is taken out this frame: a glossy reflection's history
+/// is then read where its surface was alone, as before (rt_reflect.wgsl
+/// `image_back`).
+fn ab_image_off() -> bool {
+    ab_out().is_some_and(|ab| ab.image)
 }
 
 /// Whether `fill` is taken out this frame: a glossy pixel that lost its
@@ -4022,15 +4035,21 @@ fn prev_clip_from_clip(
     prev_camera: glam::Vec3,
     prev_jitter: glam::Vec2,
 ) -> glam::Mat4 {
-    let from_eye = |m: glam::Mat4, eye: glam::Vec3, jitter: glam::Vec2, moved: glam::DVec3| {
-        let m = glam::DMat4::from_translation((-jitter).as_dvec2().extend(0.0)) * m.as_dmat4();
-        let turned = |v: glam::DVec3| m.x_axis * v.x + m.y_axis * v.y + m.z_axis * v.z;
-        // (a perspective's own translation is its depth's alone)
-        let depth = glam::DVec4::new(0.0, 0.0, m.w_axis.z + turned(eye.as_dvec3()).z, 0.0);
-        glam::DMat4::from_cols(m.x_axis, m.y_axis, m.z_axis, turned(moved) + depth)
-    };
     let moved = camera.as_dvec3() - prev_camera.as_dvec3();
-    (from_eye(prev, prev_camera, prev_jitter, moved) * from_eye(clip_from_world, camera, jitter, glam::DVec3::ZERO).inverse()).as_mat4()
+    (clip_from_eye(prev, prev_camera, prev_jitter, moved) * clip_from_eye(clip_from_world, camera, jitter, glam::DVec3::ZERO).inverse())
+        .as_mat4()
+}
+
+/// The clip space of the projection `m` of an eye at `eye`, without its
+/// `jitter`, from a place told from an eye `moved` from that one: the eye's
+/// place in the region, which a float rounds to its steps there, is taken
+/// out of the projection in f64 and never added to the place.
+fn clip_from_eye(m: glam::Mat4, eye: glam::Vec3, jitter: glam::Vec2, moved: glam::DVec3) -> glam::DMat4 {
+    let m = glam::DMat4::from_translation((-jitter).as_dvec2().extend(0.0)) * m.as_dmat4();
+    let turned = |v: glam::DVec3| m.x_axis * v.x + m.y_axis * v.y + m.z_axis * v.z;
+    // (a perspective's own translation is its depth's alone)
+    let depth = glam::DVec4::new(0.0, 0.0, m.w_axis.z + turned(eye.as_dvec3()).z, 0.0);
+    glam::DMat4::from_cols(m.x_axis, m.y_axis, m.z_axis, turned(moved) + depth)
 }
 
 /// A jitter of the clip positions (`TraceLight::jitter`) in pixels of a
@@ -4288,8 +4307,14 @@ struct ReflectU {
     changed: [[f32; 4]; crate::rt_light_changes::MAX_CHANGES],
     changes: [f32; 4],
     /// x: the bounced light's strength, y: the rays of a glossy pixel that
-    /// lost its history (`gloss_fill_rays`; 0 for the frame's own).
+    /// lost its history (`gloss_fill_rays`; 0 for the frame's own), z: 1
+    /// when a glossy reflection's history is read where its image was
+    /// (`ab_image_off`).
     indirect: [f32; 4],
+    /// Last frame's clip space from a place told from this frame's eye
+    /// (`clip_from_eye`), and last frame's eye from this frame's.
+    prev_clip_from_eye: [[f32; 4]; 4],
+    moved: [f32; 4],
 }
 
 /// Last frame's projection as a traced pass reads its history through it
@@ -5731,13 +5756,7 @@ impl Targets {
                 ping: pair("rt reflections denoise", DENOISE_FORMAT),
                 fed: view("rt reflections denoise fed", half, DENOISE_FORMAT),
                 hit: view("rt reflections reach", if told { size } else { (1, 1) }, REFLECT_COVER_FORMAT),
-                reach: {
-                    let half = if told { half } else { (1, 1) };
-                    [
-                        view("rt reflections glossy reach", half, REFLECT_COVER_FORMAT),
-                        view("rt reflections glossy reach", half, REFLECT_COVER_FORMAT),
-                    ]
-                },
+                reach: pair("rt reflections glossy reach", REFLECT_COVER_FORMAT),
                 fast: pair("rt reflections last frames", REFLECT_COVER_FORMAT),
                 told,
             }
@@ -9625,9 +9644,21 @@ impl RtShadows {
                 } else {
                     0.0
                 },
-                0.0,
+                if valid && !ab_image_off() { 1.0 } else { 0.0 },
                 0.0,
             ],
+            prev_clip_from_eye: clip_from_eye(
+                r.prev_clip_from_world,
+                r.prev_camera,
+                glam::Vec2::ZERO,
+                light.camera.as_dvec3() - r.prev_camera.as_dvec3(),
+            )
+            .as_mat4()
+            .to_cols_array_2d(),
+            moved: (r.prev_camera.as_dvec3() - light.camera.as_dvec3())
+                .as_vec3()
+                .extend(0.0)
+                .to_array(),
         };
         queue.write_buffer(&r.buffer, 0, bytemuck::bytes_of(&u));
         let params = wgpu::BindGroupEntry {
@@ -10812,6 +10843,183 @@ mod tests {
         assert_eq!(ab_of("calm").map(|ab| ab.calm), Ok(true));
     }
 
+    /// What a glossy face reflects does not move across it as the face does
+    /// when the eye moves: it moves as its image does, behind the face. The
+    /// history read where the surface was is that of another part of the
+    /// reflection, and was cut to the few frames it stays within the
+    /// roughness's spread (`GLOSS_DRIFT`): grain on a polished floor while
+    /// the view moves. It is read where the image was instead
+    /// (rt_reflect.wgsl `image_back`): the wave the eye receives from the
+    /// reflected point has the curvatures of the mirror's law along the
+    /// plane the ray turns in and across it (Coddington's equations), with
+    /// the face's twist between the two, and the eye's move turns the
+    /// reflection by that wave's curvature where the eye is. The model is
+    /// checked against the reflection point found by Fermat's principle.
+    #[test]
+    fn a_glossy_reflections_history_is_read_where_its_image_was() {
+        use glam::{DMat2, DVec2, DVec3};
+        type Face = fn(DVec2) -> f64;
+        let at = |h: Face, u: DVec2| DVec3::new(u.x, u.y, h(u));
+        let normal = |h: Face, u: DVec2| {
+            let e = 1e-6;
+            let dx = (at(h, u + DVec2::X * e) - at(h, u - DVec2::X * e)) / (2.0 * e);
+            let dy = (at(h, u + DVec2::Y * e) - at(h, u - DVec2::Y * e)) / (2.0 * e);
+            dx.cross(dy).normalize()
+        };
+        // where the face shows `p` to an eye at `eye`: the path's length is
+        // stationary there (Newton's steps from `guess`)
+        let shows = |h: Face, eye: DVec3, p: DVec3, guess: DVec2| {
+            let path = |u: DVec2| (eye - at(h, u)).length() + (p - at(h, u)).length();
+            let slope = |u: DVec2| {
+                let e = 1e-6;
+                DVec2::new(
+                    (path(u + DVec2::X * e) - path(u - DVec2::X * e)) / (2.0 * e),
+                    (path(u + DVec2::Y * e) - path(u - DVec2::Y * e)) / (2.0 * e),
+                )
+            };
+            let mut u = guess;
+            for _ in 0..80 {
+                let e = 1e-5;
+                let turn = DMat2::from_cols(
+                    (slope(u + DVec2::X * e) - slope(u - DVec2::X * e)) / (2.0 * e),
+                    (slope(u + DVec2::Y * e) - slope(u - DVec2::Y * e)) / (2.0 * e),
+                );
+                let step = turn.inverse() * slope(u);
+                u -= step;
+                if step.length() < 1e-12 {
+                    break;
+                }
+            }
+            u
+        };
+        // rt_reflect.wgsl `image_back`: a point last frame's eye, `moved`
+        // from this one's, saw the reflection through, from the surface's
+        // point. `shape`: how the normal turns along `t`, along `b`, and
+        // from one to the other (`face_shape`).
+        fn image_off(face: DVec3, v: DVec3, dist: f64, reach: f64, shape: DVec3, moved: DVec3) -> Option<DVec3> {
+            let c = face.dot(v);
+            let along = v - face * c;
+            let sine = along.length();
+            let t = along / sine;
+            let b = face.cross(t);
+            let k11 = 1.0 / reach + 2.0 * shape.x / c;
+            let k22 = 1.0 / reach + 2.0 * shape.y * c;
+            let k12 = 2.0 * shape.z;
+            if k11 < 0.0 || k22 < 0.0 || k11 * k22 - k12 * k12 < 0.0 {
+                return None;
+            }
+            let across = (t - v * sine) / c;
+            let far = dist + moved.dot(v);
+            let m = DVec2::new(moved.dot(across), moved.dot(b));
+            let (a11, a12, a22) = (1.0 + far * k11, far * k12, 1.0 + far * k22);
+            let y = DVec2::new(a22 * m.x - a12 * m.y, a11 * m.y - a12 * m.x) / (a11 * a22 - a12 * a12);
+            let w = DVec2::new(k11 * y.x + k12 * y.y, k12 * y.x + k22 * y.y);
+            Some(across * (m.x - far * w.x) + b * (m.y - far * w.y))
+        }
+        // How far the rule leaves the reflection from where it really was,
+        // over how far the surface's own place does, at worst over eye
+        // moves every way; and the same for the image taken as far behind
+        // the face as the ray went, whatever the face's shape.
+        let off = |h: Face, eye: DVec3, p: DVec3| -> Option<(f64, f64)> {
+            let u = shows(h, eye, p, DVec2::ZERO);
+            let (x, face) = (at(h, u), normal(h, u));
+            let (v, dist, reach) = ((eye - x).normalize(), (eye - x).length(), (p - x).length());
+            let c = face.dot(v);
+            let t = (v - face * c).normalize();
+            let b = face.cross(t);
+            // the shape as the shader takes it: two steps on the face, the
+            // normals at their ends
+            let step = |du: DVec2| (at(h, u + du) - at(h, u - du), normal(h, u + du) - normal(h, u - du));
+            let ((d1, n1), (d2, n2)) = (step(DVec2::X * 3e-3), step(DVec2::Y * 3e-3));
+            let turns = |w: DVec3| {
+                let a = DMat2::from_cols(DVec2::new(d1.dot(d1), d1.dot(d2)), DVec2::new(d1.dot(d2), d2.dot(d2))).inverse()
+                    * DVec2::new(d1.dot(w), d2.dot(w));
+                n1 * a.x + n2 * a.y
+            };
+            let shape = DVec3::new(t.dot(turns(t)), b.dot(turns(b)), 0.5 * (b.dot(turns(t)) + t.dot(turns(b))));
+            let mut worst = (0.0f64, 0.0f64);
+            for i in 0..12 {
+                let a = f64::from(i) * 2.4;
+                let moved = DVec3::new(
+                    a.cos() * (0.3 + 0.1 * a).sin(),
+                    a.sin() * (0.3 + 0.1 * a).sin(),
+                    (0.3 + 0.1 * a).cos(),
+                ) * 0.03;
+                let before = eye + moved;
+                let real = (at(h, shows(h, before, p, u)) - before).normalize();
+                let angle = |q: DVec3| real.dot((q - before).normalize()).clamp(-1.0, 1.0).acos();
+                let surface = angle(x);
+                worst.0 = worst.0.max(angle(x + image_off(face, v, dist, reach, shape, moved)?) / surface);
+                worst.1 = worst.1.max(angle(x - v * reach) / surface);
+            }
+            Some(worst)
+        };
+        let floor: Face = |_| 0.0;
+        let ball: Face = |u| (0.09 - u.length_squared()).max(1e-9).sqrt() - 0.3;
+        let bowl: Face = |u| 6.0 - (36.0 - u.length_squared()).max(1e-9).sqrt();
+        let column: Face = |u| (0.25 - u.x * u.x).max(1e-9).sqrt() - 0.5;
+        // a flat face: the image is exactly as far behind it as the ray went
+        let (rule, plain) = off(floor, DVec3::new(0.5, -3.0, 0.4), DVec3::new(-0.2, 2.0, 2.5)).expect("a floor's image");
+        assert!(rule < 1e-3 && plain < 1e-3, "{rule} {plain}");
+        // a ball, a bowl seen from inside its focus, a column seen along it
+        // and askew: within a twentieth of what the surface's place is off
+        for (name, face, eye, p) in [
+            ("ball", ball, DVec3::new(0.1, -1.0, 0.8), DVec3::new(0.3, 3.0, 1.2)),
+            ("bowl", bowl, DVec3::new(0.0, -1.0, 1.2), DVec3::new(0.2, 0.8, 1.0)),
+            ("column", column, DVec3::new(0.3, -2.0, 1.5), DVec3::new(0.4, 2.5, 1.3)),
+            ("column askew", column, DVec3::new(-1.5, -0.4, 1.2), DVec3::new(2.0, 0.5, 1.4)),
+        ] {
+            let (rule, plain) = off(face, eye, p).expect(name);
+            assert!(rule < 0.05, "{name}: {rule}");
+            // the image as far behind the face as the ray went is further
+            // off than the surface's own place on what bulges: the face's
+            // shape is no refinement
+            assert!(name == "bowl" || plain > 1.0, "{name}: {plain}");
+        }
+        // past a bowl's focus the image is before the face, upside down:
+        // none behind it to read
+        assert!(off(bowl, DVec3::new(0.0, -1.0, 1.2), DVec3::new(0.2, 3.0, 9.0)).is_none());
+
+        let reflect = include_str!("shaders/rt_reflect.wgsl").replace("\r\n", "\n");
+        for line in [
+            "    let k11 = inverse_reach + 2.0 * shape.x / c;",
+            "    let k22 = inverse_reach + 2.0 * shape.y * c;",
+            "    let k12 = 2.0 * shape.z;",
+            "    if (k11 < 0.0 || k22 < 0.0 || k11 * k22 - k12 * k12 < 0.0) {\n        return false;",
+            "    let across = (t - v * sine) / c;",
+            "    let far = dist + dot(moved, v);",
+            "    let y = vec2<f32>(a22 * m.x - a12 * m.y, a11 * m.y - a12 * m.x) / (a11 * a22 - a12 * a12);",
+            "    let w = vec2<f32>(k11 * y.x + k12 * y.y, k12 * y.x + k22 * y.y);",
+            "    let off = across * (m.x - far * w.x) + b * (m.y - far * w.y);",
+            "    *shape = vec3<f32>(dot(t, turn_t), dot(b, turn_b), 0.5 * (dot(b, turn_t) + dot(t, turn_b)));",
+        ] {
+            assert!(reflect.contains(line), "{line}");
+        }
+        let from = reflect.find("fn cs_gloss(").expect("the glossy pass");
+        let gloss = &reflect[from..reflect.find("fn cs_gloss_filter(").expect("its filter")];
+        // read only where the surface's history is cut short by the eye's
+        // move, on a surface that stands still, and kept where it stands
+        // for more frames than the surface's
+        assert!(gloss.contains(
+            "    if (params.indirect.z > 0.5 && !back.moving && params.camera.w > 0.5 && params.gloss.x > 0.5 && drift < most) {"
+        ));
+        assert!(gloss.contains("            if (min(there.count, longer) > min(k.count, held)) {"));
+        assert!(gloss.contains("                let longer = drift / max(IMAGE_DOUBT, doubt + lever * abs(there.reach - near) * sure);"));
+        assert_eq!(ab_of("image").map(|ab| ab.image), Ok(true));
+        // a place told from this frame's eye lands where the region's own
+        // coordinates put it on last frame's screen
+        let prev = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.5, 0.1)
+            * glam::camera::rh::view::look_at_mat4(glam::Vec3::new(10.0, 20.0, 30.0), glam::Vec3::new(12.0, 24.0, 29.0), glam::Vec3::Z);
+        let (eye, before) = (glam::Vec3::new(10.2, 20.1, 30.0), glam::Vec3::new(10.0, 20.0, 30.0));
+        let place = glam::Vec3::new(1.5, 3.0, -0.8);
+        let through = clip_from_eye(prev, before, glam::Vec2::ZERO, (eye - before).as_dvec3()).as_mat4() * place.extend(1.0);
+        let direct = prev * (eye + place).extend(1.0);
+        assert!(
+            (through.truncate() / through.w - direct.truncate() / direct.w).abs().max_element() < 1e-4,
+            "{through} {direct}"
+        );
+    }
+
     /// A glossy pixel that lost its history in a frame that has one (a face
     /// something moved away from, the edge a turn brings in) sends the rays
     /// of a frame without any, where the frame's one ray left it a speck
@@ -10836,7 +11044,7 @@ mod tests {
         let from = reflect.find("fn cs_gloss(").expect("the glossy pass");
         let gloss = &reflect[from..reflect.find("fn cs_gloss_filter(").expect("its filter")];
         // the history is read before the rays are sent
-        let read = gloss.find("    let k = gloss_kept(back, face);").expect("the history's read");
+        let read = gloss.find("    var k = gloss_kept(back, face);").expect("the history's read");
         let sent = gloss
             .find("        let seen = traced(origin, dir, dist, 1u, &first);")
             .expect("the rays");
@@ -10869,13 +11077,15 @@ mod tests {
         assert_eq!(mirror(false, 3.0), 0.0);
         assert_eq!(mirror(true, 3.0), 3.0);
         assert_eq!(mirror(true, -1.0), HIT_FAR);
-        // a glossy pixel's rays go many ways: the mean of how far they
-        // went, one that met nothing counting for the rays' reach
+        // a glossy pixel's rays go many ways: the mean of one over how far
+        // each went, one that met nothing counting for the rays' reach. The
+        // image stands that far behind the face (`image_back`), and one ray
+        // that meets nothing does not send the others' image away.
         fn glossy(ts: &[f32], reach: f32) -> f32 {
-            ts.iter().map(|t| mirror(true, *t).min(reach)).sum::<f32>() / ts.len() as f32
+            ts.len() as f32 / ts.iter().map(|t| 1.0 / mirror(true, *t).clamp(0.01, reach)).sum::<f32>()
         }
-        assert_eq!(glossy(&[2.0, 4.0], 64.0), 3.0);
-        assert_eq!(glossy(&[2.0, -1.0], 64.0), 33.0);
+        assert!((glossy(&[2.0, 4.0], 64.0) - 8.0 / 3.0).abs() < 1e-5);
+        assert!((glossy(&[2.0, 2.0, 2.0, -1.0], 512.0) - 2.66).abs() < 0.01);
 
         let reflect = include_str!("shaders/rt_reflect.wgsl").replace("\r\n", "\n");
         assert!(reflect.contains(&format!("const HIT_FAR: f32 = {HIT_FAR:.1};")));
@@ -10889,11 +11099,12 @@ mod tests {
             reflect.contains("            if (bounce == 0u) {\n                *first = HIT_FAR;\n                return vec4<f32>(0.0);")
         );
         assert!(reflect.contains("        if (bounce == 0u) {\n            *first = t;\n        }"));
-        assert!(reflect.contains("        reached += min(first, params.mode.x);"));
+        assert!(reflect.contains("const REACH_NEAR: f32 = 0.01;"));
+        assert!(reflect.contains("        reached += 1.0 / clamp(first, REACH_NEAR, params.mode.x);"));
         // only where Ray Reconstruction reads them (`ReflectTargets::told`)
         assert!(reflect.contains("fn tell(pixel: vec2<i32>, far: f32) {\n    if (params.ab.z > 0.5) {\n        textureStore(out_hit, pixel, vec4<f32>(far, 0.0, 0.0, 0.0));"));
         // a pixel both passes shade keeps the mirror ray's own distance
-        assert!(reflect.contains("    if (g.z >= TRACED_ROUGH_MAX) {\n        tell(pixel, reach / weight);\n    }"));
+        assert!(reflect.contains("    if (g.z >= TRACED_ROUGH_MAX) {\n        tell(pixel, weight / max(reach, 1e-9));\n    }"));
         let source = include_str!("rt_shadows.rs").replace("\r\n", "\n");
         assert!(source.contains("if rt.told && !ab_guide_off() { 1.0 } else { 0.0 },"));
         assert_eq!(ab_of("guide").map(|ab| ab.guide), Ok(true));
@@ -11225,6 +11436,7 @@ fn rule(v: vec4<f32>) -> f32 {{
             guide: false,
             calm: false,
             fill: false,
+            image: false,
             parts: 0,
             seconds: 5.0,
         };
@@ -11283,6 +11495,7 @@ fn rule(v: vec4<f32>) -> f32 {{
                 guide: false,
                 calm: false,
                 fill: false,
+                image: false,
                 parts: PARTS_DEFAULT,
                 seconds: 8.0,
             })

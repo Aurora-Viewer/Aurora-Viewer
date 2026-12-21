@@ -16591,6 +16591,29 @@ What the inventory must show with these scenarios:
     5.0 against 6.7 with `AURORA_RT_AB=fill,off`, the rest of the view the
     same; the glossy trace 0.084 ms against 0.078 while the view drifts
     (an NVIDIA RTX 5090, 800 × 500 glossy rays).
+  - `image`: while the eye moves, a glossy reflection's history is read
+    where the reflection's image was last frame, not where its surface
+    was (rt_reflect.wgsl `image_back`): what a polished face shows moves
+    across it as the eye does, so the history read with the surface was
+    cut to the few frames the reflection stays within its own spread, down
+    to 2 in a turn, and the reflection went grainy for as long as the view
+    moved. The image stands behind the face as far as the rays went (the
+    glossy pass now keeps that at half resolution whether or not Ray
+    Reconstruction reads it, as the mean of one over each ray's distance),
+    nearer on a face that bulges and further on a hollow one, from the
+    prepass's smooth normals 4 pixels each way. The history there is kept
+    for as many frames as the place is sure: ten times the surface's on a
+    flat face, fewer where the normals' rounding leaves the shape unsure or
+    the rays went another distance there. A still view reads nothing more.
+    To see with `AURORA_DEMO_PARKED=solid,polished=0.2,metal,lamps
+    AURORA_DEMO_POS=80,100 AURORA_RT_REFLECTIONS=1 AURORA_AA=5
+    AURORA_DEMO_CAMERA=drift,800,470,20,10,650`, frame 640 (a turn of a
+    degree a frame): the grain of the slab's reflection of the body (the
+    luminance minus its 7 pixel mean, x 380 to 700, y 440 to 520) is 0.91
+    against 1.06 with `AURORA_RT_AB=image,off`, after the denoiser and
+    TAA; the glossy trace 0.148 ms against 0.146 during the turn, 0.086
+    both when still (an NVIDIA RTX 5090, 800 × 500 glossy rays).
+
   The camera's motion's name (ray tracing or not, every anti-aliasing):
   - `motion`: where the camera's move alone puts a point on the last
     frame's screen is told from the two frames' eyes (renderer.rs

@@ -80,8 +80,16 @@ struct Params {
     changes: vec4<f32>,
     // x: the indirect light's strength, as the view's pixels take it
     // (Indirect light intensity: rt_gi.wgsl `half.z`); y: the rays of a
-    // glossy pixel that lost its history (`cs_gloss`), 0 for the frame's.
+    // glossy pixel that lost its history (`cs_gloss`), 0 for the frame's;
+    // z: 1 when a glossy reflection's history is read where its image was
+    // (`image_back`).
     indirect: vec4<f32>,
+    // Last frame's clip space from a place told from this frame's eye
+    // (rt_shadows.rs `clip_from_eye`), and last frame's eye from this
+    // frame's (xyz): what `image_back` places a reflection by, neither
+    // rounded to a float's steps in the region as `prev_camera` is.
+    prev_clip_from_eye: mat4x4<f32>,
+    moved: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -133,7 +141,10 @@ struct Params {
 // writes every pixel, 0 where it sends no ray; `cs_gloss_filter` then the
 // glossy ones. Written only where it is read (`tell`).
 @group(0) @binding(27) var out_hit: texture_storage_2d<r32float, write>;
-// `cs_gloss`, at half resolution: the mean of how far the glossy rays went,
+// `cs_gloss`, at half resolution: how far the glossy rays went, as the mean
+// of one over each one's distance (1/m: how far behind its face a
+// reflection's image stands follows it, `image_back`, and one ray in ten
+// that meets nothing does not send the image of the nine others away),
 // kept as their cover is; `cs_gloss_filter` reads this frame's
 @group(0) @binding(28) var prev_reach: texture_2d<f32>;
 @group(0) @binding(29) var out_reach: texture_storage_2d<r32float, write>;
@@ -232,7 +243,7 @@ const HIT_FAR: f32 = 65504.0;
 
 // How far the reflection ray of `pixel` went, for Ray Reconstruction: stored
 // only when it reads it (`params.ab.z`, rt_shadows.rs `ReflectTargets::told`;
-// the texture is one pixel otherwise).
+// `out_hit` is one pixel otherwise).
 fn tell(pixel: vec2<i32>, far: f32) {
     if (params.ab.z > 0.5) {
         textureStore(out_hit, pixel, vec4<f32>(far, 0.0, 0.0, 0.0));
@@ -772,7 +783,7 @@ struct GlossKept {
     count: f32,
     moment: f32,
     cover: f32,
-    // how far its rays went (`out_reach`)
+    // one over how far its rays went (`out_reach`)
     reach: f32,
     // the mean luminance of its last few frames (`prev_fast`), read only on
     // a surface that moves
@@ -797,8 +808,6 @@ fn gloss_held(q: vec2<i32>, back: Back, n: vec3<f32>, g: ptr<function, vec4<f32>
 fn gloss_kept(back: Back, n: vec3<f32>) -> GlossKept {
     var k = GlossKept(vec3<f32>(0.0), 0.0, 0.0, 0.0, 0.0, 0.0);
     let moving = back.moving && params.ab.w > 0.5;
-    // (a one pixel stand-in where nothing reads it: `tell`)
-    let told = params.ab.z > 0.5;
     if (params.gloss.x < 0.5 || back.at.x < 0.0) {
         return k;
     }
@@ -818,9 +827,7 @@ fn gloss_kept(back: Back, n: vec3<f32>) -> GlossKept {
         k.count += textureLoad(prev_color, corner + o, 0).a * w;
         k.moment += g.w * w;
         k.cover += textureLoad(prev_cover, corner + o, 0).r * w;
-        if (told) {
-            k.reach += textureLoad(prev_reach, corner + o, 0).r * w;
-        }
+        k.reach += textureLoad(prev_reach, corner + o, 0).r * w;
         if (moving) {
             k.fast += textureLoad(prev_fast, corner + o, 0).r * w;
         }
@@ -839,9 +846,7 @@ fn gloss_kept(back: Back, n: vec3<f32>) -> GlossKept {
                 k.count += textureLoad(prev_color, q, 0).a;
                 k.moment += g.w;
                 k.cover += textureLoad(prev_cover, q, 0).r;
-                if (told) {
-                    k.reach += textureLoad(prev_reach, q, 0).r;
-                }
+                k.reach += textureLoad(prev_reach, q, 0).r;
                 if (moving) {
                     k.fast += textureLoad(prev_fast, q, 0).r;
                 }
@@ -858,6 +863,211 @@ fn gloss_kept(back: Back, n: vec3<f32>) -> GlossKept {
         k.fast /= weight;
     }
     return k;
+}
+
+// ---- Where a glossy reflection was last frame. What a polished face
+// shows does not move across it as the face does when the eye moves: it
+// moves as its image does, a point behind the face. A flat face's image is
+// as far behind it as the ray went; one that bulges brings it nearer, one
+// that is hollow sends it further, and differently along the plane the ray
+// turns in and across it (Coddington's equations for a curved mirror seen
+// at a slant: one over the image's distance is one over the ray's, plus
+// twice the face's curvature over the cosine of the ray's angle along that
+// plane, times it across), with the face's twist between the two. The eye
+// that moves aside sees the reflection turn as that image does from where
+// the eye is, and the one that moves nearer sees it from nearer. The idea
+// is the virtual motion of NVIDIA's ReBLUR (Ray Tracing Gems II, chapter
+// 49), with a curved mirror's own law for the face's shape.
+
+// How far apart the shape of a face is taken (pixels each way).
+const SHAPE_STEP: i32 = 4;
+// The step of the prepass's normals, as a part of their packed values (16
+// bit floats): two normals no further apart are one, so that a flat face is
+// flat whatever their rounding, and a shape told from two that are is
+// known to this much over the distance between them.
+const NORMAL_GRAIN: f32 = 1.5e-3;
+// The least part of a reflection's turn its image's place is taken to
+// leave: twice what the rule is off by on a ball or a column (rt_shadows.rs
+// `a_glossy_reflections_history_is_read_where_its_image_was`).
+const IMAGE_DOUBT: f32 = 0.1;
+// The nearest a ray's hit counts for in the mean of how far they went (m).
+const REACH_NEAR: f32 = 0.01;
+
+// The face's step (`along`) and its normal's turn (`turn`) between the two
+// pixels `step` either side of `pixel`, or between the pixel and the one of
+// them that lies on its face (`face`, at `here` from the eye, its packed
+// normal `packed`) beside an edge: false where neither does.
+fn shape_side(
+    pixel: vec2<i32>,
+    here: vec3<f32>,
+    face: vec3<f32>,
+    packed: vec2<f32>,
+    step: vec2<i32>,
+    along: ptr<function, vec3<f32>>,
+    turn: ptr<function, vec3<f32>>,
+) -> bool {
+    var place = array<vec3<f32>, 2>(here, here);
+    var normal = array<vec2<f32>, 2>(packed, packed);
+    var found = false;
+    for (var i = 0u; i < 2u; i++) {
+        let q = pixel + step * select(-1, 1, i == 1u);
+        if (any(q < vec2<i32>(0)) || any(q >= vec2<i32>(params.screen.xy))) {
+            continue;
+        }
+        let d = textureLoad(depth_tex, q, 0);
+        let p = textureLoad(motion_tex, q, 0).xy;
+        if (d <= 0.0 || all(p == vec2<f32>(0.0))) {
+            continue;
+        }
+        let at = from_eye(q, d);
+        let off = at - here;
+        if (abs(dot(off, face)) > 0.1 * length(off) || dot(mesh_normal(p), face) < 0.9) {
+            continue;
+        }
+        place[i] = at;
+        normal[i] = p;
+        found = true;
+    }
+    *along = place[1] - place[0];
+    let same = all(abs(normal[1] - normal[0]) <= NORMAL_GRAIN * max(abs(normal[1]), abs(normal[0])));
+    *turn = select(mesh_normal(normal[1]) - mesh_normal(normal[0]), vec3<f32>(0.0), same);
+    return found;
+}
+
+// The shape of the face at `pixel` along `t` and `b`, two directions on it
+// at right angles: how fast its normal turns along `t`, along `b`, and from
+// one towards the other (1/m, a bulge positive), from the prepass's smooth
+// normals `SHAPE_STEP` pixels each way; `grain`, how much of a turn per
+// metre those normals' rounding hides (none on a face they call flat).
+// False where the prepass drew no normal of this face or the face does not
+// go on both ways.
+fn face_shape(
+    pixel: vec2<i32>,
+    here: vec3<f32>,
+    face: vec3<f32>,
+    t: vec3<f32>,
+    b: vec3<f32>,
+    shape: ptr<function, vec3<f32>>,
+    grain: ptr<function, f32>,
+) -> bool {
+    let packed = textureLoad(motion_tex, pixel, 0).xy;
+    if (all(packed == vec2<f32>(0.0)) || dot(mesh_normal(packed), face) < 0.99) {
+        return false;
+    }
+    var d1 = vec3<f32>(0.0);
+    var n1 = vec3<f32>(0.0);
+    var d2 = vec3<f32>(0.0);
+    var n2 = vec3<f32>(0.0);
+    if (!shape_side(pixel, here, face, packed, vec2<i32>(SHAPE_STEP, 0), &d1, &n1)
+        || !shape_side(pixel, here, face, packed, vec2<i32>(0, SHAPE_STEP), &d2, &n2)) {
+        return false;
+    }
+    let g11 = dot(d1, d1);
+    let g12 = dot(d1, d2);
+    let g22 = dot(d2, d2);
+    let det = g11 * g22 - g12 * g12;
+    // (a face seen edge on: its two steps run the same way)
+    if (det < 1e-4 * g11 * g22) {
+        return false;
+    }
+    // `t` and `b` as so much of each step, and the normal's turn with them
+    let part_t = vec2<f32>(g22 * dot(d1, t) - g12 * dot(d2, t), g11 * dot(d2, t) - g12 * dot(d1, t)) / det;
+    let part_b = vec2<f32>(g22 * dot(d1, b) - g12 * dot(d2, b), g11 * dot(d2, b) - g12 * dot(d1, b)) / det;
+    let turn_t = n1 * part_t.x + n2 * part_t.y;
+    let turn_b = n1 * part_b.x + n2 * part_b.y;
+    *shape = vec3<f32>(dot(t, turn_t), dot(b, turn_b), 0.5 * (dot(b, turn_t) + dot(t, turn_b)));
+    let even = all(n1 == vec3<f32>(0.0)) && all(n2 == vec3<f32>(0.0));
+    *grain = select(2.0 * NORMAL_GRAIN * max(max(packed.x, packed.y), 0.5) / sqrt(min(g11, g22)), 0.0, even);
+    return true;
+}
+
+// Where last frame showed what the face at `pixel` reflects now (`face` its
+// smooth normal, `v` towards the eye, `dist` from it, `inverse_reach` one
+// over how far its rays went): `back`, the place on last frame's screen and
+// the distance from last frame's eye of the face there. `doubt`: the part
+// of the reflection's turn the place is unsure of for the normals' grain;
+// `lever`: the same for one per metre more or less in `inverse_reach`.
+// False where there is no such place: a face seen edge on or whose shape
+// the prepass does not tell, an image that stands before its face (a hollow
+// one seen from beyond its focus, where the reflection is upside down), a
+// place off last frame's screen.
+fn image_back(
+    pixel: vec2<i32>,
+    depth: f32,
+    face: vec3<f32>,
+    v: vec3<f32>,
+    dist: f32,
+    inverse_reach: f32,
+    back: ptr<function, Back>,
+    doubt: ptr<function, f32>,
+    lever: ptr<function, f32>,
+) -> bool {
+    let c = dot(face, v);
+    if (c < 0.05) {
+        return false;
+    }
+    // `t`: along the plane the ray turns in, on the face; `b` across it
+    let slant = v - face * c;
+    var sine = length(slant);
+    var t = slant / max(sine, 1e-6);
+    if (sine < 1e-4) {
+        // (seen straight on, every plane is that one)
+        sine = 0.0;
+        t = normalize(cross(face, select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(face.x) > 0.7)));
+    }
+    let b = cross(face, t);
+    let here = from_eye(pixel, depth);
+    var shape = vec3<f32>(0.0);
+    var grain = 0.0;
+    if (!face_shape(pixel, here, face, t, b, &shape, &grain)) {
+        return false;
+    }
+    // one over the image's distance, along `t`, along `b` and between them
+    let k11 = inverse_reach + 2.0 * shape.x / c;
+    let k22 = inverse_reach + 2.0 * shape.y * c;
+    let k12 = 2.0 * shape.z;
+    if (k11 < 0.0 || k22 < 0.0 || k11 * k22 - k12 * k12 < 0.0) {
+        return false;
+    }
+    // The eye's move across the line of sight, along the two directions the
+    // image is told by (`across`: `t` seen from the eye), and how far last
+    // frame's eye was along that line.
+    let across = (t - v * sine) / c;
+    let moved = params.moved.xyz;
+    let far = dist + dot(moved, v);
+    if (far < 0.25 * dist) {
+        return false;
+    }
+    let m = vec2<f32>(dot(moved, across), dot(moved, b));
+    // the image seen from there: its light's spread at the eye, `far` on
+    let a11 = 1.0 + far * k11;
+    let a12 = far * k12;
+    let a22 = 1.0 + far * k22;
+    let y = vec2<f32>(a22 * m.x - a12 * m.y, a11 * m.y - a12 * m.x) / (a11 * a22 - a12 * a12);
+    let w = vec2<f32>(k11 * y.x + k12 * y.y, k12 * y.x + k22 * y.y);
+    // a point last frame's eye saw the reflection through, from the face's
+    let off = across * (m.x - far * w.x) + b * (m.y - far * w.y);
+    let seen = here + off;
+    let at = screen_place(params.prev_clip_from_eye * vec4<f32>(seen, 1.0));
+    if (at.x < 0.0) {
+        return false;
+    }
+    // the face there: where that line of sight meets its plane
+    let ray = seen - moved;
+    let slope = dot(ray, face);
+    if (slope > -1e-6) {
+        return false;
+    }
+    let expected = length(ray) * dot(here - moved, face) / slope;
+    *back = Back(at, expected, 0.02 + 0.03 * expected, false);
+    // One per metre more in the image's nearness moves its place by this
+    // much of what the surface's own place is off by, the least where the
+    // image is nearest the face.
+    let least = (k11 * k22 - k12 * k12) / max(k11 + k22, 1e-9);
+    let swing = far / (1.0 + far * least);
+    *lever = swing;
+    *doubt = 2.0 * grain * swing;
+    return true;
 }
 
 // Whether a pixel of this roughness takes a glossy reflection.
@@ -881,7 +1091,6 @@ fn cs_gloss(@builtin(global_invocation_id) id: vec3<u32>) {
         textureStore(out_cover, hp, vec4<f32>(0.0));
         return;
     }
-    let told = params.ab.z > 0.5;
     let world = unproject(pixel, depth);
     let n = oct_decode(g.xy);
     let v = normalize(params.camera.xyz - world);
@@ -899,7 +1108,7 @@ fn cs_gloss(@builtin(global_invocation_id) id: vec3<u32>) {
     if (params.ab.x > 0.5) {
         back = back_of(pixel, world, dist);
     }
-    let k = gloss_kept(back, face);
+    var k = gloss_kept(back, face);
     // A pixel that lost its history in a frame that has one (a face
     // something moved away from, the edge a turn brings in) sends a first
     // frame's rays, fewer as the turn uncovers more (rt_shadows.rs
@@ -915,7 +1124,8 @@ fn cs_gloss(@builtin(global_invocation_id) id: vec3<u32>) {
     var sum = vec3<f32>(0.0);
     var moment = 0.0;
     var met = 0.0;
-    // how far the rays went, one that met nothing counting for their reach
+    // one over how far the rays went, one that met nothing counting for
+    // their reach
     var reached = 0.0;
     for (var i = 0u; i < rays; i++) {
         let facet = ggx_facet(n, v, alpha, disc_point(id.xy, select(frame + i, frame - i, lost)));
@@ -923,7 +1133,7 @@ fn cs_gloss(@builtin(global_invocation_id) id: vec3<u32>) {
         // one hit: what it mirrors is the probes' or the sky's, blurred as this is
         var first = 0.0;
         let seen = traced(origin, dir, dist, 1u, &first);
-        reached += min(first, params.mode.x);
+        reached += 1.0 / clamp(first, REACH_NEAR, params.mode.x);
         let light = gloss_capped(seen.rgb);
         sum += light;
         met += seen.a;
@@ -936,7 +1146,33 @@ fn cs_gloss(@builtin(global_invocation_id) id: vec3<u32>) {
     // turned about the surface is the one its reflection turned by).
     let turned = length(v - normalize(params.prev_camera.xyz - world));
     var most = mix(GLOSS_HISTORY_NARROW, params.half.w, smoothstep(0.0, GLOSS_HISTORY_ALPHA, alpha));
-    most = min(most, GLOSS_DRIFT * alpha / max(turned, 1e-6));
+    let drift = GLOSS_DRIFT * alpha / max(turned, 1e-6);
+    // Where that cuts the history short, on a face that stands still, the
+    // history is read where the reflection's image was (`image_back`)
+    // instead of where its surface was: what it shows there turned by no
+    // more than the part of the eye's turn the image's place is unsure of,
+    // from the grain of the normals its shape is told by and from how far
+    // the rays went there against here. A pixel with little history of its
+    // own cannot tell the second: its few rays' distances are noise.
+    var held = drift;
+    if (params.indirect.z > 0.5 && !back.moving && params.camera.w > 0.5 && params.gloss.x > 0.5 && drift < most) {
+        var place: Back;
+        var doubt = 0.0;
+        var lever = 0.0;
+        let near = select(reached / f32(rays), k.reach, k.count > 0.0);
+        if (image_back(pixel, depth, face, v, dist, near, &place, &doubt, &lever)) {
+            let there = gloss_kept(place, face);
+            if (there.count > 0.0) {
+                let sure = min(k.count / GLOSS_HISTORY_NARROW, 1.0);
+                let longer = drift / max(IMAGE_DOUBT, doubt + lever * abs(there.reach - near) * sure);
+                if (min(there.count, longer) > min(k.count, held)) {
+                    k = there;
+                    held = longer;
+                }
+            }
+        }
+    }
+    most = min(most, held);
     // the mean luminance of the last few frames (`out_fast`): the history's
     // own on a still surface
     var fast = -1.0;
@@ -967,11 +1203,9 @@ fn cs_gloss(@builtin(global_invocation_id) id: vec3<u32>) {
     textureStore(out_fast, hp, vec4<f32>(select(luma(mean), fast, fast >= 0.0), 0.0, 0.0, 0.0));
     textureStore(out_guide, hp, vec4<f32>(pack_normal(face), dist, mix(k.moment, moment / f32(rays), share)));
     textureStore(out_cover, hp, vec4<f32>(mix(k.cover, met / f32(rays), share), 0.0, 0.0, 0.0));
-    if (told) {
-        // (a history that held none starts from this frame's)
-        let before = select(reached / f32(rays), k.reach, k.count > 0.0);
-        textureStore(out_reach, hp, vec4<f32>(mix(before, reached / f32(rays), share), 0.0, 0.0, 0.0));
-    }
+    // (a history that held none starts from this frame's)
+    let before = select(reached / f32(rays), k.reach, k.count > 0.0);
+    textureStore(out_reach, hp, vec4<f32>(mix(before, reached / f32(rays), share), 0.0, 0.0, 0.0));
 }
 
 // The glossy reflection at the full resolution: each pixel's from the half
@@ -1035,6 +1269,6 @@ fn cs_gloss_filter(@builtin(global_invocation_id) id: vec3<u32>) {
     textureStore(out_gloss, pixel, vec4<f32>(sum / weight, cover / cover_weight));
     // (a pixel the mirror rays shade too keeps their own distance)
     if (g.z >= TRACED_ROUGH_MAX) {
-        tell(pixel, reach / weight);
+        tell(pixel, weight / max(reach, 1e-9));
     }
 }
