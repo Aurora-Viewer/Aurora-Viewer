@@ -2956,9 +2956,12 @@ default), `demo world click build` logs `selected=[976]`, the panel, as the
 Second Life viewer's pick_transparent takes it (#6696). `build-zero-off`
 turns the option off for that launch only (the saved setting is not
 touched, so Build's Select invisible objects control still shows it on):
-the click goes through the texture hole, `selected=[971]`. Both modes
-expect Select only locked objects and Select only copyable objects off
-(their defaults): either filter can refuse the click on 976 or 971.
+the click goes through the texture hole, `selected=[971]`, with Show
+transparency off (`AURORA_DEMO_DEBUG=alpha` turns it on, and the click then
+takes 976 again). Both modes expect Select only owned objects, Select only
+movable objects and Select only copyable objects off (their defaults):
+owned-only refuses 971, movable-only and copyable-only refuse both.
+Select only locked objects takes both.
 Add `-ctrl` to any `camera-*` mode to press Ctrl + Alt together. Repeat with
 `AURORA_DEMO_DEBUG=alpha`: all four modes must focus the highlighted panel
 (976) instead of the cube (971), including Mask holes and invisible TE faces;

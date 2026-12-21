@@ -2134,23 +2134,31 @@ impl Scene {
     /// the cursor: the transparent texture (IMG_TRANSPARENT), clear
     /// everywhere, which the GPU does not draw here (Pass::Hidden). The
     /// `Left` rule took both, as it reads no texel of a face it does not draw.
-    /// A face drawn with a glTF material is not passed for its alpha 0: the
-    /// material's own base colour decides what is drawn (`classify`), and a
-    /// visible face stays clickable. The Second Life viewer tests the
+    /// A face drawn with an opaque or masked glTF material is not passed for
+    /// its alpha 0: the material ignores that alpha (`classify`), and a
+    /// visible face stays clickable; a blended one at alpha 0 is not drawn
+    /// and is passed. The Second Life viewer tests the
     /// texture entry's alpha alone and passes it; Aurora differs on purpose:
     /// a click on a face the user sees takes that face. A face with
     /// no draw record (alpha 0 under a touch script: never drawn) is read
     /// from the object: the transparent texture still lets the click through.
     fn build_passes_invisible(o: &Object, g: &ObjGpu, face: usize, hidden: bool) -> bool {
         let material = o.visual_material(face).is_some();
-        if hidden && !material && !crate::interaction::special_hover_cursor(o) {
+        let (mut recorded, mut undrawn, mut transparent) = (false, false, false);
+        for f in g.faces.iter().filter(|f| usize::from(f.te_index) == face) {
+            recorded = true;
+            undrawn |= f.pass == Pass::Hidden;
+            transparent |= f.pass == Pass::Hidden && f.tex_id == aurora_prim::te::TRANSPARENT_TEXTURE;
+        }
+        // alpha 0 and not drawn: no material, or a blended glTF material
+        // (`FaceDraw::fully_transparent`); an opaque or masked one is drawn
+        if hidden && (!material || undrawn || !recorded) && !crate::interaction::special_hover_cursor(o) {
             return true;
         }
-        let mut records = g.faces.iter().filter(|f| usize::from(f.te_index) == face).peekable();
-        if records.peek().is_none() {
+        if !recorded {
             return hidden && !material && o.visual_texture_face(face).texture == aurora_prim::te::TRANSPARENT_TEXTURE;
         }
-        records.any(|f| f.pass == Pass::Hidden && f.tex_id == aurora_prim::te::TRANSPARENT_TEXTURE)
+        transparent
     }
 
     /// Whether face `face` of `g` is built but never drawn (Pass::Hidden):
@@ -5262,13 +5270,14 @@ pub(crate) mod tests {
     /// With Select invisible objects off, a face at alpha 0 under a touch
     /// script has no draw record: the transparent texture, read from the
     /// object, still lets the click through, as its mask is clear in the
-    /// Second Life viewer whatever the cursor. A face drawn with a glTF
-    /// material at texture entry alpha 0 is visible and stays clickable.
+    /// Second Life viewer whatever the cursor. A face drawn with an opaque
+    /// or masked glTF material at texture entry alpha 0 is visible and stays
+    /// clickable; a blended one (`Pass::Hidden`) is passed.
     #[test]
     fn build_selection_reads_undrawn_faces_and_materials_with_select_invisible_off() {
         let ray = (Vec3::new(0.0, 0.0, 50.0), Vec3::X);
         let depth = Vec3::new(6.5, 0.0, 50.0);
-        for material in [false, true] {
+        for (material, blended) in [(false, false), (true, false), (true, true)] {
             let (mut world, mut scene, front, back) = scene_with_two_objects();
             let o = world.objects.get_mut(front).unwrap();
             o.click_action = crate::interaction::code::NONE;
@@ -5279,6 +5288,9 @@ pub(crate) mod tests {
                 let mat = Uuid::from_u128(8895);
                 o.extra.render_materials = vec![(0, mat)];
                 scene.materials.insert(mat, aurora_assets::PbrMaterial::default());
+                if blended {
+                    scene.gpu[front].faces[0].pass = Pass::Hidden;
+                }
             } else {
                 te.faces[0].texture = aurora_prim::te::TRANSPARENT_TEXTURE;
                 scene.gpu[front].faces.clear();
@@ -5290,8 +5302,8 @@ pub(crate) mod tests {
             }
             for select_invisible in [false, true] {
                 scene.set_pick_transparent(select_invisible, false);
-                let takes = select_invisible || material;
-                let case = format!("material {material}, select invisible {select_invisible}");
+                let takes = select_invisible || (material && !blended);
+                let case = format!("material {material}, blended {blended}, select invisible {select_invisible}");
                 let (_, picked) = scene.left_selection_pick(&world, Some(ray), Some(depth), true, false, 100.0);
                 assert_eq!(picked, Some(if takes { front } else { back }), "{case}");
                 assert_eq!(
