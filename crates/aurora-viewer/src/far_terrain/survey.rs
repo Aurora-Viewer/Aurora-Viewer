@@ -40,20 +40,20 @@ const STANDS_OUT: f32 = 0.25;
 /// How far a block's heights may differ (units).
 const FLAT: u8 = 3;
 /// The most of a square whose textures may still be loading.
-const LOADING: f32 = 0.03;
+pub(super) const LOADING: f32 = 0.03;
 /// The quality of the colours kept (JPEG).
-const QUALITY: u8 = 92;
+pub(super) const QUALITY: u8 = 92;
 
 /// A square is surveyed once it has been in range this long, with nothing
 /// left to build, and again after that long.
-const SETTLED: Duration = Duration::from_secs(12);
+pub(super) const SETTLED: Duration = Duration::from_secs(12);
 const AGAIN: Duration = Duration::from_secs(15 * 60);
-const BETWEEN: Duration = Duration::from_millis(1500);
+pub(super) const BETWEEN: Duration = Duration::from_millis(1500);
 /// A survey that never came back is given up.
-const LOST: Duration = Duration::from_secs(10);
+pub(super) const LOST: Duration = Duration::from_secs(10);
 /// A square put off that many times for its textures is taken as it is:
 /// one the server refuses stays grey, in the world too.
-const PATIENCE: u8 = 3;
+pub(super) const PATIENCE: u8 = 3;
 /// How often the squares' objects are compared with what was pictured.
 pub const PRINTS_EVERY: Duration = Duration::from_secs(5);
 
@@ -511,7 +511,7 @@ fn under_water(rgb: [u8; 3], depth: f32) -> [u8; 3] {
 /// see-through in the world, reads as water, not as its bed: the face shows
 /// more than its opacity, a 30 % one two-thirds, one half opaque or more
 /// (blended metal, far_survey.wgsl's `survey_sheen`) 85 %.
-fn see_through(rgb: [u8; 3], face: [u8; 3], opacity: u8) -> [u8; 3] {
+pub(super) fn see_through(rgb: [u8; 3], face: [u8; 3], opacity: u8) -> [u8; 3] {
     if opacity == 0 {
         return rgb;
     }

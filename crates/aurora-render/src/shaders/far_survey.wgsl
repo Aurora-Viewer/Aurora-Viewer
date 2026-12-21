@@ -8,8 +8,21 @@ struct SurveyOut {
 };
 
 // x: how far over the ground (or the sea) this layer is cut (m), y: the
-// water's height (m)
+// water's height (m). A floor of the sky (`Survey::slab`): w over 0, how far
+// over the ground the ground's own picture goes (m); x is then the height the
+// layer is cut at (m), and z the floor's bottom (m)
 @group(3) @binding(0) var<uniform> survey: vec4<f32>;
+
+// The highest a layer shows at a place whose ground, or sea, is at `base`.
+fn survey_top(base: f32) -> f32 {
+    return select(base + survey.x, survey.x, survey.w > 0.0);
+}
+
+// What a layer shows stands over this: a floor of the sky starts at its
+// bottom, or where the ground's picture ends if that is higher.
+fn survey_floor(base: f32) -> f32 {
+    return select(-1.0e9, max(survey.z, base + survey.w), survey.w > 0.0);
+}
 // the ground's heights, of the same square
 @group(3) @binding(1) var survey_ground: texture_2d<f32>;
 // the cut's own heights, what stands in it (the see-through pass only)
@@ -55,7 +68,7 @@ fn fs_survey_object(in: VsOut) -> SurveyOut {
     // `fs_survey_see_through`)
     let masked = ((rec.flags.x & FLAG_ALPHA_MASK) != 0u && m.color.a < rec.params.w)
         || ((rec.flags.x & FLAG_ALPHA_BLEND) != 0u && (m.color.a < 0.5 || survey_sheen(rec, m)));
-    if (!masked && in.world_pos.z <= base + survey.x) {
+    if (!masked && in.world_pos.z <= survey_top(base) && in.world_pos.z > survey_floor(base)) {
         out.color = vec4<f32>(m.color.rgb, select(1.0, 0.0, rez_still_grey(rec)));
         out.height = in.world_pos.z;
     } else {
@@ -97,7 +110,8 @@ fn fs_survey_see_through(in: VsOut) -> @location(0) vec4<f32> {
     let sheen = survey_sheen(rec, m);
     let faint = m.color.a < 0.05 || (m.color.a >= 0.5 && !sheen);
     if ((rec.flags.x & FLAG_ALPHA_BLEND) == 0u || (faint && !grey)
-        || in.world_pos.z > base + survey.x || in.world_pos.z <= below || in.world_pos.z < ground) {
+        || in.world_pos.z > survey_top(base) || in.world_pos.z <= survey_floor(base)
+        || in.world_pos.z <= below || in.world_pos.z < ground) {
         discard;
     }
     let rgb = mix(m.color.rgb, m.color.rgb * SURVEY_SKY, select(0.0, m.metallic, sheen));

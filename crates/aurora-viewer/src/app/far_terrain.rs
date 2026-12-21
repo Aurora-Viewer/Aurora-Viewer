@@ -250,16 +250,22 @@ impl App {
             far.prints_off();
         } else if far.prints_due(std::time::Instant::now()) {
             let reach = self.scene.draw_distance * 0.9;
-            if let Some(places) = squares_in_reach(&self.world, self.camera.position, reach)
-                && far.prints_needed(&places)
-            {
-                far.square_prints(square_prints(&self.world, &places), std::time::Instant::now());
+            if let Some(places) = squares_in_reach(&self.world, self.camera.position, reach) {
+                if far.prints_needed(&places) {
+                    far.square_prints(ground_prints(&self.world, &places), std::time::Instant::now());
+                }
+                // (the same of the floor of the sky the camera is on)
+                let floor = far.sky.floor();
+                if far.sky.prints_needed(&places) {
+                    far.sky
+                        .square_prints(floor, square_prints(&self.world, &places, Some(floor)), std::time::Instant::now());
+                }
             }
         }
         // (a square whose objects are still loading is tried again later,
         // after the others, and taken without them once put off too often)
         let survey = far.take_survey().and_then(|(tag, place, reply)| {
-            let survey = self.scene.survey(&self.world, place, far.survey_waits(place), tag, reply);
+            let survey = self.scene.survey(&self.world, place, None, far.survey_waits(place), tag, reply);
             match survey {
                 // (the print of its objects as they are drawn now, kept with
                 // the picture: walked now, not the last comparison's)
@@ -267,7 +273,7 @@ impl App {
                 // not under the new shape's print, so that the next
                 // comparison pictures it again)
                 Some((_, old_shape)) => {
-                    let print = square_prints(&self.world, &HashSet::from([place]))
+                    let print = ground_prints(&self.world, &HashSet::from([place]))
                         .get(&place)
                         .copied()
                         .unwrap_or(0);
@@ -276,6 +282,34 @@ impl App {
                 None => far.survey_not_ready(tag, std::time::Instant::now()),
             }
             survey.map(|(survey, _)| std::sync::Arc::new(survey))
+        });
+        // a square of the floor of the sky the camera is on, when the ground
+        // has none this frame (one survey a frame)
+        let survey = survey.or_else(|| {
+            let (ask, reply) = far.sky.take()?;
+            let bottom = far_terrain::sky::bottom(ask.floor);
+            let survey = self
+                .scene
+                .survey(&self.world, ask.place, Some(bottom), far.sky.waits(&ask), ask.tag, reply);
+            let Some((survey, old_shape)) = survey else {
+                far.sky.not_ready(ask.tag, std::time::Instant::now());
+                return None;
+            };
+            let now = std::time::Instant::now();
+            let print = square_prints(&self.world, &HashSet::from([ask.place]), Some(ask.floor))
+                .get(&ask.place)
+                .copied()
+                .unwrap_or_default();
+            // (taken with a shape being replaced: pictured again at the next
+            // comparison, as the ground's)
+            let print = print.map(|print| far_terrain::survey::print_taken(print, old_shape));
+            // (nothing stands there: kept as empty, without a picture)
+            if survey.objects.is_empty() {
+                far.sky.empty(ask.tag, print, now);
+                return None;
+            }
+            far.sky.taken(&ask, print, now);
+            Some(std::sync::Arc::new(survey))
         });
         // (nothing read for the maps under a name that is not sure)
         if keep {
@@ -335,14 +369,26 @@ fn squares_in_reach(world: &World, eye: Vec3, reach: f32) -> Option<HashSet<far_
 /// (`survey::object_print`: where each stands, its size, how it is turned
 /// and its shape). A square with nothing on it has a print too:
 /// what is removed counts. Never 0: 0 is a square kept with no print
-/// (`FarTerrain::square_prints`), which an empty one is not.
-fn square_prints(world: &World, places: &HashSet<far_terrain::survey::Place>) -> HashMap<far_terrain::survey::Place, u64> {
+/// (`FarTerrain::square_prints`), which an empty one is not. Only the
+/// objects a picture can show: for the ground's (`floor` None), those that
+/// reach under where it ends over the land they stand on; for a floor of
+/// the sky's, those that reach into it. What is built in a skybox does not
+/// picture the ground under it again. A floor's are one a layer, of the
+/// objects that reach into each (`sky::Prints`): what has come of a floor
+/// is what stands near the camera's height. The ground's is the first.
+fn square_prints(
+    world: &World,
+    places: &HashSet<far_terrain::survey::Place>,
+    floor: Option<far_terrain::sky::Floor>,
+) -> HashMap<far_terrain::survey::Place, far_terrain::sky::Prints> {
     use crate::build::edits::FLAGS_USE_PHYSICS;
+    use far_terrain::sky;
     use far_terrain::survey::{SQUARE, in_print, object_print, shape_print};
-    let mut prints: HashMap<_, u64> = places.iter().map(|p| (*p, 0)).collect();
+    let mut prints: HashMap<_, sky::Prints> = places.iter().map(|p| (*p, [0; sky::LAYERS])).collect();
     let Some((ox, oy)) = world.main_origin() else {
         return prints;
     };
+    let water = world.main_water_height();
     for (_, o) in world.objects.iter() {
         if o.pcode != aurora_prim::params::LL_PCODE_VOLUME || !in_print(o.update_flags, o.has_motion()) {
             continue;
@@ -368,22 +414,41 @@ fn square_prints(world: &World, places: &HashSet<far_terrain::survey::Place>) ->
         // overhanging the next square is in that square's picture too
         // (`Scene::survey` takes objects by their bounds)
         let reach = f64::from(o.scale.length() * 0.5).min(MAX_REACH);
+        let at = off + local;
+        let ground_top = sky::ground_top(water, world.ground_height(at));
+        let (low, high) = (z - reach as f32, z + reach as f32);
+        let layers = sky::layers_shown(floor, (low, high), ground_top);
+        if layers == 0 {
+            continue;
+        }
         let print = object_print(g, z, o.scale.to_array(), turn.to_array(), shape_print(&o.volume));
         let span = |c: f64| ((c - reach) / SQUARE as f64).floor() as i64..=((c + reach) / SQUARE as f64).floor() as i64;
         for gy in span(g.1) {
             for gx in span(g.0) {
-                if let Some(sum) = global_square(gx, gy).and_then(|place| prints.get_mut(&place)) {
-                    *sum = sum.wrapping_add(print);
+                if let Some(sums) = global_square(gx, gy).and_then(|place| prints.get_mut(&place)) {
+                    for (k, sum) in sums.iter_mut().enumerate() {
+                        if layers & 1 << k != 0 {
+                            *sum = sum.wrapping_add(print);
+                        }
+                    }
                 }
             }
         }
     }
     // (0 is "not known": a square seen empty has a print of its own, so a
     // building rezzed there later is a change)
-    for print in prints.values_mut() {
+    for print in prints.values_mut().flatten() {
         *print = (*print).max(1);
     }
     prints
+}
+
+/// `square_prints` of the ground's pictures.
+fn ground_prints(world: &World, places: &HashSet<far_terrain::survey::Place>) -> HashMap<far_terrain::survey::Place, u64> {
+    square_prints(world, places, None)
+        .into_iter()
+        .map(|(place, print)| (place, print[0]))
+        .collect()
 }
 
 /// How far past its centre an object's print reaches (m): the grid's
@@ -414,6 +479,11 @@ fn feed_map_surveys(far: &mut far_terrain::FarTerrain, maps: &mut crate::ui::map
     for cell in maps.take_wanted().into_iter().chain(maps.shown_cells()) {
         if let Some(survey) = far.survey_of(cell) {
             maps.put(cell, survey);
+        }
+    }
+    for (cell, floor) in maps.take_sky_wanted() {
+        if let Some(Some(sky)) = far.sky.of(cell) {
+            maps.put_sky((cell, floor), sky);
         }
     }
 }

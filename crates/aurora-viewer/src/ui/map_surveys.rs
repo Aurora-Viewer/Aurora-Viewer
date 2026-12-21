@@ -5,10 +5,15 @@
 //! Only the parts of 16 m surveyed show; the rest is clear, the server's
 //! tile under it.
 //!
+//! What is built in the sky has pictures of its own, a floor at a time
+//! (`far_terrain::sky`): the mini-map draws the floor it is on over the
+//! ground's picture.
+//!
 //! The pictures are kept on this PC by the far terrain's store and never
 //! leave it. Here they are only made into textures: decoded in the
 //! background, dropped once no map has drawn them for a while.
 
+use crate::far_terrain::sky::{Floor, RegionSky, SkyFloor, TALL};
 use crate::far_terrain::survey::{COLORS, RegionSurvey, TOPS};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -69,6 +74,16 @@ const GRID_WAIT: Duration = Duration::from_secs(10);
 
 type Cell = (u32, u32);
 type Decoded = (Cell, u64, Arc<RegionSurvey>, Option<egui::ColorImage>);
+type SkyDecoded = ((Cell, Floor), u64, Arc<RegionSky>, Option<egui::ColorImage>);
+
+/// A floor of a region's sky as it is drawn.
+struct SkyShown {
+    /// The sky the texture was made from: another one makes it again.
+    from: Arc<RegionSky>,
+    /// None when nothing shows on that floor.
+    tex: Option<egui::TextureHandle>,
+    used: Instant,
+}
 
 struct Shown {
     /// The survey the texture was made from: another one makes it again.
@@ -93,6 +108,11 @@ pub struct MapSurveys {
     unsure: Option<Instant>,
     tx: crossbeam_channel::Sender<Decoded>,
     rx: crossbeam_channel::Receiver<Decoded>,
+    /// The same of the floors of the sky a map draws.
+    sky: HashMap<(Cell, Floor), SkyShown>,
+    sky_wanted: HashSet<(Cell, Floor)>,
+    sky_decoding: HashMap<(Cell, Floor), u64>,
+    sky_made: (crossbeam_channel::Sender<SkyDecoded>, crossbeam_channel::Receiver<SkyDecoded>),
 }
 
 impl Default for MapSurveys {
@@ -108,6 +128,10 @@ impl Default for MapSurveys {
             unsure: None,
             tx,
             rx,
+            sky: HashMap::new(),
+            sky_wanted: HashSet::new(),
+            sky_decoding: HashMap::new(),
+            sky_made: crossbeam_channel::unbounded(),
         }
     }
 }
@@ -141,6 +165,55 @@ impl MapSurveys {
                 None
             }
         }
+    }
+
+    /// The picture of a floor of the sky over a 256 m cell of the grid,
+    /// None while there is none or nothing shows there (asked for:
+    /// `take_sky_wanted`).
+    pub fn get_sky(&mut self, cell: Cell, floor: Floor) -> Option<egui::TextureId> {
+        if !self.on {
+            return None;
+        }
+        match self.sky.get_mut(&(cell, floor)) {
+            Some(shown) => {
+                shown.used = Instant::now();
+                shown.tex.as_ref().map(egui::TextureHandle::id)
+            }
+            None => {
+                self.sky_wanted.insert((cell, floor));
+                None
+            }
+        }
+    }
+
+    /// The floors the maps asked for and those they show; the caller
+    /// answers with `put_sky` once the regions' skies are read.
+    pub fn take_sky_wanted(&mut self) -> Vec<(Cell, Floor)> {
+        self.sky_wanted.drain().chain(self.sky.keys().copied()).collect()
+    }
+
+    /// Whether a picture of that floor of the sky shows over any region.
+    pub fn has_sky(&self, floor: Floor) -> bool {
+        self.on && self.sky.iter().any(|((_, f), shown)| *f == floor && shown.tex.is_some())
+    }
+
+    /// A region's sky as it is now, for a floor a map draws: its picture is
+    /// made again in the background if it is another one.
+    pub fn put_sky(&mut self, at: (Cell, Floor), sky: Arc<RegionSky>) {
+        if !self.on || self.sky_decoding.contains_key(&at) {
+            return;
+        }
+        if self.sky.get(&at).is_some_and(|s| Arc::ptr_eq(&s.from, &sky)) {
+            return;
+        }
+        self.next += 1;
+        let request = self.next;
+        self.sky_decoding.insert(at, request);
+        let tx = self.sky_made.0.clone();
+        rayon::spawn(move || {
+            let image = sky.floor(at.1).filter(|f| f.any()).and_then(sky_picture);
+            let _ = tx.send((at, request, sky, image));
+        });
     }
 
     /// How much of a region its pictures cover, in percent, for the maps'
@@ -220,10 +293,13 @@ impl MapSurveys {
         self.shown.clear();
         self.wanted.clear();
         self.decoding.clear();
+        self.sky.clear();
+        self.sky_wanted.clear();
+        self.sky_decoding.clear();
     }
 
-    /// A region of `grid` forgotten (Saved regions › Forget): its picture
-    /// goes at once, and one being made is let go. Not while the pictures
+    /// A region of `grid` forgotten (Saved regions › Forget): its pictures
+    /// go at once, and those being made are let go. Not while the pictures
     /// held are another grid's (on OpenSim, those of the last grid stay a
     /// moment while the window already lists the login grid's,
     /// `grid_unsure`): the same cell there is another region.
@@ -231,6 +307,8 @@ impl MapSurveys {
         if self.grid == grid {
             self.shown.remove(&cell);
             self.decoding.remove(&cell);
+            self.sky.retain(|(c, _), _| *c != cell);
+            self.sky_decoding.retain(|(c, _), _| *c != cell);
         }
     }
 
@@ -263,6 +341,27 @@ impl MapSurveys {
             self.shown.insert(cell, Shown { from, tex, used: now });
         }
         self.shown.retain(|_, s| now.duration_since(s.used) < UNUSED_DROP);
+        while let Ok((at, request, from, image)) = self.sky_made.1.try_recv() {
+            if self.sky_decoding.get(&at) != Some(&request) || !self.on {
+                continue;
+            }
+            self.sky_decoding.remove(&at);
+            if image.is_some() {
+                log::info!("map pictures: {:?} shown on floor {}", at.0, at.1);
+            }
+            let tex = image.map(|image| {
+                let name = format!("map-sky-{}-{}-{}", at.0.0, at.0.1, at.1);
+                match self.sky.remove(&at).and_then(|s| s.tex) {
+                    Some(mut tex) => {
+                        tex.set(image, egui::TextureOptions::LINEAR);
+                        tex
+                    }
+                    None => ctx.load_texture(name, image, egui::TextureOptions::LINEAR),
+                }
+            });
+            self.sky.insert(at, SkyShown { from, tex, used: now });
+        }
+        self.sky.retain(|_, s| now.duration_since(s.used) < UNUSED_DROP);
     }
 }
 
@@ -334,6 +433,38 @@ pub fn picture(survey: &RegionSurvey) -> Option<egui::ColorImage> {
     }
     Some(egui::ColorImage::new([COLORS, COLORS], pixels))
 }
+
+/// A floor of the sky as a picture, north up: its colours where something
+/// stands, clear elsewhere (the ground's picture shows under it), the
+/// higher a little brighter and each thing edged darker along its south and
+/// east sides where it stands over what is beside it, as if lit from the
+/// north-west like the ground's.
+pub fn sky_picture(floor: &SkyFloor) -> Option<egui::ColorImage> {
+    let rgb = floor.colors()?;
+    let mut pixels = Vec::with_capacity(COLORS * COLORS);
+    for (i, px) in rgb.as_chunks::<3>().0.iter().enumerate() {
+        let (x, y) = (i % COLORS, i / COLORS);
+        let Some(at) = floor.top(x, y) else {
+            pixels.push(egui::Color32::TRANSPARENT);
+            continue;
+        };
+        // (what stands to the north-west and is higher shades it)
+        let over = if x > 0 && y > 0 {
+            floor.top(x - 1, y - 1).map_or(0.0, |h| h - at)
+        } else {
+            0.0
+        };
+        let shaded = if over > SKY_STEP { 1.0 - SHADOW } else { 1.0 };
+        let k = shaded * (1.0 - HIGHER + 2.0 * HIGHER * (at / TALL).min(1.0));
+        let tone = |c: u8| (f32::from(c) * k).round().clamp(0.0, 255.0) as u8;
+        pixels.push(egui::Color32::from_rgb(tone(px[0]), tone(px[1]), tone(px[2])));
+    }
+    Some(egui::ColorImage::new([COLORS, COLORS], pixels))
+}
+
+/// How much higher (m) what stands beside a place of the sky must be to
+/// shade it.
+const SKY_STEP: f32 = 2.0;
 
 /// How much darker a place in a shadow is.
 const SHADOW: f32 = 0.42;
@@ -409,6 +540,27 @@ mod tests {
         assert!(relief(0.0, 1.0) < 1.0);
         // never to black or white
         assert!((0.55..=1.35).contains(&relief(50.0, -50.0)) && (0.55..=1.35).contains(&relief(-50.0, 50.0)));
+    }
+
+    #[test]
+    fn a_floor_of_the_sky_shows_what_stands_on_it_alone_shaded_by_height() {
+        use crate::far_terrain::sky::{RegionSky, SkySquare, WHOLE};
+        use crate::far_terrain::survey::ALL;
+        // the north-west square: a deck 10 m over the floor's bottom, one
+        // post 100 m over it
+        let mut square = SkySquare::empty(ALL, WHOLE);
+        square.colors.fill(100);
+        square.tops.fill(11);
+        square.tops[10 * 64 + 10] = 101;
+        let sky = RegionSky::with(None, 5, (0, 3), 50, &square, true, 0).expect("sky");
+        let picture = super::sky_picture(sky.floor(5).expect("floor")).expect("picture");
+        let at = |x: usize, y: usize| picture.pixels[y * super::COLORS + x];
+        assert_eq!(at(100, 100), egui::Color32::TRANSPARENT, "nothing there: the ground shows through");
+        assert_eq!(at(30, 30).a(), 255);
+        assert!(at(10, 10).r() > at(30, 30).r(), "what stands higher is brighter");
+        assert!(at(11, 11).r() < at(30, 30).r(), "the post shades what is south-east of it");
+        assert_eq!(at(9, 9), at(30, 30), "not what is north-west of it");
+        assert!(!super::MapSurveys::default().has_sky(5), "none shown yet");
     }
 
     #[test]

@@ -60,6 +60,13 @@ pub struct Survey {
     /// The lowest and highest of what is drawn (m).
     pub range: [f32; 2],
     pub water: f32,
+    /// A floor of the sky instead of the ground: its bottom (m) and how high
+    /// each of its layers is (m). The cuts are then those layers, each
+    /// showing the highest of what stands between where the ground's picture
+    /// ends (the last of `CUTS` over the ground, or the floor's bottom if
+    /// that is higher) and its own top. A floor has fewer layers than there
+    /// are cuts: `cuts` names those drawn.
+    pub slab: Option<[f32; 2]>,
     pub terrain: Vec<DrawCmd>,
     pub terrain_pbr: Vec<DrawCmd>,
     pub objects: Vec<DrawCmd>,
@@ -119,6 +126,14 @@ fn built<T>(rx: &std::sync::mpsc::Receiver<T>) -> Built<T> {
         Ok(made) => Built::Made(made),
         Err(TryRecvError::Empty) => Built::Building,
         Err(TryRecvError::Disconnected) => Built::Lost,
+    }
+}
+
+/// What the shader goes by for a cut (far_survey.wgsl, `survey`).
+fn cut_uniform(k: usize, cut: f32, slab: Option<[f32; 2]>, water: f32) -> [f32; 4] {
+    match slab {
+        Some([bottom, layer]) => [bottom + layer * (k + 1) as f32, water, bottom, CUTS[CUTS.len() - 1]],
+        None => [cut, water, 0.0, 0.0],
     }
 }
 
@@ -433,7 +448,11 @@ impl Surveyor {
         };
         queue.write_buffer(&t.indirect, 0, bytemuck::cast_slice(&args));
         for (k, cut) in CUTS.iter().enumerate() {
-            queue.write_buffer(&self.cuts, 256 * k as u64, bytemuck::bytes_of(&[*cut, survey.water, 0.0, 0.0]));
+            queue.write_buffer(
+                &self.cuts,
+                256 * k as u64,
+                bytemuck::bytes_of(&cut_uniform(k, *cut, survey.slab, survey.water)),
+            );
         }
         let ranges = {
             let (a, b, c, d) = (
@@ -742,6 +761,17 @@ mod tests {
         if let Err(e) = checked {
             panic!("{}", e.emit_to_string(&src));
         }
+    }
+
+    #[test]
+    fn a_slab_s_cuts_are_its_layers_and_the_ground_s_stay_over_the_land() {
+        // the ground: each cut that far over the land, no slab
+        assert_eq!(cut_uniform(1, CUTS[1], None, 20.0), [CUTS[1], 20.0, 0.0, 0.0]);
+        // a floor from 950 m in layers of 62.5 m: each cut ends a layer,
+        // counted from the sea, and nothing under the floor's bottom shows
+        let top = CUTS[CUTS.len() - 1];
+        assert_eq!(cut_uniform(0, CUTS[0], Some([950.0, 62.5]), 20.0), [1012.5, 20.0, 950.0, top]);
+        assert_eq!(cut_uniform(3, CUTS[3], Some([950.0, 62.5]), 20.0), [1200.0, 20.0, 950.0, top]);
     }
 
     #[test]

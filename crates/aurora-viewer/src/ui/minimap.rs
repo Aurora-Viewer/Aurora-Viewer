@@ -122,6 +122,12 @@ const RIM_WIDTH: f32 = 1.0;
 /// here, so that the map stays the background of its marks.
 const TILE_TINT: Color32 = Color32::from_gray(204);
 const NEIGHBOUR_TINT: Color32 = Color32::from_gray(163);
+/// How long the picture of a floor of the sky takes to give way to the
+/// next one's (s), and how much darker the ground is under one: a little,
+/// so that what is on the floor stands out and what a region shows on the
+/// map from lower down (a logo) still reads.
+const FLOOR_FADE: f32 = 0.3;
+const GROUND_DIMMED: f32 = 0.25;
 /// The minor directions (NE, SE…) show on a map at least this wide and
 /// high. Deliberate difference: LLFloaterMap::updateMinorDirections shows
 /// them from about 171 px, where they crowd the corners of the default
@@ -208,6 +214,10 @@ pub struct MiniMap {
     /// What the map is centred on: 0 our avatar, 1 the camera once it has
     /// left the avatar, gliding between the two.
     follow: f32,
+    /// The floor of the sky whose picture is shown (`far_terrain::sky`) and
+    /// since when, and the one shown before it while it fades out.
+    floor: Option<(crate::far_terrain::sky::Floor, Instant)>,
+    floor_before: Option<crate::far_terrain::sky::Floor>,
     prims: prims::Prims,
     parcels: Option<Raster>,
     /// What `parcels` was drawn with: Show › Land for sale, Banned parcels.
@@ -1540,6 +1550,40 @@ impl MiniMap {
             sin: rot.sin(),
         };
 
+        // the floor of what the map is centred on: over the ground's own
+        // picture, the viewer's pictures of the sky show that floor, the
+        // ground dimmed under it (Aurora's own, far_terrain/sky.rs)
+        let floors = {
+            use crate::far_terrain::sky;
+            let at = if self.follow > 0.5 { cam.pos } else { world.agent.position };
+            let top = sky::ground_top(world.main_water_height(), world.ground_height(at));
+            let floor = sky::shown(at.z, top, self.floor.map(|f| f.0));
+            if self.floor.map(|f| f.0) != Some(floor) {
+                self.floor_before = self.floor.map(|f| f.0);
+                self.floor = Some((floor, now));
+            }
+            let since = self.floor.map_or(now, |f| f.1);
+            let fade = match self.floor_before {
+                Some(_) => (now.duration_since(since).as_secs_f32() / FLOOR_FADE).min(1.0),
+                None => 1.0,
+            };
+            if fade < 1.0 {
+                ui.ctx().request_repaint();
+            } else {
+                self.floor_before = None;
+            }
+            let shown = [(Some(floor), fade), (self.floor_before, 1.0 - fade)];
+            shown.map(|(f, a)| f.filter(|f| *f != sky::GROUND && tiles.surveys.on()).map(|f| (f, a)))
+        };
+        // (dimmed only once a picture of that floor shows: with none yet,
+        // or nothing built up there, the ground stays as it is)
+        let in_sky: f32 = floors
+            .iter()
+            .flatten()
+            .filter(|(f, _)| tiles.surveys.has_sky(*f))
+            .map(|(_, a)| a)
+            .sum();
+
         // --- region tiles (the floater's background shows elsewhere) ---
         let main = world.main_region;
         let mut regions: Vec<_> = world.regions.values().collect();
@@ -1548,6 +1592,8 @@ impl MiniMap {
             let (ox, oy) = aurora_net::handle_to_origin(r.handle);
             let (w, h) = (r.heightmap.size_x.max(256), r.heightmap.size_y.max(256));
             let tint = if Some(r.handle) == main { TILE_TINT } else { NEIGHBOUR_TINT };
+            let over = tint;
+            let tint = tint.lerp_to_gamma(Color32::BLACK, GROUND_DIMMED * in_sky);
             let corners = |x0: f64, y0: f64, sx: f64, sy: f64| {
                 [
                     view.to_screen(x0, y0 + sy),
@@ -1583,6 +1629,12 @@ impl MiniMap {
                     let (gx, gy) = (ox / 256 + tx, oy / 256 + ty);
                     if let Some(t) = tiles.surveys.get((gx, gy)) {
                         textured_quad(&painter, t, corners(gx as f64 * 256.0, gy as f64 * 256.0, 256.0, 256.0), tint);
+                    }
+                    for (floor, alpha) in floors.iter().flatten() {
+                        if let Some(t) = tiles.surveys.get_sky((gx, gy), *floor) {
+                            let tint = over.gamma_multiply(*alpha);
+                            textured_quad(&painter, t, corners(gx as f64 * 256.0, gy as f64 * 256.0, 256.0, 256.0), tint);
+                        }
                     }
                 }
             }

@@ -11,7 +11,7 @@ use super::heights::{self, Cell};
 use std::path::{Path, PathBuf};
 
 /// The files of a region, heights first.
-const EXTENSIONS: [&str; 3] = ["far", "obj", "survey"];
+const EXTENSIONS: [&str; 4] = ["far", "obj", "survey", "sky"];
 
 /// One region kept.
 #[derive(Debug, Clone, PartialEq)]
@@ -67,6 +67,29 @@ pub fn read(dir: &Path, grid: &str) -> Vec<Saved> {
                     return None;
                 }
                 let objects = size(heights::path(dir, grid, cell, EXTENSIONS[1]));
+                let sky = size(heights::path(dir, grid, cell, EXTENSIONS[3]));
+                Some(Saved {
+                    cell,
+                    seen,
+                    bytes: len + objects.unwrap_or(0) + sky.unwrap_or(0),
+                    objects: objects.is_some(),
+                })
+            }),
+    );
+    // the pictures of a region's sky alone: one seen from a skybox whose
+    // ground was never in range
+    let listed: std::collections::HashSet<PathBuf> = out.iter().map(|r| heights::path(dir, grid, r.cell, EXTENSIONS[3])).collect();
+    out.extend(
+        crate::cache::files(dir, "terrain", EXTENSIONS[3])
+            .into_iter()
+            .filter(|(file, _)| !listed.contains(file) && !heights::deleting(file))
+            .filter_map(|(file, len)| {
+                let data = crate::cache::read(&file).ok()?;
+                let (mark, cell, seen) = super::sky::sky_header(&data)?;
+                if mark != key || heights::path(dir, grid, cell, EXTENSIONS[3]) != file {
+                    return None;
+                }
+                let objects = size(heights::path(dir, grid, cell, EXTENSIONS[1]));
                 Some(Saved {
                     cell,
                     seen,
@@ -81,7 +104,7 @@ pub fn read(dir: &Path, grid: &str) -> Vec<Saved> {
 
 /// What is kept of a region is forgotten from now on: the numbers of this
 /// Forget for its files, to delete them with (`delete`).
-fn forgotten(dir: &Path, grid: &str, cell: Cell) -> [u64; 3] {
+fn forgotten(dir: &Path, grid: &str, cell: Cell) -> [u64; EXTENSIONS.len()] {
     EXTENSIONS.map(|ext| heights::forget_file(&heights::path(dir, grid, cell, ext)))
 }
 
@@ -93,7 +116,7 @@ fn forget(dir: &Path, grid: &str, cell: Cell) -> bool {
 
 /// Deletes the files of a region for the Forget numbered `at`
 /// (`forgotten`): not one written again since. Whether nothing failed.
-fn delete(dir: &Path, grid: &str, cell: Cell, at: [u64; 3]) -> bool {
+fn delete(dir: &Path, grid: &str, cell: Cell, at: [u64; EXTENSIONS.len()]) -> bool {
     EXTENSIONS.iter().zip(at).fold(true, |all, (ext, at)| {
         let file = heights::path(dir, grid, cell, ext);
         match heights::remove_kept(&file, at) {
@@ -232,6 +255,28 @@ mod tests {
         assert!(heights::gone(&stuck) && !heights::deleting(&stuck));
         heights::forget_file(&stuck);
         assert!(heights::deleting(&stuck), "forgotten again: its deletion to run again");
+        // the pictures of a region's sky alone (seen from a skybox, its
+        // ground never in range): listed, and forgotten with the rest
+        let square = crate::far_terrain::sky::SkySquare::empty(1, 1);
+        let sky = crate::far_terrain::sky::RegionSky::with(None, 5, (0, 0), 50, &square, true, 0).expect("sky");
+        let file = heights::path(&dir, "agni", (1012, 1001), "sky");
+        crate::cache::write(&file, &sky.encode(heights::grid_key("agni"), heights::handle((1012, 1001)))).expect("written");
+        let listed = read(&dir, "agni");
+        assert_eq!(
+            (listed[0].cell, listed[0].seen, listed[0].objects),
+            ((1012, 1001), 50, false),
+            "{listed:?}"
+        );
+        assert_eq!(listed.len(), 2);
+        assert!(read(&dir, "aditi").iter().all(|r| r.cell != (1012, 1001)), "not another grid's");
+        // (beside a region's far land, it counts in its size and is listed once)
+        put("agni", (1012, 1001), 60);
+        let listed = read(&dir, "agni");
+        assert_eq!(listed.iter().filter(|r| r.cell == (1012, 1001)).count(), 1);
+        assert!(listed[0].bytes > crate::cache::size(&file).expect("size"));
+        assert!(forget(&dir, "agni", (1012, 1001)));
+        assert!(crate::cache::size(&file).is_none(), "the sky's file went with it");
+        assert_eq!(read(&dir, "agni").len(), 1);
         // a picture queued before a Forget is not written after it, one
         // queued after it is
         let file = heights::path(&dir, "agni", (1006, 1001), "survey");

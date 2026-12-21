@@ -8229,7 +8229,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_PACKAGED=1` | A distribution package's launcher: its package manager installs the updates |
 | `AURORA_DEMO_BUG_REPORT=<mode>` | Public bug report with demo data, nothing sent (no effect while the form is disabled) |
 | `AURORA_DEMO_REPORT_ABUSE=<mode>` | Report Abuse window, its checks and its sending, nothing sent |
-| `AURORA_DEMO_MAP=1`, `mini`, `mini,names`, `mini,marks`, `mini,marks,voice`, `mini,prims`, `mini,prims,surround`, `mini,zoom:<px>`, `mini,show-menu[:no-objects]` or words among `search:<text>`, `drawer:<tab>`, `landmarks`, `friend`, `legacy`, `globe[-terminator]`, `globe-zoom:<zoom>`, `keep-place`, `scale:<px>`, `switch`, `show-on-map`, `show-link`, `minimized`, `coordinates`, `beacon[-click|-offscreen]` | Maps, search, drawer, landmarks, followed friend, side panel layout, layout switched with the map open, Show on map, a minimized map expanded by Show on map, coordinate entry and clickable 3D beacon |
+| `AURORA_DEMO_MAP=1`, `mini`, `mini,names`, `mini,marks`, `mini,marks,voice`, `mini,prims`, `mini,prims,surround`, `mini,zoom:<px>`, `mini,show-menu[:no-objects]`, `mini,skybox[:<m>]` or words among `search:<text>`, `drawer:<tab>`, `landmarks`, `friend`, `legacy`, `globe[-terminator]`, `globe-zoom:<zoom>`, `keep-place`, `scale:<px>`, `switch`, `show-on-map`, `show-link`, `minimized`, `coordinates`, `beacon[-click|-offscreen]` | Maps, search, drawer, landmarks, followed friend, side panel layout, layout switched with the map open, Show on map, a minimized map expanded by Show on map, coordinate entry and clickable 3D beacon |
 | `AURORA_DEMO_NOTIF=1`, `AURORA_DEMO_STATUSMENU=1` or `invisible`, `AURORA_DEMO_MICMENU=1`, `AURORA_DEMO_NAVEDIT=1` | Notification list, status menu, microphone panel, location field |
 | `AURORA_DEMO_PARCEL_NAME=<text>` | Any parcel name in the place island (odd names, line breaks) |
 | `AURORA_DEMO_BARS=<words>` | Top and bottom bars: islands and dock, Legacy bars, place island, favourites, menus, balance, clock, hidden interface, immersive mode, chat bar autohide / Conversations window only; `profiles` / `fpspresets`: saved graphics fixtures / FPS hover card |
@@ -11979,6 +11979,19 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   as a menu of their own, without the parent menu beside them. Look for the
   see-through slider after the object switches, greyed out with "Objects"
   off.
+- **`AURORA_DEMO_MAP=mini,skybox`** or **`mini,skybox:<m>`** (with
+  `AURORA_MAP_SURVEYS=1`; `mini,prims,skybox` keeps the estate on the
+  ground under it): our avatar stands in a skybox 1000 m up (or at the
+  height given, 150 to 4000 m): a floor of 40 m, a house with a red roof,
+  a blue pool, and a round landing pad 30 m higher to the north-east. The
+  ground stays where it is, unlike with `AURORA_DEMO_ALTITUDE`. After
+  about 15 s the mini-map shows the skybox's own picture (the roof, the
+  pool, the pad) over a dimmed ground; the log says `map pictures` for
+  each change. The pictures of the sky are kept by floors of 250 m that
+  change at 450 m, 700 m, 950 m and so on (`far_terrain/sky.rs`):
+  `skybox:690` and `skybox:710` are on two floors. Up to 450 m over the
+  land a skybox is in the ground's own picture (`skybox:300`): the map
+  shows it with the ground, not dimmed.
 - **`AURORA_DEMO_MAP=search:<text>`**: the world map with the search
   already typed (`search:o` lists several demo regions). What to see: in the
   full-frame layout (the default), the suggestions grouped under the search:

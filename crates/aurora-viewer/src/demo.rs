@@ -3489,6 +3489,74 @@ fn lowest_ground() -> f32 {
         .fold(f32::INFINITY, f32::min)
 }
 
+/// AURORA_DEMO_MAP=mini,skybox[:<m>]: the height (m) of a skybox our avatar
+/// stands in, 1000 m unless said, for the maps' pictures of the sky
+/// (far_terrain/sky.rs). The ground and what stands on it stay where they
+/// are, unlike with AURORA_DEMO_ALTITUDE.
+pub fn minimap_skybox() -> Option<f32> {
+    static HEIGHT: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    *HEIGHT.get_or_init(|| {
+        let words = std::env::var("AURORA_DEMO_MAP").ok()?;
+        // (the skybox stands in the mode `mini` alone)
+        words.split(',').map(str::trim).find(|w| *w == "mini")?;
+        let word = words
+            .split(',')
+            .map(str::trim)
+            .find(|w| *w == "skybox" || w.starts_with("skybox:"))?;
+        let height = word.strip_prefix("skybox:").and_then(|m| m.parse::<f32>().ok());
+        Some(height.filter(|m| m.is_finite()).map_or(1000.0, |m| m.clamp(150.0, 4000.0)))
+    })
+}
+
+/// The skybox of `minimap_skybox`, its floor at `height` around `center`:
+/// a floor of 40 m, a house on it (walls, a red roof), a pool of a blue
+/// slab, and a landing pad 30 m higher to the north-east, on the same
+/// floor of the sky.
+pub fn minimap_skybox_event(center: Vec3, height: f32) -> NetEvent {
+    use crate::ui::context::flags::OBJECT_YOU_OWNER;
+    let cube = shape(LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_SQUARE, 100, 0, 0);
+    let drum = shape(LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_CIRCLE, 100, 0, 0);
+    let mut objects = Vec::new();
+    let mut add = |volume: aurora_prim::VolumeParams, at: (f32, f32), base: f32, size: Vec3, color: [f32; 4]| {
+        let pos = Vec3::new(center.x + at.0, center.y + at.1, height + base + size.z * 0.5);
+        let mut o = prim(
+            MINIMAP_SKYBOX_IDS.start + objects.len() as u32,
+            pos,
+            Quat::IDENTITY,
+            size,
+            volume,
+            te(color, 0, false, 0.0),
+            ExtraParams::default(),
+            "",
+        );
+        o.update_flags &= !OBJECT_YOU_OWNER;
+        objects.push(o);
+    };
+    let (deck, wall, roof, water) = (
+        [0.55, 0.5, 0.45, 1.0],
+        [0.9, 0.88, 0.82, 1.0],
+        [0.75, 0.25, 0.2, 1.0],
+        [0.2, 0.5, 0.85, 1.0],
+    );
+    add(cube, (0.0, 0.0), -0.4, Vec3::new(40.0, 40.0, 0.5), deck);
+    // the house, west of where we stand
+    for (at, size) in [
+        ((-12.0, 5.9), Vec3::new(12.0, 0.2, 3.0)),
+        ((-12.0, -5.9), Vec3::new(12.0, 0.2, 3.0)),
+        ((-17.9, 0.0), Vec3::new(0.2, 12.0, 3.0)),
+        ((-6.1, 2.0), Vec3::new(0.2, 8.0, 3.0)),
+    ] {
+        add(cube, at, 0.1, size, wall);
+    }
+    add(cube, (-12.0, 0.0), 3.1, Vec3::new(13.0, 13.0, 0.3), roof);
+    add(cube, (10.0, -10.0), 0.1, Vec3::new(12.0, 8.0, 0.1), water);
+    add(drum, (26.0, 26.0), 30.0, Vec3::new(14.0, 14.0, 0.4), wall);
+    NetEvent::ObjectUpdates { handle: HANDLE, objects }
+}
+
+/// The local ids of `minimap_skybox_event`'s objects.
+const MINIMAP_SKYBOX_IDS: std::ops::Range<u32> = 9840..9860;
+
 #[cfg(test)]
 mod minimap_prim_tests {
     use super::*;
@@ -5060,7 +5128,9 @@ pub fn action_avatar(seated: bool) -> ObjectUpdate {
         if seated {
             Vec3::new(0.0, 0.0, 1.2)
         } else {
-            Vec3::new(132.0, 126.0, floor_at(132.0, 126.0) + 0.84)
+            // (AURORA_DEMO_MAP=mini,skybox: on the skybox's floor)
+            let floor = minimap_skybox().map_or(floor_at(132.0, 126.0), |z| z + 0.1);
+            Vec3::new(132.0, 126.0, floor + 0.84)
         },
         Quat::from_rotation_z(0.3),
         Vec3::new(0.45, 0.6, 1.9),
@@ -7880,6 +7950,8 @@ pub fn events() -> Vec<NetEvent> {
         }
     }
     let start = Vec3::new(132.0, 126.0, height(140.0, 130.0) + 0.35 + 0.84);
+    // AURORA_DEMO_MAP=mini,skybox: on the skybox's floor
+    let start = minimap_skybox().map_or(start, |z| Vec3::new(start.x, start.y, z + 0.1 + 0.84));
     if market::enabled() {
         avatars.extend(market::objects(start, &height));
     }
