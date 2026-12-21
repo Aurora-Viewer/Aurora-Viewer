@@ -3,6 +3,9 @@
 //   [Second Life viewer] llmath/xform.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Firestorm] llmath/xform.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 //   [Firestorm] newview/llviewerobjectlist.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -27,8 +30,11 @@
 //! above like the ground's while the camera is on that floor.
 //!
 //! A floor is 250 m high, and the floors change at 450 m, 700 m, 950 m and
-//! so on up to the grid's highest object (4096 m, `MAX_OBJECT_Z` of the
-//! Second Life viewer's indra/llmath/xform.h): what is built on a multiple
+//! so on up to the highest object of any grid (10 000 m, `OS_MAX_OBJECT_Z`
+//! of Firestorm's indra/llmath/xform.h, for OpenSim; Second Life stops at
+//! 4096 m, `MAX_OBJECT_Z` of the Second Life viewer's xform.h, and the
+//! floors over it are never pictured there: a floor costs nothing until
+//! the camera is on it with something built, `LIMIT`): what is built on a multiple
 //! of 500 m, as skyboxes usually are, stands 50 m over the bottom of its
 //! floor, not across two. 250 m is also how far over and under the avatar
 //! Firestorm and Alchemy show objects on the mini-map
@@ -59,8 +65,11 @@ pub const GROUND: Floor = 0;
 /// Where the second floor of the sky starts (m), and how high each is.
 const FIRST: f32 = 200.0;
 pub const TALL: f32 = 250.0;
-/// The highest an object can be (m).
-const LIMIT: f32 = 4096.0;
+/// The highest an object can be on any grid (m): OpenSim's, `OS_MAX_OBJECT_Z`
+/// of Firestorm. One limit for every grid: it only names the floor of a
+/// height, nothing goes through the floors, and Second Life's objects stop
+/// at 4096 m (`MAX_OBJECT_Z`), so its higher floors stay empty.
+const LIMIT: f32 = 10_000.0;
 /// The layers a floor is pictured in (the first of the survey's cuts: the
 /// others are not drawn, `Survey::cuts`), and theirs (m). Four: a square's
 /// parts keep theirs in four bits each (`SkyFloor::layers`).
@@ -1263,10 +1272,13 @@ mod tests {
             assert_eq!(floor, of(z + 199.0, top), "a skybox at {z} m is on one floor");
             assert_eq!(z - bottom(floor), 50.0, "{k}: 50 m over its floor's bottom");
         }
-        assert_eq!(last(), 17);
+        assert_eq!(last(), 41);
+        assert_eq!((of(4096.0, top), bottom(17)), (17, 3950.0), "Second Life's highest object");
+        assert_eq!((of(9000.0, top), of(9999.0, top)), (37, 41), "OpenSim's heights have their floors");
+        assert!(bottom(last()) + TALL >= LIMIT, "the last floor reaches the limit");
         assert_eq!(
-            (of(4096.0, top), of(9000.0, top)),
-            (17, 17),
+            (of(10_000.0, top), of(20_000.0, top)),
+            (41, 41),
             "past the highest object, the last floor"
         );
         assert_eq!(of(f32::NAN, top), GROUND);
@@ -1286,7 +1298,7 @@ mod tests {
         assert_eq!((shown(705.0, top, Some(3)), shown(708.0, top, Some(3))), (3, 4));
         assert_eq!((shown(695.0, top, Some(4)), shown(691.0, top, Some(4))), (4, 3));
         assert_eq!(shown(1000.0, top, Some(3)), 5, "a teleport: the floor of the place");
-        assert_eq!(shown(6000.0, top, Some(17)), 17);
+        assert_eq!(shown(20_000.0, top, Some(last())), last(), "past the limit, the last floor stays");
     }
 
     #[test]
