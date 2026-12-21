@@ -41,6 +41,10 @@ const EDGE: f32 = 8.0;
 const FADE: f32 = 36.0;
 const VEIL_DEPTH: f32 = 4.0;
 const LIGHT: &str = "import_stage_light";
+/// The row of the model menu under a mesh's views.
+const MODEL_ROW: f32 = BAR + 8.0;
+/// The most a mesh's level strip takes, centred at the stage's foot.
+const LEVELS_WIDE: f32 = 440.0;
 
 pub(super) fn show(
     ui: &mut egui::Ui,
@@ -71,7 +75,26 @@ pub(super) fn show(
     let possible = imports.own_stage_possible;
     let mut child = ui.new_child(egui::UiBuilder::new().id_salt("import_preview_inner").max_rect(full));
     match &entry.source {
-        Some(Source::Mesh(_)) => mesh_preview(&mut child, p, entry, prefs, full, &caption),
+        Some(Source::Mesh(_)) => {
+            // `AURORA_DEMO_IMPORT_BODY` shows another body for a demo
+            // capture, the setting left alone (docs/TESTING.md)
+            let demo_body = imports
+                .demo_started
+                .then(|| std::env::var("AURORA_DEMO_IMPORT_BODY").ok())
+                .flatten();
+            let chosen = match demo_body.as_deref().map(str::trim) {
+                Some("own") => MeshBody::Own,
+                Some("standard") => MeshBody::Standard,
+                Some("skeleton") => MeshBody::Skeleton,
+                _ => prefs.mesh_preview_body,
+            };
+            let own = OwnStage {
+                stage: &mut imports.own_stage,
+                wanted: &mut imports.own_stage_wanted,
+                possible,
+            };
+            mesh_preview(&mut child, p, entry, prefs, full, &mut imports.preview_expanded, own, chosen);
+        }
         Some(Source::Texture(_) | Source::Stored(..)) => texture_preview(&mut child, p, entry, prefs, actions, full, &caption),
         Some(Source::Material { .. }) => material_preview(&mut child, p, entry, prefs, full, loading_demo, &caption),
         Some(Source::Sound(source)) => {
@@ -838,10 +861,35 @@ fn animation_preview(
 /// A mesh's preview: how it is drawn (shaded, its wireframe, its physics,
 /// its skin weights) and the preview tools above, the model in the middle,
 /// and its four levels under it, each with the triangles it keeps.
-fn mesh_preview(ui: &mut egui::Ui, p: &Palette, entry: &mut Entry, prefs: &mut Preferences, rect: egui::Rect, words: &Caption) {
+#[allow(clippy::too_many_arguments)]
+fn mesh_preview(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    entry: &mut Entry,
+    prefs: &mut Preferences,
+    rect: egui::Rect,
+    expanded: &mut bool,
+    own: OwnStage,
+    chosen: MeshBody,
+) {
     let id = entry.id;
+    // the body the Weights view shows the mesh on, as it can be shown: the
+    // standard one stands in for our own avatar out of the world
+    let body = match chosen {
+        MeshBody::Own if !own.possible => MeshBody::Standard,
+        body => body,
+    };
+    if let Some(Source::Mesh(draft)) = &mut entry.source
+        && draft.preview_body != body
+    {
+        draft.preview_body = body;
+        entry.invalidate_preview();
+    }
     let Some(Source::Mesh(draft)) = &entry.source else { return };
     let rigged = draft.inspector.avatar.valid() && draft.options.skin;
+    // our own avatar wears it: Inspect's stage of our outfit, posed by the
+    // import copy, with the mesh among what it wears (`App::import_own_stage`)
+    let on_own = body == MeshBody::Own && rigged && draft.preview_weights && !draft.preview_physics;
     let before = (entry.view.edges, draft.preview_physics, draft.preview_weights, draft.preview_lod);
     // the studio's light in every view, so that switching views changes
     // what is shown, never the light; but a see-through collision fill is
@@ -856,26 +904,63 @@ fn mesh_preview(ui: &mut egui::Ui, p: &Palette, entry: &mut Entry, prefs: &mut P
         usize::from(entry.view.edges)
     };
     let mut switched = false;
-    // the levels are the caption over the stage's foot
+    // the levels alone at the stage's foot: no figures over them (the fee
+    // and the land impact are in the settings and the footer) nor a bar of
+    // camera buttons under them, the mouse and the keys turn the view
+    // (human request, 2026-12-21)
     let strip = 44.0;
-    let caption = caption_top(rect, CAPTION + 8.0 + strip);
+    let caption = rect.bottom() - INSET - strip - 8.0;
     mesh_panel::prepare_view(entry, p, prefs);
     let failed = entry.preview_error.is_some() && !entry.preview_pending;
-    let response = stage(
-        ui,
-        p,
-        ("mesh_preview", id),
-        entry.model.as_ref(),
-        &mut entry.view,
-        entry.mesh_player.pose.clone(),
-        rect,
-        caption,
-        studio,
-        prefs.preview_background.is_some(),
-        "cube-3d-sphere",
-        failed,
-    );
-    let _ = response;
+    let mut own_drawn = false;
+    if on_own {
+        *own.wanted = Some(id);
+        let (ground, light) = ground(ui, p);
+        if own.stage.stage.model().is_ok() {
+            ui.painter().rect_filled(rect, egui::CornerRadius::ZERO, ground);
+            own.stage.light = light;
+            let from = (caption - FADE - rect.top()) / rect.height().max(1.0);
+            own.stage.veil = Some(aurora_render::preview::Veil { from, depth: VEIL_DEPTH });
+            own.stage.keep_bottom = rect.bottom() - caption + 8.0 - STAGE_BAR - EDGE;
+            let spoken = aurora_i18n::tr!("import-animation-model-own");
+            let _ = own
+                .stage
+                .show(ui, p, rect, TOOLS_ROOM + MODEL_ROW, Default::default(), spoken, &|_| None);
+            own_drawn = true;
+        } else {
+            // our copy and its outfit being made turn the spinner
+            let waiting = matches!(own.stage.stage.model(), Err(crate::object_stage::Absent::Loading));
+            stage(
+                ui,
+                p,
+                ("mesh_preview", id),
+                None,
+                &mut entry.view,
+                None,
+                rect,
+                caption,
+                true,
+                false,
+                "user",
+                !waiting,
+            );
+        }
+    } else {
+        stage(
+            ui,
+            p,
+            ("mesh_preview", id),
+            entry.model.as_ref(),
+            &mut entry.view,
+            entry.mesh_player.pose.clone(),
+            rect,
+            caption,
+            studio,
+            prefs.preview_background.is_some(),
+            "cube-3d-sphere",
+            failed,
+        );
+    }
     // the view rebuilt alone; while the shape is made, "Checked for you"
     // says so (one spinner per job)
     if (entry.preview_pending || entry.preview_not_before.is_some()) && !super::type_cards::shaping(entry) {
@@ -885,7 +970,8 @@ fn mesh_preview(ui: &mut egui::Ui, p: &Palette, entry: &mut Entry, prefs: &mut P
         );
     }
     foot(ui, p, rect, caption);
-    paint_caption(ui, p, rect, caption, words);
+    let colors_at = egui::pos2(rect.right() - INSET - 60.0, rect.top() + BAR_TOP);
+    let mut reset = false;
     top_tools(
         ui,
         rect,
@@ -922,16 +1008,61 @@ fn mesh_preview(ui: &mut egui::Ui, p: &Palette, entry: &mut Entry, prefs: &mut P
             }
         },
         |ui| {
-            widgets::icon_menu(ui, p, "settings-filled", aurora_i18n::tr!("import-preview-settings"), |ui| {
+            // two tools: expand and the options, which keep the light, the
+            // colours and the view's reset (human request, 2026-12-21)
+            let (icon, tip) = if *expanded {
+                ("arrows-minimize", aurora_i18n::tr!("import-preview-collapse"))
+            } else {
+                ("arrows-maximize", aurora_i18n::tr!("import-preview-expand"))
+            };
+            if widgets::icon_button(ui, p, icon, tip, true) {
+                *expanded = !*expanded;
+            }
+            ui.add_space(4.0);
+            let (_, light) = ground(ui, p);
+            let start = aurora_render::preview::View::default();
+            let moved = (entry.view.yaw, entry.view.pitch, entry.view.distance, entry.view.pan)
+                != (start.yaw, start.pitch, start.distance, start.pan);
+            widgets::icon_menu_tinted(ui, p, "settings-filled", aurora_i18n::tr!("import-preview-settings"), p.ink, |ui| {
                 ui.set_min_width(230.0);
                 // the view switch beside it already shows the edges, the
                 // collision shape and the weights
                 mesh_panel::preview_controls(ui, p, entry, false);
+                crate::ui::menu::separator(ui, p);
+                if crate::ui::menu::check(ui, p, "bulb-filled", aurora_i18n::tr!("stage-light"), light, true) {
+                    ui.data_mut(|data| data.insert_persisted(egui::Id::unique(LIGHT), !light));
+                }
+                if crate::ui::menu::item(ui, p, "palette-filled", aurora_i18n::tr!("import-preview-colors")) {
+                    super::toggle_preview_colors(ui.ctx(), id);
+                }
+                // (a double-click on the stage does the same)
+                if crate::ui::menu::check(ui, p, "restore", aurora_i18n::tr!("stage-reset"), false, moved) {
+                    reset = true;
+                }
             });
-            preview_colors_button(ui, p, id, prefs);
         },
     );
-    stage_bar(ui, p, rect, &mut entry.view);
+    super::preview_colors_window(ui, p, id, prefs, colors_at);
+    if reset {
+        entry.view.reset_camera();
+        if own_drawn {
+            own.stage.reset_camera();
+        }
+    }
+    // what wears it, under the views, while the Weights view poses it
+    if rigged && mode == 3 {
+        let at = egui::Rect::from_min_size(
+            rect.min + Vec2::new(INSET, BAR_TOP + BAR + 8.0),
+            Vec2::new(rect.width() - INSET * 2.0, BAR),
+        );
+        let mut row = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("import_mesh_body")
+                .max_rect(at)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        body_menu(&mut row, p, prefs, chosen, own.possible);
+    }
     if switched {
         entry.view.edges = mode == 1;
     }
@@ -941,12 +1072,12 @@ fn mesh_preview(ui: &mut egui::Ui, p: &Palette, entry: &mut Entry, prefs: &mut P
         draft.preview_weights = mode == 3;
     }
     let after = (entry.view.edges, draft.preview_physics, draft.preview_weights, draft.preview_lod);
-    // the levels, High first, the one shown on the pill
-    let levels = caption + CAPTION + 8.0;
-    let bar = egui::Rect::from_min_max(
-        egui::pos2(rect.left() + INSET, levels),
-        egui::pos2(rect.right() - INSET, levels + strip),
-    );
+    // the levels, High first, the one shown on the pill: as wide as the
+    // column, centred at most `LEVELS_WIDE` wide once it is wider (the
+    // preview expanded)
+    let levels = caption + 8.0;
+    let wide = (rect.width() - INSET * 2.0).min(LEVELS_WIDE);
+    let bar = egui::Rect::from_min_size(egui::pos2(rect.center().x - wide / 2.0, levels), Vec2::new(wide, strip));
     let radius = ui.visuals().widgets.inactive.corner_radius;
     ui.painter().rect_filled(bar, radius, p.field.gamma_multiply(0.92));
     let inner = bar.shrink(2.0);
@@ -998,6 +1129,44 @@ fn mesh_preview(ui: &mut egui::Ui, p: &Palette, entry: &mut Entry, prefs: &mut P
     if changed_view && (after.1 != before.1 || after.2 != before.2 || draft.preview_lod != before.3) {
         entry.invalidate_preview();
     }
+}
+
+/// The menu of what wears a rigged mesh in the Weights view: our own
+/// avatar, the standard body or the skeleton alone (human request,
+/// 2026-12-21). `possible`: our avatar is in the world (else Standard
+/// stands in for it, and the menu's tip says so).
+fn body_menu(ui: &mut egui::Ui, p: &Palette, prefs: &mut Preferences, chosen: MeshBody, possible: bool) {
+    let choices = [
+        (MeshBody::Own, "user-filled", aurora_i18n::tr!("import-animation-model-own")),
+        (MeshBody::Standard, "man-filled", aurora_i18n::tr!("import-animation-model-default")),
+        (MeshBody::Skeleton, "bone-filled", aurora_i18n::tr!("import-mesh-model-skeleton")),
+    ];
+    let (_, icon, name) = choices.iter().find(|(body, ..)| *body == chosen).copied().unwrap_or(choices[0]);
+    let response = super::animation_controls::menu_pill(
+        ui,
+        p,
+        aurora_i18n::tr!("import-animation-model"),
+        icon,
+        name.to_owned(),
+        p.ink,
+        false,
+        false,
+    );
+    let rect = response.rect;
+    let tip = if chosen == MeshBody::Own && !possible {
+        aurora_i18n::tr!("import-animation-model-own-away")
+    } else {
+        aurora_i18n::tr!("import-mesh-model-help")
+    };
+    let response = response.on_hover_text(tip);
+    crate::ui::menu::dropdown(&response, p, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+        ui.set_min_width(rect.width().max(200.0));
+        for (body, icon, name) in choices {
+            if crate::ui::menu::check(ui, p, icon, name, chosen == body, true) {
+                prefs.mesh_preview_body = body;
+            }
+        }
+    });
 }
 
 #[cfg(test)]

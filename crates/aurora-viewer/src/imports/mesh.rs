@@ -310,6 +310,10 @@ pub struct Draft {
     pub preview_bend: f32,
     pub show_joints: bool,
     pub show_overrides: bool,
+    /// The body the Weights view draws the mesh on: the preferences' choice
+    /// as it can be shown (`MeshBody::Own` while our own avatar's stage
+    /// shows it; the model then has no body of its own).
+    pub preview_body: super::MeshBody,
 }
 #[derive(Clone)]
 pub struct Prepared {
@@ -435,6 +439,7 @@ impl Draft {
             // Rig preview: on until the creator turns it off
             show_joints: true,
             show_overrides: false,
+            preview_body: super::MeshBody::Skeleton,
         };
         draft.clamp_scale();
         draft

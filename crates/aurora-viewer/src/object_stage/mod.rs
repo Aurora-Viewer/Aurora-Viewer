@@ -16,10 +16,11 @@ pub mod layout;
 pub mod own;
 #[cfg(test)]
 mod tests;
-pub use build::{Frame, Input, StageModel, Standing, Steady, mixed};
+pub use build::{Extra, Frame, Input, StageModel, Standing, Steady, mixed};
 
 use crate::scene::Scene;
 use crate::world::World;
+use std::hash::{Hash, Hasher};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -96,6 +97,9 @@ pub struct Stage {
     /// Counts the models: what was made for one is not used for the next.
     serial: u64,
     absent: Absent,
+    /// A rigged mesh worn after the objects (`build::Extra`), set by the
+    /// caller before `update`.
+    pub extra: Option<Extra>,
 }
 
 impl Default for Stage {
@@ -111,6 +115,7 @@ impl Default for Stage {
             model: None,
             serial: 0,
             absent: Absent::Loading,
+            extra: None,
         }
     }
 }
@@ -200,7 +205,14 @@ impl Stage {
         self.looked = Some(now);
         ctx.request_repaint_after(LOOK_AGAIN);
         let groups: Vec<Group> = roots.iter().filter_map(group).collect();
-        let input = Input::capture(world, scene, &groups, place);
+        let mut input = Input::capture(world, scene, &groups, place);
+        if let Some(extra) = &self.extra {
+            // (a model made again gives another key)
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            (input.key, extra.id, Arc::as_ptr(&extra.model) as usize).hash(&mut hasher);
+            input.key = hasher.finish().max(1);
+            input.extra = Some(extra.clone());
+        }
         if input.key == self.key {
             return;
         }

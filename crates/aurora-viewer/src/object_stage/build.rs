@@ -106,9 +106,21 @@ pub(super) struct RawPrim {
     own: Option<usize>,
 }
 
+/// A rigged mesh worn on the stage that is no object of the world: the
+/// import window's, as its preview draws it (its parts' skins on the
+/// default skeleton's joints, `imports::preview`), shown on our own outfit
+/// (human request, 2026-12-21).
+#[derive(Clone)]
+pub struct Extra {
+    pub id: Uuid,
+    pub model: Arc<Model>,
+}
+
 /// Everything a model is made from, held by reference: cheap to take.
 pub struct Input {
     prims: Vec<RawPrim>,
+    /// Worn after the objects, as a group of its own.
+    pub extra: Option<Extra>,
     roots: Vec<Uuid>,
     worn: bool,
     /// The wearer's shape.
@@ -162,6 +174,7 @@ impl Input {
         }
         Input {
             prims,
+            extra: None,
             roots: groups.iter().map(|g| g.root).collect(),
             worn,
             body,
@@ -492,7 +505,12 @@ impl Input {
             };
             out.prim(prim, drawn, skin, rig, &images);
         }
-        out.finish(self.roots, skeleton, rig, own, images, meshes)
+        let mut roots = self.roots;
+        if let Some(extra) = &self.extra {
+            out.extra(extra, roots.len());
+            roots.push(extra.id);
+        }
+        out.finish(roots, skeleton, rig, own, images, meshes)
     }
 }
 
@@ -728,6 +746,63 @@ impl Building {
             group: prim.group,
             clusters: first_cluster..self.clusters.len(),
             bones,
+            parts: first_part..self.parts.len(),
+        });
+    }
+
+    /// `extra`'s skinned parts as the group `group`: a bone per joint of
+    /// each skin, on the wearer's joint of that index, as a rigged mesh
+    /// worn (its guides and diagnostic parts are the import preview's own).
+    fn extra(&mut self, extra: &Extra, group: usize) {
+        let (first_bone, first_part, first_cluster) = (self.bind.len(), self.parts.len(), self.clusters.len());
+        let shown = extra.model.parts.iter().filter(|part| part.guide.is_none() && !part.diagnostic);
+        let mut skins: Vec<(*const Skin, Arc<Skin>)> = Vec::new();
+        for part in shown {
+            let Some(skin) = &part.skin else { continue };
+            if self.vertices + part.vertices.len() > MAX_VERTICES {
+                break;
+            }
+            let ours = match skins.iter().find(|(at, _)| std::ptr::eq(*at, Arc::as_ptr(skin))) {
+                Some((_, ours)) => ours.clone(),
+                None => {
+                    let start = self.bind.len();
+                    for (joint, matrix) in skin.joints.iter().zip(&skin.inverse_bind) {
+                        self.drivers.push(Driver::Joint(*joint));
+                        self.bind.push(*matrix);
+                    }
+                    let ours = Arc::new(Skin {
+                        joints: (start..self.bind.len()).collect(),
+                        inverse_bind: self.bind[start..].to_vec(),
+                        rest: vec![Mat4::IDENTITY; self.bind.len() - start],
+                    });
+                    skins.push((Arc::as_ptr(skin), ours.clone()));
+                    ours
+                }
+            };
+            let start = ours.joints.first().copied().unwrap_or(first_bone);
+            self.clusters
+                .extend(clusters(&part.vertices, &part.indices, start, ours.joints.len(), self.parts.len()));
+            self.vertices += part.vertices.len();
+            self.parts.push(Part {
+                diagnostic: false,
+                guide: None,
+                vertices: part.vertices.clone(),
+                indices: part.indices.clone(),
+                textures: part.textures.clone(),
+                material: part.material,
+                skin: Some(ours),
+            });
+        }
+        if self.parts.len() == first_part {
+            self.drivers.truncate(first_bone);
+            self.bind.truncate(first_bone);
+            return;
+        }
+        self.units.push(Unit {
+            id: extra.id,
+            group,
+            clusters: first_cluster..self.clusters.len(),
+            bones: first_bone..self.bind.len(),
             parts: first_part..self.parts.len(),
         });
     }

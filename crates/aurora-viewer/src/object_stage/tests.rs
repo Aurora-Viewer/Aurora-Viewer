@@ -1,6 +1,7 @@
 use super::layout::{self, Bounds};
 use super::{Group, Input, Place, Standing, Steady};
 use glam::{Mat4, Vec3};
+use std::sync::Arc;
 
 fn cube(center: Vec3, size: f32) -> Bounds {
     let h = Vec3::splat(size / 2.0);
@@ -54,7 +55,8 @@ fn a_ray_finds_a_box_in_front_of_it_only() {
 }
 
 /// What an avatar of the demo wears, as a model.
-fn worn_model() -> (crate::world::World, super::StageModel) {
+/// The wolf's outfit to show, before it is made.
+fn worn_input() -> (crate::world::World, Input) {
     let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
     for event in crate::demo::events() {
         world.apply(event);
@@ -77,8 +79,83 @@ fn worn_model() -> (crate::world::World, super::StageModel) {
         world.avatar_lib.clone(),
     );
     let input = Input::capture(&world, &scene, &groups, Place::Worn(wearer));
+    (world, input)
+}
+
+fn worn_model() -> (crate::world::World, super::StageModel) {
+    let (world, input) = worn_input();
     let model = input.prepare(&world.avatar_lib, None).expect("something worn");
     (world, model)
+}
+
+/// The import window's rigged mesh, worn on the stage after the outfit
+/// (`Extra`): a group of its own that follows the wearer's joints its skin
+/// names, its guides left out.
+#[test]
+fn an_extra_rigged_mesh_is_worn_on_the_wearers_joints() {
+    use aurora_render::preview::{Guide, Material, Model, Part, Skin, Vertex};
+    let (world, mut input) = worn_input();
+    let rig = &world.avatar_lib.rig;
+    let head = rig.names["mHead"];
+    let vertex = |x: f32, y: f32, z: f32| Vertex {
+        position: [x, y, z],
+        normal: [0.0, 0.0, 1.0],
+        uv: [0.0; 2],
+        joints: [0; 4],
+        weights: [1.0, 0.0, 0.0, 0.0],
+    };
+    let skin = Arc::new(Skin {
+        joints: vec![head],
+        inverse_bind: vec![rig.default_world_inv[head]],
+        rest: vec![Mat4::IDENTITY],
+    });
+    let at = rig.default_world_inv[head].inverse().w_axis.truncate();
+    let part = |guide: Option<Guide>| Part {
+        diagnostic: false,
+        guide,
+        vertices: vec![
+            vertex(at.x - 0.1, at.y, at.z),
+            vertex(at.x + 0.1, at.y, at.z),
+            vertex(at.x, at.y + 0.1, at.z),
+        ]
+        .into(),
+        indices: vec![0, 1, 2].into(),
+        textures: std::array::from_fn(|_| None),
+        material: Material::default(),
+        skin: Some(skin.clone()),
+    };
+    let guide = Guide {
+        color: 0,
+        lines: true,
+        on_top: true,
+    };
+    let id = uuid::Uuid::new_v4();
+    input.extra = Some(super::Extra {
+        id,
+        model: Arc::new(Model {
+            parts: vec![part(None), part(Some(guide))],
+            center: Vec3::ZERO,
+            radius: 1.0,
+        }),
+    });
+    let model = input.prepare(&world.avatar_lib, None).expect("worn");
+    let group = model.groups.iter().position(|g| g.root == id).expect("a group of its own");
+    assert_eq!(group, model.groups.len() - 1, "after the outfit");
+    let units: Vec<_> = model.units.iter().filter(|u| u.group == group).collect();
+    assert_eq!(units.len(), 1);
+    assert_eq!(units[0].id, id);
+    let drawn = model.model.parts.iter().filter(|p| p.guide.is_some()).count();
+    assert_eq!(drawn, 0, "its guides stay the import preview's own");
+    // it follows the head as the wearer moves it, and only the head
+    let rest = super::build::rest(&world.avatar_lib, &[], None);
+    let center = |joints: &[Mat4]| model.frame(Some((group, 1.0)), &model.bones(joints)).center;
+    let still = center(&rest);
+    let mut moved = rest.clone();
+    moved[head] = Mat4::from_translation(Vec3::new(0.0, 0.0, 0.5)) * moved[head];
+    assert!((center(&moved) - still - Vec3::new(0.0, 0.0, 0.5)).length() < 0.001);
+    let mut other = rest.clone();
+    other[rig.pelvis] = Mat4::from_translation(Vec3::new(0.0, 0.0, 0.5)) * other[rig.pelvis];
+    assert!((center(&other) - still).length() < 0.001, "the pelvis alone does not move it");
 }
 
 /// Limbs, tails and small sways never move the picture; a body that leaves its

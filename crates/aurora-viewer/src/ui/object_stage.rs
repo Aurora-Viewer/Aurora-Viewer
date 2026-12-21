@@ -187,6 +187,12 @@ impl StageUi {
         }
     }
 
+    /// The camera back where it starts, the rest as it is (a menu's Reset
+    /// view, as a double-click on the view).
+    pub fn reset_camera(&mut self) {
+        self.camera = CAMERA;
+    }
+
     /// Other objects: the view starts over.
     pub fn restart(&mut self) {
         self.camera = CAMERA;

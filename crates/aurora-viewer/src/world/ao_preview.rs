@@ -182,6 +182,12 @@ impl World {
         self.update_copy(CopySlot::Import, base, assets, Some(start), Some(clock), now)
     }
 
+    /// The import window's copy for a mesh worn on it: what we play now
+    /// (`base`) and `assets`, on no clock of its own.
+    pub fn update_import_preview_still(&mut self, base: Vec<PlayingAnimation>, assets: &[(Uuid, i32)], now: Instant) -> Option<Uuid> {
+        self.update_copy(CopySlot::Import, base, assets, None, None, now)
+    }
+
     fn update_copy(
         &mut self,
         slot: CopySlot,

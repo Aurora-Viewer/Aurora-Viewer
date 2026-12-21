@@ -41,6 +41,7 @@ impl App {
             self.imports.own_stage.restart();
             self.import_preview_body = None;
         }
+        self.imports.own_stage.stage.extra = None;
         self.release_import_stage_bound();
     }
 
@@ -64,6 +65,15 @@ impl App {
         let in_world = self.in_world();
         self.imports.own_stage_possible = in_world;
         let wanted = self.imports.own_stage_wanted.take().filter(|_| in_world);
+        // a rigged mesh worn on our outfit (its preview's Weights view)
+        let mesh = wanted.and_then(|id| {
+            let entry = self.imports.entries.iter().find(|e| e.id == id)?;
+            matches!(entry.source, Some(crate::imports::Source::Mesh(_))).then(|| (id, entry.model.clone()))
+        });
+        if let Some(mesh) = mesh {
+            self.import_own_mesh(ctx, mesh);
+            return;
+        }
         let shown = wanted.and_then(|id| {
             let entry = self.imports.entries.iter().find(|e| e.id == id)?;
             let bound = entry.player.bound.clone()?;
@@ -117,6 +127,50 @@ impl App {
         let w = &self.world;
         let group = |root: &Uuid| super::inspect::stage_group(w, root);
         let stage = &mut self.imports.own_stage;
+        stage.stage.extra = None;
+        stage.stage.update(w, &self.scene, &roots, group, Place::Worn(own), ctx, now);
+        stage.worn = true;
+        stage.single = false;
+        stage.picking = false;
+        stage.bar_face = false;
+        stage.player = false;
+        stage.follow_player = true;
+        stage.upright = true;
+        let joints = stage.wants_joints().then(|| {
+            let model = stage.stage.model().ok();
+            crate::object_stage::shown_joints(w, &copy, model.map(|m| &**m))
+        });
+        stage.set_joints(joints.flatten());
+    }
+
+    /// The import copy wearing the rigged mesh `mesh` (its row's id and its
+    /// preview model, None while it is being made) over our outfit: the
+    /// copy plays what we play now (our AO, or the server's standing), as
+    /// the animation preview's AO base pose does.
+    fn import_own_mesh(&mut self, ctx: &egui::Context, mesh: (Uuid, Option<Arc<aurora_render::preview::Model>>)) {
+        // (an animation's preview put in the store goes)
+        self.release_import_stage_bound();
+        let now = std::time::Instant::now();
+        let base: Vec<_> = self.world.animations_of(&self.world.agent_id).to_vec();
+        let posed = base
+            .iter()
+            .any(|a| self.ao_runtime.plays(&a.id) || crate::ao::State::from_motion(a.id).is_some());
+        let stock: Vec<(Uuid, i32)> = (!posed).then(|| (crate::imports::animation::stand(), 0)).into_iter().collect();
+        let Some(copy) = self.world.update_import_preview_still(base, &stock, now) else {
+            return;
+        };
+        self.scene.watched.insert(copy);
+        let own = self.world.agent_id;
+        self.scene.share_held_positions(&own, &copy);
+        let mut body = self.import_preview_body;
+        let Some((own, roots)) = self.own_outfit_roots(now, &mut body) else {
+            return;
+        };
+        self.import_preview_body = body;
+        let w = &self.world;
+        let group = |root: &Uuid| super::inspect::stage_group(w, root);
+        let stage = &mut self.imports.own_stage;
+        stage.stage.extra = mesh.1.map(|model| crate::object_stage::Extra { id: mesh.0, model });
         stage.stage.update(w, &self.scene, &roots, group, Place::Worn(own), ctx, now);
         stage.worn = true;
         stage.single = false;

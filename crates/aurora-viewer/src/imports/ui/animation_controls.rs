@@ -180,7 +180,7 @@ pub(super) fn model_menu(
 /// `pending`); as wide as the row when `wide`. A screen reader hears it as
 /// a menu named `title` whose value is `name`.
 #[allow(clippy::too_many_arguments)]
-fn menu_pill(
+pub(super) fn menu_pill(
     ui: &mut egui::Ui,
     p: &Palette,
     title: &str,

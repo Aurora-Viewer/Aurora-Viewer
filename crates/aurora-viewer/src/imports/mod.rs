@@ -137,6 +137,17 @@ impl ImageSizeLimit {
     }
 }
 
+/// What wears a rigged mesh in its preview's Weights view (human request,
+/// 2026-12-21): our own avatar in what it wears, the standard body, or the
+/// skeleton alone (the rig preview, as before).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum MeshBody {
+    #[default]
+    Own,
+    Standard,
+    Skeleton,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
@@ -180,6 +191,10 @@ pub struct Preferences {
     #[serde(deserialize_with = "animation_model::deserialize_local_models")]
     pub animation_models: Vec<animation_model::Saved>,
     pub animation_model_last: Option<Uuid>,
+    /// What wears a rigged mesh in the Weights view (our own avatar by
+    /// default, as the animation preview; the standard body stands in while
+    /// we are not in the world).
+    pub mesh_preview_body: MeshBody,
     pub mesh_auto_weights: bool,
     pub mesh_auto_preview_weights: bool,
     pub mesh_reliable_default: bool,
@@ -221,6 +236,7 @@ impl Default for Preferences {
             animation_own_avatar: true,
             animation_models: Vec::new(),
             animation_model_last: None,
+            mesh_preview_body: MeshBody::Own,
             mesh_auto_weights: true,
             mesh_auto_preview_weights: true,
             mesh_reliable_default: false,
@@ -892,6 +908,10 @@ pub struct Imports {
     pub own_stage_possible: bool,
     /// The animation the own stage's copy put in the scene's store.
     pub own_stage_bound: Option<Uuid>,
+    /// The preview fills the window beside the queue, the settings column
+    /// set aside (its expand button, Esc back; human request, 2026-12-21).
+    /// Not kept between sessions.
+    pub preview_expanded: bool,
     pub animation_model_cache: HashMap<Uuid, std::sync::Weak<animation_model::Model>>,
     animation_model_selection: animation_model::Selection,
     pub animation_models_dirty: bool,
@@ -983,6 +1003,7 @@ impl Default for Imports {
             own_stage_wanted: None,
             own_stage_possible: false,
             own_stage_bound: None,
+            preview_expanded: false,
             animation_model_cache: HashMap::new(),
             animation_model_selection: Default::default(),
             animation_models_dirty: false,
