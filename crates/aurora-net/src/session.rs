@@ -1489,7 +1489,9 @@ impl Session<'_> {
         if let Some(handle) = terrain_handle {
             self.request_terrain_transforms(handle);
         }
-        if let Some((handle, url)) = features {
+        // (not for a neighbour holding the agent's region's handle: its
+        // answer would replace that region's features in World)
+        if let Some((handle, url)) = features.filter(|(handle, _)| !self.shadows_main(addr, *handle)) {
             self.request_features(addr, handle, url);
         }
         if self.sims.get(&addr).is_some_and(|s| self.interest_regions.contains(&s.handle)) {
@@ -1930,7 +1932,7 @@ impl Session<'_> {
     fn move_region(&mut self, addr: SocketAddr, handle: RegionHandle) {
         // the object cache of the region the host was is written and let go:
         // the next handshake reads the file of the region it is now
-        self.object_cache.forget(addr);
+        self.let_object_cache_go(addr);
         let Some(sim) = self.sims.get_mut(&addr) else { return };
         sim.handle = handle;
         sim.bake_destination = crate::local_bakes::Destination::new(handle);
@@ -9868,6 +9870,35 @@ mod event_queue_tests {
         assert!(!session.sims.contains_key(&other_addr), "no circuit opened");
         assert!(received.try_iter().next().is_none());
         assert!(messages_at(&neighbour).await.is_empty());
+    }
+
+    /// A retained neighbour holding the agent's region's handle does not ask
+    /// SimulatorFeatures when its capabilities come: its answer would
+    /// replace the agent's region's features in World.
+    #[tokio::test]
+    async fn a_neighbour_sharing_the_agents_handle_asks_no_features() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main_addr: SocketAddr = "127.0.0.1:13020".parse().expect("address");
+        let neighbour_addr: SocketAddr = "127.0.0.1:13021".parse().expect("address");
+        let (events, _received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock, main_addr, neighbour_addr);
+        let seed = "http://127.0.0.1:9/seed".to_owned();
+        {
+            let sim = session.sims.get_mut(&neighbour_addr).expect("neighbour");
+            sim.handle = 10;
+            sim.seed = Some(seed.clone());
+        }
+        let caps = HashMap::from([("SimulatorFeatures".to_owned(), "http://127.0.0.1:9/features".to_owned())]);
+        session.on_caps(neighbour_addr, &seed, Ok(caps.clone()));
+        assert!(session.sims[&neighbour_addr].features_task.is_none());
+
+        // its own handle again: asked as usual
+        let sim = session.sims.get_mut(&neighbour_addr).expect("neighbour");
+        sim.handle = 20;
+        sim.caps = Arc::default();
+        session.on_caps(neighbour_addr, &seed, Ok(caps));
+        assert!(session.sims[&neighbour_addr].features_task.is_some());
     }
 
     #[tokio::test]
