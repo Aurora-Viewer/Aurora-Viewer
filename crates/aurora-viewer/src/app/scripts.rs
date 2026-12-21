@@ -722,7 +722,7 @@ impl App {
     pub(super) fn show_scripts(&mut self, ctx: &egui::Context, p: &Palette) {
         let scope = self.script_history_scope();
         let available = scope.is_some();
-        self.script_editors.set_history_scope(scope);
+        self.script_editors.set_history_scope(scope.clone());
         self.script_editors.agent = self.world.agent_id;
         self.script_editors.agent_name = self.world.social.name_of(&self.world.agent_id);
         // shortcut: the agent's region, not the object's (have_lua_enabled); fine
@@ -740,7 +740,7 @@ impl App {
                 e.can_read = info.as_ref().is_some_and(|i| i.can_read);
                 e.can_edit = info.as_ref().is_some_and(|i| i.can_edit);
                 e.can_reset = info.is_some() && !target.object.is_nil();
-                e.history_allowed = e.history_loaded && history;
+                e.history_allowed = history && scope.as_ref().is_some_and(|s| e.history_baseline_is(s));
                 if let Some(info) = info {
                     e.name = info.name;
                 }

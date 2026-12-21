@@ -107,7 +107,10 @@ pub struct Editor {
     pub can_edit: bool,
     pub can_reset: bool,
     pub history_allowed: bool,
-    pub history_loaded: bool,
+    /// The scope the baseline text belongs to: loaded under it, or last
+    /// saved under it. Only a baseline from the current scope may seed
+    /// that scope's history.
+    baseline_scope: Option<HistoryScope>,
     pub compile: CompileTarget,
     baseline_compile: CompileTarget,
     experience: experiences::State,
@@ -141,6 +144,11 @@ impl Editor {
 
     fn dirty(&self) -> bool {
         self.loaded && (self.source != self.baseline || self.compile != self.baseline_compile || self.experience.dirty())
+    }
+
+    /// Whether the baseline text was loaded or last saved under `scope`.
+    pub(crate) fn history_baseline_is(&self, scope: &HistoryScope) -> bool {
+        self.baseline_scope.as_ref() == Some(scope)
     }
 
     fn can_save(&self) -> bool {
@@ -337,7 +345,6 @@ impl Editors {
             e.can_edit = false;
             e.can_reset = false;
             e.history_allowed = false;
-            e.history_loaded = false;
             e.running = None;
             e.close_prompt = false;
             e.close_after_save = false;
@@ -621,7 +628,7 @@ impl Editors {
             can_read,
             can_edit,
             history_allowed: false,
-            history_loaded: false,
+            baseline_scope: None,
             can_reset: !target.object.is_nil(),
             compile: CompileTarget::for_item(flags),
             baseline_compile: CompileTarget::for_item(flags),
@@ -669,9 +676,9 @@ impl Editors {
                 e.tools.has_processed = source != e.tools.processed_source;
                 e.tools.diagnostics_processed = false;
                 e.baseline.clone_from(&source);
+                e.baseline_scope = self.history.current_scope();
                 e.source = source;
                 e.loaded = true;
-                e.history_loaded = true;
                 e.compile_failed = false;
                 e.errors.clear();
                 e.status.clear();
@@ -759,12 +766,21 @@ impl Editors {
         }
         match result {
             Ok(saved) => {
-                if let Some((ctx, scope, limit)) = capture
-                    && e.history_loaded
-                {
-                    self.history.record(history::Capture { ctx, scope, limit }, e, &pending, saved);
+                // An authorised acknowledgement is archived for the scope it
+                // was saved under, whatever scope the baseline came from (a
+                // retained editor after a reconnect); the baseline seeds the
+                // history only when it belongs to that same scope.
+                let baseline_scope = match &capture {
+                    Some((_, scope, _)) => Some(scope.clone()),
+                    None => self.history.current_scope(),
+                };
+                if let Some((ctx, scope, limit)) = capture {
+                    let seed = e.baseline_scope.as_ref() == Some(&scope);
+                    self.history
+                        .record(history::Capture { ctx, scope, limit }, e, &pending, saved, seed);
                 }
                 e.baseline = pending.source;
+                e.baseline_scope = baseline_scope;
                 e.baseline_compile = pending.compile;
                 e.experience.baseline = pending.experience;
                 e.compile_failed = !saved.compiled;

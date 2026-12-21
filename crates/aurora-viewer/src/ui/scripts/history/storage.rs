@@ -258,13 +258,20 @@ pub(super) fn list(scope: &Scope, target: ScriptTarget) -> io::Result<List> {
     Ok(list)
 }
 
-pub(super) fn append(scope: &Scope, target: ScriptTarget, opened: Revision, saved: Revision, limit: usize) -> io::Result<()> {
+pub(super) fn append(scope: &Scope, target: ScriptTarget, opened: Option<Revision>, saved: Revision, limit: usize) -> io::Result<()> {
     let _lock = scope.lock()?;
     let key = vault_key(scope, true)?;
     append_with_key(scope, target, opened, saved, limit, &key)
 }
 
-fn append_with_key(scope: &Scope, target: ScriptTarget, opened: Revision, saved: Revision, limit: usize, key: &Key) -> io::Result<()> {
+fn append_with_key(
+    scope: &Scope,
+    target: ScriptTarget,
+    opened: Option<Revision>,
+    saved: Revision,
+    limit: usize,
+    key: &Key,
+) -> io::Result<()> {
     let folder = scope.folder();
     let identity = scope.identity(target);
     let prefix = key.names().name(&identity);
@@ -274,7 +281,7 @@ fn append_with_key(scope: &Scope, target: ScriptTarget, opened: Revision, saved:
         last.id == saved.id || (last.source == saved.source && last.compile == saved.compile && last.outcome == saved.outcome)
     });
     if !duplicate {
-        if saved.source.len() > MAX_SOURCE || opened.source.len() > MAX_SOURCE {
+        if saved.source.len() > MAX_SOURCE || opened.as_ref().is_some_and(|opened| opened.source.len() > MAX_SOURCE) {
             return Err(io::Error::other("script history source too large"));
         }
         fs::create_dir_all(&folder)?;
@@ -282,7 +289,14 @@ fn append_with_key(scope: &Scope, target: ScriptTarget, opened: Revision, saved:
             .first()
             .map_or(saved.time, |file| saved.time.max(file.order.saturating_add(1)));
         let path = |order| folder.join(format!("{prefix}-{order}.{EXTENSION}"));
-        if files.is_empty() && opened.source != saved.source && limit > 1 {
+        // The text the editor opened with, kept as the first revision to
+        // roll back to; absent when it belongs to another scope.
+        let seed = if files.is_empty() && limit > 1 {
+            opened.filter(|opened| opened.source != saved.source)
+        } else {
+            None
+        };
+        if let Some(opened) = seed {
             write(key, identity, &path(order.saturating_sub(1)), opened)?;
         }
         write(key, identity, &path(order), saved)?;
@@ -403,7 +417,7 @@ mod tests {
                     let opened = Revision::new(Uuid::new_v4(), "opened".into(), CompileTarget::Mono, Outcome::Opened);
                     let saved = Revision::new(Uuid::new_v4(), text.into(), CompileTarget::Mono, Outcome::Compiled);
                     barrier.wait();
-                    append(scope, target, opened, saved, 50).unwrap();
+                    append(scope, target, Some(opened), saved, 50).unwrap();
                 });
             }
         });
@@ -433,12 +447,12 @@ mod tests {
         let revision = |source: &str, outcome| Revision::new(Uuid::new_v4(), source.into(), CompileTarget::Mono, outcome);
         let opened = revision("previous saved source", Outcome::Opened);
         let saved = revision("new source", Outcome::Compiled);
-        append_with_key(&scope, target, opened.clone(), saved.clone(), 2, &key).unwrap();
+        append_with_key(&scope, target, Some(opened.clone()), saved.clone(), 2, &key).unwrap();
         assert_eq!(list(&scope, target).unwrap().revisions, [saved.clone(), opened.clone()]);
-        append_with_key(&scope, target, opened.clone(), saved.clone(), 2, &key).unwrap();
+        append_with_key(&scope, target, Some(opened.clone()), saved.clone(), 2, &key).unwrap();
         assert_eq!(list(&scope, target).unwrap().revisions.len(), 2);
         let failed = revision("saved with a compile error", Outcome::CompileFailed);
-        append_with_key(&scope, target, opened, failed.clone(), 2, &key).unwrap();
+        append_with_key(&scope, target, Some(opened), failed.clone(), 2, &key).unwrap();
         assert_eq!(list(&scope, target).unwrap().revisions, [failed, saved]);
         let files = snapshots(&scope.folder(), None).unwrap();
         let bytes = fs::read(&files[0].path).unwrap();
