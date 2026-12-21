@@ -138,15 +138,17 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   Feature or Epic issue and no Bug issue. Dependabot's PRs are not touched.
   A PR that really fixes a bug: remove its label by hand, and the freeze
   leaves it alone from then on. To see what the job would do with a PR:
-  `./scripts/pr-freeze.ps1 -Pr <n> -DryRun`. **To start a freeze**: set
+  `./scripts/pr-freeze.ps1 -Pr <n> -DryRun`. **To start a freeze**: first
+  merge the update of the bugs its comment names (`Format-PrFreezeComment`
+  in `scripts/tools/pr-freeze.ps1`: the job runs main's script), then set
   the repository variable `BUGFIX_FREEZE` to `on` (any value but `off`;
-  Settings › Secrets and variables › Actions › Variables), and update the
-  bugs its comment names (`Format-PrFreezeComment` in
-  `scripts/tools/pr-freeze.ps1`). The job acts on a PR only when it is
-  opened, pushed to or edited, and leaves alone a PR that already has a
-  freeze comment, an earlier freeze's included: put the open PRs that are
-  not bugfixes on hold by hand when the freeze starts, with the same
-  comment (130 of them on 2026-12-09). **To end it**: set the
+  Settings › Secrets and variables › Actions › Variables). The job acts on
+  a PR only through its events (opened, pushed to, edited, reopened, ready
+  for review) or a manual run with its number, and leaves alone a PR that
+  already has a freeze comment, an earlier freeze's included: put the open
+  PRs that are not bugfixes, Dependabot's aside, on hold by hand when the
+  freeze starts, with the same comment (130 of them on 2026-12-09).
+  **To end it**: set the
   variable to `off`. The PRs already on hold keep their label until a
   maintainer removes it: remove it from those that carry the freeze's
   comment (it promises a review once the freeze is over), except a PR also
