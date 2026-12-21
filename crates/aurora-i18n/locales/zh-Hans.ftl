@@ -1095,7 +1095,6 @@ import-suffix-games = 游戏引擎标准
 import-suffix-words = 描述性后缀
 import-show-payment = 显示上传费用
 import-preview-weights = 蒙皮权重
-import-preview-joints = 关节
 import-preview-overrides = 导入的关节位置
 import-explode-hulls = 展开凸包
 import-local-free = 免费本地预览

@@ -1100,7 +1100,6 @@ import-suffix-games = 遊戲引擎標準
 import-suffix-words = 描述性字尾
 import-show-payment = 顯示上傳費用
 import-preview-weights = 蒙皮權重
-import-preview-joints = 關節
 import-preview-overrides = 匯入的關節位置
 import-explode-hulls = 展開凸包
 import-local-free = 免費本地預覽

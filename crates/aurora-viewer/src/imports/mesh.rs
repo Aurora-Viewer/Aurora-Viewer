@@ -432,7 +432,8 @@ impl Draft {
             show_textures: true,
             explode: 0.0,
             preview_weights: skin,
-            show_joints: false,
+            // Rig preview: on until the creator turns it off
+            show_joints: true,
             show_overrides: false,
         };
         draft.clamp_scale();
