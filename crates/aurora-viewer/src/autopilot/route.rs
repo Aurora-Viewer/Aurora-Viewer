@@ -22,15 +22,34 @@ const MAX_TURN: f32 = 10.0;
 /// The cosine of the angle from which it walks: 45°.
 const AHEAD: f32 = 0.7;
 
+/// Where a double-click walk that went round something stops: as a short
+/// walk does (the least of startAutoPilotGlobal's guess). Its guess, the
+/// square root of the distance as the crow flies, would end it metres short
+/// once the last leg comes in sight.
+const ROUND_STOP: f32 = 0.5;
+
 /// The waypoints left, at the height of the avatar's centre.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Route {
     points: VecDeque<Vec3>,
     /// Where the leg under way began.
     from: Vec3,
+    /// The stop distance is startAutoPilotGlobal's guess (a double-click
+    /// walk), not one asked for.
+    guessed_stop: bool,
+    /// The walk went round something.
+    went_round: bool,
 }
 
 impl Route {
+    /// A double-click walk's.
+    pub(super) fn guessed() -> Route {
+        Route {
+            guessed_stop: true,
+            ..Route::default()
+        }
+    }
+
     pub(super) fn shift(&mut self, delta: Vec3) {
         self.from += delta;
         for p in &mut self.points {
@@ -106,6 +125,7 @@ impl AutoPilot {
             }
             Outcome::Direct { .. } | Outcome::None => self.route.points.clear(),
             Outcome::Route { points, .. } => {
+                self.route.went_round |= !points.is_empty();
                 self.route.points = points.iter().map(|p| *p + Vec3::Z * lift).collect();
                 self.route.from = position;
                 self.skip_walked(position);
@@ -162,8 +182,17 @@ impl AutoPilot {
     pub(super) fn route_reached(&self, position: Vec3) -> bool {
         self.route.points.len() <= 1
             && (self.route.points.is_empty() || !self.nav.partly())
-            && (self.target - position).truncate().length() <= self.stop_distance
+            && (self.target - position).truncate().length() <= self.arrival_distance()
             && self.on_its_floor(position)
+    }
+
+    /// How near the goal the walk ends.
+    fn arrival_distance(&self) -> f32 {
+        if self.route.guessed_stop && self.route.went_round && self.leader.is_none() {
+            self.stop_distance.min(ROUND_STOP)
+        } else {
+            self.stop_distance
+        }
     }
 
     fn on_its_floor(&self, position: Vec3) -> bool {
@@ -260,7 +289,7 @@ impl AutoPilot {
         if at.dot(direction) > if routed { AHEAD } else { 0.9 } {
             flags |= control::AT_POS;
             let left = self.route_left(position).unwrap_or(there);
-            if left > (self.stop_distance + 2.0).max(3.0) {
+            if left > (self.arrival_distance() + 2.0).max(3.0) {
                 flags |= control::FAST_AT;
             }
         }
@@ -413,6 +442,9 @@ mod tests {
                     walk.arrives(20.0);
                     let end = walk.feet();
                     assert!((end.z - at(goal).z).abs() < 0.5, "{end} for {goal:?}: the wrong floor");
+                    // not metres short once the goal comes in sight
+                    let short = end.truncate().distance(at(goal).truncate());
+                    assert!(short <= ROUND_STOP + 0.1, "stopped {short} m short of {goal:?}");
                     // it turns in the corners, it does not stop there
                     let stood = walk.standing as f32 * dt;
                     assert!(stood < 1.2, "stood {stood} s, dt {dt}, run {run}, to {goal:?}");

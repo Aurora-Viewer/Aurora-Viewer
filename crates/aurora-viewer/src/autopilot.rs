@@ -396,7 +396,7 @@ impl AutoPilot {
             horizontal_thrust: FlightAxis::default(),
             vertical_thrust: FlightAxis::default(),
             recovery_origin: None,
-            route: route::Route::default(),
+            route: route::Route::guessed(),
             nav: Navigator::default(),
         }
     }
@@ -406,6 +406,7 @@ impl AutoPilot {
         AutoPilot {
             stop_distance,
             on_arrival: Some(arrival),
+            route: route::Route::default(),
             ..AutoPilot::start(from, target, false, now)
         }
     }
@@ -424,6 +425,7 @@ impl AutoPilot {
                 flying: None,
                 landing_height: target.z,
             }),
+            route: route::Route::default(),
             ..Self::start(from, target, false, now)
         }
     }
