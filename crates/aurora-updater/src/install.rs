@@ -528,7 +528,8 @@ const KEPT_LAST: [&str; 3] = [FAILURE, "committed", "plan.json"];
 /// helper goes first: Windows refuses to delete it while its process ends
 /// or an antivirus reads it. `remove_dir_all` alone deleted in name order,
 /// `committed` before it reached a helper still running, and the folder
-/// stayed beside the installation for good.
+/// stayed beside the installation for good. Blocking (the empty folder is
+/// retried): every caller runs on a thread of its own.
 fn remove_transaction(work: &Path) -> Result<()> {
     remove_file_if_there(&work.join(HELPER))?;
     for entry in fs::read_dir(work)? {
@@ -547,8 +548,24 @@ fn remove_transaction(work: &Path) -> Result<()> {
     for name in KEPT_LAST {
         remove_file_if_there(&work.join(name))?;
     }
-    fs::remove_dir(work)?;
+    remove_empty_dir(work)?;
     Ok(())
+}
+
+/// The emptied folder, which nothing tells apart any more: a handle open on
+/// it without sharing its deletion (an Explorer window, an antivirus) is
+/// usually gone within a second, so its removal is tried for that long.
+fn remove_empty_dir(work: &Path) -> std::io::Result<()> {
+    let mut tries = 0;
+    loop {
+        match fs::remove_dir(work) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound && tries < 10 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            result => return result,
+        }
+    }
 }
 
 fn remove_file_if_there(path: &Path) -> std::io::Result<()> {
@@ -1358,21 +1375,32 @@ mod tests {
         let (root, _work) = transaction("1.2.3");
         let install = root.join("Aurora Viewer");
         let (started, sweep_started) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
         let sweep = {
             let install = install.clone();
             std::thread::spawn(move || {
                 let _sweeping = SWEEPING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 let held = lock(&install).expect("free");
                 started.send(()).expect("started");
-                std::thread::sleep(Duration::from_millis(200));
+                released.recv().expect("released");
                 drop(held);
             })
         };
         sweep_started.recv().expect("sweep started");
         assert!(lock(&install).is_err(), "another updater is refused at once");
-        let update = lock_for_update(&install).expect("the sweep is waited for");
+        let (done, update_done) = std::sync::mpsc::channel();
+        let update = {
+            let install = install.clone();
+            std::thread::spawn(move || done.send(lock_for_update(&install).is_ok()).expect("done"))
+        };
+        assert!(
+            update_done.recv_timeout(Duration::from_millis(100)).is_err(),
+            "the update waits for the sweep"
+        );
+        release.send(()).expect("release");
+        assert_eq!(update_done.recv_timeout(Duration::from_secs(10)), Ok(true), "then takes the lock");
         sweep.join().expect("sweep");
-        drop(update);
+        update.join().expect("update");
         fs::remove_dir_all(&root).expect("cleanup");
     }
 
