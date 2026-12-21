@@ -110,9 +110,9 @@ impl History {
         self.scope.clone()
     }
 
-    /// The stored generation for a scope: a save or clear elsewhere moves it on.
-    pub(super) fn generation_of(scope: &Scope) -> io::Result<u64> {
-        storage::generation(scope)
+    /// The scope's clear epoch: only a clear moves it on, never a save.
+    pub(super) fn clear_epoch_of(scope: &Scope) -> io::Result<u64> {
+        storage::clear_epoch(scope)
     }
 
     pub fn set_scope(&mut self, scope: Option<Scope>) {
@@ -1240,6 +1240,49 @@ mod tests {
         save_and_ack(&mut editors, &ctx, &scope, target, "submitted again");
         storage::flush(std::time::Duration::from_secs(2));
         assert_eq!(recorded_sources(&scope, target), ["submitted again", "submitted"]);
+        storage::clear_grid(&scope).unwrap();
+    }
+
+    #[test]
+    fn another_scripts_save_does_not_invalidate_this_baseline() {
+        use super::super::{Action, Editors};
+
+        let ctx = Context::default();
+        let scope = Scope::new(Uuid::new_v4(), "demo".into(), true);
+        let target_a = ScriptTarget {
+            object: Uuid::nil(),
+            item: Uuid::new_v4(),
+        };
+        let target_b = ScriptTarget {
+            object: Uuid::nil(),
+            item: Uuid::new_v4(),
+        };
+        let mut editors = Editors::default();
+        editors.set_history_scope(Some(scope.clone()));
+        let load_a = editors.open(target_a, "A".into(), true, true, 0).unwrap();
+        editors.loaded(load_a, target_a, Ok("opened a".into()));
+        let load_b = editors.open(target_b, "B".into(), true, true, 0).unwrap();
+        editors.loaded(load_b, target_b, Ok("opened b".into()));
+        // Saving (and recording) B first bumps the grid generation; A's
+        // baseline, loaded before either save, must still seed A's first
+        // recorded save with its opened text.
+        editors.documents[1].source = "submitted b".into();
+        let Some(Action::Save { request, .. }) = editors.documents[1].save() else {
+            panic!("no save queued");
+        };
+        let reply = ScriptSaved {
+            asset: Uuid::new_v4(),
+            compiled: true,
+            checked: true,
+            errors: Vec::new(),
+        };
+        assert!(editors.saved_with_history(request, target_b, &Ok(reply), Some((&ctx, scope.clone(), 50))));
+        storage::flush(std::time::Duration::from_secs(2));
+        assert_eq!(recorded_sources(&scope, target_b), ["submitted b", "opened b"]);
+
+        save_and_ack(&mut editors, &ctx, &scope, target_a, "submitted a");
+        storage::flush(std::time::Duration::from_secs(2));
+        assert_eq!(recorded_sources(&scope, target_a), ["submitted a", "opened a"]);
         storage::clear_grid(&scope).unwrap();
     }
 

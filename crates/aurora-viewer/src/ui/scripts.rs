@@ -111,10 +111,11 @@ pub struct Editor {
     /// saved under it. Only a baseline from the current scope may seed
     /// that scope's history.
     baseline_scope: Option<HistoryScope>,
-    /// The scope's stored generation when the baseline was set. A save or
-    /// clear elsewhere moves it on; a moved-on generation means the
-    /// baseline predates that change and must not seed the history.
-    baseline_generation: Option<u64>,
+    /// The scope's clear epoch when the baseline was set. A clear
+    /// elsewhere moves it on; a moved-on epoch means the baseline
+    /// predates that clear and must not seed the history. Ordinary
+    /// saves elsewhere do not move it.
+    baseline_clear_epoch: Option<u64>,
     pub compile: CompileTarget,
     baseline_compile: CompileTarget,
     experience: experiences::State,
@@ -633,7 +634,7 @@ impl Editors {
             can_edit,
             history_allowed: false,
             baseline_scope: None,
-            baseline_generation: None,
+            baseline_clear_epoch: None,
             can_reset: !target.object.is_nil(),
             compile: CompileTarget::for_item(flags),
             baseline_compile: CompileTarget::for_item(flags),
@@ -682,11 +683,11 @@ impl Editors {
                 e.tools.diagnostics_processed = false;
                 e.baseline.clone_from(&source);
                 e.baseline_scope = self.history.current_scope();
-                let generation = e
+                let epoch = e
                     .baseline_scope
                     .as_ref()
-                    .and_then(|scope| history::History::generation_of(scope).ok());
-                e.baseline_generation = generation;
+                    .and_then(|scope| history::History::clear_epoch_of(scope).ok());
+                e.baseline_clear_epoch = epoch;
                 e.source = source;
                 e.loaded = true;
                 e.compile_failed = false;
@@ -786,19 +787,20 @@ impl Editors {
                 };
                 if let Some((ctx, scope, limit)) = capture {
                     // Seed only from this scope's own baseline, and only
-                    // when no save or clear elsewhere has moved the stored
-                    // generation on since that baseline was set: after a
-                    // clear, the pre-clear text stays out of the history.
+                    // when no clear elsewhere has moved the clear epoch on
+                    // since that baseline was set: after a clear, the
+                    // pre-clear text stays out of the history. Ordinary
+                    // saves of other scripts do not affect this baseline.
                     let seed = e.baseline_scope.as_ref() == Some(&scope)
-                        && e.baseline_generation
-                            .is_some_and(|base| history::History::generation_of(&scope).is_ok_and(|now| now == base));
+                        && e.baseline_clear_epoch
+                            .is_some_and(|base| history::History::clear_epoch_of(&scope).is_ok_and(|now| now == base));
                     self.history
                         .record(history::Capture { ctx, scope, limit }, e, &pending, saved, seed);
                 }
                 e.baseline = pending.source;
-                e.baseline_generation = baseline_scope
+                e.baseline_clear_epoch = baseline_scope
                     .as_ref()
-                    .and_then(|scope| history::History::generation_of(scope).ok());
+                    .and_then(|scope| history::History::clear_epoch_of(scope).ok());
                 e.baseline_scope = baseline_scope;
                 e.baseline_compile = pending.compile;
                 e.experience.baseline = pending.experience;

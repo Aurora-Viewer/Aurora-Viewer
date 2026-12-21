@@ -17,6 +17,7 @@ const BUDGET: u64 = 128 * 1024 * 1024;
 const MAX_FILE: u64 = 6 * MAX_SOURCE as u64 + 4096;
 const EXTENSION: &str = "rev";
 const GENERATION: &str = "generation";
+const CLEARED: &str = "cleared";
 const VERSION: u32 = 1;
 pub(crate) const STORE_ENTRY: (&str, &str) = ("Aurora Viewer script history", "local revisions v1");
 
@@ -83,11 +84,19 @@ fn lock_file(path: &Path) -> io::Result<File> {
 }
 
 fn vault_key(scope: &Scope, create: bool) -> io::Result<Key> {
+    Ok(vault_key_inner(scope, create)?.0)
+}
+
+/// The vault key, and whether it was just created. A created key means
+/// the old one is gone (an uninstall that kept the files): any sealed
+/// files still on disk can never be read again.
+fn vault_key_inner(scope: &Scope, create: bool) -> io::Result<(Key, bool)> {
     if scope.demo {
         static DEMO: OnceLock<Option<Key>> = OnceLock::new();
         return DEMO
             .get_or_init(Key::random)
             .clone()
+            .map(|key| (key, false))
             .ok_or_else(|| io::Error::other("script history unavailable"));
     }
     // Different accounts may start their first write at the same time.
@@ -98,11 +107,11 @@ fn vault_key(scope: &Scope, create: bool) -> io::Result<Key> {
     let failed = || io::Error::other("script history vault unavailable");
     let entry = keyring::Entry::new(STORE_ENTRY.0, STORE_ENTRY.1).map_err(|_| failed())?;
     match entry.get_secret() {
-        Ok(bytes) => bytes.try_into().map(Key::from_bytes).map_err(|_| failed()),
-        Err(keyring::Error::NoEntry) if create && account_files(scope)?.is_empty() => {
+        Ok(bytes) => bytes.try_into().map(Key::from_bytes).map(|key| (key, false)).map_err(|_| failed()),
+        Err(keyring::Error::NoEntry) if create => {
             let key = Key::random().ok_or_else(failed)?;
             entry.set_secret(key.as_bytes()).map_err(|_| failed())?;
-            Ok(key)
+            Ok((key, true))
         }
         Err(_) => Err(failed()),
     }
@@ -260,6 +269,31 @@ fn bump_generation_in(folder: &Path) -> io::Result<()> {
     crate::atomic_file::write(&folder.join(GENERATION), next.to_string().as_bytes())
 }
 
+/// The grid's clear epoch: bumped only by a clear, never by a save, so an
+/// editor baseline can tell "history was cleared since I loaded" apart
+/// from "another script was saved" (which must not cost this script its
+/// opened revision).
+pub(super) fn clear_epoch(scope: &Scope) -> io::Result<u64> {
+    marker_in(&scope.folder(), CLEARED)
+}
+
+fn marker_in(folder: &Path, name: &str) -> io::Result<u64> {
+    match fs::read_to_string(folder.join(name)) {
+        Ok(text) => text
+            .trim()
+            .parse::<u64>()
+            .map_err(|_| io::Error::other("invalid script history marker")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(0),
+        Err(error) => Err(error),
+    }
+}
+
+fn bump_marker_in(folder: &Path, name: &str) -> io::Result<()> {
+    fs::create_dir_all(folder)?;
+    let next = marker_in(folder, name).unwrap_or(0).saturating_add(1);
+    crate::atomic_file::write(&folder.join(name), next.to_string().as_bytes())
+}
+
 pub(super) fn list(scope: &Scope, target: ScriptTarget) -> io::Result<List> {
     // An unused account need not initialise its vault or touch the disk.
     if !scope.folder().is_dir() {
@@ -300,7 +334,16 @@ pub(super) fn list(scope: &Scope, target: ScriptTarget) -> io::Result<List> {
 
 pub(super) fn append(scope: &Scope, target: ScriptTarget, opened: Option<Revision>, saved: Revision, limit: usize) -> io::Result<()> {
     let _lock = scope.lock()?;
-    let key = vault_key(scope, true)?;
+    let (key, created) = vault_key_inner(scope, true)?;
+    if created && scope.account.is_dir() {
+        // The old key is gone for good (an uninstall that kept the
+        // files): those sealed files can never be read again, and
+        // leaving them would block recording forever. Remove them so
+        // recording starts from an empty store under the new key.
+        for file in account_files(scope)? {
+            fs::remove_file(file.path)?;
+        }
+    }
     append_with_key(scope, target, opened, saved, limit, &key)
 }
 
@@ -372,8 +415,11 @@ fn append_with_key(
 pub(super) fn clear_grid(scope: &Scope) -> io::Result<()> {
     let _lock = scope.lock()?;
     // Invalidate other viewers before deleting anything: if a removal
-    // fails part-way, their cached lists are already stale-marked.
+    // fails part-way, their cached lists are already stale-marked. The
+    // clear epoch additionally retires every editor baseline loaded
+    // before this clear, so pre-clear text cannot seed the emptied store.
     bump_generation(scope)?;
+    bump_marker_in(&scope.folder(), CLEARED)?;
     for file in snapshots(&scope.folder(), None)? {
         fs::remove_file(file.path)?;
     }
@@ -569,6 +615,7 @@ mod tests {
         assert!(list(&scope, target).unwrap().revisions.is_empty());
         assert!(generation(&scope).unwrap() > stored);
         fs::remove_file(temp.join("demo").join(GENERATION)).unwrap();
+        fs::remove_file(temp.join("demo").join(CLEARED)).unwrap();
         fs::remove_file(temp.join("history.lock")).unwrap();
         fs::remove_dir(temp.join("demo")).unwrap();
         fs::remove_dir(temp).unwrap();
