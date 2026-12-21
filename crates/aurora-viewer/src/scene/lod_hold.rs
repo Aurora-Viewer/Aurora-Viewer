@@ -351,6 +351,8 @@ impl Scene {
         if matches!(self.geoms.get(&key).map(|e| &e.state), Some(super::GeomState::Pending)) {
             self.geoms.remove(&key);
             self.geom_pending = self.geom_pending.saturating_sub(1);
+            // (its last object may have gone during the build)
+            self.release_mesh_if_unused(key);
         }
         self.sets.geometry_changed(sync_plan::wait_token(&key));
     }
@@ -550,6 +552,22 @@ mod tests {
         let build = scene.meshes.test_build(id, 1, 0);
         scene.geometry_same(uploaded, build);
         assert!(scene.geom_drawn(&uploaded) && scene.geom_pending == 0);
+    }
+
+    /// The last object left while a generated variant was being built: the
+    /// variant came out as the level uploaded, and nothing of the mesh is
+    /// left in the scene.
+    #[test]
+    fn a_level_kept_as_uploaded_after_the_last_object_left_lets_its_mesh_go() {
+        let mut scene = scene();
+        let id = Uuid::from_u128(9);
+        let generated = GeomKey::Mesh { id, lod: 1, alt: 1 };
+        scene.meshes.want_variant(id, 1, 1);
+        scene.geom_insert(generated, GeomState::Pending);
+        let build = scene.meshes.test_build(id, 1, 1);
+        assert!(scene.meshes.test_in_scene(&id));
+        scene.geometry_same(generated, build);
+        assert!(!scene.geoms.contains_key(&generated) && !scene.meshes.test_in_scene(&id));
     }
 
     /// A lighter high level the disk cache did not keep is asked for again
