@@ -32,11 +32,17 @@ pub fn answer(grid: &Grid, r: &Request) -> Outcome {
     if straight(grid, r, goal) {
         return Outcome::Direct { floor: goal.z };
     }
-    if kept(grid, r) {
+    if kept(grid, r, goal) {
         return Outcome::Keep;
     }
     let trail = along_trail(grid, r);
-    let planned = search(grid, r, goal);
+    let mut planned = search(grid, r, goal, grid.around(goal, r.slack, GOAL_SPARE));
+    if matches!(planned, Found::Nothing(_)) && trail.is_none() {
+        let foot = grid.at_foot_of(goal, r.slack);
+        if !foot.is_empty() {
+            planned = search(grid, r, goal, foot);
+        }
+    }
     let route = |points, complete| Outcome::Route { points, complete };
     match (trail, planned) {
         (Some(trail), Found::Way(points)) if length(r.start, &points) < length(r.start, &trail) * TRAIL_WORTH => route(points, true),
@@ -98,10 +104,10 @@ fn straight(grid: &Grid, r: &Request, goal: Vec3) -> bool {
 
 /// Whether the route under way is still clear, up to where it goes. What is
 /// out of the window was checked before, or the leader walked it.
-fn kept(grid: &Grid, r: &Request) -> bool {
+fn kept(grid: &Grid, r: &Request, goal: Vec3) -> bool {
     let mut from = r.start;
     let there = r.keep.last().is_some_and(|end| {
-        end.truncate().distance(r.goal.truncate()) <= r.slack + CELL * 2.0
+        (end.truncate().distance(goal.truncate()) <= r.slack + CELL * 2.0 && (-SAME_FLOOR..=TABLE).contains(&(goal.z - end.z)))
             // (one to the edge of its window, with some of it left)
             || (!grid.contains(r.goal) && length(r.start, &r.keep) >= nav::PARTLY_LEFT)
     });
@@ -196,7 +202,8 @@ impl Ord for Open {
     }
 }
 
-fn search(grid: &Grid, r: &Request, goal: Vec3) -> Found {
+/// A* to one of the places `ends`, beside `goal`.
+fn search(grid: &Grid, r: &Request, goal: Vec3, ends: Vec<Node>) -> Found {
     let mut reached = Reached {
         from: vec![NOWHERE; grid.len()],
         cost: vec![f32::INFINITY; grid.len()],
@@ -225,7 +232,7 @@ fn search(grid: &Grid, r: &Request, goal: Vec3) -> Found {
             }
         }
     }
-    let ends: HashSet<Node> = grid.around(goal, r.slack, GOAL_SPARE).into_iter().collect();
+    let ends: HashSet<Node> = ends.into_iter().collect();
     let inside = grid.contains(goal);
     let far = r.start.truncate().distance(goal.truncate());
     let mut visited = 0;
@@ -330,7 +337,11 @@ fn along_trail(grid: &Grid, r: &Request) -> Option<Vec<Vec3>> {
 /// later place is in a straight line.
 fn rest_of_trail(grid: &Grid, r: &Request, from: usize, mut way: Vec<Vec3>) -> Option<Vec<Vec3>> {
     let rest = &r.trail[from..];
-    if rest.windows(2).any(|w| grid.crosses_blocked(w[0], w[1])) {
+    // (nor after someone who jumped down where we would not)
+    if rest
+        .windows(2)
+        .any(|w| w[0].z - w[1].z > MAX_DROP || grid.crosses_blocked(w[0], w[1]))
+    {
         return None;
     }
     let mut i = 0;

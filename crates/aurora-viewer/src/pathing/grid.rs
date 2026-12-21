@@ -218,6 +218,13 @@ fn between(fits: [bool; 4], off: Vec2) -> bool {
     }
 }
 
+/// The objects still to take, the nearest first: past [`MAX_TRIANGLES`] the
+/// far ones are left out.
+struct Shares {
+    order: Vec<usize>,
+    next: AtomicUsize,
+}
+
 /// What a thread makes of its share of the objects.
 struct Solids {
     corner: Vec2,
@@ -228,8 +235,8 @@ struct Solids {
 }
 
 impl Solids {
-    /// Take the pieces one after the other, `next` being shared.
-    fn of(snapshot: &Snapshot, next: &AtomicUsize, cancel: &AtomicBool) -> Solids {
+    /// Take pieces one after the other, up to about `most` triangles.
+    fn of(snapshot: &Snapshot, shares: &Shares, most: usize, cancel: &AtomicBool) -> Solids {
         let r = &snapshot.request;
         let mut own = Solids {
             corner: snapshot.corner,
@@ -239,10 +246,11 @@ impl Solids {
             triangles: 0,
         };
         let heights = window_heights(r.start, r.goal);
-        while let Some(piece) = snapshot.pieces.get(next.fetch_add(1, Ordering::Relaxed)) {
-            if cancel.load(Ordering::Relaxed) || own.triangles > MAX_TRIANGLES / THREADS {
+        while let Some(&i) = shares.order.get(shares.next.fetch_add(1, Ordering::Relaxed)) {
+            if cancel.load(Ordering::Relaxed) || own.triangles > most {
                 break;
             }
+            let piece = &snapshot.pieces[i];
             piece.shape.triangles(&mut |t| {
                 own.triangles += 1;
                 own.triangle(&t.map(|p| piece.model.transform_point3(p)), heights, r);
@@ -381,27 +389,36 @@ impl Grid {
         };
         // The objects are shared out between a few threads, each with
         // columns of its own: nothing to wait for until they are joined.
-        let left = AtomicUsize::new(0);
+        let mut order: Vec<usize> = (0..snapshot.pieces.len()).collect();
+        let far = |i: &usize| snapshot.pieces[*i].model.w_axis.truncate().distance_squared(r.start);
+        order.sort_unstable_by(|a, b| far(a).total_cmp(&far(b)));
+        let left = Shares {
+            order,
+            next: AtomicUsize::new(0),
+        };
         let threads = snapshot.pieces.len().div_ceil(PIECES_EACH).clamp(1, THREADS);
+        let most = MAX_TRIANGLES / threads;
         let parts: Vec<Solids> = if threads == 1 {
-            vec![Solids::of(snapshot, &left, cancel)]
+            vec![Solids::of(snapshot, &left, most, cancel)]
         } else {
             std::thread::scope(|scope| {
                 let working: Vec<_> = (1..threads)
                     .filter_map(|_| {
                         std::thread::Builder::new()
                             .name("aurora-path-grid".into())
-                            .spawn_scoped(scope, || Solids::of(snapshot, &left, cancel))
+                            .spawn_scoped(scope, || Solids::of(snapshot, &left, most, cancel))
                             .ok()
                     })
                     .collect();
-                let own = Solids::of(snapshot, &left, cancel);
+                let own = Solids::of(snapshot, &left, most, cancel);
+                // (a share lost to a panic: no plan, rather than one through
+                // the walls it had)
                 working
                     .into_iter()
-                    .filter_map(|t| t.join().ok())
-                    .chain(std::iter::once(own))
-                    .collect()
-            })
+                    .map(|t| t.join().ok())
+                    .chain(std::iter::once(Some(own)))
+                    .collect::<Option<Vec<Solids>>>()
+            })?
         };
         if cancel.load(Ordering::Relaxed) {
             return None;
@@ -531,14 +548,17 @@ impl Grid {
     }
 
     /// The floor a point is over: what a click on a wall or a lamp means to
-    /// someone who walks there. The point itself when nothing is under it.
+    /// someone who walks there. The lowest floor when none is under it (a
+    /// height taken from somewhere lower on a slope), else the point itself.
     pub fn ground_of(&self, p: Vec3) -> Vec3 {
         self.cell(p.truncate())
             .and_then(|c| {
-                self.nodes_at(c.1 * WINDOW_CELLS + c.0)
-                    .map(|n| self.floor(n))
+                let floors = self.nodes_at(c.1 * WINDOW_CELLS + c.0).map(|n| self.floor(n));
+                floors
+                    .clone()
                     .filter(|z| *z <= p.z + STEP_UP)
                     .max_by(f32::total_cmp)
+                    .or_else(|| floors.min_by(f32::total_cmp))
             })
             .map_or(p, |z| p.with_z(z))
     }
@@ -698,6 +718,24 @@ impl Grid {
             }
         }
         Ok(z)
+    }
+
+    /// The places to stand beside something as high as a table with `p` on
+    /// top of it.
+    pub fn at_foot_of(&self, p: Vec3, reach: f32) -> Vec<Node> {
+        let Some(at) = self.cell(p.truncate()) else {
+            return Vec::new();
+        };
+        let cells = (reach / CELL).ceil() as i32;
+        (-cells..=cells)
+            .flat_map(|dy| (-cells..=cells).map(move |dx| (dx, dy)))
+            .filter_map(|d| self.column(at, d))
+            .flat_map(|column| self.nodes_at(column))
+            .filter(|n| {
+                let q = self.point(*n);
+                q.truncate().distance(p.truncate()) <= reach && (SAME_FLOOR..=TABLE).contains(&(p.z - q.z)) && self.fits(*n)
+            })
+            .collect()
     }
 
     /// The places where a body fits within `reach` of `p`, on its floor and

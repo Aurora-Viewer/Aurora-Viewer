@@ -313,8 +313,12 @@ impl App {
         } else {
             0
         };
-        if self.autopilot.is_none() && self.follow_recovery.is_none() {
-            return;
+        if self.autopilot.is_none() {
+            // (also dropped without `stop_autopilot`: Avatar Studio)
+            self.end_pathing();
+            if self.follow_recovery.is_none() {
+                return;
+            }
         }
         let i = &self.input;
         let keys = i.forward

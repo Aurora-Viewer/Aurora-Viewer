@@ -22,6 +22,7 @@
 //! level drawn follows the camera, so the objects near the walk keep a
 //! reference on their highest level: a route does not change because the
 //! camera zoomed.
+
 use super::*;
 use crate::pathing::{self, Land, Piece, Refused, Request, Shape, Snapshot, UnitBox};
 use glam::Vec2;
@@ -39,6 +40,11 @@ const HOLD_RANGE: f32 = 12.0;
 /// Objects held at most, and the memory of their geometry.
 const HOLD_OBJECTS: usize = 256;
 const HOLD_BYTES: usize = 32 << 20;
+/// Objects asked for at each refresh.
+const HOLD_NEW: usize = 32;
+/// A parcel that refused us is avoided this long after it last did: the
+/// group or the access list may have changed.
+const REFUSAL_KEPT: Duration = Duration::from_secs(300);
 
 impl Shape for GpuGeom {
     fn triangles(&self, each: &mut dyn FnMut([Vec3; 3])) {
@@ -80,6 +86,16 @@ impl PathSnapshot {
 pub(super) struct PathDetail {
     held: HashMap<usize, (Uuid, GeomKey)>,
     refreshed: Option<u32>,
+    /// What the geometry met on this walk weighs: one let go for its weight
+    /// is not taken again as if it weighed nothing.
+    weights: HashMap<GeomKey, usize>,
+    /// The longest refresh of this walk.
+    longest: Duration,
+}
+
+fn recent_refusal(world: &World) -> Option<&crate::world::worldmap::Collision> {
+    let last = world.map.collision.as_ref()?;
+    (last.received.elapsed() < REFUSAL_KEPT).then_some(last)
 }
 
 /// The land of the loaded regions under the window.
@@ -120,7 +136,7 @@ fn lands(world: &World, corner: Vec2) -> Vec<Land> {
                     .map(|(x, y)| height(x, y))
                     .collect(),
                 water: info.map(|i| i.water_height),
-                refused: world.map.collision.as_ref().filter(|c| c.handle == r.handle).map(|c| Refused {
+                refused: recent_refusal(world).filter(|c| c.handle == r.handle).map(|c| Refused {
                     bitmap: c.bitmap.clone(),
                     per_edge: banlines::cells_per_edge(hm.size_x),
                     height: banlines::refused_height(c.kind, info.map_or(0, |i| i.region_flags)),
@@ -252,6 +268,7 @@ impl Scene {
         {
             return;
         }
+        let started = Instant::now();
         self.path_detail.refreshed = Some(self.frame);
         let mut candidates = Vec::new();
         let range = Vec3::splat(HOLD_RANGE);
@@ -262,39 +279,42 @@ impl Scene {
             .map(|idx| (self.gpu[idx].center.distance(at) - self.gpu[idx].radius, idx))
             .collect();
         near.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-        let mut wanted = HashMap::new();
+        let mut wanted = Vec::new();
         let mut bytes = 0;
         for (_, idx) in near.into_iter().take(HOLD_OBJECTS) {
             let Some(o) = world.objects.get(idx) else { continue };
             let Some(key) = Self::object_geom_key(o, 3) else {
                 continue;
             };
-            bytes += self.geom_ready(&key).map_or(0, |g| {
-                g.pick_faces
-                    .iter()
-                    .flatten()
-                    .map(|f| f.positions.len() * 64 + f.indices.len() * 4)
-                    .sum()
-            });
+            if let Some(g) = self.geom_ready(&key) {
+                let faces = g.pick_faces.iter().flatten();
+                let weight = faces.map(|f| f.positions.len() * 64 + f.indices.len() * 4).sum();
+                self.path_detail.weights.insert(key, weight);
+            }
+            bytes += self.path_detail.weights.get(&key).copied().unwrap_or(0);
             if bytes > HOLD_BYTES {
                 break;
             }
-            wanted.insert(idx, (o.full_id, key));
+            wanted.push((idx, (o.full_id, key)));
         }
+        let kept: HashMap<usize, (Uuid, GeomKey)> = wanted.iter().copied().collect();
         let mut held = std::mem::take(&mut self.path_detail.held);
         held.retain(|idx, h| {
             // (a cleared cache entry lost its reference: taken again below)
             let known = self.geoms.contains_key(&h.1);
-            let keep = known && wanted.get(idx) == Some(h);
+            let keep = known && kept.get(idx) == Some(h);
             if known && !keep {
                 self.geom_unref(h.1);
             }
             keep
         });
+        let mut new = 0;
         for (idx, (id, key)) in wanted {
-            if !held.contains_key(&idx)
+            if new < HOLD_NEW
+                && !held.contains_key(&idx)
                 && let Some(o) = world.objects.get(idx)
             {
+                new += 1;
                 // (after what is drawn: nothing waits for it)
                 self.request_geom(key, o, MeshNeed { px: 1.0, own: false });
                 if self.geoms.contains_key(&key) {
@@ -304,6 +324,12 @@ impl Scene {
             }
         }
         self.path_detail.held = held;
+        self.path_detail.longest = self.path_detail.longest.max(started.elapsed());
+    }
+
+    /// The longest refresh of what the walk holds, for the log.
+    pub fn path_detail_longest(&self) -> Duration {
+        self.path_detail.longest
     }
 
     pub(super) fn release_path_detail(&mut self) {
@@ -311,6 +337,8 @@ impl Scene {
             self.geom_unref(key);
         }
         self.path_detail.refreshed = None;
+        self.path_detail.weights.clear();
+        self.path_detail.longest = Duration::ZERO;
     }
 }
 

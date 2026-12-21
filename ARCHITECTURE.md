@@ -1645,14 +1645,15 @@ route: double-click Walk and Run, Go to, Follow and the walks that end by
 sitting or attaching. The simulator still moves the avatar; nothing more is
 sent. `app/pathing.rs` asks for a plan when `pathing::nav` says so (at the
 start, when the goal moved 2 m, near the end of a partial route, each second
-while walking, after a stop), takes a `scene/path_snapshot.rs` within 1 ms a
-frame, and hands it to the `aurora-path` thread; an answer whose generation is
-no longer awaited is dropped. The planner (`pathing/`, no renderer) tries the
+while walking, after a stop), takes a `scene/path_snapshot.rs` (the list of the
+objects in one frame, then their geometry handles for about 1 ms a frame), and
+hands it to the `aurora-path` thread; an answer whose generation is no longer
+awaited is dropped. The planner (`pathing/`, no renderer) tries the
 straight line, then the route under way, then the leader's own steps, then
 A* over 0.25 m cells that keep every floor of their column. Without a way the
 walk is the straight one of always. `autopilot/route.rs` follows the waypoints
 and arrives only on the goal's floor. A stop closes the spot ahead for 30 s
-and plans again, three times without real progress at most; then the walk
+and plans again, three times at most without getting 2 m nearer; then the walk
 stops or teleports as without a route. The body's sizes and the limits of
 steps, slopes and drops are the constants of `pathing/mod.rs`, each marked as
 evidence or guess.

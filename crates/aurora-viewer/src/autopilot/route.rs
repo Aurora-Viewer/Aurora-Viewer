@@ -98,7 +98,12 @@ impl AutoPilot {
             return false;
         }
         match outcome {
-            Outcome::Keep => return true,
+            Outcome::Keep => {
+                if let Some(end) = self.route.points.back() {
+                    self.nav.kept(end.z - lift);
+                }
+                return true;
+            }
             Outcome::Direct { .. } | Outcome::None => self.route.points.clear(),
             Outcome::Route { points, .. } => {
                 self.route.points = points.iter().map(|p| *p + Vec3::Z * lift).collect();
@@ -140,7 +145,7 @@ impl AutoPilot {
             return false;
         }
         let ahead = self.aim() - position;
-        if !self.nav.stalled(position - Vec3::Z * lift, ahead, now) {
+        if !self.nav.stalled(position - Vec3::Z * lift, ahead, self.leader.is_some(), now) {
             return false;
         }
         self.route.points.clear();
@@ -481,7 +486,7 @@ mod tests {
         let before: Vec<Vec3> = walk.pilot.route().collect();
         assert!(before.len() > 1);
         walk.pilot.nav.trail.observe(Leader::Grounded(at([99.0, 100.0, 0.0])));
-        assert!(walk.pilot.nav.stalled(walk.feet(), Vec3::X, walk.now));
+        assert!(walk.pilot.nav.stalled(walk.feet(), Vec3::X, false, walk.now));
         let (target, spot) = (walk.pilot.target, walk.pilot.nav.blocked()[0]);
         let delta = Vec3::new(-256.0, 256.0, 0.0);
         walk.pilot.shift(delta);
@@ -503,7 +508,7 @@ mod tests {
         let mut walk = Walk::to(long, [100.0, 100.0, 0.0], [110.0, 100.0, 0.0]);
         walk.seen = Place::new();
         assert_eq!(walk.run(60.0), Some(Finish::NoProgress));
-        assert!(walk.reroutes >= 3, "{}", walk.reroutes);
+        assert_eq!(walk.reroutes, 3);
     }
 
     #[test]

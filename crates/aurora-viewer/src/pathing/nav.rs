@@ -19,12 +19,16 @@ pub const PARTLY_LEFT: f32 = 8.0;
 const BLOCKED_FOR: Duration = Duration::from_secs(30);
 /// Stops without real progress before today's behaviour is back.
 const MAX_STALLS: u8 = 3;
-/// Real progress: this far from where the first of them was.
+/// Real progress: this much nearer the goal than at the first of them.
+/// (Following, thirty seconds without a stop are too: the walk has no end,
+/// and a door that stops us now and then must not add up.)
 const PROGRESS: f32 = 2.0;
+/// The most a plan waits for the next because it took long.
+const LONGEST_PAUSE: Duration = Duration::from_secs(3);
 
 /// How long the walk stands for a first plan, or for one after a stop:
 /// better than setting off into the wall it goes round.
-const HOLD: f32 = 0.5;
+const HOLD: f32 = 1.0;
 
 #[derive(Clone, Debug, Default)]
 pub struct Navigator {
@@ -48,7 +52,10 @@ pub struct Navigator {
     /// The route under way ends at the edge of its window.
     partly: bool,
     stalls: u8,
-    stalled_at: Option<Vec3>,
+    /// How far the goal was at the first of those stops, and when the last
+    /// one was.
+    first_left: f32,
+    last_stall: Option<Instant>,
     /// The last plan found no way.
     lost: bool,
     /// How long the last plan took.
@@ -68,10 +75,9 @@ impl Navigator {
         let since = now.saturating_duration_since(at);
         let moved = asked_for.distance(goal) >= GOAL_MOVED;
         let ending = self.partly && left.is_some_and(|l| l < PARTLY_LEFT);
-        // (a place heavy to plan is looked at less often: a fifth of the
-        // time at most)
-        let recheck = since >= RECHECK.max(self.took * 5);
-        self.urgent || since >= SOONEST && (moved || (!resting && (ending || recheck)))
+        // (a place heavy to plan is looked at less often)
+        let pause = (self.took * 5).min(LONGEST_PAUSE);
+        self.urgent || since >= SOONEST.max(pause) && (moved || (!resting && (ending || since >= RECHECK)))
     }
 
     pub fn ask(&mut self, generation: u64, goal: Vec3, now: Instant) {
@@ -114,19 +120,41 @@ impl Navigator {
         true
     }
 
+    /// The plan awaited will not come (no thread to make it): the straight
+    /// walk, until the next one asked.
+    pub fn failed(&mut self) {
+        self.awaited = None;
+        self.partly = false;
+        self.lost = true;
+        self.hold = 0.0;
+    }
+
+    /// The route under way still ends at `floor`, for the goal asked last.
+    pub fn kept(&mut self, floor: f32) {
+        if !self.partly
+            && let Some((goal, _)) = self.asked
+        {
+            self.drop = floor - goal.z;
+        }
+    }
+
     /// The walk gets no nearer: close the spot `ahead` for a while and plan
-    /// again. False when it is time to stop, as without a route.
-    pub fn stalled(&mut self, feet: Vec3, ahead: Vec3, now: Instant) -> bool {
-        if self.stalled_at.is_none_or(|p| p.distance(feet) >= PROGRESS) {
-            self.stalled_at = Some(feet);
+    /// again. False when it is time to stop, as without a route. `following`:
+    /// the goal walks too.
+    pub fn stalled(&mut self, feet: Vec3, ahead: Vec3, following: bool, now: Instant) -> bool {
+        let left = self.asked.map_or(0.0, |(goal, _)| goal.distance(feet));
+        let quiet = self.last_stall.is_none_or(|at| now.saturating_duration_since(at) >= BLOCKED_FOR);
+        if self.last_stall.is_none() || left <= self.first_left - PROGRESS || (following && quiet) {
+            self.first_left = left;
             self.stalls = 0;
         }
+        self.last_stall = Some(now);
         if self.lost || self.stalls >= MAX_STALLS {
             return false;
         }
-        // (each stop about the same place closes twice as much of it: what
-        // stops us may be a wall the viewer does not show)
-        let across = f32::from(self.stalls) * PROGRESS * 0.5;
+        // (each stop closes 2 m more to both sides: what stops us may be a
+        // wall the viewer does not show, and there are three tries)
+        let across = f32::from(self.stalls) * PROGRESS;
         self.stalls += 1;
         let ahead = ahead.with_z(0.0).normalize_or_zero();
         let stop = Stop {
@@ -182,9 +210,7 @@ impl Navigator {
         if let Some((goal, _)) = &mut self.asked {
             *goal += delta;
         }
-        if let Some(p) = &mut self.stalled_at {
-            *p += delta;
-        }
+
         if let Some(level) = &mut self.level {
             *level += delta.z;
         }

@@ -117,8 +117,12 @@ impl Stop {
         })
     }
 }
-/// Triangles taken at most. Past them the snapshot is too heavy for a
-/// useful answer and the rest is left out.
+/// A goal on top of something no higher than this (a crate, a counter), out
+/// of reach there, is walked to at its foot. Under the height of a storey.
+pub const TABLE: f32 = 1.6;
+
+/// Triangles taken at most, by all the threads. Past them the snapshot is
+/// too heavy for a useful answer and the farthest objects are left out.
 pub const MAX_TRIANGLES: usize = 8_000_000;
 
 /// The surface of a solid object, in its own space. Every face, those that

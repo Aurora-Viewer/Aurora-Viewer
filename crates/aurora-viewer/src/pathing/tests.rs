@@ -546,7 +546,7 @@ fn a_stale_answer_is_thrown_away() {
     assert!(nav.leads());
     assert!(nav.due(goal, None, false, now), "asked again at once");
     nav.ask(2, goal, now);
-    assert!(nav.stalled(Vec3::ZERO, Vec3::X, now));
+    assert!(nav.stalled(Vec3::ZERO, Vec3::X, false, now));
     assert!(!nav.answered(2, &Outcome::Direct { floor: 20.0 }), "asked before the stop");
 }
 
@@ -573,17 +573,83 @@ fn three_stops_without_progress_end_it() {
     let now = Instant::now();
     let mut nav = Navigator::default();
     nav.start();
+    let goal = Vec3::X * 20.0;
+    nav.ask(1, goal, now);
     for i in 0..3 {
-        assert!(nav.stalled(Vec3::X * i as f32 * 0.2, Vec3::X, now));
+        // (metres along the wall are no progress)
+        assert!(nav.stalled(Vec3::Y * i as f32 * 5.0, Vec3::X, false, now));
     }
-    assert!(!nav.stalled(Vec3::ZERO, Vec3::X, now));
+    assert!(!nav.stalled(Vec3::Y * 15.0, Vec3::X, false, now));
     assert_eq!(nav.blocked().len(), 3);
-    assert!(nav.stalled(Vec3::X * 5.0, Vec3::X, now), "real progress gives three more");
-    nav.ask(1, Vec3::ZERO, now + Duration::from_secs(40));
+    let later = now + Duration::from_secs(40);
+    assert!(!nav.clone().stalled(Vec3::ZERO, Vec3::X, false, later), "nor is time");
+    assert!(nav.clone().stalled(Vec3::ZERO, Vec3::X, true, later), "but when following");
+    assert!(nav.stalled(Vec3::X * 5.0, Vec3::X, false, now), "nearer the goal: three more");
+    nav.ask(1, goal, later);
     assert!(nav.blocked().is_empty(), "the spots open again");
     assert!(nav.answered(1, &Outcome::None));
     assert!(!nav.leads());
-    assert!(!nav.stalled(Vec3::X * 50.0, Vec3::X, now), "no way: as without a route");
+    assert!(!nav.stalled(Vec3::X * 15.0, Vec3::X, false, now), "no way: as without a route");
+}
+
+#[test]
+fn a_plan_that_cannot_come_leaves_the_straight_walk_and_is_asked_again() {
+    let now = Instant::now();
+    let mut nav = Navigator::default();
+    nav.start();
+    let goal = Vec3::X * 20.0;
+    nav.ask(1, goal, now);
+    nav.failed();
+    assert!(!nav.leads() && !nav.holds(0.01));
+    assert!(nav.due(goal, None, false, now + Duration::from_secs(2)));
+}
+
+#[test]
+fn a_heavy_place_is_planned_less_often_even_after_a_runner() {
+    let now = Instant::now();
+    let mut nav = Navigator::default();
+    nav.start();
+    nav.ask(1, Vec3::ZERO, now);
+    assert!(nav.answered(1, &Outcome::Direct { floor: 0.0 }));
+    nav.took = Duration::from_millis(400);
+    let moved = Vec3::X * 5.0;
+    assert!(!nav.due(moved, None, false, now + Duration::from_millis(1500)));
+    assert!(nav.due(moved, None, false, now + Duration::from_millis(2100)));
+}
+
+#[test]
+fn a_goal_on_a_crate_is_walked_to_at_its_foot() {
+    // a wall, and beyond it a crate too high to step on
+    let place = wall().with([109.6, 99.6, 0.0], [110.4, 100.4, 1.3]);
+    let r = Request {
+        slack: 0.9,
+        ..request([100.0, 101.0, 0.0], [110.0, 100.0, 1.3])
+    };
+    let way = place.checked(r);
+    let end = way[way.len() - 1];
+    assert!((end.z - LAND).abs() < 0.1 && end.truncate().distance(Vec2::new(110.0, 100.0)) <= 0.9);
+    // not to the room under the floor of the goal
+    let r = request([112.0, 92.0, 0.0], [112.0, 100.0, 3.0]);
+    let closed = upstairs().with([100.0, 80.0, 0.0], [101.0, 81.0, 0.1]);
+    let end = closed.checked(r).pop().expect("a way");
+    assert!(end.z > LAND + 2.5);
+}
+
+#[test]
+fn a_goal_under_a_slope_is_the_ground_there() {
+    let place = wall();
+    let way = place.way([100.0, 101.0, 0.0], [110.0, 101.0, -3.0]);
+    assert!((way[way.len() - 1].z - LAND).abs() < 0.1);
+}
+
+#[test]
+fn a_route_under_a_leader_gone_upstairs_is_not_kept() {
+    let place = upstairs();
+    let below = Request {
+        keep: vec![at([112.0, 100.0, 0.0])],
+        ..request([112.0, 92.0, 0.0], [112.0, 100.0, 3.0])
+    };
+    assert!(matches!(place.answer(below), Outcome::Route { .. }));
 }
 
 #[test]

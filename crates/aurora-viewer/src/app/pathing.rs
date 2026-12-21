@@ -73,7 +73,8 @@ impl Pathing {
         }
     }
 
-    fn ask(&mut self, taken: PathSnapshot) {
+    /// False when no thread is there to answer.
+    fn ask(&mut self, taken: PathSnapshot, holding: Duration) -> bool {
         self.taken = format!(
             "snapshot {:.2} ms over {} frames ({:.2} ms at most), {} still loading",
             taken.spent.as_secs_f32() * 1000.0,
@@ -82,7 +83,11 @@ impl Pathing {
             taken.loading,
         );
         let snapshot = taken.finish();
-        self.taken += &format!(", {} objects", snapshot.pieces.len());
+        self.taken += &format!(
+            ", {} objects, {:.2} ms at most to hold their detail",
+            snapshot.pieces.len(),
+            holding.as_secs_f32() * 1000.0
+        );
         if self.worker.is_none() {
             match Worker::start() {
                 Ok(worker) => self.worker = Some(worker),
@@ -91,11 +96,25 @@ impl Pathing {
         }
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = Some(cancel.clone());
-        if let Some(worker) = &self.worker
-            && worker.ask.send((snapshot, cancel)).is_err()
-        {
-            log::warn!("pathing: the worker is gone");
-            self.worker = None;
+        self.worker
+            .as_ref()
+            .is_some_and(|worker| worker.ask.send((snapshot, cancel)).is_ok())
+    }
+
+    /// The next answer. When the thread is gone, a new one starts at the
+    /// next plan.
+    fn answer(&mut self) -> Result<Option<Answer>, mpsc::TryRecvError> {
+        let Some(worker) = &self.worker else {
+            return Ok(None);
+        };
+        match worker.answers.try_recv() {
+            Ok(answer) => Ok(Some(answer)),
+            Err(mpsc::TryRecvError::Empty) => Ok(None),
+            Err(gone) => {
+                log::warn!("pathing: the worker is gone");
+                self.worker = None;
+                Err(gone)
+            }
         }
     }
 }
@@ -153,7 +172,15 @@ impl App {
             }
         }
         let mut rerouted = false;
-        while let Some(a) = self.pathing.worker.as_ref().and_then(|w| w.answers.try_recv().ok()) {
+        loop {
+            let a = match self.pathing.answer() {
+                Ok(Some(answer)) => answer,
+                Ok(None) => break,
+                Err(_) => {
+                    ap.nav.failed();
+                    break;
+                }
+            };
             let route = matches!(a.outcome, Outcome::Route { .. });
             let told = match &a.outcome {
                 Outcome::Route { points, complete } => format!("a route of {} points, complete: {complete}", points.len()),
@@ -192,18 +219,22 @@ impl App {
                 blocked: ap.nav.blocked(),
                 ..request
             };
+            // (its list this frame, its objects from the next one on)
             self.pathing.taking = Some(self.scene.begin_path_snapshot(&self.world, request));
-        }
-        if let Some(taking) = &mut self.pathing.taking {
+        } else if let Some(taking) = &mut self.pathing.taking {
             if !ap.nav.awaits(taking.generation()) {
                 self.pathing.taking = None;
             } else if self.scene.continue_path_snapshot(&self.world, taking, BUDGET)
                 && let Some(taken) = self.pathing.taking.take()
             {
-                self.pathing.ask(taken);
+                if !self.pathing.ask(taken, self.scene.path_detail_longest()) {
+                    ap.nav.failed();
+                }
             }
         }
-        self.scene.update_path_detail(&self.world, Some(position));
+        // (at rest beside the leader nothing is planned)
+        let near = (!ap.resting()).then_some(position);
+        self.scene.update_path_detail(&self.world, near);
         if rerouted && self.demo {
             self.demo_judge_route();
         }
