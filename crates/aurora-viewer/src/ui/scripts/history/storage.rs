@@ -50,12 +50,14 @@ impl Scope {
     }
 
     fn identity(&self, target: ScriptTarget) -> Uuid {
-        // Bind the envelope to its account, grid and full target, including the containing prim.
+        // Bind the envelope to its account, grid and script item. The
+        // containing prim is deliberately left out: taking an attachment
+        // off and wearing it again rezzes it under a new prim id, and the
+        // history should follow the script, not the prim.
         let mut digest = Sha256::new();
         digest.update(b"aurora-script-history-v1");
         digest.update(self.agent.as_bytes());
         digest.update(self.grid.as_bytes());
-        digest.update(target.object.as_bytes());
         digest.update(target.item.as_bytes());
         Uuid::from_bytes(digest.finalize()[..16].try_into().expect("SHA-256 outputs 32 bytes"))
     }
@@ -447,7 +449,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn scope_distinguishes_prims_and_grids() {
+    fn scope_identity_follows_the_item_across_prims_and_grids() {
         let account = PathBuf::from("account/script-history");
         let scope = Scope {
             account,
@@ -461,7 +463,14 @@ mod tests {
             item,
             object: Uuid::from_u128(2),
         };
-        assert_ne!(scope.identity(a), scope.identity(b));
+        // The same script item in another prim (an attachment taken off
+        // and worn again gets a new prim id) keeps its history.
+        assert_eq!(scope.identity(a), scope.identity(b));
+        let other_item = ScriptTarget {
+            item: Uuid::from_u128(3),
+            object: Uuid::nil(),
+        };
+        assert_ne!(scope.identity(a), scope.identity(other_item));
         let other = Scope {
             grid: "two".into(),
             ..scope.clone()
