@@ -408,9 +408,14 @@ fn history_holds_last_frame(written: Option<u64>, frame: u64, reset: bool) -> bo
 struct Draw {
     /// x, y, width, height.
     scissor: [u32; 4],
+    /// The clip on frame generation's frame ([`moved_scissor`]); None:
+    /// nothing of it is on that frame.
+    moved: Option<[u32; 4]>,
     texture: egui::TextureId,
     indices: Range<u32>,
     base_vertex: i32,
+    /// Its vertices, in the collected list.
+    vertices: Range<usize>,
 }
 
 /// The camera and the surface of a frame.
@@ -442,6 +447,28 @@ fn scissor(clip: egui::Rect, pixels_per_point: f32, size: [u32; 2]) -> Option<[u
     let (x0, y0) = (px(clip.min.x, size[0]), px(clip.min.y, size[1]));
     let (x1, y1) = (px(clip.max.x, size[0]), px(clip.max.y, size[1]));
     (x1 > x0 && y1 > y0).then(|| [x0, y0, x1 - x0, y1 - y0])
+}
+
+/// `scissor` on frame generation's frame, for a draw whose `vertices` are
+/// moved there by their `shift` (pixels of a surface of `size`). A local
+/// clip moves with what it clips: a plate changing size cross-fades its two
+/// faces inside the plate (`ui::nameplate::paint`), and a clip left where
+/// the real frame has it would cut them at the plate's old edge. A clip
+/// over the whole surface stays as it is, and so does one over vertices
+/// moved apart (labels of different keys in one draw): moving it by one
+/// would show or cut the others. None when nothing of it is on the surface.
+fn moved_scissor(scissor: [u32; 4], vertices: &[Vertex], size: [u32; 2]) -> Option<[u32; 4]> {
+    let Some(first) = vertices.first() else {
+        return Some(scissor);
+    };
+    if scissor == [0, 0, size[0], size[1]] || vertices.iter().any(|v| v.shift != first.shift) {
+        return Some(scissor);
+    }
+    let [dx, dy] = first.shift.map(|s| s.round() as i64);
+    let [x, y, w, h] = scissor.map(i64::from);
+    let (x0, y0) = ((x + dx).max(0), (y + dy).max(0));
+    let (x1, y1) = ((x + w + dx).min(i64::from(size[0])), (y + h + dy).min(i64::from(size[1])));
+    (x1 > x0 && y1 > y0).then(|| [x0, y0, x1 - x0, y1 - y0].map(|v| v as u32))
 }
 
 /// The meshes of `primitives` (what the interface painted for the world)
@@ -518,14 +545,17 @@ fn collect(
                             let offset = (first_vertex as i32 - draw.base_vertex) as u32;
                             indices.extend(mesh.indices.iter().map(|i| i + offset));
                             draw.indices.end = indices.len() as u32;
+                            draw.vertices.end = vertices.len();
                         }
                         None => {
                             indices.extend_from_slice(&mesh.indices);
                             draws.push(Draw {
                                 scissor,
+                                moved: Some(scissor),
                                 texture: mesh.texture_id,
                                 indices: first_index as u32..indices.len() as u32,
                                 base_vertex: first_vertex as i32,
+                                vertices: first_vertex..vertices.len(),
                             });
                         }
                     }
@@ -540,6 +570,10 @@ fn collect(
     }
     if let Some((key, first)) = keyed {
         move_keyed(key, &mut vertices[first..], view, places);
+    }
+    // (every shift is known once all is in)
+    for draw in draws.iter_mut() {
+        draw.moved = moved_scissor(draw.scissor, &vertices[draw.vertices.clone()], view.size);
     }
 }
 
@@ -1040,7 +1074,7 @@ impl LabelDepth {
             }
             None => pass.set_pipeline(&self.pipeline),
         }
-        self.draw(&mut pass, bind_group, egui, true);
+        self.draw(&mut pass, bind_group, egui, false);
         drop(pass);
         self.moved_history = None;
         if let Some(frame) = self.steady_frame
@@ -1053,22 +1087,26 @@ impl LabelDepth {
     }
 
     /// The prepared meshes, in order, with `bind_group` and the textures of
-    /// `egui`; `warn`: a missing texture is logged (once a frame, by the
-    /// frame's own pass).
-    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, bind_group: &wgpu::BindGroup, egui: &egui_wgpu::Renderer, warn: bool) {
+    /// `egui`; `moved`: on frame generation's frame, each clip moved with
+    /// its labels (`Draw::moved`). A missing texture is logged once a frame,
+    /// by the frame's own pass.
+    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, bind_group: &wgpu::BindGroup, egui: &egui_wgpu::Renderer, moved: bool) {
         pass.set_bind_group(0, bind_group, &[]);
         pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
         pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
         let (mut scissor, mut bound) = (None, None);
         for draw in &self.draws {
+            let Some(clip) = (if moved { draw.moved } else { Some(draw.scissor) }) else {
+                continue;
+            };
             let Some(texture) = egui.texture(&draw.texture) else {
-                if warn {
+                if !moved {
                     log::warn!("label texture missing: {:?}", draw.texture);
                 }
                 continue;
             };
-            if scissor.replace(draw.scissor) != Some(draw.scissor) {
-                let [x, y, w, h] = draw.scissor;
+            if scissor.replace(clip) != Some(clip) {
+                let [x, y, w, h] = clip;
                 pass.set_scissor_rect(x, y, w, h);
             }
             if bound.replace(draw.texture) != Some(draw.texture) {
@@ -1149,7 +1187,7 @@ impl LabelDepth {
             }
             None => pass.set_pipeline(&moved.pipeline),
         }
-        self.draw(&mut pass, bind_group, egui, false);
+        self.draw(&mut pass, bind_group, egui, true);
         true
     }
 }
@@ -1217,9 +1255,15 @@ mod tests {
                 }),
             }]
         };
+        // the first labels above the 64 KiB the buffer starts with and within
+        // the device's 100,000 bytes, the second beyond them, whatever a
+        // vertex weighs
+        let vertex = std::mem::size_of::<Vertex>();
+        let (fits, too_many) = (96_000 / vertex, 200_000 / vertex);
+        assert!(fits * vertex > 64 * 1024);
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let original = labels.vertex_buffer.clone();
-        labels.prepare(&device, &queue, &depth, &mut mesh(4000), &view);
+        labels.prepare(&device, &queue, &depth, &mut mesh(fits), &view);
         if refused {
             assert_eq!(labels.vertex_buffer, original);
             assert!(!labels.any());
@@ -1227,7 +1271,7 @@ mod tests {
             assert_eq!(labels.vertex_buffer.size(), 100_000);
             assert!(labels.any());
             let valid = labels.vertex_buffer.clone();
-            labels.prepare(&device, &queue, &depth, &mut mesh(8000), &view);
+            labels.prepare(&device, &queue, &depth, &mut mesh(too_many), &view);
             assert_eq!(labels.vertex_buffer, valid);
             assert!(
                 !labels.any(),
@@ -1576,6 +1620,63 @@ mod tests {
         assert_eq!(scissor(clip, 1.5, [800, 600]), Some([0, 31, 151, 569]));
         assert_eq!(scissor(Rect::NOTHING, 1.0, [800, 600]), None);
         assert_eq!(scissor(Rect::EVERYTHING, 1.0, [800, 600]), Some([0, 0, 800, 600]));
+    }
+
+    #[test]
+    fn a_local_clip_moves_with_the_label_it_clips() {
+        let moved = |shift: [f32; 2]| Vertex {
+            pos: [0.0; 2],
+            uv: [0.0; 2],
+            color: [255; 4],
+            depth: 0.5,
+            shift,
+        };
+        let size = [800, 600];
+        // a plate changing size, its faces cross-fading inside it
+        let plate = [100, 200, 60, 20];
+        assert_eq!(moved_scissor(plate, &[moved([-4.0, 3.0]); 4], size), Some([96, 203, 60, 20]));
+        // the whole surface stays the whole surface
+        assert_eq!(
+            moved_scissor([0, 0, 800, 600], &[moved([-4.0, 3.0]); 4], size),
+            Some([0, 0, 800, 600])
+        );
+        // at the edge, cut to the surface; off it, not drawn
+        assert_eq!(
+            moved_scissor([790, 10, 10, 10], &[moved([6.0, 0.0]); 2], size),
+            Some([796, 10, 4, 10])
+        );
+        assert_eq!(moved_scissor([795, 10, 5, 10], &[moved([9.0, 0.0]); 2], size), None);
+        // labels moved apart: the clip stays where the real frame has it
+        assert_eq!(moved_scissor(plate, &[moved([-4.0, 3.0]), moved([2.0, 0.0])], size), Some(plate));
+    }
+
+    #[test]
+    fn a_keyed_label_clipped_to_its_plate_takes_its_clip_along() {
+        // a tag whose contents are clipped to its plate (a plate changing
+        // size), drawn by two frames with the camera turning
+        let (vp1, vp2) = (view().view_proj, camera(Vec3::ZERO, Vec3::new(1.0, 0.05, 0.0)));
+        let at = Vec3::new(5.0, 0.0, 1.0);
+        let mut places = Places::default();
+        let mut draws_of = |n: u64, vp: Mat4| {
+            let view = frame(n, vp);
+            places.begin(view.frame, view.cut);
+            let mut primitives = keyed_labels(&[(at, "tag")], vp, 0.0);
+            let centre = pixel(vp, at).round();
+            for p in &mut primitives {
+                p.clip_rect = Rect::from_center_size(pos2(centre.x, centre.y), vec2(16.0, 16.0));
+            }
+            let (mut vertices, mut indices, mut draws) = (Vec::new(), Vec::new(), Vec::new());
+            collect(&mut primitives, &view, &mut places, &mut vertices, &mut indices, &mut draws);
+            (vertices, draws)
+        };
+        draws_of(1, vp1);
+        let (vertices, draws) = draws_of(2, vp2);
+        assert_eq!(draws.len(), 1);
+        let shift = Vec2::from(vertices[0].shift);
+        assert!(shift.length() > 2.0, "the camera's turn moves it: {shift}");
+        let [x, y, w, h] = draws[0].scissor;
+        let want = [x as f32 + shift.x, y as f32 + shift.y].map(|v| v.round() as u32);
+        assert_eq!(draws[0].moved, Some([want[0], want[1], w, h]));
     }
 
     /// `render_moved` makes its pipelines at its first use, from these
