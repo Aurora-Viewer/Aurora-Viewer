@@ -405,6 +405,8 @@ region-restart-cancelled-text = A manager cancelled the restart of { $elide ->
     }.
 
 region-restart-minimize = Minimise
+window-tray-minimized = Minimised
+window-tray-minimize = Minimise
 
 region-restart-neighbour = Neighbour region: { $region }
 

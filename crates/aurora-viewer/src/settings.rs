@@ -1755,6 +1755,17 @@ pub struct Settings {
     /// FSShowCurrencyBalanceInStatusbar, on by default; #1340): hidden, it
     /// stays out of sight on a stream.
     pub show_balance: bool,
+    /// The dock's window tray (the islands' dock): one chicklet after the
+    /// dock for each open window that has no toolbar button of its own
+    /// (a script editor), and a minimized one lives there instead of as a
+    /// floating title bar. Off, minimized windows keep their bar, as in
+    /// the reference viewers.
+    pub window_tray: bool,
+    /// Hovering a tray chicklet shows a preview of its window above it,
+    /// after a short hover: the window's last visible frame, reduced.
+    /// Off, the chicklet shows its title-and-state tooltip only. Served
+    /// only while `window_tray` is on.
+    pub show_window_previews: bool,
     /// People › Near you as Firestorm's radar table (`ui/people/radar.rs`)
     /// instead of the rows grouped by range and the sheet of
     /// `ui/people/nearby.rs`.
@@ -3317,6 +3328,8 @@ impl Default for Settings {
             immersive_huds: true,
             show_net_stats: false,
             show_balance: true,
+            window_tray: true,
+            show_window_previews: true,
             classic_people: false,
             classic_restart_alert: false,
             classic_chat_lines: false,
