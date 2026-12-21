@@ -89,3 +89,23 @@ fn a_held_line_stays_until_it_is_unsaid() {
     vf.unsay(refusal, 21.2);
     assert_eq!(until(&vf), Some(("Photo saved".to_owned(), 23.6)));
 }
+
+/// A frame slower than the hold's margin (0.3 s) does not drop a held
+/// refusal: held with the pass's own clock before the line is drawn, it is
+/// still shown at that time. Held with the last pass's clock, it would go.
+#[test]
+fn a_held_line_survives_a_slow_frame() {
+    let refusal = "The \u{201c}Save as\u{201d} window is already open";
+    let mut vf = Viewfinder::default();
+    vf.say(refusal, false, 10.0);
+    vf.hold(refusal, 12.5);
+    // the next pass comes 0.5 s later: held with its own time first
+    vf.hold(refusal, 13.0);
+    assert_eq!(vf.line(13.0).map(|(text, _, _)| text.as_str()), Some(refusal));
+    // held only with the last pass's time, the line would have gone
+    let mut late = Viewfinder::default();
+    late.say(refusal, false, 10.0);
+    late.hold(refusal, 12.5);
+    assert!(late.line(13.0).is_none());
+    assert!(late.message.is_none());
+}

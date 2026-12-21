@@ -552,8 +552,9 @@ impl Viewfinder {
     }
 
     /// The line `text` stays while what it tells of lasts (a file dialog
-    /// still open), called each frame: only while the line still says it,
-    /// a line said since is not replaced.
+    /// still open), called each frame inside the interface's pass with its
+    /// own `now`, before `show`: only while the line still says it, a line
+    /// said since is not replaced.
     pub fn hold(&mut self, text: &str, now: f64) {
         if let Some((said, _, until)) = &mut self.message
             && said == text
@@ -561,6 +562,15 @@ impl Viewfinder {
             *until = until.max(now + 0.3);
             self.said_until = self.said_until.max(*until);
         }
+    }
+
+    /// The line at the top at `now`, if its time is not over; one whose
+    /// time is over goes.
+    fn line(&mut self, now: f64) -> Option<&(String, bool, f64)> {
+        if self.message.as_ref().is_some_and(|(_, _, until)| now >= *until) {
+            self.message = None;
+        }
+        self.message.as_ref()
     }
 
     /// The line `text` goes now, if the line still says it (`hold` ended).
@@ -633,12 +643,8 @@ impl Viewfinder {
         if shows && !self.hinted && !self.menu && !self.help && !card {
             hint(ctx, p, screen, if ctl { 156.0 } else { 128.0 }, ctl && !pad);
         }
-        if let Some((text, error, until)) = &self.message {
-            if f.now < *until {
-                message(ctx, p, screen, text, *error);
-            } else {
-                self.message = None;
-            }
+        if let Some((text, error, _)) = self.line(f.now) {
+            message(ctx, p, screen, text, *error);
         }
         let manual = s.dof.focus == PhotoFocus::Manual;
         let active = matches!(self.af.phase, Phase::Hunt | Phase::Fail) || (self.af.recent(f.now) && shows);
