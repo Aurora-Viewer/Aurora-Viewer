@@ -203,6 +203,14 @@ fn text(e: &Editor) -> &str {
     if e.tools.processed { &e.tools.processed_source } else { &e.source }
 }
 
+/// Drop the popup and snippet state tied to text a whole-source
+/// replacement (undo, revert, file open) supersedes.
+fn clear_transient(e: &mut Editor) {
+    e.tools.snippet = None;
+    e.tools.popup = None;
+    e.tools.popup_dismissed = None;
+}
+
 /// The declaration holding at the caret, if the word there is one of the
 /// script's own names.
 fn definition_at(e: &Editor, ctx: &egui::Context, id: Id) -> Option<super::completion::Declaration> {
@@ -305,6 +313,7 @@ fn run(
         }
         Command::Undo | Command::Redo => {
             editing::undo(ctx, id, &mut e.source, matches!(command, Command::Redo));
+            clear_transient(e);
             e.tools.scroll_to_cursor = true;
         }
         Command::Cut | Command::Copy => {
@@ -2741,6 +2750,7 @@ pub(super) fn dialogs(
                 if flat_button(ui, p, aurora_i18n::tr!("script-menu-revert")).clicked() {
                     let end = e.source.chars().count();
                     editing::replace(ctx, original_id, &mut e.source, 0..end, &e.baseline);
+                    clear_transient(e);
                     e.compile = e.baseline_compile;
                     e.experience.selected = e.experience.baseline;
                     e.tools.revert = false;
@@ -2774,6 +2784,7 @@ pub(super) fn dialogs(
                 {
                     let end = e.source.chars().count();
                     editing::replace(ctx, original_id, &mut e.source, 0..end, &source);
+                    clear_transient(e);
                     e.tools.external_snapshot.clone_from(&e.source);
                     if e.tools.incoming_external {
                         actions.extend(e.save());
@@ -2858,6 +2869,7 @@ fn poll_files(ctx: &egui::Context, e: &mut Editor, id: Id, settings: &ScriptSett
             files::Done::Opened(source) if e.can_edit && e.loaded && e.saving.is_none() && e.source == e.tools.file_snapshot => {
                 let end = e.source.chars().count();
                 editing::replace(ctx, id, &mut e.source, 0..end, &source);
+                clear_transient(e);
                 e.status = aurora_i18n::tr!("script-file-opened").into();
             }
             files::Done::Opened(source) => {
@@ -2885,6 +2897,7 @@ fn poll_files(ctx: &egui::Context, e: &mut Editor, id: Id, settings: &ScriptSett
             Ok(source) if e.can_edit && e.loaded && e.saving.is_none() && e.source == e.tools.external_snapshot => {
                 let end = e.source.chars().count();
                 editing::replace(ctx, id, &mut e.source, 0..end, &source);
+                clear_transient(e);
                 e.tools.external_snapshot.clone_from(&e.source);
                 if let Some(action) = e.save() {
                     actions.push(action);
@@ -3832,6 +3845,69 @@ mod tests {
             e.source
         );
         assert!(!e.source.contains("for (integer"), "the expansion is gone: {}", e.source);
+    }
+
+    #[test]
+    fn menu_undo_ends_the_fill() {
+        use aurora_net::scripts::ScriptTarget;
+        use uuid::Uuid;
+
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let target = ScriptTarget {
+            object: Uuid::nil(),
+            item: Uuid::from_u128(27),
+        };
+        let _icons = crate::ui::icons::Icons::load(&ctx, None);
+        let mut editors = super::super::Editors::default();
+        let request = editors.open(target, "Script".into(), true, true, 0).expect("load");
+        editors.loaded(request, target, Ok("default\n{\n    state_entry()\n    {\n        f".into()));
+        let e = &mut editors.documents[0];
+        e.tools.focus_start = false;
+        let mut settings = ScriptSettings::default();
+        let mut prefs = Panels::default();
+        let id = Id::unique("menu_undo_snippet_test");
+        let end = e.source.chars().count();
+        editing::select(&ctx, id, end..end, true);
+        let mut frame = |e: &mut Editor, events: Vec<egui::Event>, time: f64| {
+            let mut actions = Vec::new();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(900.0, 600.0))),
+                    events,
+                    time: Some(time),
+                    focused: true,
+                    ..Default::default()
+                },
+                |ui| body(ui, &p, e, id, &mut settings, &mut prefs, &mut actions),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        frame(e, vec![], 0.0);
+        frame(e, vec![egui::Event::Text("o".into())], 0.1);
+        frame(e, vec![key(egui::Key::Enter)], 0.2);
+        assert!(e.tools.snippet.is_some(), "the fill is active");
+        frame(e, vec![], 0.25);
+        // The menu posts its command inside the frame, as the menus do.
+        let mut actions = Vec::new();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(900.0, 600.0))),
+                time: Some(0.3),
+                focused: true,
+                ..Default::default()
+            },
+            |ui| {
+                ui.ctx().data_mut(|d| d.insert_temp(Id::unique((id, "command")), Command::Undo));
+                body(ui, &p, e, id, &mut settings, &mut prefs, &mut actions);
+                dialogs(ui.ctx(), &p, e, id, &mut settings, &mut prefs, &mut actions);
+            },
+        );
+        output.textures_delta.clear();
+        assert!(e.tools.snippet.is_none(), "menu Undo ends the fill: source={:?}", e.source);
     }
 
     #[test]
