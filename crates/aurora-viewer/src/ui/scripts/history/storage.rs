@@ -236,7 +236,11 @@ pub(super) struct List {
 /// The grid's change marker: bumped by every recorded save and clear, so
 /// other viewers can tell their cached list is stale. Absent files read 0.
 pub(super) fn generation(scope: &Scope) -> io::Result<u64> {
-    match fs::read_to_string(scope.folder().join(GENERATION)) {
+    generation_in(&scope.folder())
+}
+
+fn generation_in(folder: &Path) -> io::Result<u64> {
+    match fs::read_to_string(folder.join(GENERATION)) {
         Ok(text) => text
             .trim()
             .parse::<u64>()
@@ -247,9 +251,12 @@ pub(super) fn generation(scope: &Scope) -> io::Result<u64> {
 }
 
 fn bump_generation(scope: &Scope) -> io::Result<()> {
-    let folder = scope.folder();
-    fs::create_dir_all(&folder)?;
-    let next = generation(scope).unwrap_or(0).saturating_add(1);
+    bump_generation_in(&scope.folder())
+}
+
+fn bump_generation_in(folder: &Path) -> io::Result<()> {
+    fs::create_dir_all(folder)?;
+    let next = generation_in(folder).unwrap_or(0).saturating_add(1);
     crate::atomic_file::write(&folder.join(GENERATION), next.to_string().as_bytes())
 }
 
@@ -313,6 +320,10 @@ fn append_with_key(
     let duplicate = newest.as_ref().is_some_and(|last| {
         last.id == saved.id || (last.source == saved.source && last.compile == saved.compile && last.outcome == saved.outcome)
     });
+    // Other viewers must learn of the change before it happens: if a
+    // write or a prune below fails part-way, their cached lists are
+    // already stale-marked instead of silently out of date.
+    bump_generation(scope)?;
     if !duplicate {
         if saved.source.len() > MAX_SOURCE || opened.as_ref().is_some_and(|opened| opened.source.len() > MAX_SOURCE) {
             return Err(io::Error::other("script history source too large"));
@@ -340,22 +351,33 @@ fn append_with_key(
     let mut account = account_files(scope)?;
     account.sort_unstable_by(|a, b| (a.modified, a.order, &a.path).cmp(&(b.modified, b.order, &b.path)));
     let mut total: u64 = account.iter().map(|file| file.bytes).sum();
+    let mut bumped = std::collections::HashSet::new();
     for file in account {
         if total <= BUDGET {
             break;
         }
+        // Budget pruning can reach other grids: invalidate each affected
+        // grid's cached lists before deleting any of its files.
+        if let Some(grid_folder) = file.path.parent()
+            && bumped.insert(grid_folder.to_path_buf())
+        {
+            bump_generation_in(grid_folder)?;
+        }
         fs::remove_file(file.path)?;
         total -= file.bytes;
     }
-    bump_generation(scope)
+    Ok(())
 }
 
 pub(super) fn clear_grid(scope: &Scope) -> io::Result<()> {
     let _lock = scope.lock()?;
+    // Invalidate other viewers before deleting anything: if a removal
+    // fails part-way, their cached lists are already stale-marked.
+    bump_generation(scope)?;
     for file in snapshots(&scope.folder(), None)? {
         fs::remove_file(file.path)?;
     }
-    bump_generation(scope)
+    Ok(())
 }
 
 type Job = Box<dyn FnOnce() + Send>;
@@ -388,15 +410,20 @@ pub(super) fn write_background(
 ) -> crossbeam_channel::Receiver<io::Result<()>> {
     let ctx = ctx.clone();
     let (tx, rx) = crossbeam_channel::bounded(1);
+    let job_tx = tx.clone();
     let job: Job = Box::new(move || {
-        let _ = tx.send(task());
+        let _ = job_tx.send(task());
         ctx.request_repaint();
     });
     match write_worker() {
         Some(worker) => {
             let _ = worker.send(job);
         }
-        None => job(),
+        // No writer thread: report the failure instead of doing storage
+        // work (sealing, lock waits) on the caller's frame thread.
+        None => {
+            let _ = tx.send(Err(io::Error::other("script history writer unavailable")));
+        }
     }
     rx
 }
