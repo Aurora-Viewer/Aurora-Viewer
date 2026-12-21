@@ -23,7 +23,11 @@ use aurora_net::scripts::{CompileTarget, ScriptSaved, ScriptTarget};
 use chrono::Datelike;
 use crossbeam_channel::{Receiver, TryRecvError};
 use egui::{Align, Context, FontId, Id, Layout, Rect, RichText, Sense, Ui, Vec2};
-use std::{io, ops::Range};
+use std::{
+    io,
+    ops::Range,
+    time::{Duration, Instant},
+};
 use uuid::Uuid;
 
 const WINDOW: &str = "script_local_history";
@@ -82,10 +86,13 @@ pub(super) struct History {
     pending: Option<Receiver<io::Result<List>>>,
     writes: Vec<(Scope, Option<ScriptTarget>, Receiver<io::Result<()>>)>,
     list: Option<List>,
+    generation_pending: Option<Receiver<io::Result<u64>>>,
+    last_generation_check: Option<Instant>,
     selected: usize,
     source_view: bool,
     failed: bool,
     write_failed: bool,
+    clear_failed: bool,
     restore_confirmation: Option<Uuid>,
     clear_confirmation: bool,
     preview: Preview,
@@ -115,6 +122,9 @@ impl History {
         self.target = None;
         self.pending = None;
         self.list = None;
+        self.generation_pending = None;
+        self.last_generation_check = None;
+        self.clear_failed = false;
         self.restore_confirmation = None;
         self.preview = Preview::default();
     }
@@ -179,12 +189,21 @@ impl History {
             let relevant = Some(scope) == self.scope.as_ref();
             match rx.try_recv() {
                 Ok(Ok(())) => {
+                    if relevant && target.is_none() {
+                        self.clear_failed = false;
+                    }
                     refresh |= relevant && (target.is_none() || *target == self.target);
                     false
                 }
                 Err(TryRecvError::Empty) => true,
                 _ => {
                     self.write_failed |= relevant;
+                    if relevant && target.is_none() {
+                        // A failed clear may have removed only some records:
+                        // reload what is actually stored and say so.
+                        self.clear_failed = true;
+                        refresh = true;
+                    }
                     false
                 }
             }
@@ -212,6 +231,36 @@ impl History {
                     self.preview = Preview::default();
                     self.failed = true;
                 }
+            }
+        }
+        self.poll_generation(ctx);
+    }
+
+    /// Another viewer's save or clear moves the stored generation on; when
+    /// it differs from the loaded list's, reload the list.
+    fn poll_generation(&mut self, ctx: &Context) {
+        if self.open
+            && self.list.is_some()
+            && self.generation_pending.is_none()
+            && self
+                .last_generation_check
+                .is_none_or(|checked| checked.elapsed() >= Duration::from_secs(1))
+            && let Some(scope) = self.scope.clone()
+        {
+            self.last_generation_check = Some(Instant::now());
+            self.generation_pending = storage::background(ctx, move || storage::generation(&scope));
+        }
+        if let Some(rx) = self.generation_pending.as_ref() {
+            match rx.try_recv() {
+                Ok(Ok(generation)) => {
+                    self.generation_pending = None;
+                    if self.open && self.list.as_ref().is_some_and(|list| list.generation != generation) {
+                        self.refresh(ctx);
+                    }
+                }
+                Ok(Err(_)) => self.generation_pending = None,
+                Err(TryRecvError::Empty) => {}
+                Err(_) => self.generation_pending = None,
             }
         }
     }
@@ -321,9 +370,8 @@ impl History {
             .inner
         });
         if dialog.inner.0 {
-            self.list = None;
-            self.preview = Preview::default();
-            self.pending = None;
+            // The list stays until the clear lands (or fails and reloads):
+            // poll refreshes it either way.
             self.write(ctx, scope, None, storage::clear_grid);
         }
         if dialog.inner.0 || dialog.inner.1 || dialog.should_close() {
@@ -347,7 +395,17 @@ impl History {
         if !self.can_restore(e) {
             return;
         }
-        let Some(revision) = self.selection() else { return };
+        let Some(revision) = self.selection().cloned() else { return };
+        // Another viewer may have cleared or rewritten the history since
+        // this list was loaded: apply only what still matches the stored
+        // generation, and refresh rather than restore a vanished revision.
+        let listed = self.list.as_ref().map(|list| list.generation);
+        let current = self.scope.as_ref().map(storage::generation);
+        if !matches!((listed, current), (Some(listed), Some(Ok(now))) if listed == now) {
+            e.status = tr!("script-history-changed").into();
+            self.refresh(ctx);
+            return;
+        }
         let window = format!("script_editor_{}_{}", e.target.object, e.target.item);
         let id = Id::unique((&window, "source_text"));
         let len = e.source.chars().count();
@@ -367,6 +425,9 @@ impl History {
         let mut command = None;
         if !enabled {
             ui.label(RichText::new(tr!("script-history-disabled")).color(p.muted));
+        }
+        if self.clear_failed {
+            ui.label(RichText::new(tr!("script-history-clear-failed")).color(p.warn));
         }
         let has_revisions = self.list.as_ref().is_some_and(|list| !list.revisions.is_empty());
         if has_revisions && self.list.as_ref().is_some_and(|list| list.unreadable) {
@@ -896,6 +957,7 @@ mod tests {
             list: Some(list),
             ..History::default()
         };
+        history.scope = Some(scope.clone());
         assert!(!history.can_restore(e));
         e.history_allowed = true;
         history.restore(&ctx, e);
@@ -997,6 +1059,69 @@ mod tests {
         storage::flush(std::time::Duration::from_secs(2));
         assert_eq!(recorded_sources(&after, target), ["edited again", "edited"]);
         storage::clear_grid(&after).unwrap();
+    }
+
+    #[test]
+    fn restore_refuses_a_revision_cleared_elsewhere() {
+        use super::super::{Action, Editors};
+
+        let ctx = Context::default();
+        let scope = Scope::new(Uuid::new_v4(), "demo".into(), true);
+        let target = ScriptTarget {
+            object: Uuid::nil(),
+            item: Uuid::new_v4(),
+        };
+        let mut editors = Editors::default();
+        editors.set_history_scope(Some(scope.clone()));
+        let load = editors.open(target, "Test".into(), true, true, 0).unwrap();
+        editors.loaded(load, target, Ok("opened".into()));
+        editors.documents[0].source = "submitted".into();
+        let Some(Action::Save { request, .. }) = editors.documents[0].save() else {
+            panic!("no save queued");
+        };
+        let reply = ScriptSaved {
+            asset: Uuid::new_v4(),
+            compiled: true,
+            checked: true,
+            errors: Vec::new(),
+        };
+        assert!(editors.saved_with_history(request, target, &Ok(reply), Some((&ctx, scope.clone(), 50))));
+        storage::flush(std::time::Duration::from_secs(2));
+        let list = storage::list(&scope, target).unwrap();
+        let e = &mut editors.documents[0];
+        e.source = "current edit".into();
+        e.history_allowed = true;
+        let mut history = History {
+            list: Some(list),
+            ..History::default()
+        };
+        history.scope = Some(scope.clone());
+        // Another viewer clears the grid's history after this list loaded.
+        storage::clear_grid(&scope).unwrap();
+        history.restore(&ctx, e);
+        assert_eq!(e.source, "current edit");
+    }
+
+    #[test]
+    fn clear_outcome_is_tracked_from_its_write_result() {
+        let ctx = Context::default();
+        let scope = Scope::new(Uuid::new_v4(), "demo".into(), true);
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        tx.send(Err(io::Error::other("locked"))).unwrap();
+        let mut history = History {
+            scope: Some(scope.clone()),
+            writes: vec![(scope.clone(), None, rx)],
+            ..History::default()
+        };
+        history.poll(&ctx);
+        assert!(history.clear_failed);
+        assert!(history.writes.is_empty());
+
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        tx.send(Ok(())).unwrap();
+        history.writes.push((scope.clone(), None, rx));
+        history.poll(&ctx);
+        assert!(!history.clear_failed);
     }
 
     #[test]

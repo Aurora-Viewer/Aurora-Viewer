@@ -16,6 +16,7 @@ const BUDGET: u64 = 128 * 1024 * 1024;
 // JSON escaping can grow a source byte into six bytes.
 const MAX_FILE: u64 = 6 * MAX_SOURCE as u64 + 4096;
 const EXTENSION: &str = "rev";
+const GENERATION: &str = "generation";
 const VERSION: u32 = 1;
 pub(crate) const STORE_ENTRY: (&str, &str) = ("Aurora Viewer script history", "local revisions v1");
 
@@ -225,6 +226,29 @@ fn write(key: &Key, identity: Uuid, path: &Path, revision: Revision) -> io::Resu
 pub(super) struct List {
     pub revisions: Vec<Revision>,
     pub unreadable: bool,
+    /// The grid's change marker when this list was read: another viewer's
+    /// save or clear moves it on, which is how an open window here notices.
+    pub generation: u64,
+}
+
+/// The grid's change marker: bumped by every recorded save and clear, so
+/// other viewers can tell their cached list is stale. Absent files read 0.
+pub(super) fn generation(scope: &Scope) -> io::Result<u64> {
+    match fs::read_to_string(scope.folder().join(GENERATION)) {
+        Ok(text) => text
+            .trim()
+            .parse::<u64>()
+            .map_err(|_| io::Error::other("invalid script history generation")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(0),
+        Err(error) => Err(error),
+    }
+}
+
+fn bump_generation(scope: &Scope) -> io::Result<()> {
+    let folder = scope.folder();
+    fs::create_dir_all(&folder)?;
+    let next = generation(scope).unwrap_or(0).saturating_add(1);
+    crate::atomic_file::write(&folder.join(GENERATION), next.to_string().as_bytes())
 }
 
 pub(super) fn list(scope: &Scope, target: ScriptTarget) -> io::Result<List> {
@@ -233,13 +257,19 @@ pub(super) fn list(scope: &Scope, target: ScriptTarget) -> io::Result<List> {
         return Ok(List {
             revisions: Vec::new(),
             unreadable: false,
+            generation: 0,
         });
     }
     let _lock = scope.lock()?;
+    let (generation, unreadable) = match generation(scope) {
+        Ok(generation) => (generation, false),
+        Err(_) => (0, true),
+    };
     if snapshots(&scope.folder(), None)?.is_empty() {
         return Ok(List {
             revisions: Vec::new(),
-            unreadable: false,
+            unreadable,
+            generation,
         });
     }
     let key = vault_key(scope, false)?;
@@ -247,7 +277,8 @@ pub(super) fn list(scope: &Scope, target: ScriptTarget) -> io::Result<List> {
     let prefix = key.names().name(&identity);
     let mut list = List {
         revisions: Vec::new(),
-        unreadable: false,
+        unreadable,
+        generation,
     };
     for file in snapshots(&scope.folder(), Some(&prefix))?.iter().take(MAX_REVISIONS) {
         match decode(&key, identity, file) {
@@ -314,7 +345,7 @@ fn append_with_key(
         fs::remove_file(file.path)?;
         total -= file.bytes;
     }
-    Ok(())
+    bump_generation(scope)
 }
 
 pub(super) fn clear_grid(scope: &Scope) -> io::Result<()> {
@@ -322,7 +353,7 @@ pub(super) fn clear_grid(scope: &Scope) -> io::Result<()> {
     for file in snapshots(&scope.folder(), None)? {
         fs::remove_file(file.path)?;
     }
-    Ok(())
+    bump_generation(scope)
 }
 
 type Job = Box<dyn FnOnce() + Send>;
@@ -454,12 +485,17 @@ mod tests {
         let failed = revision("saved with a compile error", Outcome::CompileFailed);
         append_with_key(&scope, target, Some(opened), failed.clone(), 2, &key).unwrap();
         assert_eq!(list(&scope, target).unwrap().revisions, [failed, saved]);
+        let stored = generation(&scope).unwrap();
+        assert!(stored > 0);
+        assert_eq!(list(&scope, target).unwrap().generation, stored);
         let files = snapshots(&scope.folder(), None).unwrap();
         let bytes = fs::read(&files[0].path).unwrap();
         assert!(aurora_assets::sealed::is_sealed(&bytes));
         assert!(decode(&key, Uuid::nil(), &files[0]).is_err());
         clear_grid(&scope).unwrap();
         assert!(list(&scope, target).unwrap().revisions.is_empty());
+        assert!(generation(&scope).unwrap() > stored);
+        fs::remove_file(temp.join("demo").join(GENERATION)).unwrap();
         fs::remove_file(temp.join("history.lock")).unwrap();
         fs::remove_dir(temp.join("demo")).unwrap();
         fs::remove_dir(temp).unwrap();
