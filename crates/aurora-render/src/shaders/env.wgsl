@@ -1630,8 +1630,8 @@ const WATER_GLINT_FLOOR: f32 = 0.0000039;
 // main camera: the same ray turned over goes through it as a ray goes
 // through the screen, and the picture's depth tells where it meets
 // something. A point seen in still water sends its ray along the view's own
-// line, which is one pixel of the picture: a flat sea's reflection is the
-// plain one. (The picture was read at the pixel's own place, moved a few
+// line, which is one pixel of the picture: a mirror-flat sea's reflection is
+// the plain one. (The picture was read at the pixel's own place, moved a few
 // pixels by the slope: an island stood across the waves' faces that look at
 // the sky, as if the sea were flat.) Aurora's own: the reference viewers
 // have no planar reflection, their water reads the probes along the waves'
@@ -1650,22 +1650,28 @@ fn water_mirror(surface: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
     let along = frame.view_proj * vec4<f32>(ray, 0.0);
     let way = along - down * drop.y;
     let bend = down * drop.z;
-    // from 1 m to 2 km off (what is nearer is found from 0 below)
+    // from 1 m to 2 km off (what is nearer is found from 0 below), 9 steps
+    // at Medium water quality to 13 at Ultra (Low has no trace)
     let steps = 7u + water_fx.counts.w * 2u;
     let growth = pow(2000.0, 1.0 / f32(steps - 1u));
     var t = 1.0;
     var before = 0.0;
+    var reached = start.w;
     for (var i = 0u; i < steps; i++) {
         let c = start + (way - bend * t) * t;
         if (c.w <= 0.01) { break; }
-        let at = c.xy / c.w * vec2<f32>(0.5, -0.5) + 0.5;
-        if (any(at < vec2<f32>(0.0)) || any(at > vec2<f32>(1.0))) { break; }
+        // (a little past the picture's edge, what stands at the edge goes on:
+        // ripples along the screen's sides keep their reflection)
+        let out_at = c.xy / c.w * vec2<f32>(0.5, -0.5) + 0.5;
+        let at = clamp(out_at, vec2<f32>(0.0), vec2<f32>(1.0));
+        if (distance(out_at, at) > 0.15) { break; }
         // (reversed depth, near / distance with clip z the near distance:
         // what is drawn there stands before the ray when its own is larger)
         let depth = textureLoad(water_refl_depth, min(vec2<i32>(at * size), last), 0);
         if (depth * c.w > c.z) {
-            // (far behind it, the ray passes behind it)
-            if (c.w - c.z / depth < (t - before) * 1.5) {
+            // (met on this step only if it is no nearer than the last one
+            // reached: else the ray passes behind it)
+            if (depth * reached * 0.9 < c.z) {
                 var lo = before;
                 var hi = t;
                 var hit = at;
@@ -1684,13 +1690,19 @@ fn water_mirror(surface: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
             }
         }
         before = t;
+        reached = c.w;
         t *= growth;
     }
-    // Nothing on the way: the picture's own far end, the sky. A steep facet
-    // looks past the picture's edge, higher than it goes: it takes the sky
-    // at the edge.
-    let far = along.xy / max(along.w, 0.001) * vec2<f32>(0.5, -0.5) + 0.5;
-    return textureSampleLevel(water_refl_tex, lin_clamp, clamp(far, vec2<f32>(0.001), vec2<f32>(0.999)), 0.0).rgb;
+    // Nothing on the way: the picture's far end, the sky with its clouds. A
+    // steep facet looks past the picture's edge, higher than it goes: it
+    // takes the sky at the edge. Where something nearer stands in front of
+    // that sky, a boat between the camera and the wave, the ray left it
+    // behind: the plain sky, or its colours would be strewn over the waves
+    // far past it.
+    let far = clamp(along.xy / max(along.w, 0.001) * vec2<f32>(0.5, -0.5) + 0.5, vec2<f32>(0.001), vec2<f32>(0.999));
+    let depth = textureLoad(water_refl_depth, min(vec2<i32>(far * size), last), 0);
+    if (depth * 2000.0 * max(along.w, 0.5) > start.z) { return sky_color(dir); }
+    return textureSampleLevel(water_refl_tex, lin_clamp, far, 0.0).rgb;
 }
 
 fn water_pixel(in: WaterOut) -> vec4<f32> {
@@ -2223,24 +2235,31 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
     }
     var radiance = vec3<f32>(0.0);
     if (frame_misc().z > 0.5) {
-        if (water_fx_on(1u)) {
+        // (not at Low water quality: the trace adds a third to the water's
+        // time there, 0.65 ms on an RTX 2070 at 1600 x 900, and Low is for
+        // the weakest GPUs)
+        if (water_fx_on(1u) && water_fx.counts.w > 0u) {
             // Enhanced water's waves: each one looks along its own ray. By
             // the waves' own slope, with a third of the ripples' on it: in
             // full, neighbouring pixels looked at the sky, the shore and the
             // next wave in turn, a grain over the whole sea. Far off, where
             // a pixel spans the waves, it settles to their mean.
             let far_off = smoothstep(0.15, 1.2, footprint);
+            // (the ripples much sooner: on a crest seen edge-on, two pixels side
+            // by side are on two ripples, and one took the sky, the other the
+            // pier over it, a speckle)
+            let ripple_off = smoothstep(0.02, 0.25, footprint);
             let wave = -swell.gradient;
             let ripple = n.xy / max(n.z, 0.2) - wave;
-            let tilt = wave * mix(1.0, 0.5, far_off) + ripple * mix(0.35, 0.1, far_off);
+            let tilt = wave * mix(1.0, 0.5, far_off) + ripple * mix(0.35, 0.08, ripple_off);
             let ray = reflect(view_vec, normalize(vec3<f32>(tilt, 1.0)));
             // What stands low over the sea is hidden from a tilted facet by
             // the waves around it, all of it once its ray goes well down: it
-            // meets the next wave there. None of this on still water, whose
-            // rays all go up.
+            // meets the next wave there. None of this without a slope, where
+            // every ray goes up.
             let slope = length(tilt);
             let hidden = (1.0 - smoothstep(-0.35 * slope - 0.05, 0.15 * slope, ray.z)) * (1.0 - far_off);
-            if (hidden < 1.0) {
+            if (hidden < 1.0 && legacy_reflects) {
                 radiance = water_mirror(in.world_pos, normalize(vec3<f32>(ray.xy, max(ray.z, 0.001))));
             }
             // (the next wave's near face: mostly the water's own colour,

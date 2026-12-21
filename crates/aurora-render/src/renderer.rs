@@ -18973,8 +18973,10 @@ impl Backend {
                     view: &t.depth,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(0.0),
-                        // (enhanced water's waves read the water's: `water_mirror`)
-                        store: if bin == BIN_REFL_WATER && self.settings.water_effects.flags() & 1 != 0 {
+                        // (enhanced water's waves read the water's, env.wgsl
+                        // `water_mirror`. Kept with the waves off too: it stays
+                        // bound, and wgpu clears a discarded texture that is)
+                        store: if bin == BIN_REFL_WATER {
                             wgpu::StoreOp::Store
                         } else {
                             wgpu::StoreOp::Discard
