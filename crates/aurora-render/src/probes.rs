@@ -387,7 +387,7 @@ impl Probes {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: PROBE_FORMAT,
-                usage,
+                usage: crate::gpu_alloc::remake_usage(usage),
                 view_formats: &[],
             })
         };

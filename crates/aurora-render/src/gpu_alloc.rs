@@ -582,6 +582,82 @@ pub fn targets_refused() -> bool {
     until.is_some_and(|t| Instant::now() < t)
 }
 
+/// Set while a test remake is applied (`remake_test`).
+static REMAKE_REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The usage an atlas or probe texture is made with: none while a test
+/// remake refuses it, which leaves the invalid texture a full card leaves.
+pub fn remake_usage(usage: wgpu::TextureUsages) -> wgpu::TextureUsages {
+    start_usage(usage, REMAKE_REFUSED.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+static REMAKE_DONE: [std::sync::atomic::AtomicBool; 2] =
+    [std::sync::atomic::AtomicBool::new(false), std::sync::atomic::AtomicBool::new(false)];
+const REMAKE_SWITCHES: [&str; 2] = ["AURORA_GPU_OOM_REMAKE_ATLAS", "AURORA_GPU_OOM_REMAKE_PROBES"];
+
+/// Seconds since the first frame asked, and whether switch `i`'s time has come.
+fn remake_time(i: usize) -> bool {
+    static START: OnceLock<Instant> = OnceLock::new();
+    let age = START.get_or_init(Instant::now).elapsed();
+    std::env::var(REMAKE_SWITCHES[i])
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .is_some_and(|s| age >= Duration::from_secs(s))
+}
+
+/// A test remake waits to be applied: the frame applies its settings though none changed.
+pub fn remake_due() -> bool {
+    (0..2).any(|i| remake_time(i) && !REMAKE_DONE[i].load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Ends the refusal `remake_test` began.
+pub fn remake_test_done() {
+    REMAKE_REFUSED.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// `AURORA_GPU_OOM_REMAKE_ATLAS=<seconds>` and
+/// `AURORA_GPU_OOM_REMAKE_PROBES=<seconds>` (testing only): that long after
+/// the first frame, the shadow atlas's size or the probe count is changed
+/// once, as by the settings, and the textures made for it are refused.
+/// Returns whether the refusal is on for the apply that follows.
+pub fn remake_test(shadow_resolution: &mut u32, probe_slots: &mut u32) -> bool {
+    let mut refuse = false;
+    for i in 0..2 {
+        // (once only: the settings the refused apply stored differ from the
+        // frame's, so the next apply comes at once, and a change made again
+        // there flipped the atlas at every frame for the rest of the run)
+        if !remake_time(i) || REMAKE_DONE[i].swap(true, std::sync::atomic::Ordering::Relaxed) {
+            continue;
+        }
+        if i == 0 {
+            *shadow_resolution = remake_resolution(*shadow_resolution);
+        } else {
+            *probe_slots = if *probe_slots == 16 { 32 } else { 16 };
+        }
+        log::warn!("{}: the remake is refused", REMAKE_SWITCHES[i]);
+        refuse = true;
+    }
+    REMAKE_REFUSED.store(refuse, std::sync::atomic::Ordering::Relaxed);
+    refuse
+}
+
+/// The other atlas size a test remake asks for.
+fn remake_resolution(current: u32) -> u32 {
+    if current == 1024 { 2048 } else { 1024 }
+}
+
+#[cfg(test)]
+mod remake_tests {
+    use super::remake_resolution;
+
+    #[test]
+    fn remake_asks_another_size() {
+        assert_eq!(remake_resolution(1024), 2048);
+        assert_eq!(remake_resolution(2048), 1024);
+        assert_ne!(remake_resolution(4096), 4096);
+    }
+}
+
 /// `AURORA_GPU_OOM_FIRST_USE=<seconds>`: for that long after the first
 /// target made on first use (the selection outline, the depth of field, a
 /// photo look, RLVa's spheres, the rigged blend depth…), every such target
