@@ -587,7 +587,12 @@ fn break_rows(chars: &[(usize, char)], wrap: &TextWrapping, indent: f32, width: 
         used += w + if end > word_end { width(word_end..end) } else { 0.0 };
         k = end;
     }
-    rows.push(start..chars.len());
+    // a cut that ends the text (its last glyph wider than the row alone)
+    // leaves nothing after it: an empty row there would show as a blank
+    // line and count toward `wrap.max_rows`
+    if start < chars.len() {
+        rows.push(start..chars.len());
+    }
     rows
 }
 
@@ -1036,6 +1041,33 @@ mod tests {
         j.wrap = wrap(usize::MAX, None);
         let rows = visual_rows(&j, Base::Auto, &mut units);
         assert!(rows.iter().all(|r| row_width(&j, r, &mut units) <= 10.0), "{rows:?}");
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        assert_eq!(rows[2].segments[0].text, "لل", "{rows:?}");
+    }
+
+    /// Each glyph wider than the row: one row per glyph, and no empty row
+    /// after the last one, which would show as a blank line and make a
+    /// text that fits its `max_rows` end with the overflow character.
+    #[test]
+    fn a_last_glyph_wider_than_its_row_leaves_no_empty_row() {
+        let chars: Vec<(usize, char)> = "ببب".char_indices().collect();
+        let wrap = |max_rows| TextWrapping {
+            max_width: 0.5,
+            max_rows,
+            break_anywhere: false,
+            overflow_character: Some('…'),
+        };
+        let mut width = |r: Range<usize>| r.len() as f32;
+        assert_eq!(break_rows(&chars, &wrap(usize::MAX), 0.0, &mut width), [0..1, 1..2, 2..3]);
+
+        let mut j = job("ببب");
+        j.wrap = wrap(3);
+        let rows = visual_rows(&j, Base::Auto, &mut units);
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        assert!(
+            rows.iter().all(|r| r.segments.iter().all(|s| s.at != [usize::MAX])),
+            "fits its 3 rows: no overflow character"
+        );
     }
 
     #[test]
