@@ -511,6 +511,75 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Let go, its header known: a download from the start of the asset
+    /// that is no mesh is refused as at a first visit, neither held nor
+    /// saved.
+    #[test]
+    fn a_part_from_the_start_that_is_no_mesh_is_refused_with_its_header_known() {
+        let asset = crate::scene::physics_shapes::demo_asset(false).expect("asset");
+        let header = aurora_assets::parse_mesh_header(&asset).expect("header");
+        let mut s = streamer();
+        let id = Uuid::from_u128(1);
+        s.want_physics(id, true);
+        let e = s.entries.get_mut(&id).expect("entry");
+        (e.header, e.stage) = (Some(header.clone()), Stage::Fetching);
+        let mut page = MeshBytes::default();
+        page.add(0, Arc::new(b"<html>try again later</html>".repeat(200)));
+        assert!(!s.keep(id, super::super::arrival(page, Some(header.clone()), false), true));
+        assert!(s.entries[&id].bytes.is_empty());
+
+        // the start of the mesh itself is kept
+        let mut start = MeshBytes::default();
+        start.add(0, Arc::new(asset[..asset.len() / 2].to_vec()));
+        assert!(s.keep(id, super::super::arrival(start, Some(header), false), true));
+        assert!(!s.entries[&id].bytes.is_empty());
+    }
+
+    /// A lighter version of the high level asked for while the scene loads,
+    /// tried from the disk cache alone because its blocks let go are on
+    /// disk: the mesh file gone, it waits like the others.
+    #[test]
+    fn a_lighter_high_level_tried_from_disk_waits_after_a_cache_miss() {
+        let dir = std::env::temp_dir().join(format!("aurora-mesh-idle-{}", Uuid::new_v4()));
+        let mut s = MeshStreamer::new(dir.clone());
+        s.idle.budget = 0;
+        let (jobs, _rx) = Jobs::new();
+        let rt = tokio::runtime::Builder::new_current_thread().build().expect("runtime");
+        let (fetcher, _results) = aurora_net::Fetcher::new(rt.handle(), reqwest::Client::new(), 1, Default::default());
+        let rig = crate::scene::avatar::AvatarLibrary::load().rig.clone();
+        let cap = Some("https://assets.example/cap");
+        let asset = crate::scene::physics_shapes::demo_asset(false).expect("asset");
+        let header = aurora_assets::parse_mesh_header(&asset).expect("header");
+        let start = Instant::now();
+        let id = drawn(&mut s, 1);
+        let e = s.entries.get_mut(&id).expect("entry");
+        e.header = Some(header);
+        e.bytes = MeshBytes::whole(Arc::new(asset));
+        e.made[super::super::made_slot(3, 0)].store(super::super::MADE_UPLOADED, Ordering::Relaxed);
+        left(&mut s, id, start);
+        assert_eq!(s.let_idle_go(start + AFTER).len(), 1);
+
+        s.after_load = true;
+        s.set_hold(true, start + AFTER);
+        s.want_variant(id, 3, 1);
+        let lighter = super::super::wanted_code(3, 1);
+        let e = &s.entries[&id];
+        assert!(e.kept_tries != 0 && e.wanted_lods.contains(&lighter), "tried");
+        s.update(&jobs, &fetcher, cap, &rig);
+        assert!(s.entries[&id].stage == Stage::Reading);
+        // the file is gone
+        s.on_cache(id, None);
+        let e = &s.entries[&id];
+        assert!(e.wanted_lods.is_empty() && e.held.contains(&lighter) && e.kept_tries == 0);
+        s.update(&jobs, &fetcher, cap, &rig);
+        assert_eq!(s.requests, 0);
+        // calm: downloaded
+        s.set_hold(false, start + AFTER);
+        s.update(&jobs, &fetcher, cap, &rig);
+        assert_eq!((s.entries[&id].stage == Stage::Fetching, s.requests), (true, 1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A level asked for again after its mesh was let go, held back while
     /// the scene loads, its file gone meanwhile: once let go, downloaded.
     #[test]

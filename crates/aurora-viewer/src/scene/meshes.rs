@@ -544,9 +544,10 @@ fn arrival(bytes: MeshBytes, header: Option<MeshHeader>, want_skin: bool) -> Mes
         extra: false,
     };
     let header = match header {
-        // (whole, it is checked: an answer that is no mesh is not to take
-        // the place of one let go, here and in the disk cache)
-        Some(h) if !a.bytes.is_whole() => Some(h),
+        // (whole or from its start, it is checked as at a first visit: an
+        // answer that is no mesh is not to take the place of one let go,
+        // here and in the disk cache)
+        Some(h) if !a.bytes.is_whole() && a.bytes.first().is_none() => Some(h),
         known => match a.bytes.first().map(aurora_assets::parse_mesh_header) {
             Some(Ok(h)) => {
                 a.header = known.is_none().then(|| h.clone());
@@ -2036,6 +2037,9 @@ impl MeshStreamer {
                 // its blocks let go and on disk (`MeshEntry::quick`): they
                 // are to be downloaded now, so it waits like the others.
                 if !std::mem::take(&mut e.on_disk).is_empty() && self.hold {
+                    // (a lighter high level tried from the disk cache alone
+                    // is built from those blocks too: it waits as well)
+                    e.kept_tries &= e.generating;
                     Self::hold_back(&mut self.held, &self.tangents.dir, id, e, self.clock);
                 }
                 // A last object can leave during the disk read. Keep its
