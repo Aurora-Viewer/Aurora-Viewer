@@ -16189,7 +16189,7 @@ What the inventory must show with these scenarios:
 | `AURORA_SOFT_PROJECTORS=0` | With the soft shadows, the projectors keep their 5-tap shadows (to measure their cost apart) |
 | `AURORA_SHADER_LOOPS=bounded` | Measure only, Metal: the compute passes' shaders keep the counter wgpu writes into every loop, as before (`compute_modules.rs`), to compare the frame time; the picture is the same |
 | `AURORA_SHADER_PATHS=all` or `<seconds>` | The scene's shaders keep every optional path compiled in (as before, the settings' too), or drop an unused one after that many seconds instead of 15 |
-| `AURORA_RT_RAW=1`, `spatial` or `0`, `AURORA_RT_GI_RAW=1` | The ray-traced passes' own denoisers skipped or kept for this launch, any build |
+| `AURORA_RT_RAW=1`, `spatial` or `0`, `AURORA_RT_GI_RAW=1`, `AURORA_RT_REFLECT_RAW=1` | The ray-traced passes' own denoisers skipped or kept for this launch, any build |
 | `AURORA_RT_POSE_BUDGET=<millions>` | The posed vertices the ray tracer builds again in a frame held at that count for this launch (`4`: the fixed count of before) |
 | `AURORA_RT_POSE_SHARE=<percent>` | The share of a frame's time those builds may take, for this launch (1 to 50; 15 by default) |
 | `AURORA_RT_POSE_EVERY=<frames>` | The avatars' traced levels built again one frame in that many only, the nearest avatar's included: on the avatar in view, what a group does to a card with no time to pose it whole |
@@ -16669,7 +16669,7 @@ What the inventory must show with these scenarios:
   `short+held` kept against rays that disagreed, `short+none` no cause
   noted), and `surface-moved`,
   `shadow-moves` and `extra-rays` whatever the history's length.
-- **`AURORA_RT_RAW`, `AURORA_RT_GI_RAW`** (`rt_shadows.rs` `set_raw`, any
+- **`AURORA_RT_RAW`, `AURORA_RT_GI_RAW`, `AURORA_RT_REFLECT_RAW`** (`rt_shadows.rs` `set_raw`, any
   build): `AURORA_RT_RAW=1` skips both of the traced shadows' denoisers,
   the temporal history and the à-trous filter, `spatial` the à-trous filter only, `0`
   neither; with DLSS Ray Reconstruction drawing, the default keeps every
@@ -16677,7 +16677,11 @@ What the inventory must show with these scenarios:
   `AURORA_RT_GI_RAW=1` hands the ray-traced indirect light to Ray
   Reconstruction without its own à-trous filter too, nor the pooling of
   its sky pass's shares (its history stays; the reflections keep theirs
-  unless `AURORA_RT_RAW` says otherwise).
+  unless `AURORA_RT_RAW` says otherwise). `AURORA_RT_REFLECT_RAW=1`
+  hands it the ray-traced reflections without their à-trous filter
+  (their history and the glossy rays' own filter stay), to compare now
+  that it is told how far their rays went (`AURORA_RT_AB=guide`): look at
+  a polished floor and a mirror while the camera turns.
   Look at the speckle and the smear of the traced shadows and the
   indirect light in a dim interior with many lights while the camera
   turns.

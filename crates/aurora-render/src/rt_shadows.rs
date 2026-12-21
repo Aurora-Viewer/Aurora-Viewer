@@ -7000,9 +7000,12 @@ static KEEP_LIGHTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 /// flaring at each camera turn (on the grid: gone with GI off, not with
 /// the lights off). The pooling of its sky pass's shares goes with it
 /// (`Denoise::shares`). `AURORA_RT_GI_RAW=1` hands it raw to RR too. The
-/// reflections' stays too: RR is given no specular hit distance and no
-/// reflection motion (dlss.rs), so the camera's matrices alone would have
-/// to carry a moving reflection. The lights' stays too: their passes
+/// reflections' stays too: RR was given no specular hit distance and no
+/// reflection motion (dlss.rs), so the camera's matrices alone had to
+/// carry a moving reflection. It is told how far their rays went since
+/// (rt_reflect.wgsl `tell`), and `AURORA_RT_REFLECT_RAW=1` hands them to
+/// it unfiltered, to compare: the filter stays until a grid look says RR
+/// does as well without. The lights' stays too: their passes
 /// average and filter the sun's soft shadow as well ([`Lights`]), and
 /// handed to RR unfiltered it crawled as grain over shadowed skin and
 /// washed out a blended layer over it, with the point lights off too (on
@@ -7019,7 +7022,9 @@ pub(crate) fn set_raw(rr_on: bool) {
     });
     static GI_RAW: OnceLock<bool> = OnceLock::new();
     let gi_raw = *GI_RAW.get_or_init(|| std::env::var("AURORA_RT_GI_RAW").is_ok_and(|v| v.trim() == "1"));
-    let choice = RawChoice::new(rr_on, forced, gi_raw);
+    static REFLECT_RAW: OnceLock<bool> = OnceLock::new();
+    let reflect_raw = *REFLECT_RAW.get_or_init(|| std::env::var("AURORA_RT_REFLECT_RAW").is_ok_and(|v| v.trim() == "1"));
+    let choice = RawChoice::new(rr_on, forced, gi_raw, reflect_raw);
     KEEP_GI.store(choice.keep_gi, std::sync::atomic::Ordering::Relaxed);
     KEEP_REFLECTIONS.store(choice.keep_reflections, std::sync::atomic::Ordering::Relaxed);
     KEEP_LIGHTS.store(choice.keep_lights, std::sync::atomic::Ordering::Relaxed);
@@ -7040,15 +7045,16 @@ struct RawChoice {
 
 impl RawChoice {
     /// `forced`: `AURORA_RT_RAW`'s (à-trous, history) skipped, for every
-    /// pass; `gi_raw`: `AURORA_RT_GI_RAW=1`.
-    fn new(rr_on: bool, forced: Option<(bool, bool)>, gi_raw: bool) -> Self {
+    /// pass; `gi_raw`: `AURORA_RT_GI_RAW=1`; `reflect_raw`:
+    /// `AURORA_RT_REFLECT_RAW=1`.
+    fn new(rr_on: bool, forced: Option<(bool, bool)>, gi_raw: bool, reflect_raw: bool) -> Self {
         let (spatial, temporal) = forced.unwrap_or((rr_on, false));
         let kept = forced.is_none();
         RawChoice {
             spatial,
             temporal,
             keep_gi: kept && !gi_raw,
-            keep_reflections: kept,
+            keep_reflections: kept && !reflect_raw,
             keep_lights: kept,
         }
     }
@@ -10022,30 +10028,34 @@ mod tests {
     /// force it either way.
     #[test]
     fn ray_reconstruction_keeps_every_traced_passs_own_filter() {
-        let rr = RawChoice::new(true, None, false);
+        let rr = RawChoice::new(true, None, false, false);
         // (GI's keep is its sky pass's shares' pooling's too, `Denoise::shares`)
         for (pass, keep) in [("gi", rr.keep_gi), ("reflections", rr.keep_reflections), ("lights", rr.keep_lights)] {
             assert!(!rr.skips(keep), "{pass} filter skipped under RR");
         }
         assert!(!rr.temporal);
         // AURORA_RT_GI_RAW=1 hands GI alone to RR unfiltered
-        let gi_raw = RawChoice::new(true, None, true);
+        let gi_raw = RawChoice::new(true, None, true, false);
         assert!(gi_raw.skips(gi_raw.keep_gi));
         assert!(!gi_raw.skips(gi_raw.keep_lights) && !gi_raw.skips(gi_raw.keep_reflections));
+        // and AURORA_RT_REFLECT_RAW=1 the reflections alone
+        let reflect_raw = RawChoice::new(true, None, false, true);
+        assert!(reflect_raw.skips(reflect_raw.keep_reflections));
+        assert!(!reflect_raw.skips(reflect_raw.keep_lights) && !reflect_raw.skips(reflect_raw.keep_gi));
         // AURORA_RT_RAW=1 and spatial skip every filter, with or without RR;
         // 0 none, even under RR
         for rr_on in [false, true] {
             for (forced, temporal) in [((true, true), true), ((true, false), false)] {
-                let c = RawChoice::new(rr_on, Some(forced), false);
+                let c = RawChoice::new(rr_on, Some(forced), false, false);
                 assert!(c.skips(c.keep_gi) && c.skips(c.keep_reflections) && c.skips(c.keep_lights));
                 assert_eq!(c.temporal, temporal);
             }
-            let none = RawChoice::new(rr_on, Some((false, false)), false);
+            let none = RawChoice::new(rr_on, Some((false, false)), false, false);
             assert!(!none.skips(none.keep_gi) && !none.skips(none.keep_lights) && !none.temporal);
         }
         // without RR nothing is skipped
-        let off = RawChoice::new(false, None, true);
-        assert!(!off.skips(off.keep_gi) && !off.skips(off.keep_lights) && !off.temporal);
+        let off = RawChoice::new(false, None, true, true);
+        assert!(!off.skips(off.keep_gi) && !off.skips(off.keep_lights) && !off.skips(off.keep_reflections) && !off.temporal);
     }
 
     /// A photo's first round reads no history, whatever the passes kept,
