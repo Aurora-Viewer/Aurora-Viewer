@@ -1282,6 +1282,7 @@ fn the_expanded_preview_takes_the_settings_room_until_esc_a_question_or_options(
         modifiers: egui::Modifiers::NONE,
     }]);
     assert!(!f.imports.preview_expanded, "Esc");
+    assert!(f.imports.open, "Esc only sets the preview back: the window stays");
     for _ in 0..30 {
         f.frame(Vec::new());
     }

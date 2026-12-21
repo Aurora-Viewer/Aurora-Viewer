@@ -68,7 +68,13 @@ impl App {
         // a rigged mesh worn on our outfit (its preview's Weights view)
         let mesh = wanted.and_then(|id| {
             let entry = self.imports.entries.iter().find(|e| e.id == id)?;
-            matches!(entry.source, Some(crate::imports::Source::Mesh(_))).then(|| (id, entry.model.clone()))
+            // (only a model made for the draft as it is now: one being made
+            // again may be the Shaded view's, or carry the standard body)
+            let current = entry
+                .model
+                .clone()
+                .filter(|_| entry.model_generation == Some(entry.preview_generation));
+            matches!(entry.source, Some(crate::imports::Source::Mesh(_))).then_some((id, current))
         });
         if let Some(mesh) = mesh {
             self.import_own_mesh(ctx, mesh);
@@ -144,7 +150,8 @@ impl App {
     }
 
     /// The import copy wearing the rigged mesh `mesh` (its row's id and its
-    /// preview model, None while it is being made) over our outfit: the
+    /// preview model, None while it is being made again: the last one stays
+    /// on) over our outfit: the
     /// copy plays what we play now (our AO, or the server's standing), as
     /// the animation preview's AO base pose does.
     fn import_own_mesh(&mut self, ctx: &egui::Context, mesh: (Uuid, Option<Arc<aurora_render::preview::Model>>)) {
@@ -170,7 +177,11 @@ impl App {
         let w = &self.world;
         let group = |root: &Uuid| super::inspect::stage_group(w, root);
         let stage = &mut self.imports.own_stage;
-        stage.stage.extra = mesh.1.map(|model| crate::object_stage::Extra { id: mesh.0, model });
+        match mesh.1 {
+            Some(model) => stage.stage.extra = Some(crate::object_stage::Extra { id: mesh.0, model }),
+            None if stage.stage.extra.as_ref().is_some_and(|extra| extra.id == mesh.0) => {}
+            None => stage.stage.extra = None,
+        }
         stage.stage.update(w, &self.scene, &roots, group, Place::Worn(own), ctx, now);
         stage.worn = true;
         stage.single = false;
