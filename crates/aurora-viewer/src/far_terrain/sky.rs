@@ -664,8 +664,10 @@ pub struct SkyRounds {
     floor: Floor,
     /// The layers of each part of each square in range, and since when.
     in_range: HashMap<Place, [(u8, Option<Instant>); 16]>,
-    /// The layers of each part pictured this session.
-    done: HashMap<(Floor, Place), [u8; 16]>,
+    /// The layers of each part pictured this session, and when the last
+    /// of them was asked: they are pictured again after `MAPS_AGAIN`, as
+    /// what is kept of them.
+    done: HashMap<(Floor, Place), (Instant, [u8; 16])>,
     last: Option<Instant>,
     asked: Option<(Ask, Instant)>,
     next: u64,
@@ -754,7 +756,12 @@ impl SkyRounds {
         let since = self.in_range.get(&place)?;
         let square = (place.1.1 * SQUARES + place.1.0) as usize;
         let kept = a.kept.get(&place.0).copied().flatten()?[square];
-        let done = self.done.get(&(a.floor, place));
+        // (not once as old as what is kept of them may be)
+        let done = self
+            .done
+            .get(&(a.floor, place))
+            .filter(|(t, _)| a.now.duration_since(*t) < MAPS_AGAIN)
+            .map(|d| d.1);
         let have = |p: usize| (kept >> (p * 4)) as u8 & WHOLE | done.map_or(0, |d| d[p]);
         let settled = |p: usize| since[p].1.is_some_and(|t| a.now.duration_since(t) >= SETTLED);
         let layers = (0..16)
@@ -804,7 +811,7 @@ impl SkyRounds {
     pub fn put_off(&mut self, ask: &Ask, now: Instant) {
         let tries = self.tries.entry((ask.floor, ask.place)).or_default();
         *tries = tries.saturating_add(1);
-        if let Some(done) = self.done.get_mut(&(ask.floor, ask.place)) {
+        if let Some((_, done)) = self.done.get_mut(&(ask.floor, ask.place)) {
             for (p, d) in done.iter_mut().enumerate() {
                 if ask.parts & 1 << p != 0 {
                     *d &= !ask.layers;
@@ -845,7 +852,7 @@ impl SkyRounds {
     /// that started over or went for newer ones) is to be pictured again.
     /// Not the squares `pending`, whose pictures are still to be added.
     pub fn held(&mut self, cell: Cell, sky: &RegionSky, pending: impl Fn(Floor, Place) -> bool) {
-        self.done.retain(|(floor, place), done| {
+        self.done.retain(|(floor, place), (_, done)| {
             if place.0 != cell || pending(*floor, *place) {
                 return true;
             }
@@ -871,7 +878,7 @@ impl SkyRounds {
     /// pictured again as soon as they are in range, as never pictured this
     /// session.
     pub fn changed(&mut self, floor: Floor, place: Place, layers: u8) {
-        if let Some(done) = self.done.get_mut(&(floor, place)) {
+        if let Some((_, done)) = self.done.get_mut(&(floor, place)) {
             for d in done {
                 *d &= !layers;
             }
@@ -882,10 +889,11 @@ impl SkyRounds {
     /// A picture came back: what it answers, and whether to take it
     /// whatever is still loading in it.
     pub fn back(&mut self, tag: u64) -> Option<(Ask, bool)> {
-        let (ask, _) = self.asked.filter(|(ask, _)| ask.tag == tag)?;
+        let (ask, at) = self.asked.filter(|(ask, _)| ask.tag == tag)?;
         self.asked = None;
-        let done = self.done.entry((ask.floor, ask.place)).or_default();
-        for (p, d) in done.iter_mut().enumerate() {
+        let done = self.done.entry((ask.floor, ask.place)).or_insert((at, [0; 16]));
+        done.0 = at;
+        for (p, d) in done.1.iter_mut().enumerate() {
             if ask.parts & 1 << p != 0 {
                 *d |= ask.layers;
             }
@@ -1609,6 +1617,32 @@ mod tests {
         // the grid's name not sure for a while: its visit starts again
         sky.prints_off();
         assert!(sky.prints_needed(&places));
+    }
+
+    #[test]
+    fn what_was_pictured_this_session_is_asked_again_once_too_old() {
+        let land = HashMap::from([((1000, 1000), [u32::MAX; 2])]);
+        // (nothing kept that counts: an addition still to come, then, a
+        // week later, pictures too old)
+        let kept = HashMap::from([((1000, 1000), Some([0u64; 16]))]);
+        let mut rounds = SkyRounds::default();
+        let t0 = Instant::now();
+        assert!(rounds.next(&around(t0, 760.0, &land, &kept)).is_none(), "in range, not settled");
+        let mut t = t0 + SETTLED.max(BETWEEN);
+        let mut first = None;
+        while let Some(ask) = rounds.next(&around(t, 760.0, &land, &kept)) {
+            first.get_or_insert(ask);
+            rounds.back(ask.tag);
+            t += BETWEEN;
+        }
+        let first = first.expect("asked");
+        t += BETWEEN;
+        assert!(
+            rounds.next(&around(t, 760.0, &land, &kept)).is_none(),
+            "not twice while its pictures hold"
+        );
+        let again = rounds.next(&around(t + MAPS_AGAIN, 760.0, &land, &kept)).expect("asked again");
+        assert_eq!((again.floor, again.layers), (first.floor, first.layers));
     }
 
     #[test]

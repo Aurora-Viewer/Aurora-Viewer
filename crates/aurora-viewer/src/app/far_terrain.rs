@@ -388,15 +388,27 @@ fn square_prints(
     let Some((ox, oy)) = world.main_origin() else {
         return prints;
     };
-    let water = world.main_water_height();
-    // (where the ground's picture ends over the highest land loaded)
+    // (each square over its own region's water, as `Scene::survey`: a
+    // lake's over a dam)
+    let main_water = world.main_water_height();
+    let waters: HashMap<far_terrain::Cell, f32> = places
+        .iter()
+        .map(|place| {
+            let water = world
+                .regions
+                .get(&aurora_net::origin_to_handle(place.0.0 * 256, place.0.1 * 256))
+                .and_then(|r| r.info.as_ref())
+                .map_or(main_water, |i| i.water_height);
+            (place.0, water)
+        })
+        .collect();
+    // (the highest land loaded: the ground's picture ends over it at most)
     let highest = world
         .regions
         .values()
         .flat_map(|r| r.heightmap.heights.iter().copied())
         .filter(|h| h.is_finite())
         .fold(f32::MIN, f32::max);
-    let highest_top = sky::ground_top(water, Some(highest));
     for (_, o) in world.objects.iter() {
         if o.pcode != aurora_prim::params::LL_PCODE_VOLUME || !in_print(o.update_flags, o.has_motion()) {
             continue;
@@ -424,35 +436,55 @@ fn square_prints(
         let reach = f64::from(o.scale.length() * 0.5).min(MAX_REACH);
         let at = off + local;
         let (low, high) = (z - reach as f32, z + reach as f32);
-        let centre_top = sky::ground_top(water, world.ground_height(at));
-        // (the land under all of it, where its centre's does not settle
-        // whether a picture shows it: `sky::print_bound`)
-        let under = |pick: fn(f32, f32) -> f32| {
-            let steps = ((reach / 16.0).ceil() as i32).clamp(1, 4);
-            let d = reach as f32 / steps as f32;
-            (-steps..=steps)
-                .flat_map(|sy| (-steps..=steps).map(move |sx| Vec3::new(sx as f32 * d, sy as f32 * d, 0.0)))
-                .map(|by| sky::ground_top(water, world.ground_height(at + by)))
-                .fold(centre_top, pick)
+        // the layers it shows in, over a square whose water is at `water`
+        let layers_over = |water: f32| {
+            let centre_top = sky::ground_top(water, world.ground_height(at));
+            // (the land under all of it, where its centre's does not settle
+            // whether a picture shows it: `sky::print_bound`)
+            let under = |pick: fn(f32, f32) -> f32| {
+                let steps = ((reach / 16.0).ceil() as i32).clamp(1, 4);
+                let d = reach as f32 / steps as f32;
+                (-steps..=steps)
+                    .flat_map(|sy| (-steps..=steps).map(move |sx| Vec3::new(sx as f32 * d, sy as f32 * d, 0.0)))
+                    .map(|by| sky::ground_top(water, world.ground_height(at + by)))
+                    .fold(centre_top, pick)
+            };
+            let ground_top = match sky::print_bound(floor, low, centre_top, sky::ground_top(water, Some(highest))) {
+                sky::Under::Centre => centre_top,
+                sky::Under::Highest => under(f32::max),
+                sky::Under::Lowest => under(f32::min),
+            };
+            sky::layers_shown(floor, (low, high), ground_top)
         };
-        let ground_top = match sky::print_bound(floor, low, centre_top, highest_top) {
-            sky::Under::Centre => centre_top,
-            sky::Under::Highest => under(f32::max),
-            sky::Under::Lowest => under(f32::min),
-        };
-        let layers = sky::layers_shown(floor, (low, high), ground_top);
-        if layers == 0 {
-            continue;
-        }
-        let print = object_print(g, z, o.scale.to_array(), turn.to_array(), shape_print(&o.volume));
+        // (worked out for the squares asked only, once a water height:
+        // nearly always the same for all of them)
+        let mut shown: Option<(f32, u8)> = None;
+        let mut print = None;
         let span = |c: f64| ((c - reach) / SQUARE as f64).floor() as i64..=((c + reach) / SQUARE as f64).floor() as i64;
         for gy in span(g.1) {
             for gx in span(g.0) {
-                if let Some(sums) = global_square(gx, gy).and_then(|place| prints.get_mut(&place)) {
-                    for (k, sum) in sums.iter_mut().enumerate() {
-                        if layers & 1 << k != 0 {
-                            *sum = sum.wrapping_add(print);
-                        }
+                let Some(place) = global_square(gx, gy) else {
+                    continue;
+                };
+                let Some(sums) = prints.get_mut(&place) else {
+                    continue;
+                };
+                let water = waters.get(&place.0).copied().unwrap_or(main_water);
+                let layers = match shown {
+                    Some((of, layers)) if of.to_bits() == water.to_bits() => layers,
+                    _ => {
+                        let layers = layers_over(water);
+                        shown = Some((water, layers));
+                        layers
+                    }
+                };
+                if layers == 0 {
+                    continue;
+                }
+                let print = *print.get_or_insert_with(|| object_print(g, z, o.scale.to_array(), turn.to_array(), shape_print(&o.volume)));
+                for (k, sum) in sums.iter_mut().enumerate() {
+                    if layers & 1 << k != 0 {
+                        *sum = sum.wrapping_add(print);
                     }
                 }
             }
