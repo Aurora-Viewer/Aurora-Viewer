@@ -6269,7 +6269,7 @@ both open states and the selection count. Capture at frame 620.
   `AURORA_PROFILE=1`, `g_terrain_sky` is about 0.18 ms at 1600 × 900 on
   an RTX 5070 Ti.
 - **`AURORA_DEMO_DEBUG`**: comma-separated list among `bounds`,
-  `culling`, `lights`, `probes`, `skeletons`, `hitboxes`, `alpha`, `alpha_rigged`, `wire`, `complexity`,
+  `culling`, `lights`, `probes`, `skeletons`, `collision`, `physics`, `hitboxes`, `alpha`, `alpha_rigged`, `wire`, `complexity`,
   `glow`, `glow_view`, `freeze`, `lod`, `shadows`, `ao`, `check_lights`,
   `check_probes`, `pass`: the toggles of the Dev Toolbox (formerly
   Preferences › Debug); `pass` is R3, every face tinted by its pass (green
@@ -6285,6 +6285,15 @@ both open states and the selection count. Capture at frame 620.
   and hover-free position. Pan across the screen edge to check that visible
   edge segments remain. A wall should hide only the part of the box behind
   it (`AURORA_LABEL_OCCLUSION=0` draws the boxes over the scene).
+  `collision` is O12, the collision volumes of the avatars and animated
+  objects within 32 m (Render Metadata › Collision Skeleton): an ellipsoid
+  per volume, blue on an avatar, red on an animated object, a line from
+  its centre to its end and a white dot at its centre.
+  `physics` is O11, the collision shapes of the objects within 64 m
+  (Render Metadata › Physics Shapes), green like the Build window's "Show
+  physics shape while editing": a shape shows once the region has answered
+  its type (GetObjectPhysicsData); an object set to None, a flexible prim,
+  a worn object and a HUD show none.
   `lod` (Preferences › Debug › Detail
   levels) labels the objects around the pointer with the level they are
   drawn at (0 to 3), the one their distance asks for when it is another,

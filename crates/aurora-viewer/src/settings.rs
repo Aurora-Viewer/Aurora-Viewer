@@ -620,6 +620,13 @@ pub struct DebugView {
     pub check_probe_sets: bool,
     pub probes: bool,
     pub skeletons: bool,
+    /// The avatars' and animated objects' collision volumes (Developer ›
+    /// Render Metadata › Collision Skeleton).
+    pub collision_volumes: bool,
+    /// The collision shapes of the objects around the camera (Developer ›
+    /// Render Metadata › Physics Shapes), drawn by the GPU like the Build
+    /// window's "Show physics shape while editing".
+    pub physics_shapes: bool,
     /// The avatars' hitboxes with the Legacy Viewer's Avatar Hitboxes parity
     /// (Developer › Render Metadata › Avatar Hitboxes): the avatar's own
     /// oriented box, half its scale in either direction. Visual parity only:
@@ -671,6 +678,7 @@ impl DebugView {
             || self.glow_objects
             || self.probes
             || self.skeletons
+            || self.collision_volumes
             || self.avatar_hitboxes
             || self.lod_info
     }

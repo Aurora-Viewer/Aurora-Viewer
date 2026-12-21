@@ -312,6 +312,7 @@ const FILLED: &[(&str, &[u8])] = svg_list!(
     "calendar",
     "calendar-event",
     "camera",
+    "capsule",
     "capture",
     "car",
     "car-suv",

@@ -5172,12 +5172,7 @@ impl App {
                     compile,
                 );
             }
-            NetEvent::PhysicsProperties(list) => {
-                for (local_id, params) in list {
-                    self.build.physics.insert(local_id, params);
-                    self.build.physics_materials_known.insert(local_id);
-                }
-            }
+            NetEvent::PhysicsProperties(list) => self.build.on_physics_properties(&self.world, list),
             NetEvent::SelectedParcel { handle, sequence, parcel } => {
                 if !self.world.parcel_visibility_reply(handle, sequence, parcel.clone()) {
                     self.build.on_selected_parcel(handle, sequence, parcel);
@@ -14326,7 +14321,16 @@ impl App {
                 let physics = if bare {
                     Vec::new()
                 } else {
-                    crate::scene::physics_shapes::selection(&self.build, &self.world, &self.settings.build)
+                    let mut shapes = crate::scene::physics_shapes::selection(&self.build, &self.world, &self.settings.build);
+                    // Dev Toolbox O11: every shape around the camera too
+                    if self.settings.debug.physics_shapes {
+                        let (near, unknown) =
+                            crate::scene::physics_shapes::nearby(&self.build, &self.world, &self.scene.gpu, self.camera.position);
+                        self.build.request_shape_types(&self.world, &unknown);
+                        let selected: std::collections::HashSet<usize> = shapes.iter().map(|(idx, _)| *idx).collect();
+                        shapes.extend(near.into_iter().filter(|(idx, _)| !selected.contains(idx)));
+                    }
+                    shapes
                 };
                 self.scene
                     .physics_shapes
@@ -25864,6 +25868,8 @@ impl ApplicationHandler for App {
                         "skeletons" => d.skeletons = true,
                         "lod" => d.lod_info = true,
                         "hitboxes" => d.avatar_hitboxes = true,
+                        "physics" => d.physics_shapes = true,
+                        "collision" => d.collision_volumes = true,
                         "shadows" => d.shadow_view = true,
                         "ao" => d.ao_view = true,
                         "check_lights" => d.check_light_sets = true,

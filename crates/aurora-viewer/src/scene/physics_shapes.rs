@@ -1,6 +1,7 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llphysicsshapebuilderutil.cpp, newview/llphysicsshapebuilderutil.h
+//   newview/llphysicsshapebuilderutil.cpp, newview/llphysicsshapebuilderutil.h,
+//   newview/llspatialpartition.cpp, newview/pipeline.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -57,13 +58,64 @@ pub fn selection(tool: &crate::build::BuildTool, world: &World, settings: &crate
         .filter_map(|idx| {
             let object = world.objects.get(idx)?;
             let kind = tool.physics.get(&object.key.local_id)?.shape_type;
-            (matches!(kind, 0 | 2)
-                && object.pcode == LL_PCODE_VOLUME
-                && object.extra.flexible.is_none()
-                && object.volume.path.curve_type != LL_PCODE_PATH_FLEXIBLE)
-                .then_some((idx, kind))
+            has_shape(object, kind).then_some((idx, kind))
         })
         .collect()
+}
+
+/// renderPhysicsShape's own exclusions: None has no collision shape, and a
+/// flexible prim none the editor draws.
+fn has_shape(object: &crate::world::objects::Object, kind: u8) -> bool {
+    matches!(kind, 0 | 2)
+        && object.pcode == LL_PCODE_VOLUME
+        && object.extra.flexible.is_none()
+        && object.volume.path.curve_type != LL_PCODE_PATH_FLEXIBLE
+}
+
+/// Dev Toolbox O11: how far from the camera, and how many objects at most
+/// (nearest first). Firestorm draws every volume of the view; a bound keeps
+/// a busy region's shapes from filling the geometry arena.
+pub const NEARBY_RANGE: f32 = 64.0;
+const NEARBY_MAX: usize = 1024;
+
+/// What O11 draws: Developer › Render Metadata › Physics Shapes
+/// (LLPipeline::renderPhysicsDisplay, renderPhysicsShapes in
+/// indra/newview/llspatialpartition.cpp, originally LGPL 2.1), the
+/// collision shape of every volume around the camera that is not worn
+/// (`!isAttachment()`) nor a HUD, nor of a hidden rendering type. Firestorm
+/// draws a volume whose type it has not received yet as Prim; Aurora waits
+/// for the region's answer (`BuildTool::request_shape_types`), as for the
+/// selection: a shape is never guessed. Also returns the objects whose type
+/// is still to be asked for, with their region.
+pub fn nearby(
+    tool: &crate::build::BuildTool,
+    world: &World,
+    gpu: &[super::ObjGpu],
+    eye: Vec3,
+) -> (Vec<(usize, u8)>, Vec<(Uuid, aurora_net::RegionHandle)>) {
+    let mut near: Vec<(f32, usize)> = gpu
+        .iter()
+        .enumerate()
+        .filter(|(_, g)| !g.hud && !g.is_avatar && !g.hidden && g.owner_avatar.is_none())
+        .map(|(idx, g)| (g.center.distance(eye), idx))
+        .filter(|(d, _)| *d < NEARBY_RANGE)
+        .collect();
+    near.sort_by(|a, b| a.0.total_cmp(&b.0));
+    near.truncate(NEARBY_MAX);
+    let mut shown = Vec::new();
+    let mut unknown = Vec::new();
+    for (_, idx) in near {
+        let Some(object) = world.objects.get(idx) else { continue };
+        if object.pcode != LL_PCODE_VOLUME || object.is_attachment() {
+            continue;
+        }
+        match tool.shape_type(object) {
+            Some(kind) if has_shape(object, kind) => shown.push((idx, kind)),
+            Some(_) => {}
+            None => unknown.push((object.full_id, object.key.region)),
+        }
+    }
+    (shown, unknown)
 }
 
 impl PhysicsShapes {

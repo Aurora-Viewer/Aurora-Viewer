@@ -65,6 +65,8 @@ pub enum CapPurpose {
     SelectionCost,
     /// GetObjectPhysicsData for these objects.
     PhysicsData(Vec<Uuid>),
+    /// GetObjectPhysicsData for the shape types alone (Dev Toolbox O11).
+    ShapeTypes(Vec<Uuid>),
     /// ObjectMedia GET of an object.
     MediaGet(Uuid),
     /// ObjectMedia UPDATE.
