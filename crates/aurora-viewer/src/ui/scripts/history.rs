@@ -385,25 +385,31 @@ impl History {
         let detail = panes.with_min_x(sidebar.right() + 8.0);
         self.revision_list(&mut pane(ui, p, "history_list", sidebar, p.bar), p);
         self.revision_preview(&mut pane(ui, p, "history_preview", detail, p.bar), p, e, settings);
+        let restore = !busy && self.can_restore(e);
         let mut footer = ui.new_child(
             egui::UiBuilder::new()
                 .id_salt("history_footer")
                 .max_rect(footer)
-                .layout(Layout::right_to_left(Align::Center)),
+                .layout(Layout::left_to_right(Align::Center)),
         );
-        if widgets::action_button_if(
-            &mut footer,
-            p,
-            "restore",
-            tr!("script-history-use"),
-            widgets::ActionKind::Primary,
-            Vec2::new(0.0, footer_height),
-            !busy && self.can_restore(e),
-        )
-        .clicked()
-        {
-            command = Some(Confirmation::Restore);
+        if restore {
+            footer.label(RichText::new(tr!("script-history-restore-hint")).small().color(p.muted));
         }
+        footer.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if widgets::action_button_if(
+                ui,
+                p,
+                "restore",
+                tr!("script-history-use"),
+                widgets::ActionKind::Primary,
+                Vec2::new(0.0, footer_height),
+                restore,
+            )
+            .clicked()
+            {
+                command = Some(Confirmation::Restore);
+            }
+        });
         command
     }
 
@@ -417,14 +423,18 @@ impl History {
                 .layout(Layout::right_to_left(Align::Center)),
         );
         let mut command = None;
+        let mut refresh = false;
         tools.add_enabled_ui(!busy, |ui| {
             widgets::icon_menu(ui, p, "dots", tr!("script-history-actions"), |ui| {
+                if menu::item(ui, p, "refresh", tr!("script-history-refresh")) {
+                    refresh = true;
+                }
                 if menu::item(ui, p, "trash-filled", tr!("script-history-clear")) {
                     command = Some(Confirmation::Clear);
                 }
             });
         });
-        if widgets::icon_button_sized(&mut tools, p, "refresh", tr!("script-history-refresh"), !busy, 25.0) {
+        if refresh {
             self.refresh(ui.ctx());
         }
 
@@ -432,7 +442,6 @@ impl History {
         ui.scope_builder(
             egui::UiBuilder::new().max_rect(title).layout(Layout::left_to_right(Align::Center)),
             |ui| {
-                widgets::glyph(ui, "history", p.violet_pale, 18.0);
                 let font = FontId::new(18.0, fonts::semibold(ui.ctx()));
                 ui.add(egui::Label::new(RichText::new(name).font(font).color(p.ink)).truncate())
                     .on_hover_text(name);
@@ -448,9 +457,10 @@ impl History {
         let scale = fonts::scale(ui.ctx()).max(1.0);
         let height = ui.available_height();
         let year = chrono::Local::now().year();
+        let note_height = 16.0 * scale;
         ScrollArea::vertical()
             .id_salt("history_revisions")
-            .max_height(height)
+            .max_height((height - note_height - 6.0).max(0.0))
             .auto_shrink([false, false])
             .show_rows(ui, 42.0 * scale, list.revisions.len(), |ui, range| {
                 for index in range {
@@ -459,6 +469,11 @@ impl History {
                     }
                 }
             });
+        ui.add_space(6.0);
+        let note = ui.available_rect_before_wrap();
+        ui.scope_builder(egui::UiBuilder::new().max_rect(note).layout(Layout::bottom_up(Align::Min)), |ui| {
+            ui.label(RichText::new(tr!("script-history-stored-locally")).small().color(p.muted));
+        });
     }
 
     fn revision_preview(&mut self, ui: &mut Ui, p: &Palette, editor: &Editor, settings: &ScriptSettings) {
@@ -469,9 +484,6 @@ impl History {
         let tabs = [(tr!("script-history-changes"), true), (tr!("script-tab-source"), true)];
         widgets::segmented(ui, p, &mut tab, &tabs);
         self.source_view = tab == 1;
-        if !self.source_view {
-            ui.label(RichText::new(tr!("script-history-comparing")).small().color(p.muted));
-        }
         ui.add_space(3.0);
         let rect = ui.available_rect_before_wrap();
         let background = settings.color(ColorRole::Background, p);
@@ -516,15 +528,15 @@ fn revision_row(ui: &mut Ui, p: &Palette, revision: &Revision, year: i32, select
         Outcome::Saved => (tr!("script-history-not-compiled"), p.muted),
     };
     let radius = ui.visuals().widgets.inactive.corner_radius;
-    let (ink, detail) = if selected {
-        ui.painter().rect_filled(rect, radius, p.violet);
-        (p.on_accent, p.on_accent)
-    } else {
-        if response.hovered() || response.has_focus() {
-            ui.painter().rect_filled(rect, radius, p.raised);
-        }
-        (p.ink, p.muted)
-    };
+    if selected {
+        // Outlined, not filled: the solid violet stays with the primary
+        // action, and the status dot keeps its colour on this row.
+        ui.painter()
+            .rect(rect, radius, p.raised, egui::Stroke::new(1.0, p.violet), egui::StrokeKind::Inside);
+    } else if response.hovered() || response.has_focus() {
+        ui.painter().rect_filled(rect, radius, p.raised);
+    }
+    let (ink, detail) = (p.ink, p.muted);
     let inner = rect.shrink2(Vec2::new(9.0, 0.0));
     let date = chrono::DateTime::from_timestamp_millis(revision.time)
         .map(|utc| {
@@ -538,8 +550,7 @@ fn revision_row(ui: &mut Ui, p: &Palette, revision: &Revision, year: i32, select
     let title = FontId::new(13.5, fonts::semibold(ui.ctx()));
     let text_x = inner.left() + 12.0;
     let text_width = (inner.right() - text_x).max(0.0);
-    ui.painter()
-        .circle_filled(egui::pos2(inner.left() + 3.0, y + 9.0), 3.0, if selected { detail } else { mark });
+    ui.painter().circle_filled(egui::pos2(inner.left() + 3.0, y + 9.0), 3.0, mark);
     widgets::paint_elided(ui, &date, egui::pos2(text_x, y - 8.0), text_width, title, ink);
     widgets::paint_elided(
         ui,
@@ -713,17 +724,23 @@ impl Preview {
         let gutter = Gutter::new(ui, &font, p.muted, widest, source);
         ui.visuals_mut().selection.bg_fill = settings.color(ColorRole::Selection, p);
         ui.spacing_mut().item_spacing = Vec2::ZERO;
+        // Snap the viewport to whole rows so a line is never sheared by the
+        // panel's bottom edge.
+        let rows_height = (ui.available_height() / line_height).floor().max(1.0) * line_height;
         ScrollArea::both()
             .id_salt(("history_code", revision.id, source))
-            .max_height(ui.available_height())
+            .max_height(rows_height)
             .auto_shrink([false, false])
             .show_rows(ui, line_height, code.len(), |ui, rows| {
                 let clip = ui.clip_rect();
                 let divider = clip.left() + gutter.width;
+                let visible = rows.end - rows.start;
                 for row in &code[rows] {
                     row.show(ui, p, settings, &font, line_height, &gutter, source);
                 }
-                ui.painter().vline(divider, clip.y_range(), egui::Stroke::new(1.0, p.muted_dim));
+                let bottom = (clip.top() + visible as f32 * line_height).min(clip.bottom());
+                ui.painter()
+                    .vline(divider, egui::Rangef::new(clip.top(), bottom), egui::Stroke::new(1.0, p.muted_dim));
             });
     }
 }
@@ -765,7 +782,7 @@ impl CodeRow {
                 egui::pos2(gutter + gutter_width.width, rect.top()),
                 egui::pos2(clip.right(), rect.bottom()),
             );
-            let tint = settings.color(ColorRole::Background, p).lerp_to_gamma(color, 0.20);
+            let tint = settings.color(ColorRole::Background, p).lerp_to_gamma(color, 0.15);
             ui.painter().set(shape, egui::Shape::rect_filled(highlight, 0.0, tint));
         }
         let center = rect.center().y;
