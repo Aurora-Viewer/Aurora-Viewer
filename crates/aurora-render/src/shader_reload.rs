@@ -67,15 +67,26 @@ thread_local! {
 /// above the executable (`<checkout>/target/<profile>/`), else above the
 /// working directory. Not `env!("CARGO_MANIFEST_DIR")`: a path baked into
 /// this crate would make each checkout compile it again, and a build cache
-/// could not share it between two checkouts of the same commit.
-fn folder() -> std::path::PathBuf {
-    static FOLDER: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+/// could not share it between two checkouts of the same commit. None when
+/// none of them leads to a checkout: the reload then has nothing to read.
+fn folder() -> Option<&'static std::path::Path> {
+    static FOLDER: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
     FOLDER
         .get_or_init(|| {
             let starts = [cargo_run_package(), std::env::current_exe().ok(), std::env::current_dir().ok()];
-            find_checkout(starts.iter().flatten().map(std::path::PathBuf::as_path), |dir| dir.is_dir()).unwrap_or_else(|| SHADERS.into())
+            find_checkout(starts.iter().flatten().map(std::path::PathBuf::as_path), std::path::Path::exists)
         })
-        .clone()
+        .as_deref()
+}
+
+/// Why a reload read nothing, in the log and in the interface's notice.
+const NO_CHECKOUT: &str = "no source checkout for this build";
+
+/// A file of the checkout's shader folder.
+fn checkout_file(file: &str) -> std::io::Result<std::path::PathBuf> {
+    folder()
+        .map(|dir| dir.join(file))
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, NO_CHECKOUT))
 }
 
 /// The shader folder the offline demo's `AURORA_DEMO_WATER_SHADERS=1` reads:
@@ -89,10 +100,10 @@ pub(crate) fn demo_folder() -> Option<&'static std::path::Path> {
     FOLDER
         .get_or_init(|| {
             let starts = [cargo_run_package(), std::env::current_exe().ok()];
-            let found = find_checkout(starts.iter().flatten().map(std::path::PathBuf::as_path), |dir| dir.is_dir());
+            let found = find_checkout(starts.iter().flatten().map(std::path::PathBuf::as_path), std::path::Path::exists);
             match &found {
                 Some(dir) => log::info!("demo water shaders: WGSL from {}", dir.display()),
-                None => log::warn!("demo water shaders: no source checkout for this build; using baked source"),
+                None => log::warn!("demo water shaders: {NO_CHECKOUT}; using baked source"),
             }
             found
         })
@@ -108,17 +119,23 @@ fn cargo_run_package() -> Option<std::path::PathBuf> {
 /// The shaders' folder inside a checkout.
 const SHADERS: &str = "crates/aurora-render/src/shaders";
 
-/// The first `crates/aurora-render/src/shaders` above one of `starts`,
-/// joined part by part so that the path logged uses one kind of separator.
+/// The file that marks a checkout of this repository.
+const CHECKOUT_MARK: &str = "crates/aurora-viewer/Cargo.toml";
+
+/// The shader folder of the nearest checkout above the first of `starts`
+/// that has one, or None. The nearest only: a checkout nested in another
+/// (a task's folder inside the main repository) never reads the outer
+/// one's shaders. Paths are joined part by part so that the one logged uses
+/// one kind of separator.
 fn find_checkout<'a>(
     starts: impl IntoIterator<Item = &'a std::path::Path>,
-    is_dir: impl Fn(&std::path::Path) -> bool,
+    exists: impl Fn(&std::path::Path) -> bool,
 ) -> Option<std::path::PathBuf> {
-    starts
+    let join = |dir: &std::path::Path, rel: &str| rel.split('/').fold(dir.to_path_buf(), |path, part| path.join(part));
+    let checkout = starts
         .into_iter()
-        .flat_map(std::path::Path::ancestors)
-        .map(|dir| SHADERS.split('/').fold(dir.to_path_buf(), |path, part| path.join(part)))
-        .find(|dir| is_dir(dir))
+        .find_map(|start| start.ancestors().find(|dir| exists(&join(dir, CHECKOUT_MARK))))?;
+    Some(join(checkout, SHADERS)).filter(|dir| exists(dir))
 }
 
 /// What `AURORA_SHADER_RELOAD` asks for: (read the checkout from the start,
@@ -139,15 +156,21 @@ pub fn set_development_build(on: bool) {
         return;
     }
     let (checkout, watch) = mode_from(std::env::var("AURORA_SHADER_RELOAD").ok().as_deref());
-    if checkout {
-        FROM_CHECKOUT.store(true, Ordering::Relaxed);
-        WATCH.store(watch, Ordering::Relaxed);
-        log::info!(
-            "shader reload: WGSL from {}{}",
-            folder().display(),
-            if watch { ", reloaded when a file is saved" } else { "" }
-        );
+    if !checkout {
+        return;
     }
+    // (without a checkout the baked shaders stay, and nothing is watched)
+    let Some(dir) = folder() else {
+        log::warn!("shader reload: {NO_CHECKOUT}; using baked source");
+        return;
+    };
+    FROM_CHECKOUT.store(true, Ordering::Relaxed);
+    WATCH.store(watch, Ordering::Relaxed);
+    log::info!(
+        "shader reload: WGSL from {}{}",
+        dir.display(),
+        if watch { ", reloaded when a file is saved" } else { "" }
+    );
 }
 
 /// Asks every renderer to read its shaders from the checkout again. False
@@ -157,7 +180,10 @@ pub fn request() -> bool {
         return false;
     }
     let generation = GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
-    log::info!("shader reload {generation}: asked for, from {}", folder().display());
+    match folder() {
+        Some(dir) => log::info!("shader reload {generation}: asked for, from {}", dir.display()),
+        None => log::warn!("shader reload {generation}: asked for, but {NO_CHECKOUT}"),
+    }
     true
 }
 
@@ -192,7 +218,7 @@ pub(crate) fn read(file: &str) -> std::io::Result<Arc<str>> {
     if let Some(text) = VALIDATED.lock().as_ref().and_then(|m| m.get(file).cloned()) {
         return Ok(text);
     }
-    std::fs::read_to_string(folder().join(file)).map(Arc::from)
+    std::fs::read_to_string(checkout_file(file)?).map(Arc::from)
 }
 
 /// The files of one reload, read once: what it checks is what it compiles,
@@ -227,7 +253,8 @@ pub(crate) fn load() -> Result<Candidate, Failure> {
     let mut texts = HashMap::new();
     let mut changed = Vec::new();
     for &(file, baked) in &files() {
-        let text: Arc<str> = std::fs::read_to_string(folder().join(file))
+        let text: Arc<str> = checkout_file(file)
+            .and_then(std::fs::read_to_string)
             .map_err(|e| Failure {
                 place: Some(file.to_string()),
                 message: e.to_string(),
@@ -375,13 +402,17 @@ pub(crate) fn watch_tick() {
     {
         return;
     }
-    let dir = folder();
+    let Some(dir) = folder() else { return };
     let times: Vec<_> = files()
         .iter()
         .map(|(file, _)| std::fs::metadata(dir.join(file)).and_then(|m| m.modified()).ok())
         .collect();
-    // (a file being replaced is missing for a moment: the next look has it)
+    // (a file being replaced is missing for a moment: the next look, half a
+    // second later, has it)
     if times.iter().any(Option::is_none) {
+        if let Some((at, _)) = last.as_mut() {
+            *at = std::time::Instant::now();
+        }
         return;
     }
     let saved = last.as_ref().is_some_and(|(_, before)| *before != times);
@@ -404,24 +435,61 @@ mod tests {
         assert_eq!(mode_from(Some(" Watch ")), (true, true));
     }
 
+    /// A stand-in file system: the checkouts (each with its mark) and the
+    /// folders that exist.
+    fn tree<'a>(checkouts: &'a [&str], folders: &'a [&str]) -> impl Fn(&std::path::Path) -> bool + 'a {
+        move |path| {
+            let path = path.to_string_lossy().replace('\\', "/");
+            folders.contains(&path.as_str()) || checkouts.iter().any(|co| path == format!("{co}/{CHECKOUT_MARK}"))
+        }
+    }
+
     #[test]
     fn the_checkout_is_found_above_the_executable_or_the_working_directory() {
         use std::path::Path;
         let shaders = Path::new("/co/crates/aurora-render/src/shaders");
-        let exists = |dir: &Path| dir == shaders;
+        let exists = tree(&["/co"], &["/co/crates/aurora-render/src/shaders"]);
         let exe = Path::new("/co/target/debug/aurora-viewer.exe");
-        assert_eq!(find_checkout([exe], exists).as_deref(), Some(shaders));
+        assert_eq!(find_checkout([exe], &exists).as_deref(), Some(shaders));
         // an executable outside the checkout: the working directory decides (reload)
         let elsewhere = Path::new("/apps/aurora-viewer.exe");
         let package = Path::new("/co/crates/aurora-render");
-        assert_eq!(find_checkout([elsewhere, package], exists).as_deref(), Some(shaders));
+        assert_eq!(find_checkout([elsewhere, package], &exists).as_deref(), Some(shaders));
         // the demo looks above the executable alone: nothing, so baked shaders
-        assert_eq!(find_checkout([elsewhere], exists), None);
+        assert_eq!(find_checkout([elsewhere], &exists), None);
         // two checkouts sharing one target: the package `cargo run` names wins
         let other = Path::new("/other/crates/aurora-render/src/shaders");
-        let both = |dir: &Path| dir == shaders || dir == other;
+        let both = tree(
+            &["/co", "/other"],
+            &["/co/crates/aurora-render/src/shaders", "/other/crates/aurora-render/src/shaders"],
+        );
         let run_from = Path::new("/other/crates/aurora-viewer");
-        assert_eq!(find_checkout([run_from, exe], both).as_deref(), Some(other));
+        assert_eq!(find_checkout([run_from, exe], &both).as_deref(), Some(other));
+    }
+
+    #[test]
+    fn a_nested_checkout_never_reads_the_outer_one_s_shaders() {
+        use std::path::Path;
+        let exe = Path::new("/outer/work/task/target/debug/aurora-viewer.exe");
+        let inner = Path::new("/outer/work/task/crates/aurora-render/src/shaders");
+        // the inner checkout has its shaders: those
+        let both = tree(
+            &["/outer", "/outer/work/task"],
+            &[
+                "/outer/crates/aurora-render/src/shaders",
+                "/outer/work/task/crates/aurora-render/src/shaders",
+            ],
+        );
+        assert_eq!(find_checkout([exe], &both).as_deref(), Some(inner));
+        // it has none: nothing, not the outer checkout's
+        let outer_only = tree(&["/outer", "/outer/work/task"], &["/outer/crates/aurora-render/src/shaders"]);
+        assert_eq!(find_checkout([exe], &outer_only), None);
+        // a folder that is no checkout (no mark) is passed over
+        let not_a_checkout = tree(&["/outer"], &["/outer/crates/aurora-render/src/shaders"]);
+        assert_eq!(
+            find_checkout([exe], &not_a_checkout).as_deref(),
+            Some(Path::new("/outer/crates/aurora-render/src/shaders"))
+        );
     }
 
     #[test]

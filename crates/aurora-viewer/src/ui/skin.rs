@@ -135,7 +135,7 @@ fn checkout_skins() -> Option<PathBuf> {
                 std::env::current_exe().ok(),
                 std::env::current_dir().ok(),
             ];
-            find_checkout_skins(starts.iter().flatten().map(PathBuf::as_path), |dir| dir.is_dir())
+            find_checkout_skins(starts.iter().flatten().map(PathBuf::as_path), Path::exists)
         })
         .clone()
 }
@@ -143,14 +143,20 @@ fn checkout_skins() -> Option<PathBuf> {
 /// The skins folder inside a checkout.
 const CHECKOUT_SKINS: &str = "crates/aurora-viewer/skins";
 
-/// The first `crates/aurora-viewer/skins` above one of `starts`, joined part
-/// by part so that the path uses one kind of separator.
-fn find_checkout_skins<'a>(starts: impl IntoIterator<Item = &'a Path>, is_dir: impl Fn(&Path) -> bool) -> Option<PathBuf> {
-    starts
+/// The file that marks a checkout of this repository.
+const CHECKOUT_MARK: &str = "crates/aurora-viewer/Cargo.toml";
+
+/// The skins folder of the nearest checkout above the first of `starts` that
+/// has one, or None. The nearest only: a checkout nested in another (a
+/// task's folder inside the main repository) never reads the outer one's
+/// skins. Paths are joined part by part so that they use one kind of
+/// separator.
+fn find_checkout_skins<'a>(starts: impl IntoIterator<Item = &'a Path>, exists: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    let join = |dir: &Path, rel: &str| rel.split('/').fold(dir.to_path_buf(), |path, part| path.join(part));
+    let checkout = starts
         .into_iter()
-        .flat_map(Path::ancestors)
-        .map(|dir| CHECKOUT_SKINS.split('/').fold(dir.to_path_buf(), |path, part| path.join(part)))
-        .find(|dir| is_dir(dir))
+        .find_map(|start| start.ancestors().find(|dir| exists(&join(dir, CHECKOUT_MARK))))?;
+    Some(join(checkout, CHECKOUT_SKINS)).filter(|dir| exists(dir))
 }
 
 /// Read the theme before graphics startup so early crashes use the same skin.
@@ -275,24 +281,57 @@ mod tests {
         assert!(!looks_in_checkout("release"));
     }
 
+    /// A stand-in file system: the checkouts (each with its mark) and the
+    /// folders that exist.
+    fn tree<'a>(checkouts: &'a [&str], folders: &'a [&str]) -> impl Fn(&Path) -> bool + 'a {
+        move |path| {
+            let path = path.to_string_lossy().replace('\\', "/");
+            folders.contains(&path.as_str()) || checkouts.iter().any(|co| path == format!("{co}/{CHECKOUT_MARK}"))
+        }
+    }
+
     #[test]
     fn the_checkout_skins_are_found_above_the_executable_or_the_working_directory() {
         let skins = Path::new("/co/crates/aurora-viewer/skins");
-        let exists = |dir: &Path| dir == skins;
+        let exists = tree(&["/co"], &["/co/crates/aurora-viewer/skins"]);
         let exe = Path::new("/co/target/debug/aurora-viewer.exe");
-        assert_eq!(find_checkout_skins([exe], exists).as_deref(), Some(skins));
+        assert_eq!(find_checkout_skins([exe], &exists).as_deref(), Some(skins));
         // an executable outside the checkout: the package `cargo run` names,
         // or the working directory, decides
         let elsewhere = Path::new("/apps/aurora-viewer.exe");
         let package = Path::new("/co/crates/aurora-viewer");
-        assert_eq!(find_checkout_skins([elsewhere, package], exists).as_deref(), Some(skins));
+        assert_eq!(find_checkout_skins([elsewhere, package], &exists).as_deref(), Some(skins));
         // no checkout: only the user's and the executable's skins folders
-        assert_eq!(find_checkout_skins([elsewhere], exists), None);
+        assert_eq!(find_checkout_skins([elsewhere], &exists), None);
         // two checkouts sharing one target: the package `cargo run` names wins
         let other = Path::new("/other/crates/aurora-viewer/skins");
-        let both = |dir: &Path| dir == skins || dir == other;
+        let both = tree(
+            &["/co", "/other"],
+            &["/co/crates/aurora-viewer/skins", "/other/crates/aurora-viewer/skins"],
+        );
         let run_from = Path::new("/other/crates/aurora-viewer");
-        assert_eq!(find_checkout_skins([run_from, exe], both).as_deref(), Some(other));
+        assert_eq!(find_checkout_skins([run_from, exe], &both).as_deref(), Some(other));
+    }
+
+    #[test]
+    fn a_nested_checkout_never_reads_the_outer_one_s_skins() {
+        let exe = Path::new("/outer/work/task/target/debug/aurora-viewer.exe");
+        let inner = Path::new("/outer/work/task/crates/aurora-viewer/skins");
+        // the inner checkout has its skins: those
+        let both = tree(
+            &["/outer", "/outer/work/task"],
+            &["/outer/crates/aurora-viewer/skins", "/outer/work/task/crates/aurora-viewer/skins"],
+        );
+        assert_eq!(find_checkout_skins([exe], &both).as_deref(), Some(inner));
+        // it has none: nothing, not the outer checkout's
+        let outer_only = tree(&["/outer", "/outer/work/task"], &["/outer/crates/aurora-viewer/skins"]);
+        assert_eq!(find_checkout_skins([exe], &outer_only), None);
+        // a folder that is no checkout (no mark) is passed over
+        let not_a_checkout = tree(&["/outer"], &["/outer/crates/aurora-viewer/skins"]);
+        assert_eq!(
+            find_checkout_skins([exe], &not_a_checkout).as_deref(),
+            Some(Path::new("/outer/crates/aurora-viewer/skins"))
+        );
     }
 
     #[test]
