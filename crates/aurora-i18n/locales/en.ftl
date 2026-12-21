@@ -6091,6 +6091,7 @@ world-groups-session-error-not-a-mod = You are not a session moderator.
 world-groups-session-error-muted = A group moderator disabled your text chat.
 world-groups-session-error-removed = You have been removed from the group.
 world-groups-session-error-close-on-no-ability = You no longer have the ability to be in the chat session.
+world-groups-session-error-initialization-timed-out = The session did not start in time.
 ui-sound-private-message-received = IM received
 ui-options-messages = Messages
 ui-options-group-messages = Group messages

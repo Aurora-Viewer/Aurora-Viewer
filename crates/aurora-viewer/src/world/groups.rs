@@ -100,10 +100,19 @@ pub struct SessionInfo {
     /// Our conference failed before it ever received a valid network address.
     pub(super) failed_conference_start: bool,
     /// FSFloaterIM::mQueuedMsgsForInit: messages entered before a local
-    /// conference received its permanent address. Kept only for this login.
+    /// conference received its permanent address, or before the start reply
+    /// of our IM_SESSION_GROUP_START (`joining`). Kept only for this login.
     pub(super) pending_messages: Vec<String>,
     /// We opened it ourselves (IM_SESSION_GROUP_START), no message did.
     pub(super) started_by_us: bool,
+    /// When our IM_SESSION_GROUP_START left, until its start reply: the
+    /// Second Life viewer's LLIMSession::mSessionInitialized is false and its
+    /// LLSessionTimeoutTimer runs (llimview.cpp). Text waits meanwhile.
+    pub(super) joining: Option<Instant>,
+    /// The server lost one of our messages (a "message" event error with a
+    /// generic code): it no longer counts us in the chat, so the next one
+    /// joins again first.
+    pub(super) rejoin: bool,
     /// Its recent messages by the path they came by, to drop the second
     /// copy of one message (#6319, `session_echo`). They belong to one
     /// session, not to the record: emptied when it ends (`end`), never
@@ -119,9 +128,14 @@ impl SessionInfo {
     /// this one's messages may be taken for the other copy of its (#6319).
     pub(super) fn end(&mut self) {
         self.closed = true;
+        self.joining = None;
         self.echoes = Default::default();
     }
 }
+
+/// SESSION_INITIALIZATION_TIMEOUT (llimview.cpp): how long a group chat we
+/// joined waits for its start reply before it is given up.
+pub(super) const GROUP_START_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 pub struct GroupChats {
@@ -570,16 +584,52 @@ impl World {
         }
         self.groups.unsnooze(&group);
         self.focus_conversation(group, to_type);
-        let known = self.groups.sessions.get(&group).is_some_and(|s| s.active && !s.closed);
+        // joined, or its start reply still awaited: no second start
+        let known = self
+            .groups
+            .sessions
+            .get(&group)
+            .is_some_and(|s| (s.active && !s.closed && !s.rejoin) || s.joining.is_some());
         self.info_mut(group, &g.name);
         self.session_lines(group);
         if !known {
-            // LLIMModel::sendStartSession(IM_SESSION_GROUP_START)
-            self.groups.im(group, dialog::SESSION_GROUP_START, group, String::new());
+            self.send_group_start(group);
             if let Some(s) = self.groups.sessions.get_mut(&group) {
                 s.started_by_us = true;
             }
         }
+    }
+
+    /// LLIMModel::sendStartSession(IM_SESSION_GROUP_START): the chat's
+    /// messages wait for its start reply (`SessionInfo::joining`).
+    fn send_group_start(&mut self, group: Uuid) {
+        self.groups.im(group, dialog::SESSION_GROUP_START, group, String::new());
+        if let Some(s) = self.groups.sessions.get_mut(&group) {
+            s.joining = Some(Instant::now());
+        }
+    }
+
+    /// A message for a group chat the server no longer counts us in: one it
+    /// closed, whose start failed or timed out, or that lost our last message
+    /// (`SessionInfo::rejoin`). The chat is joined again first, as closing
+    /// and reopening it does (the advice of the `generic` error), and the
+    /// message waits for the start reply. The Second Life viewer and
+    /// Firestorm close such a chat's window instead, or leave it to the user
+    /// to reopen; Aurora keeps the conversation open, so it rejoins by
+    /// itself rather than sending into a session that no longer has us.
+    /// Not for a group we left (nothing to join) nor when RLVa forbids
+    /// starting an IM: the message leaves as before, with its warning.
+    fn rejoin_group_chat_before_sending(&mut self, session: Uuid) {
+        let stale = self
+            .groups
+            .sessions
+            .get(&session)
+            .is_some_and(|s| s.group && (s.closed || s.rejoin) && s.joining.is_none());
+        if !stale || !self.groups.is_member(&session) || !self.rlva_allows_im("startim", session) {
+            return;
+        }
+        log::info!("group chat {session}: joining again before sending");
+        self.send_group_start(session);
     }
 
     /// Send text to a group / conference session (IM_SESSION_SEND).
@@ -619,6 +669,17 @@ impl World {
             if let Some(info) = self.groups.sessions.get_mut(&session) {
                 info.pending_messages.push(text);
             }
+            return;
+        }
+        // FSFloaterIM::sendMsg: a group chat whose start reply has not come
+        // yet queues the text (mQueuedMsgsForInit); sessionInitReplyReceived
+        // sends it. Sent before, the server answers it with a "message" event
+        // error: it does not count us in the chat yet.
+        self.rejoin_group_chat_before_sending(session);
+        if let Some(info) = self.groups.sessions.get_mut(&session)
+            && info.joining.is_some()
+        {
+            info.pending_messages.push(text);
             return;
         }
         let me = self.own_name();
@@ -787,7 +848,66 @@ impl World {
     fn reopen_group_chat(&mut self, group: Uuid, name: &str) {
         self.info_mut(group, name);
         self.session_lines(group);
-        self.groups.im(group, dialog::SESSION_GROUP_START, group, String::new());
+        self.send_group_start(group);
+    }
+
+    /// LLSessionTimeoutTimer::tick (llimview.cpp): a group chat whose start
+    /// reply has not come after `GROUP_START_TIMEOUT` shows
+    /// showSessionStartError's "session_initialization_timed_out_error". Its
+    /// queued messages are not sent (the Second Life viewer drops them with
+    /// the window); the next message joins again
+    /// (`rejoin_group_chat_before_sending`).
+    pub(super) fn expire_group_joins(&mut self, now: Instant) {
+        let late: Vec<Uuid> = self
+            .groups
+            .sessions
+            .iter()
+            .filter(|(_, s)| s.joining.is_some_and(|at| now.saturating_duration_since(at) >= GROUP_START_TIMEOUT))
+            .map(|(id, _)| *id)
+            .collect();
+        for session in late {
+            log::warn!("group chat {session}: no start reply in {} s", GROUP_START_TIMEOUT.as_secs());
+            let reason = session_error("session_initialization_timed_out_error").unwrap_or_default();
+            self.session_system(
+                session,
+                aurora_i18n::tr!("world-groups-could-not-join-the-session-reason", reason = reason),
+            );
+            self.drop_pending_messages(session);
+            if let Some(s) = self.groups.sessions.get_mut(&session) {
+                s.end();
+                s.active = false;
+            }
+        }
+    }
+
+    /// FSFloaterIM::sessionInitReplyReceived: what a group chat queued while
+    /// it joined leaves once the server counts us in, as RLVa decided it
+    /// when it was written (a conference's leave in call_session_started).
+    fn send_queued_group_messages(&mut self, session: Uuid) {
+        let queued = self
+            .groups
+            .sessions
+            .get_mut(&session)
+            .filter(|s| s.group && s.joining.is_none())
+            .map(|s| std::mem::take(&mut s.pending_messages))
+            .unwrap_or_default();
+        for text in queued {
+            self.send_session_text(session, text, true);
+        }
+    }
+
+    /// The messages a group chat queued for its start reply will not leave:
+    /// say so once (the conference's own path says it in `calls.rs`).
+    fn drop_pending_messages(&mut self, session: Uuid) {
+        let dropped = self
+            .groups
+            .sessions
+            .get_mut(&session)
+            .filter(|s| s.group)
+            .is_some_and(|s| !std::mem::take(&mut s.pending_messages).is_empty());
+        if dropped {
+            self.session_system(session, aurora_i18n::tr!("world-groups-message-not-sent"));
+        }
     }
 
     /// LLIMMgr::restoreSnoozedSession, for a message of a snoozed group chat
@@ -893,6 +1013,7 @@ impl World {
                             None => aurora_i18n::tr!("world-groups-could-not-join-the-session", value0 = "."),
                         },
                     );
+                    self.drop_pending_messages(id);
                     if let Some(s) = self.groups.sessions.get_mut(&id) {
                         s.end();
                         s.failed_conference_start = starting_here;
@@ -917,6 +1038,8 @@ impl World {
                 let info = self.info_mut(session, "");
                 info.active = true;
                 info.closed = false;
+                info.joining = None;
+                info.rejoin = false;
                 apply_agents(info, &agents);
                 let fetch = !info.history_fetched;
                 info.history_fetched = true;
@@ -927,6 +1050,7 @@ impl World {
                     });
                 }
                 self.call_session_started(temp_session, session, true);
+                self.send_queued_group_messages(session);
             }
             NetEvent::SessionAgents { session, agents } => {
                 if let Some(s) = self.groups.sessions.get_mut(&session) {
@@ -952,6 +1076,14 @@ impl World {
             }
             NetEvent::SessionError { session, event, error } => {
                 self.session_system(session, session_event_error(&event, &error));
+                // the server lost track of us in this group chat: the next
+                // message joins it again first (`rejoin_group_chat_before_sending`)
+                if event == "message"
+                    && session_error_is_generic(&error)
+                    && let Some(s) = self.groups.sessions.get_mut(&session).filter(|s| s.group)
+                {
+                    s.rejoin = true;
+                }
             }
             // moderationActionCoro → showSessionEventError("mute", …): the
             // notice shows the event alone, its reason is left out
@@ -968,7 +1100,6 @@ impl World {
                     s.end();
                     s.active = false;
                     s.failed_conference_start |= was_starting;
-                    s.pending_messages.clear();
                     self.session_system(
                         session,
                         match session_error(&r) {
@@ -976,6 +1107,10 @@ impl World {
                             None => aurora_i18n::tr!("world-groups-the-session-was-closed", value0 = "."),
                         },
                     );
+                    self.drop_pending_messages(session);
+                    if let Some(s) = self.groups.sessions.get_mut(&session) {
+                        s.pending_messages.clear();
+                    }
                 }
             }
             NetEvent::ChatSessionReply {
@@ -989,8 +1124,14 @@ impl World {
                         let agents = aurora_net::social::parse_session_agents(&r);
                         if let Some(s) = self.groups.sessions.get_mut(&session) {
                             s.active = true;
+                            // accepted: the server counts us in, as a start
+                            // reply would (a chat rejoined at login can get an
+                            // invitation before its start reply)
+                            s.joining = None;
+                            s.rejoin = false;
                             apply_agents(s, &agents);
                         }
+                        self.send_queued_group_messages(session);
                     }
                     // chatterBoxInvitationCoro: only a 404 is shown
                     // (session_does_not_exist_error), any other failure is
@@ -1313,6 +1454,8 @@ fn session_error(code: &str) -> Option<String> {
         "muted" => aurora_i18n::tr!("world-groups-session-error-muted"),
         "removed" | "removed_from_group" => aurora_i18n::tr!("world-groups-session-error-removed"),
         "close_on_no_ability" => aurora_i18n::tr!("world-groups-session-error-close-on-no-ability"),
+        // LLSessionTimeoutTimer (`expire_group_joins`)
+        "session_initialization_timed_out" => aurora_i18n::tr!("world-groups-session-error-initialization-timed-out"),
         _ => {
             log::info!("chat session error code without a sentence: {code:?}");
             aurora_i18n::tr!("world-groups-session-error-generic")
@@ -1333,6 +1476,7 @@ fn session_error_is_generic(code: &str) -> bool {
             | "removed"
             | "removed_from_group"
             | "close_on_no_ability"
+            | "session_initialization_timed_out"
     )
 }
 
@@ -1402,6 +1546,10 @@ mod tests {
             (
                 "close_on_no_ability",
                 aurora_i18n::tr!("world-groups-session-error-close-on-no-ability").to_string(),
+            ),
+            (
+                "session_initialization_timed_out_error",
+                aurora_i18n::tr!("world-groups-session-error-initialization-timed-out").to_string(),
             ),
         ];
         for (code, sentence) in known {
@@ -1750,6 +1898,232 @@ mod tests {
         assert!(w.on_group_event(reply(true)).is_none());
         assert_eq!(lines(&w), Some(2), "the session no longer exists");
         assert!(w.groups.sessions[&group].closed);
+    }
+
+    /// A world in the group "Builders", its block list loaded.
+    fn in_builders(group: Uuid) -> World {
+        let mut w = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        w.groups.groups.push(aurora_net::GroupMembership {
+            id: group,
+            name: "Builders".into(),
+            insignia: Uuid::nil(),
+            powers: 0,
+            accept_notices: true,
+            list_in_profile: true,
+            contribution: 0,
+        });
+        w.mutes.on_server(aurora_net::MuteListSource::File(String::new()), None);
+        w
+    }
+
+    /// The IM dialogs sent since the last call, with their text.
+    fn dialogs(w: &mut World) -> Vec<(u8, String)> {
+        std::mem::take(&mut w.groups.out)
+            .into_iter()
+            .filter_map(|c| match c {
+                NetCommand::SendImDialog { dialog, message, .. } => Some((dialog, message)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn start_reply(group: Uuid, success: bool) -> NetEvent {
+        NetEvent::SessionStarted {
+            temp_session: group,
+            session: group,
+            success,
+            error: String::new(),
+            agents: Vec::new(),
+        }
+    }
+
+    /// The lines of the chat: (own line, text).
+    fn chat_lines(w: &World, group: Uuid) -> Vec<(bool, String)> {
+        w.social
+            .ims
+            .iter()
+            .find(|s| s.other == group)
+            .map(|s| s.lines.iter().map(|l| (l.kind == ChatKind::OWN, l.text.clone())).collect())
+            .unwrap_or_default()
+    }
+
+    fn start() -> (u8, String) {
+        (dialog::SESSION_GROUP_START, String::new())
+    }
+
+    fn send(text: &str) -> (u8, String) {
+        (dialog::SESSION_SEND, text.to_owned())
+    }
+
+    /// FSFloaterIM::sendMsg / sessionInitReplyReceived: a group chat we
+    /// open queues what is typed until its start reply, then sends it in
+    /// order. Sent before, the server answered it with "The message is
+    /// still being processed".
+    #[test]
+    fn a_group_message_waits_for_the_start_reply() {
+        let group = Uuid::from_u128(10);
+        let mut w = in_builders(group);
+        w.start_group_chat(group, true);
+        assert_eq!(dialogs(&mut w), [start()]);
+        w.send_session_im(group, "one");
+        w.send_session_im(group, "two");
+        assert!(dialogs(&mut w).is_empty(), "nothing leaves before the start reply");
+        assert!(chat_lines(&w, group).is_empty());
+        // opening it again while it joins sends no second start
+        w.start_group_chat(group, true);
+        assert!(dialogs(&mut w).is_empty());
+        assert!(w.on_group_event(start_reply(group, true)).is_none());
+        assert_eq!(dialogs(&mut w), [send("one"), send("two")]);
+        assert_eq!(chat_lines(&w, group), [(true, "one".into()), (true, "two".into())]);
+        // joined: the next one leaves at once
+        w.send_session_im(group, "three");
+        assert_eq!(dialogs(&mut w), [send("three")]);
+    }
+
+    /// A start reply that fails drops the queued text and says so; the next
+    /// message joins again.
+    #[test]
+    fn a_failed_group_start_drops_its_queued_messages_and_the_next_one_joins_again() {
+        let group = Uuid::from_u128(10);
+        let mut w = in_builders(group);
+        w.start_group_chat(group, true);
+        w.send_session_im(group, "lost");
+        dialogs(&mut w);
+        assert!(w.on_group_event(start_reply(group, false)).is_none());
+        assert!(dialogs(&mut w).is_empty());
+        let lines = chat_lines(&w, group);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[1], (false, aurora_i18n::tr!("world-groups-message-not-sent").to_string()));
+        w.send_session_im(group, "again");
+        assert_eq!(dialogs(&mut w), [start()]);
+        assert!(w.on_group_event(start_reply(group, true)).is_none());
+        assert_eq!(dialogs(&mut w), [send("again")]);
+    }
+
+    /// LLSessionTimeoutTimer: no start reply in 30 s gives the join up with
+    /// "session_initialization_timed_out_error"; a late reply still opens it.
+    #[test]
+    fn a_group_chat_that_never_starts_times_out() {
+        let group = Uuid::from_u128(10);
+        let mut w = in_builders(group);
+        w.start_group_chat(group, true);
+        w.send_session_im(group, "waiting");
+        dialogs(&mut w);
+        let sent_at = w.groups.sessions[&group].joining.expect("joining");
+        w.expire_group_joins(sent_at + GROUP_START_TIMEOUT - Duration::from_secs(1));
+        assert!(chat_lines(&w, group).is_empty(), "not yet");
+        w.expire_group_joins(sent_at + GROUP_START_TIMEOUT);
+        let timed_out = aurora_i18n::tr!(
+            "world-groups-could-not-join-the-session-reason",
+            reason = aurora_i18n::tr!("world-groups-session-error-initialization-timed-out").to_string()
+        )
+        .to_string();
+        assert_eq!(
+            chat_lines(&w, group),
+            [
+                (false, timed_out),
+                (false, aurora_i18n::tr!("world-groups-message-not-sent").to_string())
+            ]
+        );
+        let s = &w.groups.sessions[&group];
+        assert!(s.closed && s.joining.is_none() && s.pending_messages.is_empty());
+        w.expire_group_joins(sent_at + GROUP_START_TIMEOUT * 3);
+        assert_eq!(chat_lines(&w, group).len(), 2, "said once");
+        w.send_session_im(group, "retry");
+        assert_eq!(dialogs(&mut w), [start()]);
+        assert!(w.on_group_event(start_reply(group, true)).is_none());
+        assert_eq!(dialogs(&mut w), [send("retry")]);
+    }
+
+    /// A chat joined at login can be accepted through someone's invitation
+    /// before its start reply: the server counts us in, so the queue leaves
+    /// and the join is not given up later.
+    #[test]
+    fn an_accepted_invitation_sends_what_a_joining_group_chat_queued() {
+        let group = Uuid::from_u128(10);
+        let mut w = in_builders(group);
+        w.start_group_chat(group, true);
+        w.send_session_im(group, "queued");
+        dialogs(&mut w);
+        let sent_at = w.groups.sessions[&group].joining.expect("joining");
+        let accepted = NetEvent::ChatSessionReply {
+            method: SessionMethod::AcceptInvitation,
+            session: group,
+            result: Some(aurora_llsd::Llsd::default()),
+            not_found: false,
+        };
+        assert!(w.on_group_event(accepted).is_none());
+        assert_eq!(dialogs(&mut w), [send("queued")]);
+        w.expire_group_joins(sent_at + GROUP_START_TIMEOUT);
+        assert!(!w.groups.sessions[&group].closed, "no timeout once accepted");
+    }
+
+    /// ForceCloseChatterBoxSession: the conversation stays open, and the
+    /// next message joins the chat again instead of going to a session that
+    /// no longer has us.
+    #[test]
+    fn a_closed_group_chat_is_joined_again_before_sending() {
+        let group = Uuid::from_u128(10);
+        let mut w = in_builders(group);
+        w.start_group_chat(group, true);
+        assert!(w.on_group_event(start_reply(group, true)).is_none());
+        dialogs(&mut w);
+        assert!(
+            w.on_group_event(NetEvent::SessionClosed {
+                session: group,
+                reason: String::new(),
+            })
+            .is_none()
+        );
+        w.send_session_im(group, "still here?");
+        assert_eq!(dialogs(&mut w), [start()]);
+        assert!(w.on_group_event(start_reply(group, true)).is_none());
+        assert_eq!(dialogs(&mut w), [send("still here?")]);
+        assert!(!w.groups.sessions[&group].closed);
+    }
+
+    /// The server lost one of our messages (event "message", a generic
+    /// code): the next one joins again first. A refusal (muted) does not.
+    #[test]
+    fn a_lost_group_message_makes_the_next_one_join_again() {
+        let group = Uuid::from_u128(10);
+        let mut w = in_builders(group);
+        w.start_group_chat(group, true);
+        assert!(w.on_group_event(start_reply(group, true)).is_none());
+        dialogs(&mut w);
+        let error = |code: &str| NetEvent::SessionError {
+            session: group,
+            event: "message".into(),
+            error: code.into(),
+        };
+        assert!(w.on_group_event(error("muted")).is_none());
+        w.send_session_im(group, "after a refusal");
+        assert_eq!(dialogs(&mut w), [send("after a refusal")]);
+        assert!(w.on_group_event(error("generic")).is_none());
+        w.send_session_im(group, "after a loss");
+        assert_eq!(dialogs(&mut w), [start()]);
+        assert!(w.on_group_event(start_reply(group, true)).is_none());
+        assert_eq!(dialogs(&mut w), [send("after a loss")]);
+        assert!(!w.groups.sessions[&group].rejoin);
+        w.send_session_im(group, "joined");
+        assert_eq!(dialogs(&mut w), [send("joined")]);
+    }
+
+    /// A group we no longer belong to has nothing to join: the message
+    /// leaves as before, with its warning.
+    #[test]
+    fn a_group_we_left_is_not_joined_again() {
+        let group = Uuid::from_u128(10);
+        let mut w = in_builders(group);
+        w.start_group_chat(group, true);
+        assert!(w.on_group_event(start_reply(group, true)).is_none());
+        dialogs(&mut w);
+        assert!(w.on_group_event(NetEvent::GroupDropped(group)).is_none());
+        w.send_session_im(group, "bye");
+        assert_eq!(dialogs(&mut w), [send("bye")]);
+        let last = chat_lines(&w, group).pop().map(|(_, text)| text);
+        let warning = aurora_i18n::tr!("world-groups-the-server-closed-this-session-the-message-may-not").to_string();
+        assert_eq!(last, Some(warning));
     }
 
     #[test]

@@ -6002,6 +6002,7 @@ world-groups-session-error-not-a-mod = あなたはセッションモデレー�
 world-groups-session-error-muted = グループのモデレーターが、あなたのテキストチャットを禁止しました。
 world-groups-session-error-removed = グループから外されました。
 world-groups-session-error-close-on-no-ability = このチャットセッションを継続することはできません。
+world-groups-session-error-initialization-timed-out = セッションが時間内に開始されませんでした。
 ui-sound-private-message-received = プライベートメッセージを受信
 ui-options-messages = メッセージ
 ui-options-group-messages = グループメッセージ

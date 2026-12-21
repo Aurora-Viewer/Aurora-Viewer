@@ -6100,6 +6100,7 @@ world-groups-session-error-not-a-mod = Vous n'êtes pas modérateur de session.
 world-groups-session-error-muted = Un modérateur du groupe a désactivé votre chat écrit.
 world-groups-session-error-removed = Vous avez été retiré du groupe.
 world-groups-session-error-close-on-no-ability = Vous ne pouvez plus participer à la session de chat.
+world-groups-session-error-initialization-timed-out = La session n'a pas démarré à temps.
 ui-sound-private-message-received = Message privé reçu
 ui-options-messages = Messages
 ui-options-group-messages = Messages de groupe
