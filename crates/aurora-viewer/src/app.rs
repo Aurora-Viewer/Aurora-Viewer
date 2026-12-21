@@ -16452,10 +16452,14 @@ impl App {
         gfx.renderer
             .set_frame_generation_allowed(frame_generation_allowed(self.in_front(), timed, self.power_saving.lowers()));
         // the cap counts the frames shown; with frame generation the loop
-        // draws fewer (`drawn_cap`)
+        // draws fewer (`drawn_cap`). Vertical sync paces the frames drawn,
+        // not the frames shown, so it paces the loop only when the drawn
+        // cap reaches the screen's rate: a shown cap at the refresh rate
+        // with frame generation still needs the limiter, at the drawn
+        // rate, or the screen would show twice the cap (#5575).
         let per_drawn = shown_per_drawn(ui::perf::fg_shown_per_drawn());
-        let paced_by_vsync = vsync && cap >= monitor_hz - 0.5;
         let drawn = drawn_cap(cap, per_drawn);
+        let paced_by_vsync = paced_by_vsync(vsync, monitor_hz, drawn);
         let target = (drawn >= 1.0 && !paced_by_vsync).then(|| Duration::from_secs_f32(1.0 / drawn));
         // (while Windows holds the window, this thread is left to its loop:
         // the wait is done between the frames, on another thread)
@@ -29881,6 +29885,17 @@ fn presents_in_vsync(mode: Option<aurora_render::wgpu::PresentMode>, setting: bo
     mode.map_or(setting, |m| matches!(m, M::Fifo | M::FifoRelaxed))
 }
 
+/// Vertical sync already paces the loop: it waits for the screen on
+/// each frame drawn, so the frame limiter may stand aside only when
+/// the drawn cap reaches the screen's rate (within half a frame per
+/// second). The drawn cap, not the shown one: with frame generation
+/// the screen shows more frames than the loop draws, so a shown cap
+/// at the refresh rate still draws slower than the screen and needs
+/// the limiter.
+fn paced_by_vsync(vsync: bool, monitor_hz: f32, drawn: f32) -> bool {
+    vsync && monitor_hz <= drawn + 0.5
+}
+
 /// The rate the frames are shown at under `cap` (0 = none, and then 0 =
 /// unlimited): the cap, and the screen's under vertical sync.
 fn shown_rate(cap: f32, vsync: bool, monitor_hz: f32) -> f32 {
@@ -30178,7 +30193,8 @@ fn dlss_update_dialog(update: &aurora_render::DlssUpdate, dlss_wanted: bool) -> 
 mod tests {
     use super::{
         RightGesture, UiActions, WindowedGeometry, capture_files, drawn_cap, exit_prompt_key, exit_prompt_modifiers, frame_cap,
-        frame_generation_allowed, fullscreen_shortcut, presents_in_vsync, restore_suppressed_sounds, shown_per_drawn, shown_rate,
+        frame_generation_allowed, fullscreen_shortcut, paced_by_vsync, presents_in_vsync, restore_suppressed_sounds, shown_per_drawn,
+        shown_rate,
     };
     use crate::keybinds::Mods;
     use crate::settings::Settings;
@@ -31075,6 +31091,26 @@ mod tests {
         assert!(!presents_in_vsync(Some(M::Mailbox), true));
         assert!(presents_in_vsync(None, true), "before the first frame: the setting");
         assert!(!presents_in_vsync(None, false));
+    }
+
+    #[test]
+    fn vsync_paces_only_when_the_drawn_cap_reaches_the_screen() {
+        // without frame generation, a cap at the screen's rate is paced
+        assert!(paced_by_vsync(true, 60.0, 60.0));
+        assert!(paced_by_vsync(true, 59.94, 59.94));
+        assert!(paced_by_vsync(true, 120.0, 119.6), "within half a frame per second");
+        assert!(!paced_by_vsync(true, 120.0, 119.0));
+        // without vertical sync the limiter always applies
+        assert!(!paced_by_vsync(false, 60.0, 60.0));
+        // #5575: a shown cap of 60 on a 60 Hz screen with one generated
+        // frame per drawn draws 30: vsync alone would pace the drawn
+        // frames at 60 and show 120
+        assert!(!paced_by_vsync(true, 60.0, drawn_cap(60.0, 2.0)));
+        // the same at a higher rate: a shown cap of 144 on a 120 Hz
+        // screen draws 72, still below the screen
+        assert!(!paced_by_vsync(true, 120.0, drawn_cap(144.0, 2.0)));
+        // a shown cap above twice the screen's rate draws at the screen
+        assert!(paced_by_vsync(true, 60.0, drawn_cap(144.0, 2.0)));
     }
 
     #[test]
