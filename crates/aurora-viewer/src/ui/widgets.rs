@@ -3475,13 +3475,21 @@ fn apply_floater_front(ctx: &egui::Context, layer: egui::LayerId) {
     }
     if let Some(activation) = latest {
         // Area::begin raises the area at the pressed pointer. Retry only
-        // for a different ordinary area pressed in this pass, or known
-        // competing helper requests. Other opens need no second layout.
+        // when the pressed ordinary area is already above the destination,
+        // or known helper requests compete. Area ordering is stable within
+        // each order, so a source below the destination cannot cover it.
         let competing_press = ctx.input(|i| i.pointer.any_pressed())
             && ctx
                 .pointer_interact_pos()
                 .and_then(|pos| ctx.layer_id_at(pos))
-                .is_some_and(|source| source.order == egui::Order::Middle && source != layer);
+                .is_some_and(|source| {
+                    source.order == egui::Order::Middle
+                        && source != layer
+                        && ctx.memory(|m| {
+                            let at = |want| m.layer_ids().position(|id| id == want);
+                            at(source) > at(layer)
+                        })
+                });
         if activation.competing || competing_press {
             ctx.request_discard("explicit floater activation order");
             if ctx.will_discard() {

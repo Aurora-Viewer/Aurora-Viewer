@@ -943,6 +943,17 @@ fn a_window_asked_to_the_front_from_outside_goes_up_when_drawn() {
     assert!(floater_above(&ctx, "test front a", "test front b"));
 }
 
+fn one_frame_tap(pos: egui::Pos2) -> Vec<egui::Event> {
+    let mut events = vec![egui::Event::PointerMoved(pos)];
+    events.extend([true, false].map(|pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }));
+    events
+}
+
 /// A fast tap on a button in the front window raises both its source and
 /// destination in one egui pass. The destination must win without waiting
 /// for the next displayed frame, and a later click must still raise its source.
@@ -988,25 +999,8 @@ fn one_frame_button_tap_raises_the_requested_floater() {
     let (button, passes, _) = draw(&mut frames, Vec::new(), false);
     assert_eq!(passes, 1);
     assert!(floater_above(&ctx, source, destination));
-    let tap = |pos| {
-        vec![
-            egui::Event::PointerMoved(pos),
-            egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed: true,
-                modifiers: egui::Modifiers::NONE,
-            },
-            egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed: false,
-                modifiers: egui::Modifiers::NONE,
-            },
-        ]
-    };
     draw(&mut frames, vec![egui::Event::PointerMoved(button)], false);
-    let (_, passes, clicked) = draw(&mut frames, tap(button), false);
+    let (_, passes, clicked) = draw(&mut frames, one_frame_tap(button), false);
     assert!(clicked, "the button received a press and release in one frame");
     assert_eq!(passes, 2, "the competing pointer raise needs one correction");
     assert!(floater_above(&ctx, destination, source), "the requested profile wins");
@@ -1015,9 +1009,54 @@ fn one_frame_button_tap_raises_the_requested_floater() {
     let exposed = egui::pos2(rect.right() - 40.0, rect.center().y);
     assert_eq!(ctx.layer_id_at(exposed).map(|layer| layer.id), Some(egui::Id::unique(source)));
     draw(&mut frames, vec![egui::Event::PointerMoved(exposed)], false);
-    let (_, passes, _) = draw(&mut frames, tap(exposed), false);
+    let (_, passes, _) = draw(&mut frames, one_frame_tap(exposed), false);
     assert_eq!(passes, 1, "a later click needs no correction");
     assert!(floater_above(&ctx, source, destination));
+}
+
+/// The bottom bar is an ordinary area, but a newly opened window is already
+/// above it. A one-frame tap must not request a second layout.
+#[test]
+fn one_frame_toolbar_tap_opens_a_new_floater_in_one_pass() {
+    let mut frames = elide_tests::Frames::new();
+    let ctx = frames.ctx.clone();
+    let p = crate::theme::Theme::default().palette();
+    let toolbar = "activation toolbar";
+    let destination = "activation preferences";
+    let mut open = false;
+    let mut draw = |frames: &mut elide_tests::Frames, events| {
+        let mut passes = 0;
+        let mut clicked = false;
+        let mut button_pos = egui::Pos2::ZERO;
+        frames.run(events, |ui| {
+            passes += 1;
+            let button = egui::Area::new(egui::Id::unique(toolbar))
+                .order(egui::Order::Middle)
+                .fixed_pos(egui::pos2(20.0, 800.0))
+                .show(ui.ctx(), |ui| ui.button("Open Preferences"))
+                .inner;
+            button_pos = button.rect.center();
+            if button.clicked() && !clicked {
+                clicked = true;
+                toggle_floater(ui.ctx(), destination, &mut open);
+            }
+            window_named(destination).show(ui.ctx(), &p, &mut open, |ui| {
+                ui.label("body");
+            });
+        });
+        (button_pos, passes, clicked)
+    };
+    draw(&mut frames, Vec::new());
+    let (button, _, _) = draw(&mut frames, Vec::new());
+    draw(&mut frames, vec![egui::Event::PointerMoved(button)]);
+    assert_eq!(
+        ctx.layer_id_at(button),
+        Some(egui::LayerId::new(egui::Order::Middle, egui::Id::unique(toolbar)))
+    );
+    let (_, passes, clicked) = draw(&mut frames, one_frame_tap(button));
+    assert!(clicked, "the toolbar button opened the floater");
+    assert!(floater_above(&ctx, destination, toolbar));
+    assert_eq!(passes, 1, "the newly opened floater is already above the toolbar");
 }
 
 /// Ordinary helper-driven opens and repeated raises must not double the
