@@ -2275,6 +2275,34 @@ fn restore_suppressed_sounds(
 }
 
 impl App {
+    /// Keep the window's least size in step with the windows' and the bars'
+    /// scales when either changes (#4001).
+    fn apply_window_min_size(&mut self) {
+        let Some(window) = self.current_window.upgrade() else {
+            return;
+        };
+        let (w, h) = gpu_recovery::min_window_size(ui_scale(&self.settings), bar_scale(&self.settings));
+        let min = winit::dpi::LogicalSize::new(w, h);
+        window.set_min_inner_size(Some(min));
+        let current = window.inner_size().to_logical::<f64>(window.scale_factor());
+        if current.width < f64::from(w) || current.height < f64::from(h) {
+            // raise only the axis below the floor: asking for the least size
+            // on both would also shrink the axis that is already larger (#4001)
+            let size = winit::dpi::LogicalSize::new(current.width.max(f64::from(w)), current.height.max(f64::from(h)));
+            if let Some(size) = window.request_inner_size(size) {
+                // applied at once, as on Wayland, where winit sends no Resized
+                // event: the renderer and the geometry work are told here, as
+                // the demo's window-size step does (#4001)
+                ui::menu::window_geometry_changed(&self.egui_ctx);
+                if let Some(gfx) = self.gfx.as_mut() {
+                    gfx.renderer.resize(size.width, size.height);
+                }
+                self.geom_changed = Some(Instant::now());
+                self.sync_minimized_mute();
+            }
+        }
+    }
+
     // Growing editor state must not accumulate large return-value temporaries
     // on the Windows main stack while the avatar library is being loaded.
     pub fn new() -> anyhow::Result<Box<App>> {
@@ -12643,6 +12671,7 @@ impl App {
             // the reload brought egui's motion back: Reduce motion holds
             // from this pass on (a track press must not glide)
             crate::theme::apply_motion(&self.egui_ctx, self.settings.reduce_motion);
+            self.apply_window_min_size();
         }
 
         self.frame_profile.lap(Lap::Start);
@@ -15355,6 +15384,7 @@ impl App {
                 self.settings.ui_scale = 1.0;
                 self.settings.bar_scale = 1.0;
                 apply_ui_scale(&self.egui_ctx, &self.settings);
+                self.apply_window_min_size();
             }
             let key = match self.frame_count {
                 620 => Some(egui::Key::Plus),
@@ -16086,6 +16116,7 @@ impl App {
             // Zoom changes no render/network setting or crash record field.
             // In particular, never fsync the crash snapshot during a drag.
             apply_ui_scale(&self.egui_ctx, &self.settings);
+            self.apply_window_min_size();
         }
         crate::theme::apply_motion(&self.egui_ctx, self.settings.reduce_motion);
         crate::ui::aurora_bg::snow::update(&self.egui_ctx, self.settings.reduce_motion);
@@ -16151,6 +16182,7 @@ impl App {
                 self.panels.time_of_day = self.settings.time_of_day;
             }
             apply_ui_scale(&self.egui_ctx, &self.settings);
+            self.apply_window_min_size();
             self.disk_cache.set_limit_mb(self.settings.cache_size_mb);
             self.net.set_bandwidth(bandwidth_kbps(&self.settings));
         }
@@ -25099,7 +25131,7 @@ fn forced_window_size() -> Option<(u32, u32)> {
     *SIZE.get_or_init(|| {
         let v = std::env::var("AURORA_WINDOW_SIZE").ok()?;
         let (w, h) = v.split_once(',')?;
-        Some((w.trim().parse::<u32>().ok()?.max(800), h.trim().parse::<u32>().ok()?.max(560)))
+        Some((w.trim().parse::<u32>().ok()?, h.trim().parse::<u32>().ok()?))
     })
 }
 
@@ -25202,12 +25234,13 @@ impl ApplicationHandler for App {
         }
         // captures keep a fixed, predictable window
         let capture = self.capture.is_some();
-        let (mut w, mut h) = (self.settings.window_width.max(800), self.settings.window_height.max(600));
+        let (min_w, min_h) = gpu_recovery::min_window_size(ui_scale(&self.settings), bar_scale(&self.settings));
+        let (mut w, mut h) = (self.settings.window_width.max(min_w), self.settings.window_height.max(min_h));
         // (a forced size is placed like a capture's window: not where the
         // last session was, not maximized)
         let forced = forced_window_size();
         if let Some(size) = forced {
-            (w, h) = size;
+            (w, h) = (size.0.max(min_w), size.1.max(min_h));
         }
         let capture = capture || forced.is_some();
         let mut pos = None;
@@ -25240,8 +25273,8 @@ impl ApplicationHandler for App {
             let sf = m.scale_factor();
             let (mw, mh) = (size.width as f64 / sf, size.height as f64 / sf);
             if w as f64 >= mw * 0.95 && h as f64 >= mh * 0.9 {
-                w = (mw * 0.8) as u32;
-                h = (mh * 0.8) as u32;
+                w = ((mw * 0.8) as u32).max(min_w);
+                h = ((mh * 0.8) as u32).max(min_h);
                 let p = m.position();
                 pos = Some((
                     p.x + ((size.width as f64 - w as f64 * sf) / 2.0) as i32,
