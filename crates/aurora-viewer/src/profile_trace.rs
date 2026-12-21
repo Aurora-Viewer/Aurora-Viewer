@@ -956,9 +956,15 @@ impl Recorder {
         // the offset of the acquire step from the sample start: the
         // replay's actual span when its start was stamped (the
         // setup gap included), else the replay's duration alone,
-        // the sample starting that far before `render_started`
+        // the sample starting that far before `render_started`. A
+        // replay that began before the timeline's origin (recording
+        // started during its setup: its acquire passes the capture
+        // guard above, its start does not) begins at the origin
+        // instead: `at` would clamp the start to the origin while
+        // the full prefix pushed acquire past its actual place.
         let (mut cursor, sample_start) = match stats.writes_started {
             Some(w0) if writes > 0.0 && w0 <= started => {
+                let w0 = self.epoch.map_or(w0, |epoch| w0.max(epoch));
                 let prefix = started.duration_since(w0).as_secs_f32() * 1000.0;
                 if prefix >= writes {
                     (prefix, self.at(w0))
@@ -3971,6 +3977,45 @@ mod tests {
             "\"name\":\"resources_texture\",\"cat\":\"render\",\"ph\":\"X\",\"ts\":17000,\"dur\":1000",
             "\"name\":\"resources_rest\",\"cat\":\"render\",\"ph\":\"X\",\"ts\":18000,\"dur\":2000",
             "\"name\":\"resources_rest\",\"cat\":\"render\",\"ph\":\"X\",\"ts\":31000,\"dur\":6000",
+        ] {
+            assert!(json.contains(slice), "missing {slice}: {json}");
+        }
+    }
+
+    #[test]
+    fn a_replay_begun_before_the_epoch_keeps_acquire_at_its_actual_place() {
+        // recording starts during presentation setup: the epoch is
+        // at 10 ms, the replay ran 0-1 ms (before it) and acquire
+        // is at 15 ms (5 ms after it). The replay slice begins at
+        // the origin with the prefix trimmed, so acquire exports
+        // at its actual 5 ms, not 15 ms
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let (laps, cycles) = frame(1.0, 0.0);
+        rec.record_main(
+            t0 + Duration::from_millis(10),
+            &laps,
+            &cycles,
+            &Parts::default(),
+            FrameCounts::default(),
+            Vec::new(),
+        );
+        let mut phases = [0.0; RENDER_PHASES.len()];
+        phases[RENDER_PHASES.iter().position(|p| *p == "acquire").expect("phase")] = 1.0;
+        phases[RENDER_PHASES.iter().position(|p| *p == "resources").expect("phase")] = 1.0;
+        rec.record_render(&RenderStats {
+            frame_index: 41,
+            render_started: Some(t0 + Duration::from_millis(15)),
+            cpu_phases: phases,
+            writes_ms: 1.0,
+            writes_started: Some(t0),
+            ..Default::default()
+        });
+        let json = rec.to_json();
+        for slice in [
+            "\"name\":\"resources\",\"cat\":\"render\",\"ph\":\"X\",\"ts\":0,\"dur\":1000",
+            "\"name\":\"setup\",\"cat\":\"render\",\"ph\":\"X\",\"ts\":1000,\"dur\":4000",
+            "\"name\":\"acquire\",\"cat\":\"render\",\"ph\":\"X\",\"ts\":5000,\"dur\":1000",
         ] {
             assert!(json.contains(slice), "missing {slice}: {json}");
         }
