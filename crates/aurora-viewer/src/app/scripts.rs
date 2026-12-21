@@ -478,12 +478,15 @@ impl App {
         {
             let id = Uuid::from_u128(8201);
             card.id = id;
-            card.asset_id = Uuid::from_u128(8201_0002);
+            // a nil asset, completed with demo content below, as the
+            // preview path completes the notecards it opens itself
+            card.asset_id = Uuid::nil();
             card.asset_type = 7;
             card.name = "Demo notecard".into();
             self.world.inventory.add_items(vec![card]);
             let ctx = self.egui_ctx.clone();
             self.inventory_pane(Uuid::from_u128(8200)).open_document(&ctx, id, 7, None);
+            self.inventory_preview(id, Uuid::nil(), Ok(b"Demo notecard\nSecond line of the demo notecard.\n".to_vec()));
         }
         if self.frame_count == 340
             && mode == "tray-kinds"

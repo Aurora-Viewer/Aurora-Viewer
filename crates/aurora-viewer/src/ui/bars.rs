@@ -5673,6 +5673,12 @@ mod tests {
                 "reporter" => |a| matches!(a, BarAction::ToggleReportAbuse),
                 "profile" => |a| matches!(a, BarAction::ToggleMyProfile),
                 "picks" => |a| matches!(a, BarAction::MyPicks),
+                "poser" => |a| matches!(a, BarAction::TogglePoser),
+                "buy_currency" => |a| matches!(a, BarAction::BuyCurrency),
+                "blender_live" => |a| matches!(a, BarAction::BlenderLive),
+                "import_advanced" => |a| matches!(a, BarAction::ImportAdvanced),
+                "import_settings" => |a| matches!(a, BarAction::ImportSettings),
+                "movement_enhancer" => |a| matches!(a, BarAction::MovementEnhancer),
                 other => panic!("{other}: in tray::DISPATCHED but untested here"),
             };
             assert!(expected(&action), "{command} dispatched the wrong action");

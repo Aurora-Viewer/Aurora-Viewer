@@ -1445,7 +1445,8 @@ impl<'a> Floater<'a> {
         let mut close = super::close_key::take(ctx, egui::Id::unique(self.id)) || close_asked(ctx, self.id);
         // the close-key registration waits until after the tray
         // suppression below: an invisible tray window must not answer
-        // Ctrl+W (its tray Close still asks through `close_floater`)
+        // Ctrl+W (its tray Close still asks through `close_floater`), but
+        // Close All still takes it, as an extra registration
         // the toolbar button, a menu entry or a shortcut asked to expand it
         let expand_asked = ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(self.id).with(EXPAND)));
         // asked to the front from the body of a window outside, whose
@@ -1467,6 +1468,9 @@ impl<'a> Floater<'a> {
                 *open = false;
                 unminimize_quietly(ctx, self.id);
             }
+            // Close All still closes it (unsaved-changes prompt included);
+            // Ctrl+W passes it over, as it does a window with no cross
+            super::close_key::shown_extra(ctx, window_id);
             if self.cascade.is_some() {
                 cascade::hidden(ctx, window_id);
             }

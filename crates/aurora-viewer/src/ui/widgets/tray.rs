@@ -518,6 +518,12 @@ pub const DISPATCHED: &[(&str, &[&str], &[&str])] = &[
     ("teleport_history", &["places"], &[]),
     ("movelock_options", &["movelock"], &[]),
     ("reporter", &["report_abuse"], &[]),
+    ("poser", &["poser", "poser-compact"], &[]),
+    ("buy_currency", &["buy_currency"], &[]),
+    ("blender_live", &["blender_live"], &[]),
+    ("import_advanced", &["asset_imports_v8"], &[]),
+    ("import_settings", &["asset_imports_v8"], &[]),
+    ("movement_enhancer", &["ao"], &[]),
     ("profile", &[], &["profile-"]),
     ("picks", &[], &["profile-"]),
 ];
@@ -670,6 +676,28 @@ mod tests {
         assert!(claimed("preferences", &graphics));
         let market: HashSet<&str> = ["marketplacelistings"].into_iter().collect();
         assert!(claimed("marketplace_listings", &market));
+    }
+
+    /// The dispatched buttons whose windows the app opens from the
+    /// returned action claim their windows too, poser first (both of its
+    /// layouts), or a configured button would duplicate its window on
+    /// the tray.
+    #[test]
+    fn dispatched_windows_are_claimed_by_their_commands() {
+        for (command, id) in [
+            ("poser", "poser"),
+            ("poser", "poser-compact"),
+            ("buy_currency", "buy_currency"),
+            ("blender_live", "blender_live"),
+            ("import_advanced", "asset_imports_v8"),
+            ("import_settings", "asset_imports_v8"),
+            ("movement_enhancer", "ao"),
+        ] {
+            assert!(commands_for(id).contains(&command), "{id} should be claimed by {command}");
+            let named: HashSet<&str> = [command].into_iter().collect();
+            assert!(claimed(id, &named), "{id} claimed with {command} configured");
+            assert!(orphans(&[entry(id)], &named).is_empty(), "{id} stays out of the tray");
+        }
     }
 
     #[test]

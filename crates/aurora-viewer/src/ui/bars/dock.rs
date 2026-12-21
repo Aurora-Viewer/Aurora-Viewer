@@ -438,11 +438,13 @@ pub fn bottom(
         // it keeps its bottom edge
         let tray_above = geo.tray.width() > 0.0 && geo.tray.bottom() <= geo.dock.top() + 0.5;
         geo.dock.min.y = geo.dock.bottom() - geo.height;
-        geo.tray.min.y = if tray_above {
-            geo.dock.top() - TRAY_GAP - geo.height
+        if tray_above {
+            // both edges move: the tray keeps the dock's height above it
+            geo.tray.max.y = geo.dock.top() - TRAY_GAP;
+            geo.tray.min.y = geo.tray.max.y - geo.height;
         } else {
-            geo.tray.bottom() - geo.height
-        };
+            geo.tray.min.y = geo.tray.bottom() - geo.height;
+        }
         // (what the islands keep of the screen: `Geometry::reserved`)
         geo.chat.min.y = geo.chat.bottom() - geo.height - lift;
     }
@@ -611,6 +613,7 @@ pub(super) fn tray_island(
     // the chicklet under the pointer, and the first one's rect (the demo's
     // forced preview hangs on it: no hand hovers in a capture)
     let mut hovered: Option<(String, Rect)> = None;
+    let mut hovered_popup: Option<Id> = None;
     let mut first_rect: Option<Rect> = None;
     // the slots in order and which of them holds keyboard focus, for the
     // arrow keys below (focus itself is egui's, by the slots' ids)
@@ -647,6 +650,7 @@ pub(super) fn tray_island(
             }
             if resp.hovered() {
                 hovered = Some((entry.id.clone(), rect));
+                hovered_popup = Some(egui::Popup::default_response_id(&resp));
             }
             let open_menu = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
             let is_front = front.as_deref() == Some(entry.id.as_str());
@@ -834,7 +838,7 @@ pub(super) fn tray_island(
         };
         if let Some((id, anchor)) = shown
             && let Some(entry) = entries.iter().find(|entry| entry.id == id)
-            && !egui::Popup::is_id_open(&ctx, Id::unique(("window_tray", id.as_str())))
+            && hovered_popup.is_none_or(|popup| !egui::Popup::is_id_open(&ctx, popup))
             && let Some(cached) = crate::ui::widgets::tray::preview(&ctx, &id)
         {
             tray_preview_card(ui, p, icons, entry, anchor, &cached);
@@ -858,6 +862,7 @@ fn tray_preview_card(
 ) {
     let ctx = ui.ctx().clone();
     let layout = crate::ui::widgets::tray::preview_layout(anchor, cached.rect, ctx.content_rect());
+    crate::ui::bar_scale::mark_local(&ctx, egui::LayerId::new(egui::Order::Foreground, Id::unique("window_tray_preview")));
     egui::Area::new(Id::unique("window_tray_preview"))
         .order(egui::Order::Foreground)
         .fixed_pos(layout.card.min)
@@ -1785,6 +1790,34 @@ mod tests {
         );
         assert!(open_a, "the invisible tray window did not answer Ctrl+W");
         assert!(!open_b, "Ctrl+W closed the window behind it");
+        // Ctrl+Shift+W closes every window, the suppressed one included:
+        // it stays registered as an extra, for Close All only. The W of
+        // Ctrl+W comes up first, or the second press reads as a repeat.
+        open_b = true;
+        frame(
+            vec![egui::Event::Key {
+                key: egui::Key::W,
+                physical_key: None,
+                pressed: false,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }],
+            &mut open_a,
+            &mut open_b,
+        );
+        frame(
+            vec![egui::Event::Key {
+                key: egui::Key::W,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            }],
+            &mut open_a,
+            &mut open_b,
+        );
+        assert!(!open_a, "Close All took the suppressed window too");
+        assert!(!open_b, "and the window behind it");
     }
 
     /// The keyboard path over the chicklets: Tab reaches the first one
