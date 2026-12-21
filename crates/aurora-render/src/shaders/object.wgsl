@@ -3531,9 +3531,7 @@ fn fs_reflect_blend(in: VsOut, @builtin(front_facing) front: bool) -> @location(
     if ((rec.flags.x & FLAG_ALPHA_MASK) != 0u && m.color.a < rec.params.w) {
         discard;
     }
-    in_blend_shade = true;
     var c = shade_material(in, m).color;
-    in_blend_shade = false;
     c.a = c.a * rez_alpha(rec, in);
     if (c.a < 0.004) {
         discard;
