@@ -361,6 +361,14 @@ pub fn distinct_surface(ui: &Ui) {
     });
 }
 
+/// Whether a menu of this frame asked for the dense face (`distinct_surface`).
+#[cfg(test)]
+pub(crate) fn has_distinct_surface(ctx: &egui::Context) -> bool {
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    ctx.data(|d| d.get_temp::<(u64, Vec<LayerId>)>(Id::unique("distinct_menu_surfaces")))
+        .is_some_and(|(at, layers)| at == frame && !layers.is_empty())
+}
+
 /// Right-click menu of a widget (replaces `Response::context_menu`).
 /// Returns whether the menu is open.
 pub fn context_menu(resp: &egui::Response, p: &Palette, body: impl FnOnce(&mut Ui)) -> bool {

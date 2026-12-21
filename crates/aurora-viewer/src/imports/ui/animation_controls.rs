@@ -106,6 +106,8 @@ pub(super) fn model_menu(
         .data_mut(|data| data.insert_temp(egui::Id::unique(("animation_model_menu", id)), rect));
     let mut picked = None;
     menu::dropdown(&response, p, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+        // over the stage, which is opaque (preview_column.rs)
+        menu::distinct_surface(ui);
         ui.set_min_width(rect.width().max(230.0));
         if menu::check(
             ui,
@@ -721,6 +723,7 @@ pub(super) fn bases(ui: &mut egui::Ui, p: &Palette, player: &mut super::super::a
         ui.ctx()
             .data_mut(|data| data.insert_temp(egui::Id::unique("animation_base_menu"), response.rect));
         menu::dropdown(&response, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {
+            menu::distinct_surface(ui);
             ui.set_min_width(180.0);
             for (choice, (icon, name)) in ICONS.into_iter().zip(names).enumerate() {
                 if menu::check(ui, p, icon, name, player.base == choice, true) {

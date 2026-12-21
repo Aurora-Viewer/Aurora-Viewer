@@ -553,6 +553,7 @@ fn texture_preview(
                 .width(150.0)
                 .selected_text(labels[entry.texture_target.min(9)])
                 .show_ui(ui, |ui| {
+                    crate::ui::menu::distinct_surface(ui);
                     for (index, label) in labels.into_iter().enumerate() {
                         selection(ui, &mut entry.texture_target, index, label);
                     }
@@ -1043,6 +1044,7 @@ fn mesh_preview(
                     None => egui::Button::new(label),
                 };
                 crate::ui::menu::button(ui, p, button, |ui| {
+                    crate::ui::menu::distinct_surface(ui);
                     for (index, (name, _)) in views.iter().enumerate() {
                         let enabled = index != 3 || rigged;
                         if crate::ui::menu::check(ui, p, "", name, mode == index, enabled) {
@@ -1076,6 +1078,10 @@ fn mesh_preview(
                     != (start.yaw, start.pitch, start.distance, start.pan)
             };
             widgets::icon_menu_framed(ui, p, "settings-filled", aurora_i18n::tr!("import-preview-settings"), |ui| {
+                // (over the stage, which is opaque: the menus' glass blurs
+                // the world, not the window, and would show it through the
+                // window; so do the other menus of this column)
+                crate::ui::menu::distinct_surface(ui);
                 ui.set_min_width(230.0);
                 // the view switch beside it already shows the edges, the
                 // collision shape and the weights
@@ -1269,6 +1275,7 @@ fn pose_menu(ui: &mut egui::Ui, p: &Palette, prefs: &mut Preferences, chosen: Me
     let rect = response.rect;
     let response = response.on_hover_text(aurora_i18n::tr!("import-mesh-pose-help"));
     crate::ui::menu::dropdown(&response, p, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+        crate::ui::menu::distinct_surface(ui);
         ui.set_min_width(rect.width().max(200.0));
         for (index, pose) in MeshPose::ALL.into_iter().enumerate() {
             if index == 2 {
@@ -1313,6 +1320,7 @@ fn body_menu(ui: &mut egui::Ui, p: &Palette, prefs: &mut Preferences, chosen: Me
     };
     let response = response.on_hover_text(tip);
     crate::ui::menu::dropdown(&response, p, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+        crate::ui::menu::distinct_surface(ui);
         ui.set_min_width(rect.width().max(200.0));
         for (body, icon, name) in choices {
             if crate::ui::menu::check(ui, p, icon, name, chosen == body, true) {
@@ -1325,6 +1333,51 @@ fn body_menu(ui: &mut egui::Ui, p: &Palette, prefs: &mut Preferences, chosen: Me
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The menus over the stage, which is opaque, have a dense face: the
+    /// world behind the window showed through it (human report, 2026-12-21).
+    #[test]
+    fn the_menus_over_the_stage_are_dense() {
+        for pose in [false, true] {
+            let ctx = egui::Context::default();
+            let theme = crate::theme::Theme::default();
+            theme.apply(&ctx, 1.0);
+            let p = theme.palette();
+            let mut prefs = Preferences::default();
+            let mut dense = false;
+            let at = egui::pos2(30.0, 14.0);
+            let press = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            let steps = [
+                vec![],
+                vec![egui::Event::PointerMoved(at)],
+                vec![press(true)],
+                vec![press(false)],
+                vec![],
+            ];
+            for events in steps {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(600.0, 500.0))),
+                    events,
+                    ..Default::default()
+                };
+                crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                    if pose {
+                        pose_menu(ui, &p, &mut prefs, MeshPose::Walking, true);
+                    } else {
+                        body_menu(ui, &p, &mut prefs, MeshBody::Own, true);
+                    }
+                    dense = crate::ui::menu::has_distinct_surface(ui.ctx());
+                }));
+            }
+            assert!(egui::Popup::is_any_open(&ctx), "the click opened the menu");
+            assert!(dense, "pose menu: {pose}");
+        }
+    }
 
     /// A model freed and another made after it never reads the first one's
     /// floor, even at the same address.
