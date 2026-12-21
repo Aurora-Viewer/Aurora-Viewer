@@ -1,4 +1,4 @@
-//! The Local History window and the hand-off between the script editor and storage.
+//! The Revisions window and the hand-off between the script editor and storage.
 
 mod storage;
 
@@ -474,7 +474,7 @@ impl History {
         let sidebar = panes.with_max_x(panes.left() + sidebar_width);
         let detail = panes.with_min_x(sidebar.right() + 8.0);
         self.revision_list(&mut pane(ui, p, "history_list", sidebar, p.bar), p);
-        self.revision_preview(&mut pane(ui, p, "history_preview", detail, p.bar), p, e, settings);
+        self.revision_preview(&mut pane(ui, p, "history_preview", detail, p.bar), p, settings);
         let restore = !busy && self.can_restore(e);
         let mut footer = ui.new_child(
             egui::UiBuilder::new()
@@ -529,10 +529,12 @@ impl History {
         });
     }
 
-    fn revision_preview(&mut self, ui: &mut Ui, p: &Palette, editor: &Editor, settings: &ScriptSettings) {
-        let Some(revision) = self.list.as_ref().and_then(|list| list.revisions.get(self.selected)) else {
+    fn revision_preview(&mut self, ui: &mut Ui, p: &Palette, settings: &ScriptSettings) {
+        let Some(list) = self.list.as_ref() else { return };
+        let Some(revision) = list.revisions.get(self.selected) else {
             return;
         };
+        let previous = list.revisions.get(self.selected + 1);
         let mut tab = usize::from(self.source_view);
         let tabs = [(tr!("script-history-changes"), true), (tr!("script-tab-source"), true)];
         widgets::segmented(ui, p, &mut tab, &tabs);
@@ -549,7 +551,7 @@ impl History {
                 .layout(Layout::top_down(Align::Min)),
         );
         code.set_clip_rect(rect.intersect(ui.clip_rect()));
-        self.preview.show(&mut code, p, revision, editor, settings, self.source_view);
+        self.preview.show(&mut code, p, revision, previous, settings, self.source_view);
     }
 }
 
@@ -723,8 +725,7 @@ fn code_rows(archived: &str, current: Option<&str>, old_lua: bool, new_lua: bool
 
 #[derive(Default)]
 struct Preview {
-    stamp: Option<(Uuid, bool, bool, u64)>,
-    current: String,
+    stamp: Option<(Uuid, Option<Uuid>, bool, u64)>,
     rows: Option<Vec<CodeRow>>,
     pending: Option<Receiver<io::Result<Option<Vec<CodeRow>>>>>,
     widest_number: usize,
@@ -736,7 +737,15 @@ struct Preview {
 }
 
 impl Preview {
-    fn show(&mut self, ui: &mut Ui, p: &Palette, revision: &Revision, editor: &Editor, settings: &ScriptSettings, source: bool) {
+    fn show(
+        &mut self,
+        ui: &mut Ui,
+        p: &Palette,
+        revision: &Revision,
+        previous: Option<&Revision>,
+        settings: &ScriptSettings,
+        source: bool,
+    ) {
         if let Some(rx) = self.pending.as_ref() {
             match rx.try_recv() {
                 Ok(Ok(rows)) => {
@@ -755,19 +764,32 @@ impl Preview {
                 }
             }
         }
-        let current = (!source).then_some(editor.source.as_str());
-        let new_lua = !source && editor.lua();
-        let stamp = (revision.id, source, new_lua, crate::lsl_keywords::generation());
-        let changed = self.stamp != Some(stamp) || current.is_some_and(|text| self.current != text);
-        if changed && self.pending.is_none() {
+        // Changes compares the revision with the one before it (the change
+        // that produced it); the oldest revision has none, so all of it is
+        // added.
+        let stamp = (
+            revision.id,
+            previous.map(|previous| previous.id),
+            source,
+            crate::lsl_keywords::generation(),
+        );
+        if self.stamp != Some(stamp) && self.pending.is_none() {
             self.stamp = Some(stamp);
-            self.current = current.unwrap_or_default().to_owned();
-            let comparison = current.map(str::to_owned);
-            let archived = revision.source.clone();
-            let old_lua = revision.compile == CompileTarget::Luau.name();
+            let selected = revision.source.clone();
+            let selected_lua = revision.compile == CompileTarget::Luau.name();
+            let (archived, old_lua) = match previous {
+                Some(previous) => (previous.source.clone(), previous.compile == CompileTarget::Luau.name()),
+                None => (String::new(), selected_lua),
+            };
             self.rows = None;
             self.content_width = 0.0;
-            self.pending = storage::background(ui.ctx(), move || Ok(code_rows(&archived, comparison.as_deref(), old_lua, new_lua)));
+            self.pending = storage::background(ui.ctx(), move || {
+                if source {
+                    Ok(code_rows(&selected, None, selected_lua, selected_lua))
+                } else {
+                    Ok(code_rows(&archived, Some(&selected), old_lua, selected_lua))
+                }
+            });
             if self.pending.is_none() {
                 self.stamp = None;
                 ui.label(tr!("script-history-unreadable"));
@@ -906,7 +928,8 @@ impl CodeRow {
 // Trim unchanged edges before looking for common lines. Bound the work for
 // large rewrites so the frame stays responsive; the Source tab can still open them.
 fn diff(old: &str, current: &str) -> Option<Vec<(Kind, String)>> {
-    let old: Vec<_> = old.split('\n').collect();
+    // No previous revision: everything in the current text is added.
+    let old: Vec<_> = if old.is_empty() { Vec::new() } else { old.split('\n').collect() };
     let current: Vec<_> = current.split('\n').collect();
     let prefix = old.iter().zip(&current).take_while(|(a, b)| a == b).count();
     let suffix = old[prefix..]
@@ -1235,5 +1258,9 @@ mod tests {
             [(Kind::Same, a), (Kind::Removed, b), (Kind::Added, c), (Kind::Same, d), (Kind::Added, e)]
                 if a == "first" && b == "old" && c == "new" && d == "last" && e.is_empty()
         ));
+        // No previous revision: the whole text is added, with no phantom
+        // removed empty line.
+        let added = diff("", "first\nlast").unwrap();
+        assert!(matches!(added.as_slice(), [(Kind::Added, a), (Kind::Added, b)] if a == "first" && b == "last"));
     }
 }

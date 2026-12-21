@@ -3661,7 +3661,7 @@ demo's account folder, `script-backups`, sealed with the cache key.
 
 **`AURORA_DEMO_SCRIPTS=history`** saves two edits to an inventory script,
 including one with a compile error, makes another unsaved edit, and opens
-File → Local History. Select the successful save, switch between Changes and
+File → Revisions. Select the successful save, switch between Changes and
 Source, use the revision, and undo the replacement in the editor. The demo
 uses a temporary folder and an ephemeral key for its synthetic source.
 

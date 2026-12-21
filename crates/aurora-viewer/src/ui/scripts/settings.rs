@@ -161,7 +161,7 @@ impl Default for ScriptSettings {
             websocket_sync: false,
             websocket_port: WEBSOCKET_PORT,
             websocket_forward_debug: true,
-            local_history: false,
+            local_history: true,
             local_history_limit: 50,
         }
     }
