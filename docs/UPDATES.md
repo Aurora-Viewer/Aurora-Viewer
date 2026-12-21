@@ -378,10 +378,12 @@ What an update leaves beside the installed folder:
 - `.aurora-update-<UUID>`, the transaction: the helper (`helper.exe`), the
   plan, the new package and the backup. The new viewer removes it once the
   helper has finished; the viewer restored after a failure removes its
-  own. The helper goes first and the files that say the transaction is
-  over (`committed`, `failure.txt`) last, so a removal that stops (the
-  helper still ending, an antivirus reading a file) is finished later: at
-  the next normal start, or before the next update. A failed transaction
+  own. The helper goes first, and what tells the folder apart last: the
+  files that say the transaction is over (`committed`, `failure.txt`),
+  then `plan.json`. A removal that stops (the helper still ending, an
+  antivirus reading a file) is finished later: at the next normal start,
+  or before the next update. An update prepared while the sweep at start
+  runs waits for it. A failed transaction
   whose `backup` is still there is never removed (above). Folders an older
   version left half removed (those files gone, the helper kept) are
   removed too, once their plan names this installation and no helper runs
