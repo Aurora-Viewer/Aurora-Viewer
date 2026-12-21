@@ -476,6 +476,8 @@ pub struct Renderer {
     /// The renderer's side of the last frame result, and whether it came
     /// since the last `render` returned.
     last_stats: RenderStats,
+    /// `RenderStats::probe_slots` of the last frame that said (0: none yet).
+    probe_slots_seen: u32,
     fresh: bool,
     /// Frame pacing (pacing.rs, on unless AURORA_FRAME_PACING=0): what the
     /// GPU has finished, as the backend tells it; the last wait.
@@ -1184,6 +1186,7 @@ impl Renderer {
             part_pick: None,
             frames: 0,
             last_stats: RenderStats::default(),
+            probe_slots_seen: 0,
             fresh: false,
             gpu_frames,
             gpu_waited: Duration::ZERO,
@@ -1737,6 +1740,18 @@ impl Renderer {
         self.last_stats.snow_lying
     }
 
+    /// The probe slots to place probes in: the `asked` ones the device fits,
+    /// and no more than the backend holds while the video memory refuses a
+    /// larger set (`RenderStats::probe_slots`). When the larger set is made
+    /// after all, this grows and the viewer captures every probe again for it.
+    pub fn probe_slots_held(&self, asked: u32) -> u32 {
+        let fitted = self.fitted_probe_slots(asked);
+        match self.probe_slots_seen {
+            0 => fitted,
+            held => fitted.min(held),
+        }
+    }
+
     /// The last frame the backend finished was drawn with the settings last
     /// applied: false while the pipelines for new MSAA samples, SSR,
     /// another G-buffer format or a shader path turned on (the soft or sun
@@ -1976,6 +1991,9 @@ impl Renderer {
         }
         crate::write_staging::merge_slots(&mut self.lost_textures, r.lost_textures.drain(..));
         self.last_stats = r.stats;
+        if r.stats.probe_slots != 0 {
+            self.probe_slots_seen = r.stats.probe_slots;
+        }
         self.rt_made = r.rt;
         self.fresh = true;
         if self.spare.len() < SPARE_PACKETS {

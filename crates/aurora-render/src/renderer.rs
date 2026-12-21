@@ -11679,7 +11679,11 @@ impl Backend {
     /// freed or not (#3016 covers the start only). True when made.
     fn make_probes(&mut self, slots: u32) -> bool {
         let device = self.device.clone();
-        let (probes, refused) = crate::gpu_alloc::scoped(&device, || crate::probes::Probes::new(&device, slots));
+        // (any error of the scope refuses the set, as for the atlas
+        // (`make_shadows`): one that is not worded as a full memory must not
+        // reach the frames' groups either)
+        let (probes, error) = crate::gpu_alloc::scoped_error(&device, || crate::probes::Probes::new(&device, slots));
+        let refused = error.is_some();
         let now = Instant::now();
         if refused && !self.lost.get() {
             if self.oom.extra(true, now) {
@@ -15894,6 +15898,7 @@ impl Backend {
                 .chain(self.reload_build.as_ref().map(|_| false)),
         );
         stats.snow_lying = self.rain_wet.snow > RAIN_WET_DRY;
+        stats.probe_slots = self.probes.slots;
         // (the last upscale's: set here, so that a skipped frame says it too)
         stats.dlss_drawing = self.dlss_drew;
         // the tiled photo is done: its context goes with the targets that
@@ -17579,7 +17584,9 @@ impl Backend {
             (!lists.water.is_empty()).then_some(&water_words),
             pipelines_settled,
         );
-        let capture = f.probes.capture;
+        // (a capture for a slot the set kept does not have would overwrite its
+        // last one: the viewer places probes in `RenderStats::probe_slots`)
+        let capture = f.probes.capture.filter(|c| c.slot < self.probes.slots);
         // skies with a probe ambiance light with the probes' irradiance
         // (shade_pbr), which gets a capture of its own
         let irr_capture = capture.is_some() && !f.sky.classic && !f.sky.no_post;
