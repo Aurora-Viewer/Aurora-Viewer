@@ -301,3 +301,43 @@ fn pending_offers_past_the_limit_let_only_the_oldest_go() {
         "the newer keep their routing"
     );
 }
+
+#[test]
+fn an_offer_given_back_its_filing_keeps_its_arrival_order() {
+    let mut p = Purchases {
+        folder: PURCHASES,
+        ..Default::default()
+    };
+    // a shared gift (id 5) waited under RLVa while newer purchases came
+    for id in (1..5).chain(6..=8) {
+        p.keep(id);
+    }
+    p.keep(5);
+    assert_eq!(p.offers.iter().copied().collect::<Vec<_>>(), [1, 2, 3, 4, 5, 6, 7, 8]);
+    // kept once only
+    p.keep(5);
+    assert_eq!(p.offers.len(), 8);
+    // full: an older one given back is the oldest, so it is the one let go
+    let mut p = Purchases {
+        folder: PURCHASES,
+        ..Default::default()
+    };
+    for id in 10..10 + LIMIT as u64 {
+        p.keep(id);
+    }
+    p.keep(3);
+    assert_eq!(p.offers.len(), LIMIT);
+    assert!(!p.offers.contains(&3) && p.offers.contains(&10), "the newer keep their routing");
+    // full, one given back between them: it takes its place, the oldest goes
+    let mut p = Purchases {
+        folder: PURCHASES,
+        ..Default::default()
+    };
+    for id in (10..=10 + LIMIT as u64).filter(|id| *id != 40) {
+        p.keep(id);
+    }
+    p.keep(40);
+    assert_eq!(p.offers.len(), LIMIT);
+    assert!(!p.offers.contains(&10) && p.offers.contains(&40));
+    assert!(p.offers.iter().zip(p.offers.iter().skip(1)).all(|(a, b)| a < b), "oldest first");
+}

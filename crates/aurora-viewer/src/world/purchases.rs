@@ -59,9 +59,9 @@ pub struct Purchases {
     pub folder: Uuid,
     /// The owners of the objects we paid, with when.
     paid: VecDeque<(Uuid, Instant)>,
-    /// Offers judged deliveries of a purchase when they arrived.
-    /// Oldest first: past `LIMIT` the oldest is let go, the newer keep
-    /// their routing.
+    /// Offers judged deliveries of a purchase when they arrived, by their
+    /// notification id, which rises with each arrival: oldest first, past
+    /// `LIMIT` the oldest is let go, the newer keep their routing.
     offers: VecDeque<u64>,
 }
 
@@ -99,13 +99,24 @@ impl Purchases {
     }
 
     /// Offer `id` is a purchase delivery: its acceptance goes to the folder.
+    /// An offer given back its ordinary filing (RLVa or its shared gifts
+    /// turned off) takes its place by arrival, not the newest one.
     pub fn keep(&mut self, id: u64) {
+        let Err(at) = self.offers.binary_search(&id) else {
+            return;
+        };
         // an offer never answered (expired, cleared) is let go, the oldest
-        // first, so the newer ones keep their routing
+        // first, so the newer ones keep their routing: past the limit, an
+        // older one given back is the one let go
         if self.offers.len() >= LIMIT {
+            if at == 0 {
+                return;
+            }
             self.offers.pop_front();
+            self.offers.insert(at - 1, id);
+        } else {
+            self.offers.insert(at, id);
         }
-        self.offers.push_back(id);
     }
 
     /// Offer `id` is filed elsewhere (RLVa's #RLV): no purchase routing.
