@@ -4,7 +4,7 @@
 
 use super::widgets::{self, ActionKind, Floater, action_button};
 use crate::theme::Palette;
-use crate::uninstall::{Done, Part, Plan, Report};
+use crate::uninstall::{Done, Part, Plan, Report, Secret};
 use egui::{RichText, Vec2};
 use std::path::PathBuf;
 
@@ -63,6 +63,16 @@ fn confirm(ctx: &egui::Context, p: &Palette, st: &mut UninstallUi, actions: &mut
                     part_row(ui, p, part, "trash-filled", p.muted);
                 }
             });
+        // The revision files stay for the user to delete, but without
+        // their key they can never be read again: say so before the hop.
+        if plan.parts.iter().any(|part| matches!(part, Part::Secret(Secret::ScriptHistoryKey))) {
+            ui.add_space(8.0);
+            ui.add(
+                egui::Label::new(RichText::new(tr!("uninstall-script-history-key-warning")).size(12.5).color(p.warn))
+                    .wrap()
+                    .selectable(true),
+            );
+        }
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             if action_button(ui, p, "trash-filled", tr!("uninstall-confirm"), ActionKind::Danger, BUTTON).clicked() {
