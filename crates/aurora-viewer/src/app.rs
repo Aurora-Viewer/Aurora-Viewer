@@ -12614,7 +12614,10 @@ impl App {
                 _ => {}
             }
         }
-        self.updater.on_login_screen = update_notice::login_not_started(matches!(self.screen, Screen::Login), self.login_form.busy);
+        self.updater.on_login_screen = update_notice::login_not_started(
+            matches!(self.screen, Screen::Login),
+            self.login_form.busy || self.login_form.login_queued(),
+        );
         if self.updater.poll(&mut self.settings, &mut self.login_info, self.net.runtime()) {
             self.shutdown(event_loop);
             return;

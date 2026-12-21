@@ -235,6 +235,14 @@ pub fn first_selection(settings: &mut Settings, form: &mut LoginForm) -> bool {
 }
 
 impl LoginForm {
+    /// A login was asked for and starts on its own, though none runs yet
+    /// (`busy`): the saved account's card about to play its animation,
+    /// playing it, or waiting for its password. A refused read is no longer
+    /// one: only Try again starts that login.
+    pub fn login_queued(&self) -> bool {
+        self.transition.is_some() || self.pending_connect.is_some() || (self.auto_login.is_some() && !self.auto_login_refused)
+    }
+
     /// Another account or grid: no other login server is agreed to any more,
     /// and the unencrypted login step of the previous one goes (the servers
     /// agreed to over plain http stay agreed to).

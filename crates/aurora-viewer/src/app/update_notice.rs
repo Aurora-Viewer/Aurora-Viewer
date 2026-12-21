@@ -17,10 +17,12 @@ impl App {
             mark_cards_blocked(&mut self.world.notifications.list);
         }
         // while the login runs and the world loads, the notice waits: a
-        // window opened now would stay over the world once it shows (#4168)
+        // window opened now would stay over the world once it shows (#4168).
+        // A login only queued never starts while a required update blocks
+        // it: that update shows at once
         if notice_waits(
             matches!(self.screen, Screen::Login),
-            self.login_form.busy,
+            login_going(self.login_form.busy, self.login_form.login_queued(), self.updater.required()),
             matches!(self.screen, Screen::World),
         ) {
             return;
@@ -130,6 +132,11 @@ fn notice_waits(login_screen: bool, login_busy: bool, world: bool) -> bool {
     if login_screen { login_busy } else { !world }
 }
 
+/// A login runs, or one asked for is about to and nothing stops it.
+fn login_going(busy: bool, queued: bool, update_required: bool) -> bool {
+    busy || queued && !update_required
+}
+
 /// The check at launch answers on the login screen only while no login is
 /// under way: later, it answers as a periodic check does (a notice).
 pub(super) fn login_not_started(login_screen: bool, login_busy: bool) -> bool {
@@ -138,7 +145,25 @@ pub(super) fn login_not_started(login_screen: bool, login_busy: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{login_not_started, mark_cards_blocked, notice_opens_window, notice_waits};
+    use super::{login_going, login_not_started, mark_cards_blocked, notice_opens_window, notice_waits};
+
+    /// A saved account's login counts from the click, through its animation
+    /// and the read of its password, unless a required update stops it.
+    #[test]
+    fn a_queued_login_holds_the_notice_unless_the_update_is_required() {
+        let mut form = crate::ui::login::LoginForm::default();
+        assert!(!form.login_queued());
+        form.pending_connect = Some(0);
+        assert!(form.login_queued());
+        form.pending_connect = None;
+        form.auto_login = Some(("grid".into(), "jane doe".into()));
+        assert!(form.login_queued());
+        form.auto_login_refused = true;
+        assert!(!form.login_queued(), "only Try again starts it now");
+
+        assert!(login_going(false, true, false) && !login_going(false, true, true));
+        assert!(login_going(true, false, true) && !login_going(false, false, false));
+    }
 
     #[test]
     fn a_late_notice_waits_from_the_login_to_the_world() {
