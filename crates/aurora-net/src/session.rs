@@ -1079,12 +1079,14 @@ impl Session<'_> {
     /// alone (there removeRegion disconnects). `addr` is the entry the
     /// announcement is for: it is the one taking the handle.
     fn close_handle_holder(&mut self, handle: RegionHandle, addr: SocketAddr) {
-        let replaced = self
+        // (every one: two retained neighbours can hold the same handle)
+        let replaced: Vec<SocketAddr> = self
             .sims
             .iter()
-            .find(|(old, sim)| **old != addr && sim.handle == handle && self.main != Some(**old))
-            .map(|(old, _)| *old);
-        if let Some(old) = replaced {
+            .filter(|(old, sim)| **old != addr && sim.handle == handle && self.main != Some(**old))
+            .map(|(old, _)| *old)
+            .collect();
+        for old in replaced {
             log::warn!("region {handle:x} announced on {addr}: its circuit to {old} is closed");
             self.remove_sim(old);
         }
@@ -1892,9 +1894,10 @@ impl Session<'_> {
     /// handle (the agent's region, or a neighbour retained after two
     /// handoffs on the same handle), the region stays in World, and only
     /// the last holder removes it. A remaining neighbour's capabilities are
-    /// published again, even when it has none yet, since the retired
-    /// circuit's may be the ones World has; the agent's region never had a
-    /// neighbour's (`shadows_main`).
+    /// published again, even when it has none yet, and its SimulatorFeatures
+    /// asked again (without capabilities, its seed's answer asks them),
+    /// since the retired circuit's may be the ones World has; the agent's
+    /// region never had a neighbour's (`shadows_main`).
     fn retire_region(&mut self, addr: SocketAddr, handle: RegionHandle) {
         let mut holders = self.sims.iter().filter(|(other, sim)| **other != addr && sim.handle == handle);
         let Some((&holder, _)) = holders.next() else {
@@ -1910,7 +1913,11 @@ impl Session<'_> {
         // (even none yet: World must not keep the retired circuit's)
         let caps = self.sims.get(&holder).map(|sim| sim.caps.clone()).unwrap_or_default();
         log::info!("region {handle:x}: circuit {addr} retired, {holder} still holds it");
+        let features = caps.get("SimulatorFeatures").cloned();
         emit(self.sh, NetEvent::Capabilities { handle, caps });
+        if let Some(url) = features {
+            self.request_features(holder, handle, url);
+        }
     }
 
     /// A neighbour's known host now answers for region `handle`: what was
@@ -9718,7 +9725,13 @@ mod event_queue_tests {
         let sh = shared(crate::EventSender(events));
         let mut session = two_regions(&sh, sock.clone(), c_addr, b_addr);
         session.sims.get_mut(&c_addr).expect("C").handle = 30;
-        let b_caps: Arc<HashMap<String, String>> = Arc::new([("EventQueueGet".to_string(), "http://127.0.0.1:9/b".to_string())].into());
+        let b_caps: Arc<HashMap<String, String>> = Arc::new(
+            [
+                ("EventQueueGet".to_string(), "http://127.0.0.1:9/b".to_string()),
+                ("SimulatorFeatures".to_string(), "http://127.0.0.1:9/b-features".to_string()),
+            ]
+            .into(),
+        );
         {
             let sim = session.sims.get_mut(&b_addr).expect("B");
             sim.handle = 10;
@@ -9741,6 +9754,10 @@ mod event_queue_tests {
                 .iter()
                 .any(|event| matches!(event, NetEvent::Capabilities { handle: 10, caps } if Arc::ptr_eq(caps, &b_caps))),
             "World gets B's capabilities for the region: {events:?}"
+        );
+        assert!(
+            session.sims[&b_addr].features_task.is_some(),
+            "B's region features are asked again: World may have A's"
         );
 
         // B has no capabilities yet (its seed is still asked) and another
@@ -9773,6 +9790,46 @@ mod event_queue_tests {
                 .any(|(_, event)| matches!(event, NetEvent::RegionRemoved { handle: 10 })),
             "the last holder removes the region"
         );
+    }
+
+    /// A region announced on a new host closes every other retained circuit
+    /// holding its handle, not only the first the map yields; the agent's
+    /// region is still never closed this way.
+    #[tokio::test]
+    async fn a_new_host_closes_every_retained_holder_of_its_handle() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let c = UdpSocket::bind("127.0.0.1:0").await.expect("simulator C");
+        let b = UdpSocket::bind("127.0.0.1:0").await.expect("simulator B");
+        let a = UdpSocket::bind("127.0.0.1:0").await.expect("simulator A");
+        let e = UdpSocket::bind("127.0.0.1:0").await.expect("simulator E");
+        let (c_addr, b_addr) = (c.local_addr().expect("address C"), b.local_addr().expect("address B"));
+        let (a_addr, e_addr) = (a.local_addr().expect("address A"), e.local_addr().expect("address E"));
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock.clone(), c_addr, b_addr);
+        session.sims.get_mut(&c_addr).expect("C").handle = 30;
+        session.sims.get_mut(&b_addr).expect("B").handle = 10;
+        session.sims.insert(a_addr, Sim::new(a_addr, 10));
+        sock.writable().await.expect("socket ready");
+
+        session.on_eq_event(enable_simulator(c_addr, e_addr, 10, (256, 256)));
+
+        assert!(!session.sims.contains_key(&a_addr), "A's circuit is closed");
+        assert!(!session.sims.contains_key(&b_addr), "B's circuit is closed");
+        assert_eq!(session.sim_for_handle(10), Some(e_addr));
+        assert_eq!(session.sims.len(), 2, "the agent's region and E");
+        assert!(
+            received
+                .try_iter()
+                .any(|(_, event)| matches!(event, NetEvent::RegionRemoved { handle: 10 })),
+            "the old identity is retired with its last old holder"
+        );
+
+        // the agent's region keeps its circuit when another host announces
+        // its handle
+        session.on_eq_event(enable_simulator(c_addr, e_addr, 30, (256, 256)));
+        assert!(session.sims.contains_key(&c_addr));
+        assert_eq!(session.sim_for_handle(30), Some(c_addr));
     }
 
     #[tokio::test]
