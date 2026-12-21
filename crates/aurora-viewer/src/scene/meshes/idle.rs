@@ -273,6 +273,30 @@ mod tests {
         assert_eq!(held(&s, &[id, other]), [false, true]);
     }
 
+    /// Let go and gone from the disk cache, its header known: an answer of
+    /// the server that is no mesh is refused as at a first visit, neither
+    /// held nor saved.
+    #[test]
+    fn a_download_that_is_no_mesh_is_refused_with_its_header_known() {
+        let asset = crate::scene::physics_shapes::demo_asset(false).expect("asset");
+        let header = aurora_assets::parse_mesh_header(&asset).expect("header");
+        let mut s = streamer();
+        let id = Uuid::from_u128(1);
+        s.want_physics(id, true);
+        let e = s.entries.get_mut(&id).expect("entry");
+        (e.header, e.stage) = (Some(header.clone()), Stage::Fetching);
+        let page = MeshBytes::whole(Arc::new(b"<html>try again later</html>".to_vec()));
+        assert!(!s.keep(id, super::super::arrival(page, Some(header.clone()), false), true));
+        let e = &s.entries[&id];
+        assert!(e.bytes.is_empty() && e.header.is_some() && e.stage == Stage::Failed && e.retry_at.is_some());
+
+        // the mesh itself is kept, and nobody has to look at it again
+        s.changed_meta.clear();
+        let whole = MeshBytes::whole(Arc::new(asset));
+        assert!(s.keep(id, super::super::arrival(whole, Some(header), false), true));
+        assert!(s.entries[&id].holds_level(3) && s.changed_meta.is_empty());
+    }
+
     #[test]
     fn a_region_left_behind_goes_over_several_frames() {
         let mut s = streamer();

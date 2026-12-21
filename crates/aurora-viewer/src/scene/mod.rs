@@ -3494,6 +3494,7 @@ impl Scene {
         self.portals.clear(renderer);
         self.creation_preview.clear(renderer);
         self.build_hologram.clear(renderer);
+        self.physics_shapes.release(&mut self.meshes);
         self.physics_shapes.clear(renderer);
         self.land_overlays.clear(renderer);
         self.particles.clear(&mut self.textures);

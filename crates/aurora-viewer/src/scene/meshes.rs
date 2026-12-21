@@ -527,7 +527,8 @@ impl MeshArrival {
 }
 
 /// Parse what `bytes` holds: the header when they start the asset and it is
-/// not known yet (`header`), the skin when wanted and held.
+/// not known yet (`header`) or they are all of it, the skin when wanted and
+/// held.
 fn arrival(bytes: MeshBytes, header: Option<MeshHeader>, want_skin: bool) -> MeshArrival {
     let mut a = MeshArrival {
         bytes,
@@ -539,10 +540,12 @@ fn arrival(bytes: MeshBytes, header: Option<MeshHeader>, want_skin: bool) -> Mes
         extra: false,
     };
     let header = match header {
-        Some(h) => Some(h),
-        None => match a.bytes.first().map(aurora_assets::parse_mesh_header) {
+        // (whole, it is checked: an answer that is no mesh is not to take
+        // the place of one let go, here and in the disk cache)
+        Some(h) if !a.bytes.is_whole() => Some(h),
+        known => match a.bytes.first().map(aurora_assets::parse_mesh_header) {
             Some(Ok(h)) => {
-                a.header = Some(h.clone());
+                a.header = known.is_none().then(|| h.clone());
                 Some(h)
             }
             Some(Err(AssetError::Truncated(_))) if !a.bytes.is_whole() => {
@@ -1236,6 +1239,11 @@ impl MeshStreamer {
             e.stage = Stage::ToFetch;
         }
         Self::attend(&mut self.todo, id, e);
+    }
+
+    #[cfg(test)]
+    pub(super) fn wants_physics(&self, id: &Uuid) -> bool {
+        self.entries.get(id).is_some_and(|e| e.wanted_physics)
     }
 
     /// An object using a mesh covers `px` pixels on screen (`own`: worn by
