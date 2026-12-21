@@ -111,6 +111,10 @@ pub struct Editor {
     /// saved under it. Only a baseline from the current scope may seed
     /// that scope's history.
     baseline_scope: Option<HistoryScope>,
+    /// The scope's stored generation when the baseline was set. A save or
+    /// clear elsewhere moves it on; a moved-on generation means the
+    /// baseline predates that change and must not seed the history.
+    baseline_generation: Option<u64>,
     pub compile: CompileTarget,
     baseline_compile: CompileTarget,
     experience: experiences::State,
@@ -629,6 +633,7 @@ impl Editors {
             can_edit,
             history_allowed: false,
             baseline_scope: None,
+            baseline_generation: None,
             can_reset: !target.object.is_nil(),
             compile: CompileTarget::for_item(flags),
             baseline_compile: CompileTarget::for_item(flags),
@@ -677,6 +682,11 @@ impl Editors {
                 e.tools.diagnostics_processed = false;
                 e.baseline.clone_from(&source);
                 e.baseline_scope = self.history.current_scope();
+                let generation = e
+                    .baseline_scope
+                    .as_ref()
+                    .and_then(|scope| history::History::generation_of(scope).ok());
+                e.baseline_generation = generation;
                 e.source = source;
                 e.loaded = true;
                 e.compile_failed = false;
@@ -775,11 +785,20 @@ impl Editors {
                     None => self.history.current_scope(),
                 };
                 if let Some((ctx, scope, limit)) = capture {
-                    let seed = e.baseline_scope.as_ref() == Some(&scope);
+                    // Seed only from this scope's own baseline, and only
+                    // when no save or clear elsewhere has moved the stored
+                    // generation on since that baseline was set: after a
+                    // clear, the pre-clear text stays out of the history.
+                    let seed = e.baseline_scope.as_ref() == Some(&scope)
+                        && e.baseline_generation
+                            .is_some_and(|base| history::History::generation_of(&scope).is_ok_and(|now| now == base));
                     self.history
                         .record(history::Capture { ctx, scope, limit }, e, &pending, saved, seed);
                 }
                 e.baseline = pending.source;
+                e.baseline_generation = baseline_scope
+                    .as_ref()
+                    .and_then(|scope| history::History::generation_of(scope).ok());
                 e.baseline_scope = baseline_scope;
                 e.baseline_compile = pending.compile;
                 e.experience.baseline = pending.experience;
