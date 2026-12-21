@@ -2,8 +2,9 @@
 //! Wayland: winit tells nothing of it there (`Window::is_minimized` is
 //! `None`, no `WindowEvent::Occluded` comes, and winit keeps xdg-shell's
 //! `suspended` state to itself), and the mute when minimised
-//! (`App::sync_minimized_mute`) and gaming mode's rate out of sight
-//! (app/gaming_mode.rs) need it.
+//! (`App::sync_minimized_mute`), gaming mode's rate out of sight
+//! (app/gaming_mode.rs) and the pause while the screen is off
+//! (screen_off.rs, `WindowHidden::undrawn`) need it.
 //!
 //! A compositor does not answer the frame callback of a surface it does
 //! not draw (`wl_surface.frame`). The viewer keeps one callback of its own
@@ -22,9 +23,9 @@
 //! is not counted hidden.
 //!
 //! The compositor is asked nothing while no reader wants the state (the
-//! mute when minimised off and gaming mode off): no frame callback, no
-//! presentation feedback, no read of the screen's name or state, and the
-//! window reads as shown (`WindowHidden::stop`). Started again later, the
+//! mute when minimised, gaming mode and the pause while the screen is off,
+//! all off): no frame callback, no presentation feedback, no read of the
+//! screen's name or state, and the window reads as shown (`WindowHidden::stop`). Started again later, the
 //! watch knows nothing of the window, and nothing counts before the
 //! compositor's first answer, as for a window being mapped.
 //!
@@ -611,8 +612,8 @@ pub(crate) struct WindowHidden {
 impl WindowHidden {
     /// Once a frame, before the window's state is read: on a Wayland
     /// session, while `wanted` (a reader wants the state: the mute when
-    /// minimised or gaming mode is on), reads the compositor's answers and
-    /// asks the next callback of `window`, the main one; `in_front`, the
+    /// minimised, gaming mode or the pause while the screen is off is on),
+    /// reads the compositor's answers and asks the next callback of `window`, the main one; `in_front`, the
     /// viewer has the focus: its window or one of its windows outside
     /// (`App::in_front`); `locked`, the session is locked (session_lock.rs),
     /// `None` while the lock is not read: "Mute when minimized" off, or its
@@ -624,7 +625,7 @@ impl WindowHidden {
                 if self.wayland.is_some() {
                     self.stop();
                     log::info!(
-                        "window: the compositor's frame callbacks no longer read, neither the mute when minimized nor gaming mode is on: shown"
+                        "window: the compositor's frame callbacks no longer read (the mute when minimized, gaming mode and the pause while the screen is off are all off): shown"
                     );
                 }
                 return;
@@ -725,6 +726,15 @@ impl WindowHidden {
     #[cfg(target_os = "linux")]
     pub fn on_wayland(&self) -> bool {
         self.session == Some(true)
+    }
+
+    /// Whether the compositor stopped drawing the main window, whatever the
+    /// focus, and the screen it was last drawn on; `None` off Wayland or
+    /// while no reader wants the state.
+    #[cfg(target_os = "linux")]
+    pub fn undrawn(&self) -> Option<(bool, Option<&str>)> {
+        self.wayland.as_ref()?;
+        Some((self.watch.undrawn, self.output.as_deref()))
     }
 
     /// The main window minimised, as `Window::is_minimized` says it: on

@@ -243,6 +243,7 @@ mod particle_editor;
 mod portals;
 mod poser;
 mod power_saving;
+mod screen_pause;
 mod sound_explorer;
 // Bug report form (disabled, see main.rs):
 // mod bug_report;
@@ -1398,6 +1399,8 @@ pub struct App {
     busy_pause: busy_pause::BusyPause,
     /// The viewer stepped back for a game (app/gaming_mode.rs).
     gaming_mode: gaming_mode::GamingMode,
+    /// The 3D paused while the screen is off (app/screen_pause.rs).
+    screen_pause: screen_pause::ScreenPause,
     /// The frame rate held in Low Power Mode or on a hot computer
     /// (app/power_saving.rs).
     power_saving: power_saving::PowerSaving,
@@ -2890,6 +2893,7 @@ impl App {
             gpu_stall: Default::default(),
             busy_pause: Default::default(),
             gaming_mode: Default::default(),
+            screen_pause: Default::default(),
             power_saving: Default::default(),
             instances: crate::instances::Instances::new(),
             crouch_toggle: Default::default(),
@@ -8597,9 +8601,11 @@ impl App {
             }
             let now = Instant::now();
             self.net_profile.event_applied(sent, now);
-            // (more per frame in gaming mode's slow loop, app/gaming_mode.rs;
+            // (more per frame in the slow loop of gaming mode, app/gaming_mode.rs,
+            // and of the pause while the screen is off;
             // less while everything around arrives, app/interest_list.rs)
-            let usual = gaming_mode::event_budget(self.gaming_mode.on, self.outside.focused());
+            let screen_off = self.screen_pause.paused();
+            let usual = gaming_mode::event_budget(self.gaming_mode.on || screen_off, self.outside.focused() && !screen_off);
             let lag = now.saturating_duration_since(sent);
             if now.duration_since(t_ev) > self.interest_list.event_budget(usual, lag, covered, now) {
                 break;
@@ -12366,10 +12372,11 @@ impl App {
             event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
         }
         let locked = self.session_locked();
-        // the window's state on Wayland has two readers, the mute when
-        // minimised and gaming mode's rate out of sight: while both are off
-        // the compositor is asked nothing (window_hidden.rs)
-        let wanted = self.settings.audio.mute_when_minimized || self.gaming_mode.on;
+        // the window's state on Wayland has three readers, the mute when
+        // minimised, gaming mode's rate out of sight and the pause while the
+        // screen is off: while all are off the compositor is asked nothing
+        // (window_hidden.rs)
+        let wanted = self.settings.audio.mute_when_minimized || self.gaming_mode.on || self.settings.screen_off_pause;
         let in_front = self.in_front();
         // the input this frame reads came with the events just handled: its
         // time to the screen starts here (Performance › latency, pacing.rs)
@@ -12380,6 +12387,7 @@ impl App {
             // focus in a window outside is the viewer's too
             self.window_hidden.frame(event_loop, &g.window, wanted, in_front, locked);
         }
+        self.screen_pause_frame();
         self.sync_minimized_mute();
         // a window behind gives its textures back (texture_budget::Background)
         let minimized = self.gfx.as_ref().and_then(|g| g.window.is_minimized()).unwrap_or(false);
@@ -12792,7 +12800,7 @@ impl App {
             self.inventory_ui.expand_all = Some(true);
         }
         self.sync_chat_log();
-        if !still {
+        if !still && !self.screen_pause.takes_picture_first() {
             self.pump_network_events(t_ev);
         }
         self.poll_inventory_offers();
@@ -13676,6 +13684,7 @@ impl App {
         let in_world = self.in_world();
         // the 3D drawing paused this frame (gaming mode, busy_pause.rs): no
         // weather, no shadows (`FrameParams::scene_paused`)
+        self.screen_pause_yields();
         let scene_paused = self.scene_paused();
         self.scene.drawing_paused = scene_paused;
         let mut texture_frame = None;
@@ -14184,7 +14193,7 @@ impl App {
                     channel_volume: self.media_volume(),
                     agent_speed: self.world.agent.velocity.length(),
                     window_focused: effective_window_state(self.in_front(), false, self.vr_camera.is_some()).0,
-                    gaming_mode: self.gaming_mode.on,
+                    gaming_mode: self.gaming_mode.on || self.screen_pause.paused(),
                     net: (!self.demo).then(|| (self.net.runtime(), self.net.caps_http())),
                     cache_dir: &cache_dir,
                     language: aurora_i18n::grid_language(),
@@ -16350,6 +16359,8 @@ impl App {
                 // Bug report form (disabled, see main.rs):
                 // || self.bug_report.capture_pending
                 || self.report_abuse.capture_pending
+                // (this frame is without the world: the next one has it)
+                || self.screen_pause.paused()
             {
                 self.inventory_images.capture = Some(request);
             } else {
@@ -16364,6 +16375,8 @@ impl App {
             // Bug report form (disabled, see main.rs):
             // && !self.bug_report.capture_pending
             && !self.report_abuse.capture_pending
+            // (this frame is without the world: the next one has it)
+            && !self.screen_pause.paused()
         {
             self.want_scene_capture = false;
             self.scene_capture_place = None;
@@ -16383,6 +16396,7 @@ impl App {
             gfx.renderer.capture_scene = true;
             self.scene_capture_pending = true;
         }
+        self.screen_pause_puts_off();
         // the Director's recording: the view of this frame, when one of the
         // film's is due
         self.director_record_frame(&mut gfx.renderer);
@@ -16525,7 +16539,14 @@ impl App {
         // while a photo is drawn (app/gaming_mode.rs)
         let hidden = self.occluded || self.window_hidden.minimized(&gfx.window).unwrap_or(false);
         crate::window_show::tell_cover(&gfx.window);
-        let cap = gaming_mode::cap(cap, self.gaming_mode_pauses() && !timed, hidden, self.outside.focused());
+        // (the screen off, nothing is in sight: the same rate as hidden)
+        let screen_off = self.screen_pause.paused();
+        let cap = gaming_mode::cap(
+            cap,
+            (self.gaming_mode_pauses() || screen_off) && !timed,
+            hidden || screen_off,
+            self.outside.focused() && !screen_off,
+        );
         // the mode the window presents in, not the setting: Windows' DLSS
         // frame generation presents in the vsync-off mode whatever it says
         let vsync = presents_in_vsync(gfx.renderer.present_mode(), gfx.renderer.vsync());
@@ -16533,9 +16554,13 @@ impl App {
         // so that it knows the rate it lowers (app/power_saving.rs)
         let shown = shown_rate(cap, vsync, monitor_hz);
         let cap = self.power_saving_cap(cap, shown, timed, gfx.renderer.vr_engaged());
-        // (after it: frame generation rests while it holds the rate)
-        gfx.renderer
-            .set_frame_generation_allowed(frame_generation_allowed(self.in_front(), timed, self.power_saving.lowers()));
+        // (after it: frame generation rests while it holds the rate, and
+        // while the screen is off)
+        gfx.renderer.set_frame_generation_allowed(frame_generation_allowed(
+            self.in_front() && !screen_off,
+            timed,
+            self.power_saving.lowers(),
+        ));
         // the cap counts the frames shown; with frame generation the loop
         // draws fewer (`drawn_cap`). Vertical sync paces the frames drawn,
         // not the frames shown, so it paces the loop only when the drawn
@@ -16560,7 +16585,11 @@ impl App {
             gfx.renderer.wait_for_gpu();
             work = Some(self.frame_start.elapsed());
             if let Some(target) = target {
-                wait_until(self.frame_start + target);
+                if screen_off {
+                    self.screen_pause.wait(self.frame_start + target);
+                } else {
+                    wait_until(self.frame_start + target);
+                }
             }
         }
         // DLSS, with or without frame generation: sl-ngx's presenter's pace

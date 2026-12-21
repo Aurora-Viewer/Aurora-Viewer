@@ -733,6 +733,11 @@ fn frames_per_second(cx: &mut Cx) {
             &field!(background_gpu_pause),
         );
         cx.unfolded().toggle(
+            tr!("ui-options-pause-when-screen-off"),
+            tr!("ui-options-pause-when-screen-off-tip"),
+            &field!(screen_off_pause),
+        );
+        cx.unfolded().toggle(
             tr!("ui-options-gpu-recovery"),
             tr!("ui-options-gpu-recovery-tip"),
             &field!(gpu_recovery),

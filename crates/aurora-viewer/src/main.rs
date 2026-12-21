@@ -131,6 +131,7 @@ mod save_retry;
 mod saves;
 mod scene;
 mod screen_info;
+mod screen_off;
 #[cfg(any(target_os = "linux", test))]
 mod screen_power;
 mod screen_rate;

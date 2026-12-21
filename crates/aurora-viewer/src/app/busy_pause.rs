@@ -83,9 +83,10 @@ fn demo_from() -> Option<u64> {
 
 impl App {
     /// The 3D drawing pauses: behind past the driver's memory budget
-    /// (texture_budget::Background), or behind on a busy card (this module).
+    /// (texture_budget::Background), behind on a busy card (this module), in
+    /// gaming mode, or the screen off (screen_pause.rs).
     pub(super) fn drawing_paused(&self) -> bool {
-        self.scene.textures.drawing_paused() || self.busy_pause.paused() || self.gaming_mode_pauses()
+        self.scene.textures.drawing_paused() || self.busy_pause.paused() || self.gaming_mode_pauses() || self.screen_pause.paused()
     }
 
     /// Every frame, after the render: the pause follows the GPU time.

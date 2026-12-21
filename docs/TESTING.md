@@ -8440,6 +8440,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_ATTENTION=1\|front\|capture` | Taskbar flashes and system notifications for messages, mentions and offers arriving in the background |
 | `AURORA_DEMO_BUSY_PAUSE=<frame>` | From that frame, the window counts as behind on a busy card: the Render pauses, with its notice and window title, until a click |
 | `AURORA_DEMO_GAMING_MODE=<frame>[,<end>]` | From that frame, gaming mode is on as from its toolbar button: the Render pauses, the loop slows, with its notice and window title, until the window comes back in front or the `<end>` frame |
+| `AURORA_DEMO_SCREEN_OFF=<frame>[,<end>]` | From that frame, the screen counts as off (to the `<end>` frame): 2 s later the Render pauses and the loop slows, without a notice |
 | `AURORA_DEMO_IM_ANNOUNCE=1\|prefs` | Residents start typing IMs to us, then send them: the conversation announced before the message, and the unread count in the window title |
 | `AURORA_DEMO_MENTION=list\|names` | The chat bar's `@` list of residents to mention, or the prediction of a nearby resident's name |
 | `AURORA_DEMO_KEYWORDS=1\|sets\|prefs` | Keyword alerts on for the run: nearby chat, IM, group chat and object lines holding a keyword, coloured and with their sound, or the preferences' settings, the lines sent again and again |
@@ -10241,6 +10242,27 @@ Viewer's upload window.
   sight, the log says `window: the compositor draws the main window again`
   and the rate is 5 frames a second (until the focus comes back and ends
   gaming mode).
+- **`AURORA_DEMO_SCREEN_OFF=<frame>[,<end>]`**: from that frame on the
+  screen counts as off, whatever the real one does (`app/screen_pause.rs`,
+  `screen_off.rs`). 2 s later the log says `screen off: the world is no
+  longer drawn`, the world is an empty sky at a sixteenth of its size,
+  without a notice or a word in the window title, and the loop runs at 2
+  fps; sound, voice, chat and notifications go on. At `<end>` the log says
+  `screen off: over, the world is drawn again` and that very frame draws
+  it. The frames are counted at 2 fps meanwhile: at 60 fps `900,1040`
+  pauses at frame 1020, for about 10 s. With Preferences › Graphics › "Stop
+  drawing while the screen is off" off, nothing pauses. A capture run pauses too (a real one never does) and
+  keeps its frame rate: `AURORA_FPS_LIMIT=60`,
+  `AURORA_DEMO_SCREEN_OFF=900,1200`, and `AURORA_CAPTURE_FRAMES=1100` for
+  the pause or `1201` for the world back. With `AURORA_PROFILE=1` it
+  pauses too, and the GPU time per frame before and during it shows what
+  the world costs.
+  The real state: turn the screen off (Windows: the power plan's display
+  timeout; KDE: Meta+L, then wait, or `sleep 2; kscreen-doctor --dpms
+  off`), wait 10 s and move the mouse. The log has the same two lines. On
+  Wayland it needs the compositor to stop drawing the window and the kernel
+  to say that every screen is off (`AURORA_SCREEN_STATE=0` leaves it
+  unknown: no pause). X11, and a Windows remote desktop, never pause.
 - **`AURORA_DEMO_ATTENTION=1|front|capture`**: the window goes to the
   taskbar at frame 700, then an IM (760), a mention in nearby chat (820), a
   mention in a group chat (880), an object's message (940), a teleport offer
@@ -15295,7 +15317,7 @@ What the inventory must show with these scenarios:
 | `AURORA_DEMO_SOUND_REVERB=1`, `room` or `hall` | A clapper above our avatar, a small room and a large hall to walk into (or to start in), for the reverb of the surroundings; its estimate in the log |
 | `AURORA_SOUND_REVERB=0` or `1` | "Reverb from the surroundings" forced off or on for this launch, without saving it |
 | `AURORA_DEMO_MINIMIZED_MUTE=1\|off` | Force mute when minimized on or off for an offline run |
-| `AURORA_SCREEN_STATE=0` | Wayland: the screens' power state not read for the mute when minimized, the focus alone telling a hidden window from screens asleep |
+| `AURORA_SCREEN_STATE=0` | Wayland: the screens' power state not read for the mute when minimized, the focus alone telling a hidden window from screens asleep, nor for the pause while the screen is off, which never starts |
 | `AURORA_DEMO_SOUND_EXPLORER=1\|all\|blacklist\|blacklist-ignored\|avatar-menu\|avatar-menu-mixed\|avatar-menu-pie` | Sound Explorer, separate blacklist categories, ignored objects or avatar sound-category switches |
 | `AURORA_DEMO_ANIMATION_EXPLORER=1\|blacklist` | Animation explorer with a stand-in preview, or a blacklisted animation |
 | `AURORA_DEMO_WIND=<x>,<y>[,fly]` | Uniform region wind for the wind sound; `fly`: arrive flying |
@@ -15365,10 +15387,10 @@ What the inventory must show with these scenarios:
   unlock, the window is hidden again. A viewer muted on another workspace
   before the lock stays muted. `window: shown or hidden as the
   compositor's frame callbacks tell (Wayland)` says the signal is on, from
-  the first frame the mute when minimized or gaming mode is on; while both
-  are off the compositor is asked nothing and the window reads as shown
-  (`window: the compositor's frame callbacks no longer read` once they
-  both turn off). X11 (XWayland) keeps the window manager's minimized
+  the first frame the mute when minimized, gaming mode or "Stop drawing
+  while the screen is off" is on; while all are off the compositor is asked
+  nothing and the window reads as shown (`window: the compositor's frame
+  callbacks no longer read` once they all turn off). X11 (XWayland) keeps the window manager's minimized
   state.
 
 - **`AURORA_SCREEN_STATE=0`** (Wayland): when the compositor stops drawing
