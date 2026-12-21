@@ -496,16 +496,32 @@ impl MuteList {
         // when the caller has none, and when the longer name would take the
         // file past the download size (the check above prices new entries
         // only): the flag change still applies, as for any existing entry.
-        // A name no longer than the stored one is always taken: it never
-        // makes the file bigger, even when a loaded file is already at the
-        // size (the estimate prices every entry at its widest flags).
+        // Lines are priced as `text_len` prices them (an External entry has
+        // none in the file, so one re-added as an avatar, a voice block,
+        // adds a whole line). A change that does not lengthen its line is
+        // always taken, even when a loaded file is already at the size (the
+        // estimate prices every entry at its widest flags); one that still
+        // passes the size under the stored name is refused, as a new entry.
         if let Some(e) = self.mutes.get(&m.id) {
-            let too_big = m.kind != MuteType::External
-                && m.name.len() > e.name.len()
-                && self.text_len() - e.name.len() + m.name.len() > aurora_net::social::MAX_MUTE_FILE;
-            if m.name.is_empty() || too_big {
-                m.name = e.name.clone();
+            let line = |kind: MuteType, name: &str| match kind {
+                MuteType::External => 0,
+                kind => entry_line_len(kind, name, e.flags | flag::ALL),
+            };
+            let old = line(e.kind, &e.name);
+            // `text_len` counts `old`: no underflow
+            let fits = |name: &str| {
+                let new = line(m.kind, name);
+                new <= old || self.text_len() - old + new <= aurora_net::social::MAX_MUTE_FILE
+            };
+            let name = if m.name.is_empty() || !fits(&m.name) {
+                e.name.clone()
+            } else {
+                m.name.clone()
+            };
+            if !fits(&name) {
+                return Err(AddError::Limit(self.len()));
             }
+            m.name = name;
         }
         m.flags = if flags != 0 { m.flags & !flags } else { 0 };
         let cmd = NetCommand::UpdateMute {
@@ -1070,6 +1086,52 @@ mod tests {
         m.remove(&Uuid::from_u128(1000), "", flag::OBJECT_SOUNDS).expect("sounds unblocked");
         let cmd = m.add(renamed("Resident Short".into(), 0), flag::OBJECT_SOUNDS).expect("shorter");
         assert!(matches!(cmd, NetCommand::UpdateMute { ref name, .. } if name == "Resident Short"));
+    }
+
+    /// An External entry has no line in the file: re-added as an avatar (a
+    /// voice block) it adds a whole one. On a short list that is no
+    /// underflow; at the download size it is refused, and the entry stays.
+    #[test]
+    fn an_external_entry_blocked_as_an_avatar_is_priced_as_a_new_line() {
+        let id = Uuid::from_u128(7);
+        let external = |name: String| Mute {
+            id,
+            name,
+            kind: MuteType::External,
+            flags: 0,
+        };
+        let as_agent = |name: String| Mute {
+            id,
+            name,
+            kind: MuteType::Agent,
+            flags: 0,
+        };
+        let mut m = list();
+        m.add(external("e".repeat(300)), 0).expect("external");
+        m.add(as_agent("e".repeat(300)), 0).expect("room for the line");
+        assert_eq!(m.get(&id).map(|e| e.kind), Some(MuteType::Agent));
+
+        let mut m = list();
+        m.set_limit(MUTE_LIMIT_MAX);
+        m.add(external("e".repeat(254)), 0).expect("external");
+        let mut n = 0;
+        while m
+            .add(
+                Mute {
+                    id: Uuid::nil(),
+                    name: format!("{n:04}{}", "z".repeat(250)),
+                    kind: MuteType::ByName,
+                    flags: 0,
+                },
+                0,
+            )
+            .is_ok()
+        {
+            n += 1;
+        }
+        assert!(matches!(m.add(as_agent("e".repeat(254)), 0), Err(AddError::Limit(_))));
+        assert_eq!(m.get(&id).map(|e| e.kind), Some(MuteType::External));
+        assert!(m.text_len() <= aurora_net::social::MAX_MUTE_FILE);
     }
 
     /// `remove` widens an entry's flags with no size check (0 to 10 takes
