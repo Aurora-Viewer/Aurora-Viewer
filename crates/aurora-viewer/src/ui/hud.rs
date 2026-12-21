@@ -211,7 +211,7 @@ impl NameTagVisibility {
 /// the friends' nor the other residents' tags show
 /// (`quick_prefs::NameTags::of`); the own tag's switch keeps its value and
 /// applies again once one of them is back on.
-fn name_tag_enabled(settings: &crate::settings::Settings, own: bool, friend: bool) -> bool {
+pub(super) fn name_tag_enabled(settings: &crate::settings::Settings, own: bool, friend: bool) -> bool {
     if own {
         settings.show_own_name_tag && (settings.show_friend_name_tags || settings.show_other_name_tags)
     } else if friend {
@@ -501,7 +501,7 @@ fn text_anchor(pos: Vec3, scale: Vec3, eye: Vec3) -> Vec3 {
 /// by its parcel (`parcel_object_visible`), by the snapshot's isolation, and
 /// not the animation editor's local copy. The name tags, the floating texts
 /// and the bubbles above objects all ask it.
-fn label_visible(world: &World, idx: usize, id: &uuid::Uuid) -> bool {
+pub(super) fn label_visible(world: &World, idx: usize, id: &uuid::Uuid) -> bool {
     world.parcel_object_visible(idx) && crate::snapshot::isolate::object_visible(world, idx) && !world.is_local_copy(id)
 }
 
