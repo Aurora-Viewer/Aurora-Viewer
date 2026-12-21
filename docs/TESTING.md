@@ -9058,7 +9058,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   Cancel. Cancel takes the two files out of the queue; Upload sends them.
 - **`AURORA_DEMO_IMPORTS=inspectors`** loads every type, including local
   previews, in the same window. Queue selection replaces the former type tabs.
-- **`AURORA_DEMO_IMPORTS=texture|destination|material|material-cube|material-maps|material-loading|material-texture-zoom|mesh|mesh-normals|mesh-low|mesh-error|mesh-physics|mesh-degenerate|mesh-options|mesh-avatar|mesh-avatar-rigged|mesh-journal|mesh-priced|mesh-priced-physics|mesh-priced-server|permissions|animation|animation-native-metadata|animation-own|sound|bulk|bulk-mesh-denied|bulk-upload|bulk-failed|local|local-mesh|local-mesh-applied|local-mesh-removed|try|live`**:
+- **`AURORA_DEMO_IMPORTS=texture|destination|material|material-cube|material-maps|material-loading|material-texture-zoom|mesh|mesh-normals|mesh-low|mesh-error|mesh-physics|mesh-degenerate|mesh-options|mesh-avatar|mesh-avatar-rigged|mesh-avatar-joints|mesh-journal|mesh-priced|mesh-priced-physics|mesh-priced-server|permissions|animation|animation-native-metadata|animation-own|sound|bulk|bulk-mesh-denied|bulk-upload|bulk-failed|local|local-mesh|local-mesh-applied|local-mesh-removed|try|live`**:
   writes files specific to this launch into `.scratch/import-demo/<uuid>/`
   then opens the chosen flow: RGBA image, PBR material, Collada cube,
   BVH / `.anim` animations and synthetic WAV sound. Check the settings, the
@@ -9455,9 +9455,15 @@ Human grid validation: compare the same DAE/GLB in the Legacy Viewer, including
 weights, optional joint positions/scale lock, authored lower LODs and a slow
 large-file upload. Only the human connects and confirms a paid transfer.
 
-`AURORA_DEMO_IMPORTS=mesh-avatar|mesh-avatar-rigged|mesh-journal` opens the
+`AURORA_DEMO_IMPORTS=mesh-avatar|mesh-avatar-rigged|mesh-avatar-joints|mesh-journal` opens the
 complete Avatar or Journal tab of the native import window. The rigged mode
 uses a synthetic weighted cube and the ordinary geometry/preview worker.
+`mesh-avatar-joints` is the rigged mode with Rig preview on (its default),
+in the Weights view: the avatar's collision volumes as violet bubbles the
+cube hides, the bones as lines (muted ones hidden by the bubbles; rigged
+in teal, moved by imported positions in amber and the selected joint in
+the ink colour, over everything with dots of 6, 9 and 16 mm) and a violet
+ground rectangle under the feet. `mesh-avatar-rigged` turns it off.
 `mesh`, `mesh-options` and `mesh-physics` exercise the compact LOD rows,
 Options and the two-step collision workflow. Check the metadata/preview
 header, vertical tools/settings popup, five tabs and fixed model/fee summary.

@@ -1102,7 +1102,6 @@ import-suffix-games = Oyun motoru standardı
 import-suffix-words = Açıklayıcı son ekler
 import-show-payment = Karşıya yükleme ödemelerini göster
 import-preview-weights = Skin ağırlıkları
-import-preview-joints = Eklemler
 import-preview-overrides = İçeri aktarılan eklem konumları
 import-explode-hulls = Gövdeleri ayır
 import-local-free = Yerel önizlemeyi serbest bırak

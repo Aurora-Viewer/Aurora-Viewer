@@ -1121,7 +1121,6 @@ import-suffix-games = Standard silników gier
 import-suffix-words = Sufiksy opisowe
 import-show-payment = Pokazuj opłaty za przesyłanie
 import-preview-weights = Wagi skórki
-import-preview-joints = Stawy
 import-preview-overrides = Importowane pozycje stawów
 import-explode-hulls = Rozsuń powłoki
 import-local-free = Darmowy lokalny podgląd

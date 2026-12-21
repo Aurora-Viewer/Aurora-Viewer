@@ -692,6 +692,17 @@ fn apply_preview_colors(view: &mut aurora_render::preview::View, p: &Palette, pr
         linear_color(prefs.preview_degenerate_fill.unwrap_or_else(|| palette_color(p.danger))),
         prefs.preview_degenerate_edges.unwrap_or_else(|| palette_color(p.warn)),
     ];
+    use crate::imports::preview::rig_colors;
+    let mut ground = palette_color(p.violet_light);
+    ground[3] = 0.7;
+    let mut guides = [[1.0; 4]; aurora_render::preview::GUIDE_COLORS];
+    guides[rig_colors::VOLUME] = palette_color(p.violet);
+    guides[rig_colors::OTHER] = palette_color(p.muted);
+    guides[rig_colors::RIGGED] = palette_color(p.teal);
+    guides[rig_colors::MOVED] = palette_color(p.amber);
+    guides[rig_colors::SELECTED] = palette_color(p.ink);
+    guides[rig_colors::GROUND] = ground;
+    view.guide_colors = guides;
 }
 
 fn palette_color(color: egui::Color32) -> [f32; 4] {
