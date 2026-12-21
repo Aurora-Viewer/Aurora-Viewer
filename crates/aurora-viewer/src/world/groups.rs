@@ -973,6 +973,7 @@ impl World {
                 self.groups.groups.retain(|g| g.id != id);
                 if self.groups.sessions.contains_key(&id) {
                     self.session_system(id, aurora_i18n::tr!("world-groups-you-no-longer-belong-to-this-group"));
+                    self.drop_pending_messages(id);
                     if let Some(s) = self.groups.sessions.get_mut(&id) {
                         s.end();
                     }
@@ -1126,7 +1127,9 @@ impl World {
                             s.active = true;
                             // accepted: the server counts us in, as a start
                             // reply would (a chat rejoined at login can get an
-                            // invitation before its start reply)
+                            // invitation before its start reply), so the queue
+                            // leaves without another start
+                            s.closed = false;
                             s.joining = None;
                             s.rejoin = false;
                             apply_agents(s, &agents);
@@ -1141,6 +1144,7 @@ impl World {
                             session,
                             aurora_i18n::tr!("world-groups-could-not-join-the-session-it-no-longer-exists"),
                         );
+                        self.drop_pending_messages(session);
                         if let Some(s) = self.groups.sessions.get_mut(&session) {
                             s.end();
                         }
@@ -2056,6 +2060,70 @@ mod tests {
         assert_eq!(dialogs(&mut w), [send("queued")]);
         w.expire_group_joins(sent_at + GROUP_START_TIMEOUT);
         assert!(!w.groups.sessions[&group].closed, "no timeout once accepted");
+    }
+
+    /// Leaving the group, or an accepted invitation's 404, ends a chat that
+    /// was joining: what it queued is not sent later with the next join.
+    #[test]
+    fn a_group_chat_ended_while_joining_drops_what_it_queued() {
+        let group = Uuid::from_u128(10);
+        let not_sent = aurora_i18n::tr!("world-groups-message-not-sent").to_string();
+        for gone in [false, true] {
+            let mut w = in_builders(group);
+            w.start_group_chat(group, true);
+            w.send_session_im(group, "queued");
+            dialogs(&mut w);
+            let ending = if gone {
+                NetEvent::ChatSessionReply {
+                    method: SessionMethod::AcceptInvitation,
+                    session: group,
+                    result: None,
+                    not_found: true,
+                }
+            } else {
+                NetEvent::GroupDropped(group)
+            };
+            assert!(w.on_group_event(ending).is_none());
+            let s = &w.groups.sessions[&group];
+            assert!(s.pending_messages.is_empty() && s.joining.is_none(), "gone={gone}");
+            assert_eq!(chat_lines(&w, group).last().map(|(_, t)| t.clone()), Some(not_sent.clone()));
+            if gone {
+                // the next message joins again and leaves alone
+                w.send_session_im(group, "new");
+                assert_eq!(dialogs(&mut w), [start()]);
+                assert!(w.on_group_event(start_reply(group, true)).is_none());
+                assert_eq!(dialogs(&mut w), [send("new")]);
+            }
+        }
+    }
+
+    /// An invitation accepted while a closed chat joins again counts us in:
+    /// the queue leaves once, with no second start.
+    #[test]
+    fn an_accepted_invitation_reopens_a_closed_group_chat() {
+        let group = Uuid::from_u128(10);
+        let mut w = in_builders(group);
+        w.start_group_chat(group, true);
+        assert!(w.on_group_event(start_reply(group, true)).is_none());
+        assert!(
+            w.on_group_event(NetEvent::SessionClosed {
+                session: group,
+                reason: String::new(),
+            })
+            .is_none()
+        );
+        dialogs(&mut w);
+        w.send_session_im(group, "queued");
+        assert_eq!(dialogs(&mut w), [start()]);
+        let accepted = NetEvent::ChatSessionReply {
+            method: SessionMethod::AcceptInvitation,
+            session: group,
+            result: Some(aurora_llsd::Llsd::default()),
+            not_found: false,
+        };
+        assert!(w.on_group_event(accepted).is_none());
+        assert_eq!(dialogs(&mut w), [send("queued")]);
+        assert!(!w.groups.sessions[&group].closed);
     }
 
     /// ForceCloseChatterBoxSession: the conversation stays open, and the
