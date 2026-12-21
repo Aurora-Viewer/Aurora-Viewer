@@ -496,9 +496,13 @@ impl MuteList {
         // when the caller has none, and when the longer name would take the
         // file past the download size (the check above prices new entries
         // only): the flag change still applies, as for any existing entry.
+        // A name no longer than the stored one is always taken: it never
+        // makes the file bigger, even when a loaded file is already at the
+        // size (the estimate prices every entry at its widest flags).
         if let Some(e) = self.mutes.get(&m.id) {
-            let grows = m.name.len().saturating_sub(e.name.len());
-            let too_big = m.kind != MuteType::External && self.text_len() + grows > aurora_net::social::MAX_MUTE_FILE;
+            let too_big = m.kind != MuteType::External
+                && m.name.len() > e.name.len()
+                && self.text_len() - e.name.len() + m.name.len() > aurora_net::social::MAX_MUTE_FILE;
             if m.name.is_empty() || too_big {
                 m.name = e.name.clone();
             }
@@ -1054,6 +1058,18 @@ mod tests {
             "{} bytes",
             m.to_text().len()
         );
+        // a loaded file can already sit past the estimate (loading has no
+        // size check): a name no longer than the stored one is still taken
+        let past = (aurora_net::social::MAX_MUTE_FILE + 1).saturating_sub(m.text_len());
+        m.legacy.insert("p".repeat(past.max(1)));
+        assert!(m.text_len() > aurora_net::social::MAX_MUTE_FILE);
+        m.remove(&Uuid::from_u128(1000), "", flag::OBJECT_SOUNDS).expect("sounds unblocked");
+        m.add(renamed("Resident Shorter".into(), 0), flag::OBJECT_SOUNDS)
+            .expect("same length");
+        assert_eq!(m.get(&Uuid::from_u128(1000)).map(|e| e.name.as_str()), Some("Resident Shorter"));
+        m.remove(&Uuid::from_u128(1000), "", flag::OBJECT_SOUNDS).expect("sounds unblocked");
+        let cmd = m.add(renamed("Resident Short".into(), 0), flag::OBJECT_SOUNDS).expect("shorter");
+        assert!(matches!(cmd, NetCommand::UpdateMute { ref name, .. } if name == "Resident Short"));
     }
 
     /// `remove` widens an entry's flags with no size check (0 to 10 takes
