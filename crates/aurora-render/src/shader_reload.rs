@@ -394,29 +394,26 @@ pub(crate) fn watch_tick() {
     if !WATCH.load(Ordering::Relaxed) {
         return;
     }
-    static LAST: parking_lot::Mutex<Option<(std::time::Instant, Vec<Option<std::time::SystemTime>>)>> = parking_lot::Mutex::new(None);
+    /// When the files were last looked at, and their times at the last
+    /// look that found them all.
+    type Looks = (Option<std::time::Instant>, Option<Vec<std::time::SystemTime>>);
+    static LAST: parking_lot::Mutex<Looks> = parking_lot::Mutex::new((None, None));
     let mut last = LAST.lock();
-    if last
-        .as_ref()
-        .is_some_and(|(at, _)| at.elapsed() < std::time::Duration::from_millis(500))
-    {
+    if last.0.is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(500)) {
         return;
     }
     let Some(dir) = folder() else { return };
-    let times: Vec<_> = files()
+    // every look counts for the throttle, one that misses a file included
+    last.0 = Some(std::time::Instant::now());
+    let times: Option<Vec<_>> = files()
         .iter()
         .map(|(file, _)| std::fs::metadata(dir.join(file)).and_then(|m| m.modified()).ok())
         .collect();
     // (a file being replaced is missing for a moment: the next look, half a
     // second later, has it)
-    if times.iter().any(Option::is_none) {
-        if let Some((at, _)) = last.as_mut() {
-            *at = std::time::Instant::now();
-        }
-        return;
-    }
-    let saved = last.as_ref().is_some_and(|(_, before)| *before != times);
-    *last = Some((std::time::Instant::now(), times));
+    let Some(times) = times else { return };
+    let saved = last.1.as_ref().is_some_and(|before| *before != times);
+    last.1 = Some(times);
     drop(last);
     if saved {
         request();
