@@ -18627,4 +18627,6 @@ script-history-clear = Effacer l’historique de cette grille
 script-history-clear-confirm = Supprimer les révisions enregistrées de tous les scripts de ce compte sur cette grille ?
 script-history-unreadable = Impossible de lire tout ou partie de l’historique local.
 script-history-write-failed = Aurora n’a pas pu mettre à jour l’historique local des scripts.
+script-history-clear-failed = Impossible d’effacer l’historique de cette grille. Certaines révisions subsistent peut-être.
+script-history-changed = L’historique a été modifié dans une autre fenêtre. La liste des révisions a été actualisée.
 uninstall-script-history-key = Clé de l’historique des scripts, dans le gestionnaire d’identifiants

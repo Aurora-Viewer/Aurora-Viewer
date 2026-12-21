@@ -18612,4 +18612,6 @@ script-history-clear = Clear this grid’s history
 script-history-clear-confirm = Delete the saved revisions for every script on this grid for this account?
 script-history-unreadable = Some or all of the local history could not be read.
 script-history-write-failed = Aurora could not update local script history.
+script-history-clear-failed = This grid’s history could not be cleared. Some revisions may remain.
+script-history-changed = The history changed in another window. The revision list has been refreshed.
 uninstall-script-history-key = Script history key, in the credential store

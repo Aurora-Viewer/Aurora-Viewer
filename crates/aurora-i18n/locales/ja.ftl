@@ -18303,4 +18303,6 @@ script-history-clear = このグリッドの履歴を消去
 script-history-clear-confirm = このアカウントがこのグリッドで保存したすべてのスクリプトのリビジョンを削除しますか？
 script-history-unreadable = ローカル履歴の一部または全部を読み込めませんでした。
 script-history-write-failed = Aurora はスクリプトのローカル履歴を更新できませんでした。
+script-history-clear-failed = このグリッドの履歴を消去できませんでした。一部のリビジョンが残っている可能性があります。
+script-history-changed = 別のウィンドウで履歴が変更されました。リビジョン一覧を更新しました。
 uninstall-script-history-key = 資格情報ストア内のスクリプト履歴のキー
