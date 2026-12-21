@@ -75,6 +75,7 @@ mod restricted_text_tests;
 #[cfg(test)]
 mod solid_background_tests;
 pub(crate) mod title_buttons;
+pub(crate) mod tray;
 pub use crate::text_validation::Policy as TextPolicy;
 pub use restricted_text::field as restricted_text_field;
 pub use restricted_text::number as restricted_number;
@@ -892,6 +893,10 @@ pub struct Floater<'a> {
     /// The violet laid over the minimized bar while `attention` (its
     /// strength, and whether it moves: a flash under way).
     pub attention_flash: Option<(f32, bool)>,
+    /// A dot on the window's chicklet in the dock's tray (`tray`): the
+    /// window's own unread business (a script editor's unsaved changes),
+    /// distinct from `attention`'s flash on the minimized bar.
+    pub tray_badge: bool,
     /// Minimized, the window keeps a compact body under its title bar
     /// instead of the bar alone, at this width: the body is still drawn and
     /// asks `floater_minimized` what to show.
@@ -960,6 +965,7 @@ impl<'a> Floater<'a> {
             compact_header: false,
             attention: false,
             attention_flash: None,
+            tray_badge: false,
             compact_minimized: None,
             flush_body: false,
             steady_size: false,
@@ -1261,6 +1267,12 @@ impl<'a> Floater<'a> {
         self
     }
 
+    /// Dot the window's chicklet in the dock's tray while `on`.
+    pub fn tray_badge(mut self, on: bool) -> Self {
+        self.tray_badge = on;
+        self
+    }
+
     /// Tint the minimized bar's mark with `flash` (the violet's strength,
     /// and whether it moves), as `ButtonFlash::bar` gives it.
     pub fn attention_flash(mut self, flash: (f32, bool)) -> Self {
@@ -1348,6 +1360,20 @@ impl<'a> Floater<'a> {
         let minimized = !self.headless && ctx.data_mut(|d| d.get_persisted::<bool>(min_id)).unwrap_or(false);
         // minimized with its compact body: sized by that body
         let compact = minimized && self.compact_minimized.is_some();
+        // the dock's tray (`tray`): this open window, for its chicklet
+        tray::record(
+            ctx,
+            tray::Entry {
+                id: self.id.to_string(),
+                title: self.title.clone(),
+                minimized,
+                compact,
+                headless: self.headless,
+                closable: self.closable,
+                attention: self.attention,
+                badge: self.tray_badge,
+            },
+        );
         if !self.silent {
             super::sound_cues::floater_shown(ctx, egui::Id::unique(self.id));
         }
@@ -1417,11 +1443,9 @@ impl<'a> Floater<'a> {
         // Ctrl+Shift+W closes every window, one without a close cross too,
         // which Ctrl+W passes over (`without_close`).
         let mut close = super::close_key::take(ctx, egui::Id::unique(self.id)) || close_asked(ctx, self.id);
-        if self.closable {
-            super::close_key::shown(ctx, egui::Id::unique(self.id));
-        } else {
-            super::close_key::shown_extra(ctx, egui::Id::unique(self.id));
-        }
+        // the close-key registration waits until after the tray
+        // suppression below: an invisible tray window must not answer
+        // Ctrl+W (its tray Close still asks through `close_floater`)
         // the toolbar button, a menu entry or a shortcut asked to expand it
         let expand_asked = ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(self.id).with(EXPAND)));
         // asked to the front from the body of a window outside, whose
@@ -1433,6 +1457,26 @@ impl<'a> Floater<'a> {
             ctx.move_to_top(egui::LayerId::new(self.order, egui::Id::unique(self.id)));
         }
         let mut toggle_min = minimized && expand_asked.unwrap_or(false);
+        // In the dock's tray (`tray`): minimized, the window draws nothing;
+        // its chicklet is its only handle. The close and expand asks above
+        // are already taken, so a tray window still answers them (an expand
+        // asked falls through and draws its bar this frame, as today).
+        // Hidden from its group, like a window the interface hid.
+        if minimized && !compact && !toggle_min && tray::suppressed(ctx, self.id) {
+            if close {
+                *open = false;
+                unminimize_quietly(ctx, self.id);
+            }
+            if self.cascade.is_some() {
+                cascade::hidden(ctx, window_id);
+            }
+            return;
+        }
+        if self.closable {
+            super::close_key::shown(ctx, egui::Id::unique(self.id));
+        } else {
+            super::close_key::shown_extra(ctx, egui::Id::unique(self.id));
+        }
         let mut go_outside = false;
         let mut drag_outside = None;
         let mut reset_one = false;
@@ -2098,6 +2142,11 @@ impl<'a> Floater<'a> {
                     resize::Axes::Both
                 };
                 resize::handles_of(ctx, p, &response.response, axes);
+            }
+            // the tray's preview cache (`tray`): this window's last visible
+            // frame, taken here while drawing, never on the hover path
+            if !minimized && !self.headless && tray::previews_enabled(ctx) {
+                tray::capture(ctx, window_id, response.response.layer_id, response.response.rect);
             }
         }
         title_draft_end(ctx, window_id, self.title_rename.as_ref(), title_draft, title_finished);
@@ -3641,7 +3690,7 @@ pub fn take_floater_shown(ctx: &egui::Context, id: &str) -> bool {
 
 /// Forget that a floater not on screen was minimized: it opens expanded, at
 /// its expanded size, without the sound of the title button.
-fn unminimize_quietly(ctx: &egui::Context, id: &str) {
+pub(crate) fn unminimize_quietly(ctx: &egui::Context, id: &str) {
     if floater_minimized(ctx, id) {
         let window_id = egui::Id::unique(id);
         ctx.data_mut(|d| {

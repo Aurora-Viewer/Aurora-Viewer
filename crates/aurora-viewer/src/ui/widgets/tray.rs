@@ -1,0 +1,809 @@
+//! The dock's window tray: the windows open this session that no toolbar
+//! button toggles. A floater records itself here each frame it is drawn
+//! (`Floater::show_dyn`), and the dock draws one chicklet per orphan (see
+//! `orphans`). A minimized orphan draws no floating title bar only while
+//! its chicklet is reachable: the dock publishes the reachable orphans'
+//! ids each frame (`publish`), and a floater in the set returns without
+//! drawing. No room for one chicklet, and the bar shows again. This is
+//! Aurora's own addition: the reference viewers leave a minimized
+//! floater's title bar where it stands.
+
+use egui::emath::TSTransform;
+use egui::{Context, Id, LayerId, Pos2, Rect, Vec2, ViewportId};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
+
+/// One open window, as the tray needs it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Entry {
+    /// The floater's id.
+    pub id: String,
+    /// Its title this frame (a script editor's carries the dirty `*`).
+    pub title: String,
+    /// Reduced to its title bar.
+    pub minimized: bool,
+    /// Minimized with a compact body: kept out of the tray, because the
+    /// compact body is the point of minimizing it.
+    pub compact: bool,
+    /// No title bar at all (the mini AO strip): kept out, as there is
+    /// nothing to minimize and no bar to replace.
+    pub headless: bool,
+    /// The window's own close cross: the tray's Close entry follows it.
+    pub closable: bool,
+    /// Something new waits inside.
+    pub attention: bool,
+    /// A badge the window asked for (a script editor's unsaved changes).
+    pub badge: bool,
+}
+
+impl Entry {
+    /// The icon the window's function has in the toolbar and the menus.
+    pub fn icon(&self) -> &'static str {
+        super::workspace::window_icon(&self.id)
+    }
+}
+
+/// The windows recorded this frame and the frame before, shared so a
+/// reader clones two pointers, never the lists. `known` holds every
+/// floater layer id recorded this session, for `front_floater`.
+#[derive(Debug, Default, Clone)]
+struct Snapshot {
+    frame: u64,
+    current: Arc<Vec<Entry>>,
+    previous: Arc<Vec<Entry>>,
+    known: Arc<HashSet<Id>>,
+}
+
+/// The orphan ids the dock published, and the frame it published them in:
+/// a set older than one frame (the island bars gave way to the full-width
+/// bar, which publishes nothing) no longer suppresses any title bar.
+#[derive(Debug, Default, Clone)]
+struct Published {
+    frame: u64,
+    ids: HashSet<Id>,
+    /// The previews preference as the dock published it with the ids: the
+    /// capture in `Floater::show_dyn` serves only while it stands, and
+    /// off drops the whole cache at once.
+    previews: bool,
+}
+
+fn frame_of(ctx: &Context) -> u64 {
+    ctx.cumulative_frame_nr_for(ViewportId::ROOT)
+}
+
+/// Note one open window (called by `Floater::show_dyn` for the windows
+/// drawn inside the viewer's own window; a window outside has the
+/// system's task bar and never reaches the tray).
+pub fn record(ctx: &Context, entry: Entry) {
+    // only the root viewport records: a floater drawn in an outside
+    // (torn-off) viewport has the system's task bar and never the tray
+    if ctx.viewport_id() != ViewportId::ROOT {
+        return;
+    }
+    let frame = frame_of(ctx);
+    let layer = Id::unique(entry.id.as_str());
+    ctx.data_mut(|d| {
+        let mut snap = d.remove_temp::<Snapshot>(Id::unique("window_tray_snapshot")).unwrap_or_default();
+        let mut rolled = false;
+        if snap.frame != frame {
+            rolled = true;
+            // the frame before this one completed with no floaters (the
+            // last window closed): its list is empty, not the one before
+            snap.previous = if snap.frame + 1 < frame {
+                Arc::new(Vec::new())
+            } else {
+                std::mem::take(&mut snap.current)
+            };
+            snap.current = Arc::new(Vec::new());
+            snap.frame = frame;
+        }
+        Arc::make_mut(&mut snap.known).insert(layer);
+        let current = Arc::make_mut(&mut snap.current);
+        match current.iter_mut().find(|e| e.id == entry.id) {
+            Some(old) => *old = entry,
+            None => current.push(entry),
+        }
+        if rolled {
+            // closed windows leave `known` once neither the frame before
+            // nor this one recorded them, so long sessions stay bounded
+            let live: HashSet<Id> = snap
+                .current
+                .iter()
+                .chain(snap.previous.iter())
+                .map(|e| Id::unique(e.id.as_str()))
+                .collect();
+            Arc::make_mut(&mut snap.known).retain(|id| live.contains(id));
+        }
+        d.insert_temp(Id::unique("window_tray_snapshot"), snap);
+    });
+}
+
+/// The windows open as of the last completed frame, in draw order: the
+/// list of the frame before this one, or empty when that frame completed
+/// with no floaters at all (the dock is drawn before the windows, so the
+/// frame in progress is never the one it reads).
+pub fn entries(ctx: &Context) -> Arc<Vec<Entry>> {
+    let frame = frame_of(ctx);
+    let snap = ctx.data(|d| d.get_temp::<Snapshot>(Id::unique("window_tray_snapshot")));
+    match snap {
+        Some(snap) if snap.frame >= frame => snap.previous,
+        Some(snap) if snap.frame + 1 == frame => snap.current,
+        _ => Arc::new(Vec::new()),
+    }
+}
+
+/// The frontmost floater: the last visible floater layer in the stacking
+/// order. Layers that are not floaters (the islands, the tray itself,
+/// popups and menus) never count, so a menu over the front window does
+/// not dethrone it. One determination for the chicklet highlight, the
+/// chicklet click, and nothing else.
+pub fn front_floater(ctx: &Context) -> Option<String> {
+    let snap = ctx.data(|d| d.get_temp::<Snapshot>(Id::unique("window_tray_snapshot")))?;
+    let layer = ctx.memory(|m| {
+        m.layer_ids()
+            .filter(|layer| layer.order != egui::Order::Background && snap.known.contains(&layer.id) && m.areas().is_visible(layer))
+            .last()
+            .map(|layer| layer.id)
+    })?;
+    snap.current
+        .iter()
+        .chain(snap.previous.iter())
+        .find(|e| Id::unique(e.id.as_str()) == layer)
+        .map(|e| e.id.clone())
+}
+
+/// Publish the orphans whose floating title bar the tray replaces: only
+/// the reachable ones, so a window with no chicklet keeps its bar. With
+/// `previews` off the thumbnail cache drops with the same frame.
+pub fn publish(ctx: &Context, ids: HashSet<Id>, previews: bool) {
+    let frame = frame_of(ctx);
+    ctx.data_mut(|d| {
+        if !previews {
+            d.remove_temp::<Arc<Cache>>(Id::unique("window_tray_cache"));
+        } else if let Some(snap) = d.get_temp::<Snapshot>(Id::unique("window_tray_snapshot"))
+            && let Some(mut arc) = d.remove_temp::<Arc<Cache>>(Id::unique("window_tray_cache"))
+        {
+            // closed windows leave the cache on publish too, not only on
+            // the next capture of some other floater
+            let live: HashSet<Id> = snap
+                .current
+                .iter()
+                .chain(snap.previous.iter())
+                .map(|e| Id::unique(e.id.as_str()))
+                .collect();
+            let cache = Arc::make_mut(&mut arc);
+            cache.map.retain(|key, _| live.contains(key));
+            cache.order.retain(|key| live.contains(key));
+            d.insert_temp(Id::unique("window_tray_cache"), arc);
+        }
+        d.insert_temp(Id::unique("window_tray_published"), Published { frame, ids, previews });
+    });
+}
+
+/// The set the dock last published, while it is still this frame's or
+/// the frame before's.
+fn published(ctx: &Context) -> Option<Published> {
+    let frame = frame_of(ctx);
+    ctx.data(|d| d.get_temp::<Published>(Id::unique("window_tray_published")))
+        .filter(|p| p.frame + 1 >= frame)
+}
+
+/// Are hover previews on, as last published by the dock (or the classic
+/// bars, which publish off)?
+pub fn previews_enabled(ctx: &Context) -> bool {
+    published(ctx).is_some_and(|p| p.previews)
+}
+
+/// Is floater `id` in the set the dock published this frame or the last?
+pub fn suppressed(ctx: &Context, id: &str) -> bool {
+    published(ctx).is_some_and(|p| p.ids.contains(&Id::unique(id)))
+}
+
+/// One window's last visible frame: the shapes its floater layer drew,
+/// exactly as drawn (its own visibility and asset permissions applied),
+/// and the rect it filled. Replayed reduced in the preview card.
+pub struct Cached {
+    pub shapes: Arc<Vec<egui::epaint::ClippedShape>>,
+    pub rect: Rect,
+}
+
+#[derive(Default, Clone)]
+struct Cache {
+    map: HashMap<Id, Arc<Cached>>,
+    order: VecDeque<Id>,
+}
+
+/// Thumbnails kept at most, and shapes in one at most: a floater with
+/// more than the cap keeps its previous thumbnail (or none, and the
+/// tooltip stands in).
+const MAX_PREVIEWS: usize = 32;
+const MAX_SHAPES: usize = 8000;
+
+/// Store floater `id`'s just-drawn layer shapes as its thumbnail. Called
+/// from `Floater::show_dyn` while the window is drawn expanded, so the
+/// capture costs the hover nothing later. Only published orphans are
+/// captured (a claimed window has its dock button and never a preview),
+/// and shapes unchanged since the last capture keep the stored copy:
+/// compared in place, never cloned twice. Windows that closed drop out
+/// with the next capture of any floater.
+pub fn capture(ctx: &Context, id: Id, layer: LayerId, rect: Rect) {
+    let reachable = previews_enabled(ctx) && published(ctx).is_some_and(|published| published.ids.contains(&id));
+    if !reachable {
+        return;
+    }
+    let painter = ctx.layer_painter(layer);
+    let mut count = 0usize;
+    painter.for_each_shape(|_| count += 1);
+    if count == 0 || count > MAX_SHAPES {
+        return;
+    }
+    let prior = ctx
+        .data(|d| d.get_temp::<Arc<Cache>>(Id::unique("window_tray_cache")))
+        .and_then(|cache| cache.map.get(&id).cloned());
+    if let Some(prior) = prior
+        && prior.rect == rect
+        && prior.shapes.len() == count
+    {
+        let mut index = 0usize;
+        let mut same = true;
+        painter.for_each_shape(|cs| {
+            if same {
+                same = prior.shapes.get(index) == Some(cs);
+                index += 1;
+            }
+        });
+        if same && index == count {
+            return;
+        }
+    }
+    let mut shapes = Vec::with_capacity(count);
+    painter.for_each_shape(|cs| shapes.push(cs.clone()));
+    let cached = Arc::new(Cached {
+        shapes: Arc::new(shapes),
+        rect,
+    });
+    ctx.data_mut(|d| {
+        let mut arc = d
+            .remove_temp::<Arc<Cache>>(Id::unique("window_tray_cache"))
+            .unwrap_or_else(|| Arc::new(Cache::default()));
+        let cache = Arc::make_mut(&mut arc);
+        // closed windows leave: only the recorded ones stay
+        if let Some(snap) = d.get_temp::<Snapshot>(Id::unique("window_tray_snapshot")) {
+            let live: HashSet<Id> = snap
+                .current
+                .iter()
+                .chain(snap.previous.iter())
+                .map(|e| Id::unique(e.id.as_str()))
+                .collect();
+            cache.map.retain(|key, _| live.contains(key));
+            cache.order.retain(|key| live.contains(key));
+        }
+        if !cache.map.contains_key(&id) {
+            cache.order.push_back(id);
+        }
+        cache.map.insert(id, cached);
+        while cache.order.len() > MAX_PREVIEWS {
+            let old = cache.order.pop_front().expect("over the cap");
+            if !cache.order.contains(&old) {
+                cache.map.remove(&old);
+            }
+        }
+        d.insert_temp(Id::unique("window_tray_cache"), arc);
+    });
+}
+
+/// The cached thumbnail for floater `id`, if it was captured expanded.
+pub fn preview(ctx: &Context, id: &str) -> Option<Arc<Cached>> {
+    let cache = ctx.data(|d| d.get_temp::<Arc<Cache>>(Id::unique("window_tray_cache")))?;
+    cache.map.get(&Id::unique(id)).cloned()
+}
+
+/// The chicklet under the pointer and since when, for the hover delay.
+#[derive(Clone)]
+struct Hover {
+    id: Id,
+    since: f64,
+}
+
+impl Default for Hover {
+    fn default() -> Self {
+        // `Id` has no default; this one matches no chicklet.
+        Hover {
+            id: Id::unique("window_tray_hover_none"),
+            since: 0.0,
+        }
+    }
+}
+
+/// How long a hover has to rest before its preview: about 400 ms.
+const HOVER_DELAY: f64 = 0.4;
+
+/// Note the hovered chicklet (`None` clears) and say whether it has
+/// rested long enough for its preview.
+pub fn hover_aged(ctx: &Context, hovered: Option<Id>) -> bool {
+    let now = ctx.input(|i| i.time);
+    match hovered {
+        None => {
+            ctx.data_mut(|d| {
+                d.remove_temp::<Hover>(Id::unique("window_tray_hover"));
+            });
+            false
+        }
+        Some(id) => {
+            let state = ctx.data(|d| d.get_temp::<Hover>(Id::unique("window_tray_hover")));
+            match state {
+                Some(state) if state.id == id => now - state.since >= HOVER_DELAY,
+                _ => {
+                    ctx.data_mut(|d| {
+                        d.insert_temp(Id::unique("window_tray_hover"), Hover { id, since: now });
+                    });
+                    false
+                }
+            }
+        }
+    }
+}
+
+/// Where a preview card stands for chicklet `anchor` over a window of
+/// `win` on `screen`: the card above the chicklet, inside the screen,
+/// its thumbnail the window reduced to fit, and the transform that
+/// carries the window's shapes onto the thumbnail.
+pub struct Layout {
+    pub card: Rect,
+    pub thumb: Rect,
+    pub transform: TSTransform,
+}
+
+pub fn preview_layout(anchor: Rect, win: Rect, screen: Rect) -> Layout {
+    const CARD_W: f32 = 232.0;
+    const TITLE_H: f32 = 24.0;
+    const PAD: f32 = 8.0;
+    const MAX_THUMB_H: f32 = 150.0;
+    // the card itself narrows on a narrow screen, never spilling past it
+    let card_w = CARD_W.min((screen.width() - PAD * 2.0).max(8.0));
+    let avail_w = (card_w - PAD * 2.0).max(8.0);
+    let scale = (avail_w / win.width().max(1.0)).min(MAX_THUMB_H / win.height().max(1.0));
+    let thumb_size = Vec2::new(win.width() * scale, win.height() * scale);
+    let card_h = TITLE_H + thumb_size.y + PAD * 2.0 + 4.0;
+    let left = (anchor.center().x - card_w / 2.0).clamp(screen.left() + PAD, (screen.right() - card_w - PAD).max(screen.left() + PAD));
+    let mut top = anchor.top() - card_h - 10.0;
+    if top < screen.top() + PAD {
+        top = (anchor.bottom() + 10.0).min(screen.bottom() - card_h - PAD).max(screen.top() + PAD);
+    }
+    let card = Rect::from_min_size(Pos2::new(left, top), Vec2::new(card_w, card_h));
+    let thumb = Rect::from_min_size(
+        Pos2::new(card.left() + (card_w - thumb_size.x) / 2.0, card.top() + TITLE_H + 4.0),
+        thumb_size,
+    );
+    let transform = TSTransform::new(thumb.min.to_vec2() - win.min.to_vec2() * scale, scale);
+    Layout { card, thumb, transform }
+}
+
+/// `title` shortened with a trailing ellipsis so it fits `max_w` under
+/// `measure`: a long window title must not run under the preview card's
+/// state label at its right end.
+pub fn elided(title: &str, max_w: f32, measure: impl Fn(&str) -> f32) -> String {
+    if measure(title) <= max_w {
+        return title.to_owned();
+    }
+    let mut out = String::new();
+    for ch in title.chars() {
+        let mut next = out.clone();
+        next.push(ch);
+        next.push('…');
+        if measure(&next) > max_w {
+            break;
+        }
+        out.push(ch);
+    }
+    out.push('…');
+    out
+}
+
+/// What waits in the overflow slot, if anything does: an unsaved script
+/// (dirty) outranks an arrived flash, as on the chicklets themselves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Mark {
+    Dirty,
+    Attention,
+}
+
+pub fn overflow_mark(entries: &[&Entry]) -> Option<Mark> {
+    if entries.iter().any(|entry| entry.badge) {
+        Some(Mark::Dirty)
+    } else if entries.iter().any(|entry| entry.attention) {
+        Some(Mark::Attention)
+    } else {
+        None
+    }
+}
+
+/// Clicking a chicklet (the task-bar rule): a minimized window expands,
+/// the frontmost window minimizes into the tray, and a covered one comes
+/// to the front. `toggle_floater` cannot serve: it closes a shown window.
+pub fn click(ctx: &Context, id: &str) {
+    if super::floater_minimized(ctx, id) {
+        super::expand_floater(ctx, id);
+    } else if front_floater(ctx).as_deref() == Some(id) {
+        super::minimize_floater(ctx, id);
+    } else {
+        super::bring_floater_front(ctx, id);
+    }
+}
+
+/// The toolbar commands that toggle a floater directly, from the match in
+/// `bars::run_command`: a layout's several ids stand together (the classic
+/// and Aurora About Land, both texture-library presentations), and aliases
+/// share a window (Friends and People both open People). Keep in step with
+/// `run_command`; `bars::tray_tables_match_the_dispatch` runs every command
+/// here and fails when the dispatch and this table part ways, and
+/// `bars::every_expanding_command_is_listed_in_the_tray_tables` sweeps the
+/// other way, so a new arm that expands a window no table lists fails too.
+pub const COMMANDS: &[(&str, &[&str])] = &[
+    ("conversations", &["conversations"]),
+    ("people", &["people"]),
+    ("friends", &["people"]),
+    ("radar", &["people"]),
+    ("block_list", &["people"]),
+    ("contact_sets", &["people"]),
+    ("inventory", &["inventory"]),
+    ("inventory_dual", &["inventory"]),
+    ("texture_library", &["texture_library_vertical", "texture_library_horizontal"]),
+    ("gestures", &["gestures"]),
+    ("appearance", &["appearance"]),
+    ("ao", &["ao"]),
+    ("worldmap", &["worldmap"]),
+    ("regiontracker", &["region_tracker"]),
+    ("places", &["places"]),
+    ("search", &["search"]),
+    ("areasearch", &["area_search"]),
+    ("soundexplorer", &["sound_explorer"]),
+    ("assetblacklist", &["asset_blacklist"]),
+    ("group_titles", &["group_titles"]),
+    ("wearable_favorites", &["wearable_favorites"]),
+    ("gridstatus", &["grid_status"]),
+    ("webbrowser", &["web_browser"]),
+    ("avatar", &["avatar_welcome_pack"]),
+    ("destinations", &["destinations"]),
+    ("voice", &["voice_controls"]),
+    ("pose_stand", &["pose_stand"]),
+    ("omnifilter", &["omnifilter"]),
+    ("conversation_log", &["conversation_log"]),
+    ("performance", &["perf"]),
+    ("statistics", &["perf"]),
+    ("beacons", &["beacons"]),
+    ("phototools", &["phototools"]),
+    ("quickprefs", &["quickprefs"]),
+    ("director", &["director"]),
+    ("second_camera", &["second_camera"]),
+    ("settings_debug", &["debug_settings"]),
+    ("preferences", &["preferences"]),
+    ("aboutland", &["about_land", "about_land_aurora"]),
+    ("regioninfo", &["region_estate", "region_estate_classic"]),
+    ("myenvironments", &["environment_selector"]),
+    ("money_tracker", &["money_tracker", "money_tracker_legacy"]),
+    ("experiences", &["experiences"]),
+    ("avatar_align", &["avatar_align", "avatar_align_mini"]),
+];
+
+/// The toolbar commands whose window the app opens from the returned
+/// action, not from `run_command` itself: the same claim, through the
+/// indirect dispatch. Id prefixes name a kind with one window per
+/// instance (each profile); the character after the prefix must be a hex
+/// digit, so `profile-photo-…` windows are not profiles.
+pub const DISPATCHED: &[(&str, &[&str], &[&str])] = &[
+    ("snapshot", &["photo", "photo_classic"], &[]),
+    ("360capture", &["photo", "photo_classic"], &[]),
+    ("marketplacelistings", &["marketplace_listings"], &[]),
+    ("graphics_preferences", &["preferences"], &[]),
+    ("build", &["build_tools_inspector_c3"], &[]),
+    ("build_edit", &["build_tools_inspector_c3"], &[]),
+    ("build_create", &["build_tool_create"], &[]),
+    ("build_land", &["build_tool_land"], &[]),
+    ("build_focus", &["build_tool_camera"], &[]),
+    ("build_grab", &["build_tool_move"], &[]),
+    ("edit_particles", &["particle_editor"], &[]),
+    ("ao_mini", &["ao_mini"], &[]),
+    ("move", &["controls", "movement_controls"], &[]),
+    ("view", &["controls", "camera_controls", "camera_controls_small"], &[]),
+    ("teleport_history", &["places"], &[]),
+    ("movelock_options", &["movelock"], &[]),
+    ("reporter", &["report_abuse"], &[]),
+    ("profile", &[], &["profile-"]),
+    ("picks", &[], &["profile-"]),
+];
+
+/// Every command that targets floater `id`, direct or dispatched.
+pub fn commands_for(id: &str) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = COMMANDS
+        .iter()
+        .filter(|(_, ids)| ids.contains(&id))
+        .map(|(command, _)| *command)
+        .collect();
+    out.extend(
+        DISPATCHED
+            .iter()
+            .filter(|(_, ids, prefixes)| {
+                ids.contains(&id)
+                    || prefixes.iter().any(|prefix| {
+                        id.strip_prefix(prefix)
+                            .is_some_and(|rest| rest.chars().next().is_some_and(|c| c.is_ascii_hexdigit()))
+                    })
+            })
+            .map(|(command, _, _)| *command),
+    );
+    out
+}
+
+/// Does any bar's button toggle floater `id`? `claimed` holds the commands
+/// configured in the bars.
+pub fn claimed(id: &str, claimed: &HashSet<&str>) -> bool {
+    commands_for(id).iter().any(|command| claimed.contains(command))
+}
+
+/// The entries with no button of their own: a compact window keeps its
+/// body, a headless surface has no bar to replace, and a claimed window
+/// belongs to its button. Borrowed from `entries`, never cloned.
+pub fn orphans<'a>(entries: &'a [Entry], in_bars: &HashSet<&str>) -> Vec<&'a Entry> {
+    entries
+        .iter()
+        .filter(|e| !e.compact && !e.headless && !claimed(&e.id, in_bars))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(id: &str) -> Entry {
+        Entry {
+            id: id.into(),
+            title: id.into(),
+            minimized: false,
+            compact: false,
+            headless: false,
+            closable: true,
+            attention: false,
+            badge: false,
+        }
+    }
+
+    fn run_frame(ctx: &egui::Context) {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+        output.textures_delta.clear();
+    }
+
+    /// Snapshots of `known` after a frame ends, for the pruning tests.
+    fn known(ctx: &egui::Context) -> HashSet<Id> {
+        ctx.data(|d| d.get_temp::<Snapshot>(Id::unique("window_tray_snapshot")))
+            .map(|snap| snap.known.iter().copied().collect())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn an_outside_viewport_floater_never_records() {
+        let ctx = egui::Context::default();
+        let outside = ViewportId(Id::unique("outside"));
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                viewport_id: outside,
+                viewports: [
+                    (ViewportId::ROOT, egui::ViewportInfo::default()),
+                    (outside, egui::ViewportInfo::default()),
+                ]
+                .into_iter()
+                .collect(),
+                ..Default::default()
+            },
+            |ui| record(ui.ctx(), entry("one")),
+        );
+        output.textures_delta.clear();
+        run_frame(&ctx);
+        assert!(entries(&ctx).is_empty(), "nothing recorded from outside the root viewport");
+        assert!(!known(&ctx).contains(&Id::unique("one")));
+        // the root viewport records as before
+        record(&ctx, entry("one"));
+        run_frame(&ctx);
+        assert_eq!(entries(&ctx).len(), 1);
+    }
+
+    #[test]
+    fn known_shrinks_once_a_window_has_been_gone_a_frame() {
+        let ctx = egui::Context::default();
+        record(&ctx, entry("one"));
+        record(&ctx, entry("two"));
+        run_frame(&ctx);
+        assert!(known(&ctx).contains(&Id::unique("two")));
+        // "two" closes: frames pass recording only "one", and once "two"
+        // is in neither the frame before nor the current one, `known`
+        // drops it (the snapshot's own one-frame grace, as `entries`)
+        run_frame(&ctx);
+        run_frame(&ctx);
+        record(&ctx, entry("one"));
+        assert!(!known(&ctx).contains(&Id::unique("two")), "gone from both frames, pruned");
+        assert!(known(&ctx).contains(&Id::unique("one")));
+    }
+
+    #[test]
+    fn a_script_window_is_an_orphan_and_a_claimed_one_is_not() {
+        let claimed: HashSet<&str> = ["inventory"].into_iter().collect();
+        let entries = vec![
+            entry("script_editor_00000000-0000-0000-0000-000000000000_8102"),
+            entry("inventory"),
+            entry("people"),
+        ];
+        let orphans = orphans(&entries, &claimed);
+        let got: Vec<&str> = orphans.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(got, ["script_editor_00000000-0000-0000-0000-000000000000_8102", "people"]);
+    }
+
+    #[test]
+    fn a_compact_or_headless_window_stays_out_of_the_tray() {
+        let mut compact = entry("perf");
+        compact.compact = true;
+        let mut headless = entry("ao_mini");
+        headless.headless = true;
+        assert!(orphans(&[compact, headless], &HashSet::new()).is_empty());
+    }
+
+    #[test]
+    fn aliases_and_layouts_share_their_windows_command() {
+        assert_eq!(commands_for("people"), ["people", "friends", "radar", "block_list", "contact_sets"]);
+        assert_eq!(commands_for("perf"), ["performance", "statistics"]);
+        assert_eq!(commands_for("about_land_aurora"), ["aboutland"]);
+        assert_eq!(commands_for("texture_library_horizontal"), ["texture_library"]);
+        assert_eq!(commands_for("money_tracker_legacy"), ["money_tracker"]);
+        assert!(commands_for("script_inventory").is_empty());
+        // claimed through any one of the commands that target it
+        let friends: HashSet<&str> = ["friends"].into_iter().collect();
+        assert!(claimed("people", &friends));
+        let graphics: HashSet<&str> = ["graphics_preferences"].into_iter().collect();
+        assert!(claimed("preferences", &graphics));
+        let market: HashSet<&str> = ["marketplacelistings"].into_iter().collect();
+        assert!(claimed("marketplace_listings", &market));
+    }
+
+    #[test]
+    fn a_profile_window_is_claimed_by_the_profile_command_but_a_photo_is_not() {
+        let profile = "profile-123e4567-e89b-12d3-a456-426614174000";
+        let card = "profile-card-123e4567-e89b-12d3-a456-426614174000";
+        let photo = "profile-photo-123e4567-e89b-12d3-a456-426614174000";
+        let named: HashSet<&str> = ["profile"].into_iter().collect();
+        assert!(claimed(profile, &named));
+        assert!(claimed(card, &named));
+        assert!(!claimed(photo, &named), "the photo window is its own window");
+        assert!(orphans(&[entry(photo)], &named).len() == 1);
+    }
+
+    #[test]
+    fn the_snapshot_keeps_the_last_completed_frame_and_forgets_a_gap() {
+        let ctx = egui::Context::default();
+        record(&ctx, entry("one"));
+        assert!(entries(&ctx).is_empty(), "the frame in progress is not the dock's yet");
+        run_frame(&ctx);
+        let done = entries(&ctx);
+        let got: Vec<&str> = done.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(got, ["one"], "the completed frame, before the new frame's windows");
+        run_frame(&ctx);
+        assert!(entries(&ctx).is_empty(), "a frame with no floaters: the last window closed");
+        record(&ctx, entry("two"));
+        assert!(entries(&ctx).is_empty(), "the gap frame stays empty behind the new records");
+        run_frame(&ctx);
+        let done = entries(&ctx);
+        let got: Vec<&str> = done.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(got, ["two"]);
+    }
+
+    #[test]
+    fn a_preview_card_stays_on_screen_at_the_right_edge() {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+        let win = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(400.0, 300.0));
+        // the rightmost chicklet: the card above it, kept inside
+        let anchor = Rect::from_min_size(Pos2::new(760.0, 550.0), Vec2::new(34.0, 34.0));
+        let layout = preview_layout(anchor, win, screen);
+        assert!(layout.card.right() <= screen.right() - 8.0, "{:?}", layout.card);
+        assert!(layout.card.left() >= screen.left() + 8.0);
+        assert_eq!(layout.card.bottom(), anchor.top() - 10.0);
+        // the height cap binds first (150 of 300), so the width follows at 200
+        assert!((layout.thumb.width() - 200.0).abs() < 0.5, "{}", layout.thumb.width());
+        // the transform carries the window's corners onto the thumbnail's
+        let ts = layout.transform;
+        assert_eq!(ts * win.min, layout.thumb.min);
+        assert!((ts * win.max).x - layout.thumb.max.x < 0.5);
+        // a tall window is bound by the thumbnail's height instead
+        let tall = Rect::from_min_size(Pos2::ZERO, Vec2::new(200.0, 1000.0));
+        let layout = preview_layout(anchor, tall, screen);
+        assert!((layout.thumb.height() - 150.0).abs() < 0.5, "{}", layout.thumb.height());
+        assert!(layout.thumb.width() < 216.0);
+    }
+
+    #[test]
+    fn a_preview_card_narrows_to_a_narrow_screen_and_long_titles_elide() {
+        // a screen narrower than the card: the card itself shrinks inside
+        let screen = Rect::from_min_size(Pos2::new(100.0, 50.0), Vec2::new(180.0, 400.0));
+        let win = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(400.0, 300.0));
+        let anchor = Rect::from_min_size(Pos2::new(246.0, 400.0), Vec2::new(34.0, 34.0));
+        let layout = preview_layout(anchor, win, screen);
+        assert!(layout.card.left() >= screen.left(), "{:?}", layout.card);
+        assert!(layout.card.right() <= screen.right(), "{:?}", layout.card);
+        assert!(layout.thumb.width() <= layout.card.width() - 16.0 + 0.5, "{:?}", layout.thumb);
+        assert!(layout.card.width() < 232.0, "narrowed from the full card width");
+
+        // ten points a character: four letters and the ellipsis fit in 55
+        let measure = |s: &str| s.chars().count() as f32 * 10.0;
+        assert_eq!(elided("short", 55.0, measure), "short");
+        assert_eq!(elided("abcdefghij", 55.0, measure), "abcd…");
+        assert_eq!(elided("", 55.0, measure), "");
+    }
+
+    #[test]
+    fn the_overflow_mark_prefers_dirty_over_attention() {
+        let mut dirty = entry("dirty");
+        dirty.badge = true;
+        let mut flash = entry("flash");
+        flash.attention = true;
+        let plain = entry("plain");
+        assert_eq!(overflow_mark(&[&plain]), None);
+        assert_eq!(overflow_mark(&[&plain, &flash]), Some(Mark::Attention));
+        assert_eq!(overflow_mark(&[&flash, &dirty]), Some(Mark::Dirty));
+    }
+
+    #[test]
+    fn a_fresh_publish_suppresses_and_a_stale_one_does_not() {
+        let ctx = egui::Context::default();
+        assert!(!suppressed(&ctx, "one"));
+        publish(&ctx, [Id::unique("one")].into_iter().collect(), true);
+        assert!(suppressed(&ctx, "one"));
+        assert!(!suppressed(&ctx, "two"));
+        assert!(previews_enabled(&ctx));
+        publish(&ctx, HashSet::new(), false);
+        assert!(!suppressed(&ctx, "one"), "an empty publish lifts every bar at once");
+        assert!(!previews_enabled(&ctx));
+    }
+
+    /// Capture serves only published orphans, keeps the stored copy while
+    /// a window's shapes stand unchanged, and drops with previews off.
+    #[test]
+    fn capture_keeps_only_published_orphans_and_skips_unchanged_shapes() {
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 80.0));
+        let frame = |published_one: bool, capture_id: &str, shifted: bool| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let ids: HashSet<Id> = if published_one {
+                        [Id::unique("one")].into_iter().collect()
+                    } else {
+                        HashSet::new()
+                    };
+                    publish(ui.ctx(), ids, true);
+                    let layer = LayerId::new(egui::Order::Middle, Id::unique(capture_id));
+                    let painter = ui.ctx().layer_painter(layer);
+                    let center = if shifted { Pos2::new(60.0, 40.0) } else { Pos2::new(50.0, 40.0) };
+                    painter.circle_filled(center, 10.0, egui::Color32::WHITE);
+                    capture(ui.ctx(), Id::unique(capture_id), layer, rect);
+                },
+            );
+            out.textures_delta.clear();
+        };
+        frame(true, "one", false);
+        let first = preview(&ctx, "one").expect("a published orphan is captured");
+        // the same shapes again: the stored copy stands (no second clone)
+        frame(true, "one", false);
+        let again = preview(&ctx, "one").expect("still captured");
+        assert!(Arc::ptr_eq(&first, &again), "unchanged shapes keep the stored thumbnail");
+        // changed shapes recapture
+        frame(true, "one", true);
+        let changed = preview(&ctx, "one").expect("recaptured");
+        assert!(!Arc::ptr_eq(&first, &changed), "changed shapes replace the thumbnail");
+        // an unpublished window is never captured, previews on or not
+        frame(false, "two", false);
+        assert!(preview(&ctx, "two").is_none(), "only published orphans are captured");
+        // previews off drops the whole cache
+        publish(&ctx, HashSet::new(), false);
+        assert!(preview(&ctx, "one").is_none(), "previews off drops cached thumbnails");
+    }
+}
