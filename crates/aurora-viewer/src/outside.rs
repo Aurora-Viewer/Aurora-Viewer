@@ -2145,30 +2145,6 @@ mod tests {
         assert_eq!(whole(egui::vec2(256.0, 203.5), 1.0), winit::dpi::LogicalSize::new(256.0, 204.0));
     }
 
-    /// A restart: the layout is written at exit and read at the next start.
-    #[test]
-    fn a_window_sent_outside_starts_inside_after_a_restart() {
-        let ctx = egui::Context::default();
-        let window = egui::Id::unique("conversations");
-        want(&ctx, window, true);
-        set_native(&ctx, window, true);
-        let saved = crate::ui::layout::text(&ctx).expect("the layout is written");
-        let next = egui::Context::default();
-        crate::ui::layout::apply(&next, &saved).expect("the layout is read");
-        assert!(!wanted(&next, window));
-        assert!(!native(&next, window));
-        // a layout written before kept the wish: it is not read back either
-        let old = egui::Context::default();
-        old.data_mut(|d| d.insert_persisted(window.with("outside"), true));
-        let saved = crate::ui::layout::text(&old).expect("the layout is written");
-        let next = egui::Context::default();
-        crate::ui::layout::apply(&next, &saved).expect("the layout is read");
-        assert!(!wanted(&next, window));
-        // and sent outside again, it goes
-        want(&next, window, true);
-        assert!(wanted(&next, window));
-    }
-
     /// A restart: the wish is written with the layout at exit and read at
     /// the next start; the window itself (`native`) is opened again then.
     #[test]
