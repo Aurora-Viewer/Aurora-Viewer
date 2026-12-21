@@ -634,6 +634,9 @@ impl Kept for RegionSky {
 /// What `SkyRounds` goes by.
 pub struct SkyAround<'a> {
     pub now: Instant,
+    /// Nothing is asked now (a photo job has the renderer,
+    /// `Input::survey_held`): what is in range is followed all the same.
+    pub hold: bool,
     /// The camera's place on the grid (m), its height and its floor.
     pub eye: (f64, f64),
     pub eye_z: f32,
@@ -731,6 +734,9 @@ impl SkyRounds {
                 }
                 s.0 = *now;
             }
+        }
+        if a.hold {
+            return None;
         }
         let (_, place, (parts, layers)) = near
             .into_iter()
@@ -1093,10 +1099,8 @@ impl Sky {
         // (a request whose picture never came: its print goes, as the
         // ground's)
         self.taken.retain(|_, (_, at)| now.duration_since(*at) <= LOST * 2);
-        // (for the maps alone: the far land draws nothing of the sky; nor
-        // while a photo job has the renderer, which draws no survey then:
-        // the square asked for would never come, `Input::survey_held`)
-        if !input.survey || input.survey_held || !input.maps || ground || floor == GROUND || !self.rounds.due(now) {
+        // (for the maps alone: the far land draws nothing of the sky)
+        if !input.survey || !input.maps || ground || floor == GROUND || !self.rounds.due(now) {
             return;
         }
         // what is kept of the regions around on this floor (read now, for
@@ -1122,6 +1126,9 @@ impl Sky {
             .collect();
         self.to_survey = self.rounds.next(&SkyAround {
             now,
+            // (a photo job has the renderer, which draws no survey then:
+            // the square asked for would never come)
+            hold: input.survey_held,
             eye: global,
             eye_z: input.eye.z,
             floor,
@@ -1564,6 +1571,7 @@ mod tests {
     ) -> SkyAround<'a> {
         SkyAround {
             now,
+            hold: false,
             eye: (1000.0 * 256.0 + 32.0, 1000.0 * 256.0 + 32.0),
             eye_z,
             floor: of(eye_z, 475.0),
@@ -1617,6 +1625,24 @@ mod tests {
         // the grid's name not sure for a while: its visit starts again
         sky.prints_off();
         assert!(sky.prints_needed(&places));
+    }
+
+    #[test]
+    fn a_held_round_follows_the_camera_and_asks_nothing() {
+        let land = HashMap::from([((1000, 1000), [u32::MAX; 2])]);
+        let kept = HashMap::from([((1000, 1000), Some([0u64; 16]))]);
+        let mut rounds = SkyRounds::default();
+        let t0 = Instant::now();
+        let held = |now: Instant| SkyAround {
+            hold: true,
+            ..around(now, 760.0, &land, &kept)
+        };
+        assert!(rounds.next(&held(t0)).is_none());
+        let t1 = t0 + SETTLED.max(BETWEEN);
+        assert!(rounds.next(&held(t1)).is_none(), "nothing asked while a photo job has the renderer");
+        assert_eq!(rounds.whole(((1000, 1000), (0, 0))), 0b0111, "its range is followed all the same");
+        let after = rounds.next(&around(t1 + BETWEEN, 760.0, &land, &kept));
+        assert!(after.is_some(), "settled since it came in range, not since the job ended");
     }
 
     #[test]

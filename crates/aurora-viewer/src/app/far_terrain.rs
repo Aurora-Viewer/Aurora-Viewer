@@ -440,9 +440,10 @@ fn square_prints(
         let layers_over = |water: f32| {
             let centre_top = sky::ground_top(water, world.ground_height(at));
             // (the land under all of it, where its centre's does not settle
-            // whether a picture shows it: `sky::print_bound`)
+            // whether a picture shows it, `sky::print_bound`: read every
+            // 8 m, wider under what reaches past 128 m)
             let under = |pick: fn(f32, f32) -> f32| {
-                let steps = ((reach / 16.0).ceil() as i32).clamp(1, 4);
+                let steps = ((reach / 8.0).ceil() as i32).clamp(1, 16);
                 let d = reach as f32 / steps as f32;
                 (-steps..=steps)
                     .flat_map(|sy| (-steps..=steps).map(move |sx| Vec3::new(sx as f32 * d, sy as f32 * d, 0.0)))

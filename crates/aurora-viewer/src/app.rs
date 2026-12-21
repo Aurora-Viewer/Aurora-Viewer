@@ -13170,9 +13170,10 @@ impl App {
                 // no simulator offline: move the avatar locally
                 let p = self.world.agent.position;
                 let floor = crate::demo::floor_at(p.x, p.y);
-                // (AURORA_DEMO_MAP=mini,skybox: the skybox's floor holds us
-                // while we are on it or over it, not once teleported under)
-                let floor = crate::demo::minimap_skybox().filter(|z| p.z >= *z).map_or(floor, |z| z + 0.1);
+                // (AURORA_DEMO_MAP=mini,skybox: the skybox's deck holds us
+                // while we are on it or over it, not once teleported under
+                // it or flown off it)
+                let floor = crate::demo::minimap_skybox_floor(p).unwrap_or(floor);
                 let floor = std::env::var("AURORA_DEMO_GROUNDING")
                     .ok()
                     .filter(|_| self.frame_count >= 600)

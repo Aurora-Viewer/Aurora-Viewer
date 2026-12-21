@@ -3508,6 +3508,14 @@ pub fn minimap_skybox() -> Option<f32> {
     })
 }
 
+/// The floor that skybox gives an avatar at `p`: its deck, 40 m around
+/// the demo's start, for one on it or over it; None under it or off it.
+pub fn minimap_skybox_floor(p: Vec3) -> Option<f32> {
+    minimap_skybox()
+        .filter(|z| p.z >= *z && (p.x - 132.0).abs() <= 20.0 && (p.y - 126.0).abs() <= 20.0)
+        .map(|z| z + 0.1)
+}
+
 /// The skybox of `minimap_skybox`, its floor at `height` around `center`:
 /// a floor of 40 m, a house on it (walls, a red roof), a pool of a blue
 /// slab, and a landing pad 30 m higher to the north-east, on the same
