@@ -1170,6 +1170,55 @@ mod tests {
     }
 
     #[test]
+    fn prim_save_records_when_eligible_and_nothing_without_a_capture() {
+        use super::super::{Action, Editors};
+
+        let ctx = Context::default();
+        let scope = Scope::new(Uuid::new_v4(), "demo".into(), true);
+        let target = ScriptTarget {
+            object: Uuid::new_v4(),
+            item: Uuid::new_v4(),
+        };
+        let mut editors = Editors::default();
+        editors.set_history_scope(Some(scope.clone()));
+        let load = editors.open(target, "Test".into(), true, true, 0).unwrap();
+        editors.loaded(load, target, Ok("opened".into()));
+        editors.documents[0].running = Some(true);
+        editors.documents[0].source = "submitted".into();
+        let Some(Action::Save { request, .. }) = editors.demo_experience(target, Uuid::new_v4()) else {
+            panic!("no save queued");
+        };
+        let reply = ScriptSaved {
+            asset: Uuid::new_v4(),
+            compiled: true,
+            checked: true,
+            errors: Vec::new(),
+        };
+        assert!(editors.saved_with_history(request, target, &Ok(reply), Some((&ctx, scope.clone(), 50))));
+        storage::flush(std::time::Duration::from_secs(2));
+        assert_eq!(recorded_sources(&scope, target), ["submitted", "opened"]);
+
+        // Without a capture (recording off, or permission revoked before
+        // the acknowledgement) the save still lands in the editor's
+        // baseline, but nothing is recorded.
+        editors.documents[0].source = "again".into();
+        let Some(Action::Save { request, .. }) = editors.demo_experience(target, Uuid::new_v4()) else {
+            panic!("no save queued");
+        };
+        let reply = ScriptSaved {
+            asset: Uuid::new_v4(),
+            compiled: true,
+            checked: true,
+            errors: Vec::new(),
+        };
+        assert!(editors.saved_with_history(request, target, &Ok(reply), None));
+        storage::flush(std::time::Duration::from_secs(2));
+        assert_eq!(editors.documents[0].baseline, "again");
+        assert_eq!(recorded_sources(&scope, target), ["submitted", "opened"]);
+        storage::clear_grid(&scope).unwrap();
+    }
+
+    #[test]
     fn line_diff_preserves_unchanged_text_and_the_final_newline() {
         let rows = diff("first\nold\nlast", "first\nnew\nlast\n").unwrap();
         assert!(matches!(
