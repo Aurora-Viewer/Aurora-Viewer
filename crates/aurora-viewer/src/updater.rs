@@ -183,9 +183,9 @@ pub struct Updater {
 }
 
 pub fn checks_enabled() -> bool {
-    std::env::var_os("AURORA_DEMO").is_none()
-        && (aurora_updater::test_environment().is_some()
-            || (env!("AURORA_BUILD_PROFILE") == "release" && published_version(aurora_version::version())))
+    // Official Aurora releases would overwrite this modified build; only isolated
+    // loopback update tests may run the updater here.
+    std::env::var_os("AURORA_DEMO").is_none() && aurora_updater::test_environment().is_some()
 }
 
 /// A version the Release workflow published: a stable one, or a beta. A
