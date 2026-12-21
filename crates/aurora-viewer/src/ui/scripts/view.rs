@@ -3974,15 +3974,22 @@ mod tests {
         frame(e, vec![ctrl_space()], 0.4);
         assert!(e.tools.popup.is_some(), "Ctrl+Space reopens the same word");
         frame(e, vec![key(egui::Key::Escape)], 0.5);
+        // a native macOS Command+Space event carries both flags
         let command_space = egui::Event::Key {
             key: egui::Key::Space,
             physical_key: None,
             pressed: true,
             repeat: false,
-            modifiers: egui::Modifiers::MAC_CMD,
+            modifiers: egui::Modifiers {
+                mac_cmd: true,
+                command: true,
+                ..egui::Modifiers::NONE
+            },
         };
-        frame(e, vec![key(egui::Key::Space)], 0.55);
-        assert!(e.tools.popup.is_none(), "a plain Space types a space and opens nothing");
+        let caret_at = editing::cursor(&ctx, id).primary.index.0;
+        frame(e, vec![key(egui::Key::Space), egui::Event::Text(" ".into())], 0.55);
+        assert!(e.tools.popup.is_none(), "a plain Space opens nothing");
+        assert_eq!(e.source.chars().nth(caret_at), Some(' '), "and the space is typed");
         frame(e, vec![command_space], 0.6);
         assert!(e.tools.popup.is_some(), "Command+Space opens it too (macOS)");
     }
