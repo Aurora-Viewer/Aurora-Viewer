@@ -748,11 +748,13 @@ fn vs_terrain_pbr(in: VsIn) -> TerrainPbrOut {
     out.clip = eye_clip(rec, ep);
     out.world_pos = ep.xyz + frame.eye.xyz;
     out.normal = vertex_normal(rec, in, morph[1]);
-    let raw = vec4<f32>(terrain_tangent(in.weights), in.normal.w);
-    out.tangent0 = terrain_transform_tangent(records[rec.tex.x], out.normal, raw);
-    out.tangent1 = terrain_transform_tangent(records[rec.tex.y], out.normal, raw);
-    out.tangent2 = terrain_transform_tangent(records[rec.tex.z], out.normal, raw);
-    out.tangent3 = terrain_transform_tangent(records[rec.tex.w], out.normal, raw);
+    if (rec.legacy.w >= 0.0) {
+        let raw = vec4<f32>(terrain_tangent(in.weights), in.normal.w);
+        out.tangent0 = terrain_transform_tangent(records[rec.tex.x], out.normal, raw);
+        out.tangent1 = terrain_transform_tangent(records[rec.tex.y], out.normal, raw);
+        out.tangent2 = terrain_transform_tangent(records[rec.tex.z], out.normal, raw);
+        out.tangent3 = terrain_transform_tangent(records[rec.tex.w], out.normal, raw);
+    }
     out.uv = in.pos.xy;
     out.region_pos = in.pos;
     out.comp = in.uv.x;
@@ -912,6 +914,9 @@ fn terrain_layer(rec: DrawRecord, p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, n:
 
 fn terrain_material(in: TerrainPbrOut, dx: vec3<f32>, dy: vec3<f32>, blend_dx: vec2<f32>, blend_dy: vec2<f32>, alpha_only: bool, clamp_sampler: sampler) -> TerrainMaterial {
     let rec = records[in.record];
+    // The alpha pass already samples the whole base colour, including
+    // paint weights, triplanar projections, transforms and tint.
+    let base_only = rec.legacy.w < 0.0;
     let n = normalize(in.normal);
     let tangents = array<vec4<f32>, 4>(in.tangent0, in.tangent1, in.tangent2, in.tangent3);
     var result = TerrainMaterial(vec4<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), 0.0);
@@ -924,14 +929,20 @@ fn terrain_material(in: TerrainPbrOut, dx: vec3<f32>, dy: vec3<f32>, blend_dx: v
         if (weights[layer] <= 0.0) { continue; }
         let layer_record = records[rec.tex[layer]];
         let tangent = tangents[layer];
-        let sample = terrain_layer(layer_record, in.region_pos, dx, dy, n, tangent, planes, alpha_only);
+        let sample = terrain_layer(layer_record, in.region_pos, dx, dy, n, tangent, planes, alpha_only || base_only);
         result.color += sample.color * weights[layer];
         result.orm += sample.orm * weights[layer];
         result.normal += sample.normal * weights[layer];
         result.emissive += sample.emissive * weights[layer];
         result.cutoff += sample.cutoff * weights[layer];
     }
-    result.normal = normalize(result.normal + n * 0.000001);
+    if (base_only) {
+        // The rough, nonmetallic surface of the classic terrain.
+        result.normal = n;
+        result.orm = vec3<f32>(1.0, 0.92, 0.0);
+    } else {
+        result.normal = normalize(result.normal + n * 0.000001);
+    }
     return result;
 }
 
@@ -1047,6 +1058,7 @@ fn terrain_pbr_shaded(in: TerrainPbrOut) -> Shaded {
     let blend_dy = dpdy(vec2<f32>(in.comp, in.blend_noise));
     let geo = normalize(in.normal);
     let material = terrain_material(in, dx, dy, blend_dx, blend_dy, false, lin_clamp);
+    let base_only = records[in.record].legacy.w < 0.0;
     surface_occlusion = normal_map_occlusion(geo, material.normal, in.world_pos, 1.0 / in.clip.w);
     screen_share = 1.0;
     contact_share = 1.0;
@@ -1069,9 +1081,15 @@ fn terrain_pbr_shaded(in: TerrainPbrOut) -> Shaded {
         let in_water = water_fogs_source(in.world_pos);
         if (is_classic_sky()) {
             let a = ll_atmos(in.world_pos - frame.camera_pos.xyz);
-            let local = ll_classic_pbr_local(material.color.rgb, metal, rough, n, v, in.world_pos, in.clip.xy);
-            color = (ll_classic_pbr(material.color.rgb, metal, rough, rough, ao, n, v, in.world_pos, sh, in.clip.xy, a)
-                + emissive) * ll_final_scale() + local;
+            var local: vec3<f32>;
+            if (base_only) {
+                local = ll_local_diffuse(material.color.rgb, n, in.world_pos, in.clip.xy);
+                color = ll_classic_sun_ambient(material.color.rgb, n, sh, in.clip.xy, a) * ll_final_scale() + local;
+            } else {
+                local = ll_classic_pbr_local(material.color.rgb, metal, rough, n, v, in.world_pos, in.clip.xy);
+                color = (ll_classic_pbr(material.color.rgb, metal, rough, rough, ao, n, v, in.world_pos, sh, in.clip.xy, a)
+                    + emissive) * ll_final_scale() + local;
+            }
             // (the caustics lift the classic sky's shadow themselves, as above)
             color = ll_haze(color + material.color.rgb * water_caustic_light(in.world_pos, n) * shadow_lift(sh), a);
             if (in_water) {
@@ -1080,7 +1098,7 @@ fn terrain_pbr_shaded(in: TerrainPbrOut) -> Shaded {
                 color = weather_fog(color, in.world_pos);
             }
         } else {
-            color = shade_pbr(material.color.rgb, metal, rough, rough, ao, n, v, in.world_pos, sh, in.clip.xy, false) + emissive;
+            color = shade_pbr(material.color.rgb, metal, rough, rough, ao, n, v, in.world_pos, sh, in.clip.xy, base_only) + emissive;
             let own = shade_pbr_local + emissive;
             color += material.color.rgb * water_caustic_light(in.world_pos, n) * sh;
             color = apply_fog_known(water_scene_lit(color, own, in.world_pos), in.world_pos, in_water);

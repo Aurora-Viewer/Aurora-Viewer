@@ -575,7 +575,7 @@ impl World {
                 log::warn!("conference: start failed ({status})");
                 self.calls.conferences.remove(&session);
                 if let Some(info) = self.groups.sessions.get_mut(&session) {
-                    info.closed = true;
+                    info.end();
                     info.failed_conference_start = true;
                     if !info.pending_messages.is_empty() {
                         info.pending_messages.clear();

@@ -298,7 +298,7 @@ fn hit_sent(s: Surface, hit: vec3<f32>, dir: vec3<f32>, t: f32, lod: f32, offset
     // `ll_final_scale`)
     let glow_lit = glow * select(1.0, 1.1, params.lit.sunlit.w > 0.5 && params.lit.sunlit.w < 1.5);
     let grazing = 1.0 - max(dot(s.normal, -dir), 0.0);
-    if ((flags & FLAG_PBR) != 0u) {
+    if (hit_uses_pbr(s.record, flags)) {
         let orm = pbr_orm(s.record, s.uv, lod);
         let occlusion = orm.x;
         let roughness = mix(orm.y, SNOW_HIT_ROUGHNESS, snow);

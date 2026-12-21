@@ -1101,7 +1101,6 @@ import-suffix-games = Standard dei motori di gioco
 import-suffix-words = Suffissi descrittivi
 import-show-payment = Mostra i pagamenti del caricamento
 import-preview-weights = Pesi della pelle
-import-preview-joints = Giunture
 import-preview-overrides = Posizioni delle giunture importate
 import-explode-hulls = Scomponi gli involucri
 import-local-free = Anteprima locale gratuita

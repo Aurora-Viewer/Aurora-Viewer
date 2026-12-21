@@ -1644,33 +1644,69 @@ const CARD_SURFACE: [u16; 4] = [0x3400, 0x3a00, 0x3800, 0xb800];
 /// fragment over a moving surface: nearer and covered, nearer and clear,
 /// behind and covered; the fourth column has no card. None without a GPU.
 fn card_motion_pixels(write_mask: wgpu::ColorWrites) -> Option<[[u16; 4]; 4]> {
+    let moving = wgpu::Color {
+        r: 0.25,
+        g: 0.75,
+        b: 0.5,
+        a: -0.5,
+    };
+    card_pixels("fs_impostor_still", crate::gtao::NORMAL_FORMAT, write_mask, moving, 3)
+}
+
+#[test]
+fn camera_picks_only_covered_visible_impostor_pixels_gpu() {
+    let background = wgpu::Color {
+        r: 99.0,
+        ..wgpu::Color::TRANSPARENT
+    };
+    let Some(pixel) = card_pixels::<[u32; 4], 5>("fs_pick_impostor", crate::drawn_pick::FORMAT, wgpu::ColorWrites::ALL, background, 5)
+    else {
+        return;
+    };
+    let surface = [99, 0, 0, 0];
+    assert_eq!(pixel[0], [1, 0.5_f32.to_bits(), 0, 0], "record zero, alpha exactly 0.5");
+    assert_eq!(pixel[1], surface, "hole in the picture");
+    assert_eq!(pixel[2], surface, "surface in front");
+    assert_eq!(pixel[3], surface, "excluded avatar must not hide the surface");
+    assert_eq!(pixel[4], [5, 0.5_f32.to_bits(), 0, 0], "record plus one and card depth");
+}
+
+/// One card per pixel. The first three test coverage and occlusion, the
+/// fourth has no pick record and the fifth has an ordinary nonzero record.
+fn card_pixels<T: bytemuck::Pod, const N: usize>(
+    fragment: &str,
+    format: wgpu::TextureFormat,
+    write_mask: wgpu::ColorWrites,
+    background: wgpu::Color,
+    cards: u32,
+) -> Option<[T; N]> {
     let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
     let source = format!(
-        "struct SpriteOut {{@builtin(position) clip:vec4<f32>,@location(0) alpha:f32}};
+        "struct SpriteOut {{@builtin(position) clip:vec4<f32>,@location(0) alpha:f32,@location(1) @interpolate(flat) record:u32}};
 fn impostor_sample(v:SpriteOut)->vec4<f32> {{return vec4<f32>(0.0,0.0,0.0,v.alpha);}}
-@fragment {still}
+@fragment {entry}
 // one card a column: nearer and covered, nearer and clear, behind and covered
 @vertex fn vs(@builtin(vertex_index) vertex:u32,@builtin(instance_index) card:u32)->SpriteOut {{
     let positions=array<vec2<f32>,3>(vec2<f32>(-1.0,-1.0),vec2<f32>(3.0,-1.0),vec2<f32>(-1.0,3.0));
-    return SpriteOut(vec4<f32>(positions[vertex],select(0.5,0.125,card==2u),1.0),select(1.0,0.0,card==1u));
+    return SpriteOut(vec4<f32>(positions[vertex],select(0.5,0.125,card==2u),1.0),
+        select(0.5,0.49,card==1u),select(card,0xffffffffu,card==3u));
 }}",
-        still = shader_function(&object, "fs_impostor_still", &[]),
+        entry = shader_function(&object, fragment, &[]),
     );
     let _gpu = crate::test_gpu::lock();
     let instance = wgpu::Instance::default();
     let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
         return None;
     };
-    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("card motion GPU device");
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("impostor card GPU device");
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("production impostor card motion"),
+        label: Some("production impostor card fragment"),
         source: wgpu::ShaderSource::Wgsl(source.into()),
     });
-    let format = crate::gtao::NORMAL_FORMAT;
     let (texture, view) = crate::renderer::make_view(
         &device,
-        "card motion pixels",
-        4,
+        "impostor card pixels",
+        N as u32,
         1,
         format,
         1,
@@ -1678,15 +1714,15 @@ fn impostor_sample(v:SpriteOut)->vec4<f32> {{return vec4<f32>(0.0,0.0,0.0,v.alph
     );
     let (_depth, depth_view) = crate::renderer::make_view(
         &device,
-        "card motion depth",
-        4,
+        "impostor card depth",
+        N as u32,
         1,
         wgpu::TextureFormat::Depth32Float,
         1,
         wgpu::TextureUsages::RENDER_ATTACHMENT,
     );
     let pipeline = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
-        label: Some("impostor cards motion"),
+        label: Some("impostor cards"),
         layout: None,
         vertex: wgpu::VertexState {
             module: &shader,
@@ -1705,7 +1741,7 @@ fn impostor_sample(v:SpriteOut)->vec4<f32> {{return vec4<f32>(0.0,0.0,0.0,v.alph
         multisample: Default::default(),
         fragment: Some(wgpu::FragmentState {
             module: &shader,
-            entry_point: Some("fs_impostor_still"),
+            entry_point: Some(fragment),
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
@@ -1717,14 +1753,14 @@ fn impostor_sample(v:SpriteOut)->vec4<f32> {{return vec4<f32>(0.0,0.0,0.0,v.alph
         cache: None,
     });
     let readback = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("card motion readback"),
+        label: Some("impostor card readback"),
         size: crate::readback::readback_size(256),
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
     let mut encoder = device.create_command_encoder(&Default::default());
     {
-        // a moving surface drawn by the prepass, behind the first two cards
+        // a surface drawn by the prepass, behind the first two cards
         // and in front of the third (reverse-Z)
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1732,12 +1768,7 @@ fn impostor_sample(v:SpriteOut)->vec4<f32> {{return vec4<f32>(0.0,0.0,0.0,v.alph
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color {
-                        r: 0.25,
-                        g: 0.75,
-                        b: 0.5,
-                        a: -0.5,
-                    }),
+                    load: wgpu::LoadOp::Clear(background),
                     store: wgpu::StoreOp::Store,
                 },
             })],
@@ -1752,7 +1783,7 @@ fn impostor_sample(v:SpriteOut)->vec4<f32> {{return vec4<f32>(0.0,0.0,0.0,v.alph
             ..Default::default()
         });
         pass.set_pipeline(&pipeline);
-        for card in 0..3 {
+        for card in 0..cards {
             pass.set_viewport(card as f32, 0.0, 1.0, 1.0, 0.0, 1.0);
             pass.draw(0..3, card..card + 1);
         }
@@ -1770,11 +1801,12 @@ fn impostor_sample(v:SpriteOut)->vec4<f32> {{return vec4<f32>(0.0,0.0,0.0,v.alph
         texture.size(),
     );
     queue.submit([encoder.finish()]);
-    readback.map_async(wgpu::MapMode::Read, .., |r| r.expect("card motion readback"));
-    device.poll(wgpu::PollType::wait_indefinitely()).expect("card motion completion");
-    let pixels = readback.get_mapped_range(..).expect("card motion pixels");
+    readback.map_async(wgpu::MapMode::Read, .., |r| r.expect("impostor card readback"));
+    device.poll(wgpu::PollType::wait_indefinitely()).expect("impostor card completion");
+    let pixels = readback.get_mapped_range(..).expect("impostor card pixels");
+    let stride = std::mem::size_of::<T>();
     Some(std::array::from_fn(|column| {
-        bytemuck::pod_read_unaligned(&pixels[column * 8..column * 8 + 8])
+        bytemuck::pod_read_unaligned(&pixels[column * stride..(column + 1) * stride])
     }))
 }
 

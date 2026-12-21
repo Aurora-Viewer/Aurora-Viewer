@@ -396,8 +396,17 @@ fn cacheable(face: &MeshFace, bind: Option<Mat4>) -> bool {
 // generated LODs. A level read back with quantized normals cannot inherit
 // tangents computed before quantization. Skin weights are applied later.
 fn fingerprint(face: &MeshFace, bind: Option<Mat4>) -> Key {
+    generator_fingerprint(face, bind, tangents::p16_enabled())
+}
+
+fn generator_fingerprint(face: &MeshFace, bind: Option<Mat4>, p16: bool) -> Key {
     let mut hash = Sha256::new();
     hash.update(FORMAT);
+    // Keep existing reference entries usable when comparing generators.
+    // A P16 run must never feed its own results back to that comparison.
+    if p16 {
+        hash.update(b"P16\0");
+    }
     // Platform math (in particular atan2) can round at a code boundary.
     hash.update(std::env::consts::OS);
     hash.update([0]);
@@ -488,6 +497,15 @@ mod tests {
         assert_eq!(a.indices, b.indices);
         assert_eq!(a.sources, b.sources);
         assert!(packed(a).eq(packed(b)));
+    }
+
+    #[test]
+    fn p16_and_reference_do_not_replay_each_others_results() {
+        let face = panels(1);
+        let reference = generator_fingerprint(&face, None, false);
+        let p16 = generator_fingerprint(&face, None, true);
+        assert_ne!(reference, p16);
+        assert_eq!(fingerprint(&face, None), if tangents::p16_enabled() { p16 } else { reference });
     }
 
     #[test]
