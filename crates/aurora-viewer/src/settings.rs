@@ -2071,13 +2071,11 @@ pub struct Settings {
     pub others_attached_lights: bool,
     /// Local lights drawn at most, the nearest in view first (Preferences ›
     /// Graphics, "Maximum nearby lights"; the Legacy Viewer's
-    /// RenderLocalLightCount). 0 to the 64 the renderer holds, where the
-    /// Legacy Viewer's slider goes to 8192 with 256 by default: every value
-    /// from 64 up draws the same lights here. 8 in Potato, as the Legacy
-    /// Viewer's Low.
+    /// RenderLocalLightCount). Local patch: 0..=256, retaining the upstream
+    /// default of 64 (8 in Potato). Firestorm defaults to 256.
     pub local_light_count: u32,
     /// Maximum simultaneous projector shadows, independent of local-light count.
-    pub projector_shadow_limit: u8,
+    pub projector_shadow_limit: u16,
     /// Screen-space contact shadows of the sun or the moon, beyond the
     /// Legacy Viewer (contact_shadows.rs): what the shadow map is too coarse
     /// to show, where things touch. Off by default; only with the shadows.
@@ -2359,7 +2357,7 @@ pub struct Settings {
     /// The traced lamps' shadows' softness: 1 as measured, 0 sharp.
     pub rt_lamp_softness: f32,
     /// How many of the nearest lamps cast traced shadows.
-    pub rt_shadow_lamps: u8,
+    pub rt_shadow_lamps: u16,
     /// The traced indirect light's global illumination probes (aurora-render
     /// `RtTuning::probes`): more bounces, and no sky's light in a closed
     /// room. On by default; read only with the traced indirect light.
@@ -3435,7 +3433,7 @@ impl Default for Settings {
             shadow_quality: 3,
             projector_shadows: true,
             others_attached_lights: true,
-            local_light_count: crate::scene::lights::MAX_LIGHTS as u32,
+            local_light_count: 64,
             projector_shadow_limit: 2,
             contact_shadows: false,
             soft_shadows: false,
@@ -3522,7 +3520,7 @@ impl Default for Settings {
             rt_sun_softness: RT_SOFTNESS,
             rt_gi_probes: true,
             rt_lamp_softness: RT_SOFTNESS,
-            rt_shadow_lamps: RT_SHADOW_LAMPS_MAX,
+            rt_shadow_lamps: 64,
             rt_quality: RT_QUALITY_HIGH,
             // an opt-in: the Legacy Viewer sorts its blended faces, and the
             // method's targets take video memory while it is on
@@ -4462,6 +4460,7 @@ impl Settings {
         self.max_avatars = self.max_avatars.clamp(1, 100);
         self.autotune.sanitize();
         self.local_light_count = self.local_light_count.min(crate::scene::lights::MAX_LIGHTS as u32);
+        self.rt_shadow_lamps = self.rt_shadow_lamps.clamp(1, RT_SHADOW_LAMPS_MAX);
         self.complexity_mode = self.complexity_mode.min(2);
         self.avatar_physics_detail = if self.avatar_physics_detail.is_finite() {
             self.avatar_physics_detail.clamp(0.0, 1.0)
@@ -4638,7 +4637,7 @@ impl Settings {
         self.shadow_quality = self.shadow_quality.min(4);
         self.projector_shadow_limit = self
             .projector_shadow_limit
-            .clamp(1, aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS as u8);
+            .clamp(1, aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS as u16);
         self.antialiasing = self.antialiasing.min(7);
         if self.blend_order > crate::graphics_presets::BLEND_ORDER_STOCHASTIC {
             self.blend_order = crate::graphics_presets::BLEND_ORDER_FULL;
@@ -5184,6 +5183,7 @@ impl Settings {
             } else {
                 0
             },
+            local_light_limit: crate::scene::lights::light_budget(self.local_light_count) as u32,
             projector_shadow_limit: if self.projector_shadows { self.projector_shadow_limit } else { 0 },
             ssao: self.ssao,
             ao_method: if self.ao_method == 1 {
@@ -5357,7 +5357,7 @@ pub const NORMAL_PRECISION_STANDARD: u8 = 1;
 pub const NORMAL_PRECISION_HIGH: u8 = 2;
 /// The most lamps that cast traced shadows (aurora-render's
 /// `MAX_TRACED_LIGHTS`).
-pub const RT_SHADOW_LAMPS_MAX: u8 = 64;
+pub const RT_SHADOW_LAMPS_MAX: u16 = 256;
 
 /// Preferences › Graphics › Ray tracing (aurora-render's rt_shadows.rs):
 /// only on a graphics card with ray queries
@@ -5829,7 +5829,7 @@ mod tests {
         use super::Settings;
         let old: Settings = serde_json::from_str("{}").expect("old preferences");
         assert_eq!(old.projector_shadow_limit, 2);
-        for (requested, expected) in [(0, 1), (2, 2), (10, 10), (255, 16)] {
+        for (requested, expected) in [(0, 1), (2, 2), (10, 10), (255, 255), (256, 256), (60000, 256)] {
             let settings = Settings {
                 projector_shadow_limit: requested,
                 ..Settings::default()
@@ -5846,6 +5846,34 @@ mod tests {
             ..Settings::default()
         };
         assert_eq!(disabled.render_settings().projector_shadow_limit, 0);
+    }
+
+    #[test]
+    fn every_extended_light_and_shadow_count_survives_restart() {
+        let defaults = Settings::default();
+        assert_eq!(
+            (
+                defaults.local_light_count,
+                defaults.rt_shadow_lamps,
+                defaults.projector_shadow_limit
+            ),
+            (64, 64, 2)
+        );
+        for count in 64..=256u16 {
+            let settings = Settings {
+                local_light_count: u32::from(count),
+                rt_shadow_lamps: count,
+                projector_shadow_limit: count,
+                ..Settings::default()
+            }
+            .sanitized();
+            let data = serde_json::to_vec(&settings).expect("save synthetic settings");
+            let read: Settings = serde_json::from_slice(&data).expect("read synthetic settings");
+            assert_eq!(
+                (read.local_light_count, read.rt_shadow_lamps, read.projector_shadow_limit),
+                (u32::from(count), count, count)
+            );
+        }
     }
 
     #[test]
@@ -8129,7 +8157,7 @@ mod tests {
     #[test]
     fn an_earlier_file_on_potato_takes_its_eight_nearby_lights() {
         use crate::graphics_presets::Preset;
-        let all = crate::scene::lights::MAX_LIGHTS as u32;
+        let all = 64;
         // a 0.9.8 file exactly on Potato, which then drew every light
         let mut old = Settings {
             settings_version: 37,
@@ -8158,7 +8186,7 @@ mod tests {
             local_light_count: 500,
             ..Settings::default()
         };
-        assert_eq!(odd.sanitized().local_light_count, all);
+        assert_eq!(odd.sanitized().local_light_count, crate::scene::lights::MAX_LIGHTS as u32);
     }
 
     #[test]

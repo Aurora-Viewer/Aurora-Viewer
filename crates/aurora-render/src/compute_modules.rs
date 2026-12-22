@@ -935,7 +935,7 @@ mod tests {
             "shaders/rt_lights.wgsl",
             "for (var i = next_light(&walk); i < MAX_LIGHTS; i = next_light(&walk))",
             2,
-            "its `next_light` clears a bit of the set's 64 at each call, and gives `MAX_LIGHTS` once none is left",
+            "its `next_light` clears a bit of the set at each call, and gives `MAX_LIGHTS` once none is left",
         ),
         (
             "shaders/rt_lights.wgsl",

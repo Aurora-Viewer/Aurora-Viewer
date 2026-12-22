@@ -97,7 +97,46 @@ enable wgpu_binding_array;
 // viewer shaders (skyV.glsl, cloudsV/F.glsl, waterFogF.glsl), Copyright (C)
 // Linden Research, Inc., LGPL 2.1.
 
-const MAX_LIGHTS: u32 = 64u;
+const MAX_LIGHTS: u32 = 256u;
+// Eight words, laid out as two vec4 values in uniform buffers.
+struct LightMask {
+    lo: vec4<u32>,
+    hi: vec4<u32>,
+};
+fn mask_word(mask: LightMask, word: u32) -> u32 {
+    if (word < 4u) { return mask.lo[word]; }
+    return mask.hi[word - 4u];
+}
+fn mask_first(n: u32) -> LightMask {
+    if (MAX_LIGHTS <= 64u) {
+        let part = (1u << (n & 31u)) - 1u;
+        let lo = select(part, 0xffffffffu, n >= 32u);
+        let hi = select(select(part, 0xffffffffu, n >= 64u), 0u, n <= 32u);
+        return LightMask(vec4<u32>(lo, hi, 0u, 0u), vec4<u32>(0u));
+    }
+    var mask: LightMask;
+    for (var w = 0u; w < MAX_LIGHTS / 32u; w++) {
+        let count = min(n - min(n, w * 32u), 32u);
+        let bits = select((1u << (count & 31u)) - 1u, 0xffffffffu, count == 32u);
+        if (w < 4u) { mask.lo[w] = bits; } else { mask.hi[w - 4u] = bits; }
+    }
+    return mask;
+}
+fn mask_and(a: LightMask, b: LightMask) -> LightMask {
+    return LightMask(a.lo & b.lo, a.hi & b.hi);
+}
+fn mask_next(mask: ptr<function, LightMask>) -> u32 {
+    for (var w = 0u; w < MAX_LIGHTS / 32u; w++) {
+        let bits = mask_word(*mask, w);
+        if (bits != 0u) {
+            if (w < 4u) { (*mask).lo[w] = bits & (bits - 1u); }
+            else { (*mask).hi[w - 4u] = bits & (bits - 1u); }
+            return w * 32u + firstTrailingBit(bits);
+        }
+    }
+    return MAX_LIGHTS;
+}
+
 const CASCADES: u32 = 3u;
 const PI: f32 = 3.14159265359;
 
@@ -181,20 +220,20 @@ struct Frame {
     part_classes: array<vec4<u32>, 8>,
     rez_gradient: array<vec4<f32>, 3>, // rez effect: the brand gradient (linear rgb), edge to trail; [0].w its look
     cascade_vp: array<mat4x4<f32>, 3>,
-    lights: array<Light, 64>,
+    lights: array<Light, 256>,
     // which of `lights` a fragment walks (light_tiles.rs, LightSets)
     light_grid: vec4<f32>,      // x, y: columns and rows per pixel
     light_forward: vec4<f32>,   // camera forward axis (fragment depth)
     light_mode: vec4<u32>,      // x: 1 = the list narrowed by the sets below, y: 1 = checked, z: the view shown instead of the image (debug_view: 1 shadows, 2 ambient occlusion), w: how the probes are walked (PROBE_WALK_*)
     // lights that cover each screen column, each screen row and each slice
-    // of depth: two sets per element, each its low then its high 32 lights
-    light_columns: array<vec4<u32>, 16>,
-    light_rows: array<vec4<u32>, 16>,
-    light_slices: array<vec4<u32>, 16>,
+    // of depth: one eight-word set per element
+    light_columns: array<LightMask, 32>,
+    light_rows: array<LightMask, 32>,
+    light_slices: array<LightMask, 32>,
     // projector of light i, for the lights whose bit is set in
-    // `light_projectors` (x: lights 0..31, y: lights 32..63)
-    projectors: array<ProjectorLight, 64>,
-    light_projectors: vec4<u32>,
+    // `light_projectors` (eight words, light i in word i / 32)
+    projectors: array<ProjectorLight, 256>,
+    light_projectors: LightMask,
     // shadow maps of the projectors within the configured budget: world to the
     // clip space of each, its light (-1: none), and what it leaves unlit
     // of its shadows (1 - fade)
@@ -663,7 +702,7 @@ const PALETTE_STRIDE: u32 = 277u;
 // The probes of the frame's list at most (probes::MAX_PROBES).
 const MAX_PROBES: u32 = 256u;
 // A set of probes: bit i of word i / 32 for probe i of the list
-// (probes::ProbeSets; the lights' sets hold 64 and are two words).
+// (probes::ProbeSets; the lights' sets hold 256 in eight words).
 struct ProbeMask {
     w: array<u32, 8>,
 };
@@ -763,11 +802,6 @@ const LIGHT_TILES: u32 = 32u;
 const LIGHT_SLICE_NEAR: f32 = 0.25;
 const LIGHT_SLICES_PER_OCTAVE: f32 = 3.0;
 
-// Set `i` of a table that holds two sets per element.
-fn light_table_set(pair: vec4<u32>, i: u32) -> vec2<u32> {
-    return select(pair.xy, pair.zw, (i & 1u) == 1u);
-}
-
 // Column, row and slice of depth of a fragment of the main view, in tables
 // of `grid.xy` columns and rows per pixel, for a camera looking along
 // `forward`.
@@ -781,11 +815,13 @@ fn tile_cell(world_pos: vec3<f32>, frag: vec2<f32>, grid: vec2<f32>, forward: ve
 }
 
 // The lights of the main view's sets for a fragment.
-fn light_set(world_pos: vec3<f32>, frag: vec2<f32>) -> vec2<u32> {
+fn light_set(world_pos: vec3<f32>, frag: vec2<f32>) -> LightMask {
     let cell = tile_cell(world_pos, frag, frame.light_grid.xy, frame.light_forward.xyz);
-    return light_table_set(frame.light_columns[cell.x >> 1u], cell.x)
-        & light_table_set(frame.light_rows[cell.y >> 1u], cell.y)
-        & light_table_set(frame.light_slices[cell.z >> 1u], cell.z);
+    let mask = mask_and(mask_and(frame.light_columns[cell.x], frame.light_rows[cell.y]), frame.light_slices[cell.z]);
+    if (MAX_LIGHTS <= 64u) {
+        return LightMask(vec4<u32>(mask.lo.xy, 0u, 0u), vec4<u32>(0u));
+    }
+    return mask;
 }
 
 // The lights a fragment walks: the point lights left in `held` (bit i for
@@ -794,29 +830,24 @@ fn light_set(world_pos: vec3<f32>, frag: vec2<f32>) -> vec2<u32> {
 // function: sharing one loop and one `LightAt` with the projectors cost
 // 0.09 ms of GPU time a frame with 64 point lights and no projector.
 struct LightWalk {
-    held: vec2<u32>,
-    projectors: vec2<u32>,
+    held: LightMask,
+    projectors: LightMask,
 };
 
 // Bits of the first `n` lights of the frame's list.
-fn light_first(n: u32) -> vec2<u32> {
-    let part = (1u << (n & 31u)) - 1u;
-    let lo = select(part, 0xffffffffu, n >= 32u);
-    let hi = select(select(part, 0xffffffffu, n >= 64u), 0u, n <= 32u);
-    return vec2<u32>(lo, hi);
-}
+fn light_first(n: u32) -> LightMask { return mask_first(n); }
 
 fn light_walk(world_pos: vec3<f32>, frag: vec2<f32>) -> LightWalk {
     // the lights of the fragment's sets or, without the sets, the list
     var held = light_first(u32(frame.params.w));
     // (a uniform in a folded pipeline too: folded, `blend once` is slower)
-    if (frame.light_mode.x != 0u) {
+    if ((frame.light_mode.x & 1u) != 0u) {
         held = light_set(world_pos, frag);
     }
-    let projectors = frame.light_projectors.xy;
+    let projectors = frame.light_projectors;
     var walk: LightWalk;
-    walk.held = held & ~projectors;
-    walk.projectors = held & projectors;
+    walk.held = LightMask(held.lo & ~projectors.lo, held.hi & ~projectors.hi);
+    walk.projectors = mask_and(held, projectors);
     return walk;
 }
 
@@ -824,24 +855,31 @@ fn light_walk(world_pos: vec3<f32>, frag: vec2<f32>) -> LightWalk {
 fn projector_walk(walk: LightWalk) -> LightWalk {
     var w: LightWalk;
     w.held = walk.projectors;
-    w.projectors = vec2<u32>(0u);
+    w.projectors = mask_first(0u);
     return w;
 }
 
 // Next light of the walk, in the order of the frame's list (the lights
 // are summed in that order); -1 at its end.
 fn next_light(walk: ptr<function, LightWalk>) -> i32 {
-    let lo = (*walk).held.x;
-    if (lo != 0u) {
-        (*walk).held.x = lo & (lo - 1u);
-        return i32(firstTrailingBit(lo));
+    if (MAX_LIGHTS <= 64u) {
+        let lo = (*walk).held.lo.x;
+        if (lo != 0u) {
+            (*walk).held.lo.x = lo & (lo - 1u);
+            return i32(firstTrailingBit(lo));
+        }
+        let hi = (*walk).held.lo.y;
+        if (hi != 0u) {
+            (*walk).held.lo.y = hi & (hi - 1u);
+            return i32(32u + firstTrailingBit(hi));
+        }
+        return -1;
     }
-    let hi = (*walk).held.y;
-    if (hi != 0u) {
-        (*walk).held.y = hi & (hi - 1u);
-        return i32(32u + firstTrailingBit(hi));
-    }
-    return -1;
+    // Keep the helper's pointer rooted in a function variable for SPIR-V.
+    var held = (*walk).held;
+    let i = mask_next(&held);
+    (*walk).held = held;
+    return select(i32(i), -1, i == MAX_LIGHTS);
 }
 
 // AURORA_LIGHT_TILES=check: `col`, or magenta where a light of the frame's
@@ -855,10 +893,7 @@ fn light_tiles_checked(col: vec3<f32>, world_pos: vec3<f32>, frag: vec2<f32>) ->
     let count = u32(frame.params.w);
     for (var i = 0u; i < count; i++) {
         let lt = frame.lights[i];
-        var bit = held.x >> (i & 31u);
-        if (i >= 32u) {
-            bit = held.y >> (i & 31u);
-        }
+        let bit = mask_word(held, i / 32u) >> (i & 31u);
         if (distance(lt.pos_radius.xyz, world_pos) < lt.pos_radius.w && (bit & 1u) == 0u) {
             return vec3<f32>(1.0, 0.0, 1.0);
         }
@@ -2232,8 +2267,8 @@ const SPECULAR_AA: u32 = 0x8000u;
 // The point lights' share is traced (common.wgsl `local_share`).
 const LOCAL_TRACED: u32 = 0x1000000u;
 // With it: how many of the frame's first lights the share is of, less one,
-// in these bits (Preferences' lamps, 1 to 64, rt_shadows.rs `traced_count`;
-// the others are not shadowed), and whether the projectors' beams take it
+// in these bits for budgets through 64 (higher counts use light_mode.x;
+// rt_shadows.rs `traced_count`; the others are not shadowed), and whether the projectors' beams take it
 // (`projector_at`). The bits above LOCAL_TRACED: those below are flags
 // (types.rs `the_flags_of_the_light_mode_word_share_no_bit`).
 const TRACED_LIGHTS_SHIFT: u32 = 25u;
@@ -2728,6 +2763,9 @@ fn traced_mode(bits: u32) -> bool {
 
 // Whether light `i` of the frame is one the traced share is of.
 fn light_traced(i: i32) -> bool {
+    if (MAX_LIGHTS > 64u && (frame.light_mode.x & 0x20000u) != 0u) {
+        return u32(i) <= ((frame.light_mode.x >> 8u) & 0xffu);
+    }
     return u32(i) <= ((frame_light_mode_z() >> TRACED_LIGHTS_SHIFT) & TRACED_LIGHTS_BITS);
 }
 
@@ -3787,6 +3825,9 @@ fn projector_soft(k: u32, q: vec3<f32>, n: vec3<f32>, uv: vec2<f32>, receiver: f
 // reducing each map's resolution (projector_shadows.rs). These shadows stop
 // with the sun's (the last tenth of its shadow distance).
 fn projector_shadow(i: i32, world_pos: vec3<f32>, n: vec3<f32>) -> f32 {
+    if (MAX_LIGHTS > 64u && (frame.light_mode.x & 0x40000u) != 0u) {
+        return projector_shadow_array(i, world_pos, n);
+    }
     let slot = frame.projectors[i].tex.y;
     if (!SHADOW_PATH || frame_params_z() < 0.5 || slot == 0u) {
         return 1.0;
@@ -5310,4 +5351,122 @@ fn water_foam_lace_cover(amount:f32,lace:vec3<f32>)->f32 {
     // the crests read as a grey fog)
     let near=body*mix(0.55,1.0,lace.x)*smoothstep(0.04,0.15,amount);
     return max(mix(clamp(amount,0.0,1.0)*0.45,near,lace.z),veil);
+}
+
+// Allocated and used only for explicitly selected projector budgets above 16.
+struct ExtendedProjector { matrix: mat4x4<f32>, fade: vec4<f32>, };
+@group(0) @binding(47) var<storage, read> extended_projectors: array<ExtendedProjector>;
+@group(0) @binding(48) var extended_shadow_maps: texture_depth_2d_array;
+
+fn projector_soft_array(k: u32, q: vec3<f32>, n: vec3<f32>, uv: vec2<f32>, receiver: f32, z: f32,
+    origin: vec2<f32>, half: f32, dims: vec2<f32>, texel: f32) -> f32 {
+    let m = extended_projectors[k].matrix;
+    let row_x = vec3<f32>(m[0].x, m[1].x, m[2].x);
+    let row_y = vec3<f32>(m[0].y, m[1].y, m[2].y);
+    let row_z = vec3<f32>(m[0].z, m[1].z, m[2].z);
+    let row_w = vec3<f32>(m[0].w, m[1].w, m[2].w);
+    let a = dot(row_z, row_w) / max(dot(row_w, row_w), 1e-12);
+    let b = m[3].z - a * m[3].w;
+    // map units across one metre at one metre from the apex, each way
+    let per_metre = 0.5 * vec2<f32>(length(row_x), length(row_y));
+    // the receiver's plane: depth change per map unit, from two steps of 5 cm
+    let tangent = normalize(cross(n, select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), abs(n.z) > 0.9)));
+    let bitangent = cross(n, tangent);
+    var step_uv = array<vec2<f32>, 2>(vec2<f32>(0.0), vec2<f32>(0.0));
+    var step_z = vec2<f32>(0.0);
+    for (var i = 0u; i < 2u; i++) {
+        let lp = m * vec4<f32>(q + select(bitangent, tangent, i == 0u) * 0.05, 1.0);
+        let ndc = lp.xyz / max(lp.w, 1e-6);
+        step_uv[i] = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) - uv;
+        step_z[i] = ndc.z - receiver;
+    }
+    let det = step_uv[0].x * step_uv[1].y - step_uv[0].y * step_uv[1].x;
+    var gradient = vec2<f32>(0.0);
+    if (abs(det) > 1e-9 * texel) {
+        gradient = vec2<f32>(
+            step_uv[1].y * step_z.x - step_uv[0].y * step_z.y,
+            step_uv[0].x * step_z.y - step_uv[1].x * step_z.x) / det;
+    }
+    let light = frame_soft().z;
+    // the widest half width of the filter at the receiver: 25 light radii,
+    // between 25 cm and 1 m (the sun search radius, soft_shadows.rs)
+    let cap = clamp(25.0 * light, 0.25, 1.0);
+    let search = min(per_metre * cap / z, vec2<f32>(0.1));
+    var ratio = 0.0;
+    var blockers = 0.0;
+    for (var i = 0u; i < 9u; i++) {
+        var o = vec2<f32>(0.0);
+        if (i > 0u) {
+            o = SOFT_DISK[((i - 1u) * 32u) / 8u] * search;
+        }
+        let local = clamp(uv + o, vec2<f32>(0.5 * texel), vec2<f32>(1.0 - 0.5 * texel));
+        let at = vec2<i32>(floor(origin + local * half));
+        let stored = textureLoad(extended_shadow_maps, at, i32(k), 0);
+        let centre = (vec2<f32>(at) + 0.5 - origin) / half;
+        if (stored < 1.0 && stored < receiver + dot(gradient, centre - uv) - 0.0002) {
+            let caster = b / (stored - a);
+            if (caster > 0.0 && caster < z) {
+                ratio += (z - caster) / caster;
+                blockers += 1.0;
+            }
+        }
+    }
+    // no caster within the search: lit
+    if (blockers == 0.0) {
+        return 1.0;
+    }
+    let width = min(light * ratio / blockers, cap);
+    let radius = max(per_metre * width / z, vec2<f32>(1.5 * texel));
+    var sum = 0.0;
+    for (var i = 0u; i < 12u; i++) {
+        let local = clamp(uv + SOFT_DISK[(i * 32u) / 12u] * radius, vec2<f32>(0.5 * texel), vec2<f32>(1.0 - 0.5 * texel));
+        sum += textureSampleCompareLevel(extended_shadow_maps, shadow_sampler, (origin + local * half) / dims, i32(k),
+            receiver + dot(gradient, local - uv) - 0.0002);
+    }
+    return sum / 12.0;
+}
+
+fn projector_shadow_array(i: i32, world_pos: vec3<f32>, n: vec3<f32>) -> f32 {
+    let slot = frame.projectors[i].tex.y;
+    if (!SHADOW_PATH || frame_params_z() < 0.5 || slot == 0u) {
+        return 1.0;
+    }
+    let k = slot - 1u;
+    let far = frame.cascade_splits.z;
+    let depth = distance(world_pos, frame.camera_pos.xyz);
+    if (depth >= far) {
+        return 1.0;
+    }
+    // RenderSpotShadowOffset: the point is moved 4 cm along its normal
+    let lp = extended_projectors[k].matrix * vec4<f32>(world_pos + n * 0.04, 1.0);
+    if (lp.w <= 0.0) {
+        return 1.0;
+    }
+    let ndc = lp.xyz / lp.w;
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || ndc.z < 0.0 || ndc.z > 1.0) {
+        return 1.0;
+    }
+    let dims = vec2<f32>(textureDimensions(extended_shadow_maps));
+    let half = dims.x;
+    let texel = 1.0 / half;
+    let origin = vec2<f32>(0.0);
+    var s = -1.0;
+    if (SOFT_PATH && frame_soft().z > 0.0) {
+        s = projector_soft_array(k, world_pos + n * 0.04, n, uv, ndc.z, lp.w, origin, half, dims, texel);
+    }
+    if (s < 0.0) {
+        var sum = 0.0;
+        // pcfSpotShadow's five taps
+        let taps = array<vec2<f32>, 5>(
+            vec2<f32>(0.0, 0.0), vec2<f32>(2.0, 1.5), vec2<f32>(1.0, -1.5), vec2<f32>(-1.0, 1.5), vec2<f32>(-2.0, -1.5));
+        for (var t = 0; t < 5; t++) {
+            let at = clamp(uv + taps[t] * texel, vec2<f32>(0.5 * texel), vec2<f32>(1.0 - 0.5 * texel));
+            sum += textureSampleCompareLevel(extended_shadow_maps, shadow_sampler, (origin + at * half) / dims, i32(k), ndc.z - 0.0002);
+        }
+        s = sum * 0.2;
+    }
+    // the map fades in and out as its projector takes or loses it
+    s = clamp(s + extended_projectors[k].fade.x, 0.0, 1.0);
+    return mix(1.0, s, clamp((far - depth) / (far * 0.1), 0.0, 1.0));
 }

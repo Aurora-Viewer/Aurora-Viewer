@@ -129,9 +129,9 @@ struct Params {
     // below narrow the list; then the lights of each column, each row and
     // each slice of depth, two sets per element.
     sets: vec4<f32>,
-    columns: array<vec4<u32>, 16>,
-    rows: array<vec4<u32>, 16>,
-    slices: array<vec4<u32>, 16>,
+    columns: array<LightMask, 32>,
+    rows: array<LightMask, 32>,
+    slices: array<LightMask, 32>,
     // x: the lamps' softness, Preferences' (`light_size`: 0 sharp); z: the
     // ray tracing quality's neighbours (`neighbours`); y: the further rays
     // to the sun that the pixels of one of the view's `SUN_ASK_SLOTS` shares
@@ -154,7 +154,59 @@ const HISTORY_MOVING: f32 = 4.0;
 // (`history_taps`): a curve's turn over a frame of motion stays above it,
 // the other wall of a corner does not.
 const HISTORY_FACING: f32 = 0.7;
-const MAX_LIGHTS: u32 = 64u;
+const MAX_LIGHTS: u32 = 256u;
+// Eight words, laid out as two vec4 values in uniform buffers.
+struct LightMask {
+    lo: vec4<u32>,
+    hi: vec4<u32>,
+};
+fn mask_word(mask: LightMask, word: u32) -> u32 {
+    if (word < 4u) { return mask.lo[word]; }
+    return mask.hi[word - 4u];
+}
+fn mask_first(n: u32) -> LightMask {
+    if (MAX_LIGHTS <= 64u) {
+        let part = (1u << (n & 31u)) - 1u;
+        let lo = select(part, 0xffffffffu, n >= 32u);
+        let hi = select(select(part, 0xffffffffu, n >= 64u), 0u, n <= 32u);
+        return LightMask(vec4<u32>(lo, hi, 0u, 0u), vec4<u32>(0u));
+    }
+    var mask: LightMask;
+    for (var w = 0u; w < MAX_LIGHTS / 32u; w++) {
+        let count = min(n - min(n, w * 32u), 32u);
+        let bits = select((1u << (count & 31u)) - 1u, 0xffffffffu, count == 32u);
+        if (w < 4u) { mask.lo[w] = bits; } else { mask.hi[w - 4u] = bits; }
+    }
+    return mask;
+}
+fn mask_and(a: LightMask, b: LightMask) -> LightMask {
+    return LightMask(a.lo & b.lo, a.hi & b.hi);
+}
+fn mask_next(mask: ptr<function, LightMask>) -> u32 {
+    if (MAX_LIGHTS <= 64u) {
+        let lo = (*mask).lo.x;
+        if (lo != 0u) {
+            (*mask).lo.x = lo & (lo - 1u);
+            return firstTrailingBit(lo);
+        }
+        let hi = (*mask).lo.y;
+        if (hi != 0u) {
+            (*mask).lo.y = hi & (hi - 1u);
+            return 32u + firstTrailingBit(hi);
+        }
+        return MAX_LIGHTS;
+    }
+    for (var w = 0u; w < MAX_LIGHTS / 32u; w++) {
+        let bits = mask_word(*mask, w);
+        if (bits != 0u) {
+            if (w < 4u) { (*mask).lo[w] = bits & (bits - 1u); }
+            else { (*mask).hi[w - 4u] = bits & (bits - 1u); }
+            return w * 32u + firstTrailingBit(bits);
+        }
+    }
+    return MAX_LIGHTS;
+}
+
 // Rays a pixel traces on a frame with no history (cs_lights).
 const RESET_RAYS: u32 = 8u;
 // The further rays to the sun from a pixel the view just uncovered, at
@@ -449,19 +501,10 @@ fn unpack_reset(z: u32) -> vec4<f32> {
 // same picture.
 
 // The first `n` lights.
-fn first_lights(n: u32) -> vec2<u32> {
-    let part = (1u << (n & 31u)) - 1u;
-    let lo = select(part, 0xffffffffu, n >= 32u);
-    let hi = select(select(part, 0xffffffffu, n >= 64u), 0u, n <= 32u);
-    return vec2<u32>(lo, hi);
-}
-
-fn set_of(pair: vec4<u32>, i: u32) -> vec2<u32> {
-    return select(pair.xy, pair.zw, (i & 1u) == 1u);
-}
+fn first_lights(n: u32) -> LightMask { return mask_first(n); }
 
 // The lights that can reach `world`, seen at `pixel`, of the `listed`.
-fn lights_near(pixel: vec2<i32>, world: vec3<f32>, listed: u32) -> vec2<u32> {
+fn lights_near(pixel: vec2<i32>, world: vec3<f32>, listed: u32) -> LightMask {
     var held = first_lights(listed);
     if (params.sets.w > 0.5) {
         let at = (vec2<f32>(pixel) + vec2<f32>(0.5)) * params.screen.zw * 32.0;
@@ -470,37 +513,36 @@ fn lights_near(pixel: vec2<i32>, world: vec3<f32>, listed: u32) -> vec2<u32> {
         // common.wgsl `tile_cell`: LIGHT_SLICE_NEAR, LIGHT_SLICES_PER_OCTAVE
         let depth = dot(world - params.camera.xyz, params.sets.xyz);
         let slice = min(u32(log2(max(depth, 0.25) / 0.25) * 3.0), 31u);
-        held &= set_of(params.columns[column >> 1u], column)
-            & set_of(params.rows[row >> 1u], row)
-            & set_of(params.slices[slice >> 1u], slice);
+        held = mask_and(held, mask_and(mask_and(params.columns[column], params.rows[row]), params.slices[slice]));
     }
     return held;
 }
 
 // The first light of `among`, taken out of it; `MAX_LIGHTS` when it is empty.
-fn next_light(among: ptr<function, vec2<u32>>) -> u32 {
-    let lo = (*among).x;
-    if (lo != 0u) {
-        (*among).x = lo & (lo - 1u);
-        return firstTrailingBit(lo);
+fn next_light(among: ptr<function, LightMask>) -> u32 { return mask_next(among); }
+
+fn with_light(among: LightMask, i: u32) -> LightMask {
+    if (MAX_LIGHTS <= 64u) {
+        let bit = 1u << (i & 31u);
+        return LightMask(vec4<u32>(among.lo.x | select(bit, 0u, i >= 32u), among.lo.y | select(0u, bit, i >= 32u), 0u, 0u), vec4<u32>(0u));
     }
-    let hi = (*among).y;
-    if (hi != 0u) {
-        (*among).y = hi & (hi - 1u);
-        return 32u + firstTrailingBit(hi);
-    }
-    return MAX_LIGHTS;
+    var out = among;
+    let w = i / 32u;
+    let bit = 1u << (i & 31u);
+    if (w < 4u) { out.lo[w] |= bit; } else { out.hi[w - 4u] |= bit; }
+    return out;
 }
 
-fn with_light(among: vec2<u32>, i: u32) -> vec2<u32> {
-    let bit = 1u << (i & 31u);
-    return among | select(vec2<u32>(bit, 0u), vec2<u32>(0u, bit), i >= 32u);
+fn mask_count(mask: LightMask) -> u32 {
+    if (MAX_LIGHTS <= 64u) { return countOneBits(mask.lo.x) + countOneBits(mask.lo.y); }
+    let a = countOneBits(mask.lo) + countOneBits(mask.hi);
+    return a.x + a.y + a.z + a.w;
 }
 
 // The light ray `r` of a frame with no history goes to: the lights reaching
 // the pixel (`reaching`, `total` their light in all) drawn in proportion to
 // their light at even steps from `start` (systematic sampling).
-fn weighted_light(fraction: f32, total: f32, reaching: vec2<u32>, world: vec3<f32>, n: vec3<f32>) -> u32 {
+fn weighted_light(fraction: f32, total: f32, reaching: LightMask, world: vec3<f32>, n: vec3<f32>) -> u32 {
     let goal = fraction * total;
     var reached = 0.0;
     var to = 0u;
@@ -1391,7 +1433,7 @@ fn cs_layer_lamps(@builtin(global_invocation_id) id: vec3<u32>) {
     let world = params.camera.xyz + normalize(from_eye_ndc(ndc, 0.5)) * layer.z;
     let n = mesh_normal(layer.xy);
     var near = lights_near(px, world, min(u32(params.mode.x), MAX_LIGHTS));
-    var reaching = vec2<u32>(0u);
+    var reaching = mask_first(0u);
     var total = 0.0;
     for (var i = next_light(&near); i < MAX_LIGHTS; i = next_light(&near)) {
         let weight = light_target(i, world, n);
@@ -1406,7 +1448,7 @@ fn cs_layer_lamps(@builtin(global_invocation_id) id: vec3<u32>) {
     let origin = ray_origin(world, flat, layer.z);
     var sent = vec3<f32>(0.0);
     var arrived = vec3<f32>(0.0);
-    let count = select(1u, 4u, params.tuning.x > 0.0 || countOneBits(reaching.x) + countOneBits(reaching.y) > 1u);
+    let count = select(1u, 4u, params.tuning.x > 0.0 || mask_count(reaching) > 1u);
     let spread = (u32(params.changes.w) & 4u) == 0u;
     for (var r = 0u; r < count; r++) {
         let t = (f32(r)+0.5)/f32(count);
@@ -1525,7 +1567,7 @@ fn cs_lights(@builtin(global_invocation_id) id: vec3<u32>) {
     var count = 0u;
     var total = 0.0;
     let listed = min(u32(params.mode.x), MAX_LIGHTS);
-    var reaching = vec2<u32>(0u);
+    var reaching = mask_first(0u);
     var near = lights_near(pixel, world, listed);
     for (var i = next_light(&near); i < MAX_LIGHTS; i = next_light(&near)) {
         let p = light_target(i, world, n);

@@ -56,9 +56,10 @@ impl ShaderPaths {
     /// The soft shadows' mask and the projectors' filter (renderer.rs
     /// `soft_path`).
     pub(crate) const SOFT: Self = Self(1 << 8);
+    pub(crate) const EXTENDED: Self = Self(1 << 9);
     pub(crate) const ALL: Self = Self((1 << 9) - 1);
     /// The paths only the settings decide, never the frames' use.
-    pub(crate) const SETTINGS: Self = Self(Self::SOFT.0 | Self::SHADOW.0 | Self::TRACED.0);
+    pub(crate) const SETTINGS: Self = Self(Self::SOFT.0 | Self::SHADOW.0 | Self::TRACED.0 | Self::EXTENDED.0);
 
     /// Each path, its constant in common.wgsl and its name in the log.
     const PATHS: [(Self, &'static str, &'static str); 9] = [
@@ -149,6 +150,9 @@ impl ShaderPaths {
                 s = s.replace(&format!("const {name}: bool = true;"), &format!("const {name}: bool = false;"));
             }
         }
+        if !self.contains(Self::EXTENDED) {
+            s = s.replace("const MAX_LIGHTS: u32 = 256u;", "const MAX_LIGHTS: u32 = 64u;");
+        }
         s
     }
 
@@ -163,7 +167,11 @@ impl ShaderPaths {
     /// take long to say so (Apple's, on an M5); the frames' use then says
     /// which can go, as everywhere before.
     fn for_start(settings: Self, every: bool, hold: Duration) -> Self {
-        if every || hold == Duration::MAX { Self::ALL } else { settings }
+        if every || hold == Duration::MAX {
+            Self::ALL | (settings & Self::EXTENDED)
+        } else {
+            settings
+        }
     }
 
     /// The paths' names for the log: "all", "none" or a list.

@@ -124,7 +124,7 @@ pub const BIN_SHADOW_ALPHA: usize = 10;
 /// alpha test.
 pub const BIN_SPOT: usize = 13;
 /// Projector shadow maps of a frame.
-pub const SPOT_SHADOWS: usize = crate::projector_shadows::MAX_PROJECTOR_SHADOWS;
+pub const SPOT_SHADOWS: usize = crate::projector_shadows::LEGACY_PROJECTOR_SHADOWS;
 /// Argument regions: the bins, then the occlusion's phase 1 and phase 2
 /// prepass lists of the main bins (depth only, in no particular order).
 pub const REGION_PRE1: usize = BINS;
@@ -1594,7 +1594,7 @@ impl GpuCull {
         objects: usize,
         index_count: u32,
         mut frame: CullFrame,
-    ) {
+    ) -> CullFrame {
         let limits = device.limits();
         let faces = faces.min(face_capacity(&limits) as usize) as u32;
         let now = std::time::Instant::now();
@@ -1673,6 +1673,7 @@ impl GpuCull {
         frame.groups[2] = index_count;
         self.frame_flags = frame.sizes[3];
         queue.write_buffer(&self.frame, 0, bytemuck::bytes_of(&frame));
+        frame
     }
 
     /// The objects' world spheres, then classify, scan and scatter: this
@@ -1685,11 +1686,24 @@ impl GpuCull {
         visibility: &wgpu::Buffer,
         timestamps: Option<wgpu::ComputePassTimestampWrites>,
     ) {
+        self.encode_frame(device, encoder, scene, visibility, timestamps, &self.frame);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_frame(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        scene: &CullInputs,
+        visibility: &wgpu::Buffer,
+        timestamps: Option<wgpu::ComputePassTimestampWrites>,
+        frame: &wgpu::Buffer,
+    ) {
         let spheres_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cull spheres"),
             layout: &self.spheres_layout,
             entries: &[
-                entry(0, &self.frame),
+                entry(0, frame),
                 entry(2, scene.objects),
                 entry(10, scene.palettes),
                 entry(11, scene.skin_binds),
@@ -1701,7 +1715,7 @@ impl GpuCull {
             label: Some("cull lists"),
             layout: &self.lists_layout,
             entries: &[
-                entry(0, &self.frame),
+                entry(0, frame),
                 entry(1, scene.faces),
                 entry(2, scene.objects),
                 entry(3, visibility),

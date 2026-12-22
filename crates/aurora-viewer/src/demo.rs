@@ -6221,19 +6221,36 @@ pub fn events() -> Vec<NetEvent> {
         // #1494 reproduction: adjacent ceiling projectors, overlapping on
         // the same floor, each with a post that can cast a visible shadow.
         if mode.starts_with("cluster") {
+            let extended_count = mode
+                .split_once(':')
+                .and_then(|(_, n)| n.parse::<u32>().ok())
+                .map(|n| n.clamp(1, 256));
+            let count = extended_count.unwrap_or(12);
+            let columns = extended_count.map_or(3, |n| (n as f32).sqrt().ceil() as u32);
+            let rows = count.div_ceil(columns);
             add(prim(
                 9720,
                 Vec3::new(135.0, 114.0, floor + 0.05),
                 Quat::IDENTITY,
-                Vec3::new(9.0, 9.0, 0.1),
+                if extended_count.is_some() {
+                    Vec3::new(columns as f32 * 2.0 + 3.0, rows as f32 * 2.0 + 3.0, 0.1)
+                } else {
+                    Vec3::new(9.0, 9.0, 0.1)
+                },
                 boxp,
                 te([0.7, 0.7, 0.7, 1.0], 0, false, 0.0),
                 ExtraParams::default(),
                 "",
             ));
-            for k in 0..12u32 {
-                let x = 132.5 + (k % 3) as f32 * 2.0;
-                let y = 111.0 + (k / 3) as f32 * 2.0;
+            for k in 0..count {
+                let (x, y) = if extended_count.is_some() {
+                    (
+                        135.0 - columns as f32 + (k % columns) as f32 * 2.0,
+                        114.0 - rows as f32 + (k / columns) as f32 * 2.0,
+                    )
+                } else {
+                    (132.5 + (k % 3) as f32 * 2.0, 111.0 + (k / 3) as f32 * 2.0)
+                };
                 add(prim(
                     9721 + k * 2,
                     Vec3::new(x, y, floor + 4.0),
@@ -9944,7 +9961,7 @@ pub fn crowd_events(n: u32, rigged: bool) -> Vec<NetEvent> {
 /// AURORA_DEMO_LIGHTS=<n>: `n` small local lights (64 for any value that is
 /// not a number) over the crowd's place and around it, 1.6 m apart at head
 /// height, as the face lights avatars wear and the lamps of a club. The
-/// renderer takes 64, those that reach the view first (#1032).
+/// renderer takes up to 256, within the selected nearby-light budget.
 pub fn lights_count() -> Option<u32> {
     let v = std::env::var("AURORA_DEMO_LIGHTS").ok()?;
     Some(v.trim().parse().unwrap_or(64).min(256))
@@ -10585,7 +10602,15 @@ pub fn projector_camera(frame: u64) -> Option<(Vec3, Vec3)> {
             0.0
         };
     let target = Vec3::new(135.0, 114.0, floor + 0.8);
-    let eye = Vec3::new(135.0 + 8.0 * angle.cos(), 114.0 + 8.0 * angle.sin(), floor + 5.0);
+    let scale = mode
+        .strip_prefix("cluster:")
+        .and_then(|count| count.parse::<u32>().ok())
+        .map_or(1.0, |count| (count.clamp(1, 256) as f32 / 12.0).sqrt().max(1.0));
+    let eye = Vec3::new(
+        135.0 + 8.0 * scale * angle.cos(),
+        114.0 + 8.0 * scale * angle.sin(),
+        floor + 5.0 * scale,
+    );
     Some((eye, target))
 }
 

@@ -3526,9 +3526,9 @@ struct LightsU {
     changed: [[f32; 4]; crate::rt_light_changes::MAX_CHANGES],
     changes: [f32; 4],
     sets: [f32; 4],
-    columns: [[u32; 4]; crate::light_tiles::TILES / 2],
-    rows: [[u32; 4]; crate::light_tiles::TILES / 2],
-    slices: [[u32; 4]; crate::light_tiles::SLICES / 2],
+    columns: [[u32; crate::light_tiles::WORDS]; crate::light_tiles::TILES],
+    rows: [[u32; crate::light_tiles::WORDS]; crate::light_tiles::TILES],
+    slices: [[u32; crate::light_tiles::WORDS]; crate::light_tiles::SLICES],
     /// x: the lamps' softness (rt_lights.wgsl `light_size`); y:
     /// `uncovered_rays`.
     tuning: [f32; 4],
@@ -3553,7 +3553,15 @@ struct TracedLightU {
 }
 
 /// The most lights of the frame's list (the frame uniform's).
-const MAX_TRACED_LIGHTS: usize = 64;
+const MAX_TRACED_LIGHTS: usize = 256;
+const BASE_TRACED_LIGHTS: usize = 64;
+pub(crate) fn lights_capacity(lamps: u32, points: bool) -> usize {
+    if points && lamps > BASE_TRACED_LIGHTS as u32 {
+        MAX_TRACED_LIGHTS
+    } else {
+        BASE_TRACED_LIGHTS
+    }
+}
 /// The frames the lamps' share averages at most (rt_lights.wgsl `HISTORY`).
 const LIGHTS_HISTORY: f32 = 12.0;
 
@@ -3561,6 +3569,7 @@ const LIGHTS_HISTORY: f32 = 12.0;
 /// and filter the sun's soft shadow too: they run with the traced shadows,
 /// with no light listed unless `points`.
 struct Lights {
+    capacity: usize,
     /// The point lights' shadows are traced (`AURORA_RT_LIGHTS`).
     points: bool,
     /// `AURORA_RT_LIGHTS_DIAG`: the reuse writes its notes.
@@ -4326,6 +4335,7 @@ pub struct RtStats {
 pub(crate) struct Parts {
     reflect: Option<Reflect>,
     gi: Option<Gi>,
+    lights: Option<Lights>,
 }
 
 pub(crate) struct RtShadows {
@@ -4792,7 +4802,13 @@ impl RtShadows {
     /// `options` ([`traced`], with the sun's shadows). Its pipelines are
     /// the driver's to compile, seconds the first time on a PC: the
     /// renderer makes it on a worker thread.
-    pub(crate) fn new(device: &wgpu::Device, queue: &wgpu::Queue, textures: &wgpu::BindGroupLayout, options: crate::RayTracing) -> Self {
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        textures: &wgpu::BindGroupLayout,
+        options: crate::RayTracing,
+        lamps: u32,
+    ) -> Self {
         static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed).wrapping_add(1).max(1);
         // (a renderer made again, after a device lost, measures its card
@@ -4938,7 +4954,7 @@ impl RtShadows {
             frame: 0,
             lamps: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("rt lights list"),
-                size: (std::mem::size_of::<TracedLightU>() * MAX_TRACED_LIGHTS) as u64,
+                size: (std::mem::size_of::<TracedLightU>() * BASE_TRACED_LIGHTS) as u64,
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
@@ -4952,7 +4968,14 @@ impl RtShadows {
             poser: Poser::new(device, &scene_layout),
             reflect: options.reflections.then(|| Reflect::new(device, queue, &scene_layout, textures)),
             gi: options.indirect.then(|| Gi::new(device, queue, &scene_layout, textures)),
-            lights: Some(Lights::new(device, queue, &scene_layout, textures, options.lights)),
+            lights: Some(Lights::new(
+                device,
+                queue,
+                &scene_layout,
+                textures,
+                options.lights,
+                lights_capacity(lamps, options.lights),
+            )),
             noise: crate::rt_noise::asked().then(|| crate::rt_noise::NoiseMeter::new(device)),
             posed_live: false,
             scene_layout,
@@ -7684,11 +7707,16 @@ impl Lights {
         scene_layout: &wgpu::BindGroupLayout,
         textures: &wgpu::BindGroupLayout,
         points: bool,
+        capacity: usize,
     ) -> Self {
         let noted = lights_diag().is_some();
         let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("rt lights"),
-            source: wgpu::ShaderSource::Wgsl(lights_source(noted).into()),
+            source: wgpu::ShaderSource::Wgsl(
+                lights_source(noted)
+                    .replace("const MAX_LIGHTS: u32 = 256u;", &format!("const MAX_LIGHTS: u32 = {capacity}u;"))
+                    .into(),
+            ),
         });
         let unfiltered = wgpu::TextureSampleType::Float { filterable: false };
         let lights_entry = storage_entry(2, true);
@@ -7838,6 +7866,7 @@ impl Lights {
         let sun_list = SunList::default();
         let sun_asks = sun_list.buffer(device);
         Lights {
+            capacity,
             points,
             noted,
             layer,
@@ -8086,21 +8115,28 @@ impl RtShadows {
         queue: &wgpu::Queue,
         textures: &wgpu::BindGroupLayout,
         options: crate::RayTracing,
+        lamps: u32,
     ) -> Option<impl FnOnce() -> Parts + Send + 'static> {
         let reflect = options.reflections && self.reflect.is_none();
         let gi = options.indirect && self.gi.is_none();
-        if !reflect && !gi {
+        let capacity = lights_capacity(lamps, options.lights);
+        let lights = self.lights.as_ref().is_some_and(|l| l.capacity != capacity);
+        if !reflect && !gi && !lights {
             return None;
         }
         let (device, queue, scene, textures) = (device.clone(), queue.clone(), self.scene_layout.clone(), textures.clone());
         Some(move || Parts {
             reflect: reflect.then(|| Reflect::new(&device, &queue, &scene, &textures)),
             gi: gi.then(|| Gi::new(&device, &queue, &scene, &textures)),
+            lights: lights.then(|| Lights::new(&device, &queue, &scene, &textures, options.lights, capacity)),
         })
     }
 
     /// Takes the parts a worker made, those it still lacks.
     pub(crate) fn take(&mut self, parts: Parts) {
+        if let Some(lights) = parts.lights {
+            self.lights = Some(lights);
+        }
         if self.reflect.is_none() {
             self.reflect = parts.reflect;
         }
@@ -8132,6 +8168,12 @@ impl RtShadows {
         self.lights.as_ref().is_some_and(|l| l.points)
     }
 
+    /// Until a worker supplies the requested shader, shade only the lights
+    /// its current variant can trace; remaining lights keep raster lighting.
+    pub(crate) fn traced_limit(&self, tuning: crate::RtTuning) -> usize {
+        traced_count(tuning).min(self.lights.as_ref().map_or(BASE_TRACED_LIGHTS, |l| l.capacity))
+    }
+
     /// Averages and filters the sun's soft shadow and, with the traced
     /// lights, traces the point lights' share by colour into the mask's
     /// `.gba`: after
@@ -8157,14 +8199,41 @@ impl RtShadows {
         round: Round,
         tuning: crate::RtTuning,
     ) {
+        let capacity = self.lights.as_ref().map_or(BASE_TRACED_LIGHTS, |l| l.capacity);
+        let tuning = crate::RtTuning {
+            lamps: self.traced_limit(tuning) as u32,
+            ..tuning
+        };
+        let data_capacity = if point_lights.len() > BASE_TRACED_LIGHTS {
+            MAX_TRACED_LIGHTS
+        } else {
+            capacity
+        };
+        let bytes = std::mem::size_of::<TracedLightU>() * data_capacity;
+        if self.lamps.size() != bytes as u64 {
+            self.lamps = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("extended traced lights"),
+                size: bytes as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+        }
         let scene_group = self.scene_group(device, scene);
         // the frame's lights, for the hits the reflections and the indirect
         // light shade too (a photo's later rounds have the first's)
+        let light_tuning = if point_lights.len() > BASE_TRACED_LIGHTS {
+            crate::RtTuning {
+                lamps: point_lights.len().min(MAX_TRACED_LIGHTS) as u32,
+                ..tuning
+            }
+        } else {
+            tuning
+        };
         let lamps = match (round.first(), self.lights.as_mut()) {
             (false, Some(l)) if l.points => self.lamps_still.clone(),
             (false, _) => Vec::new(),
-            (true, Some(l)) => traced_lights(point_lights, &mut l.places, tuning),
-            (true, None) => traced_lights(point_lights, &mut HashMap::new(), tuning),
+            (true, Some(l)) => traced_lights(point_lights, &mut l.places, light_tuning),
+            (true, None) => traced_lights(point_lights, &mut HashMap::new(), light_tuning),
         };
         if round.first() {
             if !lamps.is_empty() {
@@ -8201,7 +8270,8 @@ impl RtShadows {
             );
         }
         let (clip_from_world, camera) = (light.clip_from_world, light.camera);
-        let listed = if l.points { lamps } else { Vec::new() };
+        let mut listed = if l.points { lamps } else { Vec::new() };
+        listed.truncate(traced_count(tuning));
         l.listed = listed;
         let (read, write) = (l.last, 1 - l.last);
         let valid = round.history(l.history_for == Some(t.serial));
@@ -8249,7 +8319,7 @@ impl RtShadows {
                 light.light_sets.forward[0],
                 light.light_sets.forward[1],
                 light.light_sets.forward[2],
-                light.light_sets.mode[0] as f32,
+                (light.light_sets.mode[0] & 1) as f32,
             ],
             columns: light.light_sets.columns,
             rows: light.light_sets.rows,
@@ -12839,13 +12909,19 @@ mod tests {
         };
         let listed = traced_lights(&[light(Some(beam)), light(None)], &mut HashMap::new(), off);
         assert_eq!([listed[0].source[1], listed[1].source[1]], [2.0, 0.0]);
-        // as many lights as cast traced shadows, one at least, 64 at most
+        // as many lights as cast traced shadows, one at least, 256 at most
         let few = crate::RtTuning {
             lamps: 1,
             ..crate::RtTuning::default()
         };
         assert_eq!(traced_lights(&[light(None), light(None)], &mut HashMap::new(), few).len(), 1);
-        for (lamps, count) in [(0, 1), (8, 8), (64, MAX_TRACED_LIGHTS), (500, MAX_TRACED_LIGHTS)] {
+        for (lamps, count) in [
+            (0, 1),
+            (8, 8),
+            (64, BASE_TRACED_LIGHTS),
+            (256, MAX_TRACED_LIGHTS),
+            (500, MAX_TRACED_LIGHTS),
+        ] {
             assert_eq!(
                 traced_count(crate::RtTuning {
                     lamps,
@@ -13080,7 +13156,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let lights = include_str!("shaders/rt_lights.wgsl");
         assert!(lights.contains(&format!("const NEIGHBOURS: u32 = {}u;", LampQuality::HIGH.reuse)));
         assert_eq!(LampQuality::HIGH.denoise as usize, ATROUS_PASSES);
-        assert_eq!(LampQuality::HIGH.lamps as usize, MAX_TRACED_LIGHTS);
+        assert_eq!(LampQuality::HIGH.lamps as usize, BASE_TRACED_LIGHTS);
         for (better, worse) in [(LampQuality::HIGH, LampQuality::MEDIUM), (LampQuality::MEDIUM, LampQuality::LOW)] {
             assert!(worse.lamps < better.lamps, "{worse:?}");
             assert!(worse.reuse < better.reuse, "{worse:?}");

@@ -2312,7 +2312,7 @@ mod tests {
         // what stays a uniform on purpose is read where the comments say
         assert!(shaders[0].1.contains("(frame_light_mode_z_uniform() & LOCAL_TRACED)"));
         assert_eq!(shaders[0].1.matches("frame_light_mode_z_uniform()").count(), 1);
-        assert!(shaders[0].1.contains("if (frame.light_mode.x != 0u)") && shaders[0].1.contains("(water_fx.counts.z & bit)"));
+        assert!(shaders[0].1.contains("if ((frame.light_mode.x & 1u) != 0u)") && shaders[0].1.contains("(water_fx.counts.z & bit)"));
     }
 
     #[test]

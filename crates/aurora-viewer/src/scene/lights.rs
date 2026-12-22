@@ -22,7 +22,7 @@
 //!
 //! The Legacy Viewer keeps the 256 nearest lights within the draw distance
 //! (RenderLocalLightCount) and draws those in the camera's frustum. The
-//! shaders here hold 64 (one bit each in the light sets of `light_tiles`):
+//! shaders here hold 256 (one bit each in the light sets of `light_tiles`):
 //! the lights whose sphere reaches the frustum come first, nearest first,
 //! then the others while room is left. Nearest by distance alone, the worn
 //! lights of a crowd around and behind the camera filled the list and the
@@ -38,7 +38,18 @@ use uuid::Uuid;
 
 /// Size of the frame's light list (`MAX_LIGHTS` of the shaders), and the
 /// top of Preferences › Graphics › "Maximum nearby lights".
-pub(crate) const MAX_LIGHTS: usize = 64;
+pub(crate) const MAX_LIGHTS: usize = aurora_render::light_tiles::LIGHTS;
+
+/// Per-launch override for offline comparisons, without changing shared settings.
+pub(crate) fn light_budget(asked: u32) -> usize {
+    static OVERRIDE: std::sync::LazyLock<Option<u32>> = std::sync::LazyLock::new(|| {
+        std::env::var("AURORA_LOCAL_LIGHT_COUNT")
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+    });
+    OVERRIDE.unwrap_or(asked).min(MAX_LIGHTS as u32) as usize
+}
+
 /// Pixels asked of a projected texture: LL keeps it at full size while its
 /// light is drawn; the beam of a light spreads it over whole walls.
 const PROJECTED_PIXELS: f32 = 512.0;
@@ -61,7 +72,7 @@ pub struct LightView {
     pub dt: f32,
     /// Projectors cast shadows (the setting, with the sun's shadows on).
     pub projector_shadows: bool,
-    pub projector_shadow_limit: u8,
+    pub projector_shadow_limit: u16,
     /// Keep lights worn by other residents (Preferences › Graphics).
     pub others_attached_lights: bool,
     /// Lights the frame keeps at most (Preferences › Graphics, "Maximum
@@ -624,8 +635,8 @@ mod tests {
                 let p = view.eye + forward * (5.0 + i as f32 * 1.5) + side * (i as f32 - 5.0) * 0.5;
                 lights.push(candidate(&view, 100 + i, p, 3.0));
             }
-            select(&mut lights, MAX_LIGHTS);
-            assert_eq!(lights.len(), MAX_LIGHTS);
+            select(&mut lights, 64);
+            assert_eq!(lights.len(), 64);
             let kept: Vec<usize> = lights.iter().map(|c| c.idx).collect();
             assert_eq!(kept[..10], (100..110).collect::<Vec<_>>(), "looking along {forward}");
             // the room left goes to the nearest of the others
@@ -647,7 +658,7 @@ mod tests {
             // a nearer light behind the camera, out of the view
             lights.push(candidate(&view, 50, view.eye - Vec3::X * 4.0, 0.5));
             // and more than the shaders hold beyond them
-            lights.extend((0..80).map(|i| candidate(&view, 100 + i, view.eye + Vec3::X * (40.0 + i as f32), 1.0)));
+            lights.extend((0..300).map(|i| candidate(&view, 100 + i, view.eye + Vec3::X * (40.0 + i as f32), 1.0)));
             lights
         };
         let mut lights = all();
@@ -660,6 +671,12 @@ mod tests {
         let mut lights = all();
         select(&mut lights, 1000);
         assert_eq!(lights.len(), MAX_LIGHTS);
+        for budget in 64..=256 {
+            let mut lights = all();
+            select(&mut lights, budget);
+            assert_eq!(lights.len(), budget);
+            assert_eq!(lights[0].idx, 9);
+        }
     }
 
     #[test]

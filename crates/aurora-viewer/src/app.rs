@@ -2125,9 +2125,14 @@ fn apply_test_overrides(settings: &mut Settings) {
         settings.projector_shadows = v != "0";
     }
     if let Ok(value) = std::env::var("AURORA_PROJECTOR_SHADOW_LIMIT")
-        && let Ok(limit) = value.parse::<u8>()
+        && let Ok(limit) = value.parse::<u16>()
     {
-        settings.projector_shadow_limit = limit.clamp(1, aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS as u8);
+        settings.projector_shadow_limit = limit.clamp(1, aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS as u16);
+    }
+    if let Ok(value) = std::env::var("AURORA_RT_SHADOW_LAMPS")
+        && let Ok(limit) = value.parse::<u16>()
+    {
+        settings.rt_shadow_lamps = limit.clamp(1, crate::settings::RT_SHADOW_LAMPS_MAX);
     }
     if let Ok(v) = std::env::var("AURORA_HDR") {
         settings.hdr_emissive = v != "0";
@@ -14971,13 +14976,17 @@ impl App {
                 range: self.settings.draw_distance,
                 dt,
                 projector_shadows: self.settings.projector_shadows && self.photo_shadow_quality() > 0,
-                projector_shadow_limit: aurora_render::projector_shadows::effective_limit(
-                    Settings::shadow_params_of(self.photo_shadow_quality()).0,
-                    self.settings.projector_shadow_limit,
-                    gfx.renderer.max_texture_dimension(),
-                ),
+                projector_shadow_limit: if self.settings.projector_shadow_limit > 16 {
+                    self.settings.projector_shadow_limit
+                } else {
+                    u16::from(aurora_render::projector_shadows::effective_limit(
+                        Settings::shadow_params_of(self.photo_shadow_quality()).0,
+                        self.settings.projector_shadow_limit,
+                        gfx.renderer.max_texture_dimension(),
+                    ))
+                },
                 others_attached_lights: self.settings.others_attached_lights,
-                max_lights: self.settings.local_light_count as usize,
+                max_lights: crate::scene::lights::light_budget(self.settings.local_light_count),
             };
             self.scene.local_lights(&self.world, &mut gfx.renderer, &view)
         } else {

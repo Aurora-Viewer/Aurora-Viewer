@@ -320,7 +320,7 @@ fn ray_tracing(cx: &mut Cx) {
                 &levels,
             ) {
                 let lamps = Settings::rt_lamp_quality(cx.s.rt_quality).lamps;
-                cx.s.rt_shadow_lamps = u8::try_from(lamps).unwrap_or(RT_SHADOW_LAMPS_MAX).clamp(1, RT_SHADOW_LAMPS_MAX);
+                cx.s.rt_shadow_lamps = u16::try_from(lamps).unwrap_or(RT_SHADOW_LAMPS_MAX).clamp(1, RT_SHADOW_LAMPS_MAX);
             }
             // (Aurora's own: the Legacy Viewer's maps blur by a kernel,
             // RenderShadowBlurSize, a debug setting)
@@ -1199,10 +1199,10 @@ fn light(cx: &mut Cx) {
     use aurora_i18n::tr;
     cx.group(tr!("ui-options-local-lights"), |cx| {
         // the Legacy Viewer's "Max. nearby lights" (RenderLocalLightCount),
-        // up to the 64 the renderer holds (Settings::local_light_count)
+        // local patch: up to 256, retaining the upstream 64-light default
         cx.slider(
             tr!("ui-options-max-nearby-lights"),
-            tr!("ui-options-max-nearby-lights-help"),
+            tr!("ui-options-max-nearby-lights-help-extended"),
             &field!(local_light_count),
             0..=crate::scene::lights::MAX_LIGHTS as u32,
             "",
@@ -1244,14 +1244,14 @@ fn light(cx: &mut Cx) {
             let enabled = cx.s.projector_shadows;
             cx.row(
                 tr!("ui-options-projector-shadow-limit"),
-                tr!("ui-options-projector-shadow-limit-help"),
+                tr!("ui-options-projector-shadow-limit-help-extended"),
                 &field!(projector_shadow_limit),
                 |ui, s| {
                     ui.add_enabled(
                         enabled,
                         egui::Slider::new(
                             &mut s.projector_shadow_limit,
-                            1..=aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS as u8,
+                            1..=aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS as u16,
                         )
                         .trailing_fill(true),
                     )

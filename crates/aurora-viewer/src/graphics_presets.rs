@@ -831,7 +831,7 @@ pub struct Values {
     pub shadow_quality: u8,
     pub projector_shadows: bool,
     #[serde(default = "default_projector_shadow_limit")]
-    pub projector_shadow_limit: u8,
+    pub projector_shadow_limit: u16,
     pub ssao: u8,
     /// 0 Legacy, 1 GTAO (`Settings::ao_method`).
     pub ao_method: u8,
@@ -876,7 +876,8 @@ pub struct Values {
 }
 
 /// Every local light the renderer holds: the levels above Potato.
-const ALL_LIGHTS: u32 = crate::scene::lights::MAX_LIGHTS as u32;
+// Keep upstream preset defaults while allowing larger custom budgets.
+const ALL_LIGHTS: u32 = 64;
 
 fn all_lights() -> u32 {
     ALL_LIGHTS
@@ -924,7 +925,7 @@ impl BlendMethod {
     }
 }
 
-fn default_projector_shadow_limit() -> u8 {
+fn default_projector_shadow_limit() -> u16 {
     2
 }
 
@@ -1068,7 +1069,7 @@ impl Values {
         s.projector_shadows = self.projector_shadows;
         s.projector_shadow_limit = self
             .projector_shadow_limit
-            .clamp(1, aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS as u8);
+            .clamp(1, aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS as u16);
         s.ssao = self.ssao;
         s.ao_method = self.ao_method;
         s.gtao_quality = self.gtao_quality;
@@ -1088,7 +1089,7 @@ impl Values {
         // (a saved profile edited by hand: the nearest choice of the combo)
         s.max_texture_resolution = crate::settings::max_texture_resolution_choice(self.max_texture_resolution);
         // (a saved profile edited by hand: no more than the renderer holds)
-        s.local_light_count = self.local_light_count.min(ALL_LIGHTS);
+        s.local_light_count = self.local_light_count.min(crate::scene::lights::MAX_LIGHTS as u32);
         s.bloom = self.effects.bloom;
         s.bloom_strength = self.effects.bloom_strength;
         s.contact_shadows = self.effects.contact_shadows;
@@ -1506,7 +1507,7 @@ mod tests {
         let mut odd = Preset::Medium.values();
         odd.local_light_count = 256;
         odd.write(&mut s);
-        assert_eq!(s.local_light_count, ALL_LIGHTS);
+        assert_eq!(s.local_light_count, 256);
     }
 
     #[test]
