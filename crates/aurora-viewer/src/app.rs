@@ -126,7 +126,7 @@
 //     on movement, no object return notices, open IMs restored, only the
 //     agent's region), Selo Jacobus (FIRE-2434, unnamed objects marked) and
 //     Zi Ree (FS:Zi, default Bento idle animation; FIRE-360, camera kept on
-//     a click on oneself)
+//     a click on oneself; FIRE-24133, redirect chat channel messages)
 //   newview/llpresetsmanager.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -6226,13 +6226,96 @@ impl App {
         }
     }
 
-    /// Escape / "Reset camera" (handle_reset_view).
+    /// The Reset Camera key (Escape by default): one press, one action.
+    /// While a pilot is walking — a Follow and its teleport recovery, or a
+    /// Go-to walk — Escape recentres the camera if it is not on the avatar
+    /// and leaves the pilot going; pressed again once the camera is on the
+    /// avatar and there is nothing to reset, it cancels the pilot instead
+    /// and leaves the camera alone. Deliberate difference from
+    /// LLAgentCamera::resetView (Second Life viewer and Firestorm,
+    /// indra/newview/llagentcamera.cpp), which recentres and stops the
+    /// autopilot together: camming round while following, then Escape to
+    /// come back, used to lose the follow. A movement key, or the follow
+    /// window's Stop, still cancels the pilot (`update_autopilot`,
+    /// `follow_window`). Every other reset — the menus, the toolbar, the
+    /// controls window, Reset Camera Angles, RLVa and the gamepad — calls
+    /// `reset_camera_view` itself and keeps stopping the pilot as before:
+    /// only this key stages.
+    ///
+    /// One exception: a walk that performs an action on arrival (ground-sit,
+    /// attach: `Arrival`) is cancelled by the recentring Escape too, its
+    /// success callback suppressed as `stopAutoPilot(true)` does in both
+    /// reference viewers. Keeping such a walk going would fire the sit or
+    /// the attach on arrival even when the Escape was meant to stop it;
+    /// pure travel (Follow, Go-to, the recovery) has no deferred action to
+    /// commit, so it alone gets the staged Escape.
+    ///
+    /// A pending friend join is cancelled independently, whatever the
+    /// camera: after the first teleport leg lands, the altitude hop (and
+    /// the deferred flight after it) waits in the world with no pilot
+    /// running, and Escape — like a movement key — is how that hop is
+    /// called off before fresh target data fires it (`finish_friend_join`).
+    /// Before this staging, every camera reset cancelled it through
+    /// `stop_autopilot(true)`; the direct resets above still do, and the
+    /// Escape key cancels it here independently of the pilot staging.
+    ///
+    /// Pressed again while the recentring glide is still running — or
+    /// while the boom is still easing out of mouselook towards it —
+    /// Escape leaves the transition to finish rather than restarting
+    /// it: the pose is already the reset pose in every other respect
+    /// (`settled_except_animation`), and once it lands and the boom has
+    /// reached its distance the next Escape cancels the pilot.
+    /// Restarting it on every press would prolong exactly the state
+    /// that blocks cancellation.
+    fn escape_reset_camera_view(&mut self) {
+        if self.vr_mode.is_none() {
+            self.world.cancel_friend_join();
+            if self.autopilot.is_some() || self.follow_recovery.is_some() {
+                if self.camera.on_avatar() {
+                    self.stop_autopilot(true);
+                    return;
+                }
+                if self.autopilot.as_ref().is_some_and(|ap| ap.on_arrival.is_some()) {
+                    self.stop_autopilot(true);
+                } else if self.camera.settled_except_animation() {
+                    // A reset glide is still running toward the avatar:
+                    // leave it to finish (the next Escape, once landed,
+                    // cancels) instead of restarting it, which repeated
+                    // presses would prolong indefinitely.
+                    return;
+                }
+            }
+        }
+        self.reset_camera_view_only();
+    }
+
+    /// "Reset camera" (handle_reset_view): back on the avatar and the
+    /// autopilot stopped, together, as `LLAgentCamera::resetView` does in
+    /// the Second Life viewer and Firestorm. Every reset but the Escape
+    /// key goes through here (the toolbar, the context menu, the controls
+    /// window, Reset Camera Angles, RLVa, the gamepad), so they keep
+    /// cancelling a Follow, a Go-to walk, a walk carrying an arrival
+    /// action and a pending friend join, exactly as on `main`. Only
+    /// `escape_reset_camera_view` stages, through the camera-only core.
     fn reset_camera_view(&mut self) {
         if self.vr_mode.is_some() {
             self.reset_gamepad_view();
             return;
         }
         self.stop_autopilot(true);
+        self.reset_camera_view_only();
+    }
+
+    /// The camera half of "Reset camera" (`handle_reset_view`): back on
+    /// the avatar, nothing else touched. The direct resets reach it
+    /// through `reset_camera_view`, which stops the pilot first; the
+    /// staged Escape key reaches it directly when it recentres a pure
+    /// travel pilot and leaves that pilot going.
+    fn reset_camera_view_only(&mut self) {
+        if self.vr_mode.is_some() {
+            self.reset_gamepad_view();
+            return;
+        }
         self.joystick.active = false;
         self.camera.clear_flycam();
         let was = self.camera.mouselook();
@@ -6584,7 +6667,7 @@ impl App {
             }
             Action::ResetCamera => {
                 if !self.photo_escape() {
-                    self.reset_camera_view();
+                    self.escape_reset_camera_view();
                 }
             }
             Action::ResetCameraAngles => self.reset_camera_angles(),
@@ -11364,6 +11447,8 @@ impl App {
             legacy_format: s.legacy_username_format,
             trim_resident: s.trim_resident,
         };
+        // before the lookups are sent: a card's resident is asked for now
+        self.world.name_calling_cards();
         let caps = self
             .world
             .main()
@@ -12757,6 +12842,7 @@ impl App {
         if self.demo {
             crate::demo::tangents::tick(&mut self.world, &mut self.scene, self.frame_count);
             crate::demo::rigged_prop::tick(&mut self.world, &mut self.scene, self.frame_count);
+            crate::demo::wear::tick(&mut self.world, &mut self.scene, self.frame_count);
             crate::demo::coplanar_layers::tick(&mut self.world, &mut self.scene, self.frame_count);
             crate::demo::alpha_sort::tick(&mut self.world, &mut self.scene, self.frame_count);
             crate::demo::mirror::tick(&mut self.world, self.frame_count);
@@ -12940,8 +13026,9 @@ impl App {
             {
                 self.world.apply(event);
             }
-            // AURORA_DEMO_CHATLOG=restore:echo: one message by both paths (#6319)
             if self.demo {
+                crate::demo::chatlog::poll_service_clock();
+                // AURORA_DEMO_CHATLOG=restore:echo: one message by both paths (#6319)
                 for event in crate::demo::chatlog::restore_echo_events(self.frame_count, self.world.agent_id) {
                     self.world.apply(event);
                 }
@@ -16451,10 +16538,14 @@ impl App {
         gfx.renderer
             .set_frame_generation_allowed(frame_generation_allowed(self.in_front(), timed, self.power_saving.lowers()));
         // the cap counts the frames shown; with frame generation the loop
-        // draws fewer (`drawn_cap`)
+        // draws fewer (`drawn_cap`). Vertical sync paces the frames drawn,
+        // not the frames shown, so it paces the loop only when the drawn
+        // cap reaches the screen's rate: a shown cap at the refresh rate
+        // with frame generation still needs the limiter, at the drawn
+        // rate, or the screen would show twice the cap (#5575).
         let per_drawn = shown_per_drawn(ui::perf::fg_shown_per_drawn());
-        let paced_by_vsync = vsync && cap >= monitor_hz - 0.5;
         let drawn = drawn_cap(cap, per_drawn);
+        let paced_by_vsync = paced_by_vsync(vsync, monitor_hz, drawn);
         let target = (drawn >= 1.0 && !paced_by_vsync).then(|| Duration::from_secs_f32(1.0 / drawn));
         // (while Windows holds the window, this thread is left to its loop:
         // the wait is done between the frames, on another thread)
@@ -19004,6 +19095,21 @@ impl App {
             // the system information instead of the line
             if text.starts_with("/sysinfo") && !self.world.is_group_session(&to) {
                 self.ask_sysinfo(to, false);
+                continue;
+            }
+            // FIRE-24133 (FSFloaterIM::sendMsgFromInputEditor): "/1 text" is
+            // said on channel 1 in nearby chat, not sent to the conversation;
+            // sendChatFromViewer with animate off, so no talk animation, and
+            // no gesture or chat bar command either
+            if let Some((channel, message)) = ui::chat::im_channel_redirect(&text) {
+                log::info!("conversation line said on channel {channel} instead (FIRE-24133)");
+                let message = ui::emoji::expand_shortcodes(&message);
+                self.chat_ui.recent_emojis.note(&message);
+                self.send(NetCommand::Chat {
+                    message,
+                    channel,
+                    chat_type: aurora_net::ChatType::Normal,
+                });
                 continue;
             }
             // the OOC close and ":" as "/me" in the conversations too
@@ -27108,11 +27214,11 @@ impl ApplicationHandler for App {
                     // the offline messages open Nova's conversation; the
                     // Chat Service's pages come through `demo_reply`
                     Mode::Offline => {}
-                    // service:skew: a live IM the demo service keeps too
-                    // (#4233)
+                    // The clock scenarios: a live IM the demo service
+                    // keeps too (#4233, #6215).
                     Mode::Service => {
-                        if chatlog::service_skew() {
-                            self.world.apply(chatlog::skewed_live_message(me));
+                        if chatlog::service_skew() || chatlog::service_refine() {
+                            self.world.apply(chatlog::service_live_message(me));
                         }
                         // service:recvim (#5246): an IM of Nova's shown as
                         // sent, then @recvim=n; her burst arrives later,
@@ -29881,6 +29987,17 @@ fn presents_in_vsync(mode: Option<aurora_render::wgpu::PresentMode>, setting: bo
     mode.map_or(setting, |m| matches!(m, M::Fifo | M::FifoRelaxed))
 }
 
+/// Vertical sync already paces the loop: it waits for the screen on
+/// each frame drawn, so the frame limiter may stand aside only when
+/// the drawn cap reaches the screen's rate (within half a frame per
+/// second). The drawn cap, not the shown one: with frame generation
+/// the screen shows more frames than the loop draws, so a shown cap
+/// at the refresh rate still draws slower than the screen and needs
+/// the limiter.
+fn paced_by_vsync(vsync: bool, monitor_hz: f32, drawn: f32) -> bool {
+    vsync && monitor_hz <= drawn + 0.5
+}
+
 /// The rate the frames are shown at under `cap` (0 = none, and then 0 =
 /// unlimited): the cap, and the screen's under vertical sync.
 fn shown_rate(cap: f32, vsync: bool, monitor_hz: f32) -> f32 {
@@ -30178,7 +30295,8 @@ fn dlss_update_dialog(update: &aurora_render::DlssUpdate, dlss_wanted: bool) -> 
 mod tests {
     use super::{
         RightGesture, UiActions, WindowedGeometry, capture_files, drawn_cap, exit_prompt_key, exit_prompt_modifiers, frame_cap,
-        frame_generation_allowed, fullscreen_shortcut, presents_in_vsync, restore_suppressed_sounds, shown_per_drawn, shown_rate,
+        frame_generation_allowed, fullscreen_shortcut, paced_by_vsync, presents_in_vsync, restore_suppressed_sounds, shown_per_drawn,
+        shown_rate,
     };
     use crate::keybinds::Mods;
     use crate::settings::Settings;
@@ -31075,6 +31193,26 @@ mod tests {
         assert!(!presents_in_vsync(Some(M::Mailbox), true));
         assert!(presents_in_vsync(None, true), "before the first frame: the setting");
         assert!(!presents_in_vsync(None, false));
+    }
+
+    #[test]
+    fn vsync_paces_only_when_the_drawn_cap_reaches_the_screen() {
+        // without frame generation, a cap at the screen's rate is paced
+        assert!(paced_by_vsync(true, 60.0, 60.0));
+        assert!(paced_by_vsync(true, 59.94, 59.94));
+        assert!(paced_by_vsync(true, 120.0, 119.6), "within half a frame per second");
+        assert!(!paced_by_vsync(true, 120.0, 119.0));
+        // without vertical sync the limiter always applies
+        assert!(!paced_by_vsync(false, 60.0, 60.0));
+        // #5575: a shown cap of 60 on a 60 Hz screen with one generated
+        // frame per drawn draws 30: vsync alone would pace the drawn
+        // frames at 60 and show 120
+        assert!(!paced_by_vsync(true, 60.0, drawn_cap(60.0, 2.0)));
+        // the same at a higher rate: a shown cap of 144 on a 120 Hz
+        // screen draws 72, still below the screen
+        assert!(!paced_by_vsync(true, 120.0, drawn_cap(144.0, 2.0)));
+        // a shown cap above twice the screen's rate draws at the screen
+        assert!(paced_by_vsync(true, 60.0, drawn_cap(144.0, 2.0)));
     }
 
     #[test]

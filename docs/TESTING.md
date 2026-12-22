@@ -1529,10 +1529,23 @@ when unfocused") is ignored during a screenshot.
   must stop without teleporting. A failed teleport cancels recovery; a successful
   arrival that is still blocked cannot request another teleport until the
   follower has actually travelled at least 1 m. Recovery waits at most 30 s
-  for arrival/target loading, and movement, Escape, Stop or closing cancels it.
-  `follow-menu` shows the active follow's menu at 1400. `manual`, `escape`,
-  `stop` and `lost` start a follow, then cancel it at 1500 through the movement
-  controls, Escape's reset action, Stop following or target removal respectively.
+  for arrival/target loading, and movement, Stop or closing cancels it (Escape
+  cancels it only once the camera is settled on the avatar, as below).
+  `follow-menu` shows the active follow's menu at 1400. `manual`, `stop` and
+  `lost` start a follow, then cancel it at 1500 through the movement controls,
+  Stop following or target removal respectively. `escape` starts a follow,
+  cams round at 1400, then presses Escape itself (through `on_input`, as a
+  real key press, so the scenario fails if the ResetCamera action is ever
+  unwired from the staged reset) at 1500: the camera comes back to the
+  avatar and the follow stays active (the milestone logs still show
+  `following=true` at 2000); Escape again once the camera is settled
+  (pressed from 2650 when `on_avatar`, since the glide runs on elapsed
+  time; the press itself logs `following=false`) cancels the follow.
+  `escape-sit`
+  starts a ground-sit walk at 700, cams round at 720 and presses Escape at
+  740 (the 14 m walk is still running at any frame rate): the walk is
+  cancelled with its sit suppressed (`active=false` at
+  901), unlike the pure-travel `escape` above.
   `flight` follows the wolf through takeoff at 900, landing at 1500, a
   second takeoff at 2100 and landing at 2700. Capture at 1400, 2000, 2600
   and 3200; flight must follow the leader and remain active after each landing.
@@ -6463,7 +6476,8 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_MASK_ZERO=1` | The holed test panel with a Mask legacy material whose cutoff is 0: drawn whole |
 | `AURORA_DEMO_PANEL_ALPHA=<0..1>` | The face alpha of the plaza's alpha-mode test panels (0.98: 2 % transparency); a transparent emissive mask blends (#4517) |
 | `AURORA_DEMO_MASK_255=<alpha>` | A texture of flat alpha 250-254 on two panels; the one with a Mask of cutoff 255 is hidden; 255: no alpha channel, shown whole (#2276) |
-| `AURORA_DEMO_RIGGED_PROP=1` | A rigged mesh chain rezzed on a cube ahead of the start position, and the same chain worn by our avatar |
+| `AURORA_DEMO_RIGGED_PROP=1` or `<file>.mesh` | A rigged mesh chain rezzed on a cube ahead of the start position, and the same chain worn by our avatar; a file name: its mesh asset written there too |
+| `AURORA_DEMO_WEAR=<folder>` | Our avatar wears every rigged `.mesh` file of the folder, with the system body hidden under them |
 | `AURORA_DEMO_COPLANAR_LAYERS=1` | A worn dark layer lying exactly on a worn skin, in eight strips behind our avatar; `aux`: a blended bake over an add-on's own opaque face |
 | `AURORA_DEMO_VEILS=<n>[,<strings>[,<gap cm>]]` | A hall hung with `n` lace curtains, some crossing the others, and glowing strings among them: order and cost of many blended layers |
 | `AURORA_DEMO_COPLANAR_DECAL=1`, `mask`, `blend` or `layers` | Two dirt strips blended over a grass face of the same static mesh, 9 m along the start view (#3059); `layers`: three blended faces on it and on one another |
@@ -6876,7 +6890,7 @@ both open states and the selection count. Capture at frame 620.
   For grid diagnosis, `AURORA_DEBUG_LEGACY_BUMP=1` logs standard preset
   requests, source component counts, generated texture sizes and stable slots
   by bump code. It does not log asset URLs or locations.
-- **`AURORA_DEMO_RIGGED_PROP=1`**: a five-link chain modelled down the
+- **`AURORA_DEMO_RIGGED_PROP=1`** or **`<file>.mesh`**: a five-link chain modelled down the
   back of the default skeleton, bound to the chest, and encoded as an
   upload does it (vertices normalized, the bind shape bringing them back
   onto the skeleton,
@@ -6885,7 +6899,34 @@ both open states and the selection count. Capture at frame 620.
   filling its object box, as the Legacy Viewer draws a skinned mesh that is
   neither worn nor a playing animated object; a chain much smaller,
   floating above the cube, is its bind shape applied without a skeleton.
-  The same mesh worn by our avatar hangs down its back.
+  The same mesh worn by our avatar hangs down its back. With a file name
+  ending in `.mesh`, in a folder that exists, the chain's mesh asset is also
+  written there in the background: a rigged mesh the viewer makes up, for
+  `AURORA_DEMO_WEAR`. A file already there is replaced once the new one is
+  complete, and stays if it cannot be written.
+- **`AURORA_DEMO_WEAR=<folder>`**: the rigged mesh assets among the first 16
+  `.mesh` files of the folder, in name order, worn by our avatar as a mesh
+  body is: the system body's upper and lower parts and its long skirt are
+  hidden, its head stays, also after the wearable editor was opened and
+  closed (`demo_wear.rs`). The files are read and decoded in the
+  background from frame 120, and all are worn at once when the last is
+  ready. `@RRGGBB` or `@RRGGBBAA` at the end of a file's name is its colour
+  (`legs@20202890.mesh`, a sheer layer).
+  The log says how many of the folder's meshes are worn.
+  - The files are Second Life mesh assets with a skin section, as the grid
+    stores an uploaded rigged mesh: not `.dae` or `.glb` models. A file
+    without a skin, with a level of detail that does not decode or without
+    triangles, or that is no mesh asset, is left out, and the log says
+    so by its number in the folder, never by its name.
+    `AURORA_DEMO_RIGGED_PROP=<file>.mesh` writes one to try it with; with
+    both variables set, the folder is read once that file is written.
+  - They are only read, through `demo::source` (`demo_source.rs`), as for
+    `AURORA_DEMO_ARRIVAL`: plain asset files in every build; files of the
+    cache's format in development builds only.
+  - No permission check is relaxed: what is worn is an ordinary demo object
+    of ours by the demo's creator, not by us, so the object export refuses
+    it like the objects of `AURORA_DEMO_ARRIVAL`. Use meshes whose terms let
+    you, and share neither the files nor what they forbid to show.
 - **`AURORA_DEMO_COPLANAR_LAYERS=1`**: one rigged mesh, a 0.5 x 0.8 m
   plate of eight horizontal strips behind our avatar, facing the start
   camera, worn sixteen times at
@@ -8370,7 +8411,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_GPU_SETUP=<frame>[:<seconds>]` | The render thread holds a frame in setup, as DLSS's first start after a driver update does: no "not responding" box |
 | `AURORA_DEMO_GPU_LOST=<frame>` | The GPU device is taken as lost at that frame, as after a driver reset |
 | `AURORA_DEMO_GPU_LOST_UPLOAD=<frame>` | The GPU device is lost right before that frame's interface upload, after the frame's own checks |
-| `AURORA_DEMO_GPU_RESTART_FAIL=1\|all` | After a GPU loss, the first start of the new renderer fails as on a card lost again while it starts; `all`: every start |
+| `AURORA_DEMO_GPU_RESTART_FAIL=1\|all\|device\|device-all` | After a GPU loss, the first start of the new renderer fails as on a card lost again while it starts; `device`: the card refuses the device instead; `all`, `device-all`: every start |
 | `AURORA_DEMO_GPU_DROP_FAIL=1` | After a GPU loss, dropping the lost renderer meets wgpu's queue panic on its last wait |
 | `AURORA_DEMO_GPU_HANG=<frame>` | A real GPU hang at that frame: the driver resets the GPU (affects other GPU programs) |
 | `AURORA_DEMO_JOB_HOLD=<frame>[:<seconds>]` | A thread counted with the background jobs holds the staging memory past the quit's 5 s wait for them |
@@ -9030,7 +9071,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   Cancel. Cancel takes the two files out of the queue; Upload sends them.
 - **`AURORA_DEMO_IMPORTS=inspectors`** loads every type, including local
   previews, in the same window. Queue selection replaces the former type tabs.
-- **`AURORA_DEMO_IMPORTS=texture|destination|material|material-cube|material-maps|material-loading|material-texture-zoom|mesh|mesh-normals|mesh-low|mesh-error|mesh-physics|mesh-degenerate|mesh-options|mesh-avatar|mesh-avatar-rigged|mesh-journal|mesh-priced|mesh-priced-physics|mesh-priced-server|permissions|animation|animation-native-metadata|animation-own|sound|bulk|bulk-mesh-denied|bulk-upload|bulk-failed|local|local-mesh|local-mesh-applied|local-mesh-removed|try|live`**:
+- **`AURORA_DEMO_IMPORTS=texture|destination|material|material-cube|material-maps|material-loading|material-texture-zoom|mesh|mesh-normals|mesh-low|mesh-error|mesh-physics|mesh-degenerate|mesh-options|mesh-avatar|mesh-avatar-rigged|mesh-avatar-joints|mesh-journal|mesh-priced|mesh-priced-physics|mesh-priced-server|permissions|animation|animation-native-metadata|animation-own|sound|bulk|bulk-mesh-denied|bulk-upload|bulk-failed|local|local-mesh|local-mesh-applied|local-mesh-removed|try|live`**:
   writes files specific to this launch into `.scratch/import-demo/<uuid>/`
   then opens the chosen flow: RGBA image, PBR material, Collada cube,
   BVH / `.anim` animations and synthetic WAV sound. Check the settings, the
@@ -9427,9 +9468,15 @@ Human grid validation: compare the same DAE/GLB in the Legacy Viewer, including
 weights, optional joint positions/scale lock, authored lower LODs and a slow
 large-file upload. Only the human connects and confirms a paid transfer.
 
-`AURORA_DEMO_IMPORTS=mesh-avatar|mesh-avatar-rigged|mesh-journal` opens the
+`AURORA_DEMO_IMPORTS=mesh-avatar|mesh-avatar-rigged|mesh-avatar-joints|mesh-journal` opens the
 complete Avatar or Journal tab of the native import window. The rigged mode
 uses a synthetic weighted cube and the ordinary geometry/preview worker.
+`mesh-avatar-joints` is the rigged mode with Rig preview on (its default),
+in the Weights view: the avatar's collision volumes as violet bubbles the
+cube hides, the bones as lines (muted ones hidden by the bubbles; rigged
+in teal, moved by imported positions in amber and the selected joint in
+the ink colour, over everything with dots of 6, 9 and 16 mm) and a violet
+ground rectangle under the feet. `mesh-avatar-rigged` turns it off.
 `mesh`, `mesh-options` and `mesh-physics` exercise the compact LOD rows,
 Options and the two-step collision workflow. Check the metadata/preview
 header, vertical tools/settings popup, five tabs and fixed model/fee summary.
@@ -11521,7 +11568,14 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   started again`. With **`all`**, every start fails: the log has the line
   for attempt 1 and attempt 2, the recovery gives up and the viewer
   closes, and the report offered at the next start has the row
-  `2 (1 gave up): …, started again; …, gave up`.
+  `2 (1 gave up): …, started again; …, gave up`. With **`device`** (#6916),
+  the first start fails as when the card refuses the new device: the log
+  says `GPU recovery: the card refused the new device (attempt 1)`, the
+  viewer waits 2 s, starts the renderer again and the session goes on with
+  the same notice; a later report's row reads `1 (0 gave up): at … s, the
+  card refused the device, started again`. With **`device-all`**, every
+  start is refused: attempts 1 and 2 in the log, then the viewer closes,
+  2 s later than a single refusal used to close it.
 - **`AURORA_DEMO_GPU_DROP_FAIL=1`**, with `AURORA_DEMO=1` and
   `AURORA_DEMO_GPU_LOST` (#3915): when the recovery drops the lost
   renderer, its drop panics as wgpu's queue does when its last wait fails
@@ -12716,7 +12770,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   `other-grid` the warning of a grid whose folders cannot be told apart. The
   four lists are in memory during the run; no transcript is written or
   removed.
-- **`AURORA_DEMO_CHATLOG=im|find|history[:find]|offline|service[:skew|self]|restore[:slow|echo]|import[:run|again|login|same|none]|shared[:on[:log]]|long:<n>[:scroll]`**:
+- **`AURORA_DEMO_CHATLOG=im|find|history[:find]|offline|service[:skew|refine|self]|restore[:slow|echo]|import[:run|again|login|same|none]|shared[:on[:log]]|long:<n>[:scroll]`**:
   the conversation history without a grid. The demo is its own
   "grid": its files are in
   `config\demo\accounts\<demo account uuid>\chat_logs\demo\`, never in
@@ -12770,6 +12824,19 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
     What to see: that message once in her conversation, live and not
     greyed, with no grey copy of it a little later, also after the
     refresh 15 s after it.
+  - `service:refine` (#6215): `service` with a simulated slow login (the
+    grid's provisional correction is -8 s) and an online IM whose service
+    copy is stamped on the computer's accurate clock. After 30 s from
+    that live IM, the demo supplies a quick synthetic Chat Service HTTP
+    `Date`. Before the refinement the receipt can be outside the 5 s
+    matching window; after it, the same live capture must consume its
+    history copy without another IM, another archive read, or a relog.
+    Compare Nova's conversation before and after the `clock:` refinement
+    in the log. Expect the live IM once, the original unread count and
+    the offline messages unchanged. Also run `service:skew` and `service`
+    for the constant-offset and ordinary history paths. The unit test
+    injects the clock and archive deterministically, including a repeated
+    identical message and a plaintext timestamp in the preceding minute.
   - `service:self` (#4499): `service` whose conversation list also holds a
     direct conversation with the demo account itself, second in the list,
     as the grid listed for one account. What to see: Nova's history as
@@ -16050,6 +16117,7 @@ What the inventory must show with these scenarios:
 | `AURORA_FG_PRESENT_QUEUE=0` | Frame generation's presents on wgpu's queue instead of a second one |
 | `AURORA_FG_END_APART=1` | Frame generation's second queue (Vulkan) is always ended on a thread of its own, as when the GPU hangs |
 | `AURORA_FG_PROTO_DEBUG=1\|2\|3` | The generated frames replaced by the optical flow, game motion or disocclusion |
+| `AURORA_FG_LABELS=0` | Frame generation's frames with the name tags and floating texts of the next real frame over them, as before, instead of moved with the scene |
 | `AURORA_SSIL=1`, `0` or `alt` | GTAO's screen-space indirect light forced on or off for this launch |
 | `AURORA_SSIL_INTENSITY=<0-8>` | Strength of GTAO's indirect light for this launch |
 | `AURORA_CONTACT_SHADOWS=0`, `1`, `alt`, `prepass` or `shell` | Sun contact shadows off, on, by turns, cast by the depth prepass alone, or by thin shells |
@@ -16579,8 +16647,10 @@ What the inventory must show with these scenarios:
   development builds only, `dev`, `ci`, `debugging`: a published build has
   neither the tool nor the variable). To test a WGSL change while logged in,
   without a restart: edit the file in the checkout the viewer was built
-  from, then press **T2** (or run with `AURORA_SHADER_RELOAD=watch`, which
-  reloads within half a second of a save). With `1` or `watch` the files
+  from (the one `cargo run` started it from, else the first checkout above
+  the executable, else the working directory's), then press **T2** (or run with
+  `AURORA_SHADER_RELOAD=watch`, which reloads within half a second of a
+  save). With `1` or `watch` the files
   are read from the checkout from the start, unchecked; otherwise the build's
   copy stays until a reload validates. The renderer reads `common.wgsl`,
   `water_spectrum.wgsl`, `object.wgsl`, `env.wgsl`, `water_sim.wgsl`,
@@ -17378,6 +17448,42 @@ What the inventory must show with these scenarios:
     time); `AURORA_FG_PROTO_DEBUG=1|2|3` writes the optical flow's vector
     field, the game motion (inpainted) or the disocclusion in the generated
     frames' place (motion: red right, green down, 16 pixels full).
+  - In `present`, the files also hold the frames as they are shown:
+    `shown_<n>` (the real frame, with its interface) and `shown_live_<n>`
+    (the generated frame before it, as presented), and, when the world
+    labels were moved onto it (below), `moved_<n>` (the generated frame
+    with them) and `labelled_<n>` (the real frame's image right after its
+    labels).
+- **`AURORA_FG_LABELS=0`**: frame generation (FSR's and MetalFX's, and
+  DLSS's on Linux) shows its frames with the world labels (name tags,
+  floating texts, the labels of beacons and guides) where the next real
+  frame has them, as before (`fg_labels.rs`). Unset, the window's image is
+  copied right after the labels and they are drawn again on the generated
+  frame, each moved half way back to where the last real frame had it (a
+  tag, a floating text or a chat bubble half way between where the two
+  real frames drew it; any other label by the camera's motion), hidden
+  where the real frame hid it; the HUD
+  attachments and the windows stay the real frame's. To see it:
+  `AURORA_DEMO_CROWD=30 AURORA_DEMO_POS=150,127 AURORA_AA=7
+  AURORA_FG_PROTO=present AURORA_FPS_LIMIT=60
+  AURORA_DEMO_CAMERA=drift,960,620,10,12,1200` (the crowd's plates, the
+  camera turning round our avatar): with the variable, the tags step once
+  every two frames shown while the heads move at each; without, they
+  follow the heads. With `AURORA_FG_PROTO_DIR` and
+  `AURORA_FG_PROTO_FRAMES=900-907`, compare a tag's place in
+  `shown_live_<n>` with its places in `shown_<n-1>` and `shown_<n>`: half
+  way between them (0.03 of the step on average on 2026-12-18, against
+  0.51 with the variable). Our own tag barely moves on screen while the
+  camera turns round us, or follows us walking
+  (`AURORA_DEMO_DOUBLECLICK=walk` without the camera variable, frames
+  715-722): on the generated frames it stays on our head (0.5 and 0.2 px
+  off, against 5.2 and 3.7 px when it was moved by the camera alone). The
+  orbit is a mouse drag: if the window loses the focus the drag ends and
+  the camera stops. With `AURORA_PROFILE=1` the
+  copies and the second label pass are in `g_interface` (about 0.11 ms a
+  drawn frame at 1920 x 1080 on an RTX 4090).
+  Windows' DLSS frame generation (Streamline) recomposes the interface
+  itself: its labels stay where the real frame has them.
 - **`AURORA_SSIL=1|0|alt`**: Preferences › Graphics › Indirect light
   (GTAO) for this launch, without changing the saved setting; it needs the
   GTAO method. A pass after GTAO's gathers the light on a visibility
@@ -19554,15 +19660,22 @@ checks; until a later layer fixes it, launch `gpu` with
 `VK_KHRONOS_VALIDATION_GPUAV_DESCRIPTOR_CHECKS=false`,
 `VK_KHRONOS_VALIDATION_GPUAV_POST_PROCESS_DESCRIPTOR_INDEXING=false` and
 `VK_KHRONOS_VALIDATION_GPUAV_BUFFER_ADDRESS_OOB=false`. Its other checks
-still run. Neither value reaches the two Vulkan instances that wgpu does
-not create itself: in VR, the OpenXR runtime's, and on Windows with DLSS,
-the one made through Streamline (`dlss.rs`). On those the layer is not
-loaded, and the log says so in a warning that starts
+still run. Both values also reach the Vulkan instance of the OpenXR
+runtime in VR, which wgpu does not create itself: it loads the same layer
+with the same checks, and the layer's messages reach the log in wgpu's
+words (`gpu_validation.rs`), unless a warning says they could not be routed
+there: a quiet log then proves nothing. If the runtime refuses the layer, or
+it is not installed, that instance is made without it. On Windows with DLSS, the
+instances made through Streamline (`dlss.rs`, and the VR runtime's when
+DLSS is set up) are never given the layer: Streamline's own message
+handler crashes on the layer's messages. Either
+way the log says so in a warning that starts
 `AURORA_GPU_VALIDATION: … is made without the validation layer`; it names that
 instance only (one that finds no GPU gives way to a plain instance, which is
-checked). Validate without
-VR, and on Windows with `AURORA_DLSS=0`; on Linux, DLSS's instance is
-wgpu's and is checked.
+checked). To validate such a run: install the layer if it is missing; on
+Windows with DLSS set up, start with `AURORA_DLSS=0`, with or without VR; if
+the VR runtime refused the layer, start without VR. On Linux, DLSS's instance
+is wgpu's and is checked.
 
 ## Build and test internals
 
@@ -20470,7 +20583,7 @@ rendered Gerstner spectrum at all qualities and several depths.
 | `AURORA_DEMO_WATER_ANIMS=<folder>` | Read-only folder containing the twelve native water clips |
 | `AURORA_DEMO_WATER_SHADERS=1` | Load water shader sources for offline material iteration |
 | `AURORA_WET_DEBUG=1` | Wet avatars tinted by how their material takes water: red soaks it up, green sealed, blue see-through (hair, fur), white where beads sit (demo and grid) |
-| `AURORA_DEMO_WATER=high:wet` | Wet avatars: five bathers in different outfits soak in the lagoon, walk up the beach and dry (`:wet-close` frames the sealed suit, `:wet-line` the bathers chest deep in the water for the water line, `:no-wet` turns the look off, `:no-line` the water line where the water meets avatars and objects) |
+| `AURORA_DEMO_WATER=high:wet` | Wet avatars: five bathers in different outfits soak in the lagoon, walk up the beach and dry (`:wet-close` frames the sealed suit, `:wet-line` the bathers chest deep in the water for the water line, `:wet-lamp` a lamp on the beach before them, for the look at night, `:no-wet` turns the look off, `:no-line` the water line where the water meets avatars and objects) |
 | `AURORA_DEMO_WATER=medium:sea` | Wind-driven sea over the demo lagoon, with a wind panel, sheltering structures, floating objects and an island (`:sea-low`, `:sea-boat`, `:sea-island`, `:sea-lake`, `:sea-floor`, `:sea-high`, `:sea-sweep`, `:sea-turn`, `:sea-panel`, `:sea-beach`, `:sea-crash`, `:sea-spray`, `:sea-roof`, `:sea-reef`, `:sea-kelp`, `:sea-lakeshore`) |
 | `AURORA_DEMO_SEA_WIND=<m/s>[,<from°>]` | Initial wind of the `:sea` modes (6 m/s from the west by default) |
 | `AURORA_WATER_SHORE_MAP=0` | The sea grid's shore map off: meshes in the water shelter as their boxes, to compare (demo and grid) |
@@ -20492,13 +20605,13 @@ Experimental water defaults validation (2026-10-19): final `scripts/check.ps1` g
 
 Modes `off`, `low`, `medium`, `high`, `ultra` explicitly select the demo's initial master/quality, overriding the normal disabled default; `medium:underwater` (or another quality with `:underwater`) starts the camera below the surface. The `cycle` mode (also `cycle:window` for the underwater camera) switches the master and each individual effect, cycling all four qualities every 60 frames; its log records each transition. Camera suffixes `:shore` and `:close` inspect grazing reflections/shore breakers and detailed hull/foot contacts; `:foam` inspects close shoreline coverage and reflected highlights, and `:avatar` inspects wading droplets (`:avatar:run` raises horizontal speed to exercise running) (also test with `AURORA_DEMO_TOD=3` for sunset lighting); `:underwater` inspects refracted caustics and bubble lighting. `:caustics` looks down at the lagoon's bed 2 to 4 m under the water, from under it: with `AURORA_DEMO_TOD=5` (midday) the caustics must show no repeating grid, their lines broken up without a period, with faint red and blue fringes. `:glint` looks down 56 degrees at the lagoon from 12 m above it, toward the sun of `AURORA_DEMO_TOD=5` (`:glint-<heading>`: another heading, in degrees from east, 45 by default): the sun's glint on the ripples and the caustics on the bed must be scattered, never set out in rows. `:puddles` looks at the plaza's floor and the ground beside it: with `AURORA_RAIN=1` (after 30 s or so, as the puddles fill) the puddles' ripples must show no grid, and a downpour greys them a little with its splash mist; with `AURORA_SNOW_AFTER` their ice (the weather details). `:rain-sea` looks across the lagoon from 2.5 m above it: with `AURORA_RAIN=1` the downpour roughens and greys the water, its reflections softened; at `AURORA_RAIN=0.3` rings on a clear surface. `:deck` looks down from 5 m at a low deck over the lagoon, its top 0.15 m above the water, so the swell's crests rise over it (#4565): with `AURORA_RAIN=1` (or the ice of `AURORA_RAIN=1 AURORA_SNOW=0.3 AURORA_SNOW_AFTER=35`, captured after 50 s or so) a crest crossing it must show the deck as wet as around it under the crest's glints, never a dry disc sweeping over it with each wave; also with `AURORA_AA=3`. `:deep-lights` looks down at a floor 48 m under the water line, a warm point light just above it and a pale blue one over a slab 30 m under: the lamps light the floor around them in their own colour (seen through the water's fog, which stays), where before the fix the depth dimmed them as the sunlight and only a faint blue glow was left. `:surface` follows a horizontal swimmer; `:window` looks up through the water at a colored above-water crossbar, and `:window-grazing` inspects internal reflection at shallow angles. `:alpha` (#1678) adds three semi-transparent boxes, green under the water, yellow across its surface and magenta above it: from above (`off:shore:alpha`, `medium:shore:alpha`), the green one and the lower half of the yellow one must be refracted and fogged by the water like the ground around them, never drawn crisp over the surface, while the upper half and the magenta one look as before; from below (`:underwater:alpha`) nothing changes. `:alpha-layers` adds, with its own camera, blended layers stacked under the water, as the animated surfaces of a pond lying in region water: a blue and a yellow sheet tilted opposite ways, crossing along a line, and a red tile under both. From above (`off:alpha-layers`, `medium:alpha-layers`, also with `AURORA_AA=3` for the MSAA path), both sheets must tint the whole area they cover and the red tile must show through them, on both sides of the crossing; before the fix the first sheet drawn cut the other out along the crossing line and hid the tile. The water must still fog and refract them like the ground around. `:alpha-cross` adds, with the same camera, one faint white sheet crossing the water plane, half just under the water and half just above it: the water must keep its fog and its reflection on both sides of the crossing line. Use a dense fog to see it (`AURORA_DEMO_SKY=midday AURORA_DEMO_WATER_EEP=0.5,0.4,0.04,2,0.25,0.648,0.953,32`, without `AURORA_DEMO_TOD`; `off:alpha-cross`, `medium:alpha-cross`, also with `AURORA_AA=3`): before the fix the half under the water was a dark hole in the blue, the bed seen without any fog, cut along the sheet's edge; with `off:alpha-layers` and the same fog, the stacked sheets were such a hole too. Only demo mode reads it. The inspection view stays fixed across frames unless free camera is active; action scenarios retain their own framing. Preferences remain editable. Combine with `AURORA_DEMO_OPTIONS=graphics/3:cogs` for Preferences › Graphics › Reflections and water (Aurora water); `AURORA_AO=gtao:2` for the GTAO integration; `AURORA_PROFILE=1` for CPU/GPU timings. Capture several settled frames: shoreline and pillar foam should persist, the moving hull should leave an expanding wake, immersed avatar motion should emit bubbles, and droplets should fall back into the water. From above, submerged particles enter the refracted scene; below, they are seen directly through water fog. Switch each effect independently, change quality, and disable/enable the master switch: saved choices remain intact, physics and motion do not change. Also test MSAA 4×, SMAA, TAA, a night sky, a region crossing, and a teleport (no stale trails). Grid validation requires the human: boats, scripted objects, attachments, animated/custom avatars and region water at different heights. These effects target native region water, not arbitrary mesh pools.
 
-Wet avatars (`:wet`, best with `AURORA_DEMO_TOD=5`): five bathers side by side stand chest deep in the lagoon for 15 s, walk up the beach for 10 s and stand on the sand, every 90 s; the camera looks at them on the beach from the sunny side. Each wears another outfit at the pelvis: none (the plain body, no material), a sealed glossy suit (PBR, roughness 0.2), a dark cloth, a white cloth and see-through fur; `:wet-close` frames the sealed suit. Check: what soaks water up (the cloths) comes out much darker with only a faint sheen, the white cloth grey; the plain body, which has no material, is taken as in between (darker, a light sheen, a few beads); the sealed suit darkens less, shines, and carries beads of water (domes catching the sky, drawn out into short trickles while fresh), fewer as it dries; the fur darkens with a soft sheen and no beads; the dry hair and head stay as they were; everything dries in patches, unevenly, over a minute or so, the lowest parts last; under the water line the body is wet at once, the line following the waves (scene/avatar_wet.rs). `:no-wet` (or "Wet avatars" off in Preferences › Graphics, enhanced water) draws it dry, to compare. The waders of the other water modes are wet up to where they stand. Grid validation by the human: mesh bodies and rigged clothes, worn prims (a hat dipped), a sitting avatar in a hot tub (wet up to the water on its pose), an arm dipped from a pier. The Sea page's "Wet avatars" card sets how much darker and shinier wet things get, how fast they dry, the beads, the drips, and whether others get wet; the Enhanced water card's "Water line" draws a thin bright line where the water meets a bather, moving with the waves, and round what stands in the water (the boat and the pier's posts of `:sea-boat`); to test the look without water, Debug Settings' `water_effects.wet_test_level` puts your own avatar in still water up to that share of its height (0 for none; it is a saved setting, set it back to 0 after).
+Wet avatars (`:wet`, best with `AURORA_DEMO_TOD=5`): five bathers side by side stand chest deep in the lagoon for 15 s, walk up the beach for 10 s and stand on the sand, every 90 s; the camera looks at them on the beach from the sunny side. Each wears another outfit at the pelvis: none (the plain body, no material), a sealed glossy suit (PBR, roughness 0.2), a dark cloth, a white cloth and see-through fur; `:wet-close` frames the sealed suit. `:wet-lamp` stands a warm lamp on the beach between the camera and the bathers: with `AURORA_DEMO_TOD=4` (night) the bathers drying on the sand must still read as wet by the lamp, their sheen and the sealed suit's beads catching it as they catch the sun by day (before the fix only the sun and the sky lit the look, and at night it was gone). Check: what soaks water up (the cloths) comes out much darker with only a faint sheen, the white cloth grey; the plain body, which has no material, is taken as in between (darker, a light sheen, a few beads); the sealed suit darkens less, shines, and carries beads of water (domes catching the sky, drawn out into short trickles while fresh), fewer as it dries; the fur darkens with a soft sheen and no beads; the dry hair and head stay as they were; everything dries in patches, unevenly, over a minute or so, the lowest parts last; under the water line the body is wet at once, the line following the waves (scene/avatar_wet.rs). `:no-wet` (or "Wet avatars" off in Preferences › Graphics, enhanced water) draws it dry, to compare. The waders of the other water modes are wet up to where they stand. Grid validation by the human: mesh bodies and rigged clothes, worn prims (a hat dipped), a sitting avatar in a hot tub (wet up to the water on its pose), an arm dipped from a pier. The Sea page's "Wet avatars" card sets how much darker and shinier wet things get, how fast they dry, the beads, the drips, and whether others get wet; the Enhanced water card's "Water line" draws a thin bright line where the water meets a bather, moving with the waves, and round what stands in the water (the boat and the pier's posts of `:sea-boat`); to test the look without water, Debug Settings' `water_effects.wet_test_level` puts your own avatar in still water up to that share of its height (0 for none; it is a saved setting, set it back to 0 after).
 
 Wind-driven sea (`:sea`): the camera looks from the dunes over the lagoon, and a "Sea wind (demo)" panel sets the wind's speed (0-25 m/s) and where it comes from; it shows the sea it makes (Beaufort force, roughness, swell length and height). `:sea-low` puts the camera at the waterline along the beach, for the breakers. `:sea-crash` looks at the breakwater's seaward face from the open water: as each crest of the swell arrives it crashes on the face, throwing up sheets of water fanned out from where it hit, clear at their foot and white where they tear, that rise, spread and bend out to sea, then tear apart from their rims down and fall, with fine streaked droplets torn off their rims (each stretch of the face hit its own way: harder or softer, a moment early or late; the swell in front of the face hides the spray's foot); then white water streams back down the face and a lace of foam spreads on the sea at its foot (`scene/water_crash.rs`: static prims standing through the water and steep shores of the ground, when they face the incoming swell, within 70 m); the dock's pilings throw a little too. `:sea-spray` looks low beside the dock's seaward pilings at the spray thrown up on them and off the crests round the camera (best in a gale, `AURORA_DEMO_SEA_WIND=16`): white billows lit from the sun's side, their thin wisps glowing against a low sun (`AURORA_DEMO_SUN=60,15`), with clear drops round them that catch the light; far off the drops fade to soft points, never a pepper of dark specks. Nothing goes through what stands overhead: under the house's floor (less than 0.6 m above the water) its stilts throw nothing, and under a higher deck the spray flattens against its underside. `:sea-roof` shows it side by side: four short walls in the open sea facing the swell, the first under open sky, the others under decks 3 m, 1.5 m and 0.4 m above the water (nothing thrown under that one). A wave on a gentle beach never crashes. `:sea-reef` looks down onto a reef in the open sea west of the breakwater, a mesh standing through the water whose shape is a thin wall running corner to corner across its 14 m box: the sea is calm along the wall and in its lee, and open over the rest of its box (its meshes are seen by their shape on the sea grid's shore map, `aurora-render/src/water_shore.rs`; the log says `water sea grid: baking with the shore map` a few frames after a grid is due). With `AURORA_WATER_SHORE_MAP=0` the meshes shelter as their boxes, the core of the box calm: compare the two. On the grid, check that mesh docks, rocks and hulls standing in the sea calm it where they stand and hold the crests under their decks, and that nothing pops as the camera moves.`:sea-beach` looks down onto the lagoon's beach: each wave's swash runs up the sand as one sheet (timed from where the swell meets the shoreline, not point by point) and drains back. `:sea-sweep` drives the speed itself, for recordings: calm for 10 s, up to a breeze (6 m/s) held 15 s, up to a gale (20 m/s) held 25 s, then back to calm over 25 s, every two minutes (the direction stays the panel's). Check: calm is glassy (only the region's normal maps move), the swell lengthens, rises and turns with the wind without snapping or racing, crest foam grows with the wind and its patches and streaks run along it, and near the beach the waves shorten, steepen and break in a foam line instead of fading out. With `:surface` or `:avatar` (`medium:sea:surface`), the swimmer and the waders ride the same waves, with their camera. The `:sea` modes also build a dock on pilings off the beach, a house on stilts in the lagoon and a breakwater (west of the lagoon), all static: the sea calms around the pilings and stilts and in the breakwater's lee (downwind, east with the default wind), and stays under the deck and the house's floor (sheltered water, `scene/water_shelter.rs`); the wind still ruffles sheltered water, only the swell is held back. A thin floor laid at the water (`:sea-floor` frames one) holds the sea under its top: no wave, chop or wake ripple shows through it, even in a gale. Meshes over 64 m (a sim surround) and prims over 128 m in two directions shelter nothing: their box is nothing like their shape. A physical boat (a hull, a linked cabin and a 5.5 m mast) and three physical buoys float in it: they rise, pitch and roll with the waves under them, the cabin and the mast with the hull; `:sea-boat` frames the boat and a buoy. Each rides as heavy as it is big (movement/water_ride.rs): the sea is read over its whole hull, and it answers with a natural period by its size (the buoys bob in a second or two, the boat rolls over some 3 s), so a long swell lifts and tilts it as it is while a gale's short chop (`AURORA_DEMO_SEA_PRESET=storm`) rocks the boat far less than the buoys and never flips it quickly from side to side. It is sized by its hull (the prims that reach down to the water; a sailboat's boom, sails and bowsprit stand clear of it) and turns about its waterline: as the demo's boat rolls, its hull at the water stays where it is and the mast's top swings, never the hull sideways under the mast; someone stands on the boat's deck and is drawn riding with it. A floating object eases back to flat when it leaves the water (dragged up and out, or sunk) and while it is selected in Edit, so the edit tools stay on it; it rides again, eased, once back in the water and unselected. In a gale nothing static should be swamped, and the boat should never pass through the waves it rides. Shores: waves turn to face every sloping beach and break by its steepness (spilling with broad foam on a gentle beach, plunging on a steeper one, crashing white on rocks and walls), and the swash runs up the sand and slides back: as it falls, a glossy sheet of water drains down the sand behind its front with a lace of foam dragged seaward, and the sand stays wet as far as each wave reached, drying behind it (drawn on the terrain, not the water's mesh); over flat shallows (a sandbar) the wind's waves cross lower and break white, never bulging up as a block. Shores up to about 250 m away have their waves, and nothing should pop as the camera moves. The sea modes add a small island to the lagoon (`:sea-island` frames it): the swell refracts, its crests turning to face each shore and wrapping round the island, and dims downwave of it (the island shadow). Try the wind from several sides (`AURORA_DEMO_SEA_WIND=14,0` along the beach, `14,225` oblique, `14,270` onto it): near the shore there is one sea, never the open swell crossing a second set of shore waves. `:sea-turn` turns the wind 3° a second, as the region's wind often does on the grid: the wind chop turns with it within some 20 s while the long swell keeps its way and turns over about four minutes, and nothing ever jumps (when the swell has turned enough for the sea grid to be baked again, the refraction is kept as its offset from the open sea's plane wave and the new grid fades in over 3 s). On the grid, the log's `water sea:` line gives the wind's way and the swell's. The sea modes also hollow out an inland lake east of the plaza (`:sea-lake` frames it): no ocean swell reaches it, and over its short fetch the wind raises a lake's own chop instead of the open sea's waves (`aurora_render::water_fft::LAKE`): short, steep waves some 2 to 4.5 m long, a few decimetres high and whitecapped in a gale (`AURORA_DEMO_SEA_WIND=20`), small ripples in a breeze, with wind ripples in drifting gust patches; wakes stand out more on calm water. Its shores get the lake's own waves (`Sea::main`): as the water shoals the chop lines up into a train running downwind, which breaks and runs up the downwind (east) shore as swash, wetting the sand, as high as the chop (none up the upwind shore, and no surf in a breeze); `:sea-lakeshore` looks onto that shore. `:sea-high` looks down from 150 m: the crests' foam must not alias into combs of stripes. In a gale (`AURORA_DEMO_SEA_PRESET=storm`), the far sea's shape must not shimmer or vibrate as the waves run: the water's mesh takes each wave only where its cells can show it (common.wgsl `water_fx_ocean_shape`), the light keeps every wave. (The demo's storm water by the coast is shallow, which holds its chop down: the spikes on a storm's near crests that this fixed showed on the grid's open sea, not here.) On the grid, the log writes the sea's state every 10 s (`water sea: wind … roughness … swell …`). The other water fixtures keep a 5 m/s breeze, the sea they were made under. Outside the demo, the wind is Aurora Weather's while its wind blows, else the region's at the camera, unless the Sea panel says otherwise. The wind's chop is a spectrum (`aurora_render::water_fft`): an irregular sea of many waves, with no lattice of crossing trains; whitecaps grow with the wind, a dense core on each folding crest in a torn veil. `:sea-panel` opens the Aurora Weather window on its Sea page (the window shows the Weather or the Sea page, chosen at its top) (in cards as the Weather page's: "Sea now", the sea drawn now seen from the side, moving, with its Beaufort force, swell and chop in words, and the height limit as a dashed amber line; Wind: Waves from, Sea state, Wind from; Preset, and Save as; Shape: style, swell, chop, fetch, crests; Foam and spray; Limits: the height limit, Extreme waves); with `AURORA_DEMO_SEA_PRESET=storm` (or `calm`, `breeze`, `swell`, `stylized`; any `:sea` mode takes it, the window open or not) the panel sets the sea itself, that preset chosen, and the demo's wind panel no longer applies. The other water runs reset the Sea panel to its defaults (the demo keeps its settings from one run to the next). Check: each preset changes the sea at once (eased over a few seconds), Stylized brings back the clean crossing waves, a lower Height limit in the Sea panel flattens a storm (and with Limits › Extreme waves on, the sliders go far past nature's), and a saved preset comes back with its name.
 
 `:sea-kelp` looks along a bed of kelp on the lagoon's floor from under the water: 25 flexible blades some 4.7 m down, half with the wind sensitivity at 0 (the Legacy Viewer's default). Under the water a flexible prim takes the water's motion instead of the air's wind (`scene/flexible.rs` `FlexiWater`): the swell's surge, back and forth under each crest and trough, fading with the depth as the swell's orbital motion does (all the way to the bed in the shallows), with a little buoyancy so the blades stand up rather than droop; all of them sway, whatever their wind sensitivity. Compare with `AURORA_FLEXI_WATER=0`: the blades droop and stand still (no wind) or lean with the air's wind. On the grid, check kelp, seaweed and hair under the water, and a flexible prim half out of the water (its part above keeps the air's wind).
 
-With `AURORA_DEMO_WATER_SHADERS=1`, an offline viewer loads common/spectrum, scene object/environment, water simulation, swept-wake and caustics WGSL from its own source checkout when pipelines are created. Restart the demo after editing shaders, or reload them in place with Dev Toolbox T2 (development builds, `AURORA_SHADER_RELOAD` in the rendering table); no build is needed for each visual comparison. This switch is ignored without `AURORA_DEMO`; normal viewers and final acceptance runs use baked shaders. Missing source files fall back to the baked version.
+With `AURORA_DEMO_WATER_SHADERS=1`, an offline viewer loads common/spectrum, scene object/environment, water simulation, swept-wake and caustics WGSL from the source checkout the viewer was built in (the one `cargo run` started it from, else the first checkout above the executable; never the working directory's) when pipelines are created, and names it in the log (`demo water shaders: WGSL from …`); an executable outside its checkout keeps the baked shaders. Restart the demo after editing shaders, or reload them in place with Dev Toolbox T2 (development builds, `AURORA_SHADER_RELOAD` in the rendering table); no build is needed for each visual comparison. This switch is ignored without `AURORA_DEMO`; normal viewers and final acceptance runs use baked shaders. Missing source files fall back to the baked version.
 
 Water contact checks: foam must have continuous torn edges without a regular dotted pore pattern, including close views and low quality. Static terrain must not acquire object-contact foam. Walking/running and surface swimming must leave a visible short wake and modest bow spray even with a pose without foot downstrokes. Individual shallow downstrokes add droplets; deeply submerged bodies/limbs create no spray through the surface. Only the head releases air while immersed and moving/entering, at most one packet every 1.25 seconds: two small bubbles at low quality, three at medium, four at high/ultra. The water underside must show the exterior crossbar and sky through a wave-distorted window, with submerged-scene reflection toward grazing angles. Moving a target farther along the same ray after its exit into air must not add underwater fog. Idle avatars emit none. Ripples can remain active with spray and bubbles disabled; switching particle effects must not change displacement. The GPU packs particle emitters separately from particle-free events and honours the shared particle budget.
 

@@ -297,6 +297,7 @@ pub(super) struct SyncCtx<'a> {
     mesh_lod_overrides: &'a HashMap<crate::world::objects::ObjKey, u8>,
     mesh_lod_resets: &'a HashMap<crate::world::objects::ObjKey, super::mesh_inspection::LodReset>,
     surface_hidden: &'a std::collections::HashSet<usize>,
+    hidden_types: super::render_types::Hidden,
     mat_gen: u64,
     mat_changes: &'a super::mat_changes::MatChanges,
 }
@@ -618,6 +619,12 @@ impl SyncCtx<'_> {
         Scene::mesh_variant(self.meshes, self.lod_repair, lightened, Scene::object_geom_key(o, lod))
     }
 
+    /// Whether the full sync takes the drawing of object `idx` away because
+    /// objects are not loaded (Advanced › Rendering types).
+    fn not_loaded(&self, idx: usize, hud: bool) -> bool {
+        !hud && self.hidden_types.unloads_object(self.world, idx)
+    }
+
     /// What this frame's sync does with an object. A transform-only update
     /// is planned here when nothing else changed: same geometry and detail
     /// level, no new faces, materials or skeleton; anything else is left to
@@ -651,7 +658,7 @@ impl SyncCtx<'_> {
             xf: Some(xf),
             interim: self.interim_move(idx, o, g, xf),
         };
-        if o.shape_dirty || o.material_dirty || self.surface_hidden.contains(&idx) {
+        if o.shape_dirty || o.material_dirty || self.surface_hidden.contains(&idx) || self.not_loaded(idx, xf.2) {
             return full();
         }
         if g.sculpt_wait.is_some() || self.mat_changes.stale(&g.material_ids, g.mat_generation, self.mat_gen) {
@@ -801,6 +808,7 @@ impl Scene {
             mesh_lod_overrides: &self.mesh_lod_overrides,
             mesh_lod_resets: &self.mesh_lod_resets,
             surface_hidden: &self.surface_hidden,
+            hidden_types: self.hidden_types,
             mat_gen: self.materials.generation,
             mat_changes: &self.mat_changes,
         }
@@ -858,6 +866,90 @@ mod tests {
             );
             assert!(world.objects.get(child).unwrap().render.needs_records);
         }
+    }
+
+    /// Advanced › Rendering types › "Load objects" off: an object at rest,
+    /// with nothing else changed, is left to the full sync, which takes its
+    /// drawing away (it kept a transform-only update, and stayed drawn until
+    /// its level of detail changed). What stays with an avatar, the HUDs and
+    /// the plants are planned as before, and an object already unloaded comes
+    /// back through the full sync.
+    #[test]
+    fn objects_at_rest_are_synced_in_full_while_objects_are_not_loaded() {
+        use crate::scene::render_types::Hidden;
+        use aurora_prim::params::{LL_PCODE_LEGACY_GRASS, LL_PCODE_LEGACY_TREE, LL_PCODE_VOLUME};
+        use aurora_render::wgpu;
+
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = rt.block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let (device, _queue) = rt.block_on(adapter.request_device(&Default::default())).expect("GPU device");
+        let records = RecordStore::new(&device);
+
+        let (mut world, mut scene, prim, _) = crate::scene::picking::tests::scene_with_two_objects();
+        let region = world.objects.get(prim).unwrap().key.region;
+        let wearer = world.objects.index_of_uuid(&crate::demo::DEMO_LOUP).unwrap();
+        let wearer = world.objects.get(wearer).unwrap().key.local_id;
+        let mut add = |local_id: u32, pcode: u8, point: u8| {
+            let mut u = crate::demo::action_avatar(false);
+            u.local_id = local_id;
+            u.full_id = Uuid::from_u128(local_id as u128);
+            u.pcode = pcode;
+            u.name_values = String::new();
+            u.state = point.rotate_right(4);
+            u.parent_id = if point == 0 { 0 } else { wearer };
+            world.objects.upsert(region, u)
+        };
+        // (a body point, then a HUD point)
+        let worn = add(9_400, LL_PCODE_VOLUME, 1);
+        let hud = add(9_401, LL_PCODE_VOLUME, 31);
+        let tree = add(9_402, LL_PCODE_LEGACY_TREE, 0);
+        let grass = add(9_403, LL_PCODE_LEGACY_GRASS, 0);
+        let all = [prim, worn, hud, tree, grass];
+
+        // everything at rest, its geometry ready and its faces built
+        let now = Instant::now();
+        let eye = Vec3::new(5.0, 0.0, 50.0);
+        let faces = scene.gpu[prim].faces.clone();
+        let GeomState::Ready(ready) = &scene.geoms[&scene.gpu[prim].geom.unwrap()].state else {
+            panic!("the fixture's geometry is ready");
+        };
+        let ready = ready.clone();
+        scene.gpu.resize_with(world.objects.slots.len(), Default::default);
+        for idx in all {
+            let o = world.objects.get_mut_untracked(idx).unwrap();
+            (o.shape_dirty, o.material_dirty) = (false, false);
+            let o = world.objects.get(idx).unwrap();
+            let key = scene.sync_ctx(&world, &records, eye, now).wanted_now(idx, o).unwrap().unwrap();
+            let entry = GeomEntry {
+                refs: 1,
+                zero_since: 0,
+                state: GeomState::Ready(ready.clone()),
+            };
+            scene.geoms.insert(key, entry);
+            let g = &mut scene.gpu[idx];
+            (g.geom, g.wanted_geom, g.built_faces) = (Some(key), Some(key), 1);
+            g.faces = faces.clone();
+        }
+        let full = |scene: &Scene, idx| matches!(scene.sync_ctx(&world, &records, eye, now).plan(idx), Plan::Full { .. });
+
+        assert_eq!(all.map(|idx| full(&scene, idx)), [false; 5], "all at rest");
+        scene.hidden_types = Hidden {
+            unloaded: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            all.map(|idx| full(&scene, idx)),
+            [true, false, false, false, false],
+            "the object alone: not the worn one, the HUD, the tree nor the grass"
+        );
+        // (as `stop_drawing` leaves it)
+        scene.gpu[prim] = ObjGpu::default();
+        scene.hidden_types = Hidden::default();
+        assert!(full(&scene, prim), "loaded again");
     }
 
     fn volume(path: u8, profile: u8, sculpt: Option<u8>) -> VolumeParams {

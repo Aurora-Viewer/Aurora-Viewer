@@ -266,6 +266,10 @@ On Debian and Ubuntu, the build packages are `build-essential cmake clang
 pkg-config libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev`, with
 Rust from [rustup.rs](https://rustup.rs).
 
+For a viewer with NVIDIA DLSS, `aurora-dlss-updater.sh` does all of this and
+keeps it up to date:
+[the DLSS Compiler/Updater](DLSS.md#the-dlss-compilerupdater).
+
 To work on the code with an AI agent, also install the search tools the
 agents are told to use ([AGENTS.md](../AGENTS.md), section 5, "Tools"):
 ripgrep (`rg`), `fd`, `jq` and `ast-grep`. They are optional; the Aurora

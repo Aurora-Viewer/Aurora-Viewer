@@ -568,16 +568,17 @@ impl Presenter {
     /// The end of frame `frame`, drawn into `target`: the generated frame
     /// (`generated`: its picture and the scene before the interface)
     /// composed with the interface, and both handed to the pacing thread.
+    /// False for a frame drawn aside, which is not.
     pub(crate) fn present(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         frame: u64,
         generated: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
-    ) {
+    ) -> bool {
         // (a frame drawn aside: its image still holds an older frame)
         if !self.held.handed(frame) {
-            return;
+            return false;
         }
         let slot = (frame % SLOTS as u64) as usize;
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -620,6 +621,14 @@ impl Presenter {
                 sent: Instant::now(),
             });
         }
+        true
+    }
+
+    /// The images frame `frame` was handed over in, for the test modes'
+    /// files: the real frame, and the generated one as shown.
+    pub(crate) fn shown_images(&self, frame: u64) -> (&wgpu::Texture, &wgpu::Texture) {
+        let slot = (frame % SLOTS as u64) as usize;
+        (&self.real[slot], &self.composed_tex[slot])
     }
 }
 

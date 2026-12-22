@@ -150,6 +150,10 @@ pub struct State {
     /// Still loading: textures being fetched or decoded, textures waiting
     /// for their upload, geometry pending.
     pub loading: (usize, usize, usize),
+    /// The mesh assets in memory (scene/meshes.rs `held_counted`): how many,
+    /// their MB, and the MB of those nothing uses any more. None: not
+    /// counted yet.
+    pub meshes: Option<(usize, usize, usize)>,
     /// What is known of a GPU loss, as fixed words: the reason wgpu gave,
     /// what its message is about, and how the loss was first seen.
     pub loss: Option<(&'static str, &'static str, &'static str)>,
@@ -419,6 +423,10 @@ impl State {
             let _ = writeln!(out, "region_s={s}");
         }
         let _ = writeln!(out, "loading={}/{}/{}", self.loading.0, self.loading.1, self.loading.2);
+        let _ = match self.meshes {
+            Some((count, mb, unused)) => writeln!(out, "meshes={count}/{mb}/{unused}"),
+            None => writeln!(out, "meshes=unknown"),
+        };
         if let Some((reason, cause, seen)) = self.loss {
             let _ = writeln!(out, "loss_reason={reason}");
             let _ = writeln!(out, "loss_cause={cause}");
@@ -709,6 +717,11 @@ fn write_alive(dir: &Path, responsive: Option<u64>, begun: u64, answered: Option
         // committed, resident or not: the working set alone said 97 MB of
         // a viewer whose memory Windows had paged out (#2998)
         let _ = writeln!(text, "private_mb={}", memory.private >> 20);
+    }
+    // of it, what the viewer's own allocator has: the rest comes from
+    // outside it (allocator.rs)
+    if let Some(committed) = crate::allocator::committed() {
+        let _ = writeln!(text, "allocator_mb={}", committed >> 20);
     }
     if let Some(pc) = crate::sys_probe::system_memory() {
         let _ = writeln!(text, "pc_ram_mb={}/{}", pc.available >> 20, pc.total >> 20);

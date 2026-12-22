@@ -248,74 +248,7 @@ impl Scene {
         if view.max_lights > 0 {
             objects.extend(self.light_objects.iter().copied());
         }
-        for idx in objects.drain(..) {
-            if !world.parcel_object_visible(idx) {
-                continue;
-            }
-            let Some(o) = world.objects.get(idx) else {
-                continue;
-            };
-            let Some(l) = o.extra.light else {
-                continue;
-            };
-            let Some((center, hud)) = self.gpu.get(idx).map(|g| (g.center, g.hud)) else {
-                continue;
-            };
-            if hud || !gives_light(l.color, l.radius) {
-                continue;
-            }
-            // the wearer is looked up only while a switch drops worn lights
-            // (with both on, every light is kept: no walk up its links)
-            // (the 360° snapshot's "Hide all avatars" also turns the worn
-            // lights off, LLFloater360Capture's sRenderAttachedLights)
-            let photo_attached = self.attached_lights && !world.photo_isolation.hide_avatars;
-            let filtered = !photo_attached || !view.others_attached_lights;
-            if filtered && !light_visible(worn(world, o), world.agent_id, photo_attached, view.others_attached_lights) {
-                continue;
-            }
-            let dist = light_dist(center, l.radius, eye);
-            if dist >= view.range {
-                continue;
-            }
-            // deferred SL lights reach 1.5x their radius with half the
-            // falloff (pipeline.cpp: getLightRadius() * 1.5,
-            // getLightFalloff(DEFERRED_LIGHT_FALLOFF = 0.5))
-            let radius = (l.radius * 1.5).clamp(0.1, 30.0);
-            let xf = (o.parent_id != 0 || o.visual_light_image().is_some())
-                .then(|| Self::object_transform(world, idx, now, 0))
-                .flatten();
-            let mut position = xf.map_or(center, |(pos, _, _)| pos);
-            let mut projector = None;
-            let mut texture = None;
-            if let Some(image) = o.visual_light_image().filter(|i| !i.texture.is_nil())
-                && let Some((pos, rot, _)) = xf
-            {
-                // the frustum leaves the prim itself, not its drawn bounds;
-                // its texture slot is taken once the light is kept
-                position = pos;
-                texture = Some(image.texture);
-                projector = Some(Projector::new(pos, rot, o.visual_scale(), radius, image.params, 0));
-            }
-            // the packed light color is already linear (LLLightParams::unpack ->
-            // setLinearColor; pipeline.cpp sends getLightLinearColor() as is),
-            // times 3.25 for the PBR punctual intensity (multiPointLightF)
-            let color = Vec3::new(l.color[0], l.color[1], l.color[2]) * l.color[3] * 3.25;
-            lights.push(Candidate {
-                in_view: view.frustum.sphere_visible(position, radius),
-                dist,
-                idx,
-                light: PointLight {
-                    position,
-                    radius,
-                    color,
-                    falloff: l.falloff * 0.5,
-                    projector,
-                    source_radius: o.visual_scale().length() * 0.5,
-                    source_id: u32::try_from(idx + 1).unwrap_or(0),
-                },
-                texture,
-            });
-        }
+        self.light_candidates(world, view, now, &mut objects, &mut lights);
         select(&mut lights, view.max_lights);
         for c in &mut lights {
             if let (Some(id), Some(p)) = (c.texture, c.light.projector.as_mut()) {
@@ -379,6 +312,85 @@ impl Scene {
             shadow_map_count: active,
         };
         (list, shadows)
+    }
+
+    /// The lights of `objects` that may enter the frame's list, appended to
+    /// `lights` (`objects` is left empty). An object that is not loaded
+    /// (Advanced › Rendering types) gives no light: its drawing was taken
+    /// away, and with it the centre the light would be placed at. Nor does
+    /// one loaded again until the sync that draws it lists it
+    /// (`ObjGpu::is_light`) and places it, which can come frames after the
+    /// option is turned back on.
+    fn light_candidates(&self, world: &World, view: &LightView, now: Instant, objects: &mut Vec<usize>, lights: &mut Vec<Candidate>) {
+        let eye = view.eye;
+        for idx in objects.drain(..) {
+            if !world.parcel_object_visible(idx) {
+                continue;
+            }
+            let Some(o) = world.objects.get(idx) else {
+                continue;
+            };
+            let Some(l) = o.extra.light else {
+                continue;
+            };
+            let Some((center, hud, listed)) = self.gpu.get(idx).map(|g| (g.center, g.hud, g.is_light)) else {
+                continue;
+            };
+            if hud || !listed || !gives_light(l.color, l.radius) || self.hidden_types.unloads_object(world, idx) {
+                continue;
+            }
+            // the wearer is looked up only while a switch drops worn lights
+            // (with both on, every light is kept: no walk up its links)
+            // (the 360° snapshot's "Hide all avatars" also turns the worn
+            // lights off, LLFloater360Capture's sRenderAttachedLights)
+            let photo_attached = self.attached_lights && !world.photo_isolation.hide_avatars;
+            let filtered = !photo_attached || !view.others_attached_lights;
+            if filtered && !light_visible(worn(world, o), world.agent_id, photo_attached, view.others_attached_lights) {
+                continue;
+            }
+            let dist = light_dist(center, l.radius, eye);
+            if dist >= view.range {
+                continue;
+            }
+            // deferred SL lights reach 1.5x their radius with half the
+            // falloff (pipeline.cpp: getLightRadius() * 1.5,
+            // getLightFalloff(DEFERRED_LIGHT_FALLOFF = 0.5))
+            let radius = (l.radius * 1.5).clamp(0.1, 30.0);
+            let xf = (o.parent_id != 0 || o.visual_light_image().is_some())
+                .then(|| Self::object_transform(world, idx, now, 0))
+                .flatten();
+            let mut position = xf.map_or(center, |(pos, _, _)| pos);
+            let mut projector = None;
+            let mut texture = None;
+            if let Some(image) = o.visual_light_image().filter(|i| !i.texture.is_nil())
+                && let Some((pos, rot, _)) = xf
+            {
+                // the frustum leaves the prim itself, not its drawn bounds;
+                // its texture slot is taken once the light is kept
+                position = pos;
+                texture = Some(image.texture);
+                projector = Some(Projector::new(pos, rot, o.visual_scale(), radius, image.params, 0));
+            }
+            // the packed light color is already linear (LLLightParams::unpack ->
+            // setLinearColor; pipeline.cpp sends getLightLinearColor() as is),
+            // times 3.25 for the PBR punctual intensity (multiPointLightF)
+            let color = Vec3::new(l.color[0], l.color[1], l.color[2]) * l.color[3] * 3.25;
+            lights.push(Candidate {
+                in_view: view.frustum.sphere_visible(position, radius),
+                dist,
+                idx,
+                light: PointLight {
+                    position,
+                    radius,
+                    color,
+                    falloff: l.falloff * 0.5,
+                    projector,
+                    source_radius: o.visual_scale().length() * 0.5,
+                    source_id: u32::try_from(idx + 1).unwrap_or(0),
+                },
+                texture,
+            });
+        }
     }
 
     /// Texture table slot of the texture object `idx` projects, held while
@@ -687,5 +699,57 @@ mod tests {
         let far = spot_priority(Vec3::new(40.0, 0.0, 3.0), down, 10.0, &view);
         let small = spot_priority(Vec3::new(10.0, 0.0, 3.0), down, 2.0, &view);
         assert!(near > far && near > small, "{near} {far} {small}");
+    }
+
+    /// Advanced › Rendering types › "Load objects" off: an object that is
+    /// not loaded gives no light. Its drawing was taken away, and with it
+    /// the centre its light is placed at: the light went to the corner of
+    /// the region. Loaded again, it gives its light where it is.
+    #[test]
+    fn an_object_that_is_not_loaded_gives_no_light() {
+        use crate::scene::render_types::Hidden;
+        let (mut world, mut scene, prim, _) = crate::scene::picking::tests::scene_with_two_objects();
+        world.objects.get_mut_untracked(prim).unwrap().extra.light = Some(aurora_prim::extra::LightParams {
+            color: [1.0, 0.8, 0.5, 1.0],
+            radius: 5.0,
+            cutoff: 0.0,
+            falloff: 0.75,
+        });
+        // (as the sync leaves an object it draws: listed, and placed)
+        let draw = |scene: &mut Scene, center| {
+            scene.light_objects.insert(prim);
+            (scene.gpu[prim].is_light, scene.gpu[prim].center) = (true, center);
+        };
+        let center = world.objects.get(prim).unwrap().position;
+        draw(&mut scene, center);
+        // near the corner of the region, where the light of an object not
+        // loaded was placed
+        let view = camera(Vec3::new(1.0, 1.0, 2.0), Vec3::X);
+        let lit = |scene: &Scene| {
+            let (mut objects, mut lights) = (scene.light_objects.iter().copied().collect(), Vec::new());
+            scene.light_candidates(&world, &view, Instant::now(), &mut objects, &mut lights);
+            lights.iter().map(|c| (c.idx, c.light.position)).collect::<Vec<_>>()
+        };
+
+        assert_eq!(lit(&scene), [(prim, center)], "loaded");
+        scene.hidden_types = Hidden {
+            unloaded: true,
+            ..Default::default()
+        };
+        // turned off, before the sync takes its drawing away: still listed
+        // and placed, so only the option leaves it out
+        let listed = lit(&scene);
+        assert!(listed.is_empty(), "not loaded, still listed, yet lit at {listed:?}");
+        // (as `stop_drawing` leaves it)
+        scene.gpu[prim] = Default::default();
+        let off = lit(&scene);
+        assert!(off.is_empty(), "not loaded, yet lit at {off:?}");
+        // loaded again, before the full sync reaches it (frames later in a
+        // busy region): its centre is still zero
+        scene.hidden_types = Hidden::default();
+        let waiting = lit(&scene);
+        assert!(waiting.is_empty(), "not drawn again yet, yet lit at {waiting:?}");
+        draw(&mut scene, center);
+        assert_eq!(lit(&scene), [(prim, center)], "loaded again");
     }
 }

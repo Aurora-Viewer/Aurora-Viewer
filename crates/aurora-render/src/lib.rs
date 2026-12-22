@@ -139,6 +139,7 @@ mod exposure;
 pub mod far_objects;
 pub mod far_survey;
 pub mod far_terrain;
+mod fg_labels;
 mod film_readback;
 mod fit_clip;
 pub use fit_clip::FitClipParams;
@@ -152,6 +153,8 @@ pub mod gpu_alloc;
 pub mod gpu_cull;
 pub mod gpu_diagnostics;
 pub mod gpu_outside;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+mod gpu_validation;
 mod gtao;
 mod helpers;
 mod histogram;
@@ -285,7 +288,7 @@ pub use film_readback::{FilmFrame, FilmRequest, Shutter, overlay_rect};
 pub use gpu_cull::set_whole_chunk_uploads;
 pub use histogram::HISTOGRAM_BINS;
 pub use hud::HudView;
-pub use label_depth::{WORLD_OVERLAY_NEAR_W, clip_world_line, world_label_at, world_line_at};
+pub use label_depth::{WORLD_OVERLAY_NEAR_W, clip_world_line, world_label_at, world_label_of, world_line_at};
 pub use main_thread::{GpuInfo, Renderer, VulkanLimits};
 pub use outside::{OutsideEvent, OutsideFrame, same_picture};
 /// The window's settings trace nothing for DLSS Ray Reconstruction
@@ -490,9 +493,18 @@ pub(crate) fn water_shader_source(files: &[&str], baked: &'static str) -> std::b
     if !demo && !reload {
         return baked.into();
     }
+    // the demo alone reads its build's own checkout, or keeps the baked shader
+    let demo_folder = match (demo && !reload).then(shader_reload::demo_folder) {
+        Some(None) => return baked.into(),
+        found => found.flatten(),
+    };
     let mut source = String::new();
     for file in files {
-        match shader_reload::read(file) {
+        let text = match demo_folder {
+            Some(dir) => std::fs::read_to_string(dir.join(file)).map(std::sync::Arc::<str>::from),
+            None => shader_reload::read(file),
+        };
+        match text {
             Ok(text) => {
                 source.push_str(&text);
                 source.push('\n');

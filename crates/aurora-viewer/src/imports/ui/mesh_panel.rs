@@ -85,7 +85,7 @@ pub(super) fn preview_controls(ui: &mut egui::Ui, p: &Palette, entry: &mut Entry
         if views {
             checkbox(ui, p, &mut draft.preview_weights, aurora_i18n::tr!("import-preview-weights"));
         }
-        checkbox(ui, p, &mut draft.show_joints, aurora_i18n::tr!("import-preview-joints"));
+        checkbox(ui, p, &mut draft.show_joints, aurora_i18n::tr!("import-preview-rig"));
         checkbox(ui, p, &mut draft.show_overrides, aurora_i18n::tr!("import-preview-overrides"));
         ui.add(egui::Slider::new(&mut draft.preview_bend, 0.0..=90.0).text(aurora_i18n::tr!("import-preview-bend")));
     });

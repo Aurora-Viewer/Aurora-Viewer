@@ -1122,7 +1122,6 @@ import-suffix-games = Стандарт ігрових рушіїв
 import-suffix-words = Описові суфікси
 import-show-payment = Показувати плату за вивантаження
 import-preview-weights = Ваги шкіри
-import-preview-joints = Суглоби
 import-preview-overrides = Імпортовані позиції суглобів
 import-explode-hulls = Розсунути оболонки
 import-local-free = Безплатний локальний попередній перегляд

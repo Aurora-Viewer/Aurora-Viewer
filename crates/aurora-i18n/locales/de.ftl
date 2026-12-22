@@ -1111,7 +1111,6 @@ import-suffix-games = Spiel-Engine-Standard
 import-suffix-words = Beschreibende Suffixe
 import-show-payment = Upload-Zahlungen anzeigen
 import-preview-weights = Skingewichte
-import-preview-joints = Gelenke
 import-preview-overrides = Importierte Gelenkpositionen
 import-explode-hulls = Hüllen auseinanderziehen
 import-local-free = Kostenlose lokale Vorschau
