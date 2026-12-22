@@ -1658,6 +1658,24 @@ impl SoundManager {
         self.set_attached(engine, object, sound.id, sound.gain, sound.flags);
     }
 
+    /// An object's stored sound, once the block that silenced it is lifted.
+    /// Only a loop starts again: it would still be playing. A one-shot is
+    /// over, however recent (set_attached_sound, llviewermessage.cpp, drops
+    /// a blocked sound and never plays it later), so what the block left of
+    /// the source is stopped, its cut-off radius kept for the next sound.
+    pub fn restore_object_sound(&mut self, engine: Option<&AudioEngine>, object: Uuid, sound: AttachedSound) {
+        let sound = if sound.flags & FLAG_LOOP != 0 {
+            sound
+        } else {
+            AttachedSound {
+                id: Uuid::nil(),
+                flags: FLAG_STOP,
+                ..sound
+            }
+        };
+        self.apply_object_sound(engine, object, sound);
+    }
+
     /// The world sounds playing at a place, nearest first, as the last
     /// update left them.
     pub fn audible(&self) -> &[Audible] {
