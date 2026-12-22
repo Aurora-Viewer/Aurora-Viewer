@@ -15146,9 +15146,14 @@ impl Backend {
             // one before (present_gate.rs): this frame's target once it has;
             // otherwise skipped, after the card's earlier work (a hang stays
             // on the frame, for the stall watchdog). Before frame generation,
-            // whose presenter would ask the window for a second image
+            // whose presenter would ask the window for a second image. Drawn
+            // to at once for a capture, read back and kept again: the
+            // login place's picture is taken as the viewer closes, hidden
+            // or not (not with DLSS frame generation on, whose presents
+            // pass the gate by)
+            let read = matches!(wanted, Some(Capture::Scene | Capture::Full)) && !self.fg_on();
             self.present_gate
-                .take_kept(|| {
+                .take_kept(read, || {
                     self.lost.wait(&self.device);
                 })
                 .map(FrameTarget::Surface)

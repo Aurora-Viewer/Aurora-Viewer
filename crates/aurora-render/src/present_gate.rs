@@ -21,6 +21,10 @@
 //! wait for the card's work keeps a real hang on the frame, where the stall
 //! watchdog sees it.
 //!
+//! A frame that carries a capture (the picture of the login place at the
+//! exit, asked of a window maybe hidden) is not skipped: it is drawn to the
+//! kept image and read back, and its present keeps the image again.
+//!
 //! Only in the window's own Fifo presents: Mesa takes that path for
 //! `FIFO_KHR` alone, and offers no `FIFO_RELAXED_KHR` on Wayland. Frame
 //! generation's presenters and the VR mirror present without it; the window
@@ -82,16 +86,21 @@ pub(crate) fn at_present(applies: bool, armed: bool, shown: impl FnOnce() -> boo
 pub(crate) enum Held {
     /// The image is this frame's target.
     Reuse,
+    /// It is too, for a capture alone, the last present not asked about: the
+    /// frame's own present asks, and keeps the image again.
+    Read,
     /// The frame is skipped, after the card's earlier work is done.
     Skip,
 }
 
-/// A frame with an image kept: drawn to once the compositor showed the
-/// last present; otherwise `work_done` waits for the card's earlier work
-/// before the frame is skipped (a hang stays on the frame, for the stall
-/// watchdog).
-pub(crate) fn held(shown: impl FnOnce() -> bool, work_done: impl FnOnce()) -> Held {
-    if shown() {
+/// A frame with an image kept: drawn to for a capture (`read`), or once the
+/// compositor showed the last present; otherwise `work_done` waits for the
+/// card's earlier work before the frame is skipped (a hang stays on the
+/// frame, for the stall watchdog).
+pub(crate) fn held(read: bool, shown: impl FnOnce() -> bool, work_done: impl FnOnce()) -> Held {
+    if read {
+        Held::Read
+    } else if shown() {
         Held::Reuse
     } else {
         work_done();
@@ -100,21 +109,31 @@ pub(crate) fn held(shown: impl FnOnce() -> bool, work_done: impl FnOnce()) -> He
 }
 
 /// The window backend's gate: its windowing side, whether the last present
-/// was tagged, and the image kept.
-#[derive(Default)]
-pub(crate) struct Gate {
+/// was tagged, and the image kept (`I`: the window's; the tests' own).
+pub(crate) struct Gate<I = wgpu::SurfaceTexture> {
     side: Option<Box<dyn PresentGate>>,
     armed: bool,
     /// The image of a present the compositor had not shown the one before
     /// of: drawn, not presented, a later frame's target. Let go before the
     /// swapchain is made again ([`release`](Self::release)): wgpu refuses a
     /// configuration while one is out (`PreviousOutputExists`).
-    kept: Option<wgpu::SurfaceTexture>,
+    kept: Option<I>,
     /// Since when, and the frames skipped meanwhile.
     holding: Option<(Instant, u32)>,
 }
 
-impl Gate {
+impl<I> Default for Gate<I> {
+    fn default() -> Self {
+        Self {
+            side: None,
+            armed: false,
+            kept: None,
+            holding: None,
+        }
+    }
+}
+
+impl<I> Gate<I> {
     /// The windowing side, from the next present on.
     pub(crate) fn install(&mut self, side: Box<dyn PresentGate>) {
         self.release();
@@ -127,7 +146,7 @@ impl Gate {
 
     /// The window's image for a present: `Some` to present, `None` when
     /// kept.
-    pub(crate) fn present(&mut self, mode: wgpu::PresentMode, image: wgpu::SurfaceTexture) -> Option<wgpu::SurfaceTexture> {
+    pub(crate) fn present(&mut self, mode: wgpu::PresentMode, image: I) -> Option<I> {
         let applies = applies(self.side.is_some(), mode);
         let side = &mut self.side;
         let step = at_present(applies, self.armed, || side.as_deref_mut().is_none_or(|s| s.shown(WAIT)));
@@ -137,6 +156,8 @@ impl Gate {
                 Some(image)
             }
             AtPresent::Tagged => {
+                // (a frame drawn for a capture, the window shown meanwhile)
+                self.shown_again();
                 if let Some(side) = self.side.as_deref_mut() {
                     side.tag();
                 }
@@ -144,12 +165,15 @@ impl Gate {
                 Some(image)
             }
             AtPresent::Hold => {
-                log::info!(
-                    "presentation: the compositor has not shown the window's last frame in {} ms (hidden?): frames wait for it",
-                    WAIT.as_millis()
-                );
                 self.kept = Some(image);
-                self.holding = Some((Instant::now(), 0));
+                // (kept again after a capture: still the same hold)
+                if self.holding.is_none() {
+                    log::info!(
+                        "presentation: the compositor has not shown the window's last frame in {} ms (hidden?): frames wait for it",
+                        WAIT.as_millis()
+                    );
+                    self.holding = Some((Instant::now(), 0));
+                }
                 None
             }
         }
@@ -160,21 +184,28 @@ impl Gate {
         self.kept.is_some()
     }
 
-    /// The kept image, once the compositor showed the last present; `None`
-    /// after `work_done` waited for the card's earlier work: the frame is
-    /// skipped.
-    pub(crate) fn take_kept(&mut self, work_done: impl FnOnce()) -> Option<wgpu::SurfaceTexture> {
+    /// The hold over: the compositor showed the last present.
+    fn shown_again(&mut self) {
+        if let Some((since, skipped)) = self.holding.take() {
+            log::info!(
+                "presentation: the compositor shows the window again after {} ms, {skipped} frames skipped",
+                since.elapsed().as_millis()
+            );
+        }
+    }
+
+    /// The kept image, for a frame that reads it back (`read`: its
+    /// [`present`](Self::present) still waits for the compositor), or once
+    /// the compositor showed the last present; `None` after `work_done`
+    /// waited for the card's earlier work: the frame is skipped.
+    pub(crate) fn take_kept(&mut self, read: bool, work_done: impl FnOnce()) -> Option<I> {
         let side = &mut self.side;
-        match held(|| side.as_deref_mut().is_some_and(|s| s.shown(WAIT)), work_done) {
+        match held(read, || side.as_deref_mut().is_some_and(|s| s.shown(WAIT)), work_done) {
             Held::Reuse => {
-                if let Some((since, skipped)) = self.holding.take() {
-                    log::info!(
-                        "presentation: the compositor shows the window again after {} ms, {skipped} frames skipped",
-                        since.elapsed().as_millis()
-                    );
-                }
+                self.shown_again();
                 self.kept.take()
             }
+            Held::Read => self.kept.take(),
             Held::Skip => {
                 if let Some((_, skipped)) = &mut self.holding {
                     *skipped += 1;
@@ -262,14 +293,14 @@ mod tests {
 
     #[test]
     fn a_kept_image_is_drawn_to_once_shown_without_waiting_for_the_card() {
-        let step = held(|| true, || panic!("the card's work is not waited for"));
+        let step = held(false, || true, || panic!("the card's work is not waited for"));
         assert_eq!(step, Held::Reuse);
     }
 
     #[test]
     fn a_kept_image_unshown_waits_for_the_card_then_skips() {
         let waited = AtomicBool::new(false);
-        let step = held(|| false, || waited.store(true, Ordering::Relaxed));
+        let step = held(false, || false, || waited.store(true, Ordering::Relaxed));
         assert_eq!(step, Held::Skip);
         assert!(waited.load(Ordering::Relaxed));
     }
@@ -278,14 +309,21 @@ mod tests {
     /// as long as it runs (the stall watchdog then sees a real hang).
     #[test]
     fn work_that_never_completes_holds_the_frame() {
-        let done = Arc::new(AtomicBool::new(false));
-        let polls = Arc::new(AtomicU32::new(0));
-        let (tx, rx) = std::sync::mpsc::channel();
-        let worker = {
-            let done = Arc::clone(&done);
-            let polls = Arc::clone(&polls);
-            std::thread::spawn(move || {
-                let step = held(
+        /// Ends the work when the test does, failed or not: the scope then
+        /// joins the worker.
+        struct End<'a>(&'a AtomicBool);
+        impl Drop for End<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+        let done = AtomicBool::new(false);
+        let polls = AtomicU32::new(0);
+        std::thread::scope(|scope| {
+            let end = End(&done);
+            let worker = scope.spawn(|| {
+                held(
+                    false,
                     || false,
                     || {
                         while !done.load(Ordering::Acquire) {
@@ -293,17 +331,20 @@ mod tests {
                             std::thread::sleep(Duration::from_millis(1));
                         }
                     },
-                );
-                tx.send(step).expect("the test waits");
-            })
-        };
-        // (well past a frame, and many polls that found the work unfinished)
-        std::thread::sleep(Duration::from_millis(200));
-        assert!(rx.try_recv().is_err(), "the frame ended while the work ran");
-        assert!(polls.load(Ordering::Relaxed) > 10);
-        done.store(true, Ordering::Release);
-        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).expect("the frame ends"), Held::Skip);
-        worker.join().expect("worker");
+                )
+            });
+            // (many polls that found the work unfinished, however long the
+            // machine takes for them)
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while polls.load(Ordering::Relaxed) <= 10 {
+                assert!(!worker.is_finished(), "the frame ended while the work ran");
+                assert!(Instant::now() < deadline, "the work was not waited for");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(!worker.is_finished(), "the frame ended while the work ran");
+            drop(end);
+            assert_eq!(worker.join().expect("worker"), Held::Skip);
+        });
     }
 
     /// A windowing side that records its calls.
@@ -330,7 +371,7 @@ mod tests {
     #[test]
     fn untracked_present_and_release_disarm_and_forget() {
         let fake = Fake::default();
-        let mut gate = Gate::default();
+        let mut gate = Gate::<u32>::default();
         gate.install(Box::new(fake.clone()));
         gate.armed = true;
         gate.untracked();
@@ -343,12 +384,53 @@ mod tests {
         assert_eq!(fake.tags.load(Ordering::Relaxed), 0);
     }
 
+    /// The viewer closing on a hidden window: the frame that takes the
+    /// login place's picture is drawn, and still nothing is presented.
+    #[test]
+    fn a_capture_is_drawn_to_the_kept_image_which_stays_kept() {
+        let fake = Fake::default();
+        let mut gate = Gate::<u32>::default();
+        gate.install(Box::new(fake.clone()));
+        assert_eq!(gate.present(PresentMode::Fifo, 1), Some(1));
+        assert_eq!(gate.present(PresentMode::Fifo, 2), None);
+        // (hidden: a plain frame is skipped)
+        assert_eq!(gate.take_kept(false, || ()), None);
+        for _ in 0..2 {
+            let image = gate.take_kept(true, || panic!("a frame that is drawn waits for nothing"));
+            assert_eq!(image, Some(2));
+            assert_eq!(gate.present(PresentMode::Fifo, 2), None);
+            assert!(gate.holds());
+        }
+        // (one present, one tag; the hold counted on through the captures)
+        assert_eq!(fake.tags.load(Ordering::Relaxed), 1);
+        assert_eq!(gate.holding.map(|(_, skipped)| skipped), Some(1));
+        // shown again: the kept image is the next frame's target
+        fake.shown.store(true, Ordering::Relaxed);
+        assert_eq!(gate.take_kept(false, || panic!("shown")), Some(2));
+        assert_eq!(gate.present(PresentMode::Fifo, 2), Some(2));
+        assert!(!gate.holds() && gate.holding.is_none());
+        assert_eq!(fake.tags.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn a_capture_as_the_window_shows_again_is_presented() {
+        let fake = Fake::default();
+        let mut gate = Gate::<u32>::default();
+        gate.install(Box::new(fake.clone()));
+        assert_eq!(gate.present(PresentMode::Fifo, 1), Some(1));
+        assert_eq!(gate.present(PresentMode::Fifo, 2), None);
+        assert_eq!(gate.take_kept(true, || ()), Some(2));
+        fake.shown.store(true, Ordering::Relaxed);
+        assert_eq!(gate.present(PresentMode::Fifo, 2), Some(2));
+        assert!(!gate.holds() && gate.holding.is_none());
+    }
+
     #[test]
     fn a_closed_side_never_hands_back_the_kept_image() {
         // (the viewer closing: its side answers nothing, the frames skip)
-        let mut gate = Gate::default();
+        let mut gate = Gate::<u32>::default();
         let mut waited = false;
-        assert!(gate.take_kept(|| waited = true).is_none());
+        assert!(gate.take_kept(false, || waited = true).is_none());
         assert!(waited);
     }
 }
