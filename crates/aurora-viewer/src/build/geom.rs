@@ -390,9 +390,18 @@ pub fn euler_degrees_typed(degrees: Vec3) -> [f32; 3] {
 /// Whether two unit quaternions are the same rotation (`q` and `-q` are),
 /// within about 0.025°, half the fields' 0.05° step. A terse object update
 /// quantises each component to 16 bits (about 3e-5).
+///
+/// The edits sent and the full updates carry x, y and z alone, and the
+/// receiver rebuilds w from them (LLQuaternion::unpackFromVector3,
+/// indra/llmath/llquaternion.cpp). In a half turn w is near 0 and the rounding
+/// of `1 - x² - y² - z²` alone moves it by up to 4e-4, so w² is what is
+/// compared there, to that rounding.
 fn same_rotation(a: Quat, b: Quat) -> bool {
     const TOLERANCE: f32 = 2.2e-4; // |a - b| is about half the angle between them
-    (a - b).length().min((a + b).length()) < TOLERANCE
+    const W_SQUARED: f32 = 2.4e-7; // four steps of an f32 just below 1
+    [b, -b]
+        .into_iter()
+        .any(|b| (a - b).length() < TOLERANCE || a.xyz().distance(b.xyz()) < TOLERANCE && (a.w * a.w - b.w * b.w).abs() < W_SQUARED)
 }
 
 /// The Rotate manipulator's readout, in degrees: LLManipRotate::render puts
@@ -638,6 +647,36 @@ mod tests {
         }
         // typed angles are kept as the fields show them: rounded, on [0, 360)
         assert_eq!(euler_degrees_typed(Vec3::new(-30.0, 90.02, 370.0)), [330.0, 90.0, 10.0]);
+    }
+
+    /// #6659: the typed angles also survive the simulator's copy of the
+    /// edit, whose w is rebuilt from x, y and z, then sent back in a full
+    /// update or a terse one. Half turns (w near 0) are where it moves most.
+    #[test]
+    fn typed_angles_survive_a_rebuilt_w() {
+        let typed = (0..72)
+            .flat_map(|n| {
+                let a = n as f32 * 5.0;
+                [
+                    [0.0, 180.0, a],
+                    [a, 180.0, 0.05],
+                    [180.0, a, 0.0],
+                    [a, 90.0, 30.0],
+                    [30.0, a, 180.0],
+                ]
+            })
+            .chain([[0.0, 180.0, 30.0]]);
+        for typed in typed {
+            let q = rotation_from_typed_degrees(Vec3::from_array(typed));
+            let sent = if q.w < 0.0 { -q } else { q };
+            let rebuilt = Quat::from_vec4(sent.xyz().extend((1.0 - sent.xyz().length_squared()).max(0.0).sqrt()));
+            assert_eq!(euler_degrees_kept(rebuilt, Some(typed)), typed, "{typed:?}: {q} vs {rebuilt}");
+            let terse = Quat::from_array(rebuilt.to_array().map(|c| ((c + 1.0) * 32767.5).round() / 32767.5 - 1.0)).normalize();
+            assert_eq!(euler_degrees_kept(terse, Some(typed)), typed, "{typed:?} terse");
+        }
+        // a real turn of a tenth of a degree is still another rotation there
+        let turned = rotation_from_typed_degrees(Vec3::new(0.0, 180.1, 30.0));
+        assert_eq!(euler_degrees_kept(turned, Some([0.0, 180.0, 30.0])), euler_degrees_shown(turned));
     }
 
     /// #6659: a rotation changed another way (the Rotate tool, a script)

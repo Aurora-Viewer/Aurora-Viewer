@@ -49,6 +49,21 @@ pub(super) fn set_wheel_on_hover(ctx: &egui::Context, on: bool) {
     ctx.data_mut(|d| d.insert_temp(wheel_on_hover_id(), on));
 }
 
+fn field_target_id() -> egui::Id {
+    egui::Id::unique("build-spinner-field-target")
+}
+
+/// What the number fields of this pass edit (the selected parts and faces),
+/// as a hash; the build window writes it before it draws them.
+pub(super) fn set_field_target(ctx: &egui::Context, tool: &crate::build::BuildTool) {
+    use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+    let hasher = BuildHasherDefault::<DefaultHasher>::default();
+    // (the faces are a map: its order says nothing)
+    let faces = tool.faces.iter().map(|f| hasher.hash_one(f)).fold(0u64, u64::wrapping_add);
+    let target = hasher.hash_one((&tool.selection, faces));
+    ctx.data_mut(|d| d.insert_temp(field_target_id(), target));
+}
+
 /// Which field takes the wheel, and whether the wheel leaves its number
 /// alone. On, the field under the pointer, as LLSpinCtrl::handleScrollWheel
 /// (indra/llui/llspinctrl.cpp), and a field being typed in keeps its text.
@@ -74,14 +89,15 @@ fn wheel_targets(ui: &egui::Ui, r: &egui::Response) -> (bool, bool) {
 }
 
 /// Whether this pass brings a key that edits a field's text: typed text, an
-/// input method's committed text, a paste, a cut, Backspace or Delete.
+/// input method's text (being composed or committed) or its deletion, a
+/// paste, a cut, Backspace or Delete.
 fn edits_text(ui: &egui::Ui) -> bool {
     ui.input(|i| {
         i.events.iter().any(|e| {
             matches!(
                 e,
                 egui::Event::Text(_)
-                    | egui::Event::Ime(egui::ImeEvent::Commit(_))
+                    | egui::Event::Ime(egui::ImeEvent::Commit(_) | egui::ImeEvent::DeleteSurrounding { .. })
                     | egui::Event::Paste(_)
                     | egui::Event::Cut
                     | egui::Event::Key {
@@ -89,7 +105,7 @@ fn edits_text(ui: &egui::Ui) -> bool {
                         pressed: true,
                         ..
                     }
-            )
+            ) || matches!(e, egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) if !text.is_empty())
         })
     })
 }
@@ -169,6 +185,11 @@ struct SpinnerDrag {
 struct SpinnerTyping {
     widget: egui::Id,
     value: f32,
+    /// What was being edited ([`set_field_target`]): a value typed for one
+    /// selection is never sent to the next.
+    target: u64,
+    /// The last pass that drew the field being typed in.
+    pass: u64,
 }
 
 /// Reads a Build number field like LLLineEditor::evaluateFloat
@@ -333,10 +354,17 @@ fn spinner(
     // typed next land in the new value's text: an object update arriving
     // mid-entry (the simulator's report of the field just committed) mixed
     // digits into the number being typed (#6641). Keep the value the entry
-    // started over until it ends.
+    // started over until it ends, the pass that finds the focus gone
+    // included: DragValue commits the text there (a press elsewhere in the
+    // window surrenders the focus before the fields are drawn), and only
+    // over the value it was typed over.
     let typing_id = ui.next_auto_id().with("build_spinner_typing");
     let held = ui.data(|data| data.get_temp::<SpinnerTyping>(typing_id));
-    let typing = held.filter(|typing| ui.is_enabled() && ui.ctx().memory(|m| m.has_focus(typing.widget)));
+    let target = ui.data(|data| data.get_temp::<u64>(field_target_id())).unwrap_or_default();
+    let pass = ui.ctx().cumulative_pass_nr();
+    let typing = held.filter(|typing| {
+        ui.is_enabled() && typing.target == target && (typing.pass + 1 == pass || ui.ctx().memory(|m| m.has_focus(typing.widget)))
+    });
     // the object's own value, which a typed entry is committed against
     let incoming = *v;
     if let Some(typing) = typing {
@@ -390,7 +418,18 @@ fn spinner(
     let keep_typing = |ui: &egui::Ui, value: f32| {
         // read before `data_mut`: `has_focus` takes the memory lock it holds
         if r.has_focus() && (typing.is_some() || edits_text(ui)) {
-            ui.data_mut(|data| data.insert_temp(typing_id, SpinnerTyping { widget: r.id, value }));
+            let widget = r.id;
+            ui.data_mut(|data| {
+                data.insert_temp(
+                    typing_id,
+                    SpinnerTyping {
+                        widget,
+                        value,
+                        target,
+                        pass,
+                    },
+                )
+            });
         } else if held.is_some() {
             ui.data_mut(|data| data.remove::<SpinnerTyping>(typing_id));
         }
@@ -421,8 +460,8 @@ fn spinner(
         && !r.drag_stopped()
         && (matches!(field_end(ui, &r), FieldEnd::Revert | FieldEnd::Repeat) || (clean && r.lost_focus()))
     {
-        *v = before;
-        keep_typing(ui, *v);
+        keep_typing(ui, before);
+        *v = incoming;
         return Edit::default();
     }
     let stepped = step != 0 || wheel.scaled != 0.0;
@@ -481,6 +520,12 @@ fn spinner(
         e.typed_over_mixed = true;
     }
     keep_typing(ui, *v);
+    // The held value is for the text alone. A field that sends nothing gives
+    // back the object's own: the axes of a vector are sent together, and a
+    // step on Y would put the old X back.
+    if typing.is_some() && !e.changed && !r.dragged() {
+        *v = incoming;
+    }
     e
 }
 

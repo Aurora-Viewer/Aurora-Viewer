@@ -5316,6 +5316,114 @@ fn a_number_committed_by_an_input_method_reaches_the_object() {
     }
 }
 
+/// Digits being composed by an input method (its preedit) are kept through
+/// an object update too, and the text it commits reaches the object.
+#[test]
+fn an_object_update_during_a_composition_keeps_the_text() {
+    for legacy in [false, true] {
+        let mut inspector = object_inspector(legacy, glam::Vec3::new(11.5, 22.5, 33.5), glam::Vec3::ZERO);
+        let (_, texts) = inspector.show(vec![]);
+        let z = fields_showing(&texts, "33.500");
+        assert_eq!(z.len(), 1, "legacy={legacy}: {texts:?}");
+        press(&mut inspector, z[0].center());
+        inspector.show(vec![egui::Event::Ime(egui::ImeEvent::Preedit {
+            text: "25".into(),
+            active_range_chars: None,
+        })]);
+        let idx = inspector.tool.sel_prims(&inspector.world)[0];
+        inspector.world.objects.get_mut(idx).unwrap().position = glam::Vec3::new(11.5, 22.5, 31.5);
+        inspector.show(vec![]);
+        inspector.show(vec![egui::Event::Ime(egui::ImeEvent::Commit("25.75".into()))]);
+        key(&mut inspector, egui::Key::Enter);
+        for _ in 0..3 {
+            inspector.show(vec![]);
+        }
+        assert_eq!(object_position(&inspector), glam::Vec3::new(11.5, 22.5, 25.75), "legacy={legacy}");
+    }
+}
+
+/// A press on another part of the build window ends the entry before the
+/// fields are drawn: the text typed while an update moved the object is
+/// still sent.
+#[test]
+fn an_entry_ended_by_a_press_elsewhere_in_build_survives_an_object_update() {
+    for legacy in [false, true] {
+        let mut inspector = object_inspector(legacy, glam::Vec3::new(11.5, 22.5, 33.5), glam::Vec3::ZERO);
+        let (_, texts) = inspector.show(vec![]);
+        let x = fields_showing(&texts, "11.500")[0].center();
+        let z = fields_showing(&texts, "33.500")[0].center();
+        press(&mut inspector, x);
+        inspector.show(vec![text_event("4")]);
+        let idx = inspector.tool.sel_prims(&inspector.world)[0];
+        inspector.world.objects.get_mut(idx).unwrap().position = glam::Vec3::new(31.5, 22.5, 33.5);
+        inspector.show(vec![]);
+        inspector.show(vec![text_event("0")]);
+        press(&mut inspector, z);
+        for _ in 0..3 {
+            inspector.show(vec![]);
+        }
+        assert_eq!(object_position(&inspector), glam::Vec3::new(40.0, 22.5, 33.5), "legacy={legacy}");
+    }
+}
+
+/// The value held under the text being typed is never sent: with the wheel
+/// on hover, a step on Y while X is typed in keeps the X the object moved to.
+#[test]
+fn a_wheel_step_on_another_axis_keeps_the_axis_being_typed_in() {
+    for legacy in [false, true] {
+        let mut inspector = object_inspector(legacy, glam::Vec3::new(11.5, 22.5, 33.5), glam::Vec3::ZERO);
+        inspector.settings.wheel_on_hover = true;
+        let (_, texts) = inspector.show(vec![]);
+        let x = fields_showing(&texts, "11.500")[0].center();
+        let y = fields_showing(&texts, "22.500")[0].center();
+        press(&mut inspector, x);
+        inspector.show(vec![text_event("4")]);
+        let idx = inspector.tool.sel_prims(&inspector.world)[0];
+        inspector.world.objects.get_mut(idx).unwrap().position = glam::Vec3::new(31.5, 22.5, 33.5);
+        inspector.show(vec![egui::Event::PointerMoved(y)]);
+        inspector.show(vec![
+            egui::Event::PointerMoved(y),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: egui::vec2(0.0, 1.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: Default::default(),
+            },
+        ]);
+        inspector.show(vec![]);
+        let at = object_position(&inspector);
+        assert_eq!((at.x, at.z), (31.5, 33.5), "legacy={legacy}: {at}");
+        assert!(at.y > 22.5, "legacy={legacy}: the wheel stepped Y: {at}");
+    }
+}
+
+/// A value typed over an object that is then replaced as the selection,
+/// with the field still focused, does not reach the next one.
+#[test]
+fn a_held_entry_does_not_follow_the_selection() {
+    for legacy in [false, true] {
+        let mut inspector = object_inspector(legacy, glam::Vec3::new(11.5, 22.5, 33.5), glam::Vec3::ZERO);
+        let (_, texts) = inspector.show(vec![]);
+        let x = fields_showing(&texts, "11.500")[0].center();
+        press(&mut inspector, x);
+        inspector.show(vec![text_event("4")]);
+        let b = inspector.world.objects.index_of_uuid(&crate::demo::action_id(119)).unwrap();
+        let object = inspector.world.objects.get_mut(b).unwrap();
+        object.update_flags |= crate::ui::context::flags::OBJECT_MOVE | crate::ui::context::flags::OBJECT_MODIFY;
+        let before = object.position;
+        inspector
+            .tool
+            .click_select(&mut inspector.world, &inspector.settings, Some(b), false);
+        inspector.show(vec![]);
+        key(&mut inspector, egui::Key::Enter);
+        for _ in 0..3 {
+            inspector.show(vec![]);
+        }
+        assert_eq!(inspector.world.objects.get(b).unwrap().position, before, "legacy={legacy}");
+    }
+}
+
 /// A field only clicked into, with nothing typed, follows an object update
 /// and sends nothing when left, as LLSpinCtrl::onEditorLostFocus reverts a
 /// clean editor to the newer value: the hold of #6641 starts with typing.
