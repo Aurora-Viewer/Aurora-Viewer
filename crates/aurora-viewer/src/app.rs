@@ -15780,7 +15780,7 @@ impl App {
                 .refresh_selection_face_counts(&self.world, |id| self.scene.meshes.face_count(id));
         }
         let mut actions = UiActions::default();
-        let vsync = gfx.renderer.vsync();
+        let presentation = gfx.renderer.presentation();
         self.frame_profile.lap(Lap::UiPrep);
         // Bug report form (disabled, see main.rs):
         // // Serialize the report capture with other users of renderer.captured.
@@ -16223,8 +16223,8 @@ impl App {
             crate::crash::update(&self.skin.theme, &self.settings);
             self.net
                 .set_agent_language(aurora_i18n::grid_language(), self.settings.language_is_public);
-            if self.settings.vsync != vsync {
-                gfx.renderer.set_vsync(self.settings.vsync);
+            if self.settings.presentation() != presentation {
+                gfx.renderer.set_presentation(self.settings.presentation());
             }
             // a new colour blindness, contrast, glass or interface colour:
             // the palette again, at once
@@ -18778,9 +18778,10 @@ impl App {
         let screen_hz = self.screen_rate.hz();
         self.frame_profile.settings(|| {
             format!(
-                "{width}x{height} vsync={} present={present} screen_hz={screen_hz:.0} fps_cap={} draw_distance={:.0} lod_factor={:.2} \
+                "{width}x{height} vsync={} direct={} present={present} screen_hz={screen_hz:.0} fps_cap={} draw_distance={:.0} lod_factor={:.2} \
                  max_avatars={} shadows={} shadow_quality={} probes={} mirrors={} pbr_enabled={} {:?}",
                 s.vsync,
+                s.direct_present,
                 if s.fps_cap { s.fps_limit } else { 0 },
                 s.draw_distance,
                 s.lod_factor,

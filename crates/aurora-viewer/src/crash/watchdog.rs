@@ -246,6 +246,7 @@ pub const OPTION_WORDS: &[&str] = &[
     "scale-auto",
     "scale",
     "vsync",
+    "direct-present",
     "fullscreen",
     "fps-cap",
     "bg-fps-cap",

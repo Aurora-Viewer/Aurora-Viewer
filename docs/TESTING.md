@@ -16008,7 +16008,7 @@ What the inventory must show with these scenarios:
 | `AURORA_REFLECT_LATE_MASK=1` | The water and mirror reflections light their faces before the clip plane and the alpha mask, as before (A/B) |
 | `AURORA_NOVSYNC=1` | Turns off vertical sync |
 | `AURORA_PRESENT_MODE=<mode>` | Forces the present mode of the swapchain |
-| `AURORA_PRESENT_VSYNC_FIRST=<frames>` | Shows the first frames with vsync before the chosen present mode: a trial for NVIDIA on Windows (Details) |
+| `AURORA_DIRECT_PRESENT=0` or `1` | Forces the "Direct display" setting (Graphics › Smoothness) for the launch, on any card (Details) |
 | `AURORA_SURFACE_REFUSE=<from>[-<to>]` | Linux under Wayland: wgpu refuses these first configurations of the window's surface once DLSS frame generation gives it back, counted from the first (Details) |
 | `AURORA_WINDOW_HOLD=0` | No frames while a mouse button is held on the window frame or the system menu is open, as before (Windows) |
 | `AURORA_CPU_CULL=1` | Draw lists built on the CPU |
@@ -19005,21 +19005,29 @@ What the inventory must show with these scenarios:
   the screen under the window and its refresh rate at each change
   (`screen under the window: \\.\DISPLAY2, 144 Hz`); `present=` and
   `screen_hz=` appear in the `perf settings` line.
-- **`AURORA_PRESENT_VSYNC_FIRST=<frames>`**: the window's first frames are
-  shown with vsync, then its swapchain is made again in the mode of the
-  vsync setting or of `AURORA_PRESENT_MODE`; nothing changes when that mode
-  is a vsync one. Off by default: a trial for Windows with an NVIDIA card,
-  where a window that never had vsync can stay on a slow present path
-  (`aurora-render/src/present.rs`, `VsyncFirst`). Set the NVIDIA setting
-  "Vulkan/OpenGL present method" to Auto, stay on one spot with vsync and
-  the frame rate limit off, and restart the viewer for each run: no
-  variable; `AURORA_PRESENT_MODE=immediate` alone; both, with
-  `AURORA_PRESENT_VSYNC_FIRST=1`; then `60` in place of `1` if one frame
-  changes nothing. Compare the fps and `r_present` (`AURORA_PROFILE=1`),
-  look for tearing, and do it again after moving the window to another
-  screen and back. The log says `presentation: FifoRelaxed for the first 1
-  frames`, then `presentation: Immediate after the first frames with
-  vsync`.
+- **`AURORA_DIRECT_PRESENT=0|1`**: "Direct display" (Preferences ›
+  Graphics › Smoothness, off by default) forced off or on for the launch,
+  without saving it. The setting only shows, and only acts, on Windows with
+  an NVIDIA card, and not in a build whose swapchains Streamline makes;
+  `1` applies it on any card. Vertical sync and `AURORA_PRESENT_MODE` win
+  over it. With it on, the window's first 4 frames are shown with vsync,
+  then its swapchain is made again in `Immediate`: a window that never had
+  vsync can stay on a slow path of NVIDIA's driver
+  (`aurora-render/src/present.rs`, `VsyncFirst`: the measurements). The log
+  says `presentation: Immediate (vsync off, direct, …)`, then
+  `presentation: Immediate after the first frames with vsync`; `direct=` in
+  the `perf settings` line is the saved setting. To test it on a PC that
+  has the slow path (PresentMon says `Composed: Copy with GPU GDI`): the
+  NVIDIA setting "Vulkan/OpenGL present method" on Auto, vsync and the
+  frame rate limit off, the same spot, one launch with `0` and one with
+  `1`; compare the fps and `r_present` (`AURORA_PROFILE=1`), and look for
+  tearing while the camera turns. Then turn the setting on in a session
+  started without it, resize the window, go fullscreen and back, and move
+  the window to another screen and back: the fps must stay high. Turn vsync
+  on in the session: the setting is greyed, the log says `presentation:
+  FifoRelaxed (vsync on)` and the tearing stops. Turned off in a session,
+  the window presents in `Mailbox` but stays off the slow path, held at
+  twice the screen's rate until the next start.
 - **`AURORA_J2K=openjpeg`**: every JPEG2000 texture is decoded by
   OpenJPEG, as before pnj2k (the codec of the Alchemy viewer), to compare
   them on the same place: the image, and the decode time of the

@@ -923,6 +923,11 @@ pub struct Settings {
     /// (`aurora_render::vulkan_layers`), read by `allow_overlays_at_start`.
     pub allow_overlays: bool,
     pub vsync: bool,
+    /// Direct presentation (Preferences › Graphics › Smoothness; off): with
+    /// vsync off, on Windows with an NVIDIA card, the window leaves the
+    /// driver's slow path and may tear (aurora-render's present.rs
+    /// `VsyncFirst`). `AURORA_DIRECT_PRESENT` forces it for a launch.
+    pub direct_present: bool,
     pub shadows: bool,
     pub force_midday: bool,
     /// Local time of day: 0 shared (region EEP), 1 sunrise, 2 noon, 3 sunset, 4 midnight.
@@ -3043,6 +3048,7 @@ impl Default for Settings {
             gpu_driver_dismissed: String::new(),
             allow_overlays: false,
             vsync: false,
+            direct_present: false,
             shadows: true,
             force_midday: false,
             time_of_day: 0,
@@ -5120,6 +5126,14 @@ impl Settings {
     pub fn normals_high(&self) -> bool {
         let traced = self.shadow_quality > 0 && self.ray_tracing.enabled && self.ray_tracing.reflections;
         self.normal_precision().high(true, traced)
+    }
+
+    /// What the window's presentation follows: vsync and direct presentation.
+    pub fn presentation(&self) -> aurora_render::present::Presentation {
+        aurora_render::present::Presentation {
+            vsync: self.vsync,
+            direct: self.direct_present,
+        }
     }
 
     pub fn render_settings(&self) -> aurora_render::RenderSettings {
