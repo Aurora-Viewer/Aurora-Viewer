@@ -5121,10 +5121,10 @@ fn a_fixed_blocks_edit_entry_opens_its_settings_window() {
     assert!(bench.state.block_editor.is_none());
 }
 
-/// A floating block's right click has "Edit block…" and no Delete: its
-/// window keeps it (human request, 2026-11-26).
+/// A floating block's right click offers "Edit block…" and "Remove block"
+/// only while customizing (human request, 2026-11-29).
 #[test]
-fn a_floating_blocks_right_click_edits_it_and_does_not_delete_it() {
+fn a_floating_blocks_right_click_edits_and_removes_it_only_while_customizing() {
     let mut bench = Bench {
         native_top: true,
         screen: Vec2::new(1920.0, 1080.0),

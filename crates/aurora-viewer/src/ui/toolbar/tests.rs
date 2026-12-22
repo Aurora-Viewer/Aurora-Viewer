@@ -2853,7 +2853,8 @@ fn the_interfaces_block_and_customize_interface_swapped_their_icons() {
 }
 
 /// A floating block emptied goes as any block, its button and its look
-/// with it: it has no Delete of its own (human request, 2026-11-26).
+/// with it (human request, 2026-11-26), without the "Remove block" of its
+/// right click.
 #[test]
 fn a_floating_block_emptied_goes_as_any_block() {
     let mut settings = ToolbarSettings {
