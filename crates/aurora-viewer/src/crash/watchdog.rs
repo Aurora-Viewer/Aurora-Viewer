@@ -93,6 +93,13 @@ pub struct State {
     pub preset: &'static str,
     pub vram_used_mb: Option<u64>,
     pub vram_budget_mb: Option<u64>,
+    /// An integrated GPU's memories apart (used, budget): the memory set
+    /// aside for it and the one it shares with the PC, whose sums are the
+    /// two figures above, and what the driver lists beside them, in no sum.
+    /// None on a discrete card (vram.rs).
+    pub vram_dedicated_mb: Option<(u64, u64)>,
+    pub vram_shared_mb: Option<(u64, u64)>,
+    pub vram_left_out_mb: Option<(u64, u64)>,
     /// The tightest headroom of the last minute: budget less usage,
     /// negative while the viewer was past the budget (vram.rs).
     pub vram_headroom_min_mb: Option<i64>,
@@ -375,6 +382,15 @@ impl State {
         let _ = writeln!(out, "preset={}", self.preset);
         if let (Some(used), Some(budget)) = (self.vram_used_mb, self.vram_budget_mb) {
             let _ = writeln!(out, "vram_mb={used}/{budget}");
+        }
+        if let Some((used, budget)) = self.vram_dedicated_mb {
+            let _ = writeln!(out, "vram_dedicated_mb={used}/{budget}");
+        }
+        if let Some((used, budget)) = self.vram_shared_mb {
+            let _ = writeln!(out, "vram_shared_mb={used}/{budget}");
+        }
+        if let Some((used, budget)) = self.vram_left_out_mb {
+            let _ = writeln!(out, "vram_left_out_mb={used}/{budget}");
         }
         if let Some(headroom) = self.vram_headroom_min_mb {
             let _ = writeln!(out, "vram_headroom_60s_mb={headroom}");
