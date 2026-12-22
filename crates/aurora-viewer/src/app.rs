@@ -21720,10 +21720,13 @@ impl App {
                         projector,
                         ui::minimap::BeaconView {
                             eye: self.camera.position,
-                            // (photo isolation on an empty background and
-                            // Avatar Studio's stage leave the world's water
-                            // out of the view: it hides nothing then)
+                            // (photo isolation on an empty background,
+                            // Avatar Studio's stage and a frame that draws
+                            // the empty lists, `FrameParams::scene_paused`,
+                            // leave the world's water out of the view: it
+                            // hides nothing then)
                             water_shown: !self.settings.debug.hidden_types.water
+                                && !self.scene.drawing_paused
                                 && !self.world.photo_isolation.empty_background()
                                 && !self.avatar_studio.active,
                             void_water: self.scene.void_water_height(),

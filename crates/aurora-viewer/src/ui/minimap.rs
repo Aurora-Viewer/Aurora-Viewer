@@ -2435,8 +2435,8 @@ pub struct BeaconView {
     /// the camera's position
     pub eye: Vec3,
     /// false when the view leaves the world's water out (Rendering types,
-    /// an isolated photo on an empty background, Avatar Studio's stage):
-    /// it hides nothing then
+    /// an isolated photo on an empty background, Avatar Studio's stage, the
+    /// 3D drawing paused): it hides nothing then
     pub water_shown: bool,
     /// the void sea's height past the loaded regions, with far terrain on
     /// (`Scene::void_water_height`)
