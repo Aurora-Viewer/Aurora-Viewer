@@ -143,6 +143,28 @@ pub(super) fn role(v: &View) -> Role {
     if parcel.is_group_owned && all { Role::Owner } else { Role::Officer }
 }
 
+/// `role`, for the agent: the holder of every power of the group's Owners
+/// role is its owner too. A grid may give that role a list of powers rather
+/// than every bit (OpenSim's groups service does), and the window then named
+/// the group's owner an officer (#7025). The roles are asked when unknown.
+fn agent_role(v: &View, world: &mut World) -> Role {
+    let role = role(v);
+    let Some(parcel) = v.parcel.as_ref().filter(|p| role == Role::Officer && p.is_group_owned) else {
+        return role;
+    };
+    let group = parcel.owner_id;
+    let Some(data) = world.group_data.get(&group).filter(|g| g.roles_complete) else {
+        world.group_data.request_roles(group);
+        return role;
+    };
+    let held = v.groups.iter().find(|g| g.id == group).map_or(0, |g| g.powers);
+    let owner = data
+        .roles
+        .values()
+        .any(|r| BuiltinRole::of(&r.name) == Some(BuiltinRole::Owners) && r.powers != 0 && held & r.powers == r.powers);
+    if owner { Role::Owner } else { role }
+}
+
 /// The powers of the group's Officers role: the role named so, else the
 /// role holding the most powers after the Owners one. None until the
 /// group's roles arrive (they are asked here), and for a group without
@@ -935,7 +957,7 @@ pub(super) fn show(
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(*ui.layout()));
     let ui = &mut child;
 
-    let me = role(v);
+    let me = agent_role(v, world);
     let officers = if me == Role::Owner && parcel.is_group_owned {
         officer_powers(world, parcel.group_id)
     } else {

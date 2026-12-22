@@ -12,7 +12,7 @@
 //   newview/llpanelwearing.h, llinventory/llparcel.cpp,
 //   llinventory/llparcel.h, newview/llselectmgr.cpp, newview/llselectmgr.h,
 //   newview/llviewerparcelmgr.cpp, newview/llviewerparcelmgr.h,
-//   newview/roles_constants.h
+//   newview/llviewerregion.cpp, newview/roles_constants.h
 //     Copyright (C) 2010-2019, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -205,6 +205,30 @@ impl super::World {
 /// are a god.
 pub fn modifiable_by_agent(p: &ParcelInfo, a: &AgentRights, power: u64) -> bool {
     owned_by_agent(p, a, power) && !(p.owner_id == a.id && !a.god && p.status != land::OS_LEASED)
+}
+
+/// LLViewerRegion::canManageEstate: the estate's managers, the region's
+/// owner, and a god.
+pub fn manages_estate(region: &aurora_net::RegionInfo, a: &AgentRights) -> bool {
+    a.god || region.is_estate_manager || region.owner == a.id
+}
+
+/// "Subdivide" and "Abandon land" of the build tool's land panel: (divide,
+/// release). LLPanelLandInfo::refresh: the owner or the owning group's
+/// power, the division only where the region allows parcel changes; the
+/// estate's managers on the estate's land, and they divide any land they
+/// have the power on whatever the region allows. Unlike About Land's
+/// (LLPanelLandGeneral), this "Abandon land" leaves out the tenants' land.
+/// Neither without a region.
+pub fn panel_rights(p: &ParcelInfo, a: &AgentRights, region: Option<&aurora_net::RegionInfo>) -> (bool, bool) {
+    let Some(region) = region else {
+        return (false, false);
+    };
+    let manager = manages_estate(region, a);
+    let estate_land = manager && p.owner_id == region.owner;
+    let changes = region.region_flags & aurora_net::region_flags::ALLOW_PARCEL_CHANGES != 0;
+    let divide = owned_by_agent(p, a, powers::LAND_DIVIDE_JOIN) && (changes || manager);
+    (divide || estate_land, owned_by_agent(p, a, powers::LAND_RELEASE) || estate_land)
 }
 
 /// LLViewerParcelMgr::canAgentBuyParcel; `can_access` tells if the
@@ -1503,6 +1527,62 @@ mod tests {
             god: false,
         };
         assert!(owned_by_agent(&mine, &a, powers::LAND_DIVIDE_JOIN) && owned_by_agent(&mine, &a, powers::LAND_RELEASE));
+    }
+
+    /// LLPanelLandInfo::refresh: on an estate that keeps parcel changes to
+    /// itself, its managers and its owner divide the estate's land and the
+    /// land they may divide anyway; they abandon the estate's land (#7025).
+    #[test]
+    fn estate_managers_divide_and_abandon_from_the_land_panel() {
+        let (estate, tenant, land) = (Uuid::from_u128(7), Uuid::from_u128(8), Uuid::from_u128(50));
+        let region = |owner: Uuid, manager: bool, flags: u32| aurora_net::RegionInfo {
+            handle: 0,
+            name: String::new(),
+            region_id: Uuid::nil(),
+            water_height: 20.0,
+            sim_access: 13,
+            region_flags: flags,
+            terrain_base: [Uuid::nil(); 4],
+            terrain_detail: [Uuid::nil(); 4],
+            terrain_start_height: [0.0; 4],
+            terrain_height_range: [0.0; 4],
+            size_x: 256,
+            size_y: 256,
+            is_main: true,
+            owner,
+            is_estate_manager: manager,
+            product_name: String::new(),
+            billable_factor: 1.0,
+        };
+        let parcel = |owner: Uuid| ParcelInfo {
+            owner_id: owner,
+            is_group_owned: owner == land,
+            ..Default::default()
+        };
+        let groups = [group(50, powers::LAND_DIVIDE_JOIN)];
+        let of = |owner: Uuid, r: Option<&aurora_net::RegionInfo>, god: bool| {
+            let a = AgentRights {
+                id: me(),
+                groups: &groups,
+                god,
+            };
+            panel_rights(&parcel(owner), &a, r)
+        };
+        let changes = aurora_net::region_flags::ALLOW_PARCEL_CHANGES;
+        let manager = region(estate, true, 0);
+        assert_eq!(of(estate, Some(&manager), false), (true, true), "the estate's land");
+        assert_eq!(of(me(), Some(&manager), false), (true, true), "their own land");
+        assert_eq!(of(land, Some(&manager), false), (true, false), "land of a group they divide for");
+        assert_eq!(of(tenant, Some(&manager), false), (false, false), "a tenant's land");
+        // the region's owner, whatever IsEstateManager says
+        assert_eq!(of(me(), Some(&region(me(), false, 0)), false), (true, true));
+        // no estate right
+        let plain = region(estate, false, 0);
+        assert_eq!(of(estate, Some(&plain), false), (false, false));
+        assert_eq!(of(me(), Some(&plain), false), (false, true), "the estate allows no change");
+        assert_eq!(of(me(), Some(&region(estate, false, changes)), false), (true, true));
+        assert_eq!(of(tenant, Some(&plain), true), (true, true), "a god");
+        assert_eq!(of(me(), None, false), (false, false), "no region known yet");
     }
 
     #[test]

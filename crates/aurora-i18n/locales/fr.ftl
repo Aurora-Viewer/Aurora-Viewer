@@ -13280,6 +13280,7 @@ ui-land-manage-lock-preview = Vous voyez la parcelle comme un visiteur : rien n'
 ui-land-manage-lock-public = Vous voyez les réglages sans pouvoir les modifier : un terrain public est géré par Linden Lab.
 ui-land-manage-lock-group = Vous voyez les réglages sans pouvoir les modifier : seuls les officiers de { $group } ayant les droits correspondants le peuvent.
 ui-land-manage-lock-owner = Vous voyez les réglages sans pouvoir les modifier : seul le propriétaire de la parcelle le peut.
+ui-land-manage-lock-but-ownership = Ce que vous pouvez encore faire de cette parcelle se trouve dans « { $section } ».
 ui-land-manage-missing-power = Lecture seule : il faut le droit de groupe « { $power } ».
 ui-land-manage-access-estate = Le domaine ne laisse pas les parcelles restreindre leur accès.
 ui-land-manage-set-by-estate = Imposé par le domaine.

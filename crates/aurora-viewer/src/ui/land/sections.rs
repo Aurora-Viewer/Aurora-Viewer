@@ -1261,7 +1261,7 @@ fn environment(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
         _ => None,
     };
     // canEdit: LLEnvironment::canAgentUpdateParcelEnvironment and the estate's permission
-    let can_edit = !e.lock && unavailable.is_none() && v.owns(powers::LAND_ALLOW_ENVIRONMENT) && parcel.region_allow_env_override;
+    let can_edit = !e.lock && unavailable.is_none() && v.can(powers::LAND_ALLOW_ENVIRONMENT) && parcel.region_allow_env_override;
     let can_enable = can_edit && summary.as_ref().is_some_and(|e| e.has_day);
     let loading = matches!(env, EnvState::Loading);
     let current = super::manage::environment_choice(&env);
@@ -1412,6 +1412,10 @@ fn environment(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
     }
 }
 
+/// The sale, the deed and what cannot be undone. Not under `Env::lock`: it
+/// says that nothing needing a power on the parcel can be changed, and the
+/// estate's managers and the officers of the parcel's group have rights
+/// here without one (#7025).
 fn ownership(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
     let p = e.p;
     let v = e.v;
@@ -1419,8 +1423,7 @@ fn ownership(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
     let agent = v.agent;
     let is_public = parcel.owner_id.is_nil();
     let is_leased = parcel.status == OS_LEASED;
-    let region_owner = v.region.as_ref().is_some_and(|r| r.owner == agent);
-    let estate_manager = v.region.as_ref().is_some_and(|r| r.estate_manager);
+    let region_owner = v.region_owner();
     let owner = if is_public {
         aurora_i18n::tr!("status-none").to_owned()
     } else if parcel.is_group_owned {
@@ -1441,7 +1444,7 @@ fn ownership(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
     };
     heading_caption(ui, p, &caption);
     // deeding: our land with a group we are in; doing it needs GP_LAND_DEED
-    let enable_deed = !e.lock && parcel.owner_id == agent && !parcel.group_id.is_nil() && v.rights().in_group(&parcel.group_id);
+    let enable_deed = !e.preview && v.can_allow_deed();
     let allow_deed = parcel.flags & pf::ALLOW_DEED_TO_GROUP != 0;
     group(ui, p, |rows| {
         rows.row(
@@ -1478,10 +1481,7 @@ fn ownership(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
 
     // sale
     heading_caption(ui, p, aurora_i18n::tr!("ui-land-m-cap-sell"));
-    let region_xfer = !v.region_flag(rf::BLOCK_LAND_RESELL);
-    let estate_sellable = parcel.auction_id == 0 && estate_manager && v.region.as_ref().is_some_and(|r| parcel.owner_id == r.owner);
-    let owner_sellable = region_xfer && parcel.auction_id == 0 && v.can(powers::LAND_SET_SALE_INFO);
-    let can_be_sold = !e.lock && (owner_sellable || estate_sellable);
+    let can_be_sold = !e.preview && v.can_sell();
     let for_sale = parcel.flags & pf::FOR_SALE != 0;
     group(ui, p, |rows| {
         let mut says = Setting::Sale.words(parcel, &e.now);
@@ -1571,17 +1571,9 @@ fn ownership(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
     // what cannot be undone: deed and abandon, the land's name typed first;
     // they act on the parcel the simulator has, so not over unsaved changes
     // (a staged group or "Allow deed" would offer a deed it refuses)
-    let real = e.was;
     let staged = !e.changed.is_empty();
-    let can_deed = !e.lock
-        && !staged
-        && real.flags & pf::ALLOW_DEED_TO_GROUP != 0
-        && !real.group_id.is_nil()
-        && v.rights().has_power(&real.group_id, powers::LAND_DEED)
-        && !real.is_group_owned;
-    let release = !e.lock
-        && !staged
-        && (v.owns(powers::LAND_RELEASE) || (estate_manager && v.region.as_ref().is_some_and(|r| real.owner_id != r.owner)));
+    let can_deed = !e.preview && !staged && v.can_deed(e.was);
+    let release = !e.preview && !staged && v.can_release();
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         ui.add_space(2.0);
@@ -1610,25 +1602,28 @@ fn ownership(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
         danger: true,
     };
     rows.row(e, line, |ui| {
-        let abandon = widgets::action_button_if(
-            ui,
-            p,
-            "",
-            aurora_i18n::tr!("common-abandon-land"),
-            widgets::ActionKind::SoftDanger,
-            vec2(0.0, 30.0),
-            release,
-        );
-        let abandon = if staged {
-            abandon.on_disabled_hover_text(aurora_i18n::tr!("ui-land-m-save-first"))
-        } else {
-            abandon
-        };
-        if abandon.clicked() {
-            s.dialog = Some(Dialog::Typed {
-                action: Confirm::Release,
-                typed: String::new(),
-            });
+        // "Reclaim land" above takes its place for the region's owner
+        if !region_owner {
+            let abandon = widgets::action_button_if(
+                ui,
+                p,
+                "",
+                aurora_i18n::tr!("common-abandon-land"),
+                widgets::ActionKind::SoftDanger,
+                vec2(0.0, 30.0),
+                release,
+            );
+            let abandon = if staged {
+                abandon.on_disabled_hover_text(aurora_i18n::tr!("ui-land-m-save-first"))
+            } else {
+                abandon
+            };
+            if abandon.clicked() {
+                s.dialog = Some(Dialog::Typed {
+                    action: Confirm::Release,
+                    typed: String::new(),
+                });
+            }
         }
         if widgets::action_button_if(
             ui,

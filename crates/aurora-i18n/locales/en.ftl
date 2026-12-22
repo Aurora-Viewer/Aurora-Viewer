@@ -13266,6 +13266,7 @@ ui-land-manage-lock-preview = You are looking at the parcel as a visitor: nothin
 ui-land-manage-lock-public = You see the settings without being able to change them: public land is managed by Linden Lab.
 ui-land-manage-lock-group = You see the settings without being able to change them: only the officers of { $group } with the matching powers can.
 ui-land-manage-lock-owner = You see the settings without being able to change them: only the parcel owner can.
+ui-land-manage-lock-but-ownership = What you can still do with this parcel is under “{ $section }”.
 ui-land-manage-missing-power = Read only: this needs the group power “{ $power }”.
 ui-land-manage-access-estate = The estate does not let parcels restrict their access.
 ui-land-manage-set-by-estate = Required by the estate.

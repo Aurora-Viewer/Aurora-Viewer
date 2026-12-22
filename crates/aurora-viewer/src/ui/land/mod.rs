@@ -52,6 +52,8 @@ mod objects;
 mod options;
 mod overview;
 mod people;
+#[cfg(test)]
+mod rights_tests;
 mod scripts;
 mod sections;
 mod settings;
@@ -254,6 +256,53 @@ impl View {
     /// isParcelOwnedByAgent(parcel, power).
     fn owns(&self, power: u64) -> bool {
         self.parcel.as_ref().is_some_and(|p| owned_by_agent(p, &self.rights(), power))
+    }
+
+    fn region_owner(&self) -> bool {
+        self.region.as_ref().is_some_and(|r| r.owner == self.agent)
+    }
+
+    /// Who may set the parcel for sale, change its sale or cancel it
+    /// (LLPanelLandGeneral::refresh, can_be_sold): who may modify it with
+    /// GP_LAND_SET_SALE_INFO where the region allows the resale, and the
+    /// estate's managers for the land of the estate's owner. Not during an
+    /// auction.
+    fn can_sell(&self) -> bool {
+        let (Some(p), Some(r)) = (self.parcel.as_ref(), self.region.as_ref()) else {
+            return false;
+        };
+        let owner = r.flags & aurora_net::region_flags::BLOCK_LAND_RESELL == 0 && self.can(crate::world::land::powers::LAND_SET_SALE_INFO);
+        p.auction_id == 0 && (owner || (r.estate_manager && p.owner_id == r.owner))
+    }
+
+    /// Who may abandon the parcel (LLPanelLandGeneral::refresh,
+    /// can_release): its owner, the owning group's power, and the estate's
+    /// managers for land the estate's owner does not hold. The region's
+    /// owner has "Reclaim land" in its place.
+    fn can_release(&self) -> bool {
+        let estate = self
+            .parcel
+            .as_ref()
+            .zip(self.region.as_ref())
+            .is_some_and(|(p, r)| r.estate_manager && p.owner_id != r.owner);
+        !self.region_owner() && (self.owns(crate::world::land::powers::LAND_RELEASE) || estate)
+    }
+
+    /// Who may allow the deed (LLPanelLandGeneral::refresh, enable_deed):
+    /// the owner, in the parcel's group.
+    fn can_allow_deed(&self) -> bool {
+        self.parcel
+            .as_ref()
+            .is_some_and(|p| p.owner_id == self.agent && !p.group_id.is_nil() && self.rights().in_group(&p.group_id))
+    }
+
+    /// Who may deed `p` (mBtnDeedToGroup): an officer of its group with
+    /// GP_LAND_DEED once the owner allowed it, the owner or not.
+    fn can_deed(&self, p: &ParcelInfo) -> bool {
+        p.flags & aurora_net::parcel_flags::ALLOW_DEED_TO_GROUP != 0
+            && !p.group_id.is_nil()
+            && self.rights().has_power(&p.group_id, crate::world::land::powers::LAND_DEED)
+            && !p.is_group_owned
     }
 
     /// Region flag of the selection region.
@@ -683,6 +732,14 @@ impl LandUi {
         if key == "visibility" {
             self.page = Page::Manage;
             self.manage_sec = manage::Section::General;
+            return;
+        }
+        // the sale, the deed and what cannot be undone: a part of General in
+        // the classic window
+        if key == "ownership" {
+            self.page = Page::Manage;
+            self.manage_sec = manage::Section::Ownership;
+            self.tab = Tab::General;
             return;
         }
         // People's allowed list, shown first in a compact window
@@ -1122,8 +1179,7 @@ impl LandUi {
             r.info.as_ref().map(|i| RegionView {
                 name: i.name.clone(),
                 owner: i.owner,
-                // LLViewerRegion::canManageEstate counts a god
-                estate_manager: i.is_estate_manager || world.god_level > 0,
+                estate_manager: crate::world::land::manages_estate(i, &world.agent_rights()),
                 product: i.product_name.clone(),
                 sim_access: i.sim_access,
                 flags: i.region_flags,

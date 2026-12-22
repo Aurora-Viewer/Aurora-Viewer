@@ -378,6 +378,19 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, s: &mut LandUi, v: &View, w
     let Some(dialog) = s.dialog.take() else {
         return;
     };
+    // the right the question was opened with may be gone meanwhile: it closes
+    let allowed = match &dialog {
+        Dialog::Sell(_) => v.can_sell(),
+        Dialog::Confirm(Confirm::Release)
+        | Dialog::Typed {
+            action: Confirm::Release, ..
+        } => v.can_release(),
+        Dialog::Confirm(Confirm::Deed) | Dialog::Typed { action: Confirm::Deed, .. } => v.parcel.as_ref().is_some_and(|p| v.can_deed(p)),
+        _ => true,
+    };
+    if !allowed {
+        return;
+    }
     let parcel = v.parcel.clone();
     let next = match dialog {
         Dialog::Message(msg) => {

@@ -101,7 +101,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
         _ => None,
     };
     // canEdit: LLEnvironment::canAgentUpdateParcelEnvironment and the estate's permission
-    let can_edit = v.owns(powers::LAND_ALLOW_ENVIRONMENT) && parcel.region_allow_env_override;
+    let can_edit = v.can(powers::LAND_ALLOW_ENVIRONMENT) && parcel.region_allow_env_override;
     let can_enable = can_edit && summary.as_ref().is_some_and(|e| e.has_day);
     ui.columns(2, |cols| {
         let ui = &mut cols[0];

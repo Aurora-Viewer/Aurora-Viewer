@@ -58,6 +58,8 @@ pub enum Role {
     GroupOwner,
     /// Someone else's parcel, a group the avatar is not in.
     Visitor,
+    /// An estate manager, on the land of the estate's owner.
+    Manager,
 }
 
 /// What AURORA_DEMO_LAND asks for.
@@ -94,6 +96,7 @@ fn parse(v: &str) -> Scenario {
             "officer" => s.role = Role::Officer,
             "visitor" => s.role = Role::Visitor,
             "groupowner" => s.role = Role::GroupOwner,
+            "manager" => s.role = Role::Manager,
             "classic" => s.classic = true,
             "as-officer" => s.view_as = Some("officer".into()),
             "as-visitor" => s.view_as = Some("visitor".into()),
@@ -124,6 +127,11 @@ fn role() -> Role {
         None if super::env::parcel_scenario() => Role::Owner,
         None => Role::Member,
     }
+}
+
+/// The avatar manages the demo estate (RegionHandshake IsEstateManager).
+pub fn estate_manager() -> bool {
+    scenario().is_some_and(|s| s.role == Role::Manager)
 }
 
 /// The powers an officer has in the owning group: everything of the land
@@ -188,6 +196,8 @@ fn initial(role: Role) -> ParcelInfo {
         Role::Owner => (DEMO_AGENT, DEMO_GROUP1),
         Role::Member | Role::Officer | Role::GroupOwner => (DEMO_GROUP1, DEMO_GROUP1),
         Role::Visitor => (DEMO_NOVA, VISITOR_GROUP),
+        // the demo region's owner (`region::estate_owner`)
+        Role::Manager => (DEMO_LOUP, VISITOR_GROUP),
     };
     ParcelInfo {
         local_id: 1,
@@ -911,6 +921,7 @@ mod tests {
         let s = parse("overview:classic:visitor");
         assert_eq!((s.tab.as_str(), s.role, s.classic), ("overview", Role::Visitor, true));
         assert_eq!(parse("access:officer").role, Role::Officer);
+        assert_eq!(parse("general:manager").role, Role::Manager);
         let s = parse("overview:groupowner:as-officer:compact");
         assert_eq!(
             (s.role, s.view_as.as_deref(), s.size.as_deref()),

@@ -1,7 +1,7 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   llinventory/llparcel.cpp, llinventory/llparcel.h, newview/llslurl.cpp,
-//   newview/llslurl.h
+//   newview/llfloaterland.cpp, llinventory/llparcel.cpp,
+//   llinventory/llparcel.h, newview/llslurl.cpp, newview/llslurl.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -18,7 +18,7 @@ use crate::theme::Palette;
 use crate::world::World;
 use crate::world::land::{can_agent_buy, powers};
 use aurora_net::land::{LandCommand, OS_LEASE_PENDING, OS_LEASED};
-use aurora_net::{parcel_flags as pf, region_flags as rf};
+use aurora_net::parcel_flags as pf;
 use egui::RichText;
 
 pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, world: &mut World) {
@@ -29,8 +29,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
     let agent = v.agent;
     let is_public = parcel.owner_id.is_nil();
     let is_leased = parcel.status == OS_LEASED;
-    let region_owner = v.region.as_ref().is_some_and(|r| r.owner == agent);
-    let estate_manager = v.region.as_ref().is_some_and(|r| r.estate_manager);
+    let region_owner = v.region_owner();
     let can_identity = v.can(powers::LAND_CHANGE_IDENTITY);
 
     crate::ui::widgets::section_header(ui, p, "file-info-filled", aurora_i18n::tr!("workspace-land-identity"));
@@ -121,7 +120,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
         });
     });
     // deeding: our land with a group we are in; doing it needs GP_LAND_DEED
-    let enable_deed = parcel.owner_id == agent && !parcel.group_id.is_nil() && v.rights().in_group(&parcel.group_id);
+    let enable_deed = v.can_allow_deed();
     let allow_deed = parcel.flags & pf::ALLOW_DEED_TO_GROUP != 0;
     ui.horizontal(|ui| {
         ui.add_space(super::KEY_W);
@@ -138,15 +137,9 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
             world.land.update(|u| u.flags = set(u.flags, pf::ALLOW_DEED_TO_GROUP, on));
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let can_deed = v.rights().has_power(&parcel.group_id, powers::LAND_DEED);
-            if button(
-                ui,
-                p,
-                aurora_i18n::tr!("common-deed"),
-                allow_deed && !parcel.group_id.is_nil() && can_deed && !parcel.is_group_owned,
-            )
-            .on_hover_text(aurora_i18n::tr!("ui-land-general-you-can-only-deed-land-if-you-have-an"))
-            .clicked()
+            if button(ui, p, aurora_i18n::tr!("common-deed"), v.can_deed(&parcel))
+                .on_hover_text(aurora_i18n::tr!("ui-land-general-you-can-only-deed-land-if-you-have-an"))
+                .clicked()
             {
                 s.dialog = Some(Dialog::Confirm(Confirm::Deed));
             }
@@ -171,10 +164,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
     ui.add_space(10.0);
     crate::ui::widgets::section_header(ui, p, "tag-filled", aurora_i18n::tr!("workspace-land-sale"));
     // sale
-    let region_xfer = !v.region_flag(rf::BLOCK_LAND_RESELL);
-    let estate_sellable = parcel.auction_id == 0 && estate_manager && v.region.as_ref().is_some_and(|r| parcel.owner_id == r.owner);
-    let owner_sellable = region_xfer && parcel.auction_id == 0 && v.can(powers::LAND_SET_SALE_INFO);
-    let can_be_sold = owner_sellable || estate_sellable;
+    let can_be_sold = v.can_sell();
     let for_sale = parcel.flags & pf::FOR_SALE != 0;
     row(ui, p, aurora_i18n::tr!("common-for-sale"), |ui| {
         if for_sale {
@@ -281,7 +271,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
     // LLPanelLandGeneral::refresh: for the active group, with the power
     let active_group = world.groups.active;
     let buy_group = !active_group.is_nil() && can_agent_buy(&parcel, &v.rights(), Some(active_group), can_access);
-    let release = v.owns(powers::LAND_RELEASE) || (estate_manager && v.region.as_ref().is_some_and(|r| parcel.owner_id != r.owner));
+    let release = v.can_release();
     // a pass: someone else's land selling passes (not while banned)
     let use_pass = super::overview::can_buy_pass(&parcel, agent, super::overview::collision_banned(world));
     ui.horizontal(|ui| {

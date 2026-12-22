@@ -8,11 +8,11 @@ use aurora_net::land::{LandCommand, OS_LEASE_PENDING};
 const ORIGINAL: &str = "Original parcel";
 const RENAMED: &str = "New parcel";
 
-struct Harness {
+pub(super) struct Harness {
     ctx: egui::Context,
     palette: Palette,
-    land: LandUi,
-    world: World,
+    pub(super) land: LandUi,
+    pub(super) world: World,
     time: f64,
     classic: bool,
     open: bool,
@@ -20,7 +20,7 @@ struct Harness {
     streams: Vec<String>,
 }
 impl Harness {
-    fn new(classic: bool) -> Self {
+    pub(super) fn new(classic: bool) -> Self {
         let ctx = egui::Context::default();
         // the icon-only buttons ("View as") are found by their names
         ctx.enable_accesskit();
@@ -61,7 +61,7 @@ impl Harness {
         harness.world.land.take_commands();
         harness
     }
-    fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
+    pub(super) fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
         self.time += 0.1;
         let mut output = self.ctx.run_ui(
             egui::RawInput {
@@ -109,7 +109,11 @@ impl Harness {
             ))
         })
     }
-    fn click(&mut self, label: &str) {
+    /// Whether that text or that button is drawn.
+    pub(super) fn draws(output: &egui::FullOutput, label: &str) -> bool {
+        output.shapes.iter().any(|s| Self::label_rect(&s.shape, label).is_some()) || Self::button_rect(output, label).is_some()
+    }
+    pub(super) fn click(&mut self, label: &str) {
         let output = self.frame(vec![]);
         let pos = output
             .shapes
@@ -158,7 +162,7 @@ impl Harness {
 }
 
 impl Harness {
-    fn parcel(&mut self) -> &mut ParcelInfo {
+    pub(super) fn parcel(&mut self) -> &mut ParcelInfo {
         Arc::make_mut(self.world.land.sel.as_mut().expect("selection").parcel.as_mut().expect("parcel"))
     }
 

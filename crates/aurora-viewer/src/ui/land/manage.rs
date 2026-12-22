@@ -218,6 +218,39 @@ pub(super) fn missing_powers(v: &View) -> Vec<&'static str> {
     names
 }
 
+/// Ownership has something for the agent, who may hold no power on the
+/// parcel: its sale or its abandonment for the estate's managers, the deed
+/// for an officer of its group. `real`: the parcel the simulator has.
+pub(super) fn ownership_open(v: &View, real: &ParcelInfo, preview: Option<Preview>) -> bool {
+    preview.is_none() && (v.can_sell() || v.can_release() || v.can_allow_deed() || v.can_deed(real))
+}
+
+/// Whether every change of `changed` is still the agent's to send: the
+/// sale and the deed by their own rules, which need no power on the
+/// parcel, the other settings while the page is not locked.
+fn can_save<'a>(v: &View, changed: impl IntoIterator<Item = &'a Setting>) -> bool {
+    let open = lock_banner(v, None, "").is_none();
+    changed.into_iter().all(|s| match s {
+        Setting::Sale => v.can_sell(),
+        Setting::AllowDeed | Setting::Contribute => v.can_allow_deed(),
+        _ => open,
+    })
+}
+
+/// A "Worth a look" fix is offered to who may change its setting.
+fn can_fix(v: &View, fix: Fix) -> bool {
+    match fix {
+        Fix::AutoReturn(_) => [
+            powers::LAND_RETURN_GROUP_OWNED,
+            powers::LAND_RETURN_GROUP_SET,
+            powers::LAND_RETURN_NON_GROUP,
+        ]
+        .into_iter()
+        .any(|power| v.can(power)),
+        Fix::OwnTerrain => v.can(powers::LAND_EDIT),
+    }
+}
+
 /// A section the agent may partly manage: the power one of its settings
 /// lacks, said once under its title.
 pub(super) fn missing_power(v: &View, power: u64) -> Option<String> {
@@ -354,8 +387,11 @@ pub(super) struct Env<'a> {
     pub changed: &'a HashSet<Setting>,
     pub size: Size,
     pub control_w: f32,
-    /// Nothing can be changed (a preview or no right at all).
+    /// Nothing can be changed (a preview or no right at all), except by the
+    /// rights of its own that Ownership checks.
     pub lock: bool,
+    /// Someone else's view of the window: nothing at all can be changed.
+    pub preview: bool,
     pub group: &'a str,
     pub flash: Option<(Setting, f32)>,
     /// The parcel's day (hours) as the stage has it, and its auto return.
@@ -894,7 +930,9 @@ pub(super) fn show(
     let worth = if lock {
         Vec::new()
     } else {
-        super::settings::worth_a_look(&parcel, clean_now)
+        let mut worth = super::settings::worth_a_look(&parcel, clean_now);
+        worth.retain(|w| can_fix(v, w.fix));
+        worth
     };
     let e = Env {
         p,
@@ -907,6 +945,7 @@ pub(super) fn show(
         size,
         control_w,
         lock,
+        preview: preview.is_some(),
         group: &group,
         flash,
         day,
@@ -930,7 +969,14 @@ pub(super) fn show(
             ui.set_width(ui.available_width() - 10.0);
             ui.spacing_mut().item_spacing.y = 0.0;
             if let Some(text) = &banner {
-                lock_bar(ui, p, text);
+                if !ownership_open(v, &was, preview) {
+                    lock_bar(ui, p, text);
+                } else if s.manage_sec != Section::Ownership {
+                    lock_bar(ui, p, text);
+                    let own = aurora_i18n::tr!("ui-land-manage-lock-but-ownership", section = Section::Ownership.label());
+                    crate::ui::sheet::lock_line(ui, p, &own);
+                    ui.add_space(8.0);
+                }
             }
             if preview == Some(Preview::Officer) {
                 let missing = missing_powers(v);
@@ -947,7 +993,12 @@ pub(super) fn show(
             for w in worth.iter().filter(|w| w.sections.contains(&sec)) {
                 worth_card(ui, p, s, world, &parcel, w);
             }
-            if !lock && let Some(m) = missing_power(v, sec.power()) {
+            // the estate's managers sell the estate's land without the power
+            let sells = sec == Section::Ownership && v.can_sell();
+            if !lock
+                && !sells
+                && let Some(m) = missing_power(v, sec.power())
+            {
                 crate::ui::sheet::lock_line(ui, p, &m);
                 ui.add_space(8.0);
             }
@@ -1196,7 +1247,9 @@ fn footer(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, foot: Rect, preview: Optio
     let words = |ui: &mut egui::Ui, text: &str, ink: Color32| {
         ui.label(egui::RichText::new(text).size(12.5).color(ink));
     };
-    if preview.is_some() || e.lock {
+    let savable = can_save(e.v, e.changed);
+    let locked = e.lock && !(savable && ownership_open(e.v, e.was, None));
+    if preview.is_some() || locked {
         widgets::glyph(ui, "eye-filled", p.muted, 14.0);
         words(ui, aurora_i18n::tr!("ui-land-m-foot-locked"), p.muted);
         return;
@@ -1228,6 +1281,7 @@ fn footer(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, foot: Rect, preview: Optio
             vec2(0.0, 28.0),
         )
         .clicked()
+            && s.undo.as_ref().is_some_and(|(undo, _)| can_save(e.v, &changed_settings(undo)))
         {
             s.undo_now = true;
         }
@@ -1238,7 +1292,7 @@ fn footer(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, foot: Rect, preview: Optio
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         let any = count > 0;
         let save = aurora_i18n::tr!("common-save");
-        crate::ui::sheet::editable(ui, any, |ui| {
+        crate::ui::sheet::editable(ui, any && savable, |ui| {
             if widgets::primary_button_sized(ui, p, save, fit(ui, save)).clicked() {
                 s.review = true;
             }
@@ -1339,7 +1393,11 @@ fn review(ctx: &egui::Context, e: &Env, s: &mut LandUi, stage: &Stage) {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let save = aurora_i18n::tr!("common-save");
-                if widgets::primary_button_sized(ui, p, save, fit(ui, save)).clicked() {
+                // a right lost meanwhile: Revert or Discard only
+                let pressed = crate::ui::sheet::editable(ui, can_save(e.v, &list), |ui| {
+                    widgets::primary_button_sized(ui, p, save, fit(ui, save)).clicked()
+                });
+                if pressed {
                     s.save_now = true;
                     s.review = false;
                     if s.closing {

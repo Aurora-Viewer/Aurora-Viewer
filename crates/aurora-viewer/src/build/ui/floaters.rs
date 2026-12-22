@@ -906,7 +906,9 @@ fn confirm(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world: &mut W
             }
         }
         Confirm::Divide => {
-            if let Some((handle, west, south, east, north)) = tool.land.selection_local(world) {
+            if super::tools::parcel_rights(tool, world).0
+                && let Some((handle, west, south, east, north)) = tool.land.selection_local(world)
+            {
                 tool.send(BuildCmd::ParcelDivide {
                     handle,
                     west,
@@ -926,7 +928,9 @@ fn confirm(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world: &mut W
                 let h = world.regions.values().find(|r| r.info.as_ref().is_some_and(|i| i.is_main))?.handle;
                 world.parcel.clone().map(|pi| (h, pi))
             });
-            if let Some((handle, pi)) = target {
+            if super::tools::parcel_rights(tool, world).1
+                && let Some((handle, pi)) = target
+            {
                 tool.send(BuildCmd::ParcelRelease {
                     handle,
                     local_id: pi.local_id,

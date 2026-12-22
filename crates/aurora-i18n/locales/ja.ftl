@@ -13076,6 +13076,7 @@ ui-land-manage-lock-preview = 訪問者として区画を表示しています�
 ui-land-manage-lock-public = 設定は表示されますが変更できません：公共の土地はLinden Labが管理しています。
 ui-land-manage-lock-group = 設定は表示されますが変更できません：変更できるのは対応する権限を持つ{ $group }のオフィサーのみです。
 ui-land-manage-lock-owner = 設定は表示されますが変更できません：変更できるのは区画の所有者のみです。
+ui-land-manage-lock-but-ownership = この区画でまだできることは「{ $section }」にあります。
 ui-land-manage-missing-power = 読み取り専用：グループの権限「{ $power }」が必要です。
 ui-land-manage-access-estate = 不動産は区画がアクセスを制限することを許可していません。
 ui-land-manage-set-by-estate = 不動産により必須です。
