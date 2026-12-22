@@ -210,6 +210,15 @@ pub fn start() -> (Vec3, Vec3) {
     (at(-1.0, 0.0, 0.05 + 0.84), look)
 }
 
+/// Where the first of AURORA_DEMO_CROWD stand when the room is there: five
+/// inside before the avatar, one on the porch. The others keep their place.
+const GUESTS: [(f32, f32); 6] = [(3.0, -2.2), (3.0, -0.9), (3.0, 0.6), (1.6, 1.6), (1.6, -1.8), (1.0, -5.1)];
+
+pub fn guest(k: u32) -> Option<Vec3> {
+    let (x, y) = GUESTS.get(k as usize).copied().filter(|_| enabled())?;
+    Some(at(x, y, 0.05 + 0.84))
+}
+
 /// AURORA_DEMO_GLITTER: from the start position to the panels on the south
 /// wall, seen at a slant (the camera, 3 m behind the avatar, stays inside
 /// the north wall).

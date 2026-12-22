@@ -9799,7 +9799,9 @@ pub fn crowd_events(n: u32, rigged: bool) -> Vec<NetEvent> {
         let avatar_id = crowd_skin::local_id(k);
         let mut a = prim(
             avatar_id,
-            crowd_skin::origin(k, n, shirts),
+            neon_room::guest(k)
+                .or_else(|| lamp_walk::guest(k))
+                .unwrap_or_else(|| crowd_skin::origin(k, n, shirts)),
             Quat::from_rotation_z(k as f32 * 0.7),
             Vec3::new(0.45, 0.6, 1.9),
             boxp,

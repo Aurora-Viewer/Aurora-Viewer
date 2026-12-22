@@ -32,6 +32,11 @@
 //! the left: the shadow of the hair on the clothes under it. `beam`: that
 //! lamp a projector turned to the avatar.
 //!
+//! AURORA_DEMO_LAMP_WALK=guests: the three lamps, and the first three of
+//! AURORA_DEMO_CROWD by the wall, two in their light and one behind its near
+//! end, where none of them reaches: how an avatar drawn as an impostor
+//! (AURORA_MAX_AVATARS=1) is lit by the lamps against one drawn in full.
+//!
 //! An automated capture holds the view (`view`) as AURORA_DEMO_LAMP_ROWS's:
 //! from behind the lamps, at the wall. AURORA_DEMO_CAM replaces it.
 
@@ -86,6 +91,12 @@ const RING_VIEW: (f32, f32, f32, f32) = (1.0, 0.25, 1.75, 1.45);
 /// The lamp of `back`: how far behind the avatar, how far to its left, and
 /// how high over the ground (m).
 const BACK_LAMP: Vec3 = Vec3::new(1.6, 1.4, 2.2);
+/// The avatars of `guests`: how far along the walk and how far to its left
+/// (m), the last behind the wall.
+const GUESTS: [(f32, f32); 3] = [(2.0, 0.4), (4.6, 0.8), (-2.6, 3.6)];
+/// Its view, past the wall's near end: the eye's and the target's places
+/// along the walk, to its left and over the ground (m).
+const GUESTS_VIEW: (Vec3, Vec3) = (Vec3::new(-8.0, 0.6, 2.0), Vec3::new(0.0, 1.9, 1.0));
 /// The way the avatar faces at the start of the demo.
 const FACING: Vec3 = Vec3::new(0.8, 0.4, 0.0);
 
@@ -93,6 +104,8 @@ const FACING: Vec3 = Vec3::new(0.8, 0.4, 0.0);
 enum Scene {
     Lamps,
     Wide,
+    /// The three lamps, with avatars on both sides of the wall.
+    Guests,
     /// (seen from below)
     Crease(bool),
     /// Thin bars over the walk, for a soft striped shade.
@@ -114,6 +127,7 @@ fn scene() -> Option<Scene> {
     match std::env::var("AURORA_DEMO_LAMP_WALK").ok()?.trim() {
         "1" => Some(Scene::Lamps),
         "wide" => Some(Scene::Wide),
+        "guests" => Some(Scene::Guests),
         "crease" => Some(Scene::Crease(false)),
         "crease-low" => Some(Scene::Crease(true)),
         "slats" => Some(Scene::Slats),
@@ -152,6 +166,14 @@ pub fn view() -> Option<(Vec3, Vec3)> {
     })
 }
 
+/// Where avatar `k` of AURORA_DEMO_CROWD stands in `guests`: its middle.
+pub fn guest(k: u32) -> Option<Vec3> {
+    let (far, side) = GUESTS.get(k as usize).copied().filter(|_| scene() == Some(Scene::Guests))?;
+    let (start, along, _) = layout();
+    let at = start + along * far + Vec3::new(-along.y, along.x, 0.0) * side;
+    Some(at.with_z(super::floor_at(at.x, at.y) + 0.84))
+}
+
 /// Where the two balls of `crease` touch, from the walk's start: along it,
 /// to its left and up.
 fn crease() -> Vec3 {
@@ -171,6 +193,10 @@ fn view_from(start: Vec3, along: Vec3, level: f32, scene: Scene) -> (Vec3, Vec3)
         let right = Vec3::new(facing.y, -facing.x, 0.0);
         let eye = start - facing * RING_VIEW.0 + right * RING_VIEW.1 + Vec3::Z * (level + RING_VIEW.2);
         return (eye, start + Vec3::Z * (level + RING_VIEW.3));
+    }
+    if scene == Scene::Guests {
+        let place = |p: Vec3| start + along * p.x + left * p.y + Vec3::Z * (level + p.z);
+        return (place(GUESTS_VIEW.0), place(GUESTS_VIEW.1));
     }
     let middle = start + along * 4.0;
     let eye = middle - left * 7.5 + Vec3::Z * (level + 2.2);
@@ -233,7 +259,7 @@ fn objects(start: Vec3, along: Vec3, level: f32, scene: Scene) -> Vec<ObjectUpda
     // (side, height, along, size)
     let c = crease();
     let lamps: Vec<(f32, f32, f32, f32)> = match scene {
-        Scene::Lamps | Scene::Slats => LAMPS.iter().map(|&far| (LAMP_SIDE, LAMP_HEIGHT, far, 0.06)).collect(),
+        Scene::Lamps | Scene::Guests | Scene::Slats => LAMPS.iter().map(|&far| (LAMP_SIDE, LAMP_HEIGHT, far, 0.06)).collect(),
         Scene::Wide => vec![WIDE_LAMP],
         Scene::Ring | Scene::Back(_) => Vec::new(),
         Scene::Crease(_) => vec![(-(c.y - CREASE_LAMP), c.z, c.x, 0.06)],
@@ -355,6 +381,28 @@ fn lamp(id: u32, place: Vec3, intensity: f32, toward: Option<Vec3>) -> ObjectUpd
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_wall_hides_every_lamp_from_the_last_guest_only() {
+        // (along the walk, to its left; the wall's near face)
+        let face = WALL_SIDE;
+        let ends = (4.0 - WALL.x * 0.5, 4.0 + WALL.x * 0.5);
+        for (k, (far, side)) in GUESTS.into_iter().enumerate() {
+            for lamp in LAMPS {
+                let t = (face + LAMP_SIDE) / (side + LAMP_SIDE);
+                let crossing = lamp + (far - lamp) * t;
+                let hidden = t < 1.0 && crossing > ends.0 && crossing < ends.1;
+                assert_eq!(hidden, k == 2, "guest {k}, lamp at {lamp}");
+            }
+            // it would be lit, but for the wall
+            assert!(
+                LAMPS.iter().any(|&lamp| (far - lamp).hypot(side + LAMP_SIDE) < LAMP_RADIUS * 0.8),
+                "guest {k}"
+            );
+        }
+        // the view sees both sides of the wall, past its near end
+        assert!(GUESTS_VIEW.0.x < ends.0 && GUESTS_VIEW.0.y < face);
+    }
 
     #[test]
     fn the_walk_passes_between_the_lamps_and_the_wall() {

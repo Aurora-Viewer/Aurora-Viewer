@@ -6487,7 +6487,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_LAMP_BLINK=<frames>` | A lamp ahead of the start view, switched off and on every `frames` frames |
 | `AURORA_DEMO_LAMP_MOVE=<frames>[,<stop>]` | The same lamp carried from side to side behind a post, a crossing every `frames` frames |
 | `AURORA_DEMO_LAMP_ROWS=1` | 64 small lamps in an 8 × 8 grid over a pale plate with seven low walls, ahead of the start view and seen from above it: a still, mostly shadowed floor that about twenty traced lamps reach |
-| `AURORA_DEMO_LAMP_WALK=1`, `wide`, `crease`, `crease-low`, `slats`, `ring`, `back` or `beam` | A wall along the walk of `AURORA_DEMO_RT_WALK`, three street lamps (or one large lamp close by) and four posts: the lamps' traced shadows of the avatar that walks and of the posts that stand; or two balls 2 mm apart seen close: a lamp's shadow in a tight crease; or a ring of lamps about the avatar's blended hair and clothes, or one lamp or projector behind them |
+| `AURORA_DEMO_LAMP_WALK=1`, `wide`, `guests`, `crease`, `crease-low`, `slats`, `ring`, `back` or `beam` | A wall along the walk of `AURORA_DEMO_RT_WALK`, three street lamps (or one large lamp close by) and four posts: the lamps' traced shadows of the avatar that walks and of the posts that stand; or two balls 2 mm apart seen close: a lamp's shadow in a tight crease; or a ring of lamps about the avatar's blended hair and clothes, or one lamp or projector behind them |
 | `AURORA_DEMO_REFLECT_EDGE=1`, `edge`, `turn` or `up` | A pillar and a cube before a mirror laid on the ground, in an open place: what a traced reflection and the indirect light show of a face must not change as it leaves the screen |
 | `AURORA_DEMO_SNOW_TRACED=1` | A tilted mirror, a shed and a pale wall on a plate in the lying snow: the snow in a traced reflection and the light it bounces, on and off the screen, and none under a roof |
 | `AURORA_DEMO_THIN_SHADOWS=1\|turn\|slit\|shade\|bars[,turn]` | Thin rods and wire loops over a pale slab ahead of the start view, for the shadows of parts thinner than a pixel; `turn` turns the view from side to side over them; `slit`: two sheets a hairline apart, for a line of sunlight as thin; `shade` and `bars`: a roof of slats, for the shade little of the sun reaches |
@@ -7481,7 +7481,12 @@ both open states and the selection count. Capture at frame 620.
   `AURORA_CAPTURE_FRAMES=860,862,900`: the shadow is as soft while the
   avatar walks (860, 862) as once it has stopped (900), with no hard or
   ragged outline in front of it and no pale band behind (rt_lights.wgsl
-  `lamp_frames`). `crease` and `crease-low`: on the wall, 1 m along and
+  `lamp_frames`). `guests`: the three lamps, the first three of
+  `AURORA_DEMO_CROWD=3` by the wall, two in their light and one behind its
+  near end, and the view past that end. With `AURORA_MAX_AVATARS=1` (all
+  of them impostors) against `60` (all in full): each is as bright either
+  way, and the one behind the wall is dark (common.wgsl `picture_lamp`).
+  `crease` and `crease-low`: on the wall, 1 m along and
   1.5 m up, two balls of 6 cm one over the other, 2 mm apart, one small
   lamp level with the crease between them, 0.6 m away, and the view held
   20 cm from the crease, from above (`crease`) or from below
@@ -18025,7 +18030,8 @@ What the inventory must show with these scenarios:
   foundation: a 3 m doorway in its south wall lets the sky in (the demo is
   at night, under the moon), its north wall is red, a strip of pink PBR emissive runs along its east wall
   and a cyan emissive tube stands in its north-east corner (no light of
-  their own), with a pale ball by the red wall, a pale box by the doorway
+  their own; the first six of `AURORA_DEMO_CROWD` stand in the room and
+  on the porch), with a pale ball by the red wall, a pale box by the doorway
   and a manual box probe filling the room; outside the doorway, a porch
   under a roof on two posts. Our avatar starts inside at the west end,
   facing the pink strip (`AURORA_DEMO_POS` is ignored). With
