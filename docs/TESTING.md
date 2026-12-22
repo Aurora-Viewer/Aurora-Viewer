@@ -12511,8 +12511,11 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   the global notices on for the run: at 300 and 360 only the other friend
   gets a line and a toast, no sound plays for Nova, and her set's "Show
   notifications" does not bring them back. Open People › Friends, Nova's
-  "…" menu or her contact sheet: "Mute online / offline alerts" is on;
-  turned off, her next notices come back (kept in memory only).
+  "…" menu or her contact sheet: "Mute online / offline alerts" is on
+  (kept in memory only). The demo sends no presence change after 360: to
+  see her alerts come back, start the demo again and turn the entry off
+  between frames 60 and 300; she then gets her lines and toasts at 300 and
+  360 too.
     In Aurora's look, Friends has no display-options gear: search, profile
     pictures and friendship rights stay available. Contact-set lists always
     show pictures; names use the set's explicit UI-name appearance and
