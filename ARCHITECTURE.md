@@ -5037,12 +5037,19 @@ allocate on all the cores, freeing it in place cost several milliseconds.
 
 A mesh can use its prefix immediately. When the prefix alone cannot
 supply any wanted level, `scene/meshes.rs` allows 650 ms to combine its
-disk write with the next block. A single worker created on demand by
-`Jobs::save_mesh` merges these snapshots and compresses and writes the
-generated levels. It counts up to 48 MiB of queued and active buffers
-including allocation capacity. Beyond that limit, further saves use
-the existing shared pool. Only this fallback uses decode slots.
-Shutdown waits for both paths.
+disk write with the next block. Up to four background writers handle
+raw mesh files separately from decodes. They reserve up to 48 MiB for
+at most 64 queued and running snapshots. A larger asset can run alone.
+On saturation the streamer queues one ID per mesh, so later blocks
+join the next snapshot. A fixed array of locks protects each file
+across the read, merge and atomic replacement. If the writer pool
+cannot start, at most one save uses the existing pool.
+
+Generated levels still use a single worker created on demand by
+`Jobs::save_mesh` and a separate 48 MiB budget. Only these derived
+files can spill over to the shared pool during a burst. They never
+take the raw mesh lock. Shutdown drains both paths and feeds deferred
+raw saves within the existing deadline.
 
 For dense rigged assets with several material faces, `mesh_job_faces`
 prepares positions and bounds in original order. It estimates spare

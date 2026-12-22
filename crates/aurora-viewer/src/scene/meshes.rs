@@ -181,6 +181,10 @@ struct MeshEntry {
     save_after: Option<Instant>,
     /// What is held of the asset.
     bytes: MeshBytes,
+    /// Listed once in raw_saves, regardless of how many blocks arrive.
+    save_pending: bool,
+    /// The active job owns the token until it publishes or unwinds.
+    saving: Weak<()>,
     header: Option<MeshHeader>,
     /// Declared TE slots in the finest LOD held, shared by every instance.
     face_count: Option<(usize, usize)>,
@@ -666,6 +670,7 @@ struct HeldPass {
 
 pub struct MeshStreamer {
     entries: FastMap<Uuid, MeshEntry>,
+    raw_saves: VecDeque<Uuid>,
     held_pass: HeldPass,
     last_skin_revision: u64,
     /// The meshes `update` has something to do for (`MeshEntry::has_work`),
@@ -884,6 +889,7 @@ impl MeshStreamer {
         }
         MeshStreamer {
             entries: FastMap::default(),
+            raw_saves: VecDeque::new(),
             held_pass: Default::default(),
             last_skin_revision: 0,
             todo: Vec::new(),
@@ -1716,6 +1722,7 @@ impl MeshStreamer {
     }
 
     pub fn update(&mut self, jobs: &Jobs, fetcher: &Fetcher, viewer_asset: Option<&str>, rig: &Arc<super::anim::Rig>) {
+        self.submit_saves(jobs);
         let room = admission::room(jobs.workers(), jobs.pending(), self.parsing + self.builds);
         self.update_with_room(jobs, fetcher, viewer_asset, rig, room);
     }
@@ -2093,31 +2100,82 @@ impl MeshStreamer {
             }
         } else {
             e.save_after = None;
-            Self::save_bytes(jobs, &self.tangents.dir, &id, &e.bytes);
+            self.save_raw(jobs, id);
         }
     }
 
     fn save_due(&mut self, jobs: &Jobs, now: Instant) {
-        while let Some(&(id, until)) = self.pending_saves.front()
+        while let Some(&(_, until)) = self.pending_saves.front()
             && until <= now
         {
-            self.pending_saves.pop_front();
-            if let Some(e) = self.entries.get_mut(&id)
-                && e.save_after == Some(until)
-            {
-                e.save_after = None;
-                Self::save_bytes(jobs, &self.tangents.dir, &id, &e.bytes);
+            self.save_next_prefix(jobs);
+        }
+    }
+
+    fn save_next_prefix(&mut self, jobs: &Jobs) {
+        if let Some((id, until)) = self.pending_saves.pop_front()
+            && let Some(e) = self.entries.get_mut(&id)
+            && e.save_after == Some(until)
+        {
+            e.save_after = None;
+            self.save_raw(jobs, id);
+        }
+    }
+
+    /// There will be no more replies to combine with the prefix. Include
+    /// these timers in the bounded shutdown drain even before they expire.
+    pub(crate) fn submit_exit_saves(&mut self, jobs: &Jobs) -> usize {
+        for _ in 0..self.pending_saves.len().min(64) {
+            self.save_next_prefix(jobs);
+        }
+        self.pending_saves.len() + self.submit_saves(jobs)
+    }
+
+    fn save_raw(&mut self, jobs: &Jobs, id: Uuid) {
+        if !self.tangents.dir.as_os_str().is_empty()
+            && let Some(e) = self.entries.get_mut(&id)
+            && !e.local
+            && !e.save_pending
+        {
+            e.save_pending = true;
+            self.raw_saves.push_back(id);
+            if self.raw_saves.len() == 1 {
+                self.submit_saves(jobs);
             }
         }
     }
 
-    fn save_bytes(jobs: &Jobs, dir: &std::path::Path, id: &Uuid, bytes: &MeshBytes) {
-        if let Some(path) = cache_path(dir, id) {
-            let bytes = bytes.clone();
-            jobs.save_mesh(bytes.capacity(), move || {
-                let _ = bytes.save(&path);
-            });
+    /// Keep only ids on overflow. The entry accumulates the asset's
+    /// blocks, so a retry takes one snapshot of all replies received.
+    fn submit_saves(&mut self, jobs: &Jobs) -> usize {
+        for _ in 0..self.raw_saves.len().min(64) {
+            let id = self.raw_saves.pop_front().unwrap();
+            if let Some(e) = self.entries.get_mut(&id)
+                && e.save_pending
+            {
+                if e.saving.strong_count() != 0 {
+                    // Keep the new blocks pending without parking a
+                    // second writer behind the first one for this file.
+                    self.raw_saves.push_back(id);
+                    continue;
+                }
+                if !jobs.try_raw_write(e.bytes.capacity(), || {
+                    let token = Arc::new(());
+                    e.saving = Arc::downgrade(&token);
+                    let path = crate::cache::path(&self.tangents.dir, "mesh", &id, "mesh");
+                    let bytes = e.bytes.clone();
+                    move || {
+                        let _ = bytes.save(&path);
+                        drop(token);
+                    }
+                }) {
+                    self.raw_saves.push_front(id);
+                    break;
+                }
+                e.save_pending = false;
+            }
         }
+        self.raw_saves.len()
     }
 
     /// The disk cache file of a mesh, parsed by its job (None: not there,
@@ -3544,6 +3602,70 @@ mod tests {
             data: Ok(data.to_vec()),
             cancelled: false,
         }
+    }
+
+    #[test]
+    fn raw_cache_skips_a_busy_file_but_keeps_its_next_snapshot() {
+        let dir = std::env::temp_dir().join(format!("aurora-mesh-followup-{}", Uuid::new_v4()));
+        let (jobs, _rx) = Jobs::single_worker();
+        let mut s = MeshStreamer::new(dir.clone());
+        let first = Uuid::new_v4();
+        let next = Uuid::new_v4();
+        let active = Arc::new(());
+        s.entries.entry(first).or_default().saving = Arc::downgrade(&active);
+        for id in [first, next] {
+            s.entries.entry(id).or_default().bytes = MeshBytes::whole(Arc::new(vec![8; 256]));
+            s.save_raw(&jobs, id);
+        }
+        assert_eq!(s.submit_saves(&jobs), 1);
+        assert_eq!(s.raw_saves.front(), Some(&first));
+        assert!(!s.entries[&next].save_pending);
+        drop(active);
+        assert!(jobs.finish_with_mesh_saves(Duration::from_secs(30), || s.submit_saves(&jobs)));
+        for id in [first, next] {
+            assert_eq!(crate::cache::read(cache_path(&dir, &id).unwrap()).unwrap(), vec![8; 256]);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn raw_cache_overflow_merges_late_blocks_and_drains_at_exit() {
+        let dir = std::env::temp_dir().join(format!("aurora-mesh-queue-{}", Uuid::new_v4()));
+        let mut s = MeshStreamer::new(dir.clone());
+        let (jobs, _rx) = Jobs::single_worker();
+        let (release, blocked) = crossbeam_channel::bounded(1);
+        assert!(jobs.try_raw_write(usize::MAX, || move || {
+            let _ = blocked.recv();
+        }));
+        let id = Uuid::new_v4();
+        let part = Arc::new(vec![8; 5000]);
+        s.entries.entry(id).or_default().bytes.add(0, part.clone());
+        s.save_raw(&jobs, id);
+        s.entries.get_mut(&id).unwrap().bytes.add(7000, Arc::new(vec![3; 128]));
+        s.save_raw(&jobs, id);
+        assert_eq!(s.raw_saves.len(), 1);
+        assert_eq!(Arc::strong_count(&part), 2, "only the entry and this test keep the bytes");
+        // More files than the writer accepts at once. No new frame is
+        // needed to write them all once the shutdown wait begins.
+        let others: Vec<_> = (0..100).map(|_| Uuid::new_v4()).collect();
+        for &other in &others {
+            s.entries.entry(other).or_default().bytes = MeshBytes::whole(part.clone());
+            s.save_raw(&jobs, other);
+        }
+        assert_eq!(s.submit_saves(&jobs), 101);
+        assert_eq!(jobs.pending(), 0);
+        assert!(!jobs.finish_with_mesh_saves(Duration::ZERO, || s.submit_saves(&jobs)));
+        release.send(()).unwrap();
+        assert!(jobs.finish_with_mesh_saves(Duration::from_secs(30), || s.submit_saves(&jobs)));
+        assert!(s.raw_saves.is_empty());
+        assert!(!s.entries[&id].save_pending);
+        let read = |key: &Uuid| crate::cache::read(cache_path(&dir, key).unwrap()).unwrap();
+        let merged = MeshBytes::decode(read(&id)).unwrap();
+        assert!(merged.holds((0, 5000)) && merged.holds((7000, 128)));
+        for other in others {
+            assert_eq!(read(&other), *part);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// The order before (`AURORA_LOD_AFTER_LOAD=off`): a level left nearly
@@ -5016,6 +5138,24 @@ mod tests {
             Some(5),
             "an earlier local revision cannot invalidate its replacement"
         );
+    }
+
+    #[test]
+    fn shutdown_saves_an_incomplete_prefix_before_its_deadline() {
+        let dir = std::env::temp_dir().join(format!("aurora-prefix-exit-{}", Uuid::new_v4()));
+        let mut s = MeshStreamer::new(dir.clone());
+        let (jobs, _rx) = Jobs::single_worker();
+        let (asset, _) = crate::demo::lod_repair::asset(false).unwrap();
+        let head = (0, aurora_assets::parse_mesh_header(&asset).unwrap().header_size);
+        let id = Uuid::new_v4();
+        s.want(id, 0);
+        s.on_part(id, arrival(block_of(&asset, head), None, false), &jobs);
+        assert_eq!(s.pending_saves.len(), 1);
+        assert!(jobs.finish_with_mesh_saves(Duration::from_secs(30), || s.submit_exit_saves(&jobs)));
+        assert!(s.pending_saves.is_empty() && s.raw_saves.is_empty());
+        let file = crate::cache::read(cache_path(&dir, &id).unwrap()).unwrap();
+        assert!(MeshBytes::decode(file).unwrap().holds(head));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

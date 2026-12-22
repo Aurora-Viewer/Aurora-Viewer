@@ -188,10 +188,15 @@ impl MeshBytes {
     /// write by those of an earlier one finishing after it, the writes being
     /// jobs). Nothing is written when the file already holds it all.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        // (one write at a time: the read and the write of two jobs on the
-        // same file must not cross)
-        static WRITING: Mutex<()> = Mutex::new(());
-        let _one = WRITING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        // Guard the entire read/merge/publish for one asset. A fixed
+        // number of locks lets unrelated files progress without keeping
+        // a lock table that grows with the cache.
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        static WRITING: [Mutex<()>; 256] = [const { Mutex::new(()) }; 256];
+        let mut hash = DefaultHasher::new();
+        path.file_name().hash(&mut hash);
+        let lock = &WRITING[hash.finish() as usize % WRITING.len()];
+        let _one = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let Some(mut held) = crate::cache::read(path).ok().and_then(MeshBytes::decode) else {
             return self.write(path);
         };
@@ -422,6 +427,30 @@ mod tests {
         assert!(back.holds((9000, 10)) && back.holds((5000, 40)) && back.holds((0, 300)));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_cache_writes_keep_disjoint_parts_of_one_mesh() {
+        let dir = std::env::temp_dir().join(format!("aurora-mesh-merge-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("asset.mesh");
+        let barrier = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for i in 0..4 {
+                let mut bytes = MeshBytes::default();
+                bytes.add(i * 500, part(i as u8, 64));
+                let (barrier, path) = (&barrier, &path);
+                scope.spawn(move || {
+                    barrier.wait();
+                    bytes.save(path).unwrap();
+                });
+            }
+        });
+        let back = MeshBytes::decode(crate::cache::read(&path).unwrap()).unwrap();
+        for i in 0..4 {
+            assert_eq!(back.section((i * 500, 64)).unwrap(), part(i as u8, 64).as_slice());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -527,8 +527,13 @@ pub struct Jobs {
     /// With just one worker a batch of disk writes would still stop every
     /// decode. In that case alone give kept batches their own thread.
     save_pool: Arc<rayon::ThreadPool>,
-    /// Mesh files merge ranges under a lock. Queue the writes together,
-    /// away from decodes and mesh builds. All clones share the same limit.
+    /// Raw mesh read/merge/write jobs never queue behind decodes or count
+    /// as decode demand. Only the scene submits them, including at exit.
+    raw_writer: Arc<OnceLock<Option<rayon::ThreadPool>>>,
+    raw_reserved: Arc<std::sync::atomic::AtomicU64>,
+    raw_writes: Arc<AtomicUsize>,
+    /// Generated levels have a separate compression and write queue.
+    /// All clones share the same limit.
     mesh_writer: Arc<OnceLock<Option<rayon::ThreadPool>>>,
     mesh_queued: Arc<std::sync::atomic::AtomicU64>,
     /// Dedicated writes must drain at shutdown without using a decode slot.
@@ -840,6 +845,9 @@ impl Jobs {
                 texture_worker: Arc::default(),
                 large_mesh_worker: Arc::default(),
                 save_pool,
+                raw_writer: Arc::default(),
+                raw_reserved: Arc::default(),
+                raw_writes: Arc::default(),
                 mesh_writer: Arc::default(),
                 mesh_queued: Arc::default(),
                 mesh_writes: Arc::default(),
@@ -968,10 +976,8 @@ impl Jobs {
         }
     }
 
-    /// A burst of saves used to occupy every shared worker waiting for
-    /// the first file. Count the FIFO for shutdown but not as outstanding
-    /// work on the decoding pool. Include allocated capacity and an allowance
-    /// for the path, small buffers and task, even for an empty marker.
+    /// Generated levels never acquire the raw asset's merge lock. Count
+    /// the FIFO for shutdown and reserve space even for an empty marker.
     pub(super) fn save_mesh(&self, capacity: usize, save: impl FnOnce() + Send + 'static) {
         const LIMIT: u64 = 48 << 20;
         if self.closing.load(Ordering::Relaxed) {
@@ -1001,6 +1007,46 @@ impl Jobs {
                 JobResult::Done
             });
         }
+    }
+
+    /// On a full queue the streamer keeps just the asset id and retries
+    /// with its latest blocks. Build the snapshot only after reservation.
+    pub(super) fn try_raw_write<F>(&self, capacity: usize, prepare: impl FnOnce() -> F) -> bool
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        const LIMIT: u64 = 48 << 20;
+        // A short queue lets subsequent blocks join a waiting asset.
+        if self.raw_writes.load(Ordering::Relaxed) >= 64 {
+            return false;
+        }
+        let writer = self.raw_writer.get_or_init(|| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(self.workers().div_ceil(4).min(4))
+                .thread_name(|i| format!("aurora-mesh-writer-{i}"))
+                .start_handler(|_| background_pool_thread())
+                .panic_handler(job_stopped)
+                .build()
+                .map_err(|e| log::warn!("mesh cache writer: {e}; allowing one save at a time"))
+                .ok()
+        });
+        // An oversized asset can run alone. If the OS could not start a
+        // writer, also allow only one job on the existing pool, ever.
+        let size = if writer.is_some() {
+            capacity.saturating_add(4096).min(LIMIT as usize)
+        } else {
+            LIMIT as usize
+        };
+        let Some(charge) = crate::cache::Reservation::claim(&self.raw_reserved, size, LIMIT) else {
+            return false;
+        };
+        let save = prepare();
+        let pool = writer.as_ref().unwrap_or(&self.pool);
+        pool.spawn_fifo(counted(Busy::new(&self.raw_writes), move || {
+            let _charge = charge;
+            save();
+        }));
+        true
     }
 
     /// The result jobs that write to the disk cache, or remove from it: run
@@ -1151,6 +1197,11 @@ impl Jobs {
         self.in_flight.load(Ordering::Relaxed)
     }
 
+    #[cfg(test)]
+    pub fn finish_for_exit(&self, longest: std::time::Duration) -> bool {
+        self.finish_with_mesh_saves(longest, || 0)
+    }
+
     /// At quit, before the process ends: the result jobs not started yet go
     /// without running (their results would come to no one), and the jobs
     /// running are waited for, at most `longest`. A job still running when
@@ -1159,7 +1210,8 @@ impl Jobs {
     /// memory, and dropping it destroyed the device's command pools on the
     /// job's thread (`vkDestroyCommandPool`) while the main thread was in the
     /// driver's own exit handler (libGLX_nvidia). False when time ran out.
-    pub fn finish_for_exit(&self, longest: std::time::Duration) -> bool {
+    pub fn finish_with_mesh_saves(&self, longest: std::time::Duration, mut submit: impl FnMut() -> usize) -> bool {
+        let started = std::time::Instant::now();
         self.no_more_frames();
         // Release, for the quit's test: it lets the workers go once it sees
         // `closing` (Acquire), and they then see `frames_over` too. The
@@ -1168,23 +1220,28 @@ impl Jobs {
         self.closing.store(true, Ordering::Release);
         // A decode can enqueue a write before releasing its own count.
         // Observe the producers first, then any writes they left behind.
-        let outstanding = || self.busy.load(Ordering::Acquire) + self.mesh_writes.load(Ordering::Acquire);
-        let busy = outstanding();
+        // The frame loop no longer feeds the bounded writer. Drain the
+        // remaining asset ids within the same shutdown deadline.
+        let mut outstanding = || {
+            let waiting = submit();
+            waiting + self.busy.load(Ordering::Acquire) + self.mesh_writes.load(Ordering::Acquire) + self.raw_writes.load(Ordering::Acquire)
+        };
+        let mut busy = outstanding();
         if busy == 0 {
             return true;
         }
         log::info!("waiting for {busy} background job(s) before closing");
-        let started = std::time::Instant::now();
-        while outstanding() > 0 {
+        while busy > 0 {
             if started.elapsed() >= longest {
                 log::warn!(
                     "{} background job(s) still running after {} s: left to the process",
-                    outstanding(),
+                    busy,
                     longest.as_secs()
                 );
                 return false;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
+            busy = outstanding();
         }
         log::info!("background jobs done in {} ms", started.elapsed().as_millis());
         true
@@ -2422,6 +2479,47 @@ mod tests {
         assert!(jobs.finish_for_exit(wait));
         assert_eq!(receive.recv_timeout(wait), Ok(2));
         assert_eq!(jobs.mesh_queued.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn raw_cache_allows_only_one_save_if_the_writer_cannot_start() {
+        let (jobs, _) = Jobs::with_parallelism(4);
+        assert!(jobs.raw_writer.set(None).is_ok());
+        let (release, blocked) = crossbeam_channel::bounded(1);
+        assert!(jobs.try_raw_write(1, || move || {
+            let _ = blocked.recv();
+        }));
+        assert!(!jobs.try_raw_write(1, || || {}));
+        release.send(()).unwrap();
+        assert!(jobs.finish_for_exit(std::time::Duration::from_secs(30)));
+        assert_eq!(jobs.raw_reserved.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn raw_cache_backpressure_never_uses_the_only_decoder() {
+        let (jobs, results) = Jobs::with_parallelism(2);
+        let wait = std::time::Duration::from_secs(30);
+        let (release, blocked) = crossbeam_channel::bounded(1);
+        let (post, started) = crossbeam_channel::bounded(1);
+        // Even a single oversized asset must make progress, alone.
+        assert!(jobs.try_raw_write(usize::MAX, || move || {
+            post.send(std::thread::current().name().unwrap().to_owned()).unwrap();
+            let _ = blocked.recv();
+        }));
+        assert!(started.recv_timeout(wait).unwrap().starts_with("aurora-mesh-writer-"));
+        assert_eq!(jobs.raw_reserved.load(Ordering::Relaxed), 48 << 20);
+        for _ in 0..1056 {
+            assert!(!jobs.clone().try_raw_write(1, || -> fn() { panic!("prepared on overflow") }));
+        }
+        assert_eq!(jobs.pending(), 0);
+        assert_eq!(jobs.busy.load(Ordering::Relaxed), 0);
+        jobs.spawn_texture_or(|| JobResult::Done, || unreachable!());
+        assert!(matches!(results.recv_timeout(wait), Ok(JobResult::Done)));
+        assert!(jobs.texture_worker.get().is_none());
+        assert!(!jobs.finish_for_exit(std::time::Duration::ZERO));
+        release.send(()).unwrap();
+        assert!(jobs.finish_for_exit(wait));
+        assert_eq!(jobs.raw_reserved.load(Ordering::Acquire), 0);
     }
 
     #[test]
