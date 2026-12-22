@@ -104,6 +104,11 @@ pub struct State {
     /// Swapchain recreations (window resizes among them) in the 10 s
     /// before this note, or before the GPU was lost.
     pub swapchain_10s: u64,
+    /// The images of the viewer's window that timed out, each after 1 s or
+    /// more without a frame (the driver gave none, or the GPU had not
+    /// finished an earlier frame): in the last 10 s, and since the start. No
+    /// row when there was none.
+    pub image_timeouts: (u64, u64),
     /// The GPU effects and quality switches on, as fixed words
     /// ([`EFFECT_WORDS`]) with a number where they have a level, comma
     /// separated: `shadows3,contact-shadows,ao-gtao2,aa-smaa,scale100`.
@@ -145,6 +150,10 @@ pub struct State {
     /// Still loading: textures being fetched or decoded, textures waiting
     /// for their upload, geometry pending.
     pub loading: (usize, usize, usize),
+    /// The mesh assets in memory (scene/meshes.rs `held_counted`): how many,
+    /// their MB, and the MB of those nothing uses any more. None: not
+    /// counted yet.
+    pub meshes: Option<(usize, usize, usize)>,
     /// What is known of a GPU loss, as fixed words: the reason wgpu gave,
     /// what its message is about, and how the loss was first seen.
     pub loss: Option<(&'static str, &'static str, &'static str)>,
@@ -375,6 +384,9 @@ impl State {
         let _ = writeln!(out, "avatars={}", self.avatars);
         let _ = writeln!(out, "regions={}", self.regions);
         let _ = writeln!(out, "swapchain_10s={}", self.swapchain_10s);
+        if self.image_timeouts.1 > 0 {
+            let _ = writeln!(out, "image_timeouts={}/{}", self.image_timeouts.0, self.image_timeouts.1);
+        }
         if !self.effects.is_empty() {
             let _ = writeln!(out, "effects={}", self.effects);
         }
@@ -414,6 +426,10 @@ impl State {
             let _ = writeln!(out, "region_s={s}");
         }
         let _ = writeln!(out, "loading={}/{}/{}", self.loading.0, self.loading.1, self.loading.2);
+        let _ = match self.meshes {
+            Some((count, mb, unused)) => writeln!(out, "meshes={count}/{mb}/{unused}"),
+            None => writeln!(out, "meshes=unknown"),
+        };
         if let Some((reason, cause, seen)) = self.loss {
             let _ = writeln!(out, "loss_reason={reason}");
             let _ = writeln!(out, "loss_cause={cause}");
@@ -704,6 +720,11 @@ fn write_alive(dir: &Path, responsive: Option<u64>, begun: u64, answered: Option
         // committed, resident or not: the working set alone said 97 MB of
         // a viewer whose memory Windows had paged out (#2998)
         let _ = writeln!(text, "private_mb={}", memory.private >> 20);
+    }
+    // of it, what the viewer's own allocator has: the rest comes from
+    // outside it (allocator.rs)
+    if let Some(committed) = crate::allocator::committed() {
+        let _ = writeln!(text, "allocator_mb={}", committed >> 20);
     }
     if let Some(pc) = crate::sys_probe::system_memory() {
         let _ = writeln!(text, "pc_ram_mb={}/{}", pc.available >> 20, pc.total >> 20);

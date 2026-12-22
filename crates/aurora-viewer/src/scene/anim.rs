@@ -4520,6 +4520,34 @@ mod tests {
         );
     }
 
+    /// The import preview's still poses put the hip back in its place: the
+    /// copy keeps one a stopped motion left on us for a moment, long after
+    /// our next motion set ours right.
+    #[test]
+    fn a_still_pose_puts_a_held_hip_back() {
+        let rig = rig();
+        let epoch = Instant::now();
+        let at = |s: f32| epoch + Duration::from_secs_f32(s);
+        let mut pose = vec![Mat4::IDENTITY.to_cols_array_2d(); PALETTE_JOINTS];
+        let still = Arc::new(BoundAnim::bind(crate::imports::mesh::preview::still_pose(&rig, 45.0), &rig));
+        let mut copy = synchronized_controller();
+        let mut hip = |copy: &mut Controller, t: f32| {
+            // (as each frame does: the pose eases in on it)
+            copy.sync(&[signal(Uuid::from_u128(0xA9), 1, epoch)], at(t), |_| Some(still.clone()));
+            copy.evaluate(&rig, at(t), None, &mut pose);
+            Mat4::from_cols_array_2d(&pose[rig.pelvis]).w_axis.truncate()
+        };
+        hip(&mut copy, 0.0);
+        let rest = hip(&mut copy, 1.0);
+        assert!(copy.motions[0].weight > 0.99, "the pose is fully on");
+        // ours held it for a moment, then its next motion set it (None)
+        let held = vec![None; copy.held_positions().0.len()];
+        copy.hold_positions((&held, Some(Vec3::new(0.0, 0.0, -3.0))));
+        copy.hold_positions((&held, None));
+        let after = hip(&mut copy, 1.1);
+        assert!(after.distance(rest) < 1e-3, "the hip in its place: {after} vs {rest}");
+    }
+
     /// What a motion still playing on our avatar sets (a sit's lowered hip,
     /// a walk's bob) is that motion's, not a held pose: the copy keeps its
     /// own there.
