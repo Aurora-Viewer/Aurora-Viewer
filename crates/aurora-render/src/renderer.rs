@@ -3187,8 +3187,11 @@ pub(crate) struct Backend {
     /// frame the method is on, with its pipelines for the scene's samples.
     st: Option<crate::oit_stochastic::Stochastic>,
     st_pipes: Option<crate::oit_stochastic::Pipes>,
-    /// Those pipelines being made on a worker thread.
+    /// Those pipelines being made on a worker thread, and the samples it
+    /// could not make them for: nothing more is made for those until the
+    /// method is turned off and on again.
     st_build: Option<StBuild>,
+    st_failed: Option<u32>,
     /// What `make_st` needs that the Backend does not keep.
     st_init: StInit,
     ssao: Ssao,
@@ -3686,6 +3689,7 @@ impl Drop for Backend {
             return;
         }
         self.pipeline_build = None;
+        self.st_build = None;
         self.wait_pipeline_workers();
         // Windows: frame generation asked off and DLSS's feature let go
         // (`Dlss::retire`: off without its memory, then freed) before the
@@ -6076,9 +6080,42 @@ struct RtBuild {
 /// the blended faces in the sorted order until they are there, as a photo
 /// does with the method on.
 struct StBuild {
+    /// As [`PipelineBuild`]'s: dropped with the build, it withdraws what
+    /// the worker has not started.
+    _ticket: Arc<()>,
     samples: u32,
+    /// As [`PipelineBuild`]'s.
+    set: u64,
+    cached: bool,
+    noticed: bool,
     started: std::time::Instant,
-    done: std::sync::mpsc::Receiver<crate::oit_stochastic::Pipes>,
+    /// The pipelines, or what the device refused.
+    done: std::sync::mpsc::Receiver<Result<crate::oit_stochastic::Pipes, String>>,
+}
+
+/// What a frame that wants the stochastic transparency does
+/// (`Backend::ensure_st`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StStep {
+    /// Its pipelines are there.
+    Draw,
+    /// The sorted order this frame.
+    Wait,
+    /// The same, and the pipelines are asked of a worker.
+    Start,
+}
+
+/// The step of a frame of `samples`, from the samples the pipelines are
+/// made for, being made for and could not be made for. `free`: nothing else
+/// compiles that would have them made twice.
+fn st_step(samples: u32, made: Option<u32>, building: Option<u32>, failed: Option<u32>, free: bool) -> StStep {
+    if made == Some(samples) {
+        StStep::Draw
+    } else if !free || building == Some(samples) || failed == Some(samples) {
+        StStep::Wait
+    } else {
+        StStep::Start
+    }
 }
 
 impl Impostors {
@@ -7775,6 +7812,7 @@ impl Backend {
             st: None,
             st_pipes: None,
             st_build: None,
+            st_failed: None,
             st_init,
             ssao,
             gtao,
@@ -8044,23 +8082,27 @@ impl Backend {
     /// the scene's samples on a worker thread ([`StBuild`]). False when the
     /// passes cannot run here, and until those pipelines are made: the frame
     /// then draws the blended faces in the sorted order. None is started
-    /// while the scene's own set compiles (`settled` false): it may bring
-    /// other samples, as at the start, where the first frames have the
-    /// default ones. (The Backend's fields apart: the frame's closures hold
-    /// the others.)
+    /// while the scene's own set or a shader reload compiles, nor on a lost
+    /// device (`free` false): a set may bring other samples, as at the start,
+    /// where the first frames have the default ones. `noticed`: as
+    /// [`PipelineBuild`]'s. (The Backend's fields apart: the frame's closures
+    /// hold the others.)
     #[allow(clippy::too_many_arguments)]
     fn ensure_st(
         st: &mut Option<crate::oit_stochastic::Stochastic>,
-        st_pipes: &mut Option<crate::oit_stochastic::Pipes>,
+        made: Option<u32>,
         st_build: &mut Option<StBuild>,
+        failed: Option<u32>,
         workers: &mut Vec<std::thread::JoinHandle<()>>,
         init: &StInit,
         device: &wgpu::Device,
         layouts: [&wgpu::BindGroupLayout; 3],
         samples: u32,
-        settled: bool,
+        free: bool,
+        noticed: bool,
     ) -> bool {
         if st.is_none() {
+            let started = Instant::now();
             let masks = crate::spirv_fix::SampleMaskShaders::new(&init.adapter, device, init.instance_flags);
             *st = Some(crate::oit_stochastic::Stochastic::new(
                 device,
@@ -8070,80 +8112,122 @@ impl Backend {
                 masks,
                 init.scene_groups.clone(),
             ));
+            log::info!(
+                "oit stochastic: its layouts and modules took {:.1} ms",
+                started.elapsed().as_secs_f32() * 1000.0
+            );
         }
         let Some(st) = st.as_ref() else { return false };
         if st.shared().pass_samples(samples) < 2 {
             return false;
         }
-        if let Some(build) = st_build.as_ref() {
-            let made = match build.done.try_recv() {
-                Ok(pipes) => Some((pipes, "on a worker")),
-                Err(std::sync::mpsc::TryRecvError::Empty) => None,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    // (a worker that could not start, or stopped)
-                    log::error!("oit stochastic: the pipeline worker stopped: making them on the render thread");
-                    let [frame, records, tex] = layouts;
-                    let pipes = Self::make_st_pipes(device, frame, records, tex, st.shared(), build.samples);
-                    Some((pipes, "on the render thread"))
-                }
-            };
-            if let Some((pipes, place)) = made {
-                log::info!(
-                    "oit stochastic: pipelines for {} sample(s) made in {:.0} ms {place}",
-                    pipes.samples,
-                    build.started.elapsed().as_secs_f32() * 1000.0
-                );
+        match st_step(samples, made, st_build.as_ref().map(|b| b.samples), failed, free) {
+            StStep::Draw => {
+                // (the samples came back before the set for others was made:
+                // it would replace the one in use)
                 *st_build = None;
-                *st_pipes = Some(pipes);
+                true
+            }
+            StStep::Wait => false,
+            StStep::Start => {
+                // (one still compiling for other samples is withdrawn)
+                let (build, worker) = Self::start_st_build(st.shared(), device, layouts, samples, noticed);
+                workers.retain(|w| !w.is_finished());
+                workers.extend(worker);
+                *st_build = Some(build);
+                false
             }
         }
-        if st_pipes.as_ref().is_some_and(|p| p.samples == samples) {
-            return true;
-        }
-        // (a set still compiling for other samples is no longer wanted: its
-        // worker finishes, its pipelines are dropped)
-        if settled && st_build.as_ref().is_none_or(|b| b.samples != samples) {
-            *st_build = Some(Self::start_st_build(st.shared(), workers, device, layouts, samples));
-        }
-        false
     }
 
     /// Make the stochastic transparency's pipelines for `samples` on a
     /// worker thread ([`StBuild`]), as `start_pipeline_build` the scene's.
     fn start_st_build(
         shared: &crate::oit_stochastic::Shared,
-        workers: &mut Vec<std::thread::JoinHandle<()>>,
         device: &wgpu::Device,
         layouts: [&wgpu::BindGroupLayout; 3],
         samples: u32,
-    ) -> StBuild {
+        noticed: bool,
+    ) -> (StBuild, Option<std::thread::JoinHandle<()>>) {
         let (tx, done) = std::sync::mpsc::sync_channel(1);
         let device = device.clone();
         let layouts = layouts.map(Clone::clone);
+        let pass_samples = shared.pass_samples(samples);
         let shared = shared.clone();
         // (this renderer's cache, `start_pipeline_build`)
         let cache = crate::pipeline_cache::capture(&device);
+        let ticket = Arc::new(());
+        let waiting = Arc::downgrade(&ticket);
         log::info!("oit stochastic: making the pipelines for {samples} sample(s) on a worker");
         let spawned = std::thread::Builder::new().name("aurora-st-pipelines".into()).spawn(move || {
+            let schedule = pipeline_batch::Schedule::Settings(&waiting);
+            schedule.set_priority();
             let _cache = crate::pipeline_cache::enter(&cache);
             let [frame, records, tex] = &layouts;
-            let pipes = Self::make_st_pipes(&device, frame, records, tex, &shared, samples);
+            // (a pipeline the device refuses voids every frame drawn with it)
+            let (pipes, refused) = crate::gpu_alloc::scoped_error(&device, || {
+                Self::make_st_pipes(&device, frame, records, tex, &shared, samples, schedule)
+            });
+            let Some(pipes) = pipes else { return };
             // (refused when the renderer is gone or wants other samples)
-            let _ = tx.send(pipes);
+            let _ = tx.send(refused.map_or(Ok(pipes), Err));
         });
-        match spawned {
-            Ok(worker) => {
-                workers.retain(|w| !w.is_finished());
-                workers.push(worker);
-            }
-            // (the receiver reports the worker gone: made on this thread)
-            Err(e) => log::error!("oit stochastic: cannot start the pipeline worker: {e}"),
-        }
-        StBuild {
+        // (the receiver reports a worker that could not start)
+        let worker = spawned
+            .inspect_err(|e| log::error!("oit stochastic: cannot start the pipeline worker: {e}"))
+            .ok();
+        let set = crate::pipeline_cache::set_key(&format!("stochastic|{samples}|{pass_samples}"));
+        let build = StBuild {
+            _ticket: ticket,
             samples,
+            set,
+            cached: crate::pipeline_cache::set_known(set),
+            noticed,
             started: std::time::Instant::now(),
             done,
+        };
+        (build, worker)
+    }
+
+    /// Takes the stochastic transparency's pipelines once their worker is
+    /// done ([`StBuild`]), whatever the frame draws: with no blended face in
+    /// view, `ensure_st` is not asked. A worker that stopped, or pipelines
+    /// the device refused, leave the sorted order: made on this thread, they
+    /// would hold the picture. With the method off, the build is withdrawn.
+    fn follow_st_build(&mut self) {
+        let on = crate::oit_stochastic::alternates()
+            || crate::oit_stochastic::method(self.settings.oit) == crate::oit_stochastic::Method::Stochastic;
+        if !on {
+            self.st_build = None;
+            self.st_failed = None;
+            return;
         }
+        let Some(build) = &self.st_build else { return };
+        let made = match build.done.try_recv() {
+            Ok(made) => made,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("their worker stopped".to_owned()),
+        };
+        match made {
+            Ok(pipes) => {
+                log::info!(
+                    "oit stochastic: pipelines for {} sample(s) made in {:.0} ms on a worker{}",
+                    pipes.samples,
+                    build.started.elapsed().as_secs_f32() * 1000.0,
+                    if build.cached { ", from the pipeline cache" } else { "" }
+                );
+                crate::pipeline_cache::set_made(build.set);
+                self.st_pipes = Some(pipes);
+            }
+            Err(why) => {
+                log::error!(
+                    "oit stochastic: no pipelines for {} sample(s) ({why}): the sorted order is drawn until the method is turned off and on again",
+                    build.samples
+                );
+                self.st_failed = Some(build.samples);
+            }
+        }
+        self.st_build = None;
     }
 
     /// Depth-based stochastic transparency's pipelines (oit_stochastic.rs):
@@ -8153,7 +8237,8 @@ impl Backend {
     /// glow, and the resolve. From a scene module of their own, with the
     /// passes in (`st_scene_source`); the sample mask route's module is
     /// checked by a validation scope, and the index route replaces it when
-    /// the pipelines are refused.
+    /// the pipelines are refused. `None` once nobody waits for them
+    /// (`Schedule::Settings`).
     fn make_st_pipes(
         device: &wgpu::Device,
         frame_layout: &wgpu::BindGroupLayout,
@@ -8161,7 +8246,11 @@ impl Backend {
         tex_layout: &wgpu::BindGroupLayout,
         st: &crate::oit_stochastic::Shared,
         samples: u32,
-    ) -> crate::oit_stochastic::Pipes {
+        schedule: pipeline_batch::Schedule<'_>,
+    ) -> Option<crate::oit_stochastic::Pipes> {
+        if schedule.cancelled() {
+            return None;
+        }
         let src = crate::oit_stochastic::st_scene_source(device);
         let module = crate::shader_prune::create_shader_module(device, "scene stochastic", &src);
         let scene_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -8305,13 +8394,13 @@ impl Backend {
                     ..base("stochastic glow", "vs_main", "fs_st_glow")
                 },
             );
-            let mut done = batch.run(device);
-            crate::oit_stochastic::ScenePipes {
+            let mut done = batch.compile(device, schedule)?;
+            Some(crate::oit_stochastic::ScenePipes {
                 alpha: alpha.resolve(&mut done),
                 depth: depth.resolve(&mut done),
                 accum: accum.resolve(&mut done),
                 glow: glow.resolve(&mut done),
-            }
+            })
         };
         // the sample mask route (the default): its own module without
         // overrides, through spirv_fix (oit_stochastic.rs `mask_module`);
@@ -8335,13 +8424,17 @@ impl Backend {
                 build(None)
             }
         };
-        crate::oit_stochastic::Pipes {
+        let scene = scene?;
+        if schedule.cancelled() {
+            return None;
+        }
+        Some(crate::oit_stochastic::Pipes {
             samples,
             pass_samples,
             scene_matches: true,
             scene,
             resolve: crate::oit_stochastic::make_resolve(device, st, samples),
-        }
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -12144,9 +12237,10 @@ impl Backend {
                             scene,
                             impostors,
                             water: worker_water.shaders(&device),
-                            stochastic: stochastic
-                                .as_ref()
-                                .map(|(shared, st_samples)| Self::make_st_pipes(&device, frame, records, tex, shared, *st_samples)),
+                            stochastic: stochastic.as_ref().and_then(|(shared, st_samples)| {
+                                let schedule = pipeline_batch::Schedule::Immediate;
+                                Self::make_st_pipes(&device, frame, records, tex, shared, *st_samples, schedule)
+                            }),
                             changed: candidate.changed.clone(),
                         }
                     });
@@ -14932,6 +15026,7 @@ impl Backend {
         if self.rt_build.is_some() {
             self.follow_ray_tracing();
         }
+        self.follow_st_build();
         self.retry_dlss_if_asked();
         self.dlss_after_resize();
         self.follow_metalfx();
@@ -14946,6 +15041,7 @@ impl Backend {
         stats.shader_work = ShaderWork::of(
             (self.pipeline_build.as_ref().filter(|b| b.noticed).map(|b| b.cached).into_iter())
                 .chain(self.rt_build.as_ref().filter(|b| b.noticed).map(|b| b.cached))
+                .chain(self.st_build.as_ref().filter(|b| b.noticed).map(|b| b.cached))
                 .chain(self.reload_build.as_ref().map(|_| false)),
         );
         stats.snow_lying = self.rain_wet.snow > RAIN_WET_DRY;
@@ -20242,14 +20338,16 @@ impl Backend {
             };
             Self::ensure_st(
                 &mut self.st,
-                &mut self.st_pipes,
+                self.st_pipes.as_ref().map(|p| p.samples),
                 &mut self.st_build,
+                self.st_failed,
                 &mut self.pipeline_workers,
                 &self.st_init,
                 &self.device,
                 [&self.frame_layout, &self.records_layout, &self.tex_layout],
                 samples,
-                self.pipeline_build.is_none(),
+                self.pipeline_build.is_none() && self.reload_build.is_none() && !self.lost.get(),
+                self.settings_applied,
             ) && self.st.as_mut().is_some_and(|s| s.prepare(&self.device, &self.queue, &frame))
         };
         // the targets go with the method (as `Bloom::release`), with a photo
@@ -23122,6 +23220,32 @@ fn reflex_alone_logs(before: Option<u64>, now: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_stochastic_pipelines_are_asked_of_one_worker_and_never_twice_after_a_failure() {
+        // (samples of the frame, made, building, failed, free)
+        assert_eq!(st_step(4, None, None, None, true), StStep::Start);
+        assert_eq!(st_step(4, None, Some(4), None, true), StStep::Wait);
+        assert_eq!(st_step(4, Some(4), None, None, true), StStep::Draw);
+        // refused, or the worker stopped: the sorted order stays, and other
+        // samples may still be made
+        assert_eq!(st_step(4, None, None, Some(4), true), StStep::Wait);
+        assert_eq!(st_step(1, None, None, Some(4), true), StStep::Start);
+    }
+
+    #[test]
+    fn the_stochastic_pipelines_follow_the_samples_of_the_frame() {
+        // a set for the samples before is not drawn with, nor waited for
+        assert_eq!(st_step(4, Some(1), None, None, true), StStep::Start);
+        assert_eq!(st_step(4, Some(1), Some(1), None, true), StStep::Start);
+        // back to the samples it has while others are being made
+        assert_eq!(st_step(1, Some(1), Some(4), None, true), StStep::Draw);
+        // while the scene's own set or a shader reload compiles, what is
+        // there is drawn and nothing is started
+        assert_eq!(st_step(4, None, None, None, false), StStep::Wait);
+        assert_eq!(st_step(4, Some(1), None, None, false), StStep::Wait);
+        assert_eq!(st_step(4, Some(4), None, None, false), StStep::Draw);
+    }
 
     #[test]
     fn dlss_and_metalfx_tell_a_drawn_pixel_by_its_normal() {

@@ -18385,7 +18385,12 @@ What the inventory must show with these scenarios:
   worker thread (`making the pipelines for <n> sample(s) on a worker`, then
   `pipelines for <n> sample(s) made in <ms> on a worker`): until then the
   frames draw the blended faces in the sorted order and keep coming (no
-  `has not finished a frame` line, no stall notice); off, nothing of it exists and the scene module does not hold its shaders.
+  `has not finished a frame` line, no stall notice), and the "Compiling
+  shader" notice shows where the choice was made with the world in view.
+  `AURORA_DEMO_BLEND_ORDER_SWITCH` measures it. Where the driver refuses
+  them, the log says `no pipelines for <n> sample(s)` and the sorted order
+  stays until the method is turned off and on again. Off, nothing of it
+  exists and the scene module does not hold its shaders.
   A face that gives a value that is not a finite number (a NaN alpha, an
   infinite light) costs its own pixel at most: the resolve counts such a
   sample for nothing (an infinite one for the most the target holds), and
