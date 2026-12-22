@@ -3350,6 +3350,8 @@ pub(crate) struct Backend {
     /// Frame generation (frame_gen.rs): Preferences › Graphics, or the
     /// test modes of AURORA_FG_PROTO.
     frame_gen: Option<crate::frame_gen::FrameGen>,
+    /// Its world labels moved to the generated frame's moment (fg_labels.rs).
+    fg_labels: crate::fg_labels::FgLabels,
     /// Frame generation is not available on this device (not Vulkan).
     frame_gen_refused: bool,
     /// The last change of the window's size: frame generation pauses while
@@ -3681,6 +3683,7 @@ impl Drop for Backend {
             self.outside.leak();
             return;
         }
+        self.pipeline_build = None;
         self.wait_pipeline_workers();
         // Windows: frame generation asked off and DLSS's feature let go
         // (`Dlss::retire`: off without its memory, then freed) before the
@@ -5994,6 +5997,9 @@ struct ImpostorParts {
 /// 9 s on amdvlk, 36 s on an Intel Arc, reported as a GPU stall. The frames keep their samples and SSR meanwhile, and take the
 /// new ones with their targets on the frame the set arrives.
 struct PipelineBuild {
+    /// Only this receiver keeps the worker's request alive. Replacing
+    /// the build or dropping the renderer withdraws it automatically.
+    _ticket: Arc<()>,
     samples: u32,
     /// The G-buffer's format, none without it (`gbuf_drawn`).
     gbuf: Option<wgpu::TextureFormat>,
@@ -7083,6 +7089,8 @@ impl Backend {
             // where deep snow's surface is the one the depth prepass drew
             // (env.wgsl `snow_mask`)
             float_tex(46),
+            // the water reflection's depth (common.wgsl `water_refl_depth`)
+            tex_entry(47, wgpu::TextureSampleType::Depth),
             // the night sky's stars (stars.rs)
             wgpu::BindGroupLayoutEntry {
                 binding: 24,
@@ -7525,7 +7533,9 @@ impl Backend {
                 gbuf_drawn(gbuf_pipelines, rr),
                 rr,
                 paths,
+                pipeline_batch::Schedule::Immediate,
             )
+            .expect("immediate pipelines cannot be cancelled")
         };
         let failed_before = pipelines_failed();
         let (mut pipelines, mut impostor_pipelines) = make(shader_paths);
@@ -7832,6 +7842,7 @@ impl Backend {
             motion_debug,
             lights_debug,
             frame_gen,
+            fg_labels: Default::default(),
             frame_gen_refused: false,
             frame_gen_resized: None,
             fg_release_owed: None,
@@ -8268,7 +8279,11 @@ impl Backend {
         gbuf: Option<wgpu::TextureFormat>,
         albedo: bool,
         paths: ShaderPaths,
-    ) -> (Pipelines, ImpostorPipelines) {
+        schedule: pipeline_batch::Schedule<'_>,
+    ) -> Option<(Pipelines, ImpostorPipelines)> {
+        if schedule.cancelled() {
+            return None;
+        }
         let ssr = gbuf.is_some();
         // (without the stochastic transparency's passes: its own module,
         // `make_st`, when the method is first on)
@@ -9834,7 +9849,7 @@ impl Backend {
                 unclipped_depth: false,
             },
         );
-        let mut done = batch.run(device);
+        let mut done = batch.compile(device, schedule)?;
         let pipelines = Pipelines {
             fold: fold.finish(pipeline_fold::foldable(&src), read),
             creation_preview: creation_preview.resolve(&mut done),
@@ -9979,7 +9994,7 @@ impl Backend {
             sprite_motion.resolve(&mut done),
             sprite_still.resolve(&mut done),
         );
-        (pipelines, impostors)
+        Some((pipelines, impostors))
     }
 
     fn make_ssao(device: &wgpu::Device) -> Ssao {
@@ -10233,7 +10248,9 @@ impl Backend {
                 sampled | wgpu::TextureUsages::COPY_DST,
             )
         });
-        let water_refl = refl("water reflection", s.water_reflection_scale, false);
+        // (its depth is read too: the rays the waves send off are followed
+        // through the picture, env.wgsl `water_mirror`)
+        let water_refl = refl("water reflection", s.water_reflection_scale, true);
         let water_air = refl("water exterior", crate::water_optics::scale(s.water_effects), true);
         let mirror = refl("mirror", s.mirror_scale, false);
         let post_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -10555,6 +10572,14 @@ impl Backend {
                         binding: 22,
                         resource: wgpu::BindingResource::TextureView(if sample_water {
                             t.water_air.as_ref().map_or(&dummies.depth, |t| &t.depth)
+                        } else {
+                            &dummies.depth
+                        }),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 47,
+                        resource: wgpu::BindingResource::TextureView(if sample_water {
+                            t.water_refl.as_ref().map_or(&dummies.depth, |t| &t.depth)
                         } else {
                             &dummies.depth
                         }),
@@ -11184,7 +11209,9 @@ impl Backend {
             gbuf,
             false,
             paths,
-        );
+            pipeline_batch::Schedule::Immediate,
+        )
+        .expect("immediate pipelines cannot be cancelled");
         self.rr_compiled = false;
         // (makes the targets again, `rebuild_targets`)
         self.apply_settings_with(self.settings, Some((samples, gbuf, scene, impostors)));
@@ -11759,7 +11786,9 @@ impl Backend {
                     gbuf_drawn(gbuf, albedo),
                     albedo,
                     paths,
-                );
+                    pipeline_batch::Schedule::Immediate,
+                )
+                .expect("immediate pipelines cannot be cancelled");
                 self.shader_paths = paths;
                 self.rr_compiled = albedo;
                 self.apply_settings_with(s, Some((samples, gbuf, scene, impostors)));
@@ -11804,11 +11833,15 @@ impl Backend {
         // this renderer's cache, kept by the worker: one that outlives it (a
         // lost device, `Backend::drop`) never takes the next renderer's (#5387)
         let cache = crate::pipeline_cache::capture(&device);
+        let ticket = Arc::new(());
+        let waiting = Arc::downgrade(&ticket);
         let spawned = std::thread::Builder::new().name("aurora-pipelines".into()).spawn(move || {
+            let schedule = pipeline_batch::Schedule::Settings(&waiting);
+            schedule.set_priority();
             let _cache = crate::pipeline_cache::enter(&cache);
             let [frame, records, tex, shadow, post, bloom, gbuf_layout, impostor] = &layouts;
             let failed_before = pipelines_failed();
-            let (scene, impostors) = Self::make_pipelines(
+            let Some((scene, impostors)) = Self::make_pipelines(
                 &device,
                 frame,
                 records,
@@ -11822,7 +11855,10 @@ impl Backend {
                 gbuf_drawn(gbuf, albedo),
                 albedo,
                 paths,
-            );
+                schedule,
+            ) else {
+                return;
+            };
             // (refused when other settings came meanwhile: the set is dropped)
             let _ = tx.send((scene, impostors, pipelines_failed() != failed_before));
         });
@@ -11834,6 +11870,7 @@ impl Backend {
             .ok();
         let set = crate::pipeline_cache::set_key(&format!("scene|{samples}|{gbuf:?}|{albedo}|{paths:?}|{format:?}"));
         let build = PipelineBuild {
+            _ticket: ticket,
             samples,
             gbuf,
             albedo,
@@ -12019,7 +12056,9 @@ impl Backend {
                             drawn,
                             albedo,
                             paths,
-                        );
+                            pipeline_batch::Schedule::Immediate,
+                        )
+                        .expect("immediate pipelines cannot be cancelled");
                         Reloaded {
                             scene,
                             impostors,
@@ -13724,6 +13763,7 @@ impl Backend {
         if let Some(ui) = &mut ui {
             crate::ui_world::take_end(&mut ui.primitives);
             crate::ui_blur::take_boundary(&mut ui.primitives);
+            crate::ui_glass::plain(&mut ui.primitives);
             crate::ui_glass::skip(&mut ui.primitives);
             crate::label_depth::skip(&mut ui.primitives);
             // the previews draw into targets of their own: they stay, and
@@ -15270,7 +15310,7 @@ impl Backend {
                 .as_mut()
                 .filter(|_| snapshot.is_none() && !external_output && !self.external)
             {
-                fg.present(&self.device, &self.queue, index);
+                fg.present(&self.device, &self.queue, index, None);
                 stats.presented = true;
             }
             let captured = capture.and_then(|capture| self.read_capture(capture, false));
@@ -15861,6 +15901,9 @@ impl Backend {
         }
         // while the depth is jittered, the world labels are steadied over the
         // frames (label_depth.rs); their history goes with TAA's and DLSS's
+        // (and frame generation's frame moves the keyed ones from their
+        // last places, which a cut makes another view's)
+        let label_cut = self.motion_cut || self.prev_motion_view.is_none();
         let label_steady = self.taa.as_ref().map(|taa| crate::label_depth::Steady {
             reproj: Mat4::from_cols_array_2d(&main.motion_reproj),
             frame: self.frame_index,
@@ -18955,7 +18998,14 @@ impl Backend {
                     view: &t.depth,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(0.0),
-                        store: wgpu::StoreOp::Discard,
+                        // (enhanced water's waves read the water's, env.wgsl
+                        // `water_mirror`. Kept with the waves off too: it stays
+                        // bound, and wgpu clears a discarded texture that is)
+                        store: if bin == BIN_REFL_WATER {
+                            wgpu::StoreOp::Store
+                        } else {
+                            wgpu::StoreOp::Discard
+                        },
                     }),
                     stencil_ops: None,
                 }),
@@ -21742,7 +21792,7 @@ impl Backend {
         // only: nothing is generated, `fg_on` false)
         let fg_frame = (fg_held.is_some() || (fg_presented && fg_on)) && dlss_cmds.is_some() && self.ui_blur.is_none();
         if fg_frame {
-            if let Some(fg) = &self.fg {
+            if let Some(fg) = &mut self.fg {
                 fg.copy_hudless(&self.device, &mut encoder, &surface_view);
             }
             prof.mark("fg hudless");
@@ -21796,6 +21846,8 @@ impl Backend {
         // tags, floating texts), which the HUD attachments cover
         let mut extra_cmds = Vec::new();
         let mut window_glass = false;
+        // the menus over an opaque part of a window blur what is under them
+        let mut glass_over = None;
         let mut meshes_uploaded = false;
         // a loss reported since the frame began: the interface waits for
         // the new renderer (no glass, previews or labels made for it); one
@@ -21866,6 +21918,13 @@ impl Backend {
                 }
                 _ => crate::ui_glass::skip(labels),
             }
+            // (not under a modal, whose blur already splits the interface)
+            if window_glass && self.ui_glass.is_some() && self.ui_blur.is_none() {
+                glass_over = crate::ui_glass::over(rest, scale, size).map(|(first, area)| (labels_end + first, area));
+            }
+            if glass_over.is_none() {
+                crate::ui_glass::plain(rest);
+            }
             match &self.ui_glass {
                 Some(glass) if window_glass => glass.resolve(rest, scale, glass.texture),
                 _ => crate::ui_glass::skip(rest),
@@ -21884,6 +21943,9 @@ impl Backend {
                         size,
                         jitter: depth_jitter,
                         steady: label_steady,
+                        to_last: Mat4::from_cols_array_2d(&main.motion_reproj),
+                        frame: self.frame_index,
+                        cut: label_cut,
                     },
                 );
             } else {
@@ -21971,6 +22033,20 @@ impl Backend {
             }
         } else if labels_end > 0 && ui.is_some() && self.label_depth.any() {
             self.label_depth.render(&mut encoder, &surface_view, &self.egui);
+            // frame generation: the window's image with the world labels,
+            // before the HUD attachments and the windows, to draw them on
+            // the generated frame where it has them (fg_labels.rs). Not
+            // under a modal's blur: its whole frame is interface
+            if self.ui_blur.is_none() && crate::fg_labels::enabled() {
+                if let FrameTarget::Offscreen(window) = &surface_tex
+                    && self.frame_gen.as_ref().is_some_and(|fg| fg.generated_picture().is_some())
+                {
+                    self.fg_labels.capture(&self.device, &mut encoder, window, index, self.lost.get());
+                }
+                if fg_frame && let Some(fg) = &mut self.fg {
+                    fg.copy_labelled(&self.device, &mut encoder, &surface_view, self.lost.get());
+                }
+            }
         }
         if !f.rlva_overlays.is_empty() {
             self.rlva_overlays
@@ -22200,6 +22276,14 @@ impl Backend {
                     primitive.clip_rect = egui::Rect::NOTHING;
                 }
                 draw_ui(&mut encoder, &present_view, &ui.primitives);
+            } else if let (Some((first, area)), Some(glass)) = (glass_over, &self.ui_glass) {
+                draw_ui(&mut encoder, &surface_view, &ui.primitives[..first]);
+                glass.encode_over(&mut encoder, surface_tex.texture(), area);
+                // (as under a modal: drawn already, their buffers passed)
+                for primitive in &mut ui.primitives[..first] {
+                    primitive.clip_rect = egui::Rect::NOTHING;
+                }
+                draw_ui(&mut encoder, &surface_view, &ui.primitives);
             } else {
                 draw_ui(&mut encoder, &surface_view, &ui.primitives);
             }
@@ -22376,7 +22460,12 @@ impl Backend {
             let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("DLSS FG present"),
             });
-            fg.present_into(&self.device, &mut encoder, &held.texture, fg_generated);
+            // (its world labels moved onto it first: fg_labels.rs)
+            let moved = fg_generated
+                && fg
+                    .moved_target(&self.device, &mut encoder)
+                    .is_some_and(|target| self.label_depth.render_moved(&self.device, &mut encoder, target, &self.egui));
+            fg.present_into(&self.device, &mut encoder, &held.texture, fg_generated, moved);
             fg_cmds.push(encoder.finish());
             if fg_ran {
                 fg_cmds.extend(fg.encode_dump(&self.device));
@@ -22389,7 +22478,10 @@ impl Backend {
                 label: Some("DLSS FG for the presenter"),
             });
             if fg_generated && let Some(shown) = fg.shown() {
-                fg.present_into(&self.device, &mut encoder, shown, true);
+                let moved = fg
+                    .moved_target(&self.device, &mut encoder)
+                    .is_some_and(|target| self.label_depth.render_moved(&self.device, &mut encoder, target, &self.egui));
+                fg.present_into(&self.device, &mut encoder, shown, true, moved);
             }
             fg.for_presenter(&mut encoder, fg_generated);
             fg_cmds.push(encoder.finish());
@@ -22450,6 +22542,15 @@ impl Backend {
                 // MetalFX's frame between this one and the last, after
                 // every pass of the frame (metalfx_fg.rs)
                 extra_cmds.extend(self.frame_gen.as_mut().into_iter().flat_map(|fg| fg.take_commands(index)));
+                // then the world labels drawn on the generated frame where
+                // it has them, for its present (fg_labels.rs)
+                if let Some(generated) = self.frame_gen.as_ref().and_then(|fg| fg.generated_picture())
+                    && let Some(commands) = self.fg_labels.encode_moved(&self.device, index, generated, |encoder, target| {
+                        self.label_depth.render_moved(&self.device, encoder, target, &self.egui)
+                    })
+                {
+                    extra_cmds.push(commands);
+                }
                 if let (Some(t), Some(slot)) = (&self.timer, timer_slot)
                     && let Some(span) = &t.span
                     && span_begin.is_some()
@@ -22618,7 +22719,7 @@ impl Backend {
                             let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                                 label: Some("DLSS FG present real"),
                             });
-                            fg.present_into(&self.device, &mut encoder, &t.texture, false);
+                            fg.present_into(&self.device, &mut encoder, &t.texture, false, false);
                             crate::device_lost::submit_tracked(&self.lost, &self.queue, index, std::iter::once(encoder.finish()));
                             fg.presented_generated += 1;
                             fg.presented_real += 1;
@@ -22667,12 +22768,16 @@ impl Backend {
             .as_mut()
             .filter(|_| snapshot.is_none() && !external_output && !self.external)
         {
-            fg.present(&self.device, &self.queue, index);
+            fg.present(&self.device, &self.queue, index, self.fg_labels.shown(index));
             stats.presented = true;
             // (the real image reaches the screen later: the pacing thread's
             // mean delay added)
             let added = fg.added_latency_ms();
             stats.input_ms = input_at.map(|at| at.elapsed().as_secs_f32() * 1000.0 + added);
+        }
+        // (its labels' copies go with frame generation's own images)
+        if window_frame && self.frame_gen.as_ref().is_none_or(|fg| !fg.presenting()) {
+            self.fg_labels.free();
         }
         if window_frame {
             self.publish_fg_status(if cfg!(windows) { fg_on } else { fg_linux });
