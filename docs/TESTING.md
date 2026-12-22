@@ -11528,10 +11528,11 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   (`the graphics card answered again`). A box still shown when the viewer
   ends goes with it, on macOS and Linux too, where another process draws it
   (UserNotificationCenter, zenity).
-  A box the system cannot show (on Linux, `zenity` missing from the PATH)
-  is no answer: the log says `the graphics card notice could not be shown:
-  the viewer keeps waiting`, the viewer goes on waiting, and the box is
-  tried again a minute later if the frame is still held.
+  A box the system cannot show (on Linux, `zenity` missing from the PATH or
+  unable to open its window) is no answer: the log says `the graphics card
+  notice could not be shown: the viewer keeps waiting`, the viewer goes on
+  waiting, and the box is tried again a minute later if the frame is still
+  held.
   With `AURORA_FPS_LIMIT=60`, frame 600 comes about 10 s after the start.
   The window's close button during the stall closes at once (the exit
   prompt cannot be drawn).

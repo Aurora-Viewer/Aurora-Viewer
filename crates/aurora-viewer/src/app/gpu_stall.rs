@@ -18,9 +18,10 @@
 //! thread's stack goes to the crash session, so a session closed now is
 //! reported as "GPU not responding" and the next start offers the safe
 //! graphics. When frames come again the box goes away by itself. A box the
-//! system could not show (no zenity on Linux, the alert or message box
-//! refused, no thread for it) is no answer: the viewer keeps waiting, as if
-//! nobody had answered yet, and tries the box again [`NOTICE_AGAIN`] later.
+//! system could not show (no zenity on Linux, or one that cannot open its
+//! window, the alert or message box refused, no thread for it) is no answer:
+//! the viewer keeps waiting, as if nobody had answered yet, and tries the
+//! box again [`NOTICE_AGAIN`] later.
 //! Closing the window still closes the viewer (`gpu_stall.close`, app.rs).
 //! The notice counts only the time outside the render thread's setup
 //! (`Renderer::stalled_outside_setup`): NVIDIA's DLSS start after a driver
@@ -78,6 +79,25 @@ fn answer_of(shown: Shown) -> Answer {
         Shown::Answered(true) => Answer::Wait,
         Shown::Answered(false) | Shown::Gone => Answer::Close,
         Shown::Failed => Answer::NotShown,
+    }
+}
+
+/// The exit code zenity is asked for (`ZENITY_CANCEL`, `ZENITY_ESC`) when
+/// the user says No or closes the box. By default both are 1, which is also
+/// how GTK ends a zenity that cannot open its window; zenity's own codes are
+/// 0, 1, 5 and 255.
+#[cfg(any(test, not(any(windows, target_os = "macos"))))]
+const ZENITY_NO: i32 = 42;
+
+/// What zenity's exit code says (None: ended by a signal): 0 is the first
+/// button, [`ZENITY_NO`] the other one or the box closed; any other end
+/// (no display, its own error) is a box that was not shown.
+#[cfg(any(test, not(any(windows, target_os = "macos"))))]
+fn zenity_outcome(code: Option<i32>) -> Shown {
+    match code {
+        Some(0) => Shown::Answered(true),
+        Some(ZENITY_NO) => Shown::Answered(false),
+        _ => Shown::Failed,
     }
 }
 
@@ -577,7 +597,7 @@ mod platform {
 /// ended when the box is to go away.
 #[cfg(not(any(windows, target_os = "macos")))]
 mod platform {
-    use super::{POLL, Shown};
+    use super::{POLL, Shown, ZENITY_NO, zenity_outcome};
     use std::process::{Command, Stdio};
 
     pub fn thread_id() -> u32 {
@@ -594,12 +614,13 @@ mod platform {
         zenity("--error", title, body, gone);
     }
 
-    /// Exit 0 is the first button, 1 the other one or the box closed; no
-    /// zenity, or any other end (its own error, a signal), is a box that
-    /// was not shown.
+    /// Runs zenity until it is answered ([`zenity_outcome`]) or `gone`; no
+    /// zenity is a box that was not shown.
     fn zenity(kind: &str, title: &str, body: &str, gone: &dyn Fn() -> bool) -> Shown {
         let mut child = match Command::new("zenity")
             .args(["--no-markup", kind, "--title", title, "--text", body])
+            .env("ZENITY_CANCEL", ZENITY_NO.to_string())
+            .env("ZENITY_ESC", ZENITY_NO.to_string())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -619,14 +640,11 @@ mod platform {
             }
             match child.try_wait() {
                 Ok(Some(status)) => {
-                    return match status.code() {
-                        Some(0) => Shown::Answered(true),
-                        Some(1) => Shown::Answered(false),
-                        _ => {
-                            log::warn!("graphics card notice not shown (zenity ended with {status})");
-                            Shown::Failed
-                        }
-                    };
+                    let shown = zenity_outcome(status.code());
+                    if shown == Shown::Failed {
+                        log::warn!("graphics card notice not shown (zenity ended with {status})");
+                    }
+                    return shown;
                 }
                 Ok(None) => std::thread::sleep(POLL),
                 Err(e) => {
@@ -689,6 +707,17 @@ mod tests {
         assert_eq!(answer_of(Shown::Answered(false)), Answer::Close);
         assert_eq!(answer_of(Shown::Gone), Answer::Close);
         assert_eq!(answer_of(Shown::Failed), Answer::NotShown);
+    }
+
+    #[test]
+    fn a_zenity_that_could_not_open_its_window_is_not_a_no() {
+        assert_eq!(zenity_outcome(Some(0)), Shown::Answered(true));
+        assert_eq!(zenity_outcome(Some(ZENITY_NO)), Shown::Answered(false));
+        // 1: GTK found no display; 5 and 255: zenity's timeout and error;
+        // None: ended by a signal
+        for code in [Some(1), Some(5), Some(255), None] {
+            assert_eq!(zenity_outcome(code), Shown::Failed, "{code:?}");
+        }
     }
 
     #[test]
