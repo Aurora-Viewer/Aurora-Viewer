@@ -777,7 +777,7 @@ pub fn face_bins_from(
     if past && (edge == 0 || gone == EDGE_GONE) {
         return (0, false);
     }
-    let distant = frame.edge[3] > 0.0 && r > 0.0 && d > frame.edge[2] && r < d * frame.edge[3] && !is_avatar && o.avatar == NO_OBJECT;
+    let distant = frame.edge[3] > 0.0 && r > 0.0 && d > frame.edge[2] && r < d * frame.edge[3] && !is_avatar && o.avatar == NO_OBJECT && o.flags & object_flags::RIGGED == 0;
     let fl = frame.sizes[3];
     let viewed = o.flags & object_flags::UNSEEN == 0
         && sphere_in(&frame.planes, c, r)

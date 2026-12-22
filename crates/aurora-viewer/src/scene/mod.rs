@@ -895,10 +895,10 @@ fn object_visibility(
         return None;
     }
     let (dc_dist, dc_ratio) = ctx.distant_cull;
-    let distant = dc_ratio > 0.0 && sr > 0.0 && d > dc_dist && sr < d * dc_ratio && !g.is_avatar && avatar.is_none();
-    // (left out of the photo's picture only: out of the view, the rest
-    // as the entire scene, #2316)
-    let in_view = !g.unseen && !distant && ctx.view.sphere_visible(sc, sr);
+    let _distant = dc_ratio > 0.0 && sr > 0.0 && d > dc_dist && sr < d * dc_ratio && !g.is_avatar && avatar.is_none() && !g.rigged;
+    // Keep faces eligible in shared CPU lists so a second camera near a
+    // main-camera-distant object still receives its blended faces.
+    let in_view = !g.unseen && ctx.view.sphere_visible(sc, sr);
     let casts = ctx.shadows && d - sr < ctx.shadow_distance;
     let reflects = ctx.reflections && d - sr < ctx.reflection_distance;
     let probes = ctx.reflections;
@@ -7260,7 +7260,7 @@ impl Scene {
             // where the old level still covers the new one (lod_fade.rs)
             // Negative radius marks avatar draws so the CPU distant filter
             // skips them (matching gpu_cull.rs); occlusion takes `.abs()`.
-            let cmd_r = if avatar.is_some() { -sr.abs() } else { sr };
+            let cmd_r = if avatar.is_some() || g.rigged { -sr.abs() } else { sr };
             for f in self.lod_fade.old_faces(idx) {
                 if f.glow && face_in_view(f) && f.pass != Pass::Blend && f.pass != Pass::Hidden {
                     let cmd = f.cmd.with_bounds(sc, cmd_r);
@@ -11792,7 +11792,7 @@ mod tests {
             shadows: true,
             reflections: true,
             shelter: false,
-            distant_cull: (40.0, 0.015),
+            distant_cull: (0.0, 0.0),
         };
         let gview = GpuCullView {
             first_person: None,
