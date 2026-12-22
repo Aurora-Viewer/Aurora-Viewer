@@ -190,6 +190,13 @@ struct Source {
     /// When the current sound was asked for: a one-shot's deadline across
     /// mixer rejections, which must not renew its patience.
     asked: Instant,
+    /// Whether `asked` came from a packet: a packet ahead of its object
+    /// keeps its own deadline when the object's first snapshot (stamped
+    /// at arrival) is applied after it. A snapshot-stamped ask may still
+    /// be refreshed by a later stored ask (a blocked packet's restore).
+    asked_by_packet: bool,
+    /// Whether the queued successor's `queued_since` came from a packet.
+    queued_by_packet: bool,
     /// llPlaySound queue (LL_SOUND_FLAG_QUEUE): next sound once this one ends.
     queued: Option<Uuid>,
     /// When the queued successor was asked for: promoted because its
@@ -273,6 +280,7 @@ impl LastPlace {
 fn promote_queued(world: &World, id: &Uuid, s: &mut Source, now: Instant, carry_ask: bool) {
     if let Some(q) = s.queued.take() {
         let queued_since = s.queued_since.take();
+        let queued_by_packet = s.queued_by_packet;
         s.suspended_voice = None;
         s.stopped_voice = None;
         s.retired_voices.clear();
@@ -292,6 +300,7 @@ fn promote_queued(world: &World, id: &Uuid, s: &mut Source, now: Instant, carry_
             let since = if carry_ask { queued_since.unwrap_or(now) } else { now };
             s.pending = Some(since);
             s.asked = since;
+            s.asked_by_packet = carry_ask && queued_by_packet;
         }
     }
 }
@@ -680,18 +689,26 @@ impl SoundManager {
             && s.pending.is_some()
         {
             s.gain = gain;
-            if asked > s.asked && !(s.queued == Some(sound) && s.queued_since == Some(asked)) {
+            // a packet's own ask is the deadline: the object's first
+            // snapshot is stamped when the object arrives, possibly long
+            // after its packet, and must not extend it. A snapshot-stamped
+            // ask may still refresh to a later stored ask (a blocked
+            // packet's restore replays its recorded ask).
+            if asked > s.asked && !s.asked_by_packet && !(s.queued == Some(sound) && s.queued_since == Some(asked)) {
                 s.asked = asked;
                 s.pending = Some(asked);
             }
             return;
         }
         // Reapplying the request that is already playing only changes gain.
+        // Matched by sound and flags, not by ask time: a queued successor
+        // promoted after its predecessor played runs on its promotion
+        // deadline while its stored snapshot still carries its packet ask.
         if !new_request
             && flags & FLAG_LOOP == 0
             && let Some(s) = self.sources.get_mut(&object)
             && s.sound == sound
-            && s.asked == asked
+            && s.flags == flags
             && s.playing.is_some()
         {
             s.gain = gain;
@@ -717,8 +734,10 @@ impl SoundManager {
             flags,
             pending: None,
             asked,
+            asked_by_packet: new_request,
             queued: None,
             queued_since: None,
+            queued_by_packet: false,
             playing: None,
             absent_since: None,
             suspended_voice: None,
@@ -743,6 +762,7 @@ impl SoundManager {
         if queue && (s.playing.is_some_and(|p| p.length.is_some()) || (s.pending.is_some() && s.flags & FLAG_LOOP == 0)) {
             s.queued = Some(sound);
             s.queued_since = Some(asked);
+            s.queued_by_packet = new_request;
             s.flags = flags;
             return;
         }
@@ -756,8 +776,10 @@ impl SoundManager {
         s.flags = flags;
         s.queued = None;
         s.queued_since = None;
+        s.queued_by_packet = false;
         s.pending = Some(asked);
         s.asked = asked;
+        s.asked_by_packet = new_request;
         // a new request replaces any suspended playback's identity and
         // gets its own missing-object patience; a stop of the previous
         // playback that the queue dropped still gates this source's
@@ -1249,6 +1271,7 @@ impl SoundManager {
                             s.pending = None;
                             s.queued = None;
                             s.queued_since = None;
+                            s.queued_by_packet = false;
                         }
                         continue;
                     }
@@ -1293,14 +1316,14 @@ impl SoundManager {
                     now.saturating_duration_since(s.asked).as_secs()
                 );
                 s.pending = None;
+                // a predecessor that actually played (suspended by a
+                // missing object) gives its successor a fresh patience,
+                // as a queued sound waits for its turn; one that never
+                // played keeps the successor on its own ask
+                let predecessor_played = s.suspended_voice.is_some();
                 s.suspended_voice = None;
                 s.retired_voices.clear();
-                // the queued successor keeps its own ask time from
-                // here: expiry of this sound (e.g. endlessly
-                // mixer-rejected) must not strand it in `queued` for
-                // good, nor freshen it into playing long after it
-                // was requested
-                promote_queued(world, id, s, now, true);
+                promote_queued(world, id, s, now, !predecessor_played);
             }
             if s.playing.is_none() && s.pending.is_none() {
                 continue;
@@ -1324,6 +1347,7 @@ impl SoundManager {
                     s.pending = None;
                     s.queued = None;
                     s.queued_since = None;
+                    s.queued_by_packet = false;
                 }
                 continue;
             }
@@ -1546,9 +1570,10 @@ impl SoundManager {
                             && let Some(s) = self.sources.get_mut(&key)
                         {
                             s.pending = None;
+                            let predecessor_played = s.suspended_voice.is_some();
                             s.suspended_voice = None;
                             s.retired_voices.clear();
-                            promote_queued(world, &key, s, now, true);
+                            promote_queued(world, &key, s, now, !predecessor_played);
                         }
                         continue;
                     }
@@ -1699,6 +1724,7 @@ impl SoundManager {
                 s.pending = None;
                 s.queued = None;
                 s.queued_since = None;
+                s.queued_by_packet = false;
                 s.suspended_voice = None;
                 s.retired_voices.clear();
             } else if s.playing.is_none()
@@ -1710,6 +1736,7 @@ impl SoundManager {
                 s.pending = None;
                 s.queued = None;
                 s.queued_since = None;
+                s.queued_by_packet = false;
                 s.suspended_voice = None;
                 s.retired_voices.clear();
             }
@@ -2374,6 +2401,53 @@ mod tests {
         assert!(sounds.sources[&object].playing.is_some());
     }
 
+    /// A one-shot packet ahead of its object keeps the packet's deadline:
+    /// the object's first snapshot is stamped at arrival (10 s later
+    /// here) and must not extend it, so a clip ready at 16 s is refused.
+    #[test]
+    fn a_oneshot_packet_ahead_of_its_object_keeps_the_packet_deadline() {
+        let mut world = hud_world();
+        let (handle, update) = crate::demo::events()
+            .into_iter()
+            .find_map(|e| match e {
+                aurora_net::NetEvent::ObjectUpdates { handle, objects } => {
+                    objects.into_iter().find(|u| u.local_id == 101).map(|u| (handle, u))
+                }
+                _ => None,
+            })
+            .expect("the demo's object 101 update");
+        let object = update.full_id;
+        world.objects.remove_idx(world.objects.index_of_uuid(&object).unwrap());
+        let asset = Uuid::from_u128(44);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-crossing-tests"));
+        sounds.insert(asset, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        let listener = Listener {
+            pos: Vec3::ZERO,
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        let packet = Instant::now();
+        sounds.set_attached_at(None, object, asset, 0.6, 0, packet, true);
+        sounds.update(None, &world, &listener, packet);
+        assert!(
+            sounds.sources.get(&object).is_some_and(|s| s.pending.is_some()),
+            "the packet's one-shot waits for its object"
+        );
+        // the object arrives 10 s after its packet; its first snapshot
+        // carries the arrival stamp, as the store stamps it
+        world.objects.upsert(handle, update);
+        sounds.set_attached_at(None, object, asset, 0.6, 0, packet + Duration::from_secs(10), false);
+        sounds.update(None, &world, &listener, packet + Duration::from_secs(16));
+        assert_eq!(sounds.voices(), 0, "past the packet's deadline: refused");
+        assert!(
+            sounds.sources.get(&object).is_none_or(|s| s.pending.is_none()),
+            "and not left pending"
+        );
+    }
+
     /// A looped child prim arriving before its parent has no transform for
     /// a frame or two (#3023): it waits unplaced instead of dying.
     #[test]
@@ -2804,7 +2878,12 @@ mod tests {
         let oneshot = Uuid::from_u128(54);
         let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-crossing-tests"));
         sounds.insert(oneshot, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
-        sounds.set_attached(None, child, oneshot, 0.6, 0);
+        // the source is created by a snapshot application (not a packet):
+        // a later stored ask may still refresh it (a packet that reached
+        // the store before this source saw it). A packet-created ask
+        // does not refresh: see the packet-ahead test.
+        let now = Instant::now();
+        sounds.set_attached_at(None, child, oneshot, 0.6, 0, now, false);
         let listener = Listener {
             pos: Vec3::ZERO,
             right: Vec3::X,
@@ -2813,7 +2892,6 @@ mod tests {
             underwater: false,
             binaural: false,
         };
-        let now = Instant::now();
         sounds.update(None, &world, &listener, now);
         assert!(sounds.sources[&child].pending.is_some(), "pending while unplaced");
         let later = now + Duration::from_secs(10);
@@ -3245,6 +3323,84 @@ mod tests {
         sounds.update(None, &world, &listener, now + Duration::from_millis(170));
         let s = &sounds.sources[&child];
         assert!(s.playing.is_some() && s.sound == second, "then the queued sound plays");
+    }
+
+    /// A queued successor promoted after its predecessor played runs on
+    /// its promotion deadline while its stored snapshot still carries
+    /// its packet ask: re-applying that snapshot only changes its gain,
+    /// it neither restarts it nor re-queues it.
+    #[test]
+    fn a_promoted_successor_takes_gain_from_its_snapshot() {
+        let world = hud_world();
+        let child = object_id(&world, crate::demo::hud::CHILD);
+        let first = Uuid::from_u128(65);
+        let second = Uuid::from_u128(66);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-crossing-tests"));
+        sounds.insert(first, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        sounds.insert(second, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        let listener = Listener {
+            pos: Vec3::ZERO,
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        let now = Instant::now();
+        sounds.set_attached_at(None, child, first, 0.6, 0, now, true);
+        sounds.update(None, &world, &listener, now);
+        assert!(sounds.sources[&child].playing.is_some(), "the predecessor plays");
+        sounds.set_attached_at(None, child, second, 0.6, FLAG_QUEUE, now, true);
+        // the predecessor finishes: the successor is promoted fresh
+        sounds.update(None, &world, &listener, now + Duration::from_secs(1));
+        let voice = sounds.sources[&child].playing.expect("the successor plays").voice;
+        assert_eq!(sounds.sources[&child].sound, second);
+        // its stored snapshot (packet ask) is re-applied with a new gain
+        sounds.set_attached_at(None, child, second, 0.9, FLAG_QUEUE, now, false);
+        let s = &sounds.sources[&child];
+        assert_eq!(s.playing.expect("still playing").voice, voice, "not restarted");
+        assert_eq!(s.gain, 0.9, "the gain change lands");
+        assert_eq!(s.queued, None, "not re-queued behind itself");
+    }
+
+    /// A queued successor behind a predecessor that played and was then
+    /// suspended by a missing object gets a fresh patience when the
+    /// predecessor's own restart expires: it waited for its turn.
+    #[test]
+    fn a_successor_behind_a_suspended_played_predecessor_starts_fresh() {
+        let mut world = hud_world();
+        let child = object_id(&world, crate::demo::hud::CHILD);
+        let first = Uuid::from_u128(67);
+        let second = Uuid::from_u128(68);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-crossing-tests"));
+        sounds.insert(first, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        sounds.insert(second, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        let listener = Listener {
+            pos: Vec3::ZERO,
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        let now = Instant::now();
+        sounds.set_attached_at(None, child, first, 0.6, 0, now, true);
+        sounds.update(None, &world, &listener, now);
+        assert!(sounds.sources[&child].playing.is_some(), "the predecessor plays");
+        let (handle, update) = kill(&mut world, crate::demo::hud::CHILD);
+        sounds.update(None, &world, &listener, now + Duration::from_millis(10));
+        assert!(sounds.sources[&child].pending.is_some(), "suspended by the missing object");
+        sounds.set_attached_at(None, child, second, 0.6, FLAG_QUEUE, now, true);
+        assert_eq!(sounds.sources[&child].queued, Some(second), "queued behind it");
+        // the object returns 16 s after both asks: the predecessor's
+        // restart is stale, the successor's turn has come
+        world.objects.upsert(handle, update);
+        sounds.update(None, &world, &listener, now + Duration::from_secs(16));
+        let s = &sounds.sources[&child];
+        assert!(
+            s.playing.is_some() && s.sound == second,
+            "the successor starts fresh instead of expiring with its predecessor's ask"
+        );
     }
 
     /// A loop resumed under a new voice ID is still stopped by its
