@@ -27,6 +27,8 @@
  * OTHER DEALINGS IN THE SOFTWARE.
  */
 
+use std::borrow::Cow;
+
 // Keep the GPU's u16 indices. A large face can still need more than
 // 16 bits for a triangle id. Limit the temporary arrays independently.
 const MAX_TRIANGLES: usize = 131_072;
@@ -208,31 +210,43 @@ fn strips(input: &[u16], count: usize) -> bool {
 }
 
 pub(super) fn reorder(input: &mut [u16], count: usize) -> bool {
+    match sorted(input, count, None) {
+        None => return false,
+        Some(Cow::Owned(ordered)) => input.copy_from_slice(&ordered),
+        Some(Cow::Borrowed(_)) => {}
+    }
+    true
+}
+
+// The tangent cache needs the pre-sort indices for its seam table. Give it
+// the sorted buffer directly and record the triangle IDs during emission.
+pub(super) fn sorted<'a>(input: &'a [u16], count: usize, sources: Option<&mut Vec<u32>>) -> Option<Cow<'a, [u16]>> {
     if input.len() < 6 || !fits(input, count) {
-        return false;
+        return None;
     }
     if input.len() <= count * 2 && isolated_pairs(input, count) {
-        return true;
+        return Some(Cow::Borrowed(input));
     }
     if input.len() / 3 + 2 <= count && strips(input, count) {
-        return true;
+        return Some(Cow::Borrowed(input));
     }
     // All rejection paths leave the input intact. Bound scratch allocations
     // and let the library handle large or sparse meshes.
-    if input.len() + 2 * count <= u16::MAX as usize {
-        order_with::<u16, u16>(input, count)
+    let ordered = if input.len() + 2 * count <= u16::MAX as usize {
+        order_with::<u16, u16>(input, count, sources)
     } else if input.len() / 3 <= u16::MAX as usize {
-        order_with::<u32, u16>(input, count)
+        order_with::<u32, u16>(input, count, sources)
     } else {
-        order_with::<u32, u32>(input, count)
-    }
+        order_with::<u32, u32>(input, count, sources)
+    }?;
+    Some(Cow::Owned(ordered))
 }
 
-fn order_with<S: Slot, T: Triangle>(input: &mut [u16], count: usize) -> bool {
+fn order_with<S: Slot, T: Triangle>(input: &[u16], count: usize, mut sources: Option<&mut Vec<u32>>) -> Option<Vec<u16>> {
     let tris = input.as_chunks::<3>().0;
     let mut vertices = vec![Vertex::<S>::default(); count];
     for &id in input.iter() {
-        let Some(v) = vertices.get_mut(id as usize) else { return false };
+        let v = vertices.get_mut(id as usize)?;
         v.count = S::from_index(v.count.index() + 1);
     }
     // Reserve at least two slots per vertex for the unrolled score updates.
@@ -263,6 +277,9 @@ fn order_with<S: Slot, T: Triangle>(input: &mut [u16], count: usize) -> bool {
     }));
     scores.push(f32::NEG_INFINITY);
     let mut ordered = Vec::with_capacity(tris.len());
+    if let Some(ids) = &mut sources {
+        ids.reserve_exact(tris.len());
+    }
     // Each entry carries the index and its original cache position. A vertex
     // with no live triangles cannot occur in a later triangle. We can drop
     // it from the list as long as its slot still counts for later entries.
@@ -275,6 +292,9 @@ fn order_with<S: Slot, T: Triangle>(input: &mut [u16], count: usize) -> bool {
     loop {
         let tri = tris[now];
         ordered.push(tri);
+        if let Some(ids) = &mut sources {
+            ids.push(now as u32);
+        }
         scores[now] = f32::NEG_INFINITY;
         let [a, b, c] = tri;
         // Each occurrence, including a repeated index, removes the first
@@ -351,16 +371,12 @@ fn order_with<S: Slot, T: Triangle>(input: &mut [u16], count: usize) -> bool {
             cursor += 1;
         }
     }
-    if ordered.len() != tris.len() {
-        return false;
-    }
-    input.copy_from_slice(ordered.as_flattened());
-    true
+    (ordered.len() == tris.len()).then(|| ordered.into_flattened())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::{adaptive_triangle_order, legacy_triangle_order};
+    use super::super::{adaptive_triangle_order, legacy_triangle_order, try_triangle_order_with_sources};
     use super::*;
 
     fn reference(input: &[u16], count: usize) -> Vec<u16> {
@@ -368,10 +384,29 @@ mod tests {
         meshopt::optimize_vertex_cache(&wide, count).into_iter().map(|v| v as u16).collect()
     }
 
+    fn check_sources(input: &[u16], count: usize, expected: &[u16], selected: bool) {
+        let result = try_triangle_order_with_sources(input, count);
+        assert_eq!(result.is_some(), selected);
+        let Some((ordered, ids)) = result else { return };
+        assert_eq!(ordered, expected);
+        if ids.is_empty() {
+            assert_eq!(ordered, input);
+            return;
+        }
+        let source = input.as_chunks::<3>().0;
+        assert_eq!(ids.len(), source.len());
+        let mut seen = vec![false; source.len()];
+        for (tri, id) in ordered.as_chunks::<3>().0.iter().zip(ids) {
+            assert!(!std::mem::replace(&mut seen[id as usize], true));
+            assert_eq!(tri, &source[id as usize]);
+        }
+    }
+
     fn check(mut input: Vec<u16>, count: usize) -> bool {
         let expected = reference(&input, count);
         let mut probe = input.clone();
         let handled = reorder(&mut probe, count);
+        check_sources(&input, count, &expected, handled);
         if handled {
             assert_eq!(probe, expected);
         } else {
@@ -385,6 +420,7 @@ mod tests {
     fn check_selection(mut input: Vec<u16>, count: usize, selected: bool) {
         let mut expected = input.clone();
         legacy_triangle_order(&mut expected, count);
+        check_sources(&input, count, &expected, selected);
         assert_eq!(adaptive_triangle_order(&mut input, count), selected);
         assert_eq!(input, expected);
     }
@@ -481,8 +517,7 @@ mod tests {
                     [a, ((j + 1) % count) as u16, ((j + 2) % count) as u16]
                 })
                 .collect();
-            let mut wide = input.clone();
-            assert!(order_with::<u32, u16>(&mut wide, count));
+            let wide = order_with::<u32, u16>(&input, count, None).unwrap();
             assert_eq!(wide, reference(&input, count));
             assert!(check(input, count));
         }

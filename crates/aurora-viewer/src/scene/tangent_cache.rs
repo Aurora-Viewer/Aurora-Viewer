@@ -471,9 +471,8 @@ fn capture(face: &MeshFace, key: &Key, welded: &mut Welded) -> Vec<u8> {
         order_mesh(&mut welded.indices, welded.vertices.len());
         return bytes;
     }
-    let mut sorted = welded.indices.clone();
-    order_mesh(&mut sorted, welded.vertices.len());
-    let bytes = prepared::encode(key, face.positions.len(), &face.indices, welded, &sorted).unwrap_or_else(|| raw(welded));
+    let (sorted, sources) = super::jobs::order_mesh_for_cache(&welded.indices, welded.vertices.len());
+    let bytes = prepared::encode(key, face.positions.len(), &face.indices, welded, &sorted, sources).unwrap_or_else(|| raw(welded));
     welded.indices = sorted;
     bytes
 }

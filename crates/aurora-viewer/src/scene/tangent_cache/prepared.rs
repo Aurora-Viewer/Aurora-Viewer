@@ -23,7 +23,14 @@ const SAME_ORDER: u32 = 1 << 30;
 /// checked by the store. A welded vertex gets its index at first use.
 /// The result has one byte per vertex followed by the rare (corner,
 /// index) overrides and the GPU permutation of the resulting triangles.
-pub(super) fn encode(key: &Key, vertices: usize, original: &[u16], w: &Welded, ordered: &[u16]) -> Option<Vec<u8>> {
+pub(super) fn encode(
+    key: &Key,
+    vertices: usize,
+    original: &[u16],
+    w: &Welded,
+    ordered: &[u16],
+    triangle_ids: Option<Vec<u32>>,
+) -> Option<Vec<u8>> {
     let count = w.sources.len();
     let corners = original.len();
     if !(1..=65536).contains(&count)
@@ -77,8 +84,16 @@ pub(super) fn encode(key: &Key, vertices: usize, original: &[u16], w: &Welded, o
     let start = body.len();
     body[4..8].copy_from_slice(&(start as u32).to_le_bytes());
     if !same_order {
-        order::write(&mut body, &w.indices, ordered, count)?;
+        if let Some(ids) = &triangle_ids {
+            if ids.len() != corners / 3 {
+                return None;
+            }
+            order::write_ids(&mut body, ids);
+        } else {
+            order::write(&mut body, &w.indices, ordered, count)?;
+        }
     }
+    drop(triangle_ids);
     if body.len() > corners * 2 {
         return None;
     }
@@ -257,7 +272,14 @@ mod tests {
                 let w = weld_packed(&vertices, &indices, &codes).unwrap();
                 let mut sorted = w.indices.clone();
                 sorted.as_chunks_mut::<3>().0.reverse();
-                let file = encode(&[19; 32], vertices.len(), &indices, &w, &sorted).unwrap();
+                let file = encode(&[19; 32], vertices.len(), &indices, &w, &sorted, None).unwrap();
+                // Equal triples may exchange IDs. Both encodings must recover
+                // the same ordered indices and the same welded skin sources.
+                let ids = (0..(sorted.len() / 3) as u32).rev().collect();
+                let traced = encode(&[19; 32], vertices.len(), &indices, &w, &sorted, Some(ids)).unwrap();
+                let direct = restore(&vertices, &indices, &traced[HEADER..], true).unwrap();
+                assert_eq!(direct.indices, sorted);
+                assert_eq!(direct.sources, w.sources);
                 assert!(file.len() < HEADER + indices.len());
                 assert!(file.capacity() <= HEADER + indices.len());
                 let payload = &file[HEADER..];
@@ -268,6 +290,7 @@ mod tests {
                 assert_eq!(replay.sources, w.sources);
                 let vertex = |v: &Vertex| (v.pos.map(f32::to_bits), v.normal, v.uv.map(f32::to_bits));
                 assert!(replay.vertices.iter().map(vertex).eq(w.vertices.iter().map(vertex)));
+                assert!(direct.vertices.iter().map(vertex).eq(w.vertices.iter().map(vertex)));
                 let mut changed = vertices.clone();
                 changed[0].pos[1] = 42.0;
                 let replay = restore(&changed, &indices, payload, true).unwrap();
@@ -284,7 +307,7 @@ mod tests {
         let indices: Vec<_> = (0..4).cycle().take(96).collect();
         let codes: Vec<_> = (0..96).map(|i| (i / 4) as u8).collect();
         let w = weld_packed(&vertices, &indices, &codes).unwrap();
-        assert!(encode(&[0; 32], 4, &indices, &w, &w.indices).is_none());
+        assert!(encode(&[0; 32], 4, &indices, &w, &w.indices, None).is_none());
     }
 
     #[test]
@@ -295,7 +318,7 @@ mod tests {
         codes[3] = 4;
         codes[6] = 4;
         let w = weld_packed(&vertices, &indices, &codes).unwrap();
-        let file = encode(&[0; 32], 3, &indices, &w, &w.indices).unwrap();
+        let file = encode(&[0; 32], 3, &indices, &w, &w.indices, None).unwrap();
         let payload = &file[HEADER..];
         let rejected = |data: &[u8]| restore(&vertices, &indices, data, true).is_none();
         assert!(rejected(&payload[..3]));

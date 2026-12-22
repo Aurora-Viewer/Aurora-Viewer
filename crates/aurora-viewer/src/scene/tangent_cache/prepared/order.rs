@@ -2,6 +2,29 @@
 //! in triangle number relative to the successor of the preceding triangle.
 //! Neighbouring strips are usually one byte per triangle.
 
+fn write_delta(out: &mut Vec<u8>, next: &mut i32, current: u32) {
+    let delta = current as i32 - *next;
+    *next = current as i32 + 1;
+    let code = ((delta << 1) ^ (delta >> 31)) as u32;
+    match code {
+        0..192 => out.push(code as u8),
+        192..0x3f00 => out.extend_from_slice(&[192 + (code >> 8) as u8, code as u8]),
+        _ => {
+            out.push(255);
+            out.extend_from_slice(&code.to_le_bytes());
+        }
+    }
+}
+
+/// The native sorter already knows this permutation. Use its bounded
+/// triangle IDs directly and avoid rebuilding adjacency lists.
+pub(super) fn write_ids(out: &mut Vec<u8>, ids: &[u32]) {
+    let mut next = 0;
+    for &id in ids {
+        write_delta(out, &mut next, id);
+    }
+}
+
 /// Consume one matching triangle per output triangle. The last corner
 /// indexes short lists even on regular fans. Bound the total search:
 /// a hostile face with many collisions can use the plain cache instead.
@@ -33,17 +56,7 @@ pub(super) fn write(out: &mut Vec<u8>, before: &[u16], after: &[u16], vertices: 
             previous = current;
             current = links[at];
         }
-        let delta = current as i32 - next;
-        next = current as i32 + 1;
-        let code = ((delta << 1) ^ (delta >> 31)) as u32;
-        match code {
-            0..192 => out.push(code as u8),
-            192..0x3f00 => out.extend_from_slice(&[192 + (code >> 8) as u8, code as u8]),
-            _ => {
-                out.push(255);
-                out.extend_from_slice(&code.to_le_bytes());
-            }
-        }
+        write_delta(out, &mut next, current);
     }
     Some(())
 }
@@ -91,10 +104,14 @@ mod tests {
         let count = 70_000usize;
         let mut tris: Vec<_> = (0..count).map(|i| [i as u16, (i >> 16) as u16, i as u16]).collect();
         tris[5] = tris[3];
-        let mut reordered = tris.clone();
-        reordered.rotate_right(3);
-        reordered.swap(24, 136);
-        reordered.swap(3, count / 2);
+        let mut ids: Vec<_> = (0..count as u32).collect();
+        ids.rotate_right(3);
+        ids.swap(24, 136);
+        ids.swap(3, count / 2);
+        let reordered: Vec<_> = ids.iter().map(|&id| tris[id as usize]).collect();
+        let mut traced = Vec::new();
+        write_ids(&mut traced, &ids);
+        assert_eq!(read(tris.as_flattened(), &traced).unwrap(), reordered.as_flattened());
         let mut data = Vec::new();
         write(&mut data, tris.as_flattened(), reordered.as_flattened(), 65536).unwrap();
         assert_eq!(read(tris.as_flattened(), &data).unwrap(), reordered.as_flattened());

@@ -340,6 +340,32 @@ fn almost_opposite_directions_straddle_the_common_axis_threshold() {
 }
 
 #[test]
+fn alternate_and_mixed_grid_diagonals_preserve_corner_order() {
+    for width in [2, 3, 4, 5, 9, 17] {
+        for pattern in 0..3 {
+            let mut f = panel(width, 10);
+            for quad in f.indices.as_chunks_mut::<6>().0 {
+                let a = quad[0];
+                if pattern == 0 || pattern == 1 + (a / width + a % width) % 2 {
+                    let b = a + width;
+                    *quad = [a, a + 1, b, b, a + 1, b + 1];
+                }
+            }
+            check(&f, None);
+            let last = f.positions.len() - 1;
+            f.positions[last] = f.positions[last - 1];
+            f.positions[1] = f.positions[0];
+            check(&f, Some(Mat4::from_rotation_x(0.35)));
+            // The first two points can now weld. The ordinary path must
+            // handle the shared endpoint and its collapsed triangles.
+            f.uvs[1] = f.uvs[0];
+            f.normals[1] = f.normals[0];
+            check(&f, None);
+        }
+    }
+}
+
+#[test]
 fn a_collapsed_quad_can_still_reuse_grid_points() {
     for width in [2, 4, 9] {
         let mut f = panel(width, 10);

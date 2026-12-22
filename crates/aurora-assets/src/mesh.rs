@@ -466,6 +466,23 @@ pub fn adaptive_triangle_order(indices: &mut [u16], vertex_count: usize) -> bool
     false
 }
 
+/// Return the native draw order and the source triangle of each output
+/// triangle. A proven identity order can omit the source list. Callers
+/// that need the library fallback use [`adaptive_triangle_order`] on None.
+pub fn try_triangle_order_with_sources(indices: &[u16], vertex_count: usize) -> Option<(Vec<u16>, Vec<u32>)> {
+    #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
+    {
+        let mut sources = Vec::new();
+        let ordered = order16::sorted(indices, vertex_count, Some(&mut sources))?;
+        Some((ordered.into_owned(), sources))
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_os = "windows")))]
+    {
+        let _ = (indices, vertex_count);
+        None
+    }
+}
+
 /// Packed weight format: per vertex up to 4 `(joint u8, weight u16 LE)` pairs,
 /// terminated by a 0xFF joint byte unless all 4 influences are present.
 fn unpack_weights(face_index: usize, mut w: &[u8], num_verts: usize) -> (Vec<[u8; 4]>, Vec<[f32; 4]>) {

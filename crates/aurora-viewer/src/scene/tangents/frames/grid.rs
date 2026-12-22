@@ -4,7 +4,7 @@
 
 use super::edges::{direction, partition};
 use super::packed::{Bundle, Record, angles, encode4};
-use super::{Basis, MeshFace, NONE, Point, Vertex, Welded, next, pack_tangent, plane, prev, unit};
+use super::{Basis, MeshFace, NONE, Point, Triangle, Vertex, Welded, next, pack_tangent, plane, prev, unit};
 use glam::{Mat4, Vec3, Vec4};
 
 // A face can contain several disconnected rectangular grids. Only
@@ -17,6 +17,7 @@ pub(super) struct Patch {
     past: usize,
     width: usize,
     flipped: bool,
+    alternate: bool,
 }
 
 pub(super) fn patches(f: &MeshFace) -> Option<Vec<Patch>> {
@@ -30,15 +31,20 @@ pub(super) fn patches(f: &MeshFace) -> Option<Vec<Patch>> {
     let mut start = 0;
     while start < n {
         let flipped = usize::from(*ix.get(first + 1)?) != start + 1;
-        let w = usize::from(*ix.get(first + if flipped { 4 } else { 5 })?).checked_sub(start)?;
+        // Either diagonal can occur in the first cell. With the usual
+        // winding the lower-left vertex is the smaller of corners 2 and 5.
+        let quad = ix.get(first..first + 6)?;
+        let lower = if flipped { quad[4] } else { quad[2].min(quad[5]) };
+        let w = usize::from(lower).checked_sub(start)?;
         if flipped && w != 2 {
             return None;
         }
-        if (w != 2 && w < 4) || start + 3 * w > n {
+        if w < 2 || start + 3 * w > n {
             return None;
         }
         let mut row = start;
         let mut past = first;
+        let mut alternate = false;
         let step = 6 * (w - 1);
         while row + 2 * w <= n && ix.get(past).copied() == Some(row as u16) {
             for (col, &quad) in ix.get(past..past + step)?.as_chunks::<6>().0.iter().enumerate() {
@@ -50,14 +56,17 @@ pub(super) fn patches(f: &MeshFace) -> Option<Vec<Patch>> {
                     [a, a + 1, b + 1, a, b + 1, b]
                 };
                 if quad != order {
-                    return None;
+                    if flipped || quad != [a, a + 1, b, b, a + 1, b + 1] {
+                        return None;
+                    }
+                    alternate = true;
                 }
             }
             row += w;
             past += step;
         }
         let end = row + w;
-        if end - start < 3 * w {
+        if end - start < 3 * w || (w == 3 && !alternate) || (alternate && (start != 0 || end != n)) {
             return None;
         }
         let mut low = f32::NEG_INFINITY;
@@ -81,12 +90,79 @@ pub(super) fn patches(f: &MeshFace) -> Option<Vec<Patch>> {
             past,
             width: w,
             flipped,
+            alternate,
         });
         first = past;
         start = end;
     }
     (first == ix.len()).then_some(list)
 }
+
+// For a single validated grid with unique UVs every interior edge
+// has exactly one opposite. Join the diagonal, the cell above and
+// the cell to the left, retaining the original corner numbers.
+pub(super) fn alternate_partners(patches: &[Patch], ix: &[u16], triangles: &[Triangle]) -> Option<Vec<u32>> {
+    let [patch] = patches else { return None };
+    if !patch.alternate {
+        return None;
+    }
+    let stride = 6 * (patch.width - 1);
+    let mut mates = vec![NONE; ix.len()];
+    let mut pair = |i: usize, j: usize| {
+        if !triangles[i / 3].flat && !triangles[j / 3].flat {
+            mates[i] = j as u32;
+            mates[j] = i as u32;
+        }
+    };
+    let split = |i: usize| usize::from(ix[i] != ix[i + 3]);
+    for row in (0..ix.len()).step_by(stride) {
+        for i in (row..row + stride).step_by(6) {
+            let other = split(i);
+            pair(i + 2 - other, i + 3);
+            if row != 0 {
+                let above = i - stride;
+                pair(i, above + 4 + split(above));
+            }
+            if i != row {
+                let left = i - 6;
+                pair(i + 5 - 3 * other, left + 1 + 3 * split(left));
+            }
+        }
+    }
+    Some(mates)
+}
+
+#[test]
+fn every_diagonal_pattern_pairs_the_same_live_edges() {
+    let mut f = MeshFace {
+        positions: vec![[0.; 3]; 12],
+        uvs: (0..12).map(|i| [(i % 4) as f32, (i / 4) as f32]).collect(),
+        ..Default::default()
+    };
+    // Six cells, including all four combinations of adjacent diagonals.
+    for mask in 1..64 {
+        f.indices.clear();
+        for (i, a) in [0, 1, 2, 4, 5, 6].into_iter().enumerate() {
+            let b = a + 4;
+            f.indices.extend(if mask & (1 << i) == 0 {
+                [a, a + 1, b + 1, a, b + 1, b]
+            } else {
+                [a, a + 1, b, b, a + 1, b + 1]
+            });
+        }
+        let layout = patches(&f).unwrap();
+        for flat in 0..=12 {
+            let triangles: [Triangle; 12] = std::array::from_fn(|i| Triangle {
+                flip: 1,
+                valid: i != flat,
+                flat: i == flat,
+            });
+            let direct = alternate_partners(&layout, &f.indices, &triangles).unwrap();
+            assert_eq!(direct, super::partners(&f.indices, &triangles, 12), "mask {mask}, flat {flat}");
+        }
+    }
+}
+
 fn lattice_corners(i: usize, w: usize, n: usize, mut push: impl FnMut(usize)) {
     let x = i % w;
     let y = i / w;
@@ -272,6 +348,11 @@ impl Grid<'_> {
 pub(super) fn regular(f: &MeshFace, base: &[Vertex], scale: Vec3, bind: Option<Mat4>, patches: &[Patch], pts: &[Point]) -> Option<Welded> {
     let n = base.len();
     let patch = patches.last()?;
+    // Alternate diagonals can have eight incident triangles. They use
+    // the ordinary fan evaluator, including its final edge tie handling.
+    if patch.alternate {
+        return None;
+    }
     // A ribbon's two newest vertices occur only in the final quad.
     // In either winding at most two edges can tie for the highest rank.
     if patch.width != 2 && lattice_tie(pts, &f.indices, patch.width, patches.len() == 1) {
@@ -285,6 +366,7 @@ pub(super) fn regular(f: &MeshFace, base: &[Vertex], scale: Vec3, bind: Option<M
         past,
         width,
         flipped,
+        ..
     } in patches
     {
         let vertices = &pts[start..end];

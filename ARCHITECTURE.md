@@ -5051,7 +5051,7 @@ files can spill over to the shared pool during a burst. They never
 take the raw mesh lock. Shutdown drains both paths and feeds deferred
 raw saves within the existing deadline.
 
-For dense rigged assets with several material faces, `mesh_job_faces`
+For dense static and rigged assets with several material faces, `mesh_job_faces`
 prepares positions and bounds in original order. It estimates spare
 capacity from the background pool's in-flight count. Helpers can finish
 independent faces, including MikkTSpace, welding and skin weights. The
@@ -5084,7 +5084,9 @@ vertex indices for faces of 2 to 131,072 triangles with up to 65,536
 vertices and at least as many indices as vertices. `mesh/order16.rs`
 selects the width of triangle numbers and offsets independently.
 It verifies complete runs of strips and disjoint triangle pairs before
-skipping a sort. Both the native path and the Meshoptimizer fallback
+skipping a sort. When the tangent cache needs the permutation, the
+native sort records the source triangle as it emits each triple. This
+avoids a second search for duplicate triangles. Both the native path and the Meshoptimizer fallback
 keep the same order, including ties on transparent surfaces.
 
 `scene/tangents/frames.rs` computes MikkTSpace-compatible frames from
@@ -5092,7 +5094,9 @@ indexed triangles. It groups identical shading inputs without merging
 skin weights. An ordered spill handles crowded hash buckets. The
 `frames/edges.rs` module pairs directed edges, resolves non-manifold
 ties and preserves the original corner order within each fan. Regular
-panels and ribbons use implicit adjacency in `frames/grid.rs`.
+panels and ribbons use implicit adjacency in `frames/grid.rs`. A regular
+panel with distinct UV coordinates can use either diagonal in each
+cell. The vectorized angle loop still requires uniform diagonals.
 `frames/packed.rs` evaluates four angles at once. It uses double precision
 for the angle weights and scalar evaluation near rounding boundaries.
 The x86-64 build detects AVX at runtime. The portable code has the same

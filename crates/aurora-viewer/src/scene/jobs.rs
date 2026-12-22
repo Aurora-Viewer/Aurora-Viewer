@@ -1611,6 +1611,21 @@ pub(crate) fn order_mesh(indices: &mut [u16], count: usize) {
     crate::deep_profile::mesh_ordered(start, p22, indices.len() / 3);
 }
 
+/// Keep the welded order for seam encoding. Native sorting can also
+/// tell the cache which triangle it emitted, including duplicate triples.
+pub(super) fn order_mesh_for_cache(indices: &[u16], count: usize) -> (Vec<u16>, Option<Vec<u32>>) {
+    if mesh_order() == MeshOrder::Adaptive {
+        let start = crate::deep_profile::timer();
+        if let Some((sorted, sources)) = aurora_assets::mesh::try_triangle_order_with_sources(indices, count) {
+            crate::deep_profile::mesh_ordered(start, true, indices.len() / 3);
+            return (sorted, Some(sources));
+        }
+    }
+    let mut sorted = indices.to_vec();
+    order_mesh(&mut sorted, count);
+    (sorted, None)
+}
+
 // The tangent stream may both split vertices and drop unused sources.
 // Pack only its final order, without staging a second full skin array.
 fn face_skin(f: &aurora_assets::MeshFace, sources: Option<&[u16]>, joint_map: Option<&[u8]>) -> Option<Vec<SkinVertex>> {
@@ -1739,7 +1754,8 @@ pub(super) fn mesh_job_faces(
     joint_map: Option<Vec<u8>>,
     cache: Option<Arc<super::tangent_cache::Store>>,
 ) -> (Vec<FaceData>, Vec3, Vec3) {
-    let helpers = if xform.is_some() { mesh_helpers(&faces) } else { 0 };
+    // Independent material faces can use spare workers with or without a bind transform.
+    let helpers = mesh_helpers(&faces);
     if helpers == 0 {
         return serial_faces(&faces, xform, joint_map.as_deref(), cache.as_deref());
     }
@@ -2098,39 +2114,35 @@ mod tests {
         let faces = vec![panel, aurora_assets::MeshFace::default(), mirrored];
         let xform = Some(glam::Mat4::from_scale(Vec3::new(0.75, -1.5, 1.0)));
         let map = vec![1, 9, 7];
-        let (a, lo, hi) = mesh_to_faces(&faces, xform, Some(&map));
-        assert_eq!(mesh_helpers(&faces), 0);
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(2)
-            .start_handler(|_| MESH_POOL.set(Some(MeshPool::default())))
-            .build()
-            .unwrap();
-        let (b, min, max) = pool.install(|| {
-            assert_eq!(mesh_helpers(&faces), 1);
-            let store = Arc::new(super::super::tangent_cache::Store::memory());
-            mesh_job_faces(faces.clone(), xform, Some(map.clone()), Some(store.clone()));
-            let replay = mesh_job_faces(faces, xform, Some(map), Some(store.clone()));
-            assert_eq!(store.stats(), (2, 2, 0));
-            replay
-        });
-        let bits = |v: Vec3| v.to_array().map(f32::to_bits);
-        assert_eq!((bits(lo), bits(hi)), (bits(min), bits(max)));
-        assert_eq!(a.len(), b.len());
-        for (a, b) in a.iter().zip(&b) {
-            assert_eq!(a.is_some(), b.is_some());
-            if let (Some(a), Some(b)) = (a, b) {
-                assert_eq!(a.indices, b.indices);
-                let vertex = |v: &Vertex| (v.pos.map(f32::to_bits), v.normal, v.uv.map(f32::to_bits));
-                assert!(a.vertices.iter().map(vertex).eq(b.vertices.iter().map(vertex)));
-                let weights = |s: &SkinVertex| (s.joints, s.weights);
-                assert!(
-                    a.skin
-                        .as_ref()
-                        .unwrap()
-                        .iter()
-                        .map(weights)
-                        .eq(b.skin.as_ref().unwrap().iter().map(weights))
-                );
+        for (xform, map) in [(xform, Some(map)), (None, None)] {
+            let (a, lo, hi) = mesh_to_faces(&faces, xform, map.as_deref());
+            assert_eq!(mesh_helpers(&faces), 0);
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(2)
+                .start_handler(|_| MESH_POOL.set(Some(MeshPool::default())))
+                .build()
+                .unwrap();
+            let (b, min, max) = pool.install(|| {
+                assert_eq!(mesh_helpers(&faces), 1);
+                let store = Arc::new(super::super::tangent_cache::Store::memory());
+                mesh_job_faces(faces.clone(), xform, map.clone(), Some(store.clone()));
+                let replay = mesh_job_faces(faces.clone(), xform, map.clone(), Some(store.clone()));
+                assert_eq!(store.stats(), (2, 2, 0));
+                replay
+            });
+            let bits = |v: Vec3| v.to_array().map(f32::to_bits);
+            assert_eq!((bits(lo), bits(hi)), (bits(min), bits(max)));
+            assert_eq!(a.len(), b.len());
+            for (a, b) in a.iter().zip(&b) {
+                assert_eq!(a.is_some(), b.is_some());
+                if let (Some(a), Some(b)) = (a, b) {
+                    assert_eq!(a.indices, b.indices);
+                    let vertex = |v: &Vertex| (v.pos.map(f32::to_bits), v.normal, v.uv.map(f32::to_bits));
+                    assert!(a.vertices.iter().map(vertex).eq(b.vertices.iter().map(vertex)));
+                    let weights = |s: &SkinVertex| (s.joints, s.weights);
+                    assert_eq!(a.skin.is_some(), b.skin.is_some());
+                    assert!(a.skin.iter().flatten().map(weights).eq(b.skin.iter().flatten().map(weights)));
+                }
             }
         }
     }

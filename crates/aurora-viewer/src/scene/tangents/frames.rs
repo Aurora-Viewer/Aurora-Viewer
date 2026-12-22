@@ -318,9 +318,11 @@ impl Mesh<'_> {
         (live, directions)
     }
 
-    fn generate(&self) -> Vec<i8> {
+    fn generate(&self, patches: Option<&[grid::Patch]>) -> Vec<i8> {
         let (mut triangles, records) = self.accumulate();
-        let mut mates = partners(self.corners, &triangles, self.points.len());
+        let mut mates = patches
+            .and_then(|p| grid::alternate_partners(p, self.corners, &triangles))
+            .unwrap_or_else(|| partners(self.corners, &triangles, self.points.len()));
         tail_edges(self, &triangles, &mut mates);
         let simple = self.simple_codes(&records, &mates);
         drop(records);
@@ -471,7 +473,7 @@ pub(super) fn build(face: &MeshFace, base: &mut [Vertex], bind: Option<Mat4>) ->
         scale,
         bind,
     };
-    let bytes = mesh.generate();
+    let bytes = mesh.generate(layout.as_deref());
     Some(if let Some(welded) = emit(base, ix, bytes.into_iter()) {
         Layout::Indexed(welded)
     } else {
