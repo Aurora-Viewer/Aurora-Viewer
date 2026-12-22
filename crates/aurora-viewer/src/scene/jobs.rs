@@ -787,7 +787,7 @@ impl Jobs {
         Self::with_parallelism(2)
     }
 
-    fn with_parallelism(threads: usize) -> (Jobs, Receiver<JobResult>) {
+    pub(super) fn with_parallelism(threads: usize) -> (Jobs, Receiver<JobResult>) {
         let (tx, rx) = crossbeam_channel::unbounded();
         let in_flight = Arc::new(AtomicUsize::new(0));
         let closing = Arc::new(AtomicBool::new(false));
@@ -858,6 +858,15 @@ impl Jobs {
             },
             rx,
         )
+    }
+
+    /// Send the metadata before continuing the same job. A geometry failure
+    /// after this point must retire its own build, never send a second part.
+    pub(super) fn continue_mesh(&self, part: JobResult, key: GeomKey, build: u64, finish: impl FnOnce() -> JobResult) -> JobResult {
+        if self.tx.send(part).is_err() {
+            return JobResult::Done;
+        }
+        caught(finish).unwrap_or(JobResult::GeometryFailed { key, build })
     }
 
     /// A job whose result comes back through the results. A panic in it

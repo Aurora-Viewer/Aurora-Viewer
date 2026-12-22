@@ -299,10 +299,14 @@ impl MeshEntry {
         let std::collections::hash_map::Entry::Vacant(slot) = self.building.entry(code) else {
             return None;
         };
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        let build = NEXT.fetch_add(1, Ordering::Relaxed);
+        let build = Self::next_build();
         slot.insert(build);
         Some(build)
+    }
+
+    fn next_build() -> u64 {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        NEXT.fetch_add(1, Ordering::Relaxed)
     }
 
     fn lane(&self) -> (Lane, f32) {
@@ -529,7 +533,9 @@ pub struct MeshArrival {
     bytes: MeshBytes,
     header: Option<MeshHeader>,
     face_count: Option<(usize, usize)>,
-    skin: Option<Result<SkinInfo, String>>,
+    skin: Option<Result<Arc<SkinInfo>, String>>,
+    /// First high level already being prepared by the parser.
+    started_high: Option<FirstTicket>,
     /// Not a mesh: why.
     invalid: Option<String>,
     /// The header goes past the bytes held (larger than the first request).
@@ -550,6 +556,7 @@ impl MeshArrival {
             header: None,
             face_count: None,
             skin: None,
+            started_high: None,
             invalid: Some(why.to_owned()),
             truncated: false,
             extra: false,
@@ -566,6 +573,7 @@ fn arrival(bytes: MeshBytes, header: Option<MeshHeader>, want_skin: bool) -> Mes
         header: None,
         face_count: None,
         skin: None,
+        started_high: None,
         invalid: None,
         truncated: false,
         extra: false,
@@ -594,7 +602,7 @@ fn arrival(bytes: MeshBytes, header: Option<MeshHeader>, want_skin: bool) -> Mes
         && let Some(range) = header.and_then(|h| h.skin)
         && let Some(section) = a.bytes.section(range)
     {
-        a.skin = Some(aurora_assets::decode_skin(section).map_err(|e| e.to_string()));
+        a.skin = Some(aurora_assets::decode_skin(section).map(Arc::new).map_err(|e| e.to_string()));
     }
     a
 }
@@ -695,6 +703,8 @@ pub struct MeshStreamer {
     pub(super) changed_meta: HashSet<Uuid>,
     /// The renderer's staging memory, given to the LOD jobs.
     pub staging: Option<Arc<StagingPool>>,
+    /// Covers a first upload still inside its parser when the device is lost.
+    device_epoch: u64,
     /// Bytes of mesh assets downloaded, and requests sent (`counts`).
     pub downloaded: u64,
     pub requests: u64,
@@ -904,6 +914,7 @@ impl MeshStreamer {
             logged_failures: 0,
             changed_meta: HashSet::new(),
             staging: None,
+            device_epoch: 0,
             downloaded: 0,
             requests: 0,
             logged_at: None,
@@ -2000,7 +2011,16 @@ impl MeshStreamer {
         }
     }
 
-    pub fn on_fetch(&mut self, r: FetchResult, jobs: &Jobs) {
+    #[cfg(test)]
+    fn on_fetch(&mut self, r: FetchResult, jobs: &Jobs) {
+        self.receive(r, jobs, None);
+    }
+
+    pub(super) fn on_mesh_reply(&mut self, r: FetchResult, jobs: &Jobs, rig: &Arc<super::anim::Rig>) {
+        self.receive(r, jobs, Some(rig));
+    }
+
+    fn receive(&mut self, r: FetchResult, jobs: &Jobs, rig: Option<&Arc<super::anim::Rig>>) {
         let Some(id) = self.by_key.remove(&r.key) else {
             return;
         };
@@ -2025,6 +2045,36 @@ impl MeshStreamer {
                     .and_then(|range| e.bytes.continuation(range, offset));
                 let header = e.header.clone();
                 let want_skin = e.skin.is_none() && !e.skin_bad;
+                // The first complete download can supply the uploaded high
+                // level without another visit to the scene. The parse already
+                // occupies one slot. Only continue when there is spare room,
+                // never for an optional reduction or a cached variant.
+                let first = rig
+                    .filter(|_| {
+                        whole
+                            && !extra
+                            && e.stage == Stage::Fetching
+                            && header.is_none()
+                            && e.in_scene
+                            && !e.local
+                            && e.inflight.len() == 1
+                            && e.wanted_lods.contains(&3)
+                            && e.building.is_empty()
+                            && e.made(3, 0) == MADE_NONE
+                            && !e.high_cached
+                            && !e.generates(3)
+                            && e.kept_tries == 0
+                            && self.parsing + self.builds < jobs.workers()
+                            && jobs.spare_workers() > 0
+                    })
+                    .map(|rig| FirstUpload {
+                        device_epoch: self.device_epoch,
+                        rig: rig.clone(),
+                        level: e.level(&id, 3, (&self.budgets, &self.worn_budgets), &self.tangents),
+                        invalid: e.invalid_lods.clone(),
+                        pool: self.staging.clone(),
+                        jobs: jobs.clone(),
+                    });
                 self.parsing += usize::from(!extra);
                 jobs.spawn_or(
                     move || {
@@ -2038,6 +2088,9 @@ impl MeshStreamer {
                         arrival.extra = extra;
                         arrival.request = Some(key);
                         crate::deep_profile::mesh_parsed(timer);
+                        if let Some(first) = first {
+                            return first.continue_after_parse(id, arrival);
+                        }
                         JobResult::MeshPart { id, arrival }
                     },
                     move || JobResult::MeshPart {
@@ -2084,12 +2137,29 @@ impl MeshStreamer {
             };
             e.inflight.swap_remove(i);
         }
-        if !self.keep(id, a, true) || self.tangents.dir.as_os_str().is_empty() {
+        let started = a.started_high;
+        if !self.keep(id, a, true) {
             return;
         }
         let Some(e) = self.entries.get_mut(&id) else {
             return;
         };
+        // The channel delivers this part before any geometry for it.
+        // Cancellation and replacement still win. Without this exact token
+        // a result cannot reach the GPU or retire a later request.
+        if let Some(FirstTicket { build, device_epoch }) = started
+            && device_epoch == self.device_epoch
+            && let std::collections::hash_map::Entry::Vacant(slot) = e.building.entry(3)
+            && e.wanted_lods.remove(&3)
+        {
+            slot.insert(build);
+            e.external &= !(1 << 3);
+            self.first_builds += 1;
+            self.builds += 1;
+        }
+        if self.tangents.dir.as_os_str().is_empty() {
+            return;
+        }
         if !e.bytes.is_whole() && !e.wanted_lods.is_empty() && !e.buildable() {
             // Keep the original deadline across multiple replies and
             // allow a slow or failed follow-up to leave a usable prefix.
@@ -2251,7 +2321,7 @@ impl MeshStreamer {
         match a.skin {
             Some(Ok(s)) => {
                 self.last_skin_revision += 1;
-                e.skin = Some(Arc::new(s));
+                e.skin = Some(s);
                 e.skin_revision = self.last_skin_revision;
                 self.changed_meta.insert(id);
             }
@@ -2360,6 +2430,7 @@ impl MeshStreamer {
     /// The GPU device is lost. Workers still run, including builds that
     /// return no staged faces. Retire their tickets before asking again.
     pub fn gpu_reset(&mut self) {
+        self.device_epoch = self.device_epoch.wrapping_add(1);
         self.staging = None;
         for e in self.entries.values_mut() {
             // (its geometries went with the device: what is still drawn
@@ -2709,6 +2780,65 @@ fn repaired<'a>(
         vertices: level.source_vertices,
     };
     (Cow::Owned(level.faces), Some(origin))
+}
+
+#[derive(Clone, Copy)]
+struct FirstTicket {
+    build: u64,
+    device_epoch: u64,
+}
+
+/// The high level of a fresh, complete scene download is displayed as
+/// uploaded. Its parsing worker may keep going once the scene can already
+/// receive the header, skin and raw bytes.
+struct FirstUpload {
+    device_epoch: u64,
+    rig: Arc<super::anim::Rig>,
+    level: Level,
+    invalid: Arc<AtomicU8>,
+    pool: Option<Arc<StagingPool>>,
+    jobs: Jobs,
+}
+
+impl FirstUpload {
+    fn continue_after_parse(self, id: Uuid, mut arrival: Box<MeshArrival>) -> JobResult {
+        let Some(header) = arrival.header.as_ref() else {
+            return JobResult::MeshPart { id, arrival };
+        };
+        let skin = arrival.skin.as_ref().and_then(|s| s.as_ref().ok()).cloned();
+        if (header.skin.is_some() && skin.is_none())
+            || header
+                .actual_lod(3)
+                .and_then(|lod| header.lods[lod])
+                .is_none_or(|range| !arrival.bytes.holds(range))
+            || self.jobs.spare_workers() == 0
+        {
+            return JobResult::MeshPart { id, arrival };
+        }
+        let header = header.clone();
+        let bytes = arrival.bytes.clone();
+        let build = MeshEntry::next_build();
+        arrival.started_high = Some(FirstTicket {
+            build,
+            device_epoch: self.device_epoch,
+        });
+        let key = GeomKey::Mesh { id, lod: 3, alt: 0 };
+        self.jobs.continue_mesh(JobResult::MeshPart { id, arrival }, key, build, || {
+            let timer = crate::deep_profile::timer();
+            let target = MeshTarget {
+                build,
+                single_worker: false,
+                workers: self.jobs.clone(),
+                pool: self.pool,
+                timer,
+            };
+            let result = build_mesh_lod(id, &self.level, &bytes, &header, skin, &self.rig, &self.invalid, Some(target));
+            if !matches!(result, JobResult::Done) {
+                crate::deep_profile::mesh_built(timer);
+            }
+            result
+        })
+    }
 }
 
 struct MeshTarget {
@@ -3601,6 +3731,100 @@ mod tests {
             offset: offset as u64,
             data: Ok(data.to_vec()),
             cancelled: false,
+        }
+    }
+
+    #[test]
+    fn complete_reply_delivers_the_skin_before_the_first_high_without_an_update() {
+        let lib = crate::scene::avatar::AvatarLibrary::load();
+        let asset = rigged_asset(&lib);
+        let mut s = mesh_streamer();
+        let id = Uuid::from_u128(77);
+        for cancelled in [false, true] {
+            let (jobs, rx) = Jobs::with_parallelism(4);
+            let id = if cancelled { Uuid::from_u128(78) } else { id };
+            let key = mesh_fetching(&mut s, id);
+            s.want_variant(id, 3, 0);
+            let mut r = reply(key, &asset, 0);
+            r.status = 200;
+            r.complete = true;
+            s.on_mesh_reply(r, &jobs, &lib.rig);
+            if cancelled {
+                s.unwant(&id);
+            }
+            let JobResult::MeshPart { id: got, arrival } = rx.recv_timeout(Duration::from_secs(10)).unwrap() else {
+                panic!("metadata first");
+            };
+            assert_eq!(got, id);
+            let token = arrival.started_high.expect("the first level continues").build;
+            s.on_part(id, *arrival, &jobs);
+            assert!(s.meta(&id).unwrap().skin.is_some());
+            assert_eq!(s.builds, usize::from(!cancelled));
+            assert_eq!(s.first_builds, s.builds);
+            assert_eq!(s.parsing, 0);
+            let JobResult::Geometry { key, geom, .. } = next_geometry(&rx) else {
+                panic!("expected geometry");
+            };
+            assert_eq!(key, GeomKey::Mesh { id, lod: 3, alt: 0 });
+            assert_eq!(geom.mesh_build, token);
+            assert_eq!(geom.first_high, 0);
+            assert_eq!(s.on_geometry_done(&id, 3, 0, token), !cancelled);
+            assert_eq!(s.builds, 0);
+            assert_eq!(s.first_builds, 0);
+        }
+    }
+
+    #[test]
+    fn device_loss_during_parsing_retires_the_continuation_but_keeps_the_request() {
+        let (jobs, rx) = Jobs::with_parallelism(4);
+        let lib = crate::scene::avatar::AvatarLibrary::load();
+        let mut s = mesh_streamer();
+        let id = Uuid::from_u128(83);
+        let key = mesh_fetching(&mut s, id);
+        s.want_variant(id, 3, 0);
+        let mut r = reply(key, &rigged_asset(&lib), 0);
+        r.status = 200;
+        r.complete = true;
+        s.on_mesh_reply(r, &jobs, &lib.rig);
+        let JobResult::MeshPart { arrival, .. } = rx.recv_timeout(Duration::from_secs(10)).unwrap() else {
+            panic!("metadata first")
+        };
+        let build = arrival.started_high.expect("continued").build;
+        s.gpu_reset();
+        s.want_variant(id, 3, 0);
+        s.on_part(id, *arrival, &jobs);
+        let _ = next_geometry(&rx);
+        assert!(s.entries[&id].wanted_lods.contains(&3));
+        assert_eq!(s.builds, 0);
+        assert_eq!(s.first_builds, 0);
+        assert!(!s.on_geometry_done(&id, 3, 0, build));
+        let (_rt, fetcher) = idle_fetcher();
+        s.update(&jobs, &fetcher, None, &lib.rig);
+        let JobResult::Geometry { geom, .. } = next_geometry(&rx) else {
+            panic!("replacement")
+        };
+        assert_ne!(geom.mesh_build, build);
+        assert!(s.on_geometry_done(&id, 3, 0, geom.mesh_build));
+    }
+
+    #[test]
+    fn a_partial_download_or_a_single_worker_keeps_the_regular_admission_path() {
+        let lib = crate::scene::avatar::AvatarLibrary::load();
+        let asset = rigged_asset(&lib);
+        for (threads, status) in [(4, 206), (2, 200)] {
+            let (jobs, rx) = Jobs::with_parallelism(threads);
+            let mut s = mesh_streamer();
+            let id = Uuid::from_u128(79);
+            let key = mesh_fetching(&mut s, id);
+            s.want_variant(id, 3, 0);
+            let mut r = reply(key, &asset, 0);
+            r.status = status;
+            r.complete = status == 200;
+            s.on_mesh_reply(r, &jobs, &lib.rig);
+            take_part(&mut s, &jobs, &rx);
+            assert!(s.entries[&id].wanted_lods.contains(&3));
+            assert_eq!(s.builds, 0);
+            assert_eq!(s.parsing, 0);
         }
     }
 

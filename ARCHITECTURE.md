@@ -5035,6 +5035,23 @@ and the memory the main thread gives back (decoded levels, J2C data, picking
 triangles) is freed by a separate thread (`Jobs::discard`): while the tasks
 allocate on all the cores, freeing it in place cost several milliseconds.
 
+The Rust reader in `aurora-assets/src/mesh/zlib.rs` can stop after a
+64-byte probe for the face count. Geometry, skin and collision readers
+require a complete zlib stream with a valid checksum and at most 32 MiB
+per section. Up to four expanded levels can be shared by byte range
+within the same live reply. A weak reference identifies the source.
+The two pools retain at most 10 MiB for levels and 2 MiB for skins.
+Decoding and parsing happen outside the pool locks.
+
+On a complete first download, a worker with spare pool capacity can
+send the header and skin to the scene and continue with the requested
+original high level. Both messages use the same channel, in that order.
+The scene accepts the build ticket only for a current request and the
+same GPU device generation. A cancelled request or a lost device cannot
+install an obsolete staged buffer. Partial downloads and later levels
+go through the normal update queue. This changes neither the upload
+budget nor the priorities of optional reductions.
+
 A mesh can use its prefix immediately. When the prefix alone cannot
 supply any wanted level, `scene/meshes.rs` allows 650 ms to combine its
 disk write with the next block. Up to four background writers handle

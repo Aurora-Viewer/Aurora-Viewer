@@ -3149,7 +3149,7 @@ impl Scene {
             if kind == textures::FETCH_KIND_TEXTURE {
                 self.textures.on_fetch(r);
             } else if kind == meshes::FETCH_KIND_MESH {
-                self.meshes.on_fetch(r, &self.jobs);
+                self.meshes.on_mesh_reply(r, &self.jobs, &self.avatar_lib.rig);
             } else if kind == meshes::FETCH_KIND_MATERIAL {
                 self.materials.on_fetch(r, &self.jobs);
             } else if kind == anim::FETCH_KIND_ANIM {
