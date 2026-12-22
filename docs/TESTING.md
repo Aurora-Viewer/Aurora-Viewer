@@ -16698,6 +16698,17 @@ What the inventory must show with these scenarios:
     `AURORA_DEMO_CAM=0.4,0.5,3.5`: the shadow of the legs and the trunk is
     as sharp and as steady as that of the avatar that holds still
     (`AURORA_DEMO_ANIM_LOOP` left out).
+  - `level`: the rays meet one level of detail of an object that changes it
+    (rt_shadows.rs `StillTracker::follows`). The object is drawn as both for
+    a quarter of a second (`AURORA_LOD_FADE`), each pixel showing one of
+    them; the rays met both, and the old one alone from the end of the fade
+    to the next set of still faces: a plant's shadow was that of the two,
+    and dark spots of the old one could stay at its edges. The old level now
+    stays until the set that swaps the two, as without the fade. To see with
+    `AURORA_DEMO_PLANTS=hedge`, `AURORA_DEMO_SUN=116,40` and
+    `AURORA_FPS_LIMIT=60`: the ground beside the bush at frame 732, just
+    after the turn, is that of frame 1000, where a fifteenth of it was too
+    dark.
   - `lamp`: of the hits the bounced light keeps from the frames before
     (rt_gi.wgsl `rays_for`, `counted`), one that a moving lamp lights is
     left to this frame's ray, and the pixel keeps the count of its rays.

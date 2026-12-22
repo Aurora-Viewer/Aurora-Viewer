@@ -828,6 +828,12 @@ struct Track {
     /// It was there when the world's origin changed
     /// ([`StillTracker::rebase`]): its place may still be the one before.
     rebase: bool,
+    /// Its object leaves the level of detail it is of
+    /// ([`StillTracker::leaves`]).
+    leaves: bool,
+    /// The set holds the level its object leaves: it is not traced before
+    /// the next one, which swaps them ([`StillTracker::follows`]).
+    waits: bool,
 }
 
 /// A face's kinds ([`Track::kind`]): not traced, a placed face (opaque or
@@ -854,7 +860,7 @@ impl Track {
     /// Whether it is traced with the moving faces: the still set does not
     /// hold it, or not where it is.
     fn moves(&self) -> bool {
-        self.present && self.placed() && self.kept && (!self.in_still || self.left)
+        self.present && self.placed() && self.kept && (!self.in_still || self.left) && !self.waits
     }
 }
 
@@ -1079,6 +1085,7 @@ impl StillTracker {
                 set_near: t.set_near,
                 missed: t.missed,
                 listed: t.listed,
+                waits: keeps && t.waits,
                 ..Track::default()
             };
         }
@@ -1150,6 +1157,10 @@ impl StillTracker {
                 t.stale = false;
                 self.tally.urgent |= t.near || near;
             }
+            if std::mem::take(&mut t.waits) {
+                // the set holds its object where it no longer is
+                self.tally.urgent |= t.near || near;
+            }
             t.rests_at = frame + ((STILL_FRAMES as u64) << t.relapses.min(RELAPSES_MAX));
         } else if t.shape != shape || t.kind != kind {
             // another geometry at the same place: a level of detail
@@ -1163,6 +1174,33 @@ impl StillTracker {
         t.near = near;
         if self.tally.count(t, frame) && !std::mem::replace(&mut t.listed, true) {
             self.moving.push(id as u32);
+        }
+    }
+
+    /// Notes that face `id` is of the level of detail its object leaves on
+    /// `frame`: it is still drawn, fading out (the viewer's
+    /// scene/lod_fade.rs), and traced no more, but for the still set, which
+    /// holds it until the next one.
+    fn leaves(&mut self, id: usize, frame: u64, place: u64, shape: u32) {
+        self.other(id, frame, place, shape, NOT_TRACED, 0);
+        if let Some(t) = self.tracks.get_mut(id) {
+            t.leaves = true;
+        }
+    }
+
+    /// Placed face `id`, looked at on `frame`, is of the level of detail its
+    /// object goes to, and `leaving` are the faces of the one it leaves:
+    /// while the still set holds one of them the rays meet that level, and
+    /// this one waits for the set that swaps the two. A level that waited
+    /// itself hands its wait on.
+    fn follows(&mut self, id: usize, frame: u64, mut leaving: impl Iterator<Item = usize>) {
+        let arrives = |t: &Track| t.new && t.rests_at == frame && !t.waits;
+        if !self.tracks.get(id).is_some_and(arrives) {
+            return;
+        }
+        let met = |t: &Track| t.waits || t.in_still && !t.left;
+        if leaving.any(|other| self.tracks.get(other).is_some_and(met)) {
+            self.tracks[id].waits = true;
         }
     }
 
@@ -1232,7 +1270,7 @@ impl StillTracker {
         self.held_near = 0;
         for t in &mut self.tracks {
             let placed = t.present && t.placed();
-            if t.in_still && !placed {
+            if t.in_still && !placed && !t.leaves {
                 // this set drops it because it is gone
                 t.relapses = t.relapses.saturating_add(1);
             }
@@ -1242,6 +1280,7 @@ impl StillTracker {
             t.left = false;
             t.stale = false;
             t.missed = false;
+            t.waits = false;
             // (as the set holds what it should, nothing waits for the next)
             t.counted = if placed { COUNTED } else { 0 };
             self.held += t.in_still as usize;
@@ -1515,12 +1554,27 @@ fn place_of(model: &[[f32; 4]; 4]) -> u64 {
 }
 
 /// A face's geometry (and its pass and object) in one number.
-fn shape_of(face: &CullFace) -> u32 {
+///
+/// `swaps`: an opaque face is the same in the masked passes, which draw it
+/// while its object changes its level of detail (the viewer's
+/// `lod_fade::routed`): whether its alpha is tested is its record's to say.
+fn shape_of(face: &CullFace, swaps: bool) -> u32 {
+    let bits = match face.bits & pass::BITS {
+        pass::MASK if swaps => face.bits & !pass::BITS | pass::OPAQUE,
+        pass::MASK_2S if swaps => face.bits & !pass::BITS | pass::OPAQUE_2S,
+        _ => face.bits,
+    };
     let mut h = 0x811c_9dc5u32;
-    for word in [face.base_vertex as u32, face.first_index, face.index_count, face.bits, face.object] {
+    for word in [face.base_vertex as u32, face.first_index, face.index_count, bits, face.object] {
         h = (h ^ word).wrapping_mul(0x0100_0193).rotate_left(13);
     }
     h
+}
+
+/// Whether `record`'s object changes its level of detail, and which of the
+/// two it is of: `DrawRecord::LOD_FADE_IN`, `LOD_FADE_OUT`, or 0.
+fn fade_of(record: &DrawRecord) -> u32 {
+    record.identity[3] & 3
 }
 
 /// What the main thread remembers of the faces it traces, so that a frame
@@ -2278,10 +2332,19 @@ impl PoseTracker {
                     && (solid || glass)
             }
         };
-        let (place, shape) = (place_of(&record.model), shape_of(face));
+        let swaps = !ab_level_off();
+        let (place, shape) = (place_of(&record.model), shape_of(face, swaps));
         if !traced {
             self.leave(was, id);
             self.placed.other(id, w.frame, place, shape, NOT_TRACED, 0);
+            return;
+        }
+        // an object that changes its level of detail is drawn as both for a
+        // quarter of a second, each pixel showing one: a ray meets one too
+        let fade = if swaps { fade_of(record) } else { 0 };
+        if fade == DrawRecord::LOD_FADE_OUT {
+            self.leave(was, id);
+            self.placed.leaves(id, w.frame, place, shape);
             return;
         }
         if object.is_some_and(|o| is_posed(o, rf)) {
@@ -2309,6 +2372,11 @@ impl PoseTracker {
         let sides = sides_of(face, record);
         self.placed
             .visit(id, w.frame, place, shape, cell, kept, near, rf & flags::ALPHA_MASK == 0, sides);
+        if fade == DrawRecord::LOD_FADE_IN {
+            let leaving = |&other: &usize| w.records.get(other as u32).is_some_and(|r| fade_of(r) == DrawRecord::LOD_FADE_OUT);
+            let faces = self.by_object.faces(face.object).filter(leaving);
+            self.placed.follows(id, w.frame, faces);
+        }
     }
 
     /// Face `id` is no longer `skeleton`'s.
@@ -3284,6 +3352,8 @@ struct Ab {
     fill: bool,
     /// `image`: a glossy reflection's history read where its image was.
     image: bool,
+    /// `level`: one level of detail of an object that changes it.
+    level: bool,
     /// `still`, `facing`, `twin`, `glow`, `crease`, `stretch`: the traced
     /// indirect light's parts (`PART_*`).
     parts: u32,
@@ -3330,6 +3400,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
         point: false,
         fill: false,
         image: false,
+        level: false,
         parts: 0,
         seconds: 5.0,
     };
@@ -3367,6 +3438,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
             "point" => ab.point = true,
             "fill" => ab.fill = true,
             "image" => ab.image = true,
+            "level" => ab.level = true,
             "records" => ab.records = true,
             "still" => ab.parts |= PART_STILL,
             "facing" => ab.parts |= PART_FACING,
@@ -3491,6 +3563,13 @@ pub(crate) fn ab_wake_off() -> bool {
 /// (rt_reflect.wgsl `cs_gloss`; the bounced light reads the part itself).
 fn ab_settle_off() -> bool {
     ab_out().is_some_and(|ab| ab.parts & PART_SETTLE != 0)
+}
+
+/// Whether `level` is taken out this frame: the rays then meet both levels
+/// of detail of an object that changes it, as before
+/// ([`StillTracker::follows`]).
+fn ab_level_off() -> bool {
+    ab_out().is_some_and(|ab| ab.level)
 }
 
 /// Whether `image` is taken out this frame: a glossy reflection's history
@@ -12557,6 +12636,7 @@ fn rule(v: vec4<f32>) -> f32 {{
             point: false,
             fill: false,
             image: false,
+            level: false,
             parts: 0,
             seconds: 5.0,
         };
@@ -12634,6 +12714,7 @@ fn rule(v: vec4<f32>) -> f32 {{
                 point: false,
                 fill: false,
                 image: false,
+                level: false,
                 parts: PARTS_DEFAULT,
                 seconds: 8.0,
             })
@@ -14222,6 +14303,138 @@ fn rule(v: vec4<f32>) -> f32 {{
         panic!("no still set");
     }
 
+    /// The tracker's next frame while an object changes its level of
+    /// detail: `leaving` are the faces of the level it leaves, `coming` those
+    /// of the level it goes to (as [`PoseTracker::look`] tells them).
+    fn fading(t: &mut StillTracker, n: &mut u64, leaving: &[F], coming: &[F]) -> (bool, Vec<usize>) {
+        *n += 1;
+        t.begin(t.tracks.len().max(8));
+        for id in 0..t.tracks.len() {
+            if let Some(&F(id, place, shape, ..)) = leaving.iter().find(|f| f.0 == id) {
+                t.leaves(id, *n, place, shape);
+            } else if let Some(&F(id, place, shape, kept, near)) = coming.iter().find(|f| f.0 == id) {
+                t.visit(id, *n, place, shape, 0, kept, near, true, 0);
+                t.follows(id, *n, leaving.iter().map(|f| f.0));
+            } else if t.tracks[id].present {
+                t.absent(id, *n, SLOT_FREED);
+            }
+        }
+        quiet_end(t, *n)
+    }
+
+    /// How many of `levels` (a face of each) the rays meet, `moving` being
+    /// the frame's.
+    fn met(t: &StillTracker, moving: &[usize], levels: &[usize]) -> usize {
+        levels.iter().filter(|&&id| t.in_still(id) || moving.contains(&id)).count()
+    }
+
+    #[test]
+    fn rt_shadows_a_fade_changes_no_faces_geometry() {
+        let face = |bits| CullFace {
+            index_count: 60,
+            bits,
+            ..CullFace::NONE
+        };
+        for (own, masked) in [(pass::OPAQUE, pass::MASK), (pass::OPAQUE_2S, pass::MASK_2S)] {
+            assert_eq!(shape_of(&face(own), true), shape_of(&face(masked), true));
+            assert_ne!(shape_of(&face(own), false), shape_of(&face(masked), false));
+        }
+        assert_ne!(shape_of(&face(pass::OPAQUE), true), shape_of(&face(pass::OPAQUE_2S), true));
+        assert_ne!(shape_of(&face(pass::OPAQUE), true), shape_of(&face(pass::BLEND), true));
+        // the fade's start, a time, leaves the record's two low bits
+        let mut record = DrawRecord::default();
+        assert_eq!(fade_of(&record), 0);
+        for mode in [DrawRecord::LOD_FADE_IN, DrawRecord::LOD_FADE_OUT] {
+            record.identity[3] = crate::types::lod_fade_value(mode, 123_457);
+            assert_eq!(fade_of(&record), mode);
+        }
+    }
+
+    // An object going to another level of detail is drawn as both for a
+    // quarter of a second, each pixel showing one of them, and its old level
+    // goes at the end. The rays met both, and the old one alone until the
+    // next set after it went: a plant's shadow was that of the two, and dark
+    // spots of the old one stayed at its edges.
+    #[test]
+    fn rt_shadows_the_rays_meet_one_level_of_an_object_that_changes_it() {
+        for face in [near, far] {
+            let (mut t, mut n) = (StillTracker::default(), 0);
+            for _ in 0..2 * STILL_EVERY {
+                frame(&mut t, &mut n, &[face(0, 1)]);
+            }
+            // a fade of 15 frames, then the old level is gone
+            let mut swapped = None;
+            for age in 0..4 * SOON {
+                let old = [face(0, 1)];
+                let (set, moving) = fading(&mut t, &mut n, if age < 15 { &old } else { &[] }, &[face(1, 1)]);
+                assert_eq!(met(&t, &moving, &[0, 1]), 1, "frame {age} of the change");
+                if t.in_still(1) && swapped.is_none() {
+                    assert!(set && !t.in_still(0), "one set swaps them");
+                    swapped = Some(age);
+                }
+            }
+            assert!(swapped.is_some_and(|age| age <= SOON), "{swapped:?}");
+        }
+    }
+
+    #[test]
+    fn rt_shadows_a_level_left_before_it_was_traced_hands_its_wait_on() {
+        // 0 is in the set; it goes to 1, and before a set was made to 2
+        let (mut t, mut n) = (StillTracker::default(), 0);
+        for _ in 0..2 * STILL_EVERY {
+            frame(&mut t, &mut n, &[far(0, 1)]);
+        }
+        for _ in 0..4 {
+            fading(&mut t, &mut n, &[far(0, 1)], &[far(1, 1)]);
+        }
+        for age in 0..2 * SOON {
+            let (_, moving) = fading(
+                &mut t,
+                &mut n,
+                if age < 15 { &[F(1, 1, 0, true, false)] } else { &[] },
+                &[far(2, 1)],
+            );
+            assert_eq!(met(&t, &moving, &[0, 1, 2]), 1, "frame {age} of the second change");
+        }
+        assert!(t.in_still(2));
+        // and back to the first, in the slot it had: no wait for having gone
+        for age in 0..2 * SOON {
+            let (_, moving) = fading(
+                &mut t,
+                &mut n,
+                if age < 15 { &[F(2, 1, 0, true, false)] } else { &[] },
+                &[far(0, 1)],
+            );
+            assert_eq!(met(&t, &moving, &[0, 1, 2]), 1, "frame {age} of the way back");
+        }
+        assert!(t.in_still(0));
+    }
+
+    #[test]
+    fn rt_shadows_a_moving_object_changes_its_level_at_once() {
+        // its old level is traced with the moving faces: the new one takes
+        // its place on the frame it comes
+        let (mut t, mut n) = (StillTracker::default(), 0);
+        for step in 0..2 * STILL_EVERY {
+            frame(&mut t, &mut n, &[near(0, 1 + step)]);
+        }
+        assert!(!t.in_still(0));
+        let place = 2 * STILL_EVERY;
+        for age in 0..15 {
+            let (_, moving) = fading(&mut t, &mut n, &[near(0, place + age)], &[near(1, place + age)]);
+            assert_eq!(moving, [1], "frame {age}");
+        }
+        // one that starts to move while it waits is traced where it goes,
+        // and the set drops the old one at once
+        let (mut t, mut n) = (StillTracker::default(), 0);
+        for _ in 0..2 * STILL_EVERY {
+            frame(&mut t, &mut n, &[near(0, 1)]);
+        }
+        fading(&mut t, &mut n, &[near(0, 1)], &[near(1, 1)]);
+        let (set, moving) = fading(&mut t, &mut n, &[near(0, 2)], &[near(1, 2)]);
+        assert!(set && moving == [1] && !t.in_still(0));
+    }
+
     #[test]
     fn rt_shadows_a_new_face_is_still_at_once() {
         let (mut t, mut n) = (StillTracker::default(), 0);
@@ -14709,10 +14922,10 @@ fn rule(v: vec4<f32>) -> f32 {{
         }
         let mut face = CullFace::NONE;
         face.index_count = 36;
-        let (place, shape) = (place_of(&m), shape_of(&face));
-        assert_eq!((place, shape), (place_of(&m), shape_of(&face)));
+        let (place, shape) = (place_of(&m), shape_of(&face, true));
+        assert_eq!((place, shape), (place_of(&m), shape_of(&face, true)));
         face.index_count = 72;
-        assert_ne!(shape, shape_of(&face));
+        assert_ne!(shape, shape_of(&face, true));
         m[3][2] = 0.001;
         assert_ne!(place, place_of(&m));
     }
@@ -16131,6 +16344,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         assert_eq!(ab_of("trail").map(|ab| ab.trail), Ok(true));
         assert_eq!(ab_of("card").map(|ab| ab.card), Ok(true));
         assert_eq!(ab_of("point").map(|ab| ab.point), Ok(true));
+        assert_eq!(ab_of("level").map(|ab| ab.level), Ok(true));
 
         let step = |a: f32, b: f32, x: f32| {
             let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
