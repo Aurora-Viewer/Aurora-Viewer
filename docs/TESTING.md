@@ -1539,8 +1539,8 @@ when unfocused") is ignored during a screenshot.
   `stairs` (15 steps to a floor 3 m up, the goal over the start's level),
   `bridge` (over a wall as long as the deck) and `dense` (about 900 boxes and
   cylinders, for the times). The course is built at frame 400 and the walk
-  starts at frame 600, as a double-click walk does; with `,follow` a resident
-  walks the course first and we follow them (the switch of the Follow window
+  starts at frame 600, as a double-click walk does; with `,follow` (not for
+  `dense`) a resident walks the course first and we follow them (the switch of the Follow window
   shows the setting, not the demo's override). The demo has no collisions:
   its avatar would cross a wall, so do not judge by eye that it arrived. At
   the end the log says `demo pathing: PASS` or `FAIL` with the number of

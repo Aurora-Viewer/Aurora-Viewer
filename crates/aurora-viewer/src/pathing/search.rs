@@ -55,7 +55,7 @@ pub fn answer(grid: &Grid, r: &Request) -> Outcome {
     // A route to the edge of its window is walked while it is clear: the
     // straight line, clear now up to the edge of this window, would turn back
     // toward what the route goes round, and the next plan round it again.
-    let partly = r.keep.last().is_some_and(|end| short_of(r, *end, goal));
+    let partly = r.keep_partly && r.keep.last().is_some_and(|end| short_of(r, *end, goal));
     // A route that reached the goal is not given up for a way back, until
     // something stops us on it: what the window holds changes with the
     // camera's detail and as the window moves (a ramp half climbed went back
@@ -177,7 +177,7 @@ fn kept(grid: &Grid, r: &Request, goal: Vec3) -> bool {
         reaches(r, *end, goal)
             // (one to the edge of its window, or round the goal's side, with
             // some of it left)
-            || (short_of(r, *end, goal) && length(r.start, &r.keep) >= nav::PARTLY_LEFT)
+            || (r.keep_partly && short_of(r, *end, goal) && length(r.start, &r.keep) >= nav::PARTLY_LEFT)
     });
     there
         && r.keep.iter().enumerate().all(|(i, &to)| {

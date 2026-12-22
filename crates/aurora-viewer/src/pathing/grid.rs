@@ -741,7 +741,9 @@ impl Grid {
             .flat_map(|column| self.nodes_at(column))
             .filter(|n| {
                 let q = self.point(*n);
-                q.truncate().distance(p.truncate()) <= reach && (SAME_FLOOR..=TABLE).contains(&(p.z - q.z)) && self.fits(*n)
+                // (from a step up: a crate lower than a floor apart is not
+                // stepped on either)
+                q.truncate().distance(p.truncate()) <= reach && (STEP_UP..=TABLE).contains(&(p.z - q.z)) && self.fits(*n)
             })
             .collect()
     }

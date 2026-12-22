@@ -94,7 +94,11 @@ impl AutoPilot {
             self.nav.start();
         } else if !on && self.nav.on {
             self.nav = Default::default();
-            self.route = Route::default();
+            // (a double-click walk still stops at the spot if turned on again)
+            self.route = Route {
+                guessed_stop: self.route.guessed_stop,
+                ..Route::default()
+            };
             self.reset_progress(position);
         }
     }
@@ -332,6 +336,11 @@ impl AutoPilot {
         if self.no_progress > MAX_TIME_NO_PROGRESS {
             return stop(Some(Finish::NoProgress));
         }
+        // (under an avatar whose flying is not known yet: wait for it, as the
+        // straight walk does, within the same deadline)
+        if self.awaiting_flight(position) && (self.target - position).truncate().length() <= self.stop_distance {
+            return stop(None);
+        }
         let direction = delta.normalize_or_zero();
         if direction == Vec3::ZERO {
             return stop(None);
@@ -471,6 +480,7 @@ mod tests {
                         } else {
                             self.pilot.route().map(feet).collect()
                         },
+                        keep_partly: self.pilot.nav.partly(),
                         trail: self.pilot.nav.trail.places().collect(),
                         blocked: self.pilot.nav.blocked(),
                         been: self.pilot.nav.been().to_vec(),

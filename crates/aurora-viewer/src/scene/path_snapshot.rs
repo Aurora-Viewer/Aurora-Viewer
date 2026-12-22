@@ -42,6 +42,10 @@ const HOLD_OBJECTS: usize = 256;
 const HOLD_BYTES: usize = 32 << 20;
 /// Objects asked for at each refresh.
 const HOLD_NEW: usize = 32;
+/// What a geometry not loaded yet counts toward [`HOLD_BYTES`] until it is
+/// weighed, at the next refresh: a guess, a mesh's top level weighs from
+/// kilobytes to a few megabytes.
+const PENDING_BYTES: usize = 1 << 20;
 /// A parcel that refused us is avoided this long after it last did: the
 /// group or the access list may have changed.
 const REFUSAL_KEPT: Duration = Duration::from_secs(300);
@@ -291,7 +295,7 @@ impl Scene {
                 let weight = faces.map(|f| f.positions.len() * 64 + f.indices.len() * 4).sum();
                 self.path_detail.weights.insert(key, weight);
             }
-            bytes += self.path_detail.weights.get(&key).copied().unwrap_or(0);
+            bytes += self.path_detail.weights.get(&key).copied().unwrap_or(PENDING_BYTES);
             if bytes > HOLD_BYTES {
                 break;
             }
@@ -379,6 +383,7 @@ mod tests {
             been: Vec::new(),
             heading: None,
             wide: false,
+            keep_partly: false,
         }
     }
 

@@ -184,6 +184,7 @@ pub(crate) fn request(start: [f32; 3], goal: [f32; 3]) -> Request {
         arrive: 0.5,
         height: HEIGHT,
         keep: Vec::new(),
+        keep_partly: false,
         trail: Vec::new(),
         blocked: Vec::new(),
         been: Vec::new(),
@@ -640,15 +641,24 @@ fn a_route_to_the_edge_gives_way_to_a_goal_come_in_sight() {
     // round something to the edge, the goal beyond the window: kept
     let far = Request {
         keep: vec![at([100.0, 118.0, 0.0])],
+        keep_partly: true,
         ..request([100.0, 100.0, 0.0], [160.0, 100.0, 0.0])
     };
     assert_eq!(open.answer(far), Outcome::Keep);
     // the goal in the window and the straight line clear: straight to it
     let near = Request {
         keep: vec![at([100.0, 118.0, 0.0])],
+        keep_partly: true,
         ..request([100.0, 100.0, 0.0], [110.0, 100.0, 0.0])
     };
     assert!(matches!(open.answer(near), Outcome::Direct { .. }));
+    // a route to a leader who walked on out of the window: not kept, it
+    // leads to where they were
+    let moved = Request {
+        keep: vec![at([110.0, 100.0, 0.0])],
+        ..request([100.0, 100.0, 0.0], [160.0, 100.0, 0.0])
+    };
+    assert_ne!(open.answer(moved), Outcome::Keep);
 }
 
 #[test]

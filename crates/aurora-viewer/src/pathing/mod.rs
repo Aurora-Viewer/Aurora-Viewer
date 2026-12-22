@@ -262,6 +262,10 @@ pub struct Request {
     pub height: f32,
     /// What is left of the route under way, kept as long as it is clear.
     pub keep: Vec<Vec3>,
+    /// That route ends at the edge of its window, or on its way round to the
+    /// goal's side: else it was planned to the goal, and a goal that has
+    /// moved since (a leader walking on) is not where it leads.
+    pub keep_partly: bool,
     /// Where the resident we follow has walked, the latest place last.
     pub trail: Vec<Vec3>,
     /// Spots that stopped us.

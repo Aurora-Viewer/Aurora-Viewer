@@ -52,6 +52,8 @@ fn parse(value: &str) -> Option<(Course, bool)> {
         "doorway" => Course::Doorway,
         "stairs" => Course::Stairs,
         "bridge" => Course::Bridge,
+        // (no leader in it: their straight way would cross its posts)
+        "dense" if how.trim() == "follow" => return None,
         "dense" => Course::Dense,
         _ => return None,
     };
@@ -372,6 +374,7 @@ mod tests {
                     been: Vec::new(),
                     heading: None,
                     wide: false,
+                    keep_partly: false,
                 },
             };
             let outcome = plan(&snapshot, &std::sync::atomic::AtomicBool::new(false));
@@ -388,6 +391,7 @@ mod tests {
         assert_eq!(parse("1"), Some((Course::Wall, false)));
         assert_eq!(parse("stairs, follow"), Some((Course::Stairs, true)));
         assert_eq!(parse("nothing"), None);
+        assert_eq!(parse("dense,follow"), None);
     }
 
     #[test]

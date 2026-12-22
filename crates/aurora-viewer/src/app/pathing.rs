@@ -237,6 +237,7 @@ impl App {
                 } else {
                     ap.route().map(feet).collect()
                 },
+                keep_partly: ap.nav.partly(),
                 trail: ap.nav.trail.places().collect(),
                 blocked: Vec::new(),
                 been: ap.nav.been().to_vec(),
