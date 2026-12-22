@@ -18232,6 +18232,10 @@ impl App {
                             self.build.open_task_items_properties(object, &items);
                         }
                     }
+                    crate::build::demo::Step::ContentsDelete => {
+                        crate::build::ui::demo_delete_contents(&mut self.build, &self.world);
+                        self.flush_build();
+                    }
                     crate::build::demo::Step::ContentsNew => {
                         if let Some(idx) = self.build.contents_target(&self.world) {
                             self.build.new_notecard(&self.world, idx);
@@ -22835,6 +22839,7 @@ impl App {
                             &self.world,
                             &self.build,
                         ));
+                        self.build.confirm_contents_delete = self.settings.inventory.confirm_delete;
                         crate::build::ui::shortcuts(&ctx, &mut self.build, &mut self.world, &mut self.settings.build);
                     }
                     self.build
@@ -24025,6 +24030,7 @@ impl App {
                 {
                     self.apply_contents_action(action);
                 }
+                self.contents_delete_dialog(&ctx);
                 self.show_task_notecards(&ctx, &p);
                 self.show_scripts(&ctx, &p);
                 self.show_script_recovery(&ctx, &p);
