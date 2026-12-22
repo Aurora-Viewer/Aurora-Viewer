@@ -1,8 +1,9 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llfloaterurlentry.cpp, newview/llfloaterurlentry.h,
+//   [Firestorm] newview/llfloaterurlentry.cpp, newview/llfloaterurlentry.h,
 //   newview/llmimetypes.cpp, newview/llmimetypes.h,
-//   newview/llpanellandmedia.cpp, newview/llpanellandmedia.h
+//   newview/llpanellandmedia.cpp, newview/llpanellandmedia.h,
+//   llui/llspinctrl.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
