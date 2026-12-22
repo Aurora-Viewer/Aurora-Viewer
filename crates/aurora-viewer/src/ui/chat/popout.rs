@@ -134,6 +134,11 @@ struct Window {
 #[derive(Default)]
 pub(crate) struct Popped {
     windows: Vec<Window>,
+    /// The floaters of the windows put away, docked back or closed with
+    /// their conversation since the last frame: like any window the user
+    /// closes, they open inside the next time (`widgets::closed_by_user`,
+    /// in [`show`]).
+    let_go: Vec<String>,
 }
 
 impl Popped {
@@ -261,6 +266,7 @@ impl Popped {
                     // a picker closes with its window (`one_picker`)
                     w.view.emoji_open = false;
                     w.view.gif_open = false;
+                    self.let_go.push(w.floater.clone());
                 }
                 true
             }
@@ -271,9 +277,11 @@ impl Popped {
     /// Close the window of `conversation`, whether it was docked back or the
     /// conversation closed; false when it had none.
     pub(super) fn remove(&mut self, conversation: Option<Uuid>) -> bool {
-        let before = self.windows.len();
-        self.windows.retain(|w| w.conversation != conversation);
-        self.windows.len() != before
+        let Some(at) = self.windows.iter().position(|w| w.conversation == conversation) else {
+            return false;
+        };
+        self.let_go.push(self.windows.remove(at).floater);
+        true
     }
 }
 
@@ -541,6 +549,9 @@ pub(super) fn show(ctx: &egui::Context, env: Env, world: &mut World, st: &mut Ch
         gestures,
         style,
     } = env;
+    for floater in st.popped.let_go.drain(..) {
+        crate::ui::widgets::closed_by_user(ctx, &floater);
+    }
     let sessions: HashMap<Uuid, usize> = st.reorder.sessions(world).into_iter().collect();
     st.popped
         .windows
@@ -1008,6 +1019,29 @@ mod tests {
         for _ in 0..4 {
             frames.run(Vec::new(), |ui| kit.show(ui.ctx(), &p));
         }
+    }
+
+    /// A chat's window put away or docked back opens inside the next time;
+    /// the ones left alone stay outside.
+    #[test]
+    fn a_chat_window_outside_put_away_or_docked_opens_inside_the_next_time() {
+        let p = crate::theme::Theme::default().palette();
+        let (mut kit, mut frames) = docking_fixture(ChatStyle::Aurora, 1.0);
+        let ctx = frames.ctx.clone();
+        let window = egui::Id::unique(floater_id(Some(JANE)));
+        crate::outside::want(&ctx, window, true);
+        frames.run(Vec::new(), |ui| kit.show(ui.ctx(), &p));
+        assert!(crate::outside::wanted(&ctx, window));
+        assert!(kit.st.popped.set_hidden(Some(JANE), true));
+        frames.run(Vec::new(), |ui| kit.show(ui.ctx(), &p));
+        assert!(!crate::outside::wanted(&ctx, window));
+        assert!(kit.st.popped.set_hidden(Some(JANE), false));
+        crate::outside::want(&ctx, window, true);
+        frames.run(Vec::new(), |ui| kit.show(ui.ctx(), &p));
+        assert!(crate::outside::wanted(&ctx, window));
+        assert!(kit.st.popped.remove(Some(JANE)));
+        frames.run(Vec::new(), |ui| kit.show(ui.ctx(), &p));
+        assert!(!crate::outside::wanted(&ctx, window));
     }
 
     #[test]

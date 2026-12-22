@@ -860,6 +860,7 @@ const STATE_ROWS: &[(&str, &str)] = &[
     ("avatars", "Avatars"),
     ("regions", "Regions"),
     ("swapchain_10s", "Swapchain recreations in 10 s (up to a GPU loss)"),
+    ("image_timeouts", "Window images timed out, 1 s each (in 10 s / since the start)"),
     ("window_state", "Window state"),
     ("effects", "Effects on (graphics switches)"),
     ("options", "Graphics options (switches on, levels; fractions in hundredths)"),
@@ -2906,6 +2907,31 @@ mod tests {
         };
         assert_eq!(row(None).as_deref(), Some("not counted yet |"));
         assert_eq!(row(Some((0, 0, 0))).as_deref(), Some("0/0/0 |"));
+    }
+
+    /// #6989: a window whose images time out says so in the last state; one
+    /// that never missed any has no row.
+    #[test]
+    fn window_images_that_timed_out_have_a_row_only_when_there_were_some() {
+        let row = |image_timeouts| {
+            let (dir, record) = session();
+            let mut state = String::new();
+            let noted = super::super::watchdog::State {
+                image_timeouts,
+                ..Default::default()
+            };
+            noted.lines(&mut state);
+            std::fs::write(dir.join("alive.txt"), state).unwrap();
+            let body = build_at(&record, &dir, Some(10)).body;
+            std::fs::remove_dir_all(dir).unwrap();
+            body.lines().find(|l| l.contains("images timed out")).map(str::to_owned)
+        };
+        assert_eq!(row((0, 0)), None);
+        // the misses are over, the report still has them
+        assert_eq!(
+            row((0, 31)).as_deref(),
+            Some("| Window images timed out, 1 s each (in 10 s / since the start) | 0/31 |")
+        );
     }
 
     #[test]

@@ -7766,7 +7766,11 @@ both open states and the selection count. Capture at frame 620.
   skin), each with its texture: `avatars=30,worn=6` is a busy place. With
   `pbr=1`, one object in twelve, a prim, wears a PBR material (the `.mat` files of
   the folder's `mat` subfolder), whose textures are served from `tex`
-  when it holds them, else one of the others in their place. `<folder>`
+  when it holds them, else one of the others in their place. The default
+  textures of the sky and the water (clouds, moon, waves…) are served from
+  `tex` when it holds them, else refused with a 404: the demo keeps its
+  built-in ones, and the disk cache shared by every demo never holds
+  another texture under their ids. `<folder>`
   holds plain asset files; a development build (`dev`, `ci`,
   `debugging`) also reads files of the cache's format, such as the cache
   store (`cache/store`, through `crate::cache`; an earlier build cannot
@@ -8551,7 +8555,9 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_IMPORTS=<mode>` | Import window and synthetic assets; `launcher` / `settings` open empty tabs; `icon-bar` opens the import floating block; `type-*` opens the import window on that type |
 | `AURORA_DEMO_IMPORT_SCROLL=<px>` | Scrolls the import window's settings column down by that many points, for captures of its lower cards |
 | `AURORA_DEMO_IMPORT_QUEUE=<px>` | Sets the import window's queue column to that width, for captures of a narrow queue or of its rail (64 or less) |
-| `AURORA_DEMO_IMPORT_PREVIEW=<px>` | Sets the import window's preview column to that width (240 at least), for captures of a narrow preview; `0` hides it, as the Settings page's Compact layout does |
+| `AURORA_DEMO_IMPORT_PREVIEW=<px>` | Sets the import window's preview column to that width (240 at least), for captures of a narrow preview; `0` hides it, as the Settings page's Compact layout does; `expanded` opens it expanded once, as its expand button does |
+| `AURORA_DEMO_IMPORT_BODY=own\|standard\|skeleton` | What wears a rigged mesh in the import preview's Weights view for that launch (our avatar, the standard body, the skeleton alone), the setting left alone |
+| `AURORA_DEMO_IMPORT_POSE=t\|a\|standing\|walking\|running\|sitting\|flying` | What that body does for that launch (the still T-pose or A-pose, or a move; a move needs an AO animation, `AURORA_DEMO_AO=interface`, else the T-pose stands in), the setting left alone |
 | `AURORA_DEMO_IMPORT_CHECKS=<state>` | Puts the import window's "Checked for you" card in a state for captures: `answered` or `analyzing` |
 | `AURORA_DEMO_IMPORT_FILE=<path>` | Local asset to open in the demo flow |
 | `AURORA_DEMO_IMPORT_REGISTRY=<file>` | Isolated persistent library for the import tests |
@@ -10323,8 +10329,11 @@ Viewer's upload window.
   row of buttons; its menus and its emoji picker open in it; the windows it
   opens (a profile) open in the viewer's; its first button brings it back
   where it was; closed by the system's cross and opened again, it opens
-  outside, as large as it was (it must not come back shorter by the height
-  of its title bar); quitting the viewer with it outside leaves no crash.
+  inside; sent outside again, it is as large as it was there (it must not
+  come back shorter by the height of its title bar); quitting the viewer
+  with it outside leaves no crash. The demo profile keeps the choice like
+  any other: close the window with its cross before quitting, unless the
+  next start is the test (it opens outside again).
   With `AURORA_DEMO_GPU_LOST=400`, the recovery replaces the window
   outside as it replaces the viewer's: the log has a second
   `window outside 2: …` line of the same size after
@@ -16020,8 +16029,8 @@ What the inventory must show with these scenarios:
 | `AURORA_WRITE_STAGING=0` or `alt` | The journal's buffer and texture writes made one by one through the queue, as before, instead of staging buffers of the viewer's own; `alt`: one second in three |
 | `AURORA_MOVING_ANCHORS=0` or `alt` | Objects that move by themselves (spin, velocity) and what is linked to them placed by the sync every frame, as before, instead of by the GPU from one anchor per object; `alt`: one second in three |
 | `AURORA_WORN_RANK=own` | Meshes worn by other avatars downloaded in the rank of their own size, not their avatar's, as before |
-| `AURORA_FETCH_SLOTS=<n>` | Asset requests under way at once fixed for this launch (1 to 256), whatever Preferences › Network and cache › Download connections says, and to another grid's hosts too (18 to one, 34 in all without it); development builds only |
-| `AURORA_DEMO_NET_ADAPTER=<description>` | This network adapter, its link up, instead of the computer's, for the download connections (e.g. `Marvell AQtion 10Gbit Network Adapter`: always limited, "Follow the connection" greyed) |
+| `AURORA_FETCH_SLOTS=<n>` | Asset requests under way at once fixed for this launch (1 to 256), whatever Preferences › Network and cache › Download connections says, and to another grid's hosts too (without it, 18 to one and 34 in all, or the number of Custom for both); development builds only |
+| `AURORA_DEMO_NET_ADAPTER=<description>` | This network adapter, its link up, instead of the computer's, for the download connections (e.g. `Marvell AQtion 10Gbit Network Adapter`: always limited, "Follow the connection" greyed, a custom number of 24 at most) |
 | `AURORA_AREA_SEARCH_360=0` | Area Search leaves the regions' interest list to the camera's view, as before, to compare the objects listed and the load |
 | `AURORA_WORN_COMPLETE=0` | The avatars left without what they wear are not completed, to compare |
 | `AURORA_WORN_TRACE=1` | Where what the avatars wear is lost: the log says what came of each listed object that is missing |
@@ -17486,7 +17495,8 @@ What the inventory must show with these scenarios:
   frame, each moved half way back to where the last real frame had it (a
   tag, a floating text or a chat bubble half way between where the two
   real frames drew it; any other label by the camera's motion), hidden
-  where the real frame hid it; the HUD
+  where the generated frame has what stands in front of it (that moved by
+  its own motion, not by the label's); the HUD
   attachments and the windows stay the real frame's. To see it:
   `AURORA_DEMO_CROWD=30 AURORA_DEMO_POS=150,127 AURORA_AA=7
   AURORA_FG_PROTO=present AURORA_FPS_LIMIT=60

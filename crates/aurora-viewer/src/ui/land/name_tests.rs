@@ -408,6 +408,34 @@ fn closing_with_changes_asks_first_whatever_closes_it() {
     assert_eq!(harness.updates(), 0);
 }
 
+/// Its toolbar button or menu entry pressed with changes not saved leaves a
+/// window outside there, with the question, and after Cancel; Discard and
+/// Save close it, and it opens inside the next time.
+#[test]
+fn closed_outside_with_changes_it_asks_there_and_opens_inside_the_next_time() {
+    let window = egui::Id::unique(window_id(false));
+    for (answer, stays) in [
+        (aurora_i18n::tr!("common-cancel"), true),
+        (aurora_i18n::tr!("ui-land-m-discard-close"), false),
+        (aurora_i18n::tr!("common-save"), false),
+    ] {
+        let mut harness = Harness::new(false);
+        harness.stage_description();
+        crate::outside::want(&harness.ctx, window, true);
+        crate::outside::set_native(&harness.ctx, window, true);
+        crate::outside::set_front_for_test(&harness.ctx, Some(window));
+        widgets::toggle_floater(&harness.ctx, window_id(false), &mut harness.open);
+        assert!(!harness.open, "the button closes it");
+        harness.frame(vec![]);
+        assert!(harness.open && harness.land.closing, "it asks first");
+        assert!(crate::outside::wanted(&harness.ctx, window), "it asks where it is");
+        harness.click(answer);
+        assert!(!harness.land.review, "answered: {answer}");
+        assert_eq!(harness.open, stays, "{answer}");
+        assert_eq!(crate::outside::wanted(&harness.ctx, window), stays, "{answer}");
+    }
+}
+
 /// A day change the region refuses is staged again, and the bottom bar
 /// does not call it saved; one for a parcel outside the agent's region is
 /// not sent.
