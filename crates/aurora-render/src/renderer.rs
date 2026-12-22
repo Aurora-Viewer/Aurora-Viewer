@@ -8122,12 +8122,7 @@ impl Backend {
             return false;
         }
         match st_step(samples, made, st_build.as_ref().map(|b| b.samples), failed, free) {
-            StStep::Draw => {
-                // (the samples came back before the set for others was made:
-                // it would replace the one in use)
-                *st_build = None;
-                true
-            }
+            StStep::Draw => true,
             StStep::Wait => false,
             StStep::Start => {
                 // (one still compiling for other samples is withdrawn)
@@ -8203,6 +8198,13 @@ impl Backend {
             return;
         }
         let Some(build) = &self.st_build else { return };
+        // (the samples came back meanwhile: this set would replace the one
+        // the frames draw with)
+        let samples = self.targets.depth_msaa_tex.as_ref().map_or(1, |t| t.sample_count());
+        if build.samples != samples && self.st_pipes.as_ref().is_some_and(|p| p.samples == samples) {
+            self.st_build = None;
+            return;
+        }
         let made = match build.done.try_recv() {
             Ok(made) => made,
             Err(std::sync::mpsc::TryRecvError::Empty) => return,
@@ -8404,27 +8406,22 @@ impl Backend {
         };
         // the sample mask route (the default): its own module without
         // overrides, through spirv_fix (oit_stochastic.rs `mask_module`);
-        // the sample index route when that cannot be made, or when its
+        // the sample index route when that cannot be made, or when it or its
         // pipelines are refused
-        let mask_module = st.mask_module(device, &src, &[("WATER_CLIP", "1u"), ("BLEND_EARLY_DISCARD", "true")]);
         // (whatever the index route meets is the caller's to see)
-        let scene = match &mask_module {
-            Some(mask) => match crate::gpu_alloc::scoped_error(device, || build(Some(mask))) {
-                (scene, None) => {
-                    log::info!("oit stochastic: the sample mask route");
-                    scene
-                }
-                (_, Some(_)) => {
-                    log::warn!("oit stochastic: the sample mask pipelines were refused: the sample index route");
-                    build(None)
-                }
-            },
-            None => {
-                log::info!("oit stochastic: the sample index route");
-                build(None)
+        let (mask, refused) = crate::gpu_alloc::scoped_error(device, || {
+            let mask = st.mask_module(device, &src, &[("WATER_CLIP", "1u"), ("BLEND_EARLY_DISCARD", "true")])?;
+            Some(build(Some(&mask)))
+        });
+        let (scene, route) = match (mask, refused) {
+            (Some(scene), None) => (scene?, "the sample mask route"),
+            (Some(_), Some(_)) => {
+                log::warn!("oit stochastic: the sample mask pipelines were refused");
+                (build(None)?, "the sample index route")
             }
+            (None, _) => (build(None)?, "the sample index route"),
         };
-        let scene = scene?;
+        log::info!("oit stochastic: {route}");
         if schedule.cancelled() {
             return None;
         }
@@ -12127,6 +12124,8 @@ impl Backend {
         if let Some(pipes) = &mut self.st_pipes {
             pipes.scene_matches = scene && stochastic;
         }
+        // (the new files may make what the ones before could not)
+        self.st_failed = None;
         if !done {
             // what was made or asked meanwhile (a settings change, a resize
             // of the water) may come from the files before the reload
