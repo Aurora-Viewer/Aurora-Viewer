@@ -703,7 +703,7 @@ impl Live {
         if let Some(split) = self.split {
             let mb = |(used, budget): (u64, u64)| (used >> 20, budget >> 20);
             state.vram_dedicated_mb = split.dedicated.map(mb);
-            state.vram_shared_mb = Some(mb(split.shared));
+            state.vram_shared_mb = split.shared.map(mb);
         }
         state.gpu_ms = gpu_ms;
         state.gpu_peak_ms = peak.map(|p| p.0);
@@ -1683,7 +1683,7 @@ mod tests {
         let live_with = |split| Live { split, ..live(3) };
         let split = |used| aurora_render::vram::SplitMemory {
             dedicated: Some((used * MB, 512 * MB)),
-            shared: (400 * MB, 7800 * MB),
+            shared: Some((400 * MB, 7800 * MB)),
         };
         let with = |dedicated, shared| crate::crash::State {
             vram_dedicated_mb: dedicated,
@@ -1696,6 +1696,17 @@ mod tests {
         assert_eq!(
             kept.next(true, live_with(Some(split(520))), || panic!("no fresh state once lost")),
             Some(with(Some((520, 512)), Some((400, 7800))))
+        );
+        // the shared heap not readable at the loss: the full one still is
+        let mut kept = KeptState::default();
+        kept.next(false, live_with(Some(split(300))), noted);
+        let half = aurora_render::vram::SplitMemory {
+            shared: None,
+            ..split(520)
+        };
+        assert_eq!(
+            kept.next(true, live_with(Some(half)), || panic!("no fresh state once lost")),
+            Some(with(Some((520, 512)), None))
         );
         // without a reading at the loss, the last noted one stays
         let mut kept = KeptState::default();

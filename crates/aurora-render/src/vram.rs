@@ -83,22 +83,24 @@ pub struct VideoMemory {
 
 /// The two memories of an integrated GPU apart, as the driver gave them at
 /// the last reading, in bytes (`used`, `budget`): [`VideoMemory`] holds
-/// their sums, where a full dedicated heap does not show (#6984).
+/// their sums, where a full dedicated heap does not show (#6984). A memory
+/// the GPU does not have, or whose figures were not usable, is None.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SplitMemory {
     /// The memory set aside for the GPU. None on a unified heap.
     pub dedicated: Option<(u64, u64)>,
     /// The PC's memory it shares.
-    pub shared: (u64, u64),
+    pub shared: Option<(u64, u64)>,
 }
 
 impl SplitMemory {
-    /// None without a shared heap: a discrete card, whose sum is its own
-    /// memory already, and Metal.
-    fn of((dedicated_budget, dedicated_usage, shared_budget, shared_usage): (u64, u64, u64, u64)) -> Option<Self> {
-        (shared_budget > 0).then_some(SplitMemory {
-            dedicated: (dedicated_budget > 0).then_some((dedicated_usage, dedicated_budget)),
-            shared: (shared_usage, shared_budget),
+    /// None on a discrete card, whose sum is its own memory already.
+    fn of(integrated: bool, heaps: (u64, u64, u64, u64)) -> Option<Self> {
+        let (dedicated_budget, dedicated_usage, shared_budget, shared_usage) = heaps;
+        let memory = |usage, budget| (budget > 0).then_some((usage, budget));
+        integrated.then_some(SplitMemory {
+            dedicated: memory(dedicated_usage, dedicated_budget),
+            shared: memory(shared_usage, shared_budget),
         })
     }
 }
@@ -317,8 +319,9 @@ struct Sample {
     usage: u64,
     shared_budget: u64,
     headroom: i64,
-    /// the two memories of an integrated GPU, for the crash report only
-    split: Option<SplitMemory>,
+    /// the driver's own figures (dedicated budget and usage, shared budget
+    /// and usage), for the crash report only
+    heaps: (u64, u64, u64, u64),
     /// when the driver query that gave it began: what was made before
     /// counts in its usage
     began: std::time::Instant,
@@ -354,6 +357,9 @@ pub fn allocated(device: &wgpu::Device) -> u64 {
 /// off every frame/UI path; readers only copy the last complete sample.
 pub struct VideoMemoryProbe {
     sampler: BudgetSampler,
+    /// An integrated GPU, read by its two heaps ([`heap_roles`]). Never on
+    /// macOS: Metal gives one figure.
+    integrated: bool,
     /// For the card's identity, read once on demand (`card`).
     #[cfg(not(target_os = "macos"))]
     adapter: wgpu::Adapter,
@@ -485,7 +491,7 @@ impl BudgetSampler {
                         usage,
                         shared_budget,
                         headroom,
-                        split: SplitMemory::of(heaps),
+                        heaps,
                         began,
                         allocated,
                     });
@@ -544,8 +550,8 @@ impl BudgetSampler {
         self.latest.lock().map(|s| s.headroom)
     }
 
-    fn split(&self) -> Option<SplitMemory> {
-        self.latest.lock().and_then(|s| s.split)
+    fn heaps(&self) -> Option<(u64, u64, u64, u64)> {
+        self.latest.lock().map(|s| s.heaps)
     }
 }
 
@@ -608,6 +614,7 @@ impl VideoMemoryProbe {
         allow(unused_variables, reason = "frame generation's baseline: builds with DLSS only")
     )]
     pub fn new(adapter: wgpu::Adapter, device: &wgpu::Device) -> Self {
+        let integrated = cfg!(not(target_os = "macos")) && adapter.get_info().device_type == wgpu::DeviceType::IntegratedGpu;
         #[cfg(not(target_os = "macos"))]
         let card = adapter.clone();
         #[cfg(not(target_os = "macos"))]
@@ -619,10 +626,7 @@ impl VideoMemoryProbe {
         #[cfg(not(target_os = "macos"))]
         let sampler = BudgetSampler::start(
             move || {
-                let roles = *roles.get_or_init(|| {
-                    let info = adapter.get_info();
-                    Self::budget_heaps(&adapter, info.device_type == wgpu::DeviceType::IntegratedGpu)
-                });
+                let roles = *roles.get_or_init(|| Self::budget_heaps(&adapter, integrated));
                 let roles = roles?;
                 // (wgpu's bytes around the query, for frame generation's
                 // gate: read under the lock, the device never taken out)
@@ -641,6 +645,7 @@ impl VideoMemoryProbe {
         let sampler = BudgetSampler::new(move || Self::query(&adapter), PROBE_INTERVAL);
         VideoMemoryProbe {
             sampler,
+            integrated,
             #[cfg(not(target_os = "macos"))]
             adapter: card,
             #[cfg(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
@@ -689,10 +694,10 @@ impl VideoMemoryProbe {
 
     /// The dedicated and the shared memory of an integrated GPU apart, as
     /// last read: the driver's own figures, not the lowest budget of the
-    /// last minute nor AURORA_VRAM_BUDGET_MB. None on a discrete card. Read
-    /// by the crash state only. No driver call.
+    /// last minute nor AURORA_VRAM_BUDGET_MB. None on a discrete card and on
+    /// macOS. Read by the crash state only. No driver call.
     pub fn split(&self) -> Option<SplitMemory> {
-        self.sampler.split()
+        SplitMemory::of(self.integrated, self.sampler.heaps()?)
     }
 
     /// The card's identity for the system's adapter-wide counters (the LUID
@@ -1058,22 +1063,30 @@ mod tests {
     fn the_two_memories_of_an_integrated_gpu_are_kept_apart() {
         let full = (512 * MB, 520 * MB, 7800 * MB, 436 * MB);
         assert_eq!(
-            SplitMemory::of(full),
+            SplitMemory::of(true, full),
             Some(SplitMemory {
                 dedicated: Some((520 * MB, 512 * MB)),
-                shared: (436 * MB, 7800 * MB),
+                shared: Some((436 * MB, 7800 * MB)),
             })
         );
         // one heap for both: nothing set aside for the GPU
         assert_eq!(
-            SplitMemory::of((0, 0, 7800 * MB, 436 * MB)),
+            SplitMemory::of(true, (0, 0, 7800 * MB, 436 * MB)),
             Some(SplitMemory {
                 dedicated: None,
-                shared: (436 * MB, 7800 * MB),
+                shared: Some((436 * MB, 7800 * MB)),
+            })
+        );
+        // the shared heap's figures not usable: the full one still shows
+        assert_eq!(
+            SplitMemory::of(true, (512 * MB, 520 * MB, 0, 0)),
+            Some(SplitMemory {
+                dedicated: Some((520 * MB, 512 * MB)),
+                shared: None,
             })
         );
         // a discrete card
-        assert_eq!(SplitMemory::of((8000 * MB, 4000 * MB, 0, 0)), None);
+        assert_eq!(SplitMemory::of(false, (8000 * MB, 4000 * MB, 0, 0)), None);
 
         // the sampler gives the last reading, not the lowest budget
         let readings = std::sync::Mutex::new(vec![(512 * MB, 100 * MB, 7000 * MB, 200 * MB), full]);
@@ -1085,10 +1098,10 @@ mod tests {
             Duration::from_millis(1),
         );
         let start = Instant::now();
-        while sampler.split() != SplitMemory::of(full) && start.elapsed() < Duration::from_secs(5) {
+        while sampler.heaps() != Some(full) && start.elapsed() < Duration::from_secs(5) {
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(sampler.split(), SplitMemory::of(full));
+        assert_eq!(sampler.heaps(), Some(full));
         assert_eq!(sampler.read(), Some((7512 * MB, 956 * MB, 7000 * MB)));
     }
 
