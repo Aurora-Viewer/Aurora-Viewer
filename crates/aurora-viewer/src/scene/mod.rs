@@ -852,6 +852,7 @@ struct CullCtx<'a> {
 struct ObjVis {
     sphere: (Vec3, f32),
     in_view: bool,
+    distant: bool,
     casts: bool,
     reflects: bool,
     /// In the probe captures' list: they measure from the probe, which the
@@ -895,7 +896,7 @@ fn object_visibility(
         return None;
     }
     let (dc_dist, dc_ratio) = ctx.distant_cull;
-    let _distant = dc_ratio > 0.0 && sr > 0.0 && d > dc_dist && sr < d * dc_ratio && !g.is_avatar && avatar.is_none() && !g.rigged;
+    let distant = dc_ratio > 0.0 && sr > 0.0 && d > dc_dist && sr < d * dc_ratio && !g.is_avatar && avatar.is_none() && !g.rigged;
     // Keep faces eligible in shared CPU lists so a second camera near a
     // main-camera-distant object still receives its blended faces.
     let in_view = !g.unseen && ctx.view.sphere_visible(sc, sr);
@@ -923,6 +924,7 @@ fn object_visibility(
     Some(ObjVis {
         sphere: (sc, sr),
         in_view: in_view && large,
+        distant,
         casts: casts && large,
         reflects: reflects && large,
         probes,
@@ -7191,6 +7193,7 @@ impl Scene {
             let Some(ObjVis {
                 sphere: (sc, sr),
                 in_view,
+                distant,
                 casts,
                 reflects,
                 probes,
@@ -7206,7 +7209,7 @@ impl Scene {
             else {
                 return;
             };
-            if in_view {
+            if in_view && !distant {
                 l.visible += 1;
             }
             // texture usage and blend order on the object's own bounds: its
