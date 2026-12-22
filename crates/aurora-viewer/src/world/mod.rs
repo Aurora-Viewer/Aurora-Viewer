@@ -248,6 +248,7 @@ pub mod rlva_selftest;
 pub mod script_debug;
 pub mod script_dialog_limit;
 pub mod search;
+pub mod session_echo;
 pub mod sim_console;
 pub mod social;
 pub mod social_history;
@@ -281,6 +282,8 @@ mod fee_permission_tests;
 mod flash_tests;
 #[cfg(test)]
 mod god_mode_tests;
+#[cfg(test)]
+mod group_echo_tests;
 #[cfg(test)]
 mod group_notice_tests;
 #[cfg(test)]
@@ -2197,11 +2200,7 @@ impl World {
     /// stand for the main region's for a while after a crossing (#750), and
     /// a partial one must never make a region that bakes get our own bakes.
     pub fn bakes_locally(&self) -> bool {
-        self.main().is_some_and(|region| {
-            region.caps.contains_key("UploadBakedTexture")
-                && region.caps.contains_key("FetchInventoryDescendents2")
-                && !region.caps.contains_key("UpdateAvatarAppearance")
-        })
+        self.main().is_some_and(|region| aurora_net::local_bakes::supported(&region.caps))
     }
 
     /// `inventory_writable` on a grid with AIS, for what must stay away from
@@ -3772,6 +3771,7 @@ impl World {
                         first: l.first_name.clone(),
                         last: l.last_name.clone(),
                         grid,
+                        labels: self.chat_log.grid_labels().to_vec(),
                     });
                 }
                 // LLVOAvatar::getFullname, sent when an offline friendship
@@ -3865,6 +3865,15 @@ impl World {
                 r.info = Some(info);
                 None
             }
+            NetEvent::BakeDestination { destination, ref caps } => {
+                // A replacement seed starts with an empty map. A retained
+                // circuit may already have its own capabilities. Install
+                // that snapshot before the new round can query the cache.
+                if !caps.is_empty() || self.regions.contains_key(&destination.handle) {
+                    self.ensure_region(destination.handle, (256, 256)).caps = caps.clone();
+                }
+                Some(ev)
+            }
             NetEvent::Capabilities { handle, caps } => {
                 self.ensure_region(handle, (256, 256)).caps = caps;
                 // the folders that failed without them (a crossing, a
@@ -3926,6 +3935,27 @@ impl World {
                         self.tp_storage
                             .set_slurl(global, crate::slurl::make_on(Some(&grid), &region, local));
                     }
+                }
+                None
+            }
+            NetEvent::SimulatorFeaturesUnknown { handle } => {
+                // what a region has before its first SimulatorFeatures
+                // answer (ensure_region)
+                if let Some(r) = self.regions.get_mut(&handle) {
+                    r.features_known = false;
+                    r.animated_object_max_tris = 0;
+                    r.lsl_syntax_id = None;
+                    r.lua_scripts = false;
+                    r.grid_status = Default::default();
+                    r.currency_base_uri = String::new();
+                    r.opensim = Default::default();
+                    r.currency_symbol = String::new();
+                    r.export_supported = false;
+                    r.group_chat_post_links = false;
+                    r.game_control = false;
+                    r.voice_server = String::new();
+                    r.avatar_hover_height = false;
+                    r.materials_limits = Default::default();
                 }
                 None
             }
@@ -6047,13 +6077,15 @@ impl World {
         if self.anti_spam_im(&im) {
             return;
         }
-        // processNewMessage: every dialog, before it is handled
-        let unfiltered = self.omnifilter.enabled.then(|| im.message.clone());
+        // processNewMessage: every dialog, before it is handled. The body as
+        // received matches a session message with its other copy (#6319):
+        // a rule may give two different messages the same replacement.
+        let received = im.message.clone();
         if !self.omnifilter_im(&mut im) {
             return;
         }
         // an offer's service copy keeps the body a rule replaced (#4891)
-        self.chat_service.unfiltered_body = unfiltered.filter(|body| *body != im.message);
+        self.chat_service.unfiltered_body = (received != im.message).then(|| received.clone());
         // IM queries obey the same friends-only policy, before recvim.
         if im.dialog == 0 && self.friends_only_drops(&im.from_agent_id, &im.from_name) {
             log::info!("message from a non-friend dropped (friends only)");
@@ -6074,7 +6106,7 @@ impl World {
             }
             return;
         }
-        if self.on_session_im(&im) || self.on_status_im(&im) || self.on_im_offer(&im) {
+        if self.on_session_im(&im, &received) || self.on_status_im(&im) || self.on_im_offer(&im) {
             return;
         }
         // decided before the message opens its conversation
@@ -11497,6 +11529,42 @@ mod motion_tests {
         assert_eq!(world.agent.velocity, Vec3::new(-15.0, 0.0, 0.0));
         assert_eq!(world.agent.yaw, yaw);
         assert_eq!(world.take_origin_shift(), Vec3::ZERO);
+    }
+
+    /// The features of a circuit that is gone go back to a region's before
+    /// any answer, so its Lua or hover flags are not lent to the circuit
+    /// still holding the handle.
+    #[test]
+    fn unknown_simulator_features_reset_the_region() {
+        let (mut world, here) = teleport_fixture();
+        world.apply(NetEvent::SimulatorFeatures {
+            handle: here,
+            animated_object_max_tris: 100_000,
+            voice_server_type: "webrtc".into(),
+            avatar_hover_height: true,
+            materials_rate: Some(1.0),
+            materials_max: Some(50),
+            lsl_syntax_id: Uuid::from_u128(5),
+            lua_scripts: true,
+            grid_status_feed: String::new(),
+            grid_status_page: String::new(),
+            currency_base_uri: String::new(),
+            opensim: Default::default(),
+            currency_symbol: String::new(),
+            export_supported: true,
+            group_chat_post_links: true,
+            game_control: true,
+        });
+        assert!(world.regions[&here].lua_scripts && world.regions[&here].features_known);
+
+        world.apply(NetEvent::SimulatorFeaturesUnknown { handle: here });
+
+        let r = &world.regions[&here];
+        assert!(!r.features_known && !r.lua_scripts && !r.avatar_hover_height);
+        assert!(!r.export_supported && !r.group_chat_post_links && !r.game_control);
+        assert_eq!(r.lsl_syntax_id, None);
+        assert_eq!(r.animated_object_max_tris, 0);
+        assert!(r.voice_server.is_empty());
     }
 
     #[test]

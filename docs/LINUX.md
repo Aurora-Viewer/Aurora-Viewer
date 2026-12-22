@@ -41,6 +41,11 @@ Plus the Vulkan driver of your graphics card if it is not there yet:
 `vulkan-radeon` (AMD), `vulkan-intel` (Intel) or the NVIDIA driver on Arch;
 `mesa-vulkan-drivers` or the NVIDIA driver on Debian and Ubuntu.
 
+Optional: `zenity` draws the box that says the graphics card is not
+responding, and the file picker when no desktop portal offers one. Without
+it, no box opens: the viewer keeps waiting for the card, and the window's
+close button still closes it.
+
 ## 2. Download and extract
 
 From the [latest release](https://github.com/Aurora-Viewer/Aurora-Viewer/releases/latest),
@@ -239,9 +244,11 @@ viewer does not have the focus (the lock screen takes it).
 
 With vsync on (`AURORA_PRESENT_MODE=fifo`), the mute was checked on
 Hyprland 0.56 with the NVIDIA 610 driver: a hide mutes in 0.68 s, as with
-vsync off. With a Mesa driver on a compositor without the fifo-v1
-protocol (sway, labwc, niri, COSMIC), vsync on is untested: there a
-present may wait for a frame callback that a hidden window never gets.
+vsync off. On a compositor without the fifo-v1 protocol (sway, labwc,
+niri, COSMIC), the driver would wait for a hidden window without end; the
+viewer waits itself, 50 ms at most, and skips its frames until the window
+shows. Checked on sway without a screen, with a Radeon 610M and Mesa
+26.3: the hidden window is found not drawn in about a second.
 
 Under X11 the viewer reads the window manager's hidden state (X11 is not
 tested yet).
@@ -265,6 +272,10 @@ cargo build --release -p aurora-viewer
 On Debian and Ubuntu, the build packages are `build-essential cmake clang
 pkg-config libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev`, with
 Rust from [rustup.rs](https://rustup.rs).
+
+For a viewer with NVIDIA DLSS, `aurora-dlss-updater.sh` does all of this and
+keeps it up to date:
+[the DLSS Compiler/Updater](DLSS.md#the-dlss-compilerupdater).
 
 To work on the code with an AI agent, also install the search tools the
 agents are told to use ([AGENTS.md](../AGENTS.md), section 5, "Tools"):

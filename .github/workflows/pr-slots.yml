@@ -7,7 +7,10 @@ name: Review slots
 # oldest first, when one of the author's PRs in review is merged, closed or
 # turned into a draft. A maintainer who removes the label by hand gives that
 # PR a slot: the author's newest other PR waits instead. The team's PRs
-# never wait. The daily sweep catches what an event missed.
+# never wait: this token cannot see a private organisation membership, so
+# the script also asks each author's access to the repository (write and
+# above is the team) and drops a label a team member's PR still carries.
+# The daily sweep catches what an event missed.
 #
 # pull_request_target, so that it runs at once on an outside contributor's
 # PR with a token that may label and comment. It runs main's script and

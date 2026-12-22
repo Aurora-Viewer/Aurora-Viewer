@@ -399,7 +399,8 @@ pub struct DrawRecord {
     pub spec_uv: [f32; 4],
     /// Legacy material: normal rotation, specular rotation, glossiness
     /// (exponent / 255), environment intensity (/ 255). PBR: normal,
-    /// metallic-roughness and emissive map rotations.
+    /// metallic-roughness and emissive map rotations, then 0 for full
+    /// lighting or -1 to keep just glTF base colour and coverage.
     pub legacy: [f32; 4],
     /// Legacy material: specular light color (rgb, linear). PBR: emissive
     /// map scale s, t, offset s, t.
@@ -1067,6 +1068,9 @@ pub struct ImpostorSprite {
     pub tile: u32,
     pub right: [f32; 3],
     pub up: [f32; 3],
+    /// Wearer's draw record for camera focus. `u32::MAX` leaves the
+    /// card out of the pick, independently of its picture or atlas slot.
+    pub record: u32,
 }
 
 impl DrawLists {
@@ -3176,6 +3180,9 @@ impl ShaderWork {
 pub struct RenderStats {
     /// A swapchain image was presented, including the egui frame.
     pub presented: bool,
+    /// The window's image is kept, not presented: the compositor has not
+    /// shown the last frame it was given (present_gate.rs, Wayland).
+    pub unshown: bool,
     /// Presentation mode the swapchain is configured with (present.rs);
     /// None until the backend has answered a frame.
     pub present_mode: Option<wgpu::PresentMode>,
@@ -3934,6 +3941,7 @@ mod tests {
             tile: 3,
             right: [1.0, 0.0, 0.0],
             up: [0.0, 0.0, 1.0],
+            record: 38,
         });
         scene.impostor_captures.push(ImpostorCapture {
             tile: 3,
@@ -3995,6 +4003,7 @@ mod tests {
         assert_eq!(packet.select_pattern[0].record, 30);
         assert_eq!(packet.hud_select_pattern[0].record, 31);
         assert_eq!((packet.particles.len(), packet.impostor_sprites.len()), (1, 1));
+        assert_eq!(packet.impostor_sprites[0].record, 38);
         assert_eq!(packet.impostor_captures[0].blend[0].record, 12);
         assert_eq!(packet.gpu.map(|g| g.draw_distance), Some(128.0));
         // what the earlier frame held is gone, its memory is reused
