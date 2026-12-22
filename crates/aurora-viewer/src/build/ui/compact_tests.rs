@@ -5398,29 +5398,78 @@ fn a_wheel_step_on_another_axis_keeps_the_axis_being_typed_in() {
     }
 }
 
-/// A value typed over an object that is then replaced as the selection,
-/// with the field still focused, does not reach the next one.
+/// A value typed over an object that is then replaced as the selection does
+/// not reach the next one: with the field still focused and Enter pressed
+/// after, or with the focus gone in the pass that shows the next object, and
+/// whether or not the two objects have the same value there.
 #[test]
 fn a_held_entry_does_not_follow_the_selection() {
-    for legacy in [false, true] {
-        let mut inspector = object_inspector(legacy, glam::Vec3::new(11.5, 22.5, 33.5), glam::Vec3::ZERO);
+    for (legacy, focus_left, same_value) in [false, true].into_iter().flat_map(|legacy| {
+        [
+            (legacy, false, false),
+            (legacy, false, true),
+            (legacy, true, false),
+            (legacy, true, true),
+        ]
+    }) {
+        let case = format!("legacy={legacy}, focus left={focus_left}, same value={same_value}");
+        let start = glam::Vec3::new(11.5, 22.5, 33.5);
+        let mut inspector = object_inspector(legacy, start, glam::Vec3::ZERO);
         let (_, texts) = inspector.show(vec![]);
         let x = fields_showing(&texts, "11.500")[0].center();
         press(&mut inspector, x);
         inspector.show(vec![text_event("4")]);
         let b = inspector.world.objects.index_of_uuid(&crate::demo::action_id(119)).unwrap();
+        let before = if same_value { start } else { glam::Vec3::new(12.5, 23.5, 34.5) };
         let object = inspector.world.objects.get_mut(b).unwrap();
         object.update_flags |= crate::ui::context::flags::OBJECT_MOVE | crate::ui::context::flags::OBJECT_MODIFY;
-        let before = object.position;
+        object.position = before;
+        // its rights are known, so its fields can be edited
+        let id = object.full_id;
+        let rights = perm::COPY | perm::MODIFY | perm::MOVE | perm::TRANSFER;
+        inspector.tool.props.insert(
+            id,
+            ObjectProps {
+                object_id: id,
+                full: true,
+                owner_id: inspector.world.agent_id,
+                owner_mask: rights,
+                base_mask: rights,
+                ..Default::default()
+            },
+        );
         inspector
             .tool
             .click_select(&mut inspector.world, &inspector.settings, Some(b), false);
-        inspector.show(vec![]);
+        if focus_left {
+            // as a press in the world surrenders it
+            inspector.ctx.memory_mut(|m| {
+                let field = m.focused().expect("the field typed in");
+                m.surrender_focus(field);
+            });
+            inspector.show(vec![]);
+        } else {
+            inspector.show(vec![]);
+            key(&mut inspector, egui::Key::Enter);
+        }
+        for _ in 0..3 {
+            inspector.show(vec![]);
+        }
+        assert_eq!(object_position(&inspector), before, "{case}");
+        // an entry of its own does reach it
+        let (_, texts) = inspector.show(vec![]);
+        let x = fields_showing(&texts, if same_value { "11.500" } else { "12.500" })[0].center();
+        press(&mut inspector, x);
+        inspector.show(vec![text_event("7")]);
         key(&mut inspector, egui::Key::Enter);
         for _ in 0..3 {
             inspector.show(vec![]);
         }
-        assert_eq!(inspector.world.objects.get(b).unwrap().position, before, "legacy={legacy}");
+        assert_eq!(
+            object_position(&inspector),
+            glam::Vec3::new(7.0, before.y, before.z),
+            "{case}, its own entry"
+        );
     }
 }
 

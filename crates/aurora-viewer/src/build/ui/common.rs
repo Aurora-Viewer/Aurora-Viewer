@@ -454,11 +454,15 @@ fn spinner(
     // (the entry kept, not `typing`: focus may have left before this pass,
     // a press in the world surrendering it)
     let clean = held.is_none() && !edits_text(ui);
+    // An entry started over another selection ends with it: DragValue still
+    // commits its text when the focus leaves in the pass that shows the next
+    // selection and the two values are equal.
+    let abandoned = held.is_some_and(|entry| entry.target != target);
     if step == 0
         && wheel.scaled == 0.0
         && !r.dragged()
         && !r.drag_stopped()
-        && (matches!(field_end(ui, &r), FieldEnd::Revert | FieldEnd::Repeat) || (clean && r.lost_focus()))
+        && (matches!(field_end(ui, &r), FieldEnd::Revert | FieldEnd::Repeat) || ((clean || abandoned) && r.lost_focus()))
     {
         keep_typing(ui, before);
         *v = incoming;

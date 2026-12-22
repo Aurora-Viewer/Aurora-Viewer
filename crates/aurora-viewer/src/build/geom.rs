@@ -395,13 +395,16 @@ pub fn euler_degrees_typed(degrees: Vec3) -> [f32; 3] {
 /// receiver rebuilds w from them (LLQuaternion::unpackFromVector3,
 /// indra/llmath/llquaternion.cpp). In a half turn w is near 0 and the rounding
 /// of `1 - x² - y² - z²` alone moves it by up to 4e-4, so w² is what is
-/// compared there, to that rounding.
+/// compared there, to that rounding. The sign of w still counts: 90° and
+/// 270° about one axis differ by it alone. Only a w that this rounding can
+/// carry across 0 may differ in sign.
 fn same_rotation(a: Quat, b: Quat) -> bool {
     const TOLERANCE: f32 = 2.2e-4; // |a - b| is about half the angle between them
     const W_SQUARED: f32 = 2.4e-7; // four steps of an f32 just below 1
+    let same_w = |a: f32, b: f32| (a * a - b * b).abs() < W_SQUARED && (a * b >= 0.0 || (a - b).powi(2) < W_SQUARED);
     [b, -b]
         .into_iter()
-        .any(|b| (a - b).length() < TOLERANCE || a.xyz().distance(b.xyz()) < TOLERANCE && (a.w * a.w - b.w * b.w).abs() < W_SQUARED)
+        .any(|b| (a - b).length() < TOLERANCE || a.xyz().distance(b.xyz()) < TOLERANCE && same_w(a.w, b.w))
 }
 
 /// The Rotate manipulator's readout, in degrees: LLManipRotate::render puts
@@ -689,6 +692,17 @@ mod tests {
         let q = rotation_from_typed_degrees(Vec3::new(10.0, 20.0, 30.0));
         assert_eq!(euler_degrees_kept(q, kept), [10.0, 20.0, 30.0]);
         assert_eq!(euler_degrees_kept(q, None), [10.0, 20.0, 30.0]);
+        // the opposite turn has the same x, y, z and w², and another sign of w
+        for (typed, other) in [
+            ([0.0, 0.0, 90.0], [0.0, 0.0, 270.0]),
+            ([270.0, 0.0, 0.0], [90.0, 0.0, 0.0]),
+            ([0.0, 0.0, 179.0], [0.0, 0.0, 181.0]),
+        ] {
+            let q = rotation_from_typed_degrees(Vec3::from_array(other));
+            for q in [q, -q] {
+                assert_eq!(euler_degrees_kept(q, Some(typed)), euler_degrees_shown(q), "{typed:?} -> {other:?}");
+            }
+        }
     }
 
     #[test]
