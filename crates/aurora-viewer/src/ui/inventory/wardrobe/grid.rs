@@ -8,6 +8,8 @@ use super::*;
 const GAP: f32 = 8.0;
 const NAME_H: f32 = 16.0;
 const SUB_H: f32 = 14.0;
+/// Between the last column and the scroll bar's strip.
+const GRID_MARGIN: f32 = 4.0;
 const HEADING_H: f32 = 26.0;
 
 /// What one place of the grid shows: a tile, or one copy of an open stack.
@@ -166,7 +168,8 @@ pub(super) fn show(
         }
     }
     let wanted = f32::from(prefs.wardrobe.tile).min(if width == Width::Thin { 104.0 } else { f32::from(TILE_MAX) });
-    let room = ui.available_width() - 14.0;
+    // the bar's strip, at the width of Preferences › Accessibility › Scrolling
+    let room = widgets::scrolled_width(ui) - GRID_MARGIN;
     let columns = (((room + GAP) / (wanted + GAP)).floor() as usize).max(1);
     // the tiles glide to their size: they share the row's width
     let side = ui.ctx().animate_value_with_time(

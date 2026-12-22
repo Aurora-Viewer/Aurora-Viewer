@@ -421,7 +421,16 @@ impl Wardrobe {
     /// joins the undo stack (a card, Auto-sort, a removal), where a small
     /// edit (a favourite, a seen tag) does not.
     pub fn change<R>(&mut self, undoable: bool, f: impl FnOnce(&mut Txn) -> R) -> R {
-        let mut txn = Txn {
+        // a thin shell: the rest is compiled once, not once per caller
+        let mut txn = self.begin();
+        let result = f(&mut txn);
+        let done = (txn.undo, txn.catalogue_changed, txn.account_changed);
+        self.finish(undoable, done);
+        result
+    }
+
+    fn begin(&mut self) -> Txn<'_> {
+        Txn {
             catalogue: &mut self.catalogue,
             account: &mut self.account,
             removed: &mut self.removed,
@@ -429,9 +438,10 @@ impl Wardrobe {
             seen: HashSet::new(),
             catalogue_changed: false,
             account_changed: false,
-        };
-        let result = f(&mut txn);
-        let (undo, catalogue_changed, account_changed) = (txn.undo, txn.catalogue_changed, txn.account_changed);
+        }
+    }
+
+    fn finish(&mut self, undoable: bool, (undo, catalogue_changed, account_changed): (Undo, bool, bool)) {
         if undoable && !undo.is_empty() {
             self.undo_serial += 1;
             self.undo.push((self.undo_serial, undo));
@@ -440,7 +450,6 @@ impl Wardrobe {
             }
         }
         self.saved(catalogue_changed, account_changed);
-        result
     }
 
     fn saved(&mut self, catalogue: bool, account: bool) {

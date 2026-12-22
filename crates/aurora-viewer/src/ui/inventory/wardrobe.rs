@@ -483,7 +483,8 @@ pub(super) fn contents(
     const GAP: f32 = 8.0;
     let rail_w = match width {
         Width::Thin => 0.0,
-        Width::Compact => 40.0,
+        // the icons keep 30 points beside the bar, whatever its width
+        Width::Compact => 30.0 + widgets::scroll_strip(ui),
         Width::Medium | Width::Wide => 178.0,
     };
     let pane_w = if width == Width::Wide && prefs.show_details { 280.0 } else { 0.0 };

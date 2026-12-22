@@ -648,7 +648,13 @@ impl Cache {
     }
 
     /// After the frame's submit: the mappings of its captures begin.
-    pub(crate) fn map_captures(&mut self) {
+    /// `drawn`: the GPU took the submit. One it refused copied nothing, and
+    /// its buffers would read back black: those captures are answered empty,
+    /// as a photo of such a frame is not saved.
+    pub(crate) fn map_captures(&mut self, drawn: bool) {
+        if !drawn {
+            self.abandon_captures();
+        }
         for capture in self.captures.iter_mut().filter(|c| !c.mapping) {
             capture.mapping = true;
             let done = capture.state.clone();
@@ -658,8 +664,8 @@ impl Cache {
         }
     }
 
-    /// The frame's encoder was dropped: the captures drawn in it are
-    /// answered empty. Those of earlier, submitted frames go on.
+    /// The frame's encoder was dropped, or its submit refused: the captures
+    /// drawn in it are answered empty. Those of earlier frames go on.
     pub(crate) fn abandon_captures(&mut self) {
         self.captures.retain(|capture| {
             if capture.mapping {

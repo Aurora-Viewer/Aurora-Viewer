@@ -1663,6 +1663,8 @@ impl InventoryUi {
         self.copied_pin = None;
         self.copied_row = None;
         self.copied_free = false;
+        // its row is in the list
+        self.wardrobe.leave = true;
         self.reveal_item(inv, id);
     }
 
@@ -2132,6 +2134,8 @@ impl InventoryUi {
     fn show_original_in(&mut self, inv: &Inventory, id: Uuid, tab: usize) {
         self.pending_select = None;
         self.copied_pin = None;
+        // its row is in the list
+        self.wardrobe.leave = true;
         self.switch_filter_tab(tab);
         self.keyboard_selection = false;
         // first: leaving advanced mode puts the quick-search text back
@@ -4494,6 +4498,12 @@ pub fn show(
         super::widgets::Floater::new("inventory", aurora_i18n::tr!("common-inventory"), default_position, default_size).compact_header();
     let (mut widen, mut narrow) = (false, false);
     let dual_layout = dual.is_some();
+    // "Show in inventory" from elsewhere (a notification, an upload, a
+    // copied folder): before the first draw, so that its row is there
+    if std::mem::take(&mut st.wardrobe.leave) && !classic && !dual_layout && prefs.wardrobe.open {
+        prefs.wardrobe.open = false;
+        st.preferences_dirty = true;
+    }
     // "Show in Wardrobe", from a menu of the list or of the world
     if classic || dual_layout {
         // the Legacy style and the dual panels have no Wardrobe to show it in
@@ -7570,6 +7580,18 @@ mod tests {
         assert_eq!(st.filters.smart, rules);
         st.leave_advanced();
         assert_eq!(st.search, "recent");
+    }
+
+    #[test]
+    fn what_shows_an_item_of_the_list_leaves_the_wardrobe() {
+        let inv = Inventory::default();
+        let mut st = InventoryUi::default();
+        st.show_original(&inv, Uuid::from_u128(1));
+        assert!(std::mem::take(&mut st.wardrobe.leave));
+        st.show_notified(&inv, Uuid::from_u128(1));
+        assert!(std::mem::take(&mut st.wardrobe.leave));
+        st.show_copied_folder(&inv, &InventoryPreferences::default(), Uuid::from_u128(1));
+        assert!(st.wardrobe.leave);
     }
 
     #[test]

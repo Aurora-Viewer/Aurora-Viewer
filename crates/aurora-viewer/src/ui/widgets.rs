@@ -2356,6 +2356,10 @@ impl<'a> Floater<'a> {
                             **clicked = true;
                         }
                     }
+                    // as inside: the only way from one mode to another
+                    if let Some((modes, selected)) = self.modes.as_mut().filter(|_| compact.is_none()) {
+                        title_modes(ui, p, modes, selected);
+                    }
                     if let Some(h) = self.help.filter(|_| shows(title_buttons::HELP)) {
                         title_button(ui, p, "help-circle-filled").on_hover_text(h);
                     }

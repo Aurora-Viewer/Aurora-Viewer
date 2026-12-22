@@ -15444,9 +15444,10 @@ impl Backend {
                 fg.for_presenter(&mut encoder, false);
             }
             cmds.push(encoder.finish());
+            let errors = crate::device_lost::gpu_errors();
             crate::device_lost::submit_tracked(&self.lost, &self.queue, index, upload_cmds.into_iter().chain(cmds));
             // a Wardrobe picture drawn by the interface pass maps too
-            self.previews.map_captures();
+            self.previews.map_captures(crate::device_lost::gpu_errors() == errors);
             #[cfg(all(feature = "dlss", target_os = "linux"))]
             if fg_presented {
                 stats.presented = self.fg_hand_over(false);
@@ -22821,7 +22822,7 @@ impl Backend {
             .and_then(|capture| self.read_capture(capture, f.cutout));
         // a film frame's copy is submitted: its mapping can begin
         self.film_reads.map();
-        self.previews.map_captures();
+        self.previews.map_captures(!rejected);
 
         // Metal: this frame's slot waits for the GPU to finish it; on
         // Vulkan its copy is in this submission
