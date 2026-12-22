@@ -4135,6 +4135,25 @@ ui-friend-prompt-more = { $count ->
     [one] もう一つのフレンド申請のオファーが来ています
    *[other] ほか{ $count }件のフレンド申請のオファーが来ています
     }
+ui-options-gift-moment = 画面中央にギフトを表示
+ui-options-gift-moment-hint = ほかの住人からのギフトを、トースト通知の代わりに光の線の上に表示します。「後で」を選ぶとベルの下に残ります。
+ui-options-gift-moment-colors = ギフトの色
+ui-options-gift-moment-colors-hint = 光がギフトの画像の色になります。オフのとき、または画像がないときは、Auroraの色のままです。
+ui-options-gift-moment-light = 周囲を照らす光
+ui-options-gift-moment-light-hint = ギフトの光があなたのアバターと周囲も照らします。あなたの画面だけに表示され、ローカルライトが必要です。
+ui-gift-moment-from = { $name }さんからのギフト
+ui-gift-moment-from-several = { $count ->
+   *[other] { $name }さんからのギフト{ $count }件
+    }
+ui-gift-moment-accept-all = { $count }件すべて受け取る
+ui-gift-moment-made-by = 制作者
+ui-gift-moment-you-can = できること
+ui-gift-moment-kept = インベントリに入りました
+ui-gift-moment-kept-more = { $count ->
+   *[other] { $name }ほか{ $count }件
+    }
+ui-gift-moment-open-inventory = インベントリを開く
+ui-gift-moment-say-thanks = お礼を言う
 ui-options-region-message-prompt = 画面中央にリージョンメッセージを表示
 ui-options-region-message-prompt-hint = トースト通知の代わりに「OK」で閉じるカードを表示します。メッセージは近くのチャットにも記録されます。
 ui-region-message-prompt-sent = さんがリージョンにメッセージを送信しました
@@ -8415,6 +8434,9 @@ demo-toast-are-you-there = いる？新しい噴水を見においで ✨
 demo-toast-group-message = ミーティングは10分後にステージで始まります
 demo-toast-emote = が噴水から手を振っています 👋
 demo-toast-group-emote = がステージを準備しています
+demo-gift-cardigan = ソーンニットのカーディガン
+demo-gift-rings = シグネットリング
+demo-gift-shorts = ブライアーショーツ
 demo-friend-prompt-message = こんにちは！昨夜ラグーンのパーティーで会ったよね。これからも連絡取り合わない？🌊
 demo-region-message-restart = メンテナンスのため、リージョンは10分後に再起動します。安全な場所へ移動するか、ラグーンへテレポートしてください。すぐに戻ります。ご協力ありがとうございます！
 demo-region-message-event = 5分後に広場でダンスパーティーが始まります🎶

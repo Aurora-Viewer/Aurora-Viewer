@@ -4218,6 +4218,27 @@ ui-friend-prompt-more = { $count ->
     [one] Une autre offre d'amitié attend
    *[other] { $count } autres offres d'amitié attendent
     }
+ui-options-gift-moment = Cadeaux au milieu de la vue
+ui-options-gift-moment-hint = Le cadeau d'un autre résident s'ouvre sur une ligne de lumière au lieu d'un toast ; Plus tard le laisse sous la cloche
+ui-options-gift-moment-colors = Couleurs du cadeau
+ui-options-gift-moment-colors-hint = La lumière prend les couleurs de l'image du cadeau. Désactivé, ou sans image, elle garde celles d'Aurora
+ui-options-gift-moment-light = Lumière sur le monde
+ui-options-gift-moment-light-hint = Le cadeau éclaire aussi votre avatar et ce qui l'entoure, sur votre écran seulement. Il faut les lumières locales
+ui-gift-moment-from = Un cadeau de { $name }
+ui-gift-moment-from-several = { $count ->
+    [one] { $count } cadeau de { $name }
+   *[other] { $count } cadeaux de { $name }
+    }
+ui-gift-moment-accept-all = Tout accepter ({ $count })
+ui-gift-moment-made-by = Créé par
+ui-gift-moment-you-can = Vous pouvez
+ui-gift-moment-kept = Dans votre inventaire
+ui-gift-moment-kept-more = { $count ->
+    [one] { $name } et { $count } autre
+   *[other] { $name } et { $count } autres
+    }
+ui-gift-moment-open-inventory = Ouvrir l'inventaire
+ui-gift-moment-say-thanks = Dire merci
 ui-options-region-message-prompt = Messages de région au milieu de l'écran
 ui-options-region-message-prompt-hint = Une carte que l'on ferme avec OK au lieu d'un toast ; le message reste écrit dans le chat local
 ui-region-message-prompt-sent = a envoyé un message à la région
@@ -8534,6 +8555,9 @@ demo-toast-are-you-there = Tu es là ? Viens voir la nouvelle fontaine ✨
 demo-toast-group-message = La réunion commence dans dix minutes sur la scène
 demo-toast-emote = fait signe depuis la fontaine 👋
 demo-toast-group-emote = installe la scène
+demo-gift-cardigan = Cardigan Thornknit
+demo-gift-rings = Chevalières
+demo-gift-shorts = Short Briar
 demo-friend-prompt-message = Coucou ! On s'est croisés à la fête du lagon hier soir, on reste en contact ? 🌊
 demo-region-message-restart = La région redémarre dans 10 minutes pour maintenance. Trouvez un endroit sûr ou téléportez-vous au lagon ; nous revenons très vite. Merci de votre patience !
 demo-region-message-event = La soirée dansante commence sur la place dans 5 minutes 🎶

@@ -8536,6 +8536,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_DELIVERY=1\|several\|open\|history` | A Marketplace delivery arriving in Received items: its card under the bell, several at once, "Show in inventory", its history entry |
 | `AURORA_DEMO_PRESENCE=<place>` | Friends' online / offline toasts at one of their six places, waiting under the bell's cards and list |
 | `AURORA_DEMO_FRIEND_PROMPT=1\|later` | Friendship offers in the middle of the screen (#465), one waiting behind the other |
+| `AURORA_DEMO_GIFT=1\|several\|far\|plain\|plain-light\|accept\|later\|decline\|all\|thanks` | A resident's gift in the middle of the view, with others joining it, without a picture, and each answer |
 | `AURORA_DEMO_REGION_MESSAGE=1` | Messages to the whole region in the middle of the screen (#1404), one waiting behind the other |
 | `AURORA_DEMO_SIM_VERSION=1\|on` | The region's simulator version changes during the run: no notice by default, one with `on` |
 | `AURORA_DEMO_OBJECT_IM=off\|region\|parcel\|strict[,returns]` | Objects' messages from near and far, with the filter of Preferences › Privacy set for this run; an object returned, its message hidden with `,returns` |
@@ -10036,6 +10037,20 @@ Viewer's upload window.
   `AURORA_WINDOW_SIZE`; capture with `AURORA_FPS_LIMIT=60` at
   `790,1100,1390,1560,1610,2000`. A very low window (`1280,360`) shows only
   the newest toasts that fit.
+- **`AURORA_DEMO_GIFT=1|…`**: a resident's gift in the middle of the view,
+  turned on for this run only (Preferences › Chat › Toasts is not changed).
+  The nearest resident in front of the camera gives a red cardigan at frame
+  700: light gathers at them, a spark flies to the middle, opens into a line,
+  and the picture rises from it, with the northern lights and the light on
+  the ground in its colours. `several` and `all`: two more gifts come at 960
+  and 1000 and join the line without moving the first. `far`: the giver is
+  not around, the spark comes from the edge of the screen. `plain`: no
+  picture, a gift icon and Aurora's colours. `plain-light`: both options of
+  the light off. `accept`, `later`, `decline`, `all` answer at 1300;
+  `thanks` accepts, then thanks at 1450 (a spark goes back to the giver).
+  Capture with `AURORA_FPS_LIMIT=60` at
+  `715,745,790,860,1000,1290,1320,1420,1480`. Check that a hidden giver
+  (RLVa) and Reduce animations show no spark from an avatar.
 - **`AURORA_DEMO_FRIEND_PROMPT=1|later`**: the friendship offer in the
   middle of the screen (#465), turned on for this run only (Preferences ›
   Chat › Toasts is not changed). Nova offers friendship with a message at

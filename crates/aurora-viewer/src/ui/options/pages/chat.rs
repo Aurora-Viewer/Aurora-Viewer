@@ -1109,6 +1109,24 @@ fn notifications(cx: &mut Cx) {
             tr!("ui-options-region-message-prompt-hint"),
             &field!(region_message_prompt),
         );
+        // a resident's gift there too, on its line of light
+        cx.toggle(
+            tr!("ui-options-gift-moment"),
+            tr!("ui-options-gift-moment-hint"),
+            &field!(gift_moment),
+        );
+        if cx.s.gift_moment {
+            cx.toggle(
+                tr!("ui-options-gift-moment-colors"),
+                tr!("ui-options-gift-moment-colors-hint"),
+                &field!(gift_moment_colours),
+            );
+            cx.toggle(
+                tr!("ui-options-gift-moment-light"),
+                tr!("ui-options-gift-moment-light-hint"),
+                &field!(gift_moment_light),
+            );
+        }
         cx.toggle(tr!("ui-options-toast-im"), tr!("ui-options-toast-im-hint"), &field!(toast_im));
         cx.toggle(tr!("ui-options-toast-group-im"), "", &field!(toast_group_im));
         // only what toasts can stay under the bell

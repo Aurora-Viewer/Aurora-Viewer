@@ -295,6 +295,7 @@ mod external_links;
 mod follow;
 mod game_control;
 mod gestures;
+mod gift_moment;
 mod give_demo;
 mod gpu_recovery;
 mod gpu_stall;
@@ -1321,6 +1322,7 @@ pub struct App {
     /// A friendship offer in the middle of the screen (#465).
     friend_prompt: ui::friend_prompt::FriendPromptUi,
     region_message_prompt: ui::region_message_prompt::RegionMessagePromptUi,
+    gift_moment: ui::gift_moment::GiftMomentUi,
     /// The region restart alert (app/region_restart.rs).
     region_restart: region_restart::State,
     /// Taskbar flashes and system notifications (app/attention.rs).
@@ -2846,6 +2848,7 @@ impl App {
             notif_ui: Default::default(),
             friend_prompt: Default::default(),
             region_message_prompt: Default::default(),
+            gift_moment: Default::default(),
             region_restart: Default::default(),
             attention: Default::default(),
             reconnect_place: None,
@@ -4529,6 +4532,7 @@ impl App {
         self.scene.forget_login();
         self.world.reset();
         self.notif_ui.session_ended();
+        self.gift_moment.session_ended();
         self.power_saving.session_ended();
         // the next session's network starts with the neighbours allowed
         self.neighbours_refused = false;
@@ -11668,6 +11672,7 @@ impl App {
         wanted.extend(self.voice_controls_ui.wanted_pics.drain());
         wanted.extend(self.contacts_people_ui.wanted_pics.drain());
         wanted.extend(self.notif_ui.wanted_pics.drain());
+        wanted.extend(self.gift_moment.wanted_pics.drain());
         wanted.extend(self.land_ui.wanted_pics.drain());
         wanted.extend(self.region_ui.wanted_pics.drain());
         wanted.extend(self.money_tracker_ui.wanted_pics.drain());
@@ -11739,6 +11744,7 @@ impl App {
         images.extend(self.contacts_ui.wanted_images.drain());
         images.extend(self.chat_ui.wanted_images.drain());
         images.extend(self.notif_ui.wanted_images.drain());
+        images.extend(self.gift_moment.wanted_images.drain());
         images.extend(self.pay_ui.wanted_images.drain());
         images.extend(self.people_ui.wanted_images.drain());
         images.extend(self.contacts_people_ui.wanted_images.drain());
@@ -11795,6 +11801,7 @@ impl App {
                 if let Some(mask) = crate::world::rlva::effects::AlphaMask::from_rgba(w, h, &rgba) {
                     self.ui_image_masks.insert(image, mask);
                 }
+                self.gift_moment.note_picture(image, &rgba);
                 let t = self.egui_ctx.load_texture(format!("img-{image}"), ci, egui::TextureOptions::LINEAR);
                 self.ui_image_cache.note(image, t.id(), w, h, Instant::now());
                 self.ui_images.insert(image, t);
@@ -14988,6 +14995,7 @@ impl App {
         } else {
             (Vec::new(), [None; aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS])
         };
+        let (lights, spot_shadows) = self.with_gift_light(lights, spot_shadows);
         t_part = self.scene.parts.lap(Part::ParamsLights, t_part);
         let probes = if in_world && studio_view.is_none() {
             let slots = gfx.renderer.fitted_probe_slots(self.settings.probe_count.clamp(8, 256));
@@ -16944,6 +16952,7 @@ impl App {
                 self.friend_prompt.put_off();
             }
         }
+        self.demo_gift();
         if self.demo && crate::demo::region_message::enabled() {
             for event in crate::demo::region_message::events(self.frame_count) {
                 if let Some(e) = self.world.apply(event) {
@@ -21832,6 +21841,8 @@ impl App {
                 };
                 let tg = crate::frame_profile::step("tags_names", tg);
                 crate::frame_profile::font_atlas(&ctx);
+                self.gift_moment
+                    .see(|id| ui::contact_markers::chest_on_screen(&self.world, &self.scene, &id, projector, self.camera.position));
                 ui::contact_markers::draw(
                     &ctx,
                     &p,
@@ -24157,8 +24168,10 @@ impl App {
                         .show(&ctx, &p, &self.skin.icons, &self.world.notifications, id, &env);
                 }
                 let mut prompt_action = None;
+                let mut friend_shown = false;
                 let friend_allowed = prompt_allowed && region_shown.is_none();
                 if let Some((id, from)) = self.friend_prompt.next(&mut self.world.notifications, prompt_on, friend_allowed) {
+                    friend_shown = true;
                     self.notif_ui.wanted_pics.insert(from);
                     // an offer of friendship names who makes it whatever
                     // `@shownames` (process_improved_im tests nothing for
@@ -24179,6 +24192,13 @@ impl App {
                         .friend_prompt
                         .show(&ctx, &p, &self.skin.icons, &self.world.notifications, id, &env);
                 }
+                // a resident's gift there too, once nothing else has the middle
+                let gift_answers = self.show_gift_moment(
+                    &ctx,
+                    &p,
+                    prompt_allowed && region_shown.is_none() && prompt_action.is_none(),
+                    friend_shown,
+                );
                 let restart = self.restart_bell_info(&p);
                 // AURORA_DEMO_PRESENCE: a place for this run only
                 let presence_at = crate::demo::presence::position()
@@ -24252,6 +24272,7 @@ impl App {
                 for ask in asks {
                     self.on_notification_ask(&ctx, ask);
                 }
+                answers.extend(gift_answers);
                 match prompt_action {
                     Some(ui::friend_prompt::PromptAction::Answer(id, r)) => answers.push((id, r)),
                     Some(ui::friend_prompt::PromptAction::Profile(id)) => {

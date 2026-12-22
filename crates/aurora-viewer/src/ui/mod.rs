@@ -92,6 +92,7 @@ pub mod fonts;
 mod frame_output_guard;
 pub mod friend_prompt;
 pub mod gestures;
+pub mod gift_moment;
 pub(crate) mod give_drop;
 pub mod grid_status;
 pub mod grids;

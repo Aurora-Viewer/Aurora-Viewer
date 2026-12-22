@@ -4212,6 +4212,27 @@ ui-friend-prompt-more = { $count ->
     [one] One more friendship offer is waiting
    *[other] { $count } more friendship offers are waiting
     }
+ui-options-gift-moment = Gifts in the middle of the view
+ui-options-gift-moment-hint = A gift from another resident opens on a line of light instead of a toast; Later leaves it under the bell.
+ui-options-gift-moment-colors = Gift colors
+ui-options-gift-moment-colors-hint = The light takes the colors of the gift’s picture. Off, or without a picture, it keeps Aurora’s own colors.
+ui-options-gift-moment-light = Light on the world
+ui-options-gift-moment-light-hint = The gift also lights your avatar and what is around you, on your screen only. It needs local lights.
+ui-gift-moment-from = A gift from { $name }
+ui-gift-moment-from-several = { $count ->
+    [one] { $count } gift from { $name }
+   *[other] { $count } gifts from { $name }
+    }
+ui-gift-moment-accept-all = Accept all { $count }
+ui-gift-moment-made-by = Made by
+ui-gift-moment-you-can = You can
+ui-gift-moment-kept = In your inventory
+ui-gift-moment-kept-more = { $count ->
+    [one] { $name } and { $count } more
+   *[other] { $name } and { $count } more
+    }
+ui-gift-moment-open-inventory = Open inventory
+ui-gift-moment-say-thanks = Say thanks
 ui-options-region-message-prompt = Region messages in the middle of the screen
 ui-options-region-message-prompt-hint = Show a card you close with OK instead of a toast; the message is still written in nearby chat.
 ui-region-message-prompt-sent = sent a message to the region
@@ -8523,6 +8544,9 @@ demo-toast-are-you-there = Are you there? Come and see the new fountain ✨
 demo-toast-group-message = The meeting starts in ten minutes at the stage
 demo-toast-emote = waves from the fountain 👋
 demo-toast-group-emote = is setting up the stage
+demo-gift-cardigan = Thornknit Cardigan
+demo-gift-rings = Signet Rings
+demo-gift-shorts = Briar Shorts
 demo-friend-prompt-message = Hi! We met at the lagoon party last night, want to stay in touch? 🌊
 demo-region-message-restart = The region restarts in 10 minutes for maintenance. Find a safe spot or teleport to the lagoon; we will be back shortly. Thank you for your patience!
 demo-region-message-event = The dance party starts at the plaza in 5 minutes 🎶

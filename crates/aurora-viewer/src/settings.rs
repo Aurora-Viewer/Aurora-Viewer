@@ -1530,6 +1530,14 @@ pub struct Settings {
     /// an Aurora addition: off gives back the Legacy Viewer's GodMessage
     /// toast). Its line of nearby chat stays either way.
     pub region_message_prompt: bool,
+    /// A resident's inventory offer opens in the middle of the view instead
+    /// of a toast (`ui::gift_moment`; on, an Aurora addition: off gives back
+    /// the toast of UserGiveItem).
+    pub gift_moment: bool,
+    /// Its light takes the colours of the gift's picture (on).
+    pub gift_moment_colours: bool,
+    /// Its light falls on the world around us (on).
+    pub gift_moment_light: bool,
     /// Toast of an IM or conference message out of sight (EnableIMChatPopups, on).
     pub toast_im: bool,
     /// Toast of a group chat message (EnableGroupChatPopups, off).
@@ -3256,6 +3264,9 @@ impl Default for Settings {
             presence_position: PresencePosition::TopRight,
             friend_request_prompt: true,
             region_message_prompt: true,
+            gift_moment: true,
+            gift_moment_colours: true,
+            gift_moment_light: true,
             toast_im: true,
             toast_group_im: false,
             ims_in_notification_center: false,

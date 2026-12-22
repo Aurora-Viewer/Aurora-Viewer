@@ -1,0 +1,155 @@
+//! The gift in the middle of the view (`ui::gift_moment`), from the app: when
+//! it may show, what its answers do, the light it lays on the world, and its
+//! demo (AURORA_DEMO_GIFT).
+
+use super::App;
+use crate::theme::Palette;
+use crate::ui::gift_moment::{Action, Env, Press, gifts};
+use crate::world::notifications::Response;
+use aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS;
+use aurora_render::{PointLight, SpotShadow};
+use glam::Vec3;
+
+/// How far its light reaches (m), and how strong it is at its middle.
+const LIGHT_RADIUS: f32 = 11.0;
+const LIGHT: f32 = 16.0;
+
+impl App {
+    /// The gifts waiting for an answer, drawn in the middle of the view
+    /// unless something else has it (`allowed` false, or an offer of
+    /// friendship `taken`). Returns the answers to give to the notifications.
+    pub(super) fn show_gift_moment(&mut self, ctx: &egui::Context, p: &Palette, allowed: bool, taken: bool) -> Vec<(u64, Response)> {
+        let demo = crate::demo::gift::mode().filter(|_| self.demo);
+        let on = self.settings.gift_moment || demo.is_some();
+        let allowed = allowed && !taken;
+        let ids = self.gift_moment.next(&mut self.world.notifications, on, allowed);
+        if ids.is_empty() && !self.gift_moment.active() {
+            return Vec::new();
+        }
+        let shown = gifts(&self.world, &ids);
+        let env = Env {
+            pics: &self.avatar_pics,
+            images: &self.ui_images,
+            motion: !self.settings.reduce_motion,
+            colours: self.settings.gift_moment_colours && demo.as_deref() != Some("plain-light"),
+            bell: self.notif_ui.bell,
+        };
+        let actions = self.gift_moment.show(ctx, p, &self.skin.icons, &shown, allowed, &env);
+        let mut answers = Vec::new();
+        for action in actions {
+            match action {
+                Action::Answer(id, response) => answers.push((id, response)),
+                Action::Show(object) => {
+                    self.inventory_ui.show_notified(&self.world.inventory, object);
+                    crate::ui::widgets::open_floater(ctx, "inventory", &mut self.panels.inventory);
+                }
+                Action::Thank(giver) => {
+                    // (RLVa may forbid starting a conversation)
+                    if self.world.rlva_start_ims(&[giver]) {
+                        self.show_conversation_to_type(giver);
+                    }
+                }
+                Action::Profile(giver) => self
+                    .profile_ui
+                    .open_in(&mut self.world, crate::world::names::NameScope::Roster, giver),
+            }
+        }
+        answers
+    }
+
+    /// The frame's lights with the ones of the moment: past us as the camera
+    /// sees us, so that it edges our avatar without washing it out, and at the giver as the spark leaves them. None while
+    /// local lights are off or the option is.
+    pub(super) fn with_gift_light(
+        &self,
+        mut lights: Vec<PointLight>,
+        mut shadows: [Option<SpotShadow>; MAX_PROJECTOR_SHADOWS],
+    ) -> (Vec<PointLight>, [Option<SpotShadow>; MAX_PROJECTOR_SHADOWS]) {
+        let plain = self.demo && crate::demo::gift::mode().as_deref() == Some("plain-light");
+        if !self.settings.gift_moment_light || plain || self.settings.local_light_count == 0 {
+            return (lights, shadows);
+        }
+        for light in self.gift_moment.world_lights() {
+            let id = light.around.unwrap_or(self.world.agent_id);
+            let Some(at) = crate::ui::context::avatar_position(&self.world, &id) else {
+                continue;
+            };
+            let toward = (self.camera.position - at).with_z(0.0).normalize_or_zero();
+            let (toward, height, strength) = if light.around.is_some() {
+                (toward * 0.6, 0.4, LIGHT * 0.35)
+            } else {
+                (toward * -1.2, 1.4, LIGHT)
+            };
+            // the frame's list is full: its last light, the least of them, goes
+            lights.truncate(crate::scene::lights::MAX_LIGHTS - 1);
+            for shadow in &mut shadows {
+                *shadow = shadow.take_if(|s| (s.light as usize) < lights.len());
+            }
+            lights.push(PointLight {
+                position: at + toward + Vec3::Z * height,
+                radius: LIGHT_RADIUS,
+                color: Vec3::from_array(light.colour) * light.strength * strength,
+                falloff: 0.2,
+                projector: None,
+                source_radius: 0.0,
+                source_id: 0,
+            });
+        }
+        (lights, shadows)
+    }
+
+    /// AURORA_DEMO_GIFT, frame by frame.
+    pub(super) fn demo_gift(&mut self) {
+        let Some(mode) = crate::demo::gift::mode().filter(|_| self.demo) else {
+            return;
+        };
+        let agent = self.world.agent_id;
+        let eye = self.camera.position;
+        let forward = self.camera.forward();
+        // the nearest resident in front of the camera
+        let near = [crate::demo::DEMO_LOUP, crate::demo::DEMO_NOVA, crate::demo::DEMO_TESS]
+            .into_iter()
+            .filter_map(|id| Some((id, crate::ui::context::avatar_position(&self.world, &id)?)))
+            .filter(|(_, at)| (*at - eye).normalize_or_zero().dot(forward) > 0.8)
+            .min_by(|a, b| a.1.distance(eye).total_cmp(&b.1.distance(eye)))
+            .map(|(id, _)| id);
+        let folder = self.world.inventory.root;
+        if let Some((item, offer)) = crate::demo::gift::event(&mode, self.frame_count, agent, folder, near) {
+            log::info!("demo gift: \u{ab}{}\u{bb} at frame {}, from {near:?}", item.name, self.frame_count);
+            self.world.inventory.add_items(vec![item]);
+            // the plaza's resident is on the demo's block list: not for this run
+            if let Some(blocked) = near.and_then(|id| self.world.mutes.get(&id).cloned()) {
+                self.world.mutes.remove(&blocked.id, &blocked.name, 0);
+            }
+            if let Some(e) = self.world.apply(offer) {
+                self.on_app_event(e);
+            }
+        }
+        if self.frame_count >= crate::demo::gift::FIRST_AT {
+            for n in 0..3 {
+                let id = crate::demo::gift::picture(n);
+                if !self.ui_images.contains_key(&id) {
+                    let (side, rgba) = crate::demo::gift::pixels(n);
+                    self.gift_moment.note_picture(id, &rgba);
+                    let image = egui::ColorImage::from_rgba_unmultiplied([side, side], &rgba);
+                    let texture = self
+                        .egui_ctx
+                        .load_texture(format!("demo-gift-{n}"), image, egui::TextureOptions::LINEAR);
+                    self.ui_images.insert(id, texture);
+                }
+            }
+        }
+        if self.frame_count == crate::demo::gift::ANSWER_AT {
+            match mode.as_str() {
+                "accept" | "thanks" => self.gift_moment.press(Press::Accept),
+                "later" => self.gift_moment.press(Press::Later),
+                "decline" => self.gift_moment.press(Press::Decline),
+                "all" => self.gift_moment.press(Press::All),
+                _ => {}
+            }
+        }
+        if self.frame_count == crate::demo::gift::THANKS_AT && mode == "thanks" {
+            self.gift_moment.press(Press::Thanks);
+        }
+    }
+}

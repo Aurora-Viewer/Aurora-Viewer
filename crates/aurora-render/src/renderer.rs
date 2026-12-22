@@ -3468,6 +3468,8 @@ pub(crate) struct Backend {
     /// The meshes of the interface kept on the GPU between frames (the
     /// objects of the mini-map, ui_kept.rs).
     ui_kept: crate::ui_kept::UiKept,
+    /// The light of a gift that opens in the middle of the view.
+    ui_moment: crate::ui_moment::UiMoment,
     impostors: Impostors,
     /// Last frame's matrices for the motion vectors (motion_history.rs).
     motion_history: crate::motion_history::MotionHistory,
@@ -7736,6 +7738,7 @@ impl Backend {
         let part_pick = crate::part_pick::PartPick::new(&device);
         let label_depth = crate::label_depth::LabelDepth::new(&device, format);
         let ui_kept = crate::ui_kept::UiKept::new(&device, format);
+        let ui_moment = crate::ui_moment::UiMoment::new(&device, format);
         lost_at_start(&lost, &surface)?;
         let occlusion = crate::occlusion::Occlusion::new(&device);
         let motion_history = crate::motion_history::MotionHistory::new(&device);
@@ -7938,6 +7941,7 @@ impl Backend {
             fit_lit: false,
             label_depth,
             ui_kept,
+            ui_moment,
             impostors,
             motion_history,
             skin_products,
@@ -13855,6 +13859,7 @@ impl Backend {
             );
             crate::look_thumbs::resolve(self.look_thumbs.as_ref(), &mut ui.primitives);
             crate::ui_kept::flatten(&mut ui.primitives);
+            crate::ui_moment::skip(&mut ui.primitives);
             self.ui_textures.skip_missing(&self.egui, &mut ui.primitives);
             let sd = egui_wgpu::ScreenDescriptor {
                 size_in_pixels: [self.config.width, self.config.height],
@@ -22102,6 +22107,7 @@ impl Backend {
             // the meshes kept from frame to frame: drawn from buffers of
             // their own, uploaded when they change and not every frame
             self.ui_kept.resolve(&self.device, &self.queue, &mut ui.primitives, size, scale);
+            self.ui_moment.resolve(&self.device, &self.queue, &mut ui.primitives, scale);
             // a kept mesh without buffers comes back a mesh of the frame,
             // the mini-map's with the font atlas (ui_textures.rs)
             self.ui_textures.skip_missing(&self.egui, &mut ui.primitives);

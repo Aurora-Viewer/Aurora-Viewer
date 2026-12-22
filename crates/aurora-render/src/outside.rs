@@ -743,6 +743,12 @@ fn same_callback(a: &egui::PaintCallback, b: &egui::PaintCallback) -> bool {
     }
     // (the catalogue's pictures are drawn again on a new still every few
     // seconds, one a frame: a picture that moves, as the second camera's)
+    if let (Some(a), Some(b)) = (
+        a.callback.downcast_ref::<crate::ui_moment::Moment>(),
+        b.callback.downcast_ref::<crate::ui_moment::Moment>(),
+    ) {
+        return a == b;
+    }
     if crate::look_thumbs::is(a) || crate::look_thumbs::is(b) {
         return false;
     }
