@@ -2425,9 +2425,9 @@ fn director_button_is_added_next_to_the_photo_button_once() {
 
 /// Floating blocks (human request, 2026-11-25): the catalogue's entry makes
 /// one with its button, its buttons follow the one-place rule, it outlives
-/// its button, and only the user's own can be deleted.
+/// its button, and the import block is deleted like the user's own.
 #[test]
-fn floating_blocks_keep_one_place_per_command_and_only_the_users_are_deleted() {
+fn floating_blocks_keep_one_place_per_command_and_any_of_them_is_deleted() {
     let mut settings = ToolbarSettings {
         composed: true,
         buttons: Some(vec![button("inventory"), button("import_texture")]),

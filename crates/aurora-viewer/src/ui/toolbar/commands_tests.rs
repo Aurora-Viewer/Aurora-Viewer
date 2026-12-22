@@ -5121,10 +5121,11 @@ fn a_fixed_blocks_edit_entry_opens_its_settings_window() {
     assert!(bench.state.block_editor.is_none());
 }
 
-/// A floating block's right click offers "Edit block…" and "Remove block"
-/// only while customizing (human request, 2026-11-29).
+/// Outside "Customize interface", a floating block's right click offers its
+/// type, but neither "Edit block…" nor "Remove block" (human request,
+/// 2026-11-29); its editor opens while customizing.
 #[test]
-fn a_floating_blocks_right_click_edits_and_removes_it_only_while_customizing() {
+fn a_floating_blocks_right_click_has_no_edit_nor_removal_outside_customizing() {
     let mut bench = Bench {
         native_top: true,
         screen: Vec2::new(1920.0, 1080.0),
@@ -5169,54 +5170,70 @@ fn a_floating_blocks_right_click_edits_and_removes_it_only_while_customizing() {
 }
 
 /// A floating block made from the catalogue starts empty, so emptying it
-/// cannot remove it: while customizing, its right click removes it, with its
-/// button (issue #6886).
+/// cannot remove it: while customizing, its right click removes it (issue
+/// #6886). Dropped on a bar, it has a button there, which goes with it;
+/// dropped on the screen, it has none, and only its glass can be clicked.
 #[test]
 fn a_floating_block_never_filled_is_removed_from_its_right_click() {
-    let mut bench = Bench {
-        native_top: true,
-        screen: Vec2::new(1920.0, 1080.0),
-        ..Default::default()
-    };
-    bench.settings.compose_top();
-    bench.state.pending = Some(Edit::Insert(Bar::Top, tests::button(drawers::FLOATING), 0));
-    assert!(bench.state.commit(&Layout::default(), &mut bench.settings));
-    let id = bench
-        .settings
-        .drawers
-        .iter()
-        .find(|(_, drawer)| drawer.floating.is_some() && drawer.buttons.is_empty())
-        .map(|(id, _)| id.clone())
-        .expect("a new empty floating block");
-    assert_eq!(bench.settings.location(&id, &Layout::default()), Some(Bar::Top));
-    bench.state.open = true;
-    for _ in 0..4 {
-        bench.frame(Vec::new());
+    for on_bar in [true, false] {
+        let mut bench = Bench {
+            native_top: true,
+            screen: Vec2::new(1920.0, 1080.0),
+            ..Default::default()
+        };
+        bench.settings.compose_top();
+        // beside the editor's window, which stands in the middle
+        let spot = egui::pos2(80.0, 200.0);
+        bench.state.pending = Some(if on_bar {
+            Edit::Insert(Bar::Top, tests::button(drawers::FLOATING), 0)
+        } else {
+            Edit::FloatingNew(spot)
+        });
+        assert!(bench.state.commit(&Layout::default(), &mut bench.settings));
+        let id = bench
+            .settings
+            .drawers
+            .iter()
+            .find(|(_, drawer)| drawer.floating.is_some() && drawer.buttons.is_empty())
+            .map(|(id, _)| id.clone())
+            .expect("a new empty floating block");
+        assert_eq!(bench.settings.location(&id, &Layout::default()), on_bar.then_some(Bar::Top));
+        bench.state.open = true;
+        for _ in 0..4 {
+            bench.frame(Vec::new());
+        }
+        let point = if on_bar {
+            bench
+                .ctx
+                .read_response(bars::tool_button_id(&id))
+                .expect("its button in the bar")
+                .rect
+                .center()
+        } else {
+            let glass = bench
+                .ctx
+                .memory(|memory| memory.area_rect(Id::unique(floating::window_id(&id))))
+                .expect("floating block drawn");
+            assert_eq!(glass.min, spot, "where it was dropped");
+            egui::pos2(glass.left() + 3.0, glass.center().y)
+        };
+        right_click_at(&mut bench, point);
+        // the floating block's own row comes first, its bar block's after
+        let remove = bench
+            .text
+            .iter()
+            .find(|(text, _)| text == aurora_i18n::tr!("toolbar-block-remove"))
+            .expect("the floating block's Remove block")
+            .1
+            .center();
+        bench.pointer(remove, Some(true));
+        bench.pointer(remove, Some(false));
+        assert!(!bench.settings.drawers.contains_key(&id), "the block goes: on_bar={on_bar}");
+        assert!(
+            bench.settings.location(&id, &Layout::default()).is_none(),
+            "its button goes with it: on_bar={on_bar}"
+        );
     }
-    // the Customize interface window covers the block: its button's right
-    // click has the same block rows as its glass's
-    let toggle = bench
-        .ctx
-        .read_response(bars::tool_button_id(&id))
-        .expect("its button in the bar")
-        .rect
-        .center();
-    right_click_at(&mut bench, toggle);
-    // the floating block's own row comes first, its bar block's after
-    let remove = bench
-        .text
-        .iter()
-        .find(|(text, _)| text == aurora_i18n::tr!("toolbar-block-remove"))
-        .expect("the floating block's Remove block")
-        .1
-        .center();
-    bench.pointer(remove, Some(true));
-    bench.pointer(remove, Some(false));
-    assert!(!bench.settings.drawers.contains_key(&id), "the block goes");
-    assert!(
-        bench.settings.location(&id, &Layout::default()).is_none(),
-        "its button goes with it"
-    );
 }
 
 /// "Hide the button while floating" leaves a floating block's button out of
