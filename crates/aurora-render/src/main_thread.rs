@@ -1732,7 +1732,7 @@ impl Renderer {
     }
 
     /// The last frame the backend finished had the sorted order in place of
-    /// the stochastic one, whose pipelines are being made. Apart from
+    /// the stochastic one, whose pipelines are still to come. Apart from
     /// [`Self::settings_applied`]: a photo does not wait for them.
     pub fn order_pending(&self) -> bool {
         self.last_stats.order_pending

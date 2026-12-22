@@ -3087,9 +3087,9 @@ pub struct RenderStats {
     /// None until the backend has answered a frame, and while pipelines
     /// compile (a set for another G-buffer format leaves them as asked).
     pub settings: Option<RenderSettings>,
-    /// The stochastic order's pipelines are being made: a frame that asks for
-    /// it has its blended faces in the sorted order. False again once they
-    /// are there, or cannot be made.
+    /// The frame wanted the stochastic order and drew the sorted one, its
+    /// pipelines being made or waiting for others to compile first. False
+    /// again once they are there, or cannot be made.
     pub order_pending: bool,
     /// Pipelines are being made on a worker for a change of the settings
     /// (the scene's set, the ray tracer's), and whether the driver compiles

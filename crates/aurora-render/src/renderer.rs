@@ -6116,6 +6116,20 @@ enum StStep {
     Start,
 }
 
+impl StStep {
+    /// The frame of `samples` has the sorted order only for now: the
+    /// pipelines are being made, or will be once what compiles first is done
+    /// (`RenderStats::order_pending`). Never after a failure, nor on a lost
+    /// device (`lost`), whose frames get none: what waits for the order
+    /// would wait for ever.
+    fn pending(self, samples: u32, failed: Option<u32>, lost: bool) -> bool {
+        match self {
+            StStep::Draw => false,
+            StStep::Start | StStep::Wait => !lost && failed != Some(samples),
+        }
+    }
+}
+
 /// The step of a frame of `samples`, from the samples the pipelines are
 /// made for, being made for and could not be made for. `free`: nothing else
 /// compiles that would have them made twice.
@@ -8091,14 +8105,14 @@ impl Backend {
     /// The stochastic transparency's own: made the first frame the method is
     /// on (`ensure_st`), never while it is off. `Stochastic` (layouts,
     /// buffers, the resolve's module) once, its pipelines for each count of
-    /// the scene's samples on a worker thread ([`StBuild`]). False when the
-    /// passes cannot run here, and until those pipelines are made: the frame
-    /// then draws the blended faces in the sorted order. None is started
-    /// while the scene's own set or a shader reload compiles, nor on a lost
-    /// device (`free` false): a set may bring other samples, as at the start,
-    /// where the first frames have the default ones. `noticed`: as
-    /// [`PipelineBuild`]'s. (The Backend's fields apart: the frame's closures
-    /// hold the others.)
+    /// the scene's samples on a worker thread ([`StBuild`]). None when the
+    /// passes cannot run here; until those pipelines are made, not
+    /// `StStep::Draw`: the frame then draws the blended faces in the sorted
+    /// order. No worker is started while the scene's own set or a shader
+    /// reload compiles, nor on a lost device (`free` false): a set may bring
+    /// other samples, as at the start, where the first frames have the
+    /// default ones. `noticed`: as [`PipelineBuild`]'s. (The Backend's fields
+    /// apart: the frame's closures hold the others.)
     #[allow(clippy::too_many_arguments)]
     fn ensure_st(
         st: &mut Option<crate::oit_stochastic::Stochastic>,
@@ -8112,7 +8126,7 @@ impl Backend {
         samples: u32,
         free: bool,
         noticed: bool,
-    ) -> bool {
+    ) -> Option<StStep> {
         if st.is_none() {
             let started = Instant::now();
             let masks = crate::spirv_fix::SampleMaskShaders::new(&init.adapter, device, init.instance_flags);
@@ -8129,22 +8143,19 @@ impl Backend {
                 started.elapsed().as_secs_f32() * 1000.0
             );
         }
-        let Some(st) = st.as_ref() else { return false };
+        let st = st.as_ref()?;
         if st.shared().pass_samples(samples) < 2 {
-            return false;
+            return None;
         }
-        match st_step(samples, made, st_build.as_ref().map(|b| b.samples), failed, free) {
-            StStep::Draw => true,
-            StStep::Wait => false,
-            StStep::Start => {
-                // (one still compiling for other samples is withdrawn)
-                let (build, worker) = Self::start_st_build(st.shared(), device, layouts, samples, noticed);
-                workers.retain(|w| !w.is_finished());
-                workers.extend(worker);
-                *st_build = Some(build);
-                false
-            }
+        let step = st_step(samples, made, st_build.as_ref().map(|b| b.samples), failed, free);
+        if step == StStep::Start {
+            // (one still compiling for other samples is withdrawn)
+            let (build, worker) = Self::start_st_build(st.shared(), device, layouts, samples, noticed);
+            workers.retain(|w| !w.is_finished());
+            workers.extend(worker);
+            *st_build = Some(build);
         }
+        Some(step)
     }
 
     /// Make the stochastic transparency's pipelines for `samples` on a
@@ -15075,8 +15086,6 @@ impl Backend {
         }
         // (none while their pipelines compile: `Renderer::settings_applied`)
         stats.settings = self.pipeline_build.is_none().then_some(self.settings);
-        // (read again after `ensure_st`, which may start them in this frame)
-        stats.order_pending = self.st_build.is_some();
         // (a development build's shader reload compiles what was just edited)
         stats.shader_work = ShaderWork::of(
             (self.pipeline_build.as_ref().filter(|b| b.noticed).map(|b| b.cached).into_iter())
@@ -20400,7 +20409,7 @@ impl Backend {
                 history,
                 cut: self.motion_cut,
             };
-            Self::ensure_st(
+            let step = Self::ensure_st(
                 &mut self.st,
                 self.st_pipes.as_ref().map(|p| p.samples),
                 &mut self.st_build,
@@ -20412,9 +20421,10 @@ impl Backend {
                 samples,
                 self.pipeline_build.is_none() && self.reload_build.is_none() && !self.lost.get(),
                 self.settings_applied,
-            ) && self.st.as_mut().is_some_and(|s| s.prepare(&self.device, &self.queue, &frame))
+            );
+            stats.order_pending = step.is_some_and(|s| s.pending(samples, self.st_failed, self.lost.get()));
+            step == Some(StStep::Draw) && self.st.as_mut().is_some_and(|s| s.prepare(&self.device, &self.queue, &frame))
         };
-        stats.order_pending = self.st_build.is_some();
         // the targets go with the method (as `Bloom::release`), with a photo
         // or a snapshot (its memory is planned without them), and after a
         // while without a blended face
@@ -23329,6 +23339,29 @@ mod tests {
         assert_eq!(st_step(4, None, None, None, false), StStep::Wait);
         assert_eq!(st_step(4, Some(1), None, None, false), StStep::Wait);
         assert_eq!(st_step(4, Some(4), None, None, false), StStep::Draw);
+    }
+
+    #[test]
+    fn a_capture_waits_for_the_stochastic_order_only_while_it_can_still_come() {
+        // (as a frame of 4 samples reports it, `RenderStats::order_pending`)
+        let pending = |made, building, failed, free, lost| st_step(4, made, building, failed, free).pending(4, failed, lost);
+        // started by this frame, or being made
+        assert!(pending(None, None, None, true, false));
+        assert!(pending(None, Some(4), None, true, false));
+        // not started yet: the scene's own set or a shader reload compiles
+        assert!(pending(None, None, None, false, false));
+        assert!(pending(Some(1), None, None, false, false));
+        // drawn
+        assert!(!pending(Some(4), None, None, true, false));
+        assert!(!pending(Some(4), None, None, false, false));
+        // refused, or the worker stopped, whatever else compiles
+        assert!(!pending(None, None, Some(4), true, false));
+        assert!(!pending(None, None, Some(4), false, false));
+        // (for other samples only: these can still be made)
+        assert!(pending(None, None, Some(1), true, false));
+        // a lost device makes none (`free` is false on it)
+        assert!(!pending(None, None, None, false, true));
+        assert!(!pending(None, Some(4), None, false, true));
     }
 
     #[test]
