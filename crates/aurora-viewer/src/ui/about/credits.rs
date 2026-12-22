@@ -180,6 +180,7 @@ pub const AUTHORS: &[&str] = &[
 #[cfg(test)]
 const OTHER_NAMES: &[&str] = &[
     // the card's intro names the viewers they make
+    "Linden Research",
     "The Phoenix Firestorm Project",
     "Firestorm Viewer Project",
     "Alchemy Viewer Project",
