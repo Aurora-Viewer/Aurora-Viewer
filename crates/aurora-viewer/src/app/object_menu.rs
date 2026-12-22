@@ -856,10 +856,17 @@ impl App {
             return;
         };
         let window = self.object_menu.queues.remove(at);
-        if let Some(mut r) = window.recompile
-            && r.closing()
-        {
-            self.object_menu.held.push(r);
+        if let Some(mut r) = window.recompile {
+            // the item ids given by the saves answered so far: nothing else
+            // lists those objects once the queue is gone
+            for object in r.take_unlisted() {
+                if let Some(idx) = self.world.objects.index_of_uuid(&object) {
+                    self.build.refresh_contents(&self.world, idx);
+                }
+            }
+            if r.closing() {
+                self.object_menu.held.push(r);
+            }
         }
     }
 }

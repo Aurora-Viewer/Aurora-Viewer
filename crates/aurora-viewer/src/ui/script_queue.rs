@@ -657,7 +657,7 @@ fn script_row(ui: &mut egui::Ui, p: &Palette, r: &Recompile, i: usize, row: &cra
     // can be selected and copied
     let (errors, warnings): (&[String], &[String]) = match &row.outcome {
         Some(Outcome::Failed { errors, warnings }) => (errors, warnings),
-        Some(Outcome::Compiled { warnings }) => (&[], warnings),
+        Some(Outcome::Compiled { warnings } | Outcome::Saved { warnings }) => (&[], warnings),
         _ => (&[], &[]),
     };
     let note = row_note(row.outcome.as_ref(), row.compile);
@@ -691,6 +691,7 @@ fn row_note(outcome: Option<&Outcome>, compile: CompileTarget) -> Option<(String
         Outcome::Error(_) => Some((label(), Tone::Danger)),
         Outcome::Failed { errors, .. } if errors.is_empty() => Some((label(), Tone::Danger)),
         Outcome::Skipped(_) => Some((label(), Tone::Muted)),
+        Outcome::Saved { .. } => Some((label(), Tone::Caution)),
         Outcome::Failed { .. } | Outcome::Compiled { .. } => None,
     }
 }
@@ -724,7 +725,7 @@ fn script_badge(outcome: Option<&Outcome>, step: Step) -> Badge {
         (None, Step::Waiting) => Badge::Icon("clock-filled", Tone::Muted),
         (None, _) => Badge::Spinner,
         (Some(Outcome::Compiled { warnings }), _) if warnings.is_empty() => Badge::Icon("circle-check-filled", Tone::Success),
-        (Some(Outcome::Compiled { .. }), _) => Badge::Icon("alert-triangle-filled", Tone::Caution),
+        (Some(Outcome::Compiled { .. } | Outcome::Saved { .. }), _) => Badge::Icon("alert-triangle-filled", Tone::Caution),
         (Some(Outcome::Failed { .. } | Outcome::Error(_)), _) => Badge::Icon("circle-x-filled", Tone::Danger),
         (Some(Outcome::Skipped(_)), _) => Badge::Icon("circle-minus", Tone::Muted),
     }
@@ -1129,6 +1130,7 @@ mod tests {
             warnings: vec![],
         };
         assert_eq!(note(&failed), None, "its errors are listed");
+        assert_eq!(note(&Outcome::Saved { warnings: vec![] }).map(|(_, t)| t), Some(Tone::Caution));
         assert_eq!(note(&Outcome::Compiled { warnings: vec![] }), None);
         assert_eq!(row_note(None, CompileTarget::Mono), None);
     }

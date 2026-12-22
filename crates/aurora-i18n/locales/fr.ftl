@@ -7421,6 +7421,7 @@ script-queue-compile-loading = Chargement
 script-queue-compile-preprocessing = Prétraitement
 script-queue-compile-compiling = Compilation
 script-queue-compiled = Compilé
+script-queue-saved-unconfirmed = Enregistré, mais la région n'a pas dit s'il est compilé
 script-queue-compile-failed = Échec
 script-queue-skip-permissions = Ignoré : il faut les droits de modification et de copie
 script-queue-skip-language = Ignoré : impossible de recompiler en { $target }

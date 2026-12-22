@@ -95,6 +95,11 @@ pub enum Outcome {
     Compiled {
         warnings: Vec<String>,
     },
+    /// Saved, but the region's answer does not say that it compiled
+    /// (`ScriptSaved::checked`).
+    Saved {
+        warnings: Vec<String>,
+    },
     Failed {
         errors: Vec<String>,
         warnings: Vec<String>,
@@ -157,7 +162,7 @@ impl Row {
             self.script,
             outcome_label(self.outcome.as_ref(), self.compile)
         );
-        if let Some(Outcome::Compiled { warnings } | Outcome::Failed { warnings, .. }) = &self.outcome {
+        if let Some(Outcome::Compiled { warnings } | Outcome::Saved { warnings } | Outcome::Failed { warnings, .. }) = &self.outcome {
             if let Some(Outcome::Failed { errors, .. }) = &self.outcome {
                 for error in errors {
                     out.push_str("\n    ");
@@ -179,6 +184,7 @@ pub fn outcome_label(outcome: Option<&Outcome>, target: CompileTarget) -> String
     match outcome {
         None => aurora_i18n::tr!("script-queue-compile-waiting").into(),
         Some(Outcome::Compiled { .. }) => aurora_i18n::tr!("script-queue-compiled").into(),
+        Some(Outcome::Saved { .. }) => aurora_i18n::tr!("script-queue-saved-unconfirmed").into(),
         Some(Outcome::Failed { .. }) => aurora_i18n::tr!("script-queue-compile-failed").into(),
         Some(Outcome::Skipped(Skip::Permissions)) => aurora_i18n::tr!("script-queue-skip-permissions").into(),
         Some(Outcome::Skipped(Skip::Language)) => {
@@ -244,6 +250,8 @@ struct Current {
     asked: Instant,
     running: bool,
     experience: Uuid,
+    /// The asset its text was read from ([`Recompile::reading`]).
+    asset: Option<Uuid>,
 }
 
 struct PendingInclude {
@@ -311,8 +319,9 @@ pub struct Recompile {
     /// Objects to list again (`Listing::Stale`), taken by the app.
     pub relist: Vec<(Uuid, String)>,
     /// Saves sent for scripts of objects taken out since: the object, the
-    /// script and when it was let go, to log their answer.
-    let_go: HashMap<Uuid, (String, String, Instant)>,
+    /// script and when it was let go, to log their answer; and what it was
+    /// compiled for.
+    let_go: HashMap<Uuid, (String, String, Instant, CompileTarget)>,
     next_id: u64,
     settings: ScriptSettings,
     environment: Environment,
@@ -411,13 +420,76 @@ impl Recompile {
         }
     }
 
-    /// An object's contents did not come (or it is gone): its rows stay
-    /// as they were.
+    /// An object's contents did not come (or it is gone): its results stay
+    /// as they were. Its scripts not started yet do not run from the older
+    /// listing, for the target it had: they end with an error, to be found
+    /// again by the next run.
     pub fn missed(&mut self, id: Uuid) {
-        if let Some(o) = self.objects.iter_mut().find(|o| o.id == id)
-            && matches!(o.listing, Listing::Asked(_))
+        let Some(o) = self.objects.iter_mut().find(|o| o.id == id) else {
+            return;
+        };
+        if !matches!(o.listing, Listing::Asked(_)) {
+            return;
+        }
+        o.listing = Listing::Missed;
+        let under_way = self.current.as_ref().map(|c| c.row);
+        for (n, row) in self.rows.iter_mut().enumerate() {
+            if row.target.object == id && row.outcome.is_none() && under_way != Some(n) {
+                row.outcome = Some(Outcome::Error(aurora_i18n::tr!("script-queue-object-missed").into()));
+            }
+        }
+    }
+
+    /// The script settings as they are now, for the scripts to come: an
+    /// option turned off (the includes read from disk) is off for a window
+    /// already open too. The one being preprocessed goes on with its own.
+    pub fn set_settings(&mut self, settings: &ScriptSettings) {
+        if self.settings != *settings {
+            self.settings.clone_from(settings);
+        }
+    }
+
+    /// What the save sent as `request` compiles its script for.
+    pub fn compiles_for(&self, request: Uuid) -> Option<CompileTarget> {
+        if let Some((.., compile)) = self.let_go.get(&request) {
+            return Some(*compile);
+        }
+        let current = self.current.as_ref()?;
+        matches!(current.stage, Stage::Saving(r) if r == request).then(|| self.rows[current.row].compile)
+    }
+
+    /// The text asked for as `request` is that of `asset`.
+    pub fn reading(&mut self, request: Uuid, asset: Uuid) {
+        if let Some(c) = self.current.as_mut()
+            && matches!(c.stage, Stage::Loading(r) if r == request)
         {
-            o.listing = Listing::Missed;
+            c.asset = Some(asset);
+        }
+    }
+
+    /// The script about to be saved as `request` was read from another asset
+    /// than `asset`, the one it has now: it was saved, or replaced by
+    /// another of its name, since.
+    pub fn outdated(&self, request: Uuid, asset: Uuid) -> bool {
+        self.current
+            .as_ref()
+            .is_some_and(|c| matches!(c.stage, Stage::Saving(r) if r == request) && c.asset.is_some_and(|read| read != asset))
+    }
+
+    /// The script being worked on starts over, nothing having been sent for
+    /// it: the app asks its running state again, then it is read anew.
+    pub fn start_over(&mut self, now: Instant) {
+        self.includes.clear();
+        if let Some(c) = self.current.as_mut() {
+            self.warnings.remove(&c.row);
+            let row = &mut self.rows[c.row];
+            row.preprocessed = false;
+            row.uploaded = None;
+            c.stage = Stage::Running;
+            c.since = now;
+            c.asked = now;
+            c.asset = None;
+            c.experience = Uuid::nil();
         }
     }
 
@@ -439,7 +511,8 @@ impl Recompile {
                         "recompile: \"{object}\" taken out while \"{script}\" was compiling: its save was sent, its answer is logged when it comes; {} other script(s) not started",
                         untouched - 1
                     );
-                    self.let_go.insert(request, (object, script, Instant::now()));
+                    self.let_go
+                        .insert(request, (object, script, Instant::now(), self.rows[c.row].compile));
                 } else {
                     log::info!(
                         "recompile: \"{object}\" taken out while \"{script}\" was at {:?}: nothing was sent for it, it is unchanged; {} other script(s) not started",
@@ -460,7 +533,7 @@ impl Recompile {
     /// teleport, the region gone) is given up, logged; true while some
     /// are still awaited.
     pub fn expire_let_go(&mut self, now: Instant) -> bool {
-        self.let_go.retain(|_, (object, script, since)| {
+        self.let_go.retain(|_, (object, script, since, _)| {
             let keep = now.saturating_duration_since(*since) <= STEP_TIMEOUT;
             if !keep {
                 log::warn!(
@@ -498,6 +571,12 @@ impl Recompile {
             self.remove_object(id);
         }
         self.waiting()
+    }
+
+    /// The objects with saves answered whose contents were to be listed at
+    /// their end (`saved_unlisted`), when the window closes before it.
+    pub fn take_unlisted(&mut self) -> Vec<Uuid> {
+        std::mem::take(&mut self.saved_unlisted)
     }
 
     /// A save sent for an object taken out has not been answered yet.
@@ -769,6 +848,7 @@ impl Recompile {
             asked: now,
             running: false,
             experience: Uuid::nil(),
+            asset: None,
         });
     }
 
@@ -869,7 +949,7 @@ impl Recompile {
     /// The save's answer: compiled, or the compiler's errors.
     pub fn saved(&mut self, request: Uuid, result: &Result<ScriptSaved, String>) -> bool {
         // a script of an object taken out while it compiled
-        if let Some((object, script, _)) = self.let_go.remove(&request) {
+        if let Some((object, script, ..)) = self.let_go.remove(&request) {
             match result {
                 Ok(saved) if saved.compiled => {
                     log::info!("recompile: \"{script}\" of \"{object}\", taken out while compiling: compiled")
@@ -888,7 +968,8 @@ impl Recompile {
         }
         let warnings = self.warnings.remove(&current.row).unwrap_or_default();
         let outcome = match result {
-            Ok(saved) if saved.compiled => Outcome::Compiled { warnings },
+            Ok(saved) if saved.compiled && saved.checked => Outcome::Compiled { warnings },
+            Ok(saved) if saved.compiled => Outcome::Saved { warnings },
             Ok(saved) => Outcome::Failed {
                 errors: saved.errors.iter().map(|e| e.replace('\n', "")).collect(),
                 warnings,
@@ -1548,6 +1629,107 @@ mod tests {
             let read_in = q.rows[0].uploaded.clone().filter(|u| preprocessor::decode(u) != *u);
             assert_eq!(read_in.as_deref(), kept, "errors read in the uploaded text");
         }
+    }
+
+    /// The first script of `q`, read from `asset`, up to its save.
+    fn to_its_save(q: &mut Recompile, asset: Uuid, text: &str, now: Instant) -> Uuid {
+        let needs = next(q, now);
+        let [Need::Load { request, .. }] = needs[..] else {
+            panic!("{needs:?}")
+        };
+        q.reading(request, asset);
+        assert!(q.loaded(request, Ok(text.into()), now));
+        let needs = next(q, now);
+        let [Need::Save { request, ref source, .. }] = needs[..] else {
+            panic!("{needs:?}")
+        };
+        assert_eq!(source, text);
+        request
+    }
+
+    /// Saved (or replaced) between its read and its save: read again, and
+    /// only the newer text is sent.
+    #[test]
+    fn a_script_changed_since_it_was_read_is_read_again() {
+        let now = Instant::now();
+        let (older, newer) = (Uuid::from_u128(50), Uuid::from_u128(51));
+        let mut q = queue(CompileTarget::Lsl2, false);
+        q.add(q.target, [script(1, 0, true, false)]);
+        next(&mut q, now);
+        let save = to_its_save(&mut q, older, "older", now);
+        assert_eq!(q.compiles_for(save), Some(CompileTarget::Lsl2));
+        assert!(!q.outdated(save, older));
+        assert!(q.outdated(save, newer));
+        q.start_over(now);
+        assert!(!q.owns(save) && q.rows[0].uploaded.is_none());
+        assert_eq!(q.step_of(0), Step::Checking);
+        // its running state is asked again by the app: nothing before it
+        assert!(q.poll(now, |_| None).is_empty());
+        let save = to_its_save(&mut q, newer, "newer", now);
+        assert!(!q.outdated(save, newer));
+        assert!(q.saved(save, &saved(true, &[])));
+        assert!(q.finished());
+    }
+
+    #[test]
+    fn a_save_without_a_verdict_is_not_counted_as_compiled() {
+        let now = Instant::now();
+        let mut q = queue(CompileTarget::Mono, false);
+        q.add(q.target, [script(1, 0, true, false)]);
+        next(&mut q, now);
+        let save = to_its_save(&mut q, Uuid::from_u128(50), "default {}", now);
+        let result = saved(true, &[]).map(|s| ScriptSaved { checked: false, ..s });
+        assert!(q.saved(save, &result));
+        assert_eq!(q.rows[0].outcome, Some(Outcome::Saved { warnings: vec![] }));
+    }
+
+    /// Asked again for another target, its contents do not come: what had
+    /// not started does not run for the older one, and can be run again.
+    #[test]
+    fn scripts_not_started_do_not_run_when_the_new_listing_does_not_come() {
+        let now = Instant::now();
+        let mut q = queue(CompileTarget::Mono, false);
+        let (door, scripts) = object(100, &[1, 2]);
+        q.queue_object(door, "Door".into(), CompileTarget::Mono, Redo::All);
+        q.listed(door, scripts);
+        next(&mut q, now);
+        q.queue_object(door, "Door".into(), CompileTarget::Lsl2, Redo::All);
+        q.missed(door);
+        assert_eq!(q.rows[0].outcome, None, "the one under way goes on");
+        assert!(q.rows[1].outcome.as_ref().is_some_and(Outcome::retryable));
+        let save = to_its_save(&mut q, Uuid::from_u128(50), "default {}", now);
+        assert!(q.saved(save, &saved(true, &[])));
+        assert!(q.finished());
+    }
+
+    /// Closed between two scripts of an object: it is still to be listed.
+    #[test]
+    fn a_queue_closed_half_way_tells_what_it_had_to_list() {
+        let now = Instant::now();
+        let mut q = queue(CompileTarget::Mono, false);
+        let (door, scripts) = object(100, &[1, 2]);
+        q.queue_object(door, "Door".into(), CompileTarget::Mono, Redo::All);
+        q.listed(door, scripts);
+        next(&mut q, now);
+        let save = to_its_save(&mut q, Uuid::from_u128(50), "default {}", now);
+        assert!(q.saved(save, &saved(true, &[])));
+        assert_eq!(q.take_unlisted(), [door]);
+        assert!(!q.closing());
+    }
+
+    /// The includes read from disk, turned off while the window is open.
+    #[test]
+    fn a_setting_turned_off_is_off_for_the_scripts_to_come() {
+        let now = Instant::now();
+        let mut q = queue(CompileTarget::Mono, true);
+        q.add(q.target, [script(1, 0, true, false)]);
+        q.set_settings(&ScriptSettings {
+            preprocessor: false,
+            ..ScriptSettings::default()
+        });
+        next(&mut q, now);
+        to_its_save(&mut q, Uuid::from_u128(50), "default {}", now);
+        assert!(!q.rows[0].preprocessed);
     }
 
     #[test]

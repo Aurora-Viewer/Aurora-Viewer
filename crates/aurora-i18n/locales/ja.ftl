@@ -7315,6 +7315,7 @@ script-queue-compile-loading = 読み込み中
 script-queue-compile-preprocessing = プリプロセス中
 script-queue-compile-compiling = コンパイル中
 script-queue-compiled = コンパイル完了
+script-queue-saved-unconfirmed = 保存しましたが、コンパイルできたかどうかリージョンから通知がありませんでした
 script-queue-compile-failed = 失敗
 script-queue-skip-permissions = スキップ：変更とコピーの権限が必要です
 script-queue-skip-language = スキップ：{ $target } に再コンパイルできません

@@ -703,6 +703,23 @@ impl Editors {
         }
     }
 
+    /// Whether an editor of `target` waits for its save's answer.
+    pub fn saving(&self, target: ScriptTarget) -> bool {
+        self.documents.iter().any(|e| e.target == target && e.saving.is_some())
+    }
+
+    /// A recompile saved `target` for `compile`: its editor's next save
+    /// keeps that target, unless the user picked another one in it. An
+    /// editor saving meanwhile names its own when its answer comes.
+    pub fn recompiled(&mut self, target: ScriptTarget, compile: CompileTarget) {
+        if let Some(e) = self.documents.iter_mut().find(|e| e.target == target && e.saving.is_none()) {
+            if e.compile == e.baseline_compile {
+                e.compile = compile;
+            }
+            e.baseline_compile = compile;
+        }
+    }
+
     /// Whether an editor of `target` is open.
     pub fn holds(&self, target: ScriptTarget) -> bool {
         self.documents.iter().any(|e| e.target == target)
@@ -2108,6 +2125,31 @@ print(\"bye\")"
         assert_eq!(e.source, "#error test");
         assert_eq!(e.baseline, "default {}");
         assert!(!e.tools.diagnostics_processed);
+    }
+
+    /// A recompile for another target while the editor is open: the next
+    /// save keeps that target, but a target the user picked in the editor
+    /// stays, and so does that of a save under way.
+    #[test]
+    fn a_recompile_gives_an_open_editor_its_target() {
+        let target = target(84);
+        let mut editors = Editors::default();
+        let load = editors.open(target, "Main".into(), true, true, 0).unwrap();
+        editors.loaded(load, target, Ok("default {}".into()));
+        editors.running(target, true, Some(CompileTarget::Mono));
+        editors.recompiled(target, CompileTarget::LslLuau);
+        let e = &mut editors.documents[0];
+        assert_eq!((e.compile, e.baseline_compile), (CompileTarget::LslLuau, CompileTarget::LslLuau));
+        assert!(!e.dirty(), "nothing to save");
+        e.compile = CompileTarget::Lsl2;
+        editors.recompiled(target, CompileTarget::Mono);
+        let e = &mut editors.documents[0];
+        assert_eq!((e.compile, e.baseline_compile), (CompileTarget::Lsl2, CompileTarget::Mono));
+        assert!(!editors.saving(target));
+        assert!(editors.documents[0].save().is_some());
+        assert!(editors.saving(target));
+        editors.recompiled(target, CompileTarget::LslLuau);
+        assert_eq!(editors.documents[0].baseline_compile, CompileTarget::Mono);
     }
 
     /// A recompile's errors shown in an open editor: the compiler's own

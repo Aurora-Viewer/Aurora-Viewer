@@ -7411,6 +7411,7 @@ script-queue-compile-loading = Loading
 script-queue-compile-preprocessing = Preprocessing
 script-queue-compile-compiling = Compiling
 script-queue-compiled = Compiled
+script-queue-saved-unconfirmed = Saved, but the region did not say whether it compiled
 script-queue-compile-failed = Failed
 script-queue-skip-permissions = Skipped: needs modify and copy rights
 script-queue-skip-language = Skipped: cannot recompile to { $target }

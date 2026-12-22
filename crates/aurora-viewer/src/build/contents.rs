@@ -74,12 +74,9 @@ pub struct TaskInventory {
     /// The last request failed and no listing came since: the items are
     /// the ones listed before, if any.
     error: bool,
-    /// The serial of the last listing that came, loaded or not
-    /// (LLViewerObject::mInventorySerialNum).
+    /// The serial of the listing loaded last, once one came with one
+    /// (LLViewerObject::mExpectedInventorySerialNum).
     loaded_serial: Option<i16>,
-    /// The serial of the listing loaded last: an older one is not loaded
-    /// (mExpectedInventorySerialNum).
-    expected_serial: Option<i16>,
 }
 
 impl TaskInventory {
@@ -220,38 +217,25 @@ impl BuildTool {
     /// NetEvent::TaskInventory.
     pub fn on_task_inventory(&mut self, world: &World, object_id: Uuid, serial: Option<i16>, items: Vec<TaskItem>) {
         let inv = self.contents.objects.entry(object_id).or_default();
-        // LLViewerObject::processTaskInv / processTaskInvFile: a listing older
-        // than the one loaded (its serial lower) is out of date, as answers
-        // can come out of order: it is not loaded, and changes nothing of
-        // what is under way. Its serial is kept apart, as they keep it "for
-        // loop protection": the same older serial twice means the
-        // simulator's serial went back, and the one after it loads. A
-        // rejected answer never lowers the serial loaded, so several out of
-        // date answers in a row cannot let one of them through. The serial
-        // is 16 bits and wraps, so "older" is a wrapping difference, where
-        // they compare plainly. A capability answer without its serial is
-        // loaded, as their capability path (fetchInventoryFromCapCoro) loads
-        // every answer: with nothing to order it by, holding it back could
-        // keep a change of the contents (a copy permission) from the
-        // windows that check them. It leaves the serials as they were.
+        // LLViewerObject::fetchInventoryFromCapCoro: every listing is loaded,
+        // and one older than the last (its serial lower), as answers can
+        // come out of order, is asked for once more: it does not settle the
+        // contents. Holding it back could keep a change of the contents (a
+        // copy permission) from the windows that check them, should the
+        // simulator's serial have gone back. Its serial is the one to
+        // compare with from then on, so a serial that went back is asked
+        // for once and not in a loop. The serial is 16 bits and wraps, so
+        // "older" is a wrapping difference, where they compare plainly. An
+        // answer without its serial leaves it as it was.
         if let Some(serial) = serial {
-            if let Some(expected) = inv.expected_serial
-                && serial.wrapping_sub(expected) < 0
+            if let Some(last) = inv.loaded_serial
+                && serial.wrapping_sub(last) < 0
             {
-                if inv.loaded_serial == Some(serial) {
-                    log::info!("contents of {object_id}: serial {serial} came twice after serial {expected}: the next listing loads");
-                    inv.expected_serial = Some(serial);
-                } else {
-                    log::info!(
-                        "contents of {object_id}: a listing of serial {serial} came after serial {expected}, out of date: not loaded"
-                    );
-                    inv.loaded_serial = Some(serial);
-                }
-                return;
+                log::info!("contents of {object_id}: a listing of serial {serial} came after serial {last}: asked once more");
+                inv.again = true;
             }
             inv.serial = serial;
             inv.loaded_serial = Some(serial);
-            inv.expected_serial = Some(serial);
         }
         inv.items = items;
         inv.loading = false;
@@ -766,64 +750,47 @@ mod tests {
     }
 
     /// Answers out of order: a listing older than the one loaded (lower
-    /// serial, from before a save) changes nothing, and a request still
-    /// under way keeps the contents unsettled until it is answered.
+    /// serial, from before a save) is loaded but does not settle the
+    /// contents, which are asked for once more.
     #[test]
-    fn an_older_listing_after_a_newer_one_is_not_loaded() {
+    fn an_older_listing_after_a_newer_one_is_asked_once_more() {
         let (world, mut build, idx) = fixture(true);
         let object = world.objects.get(idx).unwrap().full_id;
         let item = |n: u128| TaskItem {
             item_id: Uuid::from_u128(n),
             ..Default::default()
         };
+        let requests = |b: &BuildTool| {
+            b.out
+                .iter()
+                .filter(|c| matches!(c, aurora_net::NetCommand::Build(BuildCmd::RequestTaskInventory { .. })))
+                .count()
+        };
+        let shown = |b: &BuildTool| b.contents.objects[&object].items[0].item_id.as_u128();
+        let settled = |b: &BuildTool| b.contents.objects[&object].settled();
         build.request_contents(&world, idx, true);
-        build.refresh_contents(&world, idx);
-        // the newer answer comes first and asks once more
         build.on_task_inventory(&world, object, Some(5), vec![item(2)]);
-        assert!(!build.contents.objects[&object].settled());
-        // then the older one, from before the save
+        assert!(settled(&build));
+        // an older one: loaded, but asked once more before it is relied on
+        let before = requests(&build);
         build.on_task_inventory(&world, object, Some(4), vec![item(1)]);
-        let inv = &build.contents.objects[&object];
-        assert_eq!(inv.items[0].item_id, Uuid::from_u128(2), "the newer listing stays");
-        assert!(!inv.settled(), "the last request is still under way");
+        assert_eq!((shown(&build), settled(&build), requests(&build)), (1, false, before + 1));
         build.on_task_inventory(&world, object, Some(5), vec![item(2)]);
-        assert!(build.contents.objects[&object].settled());
-        // two older answers in a row, 5 then 4 and 4: the first does not
-        // lower the serial loaded, so the second is not loaded either
-        build.refresh_contents(&world, idx);
-        build.on_task_inventory(&world, object, Some(4), vec![item(1)]);
-        build.on_task_inventory(&world, object, Some(4), vec![item(1)]);
-        let inv = &build.contents.objects[&object];
-        assert_eq!(inv.items[0].item_id, Uuid::from_u128(2), "the newer listing stays");
-        assert!(!inv.settled(), "the request is still under way");
-        build.on_task_inventory(&world, object, Some(5), vec![item(2)]);
-        assert!(build.contents.objects[&object].settled());
-        // an answer without its serial is loaded, as their capability path
-        // loads it, and leaves the serials as they were
-        build.on_task_inventory(&world, object, None, vec![item(6)]);
-        let inv = &build.contents.objects[&object];
-        assert_eq!(inv.items[0].item_id, Uuid::from_u128(6), "loaded");
-        assert_eq!(inv.serial, 5);
-        build.on_task_inventory(&world, object, Some(4), vec![item(1)]);
-        assert_eq!(
-            build.contents.objects[&object].items[0].item_id,
-            Uuid::from_u128(6),
-            "4 is still older than 5"
-        );
-        build.on_task_inventory(&world, object, Some(5), vec![item(2)]);
-        assert_eq!(build.contents.objects[&object].items[0].item_id, Uuid::from_u128(2));
-        // a serial that went back for good: once it came twice, the next
-        // listing loads
-        for _ in 0..2 {
-            build.on_task_inventory(&world, object, Some(0), vec![item(9)]);
-            assert_eq!(build.contents.objects[&object].items[0].item_id, Uuid::from_u128(2));
-        }
+        assert_eq!((shown(&build), settled(&build), requests(&build)), (2, true, before + 1));
+        // the simulator's serial went back for good: its contents show at
+        // once, and are asked for once, not in a loop
         build.on_task_inventory(&world, object, Some(0), vec![item(9)]);
-        assert_eq!(build.contents.objects[&object].items[0].item_id, Uuid::from_u128(9));
+        assert_eq!((shown(&build), settled(&build), requests(&build)), (9, false, before + 2));
+        build.on_task_inventory(&world, object, Some(0), vec![item(9)]);
+        assert_eq!((shown(&build), settled(&build), requests(&build)), (9, true, before + 2));
+        // without its serial: loaded, the serial left as it was
+        build.on_task_inventory(&world, object, None, vec![item(6)]);
+        assert_eq!((shown(&build), settled(&build)), (6, true));
+        assert_eq!(build.contents.objects[&object].serial, 0);
         // the serial wraps: 16 bits
         build.on_task_inventory(&world, object, Some(i16::MAX), vec![item(3)]);
         build.on_task_inventory(&world, object, Some(i16::MIN), vec![item(4)]);
-        assert_eq!(build.contents.objects[&object].items[0].item_id, Uuid::from_u128(4));
+        assert_eq!((shown(&build), settled(&build)), (4, true));
     }
 
     /// Trimming the listings keeps the objects a recompile works on.

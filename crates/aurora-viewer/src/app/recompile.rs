@@ -84,9 +84,17 @@ impl App {
             }
         }
         let running = &self.build.contents.running;
+        let editors = &self.script_editors;
         let window = self.object_menu.queues.iter_mut().find(|w| w.slot == slot);
         let needs = match window.and_then(|w| w.recompile.as_mut()) {
-            Some(r) => r.poll(Instant::now(), |t| running.get(&(t.object, t.item)).map(|(on, _)| *on)),
+            Some(r) => {
+                r.set_settings(&self.settings.script_editor);
+                // a script its editor is saving waits for that save: read
+                // before it, its text would take the place of the newer one
+                r.poll(Instant::now(), |t| {
+                    running.get(&(t.object, t.item)).filter(|_| !editors.saving(t)).map(|(on, _)| *on)
+                })
+            }
             None => return,
         };
         for need in needs {
@@ -139,13 +147,18 @@ impl App {
                 None => self.recompile_abandon(slot, no_permission()),
             },
             Need::Load { request, target } => match self.script_info(target).filter(|i| i.can_read) {
-                Some(info) => self.send(NetCommand::LoadScript {
-                    request,
-                    target,
-                    handle: info.handle,
-                    owner: info.owner,
-                    asset: info.asset,
-                }),
+                Some(info) => {
+                    if let Some(r) = self.recompile_mut(slot) {
+                        r.reading(request, info.asset);
+                    }
+                    self.send(NetCommand::LoadScript {
+                        request,
+                        target,
+                        handle: info.handle,
+                        owner: info.owner,
+                        asset: info.asset,
+                    })
+                }
                 None => self.recompile_abandon(slot, no_permission()),
             },
             Need::Include { request, name } => match self.find_include(&name) {
@@ -170,7 +183,7 @@ impl App {
             Need::Save {
                 request,
                 target,
-                options,
+                mut options,
                 source,
             } => {
                 // LLLiveLSLEditor::saveIfNeeded: a locked attachment's
@@ -181,6 +194,27 @@ impl App {
                 }
                 match self.script_info(target).filter(|i| i.can_edit) {
                     Some(info) => {
+                        // Saved since it was read, by its editor or as a new
+                        // listing tells, or another script under its name:
+                        // the text read is not to take the place of the
+                        // newer one. The grid has no such check: a change
+                        // this viewer has not heard of is still lost.
+                        if self.script_editors.saving(target) || self.recompile_ref(slot).is_some_and(|r| r.outdated(request, info.asset)) {
+                            log::info!(
+                                "recompile: item {} of object {} changed since it was read: read again",
+                                target.item,
+                                target.object
+                            );
+                            if let Some(r) = self.recompile_mut(slot) {
+                                r.start_over(Instant::now());
+                            }
+                            self.recompile_send(slot, Need::AskRunning(target));
+                            return;
+                        }
+                        // started or stopped since it was asked
+                        if let Some((on, _)) = self.build.contents.running.get(&(target.object, target.item)) {
+                            options.running = *on;
+                        }
                         log::info!(
                             "recompile: saving item {} of object {} for {:?}",
                             target.item,
@@ -221,6 +255,7 @@ impl App {
     /// save does: the listing asks it only for its first scripts.
     pub(super) fn recompile_saved(&mut self, request: Uuid, target: ScriptTarget, result: &Result<ScriptSaved, String>) -> bool {
         let mut finished = None;
+        let mut compile = None;
         for r in self
             .object_menu
             .queues
@@ -228,7 +263,9 @@ impl App {
             .filter_map(|w| w.recompile.as_mut())
             .chain(self.object_menu.held.iter_mut())
         {
+            let target_of_save = r.compiles_for(request);
             if r.saved(request, result) {
+                compile = target_of_save;
                 finished = Some(r.object_finished(target.object));
                 break;
             }
@@ -245,6 +282,9 @@ impl App {
             Err(reason) => log::warn!("recompile: item {} of object {} not saved: {reason}", target.item, target.object),
         }
         if let Ok(saved) = result {
+            if let Some(compile) = compile {
+                self.script_editors.recompiled(target, compile);
+            }
             if target.object.is_nil() {
                 self.script_asset_saved(target, saved);
             } else {

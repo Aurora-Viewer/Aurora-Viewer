@@ -5552,6 +5552,12 @@ pub fn split_action_button(
     } else if arrow_hot {
         ui.painter().rect_filled(arrow_rect, right, lit(true));
     }
+    // high contrast: the light border of the other buttons, round both parts
+    if p.high_contrast {
+        let edge = if face_hot || arrow_hot { p.ink } else { p.muted_dim };
+        ui.painter()
+            .rect_stroke(rect, radius, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+    }
     // no line between the two parts (docs/BRANDING.md): the pill of the
     // hovered one tells them apart
     let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
@@ -5572,6 +5578,8 @@ pub fn split_action_button(
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     face.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    // (its name is the tooltip its caller gives it)
+    arrow.widget_info(|| egui::WidgetInfo::new(egui::Role::Button));
     (face, arrow)
 }
 
