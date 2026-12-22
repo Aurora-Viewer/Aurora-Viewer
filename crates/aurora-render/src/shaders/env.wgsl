@@ -1674,8 +1674,9 @@ fn water_mirror(surface: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
             // the step's pixel may show a surface a little nearer than where
             // the ray crossed it (the ground, seen low), but less than a
             // quarter of the step: on the first ones, a post just before
-            // the wave stays out of its reflection)
-            let floor_w = reached - min(0.1 * reached, 0.25 * max(c.w - reached, 0.0));
+            // the wave stays out of its reflection. None on the very first,
+            // which starts at the wave: nothing nearer can be met)
+            let floor_w = select(reached - min(0.1 * reached, 0.25 * max(c.w - reached, 0.0)), reached, i == 0u);
             if (depth * floor_w < c.z) {
                 var lo = before;
                 var hi = t;
