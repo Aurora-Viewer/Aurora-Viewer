@@ -155,8 +155,10 @@ pub enum MeshBody {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum MeshPose {
     TPose,
-    APose,
+    /// The default: the same for everyone, whatever their AO has (human
+    /// request, 2026-12-22).
     #[default]
+    APose,
     Standing,
     Walking,
     Running,
@@ -333,7 +335,7 @@ impl Default for Preferences {
             animation_models: Vec::new(),
             animation_model_last: None,
             mesh_preview_body: MeshBody::Own,
-            mesh_preview_pose: MeshPose::Standing,
+            mesh_preview_pose: MeshPose::APose,
             mesh_auto_weights: true,
             mesh_auto_preview_weights: true,
             mesh_reliable_default: false,
