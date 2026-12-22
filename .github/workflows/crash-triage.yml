@@ -1,0 +1,59 @@
+name: Crash triage
+
+# A crash report sent from the viewer's crash window carries the
+# `<!-- aurora-crash v1 -->` marker (docs/BUG_REPORTING.md, "Crash triage"):
+# its stack is symbolized with the symbol file of its release, the issue is
+# signed and, when an open issue already has the same signature, closed as
+# its duplicate. The script reads the issue through the API: its text never
+# reaches a command line. Run by hand with an issue number to triage again
+# (symbols published later, a script fix). Pull requests that change the
+# triage run its fixture tests.
+on:
+  issues:
+    types: [opened]
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: Issue number
+        required: true
+        type: number
+  pull_request:
+    paths:
+      - .github/workflows/crash-triage.yml
+      - scripts/crash-triage.ps1
+      - scripts/test-crash-triage.ps1
+      - scripts/tools/crash-triage.ps1
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  triage:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'issues' && contains(github.event.issue.body, '<!-- aurora-crash v1 -->'))
+    # One triage at a time. A run lists the references, then closes
+    # the report against the one it picked: a "Run workflow" on that reference
+    # in between could change or remove its signature. `queue: max` keeps every
+    # waiting run (up to 100): by default a newer run cancels the one waiting,
+    # and that report would never be triaged.
+    concurrency:
+      group: crash-triage
+      queue: max
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Triage
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE: ${{ github.event.issue.number || inputs.issue }}
+        run: ./scripts/crash-triage.ps1 -Issue $env:ISSUE
+
+  test:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Fixture tests
+        shell: pwsh
+        run: ./scripts/test-crash-triage.ps1
