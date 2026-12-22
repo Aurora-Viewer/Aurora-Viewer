@@ -1,6 +1,8 @@
 //! Rolling disk cache: textures, meshes, materials, animations, sounds and
-//! environment settings (shared by every region, keyed by asset id),
-//! per-region object caches, the inventory cache and copied pictures. A background thread
+//! environment settings (shared by every region of a grid, keyed by asset id),
+//! per-region object caches, the inventory cache and copied pictures. Another
+//! grid has a store of its own for its assets ([`grid_store`]): the same id
+//! can be another asset there. A background thread
 //! keeps the total under the size limit by evicting the least recently used
 //! files. The directories are only walked at startup, when the bytes written
 //! since push the estimate over the limit, and every 30 minutes (cheap even
@@ -31,6 +33,75 @@ pub const DIRS: [&str; 10] = [
 /// explorer (`ui/chat/previews/clipboard.rs`): plain files, in the store
 /// like the rest so that its size limit and Clear Cache take them too.
 pub const CLIPBOARD_IMAGES: &str = "clipboard-images";
+
+/// The folders of [`DIRS`] whose files are named by an asset id alone: each
+/// grid has its own ([`grid_store`]). The others say themselves whose they
+/// are (a region, an agent) or come from no grid.
+const PER_GRID: [&str; 6] = ["tex", "mesh", "mat", "anim", "sound", "settings"];
+
+/// Where the stores of the other grids are, inside the store: one folder per
+/// grid, with the folders of [`PER_GRID`].
+const GRIDS: &str = "grids";
+
+/// The folder of [`GRIDS`] that [`set_aside_mixed_sounds`] leaves (a grid's
+/// is 32 hexadecimal digits).
+const BEFORE: &str = "before";
+
+/// The store of a grid's assets: `root` itself for Second Life, a folder of
+/// its own inside it for any other.
+///
+/// An asset id names one asset on one grid only. OpenSim ships its own
+/// recordings under the ids of Second Life's interface sounds
+/// (bin/assets/SoundsAssetSet), so with one store for all, the grid that
+/// downloaded a sound first was heard on every other one for good (#7068).
+/// The Second Life viewer, Firestorm and Alchemy name their cache files by
+/// the id alone (LLDiskCache::metaDataToFilepath) and mix the grids the same
+/// way: this is a deliberate difference, nothing here follows their code.
+///
+/// Second Life keeps the folder it always had, nothing is fetched again. Its
+/// two grids share it: Aditi's assets are copies of the main grid's. The
+/// address itself is neither in the path nor logged.
+pub fn grid_store(root: &Path, choice: &crate::settings::GridChoice, login_uri: &str) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    if crate::login_accounts::second_life(choice, login_uri) {
+        return root.to_path_buf();
+    }
+    let address = login_uri.trim().trim_end_matches('/').to_lowercase();
+    let name: String = Sha256::digest(address.as_bytes())[..16]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    root.join(GRIDS).join(name)
+}
+
+/// Once per store: the sounds kept before each grid had its own store can be
+/// any grid's, under the same ids (#7068), so none is read again. They are
+/// moved with one rename, at once, and stay counted in the size limit until
+/// the eviction takes them; Second Life's are fetched again as they are
+/// played. The textures and the rest stay: they are most of the store, and
+/// the grids seldom share their ids.
+pub fn set_aside_mixed_sounds(root: &Path) {
+    let aside = root.join(GRIDS).join(BEFORE);
+    if aside.is_dir() {
+        return;
+    }
+    if let Err(e) = std::fs::create_dir_all(&aside) {
+        log::warn!("cache: cannot make the folder of the earlier sounds: {e}");
+        return;
+    }
+    let sounds = root.join("sound");
+    if !sounds.is_dir() {
+        return;
+    }
+    match std::fs::rename(&sounds, aside.join("sound")) {
+        Ok(()) => log::info!("cache: the sounds kept before each grid had its own store are set aside"),
+        Err(e) => {
+            // (a file of it open: another viewer runs) again at the next start
+            log::warn!("cache: the earlier sounds stay for now: {e}");
+            let _ = std::fs::remove_dir(&aside);
+        }
+    }
+}
 
 /// Bytes written to the cache since the last walk.
 static WRITTEN: AtomicU64 = AtomicU64::new(0);
@@ -578,13 +649,22 @@ fn walk(dir: &Path, out: &mut Vec<(PathBuf, u64, SystemTime)>) {
     }
 }
 
-/// Every file of the cache, and the bytes of each folder of [`DIRS`].
+/// Every file of the cache, the other grids' included, and the bytes of each
+/// folder of [`DIRS`] over all the grids.
 fn scan(root: &Path) -> (Vec<(PathBuf, u64, SystemTime)>, [u64; DIRS.len()]) {
     let mut files = Vec::new();
     let mut by_dir = [0u64; DIRS.len()];
+    let grids: Vec<PathBuf> = std::fs::read_dir(root.join(GRIDS))
+        .map(|dir| dir.flatten().map(|e| e.path()).collect())
+        .unwrap_or_default();
     for (i, d) in DIRS.iter().enumerate() {
         let start = files.len();
         walk(&root.join(d), &mut files);
+        if PER_GRID.contains(d) {
+            for grid in &grids {
+                walk(&grid.join(d), &mut files);
+            }
+        }
         by_dir[i] = files[start..].iter().map(|f| f.1).sum();
     }
     (files, by_dir)
@@ -628,9 +708,14 @@ fn evictions(root: &Path, files: &[(PathBuf, u64, SystemTime)], limit: u64) -> V
     out
 }
 
-/// The folder of [`DIRS`] a cache file is in.
+/// The folder of [`DIRS`] a cache file is in, in the store or in another
+/// grid's.
 fn dir_index(root: &Path, path: &Path) -> Option<usize> {
-    let first = path.strip_prefix(root).ok()?.components().next()?;
+    let mut parts = path.strip_prefix(root).ok()?.components();
+    let mut first = parts.next()?;
+    if first.as_os_str() == GRIDS {
+        first = parts.nth(1)?;
+    }
     DIRS.iter().position(|d| first.as_os_str() == *d)
 }
 
@@ -845,6 +930,8 @@ mod tests {
         assert_eq!(origin_of(&root.join("anim").join("x")), Origin::Other);
         assert_eq!(origin_of(&root.join("sound").join("x.ogg")), Origin::Other);
         assert_eq!(origin_of(&root.join("settings").join("x.settings")), Origin::Other);
+        // another grid's store
+        assert_eq!(origin_of(&root.join(GRIDS).join("ab").join("tex").join("x.j2c")), Origin::Textures);
         // a file named like a folder is not one
         assert_eq!(origin_of(&root.join("tex")), Origin::Other);
     }
@@ -1002,6 +1089,99 @@ mod tests {
         ];
         assert_eq!(evictions(&root, &files, 1024 * 1024), vec![0]);
         assert!(evictions(&root, &files[1..], 1024 * 1024).is_empty(), "within both limits");
+    }
+
+    /// #7068: a sound of an OpenSim grid was heard on Second Life, whose id
+    /// it has.
+    #[test]
+    fn each_grid_has_its_own_store_and_second_life_keeps_the_first() {
+        use crate::settings::GridChoice::{Custom, SecondLife, SecondLifeBeta};
+        let root = Path::new("store");
+        let main = aurora_net::login::SL_MAIN_GRID;
+        assert_eq!(grid_store(root, &SecondLife, main), root);
+        assert_eq!(grid_store(root, &SecondLifeBeta, aurora_net::login::SL_BETA_GRID), root);
+        assert_eq!(grid_store(root, &Custom, main), root, "Second Life's address typed by hand");
+
+        let osgrid = grid_store(root, &Custom, "http://login.example.org/");
+        let other = grid_store(root, &Custom, "http://login.example.net:8002/");
+        assert!(osgrid.starts_with(root.join(GRIDS)) && other.starts_with(root.join(GRIDS)));
+        assert_ne!(osgrid, other);
+        assert_ne!(osgrid, root.join(GRIDS).join(BEFORE));
+        assert!(!osgrid.to_string_lossy().contains("example"), "the address is not in the path");
+        for same in ["http://login.example.org", " HTTP://Login.Example.org/ "] {
+            assert_eq!(grid_store(root, &Custom, same), osgrid, "{same}");
+        }
+
+        let id = uuid::Uuid::from_u128(7);
+        assert_ne!(path(root, "sound", &id, "ogg"), path(&osgrid, "sound", &id, "ogg"));
+    }
+
+    #[test]
+    fn the_other_grids_share_the_limit_the_count_and_the_clearing() {
+        let root = std::env::temp_dir().join(format!("aurora-cache-test-{}", uuid::Uuid::new_v4()));
+        let grid = root.join(GRIDS).join("ab");
+        let cache = DiskCache::new(root.clone(), 1);
+        // 1200 KB against 1 MB over both stores: the oldest file goes
+        let files = [
+            (grid.join("tex").join("old"), 400),
+            (root.join("tex").join("a"), 400),
+            (grid.join("sound").join("b.ogg"), 400),
+        ];
+        for (i, (file, kb)) in files.iter().enumerate() {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, vec![0u8; kb * 1024]).unwrap();
+            let t = SystemTime::now() - Duration::from_secs(100 - i as u64 * 10);
+            std::fs::File::options().append(true).open(file).unwrap().set_modified(t).unwrap();
+        }
+        let until = |done: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !done() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(done(), "in time");
+        };
+        cache.trim();
+        let at = |d: &str| DIRS.iter().position(|x| *x == d).unwrap();
+        until(&|| {
+            let by_dir = cache.usage_by_dir();
+            by_dir[at("tex")] == 400 * 1024 && by_dir[at("sound")] == 400 * 1024
+        });
+        assert_eq!(cache.usage(), 800 * 1024);
+        assert!(!files[0].0.exists() && files[1].0.exists() && files[2].0.exists());
+        cache.clear();
+        until(&|| !cache.is_clearing());
+        assert!(files.iter().all(|(file, _)| !file.exists()), "cleared on every grid");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_sounds_of_the_shared_store_are_set_aside_once() {
+        let root = std::env::temp_dir().join(format!("aurora-cache-test-{}", uuid::Uuid::new_v4()));
+        let (mixed, texture) = (root.join("sound").join("x.ogg"), root.join("tex").join("x.j2c"));
+        for file in [&mixed, &texture] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, b"1234").unwrap();
+        }
+        set_aside_mixed_sounds(&root);
+        assert!(!mixed.exists(), "never read again");
+        assert!(texture.exists(), "the rest stays");
+        let (files, by_dir) = scan(&root);
+        assert_eq!(files.len(), 2, "still counted");
+        assert_eq!(by_dir[DIRS.iter().position(|d| *d == "sound").unwrap()], 4);
+        // the sounds fetched since stay at the next starts
+        std::fs::create_dir_all(mixed.parent().unwrap()).unwrap();
+        std::fs::write(&mixed, b"new").unwrap();
+        set_aside_mixed_sounds(&root);
+        assert_eq!(std::fs::read(&mixed).unwrap(), b"new");
+        let _ = std::fs::remove_dir_all(&root);
+
+        // a new installation has none, and never sets any aside later
+        set_aside_mixed_sounds(&root);
+        std::fs::create_dir_all(mixed.parent().unwrap()).unwrap();
+        std::fs::write(&mixed, b"new").unwrap();
+        set_aside_mixed_sounds(&root);
+        assert!(mixed.exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -2348,6 +2348,8 @@ impl App {
         if std::env::var_os("AURORA_DEMO").is_none() {
             aurora_net::objcache::name_with(crate::cache::key().names());
             crate::cache::remove_unsealed(crate::settings::cache_dir());
+            // (before any sound is read)
+            crate::cache::set_aside_mixed_sounds(&crate::settings::asset_cache_dir());
             crate::cache::rename_to_keyed_names(crate::settings::asset_cache_dir());
         }
         // the photos of the sessions that ended without deleting them
@@ -4317,6 +4319,10 @@ impl App {
         self.settings.save();
         // the grid's clock of an earlier session no longer counts (#4233)
         ui::bars::clock::begin_login();
+        // before anything of the grid can be asked for (never in the demo,
+        // which returned above)
+        let store = crate::cache::grid_store(&crate::settings::asset_cache_dir(), &self.settings.grid, &req.login_uri);
+        self.scene.change_store(&store, self.gfx.as_mut().map(|g| &mut g.renderer));
         self.net.login(req);
     }
 

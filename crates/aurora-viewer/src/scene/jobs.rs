@@ -402,6 +402,8 @@ pub enum JobResult {
     },
     Material {
         id: Uuid,
+        /// `MaterialStreamer::grid` when it was asked for.
+        grid: u32,
         material: Option<aurora_assets::PbrMaterial>,
     },
     /// Work whose result was delivered through another channel.

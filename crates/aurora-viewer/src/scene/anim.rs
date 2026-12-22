@@ -2668,6 +2668,9 @@ struct Entry {
     retry_at: Option<Instant>,
     failures: u32,
     gesture: bool,
+    /// Built into the viewer or made on this computer ([`AnimStreamer::insert`]):
+    /// the same on every grid.
+    local: bool,
 }
 
 pub struct AnimStreamer {
@@ -2700,8 +2703,20 @@ impl AnimStreamer {
             retry_at: None,
             failures: 0,
             gesture: false,
+            local: false,
         });
         e.anim.clone()
+    }
+
+    /// Another grid's store (`Scene::change_store`): what came from the grid
+    /// left is forgotten, as the same id can be another animation there.
+    /// Replies on their way are lost with their channel.
+    pub fn change_grid(&mut self, cache_dir: PathBuf) {
+        let _ = std::fs::create_dir_all(cache_dir.join("anim"));
+        self.cache_dir = cache_dir;
+        (self.tx, self.rx) = crossbeam_channel::unbounded();
+        self.by_key.clear();
+        self.entries.retain(|_, entry| entry.local);
     }
 
     /// LLGestureMgr::playGesture's priority preload, including an animation
@@ -2743,8 +2758,14 @@ impl AnimStreamer {
                 retry_at: None,
                 failures: 0,
                 gesture: false,
+                local: true,
             },
         );
+    }
+
+    #[cfg(test)]
+    pub fn local_ids(&self) -> std::collections::BTreeSet<Uuid> {
+        self.entries.iter().filter(|(_, e)| e.anim.is_some()).map(|(id, _)| *id).collect()
     }
 
     pub fn remove_local(&mut self, id: &Uuid) -> Option<Arc<BoundAnim>> {

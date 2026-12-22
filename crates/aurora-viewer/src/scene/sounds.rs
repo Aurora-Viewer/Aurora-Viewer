@@ -489,6 +489,28 @@ impl SoundManager {
         }
     }
 
+    /// Another grid's store (`Scene::change_store`): its sounds have their
+    /// own ids, and the same id can be another recording there. The interface
+    /// sounds are read again from it, the other ones as they are wanted.
+    /// Replies on their way for the grid left are lost with their channel.
+    pub fn change_grid(&mut self, cache_dir: PathBuf) {
+        let _ = std::fs::create_dir_all(cache_dir.join("sound"));
+        self.cache_dir = cache_dir;
+        (self.tx, self.rx) = crossbeam_channel::unbounded();
+        self.by_key.clear();
+        let waiting: HashSet<Uuid> = self.ui_pending.iter().map(|(id, _)| *id).collect();
+        self.clips.retain(|id, clip| {
+            let again = clip.kept || waiting.contains(id);
+            *clip = Clip {
+                kept: clip.kept,
+                gesture: clip.gesture,
+                used: clip.used,
+                ..Default::default()
+            };
+            again
+        });
+    }
+
     /// A sound made locally (offline demo): kept, as no cache holds it.
     pub fn insert(&mut self, id: Uuid, clip: SoundClip) {
         self.clips.insert(
@@ -1627,6 +1649,32 @@ mod tests {
         assert!(!sounds.asset_settled(&id), "a cache miss still needs its HTTP request");
         sounds.clips.get_mut(&id).expect("requested").failures = 1;
         assert!(sounds.asset_settled(&id), "an actual failure must let the gesture continue");
+    }
+
+    #[test]
+    fn another_grid_s_sounds_are_not_heard_here() {
+        let dir = std::env::temp_dir().join(format!("aurora-sound-grid-{}", Uuid::new_v4()));
+        let mut sounds = SoundManager::new(dir.join("a"));
+        let clip = || Arc::new(SoundClip::from_pcm(&[0.0; 48], 1, 48_000));
+        let (ui, world, late) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
+        sounds.want_kept(ui);
+        sounds.want(world);
+        sounds.want(late);
+        for id in [ui, world] {
+            let c = sounds.clips.get_mut(&id).expect("wanted");
+            (c.clip, c.state) = (Some(clip()), 3);
+        }
+        sounds.by_key.insert(9, late);
+        let from_a = sounds.tx.clone();
+        sounds.change_grid(dir.join("b"));
+        assert!(from_a.send((late, Some(clip()), true)).is_err(), "a late reply has nowhere to go");
+        assert!(sounds.by_key.is_empty());
+        assert!(sounds.ready(&ui).is_none() && sounds.ready(&world).is_none());
+        assert!(!sounds.clips.contains_key(&world), "read again when it is wanted");
+        // the interface's is asked for at once, and still kept in memory
+        assert!(sounds.clips[&ui].state == 0 && sounds.clips[&ui].kept);
+        assert!(cache_file(&sounds.cache_dir, &ui).starts_with(dir.join("b")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Saturate the fetcher, then play a sound while crowd animations wait.

@@ -597,6 +597,10 @@ struct Entry {
     /// "Refresh textures" asked: what is held of it is forgotten as soon as
     /// no read, decode or download is under way (`TextureStreamer::refresh`).
     refresh: bool,
+    /// The refresh asked for is a change of grid's (`change_grid`): the
+    /// texture is read again from the store of the new grid, and the files
+    /// of the grid left stay.
+    other_grid: bool,
     /// Bumped by each refresh: an upload decoded before it is dropped.
     epoch: u32,
 }
@@ -689,6 +693,7 @@ impl Entry {
             queued: false,
             counted: 0,
             refresh: false,
+            other_grid: false,
             epoch: 0,
         }
     }
@@ -2862,6 +2867,43 @@ impl TextureStreamer {
         true
     }
 
+    /// Another grid's store (`Scene::change_store`): what is held came from
+    /// the grid left, and the same id can be another texture there. Each
+    /// texture is forgotten as `refresh` does, but its files stay in the
+    /// store of its grid, and it is read again from the new one, once
+    /// something uses it. The derived normal maps follow their source.
+    pub fn change_grid(&mut self, cache_dir: PathBuf, jobs: &Jobs) {
+        let _ = std::fs::create_dir_all(cache_dir.join("tex"));
+        // the files still to remove are those of the grid left
+        let forgotten = std::mem::take(&mut self.forgotten);
+        self.cache_writes.queue(jobs, &self.cache_dir, forgotten);
+        // (the writes under way keep their own folder)
+        self.cache_writes = CacheWrites::default();
+        self.cache_writes.start_recovery(&cache_dir);
+        self.cache_dir = Arc::new(cache_dir);
+        self.dirty.clear();
+        self.evicted_sizes.clear();
+        // (missing there, not here)
+        self.evicted_gone.clear();
+        for (id, e) in self.entries.iter_mut() {
+            if self.legacy_bump_entries.contains_key(id) {
+                continue;
+            }
+            if e.fetching && e.fetch_key != 0 && !e.cancelled {
+                self.dropped.push(e.fetch_key);
+                e.cancelled = true;
+            }
+            e.refresh = true;
+            e.other_grid = true;
+            e.dirty_cache = false;
+            // (a refresh keeps it until the new one replaces it)
+            e.sculpt = None;
+            self.ui_previews.invalidate(id);
+            self.ui_ready.remove(id);
+            Self::settle(&mut self.todo, &mut self.counts, *id, e);
+        }
+    }
+
     /// The GPU device is lost (app/gpu_recovery.rs): the slots of the old
     /// renderer are gone. Every texture keeps its bytes, its cache state and
     /// its users, gets a slot of `new` and is uploaded again as it was: from
@@ -4249,7 +4291,11 @@ impl TextureStreamer {
                     {
                         trash.push(old);
                     }
-                    forgotten.push((id, cache_writes.forget(id, cache_writer.clone())));
+                    if std::mem::take(&mut e.other_grid) {
+                        e.cache_state = 0;
+                    } else {
+                        forgotten.push((id, cache_writes.forget(id, cache_writer.clone())));
+                    }
                 }
                 if e.refs == 0 {
                     return;
@@ -5383,6 +5429,11 @@ impl TextureStreamer {
                 continue;
             };
             if !e.dirty_cache {
+                continue;
+            }
+            if e.other_grid {
+                // the last bytes of the grid left: not for this store
+                e.dirty_cache = false;
                 continue;
             }
             if e.fetching {
@@ -7346,6 +7397,7 @@ mod tests {
             queued: false,
             counted: 0,
             refresh: false,
+            other_grid: false,
             epoch: 0,
         }
     }
@@ -11296,6 +11348,56 @@ mod tests {
         for file in b.files(id) {
             assert!(!file.exists(), "{} still there", file.display());
         }
+    }
+
+    /// The next grid reads its own store, and the files of the one left stay
+    /// in theirs (#7068).
+    #[test]
+    fn another_grid_forgets_the_texture_but_leaves_its_files() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::from_u128(0x7e59);
+        b.loaded(id);
+        b.s.evicted_gone
+            .insert(Uuid::from_u128(1), Instant::now() + Duration::from_secs(600));
+        let next = b.dir.join("grids").join("b");
+        b.s.change_grid(next.clone(), &b.jobs);
+        assert_eq!(b.s.readable_epoch(&id), None, "nothing of it is given meanwhile");
+        b.update();
+        let e = &b.s.entries[&id];
+        assert!(e.data.is_empty() && !e.complete && !e.refresh && !e.other_grid);
+        // (read from the new store: `update` has just asked for it)
+        assert_eq!((e.decoded, e.cache_state, e.epoch), (None, 1, 1));
+        assert!(b.s.evicted_gone.is_empty(), "missing there, perhaps not here");
+        assert!(b.s.forgotten.is_empty());
+        assert!(b.files(id).iter().all(|f| f.exists()));
+        assert!(b.s.cache_dir().starts_with(&next));
+    }
+
+    #[test]
+    fn another_grid_never_stores_the_last_download_of_the_one_left() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::from_u128(0x7e5a);
+        b.loaded(id);
+        let e = b.s.entries.get_mut(&id).expect("entry");
+        e.fetching = true;
+        e.fetch_key = 78;
+        b.s.by_fetch_key.insert(78, id);
+        let next = b.dir.join("grids").join("b");
+        b.s.change_grid(next.clone(), &b.jobs);
+        assert_eq!(b.s.dropped, [78], "cancelled");
+        // sent already, it ends all the same
+        b.s.on_fetch(FetchResult {
+            key: 78,
+            status: 200,
+            complete: true,
+            offset: 0,
+            data: Ok(vec![4, 5, 6, 7]),
+            cancelled: false,
+        });
+        b.update();
+        let e = &b.s.entries[&id];
+        assert!(e.data.is_empty() && !e.dirty_cache);
+        assert_eq!(std::fs::read_dir(next.join("tex")).expect("folder").count(), 0);
     }
 
     #[test]
