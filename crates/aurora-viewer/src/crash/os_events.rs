@@ -35,6 +35,9 @@ fn output_before(command: &mut Command, deadline: Instant) -> std::io::Result<Ou
         return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "OS diagnostics budget expired"));
     }
     command.stdout(Stdio::piped()).stderr(Stdio::null());
+    // no console window over the crash window for each query
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(command, windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
     let mut child = command.spawn()?;
     let stdout = child.stdout.take();
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
@@ -248,7 +251,7 @@ pub fn collect(dir: &Path, unix: Option<u64>, pid: u32, _started: u64, process_s
     // A Windows start after the last sign of life, with no exit seen by the
     // watcher: the session's boot may have ended under it, and the next boot
     // recorded how (crash/windows_end.rs checks that it started right after).
-    let restarted = !dir.join("stopped-unix.txt").exists() && super::native::boot_unix().is_some_and(|boot| boot > unix);
+    let restarted = super::windows_end::may_have_restarted(dir.join("stopped-unix.txt").exists(), super::native::boot_unix(), unix);
     let exe = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.file_name().map(|name| name.to_string_lossy().into_owned()))
@@ -303,7 +306,14 @@ pub fn collect(dir: &Path, unix: Option<u64>, pid: u32, _started: u64, process_s
         && output.status.success()
     {
         let xml = String::from_utf8_lossy(&output.stdout);
-        end_records.extend(super::windows_end::app_records(&xml, pid, process_started, &exe, since, until));
+        end_records.extend(super::windows_end::app_records(
+            &xml,
+            pid,
+            process_started,
+            &exe,
+            unix,
+            (since, until),
+        ));
     }
     // How the session's boot ended, when Windows started again: a query of
     // its own, the oldest records first from the last sign of life on, so
@@ -375,13 +385,14 @@ fn end_query(since: u64, until: u64) -> String {
 }
 
 /// The XPath of the records that tell how a boot ended, between `since`
-/// and `until` (Unix seconds): a boot's start (Kernel-General 12), the
+/// and `until` (Unix seconds): a boot's start and its normal shutdown
+/// (Kernel-General 12 and 13), the
 /// unclean-shutdown record (Kernel-Power 41) and WER's BugCheck record
 /// (1001), each of its own provider.
 #[cfg(any(windows, test))]
 fn restart_query(since: u64, until: u64) -> String {
     format!(
-        "/q:*[System[((Provider[@Name='Microsoft-Windows-Kernel-General'] and EventID=12) or (Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=41) or (Provider[@Name='Microsoft-Windows-WER-SystemErrorReporting'] and EventID=1001)) and TimeCreated[@SystemTime>='{}' and @SystemTime<='{}']]]",
+        "/q:*[System[((Provider[@Name='Microsoft-Windows-Kernel-General'] and (EventID=12 or EventID=13)) or (Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=41) or (Provider[@Name='Microsoft-Windows-WER-SystemErrorReporting'] and EventID=1001)) and TimeCreated[@SystemTime>='{}' and @SystemTime<='{}']]]",
         windows_time(since),
         windows_time(until)
     )
@@ -1017,7 +1028,7 @@ mod windows_parser_tests {
         let since = chrono::DateTime::parse_from_rfc3339("2026-11-04T09:58:00Z").unwrap().timestamp() as u64;
         assert_eq!(
             super::restart_query(since, since + 60),
-            "/q:*[System[((Provider[@Name='Microsoft-Windows-Kernel-General'] and EventID=12) or (Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=41) or (Provider[@Name='Microsoft-Windows-WER-SystemErrorReporting'] and EventID=1001)) and TimeCreated[@SystemTime>='2026-11-04T09:58:00.000Z' and @SystemTime<='2026-11-04T09:59:00.000Z']]]"
+            "/q:*[System[((Provider[@Name='Microsoft-Windows-Kernel-General'] and (EventID=12 or EventID=13)) or (Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=41) or (Provider[@Name='Microsoft-Windows-WER-SystemErrorReporting'] and EventID=1001)) and TimeCreated[@SystemTime>='2026-11-04T09:58:00.000Z' and @SystemTime<='2026-11-04T09:59:00.000Z']]]"
         );
     }
 

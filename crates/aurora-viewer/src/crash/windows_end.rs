@@ -13,6 +13,10 @@
 //!   Reporting's BEX record (1001) the fast fail's code; a window Windows
 //!   ended as not responding (0xCFFFFFFF) has its "Application Hang" 1002.
 //!
+//! Each row says what Windows recorded and when, never that it caused the
+//! end. The records are told by their providers, ids and fields, which are
+//! the same in every language of Windows, never by a message.
+//!
 //! The parsers keep only fixed shapes (codes, a module's file name, its
 //! version and offset) in `os-end-records.txt`, one record a line; paths,
 //! report ids and the rest of each event stay in the event log. The report
@@ -64,8 +68,13 @@ impl Event {
                 .find(|(key, _)| key.as_deref() == Some(name))
                 .map(|(_, value)| value.trim())
         } else {
-            self.data.get(index).map(|(_, value)| value.trim())
+            self.nth(index)
         }
+    }
+
+    /// The data at `index`, whatever its name.
+    fn nth(&self, index: usize) -> Option<&str> {
+        self.data.get(index).map(|(_, value)| value.trim())
     }
 
     fn is(&self, id: u32, provider: &str) -> bool {
@@ -102,7 +111,8 @@ fn events(xml: &str) -> Vec<Event> {
 /// Windows started again after the session's last sign of life
 /// (`last_seen`): its bugcheck, an unclean end with no bugcheck code (the
 /// power button held, or not: power loss, a hard hang, the reset button,
-/// or a bugcheck Windows could not write), or no record of either. The
+/// or a bugcheck Windows could not write), its normal shutdown
+/// (Kernel-General 13, written by the boot that ends), or no record. The
 /// next boot is the first start (Kernel-General 12) after `last_seen`,
 /// taken only within the report's restart window (a later one may follow
 /// another end); its records are the ones from its start to 15 minutes
@@ -136,6 +146,10 @@ pub fn restart_record(system_xml: &str, last_seen: u64) -> Option<String> {
         .iter()
         .filter(window)
         .find(|event| event.is(41, "Microsoft-Windows-Kernel-Power"));
+    // the ending boot's own record of a normal shutdown or restart
+    let clean = events
+        .iter()
+        .any(|event| event.is(13, "Microsoft-Windows-Kernel-General") && event.unix >= last_seen && event.unix <= next);
     // Kernel-Power 41 gives the code in decimal: 278 is 0x116
     let code = bugcheck.or_else(|| {
         unclean
@@ -143,19 +157,21 @@ pub fn restart_record(system_xml: &str, last_seen: u64) -> Option<String> {
             .and_then(|code| code.parse::<u32>().ok())
             .filter(|code| *code != 0)
     });
-    Some(match (code, unclean) {
-        (Some(code), _) => format!("restart bugcheck {code:x}"),
+    let how = match (code, unclean) {
+        (Some(code), _) => format!("bugcheck {code:x}"),
         (None, Some(event)) => {
             let pressed = event
                 .field("PowerButtonTimestamp", 6)
                 .and_then(|stamp| stamp.parse::<u64>().ok())
                 .is_some_and(|stamp| stamp != 0);
-            if pressed { "restart power-button" } else { "restart unclean" }.to_owned()
+            if pressed { "power-button" } else { "unclean" }.to_owned()
         }
+        (None, None) if clean => "clean".to_owned(),
         // Windows does not always write its unclean-shutdown record: its
         // absence tells nothing either way
-        (None, None) => "restart unrecorded".to_owned(),
-    })
+        (None, None) => "unrecorded".to_owned(),
+    };
+    Some(format!("restart {} {how}", next - last_seen))
 }
 
 #[cfg(any(windows, test))]
@@ -168,8 +184,18 @@ fn bugcheck_param(value: &str) -> Option<u32> {
         .filter(|code| *code != 0)
 }
 
+/// Whether the next boot's records may tell how the session ended: the
+/// watcher did not see the viewer stop (`exit_seen`) and Windows started
+/// (`boot`) after the last sign of life (`last_seen`). `restart_record`
+/// then checks that it started right after.
+#[cfg(any(windows, test))]
+pub fn may_have_restarted(exit_seen: bool, boot: Option<u64>, last_seen: u64) -> bool {
+    !exit_seen && boot.is_some_and(|boot| boot > last_seen)
+}
+
 /// The session's own records in the Application log, between `since` and
-/// `until` (Unix seconds): Application Error 1000 and Application Hang 1002
+/// `until` (Unix seconds), each with its time from the session's `end`:
+/// Application Error 1000 and Application Hang 1002
 /// of the viewer's executable `exe` run as the process `pid` created at
 /// `process_started` (a FILETIME, as `GetProcessTimes` gives it and the
 /// records write it: a pid is reused, its creation time is not), and the
@@ -177,25 +203,23 @@ fn bugcheck_param(value: &str) -> Option<u32> {
 /// which names no process: it is taken only with the session's fault it
 /// follows, and when no other process of `exe` failed at the same place.
 #[cfg(any(windows, test))]
-pub fn app_records(app_xml: &str, pid: u32, process_started: u64, exe: &str, since: u64, until: u64) -> Vec<String> {
+pub fn app_records(app_xml: &str, pid: u32, process_started: u64, exe: &str, end: u64, (since, until): (u64, u64)) -> Vec<String> {
+    let end = end.min(i64::MAX as u64) as i64;
     let (since, until) = (since.min(i64::MAX as u64) as i64, until.min(i64::MAX as u64) as i64);
     let events = events(app_xml);
     let in_window = |event: &&Event| event.unix >= since && event.unix <= until;
     let of_exe = |event: &Event| event.field("AppName", 0).is_some_and(|name| name.eq_ignore_ascii_case(exe));
-    // the fields (name, index) of the process id and of its creation time
-    let ours = |event: &Event, process: (&str, usize), created: (&str, usize)| {
-        process_started != 0
-            && of_exe(event)
-            && event.field(process.0, process.1).and_then(hex_number) == Some(u64::from(pid))
-            && event.field(created.0, created.1).and_then(hex_number) == Some(process_started)
+    // a process by its id and its creation time, both in hexadecimal
+    let ours = |id: Option<&str>, created: Option<&str>| {
+        process_started != 0 && id.and_then(hex_number) == Some(u64::from(pid)) && created.and_then(hex_number) == Some(process_started)
     };
     let faults = || events.iter().filter(in_window).filter(|event| event.is(1000, "Application Error"));
     let mut records = Vec::new();
     let fault = faults()
-        .find(|event| ours(event, ("ProcessId", 8), ("ProcessCreationTime", 9)))
+        .find(|event| of_exe(event) && ours(event.field("ProcessId", 8), event.field("ProcessCreationTime", 9)))
         .and_then(fault_of);
     if let Some((at, code, module, version, offset)) = &fault {
-        records.push(format!("fault {code} {module} {version} {offset}"));
+        records.push(format!("fault {code} {module} {version} {offset} {}", at - end));
         // WER's BEX record names no process: only one of a fast fail of the
         // session's own (its Application Error), at the same module and
         // offset, filed right after it, when no other process of the viewer
@@ -226,16 +250,20 @@ pub fn app_records(app_xml: &str, pid: u32, process_started: u64, exe: &str, sin
         .iter()
         .filter(in_window)
         .filter(|event| event.is(1002, "Application Hang"))
-        .find(|event| ours(event, ("ProcessId", 2), ("StartTime", 3)))
+        // by their order: the names newer Windows gives these fields were
+        // not seen on a real record, and the process's identity checks them
+        .find(|event| event.nth(0).is_some_and(|name| name.eq_ignore_ascii_case(exe)) && ours(event.nth(2), event.nth(3)))
     {
-        let kind = match hang.field("HangType", 9).map(str::to_ascii_lowercase).as_deref() {
+        // a text of Windows', perhaps in its own language: only the known
+        // ones are named
+        let kind = match hang.nth(9).map(str::to_ascii_lowercase).as_deref() {
             Some("top level window is idle") => "idle",
             Some("quiesce") => "quiesce",
             Some("cross-process") => "cross-process",
-            Some("unknown") | None => "unknown",
-            Some(_) => "other",
+            Some("cross-thread") => "cross-thread",
+            _ => "unknown",
         };
-        records.push(format!("hang {kind}"));
+        records.push(format!("hang {kind} {}", hang.unix - end));
     }
     records
 }
@@ -312,6 +340,19 @@ fn short_hex(value: &str, max: usize) -> Option<&str> {
     (!value.is_empty() && value.len() <= max && value.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))).then_some(value)
 }
 
+/// A time in seconds from the session's end, within a day of it.
+fn seconds(value: &str) -> Option<i64> {
+    value.parse().ok().filter(|seconds: &i64| seconds.unsigned_abs() <= 86_400)
+}
+
+fn when(seconds: i64) -> String {
+    match seconds {
+        0 => "at the end".to_owned(),
+        ..0 => format!("{} s before the end", -seconds),
+        _ => format!("{seconds} s after the end"),
+    }
+}
+
 /// The report's rows for the records of `os-end-records.txt`, each line
 /// checked again: a line of another shape is left out.
 pub fn rows(text: &str) -> Vec<(&'static str, String)> {
@@ -322,31 +363,36 @@ pub fn rows(text: &str) -> Vec<(&'static str, String)> {
     for line in text.lines().take(8) {
         let words: Vec<&str> = line.split(' ').collect();
         match words.as_slice() {
-            ["restart", "bugcheck", code] => {
-                if let Some(code) = short_hex(code, 8).and_then(|code| u32::from_str_radix(code, 16).ok()) {
-                    let name = bugcheck_name(code).map(|name| format!(" ({name})")).unwrap_or_default();
-                    restart = Some(format!("stopped on bugcheck 0x{code:X}{name}"));
+            ["restart", after, how @ ..] => {
+                let how = match how {
+                    ["bugcheck", code] => short_hex(code, 8).and_then(|code| u32::from_str_radix(code, 16).ok()).map(|code| {
+                        let name = bugcheck_name(code).map(|name| format!(" ({name})")).unwrap_or_default();
+                        format!("its records give bugcheck 0x{code:X}{name}")
+                    }),
+                    ["unclean"] => Some(
+                        "its records give an unclean shutdown with no bugcheck code (power loss, a hard hang, the reset button, or a bugcheck Windows could not write)"
+                            .to_owned(),
+                    ),
+                    ["power-button"] => Some(
+                        "its records give an unclean shutdown with no bugcheck code, the power button held".to_owned(),
+                    ),
+                    ["clean"] => Some("a normal shutdown of Windows was recorded before it".to_owned()),
+                    ["unrecorded"] => Some("no record found of how it had stopped".to_owned()),
+                    _ => None,
+                };
+                if let (Some(after), Some(how)) = (seconds(after).filter(|after| *after >= 0), how) {
+                    restart = Some(format!("Windows started again {after} s after the last sign of life; {how}"));
                 }
             }
-            ["restart", "unclean"] => {
-                restart = Some(
-                    "unclean shutdown with no bugcheck code recorded (power loss, a hard hang, the reset button, or a bugcheck Windows could not write)"
-                        .to_owned(),
-                )
-            }
-            ["restart", "power-button"] => {
-                restart =
-                    Some("unclean shutdown with no bugcheck code recorded, after the power button was held".to_owned())
-            }
-            ["restart", "unrecorded"] => restart = Some("no shutdown record found at the next start".to_owned()),
-            ["fault", code, module, version_text, offset] => {
-                if let (Some(code), Some(module), Some(offset)) = (
+            ["fault", code, module, version_text, offset, at] => {
+                if let (Some(code), Some(module), Some(offset), Some(at)) = (
                     short_hex(code, 8).and_then(|code| u32::from_str_radix(code, 16).ok()),
                     module_name(module),
                     short_hex(offset, 16),
+                    seconds(at),
                 ) {
                     let version_text = version(version_text).map(|version| format!(" {version}")).unwrap_or_default();
-                    fault = Some(format!("0x{code:08X} in {module}{version_text} at +0x{offset}"));
+                    fault = Some((format!("0x{code:08X} in {module}{version_text} at +0x{offset}"), when(at)));
                 }
             }
             ["fastfail", code] => {
@@ -357,14 +403,17 @@ pub fn rows(text: &str) -> Vec<(&'static str, String)> {
                     fast_fail = Some(format!("fast fail code {code}{name}"));
                 }
             }
-            ["hang", kind] => {
-                hang = match *kind {
-                    "idle" => Some("the top-level window was idle (took no message)"),
-                    "quiesce" => Some("the window was waiting to quiesce"),
-                    "cross-process" => Some("the window was waiting on another process"),
-                    "unknown" => Some("of an unknown kind"),
-                    "other" => Some("of another kind"),
-                    _ => hang,
+            ["hang", kind, at] => {
+                let kind = match *kind {
+                    "idle" => Some("top-level window idle, taking no message"),
+                    "quiesce" => Some("window waiting to quiesce"),
+                    "cross-process" => Some("window waiting on another process"),
+                    "cross-thread" => Some("window waiting on another thread"),
+                    "unknown" => Some("kind not known"),
+                    _ => None,
+                };
+                if let (Some(kind), Some(at)) = (kind, seconds(at)) {
+                    hang = Some(format!("closed as not responding ({kind}), recorded {}", when(at)));
                 }
             }
             _ => {}
@@ -374,14 +423,13 @@ pub fn rows(text: &str) -> Vec<(&'static str, String)> {
     if let Some(restart) = restart {
         rows.push(("Windows restart", restart));
     }
-    match (fault, fast_fail) {
-        (Some(fault), Some(fast_fail)) => rows.push(("Windows error record", format!("{fault}, {fast_fail}"))),
-        (Some(fault), None) => rows.push(("Windows error record", fault)),
-        (None, Some(fast_fail)) => rows.push(("Windows error record", fast_fail)),
-        (None, None) => {}
+    // the code belongs to the fault: alone it tells nothing of the session
+    if let Some((fault, when)) = fault {
+        let fast_fail = fast_fail.map(|code| format!(", {code}")).unwrap_or_default();
+        rows.push(("Windows error record", format!("{fault}{fast_fail}, recorded {when}")));
     }
     if let Some(hang) = hang {
-        rows.push(("Windows hang record", format!("ended as not responding, {hang}")));
+        rows.push(("Windows hang record", hang));
     }
     rows
 }
@@ -464,11 +512,17 @@ mod tests {
 
     const SEEN: &str = "2026-11-16T10:00:00Z";
 
+    fn restart(events: &[String]) -> Option<String> {
+        restart_record(&system(events), at(SEEN))
+    }
+
     #[test]
     fn a_bugcheck_restart_names_its_code_from_either_record() {
         // Kernel-Power 41 alone: its code is decimal (278 is 0x116)
-        let xml = system(&[boot("2026-11-16T10:01:00Z"), power("2026-11-16T10:01:20Z", 278, 0)]);
-        assert_eq!(restart_record(&xml, at(SEEN)).as_deref(), Some("restart bugcheck 116"));
+        assert_eq!(
+            restart(&[boot("2026-11-16T10:01:00Z"), power("2026-11-16T10:01:20Z", 278, 0)]).as_deref(),
+            Some("restart 60 bugcheck 116")
+        );
         // the BugCheck record of WER, its dump's path left out
         let bugcheck = event(
             "Microsoft-Windows-WER-SystemErrorReporting",
@@ -476,15 +530,18 @@ mod tests {
             "2026-11-16T10:04:00Z",
             r"<Data Name='param1'>0x0000001a (0x0000000000041792, 0xffffe0000c0e3000, 0x0000000000000000, 0x0000000000000000)</Data><Data Name='param2'>C:\Windows\MEMORY.DMP</Data><Data Name='param3'>id</Data>",
         );
-        let xml = system(&[boot("2026-11-16T10:01:00Z"), power("2026-11-16T10:01:20Z", 0, 0), bugcheck]);
-        assert_eq!(restart_record(&xml, at(SEEN)).as_deref(), Some("restart bugcheck 1a"));
-        let rows = rows("restart bugcheck 1a\n");
         assert_eq!(
-            rows,
-            [("Windows restart", "stopped on bugcheck 0x1A (MEMORY_MANAGEMENT)".to_owned())]
+            restart(&[boot("2026-11-16T10:01:00Z"), power("2026-11-16T10:01:20Z", 0, 0), bugcheck]).as_deref(),
+            Some("restart 60 bugcheck 1a")
         );
-        assert_eq!(rows_of("restart bugcheck 116"), "stopped on bugcheck 0x116 (VIDEO_TDR_FAILURE)");
-        assert_eq!(rows_of("restart bugcheck 1d4"), "stopped on bugcheck 0x1D4");
+        assert_eq!(
+            rows("restart 60 bugcheck 1a\n"),
+            [(
+                "Windows restart",
+                "Windows started again 60 s after the last sign of life; its records give bugcheck 0x1A (MEMORY_MANAGEMENT)".to_owned()
+            )]
+        );
+        assert!(rows_of("restart 60 bugcheck 1d4").ends_with("bugcheck 0x1D4"));
     }
 
     fn rows_of(text: &str) -> String {
@@ -493,15 +550,20 @@ mod tests {
 
     #[test]
     fn an_unclean_restart_without_a_bugcheck_says_whether_the_power_button_was_held() {
-        let xml = system(&[boot("2026-11-16T10:01:00Z"), power("2026-11-16T10:01:20Z", 0, 0)]);
-        assert_eq!(restart_record(&xml, at(SEEN)).as_deref(), Some("restart unclean"));
-        let xml = system(&[
-            boot("2026-11-16T10:01:00Z"),
-            power("2026-11-16T10:01:20Z", 0, 133_000_000_000_000_000),
-        ]);
-        assert_eq!(restart_record(&xml, at(SEEN)).as_deref(), Some("restart power-button"));
-        assert!(rows_of("restart unclean").starts_with("unclean shutdown with no bugcheck code recorded (power loss"));
-        assert!(rows_of("restart power-button").ends_with("after the power button was held"));
+        assert_eq!(
+            restart(&[boot("2026-11-16T10:01:00Z"), power("2026-11-16T10:01:20Z", 0, 0)]).as_deref(),
+            Some("restart 60 unclean")
+        );
+        assert_eq!(
+            restart(&[
+                boot("2026-11-16T10:01:00Z"),
+                power("2026-11-16T10:01:20Z", 0, 133_000_000_000_000_000),
+            ])
+            .as_deref(),
+            Some("restart 60 power-button")
+        );
+        assert!(rows_of("restart 60 unclean").contains("an unclean shutdown with no bugcheck code (power loss"));
+        assert!(rows_of("restart 60 power-button").ends_with("the power button held"));
         // the order of older Windows, with no names
         let old = event(
             "Microsoft-Windows-Kernel-Power",
@@ -509,28 +571,37 @@ mod tests {
             "2026-11-16T10:01:20Z",
             "<Data>0</Data><Data>0x0</Data><Data>0x0</Data><Data>0x0</Data><Data>0x0</Data><Data>0</Data><Data>5</Data>",
         );
-        let xml = system(&[boot("2026-11-16T10:01:00Z"), old]);
-        assert_eq!(restart_record(&xml, at(SEEN)).as_deref(), Some("restart power-button"));
+        assert_eq!(
+            restart(&[boot("2026-11-16T10:01:00Z"), old]).as_deref(),
+            Some("restart 60 power-button")
+        );
     }
 
     #[test]
     fn only_the_next_boots_records_tell_the_sessions_end() {
         // no start after the last sign of life: no restart to tell
-        let xml = system(&[boot("2026-11-16T09:00:00Z"), power("2026-11-16T09:00:20Z", 278, 0)]);
-        assert_eq!(restart_record(&xml, at(SEEN)), None);
+        assert_eq!(
+            restart(&[boot("2026-11-16T09:00:00Z"), power("2026-11-16T09:00:20Z", 278, 0)]),
+            None
+        );
         // no unclean-shutdown record at the next boot (Windows does not
         // always write one); the one of a boot after it is another
         // session's
-        let xml = system(&[
-            boot("2026-11-16T10:01:00Z"),
-            boot("2026-11-16T10:05:00Z"),
-            power("2026-11-16T10:05:20Z", 278, 0),
-        ]);
-        assert_eq!(restart_record(&xml, at(SEEN)).as_deref(), Some("restart unrecorded"));
-        assert_eq!(rows_of("restart unrecorded"), "no shutdown record found at the next start");
+        assert_eq!(
+            restart(&[
+                boot("2026-11-16T10:01:00Z"),
+                boot("2026-11-16T10:05:00Z"),
+                power("2026-11-16T10:05:20Z", 278, 0),
+            ])
+            .as_deref(),
+            Some("restart 60 unrecorded")
+        );
+        assert!(rows_of("restart 60 unrecorded").ends_with("no record found of how it had stopped"));
         // past 15 minutes after the next start: not looked at
-        let xml = system(&[boot("2026-11-16T10:01:00Z"), power("2026-11-16T10:20:00Z", 278, 0)]);
-        assert_eq!(restart_record(&xml, at(SEEN)).as_deref(), Some("restart unrecorded"));
+        assert_eq!(
+            restart(&[boot("2026-11-16T10:01:00Z"), power("2026-11-16T10:20:00Z", 278, 0)]).as_deref(),
+            Some("restart 60 unrecorded")
+        );
         // a record from before the next boot is an earlier boot's
         let earlier = event(
             "Microsoft-Windows-WER-SystemErrorReporting",
@@ -538,21 +609,58 @@ mod tests {
             "2026-11-16T10:00:01Z",
             "<Data Name='param1'>0x0000001a (0x0)</Data>",
         );
-        let xml = system(&[earlier, boot("2026-11-16T10:01:00Z"), power("2026-11-16T10:01:20Z", 278, 0)]);
-        assert_eq!(restart_record(&xml, at(SEEN)).as_deref(), Some("restart bugcheck 116"));
+        assert_eq!(
+            restart(&[earlier, boot("2026-11-16T10:01:00Z"), power("2026-11-16T10:01:20Z", 278, 0)]).as_deref(),
+            Some("restart 60 bugcheck 116")
+        );
         // a start later than the report's restart window may follow another
         // end: nothing is told of it
-        let xml = system(&[boot("2026-11-16T10:03:01Z"), power("2026-11-16T10:03:20Z", 278, 0)]);
-        assert_eq!(restart_record(&xml, at(SEEN)), None);
-        let xml = system(&[boot("2026-11-16T10:03:00Z"), power("2026-11-16T10:03:20Z", 278, 0)]);
-        assert_eq!(restart_record(&xml, at(SEEN)).as_deref(), Some("restart bugcheck 116"));
+        assert_eq!(
+            restart(&[boot("2026-11-16T10:03:01Z"), power("2026-11-16T10:03:20Z", 278, 0)]),
+            None
+        );
+        assert_eq!(
+            restart(&[boot("2026-11-16T10:03:00Z"), power("2026-11-16T10:03:20Z", 278, 0)]).as_deref(),
+            Some("restart 180 bugcheck 116")
+        );
         // another provider's 41 or 12 counts for nothing
-        let xml = system(&[
-            event("Other", 12, "2026-11-16T10:01:00Z", ""),
-            event("Other", 41, "2026-11-16T10:01:20Z", "<Data Name='BugcheckCode'>278</Data>"),
-        ]);
-        assert_eq!(restart_record(&xml, at(SEEN)), None);
+        assert_eq!(
+            restart(&[
+                event("Other", 12, "2026-11-16T10:01:00Z", ""),
+                event("Other", 41, "2026-11-16T10:01:20Z", "<Data Name='BugcheckCode'>278</Data>"),
+            ]),
+            None
+        );
         assert_eq!(restart_record("<Events><Event>", at(SEEN)), None);
+    }
+
+    #[test]
+    fn a_normal_shutdown_before_the_next_start_is_told_as_such() {
+        let shutdown = |time: &str| event("Microsoft-Windows-Kernel-General", 13, time, "<Data Name='StopTime'>x</Data>");
+        let next = boot("2026-11-16T10:01:00Z");
+        assert_eq!(
+            restart(&[shutdown("2026-11-16T10:00:20Z"), next.clone()]).as_deref(),
+            Some("restart 60 clean")
+        );
+        assert!(rows_of("restart 60 clean").ends_with("a normal shutdown of Windows was recorded before it"));
+        // the next boot's own shutdown, later, is not the session's
+        assert_eq!(
+            restart(&[next.clone(), shutdown("2026-11-16T10:02:00Z")]).as_deref(),
+            Some("restart 60 unrecorded")
+        );
+        // Windows stopped on a bugcheck while it shut down
+        let xml = [shutdown("2026-11-16T10:00:20Z"), next, power("2026-11-16T10:01:20Z", 0x9F, 0)];
+        assert_eq!(restart(&xml).as_deref(), Some("restart 60 bugcheck 9f"));
+    }
+
+    #[test]
+    fn a_restart_is_looked_for_only_when_the_exit_was_not_seen() {
+        assert!(may_have_restarted(false, Some(1_060), 1_000));
+        // the watcher saw the viewer stop: Windows did not end it
+        assert!(!may_have_restarted(true, Some(1_060), 1_000));
+        // no start since, or not known
+        assert!(!may_have_restarted(false, Some(900), 1_000));
+        assert!(!may_have_restarted(false, None, 1_000));
     }
 
     const STARTED: &str = "2026-12-16T15:37:56Z";
@@ -582,18 +690,40 @@ mod tests {
             0x1ed0,
             (at(STARTED) + 11_644_473_600) * 10_000_000,
             "aurora-viewer.exe",
-            at("2026-12-16T15:36:00Z"),
-            at("2026-12-16T15:43:00Z"),
+            at("2026-12-16T15:38:00Z"),
+            (at("2026-12-16T15:36:00Z"), at("2026-12-16T15:43:00Z")),
         )
     }
 
     #[test]
     fn the_sessions_application_error_gives_its_module_and_offset_never_a_path() {
         let records = app(&[app_error("0x1ed0", &filetime(STARTED))]);
-        assert_eq!(records, ["fault c0000409 aurora-viewer.exe 0.9.15.50 9eb96c1"]);
+        assert_eq!(records, ["fault c0000409 aurora-viewer.exe 0.9.15.50 9eb96c1 -1"]);
         let row = rows_of(&records.join("\n"));
-        assert_eq!(row, "0xC0000409 in aurora-viewer.exe 0.9.15.50 at +0x9eb96c1");
+        assert_eq!(
+            row,
+            "0xC0000409 in aurora-viewer.exe 0.9.15.50 at +0x9eb96c1, recorded 1 s before the end"
+        );
         assert!(!row.contains("Jane"));
+    }
+
+    /// `wevtutil` writes in the PC's code page: a path with letters of
+    /// another language reaches the parser with bytes that are not UTF-8.
+    #[test]
+    fn a_record_of_windows_in_another_language_is_read_whatever_its_code_page() {
+        let names: [&[u8]; 4] = [
+            b"J\xF6rg",          // German, Windows-1252
+            b"Fran\x87ois",      // French, code page 850
+            b"\x95\x5C\x8E\xA6", // Japanese, Shift-JIS: a trail byte that is a backslash
+            b"\xC8\xE2\xE0\xED", // Russian, Windows-1251
+        ];
+        for name in names {
+            let xml = format!("<Events>{}</Events>", fault());
+            let (before, after) = xml.split_once("Jane Doe").unwrap();
+            let bytes = [before.as_bytes(), name, after.as_bytes()].concat();
+            let xml = String::from_utf8_lossy(&bytes);
+            assert_eq!(app(&[xml.into_owned()]), ["fault c0000409 aurora-viewer.exe 0.9.15.50 9eb96c1 -1"]);
+        }
     }
 
     #[test]
@@ -657,12 +787,12 @@ mod tests {
         // P9 at either width
         for p9 in ["00000007", "0000000000000007"] {
             let records = app(&[fault(), wer("BEX64", "aurora-viewer.exe", "c0000409", p9)]);
-            assert_eq!(records, ["fault c0000409 aurora-viewer.exe 0.9.15.50 9eb96c1", "fastfail 7"]);
+            assert_eq!(records, ["fault c0000409 aurora-viewer.exe 0.9.15.50 9eb96c1 -1", "fastfail 7"]);
         }
         let records = app(&[fault(), wer("BEX64", "aurora-viewer.exe", "c0000409", "00000007")]);
         assert_eq!(
             rows_of(&records.join("\n")),
-            "0xC0000409 in aurora-viewer.exe 0.9.15.50 at +0x9eb96c1, fast fail code 7 (abort, by Rust or the C runtime)"
+            "0xC0000409 in aurora-viewer.exe 0.9.15.50 at +0x9eb96c1, fast fail code 7 (abort, by Rust or the C runtime), recorded 1 s before the end"
         );
     }
 
@@ -697,9 +827,12 @@ mod tests {
         // the session's fault was not a fast fail
         let access = fault().replace("<Data Name='ExceptionCode'>c0000409", "<Data Name='ExceptionCode'>c0000005");
         let records = app(&[access, wer("BEX64", "aurora-viewer.exe", "c0000409", "00000007")]);
-        assert_eq!(records, ["fault c0000005 aurora-viewer.exe 0.9.15.50 9eb96c1"]);
+        assert_eq!(records, ["fault c0000005 aurora-viewer.exe 0.9.15.50 9eb96c1 -1"]);
         // a fast fail code alone is still checked when read back
-        assert_eq!(rows_of("fastfail 2"), "fast fail code 2 (stack buffer overrun)");
+        assert!(
+            rows_of("fault c0000409 x.dll 1.0 ab 0\nfastfail 2").contains(", fast fail code 2 (stack buffer overrun), recorded at the end")
+        );
+        assert_eq!(rows_of("fastfail 2"), "");
     }
 
     #[test]
@@ -715,32 +848,53 @@ mod tests {
                 ),
             )
         };
-        assert_eq!(app(&[hang("1ed0", "Top level window is idle")]), ["hang idle"]);
-        assert_eq!(app(&[hang("1ed0", "Cross-process")]), ["hang cross-process"]);
-        assert_eq!(app(&[hang("1ed0", "Something new")]), ["hang other"]);
+        assert_eq!(app(&[hang("1ed0", "Top level window is idle")]), ["hang idle 120"]);
+        assert_eq!(app(&[hang("1ed0", "Cross-process")]), ["hang cross-process 120"]);
+        assert_eq!(app(&[hang("1ed0", "Cross-thread")]), ["hang cross-thread 120"]);
+        // the text of a Windows in another language, or none
+        for kind in [
+            "Fenster der obersten Ebene im Leerlauf",
+            "最上位ウィンドウがアイドル状態",
+            "Fenêtre inactive",
+            "",
+        ] {
+            assert_eq!(app(&[hang("1ed0", kind)]), ["hang unknown 120"]);
+        }
+        // the same fields with names
+        let named = hang("1ed0", "Quiesce").replace("<Data>", "<Data Name='x'>");
+        assert_eq!(app(&[named]), ["hang quiesce 120"]);
         assert!(app(&[hang("1ed1", "Quiesce")]).is_empty());
         assert_eq!(
-            rows_of("hang idle"),
-            "ended as not responding, the top-level window was idle (took no message)"
+            rows_of("hang idle 120"),
+            "closed as not responding (top-level window idle, taking no message), recorded 120 s after the end"
         );
     }
 
     #[test]
     fn lines_of_another_shape_publish_nothing() {
         for line in [
-            "restart bugcheck zz",
-            "restart bugcheck 123456789",
-            "restart soon",
-            r"fault c0000409 C:\Users\Jane\x.dll 1 10",
+            "restart 60 bugcheck zz",
+            "restart 60 bugcheck 123456789",
+            "restart -5 unclean",
+            "restart Jane unclean",
+            "restart 60 soon",
+            "restart",
+            r"fault c0000409 C:\Users\Jane\x.dll 1 10 0",
             "fault c0000409 x.dll 1 10 extra",
-            "fault c0000409 notes.txt 1 10",
+            "fault c0000409 x.dll 1 10 0 extra",
+            "fault c0000409 notes.txt 1 10 0",
+            "fault c0000409 x.dll 1 10 99999999999999999999",
             "fastfail seven",
-            "hang Jane",
+            "hang Jane 0",
+            "hang idle Jane",
             "Jane Doe",
         ] {
             assert!(rows(line).is_empty(), "{line}");
         }
         // a version of another shape is left out, the rest stays
-        assert_eq!(rows_of("fault c0000409 x.dll 1;2 ab"), "0xC0000409 in x.dll at +0xab");
+        assert_eq!(
+            rows_of("fault c0000409 x.dll 1;2 ab 3"),
+            "0xC0000409 in x.dll at +0xab, recorded 3 s after the end"
+        );
     }
 }

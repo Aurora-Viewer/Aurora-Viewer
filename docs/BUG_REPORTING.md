@@ -139,46 +139,61 @@ What each part tells the one who fixes it:
   kernel lines or outside the window, the viewer in a container with its
   own process numbers, and systemd-oomd's kills are not kernel lines.
 - **Windows restart**, **Windows error record**, **Windows hang record**
-  (Windows only, when Windows recorded them; read with the OS GPU reset
-  records, under the same two-second budget, `crash/windows_end.rs`):
+  (Windows only, when Windows recorded them; read from its event log with
+  the OS GPU reset records, under the same two-second budget,
+  `crash/windows_end.rs`). They say what Windows recorded and when, not
+  what caused the end; the time is counted from the end of the session, or
+  from its last sign of life when the watcher did not see the end:
   - **Windows restart**, when the watcher did not see the end and
     Windows started again within 180 s of the session's last sign of life
-    (the End of session row's "Windows started again right after"): how
-    that boot ended, from the next boot's records (from its start,
-    Kernel-General 12, to 15 minutes after it, before any later start): "stopped on bugcheck 0x116 (VIDEO_TDR_FAILURE)"
-    (Kernel-Power 41's code, or the BugCheck record Windows Error
-    Reporting files once it read the dump; a short list of usual
-    bugchecks is named, others are given by code), "unclean shutdown
-    with no bugcheck code recorded" (power loss, a hard hang, the reset
-    button, or a bugcheck Windows could not write; "after the power
-    button was held" when Windows noted it), or "no shutdown record found
-    at the next start" (Windows does not always write one: it tells
-    nothing either way). 0x116, 0x117 and 0x119 point at the video
-    driver, 0x1A and 0x50 at memory, 0x124 at the hardware. The report is
-    built at the viewer's next start, so a BugCheck record Windows had
-    not filed by then is not seen.
+    (the End of session row's "Windows started again right after"): after
+    how long, and how the boot before had ended, from the next boot's
+    records (from its start, Kernel-General 12, to 15 minutes after it,
+    before any later start):
+    - "bugcheck 0x116 (VIDEO_TDR_FAILURE)": Kernel-Power 41's code, or the
+      BugCheck record Windows Error Reporting files once it read the dump;
+      a short list of usual bugchecks is named, others are given by code.
+      0x116, 0x117 and 0x119 point at the video driver, 0x1A and 0x50 at
+      memory, 0x124 at the hardware;
+    - "an unclean shutdown with no bugcheck code": power loss, a hard
+      hang, the reset button, or a bugcheck Windows could not write; "the
+      power button held" when Windows noted it;
+    - "a normal shutdown of Windows was recorded before it": a shut down
+      or a restart asked of Windows (Kernel-General 13), by the user or an
+      update, that the watcher did not hear;
+    - "no record found of how it had stopped": Windows does not always
+      write one, so it tells nothing either way.
+
+    The report is built at the viewer's next start: a BugCheck record
+    Windows had not filed by then is not seen.
   - **Windows error record**: Windows' "Application Error" record (1000)
     of the session's own process (the viewer's executable, its pid and
     its exact creation time: a pid is reused, not that), written for
     a fault no handler of the viewer saw, a fast fail above all (exit
     code `0xC0000409`): the exception code, the module's file name, its
     version and the offset of the fault in it ("0xC0000409 in
-    aurora-viewer.exe 0.9.15.50 at +0x9eb96c1"); an offset in
-    `aurora-viewer.exe` can be read against that version's symbols.
+    aurora-viewer.exe 0.9.15.50 at +0x9eb96c1, recorded 1 s before the
+    end"); an offset in `aurora-viewer.exe` can be read against that
+    version's symbols. The module is the one the fault was in, loaded in
+    the viewer: a driver or an overlay as well as the viewer itself.
     Where Windows Error Reporting is on, its BEX record adds the fast
     fail's code: 7 an abort (by Rust or the C runtime), 2 a stack buffer
     overrun, 5 an invalid argument to the C runtime, 10 Control Flow
     Guard. That record names no process: it is taken only after the
     session's own fast fail, at the same module and offset, within two
     minutes, and left out when another process of the viewer failed at
-    that place in the window or two such records disagree.
+    that place in the window or two such records disagree. Windows may
+    file it after the report is built: the row then has no such code.
   - **Windows hang record**: Windows' "Application Hang" record (1002)
-    of the session's process, when Windows ended it as not responding
-    (exit code `0xCFFFFFFF`), with its kind (the top-level window was
-    idle, waiting to quiesce, or waiting on another process).
+    of the session's process, closed as not responding (exit code
+    `0xCFFFFFFF`), with its kind (the top-level window idle, waiting to
+    quiesce, or waiting on another process or thread; "kind not known"
+    for a text the viewer does not know, such as one in another language).
 
-  The paths, report ids and the rest of each record stay in the event
-  log; a record of another shape is left out.
+  No row is no proof that nothing happened: the log may be refused, full
+  or slower than the budget. The paths, user names, report ids and the
+  rest of each record stay in the event log, and no other program's
+  records are kept; a record of another shape is left out.
 - **Window**: answering until the end, or not answering for the last N s.
   A window that came out of a freeze in the last 60 s reads "answering
   again M s before the end, after not answering for about N s": Windows
