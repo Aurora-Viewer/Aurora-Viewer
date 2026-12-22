@@ -6606,7 +6606,6 @@ ui-options-network = Red
 ui-options-maximum-bandwidth = Ancho de banda máximo
 ui-options-maximum-bandwidth-hint = Limita lo que pueden enviar los simuladores. Con un valor más alto se cargan antes los objetos, los avatares y lo que llevan puesto. Si se pierden paquetes, Aurora pide automáticamente menos datos.
 ui-options-download-connections = Conexiones de descarga
-ui-options-download-connections-hint = Controla cuántas texturas y mallas se descargan a la vez. El modo automático se adapta a la conexión. El modo limitado ayuda si la conexión se corta al cargar una región. Si se detecta un adaptador que pierde la conexión con muchas descargas, se usará siempre el modo limitado. Se aplica al volver a abrir Aurora.
 ui-options-download-connections-detected = Las descargas están limitadas en este equipo porque se detectó { $adapter }.
 ui-options-download-connections-blocked = Opción no disponible en este equipo. { $adapter } pierde la conexión si hay demasiadas descargas simultáneas.
 ui-options-download-connections-automatic = Automático

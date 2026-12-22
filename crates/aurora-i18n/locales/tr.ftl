@@ -6588,7 +6588,6 @@ ui-options-network = Ağ
 ui-options-maximum-bandwidth = En fazla bant genişliği
 ui-options-maximum-bandwidth-hint = Simülatörlerin gönderebileceği miktar. Daha fazlasıyla nesneler, avatarlar ve giydikleri daha hızlı gelir; paketler kaybolurken kendiliğinden daha azı istenir.
 ui-options-download-connections = İndirme bağlantıları
-ui-options-download-connections-hint = Aynı anda kaç doku ve örgünün indirileceği. Otomatik bağlantıyı izler; Sınırlı, bir bölge yüklenirken ağ koptuğunda işe yarar. Çok sayıda indirmede bağlantısını kaybettiği bilinen bir ağ bağdaştırıcısıyla her zaman sınırlı kalırlar. Bir sonraki başlatmada uygulanır.
 ui-options-download-connections-detected = Bu bilgisayarda indirmeler sınırlı kalır: { $adapter } bulundu.
 ui-options-download-connections-blocked = Bu bilgisayarda kullanılamaz: { $adapter }, aynı anda çok fazla indirme çalıştığında bağlantısını kaybeder.
 ui-options-download-connections-automatic = Otomatik

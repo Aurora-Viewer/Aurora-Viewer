@@ -6696,7 +6696,6 @@ ui-options-network = Sieć
 ui-options-maximum-bandwidth = Maksymalna przepustowość
 ui-options-maximum-bandwidth-hint = Ile mogą wysyłać symulatory. Obiekty, awatary i to, co mają na sobie, docierają szybciej przy większej wartości; przy utracie pakietów przeglądarka sama prosi o mniej.
 ui-options-download-connections = Połączenia pobierania
-ui-options-download-connections-hint = Ile tekstur i meszy pobiera się jednocześnie. „Automatycznie” dopasowuje się do połączenia; „Ograniczone” pomaga, gdy sieć zrywa się podczas wczytywania regionu. Przy karcie sieciowej znanej z gubienia łącza przy wielu pobraniach pozostają zawsze ograniczone. Działa od następnego uruchomienia.
 ui-options-download-connections-detected = Na tym komputerze pobieranie pozostaje ograniczone: wykryto { $adapter }.
 ui-options-download-connections-blocked = Niedostępne na tym komputerze: { $adapter } traci połączenie, gdy jednocześnie trwa zbyt wiele pobrań.
 ui-options-download-connections-automatic = Automatycznie

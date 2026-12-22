@@ -6636,7 +6636,6 @@ ui-options-network = Netzwerk
 ui-options-maximum-bandwidth = Maximale Bandbreite
 ui-options-maximum-bandwidth-hint = Was die Simulatoren senden dürfen. Mit mehr kommen Objekte, Avatare und was sie tragen schneller an; bei Paketverlust wird von selbst weniger angefordert.
 ui-options-download-connections = Download-Verbindungen
-ui-options-download-connections-hint = Wie viele Texturen und Meshes gleichzeitig heruntergeladen werden. „Automatisch“ richtet sich nach der Verbindung; „Begrenzt“ hilft, wenn das Netzwerk ausfällt, während eine Region lädt. Bei einem Netzwerkadapter, der bekanntermaßen bei vielen Downloads seine Verbindung verliert, bleiben sie immer begrenzt. Gilt ab dem nächsten Start.
 ui-options-download-connections-detected = Auf diesem Computer bleiben die Downloads begrenzt: { $adapter } wurde gefunden.
 ui-options-download-connections-blocked = Auf diesem Computer nicht verfügbar: { $adapter } verliert seine Verbindung, wenn zu viele Downloads gleichzeitig ausgeführt werden.
 ui-options-download-connections-automatic = Automatisch
