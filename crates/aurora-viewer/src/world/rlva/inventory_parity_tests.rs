@@ -407,6 +407,36 @@ fn rlv_keeps_its_name_under_the_placement_locks() {
     }
 }
 
+/// get_is_category_renameable (llinventoryfunctions.cpp): Appearance's
+/// "Rename outfit" (`World::rlva_folder_renameable`, read by its menu and its
+/// dispatch) and the inventory's Rename give the same answer: a folder locked
+/// by name, or holding one, keeps its name.
+#[test]
+fn outfit_rename_follows_the_folder_locks() {
+    let mut l = linked();
+    let (spare, issuer) = (l.spare, l.issuer);
+    let (rlv, root, nil) = (shared(&l), l.world.inventory.root, Uuid::nil());
+    let outside = folder(&mut l.world, 0xF0F2, root, "Boxes", -1);
+    let check = |l: &Linked, expected: [bool; 3], when: &str| {
+        for (id, expected) in [rlv, spare, outside].into_iter().zip(expected) {
+            assert_eq!(l.world.rlva_folder_renameable(id, nil), expected, "{when}: {id}");
+            assert_eq!(
+                l.world.rlva_inventory_mutation_allowed(&rename(id, "Other"), nil),
+                expected,
+                "{when}: {id}, the inventory's"
+            );
+        }
+    };
+    check(&l, [true; 3], "nothing set");
+    say(&mut l.world, issuer, "@detachallthis:spare=n");
+    check(&l, [false, false, true], "a lock by name");
+    say(&mut l.world, issuer, "@detachallthis:spare=y");
+    say(&mut l.world, issuer, "@sharedwear=n");
+    check(&l, [false, true, true], "a placement rule");
+    say(&mut l.world, issuer, "@sharedwear=y");
+    check(&l, [true; 3], "lifted");
+}
+
 fn item(id: u128, parent: Uuid, name: &str, kind: i32, flags: u32) -> InvItem {
     InvItem {
         id: Uuid::from_u128(id),

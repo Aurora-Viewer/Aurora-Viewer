@@ -1447,7 +1447,14 @@ impl App {
                     crate::world::appearance::folder_originals(&self.world.inventory, id).any(|item| worn.contains(&item))
                 });
             let category_only = !matches!(update, aurora_net::outfits::categories::Update::Trash(_));
-            let plan = if blocked {
+            // rename_category (Firestorm, indra/newview/llinventoryfunctions.cpp)
+            // asks again as the name is sent: a lock may have come with the
+            // dialog open.
+            let name_kept = matches!(update, aurora_net::outfits::categories::Update::Rename(_))
+                && !self.world.rlva_folder_renameable(id, uuid::Uuid::nil());
+            let plan = if name_kept {
+                Err(aurora_i18n::tr!("rlva-blocked").into())
+            } else if blocked {
                 Err(aurora_i18n::tr!("world-appearance-an-outfit-holding-worn-or-locked-items-cannot-be-deleted").into())
             } else {
                 crate::world::appearance::category_plan(&self.world.inventory, id, update)

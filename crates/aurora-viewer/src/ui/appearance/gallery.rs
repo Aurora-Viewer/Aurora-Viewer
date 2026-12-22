@@ -5,6 +5,10 @@
 //   newview/llpanelwearing.cpp, newview/llpanelwearing.h
 //     Copyright (C) 2010-2015, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/llinventoryfunctions.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (RLVa:KB, folder rename lock)
 //   newview/rlvlocks.cpp, newview/rlvlocks.h
 //     Copyright (c) 2009-2011, Kitty Barnett
 //     originally LGPL 2.1
@@ -54,8 +58,10 @@ pub(super) struct MenuRules {
     pub replace: bool,
     pub add: bool,
     pub remove: bool,
-    /// Image, favorites and rename: the folder is the user's own outfit.
+    /// Image and favorites: the folder is the user's own outfit.
     pub folder: bool,
+    /// The same, unless RLVa keeps the folder's name (get_is_category_renameable).
+    pub rename: bool,
     pub favorite: bool,
     /// "Edit outfit" shows on the current outfit only.
     pub current: bool,
@@ -70,12 +76,14 @@ pub(super) struct MenuRules {
 /// getCanRemoveOutfit (RlvFolderLocks::canRemoveFolder and canRemoveItem,
 /// through LLFindNonRemovableObjects) hides its Delete while an RLVa
 /// inventory lock holds the folder; outfit folders hold links, which stay
-/// removable.
+/// removable. Rename follows get_is_category_renameable on both kinds, as
+/// LLOutfitListBase::isActionEnabled does (Firestorm, lloutfitslist.cpp).
 pub(super) fn rlva_rules(world: &World, id: Uuid, mut rules: MenuRules) -> MenuRules {
     let locks = world.rlva_wear_locks();
     rules.replace &= locks.folder_allows(id, true);
     rules.add &= locks.folder_allows(id, true);
     rules.remove &= locks.folder_allows(id, false);
+    rules.rename &= world.rlva_folder_renameable(id, Uuid::nil());
     if crate::world::outfit_folders::old_style_outfit(&world.inventory, id) && !world.rlva_outfit_removable(id) {
         rules.delete = None;
     }
@@ -112,6 +120,7 @@ pub(super) fn menu_rules(inv: &Inventory, worn: &HashSet<Uuid>, busy: bool, id: 
         add: wear_ready && can_add,
         remove: ready && can_remove,
         folder: idle,
+        rename: idle,
         favorite: folder.info.favorite,
         current,
         save: ready && typed,
@@ -356,7 +365,7 @@ fn menu_body(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut AppearanceU
         p,
         "pencil-filled",
         aurora_i18n::tr!("ui-appearance-gallery-rename-your-outfit"),
-        rules.folder,
+        rules.rename,
     ) {
         st.gallery.rename = Some((id, folder.info.name.clone()));
         st.gallery.focus = true;
