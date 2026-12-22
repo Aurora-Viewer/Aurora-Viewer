@@ -219,6 +219,11 @@ async fn transfer(
                 biased;
                 change = command.changed() => {
                     change.map_err(|_| Outcome::Cancelled)?;
+                    // Once all advertised bytes are written, let the response finish.
+                    // Pausing here would resume at EOF and request an invalid range.
+                    if progress.total == Some(progress.written) && *command.borrow_and_update() != Command::Cancel {
+                        continue;
+                    }
                     break None;
                 }
                 next = response.chunk() => next,
@@ -231,6 +236,7 @@ async fn transfer(
                     }
                     destination.write_all(&chunk)?;
                     progress.written = next;
+                    progress.can_pause = range.is_some() && progress.total != Some(next);
                     retries = 0;
                     if reported.elapsed() >= Duration::from_millis(200) {
                         report(progress);
@@ -249,7 +255,7 @@ async fn transfer(
             }
         };
         if let Some(error) = interrupted {
-            if progress.written > 0 && range.is_none() {
+            if progress.written > 0 && (range.is_none() || progress.total == Some(progress.written)) {
                 return Err(error);
             }
             reconnect(&mut retries, progress, &mut command, &mut report, error).await?;
@@ -326,10 +332,11 @@ mod tests {
     async fn check_video_download_publication() {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
-        for (body, expected, compete) in [
-            ("video", Some("video"), false),
-            ("vid", None, false),
-            ("video", Some("other"), true),
+        for (body, expected, compete, late_pause) in [
+            ("video", Some("video"), false, false),
+            ("vid", None, false, false),
+            ("video", Some("other"), true, false),
+            ("video", Some("video"), false, true),
         ] {
             let directory = std::env::temp_dir().join(format!("aurora-video-save-test-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir(&directory).unwrap();
@@ -347,17 +354,28 @@ mod tests {
                         break;
                     }
                 }
-                stream
-                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 5\r\nConnection: close\r\n\r\n")
-                    .await
-                    .unwrap();
+                let range_headers = if late_pause {
+                    "Accept-Ranges: bytes\r\nETag: \"fixture\"\r\n"
+                } else {
+                    ""
+                };
+                let headers =
+                    format!("HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 5\r\n{range_headers}Connection: close\r\n\r\n");
+                stream.write_all(headers.as_bytes()).await.unwrap();
                 held.await.unwrap();
                 stream.write_all(body.as_bytes()).await.unwrap();
             });
             let destination = path.clone();
-            let (_control, command) = watch::channel(Command::Run);
-            let save =
-                tokio::spawn(async move { transfer(&Client::new(), &format!("http://{address}"), &destination, command, |_| {}).await });
+            let (control, command) = watch::channel(Command::Run);
+            let save = tokio::spawn(async move {
+                transfer(&Client::new(), &format!("http://{address}"), &destination, command, |progress| {
+                    if late_pause && progress.written == 5 {
+                        assert!(!progress.can_pause);
+                        control.send(Command::Pause).unwrap();
+                    }
+                })
+                .await
+            });
             tokio::time::timeout(Duration::from_secs(5), async {
                 while directory.read_dir().unwrap().next().is_none() {
                     tokio::time::sleep(Duration::from_millis(10)).await;
@@ -369,9 +387,12 @@ mod tests {
             if compete {
                 std::fs::write(&path, "other").unwrap();
             }
+            if late_pause {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
             finish.send(()).unwrap();
             server.await.unwrap();
-            let result = save.await.unwrap();
+            let result = tokio::time::timeout(Duration::from_secs(5), save).await.unwrap().unwrap();
             if compete {
                 assert_eq!(result, Err(Outcome::Exists));
             } else if expected.is_some() {

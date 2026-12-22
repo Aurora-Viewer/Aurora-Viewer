@@ -1874,12 +1874,13 @@ pub async fn fetch_clip(client: &reqwest::Client, clip: &Clip) -> Result<ClipInf
         aspect: None,
     };
     if let ClipSource::Reddit(id) = &clip.0 {
-        info.aspect = stream_info(client, clip).await?;
+        let stream = stream_info(client, clip).await;
         // Reddit shares can publish a combined MP4 for the same clip. Using it
         // keeps picture and sound together on native players with HLS issues.
         if let Ok(Some(progressive)) = tokio::time::timeout(Duration::from_secs(8), reddit_direct_progressive(client, id)).await {
             return Ok(progressive);
         }
+        info.aspect = stream?;
         return Ok(info);
     }
     let ClipSource::Hosted(video) = &clip.0 else {
