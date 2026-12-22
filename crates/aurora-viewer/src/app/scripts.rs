@@ -471,7 +471,12 @@ impl App {
         {
             self.script_editors.demo_selection(&self.egui_ctx, mode == "multiline-outdent");
         }
-        if self.frame_count == 300 && matches!(mode.as_str(), "preprocessor" | "processed" | "object-preprocessor") {
+        if self.frame_count == 300
+            && matches!(
+                mode.as_str(),
+                "preprocessor" | "processed" | "object-preprocessor" | "optimizations"
+            )
+        {
             crate::world::inventory::demo::seed(&mut self.world.inventory, self.world.agent_id);
             if let Some(mut include) = self.world.inventory.items.get(&Uuid::from_u128(8102)).cloned() {
                 include.id = Uuid::from_u128(8103);
@@ -505,13 +510,15 @@ impl App {
                     | "processed"
                     | "object-preprocessor"
                     | "preprocessor-error"
+                    | "optimizations"
+                    | "optimizations-preferences"
             )
             && let Some(target) = self.script_editors.documents.first().map(|e| e.target)
         {
             self.script_editors
                 .demo_tools(target, &self.egui_ctx, &mode, &mut self.settings.script_editor);
         }
-        if self.frame_count == 430 && mode == "processed" {
+        if self.frame_count == 430 && matches!(mode.as_str(), "processed" | "optimizations") {
             self.script_editors.demo_processed(&self.egui_ctx);
         }
         if self.frame_count == 320
@@ -586,7 +593,7 @@ impl App {
         if self.frame_count == 360
             && matches!(
                 mode.as_str(),
-                "save" | "object-save" | "experience-save" | "preprocessor" | "processed" | "object-preprocessor"
+                "save" | "object-save" | "experience-save" | "preprocessor" | "processed" | "object-preprocessor" | "optimizations"
             )
         {
             let Some(target) = self.script_editors.documents.first().map(|e| e.target) else {

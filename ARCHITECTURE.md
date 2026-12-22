@@ -3520,7 +3520,17 @@ all together or per object.
 `ui/scripts/preprocessor/` prepares the save on a separate thread: lexing,
 C macros and conditional expressions, includes of scripts from the
 inventory, optional local includes, LSL transformations of extended lists
-and `switch`, removal of unused functions/variables. The include requests
+and `switch`, then the optimization passes of
+`preprocessor/passes.rs` on the lowered standard LSL, each behind its own
+switch in the script preferences (`settings.rs`: inlining of single-use
+void helpers, constant-global substitution, pure-builtin and constant
+expression folding with dead-branch removal, local constant propagation
+and dead locals, removal of default initializers and redundant casts,
+integer `++`/`--` rewriting, removal of unused functions/variables,
+name shortening, in that order; the unused-code pass is the long-standing
+`lsl::optimize`). The passes rewrite spans of the generated text only and
+skip whatever they cannot prove safe, so line markers and the wrapped
+original source survive. The include requests
 and their replies go through the editor's actions; no network or file wait
 blocks a frame. The original source is wrapped with Firestorm's markers and
 decoded on opening, while the simulator compiles the preprocessed result.

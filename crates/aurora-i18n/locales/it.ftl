@@ -9992,7 +9992,6 @@ script-preferences-search-left = Preferisci la ricerca a sinistra
 script-preferences-search-inline = Incorpora la ricerca quando l'editor è abbastanza largo
 script-preferences-convert-tabs = Converti in spazi i tab dei file
 script-preferences-preprocessor = Attiva il preprocessore LSL
-script-preferences-optimize = Ottimizzatore di script
 script-preferences-switches = Istruzione switch()
 script-preferences-lazy-lists = Liste lazy
 script-preferences-disk-includes = #include dal disco locale

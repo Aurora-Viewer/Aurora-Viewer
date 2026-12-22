@@ -9981,7 +9981,6 @@ script-preferences-search-left = 優先在左側顯示搜尋
 script-preferences-search-inline = 編輯器足夠寬時內嵌搜尋
 script-preferences-convert-tabs = 將檔案中的製表符轉為空格
 script-preferences-preprocessor = 啟用 LSL 前處理器
-script-preferences-optimize = 指令碼最佳化器
 script-preferences-switches = switch() 語句
 script-preferences-lazy-lists = 惰性清單
 script-preferences-disk-includes = 從本地磁碟 #include

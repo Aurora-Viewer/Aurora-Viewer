@@ -10075,7 +10075,6 @@ script-preferences-search-left = Suche bevorzugt links
 script-preferences-search-inline = Suche einbetten, wenn der Editor breit genug ist
 script-preferences-convert-tabs = Tabulatoren aus Dateien in Leerzeichen umwandeln
 script-preferences-preprocessor = LSL-Präprozessor aktivieren
-script-preferences-optimize = Skriptoptimierer
 script-preferences-switches = switch()-Anweisung
 script-preferences-lazy-lists = Lazy Lists
 script-preferences-disk-includes = #include von der lokalen Festplatte

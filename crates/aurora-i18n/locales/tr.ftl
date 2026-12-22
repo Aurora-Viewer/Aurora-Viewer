@@ -10006,7 +10006,6 @@ script-preferences-search-left = Aramayı solda tercih et
 script-preferences-search-inline = Düzenleyici yeterince genişken aramayı içine yerleştir
 script-preferences-convert-tabs = Dosyalardaki sekmeleri boşluğa dönüştür
 script-preferences-preprocessor = LSL ön işlemcisini etkinleştir
-script-preferences-optimize = Komut dosyası iyileştirici
 script-preferences-switches = switch() ifadesi
 script-preferences-lazy-lists = Tembel listeler
 script-preferences-disk-includes = Yerel diskten #include

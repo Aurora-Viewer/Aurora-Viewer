@@ -393,17 +393,19 @@ enum PrefsPage {
     Look,
     Editing,
     Preprocessing,
+    Optimizations,
     External,
 }
 
 impl PrefsPage {
-    const ALL: [Self; 4] = [Self::Look, Self::Editing, Self::Preprocessing, Self::External];
+    const ALL: [Self; 5] = [Self::Look, Self::Editing, Self::Preprocessing, Self::Optimizations, Self::External];
 
     fn icon(self) -> &'static str {
         match self {
             Self::Look => "palette-filled",
             Self::Editing => "keyboard-filled",
             Self::Preprocessing => "replace-filled",
+            Self::Optimizations => "gauge-filled",
             Self::External => "external-link-filled",
         }
     }
@@ -413,6 +415,7 @@ impl PrefsPage {
             Self::Look => aurora_i18n::tr!("script-preferences-page-look"),
             Self::Editing => aurora_i18n::tr!("script-preferences-page-editing"),
             Self::Preprocessing => aurora_i18n::tr!("script-preferences-page-preprocessing"),
+            Self::Optimizations => aurora_i18n::tr!("script-preferences-page-optimizations"),
             Self::External => aurora_i18n::tr!("script-preferences-page-external"),
         }
     }
@@ -422,6 +425,7 @@ impl PrefsPage {
             Self::Look => "script_prefs_look",
             Self::Editing => "script_prefs_editing",
             Self::Preprocessing => "script_prefs_preprocessing",
+            Self::Optimizations => "script_prefs_optimizations",
             Self::External => "script_prefs_external",
         }
     }
@@ -477,6 +481,7 @@ impl Preferences {
                     PrefsPage::Look => self.look_page(ui, p, settings),
                     PrefsPage::Editing => self.editing_page(ui, p, settings),
                     PrefsPage::Preprocessing => self.preprocessing_page(ui, p, settings),
+                    PrefsPage::Optimizations => self.optimizations_page(ui, p, settings),
                     PrefsPage::External => self.external_page(ui, p, settings),
                 });
             });
@@ -641,7 +646,7 @@ impl Preferences {
             aurora_i18n::tr!("script-preferences-preprocessor"),
         );
         ui.add_enabled_ui(settings.preprocessor, |ui| {
-            crate::ui::widgets::switch_labeled(ui, p, &mut settings.optimize, aurora_i18n::tr!("script-preferences-optimize"));
+            crate::ui::widgets::switch_labeled(ui, p, &mut settings.optimize, aurora_i18n::tr!("script-opt-unused"));
             crate::ui::widgets::switch_labeled(ui, p, &mut settings.switches, aurora_i18n::tr!("script-preferences-switches"));
             crate::ui::widgets::switch_labeled(ui, p, &mut settings.lazy_lists, aurora_i18n::tr!("script-preferences-lazy-lists"));
             crate::ui::widgets::switch_labeled(
@@ -669,6 +674,218 @@ impl Preferences {
                     }
                 });
             });
+        });
+    }
+
+    /// Open the window on the Optimizations page (the demo's capture mode).
+    pub(super) fn open_optimizations(&mut self) {
+        self.open = true;
+        self.page = PrefsPage::Optimizations;
+    }
+
+    fn optimizations_page(&mut self, ui: &mut egui::Ui, p: &Palette, settings: &mut ScriptSettings) {
+        section_header(ui, p, PrefsPage::Optimizations.icon(), PrefsPage::Optimizations.title());
+        ui.label(RichText::new(aurora_i18n::tr!("script-opt-intro")).small().color(p.muted));
+        if !settings.preprocessor {
+            ui.label(
+                RichText::new(aurora_i18n::tr!("script-opt-needs-preprocessor"))
+                    .small()
+                    .color(p.muted),
+            );
+        }
+        ui.add_space(6.0);
+        let small_size = ui.style().text_styles.get(&egui::TextStyle::Small).map_or(11.0, |font| font.size);
+        let code_font = crate::ui::fonts::editor_font(ui.ctx(), &settings.editor_font_family, small_size);
+        // Disabled while the preprocessor is off; the saved choices
+        // stay. Two columns when the page is wide enough for them
+        // (five switches each) so all ten rows show without scrolling;
+        // one column when it is not.
+        ui.add_enabled_ui(settings.preprocessor, |ui| {
+            if ui.available_width() >= 520.0 {
+                ui.columns(2, |cols| {
+                    optimization_switch(
+                        &mut cols[0],
+                        p,
+                        &mut settings.optimize,
+                        aurora_i18n::tr!("script-opt-unused"),
+                        aurora_i18n::tr!("script-opt-unused-hint"),
+                        false,
+                        code_font.clone(),
+                    );
+                    optimization_switch(
+                        &mut cols[0],
+                        p,
+                        &mut settings.optimize_defaults,
+                        aurora_i18n::tr!("script-opt-defaults"),
+                        aurora_i18n::tr!("script-opt-defaults-hint"),
+                        false,
+                        code_font.clone(),
+                    );
+                    optimization_switch(
+                        &mut cols[0],
+                        p,
+                        &mut settings.optimize_casts,
+                        aurora_i18n::tr!("script-opt-casts"),
+                        aurora_i18n::tr!("script-opt-casts-hint"),
+                        false,
+                        code_font.clone(),
+                    );
+                    optimization_switch(
+                        &mut cols[0],
+                        p,
+                        &mut settings.optimize_const_globals,
+                        aurora_i18n::tr!("script-opt-const-globals"),
+                        aurora_i18n::tr!("script-opt-const-globals-hint"),
+                        false,
+                        code_font.clone(),
+                    );
+                    optimization_switch(
+                        &mut cols[0],
+                        p,
+                        &mut settings.optimize_short_names,
+                        aurora_i18n::tr!("script-opt-short-names"),
+                        aurora_i18n::tr!("script-opt-short-names-hint"),
+                        true,
+                        code_font.clone(),
+                    );
+                    optimization_switch(
+                        &mut cols[1],
+                        p,
+                        &mut settings.optimize_inline,
+                        aurora_i18n::tr!("script-opt-inline"),
+                        aurora_i18n::tr!("script-opt-inline-hint"),
+                        false,
+                        code_font.clone(),
+                    );
+                    optimization_switch(
+                        &mut cols[1],
+                        p,
+                        &mut settings.optimize_folding,
+                        aurora_i18n::tr!("script-opt-folding"),
+                        aurora_i18n::tr!("script-opt-folding-hint"),
+                        false,
+                        code_font.clone(),
+                    );
+                    optimization_switch(
+                        &mut cols[1],
+                        p,
+                        &mut settings.optimize_local_constants,
+                        aurora_i18n::tr!("script-opt-local-constants"),
+                        aurora_i18n::tr!("script-opt-local-constants-hint"),
+                        false,
+                        code_font.clone(),
+                    );
+                    optimization_switch(
+                        &mut cols[1],
+                        p,
+                        &mut settings.optimize_increments,
+                        aurora_i18n::tr!("script-opt-increments"),
+                        aurora_i18n::tr!("script-opt-increments-hint"),
+                        false,
+                        code_font.clone(),
+                    );
+                    optimization_switch(
+                        &mut cols[1],
+                        p,
+                        &mut settings.optimize_builtin_folds,
+                        aurora_i18n::tr!("script-opt-builtins"),
+                        aurora_i18n::tr!("script-opt-builtins-hint"),
+                        false,
+                        code_font.clone(),
+                    );
+                });
+            } else {
+                optimization_switch(
+                    ui,
+                    p,
+                    &mut settings.optimize,
+                    aurora_i18n::tr!("script-opt-unused"),
+                    aurora_i18n::tr!("script-opt-unused-hint"),
+                    false,
+                    code_font.clone(),
+                );
+                optimization_switch(
+                    ui,
+                    p,
+                    &mut settings.optimize_defaults,
+                    aurora_i18n::tr!("script-opt-defaults"),
+                    aurora_i18n::tr!("script-opt-defaults-hint"),
+                    false,
+                    code_font.clone(),
+                );
+                optimization_switch(
+                    ui,
+                    p,
+                    &mut settings.optimize_casts,
+                    aurora_i18n::tr!("script-opt-casts"),
+                    aurora_i18n::tr!("script-opt-casts-hint"),
+                    false,
+                    code_font.clone(),
+                );
+                optimization_switch(
+                    ui,
+                    p,
+                    &mut settings.optimize_const_globals,
+                    aurora_i18n::tr!("script-opt-const-globals"),
+                    aurora_i18n::tr!("script-opt-const-globals-hint"),
+                    false,
+                    code_font.clone(),
+                );
+                optimization_switch(
+                    ui,
+                    p,
+                    &mut settings.optimize_short_names,
+                    aurora_i18n::tr!("script-opt-short-names"),
+                    aurora_i18n::tr!("script-opt-short-names-hint"),
+                    true,
+                    code_font.clone(),
+                );
+                optimization_switch(
+                    ui,
+                    p,
+                    &mut settings.optimize_inline,
+                    aurora_i18n::tr!("script-opt-inline"),
+                    aurora_i18n::tr!("script-opt-inline-hint"),
+                    false,
+                    code_font.clone(),
+                );
+                optimization_switch(
+                    ui,
+                    p,
+                    &mut settings.optimize_folding,
+                    aurora_i18n::tr!("script-opt-folding"),
+                    aurora_i18n::tr!("script-opt-folding-hint"),
+                    false,
+                    code_font.clone(),
+                );
+                optimization_switch(
+                    ui,
+                    p,
+                    &mut settings.optimize_local_constants,
+                    aurora_i18n::tr!("script-opt-local-constants"),
+                    aurora_i18n::tr!("script-opt-local-constants-hint"),
+                    false,
+                    code_font.clone(),
+                );
+                optimization_switch(
+                    ui,
+                    p,
+                    &mut settings.optimize_increments,
+                    aurora_i18n::tr!("script-opt-increments"),
+                    aurora_i18n::tr!("script-opt-increments-hint"),
+                    false,
+                    code_font.clone(),
+                );
+                optimization_switch(
+                    ui,
+                    p,
+                    &mut settings.optimize_builtin_folds,
+                    aurora_i18n::tr!("script-opt-builtins"),
+                    aurora_i18n::tr!("script-opt-builtins-hint"),
+                    false,
+                    code_font.clone(),
+                );
+            }
         });
     }
 
@@ -714,6 +931,66 @@ impl Preferences {
                 .color(p.muted),
         );
     }
+}
+
+/// Split a hint into plain and code spans at its backticks. An odd
+/// number of backticks (an unmatched one) leaves the whole hint plain.
+fn hint_sections(hint: &str) -> Vec<(&str, bool)> {
+    if !hint.matches('`').count().is_multiple_of(2) {
+        return vec![(hint, false)];
+    }
+    let mut sections = Vec::new();
+    let mut code = false;
+    for part in hint.split('`') {
+        if !part.is_empty() {
+            sections.push((part, code));
+        }
+        code = !code;
+    }
+    sections
+}
+
+/// One optimization pass switch with its hint, as drawn on the
+/// Optimisations page: the hint sits under the label, indented by
+/// the switch and its spacing, with code spans in the editor font,
+/// and a wider gap after it than before it so each switch and hint
+/// read as one group. `warning` marks the one hint with a real
+/// downside (shortened names) with the alert glyph.
+fn optimization_switch(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    value: &mut bool,
+    label: &'static str,
+    hint: &'static str,
+    warning: bool,
+    code_font: egui::FontId,
+) {
+    crate::ui::widgets::switch_labeled_wrapped(ui, p, value, label);
+    ui.add_space(1.0);
+    ui.horizontal_top(|ui| {
+        ui.add_space(crate::ui::widgets::SWITCH_SIZE.x + ui.spacing().item_spacing.x);
+        if warning {
+            crate::ui::widgets::glyph(ui, "alert-triangle-filled", p.warn, 12.0);
+            ui.add_space(2.0);
+        }
+        let small = ui
+            .style()
+            .text_styles
+            .get(&egui::TextStyle::Small)
+            .cloned()
+            .unwrap_or_else(|| egui::FontId::proportional(11.0));
+        let mut job = egui::text::LayoutJob::default();
+        for (text, code) in hint_sections(hint) {
+            let format = egui::text::TextFormat {
+                font_id: if code { code_font.clone() } else { small.clone() },
+                color: p.muted,
+                ..Default::default()
+            };
+            job.append(text, 0.0, format);
+        }
+        ui.add(egui::Label::new(job).wrap());
+    });
+    ui.add_space(8.0);
 }
 
 #[derive(Default)]
@@ -1108,6 +1385,44 @@ mod tests {
     }
 
     #[test]
+    fn hint_spans_split_on_backticks_and_fall_back_when_unmatched() {
+        assert_eq!(hint_sections("a `x = 0` b"), vec![("a ", false), ("x = 0", true), (" b", false)]);
+        assert_eq!(hint_sections("a `x b"), vec![("a `x b", false)]);
+        assert_eq!(hint_sections("plain"), vec![("plain", false)]);
+        assert_eq!(hint_sections("`x`"), vec![("x", true)]);
+    }
+
+    #[test]
+    fn optimizations_page_runs_narrow_and_wide_without_changing_settings() {
+        for (width, preprocessor) in [(320.0, true), (760.0, true), (760.0, false)] {
+            let ctx = egui::Context::default();
+            let p = crate::theme::Theme::default().palette();
+            let mut prefs = Preferences::default();
+            let mut settings = ScriptSettings {
+                preprocessor,
+                optimize_defaults: true,
+                optimize_short_names: true,
+                ..Default::default()
+            };
+            let before = settings.clone();
+            let _output = crate::ui::login::test_output(ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(width, 900.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.set_width(width);
+                    prefs.optimizations_page(ui, &p, &mut settings);
+                },
+            ));
+            assert_eq!(
+                settings, before,
+                "drawing the page alone toggles nothing (width {width}, preprocessor {preprocessor})"
+            );
+        }
+    }
+
+    #[test]
     fn preferences_tabs_expose_their_labels_and_selection_to_accesskit() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
@@ -1174,7 +1489,7 @@ mod tests {
         let wanted: Vec<&str> = PrefsPage::ALL.iter().map(|page| page.title()).collect();
         assert_eq!(labels, wanted, "every page tab keeps its label, in ALL order");
         let selected: Vec<bool> = shown.iter().map(|(_, sel, _)| *sel).collect();
-        assert_eq!(selected, [true, false, false, false]);
+        assert_eq!(selected, [true, false, false, false, false]);
 
         let Some((_, _, Some(pos))) = shown.iter().find(|(label, _, _)| *label == PrefsPage::Preprocessing.title()) else {
             panic!("the Preprocessing tab is shown");
@@ -1192,7 +1507,7 @@ mod tests {
         assert_eq!(prefs.page, PrefsPage::Preprocessing);
         let shown = tabs(&output);
         let selected: Vec<bool> = shown.iter().map(|(_, sel, _)| *sel).collect();
-        assert_eq!(selected, [false, false, true, false]);
+        assert_eq!(selected, [false, false, true, false, false]);
         assert_eq!(settings, before, "switching pages alone changes no setting");
     }
 

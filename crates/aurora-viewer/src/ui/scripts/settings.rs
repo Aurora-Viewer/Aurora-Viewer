@@ -126,7 +126,27 @@ pub struct ScriptSettings {
     pub search_inline: bool,
     pub convert_tabs: bool,
     pub preprocessor: bool,
+    /// Remove unused functions and globals from the uploaded script (the
+    /// pass Firestorm's optimizer switch has always controlled).
     pub optimize: bool,
+    /// Drop `= 0`-style initializers whose omission yields the same value.
+    pub optimize_defaults: bool,
+    /// Drop casts that provably cannot change the value.
+    pub optimize_casts: bool,
+    /// Replace never-reassigned globals by their constant value.
+    pub optimize_const_globals: bool,
+    /// Shorten user-defined names in the uploaded script.
+    pub optimize_short_names: bool,
+    /// Inline void helpers that are called exactly once.
+    pub optimize_inline: bool,
+    /// Fold constant expressions and remove dead branches.
+    pub optimize_folding: bool,
+    /// Replace never-reassigned locals by their value; drop dead locals.
+    pub optimize_local_constants: bool,
+    /// Rewrite `x = x + 1` on integers as `++x` (and the `- 1` form).
+    pub optimize_increments: bool,
+    /// Fold pure builtin calls whose arguments are constant.
+    pub optimize_builtin_folds: bool,
     pub switches: bool,
     pub lazy_lists: bool,
     pub disk_includes: bool,
@@ -173,6 +193,15 @@ impl Default for ScriptSettings {
             convert_tabs: true,
             preprocessor: false,
             optimize: true,
+            optimize_defaults: false,
+            optimize_casts: false,
+            optimize_const_globals: false,
+            optimize_short_names: false,
+            optimize_inline: false,
+            optimize_folding: false,
+            optimize_local_constants: false,
+            optimize_increments: false,
+            optimize_builtin_folds: false,
             switches: true,
             lazy_lists: true,
             disk_includes: false,
@@ -218,6 +247,19 @@ mod tests {
         assert!(settings.param_pills, "parameter pills start on for existing profiles");
         assert!(!settings.search_prefer_left && !settings.search_inline);
         assert!(settings.convert_tabs && settings.optimize && settings.switches && settings.lazy_lists);
+        // the newer optimization passes start off, so a profile written
+        // before them keeps its current upload behavior
+        assert!(
+            !settings.optimize_defaults
+                && !settings.optimize_casts
+                && !settings.optimize_const_globals
+                && !settings.optimize_short_names
+                && !settings.optimize_inline
+                && !settings.optimize_folding
+                && !settings.optimize_local_constants
+                && !settings.optimize_increments
+                && !settings.optimize_builtin_folds
+        );
         assert!(!settings.preprocessor && !settings.disk_includes && !settings.owner_say_debug && !settings.recompile);
         // the reading aids and completion start on, tab stops at four,
         // the built-in monospace until a family is picked
@@ -238,6 +280,15 @@ mod tests {
         let p = crate::theme::Theme::default().palette();
         settings.colors.insert(ColorRole::Function, p.teal.to_srgba_unmultiplied());
         settings.preprocessor = true;
+        settings.optimize_defaults = true;
+        settings.optimize_casts = true;
+        settings.optimize_const_globals = true;
+        settings.optimize_short_names = true;
+        settings.optimize_inline = true;
+        settings.optimize_folding = true;
+        settings.optimize_local_constants = true;
+        settings.optimize_increments = true;
+        settings.optimize_builtin_folds = true;
         settings.word_wrap = false;
         settings.search_prefer_left = true;
         settings.search_inline = true;

@@ -357,7 +357,52 @@ fn scripts(cx: &mut Cx) {
         let off = !cx.s.script_editor.preprocessor;
         cx.subs(off, |cx| {
             cx.keywords("_NACL_PreProcLSLOptimizer")
-                .toggle(tr!("script-preferences-optimize"), "", &field!(script_editor.optimize));
+                .toggle(tr!("script-opt-unused"), "", &field!(script_editor.optimize));
+            cx.toggle(
+                tr!("script-opt-defaults"),
+                tr!("script-opt-defaults-hint"),
+                &field!(script_editor.optimize_defaults),
+            );
+            cx.toggle(
+                tr!("script-opt-casts"),
+                tr!("script-opt-casts-hint"),
+                &field!(script_editor.optimize_casts),
+            );
+            cx.toggle(
+                tr!("script-opt-const-globals"),
+                tr!("script-opt-const-globals-hint"),
+                &field!(script_editor.optimize_const_globals),
+            );
+            cx.toggle(
+                tr!("script-opt-short-names"),
+                tr!("script-opt-short-names-hint"),
+                &field!(script_editor.optimize_short_names),
+            );
+            cx.toggle(
+                tr!("script-opt-inline"),
+                tr!("script-opt-inline-hint"),
+                &field!(script_editor.optimize_inline),
+            );
+            cx.toggle(
+                tr!("script-opt-folding"),
+                tr!("script-opt-folding-hint"),
+                &field!(script_editor.optimize_folding),
+            );
+            cx.toggle(
+                tr!("script-opt-local-constants"),
+                tr!("script-opt-local-constants-hint"),
+                &field!(script_editor.optimize_local_constants),
+            );
+            cx.toggle(
+                tr!("script-opt-increments"),
+                tr!("script-opt-increments-hint"),
+                &field!(script_editor.optimize_increments),
+            );
+            cx.toggle(
+                tr!("script-opt-builtins"),
+                tr!("script-opt-builtins-hint"),
+                &field!(script_editor.optimize_builtin_folds),
+            );
             cx.keywords("_NACL_PreProcLSLSwitch")
                 .toggle(tr!("script-preferences-switches"), "", &field!(script_editor.switches));
             cx.keywords("_NACL_PreProcLSLLazyLists")

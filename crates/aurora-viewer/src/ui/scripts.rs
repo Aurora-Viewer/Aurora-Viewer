@@ -570,15 +570,36 @@ impl Editors {
                 e.tools.help.open = true;
                 e.tools.help.visit("llSay");
             }
-            "preprocessor" | "processed" | "object-preprocessor" | "preprocessor-error" => {
+            "preprocessor" | "processed" | "object-preprocessor" | "preprocessor-error" | "optimizations" => {
                 settings.preprocessor = true;
                 e.processor_settings.clone_from(settings);
+                // The demo's passes go on this editor's snapshot only,
+                // never on the shared settings every viewer reads.
+                if mode == "optimizations" {
+                    e.processor_settings.optimize_defaults = true;
+                    e.processor_settings.optimize_casts = true;
+                    e.processor_settings.optimize_const_globals = true;
+                    e.processor_settings.optimize_short_names = true;
+                    e.processor_settings.optimize_inline = true;
+                    e.processor_settings.optimize_folding = true;
+                    e.processor_settings.optimize_local_constants = true;
+                    e.processor_settings.optimize_increments = true;
+                    e.processor_settings.optimize_builtin_folds = true;
+                }
                 e.source = if mode == "preprocessor-error" {
                     "#if 1\n#error Demo preprocessing error\n#endif\n".into()
+                } else if mode == "optimizations" {
+                    "integer CHANNEL_VALUE_HERE = 42;\ninteger local_zero = 0;\ninteger tally_counter = 0;\nannounce_greeting(integer channel_to_use) { llSay(channel_to_use, \"Hello\"); }\nunused_helper() { llSay(0, \"never called\"); }\ndefault\n{\n    state_entry()\n    {\n        integer local_channel = 7;\n        announce_greeting((integer)CHANNEL_VALUE_HERE);\n        tally_counter = tally_counter + 1;\n        llSay(0, (string)(local_zero + (40 + 2)));\n        llSay(local_channel, (string)llStringLength(\"abcd\"));\n    }\n}\n".into()
                 } else {
                     "#define CHANNEL 0\n#include \"library.lsl\"\nlist values = [1, 2];\ndefault\n{\n    state_entry()\n    {\n        values[1] = 42;\n        switch ((integer)values[1])\n        {\n            case 42: greet(CHANNEL); break;\n            default: llOwnerSay(\"Unexpected value\");\n        }\n    }\n}\n".into()
                 };
                 e.save();
+            }
+            "optimizations-preferences" => {
+                // Only the master switch: the page shows the profile's
+                // own pass choices, so the capture stops mutating them.
+                settings.preprocessor = true;
+                self.panels.preferences.open_optimizations();
             }
             _ => {}
         }
@@ -2117,6 +2138,16 @@ mod tests {
         editors.running(target, true, Some(CompileTarget::Mono));
         let e = &mut editors.documents[0];
         e.processor_settings.preprocessor = true;
+        // Every optimization pass on: the bypass must still hold.
+        e.processor_settings.optimize_defaults = true;
+        e.processor_settings.optimize_casts = true;
+        e.processor_settings.optimize_const_globals = true;
+        e.processor_settings.optimize_short_names = true;
+        e.processor_settings.optimize_inline = true;
+        e.processor_settings.optimize_folding = true;
+        e.processor_settings.optimize_local_constants = true;
+        e.processor_settings.optimize_increments = true;
+        e.processor_settings.optimize_builtin_folds = true;
         e.source = "#include \"x\"
 print(\"bye\")"
             .into();
@@ -2206,6 +2237,77 @@ print(\"bye\")"
             }),
         );
         assert!(editors.documents[0].closed);
+        editors.documents.clear();
+        let load = editors.open(target, "Main".into(), true, true, 0).unwrap();
+        editors.loaded(load, target, Ok(uploaded));
+        assert_eq!(editors.documents[0].source, original);
+        assert!(!editors.documents[0].dirty());
+    }
+
+    #[test]
+    fn optimized_save_uploads_the_generated_code_and_reopens_as_the_original_source() {
+        let target = target(82);
+        let mut editors = Editors::default();
+        let load = editors.open(target, "Main".into(), true, true, 0).unwrap();
+        editors.loaded(load, target, Ok("default {}".into()));
+        let original = "integer CHANNEL_VALUE_HERE = 42;\ndefault { state_entry() { llSay((integer)CHANNEL_VALUE_HERE, \"hi\"); llSay(0, (string)(40 + 2)); } }";
+        let settings = settings::ScriptSettings {
+            preprocessor: true,
+            optimize_defaults: true,
+            optimize_casts: true,
+            optimize_const_globals: true,
+            optimize_short_names: true,
+            optimize_inline: true,
+            optimize_folding: true,
+            optimize_local_constants: true,
+            optimize_increments: true,
+            optimize_builtin_folds: true,
+            lazy_lists: false,
+            switches: false,
+            ..Default::default()
+        };
+        let e = &mut editors.documents[0];
+        e.processor_settings = settings.clone();
+        e.source = original.into();
+        assert!(e.save().is_none());
+        assert!(e.saving.is_some());
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let mut settings = settings;
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let mut uploaded = None;
+        while std::time::Instant::now() < until && uploaded.is_none() {
+            let mut actions = Vec::new();
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                actions = editors.show(ui.ctx(), &p, &mut settings, &mut crate::ui::color_picker::Preferences::default())
+            });
+            output.textures_delta.clear();
+            for action in actions {
+                if let Action::Save { request, source, .. } = action {
+                    uploaded = Some((request, source));
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let (request, uploaded) = uploaded.expect("worker produced upload");
+        // The payload after the original-source header is the optimized
+        // generated code; the editable source was never rewritten.
+        let generated = uploaded.split("//nfo_preprocessor_version 0\n").nth(1).expect("generated part");
+        assert!(!generated.contains("CHANNEL_VALUE_HERE"), "{generated}");
+        assert!(generated.contains("llSay(42, \"hi\")"), "{generated}");
+        assert!(generated.contains("\"42\""), "{generated}");
+        assert_eq!(preprocessor::decode(&uploaded), original);
+        assert_eq!(editors.documents[0].source, original);
+        editors.saved(
+            request,
+            target,
+            &Ok(ScriptSaved {
+                asset: Uuid::from_u128(83),
+                compiled: true,
+                checked: true,
+                errors: vec![],
+            }),
+        );
         editors.documents.clear();
         let load = editors.open(target, "Main".into(), true, true, 0).unwrap();
         editors.loaded(load, target, Ok(uploaded));

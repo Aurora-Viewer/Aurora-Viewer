@@ -10155,7 +10155,6 @@ script-preferences-search-left = Пошук ліворуч
 script-preferences-search-inline = Вбудувати пошук, коли редактор досить широкий
 script-preferences-convert-tabs = Перетворювати табуляції з файлів на пробіли
 script-preferences-preprocessor = Увімкнути препроцесор LSL
-script-preferences-optimize = Оптимізатор скриптів
 script-preferences-switches = Оператор switch()
 script-preferences-lazy-lists = Ліниві списки
 script-preferences-disk-includes = #include з локального диска

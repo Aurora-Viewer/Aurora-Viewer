@@ -9993,7 +9993,6 @@ script-preferences-search-left = Foretrekk søk til venstre
 script-preferences-search-inline = Bygg inn søket når redigereren er bred nok
 script-preferences-convert-tabs = Gjør om tabulatorer fra filer til mellomrom
 script-preferences-preprocessor = Slå på LSL-forbehandleren
-script-preferences-optimize = Skriptoptimalisering
 script-preferences-switches = switch()-setning
 script-preferences-lazy-lists = Lazy lists
 script-preferences-disk-includes = #include fra lokal disk

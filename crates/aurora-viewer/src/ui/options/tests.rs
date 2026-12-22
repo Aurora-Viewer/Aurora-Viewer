@@ -2298,6 +2298,16 @@ fn the_build_page_gathers_the_construction_and_script_settings() {
         "build.keep_tool",
         "script_editor.font_size",
         "script_editor.preprocessor",
+        "script_editor.optimize",
+        "script_editor.optimize_defaults",
+        "script_editor.optimize_casts",
+        "script_editor.optimize_const_globals",
+        "script_editor.optimize_short_names",
+        "script_editor.optimize_inline",
+        "script_editor.optimize_folding",
+        "script_editor.optimize_local_constants",
+        "script_editor.optimize_increments",
+        "script_editor.optimize_builtin_folds",
         "script_editor.include_directory",
         "script_editor.external_editor",
         "script_editor.websocket_port",
@@ -2320,11 +2330,13 @@ fn the_build_page_gathers_the_construction_and_script_settings() {
     s.build.limit_select_distance = !d.build.limit_select_distance;
     s.build.max_drag_distance = 5.0;
     s.script_editor.websocket_sync = !d.script_editor.websocket_sync;
+    s.script_editor.optimize_folding = !d.script_editor.optimize_folding;
     s.script_errors_in_chat = !d.script_errors_in_chat;
     reset_page_settings(Page::Build, &mut s);
     assert_eq!(s.build.limit_select_distance, d.build.limit_select_distance);
     assert_eq!(s.build.max_drag_distance, d.build.max_drag_distance);
     assert_eq!(s.script_editor.websocket_sync, d.script_editor.websocket_sync);
+    assert_eq!(s.script_editor.optimize_folding, d.script_editor.optimize_folding);
     assert_ne!(s.script_errors_in_chat, d.script_errors_in_chat, "reset with Chat");
 }
 
@@ -2336,6 +2348,11 @@ fn the_build_scripts_tab_shows_the_script_rows_of_other_pages() {
     let mut frames = Frames::new();
     frames.screen_size.y = 1400.0;
     let (mut s, mut st, mut r) = (Settings::default(), OptionsUi::default(), OptionsResult::default());
+    // The optimization rows sit behind the preprocessor cog: open
+    // every cog in the count pass so the show pass draws them, as a
+    // resident who unfolded the group would see them.
+    s.script_editor.preprocessor = true;
+    st.demo_open_cogs = true;
     let mut texts = Vec::new();
     for _ in 0..3 {
         texts = page_frame(
@@ -2352,6 +2369,9 @@ fn the_build_scripts_tab_shows_the_script_rows_of_other_pages() {
     for key in [
         tr!("script-preferences-font-size"),
         tr!("script-preferences-preprocessor"),
+        tr!("script-opt-unused"),
+        tr!("script-opt-folding"),
+        tr!("script-opt-builtins"),
         tr!("script-preferences-websocket"),
         tr!("ui-options-script-errors-in-chat"),
         tr!("ui-options-script-dialog-limit"),
