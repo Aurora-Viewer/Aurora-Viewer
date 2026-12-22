@@ -7089,6 +7089,8 @@ impl Backend {
             // where deep snow's surface is the one the depth prepass drew
             // (env.wgsl `snow_mask`)
             float_tex(46),
+            // the water reflection's depth (common.wgsl `water_refl_depth`)
+            tex_entry(47, wgpu::TextureSampleType::Depth),
             // the night sky's stars (stars.rs)
             wgpu::BindGroupLayoutEntry {
                 binding: 24,
@@ -10246,7 +10248,9 @@ impl Backend {
                 sampled | wgpu::TextureUsages::COPY_DST,
             )
         });
-        let water_refl = refl("water reflection", s.water_reflection_scale, false);
+        // (its depth is read too: the rays the waves send off are followed
+        // through the picture, env.wgsl `water_mirror`)
+        let water_refl = refl("water reflection", s.water_reflection_scale, true);
         let water_air = refl("water exterior", crate::water_optics::scale(s.water_effects), true);
         let mirror = refl("mirror", s.mirror_scale, false);
         let post_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -10568,6 +10572,14 @@ impl Backend {
                         binding: 22,
                         resource: wgpu::BindingResource::TextureView(if sample_water {
                             t.water_air.as_ref().map_or(&dummies.depth, |t| &t.depth)
+                        } else {
+                            &dummies.depth
+                        }),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 47,
+                        resource: wgpu::BindingResource::TextureView(if sample_water {
+                            t.water_refl.as_ref().map_or(&dummies.depth, |t| &t.depth)
                         } else {
                             &dummies.depth
                         }),
@@ -18985,7 +18997,14 @@ impl Backend {
                     view: &t.depth,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(0.0),
-                        store: wgpu::StoreOp::Discard,
+                        // (enhanced water's waves read the water's, env.wgsl
+                        // `water_mirror`. Kept with the waves off too: it stays
+                        // bound, and wgpu clears a discarded texture that is)
+                        store: if bin == BIN_REFL_WATER {
+                            wgpu::StoreOp::Store
+                        } else {
+                            wgpu::StoreOp::Discard
+                        },
                     }),
                     stencil_ops: None,
                 }),
