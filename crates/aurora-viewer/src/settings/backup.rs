@@ -268,6 +268,19 @@ impl Backup {
         Ok(())
     }
 
+    /// Hand camera files to the same queue that loads them at login.
+    pub fn camera_files(&self, config: &Path, skip: Option<Uuid>) -> Vec<(std::path::PathBuf, String)> {
+        use crate::camera::account_slots::FILE;
+        self.accounts
+            .iter()
+            .filter(|(id, _)| Some(**id) != skip)
+            .filter_map(|(id, files)| {
+                let text = files.get(FILE)?.clone();
+                Some((config.join("accounts").join(id.to_string()).join(FILE), text))
+            })
+            .collect()
+    }
+
     /// Writes the accounts' files into the profile folder `config`, but for
     /// the account logged in (`skip`), whose files the session holds and
     /// saves over; how many accounts were written.
@@ -277,6 +290,9 @@ impl Backup {
             let dir = config.join("accounts").join(id.to_string());
             std::fs::create_dir_all(&dir)?;
             for (name, text) in known(files, ACCOUNT_FILES) {
+                if name == crate::camera::account_slots::FILE {
+                    continue;
+                }
                 crate::atomic_file::write(&dir.join(name), text.as_bytes())?;
             }
             written += 1;
@@ -650,6 +666,10 @@ mod tests {
         }
         backup.write_skin(&to).unwrap();
         // the account logged in keeps its own files
+        let mut store = crate::camera::account_slots::Store::default();
+        let files = backup.camera_files(&to, Some(second));
+        assert_eq!(files.len(), 1);
+        assert!(store.restore(files).recv().unwrap());
         assert_eq!(backup.write_accounts(&to, Some(second)).unwrap(), 1);
         assert_eq!(
             std::fs::read_to_string(to.join("skins/aurora/theme.json")).unwrap(),

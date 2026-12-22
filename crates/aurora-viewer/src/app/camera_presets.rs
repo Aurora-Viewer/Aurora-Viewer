@@ -1,5 +1,8 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
+// Second Life viewer, Firestorm and Aperture Viewer sources (indra/):
+//   [Aperture Viewer] newview/llagentcamera.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 //   newview/llagentcamera.cpp, newview/llagentcamera.h,
 //   newview/llfloatercamera.cpp, newview/llfloatercamera.h,
 //   newview/llfloatersavecamerapreset.cpp,
@@ -185,7 +188,10 @@ impl App {
         shot.roll = Some(self.camera.roll);
         // An extension of storeCameraPosition: keep LLZoomer's lens too,
         // without opting into the photo preset's DOF and exposure bundle.
-        shot.quick_fov = Some(self.camera.flycam.as_ref().map_or(self.settings.camera.fov, |flight| flight.fov));
+        shot.quick_fov = Some(self.camera.flycam.as_ref().map_or_else(
+            || self.world.rlva.camera_settings(&self.settings.camera, self.view_aspect()).fov,
+            |flight| flight.fov,
+        ));
         presets::store(&mut self.camera_slots.slots, shot);
         self.camera_slots.save();
         self.refresh_camera_shots();
@@ -388,6 +394,7 @@ impl App {
         {
             // Use the same window and RLVa bounds as Ctrl-0/Ctrl-8.
             let aspect = self.view_aspect();
+            self.world.rlva.user_chose_fov();
             self.settings.camera.fov = crate::camera::zoom_lens(fov, Some(1.0), aspect, self.world.rlva.camera_fov_limits(aspect));
         }
         // the tilt after the anchor: placing the camera on the avatar levels it

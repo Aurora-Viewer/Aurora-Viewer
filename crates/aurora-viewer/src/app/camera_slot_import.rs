@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 enum Outcome {
     Read(legacy_slots::Imported, String),
-    BackedUp(Vec<CameraShot>),
+    Imported,
     Failed,
     Cancelled,
 }
@@ -22,11 +22,20 @@ pub(super) struct Job {
     source_folder: Option<String>,
     selected: [bool; 8],
     account: Option<Uuid>,
-    applying: bool,
+    applying: Option<Receiver<bool>>,
     failed: bool,
 }
 
 impl Job {
+    fn selected_shots(&self) -> Vec<CameraShot> {
+        self.preview
+            .iter()
+            .flat_map(|preview| &preview.slots)
+            .filter(|shot| shot.quick_slot.is_some_and(|slot| self.selected[usize::from(slot)]))
+            .cloned()
+            .collect()
+    }
+
     pub(super) fn reset(&mut self) {
         *self = Self::default();
     }
@@ -137,13 +146,20 @@ impl App {
             self.slot_import.reset();
             return;
         }
-        let Some(result) = self.slot_import.receiver.as_ref().and_then(|rx| match rx.try_recv() {
-            Ok(result) => Some(result),
-            Err(mpsc::TryRecvError::Disconnected) => Some(Outcome::Failed),
-            Err(mpsc::TryRecvError::Empty) => None,
-        }) else {
-            return;
+        let result = if let Some(wait) = &self.slot_import.applying {
+            match wait.try_recv() {
+                Ok(true) => Some(Outcome::Imported),
+                Err(mpsc::TryRecvError::Empty) => None,
+                _ => Some(Outcome::Failed),
+            }
+        } else {
+            self.slot_import.receiver.as_ref().and_then(|rx| match rx.try_recv() {
+                Ok(result) => Some(result),
+                Err(mpsc::TryRecvError::Disconnected) => Some(Outcome::Failed),
+                Err(mpsc::TryRecvError::Empty) => None,
+            })
         };
+        let Some(result) = result else { return };
         self.slot_import.receiver = None;
         match result {
             Outcome::Read(imported, folder) => {
@@ -156,19 +172,18 @@ impl App {
                 }
                 self.slot_import.preview = Some(imported);
             }
-            Outcome::BackedUp(shots) => {
-                for shot in shots {
+            Outcome::Imported => {
+                for shot in self.slot_import.selected_shots() {
                     crate::camera::presets::store(&mut self.camera_slots.slots, shot);
                 }
                 let count = self.slot_import.selected.iter().filter(|selected| **selected).count();
-                self.camera_slots.save();
                 self.refresh_camera_shots();
                 self.controls_ui.reset_quick_names();
                 self.slot_import.reset();
                 self.camera_preset_message(aurora_i18n::tr!("camera-legacy-done", count = count as i64));
             }
             Outcome::Failed => {
-                self.slot_import.applying = false;
+                self.slot_import.applying = None;
                 self.slot_import.failed = true;
             }
             Outcome::Cancelled => self.slot_import.reset(),
@@ -176,47 +191,22 @@ impl App {
     }
 
     pub(super) fn confirm_legacy_slot_import(&mut self) {
-        if self.camera_slots.state != State::Ready || self.slot_import.applying {
+        if self.camera_slots.state != State::Ready || self.slot_import.applying.is_some() {
             return;
         }
         if self.camera_slots.account.is_none() {
             return;
         }
-        let Some(preview) = &self.slot_import.preview else { return };
-        let selected: Vec<CameraShot> = preview
-            .slots
-            .iter()
-            .filter(|shot| shot.quick_slot.is_some_and(|slot| self.slot_import.selected[usize::from(slot)]))
-            .cloned()
-            .collect();
+        let mut slots = self.camera_slots.slots.clone();
+        let selected = self.slot_import.selected_shots();
         if selected.is_empty() {
             return;
         }
-        let barrier = self.camera_slots.barrier();
-        let path = self.camera_slots.path().to_path_buf();
-        self.slot_import.applying = true;
-        self.slot_import.failed = false;
-        self.slot_import.receiver = spawn(move || {
-            if barrier.recv_timeout(std::time::Duration::from_secs(5)).is_err() {
-                return Outcome::Failed;
-            }
-            if path.exists() {
-                let Ok(bytes) = std::fs::read(&path) else { return Outcome::Failed };
-                let stamp = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|elapsed| elapsed.as_nanos())
-                    .unwrap_or_default();
-                let backup = path.with_file_name(format!("camera_quick_views.before-legacy-import-{stamp}.json"));
-                if crate::atomic_file::write(&backup, &bytes).is_err() {
-                    return Outcome::Failed;
-                }
-            }
-            Outcome::BackedUp(selected)
-        });
-        if self.slot_import.receiver.is_none() {
-            self.slot_import.applying = false;
-            self.slot_import.failed = true;
+        for shot in selected {
+            crate::camera::presets::store(&mut slots, shot);
         }
+        self.slot_import.failed = false;
+        self.slot_import.applying = Some(self.camera_slots.import(slots));
     }
 
     pub(super) fn legacy_slot_import_dialog(&mut self, ctx: &egui::Context, p: &Palette) {
@@ -228,9 +218,12 @@ impl App {
         let preview = self.slot_import.preview.as_ref();
         let selected = &mut self.slot_import.selected;
         let failed = self.slot_import.failed;
-        let applying = self.slot_import.applying;
+        let applying = self.slot_import.applying.is_some();
         let modal = widgets::Modal::new(egui::Id::unique("legacy_camera_slots_import")).show(ctx, |ui| {
             ui.set_width(460.0);
+            if applying {
+                ui.disable();
+            }
             ui.label(
                 egui::RichText::new(aurora_i18n::tr!("camera-aperture-import"))
                     .strong()
@@ -283,7 +276,7 @@ impl App {
                 }
             });
         });
-        if cancel || modal.should_close() {
+        if !applying && (cancel || modal.should_close()) {
             self.slot_import.reset();
         } else if confirm {
             self.confirm_legacy_slot_import();
