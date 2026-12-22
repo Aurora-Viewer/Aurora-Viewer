@@ -373,6 +373,10 @@ mod tests {
             "            most.y = min(most.y, few);",
             "            if (abs(q.x) > size.x - wide) {",
             "        let goes = movers_frames(world, reflect(-v, n), alpha, most);",
+            "        most = min(most, goes.x);",
+            // no fewer between its ends than a moving face keeps: two
+            // frames there were grain under it
+            "        short = min(max(goes.y, GLOSS_HISTORY_MOVING), most);",
             "        most = min(most, settled_frames(slow, fast, sigma, most, short));",
         ] {
             assert!(reflect.contains(line), "{line}");

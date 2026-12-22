@@ -1226,7 +1226,7 @@ fn cs_gloss(@builtin(global_invocation_id) id: vec3<u32>) {
     if (!back.moving && params.indirect.w > 0.5) {
         let goes = movers_frames(world, reflect(-v, n), alpha, most);
         most = min(most, goes.x);
-        short = max(goes.y, GLOSS_HISTORY_MIN);
+        short = min(max(goes.y, GLOSS_HISTORY_MOVING), most);
     }
     // the mean luminance of the last few frames (`out_fast`): the history's
     // own on a still surface
