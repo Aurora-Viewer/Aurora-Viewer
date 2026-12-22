@@ -21802,6 +21802,8 @@ impl Backend {
         // tags, floating texts), which the HUD attachments cover
         let mut extra_cmds = Vec::new();
         let mut window_glass = false;
+        // the menus over an opaque part of a window blur what is under them
+        let mut glass_over = None;
         let mut meshes_uploaded = false;
         // a loss reported since the frame began: the interface waits for
         // the new renderer (no glass, previews or labels made for it); one
@@ -21871,6 +21873,10 @@ impl Backend {
                     glass.resolve(labels, scale, texture);
                 }
                 _ => crate::ui_glass::skip(labels),
+            }
+            // (not under a modal, whose blur already splits the interface)
+            if window_glass && self.ui_glass.is_some() && self.ui_blur.is_none() {
+                glass_over = crate::ui_glass::over(rest, scale, size).map(|(first, area)| (labels_end + first, area));
             }
             match &self.ui_glass {
                 Some(glass) if window_glass => glass.resolve(rest, scale, glass.texture),
@@ -22223,6 +22229,14 @@ impl Backend {
                     primitive.clip_rect = egui::Rect::NOTHING;
                 }
                 draw_ui(&mut encoder, &present_view, &ui.primitives);
+            } else if let (Some((first, area)), Some(glass)) = (glass_over, &self.ui_glass) {
+                draw_ui(&mut encoder, &surface_view, &ui.primitives[..first]);
+                glass.encode_over(&mut encoder, surface_tex.texture(), area);
+                // (as under a modal: drawn already, their buffers passed)
+                for primitive in &mut ui.primitives[..first] {
+                    primitive.clip_rect = egui::Rect::NOTHING;
+                }
+                draw_ui(&mut encoder, &surface_view, &ui.primitives);
             } else {
                 draw_ui(&mut encoder, &surface_view, &ui.primitives);
             }

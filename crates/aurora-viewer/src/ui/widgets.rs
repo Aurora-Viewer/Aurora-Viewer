@@ -6171,20 +6171,6 @@ pub fn icon_menu(ui: &mut egui::Ui, p: &Palette, name: &str, tip: &str, content:
     icon_menu_tinted(ui, p, name, tip, p.muted, content);
 }
 
-/// `icon_menu` on a face of its own, the size of `icon_button`, so that it
-/// reads over a light preview as over a dark one (the import preview's
-/// options; human request, 2026-12-21).
-pub fn icon_menu_framed(ui: &mut egui::Ui, p: &Palette, name: &str, tip: &str, content: impl FnOnce(&mut egui::Ui)) {
-    let button = match super::icons::global(name) {
-        Some(t) => {
-            let img = egui::Image::from_texture(egui::load::SizedTexture::new(t.id(), Vec2::splat(14.0))).tint(p.ink);
-            egui::Button::image(img).min_size(Vec2::splat(20.0))
-        }
-        None => egui::Button::new(tip),
-    };
-    super::menu::button(ui, p, button, content).on_hover_text(tip);
-}
-
 /// `icon_menu` whose icon has a colour of its own (`p.ink` beside the
 /// bright icon buttons of a preview's tools).
 pub fn icon_menu_tinted(ui: &mut egui::Ui, p: &Palette, name: &str, tip: &str, tint: egui::Color32, content: impl FnOnce(&mut egui::Ui)) {

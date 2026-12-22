@@ -553,7 +553,7 @@ fn texture_preview(
                 .width(150.0)
                 .selected_text(labels[entry.texture_target.min(9)])
                 .show_ui(ui, |ui| {
-                    crate::ui::menu::distinct_surface(ui);
+                    crate::ui::menu::over_window(ui);
                     for (index, label) in labels.into_iter().enumerate() {
                         selection(ui, &mut entry.texture_target, index, label);
                     }
@@ -1044,7 +1044,7 @@ fn mesh_preview(
                     None => egui::Button::new(label),
                 };
                 crate::ui::menu::button(ui, p, button, |ui| {
-                    crate::ui::menu::distinct_surface(ui);
+                    crate::ui::menu::over_window(ui);
                     for (index, (name, _)) in views.iter().enumerate() {
                         let enabled = index != 3 || rigged;
                         if crate::ui::menu::check(ui, p, "", name, mode == index, enabled) {
@@ -1056,10 +1056,10 @@ fn mesh_preview(
             }
         },
         |ui| {
-            // three tools (human request, 2026-12-21): expand, a bare icon
-            // in the ground's opposite colour; the options, on a face of
-            // their own, which keep the colours and the view's reset; the
-            // ground's sun or moon, as the AO window's
+            // three bare icons in the ground's opposite colour (human
+            // request, 2026-12-21): expand; the options, which keep the
+            // colours and the view's reset; the ground's sun or moon, as
+            // the AO window's
             let (_, light) = ground(ui, p);
             let (icon, tip) = if *expanded {
                 ("arrows-minimize", aurora_i18n::tr!("import-preview-collapse"))
@@ -1077,11 +1077,11 @@ fn mesh_preview(
                 (entry.view.yaw, entry.view.pitch, entry.view.distance, entry.view.pan)
                     != (start.yaw, start.pitch, start.distance, start.pan)
             };
-            widgets::icon_menu_framed(ui, p, "settings-filled", aurora_i18n::tr!("import-preview-settings"), |ui| {
-                // (over the stage, which is opaque: the menus' glass blurs
-                // the world, not the window, and would show it through the
-                // window; so do the other menus of this column)
-                crate::ui::menu::distinct_surface(ui);
+            crate::ui::object_stage::ground_menu(ui, p, light, "settings-filled", aurora_i18n::tr!("import-preview-settings"), |ui| {
+                // (over the stage, which is opaque: the menus' own glass would
+                // show the world as if through a hole in the window; so do
+                // the other menus of this column)
+                crate::ui::menu::over_window(ui);
                 ui.set_min_width(230.0);
                 // the view switch beside it already shows the edges, the
                 // collision shape and the weights
@@ -1095,7 +1095,7 @@ fn mesh_preview(
                     reset = true;
                 }
             });
-            ui.add_space(4.0);
+            ui.add_space(2.0);
             if crate::ui::object_stage::ground_switch(ui, p, light) {
                 ui.data_mut(|data| data.insert_persisted(egui::Id::unique(LIGHT), !light));
             }
@@ -1275,7 +1275,7 @@ fn pose_menu(ui: &mut egui::Ui, p: &Palette, prefs: &mut Preferences, chosen: Me
     let rect = response.rect;
     let response = response.on_hover_text(aurora_i18n::tr!("import-mesh-pose-help"));
     crate::ui::menu::dropdown(&response, p, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
-        crate::ui::menu::distinct_surface(ui);
+        crate::ui::menu::over_window(ui);
         ui.set_min_width(rect.width().max(200.0));
         for (index, pose) in MeshPose::ALL.into_iter().enumerate() {
             if index == 2 {
@@ -1320,7 +1320,7 @@ fn body_menu(ui: &mut egui::Ui, p: &Palette, prefs: &mut Preferences, chosen: Me
     };
     let response = response.on_hover_text(tip);
     crate::ui::menu::dropdown(&response, p, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
-        crate::ui::menu::distinct_surface(ui);
+        crate::ui::menu::over_window(ui);
         ui.set_min_width(rect.width().max(200.0));
         for (body, icon, name) in choices {
             if crate::ui::menu::check(ui, p, icon, name, chosen == body, true) {
@@ -1334,17 +1334,17 @@ fn body_menu(ui: &mut egui::Ui, p: &Palette, prefs: &mut Preferences, chosen: Me
 mod tests {
     use super::*;
 
-    /// The menus over the stage, which is opaque, have a dense face: the
-    /// world behind the window showed through it (human report, 2026-12-21).
+    /// The menus over the stage, which is opaque, blur the window: the world
+    /// behind it showed through them (human report, 2026-12-21).
     #[test]
-    fn the_menus_over_the_stage_are_dense() {
+    fn the_menus_over_the_stage_blur_the_window() {
         for pose in [false, true] {
             let ctx = egui::Context::default();
             let theme = crate::theme::Theme::default();
             theme.apply(&ctx, 1.0);
             let p = theme.palette();
             let mut prefs = Preferences::default();
-            let mut dense = false;
+            let mut frosted = false;
             let at = egui::pos2(30.0, 14.0);
             let press = |pressed| egui::Event::PointerButton {
                 pos: at,
@@ -1371,11 +1371,11 @@ mod tests {
                     } else {
                         body_menu(ui, &p, &mut prefs, MeshBody::Own, true);
                     }
-                    dense = crate::ui::menu::has_distinct_surface(ui.ctx());
+                    frosted = !crate::ui::menu::over_windows(ui.ctx()).is_empty();
                 }));
             }
             assert!(egui::Popup::is_any_open(&ctx), "the click opened the menu");
-            assert!(dense, "pose menu: {pose}");
+            assert!(frosted, "pose menu: {pose}");
         }
     }
 

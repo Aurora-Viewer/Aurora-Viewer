@@ -1046,6 +1046,17 @@ pub(crate) fn ground_switch(ui: &mut egui::Ui, p: &Palette, light: bool) -> bool
 /// A bare icon over a preview, no face of its own: dark on the light ground,
 /// light on the dark one (the ground's switch, the import preview's expand).
 pub(crate) fn ground_tool(ui: &mut egui::Ui, p: &Palette, light: bool, icon: &str, tip: &str) -> bool {
+    ground_tool_face(ui, p, light, icon, tip).on_hover_text(tip).clicked()
+}
+
+/// `ground_tool` that opens a menu (the import preview's options).
+pub(crate) fn ground_menu(ui: &mut egui::Ui, p: &Palette, light: bool, icon: &str, tip: &str, content: impl FnOnce(&mut egui::Ui)) {
+    let resp = ground_tool_face(ui, p, light, icon, tip);
+    super::menu::dropdown(&resp, p, egui::PopupCloseBehavior::CloseOnClick, content);
+    resp.on_hover_text(tip);
+}
+
+fn ground_tool_face(ui: &mut egui::Ui, p: &Palette, light: bool, icon: &str, tip: &str) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(BUTTON), Sense::click());
     if resp.hovered() {
         let face = if light { p.navy.gamma_multiply(0.12) } else { p.raised };
@@ -1061,7 +1072,7 @@ pub(crate) fn ground_tool(ui: &mut egui::Ui, p: &Palette, light: bool, icon: &st
     };
     super::sheet::icon_at(ui, icon, rect.center(), 16.0, ink);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
-    resp.on_hover_text(tip).clicked()
+    resp
 }
 
 /// Why there is nothing to see.

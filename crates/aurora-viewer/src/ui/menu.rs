@@ -256,6 +256,16 @@ fn stock_frame(shape: &egui::Shape, tint: Color32, border: Color32) -> Option<(e
     }
 }
 
+/// Takes the fill out of the face at `rect` in a pop-up's frame, its border
+/// and shadow left.
+fn clear_face(shape: &mut egui::Shape, rect: egui::Rect) {
+    match shape {
+        egui::Shape::Rect(r) if r.rect == rect && r.stroke.color != Color32::TRANSPARENT => r.fill = Color32::TRANSPARENT,
+        egui::Shape::Vec(shapes) => shapes.iter_mut().for_each(|s| clear_face(s, rect)),
+        _ => {}
+    }
+}
+
 /// The windows' glass under every pop-up of the frame: menus and their
 /// sub-menus, right-click menus, the lists of the combo boxes. Each one is
 /// alone in its layer and egui paints its frame first there; the blur of the
@@ -269,6 +279,7 @@ pub fn glaze(ctx: &egui::Context, p: &Palette) {
         .filter(|(frame, _)| *frame == ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT))
         .map(|(_, layers)| layers)
         .unwrap_or_default();
+    let over = over_windows(ctx);
     // FSMenuBackgroundAlpha (LLMenuGL::draw), `ui::surface_opacity`
     let opacity = crate::ui::surface_opacity::menus();
     if p.panel_alpha == 255 && distinct.is_empty() && opacity >= 1.0 {
@@ -299,6 +310,11 @@ pub fn glaze(ctx: &egui::Context, p: &Palette) {
                     if opacity < 1.0 {
                         crate::ui::surface_opacity::fade_shape(&mut frame, &[p.panel, p.bar], opacity);
                     }
+                    // (its blur takes what is drawn under it: not the menu's
+                    // own face, which the tint lays again over the glass)
+                    if p.panel_alpha < 255 && over.contains(&layer) {
+                        clear_face(&mut frame, rect);
+                    }
                     let mut shapes = vec![frame];
                     if p.panel_alpha < 255 {
                         // (a menu over a surface of its colour stays dense)
@@ -317,7 +333,12 @@ pub fn glaze(ctx: &egui::Context, p: &Palette) {
                         // edge left bright pixels at each corner (human
                         // report, 2026-12-14, the import window's Add files
                         // menu)
-                        shapes.push(aurora_render::glass_panel_faded(
+                        let glass = if over.contains(&layer) {
+                            aurora_render::glass_panel_over
+                        } else {
+                            aurora_render::glass_panel_faded
+                        };
+                        shapes.push(glass(
                             rect.shrink(1.0),
                             (radius - 1.0).max(0.0),
                             tint.gamma_multiply(fade),
@@ -361,12 +382,28 @@ pub fn distinct_surface(ui: &Ui) {
     });
 }
 
-/// Whether a menu of this frame asked for the dense face (`distinct_surface`).
-#[cfg(test)]
-pub(crate) fn has_distinct_surface(ctx: &egui::Context) -> bool {
-    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
-    ctx.data(|d| d.get_temp::<(u64, Vec<LayerId>)>(Id::unique("distinct_menu_surfaces")))
-        .is_some_and(|(at, layers)| at == frame && !layers.is_empty())
+/// The glass of this menu blurs the window under it, not the world alone: for
+/// a menu over an opaque part of a window (the import preview's stage), where
+/// the world showed as if through a hole. Called in the menu's own `Ui`.
+pub fn over_window(ui: &Ui) {
+    let frame = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    ui.ctx().data_mut(|d| {
+        let surfaces = d.get_temp_mut_or_default::<(u64, Vec<LayerId>)>(Id::unique("menus_over_windows"));
+        if surfaces.0 != frame {
+            *surfaces = (frame, Vec::new());
+        }
+        if !surfaces.1.contains(&ui.layer_id()) {
+            surfaces.1.push(ui.layer_id());
+        }
+    });
+}
+
+/// The menus of this frame drawn over a window's opaque part (`over_window`).
+pub(crate) fn over_windows(ctx: &egui::Context) -> Vec<LayerId> {
+    ctx.data(|d| d.get_temp::<(u64, Vec<LayerId>)>(Id::unique("menus_over_windows")))
+        .filter(|(frame, _)| *frame == ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT))
+        .map(|(_, layers)| layers)
+        .unwrap_or_default()
 }
 
 /// Right-click menu of a widget (replaces `Response::context_menu`).
@@ -2069,6 +2106,56 @@ mod tests {
         }
         let other = egui::Shape::rect_filled(rect, 4.0, p.violet);
         assert!(stock_frame(&other, tint, frame_border(&p)).is_none());
+    }
+
+    /// The glass of a menu over a window blurs what is drawn before it: the
+    /// menu's own face there hid the window from it, and the menu was flat.
+    #[test]
+    fn a_menu_over_a_window_has_no_face_under_its_glass() {
+        let faces = |over: bool| {
+            let ctx = egui::Context::default();
+            let theme = crate::theme::Theme::default();
+            theme.apply(&ctx, 1.0);
+            let p = theme.palette();
+            assert!(p.panel_alpha < 255, "a skin with glass");
+            let id = Id::unique("menu");
+            let mut under = 0;
+            for frame in 0..4 {
+                crate::ui::login::test_output(ctx.run_ui(Default::default(), |ui| {
+                    let mut open = true;
+                    popup_at(ui.ctx(), id, egui::pos2(40.0, 40.0), &mut open, &p, |ui| {
+                        if over {
+                            over_window(ui);
+                        }
+                        item(ui, &p, "", "Walking");
+                    });
+                    glaze(ui.ctx(), &p);
+                    // (measured unseen first)
+                    if frame < 3 {
+                        return;
+                    }
+                    under = ui.ctx().graphics(|graphics| {
+                        let list = graphics.get(LayerId::new(egui::Order::Foreground, id)).expect("the menu");
+                        let egui::Shape::Vec(shapes) = &list.all_entries().next().expect("its frame").shape else {
+                            panic!("glazed")
+                        };
+                        // (its shadow is blurred; the menu may still fade in)
+                        fn filled(shape: &egui::Shape) -> usize {
+                            match shape {
+                                egui::Shape::Rect(r) => usize::from(r.fill.a() > 0 && r.blur_width == 0.0),
+                                egui::Shape::Vec(shapes) => shapes.iter().map(filled).sum(),
+                                _ => 0,
+                            }
+                        }
+                        assert!(shapes.len() >= 3, "the frame, its glass and its border");
+                        filled(&shapes[0])
+                    });
+                }));
+            }
+            under
+        };
+        assert_eq!(faces(false), 1, "over the world, the frame keeps its face");
+        assert_eq!(faces(true), 0);
     }
 
     fn words(q: &str) -> Vec<String> {

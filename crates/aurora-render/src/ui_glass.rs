@@ -9,6 +9,7 @@
 
 use std::sync::Arc;
 
+#[derive(Clone, Copy)]
 struct Region {
     radius: f32,
     opacity: f32,
@@ -16,6 +17,8 @@ struct Region {
     shade: f32,
     /// A 45° square inside the rectangle, `radius` unused.
     diamond: bool,
+    /// It shows the interface drawn under it too (`glass_panel_over`).
+    over: bool,
 }
 
 /// Insert below a window's contents. The viewer resolves the final rectangle
@@ -29,6 +32,17 @@ pub fn glass_panel(rect: egui::Rect, radius: f32, tint: egui::Color32) -> egui::
 pub fn glass_panel_faded(rect: egui::Rect, radius: f32, tint: egui::Color32, opacity: f32) -> egui::Shape {
     egui::Shape::Vec(vec![
         glass_region(rect, radius, opacity, 1.0),
+        egui::Shape::rect_filled(rect, radius, tint),
+    ])
+}
+
+/// `glass_panel_faded` whose blur takes the interface drawn under it too,
+/// not the scene alone: for a menu over an opaque part of a window, through
+/// which the scene must not show. Under a modal's blur it shows the scene, as
+/// the others do.
+pub fn glass_panel_over(rect: egui::Rect, radius: f32, tint: egui::Color32, opacity: f32) -> egui::Shape {
+    egui::Shape::Vec(vec![
+        blur_region(super::ui_blur::enabled(), rect, radius, opacity, 1.0, false, true),
         egui::Shape::rect_filled(rect, radius, tint),
     ])
 }
@@ -49,10 +63,10 @@ pub fn glass_diamond(rect: egui::Rect, opacity: f32, shade: f32) -> egui::Shape 
 }
 
 fn region(rect: egui::Rect, radius: f32, opacity: f32, shade: f32, diamond: bool) -> egui::Shape {
-    blur_region(super::ui_blur::enabled(), rect, radius, opacity, shade, diamond)
+    blur_region(super::ui_blur::enabled(), rect, radius, opacity, shade, diamond, false)
 }
 
-fn blur_region(enabled: bool, rect: egui::Rect, radius: f32, opacity: f32, shade: f32, diamond: bool) -> egui::Shape {
+fn blur_region(enabled: bool, rect: egui::Rect, radius: f32, opacity: f32, shade: f32, diamond: bool, over: bool) -> egui::Shape {
     if !enabled {
         return egui::Shape::Noop;
     }
@@ -63,6 +77,7 @@ fn blur_region(enabled: bool, rect: egui::Rect, radius: f32, opacity: f32, shade
             opacity: opacity.clamp(0.0, 1.0),
             shade: shade.clamp(0.0, 1.0),
             diamond,
+            over,
         }),
     })
 }
@@ -79,9 +94,7 @@ pub fn scale_glass_radius(shape: &mut egui::Shape, by: f32) -> bool {
     };
     callback.callback = Arc::new(Region {
         radius: region.radius * by,
-        opacity: region.opacity,
-        shade: region.shade,
-        diamond: region.diamond,
+        ..*region
     });
     true
 }
@@ -95,10 +108,26 @@ pub(crate) fn requested(primitives: &[egui::ClippedPrimitive]) -> bool {
 /// The pixels the visible regions of `primitives` cover together, as
 /// [x, y, width, height] on a surface of `size`; None without one.
 pub(crate) fn bounds(primitives: &[egui::ClippedPrimitive], scale: f32, size: [u32; 2]) -> Option<[u32; 4]> {
+    bounds_of(primitives, scale, size, |_| true)
+}
+
+/// Where the first visible region that shows the interface under it
+/// (`glass_panel_over`) is in `primitives`, and the pixels all of them cover:
+/// what comes before is drawn, then blurred there. Read before `resolve`,
+/// which turns the regions into meshes.
+pub(crate) fn over(primitives: &[egui::ClippedPrimitive], scale: f32, size: [u32; 2]) -> Option<(usize, [u32; 4])> {
+    let first = primitives.iter().position(|p| {
+        matches!(&p.primitive, egui::epaint::Primitive::Callback(c)
+            if c.callback.downcast_ref::<Region>().is_some_and(|region| region.over) && p.clip_rect.intersects(c.rect))
+    })?;
+    Some((first, bounds_of(primitives, scale, size, |region| region.over)?))
+}
+
+fn bounds_of(primitives: &[egui::ClippedPrimitive], scale: f32, size: [u32; 2], counted: impl Fn(&Region) -> bool) -> Option<[u32; 4]> {
     let mut all = egui::Rect::NOTHING;
     for p in primitives {
         if let egui::epaint::Primitive::Callback(c) = &p.primitive
-            && c.callback.is::<Region>()
+            && c.callback.downcast_ref::<Region>().is_some_and(&counted)
         {
             let visible = p.clip_rect.intersect(c.rect);
             if visible.is_positive() {
@@ -219,6 +248,33 @@ impl Glass {
         self.blur.encode(encoder, &self.output);
     }
 
+    /// Blur `shown`, the scene with the interface drawn so far, in `area`
+    /// alone: the regions drawn from here on sample it there.
+    pub fn encode_over(&self, encoder: &mut wgpu::CommandEncoder, shown: &wgpu::Texture, area: [u32; 4]) {
+        let part = self.blur.part(area);
+        self.copy_part(encoder, shown, part.source);
+        self.blur.encode_part(encoder, &self.output, &part);
+    }
+
+    fn copy_part(&self, encoder: &mut wgpu::CommandEncoder, from: &wgpu::Texture, [x, y, width, height]: [u32; 4]) {
+        let origin = wgpu::Origin3d { x, y, z: 0 };
+        encoder.copy_texture_to_texture(
+            wgpu::TexelCopyTextureInfo {
+                origin,
+                ..from.as_image_copy()
+            },
+            wgpu::TexelCopyTextureInfo {
+                origin,
+                ..self.blur.source.as_image_copy()
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+
     /// Blur `scene` as it is before the world's labels are drawn on it, in
     /// `area` alone (their `bounds`): the labels cover little of the screen.
     /// Returns the texture their regions sample (`resolve`).
@@ -231,27 +287,11 @@ impl Glass {
         area: [u32; 4],
     ) -> egui::TextureId {
         let (format, size) = (self.format, self.size);
+        let part = self.blur.part(area);
+        self.copy_part(encoder, scene, part.source);
         let (view, texture) = self
             .under
             .get_or_insert_with(|| target(device, renderer, "Label glass", format, size));
-        let part = self.blur.part(area);
-        let [x, y, width, height] = part.source;
-        let origin = wgpu::Origin3d { x, y, z: 0 };
-        encoder.copy_texture_to_texture(
-            wgpu::TexelCopyTextureInfo {
-                origin,
-                ..scene.as_image_copy()
-            },
-            wgpu::TexelCopyTextureInfo {
-                origin,
-                ..self.blur.source.as_image_copy()
-            },
-            wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-        );
         self.blur.encode_part(encoder, view, &part);
         *texture
     }
@@ -329,6 +369,7 @@ mod tests {
             0.5,
             0.8,
             false,
+            true,
         );
         assert!(super::scale_glass_radius(&mut shape, 1.5));
         let egui::Shape::Callback(callback) = &shape else {
@@ -336,8 +377,8 @@ mod tests {
         };
         let region = callback.callback.downcast_ref::<super::Region>().expect("a glass region");
         assert_eq!(
-            (region.radius, region.opacity, region.shade, region.diamond),
-            (9.0, 0.5, 0.8, false)
+            (region.radius, region.opacity, region.shade, region.diamond, region.over),
+            (9.0, 0.5, 0.8, false, true)
         );
         let mut other = egui::Shape::Noop;
         assert!(!super::scale_glass_radius(&mut other, 1.5));
@@ -422,6 +463,44 @@ mod tests {
     /// On a surface that cannot be copied, a visible glass panel became an
     /// empty mesh inside its clip: egui-wgpu bound its empty index range and
     /// wgpu panicked ("buffer slice can not be empty").
+    /// What is under a menu over a window is drawn before the menu, then
+    /// blurred where the menu is, and only there.
+    #[test]
+    fn a_menu_over_a_window_splits_the_interface_at_its_glass() {
+        let ctx = egui::Context::default();
+        let square = |x: f32| egui::Rect::from_min_size(egui::pos2(x, 10.0), egui::vec2(40.0, 20.0));
+        let menu = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("menu"));
+        let size = [400, 200];
+        let frame = |with_menu: bool| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(200.0, 100.0))),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                ui.painter().add(glass_panel(square(10.0), 4.0, egui::Color32::BLACK));
+                ui.painter().rect_filled(square(60.0), 0.0, egui::Color32::RED);
+                if with_menu {
+                    let painter = ctx.layer_painter(menu);
+                    painter.add(blur_region(true, square(62.0), 4.0, 1.0, 1.0, false, true));
+                    painter.rect_filled(square(62.0), 0.0, egui::Color32::GREEN);
+                }
+            });
+            output.textures_delta.clear();
+            ctx.tessellate(output.shapes, output.pixels_per_point)
+        };
+        assert!(over(&frame(false), 2.0, size).is_none(), "a window's own glass shows the scene");
+        let primitives = frame(true);
+        let (first, area) = over(&primitives, 2.0, size).expect("the menu's glass");
+        assert_eq!(area, [124, 20, 80, 40], "the menu alone, in pixels");
+        let has = |jobs: &[egui::ClippedPrimitive], color| {
+            jobs.iter()
+                .any(|p| matches!(&p.primitive, egui::epaint::Primitive::Mesh(mesh) if mesh.vertices.iter().any(|v| v.color == color)))
+        };
+        assert!(has(&primitives[..first], egui::Color32::RED));
+        assert!(!has(&primitives[..first], egui::Color32::GREEN));
+        assert!(has(&primitives[first..], egui::Color32::GREEN));
+    }
+
     #[test]
     fn a_skipped_glass_panel_is_never_drawn() {
         let ctx = egui::Context::default();
@@ -450,7 +529,10 @@ mod tests {
     #[test]
     fn disable_glass_skips_the_blur_callback() {
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(40.0, 20.0));
-        assert!(matches!(blur_region(false, rect, 8.0, 1.0, 1.0, false), egui::Shape::Noop));
-        assert!(matches!(blur_region(true, rect, 8.0, 1.0, 1.0, false), egui::Shape::Callback(_)));
+        assert!(matches!(blur_region(false, rect, 8.0, 1.0, 1.0, false, false), egui::Shape::Noop));
+        assert!(matches!(
+            blur_region(true, rect, 8.0, 1.0, 1.0, false, false),
+            egui::Shape::Callback(_)
+        ));
     }
 }
