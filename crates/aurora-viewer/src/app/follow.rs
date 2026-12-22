@@ -50,7 +50,7 @@ impl App {
         // allowed there for the switch to mean anything.
         let teleport_allowed = autopilot::avatar_target(&self.world, id, self.pelvis_to_foot() * 2.0)
             .and_then(|target| self.follow_recovery_teleport(&target))
-            .is_none_or(|tp| self.world.allows_direct_teleport(tp.region));
+            .is_none_or(|tp| self.world.allows_direct_teleport(tp.region, self.second_life()));
         let actions = self.follow_ui.show(
             ctx,
             p,
@@ -83,7 +83,7 @@ impl App {
         let Some(tp) = self.follow_recovery_teleport(&target) else {
             return false;
         };
-        if !self.world.allows_direct_teleport(tp.region) {
+        if !self.world.allows_direct_teleport(tp.region, self.second_life()) {
             log::info!("follow recovery: direct teleport is off at the destination and we cannot manage its estate");
             self.world.system_notice(
                 aurora_i18n::tr!("follow-teleport-if-stuck-stopped"),
