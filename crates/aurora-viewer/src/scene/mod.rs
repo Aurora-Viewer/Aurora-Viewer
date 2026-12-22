@@ -911,8 +911,8 @@ fn object_visibility(
     if !in_view && !casts && !reflects && !probes && !shelters {
         return None;
     }
-    // tiny objects far away are culled (LL-like small object culling)
-    let large = ctx.view.pixel_size(sc, sr) >= 1.5 || g.is_avatar;
+    // tiny objects far away are culled (LL-like small object culling); avatars and worn attachments stay whole
+    let large = ctx.view.pixel_size(sc, sr) >= 1.5 || g.is_avatar || avatar.is_some();
     if !large && !probes {
         return None;
     }

@@ -803,8 +803,8 @@ pub fn face_bins_from(
     if !viewed && !shadow_reach && !reflect_reach && !captured && !shelters {
         return (0, false);
     }
-    // small object culling is the camera's too
-    let large = r * frame.dist[2] / d.max(0.1) >= 1.5 || is_avatar;
+    // small object culling is the camera's too; avatars and worn attachments stay whole
+    let large = r * frame.dist[2] / d.max(0.1) >= 1.5 || o.avatar != NO_OBJECT;
     if !large && !captured {
         return (0, false);
     }
