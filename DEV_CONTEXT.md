@@ -2,7 +2,7 @@
 
 ## 当前任务
 - PR #5764（`feat/mouselook-free-pointer`），分析并修复 CodeRabbit 最新评论中确认成立的自由指针问题。
-- 当前 HEAD：`9d0539971d463026e3d2a0acbdbe14f8fe4f6f63`。此前无本地修改；本次变更尚未编译或测试。
+- 当前提交：`5e645adf9`（已推送至 PR 分支）。本次变更尚未编译或测试。
 
 ## 本次修改
 - `crates/aurora-viewer/src/app.rs`：反转自由 mouselook Controls 环绕摇杆 yaw 差值；双键步行持续期间复查 `world_mouse_walk`，设置关闭即清除待行走状态。
@@ -17,3 +17,4 @@
 ## 验收状态
 - 已修改，未格式化检查、未编译、未测试；由用户通过 `aurora-tools.cmd` 验证。
 - 仍需用户检查四项行为：摇杆左右视向、双键步行中关闭设置、手柄缩放后的滑块与操作、flycam 进出后自由镜头是否重置。
+- 已在 PR #5764 的对应 CodeRabbit 线程公开回复四项修复；状态说明为尚未编译或测试。
