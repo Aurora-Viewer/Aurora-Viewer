@@ -22,6 +22,7 @@ mod linux;
 mod native;
 mod open_files;
 mod os_events;
+pub mod photo;
 pub mod privacy;
 // Bug report form (disabled, see main.rs):
 // mod report;
@@ -467,6 +468,7 @@ pub(crate) const LOSS_CHAIN_S: i64 = 5 * 60;
 pub fn note_state_at_loss(state: &State) {
     if let Some(session) = SESSION.get() {
         write_state_at_loss(&session.dir, state);
+        photo::keep_at_loss(&session.dir, unix_now());
     }
 }
 
@@ -475,7 +477,13 @@ pub fn note_state_at_loss(state: &State) {
 pub fn forget_state_at_loss() {
     if let Some(session) = SESSION.get() {
         let _ = std::fs::remove_file(session.dir.join(STATE_AT_LOSS));
+        photo::keep_at_loss(&session.dir, unix_now());
     }
+}
+
+/// Now, in Unix seconds, as the session's files date things.
+fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
 }
 
 fn write_state_at_loss(dir: &Path, state: &State) {

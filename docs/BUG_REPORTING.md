@@ -228,6 +228,25 @@ What each part tells the one who fixes it:
   markers cannot tell which), or says why there is none (the driver does
   not offer the markers, the loss simulated or not confirmed by Vulkan, no
   pass finished, values no frame sent). Shown when the card was lost.
+- **Photo**, **Photo cost** and **Photo video memory (MB)**: the photo under
+  way when the card was lost or the session ended, or one that ended less than
+  2 minutes before. What it was for (to disk, freeze frame, inventory, profile,
+  e-mail, outfit picture or portrait, 360 snapshot), the picture's size and how
+  many times that size it is drawn at, the part or face the card had in hand of
+  how many, and since when, or how it ended and how long before. Then the
+  pixels drawn at once (guard bands included), how many times taller the photo
+  is than the view's image of it (the contact shadows take as many times more
+  samples a pixel), the GPU time estimated for that part and the time the parts
+  are planned within, the time the card took for the last one measured, and
+  what costs most (contact shadows, ray tracing, anti-aliasing and its samples,
+  exact blending, the photo quality). Then the video memory free before the
+  photo and what the part was expected to take. A last part that never came
+  back has no measured time. Each part is noted before its frame is asked, so a
+  frozen render thread keeps it. After a recovery the rows are the photo's at
+  the loss that began the last run of losses, and **Photo after that loss** is
+  the last one since. **Photo preview** and **Photo preview after that loss**
+  say the same, each in one row, of the photo window's preview or the outfit
+  portrait's. Numbers and fixed words only: never a file name or a place.
 - **GPU recoveries**: the graphics card resets the viewer recovered from
   during the session (Preferences › Graphics, on by default), how many, and for the first
   five when in the session, how long the recovery took and whether it came
