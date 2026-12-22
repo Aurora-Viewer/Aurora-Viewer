@@ -874,6 +874,45 @@ mod tests {
     }
 
     #[test]
+    fn following_goes_on_to_a_leader_gone_out_of_the_window() {
+        let id = uuid::Uuid::from_u128(4);
+        // behind the wall of the door, then 50 m farther, where they stand
+        let (near, far) = (at([110.0, 97.0, 0.0]), at([160.0, 97.0, 0.0]));
+        // (at any moment of the walk there: what is left of the route when
+        // the next plan comes decides whether it could be kept to its end)
+        for left_at in (30..330).step_by(15) {
+            let mut walk = Walk::new(doorway(103.0, 1.2), [92.0, 97.0, 0.0], |from| {
+                let mut pilot = AutoPilot::avatar(from, near + Vec3::Z * LIFT, Some(id), false, Instant::now());
+                pilot.set_follow_distance(FollowSettings::default().distance, from);
+                // (a place heavy to plan: seconds between two plans)
+                pilot.nav.took = Duration::from_millis(500);
+                pilot
+            });
+            for frame in 0..(30 * 60) {
+                let feet = if frame < left_at { near } else { far };
+                walk.pilot.nav.trail.observe(Leader::Grounded(feet));
+                walk.pilot.nav.level = Some(feet.z + LIFT);
+                walk.pilot.observe_avatar(
+                    AvatarTarget {
+                        position: feet + Vec3::Z * LIFT,
+                        flight: FlightTarget {
+                            flying: Some(false),
+                            landing_height: feet.z + LIFT,
+                        },
+                        velocity: Vec3::ZERO,
+                        running: true,
+                    },
+                    walk.position,
+                );
+                assert_eq!(walk.frame(), None);
+            }
+            assert!(walk.feet().distance(far) <= 2.1, "left at {left_at}: at {}", walk.feet());
+            assert!(walk.pilot.resting());
+            assert_eq!(walk.reroutes, 0);
+        }
+    }
+
+    #[test]
     fn a_takeoff_drops_the_route() {
         let mut walk = Walk::to(wall(), [100.0, 101.0, 0.0], [110.0, 101.0, 0.0]);
         for _ in 0..40 {
