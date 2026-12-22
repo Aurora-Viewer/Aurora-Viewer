@@ -18,13 +18,17 @@ pub struct Dialog {
     object: bool,
     reason: Option<Reason>,
     text: String,
+    /// The reason and the text it opened on: only what differs is saved.
+    shown: (Option<Reason>, String),
     /// Opened by a block (the question) rather than "Edit note…".
     asked: bool,
     focus: bool,
 }
 
 pub enum Outcome {
-    Save(Key, Option<Reason>, String),
+    /// The reason and the text, each None when left as it was shown (an
+    /// entry's reason changes, it is never taken out).
+    Save(Key, Option<Reason>, Option<String>),
     Close,
 }
 
@@ -34,27 +38,39 @@ impl Dialog {
     /// round.
     pub fn ask(prompt: block_notes::Prompt, note: Option<&Note>) -> Self {
         Dialog {
-            key: prompt.key,
-            name: prompt.name,
-            object: prompt.object,
-            reason: note.and_then(|n| n.reason),
-            text: note.map(|n| n.text.clone()).unwrap_or_default(),
             asked: true,
-            focus: true,
+            ..Self::edit(prompt.key, prompt.name, prompt.object, note)
         }
     }
 
     /// "Edit note…" on an entry.
     pub fn edit(key: Key, name: String, object: bool, note: Option<&Note>) -> Self {
+        let (reason, text) = note.map(|n| (n.reason, n.text.clone())).unwrap_or_default();
         Dialog {
             key,
             name,
             object,
-            reason: note.and_then(|n| n.reason),
-            text: note.map(|n| n.text.clone()).unwrap_or_default(),
+            reason,
+            text: text.clone(),
+            shown: (reason, text),
             asked: false,
             focus: true,
         }
+    }
+
+    /// What Save hands on. The question answered with nothing is a skip:
+    /// the note the entry may have already stays as it is.
+    fn answer(&self) -> Outcome {
+        let text = block_notes::clean(&self.text);
+        if self.asked && self.reason.is_none() && text.is_empty() {
+            return Outcome::Close;
+        }
+        let (reason, shown) = &self.shown;
+        Outcome::Save(
+            self.key.clone(),
+            self.reason.filter(|r| Some(*r) != *reason),
+            (text != *shown).then_some(text),
+        )
     }
 
     pub fn show(&mut self, ctx: &egui::Context, p: &Palette) -> Option<Outcome> {
@@ -113,14 +129,7 @@ impl Dialog {
                 // Enter saves (Shift+Enter is a new line in the note)
                 let enter = r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
                 if action_button(ui, p, "check", aurora_i18n::tr!("common-save"), ActionKind::Primary, size).clicked() || enter {
-                    let text = block_notes::clean(&self.text);
-                    // the question answered with nothing is a skip: the
-                    // note the entry may have already stays as it is
-                    outcome = Some(if self.asked && self.reason.is_none() && text.is_empty() {
-                        Outcome::Close
-                    } else {
-                        Outcome::Save(self.key.clone(), self.reason, text)
-                    });
+                    outcome = Some(self.answer());
                 }
                 let close = if self.asked {
                     aurora_i18n::tr!("ui-block-note-skip")
@@ -293,6 +302,33 @@ mod tests {
         assert_eq!((asked.reason, asked.text.as_str()), (Some(Reason::Spam), "store links"));
         let fresh = Dialog::ask(prompt(), None);
         assert_eq!((fresh.reason, fresh.text.as_str()), (None, ""));
+        assert!(matches!(fresh.answer(), Outcome::Close), "nothing said");
+    }
+
+    /// Save hands on only what was changed: the rest may have changed
+    /// under the dialog (the account's file, read while it was open).
+    #[test]
+    fn save_hands_on_only_what_was_changed() {
+        let key = Key::Id(uuid::Uuid::from_u128(7));
+        let note = Note {
+            date: 0,
+            first_seen: false,
+            reason: Some(Reason::Spam),
+            text: "store links".into(),
+        };
+        let saved = |dialog: &Dialog| match dialog.answer() {
+            Outcome::Save(_, reason, text) => (reason, text),
+            Outcome::Close => panic!("saved"),
+        };
+        let mut dialog = Dialog::edit(key.clone(), "Jane Doe".into(), false, Some(&note));
+        assert_eq!(saved(&dialog), (None, None));
+        dialog.reason = Some(Reason::Scam);
+        assert_eq!(saved(&dialog), (Some(Reason::Scam), None));
+        dialog.text.clear();
+        assert_eq!(saved(&dialog), (Some(Reason::Scam), Some(String::new())));
+        let mut early = Dialog::edit(key, "Jane Doe".into(), false, None);
+        early.text = " typed ".into();
+        assert_eq!(saved(&early), (None, Some("typed".into())));
     }
 
     #[test]

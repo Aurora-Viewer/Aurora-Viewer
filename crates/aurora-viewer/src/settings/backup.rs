@@ -87,6 +87,11 @@ pub(super) fn is_this_pc(key: &str) -> bool {
     }
 }
 
+/// The name a restore's writes wait under in the save threads' queue
+/// (saves.rs), in the settings folder. No file bears it: who reads an
+/// account's file asks whether a restore is still under way with it.
+pub const RESTORE: &str = "settings-backup-restore";
+
 /// An account's files that are preferences. Only these names are read from
 /// a backup: a name in the file is never taken as a path.
 const ACCOUNT_FILES: &[&str] = &[

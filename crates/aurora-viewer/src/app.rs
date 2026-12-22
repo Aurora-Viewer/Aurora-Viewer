@@ -12800,6 +12800,11 @@ impl App {
         self.world.events_this_frame = 0;
         self.sync_script_debug();
         self.world.received_items.enabled = self.settings.sort_received_items;
+        // before the frame's events and the omnifilter: a block made right
+        // after the setting changes is dated and asked about (or not) by the
+        // new value
+        self.world
+            .set_block_notes(self.block_notes_launch.unwrap_or(self.settings.block_notes));
         // FSMarkObjects, before the frame's events: the first lines after
         // the login are marked too (AURORA_DEMO_OBJECT_CHAT=…:spoof: on for
         // the run)
@@ -13001,11 +13006,6 @@ impl App {
         // every frame, not in the social poll: a changed limit applies to
         // the next block at once
         self.world.mutes.set_limit(self.settings.mute_list_limit);
-        // every frame, not with the social poll below: a block made right
-        // after the setting changes is dated and asked about (or not) by the
-        // new value
-        self.world
-            .set_block_notes(self.block_notes_launch.unwrap_or(self.settings.block_notes));
         if self.in_world() {
             self.sync_friends_only();
             self.step_gestures();
@@ -23185,7 +23185,7 @@ impl App {
                     if let ui::block_note::Outcome::Save(key, reason, text) = outcome {
                         self.world
                             .block_notes
-                            .set_note(key, reason, &text, crate::world::block_notes::now());
+                            .change_note(key, reason, text.as_deref(), crate::world::block_notes::now());
                     }
                     self.block_note = None;
                 }

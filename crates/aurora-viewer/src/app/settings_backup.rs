@@ -137,7 +137,7 @@ impl App {
         let skip = self.world.login.as_ref().map(|l| l.agent_id);
         let (tx, rx) = std::sync::mpsc::channel();
         self.settings_backup.0 = Some(rx);
-        crate::saves::change(config.join("settings-backup-restore"), move || {
+        crate::saves::change(config.join(crate::settings::backup::RESTORE), move || {
             if parts.skin
                 && let Err(e) = backup.write_skin(&config)
             {

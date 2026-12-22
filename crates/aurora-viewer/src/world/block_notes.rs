@@ -20,8 +20,9 @@
 //! viewer) gets the day it was first seen, marked as such. An entry
 //! unblocked here loses its note at once, one that leaves the list another
 //! way at the next sync. What was noted before the setting is turned off is
-//! written as it turns off; while it is off nothing is read or written, and
-//! an unblock made meanwhile is remembered for the session.
+//! written as it turns off (a write that fails is tried again as the viewer
+//! ends); nothing else is read or written while it is off, and an unblock
+//! made meanwhile is remembered for the session.
 
 use super::mutes::{Mute, MuteList, MuteType};
 use std::collections::{BTreeMap, BTreeSet};
@@ -214,6 +215,9 @@ pub struct BlockNotes {
     /// session that ended's when its account comes back, or as the viewer
     /// ends.
     owed: Owed,
+    /// The accounts whose file this run wrote or tried to: a write still
+    /// under way as the viewer ends may yet fail, and be owed.
+    wrote: BTreeSet<Uuid>,
     /// When a failed write was last tried again.
     retried: i64,
     /// The entries of the block list last looked at: one that leaves it
@@ -224,6 +228,8 @@ pub struct BlockNotes {
     gone: BTreeSet<Key>,
     /// The account whose file could not be read, said once in the log.
     unread: Uuid,
+    /// When a file was last read: one that did not read waits for `RETRY`.
+    read_at: i64,
     /// The demo's notes: kept in memory, never written.
     memory_only: bool,
     /// Bumped on every change.
@@ -250,8 +256,8 @@ impl BlockNotes {
     }
 
     /// The setting's value. Turned off, what was noted until then is
-    /// written now, the account's file read yet or not: nothing is once it
-    /// is off.
+    /// written now, the account's file read yet or not: nothing noted later
+    /// is.
     pub fn set_enabled(&mut self, on: bool, agent: Uuid, accounts: impl FnOnce() -> Option<PathBuf>) {
         if self.enabled && !on {
             self.finish(agent, accounts().as_deref());
@@ -265,6 +271,7 @@ impl BlockNotes {
         BlockNotes {
             enabled: self.enabled,
             owed: self.owed.clone(),
+            wrote: self.wrote.clone(),
             ..Default::default()
         }
     }
@@ -279,10 +286,17 @@ impl BlockNotes {
         if !self.enabled || agent.is_nil() {
             return;
         }
-        if self.agent != agent && !self.load(accounts, agent) {
-            // the file is there and did not read: nothing is matched or
-            // written over it, and the next tick reads it again
-            return;
+        if self.agent != agent {
+            // a file that did not read is not opened again at every tick
+            if self.unread == agent && now.abs_diff(self.read_at) < RETRY as u64 {
+                return;
+            }
+            self.read_at = now;
+            if !self.load(accounts, agent) {
+                // the file is there and did not read: nothing is matched or
+                // written over it, and it is read again later
+                return;
+            }
         }
         let seen = (mutes.version, mutes.is_loaded_from_server());
         if mutes.is_loaded() && self.synced != Some(seen) {
@@ -346,14 +360,14 @@ impl BlockNotes {
 
     /// As the viewer ends, after the saves' wait: the writes that failed,
     /// those of the sessions before included, are tried a last time. On the
-    /// save threads, after the saves still under way: `main` waits for them,
-    /// with its bound.
-    pub fn save_before_exit(&self, accounts: Option<&Path>) {
-        let Some(dir) = accounts.filter(|_| self.enabled && !self.memory_only) else {
+    /// save threads, after the saves still under way (one that fails only
+    /// then is tried again too): `main` waits for them, with its bound. The
+    /// setting may be off by now: what is owed was noted while it was on.
+    pub fn save_before_exit(&mut self, accounts: Option<&Path>) {
+        let Some(dir) = accounts.filter(|_| !self.memory_only) else {
             return;
         };
-        let agents: Vec<Uuid> = lock(&self.owed).keys().copied().collect();
-        for agent in agents {
+        for agent in self.wrote.clone() {
             let path = Self::file(dir, &agent);
             // nothing of its own: what is still owed when its turn comes
             let nothing = Unwritten {
@@ -375,13 +389,18 @@ impl BlockNotes {
     }
 
     /// Read `agent`'s notes. False when its file is there and could not be
-    /// read, or still has a write under way (a session that just ended):
+    /// read, or still has a write under way (a session that just ended, a
+    /// settings backup being restored):
     /// the notes stay as they are (nobody's yet), so that neither a passing
     /// failure nor an older file ever replaces the saved notes. The next
     /// tick tries again; nothing waits on the frame thread.
     fn load(&mut self, accounts: Option<&Path>, agent: Uuid) -> bool {
         let path = accounts.map(|dir| Self::file(dir, &agent));
-        if path.as_deref().is_some_and(crate::saves::waiting) {
+        // (a restore writes the accounts' files under a name of its own)
+        let restore = accounts
+            .and_then(Path::parent)
+            .map(|config| config.join(crate::settings::backup::RESTORE));
+        if [&path, &restore].into_iter().flatten().any(|p| crate::saves::waiting(p)) {
             // (its thread, had the system refused it one)
             crate::saves::start_refused();
             return false;
@@ -427,7 +446,7 @@ impl BlockNotes {
         self.version += 1;
     }
 
-    fn save(&self, accounts: Option<&Path>) {
+    fn save(&mut self, accounts: Option<&Path>) {
         let Some(dir) = accounts.filter(|_| !self.memory_only) else {
             return;
         };
@@ -436,12 +455,14 @@ impl BlockNotes {
             notes: self.notes.clone(),
             gone: None,
         };
-        crate::saves::replace(path.clone(), self.write(path, self.agent, whole));
+        let job = self.write(path.clone(), self.agent, whole);
+        crate::saves::replace(path, job);
     }
 
     /// The write of `new` at `path`, `agent`'s file, with what is owed to it
     /// when it runs. One that fails is owed in its turn.
-    fn write(&self, path: PathBuf, agent: Uuid, new: Unwritten) -> impl FnOnce() + Send + 'static {
+    fn write(&mut self, path: PathBuf, agent: Uuid, new: Unwritten) -> impl FnOnce() + Send + use<> {
+        self.wrote.insert(agent);
         let owed = self.owed.clone();
         move || {
             let before = lock(&owed).get(&agent).cloned();
@@ -538,6 +559,14 @@ impl BlockNotes {
         }
     }
 
+    /// Set what the dialog changed (`ui::block_note::Outcome::Save`): a part
+    /// left as it was shown (None) keeps what the note says now, which the
+    /// account's file, read meanwhile, may have brought.
+    pub fn change_note(&mut self, key: Key, reason: Option<Reason>, text: Option<&str>, now: i64) {
+        let (was, words) = self.get(&key).map(|n| (n.reason, n.text.clone())).unwrap_or_default();
+        self.set_note(key, reason.or(was), text.unwrap_or(&words), now);
+    }
+
     fn changed(&mut self) {
         self.dirty = true;
         self.version += 1;
@@ -545,14 +574,23 @@ impl BlockNotes {
 }
 
 /// Join to the `file`'s notes what was done before it was read: the entries
-/// `gone` (unblocked) lose what it says of them, and the `early` notes keep
-/// their date and words. One with a date alone gives way to what the file
-/// says of the same entry.
+/// `gone` (unblocked) lose what it says of them, and the `early` notes are
+/// joined as if made after the reading: an entry the file has words of was
+/// still blocked, so it keeps its date, and the words the early note lacks.
 fn join(file: &mut BTreeMap<Key, Note>, early: BTreeMap<Key, Note>, gone: &BTreeSet<Key>) {
     file.retain(|key, _| !gone.contains(key));
     for (key, early) in early {
-        if early.written() || !file.get(&key).is_some_and(Note::written) {
-            file.insert(key, early);
+        match file.get_mut(&key) {
+            // (`first_seen`: written of an entry on the list, not a new block)
+            Some(saved) if saved.written() || early.first_seen => {
+                saved.reason = early.reason.or(saved.reason);
+                if !early.text.is_empty() {
+                    saved.text = early.text;
+                }
+            }
+            _ => {
+                file.insert(key, early);
+            }
         }
     }
 }
@@ -792,7 +830,10 @@ mod tests {
             },
         );
         std::fs::write(&path, to_text(&saved)).expect("file");
-        n.tick(&mutes, me, Some(&dir), 200);
+        // (not at every tick)
+        n.tick(&mutes, me, Some(&dir), 99 + RETRY);
+        assert!(n.agent.is_nil(), "not opened again before its time");
+        n.tick(&mutes, me, Some(&dir), 100 + RETRY);
         assert_eq!(n.agent, me);
         let ann = n.get(&Key::Id(Uuid::from_u128(1))).expect("read");
         assert_eq!((ann.date, ann.reason, ann.text.as_str()), (50, Some(Reason::Scam), "kept"));
@@ -967,12 +1008,99 @@ mod tests {
             // nothing written of Bob: the block's own date
             assert_eq!(n.get(&bob), Some(&Note::dated(200, false)));
         }
-        // written before the file was read: the newer words win
-        let mut n = on();
-        n.set_note(ann.clone(), None, "newer", 200);
-        assert!(n.load(Some(&dir), me));
-        assert_eq!(n.get(&ann).map(|x| x.text.as_str()), Some("newer"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A reason alone, or a text alone, changes only that, whether the file
+    /// was read before the dialog opened, while it was open or after it.
+    #[test]
+    fn a_change_of_one_part_keeps_the_other() {
+        let dir = cache_dir("part");
+        let me = Uuid::from_u128(99);
+        let path = BlockNotes::file(&dir, &me);
+        let (ann, bob) = (Key::Id(Uuid::from_u128(1)), Key::Id(Uuid::from_u128(2)));
+        let mut file = on();
+        file.set_note(ann.clone(), Some(Reason::Scam), "saved", 50);
+        file.set_note(bob.clone(), Some(Reason::Scam), "saved", 50);
+        std::fs::create_dir_all(path.parent().expect("account folder")).expect("folder");
+        std::fs::write(&path, to_text(&file.notes)).expect("file");
+        for read_first in [true, false] {
+            let mut n = on();
+            if read_first {
+                assert!(n.load(Some(&dir), me));
+            }
+            n.change_note(ann.clone(), Some(Reason::Spam), None, 200);
+            n.change_note(bob.clone(), None, Some("newer"), 200);
+            if !read_first {
+                assert!(n.load(Some(&dir), me));
+            }
+            let said = |key| n.get(key).map(|x| (x.date, x.reason, x.text.as_str()));
+            assert_eq!(said(&ann), Some((50, Some(Reason::Spam), "saved")), "read first: {read_first}");
+            assert_eq!(said(&bob), Some((50, Some(Reason::Scam), "newer")), "read first: {read_first}");
+        }
+        // a text taken out by hand goes
+        let mut n = on();
+        assert!(n.load(Some(&dir), me));
+        n.change_note(ann.clone(), None, Some(""), 200);
+        assert_eq!(n.get(&ann).map(|x| (x.reason, x.text.as_str())), Some((Some(Reason::Scam), "")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The write of a logout still under way as the viewer ends, which fails
+    /// only then, is tried again after it.
+    #[test]
+    fn a_write_that_fails_as_the_viewer_ends_is_tried_again() {
+        let dir = cache_dir("late");
+        let me = Uuid::from_u128(99);
+        let path = BlockNotes::file(&dir, &me);
+        let ann = Key::Id(Uuid::from_u128(1));
+        let mut n = on();
+        assert!(n.load(Some(&dir), me));
+        n.set_note(ann.clone(), None, "last words", 100);
+        std::fs::create_dir_all(path.join("in the way")).expect("folder");
+        let (go, hold) = std::sync::mpsc::channel::<()>();
+        crate::saves::in_turn(path.clone(), move || {
+            let _ = hold.recv();
+        });
+        n.finish(me, Some(&dir));
+        let freed = path.clone();
+        crate::saves::in_turn(path.clone(), move || {
+            std::fs::remove_dir_all(&freed).expect("out of the way");
+        });
+        let mut n = n.next_session();
+        assert!(!n.owes(me), "not failed yet");
+        n.save_before_exit(Some(&dir));
+        go.send(()).expect("the save waits");
+        assert!(crate::saves::wait_for(&path, std::time::Duration::from_secs(10)));
+        assert_eq!(read(&path).expect("written").get(&ann).map(|x| x.text.as_str()), Some("last words"));
+        assert!(!n.owes(me));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A login while a settings backup is still being restored reads the
+    /// restored file, not the one before it.
+    #[test]
+    fn the_file_is_read_after_a_restore_under_way() {
+        let config = cache_dir("restore");
+        let dir = config.join("accounts");
+        let me = Uuid::from_u128(99);
+        let path = BlockNotes::file(&dir, &me);
+        let ann = Key::Id(Uuid::from_u128(1));
+        let restored = to_text(&BTreeMap::from([(ann.clone(), Note::dated(50, false))]));
+        std::fs::create_dir_all(path.parent().expect("account folder")).expect("folder");
+        let (go, hold) = std::sync::mpsc::channel::<()>();
+        let job = config.join(crate::settings::backup::RESTORE);
+        let file = path.clone();
+        crate::saves::change(job.clone(), move || {
+            let _ = hold.recv();
+            std::fs::write(&file, restored).expect("file");
+        });
+        let mut n = on();
+        assert!(!n.load(Some(&dir), me), "not read before the restore");
+        go.send(()).expect("the restore waits");
+        assert!(crate::saves::wait_for(&job, std::time::Duration::from_secs(10)));
+        assert!(n.load(Some(&dir), me) && n.get(&ann).is_some());
+        let _ = std::fs::remove_dir_all(&config);
     }
 
     /// A write that failed is tried again later, and once more as the
@@ -1091,8 +1219,9 @@ mod tests {
     }
 
     /// Turned off, the notes made until then are written, their account's
-    /// file read or not; from then on nothing is, the ends of the session
-    /// and of the viewer included, until it is on again.
+    /// file read or not; from then on nothing new is, the ends of the
+    /// session and of the viewer included, until it is on again. A write
+    /// that failed as it turned off is tried again as the viewer ends.
     #[test]
     fn turned_off_writes_what_was_noted_then_nothing() {
         let me = Uuid::from_u128(99);
@@ -1126,16 +1255,21 @@ mod tests {
             wait();
             let written = read(&path).expect("written");
             assert!(written.contains_key(&bob) && !written.contains_key(&ann));
-            // a write that failed waits too
+            // a write that failed waits for the viewer's end
             std::fs::remove_file(&path).expect("removed");
             std::fs::create_dir_all(path.join("in the way")).expect("folder");
             n.set_note(bob.clone(), None, "changed", 200);
             n.set_enabled(false, me, || Some(dir.clone()));
             wait();
             std::fs::remove_dir_all(&path).expect("out of the way");
+            n.finish(me, Some(&dir));
+            wait();
+            assert!(n.owes(me) && !path.exists(), "off: not at the session's end");
             n.save_before_exit(Some(&dir));
             wait();
-            assert!(n.owes(me) && !path.exists(), "off: not tried again");
+            let written = read(&path).expect("written");
+            assert_eq!(written.get(&bob).map(|x| x.text.as_str()), Some("changed"));
+            assert!(!n.owes(me));
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
