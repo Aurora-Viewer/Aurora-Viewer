@@ -8686,12 +8686,58 @@ impl App {
         self.shutdown_inner(Some(event_loop));
     }
 
+    fn drain_staging_for_exit(&mut self) {
+        // The background jobs end before the process does: a texture decode
+        // still running holds the renderer's staging memory, and the last
+        // reference dropped on its thread during `exit` crashed the viewer
+        // in the NVIDIA driver (scene/jobs.rs). The result jobs not started
+        // yet are dropped, apart from the disk cache writes; the others run
+        // and are waited for. The frame jobs (`Jobs::run_skipped_at_quit`)
+        // were skipped once the quit drew its last frame (`about_to_wait`),
+        // or from the start of `App::shutdown`, and from this wait in any
+        // case (an `AURORA_CAPTURE` exit skips `shutdown`). The decodes
+        // running take milliseconds.
+        let jobs = &self.scene.jobs;
+        let jobs_done = jobs.finish_with_mesh_saves(Duration::from_secs(5), || self.scene.meshes.submit_exit_saves(jobs));
+        // before the renderer: LiveMesh's listener thread shares its staging
+        // memory. It usually ends within 150 ms; a large snapshot being
+        // prepared, or a reply Blender does not read, can take longer.
+        let live_closed = self.blender_live.close_for_exit(Duration::from_secs(3));
+        if !live_closed {
+            log::warn!("the LiveMesh preview was still closing at exit");
+        }
+        // A job, or LiveMesh's listener, still running after its wait may
+        // hold the staging memory: one reference left to the process, so
+        // that its last drop, and the device's command pools with it, cannot
+        // happen on that thread during `exit`. The same for the pools of
+        // renderers a GPU recovery replaced, which a job started before the
+        // loss may still hold.
+        if !jobs_done || !live_closed {
+            let current = self.gfx.as_ref().map(|gfx| std::mem::forget(gfx.renderer.staging_pool())).is_some();
+            let mut replaced = 0;
+            for pool in self.retired_staging.drain(..).filter_map(|pool| pool.upgrade()) {
+                std::mem::forget(pool);
+                replaced += 1;
+            }
+            log::warn!(
+                "staging pools left to the process: {} of the renderer, {replaced} of renderers a GPU recovery replaced",
+                usize::from(current)
+            );
+        }
+        // Before the renderer goes, which takes the viewer's own reference
+        // to the device with it.
+        if let Some(gfx) = &mut self.gfx {
+            gfx.renderer.leak_device_at_exit();
+        }
+    }
+
     pub(crate) fn shutdown_headless(&mut self) {
         if self.mcp_bridge.shutdown_completed {
             return;
         }
         self.mcp_bridge.shutdown_completed = true;
         self.shutdown_inner(None);
+        self.drain_staging_for_exit();
         self.gfx = None;
         self.outside.exit();
         // Mirror ApplicationHandler::exiting: drop renderer/threads cleanly and
@@ -29214,48 +29260,7 @@ impl ApplicationHandler for App {
         crate::credentials::finish_for_exit(Duration::from_secs(2));
         #[cfg(windows)]
         crate::slurl_handoff::release();
-        // The background jobs end before the process does: a texture decode
-        // still running holds the renderer's staging memory, and the last
-        // reference dropped on its thread during `exit` crashed the viewer
-        // in the NVIDIA driver (scene/jobs.rs). The result jobs not started
-        // yet are dropped, apart from the disk cache writes; the others run
-        // and are waited for. The frame jobs (`Jobs::run_skipped_at_quit`)
-        // were skipped once the quit drew its last frame (`about_to_wait`),
-        // or from the start of `App::shutdown`, and from this wait in any
-        // case (an `AURORA_CAPTURE` exit skips `shutdown`). The decodes
-        // running take milliseconds.
-        let jobs = &self.scene.jobs;
-        let jobs_done = jobs.finish_with_mesh_saves(Duration::from_secs(5), || self.scene.meshes.submit_exit_saves(jobs));
-        // before the renderer: LiveMesh's listener thread shares its staging
-        // memory. It usually ends within 150 ms; a large snapshot being
-        // prepared, or a reply Blender does not read, can take longer.
-        let live_closed = self.blender_live.close_for_exit(Duration::from_secs(3));
-        if !live_closed {
-            log::warn!("the LiveMesh preview was still closing at exit");
-        }
-        // A job, or LiveMesh's listener, still running after its wait may
-        // hold the staging memory: one reference left to the process, so
-        // that its last drop, and the device's command pools with it, cannot
-        // happen on that thread during `exit`. The same for the pools of
-        // renderers a GPU recovery replaced, which a job started before the
-        // loss may still hold.
-        if !jobs_done || !live_closed {
-            let current = self.gfx.as_ref().map(|gfx| std::mem::forget(gfx.renderer.staging_pool())).is_some();
-            let mut replaced = 0;
-            for pool in self.retired_staging.drain(..).filter_map(|pool| pool.upgrade()) {
-                std::mem::forget(pool);
-                replaced += 1;
-            }
-            log::warn!(
-                "staging pools left to the process: {} of the renderer, {replaced} of renderers a GPU recovery replaced",
-                usize::from(current)
-            );
-        }
-        // Before the renderer goes, which takes the viewer's own reference
-        // to the device with it.
-        if let Some(gfx) = &mut self.gfx {
-            gfx.renderer.leak_device_at_exit();
-        }
+        self.drain_staging_for_exit();
         self.gfx = None;
         #[cfg(target_os = "linux")]
         crate::crash::renderer_dropped();

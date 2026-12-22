@@ -1089,15 +1089,14 @@ impl ViewerRequest {
     }
 }
 
-fn is_readonly_viewer_call(api: &str, operation: &str) -> bool {
+pub(crate) fn is_readonly_viewer_call(api: &str, operation: &str) -> bool {
     let op = operation.to_ascii_lowercase();
     matches!(
         (api, op.as_str()),
         ("LLAppViewer", "getstatus" | "getversion")
             | ("LLViewerControl", "get" | "list")
-            | ("LLAgent", "getposition" | "getstatus" | "getgroups")
-            | ("LLWorld", "getobjects" | "getavatars" | "getregion")
-            | ("LLInventory", "search" | "browse" | "getworn")
+            | ("LLAgent", "getposition")
+            | ("LLFloaterReg", "list")
     )
 }
 

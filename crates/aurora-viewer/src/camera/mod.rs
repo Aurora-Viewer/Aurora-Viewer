@@ -545,12 +545,9 @@ pub struct Camera {
     own: Uuid,
     dt: f32,
     initialized: bool,
-    /// The photo window's free camera: while set, the view is its own and
-    /// the rest of the camera waits behind the avatar (`free.rs`).
-    free: Option<FreeCamera>,
-    /// The free camera is an agent's shot (set_free_view), not the snapshot
-    /// window's: that window's switch must not end it.
-    free_for_agent: bool,
+    /// The photo window's free camera (or an agent's shot via `set_free_view`),
+    /// paired with its owner flag so clearing `free` always clears ownership.
+    free: Option<FreeSlot>,
     pub flycam: Option<crate::joystick::flycam::Flycam>,
     /// Lens retained when flycam stops, until a reset or avatar movement.
     flycam_lens: Option<(f32, f32)>,
@@ -596,6 +593,12 @@ pub struct Camera {
     /// see the offsets the camera is placed with and the same refusal of
     /// mouselook.
     rlva: crate::world::rlva::camera::CameraView,
+}
+
+#[derive(Clone, Copy)]
+struct FreeSlot {
+    camera: FreeCamera,
+    for_agent: bool,
 }
 
 /// A view imposed on the camera for a frame (`Camera::fixed_view`).
@@ -698,7 +701,6 @@ impl Default for Camera {
             dt: 0.0,
             initialized: false,
             free: None,
-            free_for_agent: false,
             flycam: None,
             flycam_lens: None,
             fixed_view: None,
@@ -1692,11 +1694,11 @@ impl Camera {
 
     /// The free camera, while it flies.
     pub fn free(&self) -> Option<&FreeCamera> {
-        self.free.as_ref()
+        self.free.as_ref().map(|slot| &slot.camera)
     }
 
     pub fn free_mut(&mut self) -> Option<&mut FreeCamera> {
-        self.free.as_mut()
+        self.free.as_mut().map(|slot| &mut slot.camera)
     }
 
     pub fn start_flycam(&mut self, s: &CameraSettings, from_mouselook: bool) {
@@ -1751,7 +1753,10 @@ impl Camera {
         if self.mouselook() {
             self.change_to_default(agent, s);
         }
-        self.free = Some(FreeCamera::from_view(self.position, self.target));
+        self.free = Some(FreeSlot {
+            camera: FreeCamera::from_view(self.position, self.target),
+            for_agent: false,
+        });
     }
 
     /// An agent's inspection shot: the free camera put exactly at `eye`
@@ -1763,8 +1768,10 @@ impl Camera {
         if self.mouselook() {
             self.change_to_default(agent, s);
         }
-        self.free = Some(FreeCamera::from_view(eye, focus));
-        self.free_for_agent = true;
+        self.free = Some(FreeSlot {
+            camera: FreeCamera::from_view(eye, focus),
+            for_agent: true,
+        });
         self.position = eye;
         self.target = focus;
         self.anim = None;
@@ -1773,11 +1780,10 @@ impl Camera {
     /// Back to the avatar, gliding from where the free camera was.
     /// The free camera is an agent's shot (set_free_view).
     pub fn free_for_agent(&self) -> bool {
-        self.free.is_some() && self.free_for_agent
+        self.free.is_some_and(|slot| slot.for_agent)
     }
 
     pub fn end_free(&mut self, s: &CameraSettings) {
-        self.free_for_agent = false;
         if self.free.take().is_some() {
             // the smoothing restarts from here, not from before the flight
             self.smoothing_stop = true;
@@ -1817,8 +1823,8 @@ impl Camera {
         if let Some(flycam) = &mut self.flycam {
             let pose = track::Pose::from_view(flycam.position, flycam.forward(), flycam.up(), flycam.fov).aimed(point, 1.0);
             flycam.rotation = pose.rotation;
-        } else if let Some(free) = &mut self.free {
-            *free = FreeCamera::from_view(free.position, point);
+        } else if let Some(slot) = &mut self.free {
+            slot.camera = FreeCamera::from_view(slot.camera.position, point);
         }
         self.target = point;
     }
@@ -1863,8 +1869,8 @@ impl Camera {
         // (not the ones relative to the avatar: it moves with the frame)
         self.smoothing_last_global += delta.as_dvec3();
         self.smoothing_goal_global += delta.as_dvec3();
-        if let Some(free) = &mut self.free {
-            free.position += delta;
+        if let Some(slot) = &mut self.free {
+            slot.camera.position += delta;
         }
         if let Some(flycam) = &mut self.flycam {
             flycam.position += delta;
@@ -2889,7 +2895,8 @@ impl Camera {
             self.anim = None;
             return;
         }
-        if let Some(free) = self.free {
+        if let Some(slot) = self.free {
+            let free = slot.camera;
             // the free camera's own view; the avatar's waits for its return
             self.position = free.position;
             self.target = free.target();
@@ -9546,6 +9553,22 @@ mod tests {
                 camera.update(&mut w, &s, &f);
             }
             assert!(camera.position.abs_diff_eq(stopped, 1e-4));
+        }
+
+        #[test]
+        fn clearing_free_camera_clears_agent_ownership() {
+            let mut cam = Camera::default();
+            let mut agent = AgentState::default();
+            let s = CameraSettings::default();
+            cam.set_free_view(Vec3::new(10.0, 20.0, 30.0), Vec3::new(15.0, 20.0, 30.0), &mut agent, &s);
+            assert!(cam.free_for_agent());
+            // Entering mouselook clears `self.free` directly without calling `end_free`.
+            cam.change_to_mouselook(&mut agent, &s, false);
+            assert!(cam.free().is_none());
+            assert!(!cam.free_for_agent());
+            cam.start_free(&mut agent, &s);
+            assert!(cam.free().is_some());
+            assert!(!cam.free_for_agent(), "new non-agent free camera must not inherit agent ownership");
         }
     }
 }

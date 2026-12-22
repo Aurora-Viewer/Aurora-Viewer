@@ -567,6 +567,24 @@ impl McpRouter {
                         timeout_s * 1000,
                     )
                     .await?;
+                if let ViewerResponse::SettingMutated {
+                    key,
+                    previous_value,
+                    current_value,
+                } = resp
+                {
+                    self.leases.record_rollback(RollbackAction::RestoreSetting {
+                        key: key.clone(),
+                        value: previous_value.clone(),
+                    });
+                    return Ok(text_block(json!({
+                        "ok": true,
+                        "key": key,
+                        "before": previous_value,
+                        "after": current_value,
+                        "rollback_registered": true,
+                    })));
+                }
                 Ok(text_block(into_json(resp)))
             }
 
@@ -768,7 +786,10 @@ impl McpRouter {
             }
 
             "avatar_walk_to" => {
-                let pos = parse_vec3(args, "global_position").or_else(|_| parse_vec3(args, "position"))?;
+                let pos = match parse_opt_vec3(args, "global_position")? {
+                    Some(v) => v,
+                    None => parse_vec3(args, "position")?,
+                };
                 let allow_flying = args.get("allow_flying").and_then(Value::as_bool).unwrap_or(false);
                 let stop_distance = args.get("stop_distance").and_then(Value::as_f64).unwrap_or(0.5) as f32;
                 let wait = args.get("wait").and_then(Value::as_bool).unwrap_or(false);
@@ -848,7 +869,7 @@ impl McpRouter {
                         Ok(text_block(into_json(resp)))
                     }
                     "teleport" | "teleport_to" => {
-                        let position = parse_vec3_or_xyz(args).unwrap_or([128.0, 128.0, 25.0]);
+                        let position = parse_opt_vec3_or_xyz(args, [128.0, 128.0, 25.0])?;
                         let region_name = args.get("region_name").and_then(Value::as_str).map(str::to_owned);
                         let bridge_timeout = if wait || raw_timeout == 0 {
                             15_000
@@ -1061,7 +1082,10 @@ impl McpRouter {
                     },
                     "manual_transform" => CameraCommand::ManualTransform {
                         position: parse_vec3(args, "position")?,
-                        focus: parse_vec3(args, "look_at").or_else(|_| parse_vec3(args, "focus"))?,
+                        focus: match parse_opt_vec3(args, "look_at")? {
+                            Some(v) => v,
+                            None => parse_vec3(args, "focus")?,
+                        },
                         fov_deg: args
                             .get("fov_deg")
                             .or_else(|| args.get("fov"))
@@ -1562,8 +1586,8 @@ impl McpRouter {
             // ---- Phase 5: World Building, LSL, Linkset Data & Local Mesh ----
             "prim_rez_new" => {
                 let position = parse_vec3(args, "position")?;
-                let scale = parse_vec3(args, "scale").unwrap_or([0.5, 0.5, 0.5]);
-                let rotation_quat = parse_vec4(args, "rotation_quat").unwrap_or([0.0, 0.0, 0.0, 1.0]);
+                let scale = parse_opt_vec3(args, "scale")?.unwrap_or([0.5, 0.5, 0.5]);
+                let rotation_quat = parse_opt_vec4(args, "rotation_quat")?.unwrap_or([0.0, 0.0, 0.0, 1.0]);
                 let pcode = args.get("pcode").and_then(Value::as_u64).unwrap_or(9) as u8;
                 let name = args.get("name").and_then(Value::as_str).map(str::to_owned);
                 let resp = self
@@ -1593,10 +1617,10 @@ impl McpRouter {
                         as u32;
                     vec![PrimTransformSpec {
                         local_id,
-                        position: parse_vec3(args, "position").ok(),
-                        rotation_quat: parse_vec4(args, "rotation_quat").ok(),
-                        rotation_euler_deg: parse_vec3(args, "rotation_euler_deg").ok(),
-                        scale: parse_vec3(args, "scale").ok(),
+                        position: parse_opt_vec3(args, "position")?,
+                        rotation_quat: parse_opt_vec4(args, "rotation_quat")?,
+                        rotation_euler_deg: parse_opt_vec3(args, "rotation_euler_deg")?,
+                        scale: parse_opt_vec3(args, "scale")?,
                         name: args.get("name").and_then(Value::as_str).map(str::to_owned),
                         description: args.get("description").and_then(Value::as_str).map(str::to_owned),
                         root_only: args.get("root_only").and_then(Value::as_bool).unwrap_or(false),
@@ -1613,11 +1637,11 @@ impl McpRouter {
                     .get("local_id")
                     .and_then(Value::as_u64)
                     .ok_or_else(|| McpError::InvalidParams("missing 'local_id'".into()))? as u32;
-                let path_cut = parse_vec2(args, "path_cut").ok();
-                let profile_cut = parse_vec2(args, "profile_cut").ok();
+                let path_cut = parse_opt_vec2(args, "path_cut")?;
+                let profile_cut = parse_opt_vec2(args, "profile_cut")?;
                 let hollow = args.get("hollow").and_then(Value::as_f64).map(|v| v as f32);
-                let twist = parse_vec2(args, "twist").ok();
-                let color = parse_vec4(args, "color").ok();
+                let twist = parse_opt_vec2(args, "twist")?;
+                let color = parse_opt_vec4(args, "color")?;
                 let texture_id = parse_opt_uuid(args, "texture_id")?;
                 let resp = self
                     .send_to_viewer(
@@ -2066,9 +2090,9 @@ impl McpRouter {
                 let face = args.get("face").and_then(Value::as_i64).map(|v| v as i32);
                 let texture_id = parse_opt_uuid(args, "texture_id")?;
                 let material_id = parse_opt_uuid(args, "material_id")?;
-                let color = parse_vec4(args, "color").ok();
-                let repeats = parse_vec2(args, "repeats").ok();
-                let offsets = parse_vec2(args, "offsets").ok();
+                let color = parse_opt_vec4(args, "color")?;
+                let repeats = parse_opt_vec2(args, "repeats")?;
+                let offsets = parse_opt_vec2(args, "offsets")?;
                 let rotation_rad = args
                     .get("rotation_rad")
                     .and_then(Value::as_f64)
@@ -2250,8 +2274,8 @@ impl McpRouter {
                     .and_then(Value::as_u64)
                     .ok_or_else(|| McpError::InvalidParams("missing 'local_id'".into()))? as u32;
                 let face = args.get("face").and_then(Value::as_i64).unwrap_or(0) as i32;
-                let uv = parse_vec2(args, "uv").unwrap_or([0.5, 0.5]);
-                let st = parse_vec2(args, "st").unwrap_or([0.5, 0.5]);
+                let uv = parse_opt_vec2(args, "uv")?.unwrap_or([0.5, 0.5]);
+                let st = parse_opt_vec2(args, "st")?.unwrap_or([0.5, 0.5]);
                 let hold_ms = args.get("hold_ms").and_then(Value::as_u64).unwrap_or(50).clamp(0, 5000);
                 let resp = self
                     .send_to_viewer(
@@ -2280,7 +2304,7 @@ impl McpRouter {
                     Some(u) => Some(u),
                     None => parse_opt_uuid(args, "object_id")?,
                 };
-                let offset = parse_vec3(args, "offset").ok();
+                let offset = parse_opt_vec3(args, "offset")?;
                 let resp = self
                     .send_to_viewer(
                         lease_id,
@@ -2340,18 +2364,18 @@ impl McpRouter {
                 let clear = args.get("clear").and_then(Value::as_bool).unwrap_or(false);
                 let pattern = args.get("pattern").and_then(Value::as_str).map(str::to_owned);
                 let texture_id = parse_opt_uuid(args, "texture_id")?;
-                let start_color = parse_vec4(args, "start_color").ok();
-                let end_color = parse_vec4(args, "end_color").ok();
-                let start_scale = parse_vec2(args, "start_scale").ok();
-                let end_scale = parse_vec2(args, "end_scale").ok();
+                let start_color = parse_opt_vec4(args, "start_color")?;
+                let end_color = parse_opt_vec4(args, "end_color")?;
+                let start_scale = parse_opt_vec2(args, "start_scale")?;
+                let end_scale = parse_opt_vec2(args, "end_scale")?;
                 let particle_max_age = args.get("particle_max_age").and_then(Value::as_f64).map(|v| v as f32);
                 let burst_rate = args.get("burst_rate").and_then(Value::as_f64).map(|v| v as f32);
                 let burst_part_count = args.get("burst_part_count").and_then(Value::as_u64).map(|v| v as u32);
                 let burst_radius = args.get("burst_radius").and_then(Value::as_f64).map(|v| v as f32);
                 let burst_speed_min = args.get("burst_speed_min").and_then(Value::as_f64).map(|v| v as f32);
                 let burst_speed_max = args.get("burst_speed_max").and_then(Value::as_f64).map(|v| v as f32);
-                let accel = parse_vec3(args, "accel").ok();
-                let omega = parse_vec3(args, "omega").ok();
+                let accel = parse_opt_vec3(args, "accel")?;
+                let omega = parse_opt_vec3(args, "omega")?;
                 let follow_src = args.get("follow_src").and_then(Value::as_bool);
                 let follow_velocity = args.get("follow_velocity").and_then(Value::as_bool);
                 let interp_color = args.get("interp_color").and_then(Value::as_bool);
@@ -2807,9 +2831,9 @@ impl McpRouter {
             // ---- Phase 5 (C3 Perception, C4 Social, C5 Building/Scripting/Inventory) ----
             "raycast" => {
                 let mode = args.get("mode").and_then(Value::as_str).unwrap_or("camera").to_owned();
-                let origin = args.get("origin").and_then(|_| parse_vec3(args, "origin").ok());
-                let target = args.get("target").and_then(|_| parse_vec3(args, "target").ok());
-                let direction = args.get("direction").and_then(|_| parse_vec3(args, "direction").ok());
+                let origin = parse_opt_vec3(args, "origin")?;
+                let target = parse_opt_vec3(args, "target")?;
+                let direction = parse_opt_vec3(args, "direction")?;
                 let max_distance = args.get("max_distance").and_then(Value::as_f64).unwrap_or(128.0).clamp(0.1, 512.0) as f32;
                 let include_avatars = args.get("include_avatars").and_then(Value::as_bool).unwrap_or(true);
                 let include_terrain = args.get("include_terrain").and_then(Value::as_bool).unwrap_or(true);
@@ -3158,10 +3182,7 @@ impl McpRouter {
                 if local_ids.is_empty() {
                     return Err(McpError::InvalidParams("provide 'local_id' or non-empty 'local_ids'".into()));
                 }
-                let offset = args
-                    .get("offset")
-                    .and_then(|_| parse_vec3(args, "offset").ok())
-                    .unwrap_or([0.5, 0.0, 0.0]);
+                let offset = parse_opt_vec3(args, "offset")?.unwrap_or([0.5, 0.0, 0.0]);
                 let select_copy = args.get("select_copy").and_then(Value::as_bool).unwrap_or(false);
                 let timeout_ms = args.get("timeout_ms").and_then(Value::as_u64).unwrap_or(4_000).clamp(300, 10_000);
                 let resp = self
@@ -3888,14 +3909,7 @@ fn is_mutating_tool_call(name: &str, args: &Value) -> bool {
         "viewer_call" => {
             let api = args.get("api").and_then(Value::as_str).unwrap_or("");
             let op = args.get("operation").and_then(Value::as_str).unwrap_or("");
-            !matches!(
-                (api, op.to_ascii_lowercase().as_str()),
-                ("LLAppViewer", "getstatus" | "getversion")
-                    | ("LLViewerControl", "get" | "list")
-                    | ("LLAgent", "getposition" | "getstatus" | "getgroups")
-                    | ("LLWorld", "getobjects" | "getavatars" | "getregion")
-                    | ("LLInventory", "search" | "browse" | "getworn")
-            )
+            !crate::bridge::is_readonly_viewer_call(api, op)
         }
         _ => false,
     }
@@ -4124,6 +4138,17 @@ fn parse_u32_vec(args: &Value, list_key: &str, single_key: &str) -> Result<Vec<u
     Ok(ids)
 }
 
+fn parse_finite_f32(v: &Value, label: &str) -> Result<f32, McpError> {
+    let raw = v
+        .as_f64()
+        .ok_or_else(|| McpError::InvalidParams(format!("{label} must be a finite number")))?;
+    let f = raw as f32;
+    if !f.is_finite() {
+        return Err(McpError::InvalidParams(format!("{label} must be a finite number")));
+    }
+    Ok(f)
+}
+
 fn parse_vec2(args: &Value, key: &str) -> Result<[f32; 2], McpError> {
     let arr = args
         .get(key)
@@ -4132,7 +4157,17 @@ fn parse_vec2(args: &Value, key: &str) -> Result<[f32; 2], McpError> {
     if arr.len() != 2 {
         return Err(McpError::InvalidParams(format!("'{key}' must have 2 numbers")));
     }
-    Ok([arr[0].as_f64().unwrap_or(0.0) as f32, arr[1].as_f64().unwrap_or(0.0) as f32])
+    Ok([
+        parse_finite_f32(&arr[0], &format!("'{key}[0]'"))?,
+        parse_finite_f32(&arr[1], &format!("'{key}[1]'"))?,
+    ])
+}
+
+fn parse_opt_vec2(args: &Value, key: &str) -> Result<Option<[f32; 2]>, McpError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(_) => parse_vec2(args, key).map(Some),
+    }
 }
 
 fn parse_vec3(args: &Value, key: &str) -> Result<[f32; 3], McpError> {
@@ -4144,10 +4179,17 @@ fn parse_vec3(args: &Value, key: &str) -> Result<[f32; 3], McpError> {
         return Err(McpError::InvalidParams(format!("'{key}' must have 3 numbers")));
     }
     Ok([
-        arr[0].as_f64().unwrap_or(0.0) as f32,
-        arr[1].as_f64().unwrap_or(0.0) as f32,
-        arr[2].as_f64().unwrap_or(0.0) as f32,
+        parse_finite_f32(&arr[0], &format!("'{key}[0]'"))?,
+        parse_finite_f32(&arr[1], &format!("'{key}[1]'"))?,
+        parse_finite_f32(&arr[2], &format!("'{key}[2]'"))?,
     ])
+}
+
+fn parse_opt_vec3(args: &Value, key: &str) -> Result<Option<[f32; 3]>, McpError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(_) => parse_vec3(args, key).map(Some),
+    }
 }
 
 fn parse_vec4(args: &Value, key: &str) -> Result<[f32; 4], McpError> {
@@ -4159,39 +4201,58 @@ fn parse_vec4(args: &Value, key: &str) -> Result<[f32; 4], McpError> {
         return Err(McpError::InvalidParams(format!("'{key}' must have 4 numbers")));
     }
     Ok([
-        arr[0].as_f64().unwrap_or(0.0) as f32,
-        arr[1].as_f64().unwrap_or(0.0) as f32,
-        arr[2].as_f64().unwrap_or(0.0) as f32,
-        arr[3].as_f64().unwrap_or(1.0) as f32,
+        parse_finite_f32(&arr[0], &format!("'{key}[0]'"))?,
+        parse_finite_f32(&arr[1], &format!("'{key}[1]'"))?,
+        parse_finite_f32(&arr[2], &format!("'{key}[2]'"))?,
+        parse_finite_f32(&arr[3], &format!("'{key}[3]'"))?,
     ])
 }
 
+fn parse_opt_vec4(args: &Value, key: &str) -> Result<Option<[f32; 4]>, McpError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(_) => parse_vec4(args, key).map(Some),
+    }
+}
+
+fn has_non_null_field(args: &Value, key: &str) -> bool {
+    args.get(key).is_some_and(|v| !v.is_null())
+}
+
 fn parse_vec3_or_xyz(args: &Value) -> Result<[f32; 3], McpError> {
-    if let Ok(v) = parse_vec3(args, "position") {
-        return Ok(v);
+    if has_non_null_field(args, "position") {
+        return parse_vec3(args, "position");
     }
-    if let Ok(v) = parse_vec3(args, "global_position") {
-        return Ok(v);
+    if has_non_null_field(args, "global_position") {
+        return parse_vec3(args, "global_position");
     }
-    let x = args
-        .get("x")
-        .and_then(Value::as_f64)
-        .ok_or_else(|| McpError::InvalidParams("missing 'position' or 'x','y','z'".into()))? as f32;
-    let y = args
-        .get("y")
-        .and_then(Value::as_f64)
-        .ok_or_else(|| McpError::InvalidParams("missing 'y'".into()))? as f32;
-    let z = args
-        .get("z")
-        .and_then(Value::as_f64)
-        .ok_or_else(|| McpError::InvalidParams("missing 'z'".into()))? as f32;
+    let has_any_xyz = has_non_null_field(args, "x") || has_non_null_field(args, "y") || has_non_null_field(args, "z");
+    if !has_any_xyz {
+        return Err(McpError::InvalidParams("missing 'position' or 'x','y','z'".into()));
+    }
+    let x = parse_finite_f32(args.get("x").ok_or_else(|| McpError::InvalidParams("missing 'x'".into()))?, "'x'")?;
+    let y = parse_finite_f32(args.get("y").ok_or_else(|| McpError::InvalidParams("missing 'y'".into()))?, "'y'")?;
+    let z = parse_finite_f32(args.get("z").ok_or_else(|| McpError::InvalidParams("missing 'z'".into()))?, "'z'")?;
     Ok([x, y, z])
+}
+
+fn parse_opt_vec3_or_xyz(args: &Value, default: [f32; 3]) -> Result<[f32; 3], McpError> {
+    if has_non_null_field(args, "position")
+        || has_non_null_field(args, "global_position")
+        || has_non_null_field(args, "x")
+        || has_non_null_field(args, "y")
+        || has_non_null_field(args, "z")
+    {
+        parse_vec3_or_xyz(args)
+    } else {
+        Ok(default)
+    }
 }
 
 fn inspect_viewer_api(api: &str, operation: Option<&str>) -> Value {
     let catalog = json!({
         "LLAppViewer": {
-            "description": "Core viewer lifecycle and frame telemetry",
+            "description": "Core viewer lifecycle and version telemetry",
             "operations": {
                 "getStatus": { "args": {}, "readonly": true },
                 "getVersion": { "args": {}, "readonly": true }
@@ -4200,57 +4261,28 @@ fn inspect_viewer_api(api: &str, operation: Option<&str>) -> Value {
         "LLViewerControl": {
             "description": "Unified viewer settings registry (with lease rollback)",
             "operations": {
-                "get": { "args": { "group": "Global", "key": "camera.fov" }, "readonly": true },
-                "set": { "args": { "group": "Global", "key": "camera.fov", "value": 1.05 }, "readonly": false },
+                "get": { "args": { "key": "camera.fov" }, "readonly": true },
+                "set": { "args": { "key": "camera.fov", "value": 1.05 }, "readonly": false },
                 "list": { "args": { "search": "", "modified_only": false, "limit": 50 }, "readonly": true }
             }
         },
         "LLAgent": {
-            "description": "Avatar status, movement, autopilot, sitting and teleportation",
+            "description": "Avatar position telemetry",
             "operations": {
-                "getPosition": { "args": {}, "readonly": true },
-                "walkTo": { "args": { "position": [128.0, 128.0, 25.0] }, "readonly": false },
-                "stop": { "args": {}, "readonly": false },
-                "sit": { "args": { "target": "<uuid-or-local-id>" }, "readonly": false },
-                "stand": { "args": {}, "readonly": false }
+                "getPosition": { "args": {}, "readonly": true }
             }
         },
-        "LLWorld": {
-            "description": "Bounded spatial radar for avatars and objects",
+        "LLFloaterReg": {
+            "description": "Viewer floater/panel visibility",
             "operations": {
-                "getObjects": { "args": { "max_radius_m": 32.0, "limit": 50 }, "readonly": true },
-                "getAvatars": { "args": { "max_radius_m": 96.0, "limit": 32 }, "readonly": true }
-            }
-        },
-        "LLCamera": {
-            "description": "3D viewport camera control with automatic lease rollback",
-            "operations": {
-                "set": { "args": { "position": [128.0, 124.0, 26.0], "focus": [128.0, 128.0, 25.0] }, "readonly": false },
-                "release": { "args": {}, "readonly": false }
-            }
-        },
-        "Aurora.RLVa": {
-            "description": "Direct internal RestrainedLove (@) command execution",
-            "operations": {
-                "execute": { "args": { "commands": ["@version=2222"] }, "readonly": false }
-            }
-        },
-        "Aurora.Poser": {
-            "description": "Native Bento IK/Poser skeleton inspection and joint rotation override",
-            "operations": {
-                "inspect": { "args": {}, "readonly": true },
-                "setBones": { "args": { "transforms": [{ "bone_name": "mShoulderLeft", "rotation_euler_deg": [0.0, 0.0, -35.0] }] }, "readonly": false },
-                "reset": { "args": {}, "readonly": false }
+                "list": { "args": {}, "readonly": true },
+                "open": { "args": { "name": "inventory", "open": true }, "readonly": false }
             }
         },
         "Aurora.Build": {
-            "description": "Async-correlated in-world prim rezzing, transforms, linking, LSL, Animesh, and Linkset Data",
+            "description": "Animesh toggle for in-world objects",
             "operations": {
-                "rezNew": { "args": { "position": [128.0, 130.0, 25.0], "scale": [1.0, 1.0, 1.0] }, "readonly": false },
-                "transform": { "args": { "local_id": 1, "scale": [2.0, 2.0, 0.5] }, "readonly": false },
-                "set_animated_mesh": { "args": { "local_id": 1, "enabled": true }, "readonly": false },
-                "lsdInspect": { "args": { "object_local_id": 1 }, "readonly": true },
-                "lsdMutate": { "args": { "object_local_id": 1, "operations": [] }, "readonly": false }
+                "set_animated_mesh": { "args": { "local_id": 1, "enabled": true }, "readonly": false }
             }
         },
         "Aurora.Imports": {
@@ -4421,7 +4453,7 @@ fn all_tool_definitions_with_hints(destructive_hints: bool) -> Vec<ToolDefinitio
         },
         ToolDefinition {
             name: "viewer_api_inspect".into(),
-            description: "Inspect available viewer APIs and operations (LLAppViewer, LLViewerControl, LLAgent, LLWorld, LLCamera, Aurora.RLVa, Aurora.Poser, Aurora.Build, Aurora.Imports).".into(),
+            description: "Inspect available viewer APIs and operations (LLAppViewer, LLViewerControl, LLAgent, LLFloaterReg, Aurora.Build, Aurora.Imports).".into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -8297,5 +8329,63 @@ mod tests {
 
         drop(router);
         let _ = responder.await;
+    }
+
+    #[test]
+    fn strict_vector_parsing_rejects_malformed_and_non_finite_values() {
+        assert!(matches!(
+            parse_vec3_or_xyz(&json!({ "position": [10, 20] })),
+            Err(McpError::InvalidParams(_))
+        ));
+        assert!(matches!(
+            parse_vec3_or_xyz(&json!({ "position": [10, "bad", 25] })),
+            Err(McpError::InvalidParams(_))
+        ));
+        assert!(matches!(
+            parse_vec3_or_xyz(&json!({ "position": [1e39, 0, 0] })),
+            Err(McpError::InvalidParams(_))
+        ));
+        assert!(matches!(
+            parse_opt_vec3_or_xyz(&json!({ "position": [10, 20] }), [1.0, 2.0, 3.0]),
+            Err(McpError::InvalidParams(_))
+        ));
+        assert_eq!(
+            parse_opt_vec3_or_xyz(&json!({}), [128.0, 128.0, 25.0]).unwrap(),
+            [128.0, 128.0, 25.0]
+        );
+        assert_eq!(parse_opt_vec3(&json!({}), "offset").unwrap(), None);
+        assert_eq!(parse_opt_vec3(&json!({ "offset": null }), "offset").unwrap(), None);
+        assert!(matches!(
+            parse_opt_vec3(&json!({ "offset": [1, 2] }), "offset"),
+            Err(McpError::InvalidParams(_))
+        ));
+        assert!(matches!(
+            parse_opt_vec2(&json!({ "uv": [0.5, "x"] }), "uv"),
+            Err(McpError::InvalidParams(_))
+        ));
+        assert!(matches!(
+            parse_opt_vec4(&json!({ "color": [1, 0, 0] }), "color"),
+            Err(McpError::InvalidParams(_))
+        ));
+    }
+
+    #[test]
+    fn viewer_api_catalog_matches_readonly_classification() {
+        let catalog = inspect_viewer_api("", None);
+        let apis = catalog["available_apis"].as_object().expect("available_apis object");
+        for (api, details) in apis {
+            let ops = details["operations"].as_object().expect("operations object");
+            for (op, spec) in ops {
+                let readonly = spec["readonly"].as_bool().expect("readonly bool");
+                let mutating = is_mutating_tool_call("viewer_call", &json!({ "api": api, "operation": op }));
+                assert_eq!(
+                    readonly, !mutating,
+                    "mismatch for {api}.{op}: readonly={readonly} mutating={mutating}"
+                );
+            }
+        }
+        assert!(!apis.contains_key("LLWorld"));
+        assert!(!apis.contains_key("LLCamera"));
+        assert!(!apis.contains_key("Aurora.RLVa"));
     }
 }

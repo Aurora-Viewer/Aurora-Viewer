@@ -241,10 +241,7 @@ fn open_audit_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
     {
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         let mut opts = std::fs::OpenOptions::new();
-        opts.create(true)
-            .append(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW);
+        opts.create(true).append(true).mode(0o600).custom_flags(libc::O_NOFOLLOW);
         let file = opts.open(path)?;
         let meta = file.metadata()?;
         if !meta.is_file() {
@@ -284,9 +281,7 @@ mod windows_perms {
         ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
     };
     use windows_sys::Win32::Security::{GetTokenInformation, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser};
-    use windows_sys::Win32::Storage::FileSystem::{
-        CreateDirectoryW, CreateFileW, FILE_APPEND_DATA, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_WRITE, OPEN_ALWAYS,
-    };
+    use windows_sys::Win32::Storage::FileSystem::{CreateDirectoryW, CreateFileW, FILE_APPEND_DATA, FILE_ATTRIBUTE_NORMAL, OPEN_ALWAYS};
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
     struct Local(*mut c_void);
@@ -396,7 +391,7 @@ mod windows_perms {
         let handle = unsafe {
             CreateFileW(
                 wide.as_ptr(),
-                FILE_GENERIC_WRITE | FILE_APPEND_DATA,
+                FILE_APPEND_DATA,
                 0,
                 &attrs,
                 OPEN_ALWAYS,
@@ -417,11 +412,10 @@ fn write_audit_line(path: &std::path::Path, dir_created: &mut bool, writer: &mut
     if !*dir_created {
         if let Some(dir) = path.parent()
             && !dir.as_os_str().is_empty()
+            && let Err(e) = create_user_only_dir(dir)
         {
-            if let Err(e) = create_user_only_dir(dir) {
-                log::warn!("mcp audit: could not create audit directory {}: {e}", dir.display());
-                return;
-            }
+            log::warn!("mcp audit: could not create audit directory {}: {e}", dir.display());
+            return;
         }
         *dir_created = true;
     }
@@ -514,7 +508,11 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let dir_mode = std::fs::metadata(path.parent().unwrap()).expect("stat audit dir").permissions().mode() & 0o777;
+            let dir_mode = std::fs::metadata(path.parent().unwrap())
+                .expect("stat audit dir")
+                .permissions()
+                .mode()
+                & 0o777;
             assert_eq!(dir_mode, 0o700, "audit log directory must be owner-only (0700)");
             let mode = std::fs::metadata(&path).expect("stat audit").permissions().mode() & 0o777;
             assert_eq!(mode, 0o600, "audit log file must be owner-only (0600)");
