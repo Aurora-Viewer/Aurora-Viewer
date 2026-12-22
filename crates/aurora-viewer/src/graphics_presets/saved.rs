@@ -82,6 +82,12 @@ impl Saved {
         saved
     }
 
+    /// What a profile saved now holds: the user's own values, never a test
+    /// variable's, which are this launch's alone.
+    pub fn capture_own(s: &Settings) -> Self {
+        Self::capture(&s.own())
+    }
+
     pub fn apply(&self, s: &mut Settings) {
         // Treat persisted values as external data. Sanitize in an isolated
         // settings object, then copy only our allowlist into the live one.
@@ -118,12 +124,28 @@ pub fn select(s: &mut Settings, name: &str) -> bool {
     true
 }
 
+/// What Save writes to the selected profile: the user's own values, or the
+/// live ones for a profile the demo made and selected (`demo`), whose values
+/// they are.
+fn for_selected(s: &Settings) -> Saved {
+    let own = s.own();
+    if own.graphics_saved_active == s.graphics_saved_active {
+        Saved::capture(&own)
+    } else {
+        Saved::capture(s)
+    }
+}
+
+/// Whether the selected profile holds other values than Save would write.
+pub fn modified(s: &Settings) -> bool {
+    selected(s).is_some_and(|name| s.graphics_saved[name] != for_selected(s))
+}
+
 pub fn save_selected(s: &mut Settings) -> bool {
     let Some(name) = selected(s).map(str::to_owned) else {
         return false;
     };
-    // (never a test variable's values, which are this launch's alone)
-    let saved = Saved::capture(&s.own());
+    let saved = for_selected(s);
     s.graphics_saved.insert(name, saved);
     true
 }
@@ -153,6 +175,17 @@ pub fn demo(s: &mut Settings) {
 mod tests {
     use super::*;
     use crate::graphics_presets::Preset;
+
+    #[test]
+    fn graphics_saved_demo_profile_is_modified_only_by_hand() {
+        let mut s = Settings::default();
+        s.hold_over(demo);
+        assert_eq!(selected(&s), Some("My photo profile"));
+        assert!(!modified(&s), "as the demo made it");
+        s.draw_distance += 32.0;
+        assert!(modified(&s));
+        assert!(save_selected(&mut s) && !modified(&s), "Save clears it");
+    }
 
     #[test]
     fn graphics_saved_roundtrip_restores_quality_without_other_preferences() {
