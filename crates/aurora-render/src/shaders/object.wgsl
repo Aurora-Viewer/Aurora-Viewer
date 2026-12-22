@@ -1974,7 +1974,7 @@ fn avatar_wet_local(world_pos: vec3<f32>, v: vec3<f32>, frag: vec2<f32>, w: WetL
     var spots = projector_walk(lights);
     let share = local_share(frag);
     for (var i = next_light(&lights); i >= 0; i = next_light(&lights)) {
-        let lt = shared_light(i, share);
+        let lt = shared_light(i, share, world_pos.z);
         let to_l = lt.pos_radius.xyz - world_pos;
         let dist = length(to_l);
         let radius = lt.pos_radius.w;
@@ -2933,7 +2933,7 @@ fn legacy_local_spec(spec: vec4<f32>, env: f32, n: vec3<f32>, v: vec3<f32>, worl
     if (spec.a > 0.0) {
         let share = local_share(frag);
         for (var i = next_light(&lights); i >= 0; i = next_light(&lights)) {
-            let lt = shared_light(i, share);
+            let lt = shared_light(i, share, world_pos.z);
             let to_l = lt.pos_radius.xyz - world_pos;
             let dist = length(to_l);
             let radius = lt.pos_radius.w;
@@ -3287,6 +3287,10 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
     fiber_direct = false;
     layer_confidence = 0.0;
     layer_lamp_share = 0.0;
+    if (in_picture()) {
+        read_picture_place(m.n);
+        screen_gi_weight = 0.0;
+    }
     if ((rec.flags.x & FLAG_ALPHA_BLEND) != 0u) {
         let in_depth = (frame_light_mode_z() & BLEND_SCREEN_DEPTH) != 0u;
         let coverage = receiver_coverage(rec, in.uv, m.color.a);

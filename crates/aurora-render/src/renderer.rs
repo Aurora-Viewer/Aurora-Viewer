@@ -69,7 +69,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 pub const CASCADES: usize = 3;
-const MAX_LIGHTS: usize = 64;
+pub(crate) const MAX_LIGHTS: usize = 64;
 /// Index in `FrameU::features` of the face-select pattern's texture slot
 /// (common.wgsl FEATURE_FACE_SELECT_SLOT).
 const FEATURE_FACE_SELECT_SLOT: usize = 2;
@@ -4470,6 +4470,25 @@ fn traced_path(traced: RayTracing, s: &RenderSettings) -> bool {
 /// and sun shadows, the ray tracer's) are not noted: the settings decide
 /// them (`paths_of`). A reflection pass skips some of them; they
 /// count anyway, which only keeps a path compiled.
+/// Lights an impostor's picture, the frame's `place`th, where its avatar
+/// stands, as the avatar drawn in full: `eye` is the main camera's place,
+/// which tells the shadow maps' cascade (common.wgsl `shadow_factor`),
+/// `height` that of the avatar's middle, and `traced` with the traced
+/// indirect light the view's `light_mode.z`: the picture then takes the
+/// sky's share and the bounced light of the avatar's place
+/// (`read_picture_place`), and what its traced lamps send there
+/// (`picture_lamp`).
+fn light_picture(u: &mut FrameU, place: usize, eye: Vec3, height: f32, traced: Option<u32>) {
+    // flat: the card is bent where it stands (vs_impostor)
+    u.curvature = [eye.x, eye.y, 0.0, eye.z];
+    // (no mirror: a zero normal)
+    u.mirror_plane = [0.0, 0.0, 0.0, height];
+    // (PICTURE, PICTURE_SECOND, TRACED_SKY)
+    u.light_sets.mode[3] |= 0x20000 | if place == 1 { 0x40000 } else { 0 } | if traced.is_some() { 0x100 } else { 0 };
+    // (LOCAL_TRACED, the count over TRACED_LIGHTS_SHIFT, PROJECTORS_TRACED)
+    u.light_sets.mode[2] |= traced.unwrap_or(0) & 0xff00_0000;
+}
+
 fn paths_used(u: &FrameU) -> ShaderPaths {
     let mode = u.light_sets.mode;
     let mirror = u.mirror_plane[..3].iter().map(|v| v * v).sum::<f32>() >= 0.5;
@@ -10849,7 +10868,7 @@ impl Backend {
                     &dummies.black,
                     &dummies.white,
                     &dummies.black,
-                    &dummies.white,
+                    points,
                     false,
                     false,
                     None,
@@ -10867,7 +10886,7 @@ impl Backend {
                     &dummies.black,
                     &dummies.white,
                     &dummies.black,
-                    &dummies.white,
+                    points,
                     false,
                     false,
                     None,
@@ -16481,7 +16500,7 @@ impl Backend {
         // The places the probe's capture and the mirror are drawn from, whose
         // openness their faces take with the traced probes (rt_gi.wgsl
         // `gi_points`, common.wgsl `reflection_open`; TRACED_SKY tells them)
-        let mut gi_points: [Option<Vec3>; 2] = [None; 2];
+        let mut gi_points: [Option<Vec3>; crate::rt_shadows::POINTS] = [None; crate::rt_shadows::POINTS];
         if do_water_refl {
             let mut u = refl_frame(self, Vec3::Z, -f.water_height, 0.05, false);
             // The mirror flips z after the bend: a point bent down by the
@@ -16605,9 +16624,10 @@ impl Backend {
         }
         // impostor pictures: lit like the scene, seen from the camera
         let imp_caps: Vec<&ImpostorCapture> = lists.impostor_captures.iter().take(IMPOSTOR_CAPTURES).collect();
+        let lit_pictures = !crate::rt_shadows::ab_card_off();
         for (i, c) in imp_caps.iter().enumerate() {
             let mut cf = f.clone();
-            cf.shadows = false;
+            cf.shadows = lit_pictures && f.shadows;
             cf.proj = ortho_reverse_z(c.half.max(0.1), 0.05, c.depth.max(0.5));
             let mut u = self.frame_uniforms(&cf, c.view, None, &cascades, &splits);
             u.misc = [0.0, 0.0, 0.0, 1.0];
@@ -16617,8 +16637,11 @@ impl Backend {
             // eye: the card takes those of its real distance
             u.sky_ll[1] = 0.0;
             u.fog[3] = 0.0;
-            // flat: the card is bent where it stands (vs_impostor)
             u.curvature = [0.0; 4];
+            if lit_pictures {
+                light_picture(&mut u, i, f.camera_pos, c.center.z, traced_sky.then_some(main.light_sets.mode[2]));
+                gi_points[2 + i] = traced_sky.then_some(c.center);
+            }
             let r = IMPOSTOR_TILE as f32;
             u.screen = [r, r, 1.0 / r, 1.0 / r];
             paths |= paths_used(&u);
@@ -19218,7 +19241,9 @@ impl Backend {
 
         prof.mark("reflections");
         mark(&mut encoder, MARK_REFL_END);
-        if !early_cards {
+        // (a press took them before the traced light of their places: they
+        // are taken again with it)
+        if !early_cards || traced_sky {
             capture_impostors(&mut encoder);
         }
         // the cards' and the blended faces' depth and motion, for TAA and
@@ -23024,6 +23049,95 @@ mod tests {
         assert!(drawn_by_normal(true, false, false), "DLSS super resolution");
         assert!(drawn_by_normal(false, true, false), "the MetalFX upscaler");
         assert!(drawn_by_normal(false, false, true), "MetalFX's frame interpolation");
+    }
+
+    #[test]
+    fn an_impostor_picture_is_lit_where_its_avatar_stands() {
+        let eye = Vec3::new(120.5, 33.25, 2019.0);
+        let of = |place: usize, traced: bool| {
+            let mut u = FrameU::zeroed();
+            u.curvature = [1.0; 4];
+            light_picture(&mut u, place, eye, 2020.5, traced.then_some(0x8300_0100));
+            u
+        };
+        // flat, the main camera's place kept for the shadow maps' cascade:
+        // the picture's own eye stands beside the avatar
+        assert_eq!(of(0, false).curvature, [120.5, 33.25, 0.0, 2019.0]);
+        let common = crate::common_wgsl().replace("\r\n", "\n");
+        let number = |name: &str| -> u32 {
+            let declared = format!("const {name}: u32 = 0x");
+            let rest = &common[common.find(&declared).expect(name) + declared.len()..];
+            u32::from_str_radix(&rest[..rest.find('u').expect(name)], 16).expect(name)
+        };
+        let (picture, second, sky) = (number("PICTURE"), number("PICTURE_SECOND"), number("TRACED_SKY"));
+        for (place, traced, want) in [
+            (0, false, picture),
+            (1, false, picture | second),
+            (0, true, picture | sky),
+            (1, true, picture | second | sky),
+        ] {
+            assert_eq!(of(place, traced).light_sets.mode[3], want, "picture {place}, traced {traced}");
+            // the view's traced lamps, how many and whether the projectors
+            // are of them, and none of its other flags
+            assert_eq!(of(place, traced).light_sets.mode[2], if traced { 0x8300_0000 } else { 0 });
+            // the avatar's height, on a plane that is no mirror
+            assert_eq!(of(place, traced).mirror_plane, [0.0, 0.0, 0.0, 2020.5]);
+        }
+        assert_eq!(IMPOSTOR_CAPTURES, 2, "PICTURE_SECOND tells two pictures apart");
+        // the shaders: the cascade by the distance to that camera, the
+        // sun past the maps by the traced rays, the sky and the bounce of
+        // the place in all three lookups
+        let body = |name: &str| {
+            let from = &common[common.find(&format!("fn {name}(")).expect(name)..];
+            &from[..from.find("\n}\n").expect(name)]
+        };
+        let shadow = body("shadow_factor");
+        assert!(shadow.contains("eye = frame.curvature.xyw;"));
+        assert!(shadow.contains("let beyond = picture_sun(world_pos.z);"));
+        // the place's reflection probes, as an avatar drawn in full takes
+        // them: without them a sky with a probe ambiance lights a picture
+        // with its bare colour
+        let probes = &common[common.find("fn probes_on() -> bool {").expect("probes_on")..];
+        let probes = &probes[..probes.find("\n}").expect("its end")];
+        assert!(probes.contains("(!in_reflection_pass() || in_picture() ||"));
+        assert!(
+            common.contains("        lt.color_falloff = vec4<f32>(lt.color_falloff.rgb * picture_lamp(i, world_z), lt.color_falloff.w);\n")
+        );
+        assert!(common.contains("        beam = vec3<f32>(picture_lamp(i, world_pos.z));\n"));
+        assert!(!shadow.contains("mix(1.0, s, fade)"));
+        assert!(body("screen_sky").contains("if (in_picture()) { return fiber_sky.x; }"));
+        assert!(body("screen_open").contains("if (in_picture()) { return fiber_sky.y; }"));
+        assert!(body("screen_indirect").contains("if (in_picture()) { return fiber_bounce; }"));
+        let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+        assert!(object.contains("    if (in_picture()) {\n        read_picture_place(m.n);\n        screen_gi_weight = 0.0;\n    }\n"));
+        // the table: as wide and as high as the pass that fills it writes
+        let gi = include_str!("shaders/rt_gi.wgsl").replace("\r\n", "\n");
+        assert!(gi.contains(&format!("const PICTURES: u32 = {IMPOSTOR_CAPTURES}u;")));
+        let pass = &gi[gi.find("fn cs_gi_pictures(").expect("the pictures' pass")..];
+        assert!(pass.contains("let place = params.points[2u + group.x];"));
+        // brought to the level of the rays about the avatar, the sky's
+        // share and the bounce both
+        assert!(pass.contains("let light = picture_axes[local] * level;"));
+        // by what the surfaces there have more of than the probes say, over
+        // the avatar's own light where that is more: the open ground has next
+        // to no bounced light of its own, and takes some from the avatars
+        assert!(pass.contains("let level = clamp(1.0 + more / max(probes, mean), vec4<f32>(1.0 / START_SCALE), vec4<f32>(START_SCALE));"));
+        // and what a surface has more, by how little of the sky it sees: the
+        // avatars about it can only add to it
+        assert!(pass.contains("let enclosed = 1.0 - clamp(textureLoad(sky_tex, q, 0).r, 0.0, 1.0);"));
+        assert!(pass.contains("more = select(found, found * enclosed, found > vec4<f32>(0.0));"));
+        // (three rows a picture, the last a column a lamp)
+        assert_eq!(crate::rt_shadows::POINTS_SIZE, (64, 1 + 3 * IMPOSTOR_CAPTURES as u32));
+        assert!(
+            gi.contains("vec2<i32>(i32(local), 1 + 3 * i32(group.x))")
+                && common.contains("select(1, 4, (frame_light_mode_w() & PICTURE_SECOND)")
+        );
+        assert_eq!(MAX_LIGHTS, 64);
+        // both sides read the same four heights
+        for (name, value) in [("PICTURE_FOOT", "-0.9"), ("PICTURE_STEP", "0.6")] {
+            let line = format!("const {name}: f32 = {value};");
+            assert!(gi.contains(&line) && common.contains(&line), "{name}");
+        }
     }
 
     #[test]

@@ -226,7 +226,7 @@ struct Frame {
     soft: vec4<f32>,            // x: 1 = the soft shadows' mask is read (main view), y: share of the light the sun's shadows let through (1 - intensity), z: projectors' light size in metres (0: the 5-tap filter), main view only; w: skip Ignore Object in the narrowed pick view
     snow_stamp_z: array<vec4<f32>, 4>, // the soles' heights of snow_stamps (m), four to a vec4
     snow_far: vec4<f32>,        // x how far the snow lying is drawn (m), whatever falls (while it snows and while it melts); y the rough snow texture's slot (0: none); zw the corner of deep snow's base map (snow_base)
-    curvature: vec4<f32>,       // planet curvature (apply_curvature): xy the main camera (region m), z 1 / 2R (0: flat), w unused
+    curvature: vec4<f32>,       // planet curvature (apply_curvature): xy the main camera (region m), z 1 / 2R (0: flat), w its height in an impostor's picture (shadow_factor), unused otherwise
     // Aurora Weather's fog (fog.rs frame_terms; weather_fog): [0] x extinction
     // at the ground (1/m), y the height it thins over (m), z the ground level
     // away from the volume (m), w the share left high up; [1] rgb its colour
@@ -916,10 +916,11 @@ const PROBE_CAPTURE_AMBIANCE: u32 = 0x40000u;
 // probes::capture_lighting::DOME.
 const PROBE_CAPTURE_DOME: u32 = 0x80000u;
 
-// Probes are sampled in the main view and in the captures of the probes
+// Probes are sampled in the main view, in the pictures of the impostors (which
+// stand in for avatars of the main view) and in the captures of the probes
 // themselves (planar reflections and the sky-only default probe see the sky).
 fn probes_on() -> bool {
-    return PROBE_PATH && probe_set_enabled() != 0u && (!in_reflection_pass() || (frame_light_mode_z() & PROBE_CAPTURE_LIT) != 0u);
+    return PROBE_PATH && probe_set_enabled() != 0u && (!in_reflection_pass() || in_picture() || (frame_light_mode_z() & PROBE_CAPTURE_LIT) != 0u);
 }
 
 // What the pass multiplies the probes' irradiance by (refParams.x).
@@ -2205,6 +2206,11 @@ const GRAIN_OWN_OFF: u32 = 0x10000u;
 // which works it out again from the G-buffer's roughness (object.wgsl
 // `env_roughness`)
 const TRACED_REFLECTIONS: u32 = 0x4000u;
+// frame.light_mode.w, an impostor's picture only (renderer.rs
+// `light_picture`): it is lit where its avatar stands, and which of the
+// frame's pictures it is (`read_picture_place`)
+const PICTURE: u32 = 0x20000u;
+const PICTURE_SECOND: u32 = 0x40000u;
 // frame.light_mode.z: normal maps on a unit, orthogonal tangent frame as the
 // Legacy Viewer's per-vertex tangents (AURORA_TANGENTS, perturb_normal)
 const TANGENT_UNIT: u32 = 0x800u;
@@ -2634,6 +2640,83 @@ fn read_fiber_place(base: u32, n: vec3<f32>) {
     }
 }
 
+// Whether the pass draws an impostor's picture, lit where its avatar stands.
+fn in_picture() -> bool {
+    return (frame_light_mode_w() & PICTURE) != 0u;
+}
+
+// Of the avatar's place in `gi_open_tex` (rt_gi.wgsl `cs_gi_pictures`), the
+// first of its three rows: the light along the six axes, then how open the
+// place is that way and what reaches it of the sun, then of each lamp.
+// Negative without the traced indirect light.
+fn picture_rows() -> i32 {
+    let row = select(1, 4, (frame_light_mode_w() & PICTURE_SECOND) != 0u);
+    let size = vec2<i32>(textureDimensions(gi_open_tex));
+    return select(-1, row, traced_mode(TRACED_SKY) && size.x >= 64 && size.y >= row + 3);
+}
+
+// The heights the sun's and the lamps' rays leave an avatar's place from
+// (rt_gi.wgsl `cs_gi_pictures`): the first about its middle, and how far
+// apart the four are (m).
+const PICTURE_FOOT: f32 = -0.9;
+const PICTURE_STEP: f32 = 0.6;
+
+// The share of a light that arrives at the height `world_z` of the avatar of
+// an impostor's picture, among those of its four rays.
+fn picture_height(seen: vec4<f32>, world_z: f32) -> f32 {
+    let t = clamp((world_z - frame.mirror_plane.w - PICTURE_FOOT) / PICTURE_STEP, 0.0, 3.0);
+    let i = min(u32(t), 2u);
+    return mix(seen[i], seen[i + 1u], t - f32(i));
+}
+
+// The traced indirect light of the place of the avatar an impostor's picture
+// shows, on a face turned along `n` (`fiber_sky`, `fiber_bounce`), as
+// `read_fiber_place` does for a skeleton's see-through layers. Without it
+// the picture took the whole sky's ambient and none of the bounced light: an
+// avatar in a room or in the shade grew bright as it became an impostor.
+fn read_picture_place(n: vec3<f32>) {
+    let row = picture_rows();
+    if (row < 0) {
+        return;
+    }
+    let at = vec3<i32>(0, 1, 2) + select(vec3<i32>(3), vec3<i32>(0), n >= vec3<f32>(0.0));
+    let w = n * n / max(dot(n, n), 1e-6);
+    let light = textureLoad(gi_open_tex, vec2<i32>(at.x, row), 0) * w.x
+        + textureLoad(gi_open_tex, vec2<i32>(at.y, row), 0) * w.y
+        + textureLoad(gi_open_tex, vec2<i32>(at.z, row), 0) * w.z;
+    let open = textureLoad(gi_open_tex, vec2<i32>(at.x, row + 1), 0).r * w.x
+        + textureLoad(gi_open_tex, vec2<i32>(at.y, row + 1), 0).r * w.y
+        + textureLoad(gi_open_tex, vec2<i32>(at.z, row + 1), 0).r * w.z;
+    fiber_sky = clamp(vec2<f32>(light.a, open), vec2<f32>(0.0), vec2<f32>(1.0));
+    fiber_bounce = max(light.rgb, vec3<f32>(0.0));
+}
+
+// The share of the sun's or the moon's light that reaches the avatar of an
+// impostor's picture at the height `world_z`, past the reach of the shadow
+// maps (rt_gi.wgsl `cs_gi_pictures`). 1 in the other passes.
+fn picture_sun(world_z: f32) -> f32 {
+    if (!in_picture()) {
+        return 1.0;
+    }
+    let row = picture_rows();
+    if (row < 0) {
+        return 1.0;
+    }
+    return picture_height(textureLoad(gi_open_tex, vec2<i32>(6, row + 1), 0), world_z);
+}
+
+// The share of point light or projector `i` that reaches the avatar of an
+// impostor's picture at the height `world_z`: the view shades its pixels
+// with the lamps' traced shadows, and an avatar behind a wall lit up as it
+// became an impostor. 1 for a lamp the view traces no shadow of.
+fn picture_lamp(i: i32, world_z: f32) -> f32 {
+    let row = picture_rows();
+    if (row < 0 || !(TRACE_PATH && (frame_light_mode_z() & LOCAL_TRACED) != 0u) || !light_traced(i)) {
+        return 1.0;
+    }
+    return picture_height(textureLoad(gi_open_tex, vec2<i32>(i, row + 2), 0), world_z);
+}
+
 // What the solid surface in the fragment's pixel sees of the sky (x) and
 // what its reflection sees of the place (y), as its own rays say
 // (rt_gi.wgsl `gi_sky_pixel`, brought up by `cs_gi_filter`).
@@ -2730,9 +2813,14 @@ fn light_traced(i: i32) -> bool {
 }
 
 // Point light `i` of the frame with its colour times `share` (local_share),
-// if the share is of it.
-fn shared_light(i: i32, share: vec3<f32>) -> Light {
+// if the share is of it; in an impostor's picture, times what reaches the
+// avatar at the height `world_z`.
+fn shared_light(i: i32, share: vec3<f32>, world_z: f32) -> Light {
     var lt = frame.lights[i];
+    if (in_picture()) {
+        lt.color_falloff = vec4<f32>(lt.color_falloff.rgb * picture_lamp(i, world_z), lt.color_falloff.w);
+        return lt;
+    }
     let s = select(vec3<f32>(1.0), share, light_traced(i));
     lt.color_falloff = vec4<f32>(lt.color_falloff.rgb * s, lt.color_falloff.w);
     return lt;
@@ -2893,9 +2981,14 @@ fn shadow_factor(world_pos: vec3<f32>, n: vec3<f32>, vertex_depth: f32) -> f32 {
     // around the real camera: the pixel's distance to that camera, its own
     // camera mirrored back through the clip plane, picks the cascade
     var view_depth = vertex_depth;
+    // An impostor's picture is seen from beside its avatar: the main
+    // camera's place tells the cascade that holds it.
     let planar = in_reflection_pass() && dot(frame.clip_plane.xyz, frame.clip_plane.xyz) > 0.5;
-    if (splits.w > 0.5 || planar) {
+    if (splits.w > 0.5 || planar || in_picture()) {
         var eye = frame.camera_pos.xyz;
+        if (in_picture()) {
+            eye = frame.curvature.xyw;
+        }
         if (planar) {
             eye -= 2.0 * (dot(frame.clip_plane.xyz, eye) + frame.clip_plane.w) * frame.clip_plane.xyz;
         }
@@ -2904,8 +2997,9 @@ fn shadow_factor(world_pos: vec3<f32>, n: vec3<f32>, vertex_depth: f32) -> f32 {
     var cascade = 0u;
     if (view_depth > splits.x) { cascade = 1u; }
     if (view_depth > splits.y) { cascade = 2u; }
+    let beyond = picture_sun(world_pos.z);
     if (view_depth > splits.z) {
-        return 1.0;
+        return beyond;
     }
     var s = cascade_shadow(world_pos, n, cascade);
     // blend into the next cascade over the last 15 % of this one: no visible
@@ -2932,11 +3026,11 @@ fn shadow_factor(world_pos: vec3<f32>, n: vec3<f32>, vertex_depth: f32) -> f32 {
         }
     }
     if (s < 0.0) {
-        return 1.0;
+        return beyond;
     }
     // fade out at the far end of the last cascade
     let fade = clamp((splits.z - view_depth) / (splits.z * 0.1), 0.0, 1.0);
-    return mix(1.0, s, fade);
+    return mix(beyond, s, fade);
 }
 
 // ---------------------------------------------------------------- BRDF
@@ -3077,6 +3171,7 @@ fn screen_ao(frag: vec2<f32>) -> f32 {
 // as is, it lit the creases and contacts back up and the occlusion seemed
 // gone.
 fn screen_indirect(frag: vec2<f32>) -> vec3<f32> {
+    if (in_picture()) { return fiber_bounce; }
     let share = screen_terms();
     if (!SCREEN_PATH || (frame_light_mode_z() & SCREEN_INDIRECT) == 0u || in_reflection_pass()) {
         return vec3<f32>(0.0);
@@ -3114,6 +3209,7 @@ fn reflection_open() -> f32 {
 // Legacy Viewer's sky ambient reaches every place alike, darkened by its
 // screen-space occlusion alone.
 fn screen_sky(frag: vec2<f32>) -> f32 {
+    if (in_picture()) { return fiber_sky.x; }
     if (in_reflection_pass()) {
         return reflection_open();
     }
@@ -3136,6 +3232,7 @@ fn screen_sky(frag: vec2<f32>) -> f32 {
 // of what lies behind it. 1 without the traced probes; in reflection passes
 // `reflection_open`.
 fn screen_open(frag: vec2<f32>) -> f32 {
+    if (in_picture()) { return fiber_sky.y; }
     if (in_reflection_pass()) {
         return reflection_open();
     }
@@ -3323,7 +3420,7 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
     var spots = projector_walk(lights);
     let share = local_share(frag);
     for (var i = next_light(&lights); i >= 0; i = next_light(&lights)) {
-        let lt = shared_light(i, share);
+        let lt = shared_light(i, share, world_pos.z);
         let to_l = lt.pos_radius.xyz - world_pos;
         let dist = length(to_l);
         let radius = lt.pos_radius.w;
@@ -3896,6 +3993,9 @@ fn projector_at(i: i32, world_pos: vec3<f32>, n: vec3<f32>, frag: vec2<f32>) -> 
     if (local_traced(frag) && (frame_light_mode_z() & PROJECTORS_TRACED) != 0u && light_traced(i)) {
         beam = local_share(frag);
         at.shadow = dot(beam, vec3<f32>(0.2126, 0.7152, 0.0722));
+    } else if (TRACE_PATH && in_picture() && (frame_light_mode_z() & PROJECTORS_TRACED) != 0u) {
+        beam = vec3<f32>(picture_lamp(i, world_pos.z));
+        at.shadow = beam.x;
     } else {
         at.shadow = projector_shadow(i, world_pos, n);
         beam = vec3<f32>(at.shadow);
@@ -4162,7 +4262,7 @@ fn ll_local_diffuse(base: vec3<f32>, n: vec3<f32>, world_pos: vec3<f32>, frag: v
     var spots = projector_walk(lights);
     let share = local_share(frag);
     for (var i = next_light(&lights); i >= 0; i = next_light(&lights)) {
-        let lt = shared_light(i, share);
+        let lt = shared_light(i, share, world_pos.z);
         let to_l = lt.pos_radius.xyz - world_pos;
         let dist = length(to_l);
         let radius = lt.pos_radius.w;
@@ -4256,7 +4356,7 @@ fn ll_classic_pbr_local(base: vec3<f32>, metallic: f32, roughness_in: f32, n: ve
     var spots = projector_walk(lights);
     let share = local_share(frag);
     for (var i = next_light(&lights); i >= 0; i = next_light(&lights)) {
-        let lt = shared_light(i, share);
+        let lt = shared_light(i, share, world_pos.z);
         let to_l = lt.pos_radius.xyz - world_pos;
         let dist = length(to_l);
         let radius = lt.pos_radius.w;

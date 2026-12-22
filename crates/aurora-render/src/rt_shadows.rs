@@ -395,6 +395,13 @@ pub(crate) const FIBER_SLOTS: usize = 64;
 /// The vectors of the things that move ([`crate::rt_movers::Movers::table`]).
 const MOVER_ROWS: usize = crate::rt_movers::MAX_MOVERS * crate::rt_movers::MOVER_VECTORS;
 const FIBER_PROBES: usize = 4;
+/// The image of the light of the places the passes without a screen of their
+/// own are drawn from (`GiTargets::points`): in its first row how open the
+/// two of the reflections are (rt_gi.wgsl `gi_points`), then three rows an
+/// impostor's picture, the last with a column a lamp (`cs_gi_pictures`).
+pub(crate) const POINTS_SIZE: (u32, u32) = (crate::renderer::MAX_LIGHTS as u32, 1 + 3 * crate::types::IMPOSTOR_CAPTURES as u32);
+/// Those places: the two of the reflections, then the pictures' avatars'.
+pub(crate) const POINTS: usize = 2 + crate::types::IMPOSTOR_CAPTURES;
 /// Rows the table takes under the layers' light in its image (`GiTargets`'
 /// `shading_sky`): a slot's skeleton, then the light along the six axes,
 /// then how open the place is along each.
@@ -3246,6 +3253,8 @@ struct Ab {
     /// `around`: the ambient occlusion's frame taken with its surface around
     /// where its history is short.
     around: bool,
+    /// `card`: the impostors' pictures lit where their avatars stand.
+    card: bool,
     /// `guide`: how far a reflection's ray went, told to Ray Reconstruction.
     guide: bool,
     /// `calm`: the lamps' and the sun's shadows on a moving surface kept as
@@ -3301,6 +3310,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
         edge: false,
         contact: false,
         trail: false,
+        card: false,
         fill: false,
         image: false,
         parts: 0,
@@ -3336,6 +3346,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
             "edge" => ab.edge = true,
             "contact" => ab.contact = true,
             "trail" => ab.trail = true,
+            "card" => ab.card = true,
             "fill" => ab.fill = true,
             "image" => ab.image = true,
             "records" => ab.records = true,
@@ -3488,6 +3499,13 @@ pub(crate) fn ab_contact_off() -> bool {
 /// (rt_lights.wgsl `sun_behind`).
 fn ab_trail_off() -> bool {
     ab_out().is_some_and(|ab| ab.trail)
+}
+
+/// Whether `card` is taken out this frame: the impostors' pictures then take
+/// the sun or the moon without its shadows, and the whole sky's light, as
+/// before (renderer.rs `light_picture`).
+pub(crate) fn ab_card_off() -> bool {
+    ab_out().is_some_and(|ab| ab.card)
 }
 
 /// Whether `edge` is taken out this frame: the dark half of a soft shadow's
@@ -4096,7 +4114,7 @@ struct GiU {
     scene_clip_from_world: [[f32; 4]; 4],
     scene_world_from_clip: [[f32; 4]; 4],
     scene: [f32; 4],
-    points: [[f32; 4]; 2],
+    points: [[f32; 4]; POINTS],
     grid: [f32; 4],
     prev_clip_from_clip: [[f32; 4]; 4],
     jitter_back: [f32; 4],
@@ -4172,6 +4190,10 @@ struct Gi {
     snow_trace: crate::rt_hit_light::SnowPipeline,
     reuse: wgpu::ComputePipeline,
     filter: wgpu::ComputePipeline,
+    /// The light of the places the frame's impostor pictures are of
+    /// (`cs_gi_pictures`), and what it reads.
+    pictures: wgpu::ComputePipeline,
+    pictures_layout: wgpu::BindGroupLayout,
     /// The probes' sight of the sky at half resolution (`cs_gi_sky`).
     sky: wgpu::ComputePipeline,
     buffer: wgpu::Buffer,
@@ -5970,7 +5992,7 @@ impl Targets {
                     view("rt gi sky history", half, GI_SKY_KEPT_FORMAT),
                 ],
                 shading_sky: view("rt gi surface lighting", (half.0, 2 * half.1 + FIBER_ROWS), GI_FORMAT),
-                points: view("rt gi points", (2, 1), GI_FORMAT),
+                points: view("rt gi points", POINTS_SIZE, GI_FORMAT),
                 result: view("rt gi", size, GI_FORMAT),
             }
         });
@@ -8144,6 +8166,31 @@ impl Gi {
             ],
             "cs_gi_sky",
         );
+        let pictures_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("rt gi pictures"),
+            entries: &counted(vec![
+                uniform_entry::<GiU>(),
+                texture_entry(1, wgpu::TextureSampleType::Depth),
+                tlas_entry(4),
+                tlas_entry(5),
+                texture_entry(9, unfiltered),
+                texture_entry(10, unfiltered),
+                storage_entry(20, true),
+                texture_entry(22, unfiltered),
+                storage_texture_entry(23, GI_FORMAT),
+                texture_entry(25, unfiltered),
+            ]),
+        });
+        let pictures = pipeline(
+            "rt gi pictures",
+            &[
+                Some(&pictures_layout),
+                Some(scene_layout),
+                Some(textures),
+                Some(&probes.volume.sample_layout),
+            ],
+            "cs_gi_pictures",
+        );
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("rt gi"),
             size: std::mem::size_of::<GiU>() as u64,
@@ -8156,6 +8203,8 @@ impl Gi {
             reuse_layout,
             filter_layout,
             sky_layout,
+            pictures,
+            pictures_layout,
             trace,
             snow_trace,
             reuse,
@@ -9205,7 +9254,7 @@ impl RtShadows {
         scene_copy: &wgpu::TextureView,
         scene: &crate::packet::SceneGpu,
         round: Round,
-        points: [Option<glam::Vec3>; 2],
+        points: [Option<glam::Vec3>; POINTS],
     ) {
         let scene_group = self.scene_group(device, scene);
         let lamps_shadowed = self.traces_lights();
@@ -9518,7 +9567,7 @@ impl RtShadows {
                 binding: 29,
                 resource: tiles.as_entire_binding(),
             }))
-            .chain(counters)
+            .chain(counters.clone())
             .collect::<Vec<_>>(),
         });
         // the sky at half resolution first (timestamp 3), its shares pooled
@@ -9552,6 +9601,45 @@ impl RtShadows {
                 .encode(device, &mut pass, gt.half, &gt.sky[0], &gt.guide[write], &gt.sky, None, None)
                 .0
         };
+        // the light of the places this frame's impostor pictures are of
+        // (counted with the shares), on the frames that take one
+        if points[2..].iter().any(Option::is_some) {
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("rt gi pictures"),
+                layout: &g.pictures_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: g.buffer.as_entire_binding(),
+                    },
+                    view(1, receiver_depth),
+                    levels[0].clone(),
+                    levels[1].clone(),
+                    view(9, denoised),
+                    view(10, &gt.guide[write]),
+                    wgpu::BindGroupEntry {
+                        binding: 20,
+                        resource: self.lamps.as_entire_binding(),
+                    },
+                    view(22, shares),
+                    view(23, &gt.points),
+                    view(25, receivers.layer.unwrap_or(receivers.black)),
+                ]
+                .into_iter()
+                .chain(counters)
+                .collect::<Vec<_>>(),
+            });
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("rt gi pictures"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&g.pictures);
+            pass.set_bind_group(0, &group, &[]);
+            pass.set_bind_group(1, &scene_group, &[]);
+            pass.set_bind_group(2, &scene.textures, &[]);
+            pass.set_bind_group(3, &g.probes.volume.sample_group, &[]);
+            pass.dispatch_workgroups(crate::types::IMPOSTOR_CAPTURES as u32, 1, 1);
+        }
         let filter_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("rt gi filter"),
             layout: &g.filter_layout,
@@ -11728,6 +11816,7 @@ fn rule(v: vec4<f32>) -> f32 {{
             edge: false,
             contact: false,
             trail: false,
+            card: false,
             fill: false,
             image: false,
             parts: 0,
@@ -11803,6 +11892,7 @@ fn rule(v: vec4<f32>) -> f32 {{
                 edge: false,
                 contact: false,
                 trail: false,
+                card: false,
                 fill: false,
                 image: false,
                 parts: PARTS_DEFAULT,
@@ -15155,6 +15245,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             assert!(lights.contains(line), "{line}");
         }
         assert_eq!(ab_of("trail").map(|ab| ab.trail), Ok(true));
+        assert_eq!(ab_of("card").map(|ab| ab.card), Ok(true));
 
         let step = |a: f32, b: f32, x: f32| {
             let t = ((x - a) / (b - a)).clamp(0.0, 1.0);

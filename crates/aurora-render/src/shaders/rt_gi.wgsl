@@ -111,7 +111,7 @@ struct Params {
     // The places the reflection passes are drawn from (`gi_points`): xyz,
     // w 1 when there is one. 0: the reflection probe captured this frame,
     // 1: in front of the mirror.
-    points: array<vec4<f32>, 2>,
+    points: array<vec4<f32>, 2u + PICTURES>,
     // The traced pixels' grid (RtTuning, the ray tracing quality): x the
     // screen pixels a side of one (`params.half` is the screen over it,
     // each the first pixel of its block), y one over x, z the neighbours
@@ -139,6 +139,9 @@ struct Params {
 
 // rt_shadows.rs `FIBER_SLOTS`.
 const FIBER_SLOTS: u32 = 64u;
+// types.rs `IMPOSTOR_CAPTURES`: the impostors' pictures of a frame, whose
+// places follow the two of `gi_points` in `params.points`.
+const PICTURES: u32 = 2u;
 // rt_movers.rs `MAX_MOVERS`.
 const MOVERS: u32 = 8u;
 
@@ -1673,6 +1676,23 @@ fn gi_points() {
     }
 }
 
+// One of the six axes: x, y, z, then their opposites.
+fn axis_of(a: u32) -> vec3<f32> {
+    let axis = a % 3u;
+    let s = select(-1.0, 1.0, a < 3u);
+    return vec3<f32>(select(0.0, s, axis == 0u), select(0.0, s, axis == 1u), select(0.0, s, axis == 2u));
+}
+
+// Whether nothing placed stands within `reach` of `origin` along `dir`. The
+// avatars stop none, as for `sky_seen`: the ray may start inside one.
+fn clear_along(origin: vec3<f32>, dir: vec3<f32>, reach: f32) -> bool {
+    if (!unblocked(origin, dir, reach, false)) {
+        return false;
+    }
+    let moved = placed_hit(origin, dir, 0u);
+    return moved < 0.0 || moved >= reach;
+}
+
 // The light of the place the see-through rigged layers of the skeleton of
 // `slot` take (strands of hair, lashes, a gloss on the lips: common.wgsl
 // `read_fiber_place`), along the axis `a` (x, y, z, then their opposites),
@@ -1699,15 +1719,157 @@ fn fiber_place(slot: u32, a: u32) {
         }
         return;
     }
-    let axis = a % 3u;
-    let s = select(-1.0, 1.0, a < 3u);
-    let n = vec3<f32>(select(0.0, s, axis == 0u), select(0.0, s, axis == 1u), select(0.0, s, axis == 2u));
-    let r = gi_read(place.xyz, n, vec3<f32>(0.0), 0.0);
+    let r = gi_read(place.xyz, axis_of(a), vec3<f32>(0.0), 0.0);
     textureStore(out_shading_sky, at + vec2<i32>(0, 1 + i32(a)), vec4<f32>(gi_bounced(r) * params.half.z, gi_sky_share(r)));
     textureStore(out_shading_sky, at + vec2<i32>(0, 7 + i32(a)), vec4<f32>(clamp(mix(1.0, r.open, r.weight), 0.0, 1.0), 0.0, 0.0, 1.0));
     if (a == 0u) {
         let base = u32(place.w) - 1u;
         textureStore(out_shading_sky, at, vec4<f32>(f32(base & 2047u), f32(base >> 11u), 0.0, 1.0));
+    }
+}
+
+// The pixels looked at about an avatar for the settled light there, how far
+// from its middle they are taken (m), and how far a surface may stand from it.
+const PICTURE_TRIES: u32 = 58u;
+const PICTURE_ROUND: f32 = 1.4;
+const PICTURE_NEAR: f32 = 2.0;
+var<workgroup> picture_axes: array<vec4<f32>, 6>;
+var<workgroup> picture_ways: array<f32, 6>;
+var<workgroup> picture_feet: array<f32, 4>;
+var<workgroup> picture_suns: array<f32, 4>;
+// common.wgsl `picture_height`: the first height about an avatar's middle
+// its lights are asked for at, and how far apart the four are (m).
+const PICTURE_FOOT: f32 = -0.9;
+const PICTURE_STEP: f32 = 0.6;
+var<workgroup> picture_more: array<vec4<f32>, PICTURE_TRIES>;
+var<workgroup> picture_probes: array<vec4<f32>, PICTURE_TRIES>;
+var<workgroup> picture_found: array<f32, PICTURE_TRIES>;
+
+// The half resolution pixel of the place `at`; negative behind the eye.
+fn half_pixel(at: vec3<f32>) -> vec2<f32> {
+    let clip = params.clip_from_world * vec4<f32>(at, 1.0);
+    if (clip.w <= 1e-3) {
+        return vec2<f32>(-1.0);
+    }
+    return (clip.xy / clip.w * vec2<f32>(0.5, -0.5) + 0.5) * params.half.xy;
+}
+
+// The light of the places of the avatars this frame's impostor pictures show,
+// a group each, in the three rows of `out_points` of the picture (common.wgsl
+// `read_picture_place`). A column an axis: the bounced light and the sky's
+// share, then how open the place is that way. In the column after those,
+// whether the sun or the moon reaches the avatar at four heights
+// (`picture_sun`), and in the last row the same of each lamp, a column each
+// (`picture_lamp`).
+//
+// A picture is taken once and kept, so it has no history of its own for the
+// rays' noise: its light is the probes', as a skeleton's see-through layers
+// (`fiber_place`). The probes stand a metre and a half apart, and a room lit
+// by a neon strip is a third darker by them than by the rays: their light is
+// brought to the level the rays settled at on the surfaces about the avatar
+// (the floor, a wall: its card is not in the depth the rays start from), as a
+// pixel nothing is kept for starts (`started`), or the avatar changed its
+// level as it became an impostor. By what the rays found more than the probes
+// there, over the avatar's own light where that is more. What a surface has
+// more counts by how little of the sky it sees: the open ground, lit by the
+// sky alone, has a bounce of next to nothing by the probes and some from the
+// avatars on it, which says nothing of the avatar. What it has less counts
+// whole: beside a wall the probes let through some light of its other side.
+@compute @workgroup_size(8, 8)
+fn cs_gi_pictures(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
+    let place = params.points[2u + group.x];
+    if (place.w > 0.0) {
+        // where the heights stand: over the floor of who sits or lies
+        if (local < 4u) {
+            let height = PICTURE_FOOT + PICTURE_STEP * f32(local);
+            let way = vec3<f32>(0.0, 0.0, sign(height));
+            var clear = abs(height);
+            for (var k = 0u; k < 3u && !clear_along(place.xyz, way, clear); k++) {
+                clear *= 0.5;
+            }
+            picture_feet[local] = place.z + way.z * clear;
+        }
+    }
+    workgroupBarrier();
+    if (place.w > 0.0) {
+        gi_probe_rays = diag() != DIAG_NO_PROBE_RAYS;
+        if (local < 6u) {
+            let r = gi_read(place.xyz, axis_of(local), vec3<f32>(0.0), 0.0);
+            picture_axes[local] = vec4<f32>(gi_bounced(r), gi_sky_share(r));
+            picture_ways[local] = clamp(mix(1.0, r.open, r.weight), 0.0, 1.0);
+            if (local < 4u) {
+                let start = vec3<f32>(place.xy, picture_feet[local]);
+                picture_suns[local] = select(0.0, 1.0,
+                    params.lit.light.w <= 0.0 || clear_along(start, params.lit.light.xyz, params.mode.x));
+            }
+        } else {
+            let i = local - 6u;
+            var more = vec4<f32>(0.0);
+            var probes = vec4<f32>(0.0);
+            var counted = 0.0;
+            // the golden angle, in rings of equal area; the reach by the
+            // axis the eye sees at its longest (from above, not the height)
+            let middle = half_pixel(place.xyz);
+            let metre = max(distance(half_pixel(place.xyz + vec3<f32>(0.0, 0.0, 1.0)), middle),
+                            max(distance(half_pixel(place.xyz + vec3<f32>(1.0, 0.0, 0.0)), middle),
+                                distance(half_pixel(place.xyz + vec3<f32>(0.0, 1.0, 0.0)), middle)));
+            let radius = PICTURE_ROUND * metre * sqrt((f32(i) + 0.5) / f32(PICTURE_TRIES));
+            let angle = 2.0 * PI * f32(i) * 0.61803399;
+            let q = vec2<i32>(floor(middle + vec2<f32>(cos(angle), sin(angle)) * radius));
+            if (middle.x >= 0.0 && all(q >= vec2<i32>(0)) && all(q < vec2<i32>(params.half.xy))) {
+                let s = gi_surface(q);
+                let settled = textureLoad(gi_color, q, 0);
+                if ((s.depth > 0.0 || s.layer.z > 0.0) && settled.a > 0.0 && distance(s.world, place.xyz) < PICTURE_NEAR) {
+                    let n = unpack_normal(textureLoad(gi_guide, q, 0).xy);
+                    let r = gi_read(s.world, n, params.camera.xyz - s.world, 0.0);
+                    if (r.weight > 0.5) {
+                        let enclosed = 1.0 - clamp(textureLoad(sky_tex, q, 0).r, 0.0, 1.0);
+                        probes = vec4<f32>(gi_bounced(r), gi_sky_share(r));
+                        let found = vec4<f32>(settled.rgb, 1.0 - enclosed) - probes;
+                        more = select(found, found * enclosed, found > vec4<f32>(0.0));
+                        counted = 1.0;
+                    }
+                }
+            }
+            picture_more[i] = more;
+            picture_probes[i] = probes;
+            picture_found[i] = counted;
+        }
+        var lamp = vec4<f32>(1.0);
+        if (local < u32(params.lamps.x) && distance(lights[local].pos_radius.xyz, place.xyz) < lights[local].pos_radius.w + 1.0) {
+            for (var k = 0u; k < 4u; k++) {
+                let start = vec3<f32>(place.xy, picture_feet[k]);
+                let to = lamp_ray(local, start);
+                lamp[k] = select(0.0, 1.0, to.w <= 0.0 || clear_along(start, to.xyz, to.w));
+            }
+        }
+        textureStore(out_points, vec2<i32>(i32(local), 3 + 3 * i32(group.x)), lamp);
+    }
+    workgroupBarrier();
+    if (place.w <= 0.0 || local >= 6u) {
+        return;
+    }
+    var more = vec4<f32>(0.0);
+    var probes = vec4<f32>(0.0);
+    var found = 0.0;
+    for (var i = 0u; i < PICTURE_TRIES; i++) {
+        more += picture_more[i];
+        probes += picture_probes[i];
+        found += picture_found[i];
+    }
+    var mean = vec4<f32>(1e-4);
+    for (var a = 0u; a < 6u; a++) {
+        mean += picture_axes[a] / 6.0;
+    }
+    more /= max(found, 1.0);
+    probes /= max(found, 1.0);
+    let level = clamp(1.0 + more / max(probes, mean), vec4<f32>(1.0 / START_SCALE), vec4<f32>(START_SCALE));
+    let light = picture_axes[local] * level;
+    let at = vec2<i32>(i32(local), 1 + 3 * i32(group.x));
+    textureStore(out_points, at, vec4<f32>(light.rgb * params.half.z, clamp(light.a, 0.0, 1.0)));
+    textureStore(out_points, at + vec2<i32>(0, 1), vec4<f32>(picture_ways[local], 0.0, 0.0, 1.0));
+    if (local == 0u) {
+        textureStore(out_points, at + vec2<i32>(6, 1), vec4<f32>(picture_suns[0], picture_suns[1], picture_suns[2], picture_suns[3]));
     }
 }
 

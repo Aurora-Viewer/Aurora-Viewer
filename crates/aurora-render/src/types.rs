@@ -1046,6 +1046,8 @@ pub struct ImpostorCapture {
     pub tile: u32,
     pub eye: Vec3,
     pub view: Mat4,
+    /// The middle of the avatar, whose place lights the picture.
+    pub center: Vec3,
     /// Half size of the framed square (m).
     pub half: f32,
     /// Depth range from the eye (m).
@@ -3944,6 +3946,7 @@ mod tests {
             tile: 3,
             eye: Vec3::ZERO,
             view: Mat4::IDENTITY,
+            center: Vec3::ZERO,
             half: 1.0,
             depth: 4.0,
             opaque: vec![cmd(11)],

@@ -47,7 +47,7 @@ fn light_walk(world_pos: vec3<f32>, frag: vec2<f32>) -> LightWalk {
     return LightWalk(vec2<u32>(1u, 0u), vec2<u32>(2u, 0u));
 }
 fn local_share(frag: vec2<f32>) -> vec3<f32> { return vec3<f32>(1.0); }
-fn shared_light(i: i32, share: vec3<f32>) -> Light {
+fn shared_light(i: i32, share: vec3<f32>, world_z: f32) -> Light {
     return Light(vec4<f32>(1.0, 2.0, 3.0, 10.0), vec4<f32>(3.0, 2.0, 1.0, 0.5));
 }
 fn projector_at(i: i32, world_pos: vec3<f32>, n: vec3<f32>, frag: vec2<f32>) -> LightAt {

@@ -16643,6 +16643,22 @@ What the inventory must show with these scenarios:
     that stands still: `solid,round,polished=0.35,drive=3,watch`. No cost
     while nothing moves; 0.03 to 0.05 ms more while the body drives and
     just after (534 x 334 rays, an NVIDIA RTX 5090).
+  - `card`: an avatar drawn as an impostor is lit where it stands, as one
+    drawn in full: its picture takes the sun's and the moon's shadow, the
+    reflection probes, and with the traced indirect light the sky's share
+    and the bounced light of its place, and what the traced lamps send
+    there at four heights (rt_gi.wgsl `cs_gi_pictures`, common.wgsl
+    `read_picture_place`, `picture_lamp`). It took the whole sky, the sun
+    through roofs and the lamps through walls: indoors and at night it
+    stood out white, two to eight times as bright, and changed as it
+    became an impostor. Without ray tracing too, for the shadow and the
+    probes. To see with `AURORA_DEMO_NEON_ROOM=1 AURORA_DEMO_CROWD=6`, or
+    `AURORA_DEMO_LAMP_WALK=guests AURORA_DEMO_CROWD=3 AURORA_DEMO_TOD=4`,
+    `AURORA_FPS_LIMIT=60` and `AURORA_CAPTURE_FRAMES=1000`, once with
+    `AURORA_MAX_AVATARS=60` and once with `1`: the avatars are as bright
+    in both. Beside a dark wall a picture stays a little lighter: its
+    bounced light is the probes'. No cost without impostors; 0.06 ms with
+    forty (an NVIDIA RTX 5090).
   - `contact`: the contact shadows are not drawn where the sun's shadow is
     traced (contact_shadows.rs `drawn`): the rays meet the geometry itself.
     Drawn over them, the march through the screen's depth put a dark mark
