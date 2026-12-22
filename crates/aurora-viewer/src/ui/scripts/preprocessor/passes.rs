@@ -1115,6 +1115,13 @@ pub(super) fn const_globals_by(source: &str, deadline: Option<Instant>) -> Strin
         let tokens = lex::code(&current);
         let Some(analysis) = parse(&tokens) else { break };
         let mut edits: Vec<Edit> = Vec::new();
+        // Initializer ranges of every global, for the key check below.
+        let global_inits: Vec<(usize, usize)> = analysis
+            .decls
+            .iter()
+            .filter(|decl| decl.kind == DeclKind::Global)
+            .filter_map(|decl| decl.init.as_ref().map(|init| (init.first, init.last)))
+            .collect();
         for (id, decl) in analysis.decls.iter().enumerate() {
             if decl.kind != DeclKind::Global || decl.multi {
                 continue;
@@ -1159,6 +1166,12 @@ pub(super) fn const_globals_by(source: &str, deadline: Option<Instant>) -> Strin
                     break;
                 }
                 if tokens.get(index + 1).is_some_and(|t| matches!(t.text.as_str(), "." | "[")) {
+                    remaining = true;
+                    continue;
+                }
+                // A global initializer cannot take a cast, so a key
+                // reference there stays intact (and keeps its decl).
+                if decl.ty == "key" && global_inits.iter().any(|(first, last)| *first <= index && index < *last) {
                     remaining = true;
                     continue;
                 }
@@ -1492,8 +1505,13 @@ fn find_inlines(source: &str, tokens: &[Token], analysis: &Analysis) -> Vec<Vec<
                     }
                     // An assignment to the argument variable before
                     // the use would change what the inlined read sees.
+                    // A write through a component or index counts too:
+                    // the parameter copy would not see it.
                     for index in body.open + 1..*reference {
-                        if tokens[index].kind == Kind::Word && tokens[index].text == *var && is_assignment(tokens, index) {
+                        if tokens[index].kind == Kind::Word
+                            && tokens[index].text == *var
+                            && (is_assignment(tokens, index) || postfix_assignment(tokens, analysis, index))
+                        {
                             disqualified = true;
                         }
                     }
@@ -2261,39 +2279,19 @@ fn statement_semi(tokens: &[Token], start: usize) -> Option<usize> {
     None
 }
 
-/// Whether the statement starting at `start` sits directly inside a
-/// `for` header's parentheses: `for (; scratch++; )`. The header's
-/// separators look like block-statement starts, but removing the
-/// statement would take a separator (or the condition's value) with it.
-fn inside_for_header(tokens: &[Token], start: usize) -> bool {
-    let mut balance = 0i32;
-    let mut index = start;
-    while index > 0 {
-        index -= 1;
-        match tokens[index].text.as_str() {
-            ")" => balance += 1,
-            "(" => {
-                if balance == 0 {
-                    return index > 0 && tokens[index - 1].kind == Kind::Word && tokens[index - 1].text == "for";
-                }
-                balance -= 1;
-            }
-            "{" | "}" if balance == 0 => return false,
-            _ => {}
-        }
-    }
-    false
-}
-
 /// The token range of a whole simple assignment statement to the local
 /// whose name is at `reference`, when removing it leaves valid code.
-fn removable_assignment(tokens: &[Token], reference: usize) -> Option<(usize, usize)> {
+/// `in_for_header` marks the tokens inside a `for` header's
+/// parentheses (computed once per pass in `local_constants_by`): a
+/// statement there is never removable, because removing it would take
+/// a header separator — or the condition's value — with it.
+fn removable_assignment(tokens: &[Token], in_for_header: &[bool], reference: usize) -> Option<(usize, usize)> {
     let statement_start = if matches!(tokens.get(reference.wrapping_sub(1)).map(|t| t.text.as_str()), Some("++" | "--")) {
         reference - 1
     } else {
         reference
     };
-    if inside_for_header(tokens, statement_start) {
+    if in_for_header.get(statement_start).copied().unwrap_or(false) {
         return None;
     }
     // Only a whole statement in a block may go: an increment as an
@@ -2315,9 +2313,11 @@ fn removable_assignment(tokens: &[Token], reference: usize) -> Option<(usize, us
     {
         return Some((reference, reference + 2));
     }
+    // `/=` and `%=` stay: a zero divisor halts the script, so the
+    // statement is observable even when its result is never read.
     if matches!(
         tokens.get(reference + 1).map(|t| t.text.as_str()),
-        Some("=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=")
+        Some("=" | "+=" | "-=" | "*=" | "&=" | "|=" | "^=")
     ) {
         let semi = statement_semi(tokens, reference)?;
         // The statement's semicolon must lie in the same container:
@@ -2354,6 +2354,30 @@ pub(super) fn local_constants_by(source: &str, deadline: Option<Instant>) -> Str
         let tokens = lex::code(&current);
         let Some(analysis) = parse(&tokens) else { break };
         let mut edits: Vec<Edit> = Vec::new();
+        // Tokens inside a `for` header's parentheses, in one sweep:
+        // checking each dead increment by rescanning backwards from
+        // it would be quadratic in the block size.
+        let mut in_for_header = vec![false; tokens.len()];
+        {
+            let mut delta = vec![0i32; tokens.len() + 1];
+            for (index, token) in tokens.iter().enumerate() {
+                if token.kind == Kind::Word
+                    && token.text == "for"
+                    && tokens.get(index + 1).is_some_and(|t| t.text == "(")
+                    && let Some(&close) = analysis.paren_match.get(&(index + 1))
+                {
+                    delta[index + 1] += 1;
+                    if close + 1 < delta.len() {
+                        delta[close + 1] -= 1;
+                    }
+                }
+            }
+            let mut depth = 0i32;
+            for (index, slot) in in_for_header.iter_mut().enumerate() {
+                depth += delta[index];
+                *slot = depth > 0;
+            }
+        }
         for (id, decl) in analysis.decls.iter().enumerate() {
             if decl.kind != DeclKind::Local || decl.multi || decl.ambiguous || decl.in_for {
                 continue;
@@ -2412,7 +2436,7 @@ pub(super) fn local_constants_by(source: &str, deadline: Option<Instant>) -> Str
                     let mut statements = Vec::new();
                     let mut removable = true;
                     for reference in &assignments {
-                        match removable_assignment(&tokens, *reference) {
+                        match removable_assignment(&tokens, &in_for_header, *reference) {
                             Some((start_tok, semi_tok)) => statements.push((tokens[start_tok].start, tokens[semi_tok].end, String::new())),
                             None => {
                                 removable = false;
@@ -3478,5 +3502,45 @@ mod tests {
         let result = local_constants(source);
         assert!(result.contains("for (; scratch_value++; )"), "{result}");
         assert!(result.contains("integer scratch_value = 0;"), "{result}");
+    }
+
+    #[test]
+    fn key_references_in_global_initializers_are_left_intact() {
+        // A cast is not valid in a global initializer: the reference
+        // stays, and its declaration stays with it.
+        let source = "key owner_key = \"\";\nkey alias_key = owner_key;\ndefault { state_entry() { list values = [owner_key]; llSay(0, (string)llGetListEntryType(values, 0)); } }";
+        let result = const_globals(source);
+        assert!(result.contains("key alias_key = owner_key;"), "{result}");
+        assert!(result.contains("key owner_key = \"\";"), "{result}");
+        assert!(!result.contains("alias_key = (key)"), "{result}");
+        assert!(result.contains("[(key)\"\"]"), "{result}");
+        // An unset key global inside a global list: no cast anywhere
+        // at global level, and neither declaration is removed.
+        let source = "key unset_key;\nlist global_values = [unset_key];\ndefault { state_entry() { llSay(0, (string)llGetListEntryType(global_values, 0)); } }";
+        let result = const_globals(source);
+        assert!(result.contains("list global_values = [unset_key];"), "{result}");
+        assert!(result.contains("key unset_key;"), "{result}");
+        assert!(!result.contains("(key)"), "{result}");
+    }
+
+    #[test]
+    fn inline_rejects_component_and_index_writes_before_the_use() {
+        let source = "vector axis_value = <1.0, 2.0, 3.0>;\nshow_axis(vector shown_axis) { axis_value.x = 5.0; llSay(0, (string)shown_axis); }\ndefault { state_entry() { show_axis(axis_value); } }";
+        assert_eq!(inline_helpers(source), source);
+        let source = "list items_value = [1, 2];\nshow_first(list shown_items) { items_value[0] = 9; llSay(0, (string)llList2Integer(shown_items, 0)); }\ndefault { state_entry() { show_first(items_value); } }";
+        assert_eq!(inline_helpers(source), source);
+    }
+
+    #[test]
+    fn dead_divide_assignments_are_kept() {
+        // A zero divisor halts the script, so the statement is
+        // observable even though the local is never read.
+        for op in ["/=", "%="] {
+            let source =
+                format!("default {{ state_entry() {{ integer scratch_value = 1; scratch_value {op} 0; llOwnerSay(\"after\"); }} }}");
+            let result = local_constants(&source);
+            assert!(result.contains(&format!("scratch_value {op} 0;")), "{result}");
+            assert!(result.contains("integer scratch_value = 1;"), "{result}");
+        }
     }
 }

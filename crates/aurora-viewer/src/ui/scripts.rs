@@ -576,6 +576,7 @@ impl Editors {
                 // The demo's passes go on this editor's snapshot only,
                 // never on the shared settings every viewer reads.
                 if mode == "optimizations" {
+                    e.processor_settings.optimize = true;
                     e.processor_settings.optimize_defaults = true;
                     e.processor_settings.optimize_casts = true;
                     e.processor_settings.optimize_const_globals = true;
