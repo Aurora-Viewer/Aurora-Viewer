@@ -5473,6 +5473,58 @@ fn a_held_entry_does_not_follow_the_selection() {
     }
 }
 
+/// The digits typed for one selection are not in the field of the next one,
+/// even over an equal value and with the field never clicked out of: keys
+/// typed in the pass that shows the next selection, or later, do not join
+/// them, and Enter sends nothing.
+#[test]
+fn typed_digits_do_not_stay_in_the_field_of_the_next_selection() {
+    for (legacy, same_pass) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = format!("legacy={legacy}, typed in the same pass={same_pass}");
+        let start = glam::Vec3::new(11.5, 22.5, 33.5);
+        let mut inspector = object_inspector(legacy, start, glam::Vec3::ZERO);
+        let (_, texts) = inspector.show(vec![]);
+        let x = fields_showing(&texts, "11.500")[0].center();
+        press(&mut inspector, x);
+        inspector.show(vec![text_event("4")]);
+        let b = inspector.world.objects.index_of_uuid(&crate::demo::action_id(119)).unwrap();
+        let object = inspector.world.objects.get_mut(b).unwrap();
+        object.update_flags |= crate::ui::context::flags::OBJECT_MOVE | crate::ui::context::flags::OBJECT_MODIFY;
+        object.position = start;
+        // its rights are known, so its fields can be edited
+        let id = object.full_id;
+        let rights = perm::COPY | perm::MODIFY | perm::MOVE | perm::TRANSFER;
+        inspector.tool.props.insert(
+            id,
+            ObjectProps {
+                object_id: id,
+                full: true,
+                owner_id: inspector.world.agent_id,
+                owner_mask: rights,
+                base_mask: rights,
+                ..Default::default()
+            },
+        );
+        inspector
+            .tool
+            .click_select(&mut inspector.world, &inspector.settings, Some(b), false);
+        if !same_pass {
+            inspector.show(vec![]);
+            assert!(
+                shows(&mut inspector, "11.500"),
+                "{case}: the next selection's own value is not shown"
+            );
+        }
+        inspector.show(vec![text_event("7")]);
+        key(&mut inspector, egui::Key::Enter);
+        for _ in 0..3 {
+            inspector.show(vec![]);
+        }
+        assert_eq!(object_position(&inspector), start, "{case}");
+        assert!(shows(&mut inspector, "11.500"), "{case}: typed digits left in the field");
+    }
+}
+
 /// A field only clicked into, with nothing typed, follows an object update
 /// and sends nothing when left, as LLSpinCtrl::onEditorLostFocus reverts a
 /// clean editor to the newer value: the hold of #6641 starts with typing.

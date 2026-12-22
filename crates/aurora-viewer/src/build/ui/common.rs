@@ -361,6 +361,15 @@ fn spinner(
     let typing_id = ui.next_auto_id().with("build_spinner_typing");
     let held = ui.data(|data| data.get_temp::<SpinnerTyping>(typing_id));
     let target = ui.data(|data| data.get_temp::<u64>(field_target_id())).unwrap_or_default();
+    // An entry started over another selection lets the keyboard go before
+    // DragValue is drawn: it keeps the text typed for as long as the value
+    // underneath is the same, so over an equal value of the next selection
+    // the old digits would stay, and take the keys typed after them.
+    if let Some(entry) = held
+        && entry.target != target
+    {
+        ui.memory_mut(|m| m.surrender_focus(entry.widget));
+    }
     let pass = ui.ctx().cumulative_pass_nr_for(egui::ViewportId::ROOT);
     let typing = held.filter(|typing| {
         ui.is_enabled() && typing.target == target && (typing.pass + 1 == pass || ui.ctx().memory(|m| m.has_focus(typing.widget)))
