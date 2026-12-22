@@ -5972,7 +5972,8 @@ both open states and the selection count. Capture at frame 620.
   `AURORA_BLEND_ORDER`, above), as Preferences › Graphics would. The log
   gives `demo blend order: the longest frame before the change took … ms`,
   then `the longest of the … frames after order <n> was chosen took … ms`
-  at the next change, or 1,800 frames later. To see the driver compile the
+  at the next change, or 1,800 frames later; a picture the render thread
+  holds counts for as long as it is held. To see the driver compile the
   stochastic order's pipelines as on a first use, start in another order
   (`AURORA_BLEND_ORDER=0`) and add `AURORA_PIPELINE_CACHE=0` and, with
   NVIDIA's driver, `__GL_SHADER_DISK_CACHE_PATH=<an empty folder>`, a new

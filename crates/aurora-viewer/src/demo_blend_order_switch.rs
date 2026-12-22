@@ -6,7 +6,7 @@
 //! `Backend::ensure_st`): the log gives the longest frame before each
 //! change and after it, where a picture held by them shows (#4822).
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::graphics_presets::BLEND_ORDER_STOCHASTIC;
 
@@ -62,9 +62,12 @@ impl BlendOrderSwitch {
         })
     }
 
-    /// Once per frame: the order to change to now, if any.
-    pub fn tick(&mut self, frame: u64, now: Instant) -> Option<u8> {
-        let spent = self.last.replace(now).map_or(0.0, |t| now.duration_since(t).as_secs_f32() * 1000.0);
+    /// Once per frame: the order to change to now, if any. `held`: how long
+    /// the render thread has held the last picture (`Renderer::stalled_for`),
+    /// while the window's own frames go on and look short.
+    pub fn tick(&mut self, frame: u64, now: Instant, held: Option<Duration>) -> Option<u8> {
+        let spent = self.last.replace(now).map_or(Duration::ZERO, |t| now.duration_since(t));
+        let spent = spent.max(held.unwrap_or_default()).as_secs_f32() * 1000.0;
         let next = self.changes.first().copied();
         if self.watched.is_some() || next.is_some_and(|(at, _)| frame + BEFORE > at) {
             self.longest = self.longest.max(spent);
@@ -95,7 +98,6 @@ impl BlendOrderSwitch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     #[test]
     fn parses_sorted_and_skips_bad_entries() {
@@ -111,7 +113,7 @@ mod tests {
         for frame in 0..4000u64 {
             // the frame that starts at 700 is held for half a second
             let ms = frame * 4 + if frame > 700 { 500 } else { 0 };
-            if let Some(order) = d.tick(frame, start + Duration::from_millis(ms)) {
+            if let Some(order) = d.tick(frame, start + Duration::from_millis(ms), None) {
                 changes.push((frame, order));
             }
             if frame == 999 {
@@ -123,5 +125,16 @@ mod tests {
         }
         assert_eq!(changes, vec![(700, 5), (1000, 0)]);
         assert!(d.watched.is_none(), "the last watch ends");
+    }
+
+    #[test]
+    fn a_picture_held_while_the_window_goes_on_counts_whole() {
+        let mut d = BlendOrderSwitch::new(parse("10:5")).expect("a change");
+        let start = Instant::now();
+        for frame in 0..200u64 {
+            let held = (50..150).contains(&frame).then(|| Duration::from_millis((frame - 49) * 16));
+            d.tick(frame, start + Duration::from_millis(frame * 16), held);
+        }
+        assert!((d.longest - 1600.0).abs() < 0.01, "{}", d.longest);
     }
 }

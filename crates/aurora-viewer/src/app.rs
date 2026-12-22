@@ -13579,7 +13579,7 @@ impl App {
         if let Some(order) = self
             .blend_order_switch_demo
             .as_mut()
-            .and_then(|d| d.tick(self.frame_count, Instant::now()))
+            .and_then(|d| d.tick(self.frame_count, Instant::now(), gfx.renderer.stalled_for()))
         {
             self.settings.blend_order = order;
             gfx.renderer.apply_settings(self.photo_render_settings());
