@@ -13,7 +13,7 @@
 //! Inventory auto-sort: files the loose entries of one folder into
 //! `<base>/<body>/<category>` folders, from the names creators give them.
 //!
-//! The Legacy Viewer has no such tool; it is an Aurora feature. Moving only
+//! Firestorm has no such tool; it is an Aurora feature. Moving only
 //! changes an entry's parent, through the same mutations as a drag in the
 //! inventory (`actions::move_selection`): no copy, no rename, no permission
 //! change. What a drag may not move (`actions::relocatable`: system, locked,
@@ -137,14 +137,22 @@ impl Rule {
         read_rule(&self.words, |r| {
             !r.joined.is_empty()
                 && match self.mode {
-                    Match::All => r.joined.iter().all(|w| name_words.contains(w)),
-                    Match::Any => r.joined.iter().any(|w| name_words.contains(w)),
+                    Match::All => r.joined.iter().all(|w| meets(name_words, w)),
+                    Match::Any => r.joined.iter().any(|w| meets(name_words, w)),
                     // a phrase reads both ways, like the name: `red women's`
                     // meets `red women's dress` as it always did
                     Match::Phrase => has(name_words, &r.joined_phrase) || has(name_words, &r.split_phrase),
                 }
         })
     }
+}
+
+/// A rule's word is in the name: one of its words, or, for a word in
+/// Japanese or Chinese (written without spaces), a part of one (`ドレス`
+/// in `桜ドレス`).
+fn meets(name_words: &[String], word: &String) -> bool {
+    let unspaced = |c: char| matches!(c, '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}');
+    name_words.contains(word) || word.chars().any(unspaced) && name_words.iter().any(|name| name.contains(word.as_str()))
 }
 
 /// A rule's words, read once (not once per entry of a 400,000-item plan).
@@ -699,10 +707,20 @@ fn same_name(name: &str, lower: &str) -> bool {
 
 /// `phrase` (one or more words) appears in `words`, whole words in order.
 /// The tables are lowercase already: nothing is allocated per test, which
-/// runs for every phrase of every entry of a large folder.
+/// runs for every phrase of every entry of a large folder. A word that does
+/// not start the phrase ends its try at once: most of them do not.
 fn has(words: &[String], phrase: &str) -> bool {
-    let len = phrase.split(' ').count();
-    words.windows(len).any(|w| w.iter().zip(phrase.split(' ')).all(|(a, b)| a == b))
+    (0..words.len()).any(|start| {
+        let mut rest = phrase;
+        for word in &words[start..] {
+            match rest.strip_prefix(word.as_str()) {
+                Some("") => return true,
+                Some(after) if after.starts_with(' ') => rest = &after[1..],
+                _ => return false,
+            }
+        }
+        false
+    })
 }
 
 /// A name's words less its permission tags: `NO MOD`, `Copy/Mod`,
@@ -755,6 +773,14 @@ fn rendering_legacy(words: &[String], at: usize, clothing: bool) -> bool {
 
 fn body_for_product(words: &[String], name: &str, category: Option<Category>, allow_weak: bool) -> Option<Body> {
     let fit = clothing_fit_label(name, category);
+    // a word that also names other things (`Juicy Fruit Stall`, `Erika's
+    // Diner`) says a body only beside something made to fit one
+    let allow_weak = allow_weak
+        && (clothing_fit_category(category)
+            || matches!(
+                category,
+                Some(Category::Skins | Category::Tattoos | Category::BodyAddons | Category::Shapes | Category::Outfits | Category::Nails)
+            ));
     if !has(words, "pbr") || !has(words, "legacy") {
         return body(words, fit, allow_weak);
     }
@@ -1130,10 +1156,14 @@ impl Category {
     ];
 }
 
-/// The first usable user rule that takes `name`, whole words, any case.
-pub fn rule_for<'a>(rules: &'a [Rule], name: &str, created: Option<i64>) -> Option<&'a Rule> {
+/// The first usable user rule that takes `name`, whole words, any case. One
+/// for the items inside deliveries never takes a `folder`, nor hides a later
+/// rule that does.
+pub fn rule_for<'a>(rules: &'a [Rule], name: &str, folder: bool, created: Option<i64>) -> Option<&'a Rule> {
     let words = words(name);
-    rules.iter().find(|rule| rule.usable() && rule.matches(&words, created))
+    rules
+        .iter()
+        .find(|rule| rule.usable() && !(folder && rule.inside_deliveries) && rule.matches(&words, created))
 }
 
 /// A folder path typed by the user (`Furniture / Chairs`), cleaned the way
@@ -1230,7 +1260,7 @@ pub fn target_by(
     creator: Option<Uuid>,
     observed_store: Option<&str>,
 ) -> Option<Dest> {
-    if let Some(rule) = rule_for(rules, name, created).filter(|r| asset_type != -1 || !r.inside_deliveries) {
+    if let Some(rule) = rule_for(rules, name, asset_type == -1, created) {
         return Some(rule.destination());
     }
     let mut found = classify(name, asset_type, flags);
@@ -1819,6 +1849,9 @@ pub struct Move {
     /// Cleanup may move this folder only while its tree is empty.
     #[serde(default)]
     pub only_if_empty: bool,
+    /// The copy a double leaves in place ([`still_kept`]).
+    #[serde(default)]
+    pub keep: Option<Uuid>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -3441,6 +3474,9 @@ pub fn show_in(inv: &mut Inventory, id: Uuid, folder: bool, parent: Uuid) {
 
 /// The sort folder or an existing folder of `path` below it is excluded.
 pub fn path_excluded(inv: &Inventory, base: Uuid, path: &[String], prefs: &Preferences) -> bool {
+    if prefs.excluded.is_empty() {
+        return false;
+    }
     let mut at = base;
     if prefs.excludes(inv, at) {
         return true;
@@ -3458,6 +3494,12 @@ pub fn path_excluded(inv: &Inventory, base: Uuid, path: &[String], prefs: &Prefe
 /// `id` is in the Trash, at any depth.
 fn in_trash(inv: &Inventory, id: Uuid) -> bool {
     actions::system(inv, 14).is_some_and(|t| actions::under(inv, id, t))
+}
+
+/// The copy a double leaves in place is still in the inventory, neither in
+/// the Trash nor waiting in Pre-Trash: without it the double is the last one.
+fn still_kept(inv: &Inventory, keep: Uuid) -> bool {
+    actions::parent(inv, keep).is_some() && !in_trash(inv, keep) && !in_pre_trash(inv, keep)
 }
 
 /// Lost and Found, semi-protected: closed unless its switch is on.
@@ -3883,8 +3925,13 @@ fn rules_for_place(rules: &[Rule], sorted: bool) -> Vec<&Rule> {
     rules.iter().filter(|r| r.usable() && !(sorted && r.skip_sorted)).collect()
 }
 
-fn first_rule<'a>(rules: &[&'a Rule], name_words: &[String], created: Option<i64>) -> Option<&'a Rule> {
-    rules.iter().copied().find(|rule| rule.matches(name_words, created))
+/// (a rule for the items inside deliveries never meets a folder, and never
+/// hides a later rule that does)
+fn first_rule<'a>(rules: &[&'a Rule], name_words: &[String], folder: bool, created: Option<i64>) -> Option<&'a Rule> {
+    rules
+        .iter()
+        .copied()
+        .find(|rule| !(folder && rule.inside_deliveries) && rule.matches(name_words, created))
 }
 
 /// Search the chosen tree and Sorted for explicit rules. An opted-in item
@@ -3946,7 +3993,7 @@ fn scan_rules(inv: &Inventory, prefs: &Preferences, source: Uuid, protected: &Ha
             if let Some(it) = inv.items.get(item)
                 && kind_wanted(prefs, it.asset_type)
                 && movable(inv, *item, protected, &holds_worn)
-                && let Some(rule) = first_rule(rules, &words(&it.name), Some(it.created_at))
+                && let Some(rule) = first_rule(rules, &words(&it.name), false, Some(it.created_at))
                 && (!pre_trash_only || rule.pre_trash)
             {
                 if delivery && !rule.inside_deliveries {
@@ -3969,9 +4016,8 @@ fn scan_rules(inv: &Inventory, prefs: &Preferences, source: Uuid, protected: &Ha
             // (nor one of the user's own: it is opened, its contents read)
             if !delivery && !system && !made && !own.contains(sub) && movable(inv, *sub, protected, &holds_worn) {
                 let name_words = words(name);
-                if let Some(rule) = first_rule(rules_at(*sub), &name_words, None)
+                if let Some(rule) = first_rule(rules_at(*sub), &name_words, true, None)
                     && (rule.pre_trash || prefs.folders && !pre_trash_only)
-                    && !rule.inside_deliveries
                 {
                     scan.found.insert(*sub, rule.destination());
                     continue;
@@ -4203,6 +4249,9 @@ pub struct CleanupRow {
     pub created: i64,
     /// The items a folder holds, at any depth (1 for an item).
     pub items: usize,
+    /// The copy a double leaves in place: it goes only while that one is
+    /// still there.
+    pub keep: Option<Uuid>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -4272,6 +4321,7 @@ impl CleanupPlan {
                 from_trash: false,
                 snapshot: false,
                 only_if_empty: r.folder && r.items == 0,
+                keep: r.keep,
             })
             .collect()
     }
@@ -4353,6 +4403,7 @@ pub fn plan_cleanup(
                     kind: Kind::of(it.asset_type),
                     created: it.created_at,
                     items: 1,
+                    keep: None,
                 });
             }
         }
@@ -4383,6 +4434,7 @@ pub fn plan_cleanup(
                     kind: None,
                     created: 0,
                     items: 0,
+                    keep: None,
                 });
                 continue;
             }
@@ -4405,6 +4457,7 @@ pub fn plan_cleanup(
                     kind: None,
                     created: newest,
                     items: count,
+                    keep: None,
                 });
                 continue;
             }
@@ -4441,7 +4494,7 @@ pub fn plan_cleanup(
 
 /// `folder` holds no item at any depth (only empty folders, or nothing). A
 /// folder not loaded yet answers no (and is listed in `unfetched`).
-fn empty_tree(inv: &Inventory, folder: Uuid, unfetched: &mut Vec<Uuid>) -> bool {
+pub fn empty_tree(inv: &Inventory, folder: Uuid, unfetched: &mut Vec<Uuid>) -> bool {
     let mut stack = vec![folder];
     let mut seen = HashSet::new();
     while let Some(id) = stack.pop() {
@@ -4468,7 +4521,7 @@ fn empty_tree(inv: &Inventory, folder: Uuid, unfetched: &mut Vec<Uuid>) -> bool 
 }
 
 /// How many items `folder` holds at any depth, and the newest acquired date.
-fn folder_items(inv: &Inventory, folder: Uuid) -> (usize, i64) {
+pub fn folder_items(inv: &Inventory, folder: Uuid) -> (usize, i64) {
     let mut stack = vec![folder];
     let mut seen = HashSet::new();
     let (mut count, mut newest) = (0, 0);
@@ -4573,7 +4626,9 @@ fn open_store_shelves(inv: &Inventory, entries: Vec<Uuid>, prefs: &Preferences, 
 /// The moves of chosen entries, wherever they are: the selection a
 /// right-click sorts at once. Deliveries remain whole.
 pub fn plan_entries(inv: &Inventory, entries: &[Uuid], prefs: &Preferences, protected: &HashSet<Uuid>, worn: &HashSet<Uuid>) -> Plan {
-    let entries = open_store_shelves(inv, entries.to_vec(), prefs, &Places::of(inv, prefs), protected);
+    // (a folder selected with what it holds goes whole: its own entries are
+    // never pulled out of it, as `move_selection` drags them)
+    let entries = open_store_shelves(inv, actions::roots(inv, entries), prefs, &Places::of(inv, prefs), protected);
     plan_with(inv, entries, RuleScan::default(), prefs, protected, worn, false)
 }
 
@@ -5271,11 +5326,10 @@ fn plan_with(
         .into_par_iter()
         .map(|(id, folder, from, name, asset_type, flags, created, sorted, creator)| {
             let rules = if sorted { &sorted_rules } else { &prefs.rules };
-            let rule_target = rule_moves.get(&id).cloned().or_else(|| {
-                rule_for(rules, &name, created)
-                    .filter(|r| !folder || !r.inside_deliveries)
-                    .map(Rule::destination)
-            });
+            let rule_target = rule_moves
+                .get(&id)
+                .cloned()
+                .or_else(|| rule_for(rules, &name, folder, created).map(Rule::destination));
             let contextual = !sorted && rule_target.is_none() && matches!(asset_type, -1 | 6);
             let mut found = classify(&name, asset_type, flags);
             let to = if let Some(to) = rule_target {
@@ -5508,6 +5562,7 @@ fn plan_with(
     let base_name = base_name_in(inv, prefs);
     let pre_trash_at = pre_trash(inv);
     let pre_trash_label = format!("{} / {}", folder_path(inv, inv.root), pre_trash_name());
+    let allowed = target_check(inv);
     let mut explained = HashSet::new();
     let mut held_items = rule_kept;
     let mut child_review = Vec::new();
@@ -5566,7 +5621,7 @@ fn plan_with(
                 plan.kept_list.push((name, Kept::Excluded));
                 continue;
             }
-            Dest::Folder(target) if !target_allowed(inv, *target) || actions::under(inv, *target, id) => {
+            Dest::Folder(target) if !allowed(*target) || actions::under(inv, *target, id) => {
                 // the rule's folder is gone or cannot receive it
                 unknown(&mut plan, id, folder, name);
                 continue;
@@ -5589,6 +5644,7 @@ fn plan_with(
             from_trash: false,
             snapshot: false,
             only_if_empty: false,
+            keep: None,
         });
     }
     let reviewed: Vec<_> = child_review
@@ -5775,6 +5831,7 @@ pub fn step_with(
         }
         let still_here = actions::parent(inv, next.id) == Some(next.from)
             && inv.folders.contains_key(&next.id) == next.folder
+            && next.keep.is_none_or(|keep| still_kept(inv, keep))
             && (!next.only_if_empty || next.folder && empty_tree(inv, next.id, &mut Vec::new()))
             // a restore goes back to a folder, never along a path or to
             // Pre-Trash (a run file edited by hand cannot make it)

@@ -1505,7 +1505,13 @@ pub(super) fn execute(
         Command::SortEntries(ids) => st.sort_entries(ids),
         Command::CreatorHint(id) => {
             let creator = crate::world::inventory::sorter::creator_of(inv, id);
-            let name = creator.and_then(|c| facts.names.get(&c)).map(String::as_str).unwrap_or("");
+            // (a creator RLVa's @shownames hides is never named in the hint,
+            // which is kept and can be shared)
+            let name = creator
+                .filter(|c| !facts.hidden_names.keys().any(|(resident, _)| resident == c))
+                .and_then(|c| facts.names.get(&c))
+                .map(String::as_str)
+                .unwrap_or("");
             if let Some(hint) = crate::world::inventory::sorter::creator_hint(inv, id, name) {
                 st.add_creator_hint(&mut prefs.sorter, hint);
             }

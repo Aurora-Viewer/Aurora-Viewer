@@ -13,7 +13,7 @@
 //! others listed for Pre-Trash (never deleted: the user reviews them there,
 //! and a run is undone like any).
 //!
-//! No Legacy Viewer counterpart: it has no duplicate finder.
+//! No Firestorm counterpart: it has no duplicate finder.
 //!
 //! Conservative by design, since a store puts the same notecard, landmark,
 //! logo texture or script in every one of its deliveries, and a fatpack the
@@ -238,17 +238,42 @@ pub fn plan_duplicates(
         let (_, newest) = super::folder_items(inv, *folder);
         if newest > 0 { newest } else { i64::MAX }
     };
-    // the one kept first: filed, then the oldest, then the smallest id
+    // An outfit's or a favourite's link names one copy by its id: that copy
+    // never goes (the link would break though another is kept), nor a
+    // delivery holding one.
+    let linked: HashSet<Uuid> = inv
+        .items
+        .values()
+        .filter(|it| matches!(it.asset_type, 24 | 25))
+        .map(|it| it.asset_id)
+        .collect();
+    let holds_linked: HashSet<Uuid> = linked
+        .iter()
+        .flat_map(|id| actions::ancestors(inv, *id))
+        .chain(linked.iter().copied())
+        .collect();
+    let linked = |id: &Uuid| holds_linked.contains(id);
+    // the one kept first: linked, then filed, then the oldest, then the
+    // smallest id
     for (_, mut group) in items.into_iter().filter(|(_, g)| g.len() > 1) {
         group.sort_by(|a, b| {
-            b.2.cmp(&a.2)
+            linked(&b.0)
+                .cmp(&linked(&a.0))
+                .then_with(|| b.2.cmp(&a.2))
                 .then_with(|| created(&a.0).cmp(&created(&b.0)))
                 .then_with(|| a.0.cmp(&b.0))
         });
+        let keep = group.first().map(|(id, ..)| *id);
+        group = group.split_off(1);
+        group.retain(|(id, ..)| !linked(id));
+        if group.is_empty() {
+            continue;
+        }
         plan.duplicated += 1;
-        for (id, from, _) in group.into_iter().skip(1) {
+        for (id, from, _) in group {
             let Some(it) = inv.items.get(&id) else { continue };
             plan.rows.push(CleanupRow {
+                keep,
                 id,
                 folder: false,
                 from,
@@ -261,15 +286,24 @@ pub fn plan_duplicates(
     }
     for ((_, keys), mut group) in deliveries.into_iter().filter(|(_, g)| g.len() > 1) {
         group.sort_by(|a, b| {
-            b.2.cmp(&a.2)
+            linked(&b.0)
+                .cmp(&linked(&a.0))
+                .then_with(|| b.2.cmp(&a.2))
                 .then_with(|| newest_in(&a.0).cmp(&newest_in(&b.0)))
                 .then_with(|| a.0.cmp(&b.0))
         });
+        let keep = group.first().map(|(id, ..)| *id);
+        group = group.split_off(1);
+        group.retain(|(id, ..)| !linked(id));
+        if group.is_empty() {
+            continue;
+        }
         plan.duplicated += 1;
-        plan.whole_deliveries += group.len() - 1;
-        for (id, from, _) in group.into_iter().skip(1) {
+        plan.whole_deliveries += group.len();
+        for (id, from, _) in group {
             let Some(f) = inv.folders.get(&id) else { continue };
             plan.rows.push(CleanupRow {
+                keep,
                 id,
                 folder: true,
                 from,

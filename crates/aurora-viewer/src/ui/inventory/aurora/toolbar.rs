@@ -421,7 +421,8 @@ fn additional_button(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi) {
 /// Auto-sort, on the folder shown or selected (Objects otherwise).
 fn sorter_button(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi) {
     if tool_button(ui, p, "wand", aurora_i18n::tr!("inventory-sorter-open"), st.sorter_open()).clicked() {
-        st.request_sorter(st.scope);
+        // (the explorer's folder, else the window's own)
+        st.request_sorter(if st.browse.is_nil() { st.scope } else { st.browse });
     }
 }
 
@@ -475,6 +476,7 @@ pub(super) fn search_row(
         }
         details_button(ui, p, prefs, layout);
         rights::button(ui, p, &mut prefs.rights, BAR);
+        sorter_button(ui, p, st);
         additional_button(ui, p, st);
         let sort = tool_button(ui, p, "arrows-sort", aurora_i18n::tr!("inventory-sort-menu"), false);
         menu::dropdown(&sort, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {

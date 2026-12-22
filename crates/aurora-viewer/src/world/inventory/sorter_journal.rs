@@ -267,6 +267,7 @@ fn restore_move(id: Uuid, folder: bool, name: &str, from: Uuid, to: Uuid, label:
         from_trash: false,
         snapshot: false,
         only_if_empty: false,
+        keep: None,
     }
 }
 

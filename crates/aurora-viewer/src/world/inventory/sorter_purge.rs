@@ -1,6 +1,6 @@
 //! Empty in small steps: Pre-Trash or the Trash deleted for good in small
 //! pieces, for a folder so large that one purge is refused (HTTP 403 on a
-//! huge Trash). Aurora's own: the Legacy Viewer's Empty Trash
+//! huge Trash). Aurora's own: Firestorm's Empty Trash
 //! (LLInventoryModel::emptyFolderType, one PurgeDescendents) is left as it
 //! is.
 //!
@@ -9,7 +9,8 @@
 //! before it is deleted itself, then the folder's own items. A piece the
 //! server refuses is split smaller ([`split_piece`]), down to one item.
 
-use super::{FetchState, Inventory};
+use super::{FetchState, Inventory, Preferences, actions};
+use std::collections::HashSet;
 use uuid::Uuid;
 
 /// The entries (folders and items, at any depth) a folder may hold to be
@@ -55,7 +56,7 @@ impl Piece {
 pub fn entries_below(inv: &Inventory, folder: Uuid) -> usize {
     let mut count = 0;
     let mut stack = vec![folder];
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     while let Some(id) = stack.pop() {
         let Some(f) = inv.folders.get(&id).filter(|_| seen.insert(id)) else {
             continue;
@@ -66,25 +67,62 @@ pub fn entries_below(inv: &Inventory, folder: Uuid) -> usize {
     count
 }
 
+/// What a purge leaves in place whatever its size: the folders the user
+/// locked and, in Pre-Trash, those they excluded or listed as their own
+/// since, and the typed ones (an outfit dragged there). "Pre-Trash to Trash"
+/// skips the same ones: what cannot be undone is never looser than what can.
+/// The Trash's typed folders do go (a deleted outfit keeps its type).
+#[derive(Debug, Default, Clone)]
+pub struct Held {
+    ids: HashSet<Uuid>,
+    typed: bool,
+}
+
+impl Held {
+    pub fn of(inv: &Inventory, folder: Uuid, prefs: &Preferences, protected: &HashSet<Uuid>) -> Self {
+        let mut ids = protected.clone();
+        let trash = actions::system(inv, 14) == Some(folder);
+        if !trash {
+            ids.extend(prefs.excluded.iter().chain(&prefs.own));
+        }
+        Self { ids, typed: !trash }
+    }
+
+    /// The folder or item `id` itself is left in place.
+    fn holds(&self, inv: &Inventory, id: Uuid) -> bool {
+        self.ids.contains(&id) || self.typed && inv.folders.get(&id).is_some_and(|f| f.info.type_default != -1)
+    }
+
+    /// `id`, or a folder above it below `root`, is left in place; the
+    /// emptied folder itself counts only when the user locked it.
+    pub fn keeps(&self, inv: &Inventory, id: Uuid, root: Uuid) -> bool {
+        actions::ancestors(inv, id).take_while(|a| *a != root).any(|a| self.holds(inv, a)) || self.ids.contains(&root)
+    }
+}
+
 /// A folder not read with all it holds: failed, over the server's limit,
 /// or not loaded. What it holds was never seen, so it is never deleted.
 pub fn blind(inv: &Inventory, id: Uuid) -> bool {
     inv.too_big.contains(&id) || inv.folders.get(&id).is_none_or(|f| f.state != FetchState::Fetched)
 }
 
-/// A blind folder at any depth below `folder`, or the folder itself: it
-/// is never deleted whole (the unseen would go with it).
-pub fn holds_blind(inv: &Inventory, folder: Uuid) -> bool {
+/// A blind folder, or an entry left in place ([`Held`]), at any depth below
+/// `folder`, or the folder itself: it is never deleted whole (the unseen or
+/// the kept would go with it).
+pub fn holds_kept(inv: &Inventory, held: &Held, folder: Uuid) -> bool {
     let mut stack = vec![folder];
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     while let Some(id) = stack.pop() {
         if !seen.insert(id) {
             continue;
         }
-        if blind(inv, id) {
+        if blind(inv, id) || held.holds(inv, id) {
             return true;
         }
         if let Some(f) = inv.folders.get(&id) {
+            if f.items.iter().any(|item| held.ids.contains(item)) {
+                return true;
+            }
             stack.extend(f.children.iter().copied());
         }
     }
@@ -92,45 +130,49 @@ pub fn holds_blind(inv: &Inventory, folder: Uuid) -> bool {
 }
 
 /// The entries a purge of `folder` would delete: what its pieces hold,
-/// never what a folder never read keeps in place.
-pub fn deletable(inv: &Inventory, folder: Uuid) -> usize {
-    purge_pieces(inv, folder).iter().map(|p| p.entries(inv)).sum()
+/// never what a folder never read, or one left in place, keeps.
+pub fn deletable(inv: &Inventory, held: &Held, folder: Uuid) -> usize {
+    purge_pieces(inv, held, folder).iter().map(|p| p.entries(inv)).sum()
 }
 
 /// The pieces that empty `folder` (Pre-Trash or the Trash), never the
 /// folder itself: its subfolders deepest first, then its own items.
-pub fn purge_pieces(inv: &Inventory, folder: Uuid) -> Vec<Piece> {
+pub fn purge_pieces(inv: &Inventory, held: &Held, folder: Uuid) -> Vec<Piece> {
     let mut out = Vec::new();
-    let Some(f) = inv.folders.get(&folder) else { return out };
+    let Some(f) = inv.folders.get(&folder).filter(|_| !held.ids.contains(&folder)) else {
+        return out;
+    };
     for child in &f.children {
-        pieces_of(inv, *child, &mut out);
+        pieces_of(inv, held, *child, &mut out);
     }
-    for chunk in f.items.chunks(PURGE_ITEMS) {
+    let items: Vec<Uuid> = f.items.iter().copied().filter(|item| !held.ids.contains(item)).collect();
+    for chunk in items.chunks(PURGE_ITEMS) {
         out.push(Piece::Items(chunk.to_vec()));
     }
     out
 }
 
-fn pieces_of(inv: &Inventory, id: Uuid, out: &mut Vec<Piece>) {
+fn pieces_of(inv: &Inventory, held: &Held, id: Uuid, out: &mut Vec<Piece>) {
     // (a folder never read is left, with what holds it: only what was seen
     // is deleted)
-    if blind(inv, id) {
+    if blind(inv, id) || held.holds(inv, id) {
         return;
     }
     let Some(f) = inv.folders.get(&id) else { return };
-    let blind_below = holds_blind(inv, id);
-    if !blind_below && entries_below(inv, id) <= PURGE_FOLDER {
+    let kept_below = holds_kept(inv, held, id);
+    if !kept_below && entries_below(inv, id) <= PURGE_FOLDER {
         out.push(Piece::Folder(id));
         return;
     }
     for child in &f.children {
-        pieces_of(inv, *child, out);
+        pieces_of(inv, held, *child, out);
     }
-    for chunk in f.items.chunks(PURGE_ITEMS) {
+    let items: Vec<Uuid> = f.items.iter().copied().filter(|item| !held.ids.contains(item)).collect();
+    for chunk in items.chunks(PURGE_ITEMS) {
         out.push(Piece::Items(chunk.to_vec()));
     }
-    // (empty by now, unless it holds a folder never read)
-    if !blind_below {
+    // (empty by now, unless it holds something left in place)
+    if !kept_below {
         out.push(Piece::Emptied(id));
     }
 }
@@ -221,7 +263,7 @@ mod tests {
         add_items(&mut inv, 21, 2_000, 10);
         add_items(&mut inv, 20, 3_000, 250);
         add_items(&mut inv, 1, 4_000, 45);
-        let pieces = purge_pieces(&inv, id(1));
+        let pieces = purge_pieces(&inv, &Held::default(), id(1));
         assert_eq!(pieces[0], Piece::Folder(id(10)), "a small folder whole");
         assert_eq!(pieces[1], Piece::Folder(id(21)), "the large folder's small one first");
         let big = pieces
@@ -255,7 +297,7 @@ mod tests {
         add_folder(&mut inv, 31, 30);
         add_items(&mut inv, 30, 5_000, 3);
         inv.folders.get_mut(&id(31)).expect("folder").state = FetchState::Failed;
-        let pieces = purge_pieces(&inv, id(1));
+        let pieces = purge_pieces(&inv, &Held::default(), id(1));
         assert!(
             !pieces
                 .iter()
@@ -265,5 +307,50 @@ mod tests {
             pieces.iter().any(|p| matches!(p, Piece::Items(v) if v.contains(&id(5_000)))),
             "what was seen goes"
         );
+    }
+    /// What the user locked, or in Pre-Trash excluded, listed as their own
+    /// or typed, is left with what holds it; its neighbours go. The Trash
+    /// keeps only the locked ones: a deleted outfit goes.
+    #[test]
+    fn what_is_locked_or_excluded_since_is_never_purged() {
+        let mut inv = Inventory {
+            root: id(9),
+            ..Default::default()
+        };
+        for (at, parent) in [(9, 0), (1, 9), (2, 9)] {
+            add_folder(&mut inv, at, parent);
+        }
+        for root in [1u128, 2] {
+            let n = root * 100;
+            for at in [n, n + 1, n + 2, n + 4] {
+                add_folder(&mut inv, at, root);
+                add_items(&mut inv, at, at * 100, 2);
+            }
+            // locked below an ordinary folder
+            add_folder(&mut inv, n + 3, n + 4);
+            inv.folders.get_mut(&id(n + 2)).expect("outfit").info.type_default = 47;
+        }
+        let prefs = Preferences {
+            excluded: vec![id(101), id(201)],
+            ..Default::default()
+        };
+        let locked: HashSet<Uuid> = [id(103), id(203)].into();
+        let whole = |root: u128| {
+            let held = Held::of(&inv, id(root), &prefs, &locked);
+            assert!(held.keeps(&inv, id(root * 100 + 3), id(root)));
+            assert!(!held.keeps(&inv, id(root * 100), id(root)));
+            assert!(holds_kept(&inv, &held, id(root * 100 + 4)));
+            let pieces = purge_pieces(&inv, &held, id(root));
+            assert!(
+                pieces.contains(&Piece::Items(vec![id((root * 100 + 4) * 100), id((root * 100 + 4) * 100 + 1)])),
+                "the items beside a locked folder go"
+            );
+            pieces
+                .into_iter()
+                .filter(|p| matches!(p, Piece::Folder(_) | Piece::Emptied(_)))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(whole(1), [100, 101, 102].map(|n| Piece::Folder(id(n))), "the Trash");
+        assert_eq!(whole(2), [Piece::Folder(id(200))], "Pre-Trash");
     }
 }

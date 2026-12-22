@@ -166,6 +166,17 @@ pub(super) struct State {
     journal: SharedJournal,
     /// A run the viewer stopped before its end, to resume.
     unfinished: Option<sorter::journal::Unfinished>,
+    /// The resumed run's sort folder and runs (no moves): stopped and started
+    /// again from its preview, it is still that run.
+    resumed: Option<sorter::journal::Unfinished>,
+    /// The window is asked for again while open: expanded, in front.
+    raise: bool,
+    /// The toolbar button on an open window: one minimized or behind comes in
+    /// front, one in view closes.
+    toggled: bool,
+    /// Clean up's empty folders on their way to the Trash: each goes only
+    /// while it is still empty.
+    trash_empty: HashSet<Uuid>,
     /// That run being read off the frame (a stopped 400,000-move run is a
     /// large file), when the window first opens.
     unfinished_loading: Option<std::sync::mpsc::Receiver<Option<sorter::journal::Unfinished>>>,
@@ -582,7 +593,14 @@ const PURGE_GAP: std::time::Duration = std::time::Duration::from_millis(400);
 const PURGE_LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// The next piece of a purge, or the answer of the one on its way.
-fn send_purge_piece(inv: &Inventory, st: &mut InventoryUi, worn: &HashSet<Uuid>, actions: &mut Vec<InvAction>, free: bool) {
+fn send_purge_piece(
+    inv: &Inventory,
+    st: &mut InventoryUi,
+    prefs: &InventoryPreferences,
+    worn: &HashSet<Uuid>,
+    actions: &mut Vec<InvAction>,
+    free: bool,
+) {
     use aurora_net::inventory::operations::{Mutation, Operation};
     let free = free
         && st.pending.is_none()
@@ -661,7 +679,9 @@ fn send_purge_piece(inv: &Inventory, st: &mut InventoryUi, worn: &HashSet<Uuid>,
     // of the folder being emptied (by hand, by an Undo) or worn since is
     // skipped, never deleted.
     let root = job.folder;
-    let inside = |id: Uuid| id != root && rules::under(inv, id, root);
+    // (locked, excluded or listed as the user's own since: left there too)
+    let held = sorter::purge::Held::of(inv, root, &prefs.sorter, &prefs.protected);
+    let inside = |id: Uuid| id != root && rules::under(inv, id, root) && !held.keeps(inv, id, root);
     let holds_worn = |id: Uuid| worn.iter().any(|w| *w == id || rules::under(inv, *w, id));
     let piece = loop {
         let Some(piece) = job.pieces.pop_front() else { return };
@@ -675,8 +695,9 @@ fn send_purge_piece(inv: &Inventory, st: &mut InventoryUi, worn: &HashSet<Uuid>,
                 if inv.folders.contains_key(&id)
                     && inside(id)
                     && !holds_worn(id)
-                    // (never a folder holding one never read: split instead)
-                    && !sorter::purge::holds_blind(inv, id) =>
+                    // (never a folder holding one never read or left in
+                    // place: split instead)
+                    && !sorter::purge::holds_kept(inv, &held, id) =>
             {
                 piece
             }
@@ -801,7 +822,10 @@ impl TrashJob {
 
 /// How long the moves of an unanswered or refused batch may still turn up
 /// at their destination and count as done.
-const UNSURE_LIMIT: std::time::Duration = std::time::Duration::from_secs(180);
+///
+/// (longer than the network's own tries of a batch's new folders,
+/// `AIS_TIMEOUT` each: a batch that late still counts, and Undo knows it)
+const UNSURE_LIMIT: std::time::Duration = std::time::Duration::from_secs(900);
 /// How long a Trash batch's entries may take to show in the Trash.
 const TRASH_SHOW_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -1375,6 +1399,7 @@ impl State {
 impl InventoryUi {
     /// A folder's right-click: sort its contents.
     pub(crate) fn open_sorter(&mut self, source: Uuid) {
+        self.sorter.raise = true;
         self.sorter.set_source(Source::Folder(source));
         self.sorter.tab = PREVIEW;
     }
@@ -1399,6 +1424,7 @@ impl InventoryUi {
             }
         }
         self.sorter.open = true;
+        self.sorter.raise = true;
         if self.sorter.source.is_none() {
             // the window opens on its usual folder (the selected one or
             // Objects), never on nothing
@@ -1412,6 +1438,7 @@ impl InventoryUi {
     /// An entry's right-click: the selected entries' preview, sorted once
     /// the user presses Sort (nothing moves before a preview is seen).
     pub(crate) fn sort_entries(&mut self, ids: Vec<Uuid>) {
+        self.sorter.raise = true;
         if self.sorter.busy() {
             self.sorter.open = true;
             return;
@@ -1424,10 +1451,32 @@ impl InventoryUi {
     /// inventory shows), the selected folder or Objects.
     pub(crate) fn request_sorter(&mut self, shown: Uuid) {
         if self.sorter.open {
-            self.sorter.open = false;
-            self.sorter.stop_paused();
+            self.sorter.toggled = true;
         } else {
             self.sorter.requested = Some(shown);
+            self.sorter.raise = true;
+        }
+    }
+
+    /// The split view's right pane asked for Auto-sort: it opens in the
+    /// window of the inventory both panes belong to (one run at a time).
+    pub(super) fn adopt_sorter(&mut self, inv: &Inventory, dual: &mut InventoryUi) {
+        if let Some(shown) = dual.sorter.requested.take() {
+            dual.sorter.source = Some(Source::Folder(default_source(inv, dual, shown)));
+            dual.sorter.open = true;
+        }
+        dual.sorter.raise = false;
+        if !std::mem::take(&mut dual.sorter.open) {
+            return;
+        }
+        let busy = self.sorter.busy();
+        self.sorter.open = true;
+        self.sorter.raise = true;
+        if let Some(source) = dual.sorter.source.take()
+            && !busy
+        {
+            self.sorter.set_source(source);
+            self.sorter.tab = dual.sorter.tab;
         }
     }
 
@@ -1687,6 +1736,22 @@ pub(super) fn show(
     actions: &mut Vec<InvAction>,
 ) {
     st.sorter.held = hold;
+    let floater = format!("inventory_sorter_{}", st.ui_id);
+    if std::mem::take(&mut st.sorter.toggled) && st.sorter.open {
+        use crate::ui::widgets::{floater_minimized, outside_behind};
+        if floater_minimized(ctx, &floater) || outside_behind(ctx, &floater) {
+            st.sorter.raise = true;
+        } else {
+            st.sorter.open = false;
+            st.sorter.picker = None;
+            st.sorter.share = None;
+            st.sorter.import = None;
+            st.sorter.stop_paused();
+        }
+    }
+    if std::mem::take(&mut st.sorter.raise) {
+        crate::ui::widgets::bring_floater_front(ctx, &floater);
+    }
     share_step(inv, &mut st.sorter, actions);
     // the default folders the user allowed, for the hands-off rule
     let unlocked = prefs.sorter.unlocked_set(inv);
@@ -1975,6 +2040,9 @@ pub(super) fn show(
                 }
                 if restoring == Some(Restoring::Resume) {
                     state.unfinished = None;
+                    if let Some(resumed) = state.resumed.as_mut() {
+                        resumed.runs.extend(run);
+                    }
                 }
                 // the journal written, and no run left to resume
                 state.save_progress();
@@ -1988,7 +2056,7 @@ pub(super) fn show(
         }
     }
     send_trash_batch(inv, st, prefs, worn, actions, free && !hold);
-    send_purge_piece(inv, st, worn, actions, free && !hold);
+    send_purge_piece(inv, st, prefs, worn, actions, free && !hold);
     let state = &mut st.sorter;
     if !state.open {
         return;
@@ -2274,7 +2342,12 @@ pub(super) fn show(
                     ask_for(inv, [folder]);
                 }
                 // (what it would delete: never what a folder never read keeps)
-                let count = if loaded { sorter::purge::deletable(inv, folder) } else { 0 };
+                let count = if loaded {
+                    let held = sorter::purge::Held::of(inv, folder, &prefs.sorter, &prefs.protected);
+                    sorter::purge::deletable(inv, &held, folder)
+                } else {
+                    0
+                };
                 // (a folder whose own read failed says so, never "loading")
                 let failed = root == Some(FetchState::Failed) && !inv.too_big.contains(&folder);
                 state.purge_seen.insert(
@@ -2326,7 +2399,7 @@ pub(super) fn show(
         // measured, a larger text included), so its button is never cut
         let (mut body, foot) = crate::ui::widgets::above_footer(ui);
         let room = body.available_height();
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("inventory_sorter_body")
             .max_height(room.max(80.0))
             .auto_shrink([false, false])
@@ -2409,6 +2482,7 @@ pub(super) fn show(
                     .map(|r| (r.id, r.from))
                     .collect();
                 if !ids.is_empty() {
+                    state.trash_empty = plan.rows.iter().filter(|r| r.folder && r.items == 0).map(|r| r.id).collect();
                     state.confirm = Some(Confirm::Trash(folders_first(inv, ids).into()));
                 }
             }
@@ -2506,7 +2580,7 @@ fn vocab_window(ctx: &egui::Context, p: &Palette, st: &mut InventoryUi) {
         ui.add_space(4.0);
         let stays = aurora_i18n::tr!("inventory-sorter-vocab-stays");
         let shown = |p: &Option<String>| p.clone().unwrap_or_else(|| stays.to_owned());
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("inventory_sorter_vocab_list")
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -2615,7 +2689,7 @@ fn share_window(ctx: &egui::Context, p: &Palette, st: &mut InventoryUi, prefs: &
     window.show(ctx, p, &mut open, |ui| {
         ui.label(RichText::new(aurora_i18n::tr!("inventory-share-hint")).small().color(p.muted));
         ui.add_space(4.0);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("inventory_sorter_share_list")
             .max_height((ui.available_height() - 44.0).max(60.0))
             .auto_shrink([false, false])
@@ -2735,7 +2809,7 @@ fn import_window(ctx: &egui::Context, p: &Palette, st: &mut InventoryUi, prefs: 
     window.show(ctx, p, &mut open, |ui| {
         ui.label(RichText::new(aurora_i18n::tr!("inventory-import-hint")).small().color(p.muted));
         // a long paste scrolls in its box instead of pushing the list away
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("inventory_sorter_import_text")
             .max_height(110.0)
             .show(ui, |ui| {
@@ -2752,7 +2826,7 @@ fn import_window(ctx: &egui::Context, p: &Palette, st: &mut InventoryUi, prefs: 
             });
         ui.add_space(4.0);
         let (dup_rules, dup_hints) = import.found.duplicates(prefs);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("inventory_sorter_import_list")
             .max_height((ui.available_height() - 64.0).max(60.0))
             .auto_shrink([false, false])
@@ -2780,7 +2854,18 @@ fn import_window(ctx: &egui::Context, p: &Palette, st: &mut InventoryUi, prefs: 
                         OptionKind::Kinds => (&mut import.pick.kinds, aurora_i18n::tr!("inventory-sorter-kinds")),
                     };
                     let none = aurora_i18n::tr!("inventory-import-none").to_string();
-                    let shown = |s: &str| if s.is_empty() { none.clone() } else { s.to_owned() };
+                    let shown = |s: &str| match which {
+                        _ if s.is_empty() => none.clone(),
+                        OptionKind::Base => s.to_owned(),
+                        OptionKind::Stores | OptionKind::Folders if s == "on" => aurora_i18n::tr!("ui-profile-enabled").to_owned(),
+                        OptionKind::Stores | OptionKind::Folders => aurora_i18n::tr!("common-disabled").to_owned(),
+                        OptionKind::Kinds => s
+                            .split(", ")
+                            .filter_map(Kind::from_key)
+                            .map(Kind::label)
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                    };
                     let label = RichText::new(format!("{name}:  {}  →  {}", shown(&now), shown(&then))).color(p.warn);
                     row(ui, p, ticked, label, false);
                 }
@@ -3018,6 +3103,8 @@ fn send_trash_batch(
     let batch: Vec<Uuid> = picked
         .iter()
         .filter(|(id, from)| !own.contains(id) && sorter::trash_ready(inv, *id, *from, &prefs.sorter, &prefs.protected, &holds_worn))
+        // (listed as empty, and something was put in it since)
+        .filter(|(id, _)| !st.sorter.trash_empty.contains(id) || sorter::empty_tree(inv, *id, &mut Vec::new()))
         .map(|(id, _)| *id)
         .collect();
     trash.skipped += picked.len() - batch.len();
@@ -3110,6 +3197,7 @@ fn pre_trash_card(
         if send.inner.clicked()
             && let Some(folder) = waiting_in
         {
+            state.trash_empty.clear();
             state.confirm = Some(Confirm::PreTrash(
                 folders_first(inv, waiting.iter().map(|id| (*id, folder)).collect()).into(),
             ));
@@ -3181,7 +3269,11 @@ fn doomed_list(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, ids: &[(Uuid, Uu
         .take(DOOMED_ROWS)
         .map(|(id, from)| {
             let (folder, name) = match (inv.folders.get(id), inv.items.get(id)) {
-                (Some(f), _) => (true, f.info.name.clone()),
+                (Some(f), _) => match sorter::folder_items(inv, *id).0 {
+                    0 => (true, f.info.name.clone()),
+                    // (what goes with it)
+                    held => (true, format!("{}  ({held})", f.info.name)),
+                },
                 (None, Some(it)) => (false, it.name.clone()),
                 _ => (false, aurora_i18n::tr!("inventory-sorter-trash-gone").to_owned()),
             };
@@ -3190,7 +3282,7 @@ fn doomed_list(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, ids: &[(Uuid, Uu
         })
         .collect();
     rows.sort_by_key(|(folder, name, _)| (!*folder, name.to_lowercase()));
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("inventory_sorter_doomed")
         .max_height(220.0)
         .auto_shrink([false, true])
@@ -3430,14 +3522,15 @@ fn confirm(ctx: &egui::Context, p: &Palette, inv: &Inventory, st: &mut Inventory
             if busy_elsewhere(&mut st.sorter) {
                 return;
             }
-            // (never a worn item: take it off first, as the Legacy Viewer's
+            // (never a worn item: take it off first, as Firestorm's
             // Empty Trash asks)
             let worn_inside = st.sorter.worn_now.iter().any(|w| rules::under(inv, *w, folder));
             if worn_inside {
                 st.sorter.status = aurora_i18n::tr!("inventory-purge-worn", folder = name.as_str());
                 return;
             }
-            let pieces: VecDeque<_> = sorter::purge::purge_pieces(inv, folder).into();
+            let pieces: VecDeque<_> =
+                sorter::purge::purge_pieces(inv, &sorter::purge::Held::of(inv, folder, &prefs.sorter, &prefs.protected), folder).into();
             let total = pieces.iter().map(|p| p.entries(inv)).sum();
             // one run at a time per account, like a sort or a Trash run
             st.sorter.journal.claim(st.sorter.window);
@@ -3532,9 +3625,10 @@ fn start(state: &mut State, inv: &Inventory, prefs: &InventoryPreferences) {
     if let Some(Source::Saved(_, restoring)) = &state.source {
         job.restoring = Some(*restoring);
         if *restoring == Restoring::Undo {
-            job.undoes = state.undoing.take();
+            // (kept: an Undo stopped and started again is still that run's)
+            job.undoes = state.undoing;
         }
-        if let (Restoring::Resume, Some(unfinished)) = (restoring, &state.unfinished) {
+        if let (Restoring::Resume, Some(unfinished)) = (restoring, state.unfinished.as_ref().or(state.resumed.as_ref())) {
             // the sort folder as it is named now, else as it was
             let renamed = unfinished
                 .base_id
@@ -3545,11 +3639,34 @@ fn start(state: &mut State, inv: &Inventory, prefs: &InventoryPreferences) {
             job.base_id = unfinished.base_id;
             job.undoes = unfinished.undoes;
             job.earlier_runs.clone_from(&unfinished.runs);
+            state.resumed = Some(sorter::journal::Unfinished {
+                base: job.base.clone(),
+                moves: Vec::new(),
+                base_id: job.base_id,
+                undoes: job.undoes,
+                runs: job.earlier_runs.clone(),
+            });
         }
     }
     // the account's run is this window's from now (not the next frame)
     state.journal.claim(state.window);
     state.job = Some(job);
+}
+
+/// A folder path in the width left of a row whose button is already drawn on
+/// its right: shortened, whole on hover.
+fn path_label(ui: &mut egui::Ui, p: &Palette, text: &str, strong: bool) {
+    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        let shown = fit_path(ui, p.ink, text);
+        let mut rich = RichText::new(shown.as_str());
+        if strong {
+            rich = rich.strong();
+        }
+        let label = ui.add(egui::Label::new(rich).truncate());
+        if shown != text {
+            label.on_hover_text(text);
+        }
+    });
 }
 
 /// A folder path that fits the width left: whole, else its first folder,
@@ -3752,6 +3869,11 @@ fn footer_row(ui: &mut egui::Ui, p: &Palette, state: &State, inventory_free: boo
         return;
     }
     let moves = state.preview.as_ref().map_or(0, |(_, _, plan)| plan.moves.len());
+    // (a line of its own, wrapped: a run's summary is longer than what the
+    // button leaves)
+    if !state.status.is_empty() {
+        ui.label(RichText::new(&state.status).color(p.muted));
+    }
     ui.horizontal(|ui| {
         let label = aurora_i18n::tr!("inventory-sorter-start", count = moves);
         *go = ui
@@ -3760,9 +3882,6 @@ fn footer_row(ui: &mut egui::Ui, p: &Palette, state: &State, inventory_free: boo
             })
             .inner
             .clicked();
-        if !state.status.is_empty() {
-            ui.label(RichText::new(&state.status).color(p.muted));
-        }
     });
 }
 
@@ -4115,7 +4234,7 @@ fn cleanup_tab(
         let title = format!("{label}  ({})", rows.len());
         collapsing(ui, p, ("inventory_cleanup_group", &label), title, false, |ui| {
             let row_height = ui.spacing().interact_size.y;
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt(("inventory_cleanup_rows", &label))
                 .max_height(240.0)
                 .show_rows(ui, row_height, rows.len(), |ui, range| {
@@ -4202,11 +4321,12 @@ fn options(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, state: &mut State, o
             } else {
                 aurora_i18n::tr!("inventory-sorter-folder-missing").to_owned()
             };
-            ui.label(text);
+            // (the button first: a long path takes what is left)
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if crate::ui::widgets::icon_button(ui, p, "x", aurora_i18n::tr!("inventory-sorter-exclude-remove"), true) {
                     remove = Some(index);
                 }
+                path_label(ui, p, &text, false);
             });
         });
     }
@@ -4353,7 +4473,7 @@ fn share_step(inv: &mut Inventory, state: &mut State, actions: &mut Vec<InvActio
                 return;
             }
             // what is left goes to the inventory's background walk, as the
-            // Legacy Viewer's search does (whole subtrees in its batches,
+            // Firestorm's search does (whole subtrees in its batches,
             // its own pace and retries), never a read a folder a frame
             // (only once the walk is idle: it reads the rest itself, at its
             // own pace and with its own retries)
@@ -4419,7 +4539,9 @@ fn share_step(inv: &mut Inventory, state: &mut State, actions: &mut Vec<InvActio
             // (a writer that died is a failure, never a wait forever)
             let result = match rx.try_recv() {
                 Ok(result) => Some(result),
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(Err("the writer stopped".to_owned())),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    Some(Err(aurora_i18n::tr!("inventory-sorter-layout-file-error").to_owned()))
+                }
                 Err(std::sync::mpsc::TryRecvError::Empty) => None,
             };
             if let Some(result) = result {
@@ -4859,11 +4981,12 @@ fn own_folders(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, state: &mut Stat
             } else {
                 aurora_i18n::tr!("inventory-sorter-own-refused", path = sorter::folder_path(inv, *id))
             };
-            ui.label(text);
+            // (the button first: a long path takes what is left)
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if crate::ui::widgets::icon_button(ui, p, "x", aurora_i18n::tr!("inventory-sorter-own-remove"), true) {
                     remove = Some(index);
                 }
+                path_label(ui, p, &text, false);
             });
         });
     }
@@ -5085,10 +5208,12 @@ fn rules_editor(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, state: &mut Sta
                                     aurora_i18n::tr!("inventory-sorter-folder-missing").to_owned()
                                 };
                                 crate::ui::widgets::glyph(ui, "folder-filled", p.violet_light, 14.0);
-                                ui.label(RichText::new(text).strong());
-                                if crate::ui::widgets::flat_button(ui, p, aurora_i18n::tr!("inventory-sorter-change")).clicked() {
-                                    state.picker = Some(Picker::new(Pick::Rule(index)));
-                                }
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if crate::ui::widgets::flat_button(ui, p, aurora_i18n::tr!("inventory-sorter-change")).clicked() {
+                                        state.picker = Some(Picker::new(Pick::Rule(index)));
+                                    }
+                                    path_label(ui, p, &text, true);
+                                });
                             });
                         }
                         None => {
@@ -5188,7 +5313,7 @@ fn preview(ui: &mut egui::Ui, p: &Palette, plan: &Plan) {
         let title = format!("{}  ({})", aurora_i18n::tr!("inventory-sorter-not-recognised"), plan.unknown.len());
         crate::ui::widgets::collapsing(ui, p, "inventory_sorter_unknown", title, false, |ui| {
             let row_height = ui.text_style_height(&egui::TextStyle::Body);
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("inventory_sorter_unknown_rows")
                 .max_height(240.0)
                 .show_rows(ui, row_height, plan.unknown.len(), |ui, rows| {
@@ -5204,7 +5329,7 @@ fn preview(ui: &mut egui::Ui, p: &Palette, plan: &Plan) {
         let title = format!("{}  ({})", why.label(), names.len());
         crate::ui::widgets::collapsing(ui, p, ("inventory_sorter_kept", why), title, false, |ui| {
             let row_height = ui.text_style_height(&egui::TextStyle::Body);
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt(("inventory_sorter_kept_rows", why))
                 .max_height(240.0)
                 .show_rows(ui, row_height, names.len(), |ui, rows| {
@@ -5293,20 +5418,22 @@ fn picker(ctx: &egui::Context, p: &Palette, inv: &Inventory, st: &mut InventoryU
         );
         ui.add_space(4.0);
         let query = picker.filter.trim().to_lowercase();
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            for (id, path, _) in picker
-                .rows
-                .iter()
-                .filter(|(_, _, lower)| query.is_empty() || lower.contains(&query))
-                .take(400)
-            {
-                // the ink of the Move to picker's rows, not the accent:
-                // nothing is chosen until the row is clicked
-                if crate::ui::widgets::rail_row(ui, p, "folder-filled", p.ink, path, None, false, 0).clicked() {
-                    chosen = Some(*id);
+        crate::ui::scroll_area::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for (id, path, _) in picker
+                    .rows
+                    .iter()
+                    .filter(|(_, _, lower)| query.is_empty() || lower.contains(&query))
+                    .take(400)
+                {
+                    // the ink of the Move to picker's rows, not the accent:
+                    // nothing is chosen until the row is clicked
+                    if crate::ui::widgets::rail_row(ui, p, "folder-filled", p.ink, path, None, false, 0).clicked() {
+                        chosen = Some(*id);
+                    }
                 }
-            }
-        });
+            });
     });
     let pick = picker.pick;
     // (the list may be up to a second old: the choice is checked again)

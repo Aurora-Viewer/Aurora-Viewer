@@ -349,6 +349,7 @@ fn files_round_trip_and_snapshots_are_pruned() {
             from_trash: false,
             snapshot: false,
             only_if_empty: false,
+            keep: None,
         }],
         base_id: None,
         undoes: None,

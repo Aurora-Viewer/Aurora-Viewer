@@ -16032,7 +16032,7 @@ inventory-sorter-rule-words = Quand le nom contient
 inventory-sorter-rule-folder = Chemin du dossier, par exemple Maison/Chaises
 inventory-sorter-menu-entries = Tri automatique
 inventory-sorter-undo-stays = { $count ->
-    [one] 1 élément reste où il est : déplacé à la main depuis, disparu, ou dans un endroit que le tri automatique ne touche pas.
+    [one] { $count } élément reste où il est : déplacé à la main depuis, disparu, ou dans un endroit que le tri automatique ne touche pas.
    *[other] { $count } éléments restent où ils sont : déplacés à la main depuis, disparus, ou dans un endroit que le tri automatique ne touche pas.
     }
 inventory-sorter-undo-nothing = Rien des derniers tris ne peut être remis en place : leurs éléments ont été déplacés à la main, ont disparu, ou sont dans des endroits que le tri automatique ne touche pas.
@@ -16164,40 +16164,40 @@ inventory-cleanup-this-folder = Ce dossier
 inventory-cleanup-include-sorted = Inclure le dossier { $folder }
 inventory-cleanup-never = Jamais touchés : les dossiers par défaut autres qu’Objets (sauf ceux autorisés dans les options), les objets trouvés sauf si leur interrupteur est activé, la corbeille, la Place du marché, la bibliothèque, les tenues, les favoris, les objets reçus, #RLV, #Firestorm, #Aurora, Animation Overrides, les dossiers exclus et verrouillés, les objets portés et les liens.
 inventory-cleanup-loading = { $count ->
-    [one] Chargement d'un dossier…
+    [one] Chargement de { $count } dossier…
    *[other] Chargement de { $count } dossiers…
     }
 inventory-cleanup-summary = { $count ->
-    [one] 1 objet acquis avant le { $date }
+    [one] { $count } objet acquis avant le { $date }
    *[other] { $count } objets acquis avant le { $date }
     }
 inventory-cleanup-nothing = Rien de ces types n'a été acquis avant le { $date }.
 inventory-cleanup-folders = Dossiers, pris entiers
 inventory-cleanup-folder-items = { $count ->
-    [one] 1 objet
+    [one] { $count } objet
    *[other] { $count } objets
     }
 inventory-cleanup-more = { $count ->
-    [one] …et 1 de plus
+    [one] …et { $count } de plus
    *[other] …et { $count } de plus
     }
 inventory-cleanup-keep-tip = Décochez pour le garder
 inventory-cleanup-to-pre-trash = { $count ->
-    [one] Déplacer 1 dans Pré-corbeille
+    [one] Déplacer { $count } dans Pré-corbeille
    *[other] Déplacer { $count } dans Pré-corbeille
     }
 inventory-cleanup-to-trash = { $count ->
-    [one] Mettre 1 à la corbeille…
+    [one] Mettre { $count } à la corbeille…
    *[other] Mettre { $count } à la corbeille…
     }
 inventory-cleanup-trash-title = Mettre à la corbeille ?
 inventory-cleanup-trash-text = { $count ->
-    [one] 1 élément part à la corbeille. Vous pouvez le récupérer tant que la corbeille n'est pas vidée.
+    [one] { $count } élément part à la corbeille. Vous pouvez le récupérer tant que la corbeille n'est pas vidée.
    *[other] { $count } éléments partent à la corbeille. Vous pouvez les récupérer tant que la corbeille n'est pas vidée.
     }
 inventory-cleanup-trash-progress = Mise à la corbeille : { $done } / { $total }
 inventory-cleanup-trash-done = { $count ->
-    [one] 1 élément mis à la corbeille
+    [one] { $count } élément mis à la corbeille
    *[other] { $count } éléments mis à la corbeille
     }
 inventory-sorter-kinds = Types à trier
@@ -16214,43 +16214,43 @@ inventory-purge-steps = Vider { $folder } petit à petit ({ $count })
 inventory-purge-loading = Chargement de { $folder } d’abord…
 inventory-purge-title = Supprimer définitivement tout le contenu de { $folder } ?
 inventory-purge-text = { $count ->
-    [one] 1 élément de { $folder } sera supprimé définitivement. Impossible d’annuler.
+    [one] { $count } élément de { $folder } sera supprimé définitivement. Impossible d’annuler.
    *[other] { $count } éléments de { $folder } seront supprimés définitivement, quelques-uns à la fois. Impossible d’annuler.
 }
 inventory-purge-go = Supprimer définitivement
 inventory-purge-progress = Suppression définitive : { $done } / { $total }
-inventory-purge-done = { $count } supprimés définitivement, { $failed } restants (refusés, ou dans des dossiers illisibles).
+inventory-purge-done = { $count } supprimés définitivement, { $failed } restants (refusés, verrouillés ou exclus, ou dans des dossiers illisibles).
 inventory-purge-unreadable = { $folder } n’a pas pu être lu : réessayez plus tard
 inventory-purge-refused = Le serveur a refusé 20 morceaux d’affilée : arrêt après { $count } supprimés définitivement, { $failed } restants. Réessayez plus tard.
 inventory-purge-stopped = Arrêté : { $count } supprimés définitivement, { $failed } restants.
 inventory-purge-worn = { $folder } contient un élément porté : enlevez-le d’abord.
 inventory-cleanup-locked = { $count ->
-    [one] 1 objet des dossiers par défaut verrouillés (Habits, Parties du corps…) n’est pas examiné.
+    [one] { $count } objet des dossiers par défaut verrouillés (Habits, Parties du corps…) n’est pas examiné.
    *[other] { $count } objets des dossiers par défaut verrouillés (Habits, Parties du corps…) ne sont pas examinés.
 }
 inventory-cleanup-locked-options = Déverrouiller dans Options
 inventory-cleanup-find-old = Objets anciens
 inventory-cleanup-find-duplicates = Doublons
-inventory-cleanup-duplicates-intro = Trouvez les objets que vous avez en plusieurs exemplaires. Un exemplaire de chacun reste à sa place (d’abord un déjà rangé dans vos dossiers triés ou vos propres dossiers, sinon le plus ancien) ; les autres vont dans la Pré-corbeille pour que vous les examiniez. Rien n’est supprimé.
+inventory-cleanup-duplicates-intro = Trouvez les objets que vous avez en plusieurs exemplaires. Un exemplaire de chacun reste à sa place (d’abord celui qu’une tenue utilise par un lien, puis un déjà rangé dans vos dossiers triés ou vos propres dossiers, sinon le plus ancien) ; les autres vont dans la Pré-corbeille pour que vous les examiniez. Rien n’est supprimé.
 inventory-cleanup-duplicates-no-copy = Inclure les objets non copiables (les doubles de gacha gardés pour l’échange sont laissés par défaut)
 inventory-cleanup-duplicates-landmarks = Inclure les repères isolés (jamais ceux d’une livraison)
 inventory-cleanup-duplicates-notecards = Inclure les notes isolées (jamais celles d’une livraison)
 inventory-cleanup-duplicates-whole-hint = Une livraison n’est jamais ouverte : seule une deuxième livraison identique part, entière. Recherchés : objets, habits, parties du corps, gestes et animations.
 inventory-cleanup-duplicates-nothing = Aucun objet de ces types n’est en plusieurs exemplaires.
 inventory-cleanup-duplicates-summary = { $count ->
-    [one] 1 exemplaire en trop de { $items } objets
+    [one] { $count } exemplaire en trop de { $items } objets
    *[other] { $count } exemplaires en trop de { $items } objets
 }
 inventory-cleanup-find-demos = Démos
 inventory-cleanup-demos-intro = Trouve les copies de démonstration que les boutiques donnent pour essayer (un nom avec le mot DEMO, jamais Demon). Elles vont dans la Pré-corbeille pour que vous les regardiez ; un dossier de démo part entier. Rien n’est supprimé.
 inventory-cleanup-demos-nothing = Aucune démo de ces types.
 inventory-cleanup-demos-summary = { $count ->
-    [one] 1 démo ({ $items } objets)
+    [one] { $count } démo ({ $items } objets)
    *[other] { $count } démos ({ $items } objets)
 }
 inventory-cleanup-empty-group = Dossiers vides
 inventory-cleanup-empty-summary = { $count ->
-    [one] Un dossier vide sélectionné
+    [one] { $count } dossier vide sélectionné
    *[other] { $count } dossiers vides sélectionnés
     }
 inventory-cleanup-empty-nothing = Aucun dossier vide trouvé.
@@ -16270,14 +16270,14 @@ inventory-import-title = Importer des réglages du tri automatique
 inventory-import-hint = Collez ici le texte partagé (Ctrl+V), puis cochez ce que vous voulez.
 inventory-import-nothing = Aucun réglage de tri automatique trouvé dans ce texte.
 inventory-import-changes = { $count ->
-    [one] Ce fichier change 1 de vos réglages par défaut
+    [one] Ce fichier change { $count } de vos réglages par défaut
    *[other] Ce fichier change { $count } de vos réglages par défaut
     }
 inventory-import-pre-trash = envoie vers la Pré-corbeille
 inventory-import-folders = Trier aussi les dossiers
 inventory-import-none = aucun
 inventory-import-skipped = { $count ->
-    [one] 1 ligne illisible a été ignorée
+    [one] { $count } ligne illisible a été ignorée
    *[other] { $count } lignes illisibles ont été ignorées
     }
 inventory-import-already = déjà dans les vôtres
@@ -16334,7 +16334,7 @@ inventory-sorter-undo-none = Aucun tri à annuler pour l'instant.
 inventory-sorter-snapshots = Instantanés
 inventory-sorter-snapshot-take = Prendre un instantané
 inventory-sorter-share-layout = Enregistrer l’organisation de mon inventaire à partager…
-inventory-sorter-share-layout-hint = Enregistre les noms des dossiers et des objets, leurs emplacements et les types d’objets dans un fichier sur votre Bureau. Le fichier exclut les noms de compte, les identifiants d’origine, y compris ceux des assets, ainsi que la corbeille, les objets trouvés, les cartes de visite et les repères. L’enregistrement ne déplace rien dans votre inventaire.
+inventory-sorter-share-layout-hint = Enregistre les noms des dossiers et des objets, leurs emplacements et les types d’objets dans un fichier sur votre Bureau. Les identifiants d’origine, dont celui de votre compte et ceux des assets, sont exclus, ainsi que la corbeille, les objets trouvés, les cartes de visite et les repères. Les noms sont écrits tels quels et peuvent contenir des noms de personnes : vérifiez-les avant de partager le fichier. L’enregistrement ne déplace rien dans votre inventaire.
 inventory-sorter-share-layout-loading = Lecture de tout votre inventaire d’abord…
 inventory-sorter-share-layout-progress = { $read } dossiers lus sur { $total }, { $failed } illisibles
 inventory-sorter-share-layout-now = Enregistrer ce qui est chargé maintenant
@@ -16347,7 +16347,6 @@ inventory-sorter-share-layout-unread = { $count ->
 inventory-sorter-share-layout-show = Afficher dans le dossier
 inventory-sorter-share-layout-failed = L’organisation n’a pas pu être enregistrée : { $error }
 inventory-sorter-snapshot-restore = Remettre cette disposition…
-inventory-sorter-snapshot-unreadable = Cet instantané n'a pas pu être lu.
 inventory-sorter-snapshot-loading = Lecture de l'instantané…
 inventory-sorter-current-base = Dossier de destination actuel : { $path }
 inventory-sorter-layout-import = Importer une disposition…

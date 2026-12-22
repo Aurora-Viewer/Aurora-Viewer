@@ -494,9 +494,15 @@ where
     F: FnMut(InventoryMove) -> Fut,
     Fut: std::future::Future<Output = Result<(), String>>,
 {
-    mutate_with_progress(http, cap, fetch_cap, owner, change, &mut send_move, |_| {}).await
+    mutate_with_progress(http, cap, fetch_cap, owner, change, &mut send_move, |_| {}, &|_| {}).await
 }
 
+/// `announce` gets each folder of a batch confirmed entry by entry
+/// (Auto-sort) as soon as AIS made it, as [`create_folder_without_ais`]
+/// does: its moves go out before the reply, and a snapshot of another folder
+/// read meanwhile must find their new parent known, or the entries are
+/// repaired into Lost And Found.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn mutate_with_progress<F, Fut, P>(
     http: &reqwest::Client,
     cap: &str,
@@ -505,6 +511,7 @@ pub(crate) async fn mutate_with_progress<F, Fut, P>(
     change: Mutation,
     send_move: F,
     progress: P,
+    announce: &(dyn Fn(super::InvFolder) + Sync),
 ) -> Result<Reply, String>
 where
     F: FnMut(InventoryMove) -> Fut,
@@ -512,7 +519,7 @@ where
     P: FnMut(Progress),
 {
     let no_udp: Option<fn(UdpEdit) -> std::future::Ready<Result<(), String>>> = None;
-    apply(http, cap, None, fetch_cap, owner, change, send_move, no_udp, progress, &|_| {}).await
+    apply(http, cap, None, fetch_cap, owner, change, send_move, no_udp, progress, announce).await
 }
 
 /// The same on a grid without AIS: the changes go over the circuit, and the
@@ -704,14 +711,18 @@ where
                     return Err(aurora_i18n::tr!("inventory-operations-the-server-did-not-confirm-the-new-folder-reload").into());
                 }
                 created.insert(*id, actual);
-                folders.push(super::InvFolder {
+                let folder = super::InvFolder {
                     id: actual,
                     parent,
                     name: folder_name(name),
                     type_default: *type_default,
                     version: 1,
                     ..Default::default()
-                });
+                };
+                if change.confirm_each {
+                    announce(folder.clone());
+                }
+                folders.push(folder);
             }
             Operation::Patch { id, folder, body } => {
                 let id = resolve(&created, *id);
@@ -2122,6 +2133,7 @@ mod tests {
                 change,
                 |_| std::future::ready(Err("unexpected move".into())),
                 |_| {},
+                &|_| panic!("only a batch confirmed entry by entry announces its folders"),
             )
             .await
             .expect("AIS alone confirms the interactive tree");
@@ -2139,6 +2151,43 @@ mod tests {
             assert!(requests[1].0.contains(&id(200).to_string()));
             assert!(requests[2].0.contains(&id(201).to_string()));
         }
+    }
+
+    /// Auto-sort's new folder is known to the viewer before the first entry
+    /// is moved into it.
+    #[tokio::test]
+    async fn a_batch_confirmed_entry_by_entry_announces_its_folder_before_the_moves() {
+        let mut change = folder_change("Dresses");
+        change.confirm_each = true;
+        let client = match &change.operations[0] {
+            Operation::Folder { id, .. } => *id,
+            _ => unreachable!("folder_change makes a folder"),
+        };
+        change.operations.push(Operation::Patch {
+            id: id(10),
+            folder: false,
+            body: llsd_map! { "parent_id" => client },
+        });
+        let (url, task) = move_server(vec![llsd_map! { "_created_categories" => Llsd::Array(vec![id(200).into()]) }]).await;
+        let seen = std::sync::Mutex::new(Vec::new());
+        // (the move is refused here: nothing is read back)
+        let result = mutate_with_progress(
+            &crate::test_http_client(),
+            &url,
+            "unused",
+            id(2),
+            change,
+            |movement| {
+                seen.lock().expect("log").push(("move", movement.parent));
+                std::future::ready(Err("stop".into()))
+            },
+            |_| {},
+            &|folder| seen.lock().expect("log").push(("folder", folder.id)),
+        )
+        .await;
+        assert!(result.is_err());
+        assert_eq!(*seen.lock().expect("log"), [("folder", id(200)), ("move", id(200))]);
+        task.await.expect("one request");
     }
 
     #[tokio::test]

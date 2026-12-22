@@ -4367,6 +4367,10 @@ pub fn show(
         for hint in prefs.sorter.store_hints.iter_mut() {
             let Some(creator) = hint.creator else { continue };
             world.social.want_name(creator);
+            // (never the stand-in RLVa's @shownames gives: it would be kept)
+            if !world.rlva_shows_name(crate::world::names::NameScope::World, creator) {
+                continue;
+            }
             let name = world.social.name_of(&creator);
             let name: String = name.chars().take(64).collect();
             if name != "…" && hint.creator_name != name {
@@ -4422,6 +4426,9 @@ pub fn show(
     context_catalog::process_deferred(inv, st, prefs, &facts, &mut actions);
     delete::finish_detach(inv, st, prefs, &facts, &mut actions);
     bulk_permissions::show(ctx, p, inv, st, world.agent_id, &mut actions);
+    if let Some(dual) = dual.as_deref_mut() {
+        st.adopt_sorter(inv, dual);
+    }
     sorter::show(ctx, p, inv, st, prefs, &sorter_worn, facts.agent, sorter_hold, &mut actions);
     st.forget_visible();
     fetch_whole_inventory(inv, st);

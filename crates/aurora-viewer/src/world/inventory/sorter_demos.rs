@@ -2,7 +2,7 @@
 //! on (`[Store] Aftermath Shirt - DEMO`), listed for Pre-Trash (never
 //! deleted: the user reviews them there, and a run is undone like any).
 //!
-//! No Legacy Viewer counterpart: it has no demo finder.
+//! No Firestorm counterpart: it has no demo finder.
 //!
 //! - A demo is a name holding one of the vocabulary's `demo_words` as a
 //!   whole word (`DEMO`, `[Demo]`, `_demo`, `Demo Pack`), never a word
@@ -22,7 +22,7 @@ use uuid::Uuid;
 
 /// A name that says it is a demo: one of the vocabulary's demo words as a
 /// whole word. A word joined to others by dots is a store's name, never a
-/// demo (`DEMO.RAMA.SALON - Riley Hair`): a demo missed is left alone, a
+/// demo (`DEMO.KIRA.SALON - Riley Hair`): a demo missed is left alone, a
 /// store's every product taken for one would go to Pre-Trash.
 pub fn is_demo(name: &str) -> bool {
     name.split(|c: char| !c.is_alphanumeric() && c != '.')
@@ -91,6 +91,7 @@ pub fn plan_demos(
                 kind: Kind::of(it.asset_type),
                 created: it.created_at,
                 items: 1,
+                keep: None,
             });
         }
         for sub in &folder.children {
@@ -112,6 +113,7 @@ pub fn plan_demos(
                             kind: None,
                             created: newest,
                             items,
+                            keep: None,
                         });
                     } else {
                         plan.unfetched.extend(super::unloaded_below(inv, *sub, &[]));

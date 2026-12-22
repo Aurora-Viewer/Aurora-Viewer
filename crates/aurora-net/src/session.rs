@@ -3469,6 +3469,7 @@ impl Session<'_> {
                         |progress| {
                             let _ = events.send(NetEvent::InventoryProgress { request, progress });
                         },
+                        &|folder| announce_folder(&events, folder),
                     )
                     .await;
                     let _ = events.send(NetEvent::InventoryEdited { request, result });

@@ -1004,6 +1004,71 @@
    "name": "Autumnal Terrain Texture Pack",
    "type": -1,
    "expect": "{textures}"
+  },
+  {
+   "name": "Marble Table Top",
+   "type": 6,
+   "expect": "{furniture}"
+  },
+  {
+   "name": "Glass Top Table",
+   "type": 6,
+   "expect": "{furniture}"
+  },
+  {
+   "name": "Kitchen Counter Top",
+   "type": 6,
+   "expect": "{furniture}"
+  },
+  {
+   "name": "Rusty Water Tank",
+   "type": 6,
+   "expect": "{decor}"
+  },
+  {
+   "name": "Sheep Skin Rug",
+   "type": 6,
+   "expect": "{decor}"
+  },
+  {
+   "name": "Christmas Tree Skirt",
+   "type": 6,
+   "expect": "{decor}"
+  },
+  {
+   "name": "Wine Glasses",
+   "type": 6,
+   "expect": "{decor}"
+  },
+  {
+   "name": "Studio Ring Light",
+   "type": 6,
+   "expect": "{decor}"
+  },
+  {
+   "name": "Bread Rolls",
+   "type": 6,
+   "expect": "{decor}"
+  },
+  {
+   "name": "Heart Shape Rug",
+   "type": 6,
+   "expect": "{decor}"
+  },
+  {
+   "name": "Juicy Fruit Stall",
+   "type": 6,
+   "expect": null
+  },
+  {
+   "name": "Erika Diner",
+   "type": 6,
+   "expect": null
+  },
+  {
+   "name": "Lara Hair",
+   "type": 6,
+   "expect": "{hair}"
   }
  ]
 }

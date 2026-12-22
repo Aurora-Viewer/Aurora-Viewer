@@ -2137,6 +2137,7 @@ fn move_of(inv: &Inventory, at: u128, to: Dest) -> Move {
         from_trash: false,
         snapshot: false,
         only_if_empty: false,
+        keep: None,
     }
 }
 
@@ -2424,6 +2425,7 @@ fn a_resumed_run_honours_folders_excluded_since() {
             from_trash: false,
             snapshot: false,
             only_if_empty: false,
+            keep: None,
         },
         Move {
             id: id(70),
@@ -2437,6 +2439,7 @@ fn a_resumed_run_honours_folders_excluded_since() {
             from_trash: false,
             snapshot: false,
             only_if_empty: false,
+            keep: None,
         },
     ];
     let prefs = Preferences {
@@ -2518,6 +2521,7 @@ fn exclusions_stop_a_resume_but_never_an_undo() {
         from_trash: false,
         snapshot: false,
         only_if_empty: false,
+        keep: None,
     };
     let prefs = Preferences {
         excluded: vec![id(50)],
@@ -2573,6 +2577,7 @@ fn move_to(inv: &Inventory, at: u128, to: Dest) -> Move {
         from_trash: false,
         snapshot: false,
         only_if_empty: false,
+        keep: None,
     }
 }
 
@@ -2790,6 +2795,7 @@ fn listed_own_folders_stay_on_resume_pre_trash_and_clean_up() {
         from_trash: false,
         snapshot: false,
         only_if_empty: false,
+        keep: None,
     };
     let plan = plan_saved(&inv, std::slice::from_ref(&resume), &prefs, &none, &none);
     assert!(plan.moves.is_empty(), "a resumed run leaves a listed folder");
@@ -2836,10 +2842,13 @@ fn a_listed_folder_inside_a_delivery_opens_only_itself() {
     };
     assert!(!whole_sources(&inv, &excluded).contains(&id(700)));
     assert!(!whole_sources(&inv, &excluded).contains(&id(702)));
-    // chosen by hand: kept, said so
-    let plan = plan_entries(&inv, &[id(700), id(702)], &prefs, &none, &none);
-    assert!(plan.moves.is_empty(), "never moved whole");
-    assert_eq!(plan.kept_list.iter().filter(|(_, k)| *k == Kept::Own).count(), 2);
+    // chosen by hand: kept, said so (selected together, the listed folder
+    // goes with the delivery that holds it)
+    for chosen in [vec![id(700)], vec![id(702)], vec![id(700), id(702)]] {
+        let plan = plan_entries(&inv, &chosen, &prefs, &none, &none);
+        assert!(plan.moves.is_empty(), "never moved whole");
+        assert_eq!(plan.kept_list.iter().filter(|(_, k)| *k == Kept::Own).count(), 1);
+    }
     // a Pre-Trash word rule and Clean up read only the listed folder inside
     // the delivery
     let old = date_start("2015-01").expect("date");
@@ -3075,6 +3084,7 @@ fn a_refused_folder_move_is_skipped_before_its_tree_loads() {
         from_trash: false,
         snapshot: false,
         only_if_empty: false,
+        keep: None,
     }]);
     let none = HashSet::new();
     let mut skipped = 0;
@@ -3144,6 +3154,7 @@ fn refused_moves_are_skipped_a_few_batches_a_frame() {
         from_trash: false,
         snapshot: false,
         only_if_empty: false,
+        keep: None,
     };
     let mut queue: VecDeque<Move> = std::iter::repeat_n(one, 4 * BATCH + 5).collect();
     let none = HashSet::new();
@@ -3179,6 +3190,7 @@ fn stale_moves_are_skipped_a_few_batches_a_frame() {
         from_trash: false,
         snapshot: false,
         only_if_empty: false,
+        keep: None,
     };
     let mut queue: VecDeque<Move> = std::iter::repeat_n(gone, 4 * BATCH + 5).collect();
     let none = HashSet::new();
@@ -3400,6 +3412,7 @@ fn a_folder_that_failed_to_load_is_unknown_never_empty() {
         from_trash: false,
         snapshot: false,
         only_if_empty: false,
+        keep: None,
     }]);
     let mut skipped = 0;
     let step = step_with(
@@ -5313,4 +5326,123 @@ fn the_remembered_sort_folder_keeps_its_identity_after_a_rename() {
         Some(id(81)),
         "a destination moved off the root falls back to its name"
     );
+}
+
+/// An outfit's link names one copy by its id: that copy never goes, though
+/// an older one is kept too; a delivery holding one stays as well.
+#[test]
+fn the_copy_an_outfit_links_to_is_never_a_double() {
+    let mut inv = fixture(&[]);
+    add_folder(&mut inv, 60, 1, "Outfit");
+    add_copy(&mut inv, 200, OBJECTS, "Brindle Hair", 900, 100, true);
+    add_copy(&mut inv, 201, OBJECTS, "Brindle Hair", 900, 200, true);
+    add_copy(&mut inv, 202, OBJECTS, "Brindle Hair", 900, 300, true);
+    let link = |at: u128, to: u128| InvItem {
+        id: id(at),
+        parent: id(60),
+        name: "link".into(),
+        asset_type: 24,
+        inv_type: 6,
+        asset_id: id(to),
+        owner: id(AGENT),
+        ..Default::default()
+    };
+    inv.add_items(vec![link(210, 201)]);
+    let plan = duplicates_of(&inv, false);
+    let listed: HashSet<Uuid> = plan.rows.iter().map(|r| r.id).collect();
+    assert_eq!(listed, [id(200), id(202)].into_iter().collect::<HashSet<Uuid>>());
+    assert!(plan.rows.iter().all(|r| r.keep == Some(id(201))), "the linked copy is the one kept");
+    // every copy linked: nothing goes
+    inv.add_items(vec![link(211, 200), link(212, 202)]);
+    assert!(duplicates_of(&inv, false).rows.is_empty());
+}
+
+/// The copy kept went to the Trash after the list was made: the double is
+/// the last one, and stays.
+#[test]
+fn a_double_goes_only_while_the_copy_kept_is_there() {
+    let mut inv = fixture(&[]);
+    add_copy(&mut inv, 200, OBJECTS, "Brindle Lamp", 900, 100, true);
+    add_copy(&mut inv, 201, OBJECTS, "Brindle Lamp", 900, 200, true);
+    let plan = duplicates_of(&inv, false);
+    let moves = plan.moves(&HashSet::new());
+    assert_eq!(moves.iter().map(|m| (m.id, m.keep)).collect::<Vec<_>>(), [(id(201), Some(id(200)))]);
+    assert!(still_kept(&inv, id(200)));
+    show_in(&mut inv, id(200), false, id(11));
+    assert!(!still_kept(&inv, id(200)), "in the Trash");
+    assert!(!still_kept(&inv, id(999)), "gone");
+}
+
+/// A folder selected with what it holds goes whole: nothing is pulled out.
+#[test]
+fn a_delivery_selected_with_its_contents_is_not_split() {
+    let mut inv = fixture(&[]);
+    add_folder(&mut inv, 70, OBJECTS, "[Velmora] Hex Dress");
+    add_item(&mut inv, 200, 70, "Hex Dress HUD", 100);
+    let none = HashSet::new();
+    let plan = plan_entries(&inv, &[id(200), id(70)], &Preferences::default(), &none, &none);
+    assert_eq!(plan.moves.iter().map(|m| m.id).collect::<Vec<_>>(), [id(70)]);
+}
+
+/// A rule for the items inside deliveries never hides a later rule from a
+/// folder.
+#[test]
+fn an_inside_deliveries_rule_leaves_folders_to_the_next_rule() {
+    let rule = |folder: &str, inside_deliveries| Rule {
+        words: "chair".into(),
+        folder: folder.into(),
+        inside_deliveries,
+        ..Default::default()
+    };
+    let rules = [rule("Parts", true), rule("Seats", false)];
+    assert_eq!(destination("Oak Chair", -1, 0, &rules), Some(vec!["Seats".to_owned()]));
+    assert_eq!(destination("Oak Chair", 6, 0, &rules), Some(vec!["Parts".to_owned()]));
+}
+
+/// Japanese and Chinese names have no spaces: a rule's word is found inside
+/// them, while a Latin word still meets whole words only.
+#[test]
+fn a_rule_word_is_found_in_a_name_without_spaces() {
+    let rule = |words: &str| Rule {
+        words: words.into(),
+        folder: "X".into(),
+        ..Default::default()
+    };
+    assert!(rule("ドレス").matches(&words("桜ドレス"), None));
+    assert!(!rule("ドレス").matches(&words("桜スカート"), None));
+    assert!(!rule("hair").matches(&words("Oak Chair"), None));
+}
+
+/// `has` reads whole words in order, as the plain comparison does.
+#[test]
+fn a_phrase_is_found_by_whole_words_in_order() {
+    let plain = |words: &[String], phrase: &str| {
+        let phrase: Vec<&str> = phrase.split(' ').collect();
+        words.windows(phrase.len()).any(|w| w.iter().zip(&phrase).all(|(a, b)| a == b))
+    };
+    for name in [
+        "hair bow",
+        "red hair hair bow",
+        "hairbow",
+        "bow hair",
+        "évasé robe",
+        "桜 ドレス",
+        "",
+    ] {
+        let words: Vec<String> = name.split_whitespace().map(str::to_owned).collect();
+        for phrase in [
+            "hair",
+            "hair bow",
+            "bow",
+            "ha",
+            "hair b",
+            "hair bow red",
+            "robe",
+            "évasé robe",
+            "ドレス",
+            "桜 ドレス",
+        ] {
+            assert_eq!(has(&words, phrase), plain(&words, phrase), "{name:?} / {phrase:?}");
+        }
+    }
 }

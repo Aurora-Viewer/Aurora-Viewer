@@ -3548,7 +3548,7 @@ pub fn cancel_expand(ctx: &egui::Context, id: &str) {
 /// (indra/llui/llfloaterreg.cpp) for a floater without the focus. Not in
 /// the Legacy Viewer, which has no window outside; a window inside keeps
 /// its toggle.
-fn outside_behind(ctx: &egui::Context, id: &str) -> bool {
+pub fn outside_behind(ctx: &egui::Context, id: &str) -> bool {
     let window = egui::Id::unique(id);
     crate::outside::native(ctx, window) && !crate::outside::shows_in_front(ctx, window)
 }

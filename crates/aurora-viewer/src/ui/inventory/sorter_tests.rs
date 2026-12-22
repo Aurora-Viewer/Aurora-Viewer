@@ -58,7 +58,7 @@ fn the_sorter_purge_never_deletes_an_emptied_piece_with_contents_left() {
             refused_in_row: 0,
         });
         let mut actions = Vec::new();
-        send_purge_piece(&inv, &mut st, &HashSet::new(), &mut actions, true);
+        send_purge_piece(&inv, &mut st, &InventoryPreferences::default(), &HashSet::new(), &mut actions, true);
         if has_folder || has_item {
             assert!(actions.is_empty());
         } else {
@@ -147,6 +147,7 @@ fn moves(range: std::ops::Range<u128>) -> Vec<Move> {
             from_trash: false,
             snapshot: false,
             only_if_empty: false,
+            keep: None,
         })
         .collect()
 }
@@ -370,6 +371,7 @@ fn a_batch_applied_late_counts_as_done_and_is_journaled() {
         from_trash: false,
         snapshot: false,
         only_if_empty: false,
+        keep: None,
     };
     let mut job = Job::new(VecDeque::new(), "Sorted".into());
     let now = Instant::now();

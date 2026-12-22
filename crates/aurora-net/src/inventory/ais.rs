@@ -526,7 +526,7 @@ async fn get_with(
 /// whatever cannot be read is left out (the caller reads again).
 pub async fn read_folders(http: &reqwest::Client, cap: &str, ids: &[Uuid]) -> Vec<InvFolder> {
     let mut out = Vec::new();
-    // four at a time, the Legacy Viewer's inventory connections
+    // four at a time, the Second Life viewer's inventory connections
     // (llappcorehttp.cpp, AP_INVENTORY)
     for chunk in ids.chunks(4) {
         let mut tasks = tokio::task::JoinSet::new();
