@@ -11378,6 +11378,9 @@ impl App {
             i.up || joystick_up,
         );
         self.joystick_avatar(&mut i);
+        // The keyboard and the Controls pad must report the same turn to
+        // GameControlData that the avatar will make with this input.
+        i.free_turn = self.free_mouselook_zoom();
         self.game_control_keyboard(&i);
         self.game_control_avatar(&mut i);
         if self.avatar_studio.active && self.camera.free().is_none() {
@@ -11413,7 +11416,7 @@ impl App {
             // their meaning and the turn keys slide instead (agent_turn_left /
             // agent_turn_right, indra/newview/llviewerinput.cpp). No turn
             // toward the keys: backing up must not spin the avatar (#1259).
-            crate::agent::steer_turn_keys(&mut i, self.free_mouselook_zoom());
+            crate::agent::steer_turn_keys(&mut i);
             // + right button = walk forward (LLToolCamera::handleRightMouseDown);
             // the left one when the right one steers (MMO-style buttons)
             i.forward |= self.mouse_walks();
@@ -11564,13 +11567,9 @@ impl App {
         }
         // The free pointer in mouselook: the Controls window's orbit joystick
         // turns the view and its zoom narrows the viewing angle (the camera
-        // keys do nothing there: Camera::apply_keys returns in mouselook),
-        // and the turn keys turn the avatar instead of sliding (Agent::update
-        // reads `free_turn`). The lens is session only: it leaves with
-        // mouselook or the mode.
+        // keys do nothing there: Camera::apply_keys returns in mouselook).
+        // The lens lasts only while this mode is active.
         if self.free_mouselook_zoom() {
-            // (`self.input` was copied from `i` above: the agent reads it)
-            self.input.free_turn = true;
             let orbit_rate = std::f32::consts::FRAC_PI_2;
             let yaw = (rate[0] - rate[1]) * orbit_rate * dt;
             let pitch = (rate[2] - rate[3]) * orbit_rate * dt;

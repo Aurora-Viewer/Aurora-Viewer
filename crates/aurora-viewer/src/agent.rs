@@ -78,8 +78,8 @@ pub struct MoveInput {
 /// Mouse steering maps turn keys to lateral movement in third person. In
 /// free-pointer mouselook those keys still turn the avatar, as the camera
 /// mode sets `free_turn` for the agent update.
-pub fn steer_turn_keys(input: &mut MoveInput, free_mouselook: bool) {
-    if !free_mouselook {
+pub fn steer_turn_keys(input: &mut MoveInput) {
+    if !input.free_turn {
         input.strafe_left |= input.turn_left;
         input.strafe_right |= input.turn_right;
         input.turn_left = false;
@@ -1044,11 +1044,12 @@ mod tests {
     #[test]
     fn mouse_steer_keeps_turn_keys_in_free_pointer_mouselook() {
         let mut input = MoveInput {
+            free_turn: true,
             turn_left: true,
             turn_right: true,
             ..MoveInput::default()
         };
-        steer_turn_keys(&mut input, true);
+        steer_turn_keys(&mut input);
         assert!(input.turn_left && input.turn_right);
         assert!(!input.strafe_left && !input.strafe_right);
 
@@ -1057,7 +1058,7 @@ mod tests {
             turn_right: true,
             ..MoveInput::default()
         };
-        steer_turn_keys(&mut third_person, false);
+        steer_turn_keys(&mut third_person);
         assert!(!third_person.turn_left && !third_person.turn_right);
         assert!(third_person.strafe_left && third_person.strafe_right);
     }

@@ -1840,11 +1840,11 @@ impl Camera {
             self.photo_framing_lens = Some(PhotoFramingLens::NewFlight);
         }
         self.clear_avatar_pan();
-        // Flycam frames do not run the ordinary mouselook lens cleanup.
-        self.clear_free_lens();
-        // A mode switch precedes the next camera update: fov_y still holds
-        // the previous frame's first-person zoom, even after its lens resets.
-        if from_mouselook {
+        // The raw joystick switches modes without setting from_mouselook.
+        // End the Controls lens here too: until the next camera update the
+        // rendered fov_y still carries it into both flycam and its saved view.
+        let had_free_lens = self.free_lens.take().is_some();
+        if from_mouselook || had_free_lens {
             self.gamepad_ml_zoom.reset();
             self.fov_y = s.fov;
         }
@@ -9892,13 +9892,26 @@ mod tests {
         };
         let mut w = world_at(Vec3::new(128.0, 128.0, 25.0));
         let mut cam = Camera::default();
+        settle(&mut cam, &mut w, &s);
         cam.change_to_mouselook(&mut w.agent, &s, false);
-        cam.set_free_lens_fraction(0.2, 16.0 / 9.0);
-        assert!(cam.free_lens.is_some());
+        cam.set_free_lens_fraction(1.0, 16.0 / 9.0);
+        cam.update(&mut w, &s, &frame(1.0 / 60.0));
+        assert!(cam.fov_y < s.fov - 0.1);
 
+        // The raw joystick leaves mouselook and starts flying in one frame.
+        cam.change_to_default(&mut w.agent, &s);
         cam.start_flycam(&s, false);
-
         assert!(cam.free_lens.is_none());
+        assert_eq!(cam.flycam.as_ref().expect("flight").fov, s.fov);
+        assert_eq!(cam.flycam_lens, Some((s.fov, s.fov)));
+        cam.retain_flycam_view(&mut w.agent, &s);
+        cam.update(&mut w, &s, &frame(1.0 / 60.0));
+        assert!((cam.fov_y - s.fov).abs() < 1e-4);
+
+        // Without a session lens, flycam still starts at the current angle.
+        cam.fov_y = s.fov * 0.8;
+        cam.start_flycam(&s, false);
+        assert_eq!(cam.flycam.as_ref().expect("flight").fov, s.fov * 0.8);
     }
 
     #[test]
