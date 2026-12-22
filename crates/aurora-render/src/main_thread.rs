@@ -1536,6 +1536,11 @@ impl Renderer {
         &self.msaa_supported
     }
 
+    /// The surface can be read back: a capture asked of it answers.
+    pub fn can_capture(&self) -> bool {
+        self.can_capture
+    }
+
     /// Whether the device can draw the blended faces in the exact order of
     /// their fragments (`RiggedBlendDepth::Exact`).
     pub fn blend_exact_supported(&self) -> bool {
