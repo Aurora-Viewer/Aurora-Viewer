@@ -16677,9 +16677,11 @@ What the inventory must show with these scenarios:
   save). With `1` or `watch` the files
   are read from the checkout from the start, unchecked; otherwise the build's
   copy stays until a reload validates. Only the nearest checkout counts (one
-  nested in another never reads the outer one's shaders); without one the log
+  nested in another never reads the outer one's shaders). Without one the log
   says `no source checkout for this build`, the baked shaders stay, nothing is
-  watched, and T2 reports the same reason. The renderer reads `common.wgsl`,
+  watched, and T2 reports the same reason: start the viewer again from a
+  checkout. When the checkout is there but its shaders are missing, the log
+  names the folder; put it back, and the watch or T2 reads it. The renderer reads `common.wgsl`,
   `water_spectrum.wgsl`, `object.wgsl`, `env.wgsl`, `water_sim.wgsl`,
   `water_caustics.wgsl` and `water_wake.wgsl` once, puts them together as
   the build does (`object_shader_source`, `env_shader_source`, `scene_shader_source`, the

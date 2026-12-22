@@ -135,7 +135,7 @@ fn checkout_skins() -> Option<PathBuf> {
                 std::env::current_exe().ok(),
                 std::env::current_dir().ok(),
             ];
-            find_checkout_skins(starts.iter().flatten().map(PathBuf::as_path), Path::exists)
+            find_checkout_skins(starts.iter().flatten().map(PathBuf::as_path), Path::is_file)
         })
         .clone()
 }
@@ -146,24 +146,40 @@ const CHECKOUT_SKINS: &str = "crates/aurora-viewer/skins";
 /// The file that marks a checkout of this repository.
 const CHECKOUT_MARK: &str = "crates/aurora-viewer/Cargo.toml";
 
-/// The skins folder of the nearest checkout above the first of `starts` that
-/// has one, or None. The nearest only: a checkout nested in another (a
-/// task's folder inside the main repository) never reads the outer one's
-/// skins. Paths are joined part by part so that they use one kind of
+/// Where the skins are in the nearest checkout above the first of `starts`
+/// that has one, or None. The nearest only, even when that folder is missing:
+/// a checkout nested in another (a task's folder inside the main repository)
+/// never reads the outer one's skins. Paths are joined part by part so that they use one kind of
 /// separator.
-fn find_checkout_skins<'a>(starts: impl IntoIterator<Item = &'a Path>, exists: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+fn find_checkout_skins<'a>(starts: impl IntoIterator<Item = &'a Path>, is_file: impl Fn(&Path) -> bool) -> Option<PathBuf> {
     let join = |dir: &Path, rel: &str| rel.split('/').fold(dir.to_path_buf(), |path, part| path.join(part));
     let checkout = starts
         .into_iter()
-        .find_map(|start| start.ancestors().find(|dir| exists(&join(dir, CHECKOUT_MARK))))?;
-    Some(join(checkout, CHECKOUT_SKINS)).filter(|dir| exists(dir))
+        .find_map(|start| start.ancestors().find(|dir| is_file(&join(dir, CHECKOUT_MARK))))?;
+    Some(join(checkout, CHECKOUT_SKINS))
+}
+
+/// Whether the folder changes anything: a theme, a layout or an icon. The
+/// template written at the first run (`*.example.json`, no icon) does not.
+fn customises(dir: &Path) -> bool {
+    dir.join("theme.json").is_file()
+        || dir.join("layout.json").is_file()
+        || std::fs::read_dir(dir.join("icons")).is_ok_and(|mut icons| icons.next().is_some())
+}
+
+/// The skin folder to read among `dirs`, in their order: the first that
+/// customises something, else the first that exists. So the template of the
+/// first run never hides a real skin that comes after the user's folder.
+fn choose(dirs: &[PathBuf]) -> Option<PathBuf> {
+    dirs.iter()
+        .find(|dir| customises(dir))
+        .or_else(|| dirs.iter().find(|dir| dir.is_dir()))
+        .cloned()
 }
 
 /// Read the theme before graphics startup so early crashes use the same skin.
 pub fn recovery_theme() -> Theme {
-    skin_dirs("aurora")
-        .into_iter()
-        .find(|dir| dir.is_dir())
+    choose(&skin_dirs("aurora"))
         .map(|dir| read_json(&dir.join("theme.json")))
         .unwrap_or_default()
 }
@@ -200,7 +216,7 @@ fn read_json<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> T {
 
 impl Skin {
     pub fn load(ctx: &egui::Context, name: &str, font_scale: f32) -> Skin {
-        let dir = skin_dirs(name).into_iter().find(|d| d.is_dir());
+        let dir = choose(&skin_dirs(name));
         // First run: write the default skin as an editable template.
         let dir = dir.or_else(|| {
             let d = crate::settings::config_dir().join("skins").join(name);
@@ -247,8 +263,8 @@ impl Skin {
         let Some(dir) = &self.dir else {
             return false;
         };
-        let s = stamp(dir);
-        if s != self.stamp {
+        // (another folder is chosen once the user customises their template)
+        if choose(&skin_dirs(&self.name)).as_ref() != Some(dir) || stamp(dir) != self.stamp {
             *self = Skin::load(ctx, &self.name.clone(), font_scale);
             return true;
         }
@@ -281,57 +297,70 @@ mod tests {
         assert!(!looks_in_checkout("release"));
     }
 
-    /// A stand-in file system: the checkouts (each with its mark) and the
-    /// folders that exist.
-    fn tree<'a>(checkouts: &'a [&str], folders: &'a [&str]) -> impl Fn(&Path) -> bool + 'a {
-        move |path| {
-            let path = path.to_string_lossy().replace('\\', "/");
-            folders.contains(&path.as_str()) || checkouts.iter().any(|co| path == format!("{co}/{CHECKOUT_MARK}"))
-        }
+    /// A stand-in file system where only these checkouts have their mark.
+    fn marks<'a>(checkouts: &'a [&str]) -> impl Fn(&Path) -> bool + 'a {
+        move |path| checkouts.iter().any(|co| path == Path::new(co).join(CHECKOUT_MARK))
     }
 
     #[test]
     fn the_checkout_skins_are_found_above_the_executable_or_the_working_directory() {
         let skins = Path::new("/co/crates/aurora-viewer/skins");
-        let exists = tree(&["/co"], &["/co/crates/aurora-viewer/skins"]);
+        let one = marks(&["/co"]);
         let exe = Path::new("/co/target/debug/aurora-viewer.exe");
-        assert_eq!(find_checkout_skins([exe], &exists).as_deref(), Some(skins));
+        assert_eq!(find_checkout_skins([exe], &one).as_deref(), Some(skins));
         // an executable outside the checkout: the package `cargo run` names,
         // or the working directory, decides
         let elsewhere = Path::new("/apps/aurora-viewer.exe");
         let package = Path::new("/co/crates/aurora-viewer");
-        assert_eq!(find_checkout_skins([elsewhere, package], &exists).as_deref(), Some(skins));
+        assert_eq!(find_checkout_skins([elsewhere, package], &one).as_deref(), Some(skins));
         // no checkout: only the user's and the executable's skins folders
-        assert_eq!(find_checkout_skins([elsewhere], &exists), None);
+        assert_eq!(find_checkout_skins([elsewhere], &one), None);
         // two checkouts sharing one target: the package `cargo run` names wins
         let other = Path::new("/other/crates/aurora-viewer/skins");
-        let both = tree(
-            &["/co", "/other"],
-            &["/co/crates/aurora-viewer/skins", "/other/crates/aurora-viewer/skins"],
-        );
         let run_from = Path::new("/other/crates/aurora-viewer");
-        assert_eq!(find_checkout_skins([run_from, exe], &both).as_deref(), Some(other));
+        assert_eq!(
+            find_checkout_skins([run_from, exe], marks(&["/co", "/other"])).as_deref(),
+            Some(other)
+        );
     }
 
     #[test]
     fn a_nested_checkout_never_reads_the_outer_one_s_skins() {
         let exe = Path::new("/outer/work/task/target/debug/aurora-viewer.exe");
+        // the inner checkout's folder, whether it is there now or not
         let inner = Path::new("/outer/work/task/crates/aurora-viewer/skins");
-        // the inner checkout has its skins: those
-        let both = tree(
-            &["/outer", "/outer/work/task"],
-            &["/outer/crates/aurora-viewer/skins", "/outer/work/task/crates/aurora-viewer/skins"],
-        );
-        assert_eq!(find_checkout_skins([exe], &both).as_deref(), Some(inner));
-        // it has none: nothing, not the outer checkout's
-        let outer_only = tree(&["/outer", "/outer/work/task"], &["/outer/crates/aurora-viewer/skins"]);
-        assert_eq!(find_checkout_skins([exe], &outer_only), None);
-        // a folder that is no checkout (no mark) is passed over
-        let not_a_checkout = tree(&["/outer"], &["/outer/crates/aurora-viewer/skins"]);
         assert_eq!(
-            find_checkout_skins([exe], &not_a_checkout).as_deref(),
-            Some(Path::new("/outer/crates/aurora-viewer/skins"))
+            find_checkout_skins([exe], marks(&["/outer", "/outer/work/task"])).as_deref(),
+            Some(inner)
         );
+        // a folder that is no checkout (no mark) is passed over
+        let outer = Path::new("/outer/crates/aurora-viewer/skins");
+        assert_eq!(find_checkout_skins([exe], marks(&["/outer"])).as_deref(), Some(outer));
+    }
+
+    #[test]
+    fn the_first_run_template_never_hides_a_real_skin() {
+        let root = std::env::temp_dir().join(format!("aurora-skin-{}", uuid::Uuid::new_v4()));
+        let (user, shipped) = (root.join("user"), root.join("shipped"));
+        let dirs = [user.clone(), shipped.clone()];
+        assert_eq!(choose(&dirs), None);
+        // the template alone: it is the folder read, and watched
+        std::fs::create_dir_all(user.join("icons")).unwrap();
+        std::fs::write(user.join("theme.example.json"), "{}").unwrap();
+        std::fs::write(user.join("layout.example.json"), "{}").unwrap();
+        assert_eq!(choose(&dirs).as_ref(), Some(&user));
+        // a real skin after it: that one
+        std::fs::create_dir_all(&shipped).unwrap();
+        std::fs::write(shipped.join("layout.json"), "{}").unwrap();
+        assert_eq!(choose(&dirs).as_ref(), Some(&shipped));
+        // the user customises theirs, with an icon or a theme: first again
+        let icon = user.join("icons").join("a.svg");
+        std::fs::write(&icon, "").unwrap();
+        assert_eq!(choose(&dirs).as_ref(), Some(&user));
+        std::fs::remove_file(icon).unwrap();
+        std::fs::write(user.join("theme.json"), "{}").unwrap();
+        assert_eq!(choose(&dirs).as_ref(), Some(&user));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

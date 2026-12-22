@@ -53,8 +53,8 @@ static PROMOTED: AtomicU64 = AtomicU64::new(0);
 /// on), so that it draws like the rest.
 static VALIDATED: parking_lot::Mutex<Option<HashMap<&'static str, Arc<str>>>> = parking_lot::Mutex::new(None);
 /// A module was made from the baked copy because a checkout file could not
-/// be read (missing at start): the first complete look of `watch` then asks
-/// for a reload. Cleared once a reload validates.
+/// be read: the next complete look of `watch` then asks for a reload, once.
+/// Cleared too when a reload validates.
 static FELL_BACK: AtomicBool = AtomicBool::new(false);
 /// What the interface has not shown yet.
 static OUTCOME: parking_lot::Mutex<Option<Outcome>> = parking_lot::Mutex::new(None);
@@ -73,12 +73,14 @@ thread_local! {
 /// this crate would make each checkout compile it again, and a build cache
 /// could not share it between two checkouts of the same commit. None when
 /// none of them leads to a checkout: the reload then has nothing to read.
+/// The checkout alone is settled once: its folder may be missing now and
+/// restored later, which the next look of `watch` or T2 then reads.
 fn folder() -> Option<&'static std::path::Path> {
     static FOLDER: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
     FOLDER
         .get_or_init(|| {
             let starts = [cargo_run_package(), std::env::current_exe().ok(), std::env::current_dir().ok()];
-            find_checkout(starts.iter().flatten().map(std::path::PathBuf::as_path), std::path::Path::exists)
+            find_checkout(starts.iter().flatten().map(std::path::PathBuf::as_path), std::path::Path::is_file)
         })
         .as_deref()
 }
@@ -104,7 +106,7 @@ pub(crate) fn demo_folder() -> Option<&'static std::path::Path> {
     FOLDER
         .get_or_init(|| {
             let starts = [cargo_run_package(), std::env::current_exe().ok()];
-            let found = find_checkout(starts.iter().flatten().map(std::path::PathBuf::as_path), std::path::Path::exists);
+            let found = find_checkout(starts.iter().flatten().map(std::path::PathBuf::as_path), std::path::Path::is_file);
             match &found {
                 Some(dir) => log::info!("demo water shaders: WGSL from {}", dir.display()),
                 None => log::warn!("demo water shaders: {NO_CHECKOUT}; using baked source"),
@@ -126,20 +128,20 @@ const SHADERS: &str = "crates/aurora-render/src/shaders";
 /// The file that marks a checkout of this repository.
 const CHECKOUT_MARK: &str = "crates/aurora-viewer/Cargo.toml";
 
-/// The shader folder of the nearest checkout above the first of `starts`
-/// that has one, or None. The nearest only: a checkout nested in another
-/// (a task's folder inside the main repository) never reads the outer
-/// one's shaders. Paths are joined part by part so that the one logged uses
-/// one kind of separator.
+/// Where the shaders are in the nearest checkout above the first of `starts`
+/// that has one, or None. The nearest only, even when that folder is missing:
+/// a checkout nested in another (a task's folder inside the main repository)
+/// never reads the outer one's shaders. Paths are joined part by part so that
+/// the one logged uses one kind of separator.
 fn find_checkout<'a>(
     starts: impl IntoIterator<Item = &'a std::path::Path>,
-    exists: impl Fn(&std::path::Path) -> bool,
+    is_file: impl Fn(&std::path::Path) -> bool,
 ) -> Option<std::path::PathBuf> {
     let join = |dir: &std::path::Path, rel: &str| rel.split('/').fold(dir.to_path_buf(), |path, part| path.join(part));
     let checkout = starts
         .into_iter()
-        .find_map(|start| start.ancestors().find(|dir| exists(&join(dir, CHECKOUT_MARK))))?;
-    Some(join(checkout, SHADERS)).filter(|dir| exists(dir))
+        .find_map(|start| start.ancestors().find(|dir| is_file(&join(dir, CHECKOUT_MARK))))?;
+    Some(join(checkout, SHADERS))
 }
 
 /// What `AURORA_SHADER_RELOAD` asks for: (read the checkout from the start,
@@ -170,6 +172,14 @@ pub fn set_development_build(on: bool) {
     };
     FROM_CHECKOUT.store(true, Ordering::Relaxed);
     WATCH.store(watch, Ordering::Relaxed);
+    if !dir.is_dir() {
+        log::warn!(
+            "shader reload: {} is missing; using baked source until it is back and {}",
+            dir.display(),
+            if watch { "the watch sees it" } else { "T2 is pressed" }
+        );
+        return;
+    }
     log::info!(
         "shader reload: WGSL from {}{}",
         dir.display(),
@@ -429,7 +439,7 @@ pub(crate) fn watch_tick() {
     // (a file being replaced is missing for a moment: the next look, half a
     // second later, has it)
     let Some(times) = times else { return };
-    let saved = asks_for_reload(last.1.as_deref(), &times, FELL_BACK.load(Ordering::Relaxed));
+    let saved = asks_for_reload(last.1.as_deref(), &times, FELL_BACK.swap(false, Ordering::Relaxed));
     last.1 = Some(times);
     drop(last);
     if saved {
@@ -438,15 +448,11 @@ pub(crate) fn watch_tick() {
 }
 
 /// Whether a complete look of `watch` asks for a reload: a file saved since
-/// the last complete look; or, at the first one, a module that fell back to
-/// its baked copy (a file was missing when it was made). A first look after
-/// a start that read every file asks for nothing: it would reload the same
-/// text.
+/// the last complete look, or a module that fell back to its baked copy (a
+/// file was missing when it was made). A first look after a start that read
+/// every file asks for nothing: it would reload the same text.
 fn asks_for_reload(before: Option<&[std::time::SystemTime]>, times: &[std::time::SystemTime], fell_back: bool) -> bool {
-    match before {
-        Some(before) => before != times,
-        None => fell_back,
-    }
+    fell_back || before.is_some_and(|before| before != times)
 }
 
 #[cfg(test)]
@@ -461,72 +467,52 @@ mod tests {
         assert_eq!(mode_from(Some(" Watch ")), (true, true));
     }
 
-    /// A stand-in file system: the checkouts (each with its mark) and the
-    /// folders that exist.
-    fn tree<'a>(checkouts: &'a [&str], folders: &'a [&str]) -> impl Fn(&std::path::Path) -> bool + 'a {
-        move |path| {
-            let path = path.to_string_lossy().replace('\\', "/");
-            folders.contains(&path.as_str()) || checkouts.iter().any(|co| path == format!("{co}/{CHECKOUT_MARK}"))
-        }
+    /// A stand-in file system where only these checkouts have their mark.
+    fn marks<'a>(checkouts: &'a [&str]) -> impl Fn(&std::path::Path) -> bool + 'a {
+        move |path| checkouts.iter().any(|co| path == std::path::Path::new(co).join(CHECKOUT_MARK))
     }
 
     #[test]
     fn the_checkout_is_found_above_the_executable_or_the_working_directory() {
         use std::path::Path;
         let shaders = Path::new("/co/crates/aurora-render/src/shaders");
-        let exists = tree(&["/co"], &["/co/crates/aurora-render/src/shaders"]);
+        let one = marks(&["/co"]);
         let exe = Path::new("/co/target/debug/aurora-viewer.exe");
-        assert_eq!(find_checkout([exe], &exists).as_deref(), Some(shaders));
+        assert_eq!(find_checkout([exe], &one).as_deref(), Some(shaders));
         // an executable outside the checkout: the working directory decides (reload)
         let elsewhere = Path::new("/apps/aurora-viewer.exe");
         let package = Path::new("/co/crates/aurora-render");
-        assert_eq!(find_checkout([elsewhere, package], &exists).as_deref(), Some(shaders));
+        assert_eq!(find_checkout([elsewhere, package], &one).as_deref(), Some(shaders));
         // the demo looks above the executable alone: nothing, so baked shaders
-        assert_eq!(find_checkout([elsewhere], &exists), None);
+        assert_eq!(find_checkout([elsewhere], &one), None);
         // two checkouts sharing one target: the package `cargo run` names wins
         let other = Path::new("/other/crates/aurora-render/src/shaders");
-        let both = tree(
-            &["/co", "/other"],
-            &["/co/crates/aurora-render/src/shaders", "/other/crates/aurora-render/src/shaders"],
-        );
         let run_from = Path::new("/other/crates/aurora-viewer");
-        assert_eq!(find_checkout([run_from, exe], &both).as_deref(), Some(other));
+        assert_eq!(find_checkout([run_from, exe], marks(&["/co", "/other"])).as_deref(), Some(other));
     }
 
     #[test]
     fn a_nested_checkout_never_reads_the_outer_one_s_shaders() {
         use std::path::Path;
         let exe = Path::new("/outer/work/task/target/debug/aurora-viewer.exe");
+        // the inner checkout's folder, whether it is there now or not
         let inner = Path::new("/outer/work/task/crates/aurora-render/src/shaders");
-        // the inner checkout has its shaders: those
-        let both = tree(
-            &["/outer", "/outer/work/task"],
-            &[
-                "/outer/crates/aurora-render/src/shaders",
-                "/outer/work/task/crates/aurora-render/src/shaders",
-            ],
-        );
-        assert_eq!(find_checkout([exe], &both).as_deref(), Some(inner));
-        // it has none: nothing, not the outer checkout's
-        let outer_only = tree(&["/outer", "/outer/work/task"], &["/outer/crates/aurora-render/src/shaders"]);
-        assert_eq!(find_checkout([exe], &outer_only), None);
+        assert_eq!(find_checkout([exe], marks(&["/outer", "/outer/work/task"])).as_deref(), Some(inner));
         // a folder that is no checkout (no mark) is passed over
-        let not_a_checkout = tree(&["/outer"], &["/outer/crates/aurora-render/src/shaders"]);
-        assert_eq!(
-            find_checkout([exe], &not_a_checkout).as_deref(),
-            Some(Path::new("/outer/crates/aurora-render/src/shaders"))
-        );
+        let outer = Path::new("/outer/crates/aurora-render/src/shaders");
+        assert_eq!(find_checkout([exe], marks(&["/outer"])).as_deref(), Some(outer));
     }
 
     #[test]
-    fn watch_reloads_a_saved_file_or_a_start_that_fell_back() {
+    fn watch_reloads_a_saved_file_or_a_module_that_fell_back() {
         let t = |s: u64| std::time::UNIX_EPOCH + std::time::Duration::from_secs(s);
         let now = [t(1), t(2)];
         // first complete look: nothing, unless a module kept its baked copy
         assert!(!asks_for_reload(None, &now, false));
         assert!(asks_for_reload(None, &now, true));
-        // later looks: a saved file, whatever happened at start
-        assert!(!asks_for_reload(Some(&now), &now, true));
+        // later looks: a saved file, or a module made since from its baked copy
+        assert!(!asks_for_reload(Some(&now), &now, false));
+        assert!(asks_for_reload(Some(&now), &now, true));
         assert!(asks_for_reload(Some(&[t(1), t(1)]), &now, false));
     }
 
