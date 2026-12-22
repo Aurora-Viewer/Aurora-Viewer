@@ -1306,9 +1306,9 @@ impl Session<'_> {
     ///
     /// A features request still running used the old seed's capability: a
     /// new seed cancels it at once, though its own request may wait
-    /// (`ask_seed`), and resets World's features of the handle, which may
-    /// be another circuit's and which nothing else would replace if the new
-    /// seed lacks the capability. True when it reset them.
+    /// (`ask_seed`). World's features of the handle, another circuit's or
+    /// those the old seed gave, are reset: nothing else would replace them
+    /// if the new seed lacks the capability. True when it reset them.
     fn set_seed(&mut self, addr: SocketAddr, seed: String) -> bool {
         let Some(sim) = self.sims.get_mut(&addr) else {
             return false;
@@ -1321,10 +1321,14 @@ impl Session<'_> {
         }
         let changed = sim.seed.as_ref() != Some(&seed);
         let handle = sim.handle;
-        let mut cancelled = false;
+        let mut stale = false;
         if changed {
-            cancelled = *sim.features_live.lock();
+            // (asked, or published and not replaced by another circuit's)
+            stale = *sim.features_live.lock() || sim.features_answered.load(Ordering::Acquire);
             sim.cancel_features();
+            if stale {
+                sim.owe_features();
+            }
             sim.seed = Some(seed);
             sim.caps_requested = false;
             sim.caps = Arc::default();
@@ -1339,7 +1343,7 @@ impl Session<'_> {
                 self.sync_inventory_reader(false);
             }
         }
-        let reset = cancelled && !self.shadows_main(addr, handle);
+        let reset = stale && !self.shadows_main(addr, handle);
         if reset {
             emit(self.sh, NetEvent::SimulatorFeaturesUnknown { handle });
         }
@@ -5520,9 +5524,10 @@ impl Session<'_> {
                 sim.handshake_owed = false;
             }
         }
-        if let Some(old) = moved_from {
+        // (while the agent's region is on the old handle, World has its own)
+        let retired = moved_from.filter(|old| !self.shadows_main(addr, *old));
+        if moved_from.is_some() {
             self.let_object_cache_go(addr);
-            self.retire_region(addr, old);
             // (set_main compares hosts: the agent's own host on a new
             // handle takes that handle over from the circuits on it)
             self.region_to_new_main(addr);
@@ -5532,6 +5537,12 @@ impl Session<'_> {
         // is asked once it has gone (`ask_seed`)
         self.complete_agent_movement(addr);
         self.set_main(addr, seed);
+        // after MainRegionChanged: a neighbour left on the old handle
+        // publishes its region info again, and its no-fly flag must not
+        // land the agent, which has left that handle
+        if let Some(old) = retired {
+            self.retire_region(addr, old);
+        }
         if let Some(previous) = previous.filter(|p| self.sims.contains_key(p)) {
             transition::step(|| format!("previous region {} kept as a neighbour", transition::grid(self.handle_of(previous))));
         }
@@ -10750,6 +10761,83 @@ mod event_queue_tests {
                 .count();
             assert_eq!(resets, usize::from(new_seed), "new seed {new_seed}, promoted {promoted}");
         }
+    }
+
+    /// B's features were published, then its seed changes: they are reset
+    /// and owed, as the new seed may lack the capability. The same seed
+    /// keeps them.
+    #[tokio::test]
+    async fn a_new_seed_resets_the_features_published_with_the_old_one() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let (a, b, c): (SocketAddr, SocketAddr, SocketAddr) = (
+            "127.0.0.1:13085".parse().expect("A"),
+            "127.0.0.1:13086".parse().expect("B"),
+            "127.0.0.1:13087".parse().expect("C"),
+        );
+        for new_seed in [false, true] {
+            let (events, received) = crossbeam_channel::unbounded();
+            let sh = shared(crate::EventSender(events));
+            let mut session = three_circuits(&sh, sock.clone(), a, b, c);
+            session.main = Some(c);
+            // (alone on its handle: nothing else makes B owe its features)
+            session.sims.remove(&a);
+            let sim = session.sims.get_mut(&b).expect("B");
+            sim.owe_features();
+            sim.features_answered.store(true, Ordering::Release);
+            let seed = if new_seed {
+                "http://127.0.0.1:9/seed-new".to_owned()
+            } else {
+                sim.seed.clone().expect("seed")
+            };
+
+            session.set_main(b, seed);
+
+            assert_eq!(session.sims[&b].owes_features(), new_seed);
+            let resets = received
+                .try_iter()
+                .filter(|(_, event)| matches!(event, NetEvent::SimulatorFeaturesUnknown { handle: 10 }))
+                .count();
+            assert_eq!(resets, usize::from(new_seed));
+        }
+    }
+
+    /// A teleport on the agent's own host leaves handle 10 to B, whose
+    /// region blocks flying: B's region info is published only once World
+    /// knows that the agent has left the handle.
+    #[tokio::test]
+    async fn a_survivor_publishes_after_the_agent_has_left_its_handle() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let (a, b, c): (SocketAddr, SocketAddr, SocketAddr) = (
+            "127.0.0.1:13088".parse().expect("A"),
+            "127.0.0.1:13089".parse().expect("B"),
+            "127.0.0.1:13090".parse().expect("C"),
+        );
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = three_circuits(&sh, sock, a, b, c);
+        let mut handshake = handshake_of(0xB);
+        handshake.region_info.region_flags = region_flags::BLOCK_FLY;
+        session.on_region_handshake(b, handshake);
+        session.sims.get_mut(&b).expect("B").max_tasks = Some(30_000);
+        received.try_iter().for_each(drop);
+        let seed = session.sims[&a].seed.clone().expect("seed");
+
+        session.switch_region(50, Some(Ipv4Addr::LOCALHOST), a.port(), seed, (256, 256), true);
+
+        let events: Vec<_> = received.try_iter().map(|(_, event)| event).collect();
+        let at = |wanted: fn(&NetEvent) -> bool| events.iter().position(wanted).expect("published");
+        let left = at(|event| matches!(event, NetEvent::MainRegionChanged { handle: 50 }));
+        assert!(left < at(|event| matches!(event, NetEvent::RegionHandshake(info) if info.handle == 10)));
+        assert!(
+            left < at(|event| matches!(
+                event,
+                NetEvent::RegionFlags {
+                    handle: 10,
+                    max_tasks: 30_000,
+                    ..
+                }
+            ))
+        );
     }
 
     /// With the agent on C/30, B's handshake on handle 10, then A's
