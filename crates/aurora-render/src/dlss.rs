@@ -87,6 +87,9 @@ pub(crate) struct Inputs<'a> {
     /// `out_hit`), where the traced reflections write it for Ray
     /// Reconstruction; a frame that traced them says so (`Frame::spec_hit`)
     pub spec_hit: Option<&'a wgpu::TextureView>,
+    /// the scene's light is traced: Ray Reconstruction is told where what
+    /// moves changes it (`Frame::movers`)
+    pub traced: bool,
 }
 
 /// The frame's values (fsr.rs `FrameInputs`).
@@ -112,6 +115,9 @@ pub(crate) struct Frame {
     /// this frame traced its reflections: `Inputs::spec_hit` is this
     /// frame's, and Ray Reconstruction is told of it
     pub spec_hit: bool,
+    /// what moves near the view and how many (rt_movers.rs
+    /// `Movers::table`), none in a frame that traced nothing
+    pub movers: ([[f32; 4]; crate::rt_shadows::MOVER_ROWS], usize),
 }
 
 /// Streamline's render sizes already asked, of one start of Streamline: a new start (a
@@ -316,6 +322,10 @@ mod sl {
         /// (Streamline's RR guide, 4.1.9), with which Ray Reconstruction
         /// moves a reflection as the image behind its surface it is.
         pub const SPECULAR_HIT_DISTANCE: u32 = 42;
+        /// `kBufferTypeResponsivityMask`: how far Ray Reconstruction follows
+        /// each pixel of this frame over its memory, 0 as it would by itself
+        /// (its guide, 3.4.14: with model F alone)
+        pub const RESPONSIVITY_MASK: u32 = 68;
         /// `kBufferTypeUIColorAndAlpha`: the interface alone, premultiplied,
         /// alpha 0 where there is none (DLSS-G guide, UI handling)
         #[cfg_attr(not(windows), allow(dead_code))]
@@ -5945,6 +5955,51 @@ mod imp {
         eye: [f32; 4],
     }
 
+    #[repr(C)]
+    #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+    struct FollowU {
+        inv_view_proj: [[f32; 4]; 4],
+        reproj: [[f32; 4]; 4],
+        jitter_uv: [f32; 2],
+        count: f32,
+        pad: f32,
+        movers: [[f32; 4]; crate::rt_shadows::MOVER_ROWS],
+    }
+
+    /// Where Ray Reconstruction follows this frame over its memory, drawn in
+    /// the frames where something moves (shaders/dlss_follow.wgsl).
+    struct Follow {
+        view: wgpu::TextureView,
+        pipeline: wgpu::RenderPipeline,
+        group: wgpu::BindGroup,
+        buffer: wgpu::Buffer,
+    }
+
+    fn follow_group(device: &wgpu::Device, pipeline: &wgpu::RenderPipeline, buffer: &wgpu::Buffer, inputs: &Inputs) -> wgpu::BindGroup {
+        let view = |binding, view| wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::TextureView(view),
+        };
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("DLSS RR follow"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                view(0, inputs.depth),
+                view(1, inputs.motion),
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: buffer.as_entire_binding(),
+                },
+            ],
+        })
+    }
+
+    /// Whether Ray Reconstruction's preset `preset` reads the mask
+    /// ([`Follow`]): model F, which NVIDIA's own choice (0) is today.
+    fn follows(preset: u32) -> bool {
+        matches!(preset, 0 | 6)
+    }
+
     /// Ray Reconstruction's guides (`RenderSettings::rr_guides`), at
     /// the render size, drawn from the G-buffer (shaders/dlss_guides.wgsl).
     struct Rr {
@@ -5955,6 +6010,8 @@ mod imp {
         /// them for it (`Inputs::spec_hit`): the guides' pass then draws
         /// this fourth target, 0 off the surfaces they were traced on
         hit: Option<wgpu::TextureView>,
+        /// where the light is traced (`Inputs::traced`)
+        follow: Option<Follow>,
         pipeline: wgpu::RenderPipeline,
         group: wgpu::BindGroup,
         buffer: wgpu::Buffer,
@@ -6498,19 +6555,23 @@ mod imp {
                             label: Some("DLSS guides"),
                             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/dlss_guides.wgsl").into()),
                         });
-                        let make = |label, entry_point, constants: &[(&str, f64)], targets: &[Option<wgpu::ColorTargetState>]| {
+                        let make = |module: &wgpu::ShaderModule,
+                                    label,
+                                    entry_point,
+                                    constants: &[(&str, f64)],
+                                    targets: &[Option<wgpu::ColorTargetState>]| {
                             use crate::pipeline_cache::CachedPipelines as _;
                             device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
                                 label: Some(label),
                                 layout: None,
                                 vertex: wgpu::VertexState {
-                                    module: &module,
+                                    module,
                                     entry_point: Some("vs_main"),
                                     compilation_options: Default::default(),
                                     buffers: &[],
                                 },
                                 fragment: Some(wgpu::FragmentState {
-                                    module: &module,
+                                    module,
                                     entry_point: Some(entry_point),
                                     compilation_options: wgpu::PipelineCompilationOptions {
                                         constants,
@@ -6529,9 +6590,9 @@ mod imp {
                         let pipeline = match &hit {
                             Some(_) => {
                                 let [a, b, c] = three;
-                                make("DLSS guides", "fs_main_hit", &[], &[a, b, c, Some(HIT_FORMAT.into())])
+                                make(&module, "DLSS guides", "fs_main_hit", &[], &[a, b, c, Some(HIT_FORMAT.into())])
                             }
-                            None => make("DLSS guides", "fs_main", &[], &three),
+                            None => make(&module, "DLSS guides", "fs_main", &[], &three),
                         };
                         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                             label: Some("DLSS guides"),
@@ -6540,6 +6601,25 @@ mod imp {
                             mapped_at_creation: false,
                         });
                         let group = guides_group(device, &pipeline, &buffer, inputs, gbuf, albedo);
+                        let follow = inputs.traced.then(|| {
+                            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                                label: Some("DLSS RR follow"),
+                                source: wgpu::ShaderSource::Wgsl(include_str!("shaders/dlss_follow.wgsl").into()),
+                            });
+                            let pipeline = make(&module, "DLSS RR follow", "fs_main", &[], &[Some(HIT_FORMAT.into())]);
+                            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                                label: Some("DLSS RR follow"),
+                                size: std::mem::size_of::<FollowU>() as u64,
+                                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                                mapped_at_creation: false,
+                            });
+                            Follow {
+                                view: texture("DLSS RR follow", render, HIT_FORMAT, drawn_and_read),
+                                group: follow_group(device, &pipeline, &buffer, inputs),
+                                pipeline,
+                                buffer,
+                            }
+                        });
                         let shown = std::env::var("AURORA_DLSS_RR_SHOW").ok();
                         let show = shown.as_deref().map(str::trim).and_then(|name| {
                             let (tex, mode) = match name {
@@ -6548,6 +6628,7 @@ mod imp {
                                 "normals" => (&normals, 1.0),
                                 "roughness" => (&normals, 2.0),
                                 "reach" => (hit.as_ref()?, 3.0),
+                                "follow" => (&follow.as_ref()?.view, 3.0),
                                 "albedo" => (albedo, 0.0),
                                 _ => return None,
                             };
@@ -6556,6 +6637,7 @@ mod imp {
                                 .and_then(|v| v.trim().parse::<f64>().ok())
                                 .unwrap_or(0.1);
                             let pipeline = make(
+                                &module,
                                 "DLSS RR show",
                                 "fs_show",
                                 &[("show_mode", mode), ("show_scale", scale)],
@@ -6571,6 +6653,7 @@ mod imp {
                             specular,
                             normals,
                             hit,
+                            follow,
                             pipeline,
                             group,
                             buffer,
@@ -6796,6 +6879,7 @@ mod imp {
                 && self.shape == shape(render, display, models, guides(device, inputs).is_some())
                 // (the guides' pass draws the reflections' reach or not: `Rr::hit`)
                 && self.rr.as_ref().is_none_or(|rr| rr.hit.is_some() == inputs.spec_hit.is_some())
+                && self.rr.as_ref().is_none_or(|rr| rr.follow.is_some() == inputs.traced)
         }
 
         /// Reads the scene from `inputs` (the targets made again at the same
@@ -6814,6 +6898,9 @@ mod imp {
             // `fits` kept the kind: guides drawn exactly when RR is
             if let (Some(rr), Some((gbuf, albedo))) = (&mut self.rr, guides(&self.device, inputs)) {
                 rr.group = guides_group(&self.device, &rr.pipeline, &rr.buffer, inputs, gbuf, albedo);
+                if let Some(follow) = &mut rr.follow {
+                    follow.group = follow_group(&self.device, &follow.pipeline, &follow.buffer, inputs);
+                }
                 if let (Some((pipeline, group)), true) = (&mut rr.show, rr.shows_albedo) {
                     *group = show_group(&self.device, pipeline, albedo);
                 }
@@ -6840,6 +6927,13 @@ mod imp {
             self.reset = true;
         }
 
+        /// The mask of this frame ([`Follow`]), where something moves and
+        /// the model reads one.
+        fn follow_now(&self, f: &Frame) -> Option<&Follow> {
+            let follow = self.rr.as_ref()?.follow.as_ref()?;
+            (f.movers.1 > 0 && follows(self.shape.rr_preset)).then_some(follow)
+        }
+
         /// The bytes of DLSS's own textures, Ray Reconstruction's guides
         /// included (wgpu's counters measure the TAA history without a DLSS
         /// kept, `Backend::remake_taa`). Without frame generation's own
@@ -6850,6 +6944,7 @@ mod imp {
                 .into_iter()
                 .chain(guides.into_iter().flatten())
                 .chain(self.rr.as_ref().and_then(|rr| rr.hit.as_ref()))
+                .chain(self.rr.as_ref().and_then(|rr| rr.follow.as_ref()).map(|follow| &follow.view))
                 .map(|view| {
                     let t = view.texture();
                     u64::from(t.width()) * u64::from(t.height()) * u64::from(t.format().block_copy_size(None).unwrap_or(0))
@@ -7007,6 +7102,36 @@ mod imp {
                 });
                 pass.set_pipeline(&rr.pipeline);
                 pass.set_bind_group(0, &rr.group, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            if let Some(follow) = self.follow_now(f) {
+                let u = FollowU {
+                    inv_view_proj: (f.proj * f.view).inverse().to_cols_array_2d(),
+                    reproj: f.motion_reproj,
+                    jitter_uv: (f.jitter / size).to_array(),
+                    count: f.movers.1 as f32,
+                    pad: 0.0,
+                    movers: f.movers.0,
+                };
+                queue.write_buffer(&follow.buffer, 0, bytemuck::bytes_of(&u));
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("DLSS RR follow"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &follow.view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(&follow.pipeline);
+                pass.set_bind_group(0, &follow.group, &[]);
                 pass.draw(0..3, 0..1);
             }
             // the viewer's exposure: the last frame's, which the automatic
@@ -7179,6 +7304,13 @@ mod imp {
                 Some(hit) => Some(resource(hit, &self.adapter, false).ok_or(lost)?),
                 None => None,
             };
+            // (only of a frame where something moves: without the tag, Ray
+            // Reconstruction works as if there were no mask)
+            let followed = self.follow_now(f).map(|follow| &follow.view);
+            let mut mask = match followed {
+                Some(view) => Some(resource(view, &self.adapter, false).ok_or(lost)?),
+                None => None,
+            };
             // NVIDIA's RR guide (3.4.9): "All matrices are Row Major Order
             // and use left multiplication", a row vector times the matrix
             // (Streamline's `float4x4`). That matrix is the transpose of
@@ -7219,6 +7351,7 @@ mod imp {
                         .flat_map(|rr| [read(&rr.diffuse), read(&rr.specular), read(&rr.normals)]),
                 )
                 .chain(told.map(read))
+                .chain(followed.map(read))
                 .chain(self.exposure.iter().map(|(view, _)| read(view))),
             );
             let mut own = self
@@ -7317,6 +7450,9 @@ mod imp {
                     }
                     if let Some(reach) = &mut reach {
                         tags.push(sl::ResourceTag::new(reach, sl::buffer::SPECULAR_HIT_DISTANCE, extent(render)));
+                    }
+                    if let Some(mask) = &mut mask {
+                        tags.push(sl::ResourceTag::new(mask, sl::buffer::RESPONSIVITY_MASK, extent(render)));
                     }
                     // the viewer's exposure: tagged, DLSS works with it
                     // instead of its own (Streamline's DLSS guide, §4.0)

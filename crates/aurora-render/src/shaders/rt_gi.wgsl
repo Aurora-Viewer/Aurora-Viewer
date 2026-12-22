@@ -135,6 +135,9 @@ struct Params {
     // it made (m); the box's half sizes along its way, across and up, and
     // the radius of a disc as large as its faces; its way (xy).
     movers: array<vec4<f32>, 3u * MOVERS>,
+    // a place from last frame's eye, by its clip space of then without its
+    // jitter (`seat_then`)
+    prev_eye_from_clip: mat4x4<f32>,
 };
 
 // rt_shadows.rs `FIBER_SLOTS`.
@@ -171,6 +174,11 @@ const PICK_RAYS_MOVING: f32 = 8.0;
 // as (m): `movers_fresh`.
 const MOVER_LAG: f32 = 0.05;
 const MOVER_NEAR: f32 = 0.25;
+// How many steps before last frame's place the older rays of a pick started
+// (`moved_share`): a quarter of its eight each, one frame in nine given up.
+const MOVED_AGES: vec4<f32> = vec4<f32>(0.0, 3.0, 7.0, 15.0);
+// How far outside the box of a thing that moves its own surface may be (m).
+const ON_MOVER: f32 = 0.02;
 // The changes the diagnosis `AURORA_RT_AB` takes out again in one launch,
 // and whether this frame runs with one (`params.jitter_back.z`,
 // rt_shadows.rs `gi_parts`). #5720's three: `follows`, the facing test of
@@ -464,6 +472,24 @@ fn movers_fresh(p: vec3<f32>, slowest: f32) -> f32 {
     return clamp(fresh, slowest, 1.0);
 }
 
+// How far what `p` lies on moved since the last frame, or zero. The
+// prepass's motion tells a surface that moves from the camera's own move
+// only past a pixel and a half (rt_history.wgsl `back_from`): a vehicle
+// that rolls out, or that the view goes along with, still changes what each
+// of its hits is worth.
+fn step_of(p: vec3<f32>) -> vec3<f32> {
+    let count = min(u32(params.changes.w), MOVERS);
+    for (var i = 0u; i < count; i++) {
+        let d = p - params.movers[3u * i].xyz;
+        let way = params.movers[3u * i + 2u].xy;
+        let q = vec3<f32>(dot(way, d.xy), way.x * d.y - way.y * d.x, d.z);
+        if (all(abs(q) <= params.movers[3u * i + 1u].xyz + vec3<f32>(ON_MOVER))) {
+            return vec3<f32>(way, 0.0) * params.movers[3u * i].w;
+        }
+    }
+    return vec3<f32>(0.0);
+}
+
 // A direction about `n`, more of them where the cosine is larger.
 fn cosine_dir(n: vec3<f32>, u: vec2<f32>) -> vec3<f32> {
     let r = sqrt(u.x);
@@ -493,6 +519,53 @@ fn scene_pixel(p: vec3<f32>) -> vec2<f32> {
     return (ndc * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5)) * params.scene.xy;
 }
 
+// The step of the nearest thing on the move that `p` stands beside, no
+// further from it than it is wide, or zero.
+fn step_beside(p: vec3<f32>) -> vec3<f32> {
+    let count = min(u32(params.changes.w), MOVERS);
+    var step = vec3<f32>(0.0);
+    var least = 1.0;
+    for (var i = 0u; i < count; i++) {
+        let d = p - params.movers[3u * i].xyz;
+        let size = params.movers[3u * i + 1u];
+        let way = params.movers[3u * i + 2u].xy;
+        let q = vec3<f32>(dot(way, d.xy), way.x * d.y - way.y * d.x, d.z);
+        let near = length(max(abs(q) - size.xyz, vec3<f32>(0.0))) / size.w;
+        if (near < least) {
+            least = near;
+            step = vec3<f32>(way, 0.0) * params.movers[3u * i].w;
+        }
+    }
+    return step;
+}
+
+// The lit colour last frame showed at `then`, on a surface facing `n`, and
+// 1; or zero. It showed it only if its surface there was `then`, as its
+// guide says (half resolution: the distance from last frame's eye and the
+// normal, which faced that eye). A view that went through a thin wall saw
+// its other side there, and its outer light lit the room for a second.
+// (Looser than the photo's: the guide is of the 2×2's first pixel, a little
+// off `then` on a face seen aslant.)
+fn shown_then(then: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
+    let before = scene_pixel(then);
+    if (before.x < 0.0) {
+        return vec4<f32>(0.0);
+    }
+    let q = min(vec2<i32>(before * params.grid.y), vec2<i32>(params.half.xy) - vec2<i32>(1));
+    let was = textureLoad(prev_guide, q, 0);
+    let expected = distance(then, params.prev_camera.xyz);
+    if (params.mode.w < 0.5 || was.z <= 0.0 || abs(was.z - expected) > 0.05 + 0.03 * expected
+        || dot(unpack_normal(was.xy), n) < 0.5) {
+        return vec4<f32>(0.0);
+    }
+    // The colour of the pixel the guide describes, not of `before`: on a
+    // leaf or a twig against the sky the two differ under a jittered
+    // projection, and `before` showed the sky behind (the clouds' light
+    // crawled over the leaves).
+    let shown_at = min(q * grid_step(), vec2<i32>(params.scene.xy) - vec2<i32>(1));
+    return vec4<f32>(textureLoad(scene_tex, shown_at, 0).rgb, 1.0);
+}
+
 // What the view shows of a hit: last frame's lit colour there, and the
 // normal of what it shows.
 struct Seen {
@@ -505,8 +578,18 @@ struct Seen {
 // frame finds it in front), met along `dir`; `seen` false where it does
 // not. Its normal is the depth's there: the hit's own (rt_common.wgsl
 // `surface_at`) reads its face's vertices, a quarter of the pass's time
-// when every hit asked for it.
-fn seen_before(p: vec3<f32>, dir: vec3<f32>) -> Seen {
+// when every hit asked for it. What `moved` is looked for where it was then:
+// at `p`, that picture already shows what the vehicle left or had not
+// reached, its hits were lit by the probes alone and the road behind it was
+// up to a sixth darker than at rest.
+//
+// The ground beside a vehicle is lit by where the vehicle stands, and so is
+// looked for where it was from it, then where it is: last frame's picture
+// has its shade a frame's drive behind, half a metre at 30 m/s, where the
+// light under a bumper doubles within one. Read there bounce after bounce,
+// the road under a bus went to two thirds of its light at rest, and its back
+// lost the road's colour.
+fn seen_before(p: vec3<f32>, dir: vec3<f32>, moved: bool) -> Seen {
     var out = Seen(vec3<f32>(0.0), vec3<f32>(0.0, 0.0, 1.0), false);
     if (params.scene.w > 0.5) {
         // A photo: what the view kept for it shows of `p`, by that view's
@@ -552,10 +635,6 @@ fn seen_before(p: vec3<f32>, dir: vec3<f32>) -> Seen {
     if (distance(there, p) > 0.05 + 0.01 * eye_dist) {
         return out;
     }
-    let before = scene_pixel(p);
-    if (before.x < 0.0) {
-        return out;
-    }
     let n = normal_at(px, d);
     // The hit is the face the view shows only if it lies in that face and
     // the ray met it from its front. Within the reach above there is also
@@ -569,25 +648,20 @@ fn seen_before(p: vec3<f32>, dir: vec3<f32>) -> Seen {
     if (part(PART_FACING) && (dot(n, dir) > 0.0 || abs(dot(n, there - p)) > 0.01 + 0.003 * eye_dist)) {
         return out;
     }
-    // Last frame showed `p` there only if its surface there was `p`, as its
-    // guide says (half resolution: the distance from last frame's eye and
-    // the normal, which faced that eye). A view that went through a thin
-    // wall saw its other side there, and its outer light lit the room for
-    // a second. (Looser than the photo's: the guide is of the 2×2's first
-    // pixel, a little off `p` on a face seen aslant.)
-    let q = min(vec2<i32>(before * params.grid.y), vec2<i32>(params.half.xy) - vec2<i32>(1));
-    let was = textureLoad(prev_guide, q, 0);
-    let expected = distance(p, params.prev_camera.xyz);
-    if (params.mode.w < 0.5 || was.z <= 0.0 || abs(was.z - expected) > 0.05 + 0.03 * expected
-        || dot(unpack_normal(was.xy), n) < 0.5) {
+    var step = vec3<f32>(0.0);
+    if (moved) {
+        step = step_of(p);
+    } else if (part(PART_WAKE)) {
+        step = step_beside(p);
+    }
+    var was = shown_then(p - step, n);
+    if (was.a < 0.5 && !moved && any(step != vec3<f32>(0.0))) {
+        was = shown_then(p, n);
+    }
+    if (was.a < 0.5) {
         return out;
     }
-    // The colour of the pixel the guide describes, not of `before`: on a
-    // leaf or a twig against the sky the two differ under a jittered
-    // projection, and `before` showed the sky behind (the clouds' light
-    // crawled over the leaves).
-    let shown_at = min(q * grid_step(), vec2<i32>(params.scene.xy) - vec2<i32>(1));
-    out.light = textureLoad(scene_tex, shown_at, 0).rgb;
+    out.light = was.rgb;
     out.normal = select(n, -n, dot(n, dir) > 0.0);
     out.seen = true;
     return out;
@@ -915,10 +989,14 @@ const FOLLOW: f32 = 0.5;
 // are let go; a dancing crowd of 40, the same noise. One ray for each pixel
 // whose pick is on something that moves: 0.02 ms of the traced passes' 1.40
 // before a standing crowd of 40.
-fn follows(origin: vec3<f32>, hit: vec3<f32>) -> f32 {
+//
+// `whole`: the hit is no longer the way it was met (`step_since`), and
+// something else that moves may stand before it.
+fn follows(origin: vec3<f32>, hit: vec3<f32>, whole: bool) -> f32 {
     let to = hit - origin;
     let far = length(to);
-    let ray = RayDesc(0u, SOLID, max(far - FOLLOW, 0.0), far + FOLLOW, origin, to / max(far, 1e-6));
+    let least = max(far - FOLLOW, 0.0);
+    let ray = RayDesc(0u, SOLID, select(least, 0.0, whole), far + FOLLOW, origin, to / max(far, 1e-6));
     var rq: ray_query;
     rayQueryInitialize(&rq, posed_tlas, ray);
     while (rayQueryProceed(&rq)) {
@@ -927,7 +1005,28 @@ fn follows(origin: vec3<f32>, hit: vec3<f32>) -> f32 {
         }
     }
     let h = rayQueryGetCommittedIntersection(&rq);
-    return select(-1.0, h.t, h.kind != RAY_QUERY_INTERSECTION_NONE);
+    return select(-1.0, h.t, h.kind != RAY_QUERY_INTERSECTION_NONE && h.t >= least);
+}
+
+// How far what last frame's hit at `hit` lies on went since
+// (`params.movers`), or zero: the hit goes along with it, and keeps the
+// light of its place on it. Looked for where it had been (`follows`), what
+// goes faster than `FOLLOW` a frame was lost at each: the road behind a
+// vehicle at 30 m/s received a twentieth of the light of its back, and a
+// dark trail followed it. Kept the same way from the pixel, it slid along
+// the vehicle's underside towards the rear with the light of further in,
+// where it is dark: the road there was seven levels of 255 too dark. (A
+// turn, or a climb, is not in the table: such a hit is looked for within
+// `FOLLOW` of where its way leads.)
+fn step_since(hit: vec3<f32>) -> vec3<f32> {
+    let count = min(u32(params.changes.w), MOVERS);
+    for (var i = 0u; i < count; i++) {
+        let step = vec3<f32>(params.movers[3u * i + 2u].xy, 0.0) * params.movers[3u * i].w;
+        if (all(step_of(hit + step) == step)) {
+            return step;
+        }
+    }
+    return vec3<f32>(0.0);
 }
 
 // What the light `light` from `hit` is worth to the surface at `seat`
@@ -1036,6 +1135,26 @@ fn gi_back(s: GiSurface, pixel: vec2<i32>, dist: f32) -> Back {
     return b;
 }
 
+// Whether a ray that went `to` from a face facing `n` crossed a gap too low
+// for a probe, to a face `hn` that looks back at it: the underside of a
+// vehicle, of a table. The probes cannot say what light such a face gets.
+// They stand a spacing apart, and it took that of the one beside it that
+// reached in: as a vehicle drove past them the road under it pulsed, by
+// half, every few metres, and where it stopped was a matter of chance. A
+// second ray, from that face, brings its light, driving or parked.
+fn in_a_gap(to: vec3<f32>, hn: vec3<f32>, n: vec3<f32>) -> bool {
+    return dot(hn, n) < -0.5 && dot(to, n) < gi.cascades[0].spacing.x;
+}
+
+// A hit in such a gap that the view does not show, all but the light that
+// the faces around it bounce there.
+struct Unlit {
+    s: Surface,
+    base: vec3<f32>,
+    snow: f32,
+    direct: Direct,
+}
+
 fn gi_trace_pixel(id: vec3<u32>) {
     let hp = vec2<i32>(id.xy);
     if (any(hp >= vec2<i32>(params.half.xy))) {
@@ -1085,214 +1204,255 @@ fn gi_trace_pixel(id: vec3<u32>) {
     for (var ray = 0u; ray < rays; ray++) {
         let dir = cosine_dir(n, random2(vec2<u32>(id.xy), frame * RESET_RAYS + ray));
 
-        var t = -1.0;
-        var record = 0u;
-        var primitive = 0u;
-        var bary = vec2<f32>(0.0);
+        // The hit, and its light. A second leg only from a face the view does
+        // not show over a low gap (`in_a_gap`).
+        var hit = vec3<f32>(0.0);
+        var hit_facing = vec3<f32>(0.0);
         var moving = false;
-        // (the ray met its hit from the face's back, `TWIN`)
-        var behind = false;
-        // A posed hit can supersede the scene hit up to its distance.
-        // Only a miss in the scene on the first ray counts for the sky.
-        for (var pass_index = 0u; pass_index < 1u + u32(posed); pass_index++) {
-            let on_avatar = pass_index == 1u;
-            if (on_avatar) {
-                let reach = select(params.mode.x, t, t >= 0.0);
-                rayQueryInitialize(&rq, posed_tlas, RayDesc(posed_flags, SOLID, 0.0, reach, origin, dir));
-            } else {
-                rayQueryInitialize(&rq, scene_tlas, RayDesc(0u, SOLID, 0.0, params.mode.x, origin, dir));
-            }
-            while (rayQueryProceed(&rq)) {
-                if (stops(rayQueryGetCandidateIntersection(&rq), on_avatar, dir)) {
-                    rayQueryConfirmIntersection(&rq);
-                }
-            }
-            let candidate_hit = rayQueryGetCommittedIntersection(&rq);
-            if (candidate_hit.kind != RAY_QUERY_INTERSECTION_NONE) {
-                t = candidate_hit.t;
-                let h = hit_of(on_avatar, candidate_hit.instance_custom_data, candidate_hit.geometry_index, candidate_hit.primitive_index);
-                record = h.record;
-                primitive = h.primitive;
-                bary = candidate_hit.barycentrics;
-                behind = !candidate_hit.front_face;
-                moving = on_avatar;
-                missed = missed && !(on_avatar && ray == 0u && is_placed(record) && part(PART_WAKE));
-            } else if (!on_avatar && ray == 0u) {
-                missed = true;
-            }
-        }
-        // a miss brings nothing: it counts as a ray and is never the pick
-        if (t < 0.0) {
-            continue;
-        }
-        let hit = origin + dir * t;
-        var one = vec3<f32>(0.0);
-        var facing = vec3<f32>(0.0);
-        var before = seen_before(hit, dir);
-        // a hit the lying snow covers is lit here, on the screen or not
-        // (rt_snow.wgsl): the screen's colour lacks the flat snow (drawn
-        // after the copy) and holds deep snow, and brightening it by the
-        // snow's share over the hit's texture went up to 12 times
-        if (before.seen && snow_on_hit(params.lit, hit, before.normal) > 0.0) {
-            before.seen = false;
-        }
-        if (before.seen && params.scene.w < 0.5) {
-            one = before.light;
-            facing = before.normal;
-        } else {
-            if (behind && !two_sided(record) && part(PART_TWIN)) {
-                // FORCE_NO_OPAQUE makes even opaque triangles candidates.
-                // Keep the full face lookup for both kinds of geometry.
-                let twin = RayDesc(RAY_FLAG_FORCE_NO_OPAQUE | RAY_FLAG_TERMINATE_ON_FIRST_HIT,
-                    SOLID, max(t - TWIN, 0.0), t + TWIN, origin, dir);
-                if (moving) {
-                    rayQueryInitialize(&rq, posed_tlas, twin);
+        var met = false;
+        var hidden = false;
+        var first: Unlit;
+        // the light the last leg brings back, and the sky's share of it
+        var brought = vec4<f32>(0.0);
+        var leaves = origin;
+        var way = dir;
+        for (var leg = 0u; leg < 2u; leg++) {
+            var t = -1.0;
+            var record = 0u;
+            var primitive = 0u;
+            var bary = vec2<f32>(0.0);
+            var on_posed = false;
+            // (the ray met its hit from the face's back, `TWIN`)
+            var behind = false;
+            // A posed hit can supersede the scene hit up to its distance.
+            // Only a miss in the scene on the first ray counts for the sky.
+            for (var pass_index = 0u; pass_index < 1u + u32(posed); pass_index++) {
+                let on_avatar = pass_index == 1u;
+                if (on_avatar) {
+                    let reach = select(params.mode.x, t, t >= 0.0);
+                    rayQueryInitialize(&rq, posed_tlas, RayDesc(posed_flags, SOLID, 0.0, reach, leaves, way));
                 } else {
-                    rayQueryInitialize(&rq, scene_tlas, twin);
+                    rayQueryInitialize(&rq, scene_tlas, RayDesc(0u, SOLID, 0.0, params.mode.x, leaves, way));
                 }
                 while (rayQueryProceed(&rq)) {
-                    let c = rayQueryGetCandidateIntersection(&rq);
-                    if (c.front_face && stops(c, moving, dir)) {
+                    if (stops(rayQueryGetCandidateIntersection(&rq), on_avatar, way)) {
                         rayQueryConfirmIntersection(&rq);
                     }
                 }
-                let other = rayQueryGetCommittedIntersection(&rq);
-                // No light: it counts as a ray and is never the pick.
-                if (other.kind == RAY_QUERY_INTERSECTION_NONE) {
-                    continue;
+                let candidate_hit = rayQueryGetCommittedIntersection(&rq);
+                if (candidate_hit.kind != RAY_QUERY_INTERSECTION_NONE) {
+                    t = candidate_hit.t;
+                    let h = hit_of(on_avatar, candidate_hit.instance_custom_data, candidate_hit.geometry_index, candidate_hit.primitive_index);
+                    record = h.record;
+                    primitive = h.primitive;
+                    bary = candidate_hit.barycentrics;
+                    behind = !candidate_hit.front_face;
+                    on_posed = on_avatar;
+                    missed = missed && !(on_avatar && ray == 0u && leg == 0u && is_placed(record) && part(PART_WAKE));
+                } else if (!on_avatar && ray == 0u && leg == 0u) {
+                    missed = true;
                 }
-                let face = hit_of(moving, other.instance_custom_data, other.geometry_index, other.primitive_index);
-                record = face.record;
-                primitive = face.primitive;
-                bary = other.barycentrics;
             }
-            let s = surface_at(record, primitive, bary, dir);
-            if (before.seen) {
-                one = before.light;
+            // a miss brings nothing: it counts as a ray and is never the pick
+            // (the second leg's sees the sky)
+            if (t < 0.0) {
+                brought.a = f32(leg);
+                break;
+            }
+            let at = leaves + way * t;
+            var facing = vec3<f32>(0.0);
+            var before = seen_before(at, way, on_posed && part(PART_WAKE));
+            // a hit the lying snow covers is lit here, on the screen or not
+            // (rt_snow.wgsl): the screen's colour lacks the flat snow (drawn
+            // after the copy) and holds deep snow, and brightening it by the
+            // snow's share over the hit's texture went up to 12 times
+            if (before.seen && snow_on_hit(params.lit, at, before.normal) > 0.0) {
+                before.seen = false;
+            }
+            if (before.seen && params.scene.w < 0.5) {
+                brought = vec4<f32>(before.light, 0.0);
+                facing = before.normal;
             } else {
-                // (the diagnosis with no shadow ray: no lamp's, and a reach
-                // of 0 for the sun's)
-                let shadows = diag() != DIAG_NO_HIT_SHADOWS;
-                let lamps = Lamps(u32(params.lamps.x), params.lamps.y > 0.5 && shadows, chance(id.xy, frame, 40u + ray).x);
-                let reach = select(0.0, params.mode.x, shadows);
-                // (the snow lying there, on screen or not: rt_snow.wgsl)
-                let snow = snow_on_hit(params.lit, hit, s.normal);
-                let base = mix(base_color(s.record, s.uv, 2.0 + log2(1.0 + t)).rgb, snow_hit_albedo(params.lit), snow);
-                // Follow gi_read in place so the probe tests can use rq. Only
-                // the scene hides a probe, whereas avatars cast direct shadows too.
-                var gathered: GiRead;
-                gi_shares = vec3<f32>(0.0);
-                let nears_mover = params.mode.y > 1.5 && posed && part(PART_WAKE)
-                    && ((moving && is_placed(record)) || (params.changes.w > 0.5 && movers_fresh(hit, 0.0) > 0.02));
-                if (gi.frame.y != 0u) {
-                    var blend = GiBlend(vec4<f32>(0.0), 0.0, 1.0);
-                    for (var c = 0u; c < GI_CASCADES; c++) {
-                        let w = gi_cascade_weight(c, hit);
-                        if (w <= 0.0 || (c == 0u && (gi.frame.w & GI_COARSE) != 0u)) {
-                            continue;
+                if (behind && !two_sided(record) && part(PART_TWIN)) {
+                    // FORCE_NO_OPAQUE makes even opaque triangles candidates.
+                    // Keep the full face lookup for both kinds of geometry.
+                    let twin = RayDesc(RAY_FLAG_FORCE_NO_OPAQUE | RAY_FLAG_TERMINATE_ON_FIRST_HIT,
+                        SOLID, max(t - TWIN, 0.0), t + TWIN, leaves, way);
+                    if (on_posed) {
+                        rayQueryInitialize(&rq, posed_tlas, twin);
+                    } else {
+                        rayQueryInitialize(&rq, scene_tlas, twin);
+                    }
+                    while (rayQueryProceed(&rq)) {
+                        let c = rayQueryGetCandidateIntersection(&rq);
+                        if (c.front_face && stops(c, on_posed, way)) {
+                            rayQueryConfirmIntersection(&rq);
                         }
-                        let grid = gi_grid(c, hit, s.normal, -(dir * t), 0.0);
-                        var corners: GiCascadeRead;
-                        for (var i = 0u; i < 8u; i++) {
-                            let p = gi_corner(c, i, grid, hit, s.normal);
-                            if (p.state == GI_SKIP) {
+                    }
+                    let other = rayQueryGetCommittedIntersection(&rq);
+                    // No light: it counts as a ray and is never the pick.
+                    if (other.kind == RAY_QUERY_INTERSECTION_NONE) {
+                        break;
+                    }
+                    let face = hit_of(on_posed, other.instance_custom_data, other.geometry_index, other.primitive_index);
+                    record = face.record;
+                    primitive = face.primitive;
+                    bary = other.barycentrics;
+                }
+                let s = surface_at(record, primitive, bary, way);
+                if (before.seen) {
+                    brought = vec4<f32>(before.light, 0.0);
+                } else {
+                    // (the diagnosis with no shadow ray: no lamp's, and a reach
+                    // of 0 for the sun's)
+                    let shadows = diag() != DIAG_NO_HIT_SHADOWS;
+                    let lamps = Lamps(u32(params.lamps.x), params.lamps.y > 0.5 && shadows, chance(id.xy, frame, 40u + ray).x);
+                    let reach = select(0.0, params.mode.x, shadows);
+                    // (the snow lying there, on screen or not: rt_snow.wgsl)
+                    let snow = snow_on_hit(params.lit, at, s.normal);
+                    let base = mix(base_color(s.record, s.uv, 2.0 + log2(1.0 + t)).rgb, snow_hit_albedo(params.lit), snow);
+                    // Follow gi_read in place so the probe tests can use rq. Only
+                    // the scene hides a probe, whereas avatars cast direct shadows too.
+                    var gathered: GiRead;
+                    gi_shares = vec3<f32>(0.0);
+                    let nears_mover = params.mode.y > 1.5 && posed && part(PART_WAKE)
+                        && ((on_posed && is_placed(record)) || (params.changes.w > 0.5 && movers_fresh(at, 0.0) > 0.02));
+                    let waits = leg == 0u && part(PART_WAKE) && in_a_gap(at - origin, s.normal, n);
+                    if (gi.frame.y != 0u && !waits) {
+                        var blend = GiBlend(vec4<f32>(0.0), 0.0, 1.0);
+                        for (var c = 0u; c < GI_CASCADES; c++) {
+                            let w = gi_cascade_weight(c, at);
+                            if (w <= 0.0 || (c == 0u && (gi.frame.w & GI_COARSE) != 0u)) {
                                 continue;
                             }
-                            var blocked = false;
-                            if (p.state == GI_TEST && gi_probe_rays && !(p.reach < 1e-3)) {
-                                let toward = p.delta / p.reach;
-                                let test = RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | SHADOW_CULL,
-                                    SOLID, 0.0, p.reach, p.position, toward);
-                                rayQueryInitialize(&rq, scene_tlas, test);
-                                while (rayQueryProceed(&rq)) {
-                                    let tri = rayQueryGetCandidateIntersection(&rq);
-                                    gi_note_candidate(tri);
-                                    if (stops(tri, false, toward)) {
-                                        rayQueryConfirmIntersection(&rq);
-                                    }
+                            let grid = gi_grid(c, at, s.normal, -(way * t), 0.0);
+                            var corners: GiCascadeRead;
+                            for (var i = 0u; i < 8u; i++) {
+                                let p = gi_corner(c, i, grid, at, s.normal);
+                                if (p.state == GI_SKIP) {
+                                    continue;
                                 }
-                                blocked = rayQueryGetCommittedIntersection(&rq).kind != RAY_QUERY_INTERSECTION_NONE;
-                            }
-                            // What moves hid no probe: the underside of a vehicle
-                            // took the light of the probes inside it and above,
-                            // in patches that went by as it drove over them.
-                            if (!blocked && nears_mover && p.reach > 1e-3) {
-                                let toward = p.delta / p.reach;
-                                rayQueryInitialize(&rq, posed_tlas,
-                                    RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, PLACED, 0.0, p.reach, p.position, toward));
-                                while (rayQueryProceed(&rq)) {
-                                    if (stops(rayQueryGetCandidateIntersection(&rq), true, toward)) {
-                                        rayQueryConfirmIntersection(&rq);
-                                    }
-                                }
-                                blocked = rayQueryGetCommittedIntersection(&rq).kind != RAY_QUERY_INTERSECTION_NONE;
-                            }
-                            corners = gi_add_corner(c, s.normal, p, blocked, corners);
-                        }
-                        let read = gi_resolve_cascade(corners);
-                        if (read.weight <= 0.0 && read.shut <= 0.0) {
-                            continue;
-                        }
-                        blend = gi_add_cascade(c, w, read, blend);
-                        if (blend.left <= 1e-3) {
-                            break;
-                        }
-                    }
-                    gathered = gi_resolve_read(blend);
-                }
-                // Same selection and order as hit_direct. Keep the lamp arrays
-                // local to this scope so they need not cross a function boundary.
-                var direct: Direct;
-                {
-                    let lit = params.lit;
-                    let offset = 0.01 + 0.002 * (dist + t);
-                    /*HIT_LIGHT_PLAN*/
-                    for (var k = 0u; k < rays; k++) {
-                        var blocked = false;
-                        if (!(to[k].w <= 0.0)) {
-                            let test = RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | SHADOW_CULL,
-                                SOLID, 0.0, to[k].w, start, to[k].xyz);
-                            for (var level = 0u; level < 1u + u32(posed); level++) {
-                                let on_avatar = level == 1u;
-                                if (on_avatar) {
-                                    rayQueryInitialize(&rq, posed_tlas, test);
-                                } else {
+                                var blocked = false;
+                                if (p.state == GI_TEST && gi_probe_rays && !(p.reach < 1e-3)) {
+                                    let toward = p.delta / p.reach;
+                                    let test = RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | SHADOW_CULL,
+                                        SOLID, 0.0, p.reach, p.position, toward);
                                     rayQueryInitialize(&rq, scene_tlas, test);
+                                    while (rayQueryProceed(&rq)) {
+                                        let tri = rayQueryGetCandidateIntersection(&rq);
+                                        gi_note_candidate(tri);
+                                        if (stops(tri, false, toward)) {
+                                            rayQueryConfirmIntersection(&rq);
+                                        }
+                                    }
+                                    blocked = rayQueryGetCommittedIntersection(&rq).kind != RAY_QUERY_INTERSECTION_NONE;
                                 }
-                                while (rayQueryProceed(&rq)) {
-                                    if (stops(rayQueryGetCandidateIntersection(&rq), on_avatar, to[k].xyz)) {
-                                        rayQueryConfirmIntersection(&rq);
+                                // What moves hid no probe: the underside of a vehicle
+                                // took the light of the probes inside it and above,
+                                // in patches that went by as it drove over them.
+                                if (!blocked && nears_mover && p.reach > 1e-3) {
+                                    let toward = p.delta / p.reach;
+                                    rayQueryInitialize(&rq, posed_tlas,
+                                        RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, PLACED, 0.0, p.reach, p.position, toward));
+                                    while (rayQueryProceed(&rq)) {
+                                        if (stops(rayQueryGetCandidateIntersection(&rq), true, toward)) {
+                                            rayQueryConfirmIntersection(&rq);
+                                        }
+                                    }
+                                    blocked = rayQueryGetCommittedIntersection(&rq).kind != RAY_QUERY_INTERSECTION_NONE;
+                                }
+                                corners = gi_add_corner(c, s.normal, p, blocked, corners);
+                            }
+                            let read = gi_resolve_cascade(corners);
+                            if (read.weight <= 0.0 && read.shut <= 0.0) {
+                                continue;
+                            }
+                            blend = gi_add_cascade(c, w, read, blend);
+                            if (blend.left <= 1e-3) {
+                                break;
+                            }
+                        }
+                        gathered = gi_resolve_read(blend);
+                    }
+                    // Same selection and order as hit_direct. Keep the lamp arrays
+                    // local to this scope so they need not cross a function boundary.
+                    var direct: Direct;
+                    {
+                        let lit = params.lit;
+                        let offset = 0.01 + 0.002 * (dist + t);
+                        /*HIT_LIGHT_PLAN*/
+                        for (var k = 0u; k < rays; k++) {
+                            var blocked = false;
+                            if (!(to[k].w <= 0.0)) {
+                                let test = RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | SHADOW_CULL,
+                                    SOLID, 0.0, to[k].w, start, to[k].xyz);
+                                for (var level = 0u; level < 1u + u32(posed); level++) {
+                                    let on_avatar = level == 1u;
+                                    if (on_avatar) {
+                                        rayQueryInitialize(&rq, posed_tlas, test);
+                                    } else {
+                                        rayQueryInitialize(&rq, scene_tlas, test);
+                                    }
+                                    while (rayQueryProceed(&rq)) {
+                                        if (stops(rayQueryGetCandidateIntersection(&rq), on_avatar, to[k].xyz)) {
+                                            rayQueryConfirmIntersection(&rq);
+                                        }
+                                    }
+                                    if (rayQueryGetCommittedIntersection(&rq).kind != RAY_QUERY_INTERSECTION_NONE) {
+                                        blocked = true;
+                                        break;
                                     }
                                 }
-                                if (rayQueryGetCommittedIntersection(&rq).kind != RAY_QUERY_INTERSECTION_NONE) {
-                                    blocked = true;
-                                    break;
+                            }
+                            if (!blocked) {
+                                if (k == 0u && sun) {
+                                    d.free = 1.0;
+                                } else {
+                                    d.lamps += brings[k];
                                 }
                             }
                         }
-                        if (!blocked) {
-                            if (k == 0u && sun) {
-                                d.free = 1.0;
-                            } else {
-                                d.lamps += brings[k];
-                            }
-                        }
+                        direct = d;
                     }
-                    direct = d;
+                    if (waits) {
+                        hidden = true;
+                        first = Unlit(s, base, snow, direct);
+                    } else {
+                        let open = gi_sky_share(gathered);
+                        let ambient = hemisphere(params.lit, s.normal) * open;
+                        brought = vec4<f32>(gi_shade_hit(params.lit, s, way * t, base, snow, params.half.z, gathered, open, ambient, direct), 0.0);
+                    }
                 }
-                let open = gi_sky_share(gathered);
-                let ambient = hemisphere(params.lit, s.normal) * open;
-                one = gi_shade_hit(params.lit, s, dir * t, base, snow, params.half.z, gathered, open, ambient, direct);
+                facing = s.normal;
             }
-            facing = s.normal;
+            if (leg == 0u) {
+                met = true;
+                hit = at;
+                hit_facing = facing;
+                moving = on_posed;
+            }
+            if (!hidden || leg == 1u) {
+                break;
+            }
+            leaves = at + facing * (0.01 + 0.002 * (dist + t));
+            way = cosine_dir(facing, chance(id.xy, frame, 60u + ray));
         }
-        let light = capped(one);
+        if (!met) {
+            continue;
+        }
+        if (hidden) {
+            let gathered = GiRead(vec4<f32>(capped(brought.rgb), brought.a), 1.0, 0.0);
+            let ambient = hemisphere(params.lit, first.s.normal) * brought.a;
+            brought = vec4<f32>(gi_shade_hit(params.lit, first.s, hit - origin, first.base, first.snow, params.half.z,
+                gathered, brought.a, ambient, first.direct), 0.0);
+        }
+        let light = capped(brought.rgb);
         // the ray was drawn with a density of its cosine over pi
         let w = worth(light, hit, origin, n) * PI / max(dot(n, dir), 1e-4);
         sum += w;
         if (w > 0.0 && chance(id.xy, frame, 1u + ray).x * sum < w) {
             pick.hit = hit;
-            pick.normal = facing;
+            pick.normal = hit_facing;
             pick.light = light;
             pick_moving = moving;
         }
@@ -1306,29 +1466,57 @@ fn gi_trace_pixel(id: vec3<u32>) {
         var was: Pick;
         var was_moving = false;
         var there = true;
+        // where a surface that moved stood then
+        var reseated = false;
+        var seat = vec3<f32>(0.0);
+        var seat_n = n;
+        // how far the hit went along with what it lies on
+        var rides = vec3<f32>(0.0);
         if (q.x >= 0) {
             let stored = textureLoad(prev_hit, q, 0);
             was = unpack_pick(stored, textureLoad(prev_pick, q, 0));
             was_moving = pick_moves(stored);
+            if (part(PART_WAKE) && (back.moving || any(step_of(world) != vec3<f32>(0.0)))) {
+                let guide = textureLoad(prev_guide, q, 0);
+                reseated = true;
+                seat_n = unpack_normal(guide.xy);
+                seat = seat_then(q, guide.z, seat_n);
+            }
             if (was_moving && part(PART_STILL)) {
+                if (part(PART_WAKE)) {
+                    rides = step_since(was.hit);
+                }
                 var at = -1.0;
                 if (posed) {
-                    at = follows(origin, was.hit);
+                    at = follows(origin, was.hit + rides, any(rides != vec3<f32>(0.0)));
                 }
                 there = at >= 0.0;
                 if (there) {
-                    was.hit = origin + normalize(was.hit - origin) * at;
+                    was.hit = origin + normalize(was.hit + rides - origin) * at;
                 }
             }
         }
         // (a hit where the light changed kept the light it had: left; and so
-        // is one on something that moved away, `follows`)
-        if (q.x >= 0 && !light_changed(was.hit) && there) {
+        // is one on something that moved away, `follows`; one that went along
+        // and is hidden now brings nothing, and its rays count)
+        if (q.x >= 0 && !light_changed(was.hit) && (there || any(rides != vec3<f32>(0.0)))) {
             let longest = select(PICK_RAYS, PICK_RAYS_MOVING, back.moving);
             was.rays = min(was.rays, 1.0 / lamps_fresh(was.hit, 1.0 / longest)) * spread(world, n, back);
-            let w = worth(was.light, was.hit, origin, n) * was.weight * was.rays;
-            sum += w;
             pick.rays += was.rays;
+            var w = worth(was.light, was.hit, origin, n) * was.weight * was.rays;
+            // Where the pixel stood then, from the hit: either may have moved
+            // (`moved_share`). A hit on something that moves and is not in
+            // the table goes along with the surface as often as not: it
+            // counts by its rays.
+            let stood = select(origin, seat, reseated);
+            if (any(rides != vec3<f32>(0.0)) || (reseated && !was_moving)) {
+                w *= f32(there) * moved_share(was.hit, was.normal, f32(rays), was.rays, stood + rides, seat_n, origin, n).y;
+            }
+            let goes = select(vec3<f32>(0.0), step_of(pick.hit), pick_moving && part(PART_WAKE));
+            if (sum > 0.0 && (any(goes != vec3<f32>(0.0)) || (reseated && !pick_moving))) {
+                sum *= moved_share(pick.hit, pick.normal, f32(rays), was.rays, stood + goes, seat_n, origin, n).x;
+            }
+            sum += w;
             if (w > 0.0 && chance(id.xy, frame, 20u).x * sum < w) {
                 pick.hit = was.hit;
                 pick.normal = was.normal;
@@ -1373,6 +1561,54 @@ fn carried(hit: vec3<f32>, hn: vec3<f32>, a: vec3<f32>, an: vec3<f32>, b: vec3<f
         return -1.0;
     }
     return gain;
+}
+
+// Where the rays of last frame's half resolution pixel `q` started
+// (rt_view.wgsl `ray_origin`), `dist` from the eye of then and facing `n`.
+fn seat_then(q: vec2<i32>, dist: f32, n: vec3<f32>) -> vec3<f32> {
+    let ndc = (vec2<f32>(q * grid_step()) + vec2<f32>(0.5)) * params.screen.zw * vec2<f32>(2.0, -2.0)
+        + vec2<f32>(-1.0, 1.0);
+    let far = params.prev_eye_from_clip * vec4<f32>(ndc, 0.5, 1.0);
+    let toward = normalize(far.xyz / far.w);
+    return params.prev_camera.xyz + toward * dist + normalize(n - toward) * ray_lift(dist);
+}
+
+// What a hit counts for at a surface that moved since last frame, or on
+// something that did, over what its rays alone would make it: x drawn by
+// this frame's `own` rays, which start at `origin`, facing `n`; y kept from
+// the `then` rays of its last frames, which started at `seat`, facing
+// `seat_n`: where they did from the hit, that went along with what it lies
+// on (`step_since`).
+//
+// The hit stayed where it was, and fills more or less of the surface's view
+// than when it was drawn (`carried`). Passed on as it was, the road a
+// vehicle drives away from kept the weight it had from near, and lit its
+// back a fifth too much, its front too little. And each hit is shared among
+// the rays that could have drawn it, by how likely they were to (the
+// balance heuristic), before one is picked: the road a vehicle has just
+// uncovered was in no ray's reach but this frame's. Shared after, one ray's
+// find stood for all nine and flashed.
+fn moved_share(hit: vec3<f32>, hn: vec3<f32>, own: f32, then: f32, seat: vec3<f32>, seat_n: vec3<f32>, origin: vec3<f32>, n: vec3<f32>) -> vec2<f32> {
+    let gain = carried(hit, hn, seat, seat_n, origin, n);
+    if (gain <= 0.0) {
+        return vec2<f32>((own + then) / own, 0.0);
+    }
+    let step = origin - seat;
+    var before = 0.0;
+    for (var i = 0u; i < 4u; i++) {
+        before += 0.25 * drawn_from(hit, hn, seat - step * MOVED_AGES[i], seat_n);
+    }
+    let now = own * drawn_from(hit, hn, origin, n);
+    before *= then;
+    return vec2<f32>(now / own, before / then * gain) * (own + then) / max(now + before, 1e-12);
+}
+
+// How likely a ray that starts at `start` on a surface facing `n` is to draw
+// the hit at `hit` facing `hn`, by the hit's area.
+fn drawn_from(hit: vec3<f32>, hn: vec3<f32>, start: vec3<f32>, n: vec3<f32>) -> f32 {
+    let to = hit - start;
+    let far = max(dot(to, to), 1e-8);
+    return max(dot(n, to), 0.0) * max(-dot(hn, to), 0.0) / (far * far);
 }
 
 // Whether the pixel whose rays start at `origin`, `dist` from the eye, sees
@@ -2393,6 +2629,18 @@ var<private> sky_start: SkyStart;
 // demo, for its fountain alone.
 const SKY_ALONE_PART: u32 = 2u;
 
+// The rays a still face keeps of the `had` its history holds (x), and those
+// it traces again besides its frame's one (y), where what moves beside it
+// takes the share `fresh` of a frame (`movers_fresh`): as many as a
+// reset's lacks there, however short the history. Only what the history
+// lost was traced again, and the ground a wheel had just uncovered, a ray
+// or two old, stayed half last frame's: a dark spot behind each wheel.
+fn beside_mover(had: f32, fresh: f32) -> vec2<f32> {
+    let reset = f32(RESET_RAYS);
+    let holds = max(select((reset + 1.0) * (1.0 - fresh), 1.0 / fresh - 1.0, fresh * (reset + 1.0) <= 1.0), 1.0);
+    return vec2<f32>(min(had, holds), ceil(max(reset - holds, 0.0)));
+}
+
 // The first half of `gi_sky_pixel`: the traced pixel `id`'s surface and
 // last frame's shares of it (`sky_kept`), in `sky_start`. Returns
 // (whether the pixel has its own rays, whether it has no history, whether a
@@ -2504,12 +2752,11 @@ fn gi_sky_start(id: vec3<u32>) -> vec3<u32> {
     if (part(PART_WAKE) && !sky_start.truth && !sky_start.back.moving && params.changes.w > 0.5) {
         let had = vec2<f32>(sky_start.past.count, sky_start.past.open_count);
         let fresh = movers_fresh(pos, 1.0 / max(params.half.w, SKY_FRAMES));
-        let reset = f32(RESET_RAYS);
-        let holds = select((reset + 1.0) * (1.0 - fresh), 1.0 / fresh - 1.0, fresh * (reset + 1.0) <= 1.0);
-        let kept = min(had, vec2<f32>(max(holds, 1.0)));
-        sky_start.turned = max(sky_start.turned, ceil(clamp(vec2<f32>(reset) - kept, vec2<f32>(0.0), had - kept)));
-        sky_start.past.count = kept.x;
-        sky_start.past.open_count = kept.y;
+        let of_sky = beside_mover(had.x, fresh);
+        let of_open = beside_mover(had.y, fresh);
+        sky_start.turned = max(sky_start.turned, vec2<f32>(of_sky.y, of_open.y));
+        sky_start.past.count = of_sky.x;
+        sky_start.past.open_count = of_open.x;
     }
     sky_start.fresh = sky_start.truth || params.mode.w < 0.5 || sky_start.past.count < 0.5;
     return vec3<u32>(1u, select(0u, 1u, sky_start.fresh), select(0u, 1u, sky_start.turned.x + sky_start.turned.y > 0.0));

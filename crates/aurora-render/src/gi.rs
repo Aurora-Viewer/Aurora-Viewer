@@ -108,7 +108,7 @@ fn constants() -> String {
          const GI_MAX_HYSTERESIS: f32 = {:?};\nconst GI_DEPTH_SHARPNESS: f32 = {:?};\n\
          const GI_FIXED_RAYS: u32 = {}u;\nconst GI_MIN_FRONT: f32 = {:?};\nconst GI_BACKFACE_RATIO: f32 = {:?};\n\
          const GI_MAX_OFFSET: f32 = {:?};\nconst GI_BACK_SCALE: f32 = {:?};\nconst GI_MISS: f32 = {:e};\n\
-         const GI_CHANGE: f32 = {:?};\nconst GI_JUMP: f32 = {:?};\n",
+         const GI_CHANGE: f32 = {:?};\nconst GI_JUMP: f32 = {:?};\nconst GI_NEARS: u32 = {}u;\n",
         CASCADES,
         RAYS,
         IRR_INTERIOR,
@@ -124,7 +124,8 @@ fn constants() -> String {
         BACK_SCALE,
         MISS,
         CHANGE,
-        JUMP
+        JUMP,
+        NEARS
     )
 }
 
@@ -413,12 +414,13 @@ pub fn origin(camera: Vec3, c: usize) -> IVec3 {
 
 /// `gi_hysteresis`: the share of its old light a probe keeps, none until
 /// its tiles hold light, then 1/2, 2/3, 3/4… up to [`MAX_HYSTERESIS`].
-pub fn hysteresis(state: u32) -> f32 {
+/// `share`: the least of its new light it takes, near what moves.
+pub fn hysteresis(state: u32, share: f32) -> f32 {
     if state & VALID == 0 {
         return 0.0;
     }
     let age = (state & AGE) as f32;
-    (1.0 - 1.0 / (age + 1.0)).min(MAX_HYSTERESIS)
+    (1.0 - 1.0 / (age + 1.0)).min(MAX_HYSTERESIS).min(1.0 - share)
 }
 
 /// A texel's light past which its change counts as the light's own (a lamp
@@ -433,8 +435,8 @@ pub const JUMP: f32 = 1.0;
 /// rays' `fresh` one and the probe's state (RTXGI's ProbeBlendingCS, from
 /// the 2021 paper; the drop of the hysteresis takes a change both ways,
 /// where RTXGI's takes a darkening only).
-pub fn blend(old: Vec3, fresh: Vec3, state: u32) -> Vec3 {
-    let mut h = hysteresis(state);
+pub fn blend(old: Vec3, fresh: Vec3, state: u32, share: f32) -> Vec3 {
+    let mut h = hysteresis(state, share);
     let mut fresh = fresh;
     if state & VALID != 0 {
         let delta = fresh - old;
@@ -450,8 +452,8 @@ pub fn blend(old: Vec3, fresh: Vec3, state: u32) -> Vec3 {
 
 /// `gi_blend_sky`: a texel's sight of the sky (the share of its cosine lobe
 /// whose rays met nothing) after an update, as [`blend`] for its light.
-pub fn blend_sky(old: f32, fresh: f32, state: u32) -> f32 {
-    let mut h = hysteresis(state);
+pub fn blend_sky(old: f32, fresh: f32, state: u32, share: f32) -> f32 {
+    let mut h = hysteresis(state, share);
     if state & VALID != 0 && (fresh - old).abs() > CHANGE {
         h = (h - 0.75).max(0.0);
     }
@@ -607,6 +609,36 @@ pub fn plan(frame: u64, budget: u32) -> Plan {
     p
 }
 
+/// The boxes of cells around what moves ([`GiUniforms::follow`]): each
+/// thing in each grid.
+pub const NEARS: usize = crate::rt_movers::MAX_MOVERS * CASCADES;
+/// The probes updated at each frame around what moves, besides the frame's
+/// turn: a dozen cars, or a bus and its trailer.
+pub const NEAR_ROOM: u32 = 1024;
+/// How far around a thing that moves the probes follow it, in spacings: a
+/// point of it reads the eight probes around it, one spacing away at most.
+const NEAR_BESIDE: f32 = 1.0;
+/// The same behind it: the probes it leaves take back the light it hid,
+/// all but a twentieth of it (e^-3).
+const NEAR_BEHIND: f32 = 3.0;
+
+/// `GiNear` of gi_common.wgsl: the cells of a grid around a thing that
+/// moves.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct NearGpu {
+    /// The first cell (xyz), the grid (w).
+    pub cell: [i32; 4],
+    /// The cells along each axis (xyz), the first one's entry in the
+    /// frame's update list (w; [`NO_ENTRY`]: they wait for their turn).
+    pub size: [u32; 4],
+    /// x: the least share of its new light a probe takes at an update.
+    pub share: [f32; 4],
+}
+
+/// The entry of a box whose cells are not in the update list.
+pub const NO_ENTRY: u32 = u32::MAX;
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct CascadeGpu {
@@ -625,6 +657,107 @@ pub struct GiUniforms {
     pub atlas: [f32; 4],
     pub frame: [u32; 4],
     pub rotation: [[f32; 4]; 3],
+    pub near: [u32; 4],
+    pub nears: [NearGpu; NEARS],
+}
+
+impl GiUniforms {
+    /// Makes the probes around `movers` (rt_movers.rs `Movers::table`'s
+    /// rows, the most prominent first) follow them: updated at each frame
+    /// besides the frame's turn, at most `room` of them, and taking of
+    /// their new light the thing's step over their spacing, so that they
+    /// lag it by a spacing whatever its speed. A probe's turn comes every
+    /// seven frames and it keeps a second of light: a fast vehicle drove
+    /// over probes that still held the open road's, and its shade was lit
+    /// by it from below, the more the faster it went. What goes slower than
+    /// the turn follows, or is too small for a grid's probes to see, asks
+    /// for nothing.
+    pub fn follow(&mut self, movers: &[[f32; 4]], room: u32) {
+        let mut left = room;
+        for row in movers.as_chunks::<{ crate::rt_movers::MOVER_VECTORS }>().0 {
+            let (at, step) = (Vec3::from_slice(&row[0]), row[0][3]);
+            let (half, radius) = (Vec3::from_slice(&row[1]), row[1][3]);
+            let way = Vec2::from_slice(&row[2]);
+            for (c, spacing) in SPACING.into_iter().enumerate() {
+                let share = step / spacing;
+                if share < 1.0 - MAX_HYSTERESIS || radius * 3.0 < spacing || self.near[0] as usize == NEARS {
+                    continue;
+                }
+                // the box along its way, longer behind, then the cells of
+                // the grid around it
+                let ahead = half.x + NEAR_BESIDE * spacing;
+                let behind = half.x + NEAR_BEHIND * spacing;
+                let middle = at + (way * (0.5 * (ahead - behind))).extend(0.0);
+                let along = way.abs() * (0.5 * (ahead + behind));
+                let across = way.perp().abs() * (half.y + NEAR_BESIDE * spacing);
+                let reach = (along + across).extend(half.z + NEAR_BESIDE * spacing);
+                let origin = IVec3::from_slice(&self.cascades[c].origin);
+                let first = ((middle - reach) / spacing).ceil().as_ivec3().max(origin);
+                let last = ((middle + reach) / spacing).floor().as_ivec3().min(origin + DIMS.as_ivec3() - 1);
+                if last.cmplt(first).any() {
+                    continue;
+                }
+                let size = (last - first + 1).as_uvec3();
+                let cells = size.element_product();
+                // (one the room cannot hold takes the more at its turn)
+                let turn = PROBES as f32 / self.cascades[c].plan[1].max(1) as f32;
+                let (entry, share) = if cells <= left {
+                    (self.frame[0], share)
+                } else {
+                    (NO_ENTRY, share * turn)
+                };
+                if entry != NO_ENTRY {
+                    self.frame[0] += cells;
+                    left -= cells;
+                }
+                self.nears[self.near[0] as usize] = NearGpu {
+                    cell: first.extend(c as i32).to_array(),
+                    size: size.extend(entry).to_array(),
+                    share: [share.min(1.0), 0.0, 0.0, 0.0],
+                };
+                self.near[0] += 1;
+            }
+        }
+    }
+}
+
+/// `gi_update_probe` and `gi_update_share`: the grid, the probe and the
+/// least share of its new light it takes, of entry `k` of the update list.
+pub fn entry(u: &GiUniforms, k: u32) -> Option<(usize, u32, f32)> {
+    if k >= u.frame[0] {
+        return None;
+    }
+    let holds = |b: &NearGpu, c: usize, cell: IVec3| {
+        let d = cell - IVec3::from_slice(&b.cell);
+        b.cell[3] == c as i32 && d.cmpge(IVec3::ZERO).all() && d.cmplt(UVec3::from_slice(&b.size).as_ivec3()).all()
+    };
+    let nears = &u.nears[..u.near[0] as usize];
+    let origin = |c: usize| IVec3::from_slice(&u.cascades[c].origin);
+    for (c, cascade) in u.cascades.iter().enumerate() {
+        let [first, count, offset, _] = cascade.plan;
+        if (offset..offset + count).contains(&k) {
+            let probe = (first + k - offset) % PROBES;
+            let cell = cell_of_slot(slot(probe), origin(c));
+            let near = nears.iter().find(|b| holds(b, c, cell));
+            if near.is_some_and(|b| b.size[3] != NO_ENTRY) {
+                return None;
+            }
+            return Some((c, probe, near.map_or(0.0, |b| b.share[0])));
+        }
+    }
+    for (i, b) in nears.iter().enumerate().filter(|(_, b)| b.size[3] != NO_ENTRY) {
+        let size = UVec3::from_slice(&b.size);
+        let n = k.wrapping_sub(b.size[3]);
+        if n < size.element_product() {
+            let c = b.cell[3] as usize;
+            let cell = IVec3::from_slice(&b.cell) + UVec3::new(n % size.x, n / size.x % size.y, n / (size.x * size.y)).as_ivec3();
+            if nears[..i].iter().any(|a| holds(a, c, cell)) {
+                return None;
+            }
+            return Some((c, slot_index(wrap(cell)), b.share[0]));
+        }
+    }
+    None
 }
 
 /// The uniforms of a frame whose grids start at `origins` (at `old` last
@@ -644,6 +777,8 @@ pub fn uniforms(origins: [IVec3; CASCADES], old: [IVec3; CASCADES], plan: &Plan,
         atlas: [1.0 / irr.x, 1.0 / irr.y, 1.0 / depth.x, 1.0 / depth.y],
         frame: [plan.total(), u32::from(enabled), 0, 0],
         rotation: [col(rotation.x_axis), col(rotation.y_axis), col(rotation.z_axis)],
+        near: [0; 4],
+        nears: [NearGpu::default(); NEARS],
     }
 }
 

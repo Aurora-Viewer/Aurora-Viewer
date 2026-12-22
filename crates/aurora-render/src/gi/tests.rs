@@ -1,5 +1,5 @@
 use super::*;
-use glam::IVec2;
+use glam::{IVec2, Vec3Swizzles};
 
 fn close(a: Vec3, b: Vec3, eps: f32) -> bool {
     (a - b).abs().max_element() <= eps
@@ -204,13 +204,13 @@ fn a_probe_never_moves_past_its_ellipsoid() {
 #[test]
 fn the_sight_of_the_sky_follows_a_change_and_keeps_its_noise_smooth() {
     let aged = VALID | 30;
-    let h = hysteresis(aged);
+    let h = hysteresis(aged, 0.0);
     // a few rays more or less: the full hysteresis
-    assert!((blend_sky(0.5, 0.6, aged) - (0.6 + (0.5 - 0.6) * h)).abs() < 1e-6);
+    assert!((blend_sky(0.5, 0.6, aged, 0.0) - (0.6 + (0.5 - 0.6) * h)).abs() < 1e-6);
     // a roof over the probe: followed within a few updates
-    assert!(blend_sky(1.0, 0.0, aged) < 0.25);
+    assert!(blend_sky(1.0, 0.0, aged, 0.0) < 0.25);
     // a probe's first sight is the rays' own
-    assert_eq!(blend_sky(0.0, 0.7, 0), 0.7);
+    assert_eq!(blend_sky(0.0, 0.7, 0, 0.0), 0.7);
 }
 
 #[test]
@@ -218,17 +218,17 @@ fn a_change_of_the_light_is_followed_and_a_jump_softened() {
     let old = Vec3::splat(0.5);
     let aged = VALID | 30;
     // noise: the full hysteresis
-    let small = blend(old, Vec3::splat(0.55), aged);
-    let h = hysteresis(aged);
+    let small = blend(old, Vec3::splat(0.55), aged, 0.0);
+    let h = hysteresis(aged, 0.0);
     assert!(close(small, Vec3::splat(0.55).lerp(old, h), 1e-6));
     // the light went out: followed within a few updates
-    let out = blend(old, Vec3::ZERO, aged);
+    let out = blend(old, Vec3::ZERO, aged, 0.0);
     assert!(out.max_element() < 0.5 * 0.25, "{out}");
     // a lamp came on, far brighter: a quarter of the rise at most
-    let on = blend(old, Vec3::splat(4.5), aged);
+    let on = blend(old, Vec3::splat(4.5), aged, 0.0);
     assert!(on.x > 0.5 && on.x <= 0.5 + 4.0 * 0.25 + 1e-6, "{on}");
     // a probe's first light is the rays' own
-    assert_eq!(blend(Vec3::splat(9.0), Vec3::splat(0.2), 0), Vec3::splat(0.2));
+    assert_eq!(blend(Vec3::splat(9.0), Vec3::splat(0.2), 0, 0.0), Vec3::splat(0.2));
 }
 
 #[test]
@@ -321,12 +321,120 @@ fn the_plan_shares_the_budget_and_visits_every_probe() {
 
 #[test]
 fn the_hysteresis_grows_with_the_age() {
-    assert_eq!(hysteresis(0), 0.0);
-    assert_eq!(hysteresis(5), 0.0);
-    assert_eq!(hysteresis(VALID), 0.0);
-    assert_eq!(hysteresis(VALID | 1), 0.5);
-    assert!((hysteresis(VALID | 2) - 2.0 / 3.0).abs() < 1e-6);
-    assert_eq!(hysteresis(VALID | 1000), MAX_HYSTERESIS);
+    assert_eq!(hysteresis(0, 0.0), 0.0);
+    assert_eq!(hysteresis(5, 0.0), 0.0);
+    assert_eq!(hysteresis(VALID, 0.0), 0.0);
+    assert_eq!(hysteresis(VALID | 1, 0.0), 0.5);
+    assert!((hysteresis(VALID | 2, 0.0) - 2.0 / 3.0).abs() < 1e-6);
+    assert_eq!(hysteresis(VALID | 1000, 0.0), MAX_HYSTERESIS);
+}
+
+/// A row of a table of what moves (rt_movers.rs): a body of these half
+/// sizes at `at` that goes `step` a frame along x.
+fn mover(at: Vec3, half: Vec3, step: f32) -> [[f32; 4]; 3] {
+    let radius = (4.0 / (3.0 * std::f32::consts::PI) * (half.x * half.y + half.y * half.z + half.z * half.x)).sqrt();
+    [at.extend(step).to_array(), half.extend(radius).to_array(), [1.0, 0.0, 0.0, 0.0]]
+}
+
+/// A bus: twelve metres long.
+const BUS: Vec3 = Vec3::new(6.0, 1.3, 1.6);
+
+/// The share of the open road's light the probes of the finest grid hold
+/// under a bus that drove 40 m at `speed` (m/s, 60 frames a second), and
+/// from 5 to 12 m behind it.
+fn under_and_behind(speed: f32, room: u32) -> (f32, f32) {
+    const ROAD: f32 = 0.2;
+    let camera = Vec3::new(100.0, 90.0, 24.0);
+    let step = speed / 60.0;
+    let mut map = Clipmap::default();
+    let mut light = vec![(ROAD, VALID | 100); PROBES as usize];
+    let bus = |frame: u32| camera + Vec3::new(frame as f32 * step - 38.0, 0.0, -1.0);
+    let frames = (40.0 / step) as u32;
+    let place = |u: &GiUniforms, i: u32| cell_of_slot(slot(i), IVec3::from_slice(&u.cascades[0].origin)).as_vec3() * SPACING[0];
+    let mut last = map.advance(camera, BUDGET, true);
+    for frame in 0..=frames {
+        let mut u = map.advance(camera, BUDGET, true);
+        u.follow(&mover(bus(frame), BUS, step), room);
+        for (c, i, share) in (0..u.frame[0]).filter_map(|k| entry(&u, k)) {
+            if c == 0 {
+                let hidden = (place(&u, i) - bus(frame)).abs().cmplt(BUS).all();
+                let (old, state) = light[i as usize];
+                let fresh = Vec3::splat(if hidden { 0.0 } else { ROAD });
+                light[i as usize].0 = blend(Vec3::splat(old), fresh, state, share).x;
+            }
+        }
+        last = u;
+    }
+    let mean = |lo: f32, hi: f32| {
+        let at = |i: &u32| place(&last, *i) - bus(frames);
+        let of = |i: &u32| (lo..hi).contains(&at(i).x) && at(i).yz().abs().cmplt(BUS.yz()).all();
+        let held: Vec<f32> = (0..PROBES).filter(of).map(|i| light[i as usize].0 / ROAD).collect();
+        assert!(!held.is_empty());
+        held.iter().sum::<f32>() / held.len() as f32
+    };
+    (mean(-BUS.x, BUS.x), mean(-BUS.x - 12.0, -BUS.x - 5.0))
+}
+
+/// The road under a bus lit it from below as the open road does, the more
+/// the faster it went: its probes held the light of the road before the bus
+/// came, and took their turn every seven frames.
+#[test]
+fn the_probes_follow_what_drives_over_them() {
+    for speed in [3.0, 8.0, 15.0, 30.0, 60.0] {
+        let (under, behind) = under_and_behind(speed, NEAR_ROOM);
+        assert!(under < 0.2, "{speed} m/s: {under} of the road's light under the bus");
+        assert!(behind > 0.9, "{speed} m/s: {behind} of the road's light behind it");
+    }
+}
+
+/// Each probe once a frame at most, those around a bus among them, within
+/// the room; a box past it waits for its turn, and what hardly moves asks
+/// for nothing.
+#[test]
+fn the_probes_around_what_moves_are_updated_once_a_frame() {
+    let camera = Vec3::new(100.0, 90.0, 24.0);
+    let mut map = Clipmap::default();
+    let plain = map.advance(camera, BUDGET, true);
+    let listed = |u: &GiUniforms| -> Vec<(usize, u32, f32)> { (0..u.frame[0]).filter_map(|k| entry(u, k)).collect() };
+    assert_eq!(listed(&plain).len() as u32, plan(0, BUDGET).total());
+    let bus = camera + Vec3::new(4.0, 6.0, -1.0);
+    let movers = [
+        mover(bus, BUS, 0.5),
+        mover(bus + Vec3::X * 9.0, BUS, 0.5),
+        mover(bus - Vec3::Y * 9.0, BUS, 0.5),
+    ]
+    .concat();
+    for room in [NEAR_ROOM, 400] {
+        let mut u = plain;
+        u.follow(&movers, room);
+        assert!(u.frame[0] > plain.frame[0] && u.frame[0] <= plain.frame[0] + room, "{:?}", u.frame);
+        let probes = listed(&u);
+        let once: std::collections::HashSet<_> = probes.iter().map(|&(c, i, _)| (c, i)).collect();
+        assert_eq!(once.len(), probes.len());
+        for i in 0..PROBES {
+            let at = cell_of_slot(slot(i), IVec3::from_slice(&u.cascades[0].origin)).as_vec3() * SPACING[0];
+            if (at - bus).abs().cmple(BUS + SPACING[0] - 1e-3).all() {
+                let (.., share) = *probes.iter().find(|&&(c, k, _)| (c, k) == (0, i)).expect("a probe of the bus");
+                assert!((share - 0.5 / SPACING[0]).abs() < 1e-6, "{share}");
+            }
+        }
+    }
+    for still in [
+        mover(bus, BUS, 0.004),
+        mover(bus, Vec3::splat(0.1), 0.5),
+        mover(bus + Vec3::X * 900.0, BUS, 0.5),
+    ] {
+        let mut u = plain;
+        u.follow(&still, NEAR_ROOM);
+        assert_eq!(u, plain);
+    }
+    // a ship fills the finest grid: its probes take their turn, and more of
+    // the new light at it
+    let mut u = plain;
+    u.follow(&mover(camera, Vec3::new(40.0, 20.0, 15.0), 0.1), NEAR_ROOM);
+    assert_eq!(u.nears[0].size[3], NO_ENTRY);
+    let share = 0.1 / SPACING[0] * PROBES as f32 / u.cascades[0].plan[1] as f32;
+    assert!(listed(&u).iter().any(|&(c, _, s)| c == 0 && (s - share).abs() < 1e-5));
 }
 
 #[test]
@@ -651,10 +759,10 @@ fn the_update_passes_fold_the_rays_into_the_tiles() {
     gpu.run(&volume, &u, &dark);
     let again = gpu.read_tile(&volume.irr_atlas, tile_origin(0, slot(12), IRR_TILE), IRR_TILE);
     for (a, b) in again.iter().zip(&irr) {
-        let want = blend(Vec3::from_slice(&b[..3]), Vec3::ZERO, VALID | 1);
+        let want = blend(Vec3::from_slice(&b[..3]), Vec3::ZERO, VALID | 1, 0.0);
         assert!(close(Vec3::from_slice(&a[..3]), want, 2e-3), "{a:?} vs {want}");
         // every ray met nothing: the whole sky
-        let want = blend_sky(b[3], 1.0, VALID | 1);
+        let want = blend_sky(b[3], 1.0, VALID | 1, 0.0);
         assert!((a[3] - want).abs() < 2e-3, "sky {} vs {want}", a[3]);
     }
     let state = gpu.read_buffer(&volume.state, 48, 8);
@@ -673,5 +781,54 @@ fn the_update_passes_fold_the_rays_into_the_tiles() {
         let cell = cell_of_slot(slot(i % PROBES), moved[c as usize]);
         let kept = !entered(cell, origins[c as usize]);
         assert_eq!(state[i as usize] != 0, kept, "probe {i}");
+    }
+}
+
+/// The passes update the probes `entry` names, once each, and those near
+/// what moves take the share of their new light it asks for.
+#[test]
+fn the_update_passes_follow_what_moves() {
+    let _gpu = crate::test_gpu::lock();
+    let Some(gpu) = gpu() else {
+        eprintln!("no GPU adapter: skipped");
+        return;
+    };
+    let volume = GiVolume::new(&gpu.device, 64 + NEAR_ROOM);
+    let mut map = Clipmap::default();
+    let camera = Vec3::new(100.0, 90.0, 24.0);
+    let movers = [
+        mover(camera + Vec3::new(4.0, 6.0, -1.0), BUS, 0.5),
+        mover(camera + Vec3::new(12.0, 6.5, -1.0), BUS * 0.5, 1.2),
+    ]
+    .concat();
+    let run = |u: &GiUniforms, light: f32| {
+        let rays = vec![[light, light, light, 1.0]; (u.frame[0] * RAYS) as usize];
+        gpu.run(&volume, u, &rays);
+        let state = gpu.read_buffer(&volume.state, 0, u64::from(PROBES * CASCADES as u32) * 4);
+        bytemuck::cast_slice::<u8, u32>(&state).to_vec()
+    };
+    let mut frames = Vec::new();
+    for light in [0.2, 0.1] {
+        let mut u = map.advance(camera, 64, true);
+        u.follow(&movers, NEAR_ROOM);
+        assert!(u.near[0] >= 2 && u.frame[0] > 200, "{:?} {:?}", u.near, u.frame);
+        frames.push((u, run(&u, light)));
+    }
+    let mut want = vec![0; (PROBES * CASCADES as u32) as usize];
+    for (u, state) in &frames {
+        for (c, i, _) in (0..u.frame[0]).filter_map(|k| entry(u, k)) {
+            want[(c as u32 * PROBES + i) as usize] += 1;
+        }
+        for (i, (&got, &age)) in state.iter().zip(&want).enumerate() {
+            assert_eq!(got & AGE, age, "probe {i}");
+        }
+    }
+    let u = &frames[1].0;
+    let near: Vec<(usize, u32, f32)> = (0..u.frame[0]).filter_map(|k| entry(u, k)).filter(|e| e.2 > 0.5).collect();
+    assert!(!near.is_empty());
+    for (c, i, share) in near.into_iter().step_by(17) {
+        let tile = gpu.read_tile(&volume.irr_atlas, tile_origin(c as u32, slot(i), IRR_TILE), IRR_TILE);
+        let light = blend(Vec3::splat(0.2), Vec3::splat(0.1), VALID | 1, share).x;
+        assert!((tile[9][0] - light).abs() < 1e-3, "{} vs {light}", tile[9][0]);
     }
 }

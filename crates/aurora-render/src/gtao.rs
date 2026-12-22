@@ -450,7 +450,7 @@ struct GtaoU {
     /// A mat3x3 (columns padded to four).
     normal_view: [[f32; 4]; 3],
     /// Least weight and clip where the point moved on its own, then
-    /// [`surface_gate`].
+    /// [`surface_gate`] and [`passers_gate`].
     own: [f32; 4],
     /// A tile of a photo: its part of the photo (left, top, width, height,
     /// in fractions of it), and 1 in `context.x` when the samples past it
@@ -513,6 +513,13 @@ fn uniforms(
 /// `around` taken out.
 fn surface_gate(history: bool, off: bool) -> f32 {
     if history && !off { 1.0 } else { 0.0 }
+}
+
+/// 1 where a still pixel's history gives way to what passes by it (gtao.wgsl
+/// `passes_by`): with the prepass's motion, which tells it, and not with
+/// `AURORA_RT_AB`'s `wake` taken out.
+fn passers_gate(motion: bool, off: bool) -> f32 {
+    if motion && !off { 1.0 } else { 0.0 }
 }
 
 /// The current frame's least weight in the accumulation: the long history
@@ -1249,6 +1256,7 @@ impl Gtao {
         let temporal = next.map(|(_, history)| (frame.index, history));
         let mut u = uniforms(proj, reproj, intensity, t.size, t.quality, temporal, normals);
         u.own[2] = surface_gate(matches!(temporal, Some((_, true))), crate::rt_shadows::ab_around_off());
+        u.own[3] = passers_gate(normals.is_some(), crate::rt_shadows::ab_wake_off());
         if let Some(part) = photo {
             u.photo = part;
         }
@@ -1582,6 +1590,125 @@ mod tests {
         };
         for (got, want) in lack.iter().zip([0.0, 0.7, 0.85, 0.97, 0.7, 0.0]) {
             assert!((got - want).abs() < 1e-5, "{lack:?}");
+        }
+    }
+
+    // The ground beside a wheel that rolls past owes its occlusion to it: the
+    // history gives way there as fast as the wheel goes, whether the eye
+    // stands or goes along, and nowhere else. Kept for thirty frames, it
+    // drew a dark trail behind every wheel and foot.
+    #[test]
+    fn the_ground_forgets_the_occlusion_of_what_passes_by_gpu() {
+        let shader = include_str!("shaders/gtao.wgsl").replace("\r\n", "\n");
+        let function = |name| crate::blend_tests::shader_function(&shader, name, &["PASSER_LAG", "FAR"]);
+        let once = |name: &str| crate::blend_tests::shader_function(&shader, name, &[]);
+        let temporal = once("temporal");
+        assert!(temporal.contains("floor_w = max(floor_w, passes_by(uv, zc));"));
+        // one look a pixel, for its whole workgroup: eight of its own cost
+        // 0.05 ms a frame with nothing on the move
+        assert_eq!(temporal.matches("look_around(").count(), 1);
+        assert!(temporal.contains("passers[atomicAdd(&passers_found, 1u)] = met;"));
+        assert!(!once("passes_by").contains("textureLoad") && !once("passes_by").contains("depth0"));
+        assert_eq!(
+            [passers_gate(true, false), passers_gate(false, false), passers_gate(true, true)],
+            [1.0, 0.0, 0.0]
+        );
+        let passes = [once("look_around"), function("passes_by")]
+            .concat()
+            .replace("textureLoad(normal_tex, src, 0)", "drawn_at(src)")
+            .replace("textureDimensions(normal_tex)", "vec2<u32>(1024u)")
+            .replace("atomicLoad(&passers_found)", "passers_found");
+        // a wheel 0.3 m wide, 0.6 m long and high on the ground 5 m ahead and
+        // 1.6 m under the eye; a frame moves it `wheel` m on, and the eye
+        // `eye` m
+        let rule = format!(
+            "struct Gtao {{ proj: vec4<f32>, depth: vec4<f32>, radius: vec4<f32>, misc: vec4<f32>, temporal: vec4<f32>, reproj: mat4x4<f32>, normal_view: mat3x3<f32> }}
+var<private> g: Gtao;
+var<private> wheel: f32;
+var<private> eye: f32;
+var<private> passers: array<vec4<f32>, 64>;
+var<private> passers_found: u32;
+{}
+// (`pixel_noise` of a whole frame, the same in the renderer)
+fn pixel_noise(px: vec2<u32>, t: u32) -> vec2<f32> {{
+    let index = hilbert_index(px.x % HILBERT_WIDTH, px.y % HILBERT_WIDTH) + 288u * (t % 64u);
+    return fract(vec2<f32>(0.5) + f32(index) * vec2<f32>(0.75487766624669276005, 0.5698402909980532659114));
+}}
+{}{}
+// how far the ground or the wheel is through `uv`, and 1 on the wheel
+fn scene(uv: vec2<f32>) -> vec2<f32> {{
+    let to = view_position(uv, 1.0);
+    let front = to * 5.0;
+    if (abs(front.x) < 0.15 && front.y > -1.6 && front.y < -1.0) {{ return vec2<f32>(5.0, 1.0); }}
+    let over = -1.0 / min(to.y, -1e-4);
+    if (abs(to.x * over) < 0.15 && over > 5.0 && over < 5.6) {{ return vec2<f32>(over, 1.0); }}
+    return vec2<f32>(min(1.6 / max(-to.y, 1e-4), FAR), 0.0);
+}}
+fn uv_of(q: vec2<i32>) -> vec2<f32> {{ return (vec2<f32>(q) + vec2<f32>(0.5)) / target_size(); }}
+fn depth0(q: vec2<i32>) -> f32 {{ return scene(uv_of(q)).x; }}
+fn drawn_at(q: vec2<i32>) -> vec4<f32> {{
+    let uv = uv_of(q);
+    let met = scene(uv);
+    if (met.x >= FAR * 0.5) {{ return vec4<f32>(0.0); }}
+    let then = view_position(uv, met.x) + vec3<f32>(0.0, 0.0, eye - wheel * met.y);
+    let was = vec2<f32>(then.x, -then.y) * g.proj.xy / then.z * 0.5 + vec2<f32>(0.5);
+    return vec4<f32>(0.5, 0.5, uv - was);
+}}
+{passes}
+fn rule(v: vec4<f32>) -> f32 {{
+    let f = 1.7;
+    wheel = v.z;
+    eye = v.w;
+    g.proj = vec4<f32>(f, f, 0.0, 0.0);
+    g.depth = vec4<f32>(0.1, 0.0, 1024.0, 1024.0);
+    g.radius = vec4<f32>({EFFECT_RADIUS:?}, 0.0, 0.0, 0.0);
+    g.misc = vec4<f32>(0.0, 1.0, 1.0, 1.0);
+    g.reproj = mat4x4<f32>(vec4<f32>(f, 0.0, 0.0, 0.0), vec4<f32>(0.0, f, 0.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 1.0), vec4<f32>(0.0, 0.0, 0.1, eye));
+    g.normal_view = mat3x3<f32>(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(0.0, 1.0, 0.0));
+    // the ground `v.y` m this side of the wheel, over 64 frames
+    let at = vec3<f32>(v.x, -1.6, 5.0 - v.y);
+    let uv = vec2<f32>(at.x, -at.y) * f / at.z * 0.5 + vec2<f32>(0.5);
+    let px = vec2<i32>(uv * target_size());
+    var sum = 0.0;
+    for (var t = 0u; t < 64u; t++) {{
+        g.temporal = vec4<f32>(f32(t), 0.0, 0.0, 0.0);
+        // (its workgroup's looks)
+        passers_found = 0u;
+        for (var i = 0; i < 64; i++) {{
+            let q = px / 8 * 8 + vec2<i32>(i % 8, i / 8);
+            let met = look_around(q, depth0(q));
+            if (met.w > 0.0) {{
+                passers[passers_found] = met;
+                passers_found += 1u;
+            }}
+        }}
+        sum += passes_by(uv_of(px), depth0(px)) / 64.0;
+    }}
+    return sum;
+}}",
+            crate::blend_tests::shader_function(&shader, "hilbert_index", &["HILBERT_WIDTH"]),
+            once("target_size"),
+            [once("view_position"), once("ground_step")].concat(),
+        );
+        // beside it, 10 cm and 40 cm behind it, and out of its reach
+        let of = |wheel: f32, eye: f32| {
+            let places = [[0.0, 0.1], [0.0, 0.4], [0.0, 1.2]].map(|[x, y]| [x, y, wheel, eye]);
+            crate::blend_tests::evaluate(&rule, &places)
+        };
+        let Some(still) = of(0.0, 0.0) else {
+            return;
+        };
+        assert_eq!(still, [0.0; 3]);
+        for eye in [0.02, 0.05, 0.5] {
+            let still = of(0.0, eye).expect("a GPU, as above");
+            assert!(still.iter().all(|w| *w < 0.01), "the eye alone, {eye} m a frame: {still:?}");
+        }
+        for (wheel, eye) in [(0.05, 0.0), (0.05, 0.05), (0.5, 0.5)] {
+            let w = of(wheel, eye).expect("a GPU, as above");
+            assert!(
+                w[0] > 0.6 && w[1] > 0.15 && w[1] <= w[0] && w[2] == 0.0,
+                "{wheel} m a frame, the eye {eye}: {w:?}"
+            );
         }
     }
 

@@ -11323,6 +11323,7 @@ impl Backend {
                 .and_then(|t| t.reflect.as_ref())
                 .filter(|r| rr_here && r.told)
                 .map(|r| &r.hit),
+            traced: rr_here && self.targets.rt.is_some(),
         }
     }
 
@@ -21005,6 +21006,10 @@ impl Backend {
                             far: f.far,
                             fov_y: f.fov_y,
                             spec_hit: self.reflect_traced && !crate::rt_shadows::ab_guide_off(),
+                            movers: match &self.rt {
+                                Some(rt) if self.rt_now && !crate::rt_shadows::ab_wake_off() => rt.movers(),
+                                _ => Default::default(),
+                            },
                         },
                     )
                 });

@@ -30,6 +30,20 @@ struct GiUniforms {
     frame: vec4<u32>,
     // this frame's rotation of the rays (columns)
     rotation: array<vec4<f32>, 3>,
+    // x: the boxes of `nears`
+    near: vec4<u32>,
+    nears: array<GiNear, GI_NEARS>,
+}
+
+// The cells of a grid around a thing that moves (gi.rs `follow`).
+struct GiNear {
+    // the first cell (xyz), the grid (w)
+    cell: vec4<i32>,
+    // the cells along each axis (xyz), the first one's entry in the frame's
+    // update list (w, GI_NONE: they wait for their turn)
+    size: vec4<u32>,
+    // x: the least share of its new light a probe takes at an update
+    share: vec4<f32>,
 }
 
 const GI_PI: f32 = 3.14159265358979;
@@ -123,19 +137,65 @@ fn gi_cell_of_slot(s: vec3<u32>, origin: vec3<i32>) -> vec3<i32> {
     return origin + vec3<i32>(gi_wrap(vec3<i32>(s) - origin));
 }
 
-// Cascade and probe of entry `k` of the frame's update list (x GI_NONE
-// past its end).
-fn gi_update_probe(k: u32) -> vec2<u32> {
+// Whether box `b` (`GiNear`) holds the cell `cell` of cascade `c`.
+fn gi_near_holds(b: u32, c: u32, cell: vec3<i32>) -> bool {
+    let box = gi.nears[b];
+    let d = cell - box.cell.xyz;
+    return u32(box.cell.w) == c && all(d >= vec3<i32>(0)) && all(d < vec3<i32>(box.size.xyz));
+}
+
+// The first of the first `count` boxes that holds the cell, GI_NONE when
+// none does.
+fn gi_near_of(c: u32, cell: vec3<i32>, count: u32) -> u32 {
+    for (var b = 0u; b < count; b++) {
+        if (gi_near_holds(b, c, cell)) {
+            return b;
+        }
+    }
+    return GI_NONE;
+}
+
+// Cascade and probe of entry `k` of the frame's update list, and the box
+// around what moves that holds it, or GI_NONE (x GI_NONE past the list's
+// end, and where another entry updates the same probe: gi.rs `entry`).
+fn gi_update_entry(k: u32) -> vec3<u32> {
+    let none = vec3<u32>(GI_NONE, 0u, GI_NONE);
     if (k >= gi.frame.x) {
-        return vec2<u32>(GI_NONE, 0u);
+        return none;
     }
     for (var c = 0u; c < GI_CASCADES; c++) {
         let p = gi.cascades[c].plan;
         if (k >= p.z && k < p.z + p.y) {
-            return vec2<u32>(c, (p.x + k - p.z) % gi.dims.w);
+            let i = (p.x + k - p.z) % gi.dims.w;
+            if (gi.near.x == 0u) {
+                return vec3<u32>(c, i, GI_NONE);
+            }
+            let b = gi_near_of(c, gi_cell_of_slot(gi_slot(i), gi.cascades[c].origin.xyz), gi.near.x);
+            if (b != GI_NONE && gi.nears[b].size.w != GI_NONE) {
+                return none;
+            }
+            return vec3<u32>(c, i, b);
         }
     }
-    return vec2<u32>(GI_NONE, 0u);
+    for (var b = 0u; b < gi.near.x; b++) {
+        let box = gi.nears[b];
+        let n = k - box.size.w;
+        if (box.size.w == GI_NONE || k < box.size.w || n >= box.size.x * box.size.y * box.size.z) {
+            continue;
+        }
+        let at = vec3<u32>(n % box.size.x, (n / box.size.x) % box.size.y, n / (box.size.x * box.size.y));
+        let cell = box.cell.xyz + vec3<i32>(at);
+        let c = u32(box.cell.w);
+        if (gi_near_of(c, cell, b) != GI_NONE) {
+            return none;
+        }
+        return vec3<u32>(c, gi_slot_index(gi_wrap(cell)), b);
+    }
+    return none;
+}
+
+fn gi_update_probe(k: u32) -> vec2<u32> {
+    return gi_update_entry(k).xy;
 }
 
 // The position of probe `i` of cascade `c`: its cell's corner, moved by

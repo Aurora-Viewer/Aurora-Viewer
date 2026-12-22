@@ -393,7 +393,7 @@ pub struct Faces {
 /// the next few when another skeleton has it.
 pub(crate) const FIBER_SLOTS: usize = 64;
 /// The vectors of the things that move ([`crate::rt_movers::Movers::table`]).
-const MOVER_ROWS: usize = crate::rt_movers::MAX_MOVERS * crate::rt_movers::MOVER_VECTORS;
+pub(crate) const MOVER_ROWS: usize = crate::rt_movers::MAX_MOVERS * crate::rt_movers::MOVER_VECTORS;
 const FIBER_PROBES: usize = 4;
 /// The image of the light of the places the passes without a screen of their
 /// own are drawn from (`GiTargets::points`): in its first row how open the
@@ -3460,6 +3460,13 @@ pub(crate) fn ab_around_off() -> bool {
     ab_out().is_some_and(|ab| ab.around)
 }
 
+/// Whether `wake` is taken out this frame: the still ground then keeps the
+/// occlusion of what passes by it, as before (gtao.wgsl `passes_by`; the
+/// traced passes read the part themselves).
+pub(crate) fn ab_wake_off() -> bool {
+    gi_parts() & PART_WAKE == 0
+}
+
 /// Whether `settle` is taken out this frame: a surface that moves then
 /// keeps its few frames of glossy reflection whatever they show, as before
 /// (rt_reflect.wgsl `cs_gloss`; the bounced light reads the part itself).
@@ -4120,6 +4127,7 @@ struct GiU {
     jitter_back: [f32; 4],
     fibers: [[f32; 4]; FIBER_SLOTS],
     movers: [[f32; 4]; MOVER_ROWS],
+    prev_eye_from_clip: [[f32; 4]; 4],
 }
 
 /// Last frame's clip position of what this frame draws at a clip position
@@ -9395,6 +9403,10 @@ impl RtShadows {
                 .to_array(),
             fibers,
             movers: self.movers.0,
+            prev_eye_from_clip: clip_from_eye(g.prev_clip_from_world, g.prev_camera, g.prev_jitter, glam::DVec3::ZERO)
+                .inverse()
+                .as_mat4()
+                .to_cols_array_2d(),
         };
         put(device, queue, encoder, &g.buffer, bytemuck::bytes_of(&u), round);
         // the probes first: the hits of this frame's rays read their light
@@ -9415,6 +9427,11 @@ impl RtShadows {
                 snowing: crate::rt_hit_light::snowing(&light.snow),
                 scene_group: &scene_group,
                 textures: &scene.textures,
+                movers: if gi_parts() & PART_WAKE != 0 {
+                    &self.movers.0[..self.movers.1 * crate::rt_movers::MOVER_VECTORS]
+                } else {
+                    &[]
+                },
                 counts: g.counts.as_ref().map(|c| &c.buffer),
             },
             round,
@@ -9732,6 +9749,11 @@ impl RtShadows {
     /// one the view's composite reads (ssr.wgsl `fs_ssr_rt`).
     pub(crate) fn mirror_written(&self) -> usize {
         self.reflect.as_ref().map_or(0, |r| r.last)
+    }
+
+    /// The things that moved near the view this frame ([`Faces::movers`]).
+    pub(crate) fn movers(&self) -> ([[f32; 4]; MOVER_ROWS], usize) {
+        self.movers
     }
 
     pub(crate) fn reflects(&self) -> bool {
@@ -11615,6 +11637,583 @@ fn rule(v: vec4<f32>) -> f32 {{
         }
     }
 
+    /// The light of a lit road on the back of a vehicle that drives `step` a
+    /// frame away from it (0.5: half of what the back faces is road), as
+    /// rt_gi.wgsl's trace passes its picks from frame to frame, the mean of
+    /// many pixels; the view goes along, 8 m behind.
+    /// With `stops`, it drives 24 frames and rolls out as it is drawn to
+    /// (world/motion.rs `drawable_step`), and each pixel gives the most light
+    /// it had from then on.
+    fn road_on_a_back(step: f32, front: bool, ends: f32) -> Option<Vec<f32>> {
+        let gi = include_str!("shaders/rt_gi.wgsl").replace("\r\n", "\n");
+        let history = include_str!("shaders/rt_history.wgsl").replace("\r\n", "\n");
+        let own = |name: &str| crate::blend_tests::shader_function(&gi, name, &[]);
+        for line in [
+            "seat = seat_then(q, guide.z, seat_n);",
+            "let stood = select(origin, seat, reseated);",
+            "if (part(PART_WAKE) && (back.moving || any(step_of(world) != vec3<f32>(0.0)))) {",
+            "w *= f32(there) * moved_share(was.hit, was.normal, f32(rays), was.rays, stood + rides, seat_n, origin, n).y;",
+            "sum *= moved_share(pick.hit, pick.normal, f32(rays), was.rays, stood + goes, seat_n, origin, n).x;",
+            // (the numbers the rule below copies)
+            "const JACOBIAN_MAX: f32 = 4.0;",
+            "const MOVED_AGES: vec4<f32> = vec4<f32>(0.0, 3.0, 7.0, 15.0);",
+        ] {
+            assert_eq!(gi.matches(line).count(), 1, "{line}");
+        }
+        let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.6, 0.1);
+        let look = if front { glam::Vec3::NEG_X } else { glam::Vec3::X };
+        let from_clip = (proj * glam::camera::rh::view::look_at_mat4(glam::Vec3::ZERO, look, glam::Vec3::Z)).inverse();
+        let columns: Vec<String> = from_clip.to_cols_array().iter().map(|v| format!("{v:?}")).collect();
+        let rule = format!(
+            "const PI: f32 = 3.14159265;
+const JACOBIAN_MAX: f32 = 4.0;
+const WEIGHT_MAX: f32 = 1.0e4;
+const MOVED_AGES: vec4<f32> = vec4<f32>(0.0, 3.0, 7.0, 15.0);
+fn luma(c: vec3<f32>) -> f32 {{ return c.x; }}
+struct Params {{ mode: vec4<f32>, screen: vec4<f32>, prev_camera: vec4<f32>, prev_eye_from_clip: mat4x4<f32> }}
+struct Pick {{ hit: vec3<f32>, normal: vec3<f32>, light: vec3<f32>, weight: f32, rays: f32 }}
+var<private> params: Params;
+var<private> guide: vec4<f32>;
+var<private> seed: u32;
+fn grid_step() -> i32 {{ return 2; }}
+fn ray_lift(dist: f32) -> f32 {{ return 0.001 + 0.0005 * dist; }}
+fn toss() -> f32 {{
+    seed = seed * 747796405u + 2891336453u;
+    let w = ((seed >> ((seed >> 28u) + 4u)) ^ seed) * 277803737u;
+    return f32(((w >> 22u) ^ w) >> 8u) / 16777216.0;
+}}
+{}{}{}{}{}
+fn rule(v: vec4<f32>) -> f32 {{
+    seed = u32(v.x) * 7919u + u32(v.y) * 104729u + 17u;
+    params.mode = vec4<f32>(64.0, 0.0, 0.0, 1.0);
+    params.screen = vec4<f32>(1600.0, 1000.0, 1.0 / 1600.0, 1.0 / 1000.0);
+    params.prev_eye_from_clip = mat4x4<f32>({});
+    let n = vec3<f32>({:?}, 0.0, 0.0);
+    guide = vec4<f32>(pack_normal(n), 8.0, 0.0);
+    var was = Pick(vec3<f32>(0.0), vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0), 0.0, 0.0);
+    var light = 0.0;
+    var most = 0.0;
+    var gone = 0.0;
+    var step = v.z;
+    for (var frame = 0u; frame < 64u; frame++) {{
+        if (v.w > 1.5 && frame >= 24u) {{ step *= 0.825; }}
+        gone += step;
+        let moved = step >= 2.0e-4;
+        let here = vec3<f32>(100.0 + gone, 50.0, 21.0);
+        params.prev_camera = vec4<f32>(here - vec3<f32>(step, 0.0, 0.0) + n * 8.0, 1.0);
+        let origin = here + n * ray_lift(8.0);
+        let dir = cosine_dir(n, vec2<f32>(toss(), toss()));
+        var pick = Pick(vec3<f32>(0.0), vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0), 0.0, 1.0);
+        let seat = seat_then(vec2<i32>(400, 250), guide.z, unpack_normal(guide.xy));
+        var sum = 0.0;
+        if (dir.z < 0.0 && dir.z * 64.0 < -1.0) {{
+            pick.hit = origin - dir * (origin.z - 20.0) / dir.z;
+            sum = 1.0;
+        }}
+        if (was.rays > 0.0) {{
+            was.rays = min(was.rays, select(20.0, 8.0, step > 0.014));
+            var w = worth(was.light, was.hit, origin, n) * was.weight * was.rays;
+            if (moved) {{
+                w *= moved_share(was.hit, was.normal, 1.0, was.rays, seat, n, origin, n).y;
+                if (sum > 0.0) {{ sum *= moved_share(pick.hit, pick.normal, 1.0, was.rays, seat, n, origin, n).x; }}
+            }}
+            sum += w;
+            pick.rays += was.rays;
+            if (w > 0.0 && toss() * sum < w) {{ pick.hit = was.hit; }}
+        }}
+        let p = worth(pick.light, pick.hit, origin, n);
+        pick.weight = select(0.0, sum / (pick.rays * p), p > 0.0);
+        if (frame >= 16u) {{ light += p * pick.weight / 48.0; }}
+        if (frame >= 24u) {{ most = max(most, p * pick.weight); }}
+        was = pick;
+    }}
+    return select(light, most, v.w > 0.5);
+}}",
+            own("carried"),
+            own("seat_then"),
+            own("worth") + &own("moved_share") + &own("drawn_from"),
+            own("cosine_dir"),
+            [("pack_normal", history.as_str()), ("unpack_normal", gi.as_str())]
+                .map(|(name, source)| crate::blend_tests::shader_function(source, name, &[]))
+                .concat(),
+            columns.join(", "),
+            if front { 1.0 } else { -1.0 },
+        );
+        let pixels: Vec<[f32; 4]> = (0..16384).map(|i| [(i % 128) as f32, (i / 128) as f32, step, ends]).collect();
+        crate::blend_tests::evaluate(&rule, &pixels)
+    }
+
+    /// A vehicle's back is lit by the road behind it as at rest, whatever
+    /// its speed, and so is its front by the road ahead: the hits of the
+    /// frames before stay where they were, further from the one and nearer
+    /// to the other.
+    #[test]
+    fn a_body_that_drives_keeps_the_light_of_its_road_gpu() {
+        let mean = |lit: Vec<f32>| lit.iter().sum::<f32>() / lit.len() as f32;
+        let Some(still) = road_on_a_back(0.0, false, 0.0).map(mean) else {
+            return;
+        };
+        assert!((still - 0.5).abs() < 0.02, "{still}");
+        for step in [0.05, 0.25, 0.5, 1.0] {
+            for front in [false, true] {
+                let lit = road_on_a_back(step, front, 0.0).map(mean).expect("a GPU, as above");
+                assert!((lit - 0.5).abs() < 0.025, "{step} m a frame, front {front}: {lit}");
+            }
+        }
+    }
+
+    /// A vehicle lights the road it leaves behind as it does at rest: the
+    /// hits on it go along with it. The road 4 m behind a back 2.5 m wide
+    /// and high that drives `v.z` a frame, all it sees as bright: what it
+    /// receives over what it would at rest, the mean of 24 frames.
+    #[test]
+    fn a_body_that_drives_lights_the_road_behind_it_gpu() {
+        let gi = include_str!("shaders/rt_gi.wgsl").replace("\r\n", "\n");
+        let own = |name: &str| crate::blend_tests::shader_function(&gi, name, &[]);
+        let constant = |name: &str| {
+            gi.lines()
+                .find(|l| l.starts_with(&format!("const {name}: ")))
+                .unwrap_or_else(|| panic!("{name}"))
+        };
+        let constants = ["FOLLOW", "MOVERS", "ON_MOVER", "JACOBIAN_MAX", "MOVED_AGES"]
+            .map(constant)
+            .join("\n");
+        let rule = format!(
+            "const PI: f32 = 3.14159265;
+{constants}
+struct Params {{ mode: vec4<f32>, changes: vec4<f32>, movers: array<vec4<f32>, 24> }}
+var<private> params: Params;
+var<private> seed: u32;
+fn toss() -> f32 {{
+    seed = seed * 747796405u + 2891336453u;
+    let w = ((seed >> ((seed >> 28u) + 4u)) ^ seed) * 277803737u;
+    return f32(((w >> 22u) ^ w) >> 8u) / 16777216.0;
+}}
+{}
+// how far along `dir` from the road the back at `back` stands, or -1
+fn meets(dir: vec3<f32>, back: f32) -> f32 {{
+    if (dir.x <= 1e-4) {{ return -1.0; }}
+    let t = back / dir.x;
+    let at = dir * t;
+    return select(-1.0, t, abs(at.y) < 1.25 && at.z > 0.5 && at.z < 3.0);
+}}
+fn rule(v: vec4<f32>) -> f32 {{
+    seed = u32(v.x) * 7919u + u32(v.y) * 104729u + 17u;
+    let up = vec3<f32>(0.0, 0.0, 1.0);
+    let facing = vec3<f32>(-1.0, 0.0, 0.0);
+    params.mode = vec4<f32>(200.0, 0.0, 0.0, 1.0);
+    params.changes = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    params.movers[1] = vec4<f32>(3.0, 1.25, 1.25, 2.5);
+    params.movers[2] = vec4<f32>(1.0, 0.0, 0.0, 0.0);
+    var hit = vec3<f32>(0.0);
+    var on_back = false;
+    var weight = 0.0;
+    var rays = 0.0;
+    var light = 0.0;
+    for (var frame = 0u; frame < 88u; frame++) {{
+        // (it stands 4 m away until the history is whole)
+        let step = select(0.0, v.z, frame >= 64u);
+        let back = 4.0 + step * f32(max(frame, 63u) - 63u);
+        params.movers[0] = vec4<f32>(back + 3.0, 0.0, 1.75, step);
+        let dir = cosine_dir(up, vec2<f32>(toss(), toss()));
+        let t = meets(dir, back);
+        var sum = 1.0;
+        var count = 1.0;
+        var chosen = dir * select(30.0, t, t > 0.0);
+        var chosen_back = t > 0.0;
+        if (rays > 0.0) {{
+            rays = min(rays, 20.0);
+            var there = true;
+            var shares = vec2<f32>(1.0);
+            if (on_back) {{
+                let rides = step_since(hit);
+                let to = hit + rides;
+                let at = meets(normalize(to), back);
+                there = at > 0.0 && abs(at - length(to)) < FOLLOW;
+                hit = to;
+                if (any(rides != vec3<f32>(0.0))) {{ shares.y = moved_share(hit, facing, 1.0, rays, rides, up, vec3<f32>(0.0), up).y; }}
+            }}
+            let goes = step_of(chosen);
+            if (chosen_back && any(goes != vec3<f32>(0.0))) {{
+                shares.x = moved_share(chosen, facing, 1.0, rays, goes, up, vec3<f32>(0.0), up).x;
+            }}
+            {{
+                let w = max(normalize(hit).z, 0.0) / PI * weight * rays * f32(there) * shares.y;
+                sum *= shares.x;
+                sum += w;
+                count += rays;
+                if (toss() * sum < w) {{ chosen = hit; chosen_back = on_back; }}
+            }}
+        }}
+        hit = chosen;
+        on_back = chosen_back;
+        rays = count;
+        let p = max(normalize(hit).z, 0.0) / PI;
+        weight = select(0.0, sum / (count * p), p > 0.0);
+        // (what comes off the back alone)
+        if (frame >= 64u && on_back) {{ light += p * weight / 24.0; }}
+        if (frame >= 64u) {{
+            var held = 0.0;
+            for (var i = 0u; i < 8u; i++) {{ if (meets(cosine_dir(up, vec2<f32>(toss(), toss())), back) > 0.0) {{ held += 0.125; }} }}
+            light -= v.w * held / 24.0;
+        }}
+    }}
+    return light;
+}}",
+            ["cosine_dir", "step_of", "step_since", "moved_share", "drawn_from", "carried"]
+                .map(own)
+                .concat(),
+        );
+        let lit = |step: f32, less: f32| {
+            let pixels: Vec<[f32; 4]> = (0..16384).map(|i| [(i % 128) as f32, (i / 128) as f32, step, less]).collect();
+            let lit = crate::blend_tests::evaluate(&rule, &pixels)?;
+            Some(lit.iter().sum::<f32>() / lit.len() as f32)
+        };
+        for step in [0.0, 0.05, 0.25, 0.5, 1.0] {
+            let Some(comes) = lit(step, 0.0) else {
+                return;
+            };
+            // (what it should: as many rays as see the back)
+            let due = comes - lit(step, 1.0).expect("a GPU, as above");
+            assert!((comes / due - 1.0).abs() < 0.1, "{step} m a frame: {comes} of {due}");
+        }
+    }
+
+    /// The road under and behind a vehicle takes the light of the place it
+    /// shows it now: its underside is dark but near its rear, 0.5 m over the
+    /// road, and drives over it. A hit kept its way, and slid towards the
+    /// rear with the light of where it had been: the road behind a bus was a
+    /// twentieth darker than at rest from 15 m/s on. What it receives over
+    /// what as many rays bring by themselves, while the rear goes from 1.5 m
+    /// before it to where nothing comes from it.
+    #[test]
+    fn the_road_takes_the_light_of_the_place_a_vehicle_shows_it_gpu() {
+        let gi = include_str!("shaders/rt_gi.wgsl").replace("\r\n", "\n");
+        let own = |name: &str| crate::blend_tests::shader_function(&gi, name, &[]);
+        for line in [
+            "rides = step_since(was.hit);",
+            "at = follows(origin, was.hit + rides, any(rides != vec3<f32>(0.0)));",
+            "w *= f32(there) * moved_share(was.hit, was.normal, f32(rays), was.rays, stood + rides, seat_n, origin, n).y;",
+            "sum *= moved_share(pick.hit, pick.normal, f32(rays), was.rays, stood + goes, seat_n, origin, n).x;",
+        ] {
+            assert_eq!(gi.matches(line).count(), 1, "{line}");
+        }
+        let constant = |name: &str| {
+            gi.lines()
+                .find(|l| l.starts_with(&format!("const {name}: ")))
+                .unwrap_or_else(|| panic!("{name}"))
+        };
+        let rule = format!(
+            "const PI: f32 = 3.14159265;
+{}
+struct Params {{ mode: vec4<f32>, changes: vec4<f32>, movers: array<vec4<f32>, 24> }}
+var<private> params: Params;
+var<private> seed: u32;
+fn toss() -> f32 {{
+    seed = seed * 747796405u + 2891336453u;
+    let w = ((seed >> ((seed >> 28u) + 4u)) ^ seed) * 277803737u;
+    return f32(((w >> 22u) ^ w) >> 8u) / 16777216.0;
+}}
+{}
+// how far along `dir` the underside is, its rear at `rear`, or -1
+fn under(dir: vec3<f32>, rear: f32) -> f32 {{
+    if (dir.z <= 1e-3) {{ return -1.0; }}
+    let at = dir * (0.5 / dir.z);
+    return select(-1.0, 0.5 / dir.z, abs(at.y) < 1.25 && at.x > rear && at.x < rear + 6.0);
+}}
+fn glow(hit: vec3<f32>, rear: f32) -> f32 {{ return exp(-2.0 * max(hit.x - rear, 0.0)); }}
+fn rule(v: vec4<f32>) -> f32 {{
+    seed = u32(v.x) * 7919u + u32(v.y) * 104729u + 17u;
+    let up = vec3<f32>(0.0, 0.0, 1.0);
+    let down = -up;
+    params.mode = vec4<f32>(200.0, 0.0, 0.0, 1.0);
+    params.changes = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    params.movers[1] = vec4<f32>(3.0, 1.25, 1.25, 3.3);
+    params.movers[2] = vec4<f32>(1.0, 0.0, 0.0, 0.0);
+    var hit = vec3<f32>(0.0);
+    var on_it = false;
+    var weight = 0.0;
+    var rays = 0.0;
+    var light = 0.0;
+    var got = 0.0;
+    let frames = u32(4.0 / v.z);
+    for (var frame = 0u; frame < 32u + frames; frame++) {{
+        // (it drives before it is looked at, as long as a history is)
+        let rear = -1.5 + v.z * (f32(frame) - 32.0);
+        params.movers[0] = vec4<f32>(rear + 3.0, 0.0, 1.75, v.z);
+        let dir = cosine_dir(up, vec2<f32>(toss(), toss()));
+        let t = under(dir, rear);
+        var chosen = dir * max(t, 0.0);
+        let bright = select(0.0, glow(chosen, rear), t > 0.0);
+        if (v.w > 0.5) {{
+            if (frame >= 32u) {{ got += bright; }}
+            continue;
+        }}
+        var sum = bright;
+        var count = 1.0;
+        if (rays > 0.0) {{
+            var there = true;
+            var stood = vec3<f32>(0.0);
+            if (on_it) {{
+                let ride = step_since(hit);
+                hit += ride;
+                there = under(normalize(hit), rear) > 0.0;
+                stood = ride;
+            }}
+            if (there || on_it) {{
+                rays = min(rays, 20.0);
+                var w = max(normalize(hit).z, 0.0) / PI * light * weight * rays;
+                if (on_it) {{ w *= f32(there) * moved_share(hit, down, 1.0, rays, stood, up, vec3<f32>(0.0), up).y; }}
+                if (t > 0.0) {{ sum *= moved_share(chosen, down, 1.0, rays, step_of(chosen), up, vec3<f32>(0.0), up).x; }}
+                sum += w;
+                count += rays;
+                if (toss() * sum < w) {{ chosen = hit; }} else {{ light = bright; on_it = t > 0.0; }}
+            }} else {{
+                light = bright;
+                on_it = t > 0.0;
+            }}
+        }} else {{
+            light = bright;
+            on_it = t > 0.0;
+        }}
+        hit = chosen;
+        rays = count;
+        let p = select(0.0, max(normalize(hit).z, 0.0) / PI * light, on_it);
+        weight = select(0.0, sum / (count * p), p > 0.0);
+        if (frame >= 32u) {{ got += p * weight; }}
+    }}
+    return got * v.z;
+}}",
+            ["MOVERS", "ON_MOVER", "JACOBIAN_MAX", "MOVED_AGES"].map(constant).join("\n"),
+            ["cosine_dir", "step_of", "step_since", "moved_share", "drawn_from", "carried"]
+                .map(own)
+                .concat(),
+        );
+        let received = |step: f32, plain: f32| {
+            let pixels: Vec<[f32; 4]> = (0..49152).map(|i| [(i % 256) as f32, (i / 256) as f32, step, plain]).collect();
+            let got = crate::blend_tests::evaluate(&rule, &pixels)?;
+            Some(got.iter().sum::<f32>() / got.len() as f32)
+        };
+        for step in [0.05, 0.25, 0.5, 1.0] {
+            let Some(comes) = received(step, 0.0) else {
+                return;
+            };
+            let due = received(step, 1.0).expect("a GPU, as above");
+            assert!((comes / due - 1.0).abs() < 0.03, "{step} m a frame: {comes} of {due}");
+        }
+    }
+
+    /// A hit on what drives takes the light last frame's picture has of it,
+    /// where it was then: its back 7 m before the eye, which stands or goes
+    /// along with it, met by rays from the road 4 m behind. Looked for where
+    /// it is now, it was not found from 16 m/s on, and lit by the probes
+    /// alone.
+    /// And the road beside it is as lit as it is now: read where it is, it had
+    /// the light of a place a frame's drive nearer to the vehicle.
+    #[test]
+    fn a_hit_on_what_drives_is_found_in_last_frames_picture_gpu() {
+        let gi = include_str!("shaders/rt_gi.wgsl").replace("\r\n", "\n");
+        assert_eq!(
+            gi.matches("var before = seen_before(at, way, on_posed && part(PART_WAKE));")
+                .count(),
+            1
+        );
+        let own = |name: &str| crate::blend_tests::shader_function(&gi, name, &[]);
+        let mut seen = own("shown_then") + &own("seen_before");
+        for (read, given) in [
+            ("textureLoad(depth_tex, px, 0)", "shown(px, 0.0).w"),
+            ("textureLoad(scene_depth_tex, px, 0)", "shown(px, 0.0).w"),
+            ("textureLoad(prev_guide, q, 0)", "guide_then(q)"),
+            ("textureLoad(scene_tex, shown_at, 0).rgb", "vec3<f32>(shown(shown_at, 1.0).x)"),
+            ("textureLoad(scene_tex, px, 0).rgb", "vec3<f32>(0.0)"),
+        ] {
+            assert!(seen.contains(read), "{read}");
+            seen = seen.replace(read, given);
+        }
+        let rule = format!(
+            "const MOVERS: u32 = 8u;
+const ON_MOVER: f32 = 0.02;
+const PART_FACING: u32 = 2u;
+const PART_WAKE: u32 = 256u;
+struct Params {{
+    clip_from_world: mat4x4<f32>, scene_clip_from_world: mat4x4<f32>, scene_world_from_clip: mat4x4<f32>,
+    camera: vec4<f32>, prev_camera: vec4<f32>, screen: vec4<f32>, half: vec4<f32>, scene: vec4<f32>,
+    mode: vec4<f32>, grid: vec4<f32>, changes: vec4<f32>, movers: array<vec4<f32>, 24>,
+}}
+struct Seen {{ light: vec3<f32>, normal: vec3<f32>, seen: bool }}
+var<private> params: Params;
+var<private> step: f32;
+fn part(p: u32) -> bool {{ return true; }}
+fn grid_step() -> i32 {{ return 2; }}
+fn eye(ago: f32) -> vec3<f32> {{ return select(params.camera.xyz, params.prev_camera.xyz, ago > 0.5); }}
+fn along(px: vec2<i32>) -> vec3<f32> {{
+    let ndc = (vec2<f32>(px) + vec2<f32>(0.5)) / params.screen.xy * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
+    return vec3<f32>(1.0, -ndc.x, ndc.y);
+}}
+// the road's light: a tenth at the back, twice that from 2.5 m behind it on
+fn road(x: f32, ago: f32) -> f32 {{
+    return 0.1 + 0.04 * clamp(100.0 - step * ago - x, 0.0, 2.5);
+}}
+// what a pixel showed `ago` frames ago: its light (the back's 1, or the
+// road's), how far on, and its depth
+fn at_road(px: vec2<i32>, ago: f32, down: f32) -> f32 {{ return eye(ago).x + along(px).x * down; }}
+fn shown(px: vec2<i32>, ago: f32) -> vec4<f32> {{
+    let to = along(px);
+    let far = 100.0 - step * ago - eye(ago).x;
+    let at = eye(ago) + to * far;
+    if (abs(at.y) < 1.25 && at.z > 0.5 && at.z < 3.0) {{ return vec4<f32>(1.0, far, 0.0, 0.1 / far); }}
+    if (to.z > -1e-3) {{ return vec4<f32>(0.0); }}
+    let down = eye(ago).z / -to.z;
+    return vec4<f32>(road(at_road(px, ago, down), ago), down, 0.0, 0.1 / down);
+}}
+fn guide_then(q: vec2<i32>) -> vec4<f32> {{
+    let was = shown(q * 2, 1.0);
+    return vec4<f32>(select(vec2<f32>(0.0), vec2<f32>(-1.0, 0.0), was.x > 0.5), length(along(q * 2)) * was.y, 0.0);
+}}
+fn unproject(px: vec2<i32>, depth: f32) -> vec3<f32> {{ return params.camera.xyz + along(px) * (0.1 / depth); }}
+fn normal_at(px: vec2<i32>, depth: f32) -> vec3<f32> {{
+    return select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(-1.0, 0.0, 0.0), shown(px, 0.0).x > 0.5);
+}}
+fn view(from_eye: vec3<f32>) -> mat4x4<f32> {{
+    return mat4x4<f32>(vec4<f32>(0.0, 0.0, 0.0, 1.0), vec4<f32>(-1.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 1.0, 0.0, 0.0),
+        vec4<f32>(0.0, -from_eye.z, 0.1, -from_eye.x));
+}}
+{}
+fn rule(v: vec4<f32>) -> f32 {{
+    step = v.z;
+    params.camera = vec4<f32>(93.0, 0.0, 1.75, 0.0);
+    params.prev_camera = vec4<f32>(93.0 - step * v.w, 0.0, 1.75, 0.0);
+    params.clip_from_world = view(params.camera.xyz);
+    params.scene_clip_from_world = view(params.prev_camera.xyz);
+    params.screen = vec4<f32>(1024.0, 1024.0, 1.0 / 1024.0, 1.0 / 1024.0);
+    params.half = vec4<f32>(512.0, 512.0, 0.0, 0.0);
+    params.scene = vec4<f32>(1024.0, 1024.0, 1.0, 0.0);
+    params.mode = vec4<f32>(100.0, 0.0, 0.0, 1.0);
+    params.grid = vec4<f32>(2.0, 0.5, 0.0, 0.0);
+    params.changes = vec4<f32>(0.0, 0.0, 0.0, select(0.0, 1.0, step > 0.0));
+    params.movers[0] = vec4<f32>(103.0, 0.0, 1.75, step);
+    params.movers[1] = vec4<f32>(3.0, 1.25, 1.25, 2.5);
+    params.movers[2] = vec4<f32>(1.0, 0.0, 0.0, 0.0);
+    // (`v.y` below the ground: the road as far behind the back, met from above;
+    // how far its light is from this frame's)
+    if (v.y < 0.0) {{
+        let on = vec3<f32>(100.0 + v.y, v.x, 0.0);
+        let met = seen_before(on, normalize(vec3<f32>(0.3, 0.0, -1.0)), false);
+        return select(-1.0, abs(met.light.x - road(on.x, 0.0)), met.seen);
+    }}
+    let hit = vec3<f32>(100.0, v.xy);
+    let met = seen_before(hit, normalize(hit - vec3<f32>(96.0, 0.0, 0.0)), true);
+    return select(-1.0, met.light.x, met.seen);
+}}",
+            [own("unpack_normal"), own("scene_pixel"), own("step_of"), own("step_beside"), seen].concat(),
+        );
+        for along in [0.0, 1.0] {
+            for step in [0.0, 0.05, 0.25, 0.5, 1.0] {
+                // (a hand's width off its outline)
+                let hits: Vec<[f32; 4]> = (0..1024)
+                    .map(|i| [(i % 32) as f32 / 31.0 * 2.2 - 1.1, (i / 32) as f32 / 31.0 * 2.2 + 0.65, step, along])
+                    .collect();
+                let Some(found) = crate::blend_tests::evaluate(&rule, &hits) else {
+                    return;
+                };
+                let lost = found.iter().filter(|l| **l < 0.0).count();
+                let other = found.iter().filter(|l| **l >= 0.0 && **l < 0.99).count();
+                assert!(
+                    lost + other == 0,
+                    "{step} m a frame, the eye along {along}: {lost} lost, {other} of the road"
+                );
+                // the road behind it, to 5 m: found, and within the
+                // vehicle's own reach as lit as it is now, where it was
+                // darker the nearer the vehicle was
+                let road: Vec<[f32; 4]> = (0..1024)
+                    .map(|i| [(i % 32) as f32 / 31.0 * 2.2 - 1.1, (i / 32) as f32 / 31.0 * -4.8 - 0.1, step, along])
+                    .collect();
+                let off = crate::blend_tests::evaluate(&rule, &road).expect("a GPU, as above");
+                let lost = off.iter().filter(|o| **o < 0.0).count();
+                let most = road
+                    .iter()
+                    .zip(&off)
+                    .filter(|(r, _)| r[1] > -2.4)
+                    .map(|(_, o)| *o)
+                    .fold(0.0, f32::max);
+                assert!(
+                    lost == 0 && most < 0.006,
+                    "{step} m a frame, the eye along {along}: {lost} of the road lost, its light {most} off"
+                );
+            }
+        }
+    }
+
+    /// A face over a gap too low for a probe takes its bounced light from a
+    /// ray of its own, never from the probes beside it (the road under a
+    /// vehicle pulsed as it drove past them, and changed once it stood), and
+    /// nothing else pays for that ray.
+    #[test]
+    fn a_face_over_a_low_gap_sends_a_ray_of_its_own() {
+        let gi = include_str!("shaders/rt_gi.wgsl").replace("\r\n", "\n");
+        let own = crate::blend_tests::shader_function(&gi, "gi_trace_pixel", &[]);
+        let once = |line: &str| assert_eq!(own.matches(line).count(), 1, "{line}");
+        once("for (var leg = 0u; leg < 2u; leg++) {");
+        once("let waits = leg == 0u && part(PART_WAKE) && in_a_gap(at - origin, s.normal, n);");
+        once("if (gi.frame.y != 0u && !waits) {");
+        once("if (!hidden || leg == 1u) {\n                break;");
+        once("hidden = true;");
+        // the underside of a vehicle half a metre up, met straight or far
+        // along; not a ceiling, a wall by the floor or the floor's own steps
+        let rule = format!(
+            "struct Cascade {{ spacing: vec4<f32> }}
+struct Gi {{ cascades: array<Cascade, 1> }}
+var<private> gi: Gi;
+{}
+fn rule(v: vec4<f32>) -> f32 {{
+    gi.cascades[0].spacing = vec4<f32>(1.5, 0.0, 0.0, 0.0);
+    return select(0.0, 1.0, in_a_gap(vec3<f32>(v.x, 0.0, v.y), vec3<f32>(v.z, 0.0, v.w), vec3<f32>(0.0, 0.0, 1.0)));
+}}",
+            crate::blend_tests::shader_function(&gi, "in_a_gap", &[]),
+        );
+        let hits = [
+            [0.1, 0.5, 0.0, -1.0],
+            [6.0, 0.5, 0.0, -1.0],
+            [0.1, 2.5, 0.0, -1.0],
+            [0.5, 0.5, -1.0, 0.0],
+            [0.5, 0.3, 0.0, 1.0],
+        ];
+        if let Some(gaps) = crate::blend_tests::evaluate(&rule, &hits) {
+            assert_eq!(gaps, [1.0, 1.0, 0.0, 0.0, 0.0]);
+        }
+        // what the ray brings goes through the first hit's own shade
+        once("gathered, brought.a, ambient, first.direct), 0.0);");
+        // the sky's share of the pixel is its own ray's, not the second's
+        once("} else if (!on_avatar && ray == 0u && leg == 0u) {");
+        // one query for the whole path (naga's null ray query)
+        once("var rq: ray_query;");
+    }
+
+    /// No pixel of a vehicle that comes to a stop flashes: the road it has
+    /// just uncovered is found by one ray of this frame's, which counted for
+    /// the nine of the pick, and what it found at a grazing angle grew as
+    /// the vehicle rolled out, uncounted (bright specks on a bus's back for
+    /// half a second after each stop).
+    #[test]
+    fn a_body_that_stops_does_not_sparkle_gpu() {
+        let brightest = |lit: Vec<f32>| {
+            let over = lit.iter().filter(|l| **l > 1.75).count();
+            (lit.iter().copied().fold(0.0, f32::max), over)
+        };
+        let Some((rest, _)) = road_on_a_back(0.0, false, 2.0).map(brightest) else {
+            return;
+        };
+        assert!(rest < 1.0, "{rest}");
+        for step in [0.05, 0.25, 0.5, 1.0] {
+            for front in [false, true] {
+                for ends in [1.0, 2.0] {
+                    let (most, over) = road_on_a_back(step, front, ends).map(brightest).expect("a GPU, as above");
+                    assert!(most < 12.0, "{step} m a frame, front {front}, ends {ends}: {most}, {over} pixels");
+                }
+            }
+        }
+    }
+
     /// `name` of `shader` (rt_history.wgsl `smooth_normal`, rt_reflect.wgsl
     /// `face_normal`) as a rule for `blend_tests::evaluate`, in a pass whose
     /// normal mode is `mode`: v.xy what the normals target holds at the
@@ -11947,7 +12546,8 @@ fn rule(v: vec4<f32>) -> f32 {{
         let gi = include_str!("shaders/rt_gi.wgsl").replace("\r\n", "\n");
         assert!(gi.contains("textureStore(out_pick, hp, vec4<f32>(pick.light, pick.weight));"));
         assert!(gi.contains("let longest = select(PICK_RAYS, PICK_RAYS_MOVING, back.moving);"));
-        assert!(gi.contains("RayDesc(0u, SOLID, max(far - FOLLOW, 0.0), far + FOLLOW, origin, to / max(far, 1e-6))"));
+        assert!(gi.contains("let least = max(far - FOLLOW, 0.0);"));
+        assert!(gi.contains("RayDesc(0u, SOLID, select(least, 0.0, whole), far + FOLLOW, origin, to / max(far, 1e-6))"));
         let reuse = gi.split("fn cs_gi_reuse(").nth(1).expect("cs_gi_reuse");
         let reuse = reuse.split("\n}\n").next().expect("its body");
         // (the history's length: the frame's, a moving surface's and what

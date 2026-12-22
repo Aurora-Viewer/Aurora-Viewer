@@ -45,6 +45,9 @@ pub(crate) struct ProbeFrame<'a> {
     pub snowing: bool,
     pub scene_group: &'a wgpu::BindGroup,
     pub textures: &'a wgpu::BindGroup,
+    /// The rows of the things that move (rt_movers.rs `Movers::table`),
+    /// which the probes around them follow (`GiUniforms::follow`).
+    pub movers: &'a [[f32; 4]],
     /// The counters of `AURORA_RT_GI_DIAG=count` (rt_gi_counts.rs), when the
     /// tracer was made `counted`.
     pub counts: Option<&'a wgpu::Buffer>,
@@ -66,6 +69,8 @@ pub(crate) struct GiProbes {
     /// The probes updated a frame (`RtTuning::gi_probe_updates`, the ray
     /// tracing quality), within the volume's budget.
     updates: u32,
+    /// The probes the last frame updated besides, around what moves.
+    near: u32,
     /// `AURORA_RT_GI_VIS`: which reads of a probe trace its visibility ray
     /// (gi_sample.wgsl `GI_VIS_*`, `gi.frame.z`; a diagnosis).
     vis: u32,
@@ -146,7 +151,7 @@ impl GiProbes {
         textures: &wgpu::BindGroupLayout,
         counted: bool,
     ) -> Self {
-        let volume = GiVolume::new(device, gi::BUDGET);
+        let volume = GiVolume::new(device, gi::BUDGET + gi::NEAR_ROOM);
         let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("gi trace"),
             source: wgpu::ShaderSource::Wgsl(trace_source(counted).into()),
@@ -191,7 +196,7 @@ impl GiProbes {
         log::info!(
             "ray tracing: global illumination probes {} ({} MB, {} probes a frame)",
             if forced_off { "off (AURORA_GI=0)" } else { "ready" },
-            gi::memory_bytes(gi::BUDGET) / (1024 * 1024),
+            gi::memory_bytes(volume.budget()) / (1024 * 1024),
             gi::BUDGET
         );
         GiProbes {
@@ -204,6 +209,7 @@ impl GiProbes {
             forced_off,
             wanted: true,
             updates: gi::BUDGET,
+            near: 0,
             vis: vis_by_env(),
             coarse: rt_shadows::gi_diag_coarse(),
             timer: Timer::new(device, queue, 3),
@@ -230,11 +236,11 @@ impl GiProbes {
     }
 
     /// Follows the ray tracing quality (`RtTuning::gi_probe_updates`): the
-    /// probes updated a frame, the volume's budget at most (the rays'
-    /// buffer is made for it). Fewer make each probe's light follow a
+    /// probes updated a frame, [`gi::BUDGET`] at most (the rays' buffer is
+    /// made for it, and for those around what moves). Fewer make each probe's light follow a
     /// change more slowly, at the same resolution.
     pub fn set_updates(&mut self, updates: u32) {
-        let updates = probe_updates(updates, self.volume.budget());
+        let updates = probe_updates(updates, gi::BUDGET);
         if updates != self.updates {
             log::info!("ray tracing: global illumination probes, {updates} a frame");
             self.updates = updates;
@@ -262,10 +268,11 @@ impl GiProbes {
             && let Some((ms, frames)) = timer.harvest()
         {
             log::info!(
-                "gi probes: trace {:.3} ms, update {:.3} ms (GPU, mean of {frames} frames, {} probes a frame)",
+                "gi probes: trace {:.3} ms, update {:.3} ms (GPU, mean of {frames} frames, {} probes a frame, {} of them near what moves)",
                 ms[0],
                 ms[1],
-                self.updates
+                self.updates + self.near,
+                self.near
             );
         }
         if self.settling > 0 && round.first() {
@@ -274,7 +281,14 @@ impl GiProbes {
         }
         let enabled = self.enabled();
         let budget = if enabled { self.updates } else { 0 };
-        let mut u: GiUniforms = self.volume.clamped(&self.clipmap.advance(f.camera, budget, enabled));
+        let mut u: GiUniforms = self.clipmap.advance(f.camera, budget, enabled);
+        let turn = u.frame[0];
+        // (nothing moves between two rounds of a photo)
+        if enabled && round == Round::Live {
+            u.follow(f.movers, gi::NEAR_ROOM);
+        }
+        self.near = u.frame[0] - turn;
+        let mut u = self.volume.clamped(&u);
         u.frame[2] = self.vis;
         u.frame[3] = u32::from(self.coarse);
         rt_shadows::put(device, queue, encoder, &self.volume.uniforms, bytemuck::bytes_of(&u), round);

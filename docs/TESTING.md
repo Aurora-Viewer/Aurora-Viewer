@@ -16632,7 +16632,29 @@ What the inventory must show with these scenarios:
     included. And a placed thing that moves hides the sky as it does at
     rest (`placed_hit`): the floor under a vehicle lit up at its first
     step. It hides the probes too from what its rays meet: the probes it
-    drove over lit its underside, in red patches that went by. Before,
+    drove over lit its underside, in red patches that went by. The probes
+    around it are traced again as it goes (gi.rs `GiUniforms::follow`,
+    200 to 300 more a frame for a bus, none once it stands). What a ray meets
+    on it, and on the ground beside it, takes its light from last frame's
+    picture where the place was from it then (`seen_before`): from the
+    place it is at now, the light was a frame's drive behind, and at
+    30 m/s the ground under a bus went to two thirds of its light at rest.
+    And a ray kept from the frames before goes along with what it met
+    (`step_since`): kept the same way from the ground, it slid along the
+    underside with the light of further in, where it is dark, and from
+    15 m/s on the road behind stayed six levels of 255 too dark, two or
+    three now.
+    Under a low gap (`in_a_gap`: a vehicle, a table) no probe stands, and
+    a ray that meets the hidden face over it sends another from there. The
+    ambient occlusion's history gives way beside it too (gtao.wgsl
+    `passes_by`): a dark trail followed each wheel, without ray tracing as
+    well. And Ray Reconstruction is asked to follow this frame there over
+    its own memory (its responsivity mask, dlss_follow.wgsl; model F or
+    NVIDIA's choice, drawn only while something moves): at 3 m/s it kept
+    the road twelve levels of 255 too dark behind a bumper though the
+    picture it was given was right, two now. To compare, the ground under and behind the body as it drives
+    with the same body at rest in the same place, at 3, 15 and 30 m/s:
+    within a tenth. Before,
     half a second of its light stayed on the floor it had left: two bright
     streaks of the ground's colour, a dark one between. To see with
     `AURORA_DEMO_PARKED=solid,round,drive=3` (below). A polished floor
@@ -16640,9 +16662,10 @@ What the inventory must show with these scenarios:
     frames where its front or its rear goes through what the floor shows,
     and between them while the last few disagree with the rest. Before,
     the reflection stayed behind it as a dark smear, to see from a view
-    that stands still: `solid,round,polished=0.35,drive=3,watch`. No cost
-    while nothing moves; 0.03 to 0.05 ms more while the body drives and
-    just after (534 x 334 rays, an NVIDIA RTX 5090).
+    that stands still: `solid,round,polished=0.35,drive=3,watch`. 0.01 ms
+    more while nothing moves, for the second ray in a low gap in view;
+    0.18 ms while a bus drives at 8 m/s (1067 x 667, 534 x 334 rays, with
+    Ray Reconstruction, an NVIDIA RTX 5090).
   - `card`: an avatar drawn as an impostor is lit where it stands, as one
     drawn in full: its picture takes the sun's and the moon's shadow, the
     reflection probes, and with the traced indirect light the sky's share
@@ -16893,10 +16916,11 @@ What the inventory must show with these scenarios:
   in full, and a level here is made again when its faces change.
 - **Ray Reconstruction debugging** (`dlss` feature, docs/DLSS.md):
   `AURORA_DLSS_RR_SHOW=diffuse`, `specular`, `normals`, `roughness`,
-  `albedo` or `reach` draws that guide over the image (the specular one
+  `albedo`, `reach` or `follow` draws that guide over the image (the specular one
   times `AURORA_DLSS_RR_SHOW_SCALE`, 0.1 by default; `reach`, how far the
   reflections' rays went in metres, where they are traced: `guide` of
-  `AURORA_RT_AB`).
+  `AURORA_RT_AB`; `follow`, where it is asked to follow this frame over
+  its memory, 0 to 6, beside what moves: `wake`).
   `AURORA_DLSS_RR_TRANSPOSED=1` hands Streamline the camera matrices transposed,
   to compare with the row-major layout NVIDIA documents: they matter where
   the reflections move with the camera, so look at the reflections on

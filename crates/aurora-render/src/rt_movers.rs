@@ -235,7 +235,125 @@ mod tests {
         for asks in ["fn sky_seen(", "fn open_seen("] {
             assert!(body(asks).contains("placed_hit(origin, dir, "), "{asks}");
         }
-        assert!(gi.contains("missed = missed && !(on_avatar && ray == 0u && is_placed(record) && part(PART_WAKE));"));
+        assert!(gi.contains("missed = missed && !(on_avatar && ray == 0u && leg == 0u && is_placed(record) && part(PART_WAKE));"));
+    }
+
+    // The ground a wheel has just uncovered begins with a ray or two: beside
+    // what still moves, no more than a seventeenth of what it shows is last
+    // frame's, however short its history. A history as long as a reset's, or
+    // nothing near enough to matter, traces nothing more.
+    #[test]
+    fn rt_movers_leave_no_dark_spot_behind_a_wheel_gpu() {
+        let gi = include_str!("shaders/rt_gi.wgsl").replace("\r\n", "\n");
+        let own = |name: &str| crate::blend_tests::shader_function(&gi, name, &[]);
+        assert_eq!(own("gi_sky_start").matches("beside_mover(had.").count(), 2);
+        let rule = |out: &str| {
+            format!(
+                "const RESET_RAYS: u32 = 16u;\n{}fn rule(v: vec4<f32>) -> f32 {{ return beside_mover(v.x, v.y).{out}; }}",
+                own("beside_mover")
+            )
+        };
+        assert!(gi.contains("const RESET_RAYS: u32 = 16u;"));
+        let cases: Vec<[f32; 4]> = [1.0, 0.5, 0.06, 1.0 / 32.0]
+            .iter()
+            .flat_map(|fresh| [0.0, 1.0, 2.0, 5.0, 16.0, 32.0].map(|had| [had, *fresh, 0.0, 0.0]))
+            .collect();
+        let (Some(kept), Some(again)) = (
+            crate::blend_tests::evaluate(&rule("x"), &cases),
+            crate::blend_tests::evaluate(&rule("y"), &cases),
+        ) else {
+            return;
+        };
+        for ((case, kept), again) in cases.iter().zip(&kept).zip(&again) {
+            let [had, fresh, ..] = *case;
+            assert!(*kept <= had && *again <= 15.0, "{had} rays, {fresh}: {kept} kept, {again} again");
+            if fresh == 1.0 {
+                assert!(kept / (kept + 1.0 + again) < 0.06, "{had} rays: {kept} kept, {again} again");
+            }
+            if fresh * 17.0 <= 1.0 {
+                assert_eq!(*again, 0.0, "{had} rays, {fresh}");
+            }
+        }
+    }
+
+    // Ray Reconstruction keeps what a place showed: still ground came out
+    // dark behind a vehicle that had just stood over it, though the picture
+    // it is given was right (twelve levels of 255 at 3 m/s). It is asked to
+    // follow this frame there, on the ground under the thing and beside it,
+    // and nowhere else: not on the thing, whose light goes along with it,
+    // not far from it, and not where nothing moves.
+    #[test]
+    fn rt_movers_ask_ray_reconstruction_to_follow_the_ground_beside_them_gpu() {
+        let source = include_str!("shaders/dlss_follow.wgsl").replace("\r\n", "\n");
+        let hub = Vec3::new(120.0, 80.0, 23.0);
+        let then = placed(Vec3::new(5.0, 2.2, 2.2), 0.0, hub);
+        let now = Mat4::from_translation(Vec3::X * 0.05) * then;
+        let mut movers = Movers::default();
+        movers.face(&now, Motion::between(&then, &now));
+        let (table, count) = movers.table(EYE);
+        assert_eq!(count, 1);
+        let rows: Vec<String> = table
+            .iter()
+            .map(|r| format!("vec4<f32>({:?}, {:?}, {:?}, {:?})", r[0], r[1], r[2], r[3]))
+            .collect();
+        let consts: String = source
+            .lines()
+            .filter(|l| l.starts_with("const "))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let rule = |count: usize| {
+            format!(
+                "{consts}struct U {{ movers: array<vec4<f32>, {}>, count: f32 }};\nvar<private> u: U = U(array<vec4<f32>, {}>({}), {count}.0);\n{}fn rule(v: vec4<f32>) -> f32 {{ return follow(v.xyz, v.w > 0.5); }}",
+                rows.len(),
+                rows.len(),
+                rows.join(", "),
+                crate::blend_tests::shader_function(&source, "follow", &[])
+            )
+        };
+        let at = |x: f32, z: f32, moving: f32| [hub.x + 0.05 + x, hub.y, hub.z + z, moving];
+        let cases = [
+            at(-2.8, -1.1, 0.0),
+            at(0.0, -1.1, 0.0),
+            at(-2.5, 0.0, 0.0),
+            at(-2.8, -1.1, 1.0),
+            at(-8.0, -1.1, 0.0),
+            at(-60.0, -1.1, 0.0),
+        ];
+        let (Some(asked), Some(none)) = (
+            crate::blend_tests::evaluate(&rule(count), &cases),
+            crate::blend_tests::evaluate(&rule(0), &cases),
+        ) else {
+            return;
+        };
+        assert!(asked[0] > 5.0 && asked[1] > 5.0, "behind it and under it: {asked:?}");
+        assert_eq!((asked[2], asked[3]), (0.0, 0.0), "on it: {asked:?}");
+        assert!(asked[4] < 0.5 && asked[5] < 0.01, "far from it: {asked:?}");
+        assert_eq!(none, vec![0.0; cases.len()]);
+    }
+
+    // The mask is the traced light's own rule (rt_gi.wgsl `movers_fresh`),
+    // drawn and handed over only in a frame where something moves, to the
+    // one model that reads it.
+    #[test]
+    fn rt_movers_mask_is_the_traced_lights_rule() {
+        let text = |s: &str| s.replace("\r\n", "\n");
+        let (mask, gi) = (
+            text(include_str!("shaders/dlss_follow.wgsl")),
+            text(include_str!("shaders/rt_gi.wgsl")),
+        );
+        for line in [
+            "const MOVER_LAG: f32 = 0.05;",
+            "const MOVER_NEAR: f32 = 0.25;",
+            "let near = length(max(abs(q) - size.xyz, vec3<f32>(0.0)));",
+            "fresh += share * share * at.w / (MOVER_LAG * max(near, MOVER_NEAR));",
+        ] {
+            assert!(mask.contains(line) && gi.contains(line), "{line}");
+        }
+        assert!(mask.contains(&format!("movers: array<vec4<f32>, {}>,", MAX_MOVERS * MOVER_VECTORS)));
+        let dlss = text(include_str!("dlss.rs"));
+        assert!(dlss.contains("(f.movers.1 > 0 && follows(self.shape.rr_preset)).then_some(follow)"));
+        assert!(dlss.contains("        matches!(preset, 0 | 6)\n"));
+        assert!(text(include_str!("renderer.rs")).contains("Some(rt) if self.rt_now && !crate::rt_shadows::ab_wake_off() => rt.movers(),"));
     }
 
     /// The parts of a vehicle that drives and turns are one box along its

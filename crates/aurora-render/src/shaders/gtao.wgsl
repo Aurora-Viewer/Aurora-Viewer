@@ -108,7 +108,8 @@ struct GtaoParams {
     // where the point moved on its own: the current frame's least weight,
     // the clip's half width in standard deviations; then 1 where a history
     // shorter than the still's takes the frame's occlusion with its surface
-    // around (`history_lack`)
+    // around (`history_lack`), and 1 where a still point's gives way to what
+    // passes by it (`passes_by`)
     own: vec4<f32>,
     // a tile of a photo: its part of the photo (left, top, width, height),
     // and `context.x` 1 when the samples past it read `photo_context`
@@ -820,6 +821,79 @@ fn surface_occlusion(px: vec2<i32>, cur: vec4<f32>, zc: f32, slope: f32, lack: f
     return sum / total;
 }
 
+// How far something goes, over its distance to a still pixel it passes by,
+// for the pixel to owe a whole frame's weight to it.
+const PASSER_LAG: f32 = 0.1;
+// What the pixels of a workgroup met on the move around them: each looks at
+// one place, and all of them share what they find. Eight looks a pixel, each
+// for itself, cost 0.05 ms at 1067 x 667 with nothing on the move, and
+// found less.
+var<workgroup> passers: array<vec4<f32>, 64>;
+var<workgroup> passers_found: atomic<u32>;
+
+// The step of what goes along the ground and is seen to go `across` (metres
+// at its depth) the view through `through` (its place over its depth): what
+// drives or walks away from the eye hardly moves on screen, four times less
+// than it goes at 5 m. Seen along the ground, no more than eight times.
+fn ground_step(across: vec2<f32>, through: vec3<f32>) -> vec3<f32> {
+    let up = g.normal_view[2];
+    let falls = dot(up, through);
+    let away = -dot(up.xy, across) / (select(-1.0, 1.0, falls >= 0.0) * max(abs(falls), 0.125));
+    return vec3<f32>(across + through.xy * away, away);
+}
+
+// What is on the move at one place within the occlusion's reach of a pixel,
+// another at each frame and each pixel (`pixel_noise`): where it is in the
+// view, and its step; a step of 0 for nothing.
+fn look_around(px: vec2<i32>, zc: f32) -> vec4<f32> {
+    let size = target_size();
+    let noise = pixel_noise(vec2<u32>(px), u32(g.temporal.x));
+    let turn = 6.28318531 * noise.x;
+    let far = g.radius.x * g.proj.x * size.x / (2.0 * zc) * noise.y;
+    let q = px + vec2<i32>(round(vec2<f32>(cos(turn), sin(turn)) * far));
+    if (any(q < vec2<i32>(0)) || any(q >= vec2<i32>(size))) {
+        return vec4<f32>(0.0);
+    }
+    let full = vec2<i32>(textureDimensions(normal_tex));
+    let src = min(q * i32(g.misc.y), full - vec2<i32>(1));
+    let drawn = textureLoad(normal_tex, src, 0);
+    let there = view_position((vec2<f32>(q) + vec2<f32>(0.5)) / size, depth0(q));
+    let clip = g.reproj * vec4<f32>(there, 1.0);
+    // (nothing where the prepass drew nothing: no motion to read)
+    if (all(drawn.xy == vec2<f32>(0.0)) || clip.w <= 1e-4) {
+        return vec4<f32>(0.0);
+    }
+    // where it was on screen, from where the camera's move alone puts it
+    let ndc = clip.xy / clip.w;
+    let went = (vec2<f32>(q) + vec2<f32>(0.5)) / size - drawn.zw - vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    // (half a texel is the motion's own precision: `own`, below)
+    let texels = length(went * size);
+    if (texels <= 0.5) {
+        return vec4<f32>(0.0);
+    }
+    let across = vec2<f32>(went.x, -went.y) * (1.0 - 0.5 / texels) * 2.0 * there.z / g.proj.xy;
+    return vec4<f32>(there, length(ground_step(across, there / there.z)));
+}
+
+// The current frame's least weight at a still pixel that something passes
+// within the occlusion's reach, 0 where nothing does. The ground kept thirty
+// frames of a wheel's or a foot's occlusion, and its clip is loose where the
+// grain is wide: a dark trail followed each of them. The history gives way as
+// fast as the nearest of them goes for how near it is.
+fn passes_by(uv: vec2<f32>, zc: f32) -> f32 {
+    let at = view_position(uv, zc);
+    let texel = 2.0 * zc / (g.proj.x * target_size().x);
+    let found = atomicLoad(&passers_found);
+    var least = 0.0;
+    for (var k = 0u; k < found; k++) {
+        let apart = distance(passers[k].xyz, at);
+        if (apart <= g.radius.x) {
+            least = max(least, passers[k].w / (PASSER_LAG * max(apart, texel)));
+        }
+    }
+    return min(least, 1.0);
+}
+
 // One pixel of `main`'s result (`ao_in`) blended with the history where its
 // point was in the previous frame (the prepass's motion in `normal_tex` with
 // the mesh normals, else `g.reproj`, the camera's alone), into `hist_out`, which the blur then reads and
@@ -837,6 +911,18 @@ fn surface_occlusion(px: vec2<i32>, cur: vec4<f32>, zc: f32, slope: f32, lack: f
 @compute @workgroup_size(8, 8)
 fn temporal(@builtin(global_invocation_id) id: vec3<u32>) {
     let size = target_size();
+    if (g.own.w > 0.5) {
+        if (f32(id.x) < size.x && f32(id.y) < size.y) {
+            let near = depth0(vec2<i32>(id.xy));
+            if (near < FAR * 0.5) {
+                let met = look_around(vec2<i32>(id.xy), near);
+                if (met.w > 0.0) {
+                    passers[atomicAdd(&passers_found, 1u)] = met;
+                }
+            }
+        }
+        workgroupBarrier();
+    }
     if (f32(id.x) >= size.x || f32(id.y) >= size.y) {
         return;
     }
@@ -958,7 +1044,11 @@ fn temporal(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     // (a shorter history where the point moves: the long one lags behind
     // the camera, and the motion hides the grain it quiets)
-    let floor_w = max(mix(g.temporal.z, g.il.w, moved), own_w);
+    // (and where something passes by it, `passes_by`)
+    var floor_w = max(mix(g.temporal.z, g.il.w, moved), own_w);
+    if (g.own.w > 0.5 && own_w <= 0.0 && count > 0.0) {
+        floor_w = max(floor_w, passes_by(uv, zc));
+    }
     let alpha = max(1.0 / (count + 1.0), floor_w);
     var fresh = cur;
     let lack = history_lack(count, floor_w, g.temporal.z) * g.own.z;

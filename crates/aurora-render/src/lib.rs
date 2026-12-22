@@ -602,6 +602,7 @@ mod shader_tests {
     #[test]
     fn dlss_fg_mix_shader_is_valid() {
         validate(include_str!("shaders/dlss_fg_mix.wgsl"));
+        validate(include_str!("shaders/dlss_follow.wgsl"));
     }
 
     #[test]

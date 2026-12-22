@@ -30,13 +30,23 @@
 @group(0) @binding(7) var<storage, read_write> gi_offsets: array<vec4<f32>>;
 
 // The share of the old light a probe keeps: none on its first update, then
-// more at each one, up to GI_MAX_HYSTERESIS (gi.rs `hysteresis`).
-fn gi_hysteresis(state: u32) -> f32 {
+// more at each one, up to GI_MAX_HYSTERESIS (gi.rs `hysteresis`), and
+// `share` of the new at least.
+fn gi_hysteresis(state: u32, share: f32) -> f32 {
     if ((state & GI_VALID) == 0u) {
         return 0.0;
     }
     let age = f32(state & GI_AGE);
-    return min(1.0 - 1.0 / (age + 1.0), GI_MAX_HYSTERESIS);
+    return min(min(1.0 - 1.0 / (age + 1.0), GI_MAX_HYSTERESIS), 1.0 - share);
+}
+
+// The least share of its new light the probe of an entry takes: more near
+// what moves (gi.rs `follow`).
+fn gi_update_share(entry: vec3<u32>) -> f32 {
+    if (entry.z == GI_NONE) {
+        return 0.0;
+    }
+    return gi.nears[entry.z].share.x;
 }
 
 // A ray's light as the blend takes it: a value that is not a number, or
@@ -52,8 +62,8 @@ fn gi_ray_light(i: u32) -> vec3<f32> {
 // past GI_CHANGE drops the hysteresis by 0.75, so that a lamp turned on or
 // off shows within a few updates; a rise past GI_JUMP is taken a quarter
 // at a time (RTXGI's ProbeBlendingCS, from the 2021 paper).
-fn gi_blend(old: vec3<f32>, fresh: vec3<f32>, state: u32) -> vec3<f32> {
-    var h = gi_hysteresis(state);
+fn gi_blend(old: vec3<f32>, fresh: vec3<f32>, state: u32, share: f32) -> vec3<f32> {
+    var h = gi_hysteresis(state, share);
     var f = fresh;
     if ((state & GI_VALID) != 0u) {
         let delta = fresh - old;
@@ -70,8 +80,8 @@ fn gi_blend(old: vec3<f32>, fresh: vec3<f32>, state: u32) -> vec3<f32> {
 
 // A texel's sight of the sky after an update (gi.rs `blend_sky`, its
 // twin): as `gi_blend`, a change past GI_CHANGE drops the hysteresis.
-fn gi_blend_sky(old: f32, fresh: f32, state: u32) -> f32 {
-    var h = gi_hysteresis(state);
+fn gi_blend_sky(old: f32, fresh: f32, state: u32, share: f32) -> f32 {
+    var h = gi_hysteresis(state, share);
     if ((state & GI_VALID) != 0u && abs(fresh - old) > GI_CHANGE) {
         h = max(h - 0.75, 0.0);
     }
@@ -138,7 +148,7 @@ fn cs_reset(@builtin(global_invocation_id) id: vec3<u32>) {
 @compute @workgroup_size(GI_IRR_INTERIOR, GI_IRR_INTERIOR)
 fn cs_blend_irradiance(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
     let k = wg.x;
-    let probe = gi_update_probe(k);
+    let probe = gi_update_entry(k);
     if (probe.x == GI_NONE) {
         return;
     }
@@ -167,7 +177,8 @@ fn cs_blend_irradiance(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invo
     let texel = global * GI_IRR_INTERIOR * GI_IRR_INTERIOR + lid.y * GI_IRR_INTERIOR + lid.x;
     let old = gi_unpack(gi_irr_hist[texel]);
     let state = gi_state[global];
-    let v = vec4<f32>(gi_blend(old.rgb, fresh, state), gi_blend_sky(old.a, fresh_sky, state));
+    let share = gi_update_share(probe);
+    let v = vec4<f32>(gi_blend(old.rgb, fresh, state, share), gi_blend_sky(old.a, fresh_sky, state, share));
     gi_irr_hist[texel] = gi_pack(v);
     gi_store_irr(gi_tile_origin(probe.x, slot, GI_IRR_TILE), lid.xy, v);
 }
@@ -175,7 +186,7 @@ fn cs_blend_irradiance(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invo
 @compute @workgroup_size(GI_DEPTH_INTERIOR, GI_DEPTH_INTERIOR)
 fn cs_blend_depth(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
     let k = wg.x;
-    let probe = gi_update_probe(k);
+    let probe = gi_update_entry(k);
     if (probe.x == GI_NONE) {
         return;
     }
@@ -198,7 +209,7 @@ fn cs_blend_depth(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocatio
     let global = probe.x * gi.dims.w + probe.y;
     let slot = gi_slot(probe.y);
     let texel = global * GI_DEPTH_INTERIOR * GI_DEPTH_INTERIOR + lid.y * GI_DEPTH_INTERIOR + lid.x;
-    let h = gi_hysteresis(gi_state[global]);
+    let h = gi_hysteresis(gi_state[global], gi_update_share(probe));
     let v = vec4<f32>(mix(fresh, gi_unpack(gi_depth_hist[texel]).xy, h), 0.0, 1.0);
     gi_depth_hist[texel] = gi_pack(v);
     gi_store_depth(gi_tile_origin(probe.x, slot, GI_DEPTH_TILE), lid.xy, v);
@@ -275,7 +286,7 @@ fn gi_openness(k: u32) -> f32 {
 
 @compute @workgroup_size(64)
 fn cs_settle(@builtin(global_invocation_id) id: vec3<u32>) {
-    let probe = gi_update_probe(id.x);
+    let probe = gi_update_entry(id.x);
     if (probe.x == GI_NONE) {
         return;
     }
@@ -283,7 +294,7 @@ fn cs_settle(@builtin(global_invocation_id) id: vec3<u32>) {
     let age = min((gi_state[global] & GI_AGE) + 1u, GI_AGE);
     let moved = gi_relocate(id.x, gi_offsets[global].xyz, gi.cascades[probe.x].spacing.x);
     // (w: the openness, blended as the sky's share, `gi_blend_sky`)
-    let open = gi_blend_sky(gi_offsets[global].w, gi_openness(id.x), gi_state[global]);
+    let open = gi_blend_sky(gi_offsets[global].w, gi_openness(id.x), gi_state[global], gi_update_share(probe));
     gi_offsets[global] = vec4<f32>(moved.xyz, open);
     gi_state[global] = GI_VALID | select(0u, GI_INSIDE, moved.w > 0.5) | age;
 }
