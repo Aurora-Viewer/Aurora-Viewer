@@ -841,23 +841,7 @@ impl App {
         for id in models {
             self.imports.request_model(id, &self.scene.jobs, ctx, self.scene.avatar_lib.clone());
         }
-        let locals: Vec<_> = self
-            .imports
-            .entries
-            .iter()
-            .filter(|e| {
-                // Local images/materials must be selectable before their
-                // first application. Mesh resources still load on demand.
-                (e.local_published
-                    || e.local_restore_active
-                    || (e.local && matches!(e.source, Some(Source::Texture(_) | Source::Stored(..) | Source::Material { .. }))))
-                    && e.source.is_some()
-                    && !e.local_pending
-                    && (!e.local_published || e.local_generation != e.preview_generation)
-                    && e.local_failed_generation != Some(e.preview_generation)
-            })
-            .map(|e| e.id)
-            .collect();
+        let locals: Vec<_> = self.imports.entries.iter().filter(|e| e.wants_local()).map(|e| e.id).collect();
         for id in locals {
             self.publish_local_import(id, ctx);
         }
@@ -1386,6 +1370,7 @@ impl App {
             };
             if entry.preview_generation != prepared.generation {
                 entry.local_pending = false;
+                entry.local_again = true;
                 self.scene.jobs.discard(prepared);
                 continue;
             }

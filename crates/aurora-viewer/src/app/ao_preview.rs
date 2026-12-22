@@ -74,7 +74,12 @@ impl App {
                 .model
                 .clone()
                 .filter(|_| entry.model_generation == Some(entry.preview_generation));
-            matches!(entry.source, Some(crate::imports::Source::Mesh(_))).then_some((id, current))
+            let Some(crate::imports::Source::Mesh(draft)) = &entry.source else {
+                return None;
+            };
+            // (nor the standard body that stood in for our avatar while it
+            // could not be shown)
+            Some((id, current.filter(|_| draft.preview_body != crate::imports::MeshBody::Standard)))
         });
         if let Some(mesh) = mesh {
             self.import_own_mesh(ctx, mesh);

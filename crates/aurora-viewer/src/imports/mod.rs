@@ -592,6 +592,10 @@ pub struct Entry {
     pub local_published: bool,
     pub local_generation: u64,
     pub local_failed_generation: Option<u64>,
+    /// What was being prepared for the world was out of date once ready (the
+    /// row or its preview changed meanwhile): it is prepared again, a first
+    /// Try it on included.
+    pub local_again: bool,
     pub local_slots: HashMap<Uuid, u32>,
     pub local_mesh_ids: Vec<Uuid>,
     /// A local mesh's faces' two looks (`local::UPLOAD_LOOK`, `FULL_LOOK`):
@@ -702,6 +706,21 @@ impl Entry {
         true
     }
 
+    /// Its local look is to be prepared (again) for the world: one already
+    /// there, coming back or dropped on the way and out of date, or an image
+    /// or a material, selectable before its first application (a mesh's
+    /// resources load on demand).
+    pub fn wants_local(&self) -> bool {
+        (self.local_published
+            || self.local_restore_active
+            || self.local_again
+            || (self.local && matches!(self.source, Some(Source::Texture(_) | Source::Stored(..) | Source::Material { .. }))))
+            && self.source.is_some()
+            && !self.local_pending
+            && (!self.local_published || self.local_generation != self.preview_generation)
+            && self.local_failed_generation != Some(self.preview_generation)
+    }
+
     pub fn invalidate_preview(&mut self) -> Option<String> {
         self.preview_generation += 1;
         // Keep the last model on screen while a worker prepares its replacement.
@@ -774,6 +793,7 @@ impl Entry {
             local_published: false,
             local_generation: 0,
             local_failed_generation: None,
+            local_again: false,
             local_slots: HashMap::new(),
             local_mesh_ids: Vec::new(),
             local_mesh_materials: Vec::new(),
@@ -2192,6 +2212,7 @@ impl Imports {
                             }
                         } else {
                             entry.local_pending = false;
+                            entry.local_again = true;
                         }
                     }
                 }
