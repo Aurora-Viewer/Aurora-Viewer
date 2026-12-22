@@ -217,13 +217,6 @@ pub(super) fn show(
             .active
             .filter(|_| imports.tab != Tab::Permissions && expanded <= 0.0)
             .filter(|id| imports.entries.iter().any(|e| e.id == *id && try_band::offered(e)));
-        let middle = if let Some(id) = tried {
-            let band = egui::Rect::from_min_max(egui::pos2(middle.left(), middle.bottom() - try_band::HEIGHT), middle.max);
-            try_band::show(ui, p, imports, id, band, actions);
-            egui::Rect::from_min_max(middle.min, egui::pos2(middle.right(), band.top()))
-        } else {
-            middle
-        };
         // the window's own glass under every column (human request,
         // 2026-12-04): no background of its own
         // no top margin: the queue's top row and the first card start where
@@ -309,6 +302,11 @@ pub(super) fn show(
                         inspector::details(ui, p, imports, prefs, prices, actions, busy);
                         destination(ui, p, imports, prefs, world, inventory_prefs, busy);
                     }
+                    // the last card scrolls clear of the dock floating there
+                    // and of the fade above it
+                    if tried.is_some() {
+                        ui.add_space(try_band::CLEAR);
+                    }
                 });
                 ui.data_mut(|data| data.insert_temp(scroll_key, output.id));
             }
@@ -364,6 +362,11 @@ pub(super) fn show(
             if expanded <= 0.0 {
                 preview_edge(ui, p, full, queue_w, preview_w);
             }
+        }
+        // after the columns: it floats over the settings cards
+        if let Some(id) = tried {
+            let band = egui::Rect::from_min_max(egui::pos2(middle.left(), middle.bottom() - try_band::HEIGHT), middle.max);
+            try_band::show(ui, p, imports, id, band, actions);
         }
         if imports.active.is_none() && imports.tab != Tab::Permissions {
             let beside = egui::Rect::from_min_max(egui::pos2(left.right(), full.top()), egui::pos2(full.right(), left.bottom()));
