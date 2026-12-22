@@ -544,7 +544,7 @@ impl WebView {
                     self.loading = false;
                 }
                 MediaEvent::NavigateBegin(uri) => {
-                    begin_document(&mut self.document, &mut self.gesture, &mut self.location, uri);
+                    begin_document(&mut self.document, &mut self.gesture, &mut self.menu, &mut self.location, uri);
                     self.loading = true;
                 }
                 MediaEvent::LocationChanged(uri) if !uri.is_empty() => {
@@ -699,7 +699,7 @@ impl WebView {
             // follows the pointer as it moves onto the menu. A right click
             // opens the menu only over the page (`read_web_pointer`), which
             // has had the pointer's moves, so the link is this page's.
-            self.menu = Some(PageMenu::new(id, pos, p.hovered_link()));
+            self.menu = Some(PageMenu::new(id, pos, p.hovered_link(), self.redact_session));
             egui::Popup::open_id(ui.ctx(), id);
         }
         // a page disabled under another window drops its menu (egui closes a
@@ -988,7 +988,8 @@ fn wheel_clicks(ui: &egui::Ui) -> Option<i32> {
 /// (LLMediaCtrl::handleRightMouseDown, indra/newview/llmediactrl.cpp, and
 /// menu_media_ctrl.xml) is Cut, Copy and Paste for the page, plus Open Web
 /// Inspector and Show Source with the MediaPluginDebugging setting, left
-/// out here. Aurora's own: over a link, "Copy link address" and "Open link
+/// out here. Alchemy's adds Undo, Redo, Delete and Select All, not offered
+/// here either. Aurora's own: over a link, "Copy link address" and "Open link
 /// in external browser" come first, so that a link can be copied (#6492).
 #[derive(Clone, Debug, PartialEq)]
 struct PageMenu {
@@ -1005,13 +1006,15 @@ struct PageMenu {
 
 impl PageMenu {
     /// `link`: the link under the pointer (`MediaPlugin::hovered_link`).
-    fn new(id: egui::Id, pos: egui::Pos2, link: Option<&str>) -> PageMenu {
-        let link = link.map(str::trim).filter(|l| !l.is_empty());
+    /// `redact`: Search's session, which neither entry gives away
+    /// (`handed_over`).
+    fn new(id: egui::Id, pos: egui::Pos2, link: Option<&str>, redact: Option<Option<uuid::Uuid>>) -> PageMenu {
+        let link = link.map(str::trim).filter(|l| !l.is_empty()).map(|l| handed_over(l, redact));
         PageMenu {
             id,
             pos,
-            copy_link: link.map(str::to_owned),
-            open_link: link.and_then(super::web_browser::external_address),
+            open_link: link.as_deref().and_then(super::web_browser::external_address),
+            copy_link: link.map(std::borrow::Cow::into_owned),
         }
     }
 }
@@ -1152,9 +1155,18 @@ fn new_windows_open(ctx: &egui::Context) -> bool {
 /// from the click that led there (`take_gesture`). The plugin sends no
 /// address here (Firestorm, indra/media_plugins/cef/media_plugin_cef.cpp);
 /// another plugin's address to another origin also ends the trust of the
-/// page that is leaving.
-fn begin_document(document: &mut Option<String>, gesture: &mut Option<Instant>, location: &mut String, uri: String) {
+/// page that is leaving. The right-click menu opened on the last document
+/// goes with it: its link is that page's, and its Paste would put the
+/// clipboard in the next one.
+fn begin_document(
+    document: &mut Option<String>,
+    gesture: &mut Option<Instant>,
+    menu: &mut Option<PageMenu>,
+    location: &mut String,
+    uri: String,
+) {
     *gesture = None;
+    *menu = None;
     if !uri.is_empty() {
         if origin(&uri) != *document {
             *document = None;
@@ -1207,6 +1219,16 @@ fn take_gesture(gesture: &mut Option<Instant>, now: Instant) -> bool {
     }
 }
 
+/// An address of the page as it may leave it, for another window, the
+/// system browser or the clipboard: `redact`, Search's session
+/// (`WebView::redact_session`), is taken out of it.
+fn handed_over(url: &str, redact: Option<Option<uuid::Uuid>>) -> std::borrow::Cow<'_, str> {
+    match redact {
+        Some(session) => std::borrow::Cow::Owned(crate::world::search::without_session(url, session)),
+        None => std::borrow::Cow::Borrowed(url),
+    }
+}
+
 /// LLMediaCtrl::handleMediaEvent, MEDIA_EVENT_CLICK_LINK_HREF (Firestorm,
 /// indra/newview/llmediactrl.cpp; Alchemy's is the same): a link the page
 /// opens in another window (`target="_blank"`, `window.open`), like the
@@ -1225,18 +1247,14 @@ fn take_gesture(gesture: &mut Option<Instant>, now: Instant) -> bool {
 /// (`MediaEvent::clicked_url`). Firestorm's "_internal" (its built-in
 /// browser whatever the choice) follows the browser choice here.
 ///
-/// `redact`: Search's session (`WebView::redact_session`), taken out of the
-/// address before anything is decided or handed over.
+/// `redact`: Search's session, taken out of the address before anything is
+/// decided or handed over (`handed_over`).
 fn new_window_action(url: &str, target: &str, redact: Option<Option<uuid::Uuid>>) -> Option<super::context::CtxAction> {
     use super::context::CtxAction;
     if url.is_empty() {
         return None;
     }
-    let url = match redact {
-        Some(session) => std::borrow::Cow::Owned(crate::world::search::without_session(url, session)),
-        None => std::borrow::Cow::Borrowed(url),
-    };
-    match clicked_link_action(&url) {
+    match clicked_link_action(&handed_over(url, redact)) {
         CtxAction::TeleportToPlace(region, pos) => Some(CtxAction::ShowPlaceInfo(region, pos)),
         CtxAction::AppLink(_) => {
             log::info!("web view: an app link opened as a new window is not run");
@@ -1392,12 +1410,18 @@ mod tests {
         // trust stays until the commit says otherwise
         let mut document = origin("https://example.com/a");
         let (mut gesture, mut location) = (Some(Instant::now()), "https://example.com/a".to_owned());
-        begin_document(&mut document, &mut gesture, &mut location, String::new());
+        begin_document(&mut document, &mut gesture, &mut None, &mut location, String::new());
         assert_eq!(gesture, None);
         assert_eq!(document, origin("https://example.com/a"));
         assert_eq!(location, "https://example.com/a");
         // with an address to another origin, the leaving page is no longer trusted
-        begin_document(&mut document, &mut gesture, &mut location, "https://other.example/".into());
+        begin_document(
+            &mut document,
+            &mut gesture,
+            &mut None,
+            &mut location,
+            "https://other.example/".into(),
+        );
         assert_eq!(document, None);
         assert_eq!(location, "https://other.example/");
     }
@@ -2445,14 +2469,14 @@ mod tests {
     fn the_menu_offers_the_link_under_the_pointer() {
         let id = egui::Id::unique("page-menu");
         let pos = egui::pos2(10.0, 20.0);
-        let none = PageMenu::new(id, pos, None);
+        let none = PageMenu::new(id, pos, None, None);
         assert_eq!((none.copy_link, none.open_link), (None, None), "no link: Cut, Copy and Paste only");
-        let blank = PageMenu::new(id, pos, Some("  "));
+        let blank = PageMenu::new(id, pos, Some("  "), None);
         assert_eq!((blank.copy_link, blank.open_link), (None, None));
-        let web = PageMenu::new(id, pos, Some("https://example.org/a?b=c#d"));
+        let web = PageMenu::new(id, pos, Some("https://example.org/a?b=c#d"), None);
         assert_eq!(web.copy_link.as_deref(), Some("https://example.org/a?b=c#d"));
         assert_eq!(web.open_link.as_deref(), Some("https://example.org/a?b=c#d"));
-        let http = PageMenu::new(id, pos, Some("http://example.org/"));
+        let http = PageMenu::new(id, pos, Some("http://example.org/"), None);
         assert_eq!(http.open_link.as_deref(), Some("http://example.org/"));
         // copied, but only a web page goes to the system browser
         for link in [
@@ -2461,7 +2485,7 @@ mod tests {
             "file:///c:/page.html",
             "javascript:alert(1)",
         ] {
-            let menu = PageMenu::new(id, pos, Some(link));
+            let menu = PageMenu::new(id, pos, Some(link), None);
             assert_eq!(menu.copy_link.as_deref(), Some(link));
             assert_eq!(menu.open_link, None, "{link} is not opened outside");
         }
@@ -2484,12 +2508,41 @@ mod tests {
         (texts.into_iter().map(|t| (t.source, t.rect)).collect(), chosen, on_menu)
     }
 
+    /// Search's page writes the session id in its links: neither entry gives
+    /// it to the clipboard or to the system browser, as its new windows do
+    /// not (`handed_over`).
+    #[test]
+    fn the_menu_gives_no_session_id_away() {
+        let session = uuid::Uuid::from_u128(0x3d6181b0_6a4b_97ef_18d8_722652995cf1);
+        let link = format!("https://search.example.org/?q=shop&sid={session}&back={}", session.simple());
+        let menu = |redact| PageMenu::new(egui::Id::unique("page-menu-session"), egui::Pos2::ZERO, Some(&link), redact);
+        let search = menu(Some(Some(session)));
+        assert_eq!(search.copy_link.as_deref(), Some("https://search.example.org/?q=shop&back="));
+        assert_eq!(search.open_link, search.copy_link);
+        // the session not known yet: `sid` goes all the same
+        let early = menu(Some(None)).copy_link.expect("still a link");
+        assert!(!early.contains("sid="), "{early}");
+        // another browser's links are left as they are
+        assert_eq!(menu(None).copy_link.as_deref(), Some(link.as_str()));
+    }
+
+    /// A menu left open while the page loads another document closes: its
+    /// Paste would go to the next page, and its link is the last one's.
+    #[test]
+    fn a_new_document_closes_the_menu() {
+        let link = Some("https://example.org/a");
+        let mut menu = Some(PageMenu::new(egui::Id::unique("page-menu-document"), egui::Pos2::ZERO, link, None));
+        let (mut document, mut location) = (origin("https://example.org/"), "https://example.org/".to_owned());
+        begin_document(&mut document, &mut None, &mut menu, &mut location, String::new());
+        assert_eq!(menu, None);
+    }
+
     #[test]
     fn the_menu_shows_the_link_entries_over_a_link_only() {
         let labels = |link: Option<&str>| {
             let mut frames = crate::ui::widgets::elide_tests::Frames::new();
             crate::theme::Theme::default().apply(&frames.ctx, 1.0);
-            let menu = PageMenu::new(egui::Id::unique("page-menu-labels"), egui::pos2(200.0, 200.0), link);
+            let menu = PageMenu::new(egui::Id::unique("page-menu-labels"), egui::pos2(200.0, 200.0), link, None);
             egui::Popup::open_id(&frames.ctx, menu.id);
             let mut texts = Vec::new();
             for _ in 0..3 {
@@ -2526,7 +2579,7 @@ mod tests {
         let mut frames = crate::ui::widgets::elide_tests::Frames::new();
         crate::theme::Theme::default().apply(&frames.ctx, 1.0);
         let link = "https://example.org/page";
-        let menu = PageMenu::new(egui::Id::unique("page-menu-click"), egui::pos2(200.0, 200.0), Some(link));
+        let menu = PageMenu::new(egui::Id::unique("page-menu-click"), egui::pos2(200.0, 200.0), Some(link), None);
         egui::Popup::open_id(&frames.ctx, menu.id);
         let mut texts = Vec::new();
         for _ in 0..3 {

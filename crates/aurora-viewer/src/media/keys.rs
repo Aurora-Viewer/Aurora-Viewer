@@ -275,9 +275,9 @@ fn command_sent(cmd: EditCommand, repeat: bool, cuts: bool) -> bool {
     (!repeat || edit_repeats(cmd)) && sent(cmd, cuts)
 }
 
-/// Whether an Edit command goes to the page on this system (`sent` with
-/// `page_cuts`): the shortcuts above and the page's right-click menu
-/// (`ui/web_view.rs`), which greys out what the page would not get.
+/// Whether the page gets an Edit command on this system, by the rule of the
+/// shortcuts (`sent` with `page_cuts`): its right-click menu
+/// (`ui/web_view.rs`) greys out what the page would not get.
 pub fn page_runs(cmd: EditCommand) -> bool {
     sent(cmd, page_cuts())
 }
