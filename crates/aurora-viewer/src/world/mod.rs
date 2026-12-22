@@ -122,6 +122,9 @@
 //   [Second Life viewer] newview/llvoavatarself.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Second Life viewer] llmessage/llregionflags.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 //   [Firestorm] newview/llviewerdisplayname.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
