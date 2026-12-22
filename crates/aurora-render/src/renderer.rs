@@ -15714,12 +15714,13 @@ impl Backend {
         let mirror = f.mirror.filter(|_| self.targets.mirror.is_some());
 
         self.show_ao_method();
-        self.contact_now = self.contact_on(f.shadows);
-        // (and the traced light for the pipelines that read it: while the
+        // (the traced light for the pipelines that read it: while the
         // set with `TRACE_PATH` compiles, the soft shadows and the
         // projectors' maps stay, `ShaderPaths`)
         self.rt_now = f.shadows && self.shader_paths.traced() && self.rt.is_some() && self.targets.rt.is_some() && rt_faces.is_some();
-        // (the traced shadows take the soft ones' place)
+        // (the traced shadows take the contact shadows' and the soft ones'
+        // place)
+        self.contact_now = crate::contact_shadows::drawn(self.contact_on(f.shadows), self.rt_now);
         self.soft_now = !self.rt_now && self.soft_on(f.shadows, f.shadow_softness);
         self.gtao_normals_now = self.targets.gtao_shown && gtao_mesh_normals_now();
         self.blur_now = motion_blur_wanted(f, snapshot.is_some());

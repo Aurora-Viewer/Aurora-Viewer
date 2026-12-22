@@ -3203,6 +3203,7 @@ struct Ab {
     /// long as a still one's while their last few frames agree with them.
     calm: bool,
     edge: bool,
+    contact: bool,
     /// `fill`: a glossy pixel that lost its history sends a first frame's
     /// rays.
     fill: bool,
@@ -3247,6 +3248,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
         guide: false,
         calm: false,
         edge: false,
+        contact: false,
         fill: false,
         image: false,
         parts: 0,
@@ -3279,6 +3281,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
             "guide" => ab.guide = true,
             "calm" => ab.calm = true,
             "edge" => ab.edge = true,
+            "contact" => ab.contact = true,
             "fill" => ab.fill = true,
             "image" => ab.image = true,
             "records" => ab.records = true,
@@ -3416,6 +3419,13 @@ fn ab_fill_off() -> bool {
 /// as before (rt_lights.wgsl `calm_frames`).
 fn ab_calm_off() -> bool {
     ab_out().is_some_and(|ab| ab.calm)
+}
+
+/// Whether `contact` is taken out this frame: the contact shadows are then
+/// drawn over the sun's traced shadow, as before
+/// (contact_shadows.rs `drawn`).
+pub(crate) fn ab_contact_off() -> bool {
+    ab_out().is_some_and(|ab| ab.contact)
 }
 
 /// Whether `edge` is taken out this frame: the dark half of a soft shadow's
@@ -11461,12 +11471,14 @@ fn rule(v: vec4<f32>) -> f32 {{
             guide: false,
             calm: false,
             edge: false,
+            contact: false,
             fill: false,
             image: false,
             parts: 0,
             seconds: 5.0,
         };
         assert_eq!(ab_of("height"), Ok(Ab { height: true, ..none }));
+        assert_eq!(ab_of("contact"), Ok(Ab { contact: true, ..none }));
         assert_eq!(ab_of("new"), Ok(Ab { new: true, ..none }));
         assert_eq!(
             ab_of("both"),
@@ -11521,6 +11533,7 @@ fn rule(v: vec4<f32>) -> f32 {{
                 guide: false,
                 calm: false,
                 edge: false,
+                contact: false,
                 fill: false,
                 image: false,
                 parts: PARTS_DEFAULT,

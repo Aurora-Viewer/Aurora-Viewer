@@ -16594,6 +16594,16 @@ What the inventory must show with these scenarios:
     `AURORA_RT_SHADOWS=1 AURORA_RT_LIGHTS=1 AURORA_DEMO_LIGHTS=8` on a body
     that moves under lamps: the grain of its shadows is a still body's, and
     its arm's shadow crosses its chest without a trail.
+  - `contact`: the contact shadows are not drawn where the sun's shadow is
+    traced (contact_shadows.rs `drawn`): the rays meet the geometry itself.
+    Drawn over them, the march through the screen's depth put a dark mark
+    the shape of a body on the ground some way behind it, from a few angles
+    only: dots that came and went as the view turned round a tree or a
+    body. To see with `AURORA_CONTACT_SHADOWS=1`,
+    `AURORA_DEMO_PLANTS=dense`, `AURORA_DEMO_POS=80,100`,
+    `AURORA_DEMO_SUN=100,20`, `AURORA_FPS_LIMIT=60` and
+    `AURORA_DEMO_CAMERA=drift,800,700,40,8,698`, frame 1000: no mark on the
+    ground beside the neck.
   - `edge`: the dark half of a soft shadow's edge takes the colour the
     glass gives the light beside it, out to the 30 pixels the shadow's
     filter reaches (rt_lights.wgsl `glass_beside`). It was white there:

@@ -1006,9 +1006,33 @@ impl ContactShadows {
     }
 }
 
+/// Whether the frame draws the contact shadows it is asked for (`asked`).
+/// `traced`: the sun's shadow is traced this frame. The rays meet the
+/// geometry itself, down to where a thing touches the ground, and this
+/// pass's march only guesses at it from the screen's depth: it takes what it
+/// passes behind for as deep as it went (`depth_delta`), and drew a dark mark
+/// the shape of a body on the ground metres behind it, from a few angles
+/// only: dots that came and went as the view turned.
+pub(crate) fn drawn(asked: bool, traced: bool) -> bool {
+    asked && (!traced || crate::rt_shadows::ab_contact_off())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A ray to the sun meets the geometry itself: the march through the
+    /// screen's depth adds nothing true to it, and takes a body for as deep
+    /// as the ray went behind it, a dark mark its shape on the ground some
+    /// way off, seen from a few angles only (2026-12-21, grid report).
+    #[test]
+    fn contact_shadows_leave_the_sun_to_the_rays() {
+        assert!(drawn(true, false));
+        assert!(!drawn(true, true));
+        assert!(!drawn(false, false) && !drawn(false, true));
+        let renderer = include_str!("renderer.rs").replace("\r\n", "\n");
+        assert!(renderer.contains("self.contact_now = crate::contact_shadows::drawn(self.contact_on(f.shadows), self.rt_now);"));
+    }
 
     /// The pixel each thread of each wavefront writes, as the shader finds
     /// it (`ComputeWavefrontExtents`, contact_shadows.wgsl): a CPU copy of
