@@ -86,6 +86,23 @@ const PLANE_ROUND: f32 = 1.0;
 // pixel.
 const ROUND_STEEP: f32 = 4.0;
 
+// A wall standing on a lit floor is nearer the light than the floor's plane,
+// and the filter of a point at its foot reaches over it: taken for a caster
+// it would draw a dark line along the corner. But it rises from the point: by
+// no more, per texel of distance, than two planes square to each other part
+// (the slope of the one and the inverse of its own for the other, when the
+// light comes across the corner, and PLANE_FOOT_WIDE times that when it comes
+// along it, PLANE_FOOT_STEEP at the most). A ledge stands off the wall at
+// once, by its thickness. So a point that sees nothing above that rise takes
+// what is under it for its own surface. On flat surfaces only: the margin of
+// a round one is wider already.
+const PLANE_FOOT_WIDE: f32 = 1.3;
+const PLANE_FOOT_STEEP: f32 = 5.0;
+// The share of the four texels around a point that see nothing above it from
+// which it starts to count as such a point, and from which it does in full.
+const PLANE_OPEN_LEAST: f32 = 0.4;
+const PLANE_OPEN_FULL: f32 = 0.8;
+
 // How flat a surface is (1 flat, 0 round) from its curvature.
 fn plane_flatness(curvature: f32) -> f32 {
     return 1.0 - smoothstep(PLANE_FLAT, PLANE_ROUND, curvature);
@@ -97,6 +114,7 @@ struct ShadowPlane {
     unit: f32,       // the depth of one texel's width along the light
     near: f32,       // the margin at the point, in texels
     far: f32,        // what a texel of distance from it adds, in texels
+    foot: f32,       // how much a wall may rise from it, in texels a texel
 }
 
 // How many texels a plane of normal `n` goes along the light per texel of the
@@ -125,6 +143,8 @@ fn shadow_plane(face: vec3<f32>, flat_: f32, n: vec3<f32>, slack: f32, row_x: ve
     let steep = min(max(abs(smooth_.x), abs(smooth_.y)), ROUND_STEEP);
     p.near = mix(2.0 + slack * steep, mix(PLANE_MARGIN, 2.0, skim), flat_);
     p.far = PLANE_MARGIN_FAR * (1.0 - skim) * flat_;
+    let slope = max(length(own.xy), 1e-3);
+    p.foot = min(slope + 1.0 / slope, PLANE_FOOT_STEEP) * flat_;
     return p;
 }
 
@@ -133,16 +153,19 @@ fn shadow_plane_margin(plane: ShadowPlane, far: vec4<f32>) -> vec4<f32> {
     return (plane.near + plane.far * far) * plane.unit;
 }
 
-// The light a point of the plane takes (1 lit, 0 in the shadow): the same
-// filter as `taps` x `taps` bilinear compare taps over `span` (tile
+// The light a point of the plane takes (1 lit, 0 in the shadow): a filter as
+// wide as `taps` x `taps` bilinear compare taps over `span` (tile
 // coordinates), each texel compared with the plane at its centre. `uv`,
 // `depth`: the point in the cascade's tile; `atlas`: the map's size in
 // texels, its tiles half its width; `nearest`: a sampler that does not
 // filter.
 //
-// The taps' bilinear weights are products of an x and a y part, so each
-// texel's weight is worked out once per column and per row, and the texels
-// come four at a time: 4 to 16 reads for the 16 to 49 taps they stand for.
+// The filter is a box, each texel weighing the part of it the box covers, so
+// it slides from texel to texel without a step. Its width is the one that
+// spreads the light as much as the taps did (the same variance: h^2 (n + 1) /
+// (3 (n - 1)) for n taps out to h, and 1/6 for the bilinear blend of each,
+// against H^2 / 3 + 1/12). Four texels a read: 4 to 16 reads for the 16 to
+// 49 taps.
 fn shadow_plane_light(
     map: texture_depth_2d,
     nearest: sampler,
@@ -157,46 +180,52 @@ fn shadow_plane_light(
     let size = atlas.x * 0.5;
     let origin = vec2<f32>(f32(cascade % 2u), f32(cascade / 2u)) * size;
     let p = uv * size;
-    let center = 0.5 * f32(taps - 1u);
-    // half the taps' width along each axis, in texels
+    // half the taps' width along each axis, in texels, and the box's
     let full = 0.5 * span * size;
     let steep = max(abs(plane.rise) / plane.unit, vec2<f32>(1e-4));
     let halves = clamp(vec2<f32>(PLANE_REACH) / steep, vec2<f32>(min(PLANE_LEAST, full)), vec2<f32>(full));
-    let step = halves / center;
-    // the texels a tap touches, in pairs: 8 a side at the widest span
-    let reach = halves + 1.0;
+    let n = f32(taps);
+    let box = sqrt(halves * halves * ((n + 1.0) / (n - 1.0)) + 0.25);
+    // the texels it touches, in pairs: 8 a side at the widest span
+    let reach = box + 0.5;
     let first = floor(p - reach + 0.5);
-    let count = floor(p + reach + 0.5) - first;
-    let pairs = min(vec2<i32>(ceil(count * 0.5)), vec2<i32>(4));
-    var wx = array<vec2<f32>, 4>();
-    var wy = array<vec2<f32>, 4>();
-    for (var i = 0; i < 4; i++) {
-        let at = first + 2.0 * f32(i) - p;
-        let dx = vec2<f32>(at.x + 0.5, at.x + 1.5);
-        let dy = vec2<f32>(at.y + 0.5, at.y + 1.5);
-        for (var t = 0u; t < taps; t++) {
-            let o = (f32(t) - center) * step;
-            wx[i] += max(vec2<f32>(1.0) - abs(dx - o.x), vec2<f32>(0.0));
-            wy[i] += max(vec2<f32>(1.0) - abs(dy - o.y), vec2<f32>(0.0));
-        }
-    }
+    let pairs = min(vec2<i32>(ceil((floor(p + reach + 0.5) - first) * 0.5)), vec2<i32>(4));
+    // how much the point itself is open to the light, the four texels around
+    // it blended, but for what rises from it
+    let foot = min(PLANE_FOOT_WIDE * plane.foot, PLANE_FOOT_STEEP);
+    let own = clamp(floor(p + 0.5), vec2<f32>(1.0), vec2<f32>(size - 1.0));
+    let own_c = own - p;
+    let own_dx = vec4<f32>(own_c.x - 0.5, own_c.x + 0.5, own_c.x + 0.5, own_c.x - 0.5);
+    let own_dy = vec4<f32>(own_c.y + 0.5, own_c.y + 0.5, own_c.y - 0.5, own_c.y - 0.5);
+    let own_above = vec4<f32>(depth) + plane.rise.x * own_dx + plane.rise.y * own_dy
+        - textureGather(map, nearest, (own + origin) / atlas);
+    let own_open = select(vec4<f32>(0.0), vec4<f32>(1.0), own_above <= (plane.near + plane.foot * max(abs(own_dx), abs(own_dy))) * plane.unit);
+    let own_w = max(vec4<f32>(1.0) - abs(own_dx), vec4<f32>(0.0)) * max(vec4<f32>(1.0) - abs(own_dy), vec4<f32>(0.0));
+    let open = smoothstep(PLANE_OPEN_LEAST, PLANE_OPEN_FULL, dot(own_open, own_w));
     var sum = 0.0;
     for (var y = 0; y < pairs.y; y++) {
         for (var x = 0; x < pairs.x; x++) {
             // the corner the four texels share, kept inside the tile: past
             // its edge the edge's texels, never those of the tile beside it
-            let corner = clamp(first + 2.0 * vec2<f32>(f32(x), f32(y)) + 1.0, vec2<f32>(1.0), vec2<f32>(size - 1.0));
+            let wanted = first + 2.0 * vec2<f32>(f32(x), f32(y)) + 1.0;
+            let corner = clamp(wanted, vec2<f32>(1.0), vec2<f32>(size - 1.0));
             let stored = textureGather(map, nearest, (corner + origin) / atlas);
             let c = corner - p;
             // (textureGather's order: from the lower left, counterclockwise)
             let dx = vec4<f32>(c.x - 0.5, c.x + 0.5, c.x + 0.5, c.x - 0.5);
             let dy = vec4<f32>(c.y + 0.5, c.y + 0.5, c.y - 0.5, c.y - 0.5);
-            let margin = shadow_plane_margin(plane, max(abs(dx), abs(dy)));
-            let expected = vec4<f32>(depth) + plane.rise.x * dx + plane.rise.y * dy - margin;
-            let lit = select(vec4<f32>(0.0), vec4<f32>(1.0), expected <= stored);
-            let w = vec4<f32>(wx[x].x, wx[x].y, wx[x].y, wx[x].x) * vec4<f32>(wy[y].y, wy[y].y, wy[y].x, wy[y].x);
-            sum += dot(lit, w);
+            let far = max(abs(dx), abs(dy));
+            // how much nearer the light than the plane the texel is
+            let above = vec4<f32>(depth) + plane.rise.x * dx + plane.rise.y * dy - stored;
+            let beside = select(vec4<f32>(0.0), vec4<f32>(open), above <= (plane.near + foot * far) * plane.unit);
+            let lit = select(beside, vec4<f32>(1.0), above <= shadow_plane_margin(plane, far));
+            // the parts of the texels under the box, left and right, up and
+            // down, each side on its own
+            let o = wanted - p;
+            let across = clamp(reach.x - abs(vec2<f32>(o.x - 0.5, o.x + 0.5)), vec2<f32>(0.0), vec2<f32>(1.0));
+            let down = clamp(reach.y - abs(vec2<f32>(o.y - 0.5, o.y + 0.5)), vec2<f32>(0.0), vec2<f32>(1.0));
+            sum += dot(lit, across.xyyx * down.yyxx);
         }
     }
-    return sum / f32(taps * taps);
+    return sum / (4.0 * box.x * box.y);
 }

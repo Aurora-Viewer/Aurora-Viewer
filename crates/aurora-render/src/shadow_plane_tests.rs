@@ -319,7 +319,7 @@ fn gpu_a_slanted_face_does_not_shadow_itself() {
 /// The ledge is thinner than the filter is wide, seen from a high sun: the lit
 /// wall above it is in the filter and leaves some light just under it. The
 /// limits are what the same filter gives with an exact ray for each texel's
-/// centre (at most 0.297, 0.279, 0.243, 0.185, 0.094 and 0.035 under the high
+/// centre (at most 0.302, 0.278, 0.248, 0.196, 0.099 and 0.045 under the high
 /// sun), and a hundredth or two more.
 #[test]
 fn gpu_a_ledge_shadows_the_wall_from_where_they_meet() {
@@ -330,13 +330,14 @@ fn gpu_a_ledge_shadows_the_wall_from_where_they_meet() {
     // the wall is the plane x = 0, seen from +x; the ledge comes 25 cm out of
     // it at z = 0, 6 cm thick
     let (out, thick) = (0.25f32, 0.06);
+    let mut bright = Vec::new();
     // from a millimetre under the ledge
     let below = [0.001, 0.25 * TEXEL, 0.5 * TEXEL, TEXEL, 2.0 * TEXEL, 3.0 * TEXEL];
     for (name, light, limits) in [
         (
             "high sun",
             Vec3::new(-0.45, 0.25, -1.0).normalize(),
-            [0.31, 0.29, 0.26, 0.20, 0.11, 0.05],
+            [0.315, 0.29, 0.26, 0.21, 0.11, 0.06],
         ),
         (
             "sun facing the wall",
@@ -357,7 +358,9 @@ fn gpu_a_ledge_shadows_the_wall_from_where_they_meet() {
             assert!(-z < end - 3.0 * TEXEL, "{name}: {below} m is in the shadow");
             let lit = gpu.light(Map::Drawn, light, &casters, Vec3::X.extend(1.0), &along(z));
             let brightest = lit.iter().copied().fold(0.0f32, f32::max);
-            assert!(brightest < limit, "{name}, {below} m under the ledge: {brightest}");
+            if brightest >= limit {
+                bright.push(format!("{name}, {below} m under the ledge: {brightest}, not under {limit}"));
+            }
         }
         let lit = gpu.light(Map::Drawn, light, &casters, Vec3::X.extend(1.0), &along(-end - 8.0 * TEXEL));
         let darkest = lit.iter().copied().fold(1.0f32, f32::min);
@@ -369,4 +372,49 @@ fn gpu_a_ledge_shadows_the_wall_from_where_they_meet() {
             assert!(lit.iter().all(|l| *l > 0.9), "the wide margin lights the wall under the ledge");
         }
     }
+    assert!(bright.is_empty(), "{bright:#?}");
+}
+
+/// Where a lit wall meets a lit floor both keep their light: the filter of a
+/// point of one reaches over the other, nearer the sun than its plane, and
+/// would draw a dark line along the corner.
+#[test]
+fn gpu_a_lit_corner_has_no_dark_line() {
+    let Some(gpu) = Gpu::new() else {
+        eprintln!("no GPU adapter: skipped");
+        return;
+    };
+    // the floor is z = 0, the wall x = 0, half a metre high, seen from +x; the
+    // sun comes from that side
+    let mut casters = Vec::new();
+    casters.extend(quad(Vec3::new(-5.0, -5.0, 0.0), Vec3::X * 10.0, Vec3::Y * 10.0));
+    casters.extend(quad(Vec3::new(0.0, -5.0, 0.0), Vec3::Y * 10.0, Vec3::Z * 0.5));
+    casters.extend(quad(Vec3::new(-0.5, -5.0, 0.5), Vec3::Y * 10.0, Vec3::X * 0.5));
+    let mut dark = Vec::new();
+    for (name, light) in [
+        ("high sun", Vec3::new(-0.45, 0.25, -1.0).normalize()),
+        ("sun facing the wall", Vec3::new(-1.0, 0.3, -0.7).normalize()),
+        ("low sun", Vec3::new(-1.0, 0.3, -0.35).normalize()),
+    ] {
+        // (at the corner itself the texel read may be the wall's)
+        for (away, least) in [
+            (0.001, 0.68),
+            (0.25 * TEXEL, 0.97),
+            (0.5 * TEXEL, 0.97),
+            (TEXEL, 0.97),
+            (2.0 * TEXEL, 0.97),
+            (3.0 * TEXEL, 0.97),
+            (5.0 * TEXEL, 0.97),
+        ] {
+            for (part, face, out) in [("floor", Vec3::Z, Vec3::X), ("wall", Vec3::X, Vec3::Z)] {
+                let points: Vec<Vec3> = (0..200).map(|i| out * away + Vec3::Y * (i as f32 * 0.0137 - 1.37)).collect();
+                let lit = gpu.light(Map::Drawn, light, &casters, face.extend(1.0), &points);
+                let darkest = lit.iter().copied().fold(1.0f32, f32::min);
+                if darkest <= least {
+                    dark.push(format!("{name}, the {part} {away} m from the corner: {darkest}"));
+                }
+            }
+        }
+    }
+    assert!(dark.is_empty(), "{dark:#?}");
 }
