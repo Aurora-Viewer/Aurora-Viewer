@@ -479,15 +479,13 @@ impl Updater {
                 // wait (#4168): no window over the world, a notice instead
                 // (after an update taken back too: its window showed on the
                 // login screen, and was closed for the login to start)
-                Event::Checked { result, blocked, .. } if !self.manual && !self.on_login_screen => {
+                Event::Checked { result, blocked, .. } if !self.manual && !self.on_login_screen && !self.open => {
                     self.last_check = Some(Instant::now());
                     self.policy_pending = false;
                     // (the update taken back was told on the login screen: its
-                    // state would refuse the answer, a required update's too)
-                    if matches!(self.state, State::Rollback) {
-                        self.rollback_notice = false;
-                        self.open = false;
-                    }
+                    // state would refuse the answer, a required update's too;
+                    // `rollback_notice` stays, so nothing is downloaded alone.
+                    // A window open now takes the answer below, as before)
                     if matches!(self.state, State::Checking | State::Rollback) {
                         self.state = State::Idle;
                     }
@@ -645,7 +643,7 @@ impl Updater {
             return;
         }
         self.announced = tag;
-        if !required && self.blocked.is_none() && self.mode(settings) == Mode::Automatic {
+        if !required && self.blocked.is_none() && !self.rollback_notice && self.mode(settings) == Mode::Automatic {
             self.quiet_download = true;
             self.start_download(runtime, false);
         } else {
@@ -1060,8 +1058,51 @@ mod tests {
             checked(&updater, result);
             updater.poll(&mut Settings::default(), &mut LoginInfo::preview_release("0.2.0"), rt.handle());
             assert!(!updater.open, "nothing opens over the world");
+            assert!(updater.rollback_notice, "no download on its own after an update taken back");
             assert!(!updater.policy_pending);
             assert_eq!(updater.required(), required);
+        }
+    }
+
+    /// #4168: after an update taken back, a late optional release is told and
+    /// not downloaded; with the window open, a late required one still counts.
+    #[test]
+    fn a_late_answer_downloads_nothing_after_a_rollback_and_counts_with_the_window_open() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let mut settings = Settings {
+            update_mode: Mode::Automatic,
+            ..Default::default()
+        };
+        let mut late = |rollback: bool, open: bool, required: bool| {
+            let mut updater = Updater::new(rt.handle(), Channel::Stable);
+            updater.rollback_notice = rollback;
+            updater.open = open;
+            updater.policy_pending = true;
+            updater.state = if rollback { State::Rollback } else { State::Checking };
+            updater.on_login_screen = false;
+            // (one that can be installed: only the guard keeps it from
+            // being downloaded; the address leads nowhere)
+            let found = Release {
+                archive: Some(aurora_updater::feed::Asset {
+                    name: "aurora-viewer.zip".into(),
+                    size: 1,
+                    browser_download_url: "https://download.invalid/aurora-viewer.zip".into(),
+                }),
+                sha256: Some([0; 32]),
+                ..release("v0.3.0", required)
+            };
+            checked(&updater, Ok(Some(found)));
+            updater.poll(&mut settings, &mut LoginInfo::preview_release("0.2.0"), rt.handle());
+            updater
+        };
+        assert!(
+            matches!(late(false, false, false).state, State::Downloading(_)),
+            "Automatic downloads otherwise"
+        );
+        let told = late(true, false, false);
+        assert!(!told.open && matches!(told.state, State::Offer), "told, not downloaded");
+        for rollback in [false, true] {
+            assert!(late(rollback, true, true).required(), "the window open, rollback {rollback}");
         }
     }
 
