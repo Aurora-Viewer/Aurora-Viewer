@@ -605,17 +605,8 @@ impl SoundManager {
             }
             return;
         }
-        // A denied one-shot must never become eligible later, including
-        // when the same asset is cached or a previous sound is playing.
-        if !allowed && flags & FLAG_LOOP == 0 {
-            // A replacement still supersedes the previous sound. Dropping
-            // a queued successor leaves the current one-shot alone.
-            if flags & FLAG_QUEUE == 0
-                && let Some(old) = self.sources.remove(&object)
-                && let Some(playing) = old.playing
-            {
-                stop(engine, &mut self.stops_retry, playing.voice);
-            }
+        let denied = !allowed && flags & FLAG_LOOP == 0;
+        if denied && !self.sources.contains_key(&object) {
             return;
         }
         // already looping this sound: only the volume changes
@@ -647,13 +638,15 @@ impl SoundManager {
             last_place: None,
         });
         let queue = flags & FLAG_QUEUE != 0;
-        s.gain = gain;
         // after the current one: a playing one-shot, or one waiting to
         // play or restart (suspended by a missing object, its queued
         // successor must wait behind it instead of replacing it)
         if queue && (s.playing.is_some_and(|p| p.length.is_some()) || (s.pending.is_some() && s.flags & FLAG_LOOP == 0)) {
-            s.queued = Some(sound);
-            s.flags = flags;
+            if !denied {
+                s.gain = gain;
+                s.queued = Some(sound);
+                s.flags = flags;
+            }
             return;
         }
         // not queued: stop the current sound first (SL-1541)
@@ -662,12 +655,7 @@ impl SoundManager {
         {
             s.stopped_voice = Some(p.voice);
         }
-        s.sound = sound;
-        s.flags = flags;
         s.queued = None;
-        let asked = Instant::now();
-        s.pending = Some(asked);
-        s.asked = asked;
         // a new request replaces any suspended playback's identity and
         // gets its own missing-object patience; a stop of the previous
         // playback that the queue dropped still gates this source's
@@ -678,6 +666,22 @@ impl SoundManager {
         s.suspended_voice = None;
         s.retired_voices.clear();
         s.missing_since = None;
+        // Even a queue-marked one-shot replaces a loop. A denied replacement
+        // leaves no playable request, but the next start must still wait for
+        // a stop that the mixer could not accept.
+        if denied {
+            s.pending = None;
+            if !s.stopped_voice.is_some_and(|voice| self.stops_retry.contains(&voice)) {
+                self.sources.remove(&object);
+            }
+            return;
+        }
+        s.gain = gain;
+        s.sound = sound;
+        s.flags = flags;
+        let asked = Instant::now();
+        s.pending = Some(asked);
+        s.asked = asked;
     }
 
     /// AttachedSoundGainChange (llAdjustSoundVolume).
@@ -2016,19 +2020,20 @@ mod tests {
         world.gesture_sounds_friends_only = true;
         let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-friend-typing-tests"));
         let asset = Uuid::from_u128(900003);
-        sounds.set_attached_filtered(
-            None,
-            worn,
-            AttachedSound {
-                id: asset,
-                gain: 1.0,
-                flags: FLAG_LOOP,
-                ..Default::default()
-            },
-            false,
-        );
-        assert!(sounds.sources.contains_key(&worn));
         for flags in [0, FLAG_QUEUE] {
+            sounds.set_attached_filtered(
+                None,
+                worn,
+                AttachedSound {
+                    id: asset,
+                    gain: 1.0,
+                    flags: FLAG_LOOP,
+                    ..Default::default()
+                },
+                false,
+            );
+            assert!(sounds.sources.contains_key(&worn));
+
             sounds.set_attached_filtered(
                 None,
                 worn,
@@ -2058,6 +2063,33 @@ mod tests {
         sounds.update(None, &world, &listener, Instant::now());
         assert_eq!(sounds.triggered.len(), 1);
         assert!(sounds.triggered[0].local);
+    }
+
+    #[test]
+    fn friends_filter_preserves_queued_predecessors_and_outstanding_stops() {
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-friend-stop-tests"));
+        let object = Uuid::from_u128(42);
+        let sound = |id, flags| AttachedSound {
+            id: Uuid::from_u128(id),
+            gain: 1.0,
+            flags,
+            ..Default::default()
+        };
+        sounds.set_attached_filtered(None, object, sound(1, 0), true);
+        sounds.set_attached_filtered(None, object, sound(2, FLAG_QUEUE), false);
+        let source = &sounds.sources[&object];
+        assert_eq!(source.sound, Uuid::from_u128(1));
+        assert!(source.pending.is_some() && source.queued.is_none());
+
+        // Simulate a mixer stop that has not landed, then a denied
+        // replacement and a new eligible loop on that same object.
+        sounds.stops_retry.push(7);
+        sounds.sources.get_mut(&object).unwrap().stopped_voice = Some(7);
+        sounds.set_attached_filtered(None, object, sound(3, 0), false);
+        assert!(sounds.sources[&object].pending.is_none());
+        sounds.set_attached_filtered(None, object, sound(4, FLAG_LOOP), true);
+        assert_eq!(sounds.sources[&object].stopped_voice, Some(7));
+        assert_eq!(sounds.sources[&object].sound, Uuid::from_u128(4));
     }
 
     #[test]

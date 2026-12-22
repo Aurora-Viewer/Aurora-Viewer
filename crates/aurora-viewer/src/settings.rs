@@ -72,7 +72,7 @@ pub mod autotune;
 pub mod backup;
 mod chat_log;
 pub mod draw_stepping;
-mod friend_sounds;
+pub(crate) mod friend_sounds;
 mod hover_height;
 pub mod interface_account;
 pub mod registry;

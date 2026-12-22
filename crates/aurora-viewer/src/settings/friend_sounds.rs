@@ -40,6 +40,12 @@ pub(super) fn read(path: &Path) -> std::io::Result<Option<bool>> {
     if !crate::saves::wait_for(path, crate::saves::BEFORE_READ) {
         return Err(std::io::ErrorKind::TimedOut.into());
     }
+    read_in_turn(path)
+}
+
+// The caller either waited off the frame thread or is already on this
+// file's queue. Never wait for the queue from its own worker.
+fn read_in_turn(path: &Path) -> std::io::Result<Option<bool>> {
     if let Some(bytes) = OWED.owed(path) {
         return Ok(Some(serde_json::from_slice(&bytes)?));
     }
@@ -71,6 +77,55 @@ pub(super) fn restore(path: PathBuf, text: &str) -> std::io::Result<()> {
         .map_err(|_| std::io::ErrorKind::TimedOut)?
 }
 
+struct Pending {
+    account: Uuid,
+    path: PathBuf,
+    result: std::sync::mpsc::Receiver<std::io::Result<Option<bool>>>,
+}
+
+/// A login owns its receiver. Logout or another login drops it, so a late
+/// read can never bind the previous account to the current session.
+#[derive(Default)]
+pub(crate) struct Load(Option<Pending>);
+
+impl Load {
+    pub(crate) fn start(&mut self, settings: &mut Settings, account: Uuid) {
+        let grid = crate::world::chat_log::grid_name(&settings.grid, &settings.custom_login_uri, false);
+        self.start_at(settings, account, super::account_dir(&account).join(filename(&grid)));
+    }
+
+    fn start_at(&mut self, settings: &mut Settings, account: Uuid, path: PathBuf) {
+        settings.release_friend_sounds_account();
+        self.0 = None;
+        if account.is_nil() {
+            return;
+        }
+        let (tx, result) = std::sync::mpsc::channel();
+        self.0 = Some(Pending {
+            account,
+            path: path.clone(),
+            result,
+        });
+        crate::saves::in_turn(path.clone(), move || {
+            let _ = tx.send(read_in_turn(&path));
+        });
+    }
+
+    pub(crate) fn poll(&mut self, settings: &mut Settings) -> bool {
+        if let Some(load) = &self.0 {
+            match load.result.try_recv() {
+                // Keep non-friends silent until the account's choice is known.
+                Err(std::sync::mpsc::TryRecvError::Empty) => return true,
+                Ok(Ok(saved)) => settings.apply_friend_sounds(load.account, load.path.clone(), saved),
+                Ok(Err(e)) => log::warn!("friends-only sound preference cannot be read ({e}), leaving the file untouched"),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => log::warn!("friends-only sound preference worker disconnected"),
+            }
+            self.0 = None;
+        }
+        settings.audio.gesture_sounds_friends_only
+    }
+}
+
 impl Settings {
     // A preview never binds a synthetic account.
     pub(crate) fn demo_friend_sounds(&mut self) {
@@ -82,23 +137,16 @@ impl Settings {
         self.friend_sounds_account.is_some() || self.friend_sounds_demo.is_some()
     }
 
-    pub(crate) fn select_friend_sounds_account(&mut self, account: Uuid) {
-        let grid = crate::world::chat_log::grid_name(&self.grid, &self.custom_login_uri, false);
-        self.bind_friend_sounds(account, super::account_dir(&account).join(filename(&grid)));
+    #[cfg(test)]
+    fn bind_friend_sounds(&mut self, account: Uuid, path: PathBuf) {
+        let mut load = Load::default();
+        load.start_at(self, account, path.clone());
+        assert!(crate::saves::wait_for(&path, crate::saves::BEFORE_READ));
+        load.poll(self);
+        assert!(self.friend_sounds_account.is_some());
     }
 
-    fn bind_friend_sounds(&mut self, account: Uuid, path: PathBuf) {
-        self.release_friend_sounds_account();
-        if account.is_nil() {
-            return;
-        }
-        let saved = match read(&path) {
-            Ok(saved) => saved,
-            Err(e) => {
-                log::warn!("friends-only sound preference cannot be read ({e}), leaving the file untouched");
-                return;
-            }
-        };
+    fn apply_friend_sounds(&mut self, account: Uuid, path: PathBuf, saved: Option<bool>) {
         let shared = self.audio.gesture_sounds_friends_only;
         // The earlier preview build stored all accounts in settings.json.
         self.audio.gesture_sounds_friends_only = saved
@@ -150,6 +198,35 @@ impl Settings {
 mod tests {
     use super::*;
     use crate::settings::{backup::Backup, registry};
+
+    #[test]
+    fn friends_sounds_login_polls_without_waiting_and_ignores_late_results() {
+        let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&root).unwrap();
+        let a = root.join("a");
+        let b = root.join("b");
+        std::fs::write(&b, b"false").unwrap();
+        let (release, wait) = std::sync::mpsc::channel();
+        let delayed = a.clone();
+        crate::saves::in_turn(a.clone(), move || {
+            if wait.recv_timeout(crate::saves::BEFORE_READ).is_ok() {
+                std::fs::write(delayed, b"true").unwrap();
+            }
+        });
+        let mut settings = Settings::default();
+        let mut load = Load::default();
+        load.start_at(&mut settings, Uuid::from_u128(1), a.clone());
+        assert!(load.poll(&mut settings));
+        assert!(!settings.friend_sounds_enabled());
+        load.start_at(&mut settings, Uuid::from_u128(2), b.clone());
+        assert!(crate::saves::wait_for(&b, crate::saves::BEFORE_READ));
+        assert!(!load.poll(&mut settings));
+        release.send(()).unwrap();
+        assert!(crate::saves::wait_for(&a, crate::saves::BEFORE_READ));
+        assert!(!load.poll(&mut settings));
+        assert_eq!(settings.friend_sounds_account.unwrap().account, Uuid::from_u128(2));
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     #[test]
     fn friends_sounds_isolate_viewers_grids_and_older_profile_writes() {

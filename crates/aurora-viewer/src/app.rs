@@ -1647,6 +1647,7 @@ pub struct App {
     legacy_lists: legacy_lists::LegacyLists,
     /// The settings backup being written or read (app/settings_backup.rs).
     settings_backup: settings_backup::Job,
+    friend_sound_load: crate::settings::friend_sounds::Load,
     /// The login card's Use waiting for the settings it replaces to be kept
     /// aside (app/safe_graphics.rs).
     safe_graphics: safe_graphics::Job,
@@ -3040,6 +3041,7 @@ impl App {
             neighbours_refused: false,
             folders: Default::default(),
             settings_backup: Default::default(),
+            friend_sound_load: Default::default(),
             safe_graphics: Default::default(),
             stream_list: Default::default(),
             capture: std::env::var_os("AURORA_CAPTURE").map(|p| {
@@ -4387,6 +4389,7 @@ impl App {
         // a relog used to open on that shot, or on the avatar once the
         // shot no longer matched the new region
         self.snapshots.view_kept = None;
+        self.friend_sound_load = Default::default();
         self.settings.release_friend_sounds_account();
         if !self.demo {
             self.settings.release_hover_account();
@@ -4576,7 +4579,7 @@ impl App {
         if self.login_cancel_event(&ev) {
             return;
         }
-        self.world.gesture_sounds_friends_only = self.settings.audio.gesture_sounds_friends_only;
+        self.world.gesture_sounds_friends_only = self.friend_sound_load.poll(&mut self.settings);
         if matches!(&ev, NetEvent::AgentMovementComplete { .. })
             && let Some(recovery) = &mut self.follow_recovery
         {
@@ -5338,7 +5341,7 @@ impl App {
                     self.settings.select_autoresponse_account(
                         crate::settings::account_dir(&l.agent_id).join(crate::settings::autoresponse_account::FILE),
                     );
-                    self.settings.select_friend_sounds_account(l.agent_id);
+                    self.friend_sound_load.start(&mut self.settings, l.agent_id);
                 }
                 // its own bars and selected interface, before the first frame
                 // in the world
@@ -7527,7 +7530,7 @@ impl App {
     /// Sound changes carried by object updates, applied before a later
     /// sound message (the order LL handles them in).
     fn flush_object_sounds(&mut self) {
-        self.world.gesture_sounds_friends_only = self.settings.audio.gesture_sounds_friends_only;
+        self.world.gesture_sounds_friends_only = self.friend_sound_load.poll(&mut self.settings);
         let engine = self.audio_engine.as_ref();
         // the block list changed: silence / restore the sounds it covers
         let version = self
