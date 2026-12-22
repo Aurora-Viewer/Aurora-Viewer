@@ -155,7 +155,7 @@ impl App {
     /// The import copy wearing the rigged mesh `mesh` (its row's id and its
     /// preview model, None while it is being made again: the last one stays
     /// on) over our outfit: the copy plays the pose menu's choice (a still
-    /// pose, or our AO's move for it, or the stock one) over what we play
+    /// pose, or our AO's move for it) over what we play
     /// ourselves that it keeps.
     fn import_own_mesh(&mut self, ctx: &egui::Context, mesh: (Uuid, Option<Arc<aurora_render::preview::Model>>)) {
         // (an animation's preview put in the store goes)
@@ -177,11 +177,12 @@ impl App {
             .iter()
             .find(|e| e.id == mesh.0)
             .and_then(|e| match &e.source {
-                Some(crate::imports::Source::Mesh(draft)) => Some(draft.preview_motion),
+                Some(crate::imports::Source::Mesh(draft)) => Some(draft.preview_motion.clone()),
                 _ => None,
             })
-            .unwrap_or_else(crate::imports::animation::stand);
-        let Some(copy) = self.world.update_import_preview_still(base, &[(motion, 0)], now) else {
+            .unwrap_or_else(|| vec![crate::imports::animation::stand()]);
+        let motion: Vec<_> = (0i32..).zip(motion).map(|(order, id)| (id, order)).collect();
+        let Some(copy) = self.world.update_import_preview_still(base, &motion, now) else {
             return;
         };
         self.scene.watched.insert(copy);
@@ -240,8 +241,10 @@ impl App {
             .map_or(Uuid::nil(), |a| a.selected);
         let set = catalog.selected(chosen);
         let animations = MeshPose::MOVES.map(|state| {
-            let config = set?.animation_config(state)?;
-            usable_animation(&config.steps, self.ao_runtime.index(state, config.folder))
+            let Some(config) = set.and_then(|set| set.animation_config(state)) else {
+                return Vec::new();
+            };
+            usable_animations(config, |slot| self.ao_runtime.index(state, slot))
         });
         AoMoves { animations, folders }
     }
@@ -348,12 +351,26 @@ impl App {
     }
 }
 
-/// The animation of a state's list at `index`, or its first one that has an
-/// asset (a link whose animation is gone has none).
-fn usable_animation(steps: &[crate::ao::Step], index: usize) -> Option<Uuid> {
-    let of = |step: &crate::ao::Step| step.members.iter().map(|a| a.asset).find(|asset| !asset.is_nil());
-    let index = index.min(steps.len().checked_sub(1)?);
-    of(&steps[index]).or_else(|| steps.iter().find_map(of))
+/// What a state's list plays now (`index`, of its folder and of its layers'
+/// tracks): every animation of its entry and each layer's, as the AO window's
+/// preview (`AoUi::preview_assets`). An entry whose animations are all gone
+/// gives way to the first that has one; none in the list: nothing.
+fn usable_animations(config: &crate::ao::StateConfig, index: impl Fn(Uuid) -> usize) -> Vec<Uuid> {
+    let of = |step: &crate::ao::Step| -> Vec<Uuid> { step.members.iter().map(|a| a.asset).filter(|asset| !asset.is_nil()).collect() };
+    let Some(last) = config.steps.len().checked_sub(1) else {
+        return Vec::new();
+    };
+    let mut assets = of(&config.steps[index(config.folder).min(last)]);
+    if assets.is_empty() {
+        assets = config.steps.iter().map(of).find(|a| !a.is_empty()).unwrap_or_default();
+    }
+    if !assets.is_empty() {
+        for track in &config.tracks {
+            let member = track.members.get(index(track.id).min(track.members.len().saturating_sub(1)));
+            assets.extend(member.map(|m| m.asset).filter(|asset| !asset.is_nil()));
+        }
+    }
+    assets
 }
 
 #[cfg(test)]
@@ -378,15 +395,32 @@ mod usable_tests {
                 })
                 .collect(),
         };
-        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
-        assert_eq!(usable_animation(&[], 0), None, "an empty list");
-        assert_eq!(usable_animation(&[step(&[]), step(&[Uuid::nil()])], 0), None, "nothing left in it");
-        assert_eq!(usable_animation(&[step(&[a]), step(&[b])], 1), Some(b), "the one the list is on");
-        assert_eq!(usable_animation(&[step(&[a]), step(&[b])], 9), Some(b));
+        let (a, b, c) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let mut config = crate::ao::StateConfig::default();
+        let mut plays = |steps: Vec<crate::ao::Step>, index: usize| {
+            config.steps = steps;
+            usable_animations(&config, |_| index)
+        };
+        assert!(plays(vec![], 0).is_empty(), "an empty list");
+        assert!(plays(vec![step(&[]), step(&[Uuid::nil()])], 0).is_empty(), "nothing left in it");
+        assert_eq!(plays(vec![step(&[a]), step(&[b])], 1), [b], "the one the list is on");
+        assert_eq!(plays(vec![step(&[a]), step(&[b])], 9), [b]);
+        assert_eq!(plays(vec![step(&[Uuid::nil()]), step(&[b])], 0), [b], "the next that works");
+        assert_eq!(plays(vec![step(&[a, Uuid::nil(), b])], 0), [a, b], "all that play together");
+        config.steps = vec![step(&[a])];
+        config.tracks = vec![crate::ao::Track {
+            id: Uuid::new_v4(),
+            name: String::new(),
+            cycle: Default::default(),
+            members: step(&[b, c]).members,
+        }];
+        let folder = config.folder;
         assert_eq!(
-            usable_animation(&[step(&[Uuid::nil()]), step(&[b])], 0),
-            Some(b),
-            "the next that works"
+            usable_animations(&config, |slot| usize::from(slot != folder)),
+            [a, c],
+            "and its layer"
         );
+        config.steps.clear();
+        assert!(usable_animations(&config, |_| 0).is_empty(), "a layer alone is no move");
     }
 }

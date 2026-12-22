@@ -100,6 +100,8 @@ pub struct Stage {
     /// A rigged mesh worn after the objects (`build::Extra`), set by the
     /// caller before `update`.
     pub extra: Option<Extra>,
+    /// The model of `extra` last taken: another is not made to wait.
+    extra_taken: usize,
 }
 
 impl Default for Stage {
@@ -116,6 +118,7 @@ impl Default for Stage {
             serial: 0,
             absent: Absent::Loading,
             extra: None,
+            extra_taken: 0,
         }
     }
 }
@@ -197,6 +200,11 @@ impl Stage {
         if roots.is_empty() {
             self.absent = Absent::Nothing;
             return;
+        }
+        let worn = self.extra.as_ref().map_or(0, |extra| Arc::as_ptr(&extra.model) as usize);
+        if self.asked.is_none() && worn != self.extra_taken {
+            self.extra_taken = worn;
+            self.looked = None;
         }
         if self.asked.is_some() || self.looked.is_some_and(|at| now.duration_since(at) < LOOK_AGAIN) {
             ctx.request_repaint_after(LOOK_AGAIN);

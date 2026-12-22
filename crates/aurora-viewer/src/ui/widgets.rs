@@ -6168,15 +6168,9 @@ pub fn avatar_picture(ui: &egui::Ui, p: &Palette, rect: egui::Rect, pic: Option<
 /// A menu opened by a Tabler icon button, with the rows and the frame of the
 /// right-click menus (`menu::button`).
 pub fn icon_menu(ui: &mut egui::Ui, p: &Palette, name: &str, tip: &str, content: impl FnOnce(&mut egui::Ui)) {
-    icon_menu_tinted(ui, p, name, tip, p.muted, content);
-}
-
-/// `icon_menu` whose icon has a colour of its own (`p.ink` beside the
-/// bright icon buttons of a preview's tools).
-pub fn icon_menu_tinted(ui: &mut egui::Ui, p: &Palette, name: &str, tip: &str, tint: egui::Color32, content: impl FnOnce(&mut egui::Ui)) {
     let button = match super::icons::global(name) {
         Some(t) => {
-            let img = egui::Image::from_texture(egui::load::SizedTexture::new(t.id(), Vec2::splat(14.0))).tint(tint);
+            let img = egui::Image::from_texture(egui::load::SizedTexture::new(t.id(), Vec2::splat(14.0))).tint(p.muted);
             egui::Button::image(img).frame(false)
         }
         None => egui::Button::new(tip),

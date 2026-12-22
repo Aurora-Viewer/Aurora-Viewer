@@ -314,9 +314,9 @@ pub struct Draft {
     /// as it can be shown (`MeshBody::Own` while our own avatar's stage
     /// shows it; the model then has no body of its own).
     pub preview_body: super::MeshBody,
-    /// The animation the Weights view's body plays (`MeshPose::animation`,
+    /// The animations the Weights view's body plays (`MeshPose::animations`,
     /// set by the preview each frame).
-    pub preview_motion: uuid::Uuid,
+    pub preview_motion: Vec<uuid::Uuid>,
 }
 #[derive(Clone)]
 pub struct Prepared {
@@ -443,7 +443,7 @@ impl Draft {
             show_joints: true,
             show_overrides: false,
             preview_body: super::MeshBody::Own,
-            preview_motion: crate::own_motion::ANIM_STAND,
+            preview_motion: vec![crate::own_motion::ANIM_STAND],
         };
         draft.clamp_scale();
         draft

@@ -1001,6 +1001,8 @@ const UPRIGHT_GROWN: f32 = 1.5;
 /// How far an upright figure's body goes before it is framed again, in radii
 /// of its frame: past a sit's lowered hip and a walk's bob.
 const UPRIGHT_AWAY: f32 = 0.6;
+/// How near its body the frame then stops.
+const UPRIGHT_THERE: f32 = 0.05;
 
 /// The frame of a moving avatar: held by its body, so that nothing that moves
 /// on it (a tail, wings, arms, a swaying hip) moves the picture.
@@ -1009,6 +1011,8 @@ pub struct Steady {
     pub frame: Frame,
     /// Where the body is for the frame to stay as it is.
     body: Vec3,
+    /// An upright figure went far from its frame, which glides after it.
+    gliding: bool,
 }
 
 impl Steady {
@@ -1024,7 +1028,11 @@ impl Steady {
             // avatar small)
             frame.radius = half.length().clamp(frame.radius, frame.radius * 1.2);
         }
-        Steady { frame, body }
+        Steady {
+            frame,
+            body,
+            gliding: false,
+        }
     }
 
     /// The frame of an upright figure in its own view (`StageUi::upright`):
@@ -1032,19 +1040,30 @@ impl Steady {
     /// it changes size a lot (its outfit still arriving; not a pose that
     /// spreads its arms), or when its body is far from where it was framed
     /// (an animation that moved the hip, or left it moved): the view would
-    /// turn about an empty spot, and its reset would show nothing.
-    pub fn upright(held: Option<Steady>, bounds: &Bounds, body: Vec3) -> Steady {
+    /// turn about an empty spot, and its reset would show nothing. It then
+    /// glides there, `ease` (0 to 1) of the way each time, so that a move
+    /// that travels does not make the picture jump.
+    pub fn upright(held: Option<Steady>, bounds: &Bounds, body: Vec3, ease: f32) -> Steady {
         let now = Steady::of(bounds, body);
-        match held {
-            Some(held)
-                if now.frame.radius < held.frame.radius * UPRIGHT_GROWN
-                    && now.frame.radius > held.frame.radius * 0.6
-                    && body.distance(held.body) < held.frame.radius * UPRIGHT_AWAY =>
-            {
-                held
-            }
-            _ => now,
+        let Some(mut held) = held.filter(|held| {
+            let radius = held.frame.radius;
+            now.frame.radius < radius * UPRIGHT_GROWN && now.frame.radius > radius * 0.6
+        }) else {
+            return now;
+        };
+        let away = body.distance(held.body);
+        held.gliding = away > held.frame.radius * if held.gliding { UPRIGHT_THERE } else { UPRIGHT_AWAY };
+        if held.gliding {
+            held.body = held.body.lerp(now.body, ease);
+            held.frame.center = held.frame.center.lerp(now.frame.center, ease);
+            held.frame.low += (now.frame.low - held.frame.low) * ease;
         }
+        held
+    }
+
+    /// The frame is still on its way (`upright`).
+    pub fn gliding(&self) -> bool {
+        self.gliding
     }
 
     /// What is shown now is of another size (more of it has arrived).

@@ -1329,12 +1329,8 @@ import-mesh-pose-t = Pose en T
 import-mesh-pose-a = Pose en A
 import-mesh-pose-ao = De votre AO Aurora
 import-mesh-pose-from-ao = { $pose } · AO Aurora
-import-mesh-pose-ao-none =
-    Envie de le voir debout, marcher, courir, s’asseoir ou voler ?
-    Ajoutez ces animations à votre AO Aurora (gestionnaire d’animations).
-import-mesh-pose-ao-missing =
-    Pas encore dans votre AO Aurora : { $poses }
-    Ajoutez-y leurs animations pour les voir ici.
+import-mesh-pose-ao-none = Ajoutez marche, position assise, etc. dans votre AO Aurora.
+import-mesh-pose-ao-missing = Absents de votre AO Aurora : { $poses }
 import-mesh-pose-ao-more = Plus de poses
 import-mesh-pose-ao-open = Configurer votre AO Aurora
 import-mesh-pose-help = Ce que fait le corps dans la vue Poids : une pose en T ou en A immobile, ou un mouvement pour lequel votre AO Aurora a une animation.
@@ -4865,7 +4861,7 @@ ui-options-touch-pointer = Pointeur de souris normal
 ui-options-reading = Lecture
 ui-options-previews = Aperçus
 ui-options-preview-camera-buttons = Boutons de caméra sous les aperçus
-ui-options-preview-camera-buttons-help = Affiche des boutons pour tourner, monter, baisser et rapprocher les aperçus 3D (Inspecter, Recherche de zone, la fenêtre de l’AO, la fenêtre d’import), quand glisser est difficile. Sans eux, faites glisser l’aperçu, ou donnez-lui le focus et utilisez les flèches.
+ui-options-preview-camera-buttons-help = Affiche des boutons pour tourner, monter, baisser et rapprocher les aperçus 3D (Inspecter, Recherche de zone, la fenêtre de l’AO, la fenêtre d’import), quand glisser est difficile. Sans eux, faites glisser l’aperçu, ou donnez-lui le focus et utilisez les flèches, + et -.
 ui-options-motion = Mouvement
 ui-options-hearing = Audition
 ui-options-high-contrast = Contraste élevé

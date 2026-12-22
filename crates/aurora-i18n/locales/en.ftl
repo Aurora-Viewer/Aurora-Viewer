@@ -1329,12 +1329,8 @@ import-mesh-pose-t = T-pose
 import-mesh-pose-a = A-pose
 import-mesh-pose-ao = From your Aurora AO
 import-mesh-pose-from-ao = { $pose } · Aurora AO
-import-mesh-pose-ao-none =
-    Want to see it stand, walk, run, sit or fly?
-    Add those animations to your Aurora AO (animation overrider).
-import-mesh-pose-ao-missing =
-    Not in your Aurora AO yet: { $poses }
-    Add animations for them to see them here.
+import-mesh-pose-ao-none = Add walking, sitting and more in your Aurora AO.
+import-mesh-pose-ao-missing = Not in your Aurora AO: { $poses }
 import-mesh-pose-ao-more = More poses
 import-mesh-pose-ao-open = Set up your Aurora AO
 import-mesh-pose-help = What the body does in the Weights view: a still T-pose or A-pose, or a move your Aurora AO has an animation for.
@@ -4859,7 +4855,7 @@ ui-options-touch-pointer = Normal cursor
 ui-options-reading = Reading
 ui-options-previews = Previews
 ui-options-preview-camera-buttons = Camera buttons under previews
-ui-options-preview-camera-buttons-help = Shows buttons to turn, raise, lower and zoom the 3D previews (Inspect, Area Search, the AO window, the import window), for when dragging is hard. Without them, drag the preview, or give it the focus and use the arrow keys.
+ui-options-preview-camera-buttons-help = Shows buttons to turn, raise, lower and zoom the 3D previews (Inspect, Area Search, the AO window, the import window), for when dragging is hard. Without them, drag the preview, or give it the focus and use the arrow keys, + and -.
 ui-options-motion = Motion
 ui-options-hearing = Hearing
 ui-options-high-contrast = High contrast

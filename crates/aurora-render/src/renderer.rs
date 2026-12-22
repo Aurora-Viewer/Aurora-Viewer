@@ -13727,6 +13727,7 @@ impl Backend {
         if let Some(ui) = &mut ui {
             crate::ui_world::take_end(&mut ui.primitives);
             crate::ui_blur::take_boundary(&mut ui.primitives);
+            crate::ui_glass::plain(&mut ui.primitives);
             crate::ui_glass::skip(&mut ui.primitives);
             crate::label_depth::skip(&mut ui.primitives);
             // the previews draw into targets of their own: they stay, and
@@ -21877,6 +21878,9 @@ impl Backend {
             // (not under a modal, whose blur already splits the interface)
             if window_glass && self.ui_glass.is_some() && self.ui_blur.is_none() {
                 glass_over = crate::ui_glass::over(rest, scale, size).map(|(first, area)| (labels_end + first, area));
+            }
+            if glass_over.is_none() {
+                crate::ui_glass::plain(rest);
             }
             match &self.ui_glass {
                 Some(glass) if window_glass => glass.resolve(rest, scale, glass.texture),

@@ -1839,7 +1839,7 @@ pub struct Settings {
     /// (`theme::apply_motion`).
     pub reduce_motion: bool,
     /// Preferences › Accessibility › Previews: the camera's buttons (turn,
-    /// higher, lower, nearer, further, reset) under the 3D previews (Inspect,
+    /// higher, lower, nearer, further) under the 3D previews (Inspect,
     /// Area Search, the AO window, the import window), for those who cannot
     /// drag; off, the pointer and the keys turn them (human request,
     /// 2026-12-21). `ui::object_stage::set_camera_buttons`.

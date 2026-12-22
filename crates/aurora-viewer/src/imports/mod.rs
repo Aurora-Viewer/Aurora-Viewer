@@ -198,7 +198,7 @@ impl MeshPose {
     /// Whether it can be shown: a still pose always, a move once our AO has
     /// an animation for it (human request, 2026-12-22).
     pub fn usable(self, ao: &AoMoves) -> bool {
-        self.state().is_none() || ao.animation(self).is_some()
+        self.state().is_none() || ao.of(self).is_some()
     }
 
     /// The pose shown for this choice: the T-pose stands in for a move our AO
@@ -207,20 +207,21 @@ impl MeshPose {
         if self.usable(ao) { self } else { Self::TPose }
     }
 
-    /// The animation it plays: the still poses' own, or our AO's for the move.
-    pub fn animation(self, ao: &AoMoves) -> Uuid {
+    /// The animations it plays: the still poses' own, or our AO's for the
+    /// move (all of an entry that plays several together, and its layers').
+    pub fn animations(self, ao: &AoMoves) -> Vec<Uuid> {
         match self.shown(ao) {
-            Self::APose => mesh::preview::A_POSE,
-            pose => ao.animation(pose).unwrap_or(mesh::preview::T_POSE),
+            Self::APose => vec![mesh::preview::A_POSE],
+            pose => ao.of(pose).map_or_else(|| vec![mesh::preview::T_POSE], <[Uuid]>::to_vec),
         }
     }
 }
 
 /// What the Aurora AO's set has for the mesh preview's moves.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AoMoves {
-    /// In `MeshPose::MOVES`' order; None: nothing usable for that move.
-    pub animations: [Option<Uuid>; 5],
+    /// In `MeshPose::MOVES`' order; empty: nothing usable for that move.
+    pub animations: [Vec<Uuid>; 5],
     pub folders: AoFolders,
 }
 
@@ -234,10 +235,10 @@ pub enum AoFolders {
 }
 
 impl AoMoves {
-    fn animation(&self, pose: MeshPose) -> Option<Uuid> {
+    fn of(&self, pose: MeshPose) -> Option<&[Uuid]> {
         let state = pose.state()?;
         let index = MeshPose::MOVES.iter().position(|s| *s == state)?;
-        self.animations[index]
+        Some(self.animations[index].as_slice()).filter(|a| !a.is_empty())
     }
 }
 
@@ -1003,7 +1004,7 @@ pub struct Imports {
     /// chosen model stands in). Set by the app each frame.
     pub own_stage_possible: bool,
     /// The Aurora AO's animation for each of `MeshPose::MOVES`, the one its
-    /// list is on now; None while the AO is off (set by the app each frame).
+    /// list is on now (set by the app each frame).
     pub ao_moves: AoMoves,
     /// The animation the own stage's copy put in the scene's store.
     pub own_stage_bound: Option<Uuid>,
@@ -1011,6 +1012,8 @@ pub struct Imports {
     /// set aside (its expand button, Esc back; human request, 2026-12-21).
     /// Not kept between sessions.
     pub preview_expanded: bool,
+    /// The layer the window was last drawn on (`takes_escape`).
+    pub window_layer: Option<egui::LayerId>,
     pub animation_model_cache: HashMap<Uuid, std::sync::Weak<animation_model::Model>>,
     animation_model_selection: animation_model::Selection,
     pub animation_models_dirty: bool,
@@ -1104,6 +1107,7 @@ impl Default for Imports {
             ao_moves: AoMoves::default(),
             own_stage_bound: None,
             preview_expanded: false,
+            window_layer: None,
             animation_model_cache: HashMap::new(),
             animation_model_selection: Default::default(),
             animation_models_dirty: false,
@@ -1238,6 +1242,7 @@ impl Imports {
     /// dialog could not be left open behind it (a waiting confirmation holds
     /// Live rows, Add to the upload and folders).
     pub fn window_closed(&mut self) {
+        self.preview_expanded = false;
         let quick = self.quick.as_ref().is_some_and(|quick| self.pending_files == Some(quick.request()));
         if !quick && let Some(owner) = self.pending_picker.as_ref().and_then(|picker| picker.owner) {
             self.cancel_file_picker(owner);
@@ -1252,6 +1257,20 @@ impl Imports {
         {
             self.local_rez = None;
         }
+    }
+
+    /// Escape sets the expanded preview back, and does nothing else: the
+    /// window is the one in front, with nothing over it (a menu, a dialog, a
+    /// text being typed). The app asks too, so that the key does not also
+    /// put the world's camera back.
+    pub fn takes_escape(&self, ctx: &egui::Context) -> bool {
+        self.open
+            && self.preview_expanded
+            && !ctx.text_edit_focused()
+            && !egui::Popup::is_any_open(ctx)
+            && ctx.memory(|m| m.top_modal_layer()).is_none()
+            && self.window_layer.is_some()
+            && ctx.top_layer_id() == self.window_layer
     }
 
     /// Open the queue without requesting a native file picker.

@@ -54,7 +54,6 @@ fn a_ray_finds_a_box_in_front_of_it_only() {
     assert!(Bounds::default().empty());
 }
 
-/// What an avatar of the demo wears, as a model.
 /// The wolf's outfit to show, before it is made.
 fn worn_input() -> (crate::world::World, Input) {
     let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
@@ -82,6 +81,7 @@ fn worn_input() -> (crate::world::World, Input) {
     (world, input)
 }
 
+/// What an avatar of the demo wears, as a model.
 fn worn_model() -> (crate::world::World, super::StageModel) {
     let (world, input) = worn_input();
     let model = input.prepare(&world.avatar_lib, None).expect("something worn");
@@ -219,24 +219,36 @@ fn an_upright_figure_moved_away_is_framed_again() {
         (model.bounds(&model.bones(&joints)), model.body(&joints))
     };
     let (bounds, body) = shown(Vec3::ZERO);
-    let start = Steady::upright(None, &bounds, body);
+    let start = Steady::upright(None, &bounds, body, 1.0);
     let radius = start.frame.radius;
     let (bounds, body) = shown(Vec3::NEG_Z * radius * 0.45);
     assert_eq!(
-        Steady::upright(Some(start), &bounds, body),
+        Steady::upright(Some(start), &bounds, body, 1.0),
         start,
         "a lowered hip: the picture holds still"
     );
     for away in [Vec3::NEG_Z, Vec3::Z, Vec3::X] {
         let by = away * radius * 3.0;
         let (bounds, body) = shown(by);
-        let frame = Steady::upright(Some(start), &bounds, body).frame;
+        let frame = Steady::upright(Some(start), &bounds, body, 1.0).frame;
         assert!(
             frame.center.distance(start.frame.center + by) < 1e-3,
             "moved by {by}: in the middle again, not {}",
             frame.center
         );
     }
+    // it glides there, and holds still again once there
+    let by = Vec3::X * radius * 3.0;
+    let (bounds, body) = shown(by);
+    let first = Steady::upright(Some(start), &bounds, body, 0.1);
+    let moved = first.frame.center.distance(start.frame.center);
+    assert!(first.gliding() && moved > 0.0 && moved < radius, "no jump: {moved}");
+    let mut steady = first;
+    for _ in 0..80 {
+        steady = Steady::upright(Some(steady), &bounds, body, 0.1);
+    }
+    assert!(!steady.gliding());
+    assert!(steady.frame.center.distance(start.frame.center + by) < radius * 0.1);
 }
 
 /// A worn animesh follows the joints of its own skeleton, from the place of its

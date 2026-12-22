@@ -29292,6 +29292,7 @@ impl ApplicationHandler for App {
                             || self.texture_pipette()
                             || self.chat_ui.previews.takes_escape(&self.egui_ctx, self.outside.viewport_of(id))
                             || self.chat_ui.previews.image_window_open()
+                            || self.imports.takes_escape(&self.egui_ctx)
                             || ui::emoji::picker_open(&self.egui_ctx))
                     {
                         return;

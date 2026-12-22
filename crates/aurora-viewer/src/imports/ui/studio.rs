@@ -176,15 +176,8 @@ pub(super) fn show(
         if !(with_preview && mesh && imports.tab != Tab::Permissions && !busy) {
             imports.preview_expanded = false;
         }
-        // Esc is this window's while it is the one in front, with nothing
-        // over it (a menu, a dialog, a text being typed)
-        if imports.preview_expanded
-            && !ui.ctx().text_edit_focused()
-            && !egui::Popup::is_any_open(ui.ctx())
-            && ui.ctx().memory(|m| m.top_modal_layer()).is_none()
-            && ui.ctx().top_layer_id() == Some(ui.layer_id())
-            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
-        {
+        imports.window_layer = Some(ui.layer_id());
+        if imports.takes_escape(ui.ctx()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             imports.preview_expanded = false;
         }
         let expanded = expand_amount(ui, imports.preview_expanded);

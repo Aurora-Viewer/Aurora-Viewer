@@ -1238,8 +1238,6 @@ fn a_tip_fix_asks_for_the_price_and_its_undo_puts_exact_fit_back() {
     assert!(draft.auto_quote && draft.fix_baseline.is_none());
 }
 
-/// A mesh rigged to the pelvis and its Fitted Mesh volume, the file moving
-/// the pelvis 2 cm, uploaded with its weights and joint positions.
 /// The preview expanded takes the settings' room beside the queue, the
 /// price moving over Options under the queue; Esc, a question of the footer
 /// and Options each bring the settings back.
@@ -1273,7 +1271,8 @@ fn the_expanded_preview_takes_the_settings_room_until_esc_a_question_or_options(
     assert!(price.bottom() <= under.top(), "the price over Options");
     assert!(price.right() <= wide.left() + 1.0, "the price under the queue");
     assert!((under.left() - options.left()).abs() < 1.0, "Options stays where it was");
-    // Esc brings the settings back
+    // Esc brings the settings back, and the app leaves it to the window
+    assert!(f.imports.takes_escape(&f.ctx));
     f.frame(vec![egui::Event::Key {
         key: egui::Key::Escape,
         physical_key: None,
@@ -1282,11 +1281,16 @@ fn the_expanded_preview_takes_the_settings_room_until_esc_a_question_or_options(
         modifiers: egui::Modifiers::NONE,
     }]);
     assert!(!f.imports.preview_expanded, "Esc");
+    assert!(!f.imports.takes_escape(&f.ctx), "the next Esc is the world's");
     assert!(f.imports.open, "Esc only sets the preview back: the window stays");
     for _ in 0..30 {
         f.frame(Vec::new());
     }
     assert_eq!(column(&f), beside, "back beside the settings");
+    // closed while expanded: it opens again beside the settings
+    expand(&mut f);
+    f.imports.window_closed();
+    assert!(!f.imports.preview_expanded, "closed");
     // the footer's question needs its whole width
     expand(&mut f);
     f.imports.confirm = true;
@@ -1324,6 +1328,8 @@ fn the_expanded_preview_takes_the_settings_room_until_esc_a_question_or_options(
     assert!(message.top() > column(&f).top() + 400.0, "in the footer: {message:?}");
 }
 
+/// A mesh rigged to the pelvis and its Fitted Mesh volume, the file moving
+/// the pelvis 2 cm, uploaded with its weights and joint positions.
 fn rigged_entry() -> Entry {
     let mut draft = crate::imports::tests::mesh_fixture();
     let scene = std::sync::Arc::make_mut(&mut draft.scene);

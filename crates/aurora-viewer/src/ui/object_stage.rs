@@ -27,13 +27,13 @@ pub fn camera_buttons() -> bool {
     CAMERA_BUTTONS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Height of the bar of controls under the view.
 /// The margin under an empty bar (`bar_empty`).
 const EMPTY_BAR: f32 = 14.0;
 /// The fade over the view's foot, above the bar (as the import window's).
 const FADE: f32 = 36.0;
 /// How far the picture's foot is blurred (as the import window's).
 const VEIL_DEPTH: f32 = 4.0;
+/// Height of the bar of controls under the view.
 const BAR: f32 = 34.0;
 const BUTTON: f32 = 26.0;
 /// Smallest tile with its controls.
@@ -436,7 +436,7 @@ impl StageUi {
     }
 
     /// Drag to turn, right or middle drag (or Shift) to move, wheel to come
-    /// closer; the arrows do the same with the keyboard.
+    /// closer; the arrows, + and - do the same with the keyboard.
     fn steer(&mut self, ui: &egui::Ui, resp: &egui::Response, rect: Rect, middle: Vec2) {
         // a double-click on the ground (not on a part to pick) puts the
         // camera back, as the import window's previews do: the bars have no
@@ -481,11 +481,13 @@ impl StageUi {
                 );
             });
             let pressed = |key| ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, key) || i.consume_key(egui::Modifiers::NONE, key));
-            let [left, right, up, down] = [
+            let [left, right, up, down, nearer, further] = [
                 egui::Key::ArrowLeft,
                 egui::Key::ArrowRight,
                 egui::Key::ArrowUp,
                 egui::Key::ArrowDown,
+                egui::Key::Plus,
+                egui::Key::Minus,
             ]
             .map(|key| f32::from(u8::from(pressed(key))));
             if shift {
@@ -494,6 +496,9 @@ impl StageUi {
             } else {
                 camera.yaw += (left - right) * 0.2;
                 camera.pitch += (up - down) * 0.15;
+            }
+            if nearer != further {
+                camera.zoom_at(1.25f32.powf(nearer - further), Vec2::ZERO, Vec2::ZERO);
             }
         }
         camera.pitch = camera.pitch.clamp(-1.2, 1.4);
@@ -605,7 +610,17 @@ impl StageUi {
             // as it first shows, then held still while it moves
             Some(joints) if self.upright => {
                 let (bounds, body) = (model.bounds(&self.bones), model.body(joints));
-                self.steady.insert(Steady::upright(self.steady, &bounds, body)).frame
+                // (at once with Reduce animations)
+                let ease = if ui.style().animation_time > 0.0 {
+                    1.0 - (-dt * 6.0).exp()
+                } else {
+                    1.0
+                };
+                let steady = Steady::upright(self.steady, &bounds, body, ease);
+                if steady.gliding() {
+                    ui.ctx().request_repaint();
+                }
+                self.steady.insert(steady).frame
             }
             Some(joints) if self.worn && !self.single => {
                 let (bounds, body) = (model.bounds(&self.bones), model.body(joints));

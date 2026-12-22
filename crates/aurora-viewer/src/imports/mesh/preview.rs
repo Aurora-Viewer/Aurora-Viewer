@@ -40,12 +40,11 @@ impl Player {
             self.pose = None;
             return false;
         }
-        let playing = [crate::world::PlayingAnimation::from_signal(
-            draft.preview_motion,
-            0,
-            self.started,
-            None,
-        )];
+        let playing: Vec<_> = draft
+            .preview_motion
+            .iter()
+            .map(|id| crate::world::PlayingAnimation::from_signal(*id, 0, self.started, None))
+            .collect();
         self.controller.sync(&playing, now, |id| streamer.get(id));
         let base = draft.show_overrides.then(|| imported_base(draft, rig));
         let mut pose = vec![Mat4::IDENTITY.to_cols_array_2d(); rig.len()];

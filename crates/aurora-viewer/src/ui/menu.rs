@@ -343,17 +343,14 @@ pub fn glaze(ctx: &egui::Context, p: &Palette) {
                         // edge left bright pixels at each corner (human
                         // report, 2026-12-14, the import window's Add files
                         // menu)
-                        let glass = if over.contains(&layer) {
-                            aurora_render::glass_panel_over
+                        let (inner, radius) = (rect.shrink(1.0), (radius - 1.0).max(0.0));
+                        let (tint, blur) = (tint.gamma_multiply(fade), blur.unwrap_or(0.0) * fade);
+                        shapes.push(if over.contains(&layer) {
+                            let face = p.panel.to_opaque().gamma_multiply(fade * opacity);
+                            aurora_render::glass_panel_over(inner, radius, tint, blur, face)
                         } else {
-                            aurora_render::glass_panel_faded
-                        };
-                        shapes.push(glass(
-                            rect.shrink(1.0),
-                            (radius - 1.0).max(0.0),
-                            tint.gamma_multiply(fade),
-                            blur.unwrap_or(0.0) * fade,
-                        ));
+                            aurora_render::glass_panel_faded(inner, radius, tint, blur)
+                        });
                     }
                     let edge = if distinct.contains(&layer) {
                         p.muted_dim

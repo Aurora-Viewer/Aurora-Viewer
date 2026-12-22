@@ -1296,12 +1296,8 @@ import-mesh-pose-t = Tポーズ
 import-mesh-pose-a = Aポーズ
 import-mesh-pose-ao = あなたのAurora AOから
 import-mesh-pose-from-ao = { $pose } · Aurora AO
-import-mesh-pose-ao-none =
-    立つ、歩く、走る、座る、飛ぶ姿も見てみませんか？
-    Aurora AO（アニメーションオーバーライダー）にアニメーションを追加してください。
-import-mesh-pose-ao-missing =
-    Aurora AOにまだないポーズ：{ $poses }
-    アニメーションを追加すると、ここに表示されます。
+import-mesh-pose-ao-none = 歩く・座るなどはAurora AOで追加できます。
+import-mesh-pose-ao-missing = Aurora AOに未設定：{ $poses }
 import-mesh-pose-ao-more = その他のポーズ
 import-mesh-pose-ao-open = Aurora AOを設定する
 import-mesh-pose-help = ウェイト表示での体の動き：静止したTポーズかAポーズ、またはあなたのAurora AOにアニメーションがある動作。
@@ -4782,7 +4778,7 @@ ui-options-touch-pointer = 通常のマウスポインター
 ui-options-reading = 読みやすさ
 ui-options-previews = プレビュー
 ui-options-preview-camera-buttons = プレビューの下にカメラボタン
-ui-options-preview-camera-buttons-help = 3Dプレビュー（インスペクト、エリア検索、AOウィンドウ、インポートウィンドウ）に回転・上下・ズームのボタンを表示します。ドラッグが難しいときに。ボタンがないときは、プレビューをドラッグするか、フォーカスを当てて矢印キーを使います。
+ui-options-preview-camera-buttons-help = 3Dプレビュー（インスペクト、エリア検索、AOウィンドウ、インポートウィンドウ）に回転・上下・ズームのボタンを表示します。ドラッグが難しいときに。ボタンがないときは、プレビューをドラッグするか、フォーカスを当てて矢印キーと＋・－を使います。
 ui-options-motion = 動き
 ui-options-hearing = 聴覚
 ui-options-high-contrast = ハイコントラスト

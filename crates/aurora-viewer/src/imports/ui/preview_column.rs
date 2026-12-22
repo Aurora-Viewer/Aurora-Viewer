@@ -103,7 +103,7 @@ pub(super) fn show(
                 Some("flying") => MeshPose::Flying,
                 _ => prefs.mesh_preview_pose,
             };
-            let ao = imports.ao_moves;
+            let ao = imports.ao_moves.clone();
             let own = OwnStage {
                 stage: &mut imports.own_stage,
                 wanted: &mut imports.own_stage_wanted,
@@ -191,7 +191,7 @@ fn paint_caption(ui: &egui::Ui, p: &Palette, rect: egui::Rect, top: f32, caption
 /// The tools floating over the top of the stage: `left` (the view switch)
 /// at the left, `right` (the icons) at the right; when they do not fit side
 /// by side (the preview at its narrowest), the icons go to a second row.
-fn top_tools(ui: &mut egui::Ui, rect: egui::Rect, salt: &str, left: impl FnOnce(&mut egui::Ui), right: impl FnOnce(&mut egui::Ui)) {
+fn top_tools(ui: &mut egui::Ui, rect: egui::Rect, salt: &str, left: impl FnOnce(&mut egui::Ui), right: impl FnOnce(&mut egui::Ui)) -> bool {
     let bar = egui::Rect::from_min_size(rect.min + Vec2::new(INSET, BAR_TOP), Vec2::new(rect.width() - INSET * 2.0, BAR));
     ui.ctx()
         .data_mut(|data| data.insert_temp(egui::Id::unique("import_preview_tools"), bar));
@@ -215,6 +215,7 @@ fn top_tools(ui: &mut egui::Ui, rect: egui::Rect, salt: &str, left: impl FnOnce(
     right(&mut right_ui);
     let needed = used + right_ui.min_rect().width() + 8.0;
     ui.data_mut(|data| data.insert_temp(wrap_key, needed > bar.width()));
+    wrap
 }
 
 /// The stage's ground, Inspect's, or its light one (the bar's bulb), and
@@ -414,8 +415,9 @@ fn foot(ui: &egui::Ui, p: &Palette, rect: egui::Rect, caption: f32) {
 
 /// The stage's bar of buttons at the foot: turn, look from higher or lower,
 /// closer or further, back to the start, and the ground's bulb; its hint at
-/// the right when there is room. The buttons are Inspect's.
-fn stage_bar(ui: &mut egui::Ui, p: &Palette, rect: egui::Rect, view: &mut aurora_render::preview::View) {
+/// the right when there is room. The buttons are Inspect's. `switch`: with
+/// the ground's sun or moon, which a mesh's preview has above.
+fn stage_bar(ui: &mut egui::Ui, p: &Palette, rect: egui::Rect, view: &mut aurora_render::preview::View, switch: bool) {
     use crate::ui::object_stage::tool;
     let (_, light) = ground(ui, p);
     let bar = egui::Rect::from_min_max(
@@ -454,7 +456,7 @@ fn stage_bar(ui: &mut egui::Ui, p: &Palette, rect: egui::Rect, view: &mut aurora
             view.distance = (view.distance * 1.25).min(20.0);
         }
     }
-    if crate::ui::object_stage::ground_switch(ui, p, light) {
+    if switch && crate::ui::object_stage::ground_switch(ui, p, light) {
         ui.data_mut(|data| data.insert_persisted(egui::Id::unique(LIGHT), !light));
     }
     let hint = aurora_i18n::tr!("stage-hint-short");
@@ -578,7 +580,7 @@ fn texture_preview(
         },
     );
     if worn {
-        stage_bar(ui, p, rect, &mut entry.view);
+        stage_bar(ui, p, rect, &mut entry.view, true);
     }
     if old_target != entry.texture_target {
         entry.preview_generation += 1;
@@ -719,7 +721,7 @@ fn material_preview(
             preview_colors_button(ui, p, id, prefs);
         },
     );
-    stage_bar(ui, p, rect, &mut entry.view);
+    stage_bar(ui, p, rect, &mut entry.view, true);
     if old_shape != entry.material_shape {
         entry.preview_generation += 1;
         entry.model = None;
@@ -729,17 +731,16 @@ fn material_preview(
 
 // -------------------------------------------------------------- animation --
 
-/// The animation preview's stage of our own outfit (`Imports::own_stage`),
-/// and where the column says it drew it.
 /// What the Weights view of a rigged mesh shows, as chosen (or a demo
 /// capture's): the body, its pose, and our AO's moves.
-#[derive(Clone, Copy)]
 struct Chosen {
     body: MeshBody,
     pose: MeshPose,
     ao: AoMoves,
 }
 
+/// The animation preview's stage of our own outfit (`Imports::own_stage`),
+/// and where the column says it drew it.
 struct OwnStage<'a> {
     stage: &'a mut crate::ui::object_stage::StageUi,
     wanted: &'a mut Option<Uuid>,
@@ -782,6 +783,7 @@ fn animation_preview(
         if own.stage.stage.model().is_ok() {
             ui.painter().rect_filled(rect, egui::CornerRadius::ZERO, ground);
             own.stage.light = light;
+            own.stage.ground_in_bar = true;
             own.stage.veil = Some(veil(rect, caption));
             own.stage.keep_bottom = rect.bottom() - caption + 8.0 - STAGE_BAR - EDGE;
             let spoken = aurora_i18n::tr!("import-animation-model-own");
@@ -879,7 +881,7 @@ fn animation_preview(
             ui.data_mut(|data| data.insert_persisted(egui::Id::unique(LIGHT), own.stage.light));
         }
     } else {
-        stage_bar(ui, p, rect, &mut entry.view);
+        stage_bar(ui, p, rect, &mut entry.view, true);
     }
     if let Some(timing) = timed {
         super::animation_controls::apply_timing(entry, timing, actions);
@@ -905,13 +907,11 @@ fn mesh_preview(
 ) {
     let id = entry.id;
     // the animation the body plays, as the pose menu chose it
-    let motion = chosen.pose.animation(&chosen.ao);
+    let motion = chosen.pose.animations(&chosen.ao);
     if let Some(Source::Mesh(draft)) = &mut entry.source {
         draft.preview_motion = motion;
     }
     let (chosen, pose, ao) = (chosen.body, chosen.pose, chosen.ao);
-    // the body the Weights view shows the mesh on, as it can be shown: the
-    // standard one stands in for our own avatar out of the world
     // our own avatar wears it: Inspect's stage of our outfit, posed by the
     // import copy, with the mesh among what it wears (`App::import_own_stage`)
     let wants_own = chosen == MeshBody::Own
@@ -945,7 +945,9 @@ fn mesh_preview(
     }
     let Some(Source::Mesh(draft)) = &entry.source else { return };
     let rigged = draft.inspector.avatar.valid() && draft.options.skin;
-    let on_own = wants_own && body == MeshBody::Own;
+    let failed = entry.preview_error.is_some() && !entry.preview_pending;
+    // (a preview that could not be made says so on its own stage)
+    let on_own = wants_own && body == MeshBody::Own && !failed;
     let before = (entry.view.edges, draft.preview_physics, draft.preview_weights, draft.preview_lod);
     // the studio's light in every view, so that switching views changes
     // what is shown, never the light; but a see-through collision fill is
@@ -971,13 +973,14 @@ fn mesh_preview(
     let under = if buttons { EDGE + STAGE_BAR + 6.0 } else { INSET };
     let caption = rect.bottom() - under - strip - 8.0;
     mesh_panel::prepare_view(entry, p, prefs);
-    let failed = entry.preview_error.is_some() && !entry.preview_pending;
     let mut own_drawn = false;
     if on_own {
         let (ground, light) = ground(ui, p);
         if own.stage.stage.model().is_ok() {
             ui.painter().rect_filled(rect, egui::CornerRadius::ZERO, ground);
             own.stage.light = light;
+            // (its switch is with the tools above)
+            own.stage.ground_in_bar = false;
             own.stage.veil = Some(veil(rect, caption));
             own.stage.keep_bottom = rect.bottom() - caption + 8.0 - STAGE_BAR - EDGE;
             let spoken = aurora_i18n::tr!("import-animation-model-own");
@@ -1030,7 +1033,7 @@ fn mesh_preview(
     foot(ui, p, rect, caption);
     let colors_at = egui::pos2(rect.right() - INSET - 60.0, rect.top() + BAR_TOP);
     let mut reset = false;
-    top_tools(
+    let two_rows = top_tools(
         ui,
         rect,
         "import_mesh_tools",
@@ -1096,9 +1099,11 @@ fn mesh_preview(
                 ui.set_min_width(230.0);
                 // the view switch beside it already shows the edges, the
                 // collision shape and the weights
-                mesh_panel::preview_controls(ui, p, entry, false);
+                mesh_panel::preview_controls(ui, p, entry, false, own_drawn);
                 crate::ui::menu::separator(ui, p);
-                if crate::ui::menu::item(ui, p, "palette-filled", aurora_i18n::tr!("import-preview-colors")) {
+                // (our own stage keeps Inspect's grounds: the colours are the
+                // preview model's)
+                if !own_drawn && crate::ui::menu::item(ui, p, "palette-filled", aurora_i18n::tr!("import-preview-colors")) {
                     super::toggle_preview_colors(ui.ctx(), id);
                 }
                 // (a double-click on the stage does the same)
@@ -1123,23 +1128,23 @@ fn mesh_preview(
         if own_drawn {
             own.stage.show_bar(ui, p, rect);
         } else if entry.model.is_some() {
-            stage_bar(ui, p, rect, &mut entry.view);
+            stage_bar(ui, p, rect, &mut entry.view, false);
         }
     }
     // what wears it, under the views, while the Weights view poses it
     if rigged && mode == 3 {
-        let at = egui::Rect::from_min_size(
-            rect.min + Vec2::new(INSET, BAR_TOP + BAR + 8.0),
-            Vec2::new(rect.width() - INSET * 2.0, BAR),
-        );
+        // (under the icons too where a narrow column puts them on a second
+        // row; the two menus one over the other where they do not fit)
+        let top = BAR_TOP + BAR + 8.0 + if two_rows { BAR + 4.0 } else { 0.0 };
+        let at = egui::Rect::from_min_size(rect.min + Vec2::new(INSET, top), Vec2::new(rect.width() - INSET * 2.0, BAR));
         let mut row = ui.new_child(
             egui::UiBuilder::new()
                 .id_salt("import_mesh_body")
                 .max_rect(at)
-                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                .layout(egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true)),
         );
+        row.spacing_mut().item_spacing = Vec2::splat(6.0);
         body_menu(&mut row, p, prefs, chosen, own.possible);
-        row.add_space(6.0);
         if pose_menu(&mut row, p, prefs, pose, &ao) {
             actions.push(Action::OpenAo);
         }
@@ -1379,7 +1384,7 @@ mod tests {
     use super::*;
 
     /// The words of the pose menu, opened, for an AO with these moves.
-    fn pose_menu_words(ao: AoMoves) -> Vec<String> {
+    fn pose_menu_words(ao: &AoMoves) -> Vec<String> {
         let ctx = egui::Context::default();
         let theme = crate::theme::Theme::default();
         theme.apply(&ctx, 1.0);
@@ -1407,7 +1412,7 @@ mod tests {
                 ..Default::default()
             };
             let output = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
-                pose_menu(ui, &p, &mut prefs, MeshPose::Standing, &ao);
+                pose_menu(ui, &p, &mut prefs, MeshPose::Standing, ao);
             }));
             words = output
                 .shapes
@@ -1433,25 +1438,25 @@ mod tests {
         let label = |pose: MeshPose| pose.state().expect("a move").label().to_owned();
         let open = aurora_i18n::tr!("import-mesh-pose-ao-open").to_owned();
         let mut ao = AoMoves {
-            animations: [Some(Uuid::new_v4()); 5],
+            animations: std::array::from_fn(|_| vec![Uuid::new_v4()]),
             folders: AoFolders::Read,
         };
-        let words = pose_menu_words(ao);
+        let words = pose_menu_words(&ao);
         assert!(
             words.contains(&label(MeshPose::Running)) && words.contains(&label(MeshPose::Flying)),
             "{words:?}"
         );
         assert!(!words.contains(&open), "nothing is missing: {words:?}");
 
-        ao.animations[2] = None;
-        let words = pose_menu_words(ao);
+        ao.animations[2].clear();
+        let words = pose_menu_words(&ao);
         assert!(!words.contains(&label(MeshPose::Running)), "{words:?}");
         assert!(words.contains(&label(MeshPose::Walking)) && words.contains(&open), "{words:?}");
         let missing = aurora_i18n::tr!("import-mesh-pose-ao-missing", poses = label(MeshPose::Running));
         assert!(words.iter().any(|w| *w == *missing), "{words:?}");
 
-        ao.animations = [None; 5];
-        let words = pose_menu_words(ao);
+        ao.animations = Default::default();
+        let words = pose_menu_words(&ao);
         assert!(
             !words.contains(&label(MeshPose::Standing)),
             "no move, on the button either: {words:?}"
@@ -1462,7 +1467,7 @@ mod tests {
         );
 
         ao.folders = AoFolders::Loading;
-        let words = pose_menu_words(ao);
+        let words = pose_menu_words(&ao);
         assert!(
             words.iter().any(|w| w == aurora_i18n::tr!("ao-loading")) && !words.contains(&open),
             "{words:?}"

@@ -114,11 +114,11 @@ fn the_pose_menu_holds_still_poses_and_plays_the_aos_moves() {
         player.tick(draft, rig, streamer, now + Duration::from_secs(2));
         player.pose.expect("posed")[wrist][3]
     };
-    draft.preview_motion = MeshPose::TPose.animation(&none);
+    draft.preview_motion = MeshPose::TPose.animations(&none);
     let t = held(&draft, &mut streamer);
     assert!((t[2] - rest(wrist).z).abs() < 0.01, "the T-pose's arms out: {t:?}");
     assert!((t[2] - rest(shoulder).z).abs() < 0.05, "at the shoulders' height");
-    draft.preview_motion = MeshPose::APose.animation(&none);
+    draft.preview_motion = MeshPose::APose.animations(&none);
     let a = held(&draft, &mut streamer);
     let reach = (rest(wrist) - rest(shoulder)).truncate().length();
     let lowered = rest(shoulder).z - a[2];
@@ -130,12 +130,12 @@ fn the_pose_menu_holds_still_poses_and_plays_the_aos_moves() {
     // the moves
     let walk = uuid::Uuid::new_v4();
     let ao = AoMoves {
-        animations: [None, Some(walk), None, None, None],
+        animations: [vec![], vec![walk], vec![], vec![], vec![]],
         ..Default::default()
     };
-    assert_eq!(MeshPose::Walking.animation(&ao), walk, "the AO's walk");
+    assert_eq!(MeshPose::Walking.animations(&ao), [walk], "the AO's walk");
     assert!(!MeshPose::Running.usable(&ao));
-    assert_eq!(MeshPose::Running.animation(&ao), T_POSE, "none in the AO: the T-pose stands in");
+    assert_eq!(MeshPose::Running.animations(&ao), [T_POSE], "none in the AO: the T-pose stands in");
     assert_eq!(MeshPose::Standing.shown(&AoMoves::default()), MeshPose::TPose);
-    assert_eq!(MeshPose::APose.animation(&ao), A_POSE, "the AO never changes a still pose");
+    assert_eq!(MeshPose::APose.animations(&ao), [A_POSE], "the AO never changes a still pose");
 }
