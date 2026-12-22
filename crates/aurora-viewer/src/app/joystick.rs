@@ -193,6 +193,8 @@ impl App {
             let vr_delta = self.vr_turn.take_delta();
             if self.vr_mode == Some(crate::camera::VrView::FirstPerson) {
                 self.vr_rig_yaw += std::mem::take(&mut self.input.joystick_yaw) * dt.clamp(0.0, 0.05) + vr_delta;
+            } else if self.vr_mode == Some(crate::camera::VrView::Avatar) {
+                self.camera.joystick_orbit_yaw_delta(vr_delta, &mut self.world.agent);
             }
             self.world.agent.yaw = previous_body_yaw;
             return;
@@ -213,7 +215,8 @@ impl App {
             std::mem::take(&mut self.input.joystick_yaw),
         );
         let turn_dt = dt.clamp(0.0, 0.05);
-        let turn = yaw_rate * turn_dt + vr_delta;
+        let body_vr_delta = if self.world.agent.rotate_grabbed { 0.0 } else { vr_delta };
+        let turn = yaw_rate * turn_dt + body_vr_delta;
         let avatar = self.vr_mode == Some(crate::camera::VrView::Avatar);
         self.vr_rig_yaw = self.world.agent.yaw;
         if avatar {

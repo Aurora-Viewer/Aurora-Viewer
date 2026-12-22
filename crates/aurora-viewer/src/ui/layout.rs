@@ -1000,8 +1000,14 @@ pub(crate) fn frame(ctx: &egui::Context, p: &Palette, snap_enabled: bool) {
         alt: ctx.input(|i| i.modifiers.alt),
         time: ctx.input(|i| i.time),
     };
-    let (area, room, edges, pixels_per_point) = (work_area(ctx), move_area(ctx), window_edges(ctx), ctx.pixels_per_point());
-    let overlay = windows(ctx, |w| w.drive(area, room, edges, pixels_per_point, pointer, snap_enabled));
+    let (area, room, anchor_room, edges, pixels_per_point) = (
+        work_area(ctx),
+        move_area(ctx),
+        anchor_area(ctx),
+        window_edges(ctx),
+        ctx.pixels_per_point(),
+    );
+    let overlay = windows(ctx, |w| w.drive(area, room, anchor_room, edges, pixels_per_point, pointer, snap_enabled));
     if let Some(overlay) = overlay {
         snap::overlay::paint(ctx, p, &overlay);
     }

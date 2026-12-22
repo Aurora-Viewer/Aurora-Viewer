@@ -3176,7 +3176,7 @@ LUT_3D_SIZE {n}
                 [
                     (m.forward + vr_fwd).clamp(-1.0, 1.0),
                     (m.left + vr_left).clamp(-1.0, 1.0),
-                    m.up,
+                    0.0,
                     0.0,
                     0.0,
                     0.0,
@@ -3186,13 +3186,19 @@ LUT_3D_SIZE {n}
             );
             m.forward = rotated[0];
             m.left = rotated[1];
-            m.up = rotated[2];
+            m.up = (m.up + rotated[2]).clamp(-1.0, 1.0);
             cam.turn(self.vr_turn.take_delta(), 0.0);
         }
         cam.turn(-look.x * free::LOOK_RATE * dt, look.y * free::LOOK_RATE * dt);
         let flight = self.snapshots.ui.free;
         if !m.is_still() {
-            let delta = cam.step(m, flight.speed, dt);
+            let delta = if self.vr_focused && self.vr_camera.is_some() {
+                let mut level_cam = cam;
+                level_cam.pitch = 0.0;
+                level_cam.step(m, flight.speed, dt)
+            } else {
+                cam.step(m, flight.speed, dt)
+            };
             cam.position += if flight.no_collisions {
                 delta
             } else {

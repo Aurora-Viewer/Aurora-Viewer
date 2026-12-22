@@ -163,6 +163,7 @@ pub(crate) struct Control {
     world_target: Mutex<VrWorldTarget>,
     world_overlay: Mutex<Vec<VrWorldVert>>,
     name_tags: Mutex<Option<VrNameTagBatch>>,
+    hand_press_seq: [AtomicU64; 2],
     ui_visible: AtomicBool,
     ui_toggle_req: AtomicBool,
     ui_show_req: AtomicBool,
@@ -182,6 +183,7 @@ impl Control {
             world_target: Mutex::new(VrWorldTarget::default()),
             world_overlay: Mutex::new(Vec::new()),
             name_tags: Mutex::new(None),
+            hand_press_seq: [AtomicU64::new(0), AtomicU64::new(0)],
             ui_visible: AtomicBool::new(true),
             ui_toggle_req: AtomicBool::new(false),
             ui_show_req: AtomicBool::new(false),
@@ -194,12 +196,18 @@ impl Control {
             .map(|guard| *guard)
             .unwrap_or_else(|_| VrUiInput {
                 ui_visible: self.ui_visible(),
+                hand_press_seq: [
+                    self.hand_press_seq[0].load(Ordering::Acquire),
+                    self.hand_press_seq[1].load(Ordering::Acquire),
+                ],
                 ..Default::default()
             })
     }
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos", test))]
     pub fn set_ui_input(&self, input: VrUiInput) {
         self.ui_visible.store(input.ui_visible, Ordering::Release);
+        self.hand_press_seq[0].store(input.hand_press_seq[0], Ordering::Release);
+        self.hand_press_seq[1].store(input.hand_press_seq[1], Ordering::Release);
         if let Ok(mut guard) = self.ui_input.try_lock() {
             *guard = input;
         }

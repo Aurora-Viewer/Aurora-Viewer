@@ -1054,7 +1054,7 @@ impl<'a> Floater<'a> {
 
     /// The title bar's right-click menu's view of this window (`at_outside`:
     /// drawn in its own window outside the viewer's).
-    fn menu_window(&self, minimized: bool, compact: bool, at_outside: bool) -> title_buttons::MenuWindow<'_> {
+    fn menu_window(&self, minimized: bool, compact: bool, at_outside: bool, vr_active: bool) -> title_buttons::MenuWindow<'_> {
         let compact_view = self.compact_minimized.is_some();
         let collapse = (!at_outside || compact_view).then(|| {
             let label = match (compact_view, minimized || compact) {
@@ -1068,7 +1068,7 @@ impl<'a> Floater<'a> {
         title_buttons::MenuWindow {
             id: self.id,
             collapse,
-            outside: (at_outside || self.goes_outside()).then_some(at_outside),
+            outside: (at_outside || (!vr_active && self.goes_outside())).then_some(at_outside),
             // the bar (minimized, no compact body) leaves the size buttons out
             actions: (self.actions.iter().enumerate())
                 .filter(|(i, _)| !(minimized && !compact && !at_outside && self.size_actions.contains(i)))
@@ -1321,6 +1321,9 @@ impl<'a> Floater<'a> {
             }
             // "Reset window positions and sizes": back inside the viewer's,
             // where it takes its default place and size below
+            crate::outside::want(ctx, window_id, false);
+            ctx.data_mut(|d| d.remove::<Vec2>(window_id.with(OUTSIDE_SIZE)));
+        } else if vr_active && super::layout::reset_pending(ctx, window_id) {
             crate::outside::want(ctx, window_id, false);
             ctx.data_mut(|d| d.remove::<Vec2>(window_id.with(OUTSIDE_SIZE)));
         }
@@ -1946,7 +1949,7 @@ impl<'a> Floater<'a> {
                 // included, and the choice of the buttons
                 let mut pick = None;
                 crate::ui::menu::context_menu(&title_response, p, |ui| {
-                    pick = title_buttons::menu(ui, p, &self.menu_window(minimized, compact, false));
+                    pick = title_buttons::menu(ui, p, &self.menu_window(minimized, compact, false, vr_active));
                 });
                 match pick {
                     Some(title_buttons::Pick::Collapse) => toggle_min = true,
@@ -2451,7 +2454,7 @@ impl<'a> Floater<'a> {
                 // drawn in it rather than in the viewer's window
                 if let Some(bg) = &title_bg {
                     crate::ui::menu::context_menu(bg, p, |ui| {
-                        outside_pick = title_buttons::menu(ui, p, &self.menu_window(false, compact.is_some(), true));
+                        outside_pick = title_buttons::menu(ui, p, &self.menu_window(false, compact.is_some(), true, false));
                     });
                 }
                 if let Some(ratio) = ratio {

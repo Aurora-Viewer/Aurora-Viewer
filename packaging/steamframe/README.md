@@ -53,12 +53,14 @@ Needs Docker Desktop or Podman Desktop (WSL 2 backend) on Windows, or Docker
 ```bash
 # Linux ARM64 machine (or any machine, under QEMU, with --platform linux/arm64)
 docker run --rm -v "$PWD:/src" -w /src -e CARGO_PROFILE_RELEASE_STRIP=debuginfo \
+  -e AURORA_VERSION_TAG=v0.9.15 \
   registry.gitlab.steamos.cloud/steamrt/sniper/sdk/arm64:latest \
   bash packaging/steamframe/build-linux-arm64.sh
 ```
 
 A source snapshot without `.git` reports version `0.0.0+0.gunknown`; pass
-`-VersionTag v0.9.14` (or `AURORA_VERSION_TAG=v0.9.14`) to name it.
+`-VersionTag v0.9.15` on Windows (or `-e AURORA_VERSION_TAG=v0.9.15` in the Linux
+container command above) to name it.
 
 ### Deploy
 
@@ -90,8 +92,12 @@ In the Devkit Client, **Title Upload**:
 - Toolbar **VR View** › First person / Avatar mode / Flycam, or the headset
   button's **Restart in VR**. `launch-vr.sh` does that for you
   (`AURORA_VR_MODE=avatar` or `flycam` to change the mode).
-- In VR, movement comes from a gamepad or keyboard; **VR hand controllers and
-  in-headset menus are not implemented** in Aurora yet, and Esc leaves VR.
+- In VR, controllers drive the curved in-headset UI and world interaction:
+  Trigger = left click, Grip = right click, Left thumbstick = move,
+  Right thumbstick left/right = turn (smooth or comfort snap turn in
+  **Preferences › VR**), Right thumbstick up/down = scroll UI,
+  X = recenter UI panel, Y / B / Menu = show/hide VR HUD (and name tags),
+  and Esc leaves VR.
 - Web pages / media on a prim use downloadable plugins that exist for
   x86-64 only: not available on the native ARM64 build.
 - The viewer's self-updater is disabled by the launchers (`AURORA_PACKAGED=1`):
@@ -106,5 +112,5 @@ In the Devkit Client, **Title Upload**:
 | No VR / "no headset" | Check SteamVR runs on the Frame. For a custom runtime, `XR_RUNTIME_JSON=/path/to/runtime.json` |
 | Vulkan device errors | Turnip/Adreno may lack a feature Aurora needs: report it upstream with the log |
 | Logs | `~/.local/share/auroraviewer/` on the Frame (settings `~/.config/auroraviewer`, cache `~/.cache/auroraviewer`), via the Devkit shell |
-| Build fails on `openxr-sys` / CMake | Build without the built-in loader: `AURORA_FEATURES=""` (workflow: untick *vr_static_loader*) |
+| Build fails on `openxr-sys` / CMake | Build without the built-in loader: `-Features ''` on Windows (`.\packaging\steamframe\build-steamframe.ps1 -Features ''`), `-e AURORA_FEATURES=` in the Linux `docker run` command, or untick *vr_static_loader* in the workflow |
 | Build fails on a missing `*.pc` file | The SDK lacks a dev package: `apt-get install` it inside the container (Debian names in the error) |

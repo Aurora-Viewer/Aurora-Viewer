@@ -3828,9 +3828,11 @@ impl BuildTool {
             .collect()
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn vr_update_ray(
         &mut self,
         world: &mut World,
+        scene: &Scene,
         s: &BuildSettings,
         ray: (Vec3, Vec3),
         eye: Vec3,
@@ -3863,6 +3865,7 @@ impl BuildTool {
         }
         for idx in self.manip.take_te_dirty() {
             self.send_te(world, idx);
+            self.send_stretch_materials(world, scene, idx, s.scale_stretch_textures);
         }
         hit
     }
@@ -3879,7 +3882,7 @@ impl BuildTool {
             .vr_try_grab_ray(world, s, &self.cam, &self.selection, self.selection_linked, mode, eye, ray, Instant::now())
     }
 
-    pub fn vr_release(&mut self, world: &mut World, s: &BuildSettings) {
+    pub fn vr_release(&mut self, world: &mut World, scene: &Scene, s: &BuildSettings) {
         if self.manip.drag.is_none() {
             return;
         }
@@ -3890,6 +3893,7 @@ impl BuildTool {
         }
         for idx in self.manip.take_te_dirty() {
             self.send_te(world, idx);
+            self.send_stretch_materials(world, scene, idx, s.scale_stretch_textures);
         }
     }
 

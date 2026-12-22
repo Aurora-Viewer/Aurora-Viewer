@@ -203,25 +203,37 @@ struct Worker {
 }
 
 impl Worker {
-    fn stop_and_join(&mut self) {
+    fn signal_stop(&mut self) -> Option<JoinHandle<()>> {
         self.stop.store(true, Ordering::Release);
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
-        }
+        self.handle.take()
     }
 }
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        self.stop_and_join();
+        self.stop.store(true, Ordering::Release);
     }
 }
 
 #[derive(Default)]
 pub struct VrSync {
     worker: Option<Worker>,
+    retiring: Vec<JoinHandle<()>>,
     smoothed: HashMap<Uuid, VrLocalTargets>,
     last_status: String,
+}
+
+impl Drop for VrSync {
+    fn drop(&mut self) {
+        if let Some(mut worker) = self.worker.take()
+            && let Some(h) = worker.signal_stop()
+        {
+            let _ = h.join();
+        }
+        for h in self.retiring.drain(..) {
+            let _ = h.join();
+        }
+    }
 }
 
 impl VrSync {
@@ -233,10 +245,13 @@ impl VrSync {
         own_local_pose: Option<VrLocalTargets>,
         settings: &VrSettings,
     ) -> HashMap<Uuid, VrLocalTargets> {
+        self.retiring.retain(|h| !h.is_finished());
         let cfg = SyncConfig::from_settings(settings);
         if cfg.mode == VrSyncMode::Off {
-            if self.worker.is_some() {
-                self.worker = None;
+            if let Some(mut old) = self.worker.take()
+                && let Some(h) = old.signal_stop()
+            {
+                self.retiring.push(h);
             }
             self.smoothed.clear();
             self.last_status = "Off".to_owned();
@@ -245,9 +260,9 @@ impl VrSync {
 
         let need_restart = self.worker.as_ref().is_none_or(|w| w.config != cfg);
         if need_restart {
-            self.worker = None;
+            let prev = self.worker.take().and_then(|mut old| old.signal_stop());
             self.smoothed.clear();
-            self.worker = Some(spawn_worker(cfg, None));
+            self.worker = Some(spawn_worker(cfg, None, prev));
         }
 
         let Some(worker) = &self.worker else {
@@ -294,7 +309,7 @@ impl VrSync {
     }
 }
 
-fn spawn_worker(config: SyncConfig, bind_override: Option<SocketAddr>) -> Worker {
+fn spawn_worker(config: SyncConfig, bind_override: Option<SocketAddr>, prev_handle: Option<JoinHandle<()>>) -> Worker {
     let stop = Arc::new(AtomicBool::new(false));
     let shared = Arc::new(Mutex::new(SharedState {
         status: match config.mode {
@@ -309,10 +324,18 @@ fn spawn_worker(config: SyncConfig, bind_override: Option<SocketAddr>) -> Worker
     let cfg_bg = config.clone();
     let handle = std::thread::Builder::new()
         .name("aurora-vr-sync".to_owned())
-        .spawn(move || match cfg_bg.mode {
-            VrSyncMode::Off => {}
-            VrSyncMode::Host => run_host(cfg_bg, bind_override, stop_bg, shared_bg),
-            VrSyncMode::Join => run_join(cfg_bg, stop_bg, shared_bg),
+        .spawn(move || {
+            if let Some(prev) = prev_handle {
+                let _ = prev.join();
+            }
+            if stop_bg.load(Ordering::Acquire) {
+                return;
+            }
+            match cfg_bg.mode {
+                VrSyncMode::Off => {}
+                VrSyncMode::Host => run_host(cfg_bg, bind_override, stop_bg, shared_bg),
+                VrSyncMode::Join => run_join(cfg_bg, stop_bg, shared_bg),
+            }
         })
         .ok();
     Worker {
@@ -928,7 +951,9 @@ fn run_join(config: SyncConfig, stop: Arc<AtomicBool>, shared: Arc<Mutex<SharedS
                 if !drop_tcp {
                     let now = Instant::now();
                     let stale_rx = last_host_rx
-                        .or(tcp_connected_at)
+                        .into_iter()
+                        .chain(tcp_connected_at)
+                        .max()
                         .is_some_and(|t| now.duration_since(t) > PEER_TIMEOUT);
                     if stale_rx {
                         drop_tcp = true;
@@ -939,30 +964,35 @@ fn run_join(config: SyncConfig, stop: Arc<AtomicBool>, shared: Arc<Mutex<SharedS
                     std::thread::sleep(READ_TIMEOUT);
                 }
             } else {
-                // UDP mode: drain incoming datagrams.
+                // UDP mode: drain incoming datagrams from the selected host only.
                 for _ in 0..MAX_PACKETS_PER_TICK {
                     match sock.recv_from(&mut buf) {
-                        Ok((len, src)) => match classify_packet(&buf[..len], room_hash) {
-                            DecodeResult::Valid(pkt) => {
-                                let rx_now = Instant::now();
-                                room_mismatch = false;
-                                active_proto = "UDP";
-                                last_host_rx = Some(rx_now);
-                                last_tcp_err = None;
-                                if !was_connected {
-                                    was_connected = true;
-                                    log::info!("VR Sync connected via UDP to host {target} (reply from {src})");
-                                }
-                                if !pkt.avatar_id.is_nil() && pkt.avatar_id != local_id {
-                                    update_inbound(&mut shared.lock().inbound, pkt, rx_now);
-                                }
+                        Ok((len, src)) => {
+                            if src != target {
+                                continue;
                             }
-                            DecodeResult::BadRoom => {
-                                room_mismatch = true;
-                                log::warn!("VR Sync UDP rejected by host {target}: room code mismatch");
+                            match classify_packet(&buf[..len], room_hash) {
+                                DecodeResult::Valid(pkt) => {
+                                    let rx_now = Instant::now();
+                                    room_mismatch = false;
+                                    active_proto = "UDP";
+                                    last_host_rx = Some(rx_now);
+                                    last_tcp_err = None;
+                                    if !was_connected {
+                                        was_connected = true;
+                                        log::info!("VR Sync connected via UDP to host {target} (reply from {src})");
+                                    }
+                                    if !pkt.avatar_id.is_nil() && pkt.avatar_id != local_id {
+                                        update_inbound(&mut shared.lock().inbound, pkt, rx_now);
+                                    }
+                                }
+                                DecodeResult::BadRoom => {
+                                    room_mismatch = true;
+                                    log::warn!("VR Sync UDP rejected by host {target}: room code mismatch");
+                                }
+                                DecodeResult::Invalid => {}
                             }
-                            DecodeResult::Invalid => {}
-                        },
+                        }
                         Err(ref e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => break,
                         Err(ref e) if e.kind() == ErrorKind::ConnectionReset => continue,
                         Err(_) => break,
@@ -1529,7 +1559,7 @@ mod tests {
             room: "testroom".to_owned(),
         };
         let host = VrSync {
-            worker: Some(spawn_worker(host_cfg, Some(SocketAddr::from(([127, 0, 0, 1], port))))),
+            worker: Some(spawn_worker(host_cfg, Some(SocketAddr::from(([127, 0, 0, 1], port))), None)),
             ..Default::default()
         };
 
@@ -1627,7 +1657,7 @@ mod tests {
             room: "prelogin".to_owned(),
         };
         let host = VrSync {
-            worker: Some(spawn_worker(host_cfg, Some(SocketAddr::from(([127, 0, 0, 1], port))))),
+            worker: Some(spawn_worker(host_cfg, Some(SocketAddr::from(([127, 0, 0, 1], port))), None)),
             ..Default::default()
         };
         let join_settings = VrSettings {
@@ -1754,7 +1784,7 @@ mod tests {
             room: "scanroom".to_owned(),
         };
         let host = VrSync {
-            worker: Some(spawn_worker(host_cfg, Some(SocketAddr::from(([127, 0, 0, 1], real_port))))),
+            worker: Some(spawn_worker(host_cfg, Some(SocketAddr::from(([127, 0, 0, 1], real_port))), None)),
             ..Default::default()
         };
         let ready_deadline = Instant::now() + Duration::from_secs(1);
@@ -1769,7 +1799,18 @@ mod tests {
         scanner.write_all(b"MC_PROBE_GARBAGE").expect("write garbage");
         let mut junk = [0u8; 8];
         let res = scanner.read(&mut junk);
-        assert!(matches!(res, Ok(0) | Err(_)), "real host must close non-AVRS TCP scanner");
+        assert!(
+            matches!(
+                res,
+                Ok(0)
+                    | Err(ref e)
+                        if matches!(
+                            e.kind(),
+                            ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::BrokenPipe
+                        )
+            ),
+            "real host must close non-AVRS TCP scanner, got {res:?}"
+        );
         assert!(!host.worker.as_ref().unwrap().shared.lock().status.contains("(1 peer)"));
     }
 
@@ -1783,7 +1824,7 @@ mod tests {
             room: "alpha".to_owned(),
         };
         let host = VrSync {
-            worker: Some(spawn_worker(host_cfg, Some(SocketAddr::from(([127, 0, 0, 1], port))))),
+            worker: Some(spawn_worker(host_cfg, Some(SocketAddr::from(([127, 0, 0, 1], port))), None)),
             ..Default::default()
         };
         let join_settings = VrSettings {

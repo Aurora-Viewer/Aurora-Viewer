@@ -18,26 +18,26 @@ pub fn page(cx: &mut Cx) {
             },
         );
         cx.row(
-            "Show avatar body in first person",
-            "Render your torso, arms, hands, legs, and clothing in VR first person while hiding your head and facial attachments.",
+            tr!("vr-show-body"),
+            tr!("vr-show-body-help"),
             &field!(camera.vr.show_body),
             |ui, s| crate::ui::widgets::switch(ui, &p, &mut s.camera.vr.show_body).changed(),
         );
         cx.row(
-            "Track headset and controllers",
-            "Drive your avatar head, neck, arms, and hands from your VR headset and controllers, and share head gaze and pointing with nearby players.",
+            tr!("vr-track-avatar"),
+            tr!("vr-track-avatar-help"),
             &field!(camera.vr.track_avatar),
             |ui, s| crate::ui::widgets::switch(ui, &p, &mut s.camera.vr.track_avatar).changed(),
         );
         cx.row(
-            "Comfort snap turning",
-            "Turn in crisp fixed increments with the right thumbstick instead of continuous rotation. Reduces motion discomfort and prevents turning jitter on lower-spec machines.",
+            tr!("vr-snap-turn"),
+            tr!("vr-snap-turn-help"),
             &field!(camera.vr.snap_turn),
             |ui, s| crate::ui::widgets::switch(ui, &p, &mut s.camera.vr.snap_turn).changed(),
         );
         cx.row(
-            "Snap turn angle",
-            "Angle turned per right-thumbstick flick when comfort snap turning is enabled.",
+            tr!("vr-snap-turn-angle"),
+            tr!("vr-snap-turn-angle-help"),
             &field!(camera.vr.snap_turn_angle),
             |ui, s| {
                 let mut changed = false;
@@ -109,18 +109,18 @@ pub fn page(cx: &mut Cx) {
             },
         );
     });
-    cx.group("VR Sync Room", |cx| {
+    cx.group(tr!("vr-sync-room-title"), |cx| {
         use crate::camera::VrSyncMode;
         cx.row(
-            "Sync mode",
-            "Host a direct UDP/TCP room inside Aurora or join a friend's room (UDP with automatic TCP fallback) to share full head and both-hand VR tracking between Aurora users.",
+            tr!("vr-sync-mode"),
+            tr!("vr-sync-mode-help"),
             &field!(camera.vr.sync_mode),
             |ui, s| {
                 let mut changed = false;
                 let label = |m: VrSyncMode| match m {
-                    VrSyncMode::Off => "Off",
-                    VrSyncMode::Host => "Host Room",
-                    VrSyncMode::Join => "Join Room",
+                    VrSyncMode::Off => tr!("vr-sync-mode-off"),
+                    VrSyncMode::Host => tr!("vr-sync-mode-host"),
+                    VrSyncMode::Join => tr!("vr-sync-mode-join"),
                 };
                 egui::ComboBox::from_id_salt(ui.scope_id().with("vr-sync-mode"))
                     .selected_text(label(s.camera.vr.sync_mode))
@@ -133,44 +133,44 @@ pub fn page(cx: &mut Cx) {
             },
         );
         cx.row(
-            "Port (UDP / TCP)",
-            "Port used when hosting or joining a room (default: 25565; uses UDP with automatic TCP fallback).",
+            tr!("vr-sync-port"),
+            tr!("vr-sync-port-help"),
             &field!(camera.vr.sync_port),
             |ui, s| ui.add(egui::DragValue::new(&mut s.camera.vr.sync_port).range(1..=65535)).changed(),
         );
         cx.row(
-            "Host address",
-            "Friend's IP address or hostname when joining a hosted room (optional :port overrides Port).",
+            tr!("vr-sync-host"),
+            tr!("vr-sync-host-help"),
             &field!(camera.vr.sync_host),
             |ui, s| {
                 ui.add(
                     egui::TextEdit::singleline(&mut s.camera.vr.sync_host)
                         .desired_width(220.0)
-                        .hint_text("192.168.1.50 or host:25565"),
+                        .hint_text(tr!("vr-sync-host-hint")),
                 )
                 .changed()
             },
         );
         cx.row(
-            "Room code",
-            "Optional shared code so only players with the same code see each other's tracked poses.",
+            tr!("vr-sync-room"),
+            tr!("vr-sync-room-help"),
             &field!(camera.vr.sync_room),
             |ui, s| {
                 ui.add(
                     egui::TextEdit::singleline(&mut s.camera.vr.sync_room)
                         .desired_width(220.0)
-                        .hint_text("Optional shared room code"),
+                        .hint_text(tr!("vr-sync-room-hint")),
                 )
                 .changed()
             },
         );
         cx.row_with(
-            "Status",
-            "Current VR Sync Room connection state.",
+            tr!("vr-sync-status"),
+            tr!("vr-sync-status-help"),
             &super::super::cx::Nothing,
             |ui, _s, st, _| {
                 let text = if st.vr_sync_status.is_empty() {
-                    "Off"
+                    tr!("vr-sync-mode-off")
                 } else {
                     st.vr_sync_status.as_str()
                 };

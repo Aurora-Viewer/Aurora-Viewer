@@ -5,7 +5,11 @@
 //! aspect ratio via the `-`/`+` buttons, and injects paired
 //! `egui::Event::Text` / `egui::Event::Key` events while preserving focus.
 
-use egui::{Align2, Color32, CornerRadius, Event, Key, Modifiers, Pos2, Rect, Stroke, Vec2};
+use aurora_i18n::tr;
+use egui::{Align2, Color32, Event, Key, Modifiers, Pos2, Rect, Stroke, Vec2};
+
+use crate::theme::Palette;
+use crate::ui::widgets;
 
 const KEY_H: f32 = 38.0;
 const KEY_W: f32 = 40.0;
@@ -19,14 +23,15 @@ const DEFAULT_SCALE: f32 = 1.15;
 const SCALE_STEP: f32 = 0.25;
 const MAX_SUGGESTIONS: usize = 3;
 
-/// Frequency-ordered English, conversation, Second Life, and VR word list (4+ characters).
+/// Original frequency-ordered English, conversation, Second Life, and VR word
+/// list (4+ characters) authored for Aurora Viewer under GPL-3.0-or-later.
 const COMMON_WORDS_RAW: &str = include_str!("vr_keyboard_words.txt");
 
 #[derive(Clone, Debug)]
 enum KbAction {
     Char(char, char),
     Key(Key, Modifiers),
-    Suggestion(String),
+    Suggestion { prefix: String, word: String },
     Shift,
     Caps,
     Clear,
@@ -91,7 +96,7 @@ impl VrKeyboard {
     /// Closing it manually keeps it closed for that field until focus moves
     /// away or to a different field.
     pub fn update_auto_open(&mut self, ctx: &egui::Context) {
-        let wants = ctx.egui_wants_keyboard_input();
+        let wants = ctx.text_edit_focused();
         let focused = ctx.memory(|m| m.focused());
         self.update_auto_open_state(wants, focused);
     }
@@ -158,8 +163,10 @@ impl VrKeyboard {
                 self.press_key(key, mods);
                 true
             }
-            KbAction::Suggestion(word) => {
-                self.accept_suggestion(&word);
+            KbAction::Suggestion { prefix, word } => {
+                if self.current_word.eq_ignore_ascii_case(&prefix) {
+                    self.accept_suggestion(&word);
+                }
                 true
             }
             KbAction::Shift => {
@@ -380,31 +387,28 @@ impl VrKeyboard {
     }
 
     /// Always-accessible toggle pill rendered next to the VR hint bar.
-    pub fn show_toggle_button(&mut self, ctx: &egui::Context, pos: Pos2) {
+    pub fn show_toggle_button(&mut self, ctx: &egui::Context, p: &Palette, pos: Pos2) {
         let focused = ctx.memory(|m| m.focused());
         let area = egui::Area::new(egui::Id::unique("vr-keyboard-toggle"))
             .order(egui::Order::Foreground)
             .fixed_pos(pos)
             .fade_in(false);
         area.show(ctx, |ui| {
+            let radius = ui.visuals().widgets.inactive.corner_radius;
             let (bg, stroke, text_color) = if self.open {
-                (
-                    Color32::from_rgba_unmultiplied(48, 26, 86, 225),
-                    Stroke::new(1.5, Color32::from_rgb(94, 234, 212)),
-                    Color32::WHITE,
-                )
+                (p.violet.gamma_multiply(0.9), Stroke::new(1.5, p.teal), p.on_accent)
             } else {
-                (
-                    Color32::from_rgba_unmultiplied(8, 12, 30, 195),
-                    Stroke::new(1.0, Color32::from_rgba_unmultiplied(120, 165, 210, 175)),
-                    Color32::from_rgba_unmultiplied(230, 240, 255, 240),
-                )
+                (p.panel.gamma_multiply(0.92), Stroke::new(1.0, p.muted_dim), p.ink)
             };
-            let label = if self.open { "Hide Keyboard" } else { "Keyboard" };
+            let label = if self.open {
+                tr!("vr-keyboard-hide")
+            } else {
+                tr!("vr-keyboard-title")
+            };
             let btn = egui::Button::new(egui::RichText::new(label).size(12.0).color(text_color))
                 .fill(bg)
                 .stroke(stroke)
-                .corner_radius(CornerRadius::same(6))
+                .corner_radius(radius)
                 .min_size(Vec2::new(82.0, 24.0));
             if ui.add(btn).clicked() {
                 self.set_open_manual(!self.open, focused);
@@ -413,7 +417,7 @@ impl VrKeyboard {
     }
 
     /// Draw the draggable, aspect-locked resizable floating VR keyboard inside `canvas_rect`.
-    pub fn show(&mut self, ctx: &egui::Context, native_rect: Rect, canvas_rect: Rect) {
+    pub fn show(&mut self, ctx: &egui::Context, p: &Palette, native_rect: Rect, canvas_rect: Rect) {
         if !self.open {
             return;
         }
@@ -430,16 +434,15 @@ impl VrKeyboard {
         let font_sz = (15.0 * s).clamp(10.0, 64.0);
         let hdr_h = (28.0 * s).clamp(24.0, 64.0);
         let hdr_font = (13.0 * s).clamp(11.0, 32.0);
-        let radius = (6.0 * s).clamp(3.0, 16.0).round() as u8;
         let margin = (10.0 * s).clamp(6.0, 24.0).round() as i8;
 
         let default_pos = Pos2::new(native_rect.center().x, native_rect.bottom() - 120.0);
-        let key_fill = Color32::from_rgba_unmultiplied(28, 36, 56, 240);
-        let key_hover = Color32::from_rgba_unmultiplied(48, 66, 98, 250);
-        let special_fill = Color32::from_rgba_unmultiplied(20, 27, 44, 245);
-        let active_fill = Color32::from_rgba_unmultiplied(54, 148, 138, 240);
-        let close_fill = Color32::from_rgba_unmultiplied(128, 36, 54, 242);
-        let key_stroke = Stroke::new(1.0, Color32::from_rgba_unmultiplied(110, 140, 185, 110));
+        let key_fill = p.raised;
+        let key_hover = p.violet.gamma_multiply(0.45);
+        let special_fill = p.field;
+        let active_fill = p.teal.gamma_multiply(0.85);
+        let close_fill = p.danger_dim;
+        let key_stroke = Stroke::new(1.0, p.muted_dim);
 
         let mut close_clicked = false;
         let mut restore_focus = false;
@@ -448,24 +451,22 @@ impl VrKeyboard {
         let dual_hovers = self.hover_pos;
         let mut new_targets: Vec<(Rect, KbAction)> = Vec::with_capacity(64);
 
-        let frame = egui::Frame::window(&ctx.global_style())
-            .fill(Color32::from_rgba_unmultiplied(10, 14, 26, 232))
-            .stroke(Stroke::new(1.5, Color32::from_rgba_unmultiplied(94, 234, 212, 165)))
-            .corner_radius(CornerRadius::same(10))
+        let frame = widgets::overlay_frame(p)
+            .stroke(Stroke::new(1.5, p.teal.gamma_multiply(0.75)))
             .inner_margin(egui::Margin::same(margin));
 
-        let dual_hover_stroke = Stroke::new(2.0, Color32::from_rgba_unmultiplied(94, 234, 212, 235));
-        let dual_hover_fill = Color32::from_rgba_unmultiplied(94, 234, 212, 34);
-        let paint_dual_hover = |ui: &egui::Ui, rect: Rect, r: u8| {
-            if dual_hovers.iter().any(|p| p.is_some_and(|pos| rect.contains(pos))) {
-                ui.painter().rect_filled(rect, CornerRadius::same(r), dual_hover_fill);
-                ui.painter()
-                    .rect_stroke(rect, CornerRadius::same(r), dual_hover_stroke, egui::StrokeKind::Inside);
+        let dual_hover_stroke = Stroke::new(2.0, p.teal);
+        let dual_hover_fill = p.teal.gamma_multiply(0.18);
+        let paint_dual_hover = |ui: &egui::Ui, rect: Rect| {
+            let r = ui.visuals().widgets.inactive.corner_radius;
+            if dual_hovers.iter().any(|pos| pos.is_some_and(|pt| rect.contains(pt))) {
+                ui.painter().rect_filled(rect, r, dual_hover_fill);
+                ui.painter().rect_stroke(rect, r, dual_hover_stroke, egui::StrokeKind::Inside);
             }
         };
         let dual_handled = self.suppress_egui_hand[0] || self.suppress_egui_hand[1];
 
-        let win_resp = egui::Window::new("Keyboard")
+        let win_resp = widgets::bare_window(ctx, tr!("vr-keyboard-title"), p)
             .id(egui::Id::unique("vr-floating-keyboard"))
             .frame(frame)
             .collapsible(false)
@@ -478,6 +479,7 @@ impl VrKeyboard {
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::splat(gap);
                 let prev_hover = ui.visuals().widgets.hovered.weak_bg_fill;
+                let key_radius = ui.visuals().widgets.inactive.corner_radius;
                 ui.visuals_mut().widgets.hovered.weak_bg_fill = key_hover;
                 ui.visuals_mut().widgets.hovered.bg_fill = key_hover;
 
@@ -493,21 +495,21 @@ impl VrKeyboard {
                         egui::Layout::left_to_right(egui::Align::Center),
                         |ui| {
                             ui.label(
-                                egui::RichText::new("Keyboard · Drag to move")
+                                egui::RichText::new(tr!("vr-keyboard-drag-hint"))
                                     .size(hdr_font)
-                                    .color(Color32::from_rgba_unmultiplied(195, 220, 245, 220)),
+                                    .color(p.muted),
                             );
                         },
                     );
                     let mut hdr_btn = |ui: &mut egui::Ui, label: &str, w: f32, fill: Color32, action: KbAction| -> bool {
                         let r = ui.add(
-                            egui::Button::new(egui::RichText::new(label).size(hdr_font).color(Color32::WHITE))
+                            egui::Button::new(egui::RichText::new(label).size(hdr_font).color(p.ink))
                                 .fill(fill)
                                 .stroke(key_stroke)
-                                .corner_radius(CornerRadius::same(radius.min(8)))
+                                .corner_radius(key_radius)
                                 .min_size(Vec2::new(w, hdr_h)),
                         );
-                        paint_dual_hover(ui, r.rect, radius.min(8));
+                        paint_dual_hover(ui, r.rect);
                         new_targets.push((r.rect, action));
                         !dual_handled && r.clicked()
                     };
@@ -523,7 +525,7 @@ impl VrKeyboard {
                             ui.label(
                                 egui::RichText::new(format!("{}%", (self.scale * 100.0).round() as u32))
                                     .size(hdr_font)
-                                    .color(Color32::from_rgb(94, 234, 212)),
+                                    .color(p.teal),
                             );
                         },
                     );
@@ -536,6 +538,7 @@ impl VrKeyboard {
 
                 // Lightweight word-prediction bar (fixed height so keys never shift).
                 let suggestions = self.suggestions();
+                let suggestion_prefix = self.current_word.clone();
                 let pred_h = (28.0 * s).clamp(24.0, 58.0);
                 let pred_font = (14.0 * s).clamp(11.0, 36.0);
                 ui.horizontal(|ui| {
@@ -546,23 +549,29 @@ impl VrKeyboard {
                             egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
                             |ui| {
                                 ui.label(
-                                    egui::RichText::new("Suggestions appear as you type")
+                                    egui::RichText::new(tr!("vr-keyboard-suggestions-hint"))
                                         .size((12.0 * s).clamp(10.0, 26.0))
-                                        .color(Color32::from_rgba_unmultiplied(150, 175, 205, 145)),
+                                        .color(p.muted_dim),
                                 );
                             },
                         );
                     } else {
                         let slot_w = (row_w - gap * (MAX_SUGGESTIONS as f32 - 1.0)) / MAX_SUGGESTIONS as f32;
                         for word in &suggestions {
-                            let btn = egui::Button::new(egui::RichText::new(word).size(pred_font).color(Color32::WHITE))
-                                .fill(Color32::from_rgba_unmultiplied(24, 48, 66, 235))
-                                .stroke(Stroke::new(1.0, Color32::from_rgba_unmultiplied(94, 234, 212, 130)))
-                                .corner_radius(CornerRadius::same(radius.min(8)))
+                            let btn = egui::Button::new(egui::RichText::new(word).size(pred_font).color(p.ink))
+                                .fill(p.bar)
+                                .stroke(Stroke::new(1.0, p.teal.gamma_multiply(0.6)))
+                                .corner_radius(key_radius)
                                 .min_size(Vec2::new(slot_w, pred_h));
                             let r = ui.add(btn);
-                            paint_dual_hover(ui, r.rect, radius.min(8));
-                            new_targets.push((r.rect, KbAction::Suggestion(word.clone())));
+                            paint_dual_hover(ui, r.rect);
+                            new_targets.push((
+                                r.rect,
+                                KbAction::Suggestion {
+                                    prefix: suggestion_prefix.clone(),
+                                    word: word.clone(),
+                                },
+                            ));
                             if !dual_handled && r.clicked() {
                                 self.accept_suggestion(word);
                                 restore_focus = true;
@@ -572,17 +581,18 @@ impl VrKeyboard {
                     }
                 });
 
-                let mut key_btn = |ui: &mut egui::Ui, label: &str, w: f32, fill: Color32, action: KbAction| -> bool {
-                    let btn = egui::Button::new(egui::RichText::new(label).size(font_sz).color(Color32::WHITE))
-                        .fill(fill)
-                        .stroke(key_stroke)
-                        .corner_radius(CornerRadius::same(radius))
-                        .min_size(Vec2::new(w, kh));
-                    let r = ui.add(btn);
-                    paint_dual_hover(ui, r.rect, radius);
-                    new_targets.push((r.rect, action));
-                    !dual_handled && r.clicked()
-                };
+                let mut key_btn =
+                    |ui: &mut egui::Ui, label: &str, w: f32, fill: Color32, text: Color32, action: KbAction| -> bool {
+                        let btn = egui::Button::new(egui::RichText::new(label).size(font_sz).color(text))
+                            .fill(fill)
+                            .stroke(key_stroke)
+                            .corner_radius(key_radius)
+                            .min_size(Vec2::new(w, kh));
+                        let r = ui.add(btn);
+                        paint_dual_hover(ui, r.rect);
+                        new_targets.push((r.rect, action));
+                        !dual_handled && r.clicked()
+                    };
 
                 // Row 1: numbers & symbols (aligned total width = 688 * s)
                 ui.horizontal(|ui| {
@@ -603,13 +613,20 @@ impl VrKeyboard {
                     ];
                     for (lo, hi) in ROW1 {
                         let lbl = self.key_label(lo, hi);
-                        if key_btn(ui, &lbl, kw, key_fill, KbAction::Char(lo, hi)) {
+                        if key_btn(ui, &lbl, kw, key_fill, p.ink, KbAction::Char(lo, hi)) {
                             self.press_char(lo, hi);
                             restore_focus = true;
                             interacted = true;
                         }
                     }
-                    if key_btn(ui, "Bksp", 116.0 * s, special_fill, KbAction::Key(Key::Backspace, Modifiers::NONE)) {
+                    if key_btn(
+                        ui,
+                        tr!("vr-keyboard-key-bksp"),
+                        116.0 * s,
+                        special_fill,
+                        p.ink,
+                        KbAction::Key(Key::Backspace, Modifiers::NONE),
+                    ) {
                         self.press_key(Key::Backspace, Modifiers::NONE);
                         restore_focus = true;
                         interacted = true;
@@ -618,7 +635,14 @@ impl VrKeyboard {
 
                 // Row 2: Tab + QWERTY
                 ui.horizontal(|ui| {
-                    if key_btn(ui, "Tab", 74.0 * s, special_fill, KbAction::Key(Key::Tab, Modifiers::NONE)) {
+                    if key_btn(
+                        ui,
+                        tr!("vr-keyboard-key-tab"),
+                        74.0 * s,
+                        special_fill,
+                        p.ink,
+                        KbAction::Key(Key::Tab, Modifiers::NONE),
+                    ) {
                         self.press_key(Key::Tab, Modifiers::NONE);
                         restore_focus = true;
                         interacted = true;
@@ -641,7 +665,7 @@ impl VrKeyboard {
                     for (lo, hi) in ROW2 {
                         let lbl = self.key_label(lo, hi);
                         let w = if lo == '\\' { 82.0 * s } else { kw };
-                        if key_btn(ui, &lbl, w, key_fill, KbAction::Char(lo, hi)) {
+                        if key_btn(ui, &lbl, w, key_fill, p.ink, KbAction::Char(lo, hi)) {
                             self.press_char(lo, hi);
                             restore_focus = true;
                             interacted = true;
@@ -651,8 +675,12 @@ impl VrKeyboard {
 
                 // Row 3: Caps + ASDF + Enter
                 ui.horizontal(|ui| {
-                    let caps_bg = if self.caps { active_fill } else { special_fill };
-                    if key_btn(ui, "Caps", 86.0 * s, caps_bg, KbAction::Caps) {
+                    let (caps_bg, caps_fg) = if self.caps {
+                        (active_fill, p.on_accent)
+                    } else {
+                        (special_fill, p.ink)
+                    };
+                    if key_btn(ui, tr!("vr-keyboard-key-caps"), 86.0 * s, caps_bg, caps_fg, KbAction::Caps) {
                         self.caps = !self.caps;
                         restore_focus = true;
                         interacted = true;
@@ -672,13 +700,20 @@ impl VrKeyboard {
                     ];
                     for (lo, hi) in ROW3 {
                         let lbl = self.key_label(lo, hi);
-                        if key_btn(ui, &lbl, kw, key_fill, KbAction::Char(lo, hi)) {
+                        if key_btn(ui, &lbl, kw, key_fill, p.ink, KbAction::Char(lo, hi)) {
                             self.press_char(lo, hi);
                             restore_focus = true;
                             interacted = true;
                         }
                     }
-                    if key_btn(ui, "Enter", 114.0 * s, active_fill, KbAction::Key(Key::Enter, Modifiers::NONE)) {
+                    if key_btn(
+                        ui,
+                        tr!("vr-keyboard-key-enter"),
+                        114.0 * s,
+                        active_fill,
+                        p.on_accent,
+                        KbAction::Key(Key::Enter, Modifiers::NONE),
+                    ) {
                         self.press_key(Key::Enter, Modifiers::NONE);
                         restore_focus = true;
                         interacted = true;
@@ -687,8 +722,12 @@ impl VrKeyboard {
 
                 // Row 4: Shift + ZXCV + Up + Shift
                 ui.horizontal(|ui| {
-                    let shift_bg = if self.shift { active_fill } else { special_fill };
-                    if key_btn(ui, "Shift", 100.0 * s, shift_bg, KbAction::Shift) {
+                    let (shift_bg, shift_fg) = if self.shift {
+                        (active_fill, p.on_accent)
+                    } else {
+                        (special_fill, p.ink)
+                    };
+                    if key_btn(ui, tr!("vr-keyboard-key-shift"), 100.0 * s, shift_bg, shift_fg, KbAction::Shift) {
                         self.shift = !self.shift;
                         restore_focus = true;
                         interacted = true;
@@ -707,18 +746,18 @@ impl VrKeyboard {
                     ];
                     for (lo, hi) in ROW4 {
                         let lbl = self.key_label(lo, hi);
-                        if key_btn(ui, &lbl, kw, key_fill, KbAction::Char(lo, hi)) {
+                        if key_btn(ui, &lbl, kw, key_fill, p.ink, KbAction::Char(lo, hi)) {
                             self.press_char(lo, hi);
                             restore_focus = true;
                             interacted = true;
                         }
                     }
-                    if key_btn(ui, "↑", kw, special_fill, KbAction::Key(Key::ArrowUp, Modifiers::NONE)) {
+                    if key_btn(ui, "↑", kw, special_fill, p.ink, KbAction::Key(Key::ArrowUp, Modifiers::NONE)) {
                         self.press_key(Key::ArrowUp, Modifiers::NONE);
                         restore_focus = true;
                         interacted = true;
                     }
-                    if key_btn(ui, "Shift", 100.0 * s, shift_bg, KbAction::Shift) {
+                    if key_btn(ui, tr!("vr-keyboard-key-shift"), 100.0 * s, shift_bg, shift_fg, KbAction::Shift) {
                         self.shift = !self.shift;
                         restore_focus = true;
                         interacted = true;
@@ -727,37 +766,51 @@ impl VrKeyboard {
 
                 // Row 5: Esc + Space + Arrows + Clear + Close
                 ui.horizontal(|ui| {
-                    if key_btn(ui, "Esc", 56.0 * s, special_fill, KbAction::Key(Key::Escape, Modifiers::NONE)) {
+                    if key_btn(
+                        ui,
+                        tr!("vr-keyboard-key-esc"),
+                        56.0 * s,
+                        special_fill,
+                        p.ink,
+                        KbAction::Key(Key::Escape, Modifiers::NONE),
+                    ) {
                         self.press_key(Key::Escape, Modifiers::NONE);
                         restore_focus = true;
                         interacted = true;
                     }
-                    if key_btn(ui, "Space", 358.0 * s, key_fill, KbAction::Char(' ', ' ')) {
+                    if key_btn(
+                        ui,
+                        tr!("vr-keyboard-key-space"),
+                        358.0 * s,
+                        key_fill,
+                        p.ink,
+                        KbAction::Char(' ', ' '),
+                    ) {
                         self.press_char(' ', ' ');
                         restore_focus = true;
                         interacted = true;
                     }
-                    if key_btn(ui, "←", kw, special_fill, KbAction::Key(Key::ArrowLeft, Modifiers::NONE)) {
+                    if key_btn(ui, "←", kw, special_fill, p.ink, KbAction::Key(Key::ArrowLeft, Modifiers::NONE)) {
                         self.press_key(Key::ArrowLeft, Modifiers::NONE);
                         restore_focus = true;
                         interacted = true;
                     }
-                    if key_btn(ui, "↓", kw, special_fill, KbAction::Key(Key::ArrowDown, Modifiers::NONE)) {
+                    if key_btn(ui, "↓", kw, special_fill, p.ink, KbAction::Key(Key::ArrowDown, Modifiers::NONE)) {
                         self.press_key(Key::ArrowDown, Modifiers::NONE);
                         restore_focus = true;
                         interacted = true;
                     }
-                    if key_btn(ui, "→", kw, special_fill, KbAction::Key(Key::ArrowRight, Modifiers::NONE)) {
+                    if key_btn(ui, "→", kw, special_fill, p.ink, KbAction::Key(Key::ArrowRight, Modifiers::NONE)) {
                         self.press_key(Key::ArrowRight, Modifiers::NONE);
                         restore_focus = true;
                         interacted = true;
                     }
-                    if key_btn(ui, "Clear", 64.0 * s, special_fill, KbAction::Clear) {
+                    if key_btn(ui, tr!("vr-keyboard-key-clear"), 64.0 * s, special_fill, p.ink, KbAction::Clear) {
                         self.press_clear();
                         restore_focus = true;
                         interacted = true;
                     }
-                    if key_btn(ui, "Close", 66.0 * s, close_fill, KbAction::Close) {
+                    if key_btn(ui, tr!("vr-keyboard-key-close"), 66.0 * s, close_fill, p.on_accent, KbAction::Close) {
                         close_clicked = true;
                     }
                 });

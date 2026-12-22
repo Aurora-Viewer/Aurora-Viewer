@@ -14231,9 +14231,6 @@ impl Backend {
         let mirror_size = desktop_size;
         let mut first = world.backends[0].render_view_with_shadow(packet, None);
         let shared_shadow = world.backends[0].last_shadow.clone();
-        if let Some(shared) = &shared_shadow {
-            world.backends[1].adopt_shared_shadow(shared);
-        }
         let _second = world.backends[1].render_view_with_shadow(other, shared_shadow.as_ref());
         if eyes.ui_input.ui_visible
             && !self.lost.get()
@@ -14283,16 +14280,16 @@ impl Backend {
                     }
                 }
             }
-            let ui_tex = world.session.acquire_ui_target([desktop_size.0, desktop_size.1]);
-            let target_w = desktop_size.0.max(1) as f32 * crate::VR_UI_CYL_WIDTH_MULT;
-            let target_h = desktop_size.1.max(1) as f32 * crate::VR_UI_CYL_HEIGHT_MULT;
+            let (ui_tex, panel_size) = world.session.acquire_ui_target([desktop_size.0, desktop_size.1]);
+            let target_w = panel_size[0].max(1) as f32 * crate::VR_UI_CYL_WIDTH_MULT;
+            let target_h = panel_size[1].max(1) as f32 * crate::VR_UI_CYL_HEIGHT_MULT;
             let ui_scale = (ui_tex.width() as f32 / target_w).min(ui_tex.height() as f32 / target_h);
             let sd = egui_wgpu::ScreenDescriptor {
                 size_in_pixels: [ui_tex.width(), ui_tex.height()],
                 pixels_per_point: vr_ui.pixels_per_point * ui_scale,
             };
-            let vp_w = desktop_size.0.max(1) as f32 * ui_scale;
-            let vp_h = desktop_size.1.max(1) as f32 * ui_scale;
+            let vp_w = panel_size[0].max(1) as f32 * ui_scale;
+            let vp_h = panel_size[1].max(1) as f32 * ui_scale;
             let center_vp = [
                 ((ui_tex.width() as f32 - vp_w) * 0.5).max(0.0),
                 ((ui_tex.height() as f32 - vp_h) * 0.5).max(0.0),
@@ -14320,8 +14317,8 @@ impl Backend {
             self.ui_kept
                 .resolve(&self.device, &self.queue, &mut vr_ui.primitives, sd.size_in_pixels, vr_ui.pixels_per_point);
             let pad_offset = egui::vec2(
-                (desktop_size.0 as f32 / vr_ui.pixels_per_point) * (crate::VR_UI_CYL_WIDTH_MULT - 1.0) * 0.5,
-                (desktop_size.1 as f32 / vr_ui.pixels_per_point) * (crate::VR_UI_CYL_HEIGHT_MULT - 1.0) * 0.5,
+                (panel_size[0] as f32 / vr_ui.pixels_per_point) * (crate::VR_UI_CYL_WIDTH_MULT - 1.0) * 0.5,
+                (panel_size[1] as f32 / vr_ui.pixels_per_point) * (crate::VR_UI_CYL_HEIGHT_MULT - 1.0) * 0.5,
             );
             for prim in &mut vr_ui.primitives {
                 prim.clip_rect = prim.clip_rect.translate(pad_offset);
@@ -14952,6 +14949,9 @@ impl Backend {
         // can be refused, like the window's)
         if self.remake && self.oom.targets_due(Instant::now()) {
             self.remake_refused(&packet.scene, packet.settings);
+        }
+        if let Some(shared) = shared_shadow {
+            self.adopt_shared_shadow(shared);
         }
         self.prepare_aurora(&packet.params);
         let FramePacket {
@@ -17897,7 +17897,7 @@ impl Backend {
         }
         let shelter_only = shelter_only && !shelter_kept;
         // its draws are this frame's (the fog's walls are drawn with them)
-        let shelter_drawn_now = !use_shared_shadow && shelter && (f.shadows || shelter_only);
+        let shelter_drawn_now = shelter && (f.shadows || shelter_only);
         // MARK_SHELTER_BEGIN / END written (once, in the Spots step)
         let mut shelter_marked = false;
         if !use_shared_shadow && (f.shadows || shelter_only) {

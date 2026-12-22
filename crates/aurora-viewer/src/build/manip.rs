@@ -1189,10 +1189,18 @@ impl Manip {
                 Part::Corner(_) => {
                     let sdir = d.start_hit_offset.normalize_or(Vec3::X);
                     if let Some(t_now) = ray_line_closest_t(o, dir, d.anchor, sdir) {
-                        let f = (t_now / d.snap_offset.max(0.01)).clamp(0.01, 100.0);
+                        let mut f = (t_now / d.snap_offset.max(0.01)).clamp(0.01, 100.0);
+                        let (mut lo, mut hi) = (0.0f32, f32::MAX);
+                        for m in &d.movers {
+                            let mn = m.scale.min_element().max(1e-6);
+                            let mx = m.scale.max_element().max(1e-6);
+                            lo = lo.max(d.limits.min / mn);
+                            hi = hi.min(d.limits.max / mx);
+                        }
+                        f = f.clamp(lo, hi.max(lo));
                         d.factor = Vec3::splat(f);
                         d.changed = true;
-                        lock_point = d.anchor + sdir * t_now.max(0.01);
+                        lock_point = d.anchor + sdir * (d.snap_offset.max(0.01) * f).max(0.01);
                     }
                 }
                 Part::Face(i, _) => {

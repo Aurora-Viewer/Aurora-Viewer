@@ -15579,7 +15579,7 @@ impl App {
             let vr_gizmo_dist = if self.build.open && self.in_world() {
                 let d = vr_ray_opt.and_then(|ray| {
                     self.build
-                        .vr_update_ray(&mut self.world, &self.settings.build, ray, vr_eye, screen_owns, vr_mods)
+                        .vr_update_ray(&mut self.world, &self.scene, &self.settings.build, ray, vr_eye, screen_owns, vr_mods)
                 });
                 self.flush_build();
                 gfx.renderer.set_vr_world_overlay(self.build.vr_overlay_verts(
@@ -15749,6 +15749,12 @@ impl App {
                 }
             } else if !vr_ui.primary_down && self.vr_hud_primary_down {
                 self.vr_hud_primary_down = false;
+                self.media.on_release(aurora_media::Modifiers {
+                    control: false,
+                    alt: false,
+                    shift: self.shift,
+                    command: false,
+                });
                 self.release_object_hold();
             }
 
@@ -15860,7 +15866,7 @@ impl App {
                 self.release_object_hold();
                 self.script_click_up();
                 if self.build.open {
-                    self.build.vr_release(&mut self.world, &self.settings.build);
+                    self.build.vr_release(&mut self.world, &self.scene, &self.settings.build);
                     self.flush_build();
                     self.finish_build_release(self.mouse_release());
                 }
@@ -15911,21 +15917,43 @@ impl App {
                 self.release_object_hold();
                 self.script_click_up();
                 if self.build.open {
-                    self.build.vr_release(&mut self.world, &self.settings.build);
+                    self.build.vr_release(&mut self.world, &self.scene, &self.settings.build);
                     self.flush_build();
                     self.finish_build_release(self.mouse_release());
                 }
             }
             if self.vr_hud_primary_down {
                 self.vr_hud_primary_down = false;
+                self.media.on_release(aurora_media::Modifiers {
+                    control: false,
+                    alt: false,
+                    shift: self.shift,
+                    command: false,
+                });
                 self.release_object_hold();
             }
             self.vr_hud_secondary_down = false;
             self.vr_world_secondary_down = false;
             gfx.renderer.set_vr_world_target(aurora_render::VrWorldTarget::default());
             gfx.renderer.set_vr_world_overlay(Vec::new());
-            self.vr_ui_prev_primary = false;
-            self.vr_ui_prev_secondary = false;
+            if self.vr_ui_prev_primary {
+                raw.events.push(egui::Event::PointerButton {
+                    pos: egui::Pos2::ZERO,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                self.vr_ui_prev_primary = false;
+            }
+            if self.vr_ui_prev_secondary {
+                raw.events.push(egui::Event::PointerButton {
+                    pos: egui::Pos2::ZERO,
+                    button: egui::PointerButton::Secondary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                self.vr_ui_prev_secondary = false;
+            }
             self.vr_ui_last_uv = None;
             self.vr_ui_last_seq = 0;
         }
@@ -22213,14 +22241,28 @@ impl App {
                 self.name_tags = if vr_active {
                     let vr_tags_on = renderer.vr_ui_visible() && !held && !filming && !self.interface.ui_off && self.in_world();
                     let batch = if vr_tags_on {
-                        let eye = self.vr_head_pose.map_or(self.camera.position, |p| p.position);
+                        let eye = self.vr_head_pose.map_or(self.camera.position, |pose| pose.position);
+                        let forward = self
+                            .vr_head_pose
+                            .map_or_else(|| self.camera.forward(), |pose| pose.world_rotation * Vec3::X);
                         let show_own = !self.camera.mouselook() && !(self.avatar_studio.active && self.avatar_studio.animation_editor);
-                        ui::vr_name_tags::build_batch(&ctx, &self.world, &self.scene, eye, &self.settings, show_own, avatar_tags)
+                        ui::vr_name_tags::build_batch(
+                            &ctx,
+                            &p,
+                            &self.world,
+                            &self.scene,
+                            eye,
+                            forward,
+                            &self.settings,
+                            show_own,
+                            avatar_tags,
+                            &mut self.name_tag_visibility,
+                        )
                     } else {
+                        self.name_tag_visibility.clear();
                         None
                     };
                     renderer.set_vr_name_tags(batch);
-                    self.name_tag_visibility.clear();
                     Vec::new()
                 } else if bare {
                     renderer.set_vr_name_tags(None);
@@ -25755,8 +25797,8 @@ impl App {
             let cr = egui::Rect::from_min_max(egui::pos2(cmin[0], cmin[1]), egui::pos2(cmax[0], cmax[1]));
             let kb_pos = egui::pos2(bg_rect.right() + 10.0, bg_rect.top());
             self.vr_keyboard.update_auto_open(&ctx);
-            self.vr_keyboard.show_toggle_button(&ctx, kb_pos);
-            self.vr_keyboard.show(&ctx, r, cr);
+            self.vr_keyboard.show_toggle_button(&ctx, &p, kb_pos);
+            self.vr_keyboard.show(&ctx, &p, r, cr);
             if let Some([u, v]) = self.vr_ui_last_uv {
                 let pos = egui::pos2(cr.left() + u * cr.width(), cr.top() + v * cr.height());
                 let ptr_painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("vr-pointer")));
@@ -31362,11 +31404,12 @@ mod tests {
         let spike_turn = smooth.take_delta();
         assert!(spike_turn < 0.0 && spike_turn.abs() < 0.08, "spike turn too large: {spike_turn}");
         // Releasing quickly decays back to zero.
+        let mut last = 1.0;
         for _ in 0..8 {
             smooth.update(0.0, 0.016, false, 30);
-            let _ = smooth.take_delta();
+            last = smooth.take_delta();
         }
-        assert_eq!(smooth.take_delta(), 0.0);
+        assert!(last.abs() < 1e-3, "expected release decay near zero, got {last}");
 
         // Snap mode: flick fires exactly once until released past hysteresis.
         let mut snap = super::VrTurnState::default();

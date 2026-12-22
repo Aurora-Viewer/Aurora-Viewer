@@ -172,7 +172,7 @@ impl NameTagVisibility {
         self.visible.clear();
     }
 
-    fn begin(&mut self, settings: &crate::settings::Settings, agent: uuid::Uuid) {
+    pub(super) fn begin(&mut self, settings: &crate::settings::Settings, agent: uuid::Uuid) {
         let config = (
             agent,
             settings.show_own_name_tag,
@@ -190,7 +190,7 @@ impl NameTagVisibility {
         }
     }
 
-    fn alpha(&mut self, id: uuid::Uuid, now: f64, settings: &crate::settings::Settings) -> f32 {
+    pub(super) fn alpha(&mut self, id: uuid::Uuid, now: f64, settings: &crate::settings::Settings) -> f32 {
         if !settings.temporary_name_tags {
             return 1.0;
         }
@@ -200,7 +200,7 @@ impl NameTagVisibility {
         remaining.clamp(0.0, 1.0) as f32
     }
 
-    fn finish(&mut self) {
+    pub(super) fn finish(&mut self) {
         self.visible.retain(|_, (_, seen)| *seen);
     }
 }

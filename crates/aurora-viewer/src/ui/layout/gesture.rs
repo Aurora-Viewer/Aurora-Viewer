@@ -115,11 +115,14 @@ impl Live {
 impl Windows {
     /// One frame of the gestures; see `layout::frame`. `area`: the work
     /// area, what a window snaps to; `room`: where it moves
-    /// (`layout::move_area`), `edges` stopping it.
+    /// (`layout::move_area`), `edges` stopping it; `anchor_room`: where window
+    /// anchors are measured (`layout::anchor_area`).
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn drive(
         &mut self,
         area: Rect,
         room: Rect,
+        anchor_room: Rect,
         edges: super::Edges,
         pixels_per_point: f32,
         pointer: Pointer,
@@ -152,7 +155,7 @@ impl Windows {
             }),
         });
         if pointer.dragged.is_none() {
-            self.refresh_anchors(room);
+            self.refresh_anchors(anchor_room);
         }
 
         if self.live.moved.is_none()

@@ -6,12 +6,13 @@
 //! head in both eyes whenever the VR HUD is visible.
 
 use aurora_render::{MAX_VR_NAME_TAGS, VrNameTagBatch, VrNameTagQuad};
-use egui::{Color32, CornerRadius, FontId, Pos2, Rect, Shape, Stroke, epaint::ClippedShape};
+use egui::{Color32, FontId, Pos2, Rect, Shape, Stroke, epaint::ClippedShape};
 use glam::Vec3;
 use std::time::Instant;
 
 use crate::scene::Scene;
 use crate::settings::Settings;
+use crate::theme::Palette;
 use crate::world::World;
 
 const ATLAS_W: u32 = 1024;
@@ -38,19 +39,26 @@ struct TagEntry {
 ///
 /// Must be called inside the active `egui` pass so any newly rasterized glyphs
 /// are included in the frame's `textures_delta` upload.
+#[allow(clippy::too_many_arguments)]
 pub fn build_batch(
     ctx: &egui::Context,
+    p: &Palette,
     world: &World,
     scene: &Scene,
     eye: Vec3,
+    forward: Vec3,
     settings: &Settings,
     show_own: bool,
     avatar_tags: super::hud::AvatarTags,
+    visibility: &mut super::hud::NameTagVisibility,
 ) -> Option<VrNameTagBatch> {
     if avatar_tags != super::hud::AvatarTags::Shown {
+        visibility.clear();
         return None;
     }
 
+    visibility.begin(settings, world.agent_id);
+    let egui_now = ctx.input(|i| i.time);
     let now = Instant::now();
     let mut entries: Vec<TagEntry> = Vec::new();
     for (idx, o) in world.objects.avatars() {
@@ -85,7 +93,14 @@ pub fn build_batch(
         if own && head_pos.distance(eye) < 0.75 {
             continue;
         }
+        if (head_pos - eye).dot(forward) <= 0.0 {
+            continue;
+        }
         if !scene.portal_keeps_point(idx, head_pos) {
+            continue;
+        }
+        let vis_alpha = visibility.alpha(o.full_id, egui_now, settings);
+        if vis_alpha <= 0.0 {
             continue;
         }
 
@@ -117,15 +132,16 @@ pub fn build_batch(
         };
         let is_linden = named && super::colors::is_linden(&legacy);
         let (name_color, border_color) = if blocked {
-            (Color32::from_rgb(255, 165, 175), Color32::from_rgba_unmultiplied(235, 92, 110, 215))
+            (p.danger, p.danger.gamma_multiply(0.85))
         } else if is_linden {
-            (Color32::from_rgb(175, 220, 255), Color32::from_rgba_unmultiplied(95, 175, 255, 220))
+            (p.indigo_light, p.indigo_light.gamma_multiply(0.85))
         } else if friend {
-            (Color32::from_rgb(170, 250, 225), Color32::from_rgba_unmultiplied(94, 234, 212, 220))
+            (p.teal, p.teal.gamma_multiply(0.85))
         } else {
-            (Color32::from_rgb(245, 248, 255), Color32::from_rgba_unmultiplied(180, 200, 230, 180))
+            (p.ink, p.muted_dim.gamma_multiply(0.85))
         };
-        let alpha = (1.0 - (dist - 40.0) / 24.0).clamp(0.45, 1.0);
+        let dist_alpha = (1.0 - (dist - 40.0) / 24.0).clamp(0.45, 1.0);
+        let alpha = dist_alpha * vis_alpha;
         entries.push(TagEntry {
             head_pos,
             distance: dist,
@@ -136,6 +152,7 @@ pub fn build_batch(
             alpha,
         });
     }
+    visibility.finish();
 
     if entries.is_empty() {
         return None;
@@ -165,7 +182,7 @@ pub fn build_batch(
             let name_color = entry.name_color.gamma_multiply(entry.alpha);
             let name_galley = fonts.layout_no_wrap(entry.name.clone(), name_font.clone(), name_color);
             let sub_galley = entry.subtitle.as_ref().map(|sub| {
-                let sub_color = Color32::from_rgb(190, 205, 225).gamma_multiply(entry.alpha);
+                let sub_color = p.muted.gamma_multiply(entry.alpha);
                 fonts.layout_no_wrap(sub.clone(), sub_font.clone(), sub_color)
             });
             let content_w = name_galley
@@ -206,13 +223,13 @@ pub fn build_batch(
     let inv_w = 1.0 / ATLAS_W as f32;
     let inv_h = 1.0 / atlas_h as f32;
 
+    let corner = ctx.global_style().visuals.window_corner_radius;
     let mut shapes: Vec<ClippedShape> = Vec::with_capacity(packed.len() * 4);
     let mut quads: Vec<VrNameTagQuad> = Vec::with_capacity(packed.len());
     for item in packed {
         let clip = item.rect;
-        let bg = Color32::from_rgba_unmultiplied(10, 14, 24, (215.0 * item.entry.alpha).round() as u8);
+        let bg = p.panel.gamma_multiply(0.85 * item.entry.alpha);
         let border = item.entry.border_color.gamma_multiply(item.entry.alpha);
-        let corner = CornerRadius::same((item.rect.height() * 0.28).clamp(6.0, 14.0).round() as u8);
         shapes.push(ClippedShape {
             clip_rect: clip,
             shape: Shape::rect_filled(item.rect, corner, bg),
@@ -228,7 +245,7 @@ pub fn build_batch(
         let name_pos = Pos2::new(cx - item.name_galley.size().x * 0.5, y);
         shapes.push(ClippedShape {
             clip_rect: clip,
-            shape: Shape::galley(name_pos, item.name_galley.clone(), Color32::WHITE),
+            shape: Shape::galley(name_pos, item.name_galley.clone(), p.ink),
             transform_after_tessellation: Default::default(),
         });
         y += item.name_galley.size().y + 2.0;
@@ -236,7 +253,7 @@ pub fn build_batch(
             let sub_pos = Pos2::new(cx - sub.size().x * 0.5, y);
             shapes.push(ClippedShape {
                 clip_rect: clip,
-                shape: Shape::galley(sub_pos, sub, Color32::WHITE),
+                shape: Shape::galley(sub_pos, sub, p.ink),
                 transform_after_tessellation: Default::default(),
             });
         }

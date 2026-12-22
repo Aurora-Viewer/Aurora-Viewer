@@ -825,6 +825,10 @@ pub(crate) struct Session {
     ui_mip_bgs: Vec<wgpu::BindGroup>,
     ui_mip_dst_views: Vec<wgpu::TextureView>,
     ui_size: [u32; 2],
+    ui_native_size: [u32; 2],
+    pending_toggle_req: bool,
+    pending_recenter_req: bool,
+    pending_show_req: bool,
     hand_smoothers: [LaserSmoother; 2],
     hand_lasers: [Option<VrHandLaser>; 2],
     hand_press_seq: [u64; 2],
@@ -1933,6 +1937,10 @@ impl Session {
             ui_mip_bgs: Vec::new(),
             ui_mip_dst_views: Vec::new(),
             ui_size: [0, 0],
+            ui_native_size: [1280, 800],
+            pending_toggle_req: false,
+            pending_recenter_req: false,
+            pending_show_req: false,
             hand_smoothers: std::array::from_fn(|_| LaserSmoother::default()),
             hand_lasers: [None, None],
             hand_press_seq: [0; 2],
@@ -1944,15 +1952,16 @@ impl Session {
         self.stop_wanted = true;
     }
 
-    pub fn acquire_ui_target(&mut self, requested_size: [u32; 2]) -> wgpu::Texture {
+    pub fn acquire_ui_target(&mut self, requested_size: [u32; 2]) -> (wgpu::Texture, [u32; 2]) {
         let limit = self.device.limits().max_texture_dimension_2d.max(64);
         let safe_size = if requested_size[0] < 320 || requested_size[1] < 240 {
-            if self.ui_size[0] >= 320 && self.ui_size[1] >= 240 {
-                self.ui_size
+            if self.ui_native_size[0] >= 320 && self.ui_native_size[1] >= 240 {
+                self.ui_native_size
             } else {
                 [1280, 800]
             }
         } else {
+            self.ui_native_size = requested_size;
             requested_size
         };
         let aspect = safe_size[0] as f32 / safe_size[1] as f32;
@@ -2001,7 +2010,10 @@ impl Session {
             self.ui_size = [width, height];
         }
 
-        self.ui_tex.as_ref().expect("UI offscreen texture initialized").clone()
+        (
+            self.ui_tex.as_ref().expect("UI offscreen texture initialized").clone(),
+            safe_size,
+        )
     }
 
     pub fn acquire_tag_target(&mut self, requested_size: [u32; 2]) -> wgpu::Texture {
@@ -2265,6 +2277,9 @@ impl Session {
         show_ui_req: bool,
         world_target: crate::VrWorldTarget,
     ) -> Result<Option<Eyes>> {
+        self.pending_toggle_req |= toggle_ui_req;
+        self.pending_recenter_req |= recenter_ui_req;
+        self.pending_show_req |= show_ui_req;
         let mut event_buffer = xr::EventDataBuffer::new();
         let mut log_profiles = false;
         loop {
@@ -2596,8 +2611,11 @@ impl Session {
             right_stick = read_stick(actions.hands[1]);
         }
 
-        let toggle_edge = (toggle_pressed && !self.prev_toggle_btn) || toggle_ui_req;
-        let recenter_edge = (recenter_pressed && !self.prev_recenter_btn) || recenter_ui_req;
+        let toggle_req = std::mem::take(&mut self.pending_toggle_req);
+        let recenter_req = std::mem::take(&mut self.pending_recenter_req);
+        let show_req = std::mem::take(&mut self.pending_show_req);
+        let toggle_edge = (toggle_pressed && !self.prev_toggle_btn) || toggle_req;
+        let recenter_edge = (recenter_pressed && !self.prev_recenter_btn) || recenter_req;
         self.prev_toggle_btn = toggle_pressed;
         self.prev_recenter_btn = recenter_pressed;
 
@@ -2608,7 +2626,7 @@ impl Session {
             if self.ui_visible {
                 self.ui_panel_pose = None;
             }
-        } else if show_ui_req && !self.ui_visible {
+        } else if show_req && !self.ui_visible {
             self.ui_visible = true;
             self.ui_grab = GrabMode::None;
             self.ui_grab_hovered = false;

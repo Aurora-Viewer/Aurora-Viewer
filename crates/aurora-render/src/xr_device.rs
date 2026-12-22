@@ -281,17 +281,25 @@ fn negotiate_linux_openxr_runtime() -> Result<xr::Entry> {
             if let Ok(stripped) = lib_path_raw.strip_prefix("/") {
                 lib_candidates.push(PathBuf::from("/run/host").join(stripped));
             }
-        } else if let Some(parent) = manifest_path.parent() {
-            lib_candidates.push(parent.join(lib_path_raw));
+        } else {
+            let real_manifest = std::fs::canonicalize(&manifest_path).unwrap_or_else(|_| manifest_path.clone());
+            if let Some(parent) = real_manifest.parent() {
+                lib_candidates.push(parent.join(lib_path_raw));
+            }
         }
 
-        let Some(lib_path) = lib_candidates.into_iter().find(|p| p.exists()) else {
-            tried.push(format!(
-                "{}: runtime library '{}' not found",
-                manifest_path.display(),
-                parsed.runtime.library_path
-            ));
-            continue;
+        let is_bare_filename = !lib_path_raw.is_absolute() && lib_path_raw.components().count() == 1;
+        let lib_path = match lib_candidates.into_iter().find(|p| p.exists()) {
+            Some(p) => p,
+            None if is_bare_filename => lib_path_raw.to_path_buf(),
+            None => {
+                tried.push(format!(
+                    "{}: runtime library '{}' not found",
+                    manifest_path.display(),
+                    parsed.runtime.library_path
+                ));
+                continue;
+            }
         };
 
         // SAFETY: dlopen of an OpenXR runtime shared library discovered from an
