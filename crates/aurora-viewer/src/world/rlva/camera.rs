@@ -2,10 +2,12 @@
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/llagent.cpp, newview/llagent.h, newview/llagentcamera.cpp,
 //   newview/llagentcamera.h, newview/llviewercamera.cpp,
-//   newview/llviewercamera.h, newview/llviewermenu.cpp,
+//   newview/llviewercamera.h, newview/llviewerjoystick.cpp,
+//   newview/llviewermenu.cpp,
 //   newview/llvoavatar.cpp, newview/llvoavatar.h
 //     Copyright (C) 2010-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Trish (RLVa:Trish, RLVa limits of the flycam)
 //   newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvhelper.cpp
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
@@ -205,7 +207,8 @@ impl Rlva {
     /// then; under the other camera rules they stay, bounded as the avatar's
     /// view is (the distance and field of view limits apply to them in
     /// `Camera::update_moving`), as the Legacy Viewer's Alt-camera is. The
-    /// joystick flycam, which RLVa never reaches, stays exempt.
+    /// flycam follows the same rule (LLViewerJoystick::isFlycamAllowedByRlv,
+    /// Firestorm, indra/newview/llviewerjoystick.cpp).
     pub fn camera_view_held(&self) -> bool {
         self.camera_owner().is_some() || self.has("setcam_unlock")
     }

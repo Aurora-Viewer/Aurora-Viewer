@@ -20,7 +20,7 @@
 //     Copyright (C) 2010-2017, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by Liny Odell (Phoenix, quickjump) and Arrehn Oberlander
-//     (fly override)
+//     (fly override), Trish (RLVa:Trish, RLVa limits of the flycam)
 //   newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
@@ -1147,7 +1147,8 @@ fn vr_view_menu(ui: &mut egui::Ui, p: &Palette, action: &mut BarAction) {
             ("vr-avatar", "user-filled", VrView::Avatar, aurora_i18n::tr!("vr-mode-avatar")),
             ("vr-flycam", "video-filled", VrView::Flycam, aurora_i18n::tr!("vr-mode-flycam")),
         ] {
-            if menu::command(ui, p, key).item(icon, label) {
+            let enabled = mode != VrView::Flycam || !rlva_flycam_locked(ui.ctx());
+            if menu::command(ui, p, key).item_if(icon, label, enabled) {
                 *action = BarAction::VrView(mode);
             }
         }
@@ -3510,6 +3511,16 @@ pub(crate) fn rlva_windows(ctx: &egui::Context) -> RlvaWindows {
     ctx.data(|d| d.get_temp::<RlvaWindows>(rlva_windows_id())).unwrap_or_default()
 }
 
+/// Set by the app every frame: RLVa refuses the flycam, so what starts it is
+/// greyed (Firestorm's LLViewEnableJoystickFlycam, llviewermenu.cpp).
+pub(crate) fn rlva_flycam_locked_id() -> egui::Id {
+    egui::Id::unique("rlva-flycam-locked")
+}
+
+pub(crate) fn rlva_flycam_locked(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp(rlva_flycam_locked_id())).unwrap_or(false)
+}
+
 /// Set by the app every frame: the build window is closed and RLVa keeps it
 /// so (@edit and @rez together, LLToolMgr::buildEnabledOrActive), so the
 /// Build button and the Build menu's tools are greyed.
@@ -4610,7 +4621,8 @@ fn toolbar_row_dyn(
                         (VrView::Avatar, aurora_i18n::tr!("vr-mode-avatar")),
                         (VrView::Flycam, aurora_i18n::tr!("vr-mode-flycam")),
                     ] {
-                        if menu::item(ui, p, "", label) {
+                        let enabled = mode != VrView::Flycam || !rlva_flycam_locked(ui.ctx());
+                        if menu::item_if(ui, p, "", label, enabled) {
                             *action = BarAction::VrView(mode);
                         }
                     }

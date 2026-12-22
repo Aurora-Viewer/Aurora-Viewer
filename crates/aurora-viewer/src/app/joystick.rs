@@ -7,6 +7,7 @@
 //   newview/llviewerinput.cpp, newview/llviewermenu.cpp
 //     Copyright (C) 2010-2023, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Trish (RLVa:Trish, RLVa limits of the flycam)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -67,6 +68,31 @@ impl App {
         }
     }
 
+    /// LLViewerJoystick::isFlycamAllowedByRlv (Firestorm,
+    /// indra/newview/llviewerjoystick.cpp): no flycam from any input while
+    /// `@setcam` or `@setcam_unlock` holds the view; the user is told.
+    pub(super) fn flycam_refused(&mut self) -> bool {
+        let refused = self.world.rlva.camera_view_held();
+        if refused {
+            self.world
+                .system_notice(aurora_i18n::tr!("rlva-blocked"), crate::world::notice_topics::Topic::Warning);
+        }
+        refused
+    }
+
+    /// LLViewerJoystick::onRlvBehaviourToggle: such a restriction ends the
+    /// flycam it finds flying.
+    fn end_held_flycam(&mut self) {
+        if self.camera.flycam.is_none() || !self.world.rlva.camera_view_held() {
+            return;
+        }
+        if self.vr_mode == Some(crate::camera::VrView::Flycam) {
+            self.apply_vr_mode(crate::camera::VrView::Avatar);
+        } else {
+            self.game_control_flycam_off();
+        }
+    }
+
     pub(super) fn toggle_joystick_flycam(&mut self) {
         let raw_available = self.settings.joystick.enabled
             && self.settings.joystick.flycam_enabled
@@ -98,6 +124,9 @@ impl App {
             if !self.in_world() || !profile.enabled || !profile.flycam_enabled || selected.is_none() {
                 return;
             }
+            if self.flycam_refused() {
+                return;
+            }
             self.joystick.flycam_gamepad = gamepad;
             let was_mouselook = self.camera.mouselook();
             self.stop_autopilot(true);
@@ -121,6 +150,11 @@ impl App {
     /// VR keeps the desktop mappings while explicitly selecting a level camera rig.
     pub(super) fn apply_vr_mode(&mut self, mode: crate::camera::VrView) {
         use crate::camera::VrView;
+        let mode = if mode == VrView::Flycam && self.flycam_refused() {
+            VrView::Avatar
+        } else {
+            mode
+        };
         if mode != VrView::FirstPerson {
             self.release_cursor(false);
         }
@@ -146,8 +180,10 @@ impl App {
         if !self.in_world() {
             return;
         }
+        // a flycam RLVa refuses is skipped, like a disabled one
+        let flycam_allowed = !self.world.rlva.camera_view_held();
         if self.vr_camera.is_some() {
-            let mode = next_gamepad_view(self.vr_mode.unwrap_or(self.vr_requested_mode), true, true);
+            let mode = next_gamepad_view(self.vr_mode.unwrap_or(self.vr_requested_mode), true, flycam_allowed);
             self.apply_vr_mode(mode);
             return;
         }
@@ -161,7 +197,11 @@ impl App {
         } else {
             VrView::Avatar
         };
-        match next_gamepad_view(current, self.settings.camera.enable_mouselook, self.settings.gamepad.flycam_enabled) {
+        match next_gamepad_view(
+            current,
+            self.settings.camera.enable_mouselook,
+            self.settings.gamepad.flycam_enabled && flycam_allowed,
+        ) {
             VrView::FirstPerson => {
                 if current == VrView::Flycam {
                     self.reset_camera_view();
@@ -374,6 +414,7 @@ impl App {
             });
         }
         self.joystick_demo();
+        self.end_held_flycam();
         if self.camera.flycam.is_none() {
             self.joystick.active = false;
         }

@@ -20359,6 +20359,7 @@ impl App {
             data.insert_temp(ui::bars::fly_locked_id(), fly_locked);
             data.insert_temp(ui::bars::rlva_env_locked_id(), env_locked);
             data.insert_temp(ui::bars::rlva_windows_id(), rlva::closed_windows(&self.world.rlva));
+            data.insert_temp(ui::bars::rlva_flycam_locked_id(), self.world.rlva.camera_view_held());
         });
         self.world.refresh_rlva_privacy();
         self.notif_ui.privacy = self.world.rlva_privacy.clone();

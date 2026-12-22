@@ -544,9 +544,10 @@ pub fn page(cx: &mut Cx) {
         cx.link_as("joystick.flycam_mode")
             .row_with(tr!("joystick-flycam"), tr!("joystick-flycam-hint"), &Nothing, |ui, s, st, r| {
                 let available = s.joystick.enabled && s.joystick.flycam_enabled && st.joystick.selected_joystick(&s.joystick).is_some();
+                let locked = !st.flycam_active && crate::ui::bars::rlva_flycam_locked(ui.ctx());
                 if ui
                     .add_enabled(
-                        available,
+                        available && !locked,
                         egui::Button::new(if st.flycam_active {
                             tr!("joystick-flycam-stop")
                         } else {

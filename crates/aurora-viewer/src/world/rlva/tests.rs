@@ -5245,7 +5245,7 @@ fn rlva_environment_outlives_its_object_and_the_lock_copy_goes_with_its_holder()
 }
 
 /// Aurora's own views that place the eye and the focus (photo free camera,
-/// Director free switch) give way while the view is RLVa's (`@setcam`) or
+/// Director free switch) and the flycam give way while the view is RLVa's (`@setcam`) or
 /// its focus is pinned on the avatar (`@setcam_unlock`); the distance limits
 /// alone bound them instead, as the Legacy Viewer's Alt-camera.
 #[test]
