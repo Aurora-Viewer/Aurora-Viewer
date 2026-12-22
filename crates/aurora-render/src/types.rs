@@ -35,128 +35,24 @@ use crate::HudView;
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3, Vec4};
 
-/// 24-byte vertex used by every mesh (prims, meshes, avatars, terrain).
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Pod, Zeroable, Default)]
-pub struct Vertex {
-    pub pos: [f32; 3],
-    /// snorm8 normal; `w` carries extra data: the tangent of an object's
-    /// vertex ([`pack_tangent`]), the handedness of the terrain's frame.
-    pub normal: [i8; 4],
-    pub uv: [f32; 2],
-}
+// Both the geometry workers and the renderer use this exact GPU representation.
+pub use aurora_mesh::vertex::{SkinVertex, Vertex, pack_skin_weight, pack_snorm, pack_tangent, unpack_tangent};
 
-impl Vertex {
-    #[inline]
-    pub fn new(pos: [f32; 3], n: [f32; 3], uv: [f32; 2]) -> Vertex {
-        Vertex {
-            pos,
-            normal: [pack_snorm(n[0]), pack_snorm(n[1]), pack_snorm(n[2]), 0],
-            uv,
-        }
-    }
-}
-
-#[inline]
-pub fn pack_snorm(v: f32) -> i8 {
-    if !v.is_finite() {
-        return 0;
-    }
-    // Keep the half step as in pack_skin_weight. Arithmetic right shift
-    // already rounds odd negative values away from zero.
-    let twice = (v.clamp(-1.0, 1.0) * 254.0) as i32;
-    ((twice + i32::from(twice >= 0)) >> 1) as i8
-}
-
-/// Steps of a packed tangent's angle around its normal.
-const TANGENT_STEPS: f32 = 127.0;
-
-#[inline]
-fn tangent_step(angle: f32) -> i32 {
-    // atan2 lies in [-PI, PI]. A single addition wraps a negative
-    // angle. Keep the original division and round the nonnegative
-    // step at the same half threshold as pack_skin_weight.
-    let turn = if angle < 0.0 { angle + std::f32::consts::TAU } else { angle };
-    let twice = (turn / std::f32::consts::TAU * (2.0 * TANGENT_STEPS)) as i32;
-    ((twice + 1) >> 1) % TANGENT_STEPS as i32
-}
-
-/// The normal a vertex shader reads from a snorm8 normal, unit length.
-fn unpacked_normal(normal: [i8; 4]) -> Option<Vec3> {
-    let n = Vec3::new(normal[0] as f32, normal[1] as f32, normal[2] as f32) / 127.0;
-    n.max(Vec3::splat(-1.0)).try_normalize()
-}
-
-/// Two unit axes across `n` (Duff et al. 2017, "Building an Orthonormal
-/// Basis, Revisited"); object.wgsl vertex_tangent builds the same pair.
-fn tangent_basis(n: Vec3) -> (Vec3, Vec3) {
-    let s = if n.z >= 0.0 { 1.0 } else { -1.0 };
-    let a = -1.0 / (s + n.z);
-    let b = n.x * n.y * a;
-    (
-        Vec3::new(1.0 + s * n.x * n.x * a, s * b, -s * n.x),
-        Vec3::new(b, s + n.y * n.y * a, -n.y),
-    )
-}
-
-/// A vertex tangent in one byte, the `w` of the packed `normal`: the
-/// tangent's angle around the normal, in 127 steps (1.4° at most off), and
-/// its handedness as the sign (`hand` < 0: the bitangent is -cross(N, T),
-/// a mirrored texture). 0 is no tangent (normal maps on the per-pixel frame
-/// of perturb_normal). The tangent is taken across the packed normal, the
-/// one the vertex shader reads; the Legacy Viewer's are across theirs
-/// (LLCalculateTangentArray, MikkTSpace), so the vertex keeps its 24 bytes
-/// for what a 16-byte float tangent tells.
-pub fn pack_tangent(normal: [i8; 4], t: [f32; 3], hand: f32) -> i8 {
-    let Some(n) = unpacked_normal(normal) else {
-        return 0;
-    };
-    let t = Vec3::from_array(t);
-    if !t.is_finite() {
-        return 0;
-    }
-    let (b1, b2) = tangent_basis(n);
-    let (x, y) = (t.dot(b1), t.dot(b2));
-    let angle = if x * x + y * y > 1e-12 { y.atan2(x) } else { 0.0 };
-    let code = (tangent_step(angle) + 1) as i8;
-    if hand < 0.0 { -code } else { code }
-}
-
-/// The tangent and handedness of [`pack_tangent`], as object.wgsl
-/// vertex_tangent reads them; `None` without one.
-pub fn unpack_tangent(normal: [i8; 4]) -> Option<(Vec3, f32)> {
-    let code = normal[3].max(-127);
-    if code == 0 {
-        return None;
-    }
-    let n = unpacked_normal(normal)?;
-    let (b1, b2) = tangent_basis(n);
-    let angle = (code.unsigned_abs() - 1) as f32 * (std::f32::consts::TAU / TANGENT_STEPS);
-    Some((b1 * angle.cos() + b2 * angle.sin(), if code < 0 { -1.0 } else { 1.0 }))
-}
-
-/// Per-vertex skinning data (parallel stream): 4 joint indices and 4
-/// normalized 16-bit weights. The Legacy Viewer sends its weights to the
-/// GPU as floats (LLVolumeFace's weight4, objectSkinV.glsl): 8 bits are not
-/// enough there, because bodies that drive long bone position offsets with
-/// very small weights turn each 1/255 step into millimetres of movement and
-/// the surface terraces (#2372). Terrain uses this same stream for its frame
-/// ([`pack_terrain_frame`]); its records never enable skinning.
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Pod, Zeroable, Default)]
-pub struct SkinVertex {
-    /// Mesh joint indices into the record's skin bindings (`flags[2]`).
-    pub joints: [u8; 4],
-    /// Unorm16 weights ([`pack_skin_weight`]), renormalised by the shader.
-    pub weights: [u16; 4],
-}
-
-/// The packed weight of a joint influence, 0.0..=1.0 in 65535 steps.
-pub fn pack_skin_weight(w: f32) -> u16 {
-    // Double the scale exactly so the truncated integer retains the
-    // half-step bit. Rounding the shift then matches f32::round, ties up.
-    let twice = (w.clamp(0.0, 1.0) * (2.0 * 65535.0)) as i32;
-    ((twice + 1) >> 1) as u16
+/// Pack the four influences of a vertex in parallel. Keep the same
+/// half-step rule as [`pack_skin_weight`], including tiny weights.
+#[inline(always)]
+pub fn pack_skin_weights(weights: [f32; 4]) -> [u16; 4] {
+    let v = Vec4::from_array(weights);
+    // An unordered lane maps to zero, matching the scalar integer cast.
+    let twice = Vec4::select(v.cmpgt(Vec4::ZERO), v.min(Vec4::ONE), Vec4::ZERO) * 131070.;
+    // In [2^23, 2^24) adjacent f32 values are consecutive integers.
+    // Adding the bias gives either floor(twice) or its successor.
+    // Move to the successor exactly when we got the floor. The low
+    // 17 bits now hold floor(twice)+1, including 131071 for weight 1.
+    let bias = Vec4::splat(8388608.);
+    let biased = twice + bias;
+    let increment = Vec4::select((biased - bias).cmple(twice), Vec4::ONE, Vec4::ZERO);
+    (biased + increment).to_array().map(|value| (value.to_bits() >> 1) as u16)
 }
 
 /// Terrain has no skeleton: its parallel stream holds octahedral
@@ -3180,6 +3076,9 @@ impl ShaderWork {
 pub struct RenderStats {
     /// A swapchain image was presented, including the egui frame.
     pub presented: bool,
+    /// The window's image is kept, not presented: the compositor has not
+    /// shown the last frame it was given (present_gate.rs, Wayland).
+    pub unshown: bool,
     /// Presentation mode the swapchain is configured with (present.rs);
     /// None until the backend has answered a frame.
     pub present_mode: Option<wgpu::PresentMode>,
@@ -3692,79 +3591,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tangent_codes_match_float_round_across_zero_and_at_every_half_step() {
-        use std::f32::consts::{PI, TAU};
-        let check = |a: f32| {
-            let expected = (a.rem_euclid(TAU) / TAU * TANGENT_STEPS).round() as i32 % TANGENT_STEPS as i32;
-            assert_eq!(tangent_step(a), expected, "{a:?}");
-        };
-        for i in 0..127 {
-            let tie = (i as f32 + 0.5) / TANGENT_STEPS * TAU;
-            let a = if tie > PI { tie - TAU } else { tie };
-            for angle in [a.next_down(), a, a.next_up()] {
-                check(angle);
-            }
-        }
-        for angle in [-PI, -f32::from_bits(1), -0.0, 0.0, f32::from_bits(1), PI] {
-            check(angle);
-        }
-    }
-
-    #[test]
-    fn packed_normals_match_float_round_at_every_signed_half_step() {
-        let check = |v: f32| {
-            let expected = if v.is_finite() {
-                (v.clamp(-1.0, 1.0) * 127.0).round() as i8
-            } else {
-                0
-            };
-            assert_eq!(pack_snorm(v), expected, "{v:?}");
-        };
-        for step in -127..127 {
-            let tie = (step as f32 + 0.5) / 127.0;
-            for v in [tie.next_down(), tie, tie.next_up()] {
-                check(v);
-            }
-        }
-        for v in [-1.0, 1.0, -0.0, 0.0, -1.5, 1.5, f32::NEG_INFINITY, f32::INFINITY, f32::NAN] {
-            check(v);
-        }
-    }
-
-    #[test]
-    fn packed_skin_weights_match_float_round_at_every_half_step() {
-        let check = |w: f32| assert_eq!(pack_skin_weight(w), (w.clamp(0.0, 1.0) * 65535.0).round() as u16, "{w:?}");
+    fn four_skin_weights_match_independent_packing() {
+        let check = |w: [f32; 4]| assert_eq!(pack_skin_weights(w), w.map(pack_skin_weight), "{w:?}");
         for step in 0..u16::MAX {
-            let tie = (f32::from(step) + 0.5) / 65535.0;
-            for w in [tie.next_down(), tie, tie.next_up()] {
-                check(w);
-            }
+            let code = f32::from(step);
+            let tie = (code + 0.5) / 65535.0;
+            check([tie.next_down(), tie, tie.next_up(), code / 65535.0]);
         }
-        for w in [0.0, 1.0, -0.5, 1.5, f32::NEG_INFINITY, f32::INFINITY, f32::NAN] {
-            check(w);
-        }
-    }
-
-    #[test]
-    fn small_weights_on_long_bone_offsets_deform_smoothly() {
-        // #2372: a body moves bones about 0.8 m and weights the surface a
-        // few percent on them. What the shader moves (weights renormalised,
-        // object.wgsl skin_matrix) must follow the mesh's weight closely.
-        let lever = 0.8;
-        let moved = |packed: [f32; 2]| packed[0] / (packed[0] + packed[1]) * lever;
-        let mut old_error = 0.0f32;
-        for i in 1..=200 {
-            let w = i as f32 * 0.0003;
-            let new = moved([pack_skin_weight(w), pack_skin_weight(1.0 - w)].map(f32::from));
-            assert!((new - w * lever).abs() < 0.00005, "weight {w}: {new} m instead of {} m", w * lever);
-            let old = moved([w, 1.0 - w].map(|w| (w * 255.0).round()));
-            old_error = old_error.max((old - w * lever).abs());
-        }
-        // the 8-bit weights stepped by more than a millimetre
-        assert!(old_error > 0.001, "{old_error}");
-        // the Legacy Viewer's smallest influence (LLVolume) still counts
-        assert!(pack_skin_weight(0.001) > 0);
-        assert_eq!(pack_skin_weight(1.0), u16::MAX);
+        check([1., 0., 0., 0.]);
+        check([1., -0., f32::MIN_POSITIVE, 0.]);
+        check([f32::from_bits(1), -0.8, 1.3, 1.]);
+        check([f32::INFINITY, f32::NEG_INFINITY, f32::NAN, -f32::NAN]);
     }
 
     #[test]

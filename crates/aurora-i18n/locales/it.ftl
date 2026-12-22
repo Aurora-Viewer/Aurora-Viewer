@@ -6578,7 +6578,6 @@ ui-options-network = Rete
 ui-options-maximum-bandwidth = Banda massima
 ui-options-maximum-bandwidth-hint = Quanto possono inviare i simulatori. Con più banda oggetti, avatar e ciò che indossano arrivano più in fretta; se vanno persi dei pacchetti, la banda richiesta si riduce da sola.
 ui-options-download-connections = Connessioni di download
-ui-options-download-connections-hint = Quante texture e mesh vengono scaricate contemporaneamente. Automatico segue la connessione; Limitato aiuta quando la rete cade mentre una regione si carica. Con una scheda di rete nota per perdere il link con molti download, restano sempre limitati. Si applica al prossimo avvio.
 ui-options-download-connections-detected = Su questo computer i download restano limitati: è stata trovata { $adapter }.
 ui-options-download-connections-blocked = Non disponibile su questo computer: { $adapter } perde la connessione quando vengono eseguiti troppi download insieme.
 ui-options-download-connections-automatic = Automatico
