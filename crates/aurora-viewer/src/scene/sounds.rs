@@ -299,6 +299,7 @@ fn stop(engine: Option<&AudioEngine>, retry: &mut Vec<u64>, voice: u64) -> bool 
 
 /// Sound triggered at a place (LLAudioEngine::triggerSound).
 struct Triggered {
+    local: bool,
     source: Uuid,
     owner: Uuid,
     sound: Uuid,
@@ -604,6 +605,11 @@ impl SoundManager {
             }
             return;
         }
+        // A denied one-shot must never become eligible later, including
+        // when the same asset is cached or a previous sound is playing.
+        if !allowed && flags & FLAG_LOOP == 0 {
+            return;
+        }
         // already looping this sound: only the volume changes
         if flags & FLAG_LOOP != 0
             && let Some(s) = self.sources.get_mut(&object)
@@ -685,7 +691,7 @@ impl SoundManager {
     /// A sound played once at a place (or following an object).
     pub fn trigger(&mut self, sound: Uuid, pos: Vec3, follow: Option<Uuid>, gain: f32) {
         let source = follow.unwrap_or_default();
-        self.trigger_owned(
+        self.enqueue_trigger(
             sound,
             pos,
             follow,
@@ -694,16 +700,22 @@ impl SoundManager {
                 object: source,
                 owner: source,
             },
+            true,
         );
     }
 
     pub fn trigger_owned(&mut self, sound: Uuid, pos: Vec3, follow: Option<Uuid>, gain: f32, origin: Origin) {
+        self.enqueue_trigger(sound, pos, follow, gain, origin, false);
+    }
+
+    fn enqueue_trigger(&mut self, sound: Uuid, pos: Vec3, follow: Option<Uuid>, gain: f32, origin: Origin, local: bool) {
         let gain = if gain.is_finite() { gain.clamp(0.0, 1.0) } else { 0.0 };
         if sound.is_nil() || gain < f32::EPSILON * 2.0 || self.triggered.len() > 128 {
             return;
         }
         self.want(sound);
         self.triggered.push(Triggered {
+            local,
             source: origin.object,
             owner: origin.owner,
             sound,
@@ -1030,7 +1042,7 @@ impl SoundManager {
         self.triggered.retain(|t| {
             if !world.sound_blocked(&t.source, &t.owner)
                 && !world.sound_blacklisted(t.sound, t.source, t.owner)
-                && world.friend_sound_allowed(t.source, t.owner)
+                && (t.local || world.friend_sound_allowed(t.source, t.owner))
             {
                 return true;
             }
@@ -1114,7 +1126,7 @@ impl SoundManager {
                     // its cut-off and the voice budget still apply, and
                     // parcel hearing is checked at its last placement.
                     let (placed_origin, placed_pos) = last.rebased(world);
-                    if !world.can_hear_sound(placed_origin) && !same_seat(world, idx) {
+                    if !world.friend_sound_allowed(*id, s.owner) || (!world.can_hear_sound(placed_origin) && !same_seat(world, idx)) {
                         if let Some(p) = s.playing.take() {
                             if s.flags & FLAG_LOOP != 0 {
                                 s.suspended_voice = Some(p.voice);
@@ -1984,6 +1996,48 @@ mod tests {
             .expect("the demo object's update");
         world.objects.remove_idx(world.objects.index_of_uuid(&update.full_id).unwrap());
         (handle, update)
+    }
+
+    #[test]
+    fn friends_filter_drops_denied_one_shots_but_keeps_local_typing() {
+        let mut world = hud_world();
+        let worn = object_id(&world, 9100);
+        let wearer = Scene::wearer_avatar(&world, world.objects.index_of_uuid(&worn).unwrap()).unwrap().0;
+        world.agent_id = Uuid::from_u128(900001);
+        world.social.friends.clear();
+        world.gesture_sounds_friends_only = true;
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-friend-typing-tests"));
+        let asset = Uuid::from_u128(900003);
+        for flags in [0, FLAG_QUEUE] {
+            sounds.set_attached_filtered(
+                None,
+                worn,
+                AttachedSound {
+                    id: asset,
+                    gain: 1.0,
+                    flags,
+                    ..Default::default()
+                },
+                false,
+            );
+            assert!(!sounds.sources.contains_key(&worn));
+        }
+        sounds.insert(asset, SoundClip::from_pcm(&[0.0; 48_000], 1, 48_000));
+        sounds.trigger(asset, world.agent.position, Some(wearer), 1.0);
+        sounds.trigger_owned(
+            asset,
+            world.agent.position,
+            None,
+            1.0,
+            Origin {
+                object: wearer,
+                owner: wearer,
+            },
+        );
+        let listener = Listener::looking(world.agent.position, Vec3::X, false, false);
+        sounds.update(None, &world, &listener, Instant::now());
+        assert_eq!(sounds.triggered.len(), 1);
+        assert!(sounds.triggered[0].local);
     }
 
     #[test]

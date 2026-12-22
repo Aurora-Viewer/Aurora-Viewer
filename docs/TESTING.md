@@ -15339,8 +15339,8 @@ What the inventory must show with these scenarios:
 ### Details
 
 **Friends-only gesture and attachment sounds.** `AURORA_DEMO_OPTIONS=sound/0:friends-sounds` opens Sound and voice with the
-account-only switch enabled for a synthetic account. The override and account
-are never saved. Check the label, explanatory hover text and neighbouring
+account-only switch enabled for this preview. The demo binds no account
+and the override is never saved. Check the label, explanatory hover text and neighbouring
 volume controls. With `sound/0` instead, the switch is disabled before login.
 Unit tests cover the wearer rather than owner rule, rezzed and unknown sources,
 loop suspension/resumption and stop messages, account isolation, restart,

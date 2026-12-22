@@ -1,134 +1,187 @@
-//! Account binding for the friends-only sound preference.
-//! The former shared value seeds each account once and remains unchanged for
-//! rollback. Runtime audio controls and the mixer use the selected value.
+//! Friends-only sound follows the account-file convention used by automatic
+//! responses. Separate grid files also isolate an avatar on the beta grid.
 use super::Settings;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
+#[derive(Clone, Debug)]
+pub(crate) struct Binding {
+    pub account: Uuid,
+    pub path: PathBuf,
+    pub shared: bool,
+    last: Arc<Mutex<Option<bool>>>,
+}
+
+fn filename(grid: &str) -> String {
+    use sha2::{Digest, Sha256};
+    // Keep custom login addresses out of filenames and portable backups.
+    let digest = Sha256::digest(grid.as_bytes());
+    use std::fmt::Write;
+    let mut name = String::from("friend_sounds_");
+    for byte in digest {
+        write!(name, "{byte:02x}").expect("writing to a string");
+    }
+    name.push_str(".json");
+    name
+}
+
+pub(super) fn is_file(name: &str) -> bool {
+    name.strip_prefix("friend_sounds_")
+        .and_then(|n| n.strip_suffix(".json"))
+        .is_some_and(|id| id.len() == 64 && id.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)))
+}
+
+fn read(path: &Path) -> std::io::Result<Option<bool>> {
+    if !crate::saves::wait_for(path, crate::saves::BEFORE_READ) {
+        return Err(std::io::ErrorKind::TimedOut.into());
+    }
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 impl Settings {
-    /// Preview the account-only control without saving a synthetic account or
-    /// changing the user's choice, even if another preference triggers a save.
+    // A preview never binds a synthetic account.
     pub(crate) fn demo_friend_sounds(&mut self) {
-        self.friend_sounds_demo
-            .get_or_insert((self.audio.gesture_sounds_friends_only, self.friend_sounds_account));
-        self.friend_sounds_account = Some(Uuid::from_u128(u128::MAX));
+        self.friend_sounds_demo.get_or_insert(self.audio.gesture_sounds_friends_only);
         self.audio.gesture_sounds_friends_only = true;
     }
 
-    pub(super) fn restore_friend_sounds_demo(&mut self) {
-        if let Some((value, account)) = self.friend_sounds_demo.take() {
-            self.audio.gesture_sounds_friends_only = value;
-            self.friend_sounds_account = account;
-        }
+    pub(crate) fn friend_sounds_enabled(&self) -> bool {
+        self.friend_sounds_account.is_some() || self.friend_sounds_demo.is_some()
     }
 
     pub(crate) fn select_friend_sounds_account(&mut self, account: Uuid) {
+        let grid = crate::world::chat_log::grid_name(&self.grid, &self.custom_login_uri, false);
+        self.bind_friend_sounds(account, super::account_dir(&account).join(filename(&grid)));
+    }
+
+    fn bind_friend_sounds(&mut self, account: Uuid, path: PathBuf) {
+        self.release_friend_sounds_account();
         if account.is_nil() {
             return;
         }
-        self.restore_friend_sounds_demo();
-        self.remember_friend_sounds_account();
-        let legacy = *self.friend_sounds_legacy.get_or_insert(self.audio.gesture_sounds_friends_only);
-        self.audio.gesture_sounds_friends_only = *self.friend_sounds_accounts.entry(account).or_insert(legacy);
-        self.friend_sounds_account = Some(account);
+        let saved = match read(&path) {
+            Ok(saved) => saved,
+            Err(e) => {
+                log::warn!("friends-only sound preference cannot be read ({e}), leaving the file untouched");
+                return;
+            }
+        };
+        let shared = self.audio.gesture_sounds_friends_only;
+        // The earlier preview build stored all accounts in settings.json.
+        self.audio.gesture_sounds_friends_only = saved
+            .or_else(|| self.friend_sounds_accounts.get(&account).copied())
+            .unwrap_or(shared);
+        self.friend_sounds_account = Some(Binding {
+            account,
+            path,
+            shared,
+            last: Arc::new(Mutex::new(saved)),
+        });
+        self.save_friend_sounds();
     }
 
     pub(crate) fn release_friend_sounds_account(&mut self) {
-        self.restore_friend_sounds_demo();
-        self.remember_friend_sounds_account();
-        self.friend_sounds_account = None;
-        if let Some(legacy) = self.friend_sounds_legacy {
-            self.audio.gesture_sounds_friends_only = legacy;
+        self.save_friend_sounds();
+        self.shared_friend_sounds();
+    }
+
+    pub(super) fn shared_friend_sounds(&mut self) {
+        if let Some(value) = self.friend_sounds_demo.take() {
+            self.audio.gesture_sounds_friends_only = value;
+        }
+        if let Some(binding) = self.friend_sounds_account.take() {
+            self.audio.gesture_sounds_friends_only = binding.shared;
         }
     }
 
-    pub(super) fn remember_friend_sounds_account(&mut self) {
-        if let Some(account) = self.friend_sounds_account {
-            self.friend_sounds_accounts.insert(account, self.audio.gesture_sounds_friends_only);
+    pub(super) fn save_friend_sounds(&self) {
+        let Some(binding) = &self.friend_sounds_account else { return };
+        let value = self.friend_sounds_demo.unwrap_or(self.audio.gesture_sounds_friends_only);
+        let last = Arc::clone(&binding.last);
+        {
+            let mut saved = last.lock().unwrap_or_else(|e| e.into_inner());
+            if *saved == Some(value) {
+                return;
+            }
+            *saved = Some(value);
         }
+        let path = binding.path.clone();
+        crate::saves::replace(path.clone(), move || {
+            let bytes: &[u8] = if value { b"true" } else { b"false" };
+            let result =
+                std::fs::create_dir_all(path.parent().expect("account directory")).and_then(|_| crate::atomic_file::write(&path, bytes));
+            if let Err(e) = result {
+                log::warn!("friends-only sound preference not saved ({e})");
+                let mut saved = last.lock().unwrap_or_else(|e| e.into_inner());
+                if *saved == Some(value) {
+                    *saved = None;
+                }
+            }
+        });
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::{backup::Backup, registry};
 
     #[test]
-    fn friends_sounds_debug_edits_keep_the_account_binding() {
-        let account = Uuid::from_u128(1);
-        let mut settings = Settings::default();
-        settings.select_friend_sounds_account(account);
-        super::super::registry::set(&mut settings, "audio.gesture_sounds_friends_only", true.into()).unwrap();
-        assert_eq!(settings.friend_sounds_account, Some(account));
-        assert_eq!(settings.to_saved().friend_sounds_accounts.get(&account), Some(&true));
-        settings.demo_friend_sounds();
-        super::super::registry::set(&mut settings, "show_huds", false.into()).unwrap();
-        let saved = settings.to_saved();
-        assert_eq!(saved.friend_sounds_accounts.get(&account), Some(&true));
-        assert!(!saved.friend_sounds_accounts.contains_key(&Uuid::from_u128(u128::MAX)));
-    }
-
-    #[test]
-    fn friends_sounds_demo_never_persists_its_account_or_value() {
-        let mut settings = Settings::default();
-        let before = serde_json::to_value(settings.to_saved()).unwrap();
-        settings.demo_friend_sounds();
-        assert!(settings.audio.gesture_sounds_friends_only);
-        for _ in 0..2 {
-            assert_eq!(serde_json::to_value(settings.to_saved()).unwrap(), before);
-        }
-        settings.audio.gesture_sounds_friends_only = false;
-        assert_eq!(serde_json::to_value(settings.to_saved()).unwrap(), before);
-        settings.release_friend_sounds_account();
-        assert_eq!(serde_json::to_value(settings.to_saved()).unwrap(), before);
-    }
-
-    #[test]
-    fn friends_sounds_seed_once_isolate_accounts_and_survive_restart() {
-        let (a, b, c) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
-        let mut settings = Settings::default();
-        settings.audio.gesture_sounds_friends_only = true;
-        settings.select_friend_sounds_account(a);
-        settings.audio.gesture_sounds_friends_only = false;
-        settings.select_friend_sounds_account(b);
-        assert!(settings.audio.gesture_sounds_friends_only);
-        settings.select_friend_sounds_account(a);
-        assert!(!settings.audio.gesture_sounds_friends_only);
-        let saved = settings.to_saved();
-        assert!(
-            saved.audio.gesture_sounds_friends_only,
-            "old builds retain the original shared setting"
-        );
-        let mut restored: Settings = serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
-        restored.select_friend_sounds_account(a);
-        assert!(!restored.audio.gesture_sounds_friends_only);
-        restored.select_friend_sounds_account(c);
-        assert!(
-            restored.audio.gesture_sounds_friends_only,
-            "new accounts use the original value, not A's"
-        );
-        restored.release_friend_sounds_account();
-        restored.select_friend_sounds_account(a);
-        assert!(!restored.audio.gesture_sounds_friends_only);
-    }
-
-    #[test]
-    fn friends_sounds_backup_rebinds_and_reset_affects_only_the_active_account() {
+    fn friends_sounds_isolate_viewers_grids_and_older_profile_writes() {
+        let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
         let (a, b) = (Uuid::from_u128(1), Uuid::from_u128(2));
-        let mut settings = Settings::default();
-        settings.select_friend_sounds_account(a);
-        settings.audio.gesture_sounds_friends_only = true;
-        settings.select_friend_sounds_account(b);
-        settings.audio.gesture_sounds_friends_only = true;
-        let backup = crate::settings::backup::Backup::new(&settings, None);
-        settings.audio.gesture_sounds_friends_only = false;
-        let mut restored = backup.settings(&settings).unwrap();
-        assert_eq!(restored.friend_sounds_account, Some(b));
+        let path = |id: Uuid, grid| root.join("accounts").join(id.to_string()).join(filename(grid));
+        let mut first = Settings::default();
+        let mut second = first.clone();
+        first.bind_friend_sounds(a, path(a, "agni"));
+        second.bind_friend_sounds(b, path(b, "agni"));
+        registry::set(&mut first, "audio.gesture_sounds_friends_only", true.into()).unwrap();
+        let defaults = serde_json::to_value(Settings::default()).unwrap();
+        assert!(
+            registry::entries(&first, &defaults)
+                .iter()
+                .any(|e| e.key == "audio.gesture_sounds_friends_only" && e.value == true)
+        );
+        assert!(!first.to_saved().audio.gesture_sounds_friends_only);
+        first.save_friend_sounds();
+        second.release_friend_sounds_account();
+        first.bind_friend_sounds(a, path(a, "aditi"));
+        assert!(!first.audio.gesture_sounds_friends_only);
+        first.release_friend_sounds_account();
+        let mut restarted: Settings = serde_json::from_value(serde_json::to_value(second.to_saved()).unwrap()).unwrap();
+        restarted.bind_friend_sounds(a, path(a, "agni"));
+        assert!(restarted.audio.gesture_sounds_friends_only);
+        assert_eq!(read(&path(b, "agni")).unwrap(), Some(false));
+        assert_eq!(read(&path(a, "aditi")).unwrap(), Some(false));
+        let mut backup = Backup::new(&restarted, None);
+        backup.read_files(&root);
+        restarted.reset_keeping_account();
+        assert!(!restarted.audio.gesture_sounds_friends_only);
+        let restored = backup.settings(&restarted).unwrap();
+        assert!(!restored.audio.gesture_sounds_friends_only, "active account is kept");
+        restarted.release_friend_sounds_account();
+        assert_eq!(read(&path(a, "agni")).unwrap(), Some(false));
+        backup.write_accounts(&root, None).unwrap();
+        assert_eq!(read(&path(a, "agni")).unwrap(), Some(true));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn friends_sounds_demo_restore_never_binds_or_saves_an_account() {
+        let mut s = Settings::default();
+        let before = serde_json::to_value(s.to_saved()).unwrap();
+        s.demo_friend_sounds();
+        registry::set(&mut s, "show_huds", true.into()).unwrap();
+        let backup = Backup::new(&Settings::default(), None);
+        let mut restored = backup.settings(&s).unwrap();
+        assert!(restored.friend_sounds_account.is_none());
         assert!(restored.audio.gesture_sounds_friends_only);
-        restored.reset_keeping_account();
-        assert!(!restored.audio.gesture_sounds_friends_only);
-        restored.select_friend_sounds_account(a);
-        assert!(restored.audio.gesture_sounds_friends_only);
-        restored.select_friend_sounds_account(b);
-        assert!(!restored.audio.gesture_sounds_friends_only);
+        restored.release_friend_sounds_account();
+        assert_eq!(serde_json::to_value(restored.to_saved()).unwrap(), before);
     }
 }

@@ -329,7 +329,8 @@ fn volumes(cx: &mut Cx) {
             "",
         );
         let p = cx.p;
-        let hint = if cx.s.friend_sounds_account.is_some() {
+        let enabled = cx.s.friend_sounds_enabled();
+        let hint = if enabled {
             tr!("ui-options-friends-sounds-help")
         } else {
             tr!("ui-options-friends-only-keep-login")
@@ -337,12 +338,18 @@ fn volumes(cx: &mut Cx) {
         cx.row(
             tr!("ui-options-friends-sounds"),
             hint,
-            &field!(audio.gesture_sounds_friends_only),
+            &Custom {
+                path: "audio.gesture_sounds_friends_only",
+                modified: |s, d| s.friend_sounds_enabled() && s.audio.gesture_sounds_friends_only != d.audio.gesture_sounds_friends_only,
+                reset: |s, d| {
+                    if s.friend_sounds_enabled() {
+                        s.audio.gesture_sounds_friends_only = d.audio.gesture_sounds_friends_only;
+                    }
+                },
+            },
             |ui, s| {
-                ui.add_enabled_ui(s.friend_sounds_account.is_some(), |ui| {
-                    super::super::toggle(ui, &p, &mut s.audio.gesture_sounds_friends_only)
-                })
-                .inner
+                ui.add_enabled_ui(enabled, |ui| super::super::toggle(ui, &p, &mut s.audio.gesture_sounds_friends_only))
+                    .inner
             },
         );
         // The immersive sound (occlusion, 3D sound, reverb): Aurora's own and

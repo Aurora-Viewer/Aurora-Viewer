@@ -2443,12 +2443,12 @@ pub struct Settings {
     pub(crate) legacy_toolbars: std::collections::HashMap<uuid::Uuid, crate::ui::toolbar::ToolbarSettings>,
     /// Volumes and toggles (Firestorm volume panel).
     pub audio: AudioSettings,
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
     pub(crate) friend_sounds_accounts: std::collections::HashMap<uuid::Uuid, bool>,
-    pub(crate) friend_sounds_legacy: Option<bool>,
     #[serde(skip)]
-    pub(crate) friend_sounds_account: Option<uuid::Uuid>,
+    pub(crate) friend_sounds_account: Option<friend_sounds::Binding>,
     #[serde(skip)]
-    pub(crate) friend_sounds_demo: Option<(bool, Option<uuid::Uuid>)>,
+    pub(crate) friend_sounds_demo: Option<bool>,
     /// Parcel media and media on a prim.
     pub media: crate::media::MediaSettings,
     /// Name tag, minimap and chat colors (Firestorm color preferences).
@@ -3012,7 +3012,6 @@ impl Default for Settings {
             crouch_hover_glide: crate::world::hover_height::DEFAULT_CROUCH_GLIDE,
             hover_height_accounts: None,
             friend_sounds_accounts: Default::default(),
-            friend_sounds_legacy: None,
             friend_sounds_account: None,
             friend_sounds_demo: None,
             hover_height_account: None,
@@ -4794,7 +4793,6 @@ impl Settings {
             // Reset this avatar's hover and transcript folder options while keeping other accounts.
             hover_height_accounts: old.hover_height_accounts,
             friend_sounds_accounts: old.friend_sounds_accounts,
-            friend_sounds_legacy: old.friend_sounds_legacy,
             friend_sounds_account: old.friend_sounds_account,
             friend_sounds_demo: old.friend_sounds_demo,
             hover_height_account: old.hover_height_account,
@@ -4827,6 +4825,7 @@ impl Settings {
     /// the frame thread does not wait for the disk, and a save not started
     /// yet is replaced by the newer one.
     pub fn save(&self) {
+        self.save_friend_sounds();
         self.save_autoresponse_account();
         self.save_interface_account();
         let copy = self.to_saved();
@@ -4842,6 +4841,7 @@ impl Settings {
     /// later), so that what `then` would let go of stays (safe_graphics.rs:
     /// the settings kept aside go once the ones they gave back are saved).
     pub fn save_then(&self, then: impl FnOnce() + Send + 'static) {
+        self.save_friend_sounds();
         self.save_autoresponse_account();
         self.save_interface_account();
         self.to_saved().write_in_turn(&OWED, Self::path(), then);
@@ -4884,11 +4884,7 @@ impl Settings {
         copy.remember_hover_account();
         copy.shared_autoresponse();
         copy.remember_chat_log_account();
-        copy.restore_friend_sounds_demo();
-        copy.remember_friend_sounds_account();
-        if let Some(legacy) = copy.friend_sounds_legacy {
-            copy.audio.gesture_sounds_friends_only = legacy;
-        }
+        copy.shared_friend_sounds();
         if let Some(mut held) = copy.photo_held.take() {
             // a setting changed since the last frame is the user's too
             held.sync(&copy);
