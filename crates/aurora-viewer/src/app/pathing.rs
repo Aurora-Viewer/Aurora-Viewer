@@ -89,6 +89,7 @@ impl Pathing {
             holding.as_secs_f32() * 1000.0
         );
         if self.worker.is_none() {
+            pathing::TRACE.store(trace(), Ordering::Relaxed);
             match Worker::start() {
                 Ok(worker) => self.worker = Some(worker),
                 Err(e) => log::warn!("pathing: no worker ({e})"),

@@ -56,6 +56,12 @@ pub fn answer(grid: &Grid, r: &Request) -> Outcome {
     // straight line, clear now up to the edge of this window, would turn back
     // toward what the route goes round, and the next plan round it again.
     let partly = r.keep.last().is_some_and(|end| short_of(r, *end, goal));
+    // A route that reached the goal is not given up for a way back, until
+    // something stops us on it: what the window holds changes with the
+    // camera's detail and as the window moves (a ramp half climbed went back
+    // down), and a wall that is really there stops us. Then the stop closes
+    // it and the plans go on without it.
+    let sticky = r.keep.last().is_some_and(|end| reaches(r, *end, goal)) && r.blocked.is_empty();
     if partly && kept(grid, r, goal) {
         return Outcome::Keep;
     }
@@ -80,18 +86,29 @@ pub fn answer(grid: &Grid, r: &Request) -> Outcome {
     // shut in (a closed room, a ledge too high) has no way: the straight walk.
     // Not once something stopped us: what it closed may be all that is in
     // the way, and no edge would lead round it (a lap of the region did).
-    if matches!(planned, Found::Nothing(_)) && trail.is_none() && grid.contains(goal) && r.blocked.is_empty() {
+    if matches!(planned, Found::Nothing(_)) && trail.is_none() && grid.contains(goal) && r.blocked.is_empty() && !sticky {
         let exits = exits(grid, &ends);
         if !exits.is_empty() {
             planned = search(grid, r, goal, ends, &exits);
         }
     }
     let route = |points, complete| Outcome::Route { points, complete };
+    let keep = || {
+        if tracing() {
+            log::info!("pathing: no other way to the goal seen, the route under way kept");
+        }
+        Outcome::Keep
+    };
     match (trail, planned) {
         (Some(trail), Found::Way(points)) if length(r.start, &points) < length(r.start, &trail) * TRAIL_WORTH => route(points, true),
         (Some(points), _) | (None, Found::Way(points)) => route(points, true),
+        (None, Found::Partly(_)) if sticky => keep(),
         (None, Found::Partly(points)) => route(points, false),
-        (None, Found::Nothing(reached)) => onto_trail(grid, r, &reached).map_or(Outcome::None, |points| route(points, true)),
+        (None, Found::Nothing(reached)) => match onto_trail(grid, r, &reached) {
+            Some(points) => route(points, true),
+            None if sticky => keep(),
+            None => Outcome::None,
+        },
     }
 }
 
@@ -159,6 +176,9 @@ fn kept(grid: &Grid, r: &Request, goal: Vec3) -> bool {
     there
         && r.keep.iter().enumerate().all(|(i, &to)| {
             let ok = !grid.contains(from) || !grid.contains(to) || leg(grid, from, to, i == 0);
+            if !ok && tracing() {
+                log::info!("pathing: the route under way is not clear from {from:.1} to {to:.1}");
+            }
             from = to;
             ok
         })
@@ -353,6 +373,9 @@ fn search(grid: &Grid, r: &Request, goal: Vec3, ends: Vec<Node>, exits: &[Vec2])
         }
         visited += 1;
         if visited > MAX_VISITED * if r.wide { 4 } else { 1 } {
+            if tracing() {
+                log::info!("pathing: the search gave up after {visited} places");
+            }
             break;
         }
         let end = ends.contains(&at.node);

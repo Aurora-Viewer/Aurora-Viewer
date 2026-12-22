@@ -1660,8 +1660,10 @@ window, when that side reaches the edge; a goal shut in has no way. A route
 to the edge is walked while it is clear, rather than swapped each second for
 a straight line clear up to the edge. When the 40 m window sees no way, or
 its route goes round more than on, the walk plans in an 80 m window from then
-on (several times the time, so only for the walks that need it). Without a
-way there either the walk is the straight one of always.
+on (several times the time, so only for the walks that need it). A route
+that reached the goal is kept, though a later plan sees no way, until
+something stops the walk on it. Without a way there either the walk is the
+straight one of always.
 `autopilot/route.rs` follows the waypoints and arrives only on the goal's
 floor, a double-click walk 0.5 m from the spot. The body follows a turn
 late, so a corner is turned before it, by speed x lag, when that cuts it by

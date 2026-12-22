@@ -483,9 +483,16 @@ fn the_route_under_way_is_kept_until_something_closes_it() {
         ..request([100.3, 100.2, 0.0], [108.0, 100.0, 0.0])
     };
     assert_eq!(place.answer(again.clone()), Outcome::Keep);
-    // the door closes: not through it any more
+    // the door closes: walked on to it, since no other way leads there (the
+    // closed door may be only what the window shows)
     place = place.with([104.0, 102.0, 0.0], [104.2, 104.0, 2.3]);
-    let answer = place.answer(again);
+    assert_eq!(place.answer(again.clone()), Outcome::Keep);
+    // it stops us there: not through it any more
+    let stopped = Request {
+        blocked: vec![stop([103.7, 103.0, 0.0])],
+        ..again
+    };
+    let answer = place.answer(stopped);
     assert!(
         matches!(answer, Outcome::None | Outcome::Route { complete: false, .. }),
         "{answer:?}"
@@ -733,6 +740,15 @@ fn a_goal_on_a_crate_is_walked_to_at_its_foot() {
     let closed = upstairs().with([100.0, 80.0, 0.0], [101.0, 81.0, 0.1]);
     let end = closed.checked(r).pop().expect("a way");
     assert!(end.z > LAND + 2.5);
+}
+
+#[test]
+fn what_stands_over_a_goal_high_up_is_in_the_window() {
+    let (lo, hi) = window_heights(Vec3::new(0.0, 0.0, 22.0), Vec3::new(0.0, 0.0, 46.1));
+    assert!(lo <= 10.0 && hi >= 46.1 + 4.0, "{lo}..{hi}");
+    // a goal in the sky stretches it no further
+    let (_, sky) = window_heights(Vec3::new(0.0, 0.0, 22.0), Vec3::new(0.0, 0.0, 3000.0));
+    assert!(sky <= 22.0 + 36.0);
 }
 
 #[test]

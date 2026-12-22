@@ -286,10 +286,21 @@ pub fn window(start: Vec3, goal: Vec3, wide: bool) -> Vec2 {
 }
 
 /// The heights the window covers: what lies above or below is another place.
+/// A goal up to two reaches above or below is in it with a reach to spare,
+/// so that what stands over its floor is seen from the bottom of the ramp
+/// as from halfway up.
 pub fn window_heights(start: Vec3, goal: Vec3) -> (f32, f32) {
-    // (a goal in the sky does not stretch it: no stairs lead there from here)
-    let goal = goal.z.clamp(start.z - WINDOW_REACH_Z, start.z + WINDOW_REACH_Z);
+    // (a goal in the sky does not stretch it further: no stairs lead there
+    // from here)
+    let goal = goal.z.clamp(start.z - WINDOW_REACH_Z * 2.0, start.z + WINDOW_REACH_Z * 2.0);
     (start.z.min(goal) - WINDOW_REACH_Z, start.z.max(goal) + WINDOW_REACH_Z)
+}
+
+/// AURORA_PATHING_TRACE: why a plan answered what it did, in the log.
+pub static TRACE: AtomicBool = AtomicBool::new(false);
+
+fn tracing() -> bool {
+    TRACE.load(Ordering::Relaxed)
 }
 
 /// All a plan needs, shared or copied.
