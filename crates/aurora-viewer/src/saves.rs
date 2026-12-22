@@ -35,9 +35,10 @@
 //!   viewer from closing;
 //! - a file whose thread cannot start (the system refuses one: out of
 //!   memory or of threads) keeps its saves, in their order, and its thread
-//!   is tried again at the next save asked and while a wait runs: the
-//!   caller, often the frame thread, never writes them. Only the exit's
-//!   [`wait`], as a last resort, writes them itself, within its bound.
+//!   is tried again at the next save asked, while a wait runs and at
+//!   [`start_refused`]: the caller, often the frame thread, never writes
+//!   them. Only the exit's [`wait`], as a last resort, writes them itself,
+//!   within its bound.
 //!
 //! A save reports its own failure (a log line, or a message it hands back
 //! to the frame through a channel of its own): the queue only orders them.
@@ -166,6 +167,14 @@ pub fn wait_for(path: &Path, timeout: Duration) -> bool {
 /// comes back later instead of waiting ([`wait_for`]).
 pub fn waiting(path: &Path) -> bool {
     !Saves::left(&saves().lock(), Some(path)).is_empty()
+}
+
+/// Try again the threads the system refused, at the waits' pace: for a
+/// frame that comes back to a file [`waiting`], when no other save may be
+/// asked for a while. Waits for nothing.
+pub fn start_refused() {
+    let saves = saves();
+    drop(saves.start(saves.lock(), true));
 }
 
 fn names(paths: &[PathBuf]) -> String {
@@ -567,6 +576,24 @@ mod tests {
         });
         assert!(saves.wait(Some(&file("a")), LONG, false).is_empty());
         freed.join().expect("freed");
+        assert_eq!(numbers(&written), vec![1]);
+        assert!(!on_caller(&written, 1), "written on the caller");
+    }
+
+    /// A frame that comes back to a file still waiting ([`start_refused`]).
+    #[test]
+    fn a_refused_thread_starts_at_a_later_try_with_no_save_nor_wait() {
+        let saves = Arc::new(Saves::default());
+        let written = Arc::new(Mutex::new(Vec::new()));
+        refuse(&saves, true);
+        queue(&saves, file("a"), Kind::Change, note_on(&written, 1));
+        refuse(&saves, false);
+        let until = std::time::Instant::now() + LONG;
+        while !Saves::left(&saves.lock(), None).is_empty() {
+            assert!(std::time::Instant::now() < until, "its thread never started");
+            drop(saves.start(saves.lock(), true));
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert_eq!(numbers(&written), vec![1]);
         assert!(!on_caller(&written, 1), "written on the caller");
     }

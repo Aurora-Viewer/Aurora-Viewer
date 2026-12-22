@@ -1605,7 +1605,10 @@ impl World {
         let omnifilter = std::mem::take(&mut self.omnifilter);
         // the avatar cache's store, which the next login reads
         let avatar_cache = self.avatar_cache.next_login();
+        // a write of the notes that fails after the logout is not lost
+        let block_notes = self.block_notes.next_session();
         *self = World::new(lib);
+        self.block_notes = block_notes;
         self.omnifilter = omnifilter;
         self.avatar_cache = avatar_cache;
         self.chat_log = chat_log;

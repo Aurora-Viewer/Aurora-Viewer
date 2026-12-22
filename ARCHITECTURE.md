@@ -705,7 +705,8 @@ published whole. Local only: nothing of it reaches the server or an entry's
 name. `World::block_with` dates a new entry and asks for its note; the
 omnifilter's automatic blocks (`block_unasked`) are dated without asking. The
 notes follow the server-loaded list (entries first seen dated, unblocked
-ones dropped). `ui/block_note.rs` is the "Why?" / "Edit note…" dialog, shown
+ones dropped). A write that fails is kept past the logout and tried again;
+turning the setting off writes what was noted, then nothing until it is on. `ui/block_note.rs` is the "Why?" / "Edit note…" dialog, shown
 by the app, and the date line of People › Blocked's rows (both styles).
 
 Nearby chat keeps its coordinate frame through the network event queue:

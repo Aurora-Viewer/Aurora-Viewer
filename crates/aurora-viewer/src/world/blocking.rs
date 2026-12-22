@@ -40,6 +40,13 @@ impl World {
         self.cache_dir.as_ref().map(|_| crate::settings::accounts_dir())
     }
 
+    /// Per frame: the `block_notes` setting.
+    pub fn set_block_notes(&mut self, on: bool) {
+        let kept = self.cache_dir.is_some();
+        self.block_notes
+            .set_enabled(on, self.agent_id, || kept.then(crate::settings::accounts_dir));
+    }
+
     /// Per frame: ask for the block list and our groups once in world, and
     /// fall back on the cached list when the server stays silent.
     pub fn tick_social(&mut self) {

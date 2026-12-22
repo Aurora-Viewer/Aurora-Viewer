@@ -8791,9 +8791,7 @@ impl App {
         crate::spelling::dictionaries::save_before_exit();
         crate::world::flying_at_exit::save_before_exit();
         crate::world::derender::save_before_exit();
-        self.world
-            .block_notes
-            .save_before_exit(self.world.agent_id, self.world.block_notes_dir().as_deref());
+        self.world.block_notes.save_before_exit(self.world.block_notes_dir().as_deref());
         crate::world::region_tracker::save_before_exit();
         crate::autoreplace::save_before_exit();
         crate::tolerant::save_before_exit();
@@ -13006,7 +13004,8 @@ impl App {
         // every frame, not with the social poll below: a block made right
         // after the setting changes is dated and asked about (or not) by the
         // new value
-        self.world.block_notes.enabled = self.block_notes_launch.unwrap_or(self.settings.block_notes);
+        self.world
+            .set_block_notes(self.block_notes_launch.unwrap_or(self.settings.block_notes));
         if self.in_world() {
             self.sync_friends_only();
             self.step_gestures();
