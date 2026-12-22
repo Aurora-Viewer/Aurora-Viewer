@@ -27,6 +27,10 @@ use crate::theme::Palette;
 use aurora_i18n::UiUpper;
 use egui::{Rect, Sense, Shape, Vec2, pos2, vec2};
 
+/// The control a row of Preferences draws (`Cx::row_with`): true when it
+/// changed a setting.
+type RowBody<'b> = dyn FnMut(&mut egui::Ui, &mut Settings, &mut OptionsUi, &mut OptionsResult) -> bool + 'b;
+
 /// What the rows do in this pass.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Mode {
@@ -123,6 +127,73 @@ impl<M: Fn(&Settings, &Settings) -> bool, R: Fn(&mut Settings, &Settings)> Track
     fn paths(&self, out: &mut Vec<&'static str>) {
         out.push(self.path);
     }
+}
+
+/// A setting path as a link id, in `out`: an index becomes one more part
+/// (`joystick.mapping[0]` → `joystick.mapping.0`), since a link takes only
+/// letters, digits, `_` and `.` (`slapp::preference_link`).
+pub(super) fn link_id(path: &str, out: &mut String) {
+    out.clear();
+    for c in path.chars() {
+        match c {
+            '[' => out.push('.'),
+            ']' => {}
+            c => out.push(c),
+        }
+    }
+}
+
+/// A stable key as one part of a link id (`Cx::link_as`): lowercase
+/// letters and digits, every other run of characters one `_`, a `+` or a
+/// lone `-` spelled out, so that `Zoom +` and `Zoom -` stay apart
+/// (`Strafe left/right` → `strafe_left_right`, `Zoom -/+` →
+/// `zoom_minus_plus`).
+pub(super) struct LinkPart<'s>(pub &'s str);
+
+impl std::fmt::Display for LinkPart<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let bytes = self.0.as_bytes();
+        let word = |i: usize| bytes.get(i).is_some_and(u8::is_ascii_alphanumeric);
+        let mut gap = false;
+        let mut started = false;
+        for (i, &b) in bytes.iter().enumerate() {
+            let part = match b {
+                b if b.is_ascii_alphanumeric() => None,
+                b'+' => Some("plus"),
+                b'-' if !(i > 0 && word(i - 1) && word(i + 1)) => Some("minus"),
+                _ => {
+                    gap = true;
+                    continue;
+                }
+            };
+            // a spelled sign is a word of its own
+            if started && (gap || part.is_some() || (i > 0 && !word(i - 1))) {
+                f.write_str("_")?;
+            }
+            gap = false;
+            started = true;
+            match part {
+                Some(text) => f.write_str(text)?,
+                None => write!(f, "{}", b.to_ascii_lowercase() as char)?,
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Whether a link to `id` leads to the row labelled `label` (`sole`: the
+/// row links to that one destination only). A destination several rows
+/// share leads to the one [`super::LinkDest`] chose. `explicit`: the row's
+/// own id (`link_as`), which the catalogue may not list when the row is
+/// made from the resident's own data (a window kind of the title bars):
+/// still this row's, unless the catalogue found it ambiguous.
+fn owns(id: &str, label: &str, sole: bool, explicit: bool) -> bool {
+    with_setting_labels(|labels| match labels.get(id) {
+        None => explicit,
+        Some(dest) => dest
+            .as_ref()
+            .is_some_and(|dest| !dest.shared || (dest.label == label && dest.sole == sole)),
+    })
 }
 
 /// `field!(lookat.private)`: the [`F`] of a setting.
@@ -251,13 +322,23 @@ impl Counts {
     pub fn total_modified(&self) -> usize {
         self.modified.iter().map(|(_, n)| n).sum()
     }
+
+    /// `page`'s counts taken again (`counted`: that page's alone).
+    pub fn replace(&mut self, page: Page, counted: Counts) {
+        self.modified.retain(|(p, _)| *p != page);
+        self.hits.retain(|(p, _)| *p != page);
+        self.modified.extend(counted.modified);
+        self.hits.extend(counted.hits);
+    }
 }
 
 /// The row whose cog holds the rows being declared.
 struct Parent {
     label: String,
     off: bool,
-    id: egui::Id,
+    /// Its cog and every cog around it, outermost first: a link or "Go to"
+    /// opens them all, or a row behind two cogs stays hidden.
+    cogs: Vec<egui::Id>,
 }
 
 /// What the next row is (set by the calls just before it).
@@ -272,6 +353,9 @@ struct Next {
     unfolded: bool,
     /// Not greyed behind a cog that is off: another setting uses it too.
     live: bool,
+    /// Only opens another page or row (`link`, `link_setting`): a pointer,
+    /// not a row a link has to reach.
+    jump: bool,
     keywords: String,
 }
 
@@ -337,14 +421,30 @@ pub(super) struct Cx<'a> {
     greyed: bool,
     /// A conditional branch retained for search and counting, but hidden on its page.
     hidden_on_page: bool,
+    /// Rows this computer has no use for (`where_supported`): out of the
+    /// search and of its counts.
+    unsupported: bool,
     /// Another page's rows drawn here too (`borrow`): the settings they
     /// edit; the page's other rows, groups and notes are skipped.
     pick: Option<Vec<&'static str>>,
     // Reuse the row's path buffer across this page pass.
     row_paths: Vec<&'static str>,
+    /// The next row's own link id (`link_as`), then the current row's; and
+    /// the link id a row owns (`row_link`). Kept across rows, so a page
+    /// pass allocates them once.
+    next_link: String,
+    current_link: String,
+    link_buf: String,
     pub collected: Vec<(Page, &'static str)>,
     /// `Mode::Collect`: each setting a row edits, with its label and hint.
     pub described: Vec<(&'static str, String, String)>,
+    /// `Mode::Collect`: each row's link ids, with its label and whether the
+    /// row links to that one destination only.
+    pub linked: Vec<(String, String, bool)>,
+    /// `Mode::Collect`: each row that shows its label, with the links it
+    /// can take (`linked`'s, empty: none), for the test that every row has
+    /// one.
+    pub link_rows: Vec<(Page, String, Vec<(String, bool)>)>,
     /// A setting changed (the app saves and applies them).
     pub changed: bool,
 }
@@ -414,10 +514,16 @@ impl<'a> Cx<'a> {
             drawn: 0,
             greyed: false,
             hidden_on_page: false,
+            unsupported: false,
             pick: None,
             row_paths: Vec::new(),
+            next_link: String::new(),
+            current_link: String::new(),
+            link_buf: String::new(),
             collected: Vec::new(),
             described: Vec::new(),
+            linked: Vec::new(),
+            link_rows: Vec::new(),
             changed: false,
         }
     }
@@ -497,6 +603,18 @@ impl<'a> Cx<'a> {
         }
     }
 
+    /// `conditional` for rows this computer has no use for (its system gives
+    /// them nothing to follow), not a branch another setting turns on: left
+    /// out of the search and of its counts too, where they would lead to a
+    /// page that never shows them. The modified view, the resets and the
+    /// declaration passes still go through them.
+    pub fn where_supported(&mut self, supported: bool, body: impl FnOnce(&mut Self)) {
+        let before = self.unsupported;
+        self.unsupported |= !supported;
+        self.conditional(supported, body);
+        self.unsupported = before;
+    }
+
     /// A search is under way: the rows' `keywords` are read (a page skips
     /// building costly ones otherwise).
     pub fn searching(&self) -> bool {
@@ -509,6 +627,39 @@ impl<'a> Cx<'a> {
         self.next.keywords.push(' ');
         self.next.keywords.push_str(words);
         self
+    }
+
+    /// The next row's "Copy link to setting" id, for a row with no setting
+    /// path of its own to link: one that edits no saved setting (a system
+    /// state, a button: `system.slurl_links`), or one item of a setting
+    /// shared by many rows (`keybinds.Forward`). A stable ASCII identifier
+    /// (`slapp::preference_link`), never translated text; its reset and
+    /// modified dot still come from the row's `Track`.
+    pub fn link_as(&mut self, id: impl std::fmt::Display) -> &mut Self {
+        use std::fmt::Write as _;
+        self.next_link.clear();
+        let _ = write!(self.next_link, "{id}");
+        self
+    }
+
+    /// The link id this row owns, left in `link_buf`: its own (`link_as`),
+    /// or the first of its settings whose link leads to this row. With
+    /// `wanted`, whether the row owns that one.
+    fn row_link(&mut self, t: &dyn Track, label: &str, wanted: Option<&str>) -> bool {
+        if !self.current_link.is_empty() {
+            self.link_buf.clone_from(&self.current_link);
+            return wanted.is_none_or(|w| w == self.link_buf) && owns(&self.link_buf, label, true, true);
+        }
+        self.row_paths.clear();
+        t.paths(&mut self.row_paths);
+        let sole = self.row_paths.len() == 1;
+        for path in &self.row_paths {
+            link_id(path, &mut self.link_buf);
+            if wanted.is_none_or(|w| w == self.link_buf) && owns(&self.link_buf, label, sole, false) {
+                return true;
+            }
+        }
+        false
     }
 
     /// The rows of another page's tab that edit `paths`, drawn here as well
@@ -533,6 +684,17 @@ impl<'a> Cx<'a> {
     /// bar and no space after it, for a window whose collapsing sections
     /// name their rows (Phototools).
     pub fn group(&mut self, title: &str, body: impl FnOnce(&mut Self)) {
+        let mut body = Some(body);
+        self.group_dyn(title, &mut |cx| {
+            if let Some(body) = body.take() {
+                body(cx);
+            }
+        });
+    }
+
+    /// `group` for every group: one copy, not one per body
+    /// (`widgets::dyn_body`).
+    fn group_dyn(&mut self, title: &str, body: &mut dyn FnMut(&mut Self)) {
         if self.pick.is_some() {
             // a borrowed row joins the group it is shown in
             let before = std::mem::replace(&mut self.group, title.to_owned());
@@ -669,7 +831,18 @@ impl<'a> Cx<'a> {
         t: &dyn Track,
         body: impl FnOnce(&mut egui::Ui, &mut Settings, &mut OptionsUi, &mut OptionsResult) -> bool,
     ) -> bool {
+        let mut body = Some(body);
+        self.row_dyn(label, hint, t, &mut |ui, s, st, r| {
+            body.take().is_some_and(|body| body(ui, s, st, r))
+        })
+    }
+
+    /// `row_with` for every row of Preferences: one copy, not one per
+    /// control (`widgets::dyn_body`).
+    fn row_dyn(&mut self, label: &str, hint: &str, t: &dyn Track, body: &mut RowBody<'_>) -> bool {
         let next = std::mem::take(&mut self.next);
+        std::mem::swap(&mut self.next_link, &mut self.current_link);
+        self.next_link.clear();
         self.rows_seen += 1;
         let id = self.row_id(label);
         self.last = Some((id, label.to_owned(), next.unfolded));
@@ -693,25 +866,45 @@ impl<'a> Cx<'a> {
                 t.paths(&mut paths);
                 self.described
                     .extend(paths.iter().map(|path| (*path, label.to_owned(), hint.to_owned())));
+                let first = self.linked.len();
+                if self.current_link.is_empty() {
+                    let sole = paths.len() == 1;
+                    for path in &paths {
+                        let mut link = String::new();
+                        link_id(path, &mut link);
+                        self.linked.push((link, label.to_owned(), sole));
+                    }
+                } else {
+                    self.linked.push((self.current_link.clone(), label.to_owned(), true));
+                }
+                // (a section's body has no label of its own to copy from; a
+                // jump only points at another row)
+                if !next.section_body && !next.jump {
+                    let links = self.linked[first..].iter().map(|(id, _, sole)| (id.clone(), *sole)).collect();
+                    self.link_rows.push((self.page, label.to_owned(), links));
+                }
                 self.collected.extend(paths.into_iter().map(|p| (self.page, p)));
                 return false;
             }
             Mode::Count => {
                 if !self.hidden_on_page
-                    && self.st.pending_setting.as_deref().is_some_and(|wanted| {
-                        self.row_paths.clear();
-                        t.paths(&mut self.row_paths);
-                        self.row_paths.contains(&wanted) && with_setting_labels(|labels| labels.get(wanted).is_some_and(Option::is_some))
-                    })
+                    && let Some(wanted) = self.st.pending_setting.take()
                 {
-                    self.st.go_to = Some((self.page, self.tab, Some(RowFlash::Link(id))));
-                    self.st.open_parent = self.parent.as_ref().map(|p| p.id);
-                    self.st.pending_setting = None;
+                    if self.row_link(t, label, Some(&wanted)) {
+                        self.st.go_to = Some((self.page, self.tab, Some(RowFlash::Link(id))));
+                        self.st.open_parent = self.parent.as_ref().map(|p| p.cogs.clone()).unwrap_or_default();
+                        #[cfg(test)]
+                        {
+                            self.st.link_row = Some(label.to_owned());
+                        }
+                    } else {
+                        self.st.pending_setting = Some(wanted);
+                    }
                 }
                 if modified {
                     Counts::add(&mut self.counts.modified, self.page);
                 }
-                if !self.words.is_empty() && self.matches(label, hint, &next.keywords) {
+                if !self.words.is_empty() && !self.unsupported && self.matches(label, hint, &next.keywords) {
                     Counts::add(&mut self.counts.hits, self.page);
                 }
                 // a row asked by its label behind a closed cog: open it
@@ -721,11 +914,11 @@ impl<'a> Cx<'a> {
                         .reveal
                         .is_some_and(|(page, tab, l)| page == self.page && tab == self.tab && l == label)
                 {
-                    self.st.open_subs.insert(parent.id);
+                    self.st.open_subs.extend(parent.cogs.iter().copied());
                 }
                 return false;
             }
-            Mode::Search if !self.matches(label, hint, &next.keywords) => return false,
+            Mode::Search if self.unsupported || !self.matches(label, hint, &next.keywords) => return false,
             Mode::Modified if !modified => return false,
             _ => {}
         }
@@ -755,11 +948,24 @@ impl<'a> Cx<'a> {
     /// while its cog is open; the search, the modified view and the resets
     /// always go through them. Under an `unfolded` row they always show.
     pub fn subs(&mut self, off: bool, body: impl FnOnce(&mut Self)) {
+        let mut body = Some(body);
+        self.subs_dyn(off, &mut |cx| {
+            if let Some(body) = body.take() {
+                body(cx);
+            }
+        });
+    }
+
+    /// `subs` for every cog: one copy, not one per body
+    /// (`widgets::dyn_body`).
+    fn subs_dyn(&mut self, off: bool, body: &mut dyn FnMut(&mut Self)) {
         let Some((id, label, unfolded)) = self.last.take() else {
             body(self);
             return;
         };
-        let before = self.parent.replace(Parent { label, off, id });
+        let mut cogs = self.parent.as_ref().map_or_else(Vec::new, |p| p.cogs.clone());
+        cogs.push(id);
+        let before = self.parent.replace(Parent { label, off, cogs });
         match self.mode {
             // borrowed: a row behind a cog shows on its own, greyed while
             // its parent is off
@@ -821,6 +1027,21 @@ impl<'a> Cx<'a> {
         self.row(label, hint, f, |ui, s| super::slider_whole(ui, get(s), range, suffix))
     }
 
+    /// A slider moving by `step`, its value shown with no more decimals than
+    /// the step has.
+    pub fn slider_step(
+        &mut self,
+        label: &str,
+        hint: &str,
+        f: &F<f32>,
+        range: std::ops::RangeInclusive<f32>,
+        step: f64,
+        suffix: &str,
+    ) -> bool {
+        let get = f.get_mut;
+        self.row(label, hint, f, |ui, s| super::slider_step(ui, get(s), range, step, suffix))
+    }
+
     /// A slider of named levels.
     pub fn stepped(&mut self, label: &str, hint: &str, f: &F<u8>, levels: &[&str]) -> bool {
         let (p, get) = (self.p, f.get_mut);
@@ -872,11 +1093,28 @@ impl<'a> Cx<'a> {
     /// A row that opens another page (`button` on its link).
     pub fn link(&mut self, label: &str, hint: &str, button: &str, page: Page, tab: usize) {
         let p = self.p;
+        self.next.jump = true;
         self.row_with(label, hint, &Nothing, |ui, _, st, _| {
             if crate::ui::widgets::action_button(ui, &p, "arrow-right", button, crate::ui::widgets::ActionKind::Flat, vec2(0.0, 26.0))
                 .clicked()
             {
                 st.go_to = Some((page, tab, None));
+            }
+            false
+        });
+    }
+
+    /// A row that opens the row of another page holding the setting `path`
+    /// (`OptionsUi::open_setting`: its page and tab, the row lit), for a
+    /// setting that lives elsewhere but is looked for here (#4942).
+    pub fn link_setting(&mut self, label: &str, hint: &str, button: &str, path: &'static str) {
+        let p = self.p;
+        self.next.jump = true;
+        self.row_with(label, hint, &Nothing, |ui, _, st, _| {
+            if crate::ui::widgets::action_button(ui, &p, "arrow-right", button, crate::ui::widgets::ActionKind::Flat, vec2(0.0, 26.0))
+                .clicked()
+            {
+                st.open_setting(path.to_owned());
             }
             false
         });
@@ -1056,7 +1294,7 @@ impl<'a> Cx<'a> {
         t: &dyn Track,
         modified: bool,
         next: &Next,
-        body: impl FnOnce(&mut egui::Ui, &mut Settings, &mut OptionsUi, &mut OptionsResult) -> bool,
+        body: &mut RowBody<'_>,
     ) -> bool {
         let p = self.p;
         let search = matches!(self.mode, Mode::Search | Mode::Modified);
@@ -1159,7 +1397,14 @@ impl<'a> Cx<'a> {
         }
         if (measured - control).abs().max_elem() > 0.5 {
             self.st.control_sizes.insert(size_key, (cell.width(), measured));
-            ctx.request_discard("preferences row measured");
+            // egui's sizing pass (the window's first frame in the session,
+            // not shown) needs no second pass: the frame after it, the
+            // first one shown, has the measures. A second pass there ran
+            // the whole interface again on the frame that first opened
+            // the Preferences.
+            if !self.ui.is_sizing_pass() {
+                ctx.request_discard("preferences row measured");
+            }
         }
 
         // the label
@@ -1174,25 +1419,19 @@ impl<'a> Cx<'a> {
             self.ui.painter().galley(label_pos, galley.clone(), ink);
         }
         // A section body has no separate label: its control owns this space.
-        let link_path = if section_body || self.hidden_on_page {
-            None
-        } else {
-            self.row_paths.clear();
-            t.paths(&mut self.row_paths);
-            with_setting_labels(|labels| {
-                self.row_paths
-                    .iter()
-                    .copied()
-                    .find(|path| labels.get(*path).is_some_and(Option::is_some))
-            })
-        };
-        if let Some(path) = link_path {
+        // A row hidden on its page (shown by a search) has a link only when
+        // the link can show it: another game-control mode's rows.
+        let linked = !section_body
+            && self.row_link(t, label, None)
+            && (!self.hidden_on_page || super::pages::game_controls::mode_of_link(&self.link_buf).is_some());
+        if linked {
             let label_response = self.ui.interact(label_rect, id.with("label"), Sense::click());
             let label_response = if hint.is_empty() {
                 label_response
             } else {
                 label_response.on_hover_text(hint)
             };
+            let path = &self.link_buf;
             crate::ui::menu::context_menu(&label_response, &p, |ui| {
                 if crate::ui::menu::item(ui, &p, "link-filled", aurora_i18n::tr!("ui-options-copy-setting-link"))
                     && let Some(url) = crate::slapp::preference_link(path)
@@ -1224,7 +1463,7 @@ impl<'a> Cx<'a> {
             crate::ui::widgets::paint_glyph(self.ui.painter(), "arrow-right", go.center(), 13.0, ink);
             if resp.clicked() {
                 self.st.go_to = Some((self.page, self.tab, Some(RowFlash::GoTo(id))));
-                self.st.open_parent = self.parent.as_ref().map(|p| p.id);
+                self.st.open_parent = self.parent.as_ref().map(|p| p.cogs.clone()).unwrap_or_default();
             }
         }
 
@@ -1302,6 +1541,10 @@ impl<'a> Cx<'a> {
         if let Some((target, at)) = flash {
             let age = (now - at) as f32;
             if let Some(strength) = target.strength(age) {
+                #[cfg(test)]
+                {
+                    self.st.flashed_row = Some(label.to_owned());
+                }
                 // asked again for a quarter of a second: a window opened by
                 // "Preferences…" lays out its first frames without keeping
                 // a scroll, which left a row far down the page out of sight

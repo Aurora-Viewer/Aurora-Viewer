@@ -13,6 +13,7 @@
 //   newview/lltooldraganddrop.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, notecard search button)
 //   newview/rlvui.cpp, newview/rlvui.h
 //     Copyright (c) 2009-2011, Kitty Barnett
 //     originally LGPL 2.1
@@ -921,7 +922,7 @@ pub(super) fn preview(
                             script_settings,
                         );
                     } else {
-                        egui::ScrollArea::both()
+                        crate::ui::scroll_area::ScrollArea::both()
                             .id_salt(("inventory_document_scroll", st.ui_id, id, view as usize))
                             .max_height(if documents { editor_size.y } else { 300.0 })
                             .auto_shrink(if documents { [false, false] } else { [true, true] })
@@ -1132,6 +1133,9 @@ fn notecard_description(
     });
 }
 
+/// The animation preview's width.
+const ANIMATION_WIDTH: f32 = 430.0;
+
 fn animation(
     ctx: &egui::Context,
     p: &Palette,
@@ -1150,7 +1154,7 @@ fn animation(
         &format!("inventory_preview_{}_{}", st.ui_id, it.id),
         aurora_i18n::tr!("ui-inventory-dialogs-animation", value0 = it.name.to_string()),
         ctx.content_rect().center() - egui::vec2(215.0, 85.0),
-        Vec2::new(430.0, 170.0),
+        Vec2::new(ANIMATION_WIDTH, 170.0),
     )
     .cascade(crate::ui::widgets::CascadeGroup::Animation)
     .fixed()
@@ -1390,6 +1394,184 @@ mod tests {
                 );
             },
         );
+    }
+
+    /// A wide preview's saved rect (one with a long name, or from an older
+    /// run) gives the next preview its place, not its width (#6179).
+    #[test]
+    fn an_animation_preview_opens_at_its_own_width_after_a_wide_one() {
+        use crate::ui::widgets::elide_tests::Frames;
+        let item = Uuid::from_u128(8103);
+        let p = crate::theme::Theme::default().palette();
+        let mut frames = Frames::new();
+        crate::theme::Theme::default().apply(&frames.ctx, 1.0);
+        crate::ui::fonts::apply(&frames.ctx, crate::ui::fonts::DEFAULT);
+        frames.ctx.data_mut(|d| {
+            d.insert_persisted(
+                egui::Id::unique(("inventory_cascade_rect", crate::ui::widgets::CascadeGroup::Animation)),
+                egui::Rect::from_min_size(egui::pos2(40.0, 40.0), egui::vec2(815.0, 296.0)),
+            )
+        });
+        let (mut inv, mut st) = note_fixture();
+        inv.items.get_mut(&item).expect("item").asset_type = 20;
+        let id = format!("inventory_preview_{}_{item}", st.ui_id);
+        for _ in 0..10 {
+            frames.run(Vec::new(), |ui| {
+                let mut actions = Vec::new();
+                preview(
+                    ui.ctx(),
+                    &p,
+                    &Icons::default(),
+                    &inv,
+                    &inv,
+                    &mut st,
+                    &Default::default(),
+                    &mut InventoryPreferences::default(),
+                    &Default::default(),
+                    0,
+                    &mut actions,
+                );
+            });
+        }
+        let rect = frames
+            .ctx
+            .memory(|m| m.area_rect(egui::Id::unique(id.as_str())))
+            .expect("the preview is shown");
+        assert!(
+            rect.width() < super::ANIMATION_WIDTH + 40.0,
+            "the preview took the saved width: {rect:?}"
+        );
+    }
+
+    /// A preview drawn wide before the fix (egui's stored size of the window
+    /// itself, not the group's rect) opens at its own width again: opened
+    /// anew, after a restart (the memory through `ron`) and after "Reset
+    /// window positions and sizes" (#6179).
+    #[test]
+    fn an_animation_preview_drawn_wide_before_opens_at_its_own_width() {
+        use crate::ui::widgets::elide_tests::Frames;
+        let item = Uuid::from_u128(8103);
+        let p = crate::theme::Theme::default().palette();
+        let (mut inv, mut st) = note_fixture();
+        inv.items.get_mut(&item).expect("item").asset_type = 20;
+        let id = format!("inventory_preview_{}_{item}", st.ui_id);
+        let group = egui::Id::unique(("inventory_cascade_rect", crate::ui::widgets::CascadeGroup::Animation));
+        let new_frames = || {
+            let frames = Frames::new();
+            crate::theme::Theme::default().apply(&frames.ctx, 1.0);
+            crate::ui::fonts::apply(&frames.ctx, crate::ui::fonts::DEFAULT);
+            frames
+        };
+        let run = |frames: &mut Frames, st: &mut InventoryUi, count: usize| {
+            for _ in 0..count {
+                frames.run(Vec::new(), |ui| {
+                    let mut actions = Vec::new();
+                    preview(
+                        ui.ctx(),
+                        &p,
+                        &Icons::default(),
+                        &inv,
+                        &inv,
+                        st,
+                        &Default::default(),
+                        &mut InventoryPreferences::default(),
+                        &Default::default(),
+                        0,
+                        &mut actions,
+                    );
+                });
+            }
+        };
+        let width = |frames: &Frames| {
+            frames
+                .ctx
+                .memory(|m| m.area_rect(egui::Id::unique(id.as_str())))
+                .expect("the preview is shown")
+                .width()
+        };
+        // the preview as a run with the bug left it: drawn 815 px wide, then
+        // closed, the group's saved rect gone
+        let mut frames = new_frames();
+        run(&mut frames, &mut st, 4);
+        crate::ui::widgets::place_floater(&frames.ctx, &id, egui::pos2(40.0, 40.0), egui::vec2(815.0, 296.0));
+        run(&mut frames, &mut st, 4);
+        assert!(width(&frames) > 800.0, "the preview was drawn wide: {}", width(&frames));
+        st.preview = None;
+        run(&mut frames, &mut st, 3);
+        frames.ctx.data_mut(|d| d.remove::<egui::Rect>(group));
+        let saved = ron::to_string(&frames.ctx.memory(|m| m.clone())).expect("layout");
+        // opened again
+        st.preview = Some(item);
+        run(&mut frames, &mut st, 10);
+        assert!(width(&frames) < super::ANIMATION_WIDTH + 40.0, "opened again: {}", width(&frames));
+        // after a restart
+        let mut restarted = new_frames();
+        restarted
+            .ctx
+            .memory_mut(|m| *m = ron::from_str::<egui::Memory>(&saved).expect("layout"));
+        run(&mut restarted, &mut st, 10);
+        assert!(
+            width(&restarted) < super::ANIMATION_WIDTH + 40.0,
+            "after a restart: {}",
+            width(&restarted)
+        );
+        // reset while it is open
+        crate::ui::widgets::place_floater(&frames.ctx, &id, egui::pos2(40.0, 40.0), egui::vec2(815.0, 296.0));
+        run(&mut frames, &mut st, 4);
+        assert!(width(&frames) > 800.0, "the preview was drawn wide again: {}", width(&frames));
+        crate::ui::widgets::reset_windows(&frames.ctx);
+        run(&mut frames, &mut st, 10);
+        assert!(width(&frames) < super::ANIMATION_WIDTH + 40.0, "after a reset: {}", width(&frames));
+    }
+
+    /// An animation's preview keeps the width it opens at (#6179), with its
+    /// statistics loading and loaded, at the scales of the steady-window check.
+    #[test]
+    fn an_animation_preview_keeps_its_size() {
+        let item = Uuid::from_u128(8103);
+        let ui_id = Uuid::from_u128(77);
+        for stats in [false, true] {
+            crate::ui::widgets::steady_tests::assert_window_steady(
+                &format!("inventory_preview_{ui_id}_{item}"),
+                &[egui::vec2(super::ANIMATION_WIDTH, 170.0)],
+                aurora_i18n::tr!("common-description"),
+                || {
+                    let (mut inv, mut st) = note_fixture();
+                    inv.items.get_mut(&item).expect("item").asset_type = 20;
+                    st.ui_id = ui_id;
+                    if stats {
+                        st.animation_stats = Some((
+                            item,
+                            AnimationStats {
+                                priority: 4,
+                                duration: 2.5,
+                                looping: true,
+                                entry: 0.25,
+                                exit: 0.25,
+                                joints: 21,
+                            },
+                        ));
+                    }
+                    (inv, st)
+                },
+                |(inv, st), ctx, p| {
+                    let mut actions = Vec::new();
+                    preview(
+                        ctx,
+                        p,
+                        &Icons::default(),
+                        inv,
+                        inv,
+                        st,
+                        &Default::default(),
+                        &mut InventoryPreferences::default(),
+                        &Default::default(),
+                        0,
+                        &mut actions,
+                    );
+                },
+            );
+        }
     }
 
     #[test]
@@ -2147,6 +2329,90 @@ mod tests {
             let (output, _) = document_frame(&ctx, &inv, &mut st, vec![]);
             assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text)
                 if text.galley.text() == aurora_i18n::tr!("notecard-markdown-help-extra"))));
+        }
+    }
+
+    /// #4913: a selection dragged below a long notecard scrolls it, in the
+    /// editable note and in its read-only Markdown view, like LLTextEditor.
+    #[test]
+    fn a_selection_held_below_a_long_notecard_scrolls_it() {
+        use super::super::markdown::View;
+        let body: String = (0..300).map(|i| format!("Line {i} of a long notecard\n")).collect();
+        for view in [View::Classic, View::Markdown] {
+            let ctx = egui::Context::default();
+            crate::theme::Theme::default().apply(&ctx, 1.0);
+            let (inv, mut st) = note_fixture();
+            st.load_document(7, true, &Ok(body.clone().into_bytes()));
+            st.notecard_view = Some(view);
+            let editor = egui::Id::unique(("inventory_document_text", st.ui_id, st.preview.expect("item")));
+            let pane = if view == View::Markdown { editor.with("markdown") } else { editor };
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                document_frame(&ctx, &inv, &mut st, vec![]);
+                // the Markdown view shows once its background parse is done
+                if ctx
+                    .data_mut(|d| d.get_temp::<(egui::Rect, egui::Vec2)>(pane.with("test_scroll_geometry")))
+                    .is_some_and(|(view, content)| content.y > view.height() * 2.0)
+                {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "{view:?}: the note was not drawn: {:?}",
+                    ctx.data_mut(|d| d.get_temp::<(egui::Rect, egui::Vec2)>(pane.with("test_scroll_geometry")))
+                );
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            let (view_rect, content) = ctx
+                .data_mut(|d| d.get_temp::<(egui::Rect, egui::Vec2)>(pane.with("test_scroll_geometry")))
+                .expect("scroll area");
+            assert!(content.y > view_rect.height() * 2.0, "{view:?}: the note is longer than its view");
+            let start = view_rect.left_top() + egui::vec2(40.0, 8.0);
+            let button = |pressed| egui::Event::PointerButton {
+                pos: start,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            document_frame(&ctx, &inv, &mut st, vec![egui::Event::PointerMoved(start)]);
+            document_frame(&ctx, &inv, &mut st, vec![button(true)]);
+            let selection = |ctx: &egui::Context| {
+                egui::TextEdit::load_state(ctx, pane)
+                    .and_then(|state| state.cursor.char_range())
+                    .expect("a selection")
+            };
+            let anchor = selection(&ctx).secondary.index;
+            // Held below the view: the note scrolls and the selection follows.
+            let below = egui::pos2(start.x, view_rect.bottom() + 30.0);
+            document_frame(&ctx, &inv, &mut st, vec![egui::Event::PointerMoved(below)]);
+            let at_edge = selection(&ctx).primary.index;
+            for _ in 0..60 {
+                document_frame(&ctx, &inv, &mut st, vec![]);
+            }
+            let held = selection(&ctx);
+            assert!(
+                held.primary.index.0 > at_edge.0 + 20,
+                "{view:?}: the selection grew past the first view ({at_edge:?} → {:?})",
+                held.primary.index
+            );
+            assert_eq!(held.secondary.index, anchor, "{view:?}: the selection keeps its start");
+            // Released, nothing scrolls any more.
+            document_frame(
+                &ctx,
+                &inv,
+                &mut st,
+                vec![egui::Event::PointerButton {
+                    pos: below,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            let released = selection(&ctx).primary.index;
+            for _ in 0..10 {
+                document_frame(&ctx, &inv, &mut st, vec![]);
+            }
+            assert_eq!(selection(&ctx).primary.index, released, "{view:?}");
         }
     }
 

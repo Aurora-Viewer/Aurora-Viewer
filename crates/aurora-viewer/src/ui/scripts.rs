@@ -1745,8 +1745,8 @@ mod tests {
             let rect = ctx.memory(|m| m.area_rect(id)).unwrap();
             let room = super::super::layout::move_area(&ctx);
             let visible = rect.intersect(room);
-            assert!(visible.width() >= super::super::layout::TITLE_GRIP - 1.5, "{delta:?}: {rect:?}");
-            assert!(visible.height() >= super::super::layout::TITLE_BAR_H - 1.5, "{delta:?}: {rect:?}");
+            assert!(visible.width() >= super::super::layout::EDGE_GRIP - 1.5, "{delta:?}: {rect:?}");
+            assert!(visible.height() >= super::super::layout::EDGE_GRIP - 1.5, "{delta:?}: {rect:?}");
             if delta.x < 0.0 {
                 assert!(rect.left() < room.left());
             }

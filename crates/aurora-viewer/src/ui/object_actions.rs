@@ -27,6 +27,8 @@ mod contents_tests;
 
 pub(crate) use contents_list::demo_root as contents_demo_root;
 pub(crate) use contents_list::demo_select_all as contents_demo_select_all;
+pub(crate) use contents_list::deselect as contents_deselect;
+pub(crate) use contents_list::focus_id as contents_focus_id;
 pub(crate) use contents_list::shortcuts as contents_shortcuts;
 
 fn money(amount: i32) -> String {
@@ -129,7 +131,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, state: &mut Interactions, world: &
                     .fill(p.raised)
                     .inner_margin(egui::Margin::same(6))
                     .show(ui, |ui| {
-                        egui::ScrollArea::vertical()
+                        crate::ui::scroll_area::ScrollArea::vertical()
                             .max_height(140.0)
                             .min_scrolled_height(140.0)
                             .auto_shrink([false, false])
@@ -482,7 +484,10 @@ pub fn confirm_copy(ctx: &egui::Context, p: &Palette, pending: &mut Option<CopyC
                 .strong()
                 .color(p.ink),
         );
-        ui.label(aurora_i18n::tr!("contents-copy-move-warning", count = request.transfer.moved.len()));
+        crate::ui::widgets::dialog_text(
+            ui,
+            aurora_i18n::tr!("contents-copy-move-warning", count = request.transfer.moved.len()),
+        );
         for id in request.transfer.moved.iter().take(MOVED_SHOWN) {
             if let Some(item) = request.items.iter().find(|item| item.item_id == *id) {
                 ui.label(RichText::new(format!("• {}", item.name)).color(p.ink));
@@ -498,7 +503,7 @@ pub fn confirm_copy(ctx: &egui::Context, p: &Palette, pending: &mut Option<CopyC
             );
         }
         if request.transfer.scripted {
-            ui.label(RichText::new(aurora_i18n::tr!("task-transfer-scripted-warning")).color(p.warn));
+            crate::ui::widgets::dialog_text(ui, RichText::new(aurora_i18n::tr!("task-transfer-scripted-warning")).color(p.warn));
         }
         ui.add_space(8.0);
         let ignore = aurora_i18n::tr!("task-transfer-ignore");

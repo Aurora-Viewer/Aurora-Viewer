@@ -6,6 +6,7 @@
 //   newview/fsgrouptitleregionmgr.cpp, newview/fsgrouptitleregionmgr.h
 //     Copyright (C) 2026, The Phoenix Firestorm Project, Inc.
 //     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (FS:PP, region-based group titles)
 //   newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1

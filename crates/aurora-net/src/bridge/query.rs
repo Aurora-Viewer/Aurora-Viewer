@@ -9,10 +9,12 @@
 //   newview/llavataractions.cpp, newview/llavataractions.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Arrehn Oberlander (script info request)
 //   newview/fs_resources/EBEDD1D2-A320-43f5-88CF-DD47BBCA5DFB.lsltxt
 //     no copyright line in its header: the sources' authors
 //     Authors: Tozh Taurog, Arrehn Oberlander, Tonya Souther
 //     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by PanteraPolnocy (extended script info)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -29,7 +31,7 @@
 //! viewer they use, and hears their answer and their `stop` in local chat.
 //! No message goes from one viewer to another (Second Life's shared
 //! experience policy; AGENTS.md, "No data of our own in shared places").
-use super::{Endpoint, gone_failure, http, transport_failure, valid_url};
+use super::{Endpoint, gone_failure, http, valid_url};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::Value;
 use std::{collections::HashSet, time::Duration};
@@ -342,8 +344,9 @@ pub async fn send(endpoint: Endpoint, query: Query) -> Result<Reply, String> {
         .body(query.body(endpoint.token))
         .send()
         .await
-        .map_err(transport_failure)?;
+        .map_err(|e| super::failure(&super::QUERY, e))?;
     if !response.status().is_success() {
+        super::recovered(&super::QUERY);
         let status = response.status().as_u16();
         if status == 404 {
             // query.lsl's own 404 names a missing object; a simulator 404
@@ -358,12 +361,13 @@ pub async fn send(endpoint: Endpoint, query: Query) -> Result<Reply, String> {
         return Err(aurora_i18n::tr!("bridge-request-http", status = status.to_string()));
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(transport_failure)? {
+    while let Some(chunk) = response.chunk().await.map_err(|e| super::failure(&super::QUERY, e))? {
         if bytes.len() + chunk.len() > MAX_REPLY {
             return Err(aurora_i18n::tr!("bridge-request-response").into());
         }
         bytes.extend_from_slice(&chunk);
     }
+    super::recovered(&super::QUERY);
     query
         .decode(&bytes)
         .ok_or_else(|| aurora_i18n::tr!("bridge-request-response").into())

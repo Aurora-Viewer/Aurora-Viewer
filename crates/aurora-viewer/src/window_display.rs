@@ -49,22 +49,12 @@ pub(crate) fn name_from_monitor_info(info: Option<&[u16]>) -> Option<String> {
     Some(String::from_utf16_lossy(&chars[..end]))
 }
 
-/// `GetMonitorInfoW` without unwrapping a stale handle.
+/// The device name `GetMonitorInfoW` gives for a handle, read through
+/// screen_info.rs, which does not unwrap a stale one.
 #[cfg(windows)]
 fn name_from_hmonitor(handle: isize) -> Option<String> {
-    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO, MONITORINFOEXW};
-    let mut info = MONITORINFOEXW::default();
-    info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
-    // SAFETY: `info` is a zeroed `MONITORINFOEXW` and `cbSize` is its full
-    // size, which is what `GetMonitorInfoW` requires. `handle` is an
-    // `HMONITOR` from winit, stored as `isize`. A null or stale handle makes
-    // the call return 0; the device name is then left unread.
-    let status = unsafe { GetMonitorInfoW(handle as HMONITOR, &mut info as *mut MONITORINFOEXW as *mut MONITORINFO) };
-    if status == 0 {
-        name_from_monitor_info(None)
-    } else {
-        name_from_monitor_info(Some(&info.szDevice))
-    }
+    let info = crate::screen_info::monitor_info(handle);
+    name_from_monitor_info(info.as_ref().map(|info| &info.szDevice[..]))
 }
 
 /// The display identity and geometry at the time window placement was saved.
@@ -94,10 +84,14 @@ impl Default for SavedDisplay {
 }
 
 impl SavedDisplay {
-    pub(crate) fn from_monitor(monitor: &MonitorHandle) -> Self {
+    /// None for a screen the system no longer describes: winit 0.30 panics
+    /// reading its name or size on Windows, so the name goes through
+    /// `monitor_name` and the size through screen_info.rs (#4851), and such
+    /// a screen is no place for a window.
+    pub(crate) fn from_monitor(monitor: &MonitorHandle) -> Option<Self> {
+        let size = crate::screen_info::size(monitor)?;
         let position = monitor.position();
-        let size = monitor.size();
-        Self {
+        Some(Self {
             name: monitor_name(monitor)
                 .filter(|name| !name.trim().is_empty())
                 .map(|name| name.chars().take(256).collect()),
@@ -106,7 +100,7 @@ impl SavedDisplay {
             width: size.width,
             height: size.height,
             scale_milli: scale_milli(monitor.scale_factor()),
-        }
+        })
     }
 }
 
@@ -133,10 +127,23 @@ impl Display {
     }
 }
 
-impl From<&MonitorHandle> for Display {
-    fn from(monitor: &MonitorHandle) -> Self {
-        SavedDisplay::from_monitor(monitor).into()
+impl Display {
+    /// None for a screen the system no longer describes
+    /// ([`SavedDisplay::from_monitor`]).
+    pub(crate) fn from_monitor(monitor: &MonitorHandle) -> Option<Self> {
+        SavedDisplay::from_monitor(monitor).map(Self::from)
     }
+}
+
+/// The screens the system still describes, with their displays: the same
+/// index in both, so a placement's `monitor_index` names its screen.
+pub(crate) fn described(monitors: impl Iterator<Item = MonitorHandle>) -> (Vec<MonitorHandle>, Vec<Display>) {
+    monitors
+        .filter_map(|monitor| {
+            let display = Display::from_monitor(&monitor)?;
+            Some((monitor, display))
+        })
+        .unzip()
 }
 
 impl From<SavedDisplay> for Display {
@@ -183,7 +190,7 @@ impl SavedWindowPlacement {
         let position = normal_position(window)?;
         Some(Self {
             position: Some(position),
-            display: window.current_monitor().as_ref().map(SavedDisplay::from_monitor),
+            display: window.current_monitor().as_ref().and_then(SavedDisplay::from_monitor),
         })
     }
 }
@@ -212,7 +219,7 @@ pub(crate) struct Placement {
 
 /// Finds the current monitor corresponding to a winit handle.
 pub(crate) fn monitor_index(monitor: Option<&MonitorHandle>, displays: &[Display]) -> Option<usize> {
-    let saved = monitor.map(SavedDisplay::from_monitor)?;
+    let saved = monitor.and_then(SavedDisplay::from_monitor)?;
     matching_display(&saved, displays)
 }
 

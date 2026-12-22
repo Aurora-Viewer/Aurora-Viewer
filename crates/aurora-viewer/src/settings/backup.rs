@@ -3,9 +3,11 @@
 //   newview/llfloaterpreference.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Zi Ree (FIRE-1723, settings backup and restore)
 //   newview/skins/default/xui/en/panel_preferences_backup.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Zi Ree (FIRE-1723, the files and folders backed up)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -327,6 +329,7 @@ impl Settings {
         self.gifs.klipy_key = current.gifs.klipy_key.clone();
         self.gifs.customer_id = current.gifs.customer_id.clone();
         self.mfa_hash = current.mfa_hash.clone();
+        self.mfa_hash_for = current.mfa_hash_for.clone();
         self.debug = current.debug;
         // a newer build's own values are not the backup's to drop
         self.newer_file = current.newer_file.clone();
@@ -350,6 +353,54 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #3239: the demo's scripted cache folder (AURORA_DEMO_CACHE_MOVE) is
+    /// never written, even once the settings were replaced by a backup
+    /// restored, Debug Settings or Reset everything, which carry the
+    /// current folder over without anything of the demo.
+    #[test]
+    fn a_scripted_demo_cache_folder_is_never_saved_after_a_restore() {
+        let hold = crate::cache_location::ScriptedHold::new("/tmp/demo-chosen", "/the/folder/of/the/file");
+        let current = Settings {
+            cache_location: hold.scripted.clone(),
+            ..Settings::default()
+        };
+        let backup = Backup::new(&Settings::default(), None);
+        let restored = backup.settings(&current).expect("backup settings");
+        assert_eq!(restored.cache_location, hold.scripted, "the restore keeps this PC's folder");
+        let dir = scratch();
+        let path = dir.join("settings.json");
+        restored.to_saved_holding(Some(&hold)).write_saved(&path);
+        assert_eq!(
+            Settings::load_from(&path).cache_location,
+            hold.stored,
+            "the file keeps its own folder"
+        );
+        // Reset everything keeps the scripted choice, so the file keeps its
+        // own folder, not the default one
+        let mut reset = restored.clone();
+        reset.reset_keeping_account_holding(Some(&hold));
+        assert_eq!(reset.cache_location, hold.scripted);
+        reset.to_saved_holding(Some(&hold)).write_saved(&path);
+        assert_eq!(Settings::load_from(&path).cache_location, hold.stored);
+        // a folder chosen by hand is saved, and reset to the default one
+        reset.cache_location = "/picked/by/hand".into();
+        reset.to_saved_holding(Some(&hold)).write_saved(&path);
+        assert_eq!(Settings::load_from(&path).cache_location, "/picked/by/hand");
+        reset.reset_keeping_account_holding(Some(&hold));
+        assert_eq!(reset.cache_location, "");
+        reset.to_saved_holding(Some(&hold)).write_saved(&path);
+        assert_eq!(Settings::load_from(&path).cache_location, "");
+        // the scripted folder itself picked by hand is the user's choice:
+        // saved, and reset to the default one like any other
+        hold.picked(&hold.scripted, true);
+        reset.cache_location = hold.scripted.clone();
+        reset.to_saved_holding(Some(&hold)).write_saved(&path);
+        assert_eq!(Settings::load_from(&path).cache_location, hold.scripted);
+        reset.reset_keeping_account_holding(Some(&hold));
+        assert_eq!(reset.cache_location, "");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     fn scratch() -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("aurora-settings-backup-{}", Uuid::new_v4()));

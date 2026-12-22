@@ -12,16 +12,17 @@
 //! Help › About Aurora Viewer. Port of LLFloaterAbout
 //! (indra/newview/llfloaterabout.cpp, floater_about.xml, the About* strings
 //! of strings.xml, originally LGPL 2.1): the version, then the system
-//! information with "Copy to clipboard", and the licences. Redrawn in the
+//! information with "Copy", and the licences. Redrawn in the
 //! Aurora look: a banner with the logo and the version, the information in
 //! cards (a click on a value copies it alone), the licences read from
 //! NOTICE.md (`about/notice.rs`), and the Rust libraries' licences read
 //! from THIRD-PARTY-LICENSES.md (`about/libraries.rs`). The copy stays in English whatever the
 //! interface language, as the Legacy Viewer's (strings.xml: "this info
-//! sometimes gets sent to support"). The Legacy Viewer's credits tabs name
-//! its own teams: Aurora names the authors of the code it follows in the
-//! licences, as NOTICE.md does.
+//! sometimes gets sent to support"). The Credits tab, after Info as in the
+//! Second Life viewer, names Aurora's team, the authors of the code it
+//! follows and the Second Life viewer's contributors (`about/credits.rs`).
 
+pub mod credits;
 pub mod libraries;
 pub mod notice;
 
@@ -107,6 +108,7 @@ pub struct AboutView<'a> {
 pub enum Tab {
     #[default]
     Info,
+    Credits,
     Licences,
     Libraries,
 }
@@ -129,7 +131,7 @@ pub fn release_notes(version: &str) -> Option<String> {
     published.then(|| format!("{}/releases/tag/v{version}", crate::links::GITHUB))
 }
 
-/// The text "Copy to clipboard" gives: the version, its release page, then
+/// The text "Copy" gives: the version, its release page, then
 /// a block per card, a line per value (LLFloaterAbout::getInfo's order,
 /// its English labels).
 pub fn copy_text(sections: &[Section]) -> String {
@@ -173,6 +175,7 @@ impl AboutUi {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let tabs = [
                     (Tab::Info, "info-circle-filled", aurora_i18n::tr!("about-tab-info")),
+                    (Tab::Credits, "heart-filled", aurora_i18n::tr!("about-tab-credits")),
                     (Tab::Licences, "license", aurora_i18n::tr!("about-tab-licences")),
                     (Tab::Libraries, "packages", aurora_i18n::tr!("about-tab-libraries")),
                 ];
@@ -185,6 +188,7 @@ impl AboutUi {
             ui.add_space(8.0);
             match self.tab {
                 Tab::Info => self.info(ui, p, &view.sections),
+                Tab::Credits => credits::show(ui, p, std::mem::take(&mut self.scroll_to_end)),
                 Tab::Licences => licences(ui, p, std::mem::take(&mut self.scroll_to_end)),
                 Tab::Libraries => library_licences(ui, p, std::mem::take(&mut self.scroll_to_end)),
             }
@@ -194,7 +198,7 @@ impl AboutUi {
     fn info(&mut self, ui: &mut egui::Ui, p: &Palette, sections: &[Section]) {
         let now = Instant::now();
         let (mut body, foot) = widgets::above_footer(ui);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("about_info")
             .auto_shrink([false, false])
             .show(&mut body, |ui| {
@@ -366,7 +370,7 @@ fn value_row(ui: &mut egui::Ui, p: &Palette, key: &str, value: &str, copied: boo
 /// The Licences tab: Aurora's own licence and its links, then NOTICE.md, a
 /// card per heading.
 fn licences(ui: &mut egui::Ui, p: &Palette, to_end: bool) {
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("about_licences")
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -437,7 +441,9 @@ fn library_licences(ui: &mut egui::Ui, p: &Palette, to_end: bool) {
     // the card's padding on each side and the scroll bar
     let text_w = ui.available_width() - 24.0 - ui.spacing().scroll.allocated_width();
     let lines = libraries::lines((text_w / char_w.max(1.0)) as usize);
-    let scroll = egui::ScrollArea::vertical().id_salt("about_libraries").auto_shrink([false, false]);
+    let scroll = crate::ui::scroll_area::ScrollArea::vertical()
+        .id_salt("about_libraries")
+        .auto_shrink([false, false]);
     scroll.show_viewport(ui, |ui, viewport| {
         let mut card = sheet::card_begin(ui);
         let c = &mut card.child;
@@ -483,20 +489,57 @@ mod tests {
     /// its size whatever the zoom and text size, and the tab stays in it.
     #[test]
     fn the_libraries_tab_keeps_the_window_steady() {
+        tab_keeps_the_window_steady(Tab::Libraries, "about-tab-libraries");
+    }
+
+    /// The Credits tab's hundreds of names wrap inside the window.
+    #[test]
+    fn the_credits_tab_keeps_the_window_steady() {
+        tab_keeps_the_window_steady(Tab::Credits, "about-tab-credits");
+    }
+
+    fn tab_keeps_the_window_steady(tab: Tab, label: &'static str) {
         crate::ui::widgets::steady_tests::assert_window_steady(
             WINDOW,
             &[Vec2::new(600.0, 720.0), Vec2::new(440.0, 420.0)],
-            aurora_i18n::tr!("about-tab-libraries"),
-            || AboutUi {
-                tab: Tab::Libraries,
-                ..Default::default()
-            },
+            aurora_i18n::text(label),
+            || AboutUi { tab, ..Default::default() },
             |about, ctx, p| {
                 let view = AboutView {
                     sections: Vec::new(),
                     logo: None,
                 };
                 about.show(ctx, p, &view, &mut true);
+            },
+        );
+    }
+
+    /// Every tab stays inside the window at its narrowest, with the text up
+    /// to twice as large: the window widens to the row of four tabs (about
+    /// 545 points at 1.4, 670 at 2 in French) rather than hiding one.
+    #[test]
+    fn every_tab_fits_the_narrowest_window() {
+        let labels = ["about-tab-info", "about-tab-credits", "about-tab-licences", "about-tab-libraries"].map(aurora_i18n::text);
+        crate::ui::widgets::steady_tests::assert_window_steady_at_scales(
+            WINDOW,
+            &[Vec2::new(440.0, 420.0)],
+            &[(1.0, 1.0), (1.25, 1.0), (1.0, 1.4), (1.0, 2.0)],
+            AboutUi::default,
+            |about, ctx, p| {
+                let view = AboutView {
+                    sections: Vec::new(),
+                    logo: None,
+                };
+                about.show(ctx, p, &view, &mut true);
+            },
+            |_, _, case, window, texts| {
+                for label in labels {
+                    let found: Vec<_> = texts.iter().filter(|t| t.source == label).collect();
+                    assert!(!found.is_empty(), "{case}: {label:?} is drawn");
+                    for t in found {
+                        assert!(t.rect.right() <= window.right(), "{case}: {label:?} at {:?} in {window:?}", t.rect);
+                    }
+                }
             },
         );
     }

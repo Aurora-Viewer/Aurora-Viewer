@@ -362,7 +362,7 @@ fn between(object: &str, from: &str, to: &str) -> String {
 
 /// The production shader of the exact order with what it needs around it.
 fn shader_source() -> String {
-    let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+    let object = crate::object_wgsl().replace("\r\n", "\n");
     let mut production = between(&object, "struct BlendOrderInfo {", "const BLEND_OPAQUE: f32 = 8.3;");
     for name in [
         "water_clip",
@@ -381,12 +381,16 @@ fn shader_source() -> String {
         "blend_pack",
         "blend_unpack",
         "fs_blend_once",
+        "blend_sort_six",
+        "blend_through_six",
         "blend_cut_deep",
         "fs_blend_cut",
         "blend_slab",
         "blend_word",
         "blend_kept",
+        "blend_own",
         "blend_walk",
+        "blend_local",
         "blend_compose",
         "fs_blend_over",
         "fs_blend_glow",
@@ -413,6 +417,12 @@ struct DrawRecord {{flags:vec4<u32>,tex:vec4<u32>,base_color:vec4<f32>,params:ve
 struct Frame {{sky_cloud_pd2:vec4<f32>,params:vec4<f32>,camera_pos:vec4<f32>}};
 const frame=Frame(vec4<f32>(1.0),vec4<f32>(0.0),vec4<f32>(0.0,0.0,1.0,1.0));
 override WATER_CLIP:u32=0u;
+// (enhanced water's waves are off here: the flat level, object.wgsl water_clip_level)
+fn water_clip_level(world_pos:vec3<f32>)->f32{{return frame.params.y;}}
+// (and the camera's side by the still water, each fragment's by the level:
+// object.wgsl water_clip_camera_under, water_clip_above)
+fn water_clip_camera_under()->bool{{return frame.camera_pos.z<frame.params.y;}}
+fn water_clip_above(world_pos:vec3<f32>)->bool{{return world_pos.z>=water_clip_level(world_pos);}}
 var<private> rez_fw:vec3<f32>;
 struct VsOut {{@builtin(position) clip:vec4<f32>,@location(0) @interpolate(flat) record:u32,
     @location(1) world_pos:vec3<f32>,@location(2) uv:vec2<f32>}};
@@ -423,6 +433,7 @@ fn portal_surface(r:DrawRecord,uv:vec2<f32>,aa:f32)->Surface {{return Surface(1.
 fn apply_fog(c:vec3<f32>,p:vec3<f32>)->vec3<f32> {{return c;}}
 fn eval_material(v:VsOut,front:bool)->Material {{return Material(records[v.record].base_color);}}
 fn legacy_may_glare(r:DrawRecord,m:Material,p:vec3<f32>,at:vec2<f32>)->bool {{return false;}}
+fn rain_veiled(c:vec3<f32>,w:vec3<f32>)->vec3<f32> {{return c;}}
 fn shade_material(v:VsOut,m:Material)->Shaded {{return Shaded(m.color);}}
 fn rez_alpha(r:DrawRecord,v:VsOut)->f32 {{return 1.0;}}
 fn blend_glow(v:VsOut,dx:vec2<f32>,dy:vec2<f32>)->f32 {{return records[v.record].params.y;}}
@@ -486,6 +497,10 @@ impl Bench {
     /// With a pool of `pages` for the fronts of its view; `narrow`: as a
     /// device without blending into 32-bit floats.
     fn with(pages: u64, narrow: bool) -> Option<Bench> {
+        Self::with_source(pages, narrow, shader_source())
+    }
+
+    fn with_source(pages: u64, narrow: bool, source: String) -> Option<Bench> {
         let instance = wgpu::Instance::default();
         let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
         if !adapter.features().contains(EARLY_TEST) {
@@ -500,7 +515,7 @@ impl Bench {
         let two_sources = device.features().contains(TWO_SOURCES);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("production exact blend order"),
-            source: wgpu::ShaderSource::Wgsl(scene_source(shader_source(), device.features()).into()),
+            source: wgpu::ShaderSource::Wgsl(scene_source(source, device.features()).into()),
         });
         let records_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("layers"),
@@ -918,6 +933,167 @@ const EXACT: f32 = 2.0 / 255.0;
 
 const EVERY_WAY: [Drawn; 3] = [Drawn::Together, Drawn::Cut, Drawn::Apart];
 
+/// Check before clamping to the colour target, also on adapters without
+/// early depth tests. The packed light is the maximum RGB9E5 value.
+#[test]
+fn short_blends_stay_finite_for_every_alpha_byte_on_gpu() {
+    use crate::blend_tests::{evaluate, shader_function};
+    let object = crate::object_wgsl();
+    let source = between(object, "struct BlendPixel {", "};")
+        + &function(object, "blend_glow_unpack")
+        + &function(object, "blend_unpack")
+        + &function(object, "blend_own")
+        + &function(object, "blend_sort_six")
+        + &function(object, "blend_slab")
+        + &shader_function(object, "blend_local", &["BLEND_CULL"])
+        + r#"
+struct Size { width: u32, height: u32, shift: u32 }
+const blend_order = Size(1u, 1u, 0u);
+var<private> blend_front_r: array<vec4<u32>, 4>;
+
+fn rule(v: vec4<f32>) -> f32 {
+    let count = u32(v.y);
+    let key = 0x100u | u32(v.x);
+    let delta = u32(v.z) << 8u;
+    blend_front_r[1] = vec4<u32>(key) + vec4<u32>(0u, 1u, 2u, 3u) * delta;
+    blend_front_r[2] = vec4<u32>(key + 4u * delta, key + 5u * delta, 0xffffffffu, 0xffffffffu);
+    blend_front_r[3] = vec4<u32>(0xffffffffu);
+    let head = vec4<u32>(0xffff0000u | count, 0u, 0xffffffffu, 0u);
+    let out = blend_local(0u, head, count, v.w > 0.0, vec4<f32>(0.0), vec4<f32>(0.0));
+    let bits = bitcast<vec4<u32>>(vec4<f32>(out.light, out.glow));
+    let bad = any((bits & vec4<u32>(0x7f800000u)) == vec4<u32>(0x7f800000u)) ||
+        (bitcast<u32>(out.through) & 0x7f800000u) == 0x7f800000u;
+    return select(1.0, 0.0, bad);
+}
+"#;
+    let mut cases = Vec::new();
+    for alpha in 0..=255 {
+        for count in 1..=SLOTS {
+            for step in [0.0, 1.0] {
+                for lit in [0.0, 1.0] {
+                    cases.push([alpha as f32, count as f32, step, lit]);
+                }
+            }
+        }
+    }
+    // evaluate holds the shared GPU lock from instance creation through readback.
+    let Some(results) = evaluate(&source, &cases) else {
+        eprintln!("no GPU adapter: skipped short blend check");
+        return;
+    };
+    assert_eq!(results.len(), cases.len());
+    for (case, result) in cases.iter().zip(results) {
+        assert_eq!(result, 1.0, "non-finite blend for [alpha, count, depth step, lit] = {case:?}");
+    }
+}
+
+#[test]
+fn simple_transparent_pixels_match_the_full_walk_on_gpu() {
+    let _gpu = crate::test_gpu::lock();
+    // Each draw covers the entire image uniformly. Force the full walk
+    // on odd columns in the very same frame as the shorter paths.
+    let source = shader_source();
+    let gate = "let no_pages = head.w == 0u;";
+    assert_eq!(source.matches(gate).count(), 1);
+    let source = source.replace(gate, "let no_pages = head.w == 0u && (u32(clip.x) & 1u) == 0u;");
+    // A normalised colour target can hide a non-finite result. Inspect the
+    // exponent bits before the final clamp. The lower half stays at the
+    // clear colour unless a path produced NaN or infinity.
+    let clamp = "out.light = blend_finite(out.light);";
+    assert_eq!(source.matches(clamp).count(), 1);
+    let source = source.replace(
+        clamp,
+        r#"
+        if (clip.y >= 4.0) {
+            let rgba = bitcast<vec4<u32>>(vec4<f32>(out.light, out.glow));
+            let bad = any((rgba & vec4<u32>(0x7fffffffu)) >= vec4<u32>(0x7f800000u)) ||
+                (bitcast<u32>(out.through) & 0x7fffffffu) >= 0x7f800000u;
+            if (bad) { return BlendPixel(vec3<f32>(1.0), 1.0, 0.0); }
+            return BlendPixel(vec3<f32>(0.0), 0.0, 1.0);
+        }
+        out.light = blend_finite(out.light);"#,
+    );
+    let Some(bench) = Bench::with_source(POOL, false, source) else {
+        eprintln!("no GPU adapter with early depth tests: skipped Exact comparison");
+        return;
+    };
+    let compare = |layers: &[Layer]| {
+        assert!(
+            layers
+                .iter()
+                .all(|l| l.rgb.iter().chain([&l.alpha, &l.glow, &l.z]).all(|c| c.is_finite()))
+        );
+        let pixels = bench.draw(layers, 0.0, Drawn::Apart);
+        let (colours, checks) = pixels.split_at(pixels.len() / 2);
+        let clear = [BACKGROUND[0], BACKGROUND[1], BACKGROUND[2], SCENE_GLOW];
+        assert!(
+            checks.iter().all(|p| near(p, &clear, 1.0 / 255.0)),
+            "non-finite blend of {} layers",
+            layers.len()
+        );
+        for pair in colours.as_chunks::<2>().0 {
+            assert_eq!(pair[0], pair[1], "colour and glow of {} layers", layers.len());
+        }
+    };
+    // Include bytes near a rounding boundary of the single-layer weight.
+    for alpha in [
+        0.0,
+        0.004,
+        0.02,
+        0.04,
+        0.5,
+        0.99,
+        1.0,
+        49.0 / 255.0,
+        51.0 / 255.0,
+        53.0 / 255.0,
+        55.0 / 255.0,
+        102.0 / 255.0,
+    ] {
+        for glow in [0.0, 0.004, 0.65] {
+            compare(&[Layer {
+                glow,
+                ..layer([0.37, 0.55, 1.6], alpha, 0.65)
+            }]);
+        }
+    }
+    // Unsorted places, ties and the extra colour and glow words of
+    // slots five and six. Also hide some slots behind an opaque layer.
+    let mut stack = [
+        layer(RED, 0.6, 0.45),
+        layer(BLUE, 0.12, 0.7),
+        layer(WHITE, 0.2, 0.7),
+        layer(BLUE, 0.8, 0.1),
+        layer([1.2, 0.02, 0.9], 0.4, 0.45),
+        layer(RED, 0.19, 0.9),
+    ];
+    for (i, l) in stack.iter_mut().enumerate() {
+        l.glow = 0.07 * (i + 1) as f32;
+    }
+    for n in 2..=stack.len() {
+        compare(&stack[..n]);
+    }
+    // Both paths must stay finite before clamping when the local slots
+    // sit inside the haze. Neither faint layer takes a slot.
+    let mut mixed = vec![layer(BLUE, 0.02, 0.05), layer(GREEN, 0.02, 0.95)];
+    for &fragment in &stack {
+        mixed.push(fragment);
+        compare(&mixed);
+    }
+    stack[4].alpha = 1.0;
+    compare(&stack);
+    let haze: Vec<_> = (0..12)
+        .map(|i| Layer {
+            glow: 0.004,
+            ..layer(if i % 2 == 0 { RED } else { BLUE }, 0.02, 0.9 - 0.05 * i as f32)
+        })
+        .collect();
+    compare(&haze);
+    // A full front of coincident, very bright layers. Keep the inputs
+    // finite even on the narrow HDR path.
+    compare(&[layer([65504.0, 0.0, 10.0], 0.5, 0.75); SLOTS as usize]);
+}
+
 /// How far from their sort the layers of a pixel without a page may be: six
 /// of them, of an alpha of 0.12, mixed in its haze (the six that came last;
 /// twice that for any six, where the device lights them together).
@@ -968,6 +1144,42 @@ fn layers_drawn_in_any_order_compose_as_their_sort_on_gpu() {
         for way in EVERY_WAY {
             let got = bench.colour(order, 0.0, way, "a full front");
             assert!(near(&got, &want, EXACT), "{got:?}, sorted {want:?}");
+        }
+    }
+}
+
+#[test]
+fn six_slots_and_the_first_page_agree_on_ties_glow_and_stale_slots() {
+    let _gpu = crate::test_gpu::lock();
+    let Some(bench) = Bench::new() else {
+        return;
+    };
+    // Prime the unused slots with a nearer light. A shorter front must
+    // ignore them, even when its only fragment is haze.
+    let mut layers = vec![layer(BLUE, 0.02, 0.55)];
+    for (i, z) in [0.2, 0.6, 0.3, 0.6, 0.8, 0.6].into_iter().enumerate() {
+        layers.push(Layer {
+            glow: (i + 1) as f32 * 0.035,
+            rank: u32::from(i == 3),
+            ..layer([RED, GREEN, BLUE][i % 3], 0.1 + i as f32 * 0.05, z)
+        });
+    }
+    let mut paged = layers.clone();
+    // A fully opaque layer hides just the extra back slot. File the
+    // back slot first so the same visible front takes a page this time.
+    paged.insert(1, layer(WHITE, 0.9, 0.1));
+    paged[2].alpha = 1.0;
+    let from_page = bench.pixel(&paged[1..], 0.0, Drawn::Apart, "first page");
+    let mut local = layers.clone();
+    local[1].alpha = 1.0;
+    assert_eq!(bench.pixel(&local[1..], 0.0, Drawn::Apart, "six own slots"), from_page);
+    for n in (0..=SLOTS as usize).rev() {
+        for visible in [&layers[..=n], &layers[1..n + 1]] {
+            let want = filed_in_order(visible);
+            for way in EVERY_WAY {
+                let got = bench.pixel(visible, 0.0, way, "haze and local slots");
+                assert!(near(&got, &want, EXACT), "{n} slots, {way:?}: {got:?}, expected {want:?}");
+            }
         }
     }
 }
@@ -1420,6 +1632,16 @@ fn what_a_stack_hides_stays_hidden_on_gpu() {
     let mut pixel = Pixel::default();
     pixel.file(&layer(WHITE, 1.0, 0.6));
     assert_eq!(pixel.cut, place(&stack[2]) << 8);
+    // The slot count cached under the cut must not bias the depth.
+    // Two hidden draws repeat the cut, then an exact tie shares its
+    // light with the opaque layer and a nearer layer raises it again.
+    let tied = [layer(RED, 1.0, 0.5), hidden[0], hidden[1], layer(BLUE, 0.8, 0.5)];
+    let got = bench.colour(&tied, 0.0, Drawn::Cut, "same place after repeated cuts");
+    assert!(near(&got, &sorted(&tied), EXACT), "{got:?}");
+    let mut raised = tied.to_vec();
+    raised.push(layer(GREEN, 1.0, 0.75));
+    let got = bench.colour(&raised, 0.0, Drawn::Cut, "new opaque layer after repeated cuts");
+    assert!(near(&got, &GREEN, EXACT), "{got:?}");
     // a layer nearer than the stack, come after the cut was written into
     // the depth, still shows
     let mut late = all.clone();
