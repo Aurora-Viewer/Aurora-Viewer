@@ -18176,10 +18176,18 @@ What the inventory must show with these scenarios:
   tracer's paths follow the settings; the pipelines are compiled without
   the others once no frame has used them for 15 seconds (the screen-space
   effects, reflection probes, a mirror, the water effects, Aurora
-  Weather's fog, the debug views). A start compiles only the paths its
-  settings draw with (every path on macOS, whose compiler refused sets
-  without some of them on an M5). A path needed again, or turned on by a
-  setting, is compiled back at once on the pipeline worker, and its
+  Weather's fog, the debug views). While the photo window is open the
+  mirror's path is compiled and kept without one in view, for the photo
+  quality (`RenderSettings::photo_paths`; before its switch is on, not
+  where the quality changes the anti-aliasing, as at Potato and Low, nor
+  where the shadows or the ambient occlusion are off in Preferences, as
+  the shadows at Medium, unless the photo window sets its own level for
+  them, Off included; never for the second camera nor the VR eyes). A start
+  compiles only the paths its settings draw with (every path on macOS,
+  whose compiler refused sets without some of them on an M5), and the
+  mirror's where the renderer is made again with the photo window open.
+  A path needed again, or turned on by a setting, is compiled back at once on
+  the pipeline worker, and its
   feature shows once it is there (a second or a few). On Apple GPUs the
   paths a frame never takes still made the compiler spill the registers
   of every object, terrain and sky fragment: a skybox drew at 85 FPS with
