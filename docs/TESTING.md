@@ -12665,7 +12665,11 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   off) and the way out), `immersivetags` (the same with the name tags
   shown: the label violet), `immersivehuds` (the same with the HUDs
   hidden: struck-through screen; with `AURORA_DEMO_HUDS=1` the demo HUDs
-  go; nothing saved).
+  go; nothing saved), `reshown` (with either bars: hidden at frame 600,
+  shown again at 660, then the first button of the left toolbar clicked at
+  frame 720: with `AURORA_DEMO_TOOLBAR=side` the Environment window
+  opens, also with `AURORA_BAR_SCALE` and `AURORA_UI_SCALE` apart, #7004;
+  capture at 780).
   The chat bar: `autohide` (shown only while it is used, as with
   Preferences › Chat › "Chat bar" on "Shown when typing", with either
   bars: with the islands the chat island goes and the dock gets its
@@ -18960,7 +18964,10 @@ What the inventory must show with these scenarios:
   bars this one. What to look for: the bars' text as sharp as the windows'
   at every pair (1.5 / 1, 1 / 1.5, 0.75 / 2), their menus and tooltips at
   the bars' size, opening from their button and staying on the screen, and
-  the windows laid out under the bars' room (`ui::bar_scale`).
+  the windows laid out under the bars' room (`ui::bar_scale`). With
+  `AURORA_DEMO_VOLUME=open`, the volume panel just under the speaker
+  (#7003); with `AURORA_DEMO_BARS=legacy,reshown`, the side toolbars
+  answering once hidden and shown again (#7004).
 - **`AURORA_TEXT_SIZE=<size>`**: the text size (0.8 to 2, Preferences ›
   Appearance › Text size) of this launch, never saved: to capture any
   scenario at a large text size, for example the Conversations window and

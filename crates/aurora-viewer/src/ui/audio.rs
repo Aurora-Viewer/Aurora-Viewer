@@ -434,7 +434,8 @@ fn controls(
                     action = AudioAction::ToggleMedia;
                 }
                 if ui.is_enabled() {
-                    st.media_button = Some(med.rect);
+                    // the nearby media panel is at the windows' scale
+                    st.media_button = Some(super::bar_scale::layer_rect_on_screen(ui.ctx(), ui.layer_id(), med.rect));
                     st.media_button_hovered = med.contains_pointer();
                 }
             }
@@ -452,9 +453,14 @@ fn controls(
     }
     if st.panel_open {
         let id = egui::Id::unique("volume_panel");
+        // placed on the screen, where the bars' scale puts the icon, and
+        // scaled from there with the bars
+        let icon = super::bar_scale::layer_rect_on_screen(ui.ctx(), ui.layer_id(), sp.rect);
         let wanted = ui.ctx().memory(|memory| memory.area_rect(id)).map_or(250.0, |rect| rect.height());
-        let (anchor_y, above, _) = super::widgets::popup_vertical(ui.ctx().content_rect(), sp.rect, wanted, 6.0);
-        let anchor = egui::pos2(sp.rect.right() + 4.0, anchor_y);
+        let wanted = super::bar_scale::to_screen_coord(ui.ctx(), wanted);
+        let (anchor_y, above, _) = super::widgets::popup_vertical(ui.ctx().content_rect(), icon, wanted, 6.0);
+        let anchor = egui::pos2(icon.right() + 4.0, anchor_y);
+        super::bar_scale::popup_from(ui.ctx(), egui::LayerId::new(egui::Order::Foreground, id), icon.center());
         let area = egui::Area::new(id)
             .fade_in(false)
             .order(egui::Order::Foreground)
@@ -591,6 +597,177 @@ mod tests {
             assert_eq!(state.media_button.is_some(), enabled);
             if let Some(rect) = state.media_button {
                 assert!(rect.is_positive());
+            }
+        }
+    }
+
+    /// Where the speaker of [`speaker_frame`] stands.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Side {
+        Top,
+        Bottom,
+        Left,
+        Right,
+        /// In an island, an area the bars place themselves.
+        Island,
+    }
+
+    /// A frame of a bar with the speaker (`x` from its start, in the bars'
+    /// points) and the media icon at `ratio` times the windows' scale: both
+    /// icons on the screen, and the volume panel on the screen.
+    fn speaker_frame(
+        ctx: &egui::Context,
+        ratio: f32,
+        side: Side,
+        x: f32,
+        state: &mut AudioUi,
+        events: Vec<egui::Event>,
+        time: f64,
+    ) -> (egui::Rect, egui::Rect, Option<egui::Rect>) {
+        use super::super::bar_scale;
+        let p = crate::theme::Theme::default().palette();
+        let mut audio = AudioSettings::default();
+        let icons = Icons::default();
+        bar_scale::set_ratio(ctx, ratio);
+        let mut shown = [egui::Rect::NOTHING; 2];
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0))),
+            events,
+            time: Some(time),
+            ..Default::default()
+        };
+        let _ = crate::ui::login::test_output(ctx.run_ui(raw, |ui| {
+            let mut draw = |ui: &mut egui::Ui| {
+                for (i, control) in [TopControl::Volume, TopControl::Media].into_iter().enumerate() {
+                    let before = ui.cursor().min;
+                    let media = MediaState::default();
+                    top_control(ui, &p, &icons, &mut audio, state, media, Vec2::splat(32.0), control);
+                    let rect = egui::Rect::from_min_size(before, Vec2::splat(32.0));
+                    shown[i] = bar_scale::layer_rect_on_screen(ui.ctx(), ui.layer_id(), rect);
+                }
+            };
+            let none = egui::Frame::NONE;
+            let across = |panel: egui::Panel, ui: &mut egui::Ui, draw: &mut dyn FnMut(&mut egui::Ui)| {
+                panel.exact_size(32.0).frame(none).resizable(false).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::ZERO;
+                        ui.add_space(x);
+                        draw(ui);
+                    });
+                });
+            };
+            let down = |panel: egui::Panel, ui: &mut egui::Ui, draw: &mut dyn FnMut(&mut egui::Ui)| {
+                panel.exact_size(32.0).frame(none).resizable(false).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = Vec2::ZERO;
+                    ui.add_space(x);
+                    draw(ui);
+                });
+            };
+            if side == Side::Island {
+                bar_scale::scope(ui.ctx(), || {
+                    egui::Area::new(egui::Id::unique("test_island"))
+                        .order(egui::Order::Middle)
+                        .fixed_pos(egui::pos2(x, 8.0))
+                        .constrain(false)
+                        .show(ui.ctx(), |ui| {
+                            // (an island always has its glass)
+                            ui.label("Island");
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                                draw(ui);
+                            });
+                        });
+                });
+            } else {
+                bar_scale::show(ui, egui::Id::unique("test_bars"), |ui| match side {
+                    Side::Top => across(egui::Panel::top("test_top"), ui, &mut draw),
+                    Side::Bottom => across(egui::Panel::bottom("test_bottom"), ui, &mut draw),
+                    Side::Left => down(egui::Panel::left("test_left"), ui, &mut draw),
+                    _ => down(egui::Panel::right("test_right"), ui, &mut draw),
+                });
+            }
+            bar_scale::end_frame(ui.ctx());
+        }));
+        let id = egui::Id::unique("volume_panel");
+        let panel = state.panel_open.then(|| {
+            let rect = ctx.memory(|m| m.area_rect(id)).expect("the panel's area");
+            bar_scale::layer_rect_on_screen(ctx, egui::LayerId::new(egui::Order::Foreground, id), rect)
+        });
+        (shown[0], shown[1], panel)
+    }
+
+    /// The volume panel opens at its icon, on the screen, and stays open
+    /// while the pointer travels to it, whatever the bars' scale (#7003).
+    #[test]
+    fn the_volume_panel_is_reached_from_its_icon_at_every_bar_scale() {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0));
+        for ratio in [0.8, 1.0, 1.01, 1.25] {
+            for (side, x) in [
+                (Side::Top, 1150.0),
+                (Side::Top, 4.0),
+                (Side::Bottom, 1150.0),
+                (Side::Left, 300.0),
+                (Side::Right, 300.0),
+                (Side::Right, 700.0),
+                (Side::Island, 1150.0),
+            ] {
+                let at = format!("at {ratio}, {side:?} {x}");
+                let ctx = egui::Context::default();
+                crate::theme::Theme::default().apply(&ctx, 1.0);
+                let mut state = AudioUi::default();
+                let mut time = 0.0;
+                let mut frame = |state: &mut AudioUi, pos: egui::Pos2| {
+                    time += 1.0 / 60.0;
+                    speaker_frame(&ctx, ratio, side, x, state, vec![egui::Event::PointerMoved(pos)], time)
+                };
+                let away = screen.center();
+                for _ in 0..3 {
+                    frame(&mut state, away);
+                }
+                assert!(!state.panel_open, "{at}: closed away from its icon");
+                let icon = frame(&mut state, away).0;
+                for _ in 0..4 {
+                    frame(&mut state, icon.center());
+                }
+                let (_, _, panel) = frame(&mut state, icon.center());
+                let panel = panel.unwrap_or_else(|| panic!("{at}: open over its icon"));
+                assert!(screen.expand(0.5).contains_rect(panel), "{at}: {panel:?} on the screen");
+                // beside the icon, above or below it
+                let gap = (panel.top() - icon.bottom()).max(icon.top() - panel.bottom());
+                assert!((0.0..=8.0).contains(&gap), "{at}: {gap} from the icon {icon:?} to {panel:?}");
+                assert!(
+                    panel.left() <= icon.center().x && icon.center().x <= panel.right(),
+                    "{at}: the icon {icon:?} along {panel:?}"
+                );
+                // straight to it, then a second there
+                let into = egui::pos2(icon.center().x, panel.center().y);
+                for step in 1..=12 {
+                    frame(&mut state, icon.center().lerp(into, step as f32 / 12.0));
+                }
+                for _ in 0..60 {
+                    frame(&mut state, into);
+                }
+                assert!(state.panel_open, "{at}: still open with the pointer on it");
+            }
+        }
+    }
+
+    /// The media icon is given to the nearby media panel, a window's scale
+    /// panel, where it is on the screen (#7003).
+    #[test]
+    fn the_media_icon_is_given_where_it_is_shown() {
+        for ratio in [0.8, 1.0, 1.01, 1.25] {
+            for side in [Side::Top, Side::Bottom, Side::Left, Side::Island] {
+                let ctx = egui::Context::default();
+                crate::theme::Theme::default().apply(&ctx, 1.0);
+                let mut state = AudioUi::default();
+                let mut shown = egui::Rect::NOTHING;
+                for i in 0..3 {
+                    shown = speaker_frame(&ctx, ratio, side, 700.0, &mut state, Vec::new(), f64::from(i) / 60.0).1;
+                }
+                let given = state.media_button.expect("the media icon");
+                let off = (given.center() - shown.center()).length();
+                assert!(off < 2.0, "at {ratio}, {side:?}: given {given:?}, shown {shown:?}");
             }
         }
     }
