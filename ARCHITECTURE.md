@@ -1650,11 +1650,18 @@ objects in one frame, then their geometry handles for about 1 ms a frame), and
 hands it to the `aurora-path` thread; an answer whose generation is no longer
 awaited is dropped. The planner (`pathing/`, no renderer) tries the
 straight line, then the route under way, then the leader's own steps, then
-A* over 0.25 m cells that keep every floor of their column. Without a way the
-walk is the straight one of always. `autopilot/route.rs` follows the waypoints
-and arrives only on the goal's floor. A stop closes the spot ahead for 30 s
-and plans again, three times at most without getting 2 m nearer; then the walk
-stops or teleports as without a route. The body's sizes and the limits of
+A* over 0.25 m cells that keep every floor of their column, in a 40 m window.
+A goal beyond the window is planned to its edge and again on the way; along
+something longer than the window the walk keeps its heading and avoids where
+it has been, and 150 m without getting 2 m nearer hands back to the straight
+walk. Without a way the walk is the straight one of always.
+`autopilot/route.rs` follows the waypoints and arrives only on the goal's
+floor, a double-click walk 0.5 m from the spot. The body follows a turn
+late, so a corner is turned before it, by speed x lag, when that cuts it by
+8 cm at most; a sharper one is reached gliding and turned standing. A stop closes the spot ahead
+for 30 s and plans again, three times at most without getting 2 m nearer;
+then the walk stops or teleports as without a route. The body's sizes and the
+limits of
 steps, slopes and drops are the constants of `pathing/mod.rs`, each marked as
 evidence or guess.
 

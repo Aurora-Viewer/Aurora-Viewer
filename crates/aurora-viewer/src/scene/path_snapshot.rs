@@ -371,10 +371,13 @@ mod tests {
             start: Vec3::new(0.0, 0.0, 49.4),
             goal: Vec3::new(6.0, 0.0, 49.4),
             slack: 0.5,
+            arrive: 0.5,
             height: 1.9,
             keep: Vec::new(),
             trail: Vec::new(),
             blocked: Vec::new(),
+            been: Vec::new(),
+            heading: None,
         }
     }
 

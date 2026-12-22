@@ -566,7 +566,7 @@ impl AutoPilot {
         let dt = dt.clamp(0.0, 0.1);
         let at = Vec3::new(yaw.cos(), yaw.sin(), 0.0);
         if self.leads() {
-            return self.step_route(position, at, dt);
+            return self.step_route(position, velocity, at, dt);
         }
         let landing = self.landing();
         let braking = self.flying && self.avatar_flight.is_some() && response.speed > 0.0;

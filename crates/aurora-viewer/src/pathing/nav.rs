@@ -26,6 +26,14 @@ const PROGRESS: f32 = 2.0;
 /// The most a plan waits for the next because it took long.
 const LONGEST_PAUSE: Duration = Duration::from_secs(3);
 
+/// Where the walk has been: a place every this many metres, so many at most.
+const BEEN_EVERY: f32 = 2.0;
+const BEEN_KEPT: usize = 200;
+/// Walked this far without getting [`PROGRESS`] nearer the goal, the walk
+/// goes straight as it always did: round a goal it cannot reach, it would
+/// wander on. (A guess: a walk round a long building fits in it.)
+const DETOUR: f32 = 150.0;
+
 /// How long the walk stands for a first plan, or for one after a stop:
 /// better than setting off into the wall it goes round.
 const HOLD: f32 = 1.0;
@@ -58,6 +66,12 @@ pub struct Navigator {
     last_stall: Option<Instant>,
     /// The last plan found no way.
     lost: bool,
+    /// Where the walk has been, the latest place last.
+    been: Vec<Vec3>,
+    /// The nearest the goal has been, and the metres walked since.
+    detour: Option<(f32, f32)>,
+    /// It went [`DETOUR`] without getting nearer.
+    wandered: bool,
     /// How long the last plan took.
     pub took: Duration,
 }
@@ -178,7 +192,54 @@ impl Navigator {
     /// Whether the walk plans: else it goes as it always did, also once no
     /// way was found.
     pub fn leads(&self) -> bool {
-        self.on && !self.lost
+        self.on && !self.lost && !self.wandered
+    }
+
+    /// The walk is at `feet`. `following`: the goal walks too, and getting
+    /// no nearer is no detour.
+    pub fn walked(&mut self, feet: Vec3, following: bool) {
+        let Some(&last) = self.been.last() else {
+            self.been.push(feet);
+            return;
+        };
+        let step = last.truncate().distance(feet.truncate());
+        if step < BEEN_EVERY {
+            return;
+        }
+        if self.been.len() >= BEEN_KEPT {
+            self.been.remove(0);
+        }
+        self.been.push(feet);
+        let Some((goal, _)) = self.asked.filter(|_| !following) else {
+            return;
+        };
+        let left = goal.truncate().distance(feet.truncate());
+        match &mut self.detour {
+            Some((nearest, since)) if left > *nearest - PROGRESS => {
+                *since += step;
+                if *since > DETOUR && !self.wandered {
+                    log::info!("autopilot: {DETOUR} m without getting nearer, the straight walk as without a route");
+                    self.wandered = true;
+                }
+            }
+            detour => *detour = Some((left, 0.0)),
+        }
+    }
+
+    /// Where the walk has been, the latest place last.
+    pub fn been(&self) -> &[Vec3] {
+        &self.been
+    }
+
+    /// The way the walk goes, its last 8 m, while its route ends at the edge
+    /// of the window: the next window carries on along a wall, rather than
+    /// turn to the edge that looks nearest the goal and back again.
+    pub fn heading(&self) -> Option<Vec2> {
+        if !self.partly {
+            return None;
+        }
+        let from = self.been.get(self.been.len().checked_sub(5)?)?;
+        (*self.been.last()? - *from).truncate().try_normalize()
     }
 
     pub fn partly(&self) -> bool {
@@ -204,6 +265,9 @@ impl Navigator {
     /// answer still to come is about the old one.
     pub fn shift(&mut self, delta: Vec3) {
         self.trail.shift(delta);
+        for p in &mut self.been {
+            *p += delta;
+        }
         for (stop, _) in &mut self.blocked {
             stop.at += delta;
         }

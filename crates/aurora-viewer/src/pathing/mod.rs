@@ -240,8 +240,11 @@ pub struct Request {
     pub start: Vec3,
     /// The floor to reach.
     pub goal: Vec3,
-    /// How close to it is close enough.
+    /// How close to it is close enough: where a plan may end.
     pub slack: f32,
+    /// How close to it the walk ends: the straight line is the way only when
+    /// it comes that close.
+    pub arrive: f32,
     /// The height of our body.
     pub height: f32,
     /// What is left of the route under way, kept as long as it is clear.
@@ -250,6 +253,10 @@ pub struct Request {
     pub trail: Vec<Vec3>,
     /// Spots that stopped us.
     pub blocked: Vec<Stop>,
+    /// Where this walk has been: the edge of a window near it is a way back.
+    pub been: Vec<Vec3>,
+    /// The way it goes, while its routes end at the edge of their window.
+    pub heading: Option<Vec2>,
 }
 
 /// The south-west corner of the window for a walk from `start` to `goal`:

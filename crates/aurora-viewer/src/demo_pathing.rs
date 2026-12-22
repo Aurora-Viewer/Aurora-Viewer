@@ -364,10 +364,13 @@ mod tests {
                     start,
                     goal,
                     slack: 1.0,
+                    arrive: 1.0,
                     height: 1.9,
                     keep: Vec::new(),
                     trail: Vec::new(),
                     blocked: Vec::new(),
+                    been: Vec::new(),
+                    heading: None,
                 },
             };
             let outcome = plan(&snapshot, &std::sync::atomic::AtomicBool::new(false));

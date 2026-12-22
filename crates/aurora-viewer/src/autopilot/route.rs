@@ -16,16 +16,36 @@ const RADIUS: f32 = 0.4;
 const MAX_CUT: f32 = 0.08;
 const MIN_RADIUS: f32 = 0.12;
 /// Turning along a way: faster than toward a target in the open, and walking
-/// on through the corners.
-const TURN_RATE: f32 = 12.0;
-const MAX_TURN: f32 = 10.0;
-/// The cosine of the angle from which it walks: 45°.
+/// on through the corners. Walking on while the heading closes in, the body
+/// drifts about speed x angle / TURN_RATE off the new leg: 0.08 m at a walk
+/// after a 45° corner (0.2 m at the 12 of before, which brushed the posts of
+/// AURORA_DEMO_PATHING=dense).
+const TURN_RATE: f32 = 30.0;
+const MAX_TURN: f32 = 20.0;
+/// The cosine of the angle from which it walks: 45°, less at a run (below).
 const AHEAD: f32 = 0.7;
+/// The ground speeds, walking and running (the simulator's; a GUESS for
+/// OpenSim, close to them).
+const WALK_SPEED: f32 = 3.2;
+const RUN_SPEED: f32 = 5.13;
+/// How long the body's motion takes to follow a turn, as the viewer sees it:
+/// its own-motion blend, a half-life of 0.06 s (OBJECT_DAMPING_TIME,
+/// agent.rs), is a time constant of 0.087 s. Turned at the waypoint, the body
+/// would swing wide of the new leg by speed x lag x the sine of the turn
+/// (0.2 m at a walk round 45°, onto the posts of AURORA_DEMO_PATHING=dense).
+/// A GUESS on the grid, where the simulator's answer adds to it: to
+/// calibrate there.
+const LAG: f32 = 0.087;
+/// Turned speed x lag before the corner, the body comes onto the new leg,
+/// cutting inside it by about this share of speed x lag x the sine of the
+/// turn (0.37 for a first-order lag, with some room).
+const SWING: f32 = 0.4;
 
-/// Where a double-click walk that went round something stops: as a short
-/// walk does (the least of startAutoPilotGlobal's guess). Its guess, the
-/// square root of the distance as the crow flies, would end it metres short
-/// once the last leg comes in sight.
+/// Where a double-click walk stops when it walks round obstacles: as a
+/// short walk does (the least of startAutoPilotGlobal's guess). Its guess,
+/// the square root of the distance as the crow flies, would end a walk round
+/// a wall metres short once the last leg comes in sight, and a long walk
+/// 15 m short of the spot.
 const ROUND_STOP: f32 = 0.5;
 
 /// The waypoints left, at the height of the avatar's centre.
@@ -37,8 +57,9 @@ pub(super) struct Route {
     /// The stop distance is startAutoPilotGlobal's guess (a double-click
     /// walk), not one asked for.
     guessed_stop: bool,
-    /// The walk went round something.
-    went_round: bool,
+    /// Where a route that reaches the goal ends: beside it when the goal
+    /// itself has no room. The walk arrives there too.
+    end: Option<Vec3>,
 }
 
 impl Route {
@@ -52,6 +73,9 @@ impl Route {
 
     pub(super) fn shift(&mut self, delta: Vec3) {
         self.from += delta;
+        if let Some(end) = &mut self.end {
+            *end += delta;
+        }
         for p in &mut self.points {
             *p += delta;
         }
@@ -123,10 +147,13 @@ impl AutoPilot {
                 }
                 return true;
             }
-            Outcome::Direct { .. } | Outcome::None => self.route.points.clear(),
-            Outcome::Route { points, .. } => {
-                self.route.went_round |= !points.is_empty();
+            Outcome::Direct { .. } | Outcome::None => {
+                self.route.points.clear();
+                self.route.end = None;
+            }
+            Outcome::Route { points, complete } => {
                 self.route.points = points.iter().map(|p| *p + Vec3::Z * lift).collect();
+                self.route.end = self.route.points.back().copied().filter(|_| complete);
                 self.route.from = position;
                 self.skip_walked(position);
             }
@@ -182,13 +209,31 @@ impl AutoPilot {
     pub(super) fn route_reached(&self, position: Vec3) -> bool {
         self.route.points.len() <= 1
             && (self.route.points.is_empty() || !self.nav.partly())
-            && (self.target - position).truncate().length() <= self.arrival_distance()
+            && [Some(self.target), self.route.end]
+                .into_iter()
+                .flatten()
+                .any(|at| (at - position).truncate().length() <= self.arrival_distance())
             && self.on_its_floor(position)
     }
 
+    /// How much the way turns at the waypoint under way, when another follows.
+    fn corner(&self) -> Option<f32> {
+        let (to, next) = (*self.route.points.front()?, *self.route.points.get(1)?);
+        let turn = (to - self.route.from).truncate().angle_to((next - to).truncate()).abs();
+        Some(if turn.is_finite() { turn } else { 0.0 })
+    }
+
+    /// The cosine of the angle from which a routed walk walks on: where the
+    /// drift while it turns stays within [`MAX_CUT`].
+    fn ahead(&self) -> f32 {
+        let speed = if self.run { RUN_SPEED } else { WALK_SPEED };
+        let sine = (MAX_CUT * TURN_RATE / speed).min(1.0);
+        AHEAD.max((1.0 - sine * sine).sqrt())
+    }
+
     /// How near the goal the walk ends.
-    fn arrival_distance(&self) -> f32 {
-        if self.route.guessed_stop && self.route.went_round && self.leader.is_none() {
+    pub fn arrival_distance(&self) -> f32 {
+        if self.route.guessed_stop && self.leader.is_none() {
             self.stop_distance.min(ROUND_STOP)
         } else {
             self.stop_distance
@@ -200,20 +245,21 @@ impl AutoPilot {
     }
 
     /// Leave behind the waypoints reached.
-    fn advance(&mut self, position: Vec3) {
+    fn advance(&mut self, position: Vec3, speed: f32) {
         while let Some(&to) = self.route.points.front() {
             let off = (to - position).truncate();
             let far = off.length();
             let along = (to - self.route.from).truncate().normalize_or(off.normalize_or_zero());
-            let radius = match self.route.points.get(1) {
-                Some(next) => {
-                    let turn = along.angle_to((*next - to).truncate()).abs();
-                    let turn = if turn.is_finite() { turn } else { 0.0 };
-                    let sharp = turn.min(std::f32::consts::FRAC_PI_2).sin();
-                    (MAX_CUT / sharp.max(1e-3)).clamp(MIN_RADIUS, RADIUS)
-                }
+            let radius = match self.corner() {
+                // (turned speed x lag before it, the body comes onto the
+                // next leg; a sharper corner is reached gliding, see brake)
+                Some(turn) if turns_moving(turn, speed) && speed >= 0.1 => speed * LAG,
+                // (from a stand, no lag: the corner is cut by MAX_CUT at most)
+                Some(turn) if turns_moving(turn, speed) => MAX_CUT / turn.sin().max(1e-3),
+                Some(_) => MIN_RADIUS,
                 None => RADIUS,
-            };
+            }
+            .clamp(MIN_RADIUS, RADIUS);
             // (past it a little to the side, or held off it by a corner)
             let passed = off.dot(along) <= 0.0 && far < RADIUS * 2.0;
             let held = self.no_progress > 0.5 && far < RADIUS * 1.5;
@@ -228,7 +274,7 @@ impl AutoPilot {
 
     /// One frame of the walk, like the autopilot's on the ground, with the
     /// progress measured to the waypoint under way.
-    pub(super) fn step_route(&mut self, position: Vec3, at: Vec3, dt: f32) -> Step {
+    pub(super) fn step_route(&mut self, position: Vec3, velocity: Vec3, at: Vec3, dt: f32) -> Step {
         let stop = |finish| Step {
             yaw: 0.0,
             flags: control::STOP,
@@ -254,10 +300,19 @@ impl AutoPilot {
             self.previous_position = position;
             return stop(None);
         }
-        self.advance(position);
+        self.nav.walked(position, self.leader.is_some());
+        if !self.leads() {
+            // (wandered too far: the straight walk from here)
+            self.reset_progress(position);
+            return self.step_moving(position, velocity, at.y.atan2(at.x), dt, super::FlightResponse::default());
+        }
+        let speed = velocity.truncate().length().min(RUN_SPEED);
+        self.advance(position, speed);
         let routed = !self.route.points.is_empty();
         let delta = (self.aim() - position).with_z(0.0);
         let far = delta.length();
+        // (a corner too sharp to take walking: let go before it, glide to it)
+        let brake = self.corner().is_some_and(|turn| !turns_moving(turn, speed)) && far <= speed * LAG + MIN_RADIUS;
         let progress = if !routed && self.leader.is_some() {
             (position - self.previous_position).dot(delta.normalize_or_zero()) > 0.001
         } else {
@@ -286,7 +341,7 @@ impl AutoPilot {
         } else {
             0
         };
-        if at.dot(direction) > if routed { AHEAD } else { 0.9 } {
+        if !brake && at.dot(direction) > if routed { self.ahead() } else { 0.9 } {
             flags |= control::AT_POS;
             let left = self.route_left(position).unwrap_or(there);
             if left > (self.arrival_distance() + 2.0).max(3.0) {
@@ -303,11 +358,17 @@ impl AutoPilot {
 
 const _: () = assert!(MAX_CUT <= 2.0 * pathing::BODY_MARGIN);
 
+/// Whether a corner can be taken walking on at `speed`, cutting it by
+/// [`MAX_CUT`] at most despite the body's lag.
+fn turns_moving(turn: f32, speed: f32) -> bool {
+    turn <= std::f32::consts::FRAC_PI_2 && SWING * speed * LAG * turn.sin() <= MAX_CUT
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{AvatarTarget, FlightTarget, FollowSettings};
     use super::*;
-    use crate::pathing::tests::{HEIGHT, Place, at, bridge, clutter, dead_end, doorway, request, upstairs, wall};
+    use crate::pathing::tests::{HEIGHT, LAND, Place, at, bridge, clutter, dead_end, doorway, request, upstairs, wall};
     use crate::pathing::{BODY_RADIUS, Request, trail::Leader};
     use std::time::Duration;
 
@@ -322,6 +383,8 @@ mod tests {
         seen: Place,
         pilot: AutoPilot,
         position: Vec3,
+        /// The body's motion, which follows the flags with the viewer's lag.
+        velocity: Vec3,
         yaw: f32,
         now: Instant,
         dt: f32,
@@ -332,6 +395,8 @@ mod tests {
         least: f32,
         reroutes: u32,
         standing: u32,
+        /// A route the planner answers, then keeps, instead of its own.
+        fixed: Option<Vec<Vec3>>,
     }
 
     impl Walk {
@@ -344,6 +409,7 @@ mod tests {
                 real: place,
                 pilot,
                 position,
+                velocity: Vec3::ZERO,
                 yaw: 0.0,
                 now: Instant::now(),
                 dt: 1.0 / 60.0,
@@ -353,6 +419,7 @@ mod tests {
                 least: f32::MAX,
                 reroutes: 0,
                 standing: 0,
+                fixed: None,
             }
         }
 
@@ -378,35 +445,56 @@ mod tests {
                 self.generation += 1;
                 self.pilot.nav.ask(self.generation, goal, self.now);
                 let feet = |p: Vec3| p - Vec3::Z * LIFT;
-                let outcome = self.seen.answer(Request {
-                    generation: self.generation,
-                    start: self.feet(),
-                    goal,
-                    slack: self.pilot.goal_slack(),
-                    height: HEIGHT,
-                    keep: self.pilot.route().map(feet).collect(),
-                    trail: self.pilot.nav.trail.places().collect(),
-                    blocked: self.pilot.nav.blocked(),
-                });
+                let outcome = match &self.fixed {
+                    Some(points) if self.generation == 1 => Outcome::Route {
+                        points: points.clone(),
+                        complete: true,
+                    },
+                    Some(_) => Outcome::Keep,
+                    None => self.seen.answer(Request {
+                        generation: self.generation,
+                        start: self.feet(),
+                        goal,
+                        slack: self.pilot.goal_slack(),
+                        arrive: self.pilot.arrival_distance(),
+                        height: HEIGHT,
+                        keep: self.pilot.route().map(feet).collect(),
+                        trail: self.pilot.nav.trail.places().collect(),
+                        blocked: self.pilot.nav.blocked(),
+                        been: self.pilot.nav.been().to_vec(),
+                        heading: self.pilot.nav.heading(),
+                    }),
+                };
                 // (a tenth of a second for the snapshot and the worker)
                 self.coming = Some((self.generation, self.frame + (0.1 / self.dt) as u32, outcome));
             }
-            let step = self.pilot.step(self.position, self.yaw, self.dt);
+            let step = self.pilot.step_moving(
+                self.position,
+                self.velocity,
+                self.yaw,
+                self.dt,
+                super::super::FlightResponse::default(),
+            );
             self.yaw += step.yaw;
             if step.finish == Some(Finish::NoProgress) && self.pilot.reroute(self.position, LIFT, self.now) {
                 self.reroutes += 1;
                 return None;
             }
-            if step.flags & control::AT_POS != 0 {
-                let speed = if self.pilot.run { 5.13 } else { 3.2 };
-                let way = Vec3::new(self.yaw.cos(), self.yaw.sin(), 0.0) * speed * self.dt;
-                let next = self.feet() + way;
-                let next = next.with_z(self.real.floor(next));
-                if self.real.clearance(next) >= BODY_RADIUS - 0.02 {
-                    self.position = next + Vec3::Z * LIFT;
-                }
+            let wanted = if step.flags & control::AT_POS != 0 {
+                let speed = if self.pilot.run { RUN_SPEED } else { WALK_SPEED };
+                Vec3::new(self.yaw.cos(), self.yaw.sin(), 0.0) * speed
             } else {
                 self.standing += 1;
+                Vec3::ZERO
+            };
+            // (the viewer's own-motion blend: a half-life of 0.06 s)
+            self.velocity = self.velocity.lerp(wanted, 1.0 - 0.5_f32.powf(self.dt / 0.06));
+            let next = self.feet() + self.velocity * self.dt;
+            let next = next.with_z(self.real.floor(next));
+            if self.real.clearance(next) >= BODY_RADIUS - 0.02 {
+                self.position = next + Vec3::Z * LIFT;
+            } else {
+                self.velocity = Vec3::ZERO;
             }
             // (a drop slides along its edge)
             self.least = self.least.min(self.real.clearance(self.feet()));
@@ -526,6 +614,134 @@ mod tests {
         assert_eq!(walk.pilot.nav.blocked()[0].at, spot.at + delta);
         assert_eq!(walk.pilot.nav.trail.places().next(), Some(at([99.0, 100.0, 0.0]) + delta));
         assert!(walk.pilot.route().zip(before).all(|(a, b)| a.distance(b + delta) < 1e-3));
+    }
+
+    /// Houses and walls over a whole region.
+    fn town(seed: u32, houses: u32) -> Place {
+        let mut state = seed.wrapping_mul(2_654_435_761).wrapping_add(7);
+        let mut random = |from: f32, to: f32| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            from + (to - from) * (state >> 8) as f32 / (1 << 24) as f32
+        };
+        (0..houses).fold(Place::new(), |place, _| {
+            let (x, y) = (random(20.0, 236.0), random(20.0, 236.0));
+            let (w, d) = (random(2.0, 16.0), random(0.3, 12.0));
+            place.with([x - w * 0.5, y - d * 0.5, 0.0], [x + w * 0.5, y + d * 0.5, random(2.0, 8.0)])
+        })
+    }
+
+    #[test]
+    fn a_way_is_walked_within_the_cut_of_its_corners() {
+        // a zig-zag of 45° and 90° turns, as the planner gives in a
+        // furnished place, walked by a body that follows its heading late
+        let way: Vec<Vec3> = [
+            [103.0, 100.0],
+            [104.0, 99.0],
+            [107.0, 99.0],
+            [107.0, 102.0],
+            [108.0, 103.0],
+            [112.0, 103.0],
+        ]
+        .iter()
+        .map(|p| at([p[0], p[1], 0.0]))
+        .collect();
+        for run in [false, true] {
+            let mut walk = Walk::new(Place::new(), [100.0, 100.0, 0.0], |from| {
+                AutoPilot::start(from, way[way.len() - 1] + Vec3::Z * LIFT, run, Instant::now())
+            });
+            walk.fixed = Some(way.clone());
+            let mut legs = vec![at([100.0, 100.0, 0.0])];
+            legs.extend(way.iter().copied());
+            let mut off = 0.0_f32;
+            let mut end = None;
+            for _ in 0..(20.0 / walk.dt) as u32 {
+                end = walk.frame();
+                let feet = walk.feet().truncate();
+                let near = legs
+                    .windows(2)
+                    .map(|l| {
+                        let (a, b) = (l[0].truncate(), l[1].truncate());
+                        let t = ((feet - a).dot(b - a) / (b - a).length_squared()).clamp(0.0, 1.0);
+                        feet.distance(a + (b - a) * t)
+                    })
+                    .fold(f32::MAX, f32::min);
+                off = off.max(near);
+                if end.is_some() {
+                    break;
+                }
+            }
+            assert_eq!(end, Some(Finish::Arrived), "run {run}: at {}", walk.feet());
+            assert!(off <= MAX_CUT + 0.02, "run {run}: {off} m off the way");
+        }
+    }
+
+    #[test]
+    fn a_walk_through_rows_of_posts_keeps_clear_of_them() {
+        // the demo's furnished place: lanes that shift a row every six posts
+        let o = Vec3::new(110.0, 110.0, 0.0);
+        let place = (0..1665).fold(Place::new(), |place, i| {
+            let (x, y) = ((i % 45) as f32 * 0.8, (i / 45) as f32 * 0.8);
+            let lane = (i / 45 + i % 45 / 6) % 4 == 0 || i % 45 % 6 == 0;
+            let near = glam::Vec2::new(x, y).distance(glam::Vec2::new(3.0, 12.0)) < 1.5
+                || glam::Vec2::new(x, y).distance(glam::Vec2::new(32.0, 14.0)) < 1.5;
+            let high = 0.5 + (i * 7 % 5) as f32 * 0.5;
+            if lane || near {
+                return place;
+            }
+            place.with((o + Vec3::new(x, y, 0.0)).into(), (o + Vec3::new(x + 0.35, y + 0.35, high)).into())
+        });
+        let (start, goal) = (o + Vec3::new(3.0, 12.0, 0.0), o + Vec3::new(32.0, 14.0, 0.0));
+        let mut walk = Walk::to(place, start.into(), goal.into());
+        walk.dt = 1.0 / 60.0;
+        walk.arrives(30.0);
+        eprintln!("least {} reroutes {}", walk.least, walk.reroutes);
+        assert!(
+            walk.least >= BODY_RADIUS + pathing::BODY_MARGIN - MAX_CUT,
+            "{} m from a post",
+            walk.least
+        );
+    }
+
+    #[test]
+    fn a_walk_across_a_region_ends_on_the_spot() {
+        let long_wall = Place::new().with([120.0, 60.0, 0.0], [120.5, 200.0, 4.0]);
+        let places = std::iter::once(long_wall).chain((0..6).map(|seed| town(seed, 120)));
+        for (i, place) in places.enumerate() {
+            for (start, goal) in [([10.0, 128.0, 0.0], [246.0, 128.0, 0.0]), ([12.0, 12.0, 0.0], [244.0, 240.0, 0.0])] {
+                if place.floor(at(start)) > LAND + 0.1 || place.floor(at(goal)) > LAND + 0.1 {
+                    continue;
+                }
+                let mut walk = Walk::to(place.clone(), start, goal);
+                walk.dt = 1.0 / 30.0;
+                walk.arrives(240.0);
+                let short = walk.feet().truncate().distance(at(goal).truncate());
+                assert!(short <= ROUND_STOP + 0.1, "place {i}: {short} m short of {goal:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_goal_with_no_room_is_reached_beside_it_without_touching() {
+        // a spot clicked on the foot of a thick wall
+        let block = Place::new().with([109.0, 95.0, 0.0], [111.0, 105.0, 3.0]);
+        let mut walk = Walk::to(block, [100.0, 100.0, 0.0], [109.3, 100.0, 0.0]);
+        walk.arrives(20.0);
+        assert!(walk.feet().x < 109.0 - BODY_RADIUS + 0.05, "at {}", walk.feet());
+        assert_eq!(walk.reroutes, 0, "it stopped against the wall");
+    }
+
+    #[test]
+    fn a_goal_it_cannot_reach_is_not_circled_for_ever() {
+        // a closed yard, larger than the window
+        let yard = Place::new()
+            .with([150.0, 80.0, 0.0], [150.5, 180.0, 4.0])
+            .with([210.0, 80.0, 0.0], [210.5, 180.0, 4.0])
+            .with([150.0, 80.0, 0.0], [210.5, 80.5, 4.0])
+            .with([150.0, 180.0, 0.0], [210.5, 180.5, 4.0]);
+        let mut walk = Walk::to(yard, [100.0, 130.0, 0.0], [180.0, 130.0, 0.0]);
+        walk.dt = 1.0 / 30.0;
+        assert_eq!(walk.run(300.0), Some(Finish::NoProgress), "at {}", walk.feet());
+        assert!(!walk.pilot.leads());
     }
 
     #[test]

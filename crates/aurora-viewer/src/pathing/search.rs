@@ -21,6 +21,23 @@ const OCCUPIED_COST: f32 = 5.0;
 const TRAIL_WORTH: f32 = 0.6;
 /// The window ends this many cells before its edge.
 const EDGE: usize = 3;
+/// What makes an edge of the window that gets no nearer a goal beyond it, or
+/// one near where the walk has been, a last resort: a wall longer than the
+/// window is walked along, away from the goal for a while, without going
+/// back and forth. (A goal in the window that cannot be reached has no way:
+/// the straight walk.)
+const LAST_RESORT: f32 = 10_000.0;
+/// Such an edge costs this much more for each metre it is nearer than
+/// [`BEEN_FAR`] to where the walk has been: it goes on, not back.
+const BEEN_COST: f32 = 10.0;
+const BEEN_FAR: f32 = 20.0;
+/// An edge this near where the walk has been is a way back: a last resort
+/// even when it is nearer the goal, else the walk would come back to the
+/// spot of the wall nearest the goal again and again.
+const BEEN_NEAR: f32 = 6.0;
+/// What an edge of the window costs, walking along something, for turning
+/// from the way the walk goes: this much for a right angle, twice for back.
+const HEADING_COST: f32 = 50.0;
 /// Places a shortcut may miss before the smoothing stops looking further.
 const MISSES: usize = 12;
 
@@ -93,7 +110,7 @@ fn straight(grid: &Grid, r: &Request, goal: Vec3) -> bool {
             // (a goal against a wall is reached from beside it)
             let at = r.start.truncate() + on * (done - 0.1).max(0.0);
             done > 0.0
-                && way.length() - done + 0.1 <= r.slack
+                && way.length() - done + 0.1 <= r.slack.min(r.arrive)
                 && grid.node_at(at.extend(goal.z), SAME_FLOOR).is_some_and(|n| {
                     let at = at.extend(grid.point(n).z);
                     grid.sees(at, goal, GOAL_SPARE) && !grid.crosses_blocked(at, goal)
@@ -254,11 +271,24 @@ fn search(grid: &Grid, r: &Request, goal: Vec3, ends: Vec<Node>) -> Found {
             break;
         }
         let end = ends.contains(&at.node);
-        if end || (!inside && grid.edge_distance(at.node) < EDGE && to_goal(at.node) < far) {
+        if end || (!inside && grid.edge_distance(at.node) < EDGE) {
             // (an end nearer the goal is worth a longer way)
             let worth = if end { 4.0 } else { 1.0 };
+            let last_resort = if end {
+                0.0
+            } else {
+                let p = grid.point(at.node).truncate();
+                let been = r.been.iter().map(|b| b.truncate().distance(p)).fold(BEEN_FAR, f32::min);
+                let back = (BEEN_FAR - been) * BEEN_COST + if been < BEEN_NEAR { LAST_RESORT } else { 0.0 };
+                match r.heading {
+                    Some(on) => back + (1.0 - (p - r.start.truncate()).normalize_or_zero().dot(on)) * HEADING_COST,
+                    None if to_goal(at.node) >= far => LAST_RESORT + back,
+                    None if been < BEEN_NEAR => back,
+                    None => 0.0,
+                }
+            };
             open.push(Reverse(Open {
-                total: cost + to_goal(at.node) * worth,
+                total: cost + to_goal(at.node) * worth + last_resort,
                 node: at.node,
                 arrived: true,
             }));

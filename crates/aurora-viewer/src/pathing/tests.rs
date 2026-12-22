@@ -181,10 +181,13 @@ pub(crate) fn request(start: [f32; 3], goal: [f32; 3]) -> Request {
         start: at(start),
         goal: at(goal),
         slack: 0.5,
+        arrive: 0.5,
         height: HEIGHT,
         keep: Vec::new(),
         trail: Vec::new(),
         blocked: Vec::new(),
+        been: Vec::new(),
+        heading: None,
     }
 }
 
@@ -530,6 +533,28 @@ fn the_trail_keeps_steps_apart_and_forgets_on_flight_and_jumps() {
         trail.observe(Leader::Grounded(Vec3::new(i as f32, 0.0, 20.0)));
     }
     assert_eq!(trail.places().len(), 200, "bounded");
+}
+
+#[test]
+fn a_wall_longer_than_the_window_is_walked_along_not_back() {
+    let place = Place::new().with([120.0, 60.0, 0.0], [120.5, 200.0, 4.0]);
+    // against it, come along it from the first window's edge
+    let came = (0..30)
+        .map(|i| at([60.0 + i as f32 * 2.0, 128.0, 0.0]))
+        .chain((0..10).map(|i| at([119.3, 128.0 + i as f32 * 2.0, 0.0])))
+        .collect();
+    let r = Request {
+        been: came,
+        ..request([119.3, 147.4, 0.0], [246.0, 128.0, 0.0])
+    };
+    let Outcome::Route { points, complete: false } = place.answer(r) else {
+        panic!("a way along the wall");
+    };
+    let end = points[points.len() - 1];
+    assert!(end.y > 155.0 && end.x < 120.0, "on along the wall, not back: {end}");
+    // before: no edge nearer the goal, no way at all
+    let plain = request([119.3, 147.4, 0.0], [246.0, 128.0, 0.0]);
+    assert!(matches!(place.answer(plain), Outcome::Route { complete: false, .. }));
 }
 
 #[test]

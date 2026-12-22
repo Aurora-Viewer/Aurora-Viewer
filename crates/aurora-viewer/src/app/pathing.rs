@@ -209,10 +209,13 @@ impl App {
                 start: feet(position),
                 goal,
                 slack: ap.goal_slack(),
+                arrive: ap.arrival_distance(),
                 height: lift * 2.0,
                 keep: ap.route().map(feet).collect(),
                 trail: ap.nav.trail.places().collect(),
                 blocked: Vec::new(),
+                been: ap.nav.been().to_vec(),
+                heading: ap.nav.heading(),
             };
             ap.nav.ask(request.generation, goal, now);
             let request = Request {
@@ -364,8 +367,14 @@ impl App {
         };
         let feet = course.on_floor(self.world.agent.position - Vec3::Z * lift);
         let walk = &mut self.pathing.demo;
-        walk.walked = walk.walked.min(course.clearance(feet, lift * 2.0));
+        let clear = course.clearance(feet, lift * 2.0);
         let seconds = started.elapsed().as_secs_f32();
+        if clear < walk.walked && clear < 0.3 {
+            // (where a walk came nearest a box, to tell why)
+            let left = self.autopilot.as_ref().map(|ap| ap.route().count());
+            log::info!("demo pathing: {clear:.2} m from a box at {feet} after {seconds:.1} s, waypoints left {left:?}");
+        }
+        walk.walked = walk.walked.min(clear);
         let end = if follow { course.leader_at(led).0 } else { course.goal() };
         // (a followed resident has arrived too)
         let still = !follow || course.leader_at(led).1 == Vec3::ZERO && led > 1.0;
