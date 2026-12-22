@@ -6,6 +6,7 @@ use super::{GeomKey, Instant, MeshStreamer, Stage, Uuid, wanted_code};
 #[derive(Default)]
 pub(super) struct Stats {
     first: u64,
+    pub(super) cached_first: u64,
     repeated: u64,
     after_refusal: u64,
     cancelled: u64,
@@ -21,11 +22,12 @@ impl Stats {
         self.logged = Some(now);
         self.changed = false;
         log::info!(
-            "mesh builds: first={} repeated={} repeated_after_refusal={} cancelled_before_build={}",
+            "mesh builds: first={} repeated={} repeated_after_refusal={} cancelled_before_build={} cached_high_first={}",
             self.first,
             self.repeated,
             self.after_refusal,
-            self.cancelled
+            self.cancelled,
+            self.cached_first
         );
     }
 }
@@ -38,6 +40,11 @@ impl MeshStreamer {
         if !self.on_geometry_done(id, lod, alt, build) {
             return false;
         }
+        self.record_prepared(id, lod, alt);
+        true
+    }
+
+    pub(super) fn record_prepared(&mut self, id: &Uuid, lod: u8, alt: u8) {
         let code = wanted_code(lod, alt);
         if let Some(e) = self.entries.get_mut(id) {
             let bit = 1 << code;
@@ -52,7 +59,6 @@ impl MeshStreamer {
             e.refused &= !bit;
             self.rebuilds.changed = true;
         }
-        true
     }
 
     pub(in crate::scene) fn level_refused(&mut self, key: GeomKey) {
@@ -128,6 +134,9 @@ impl MeshStreamer {
             }
         }
         e.kept_tries &= !(1 << code);
+        if code == 3 {
+            e.first_view = None;
+        }
         self.admission.withdrawn(e);
         self.rebuilds.cancelled += 1;
         self.rebuilds.changed = true;

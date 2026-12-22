@@ -1238,6 +1238,96 @@ fn a_tip_fix_asks_for_the_price_and_its_undo_puts_exact_fit_back() {
     assert!(draft.auto_quote && draft.fix_baseline.is_none());
 }
 
+/// The preview expanded takes the settings' room beside the queue, the
+/// price moving over Options under the queue; Esc, a question of the footer
+/// and Options each bring the settings back.
+#[test]
+fn the_expanded_preview_takes_the_settings_room_until_esc_a_question_or_options() {
+    let mut f = Fixture::new();
+    f.settle();
+    let column = |f: &Fixture| {
+        f.ctx
+            .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("import_preview_column")))
+            .expect("preview column")
+    };
+    let rect = |f: &Fixture, key: &str| f.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(key))).expect(key);
+    let beside = column(&f);
+    let options = rect(&f, "import_options_button");
+    let expand = |f: &mut Fixture| {
+        f.imports.preview_expanded = true;
+        for _ in 0..30 {
+            f.frame(Vec::new());
+        }
+    };
+    expand(&mut f);
+    let wide = column(&f);
+    assert_eq!(wide.right(), beside.right(), "the preview keeps its right edge");
+    assert!(
+        wide.left() < beside.left() - 300.0,
+        "the preview takes the settings' room: {wide:?} from {beside:?}"
+    );
+    let price = rect(&f, "import_footer_price");
+    let under = rect(&f, "import_options_button");
+    assert!(price.bottom() <= under.top(), "the price over Options");
+    assert!(price.right() <= wide.left() + 1.0, "the price under the queue");
+    assert!((under.left() - options.left()).abs() < 1.0, "Options stays where it was");
+    // Esc brings the settings back, and the app leaves it to the window
+    assert!(f.imports.takes_escape(&f.ctx));
+    f.frame(vec![egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }]);
+    assert!(!f.imports.preview_expanded, "Esc");
+    assert!(!f.imports.takes_escape(&f.ctx), "the next Esc is the world's");
+    assert!(f.imports.open, "Esc only sets the preview back: the window stays");
+    for _ in 0..30 {
+        f.frame(Vec::new());
+    }
+    assert_eq!(column(&f), beside, "back beside the settings");
+    // closed while expanded: it opens again beside the settings
+    expand(&mut f);
+    f.imports.window_closed();
+    assert!(!f.imports.preview_expanded, "closed");
+    // the footer's question needs its whole width
+    expand(&mut f);
+    f.imports.confirm = true;
+    f.frame(Vec::new());
+    assert!(!f.imports.preview_expanded, "a question of the footer");
+    f.imports.confirm = false;
+    // Options opens the settings' page
+    expand(&mut f);
+    f.imports.tab = Tab::Permissions;
+    f.frame(Vec::new());
+    assert!(!f.imports.preview_expanded, "Options");
+    f.imports.tab = Default::default();
+    // a row whose preview has no expand button (the texture)
+    expand(&mut f);
+    let texture = f.imports.entries[1].id;
+    f.click_row(texture);
+    f.frame(Vec::new());
+    assert_eq!(f.imports.active, Some(texture));
+    assert!(!f.imports.preview_expanded, "a texture's preview has no button to set it back");
+    // a message, in the price's place where the queue has no room for
+    // both, over the button and whole (its line's room is added)
+    let mesh = f.imports.entries[0].id;
+    f.click_row(mesh);
+    f.frame(Vec::new());
+    f.imports.message = "Something went wrong".into();
+    f.ctx
+        .data_mut(|d| d.remove::<egui::Rect>(egui::Id::unique("import_footer_message")));
+    expand(&mut f);
+    let message = rect(&f, "import_footer_message");
+    let options = rect(&f, "import_options_button");
+    assert!(
+        message.bottom() < options.top() && message.height() > 10.0,
+        "{message:?} over {options:?}"
+    );
+    assert!(message.top() > column(&f).top() + 400.0, "in the footer: {message:?}");
+}
+
 /// A mesh rigged to the pelvis and its Fitted Mesh volume, the file moving
 /// the pelvis 2 cm, uploaded with its weights and joint positions.
 fn rigged_entry() -> Entry {
@@ -2035,69 +2125,103 @@ fn the_footers_shortened_message_shows_whole_once_under_the_pointer() {
 
 #[test]
 fn the_footers_message_keeps_a_sign_beside_the_price_in_a_short_row() {
-    let error = "photo 023.png changed or is no longer there since it was imported. Reload the file before uploading it.";
-    // letters, price, the message as its sign, the price whole
-    let cases = [
-        (1.0, 960, false, true),
-        (1.6, 960, false, true),
-        (2.0, 20_000, true, true),
-        (2.0, 1_000_000, true, false),
-    ];
-    for (letters, cost, sign, whole) in cases {
-        let mut f = Fixture::new();
-        f.theme.apply(&f.ctx, letters);
-        f.ctx.all_styles_mut(|style| {
-            style.interaction.tooltip_delay = 0.0;
-            style.interaction.show_tooltips_only_when_still = false;
-        });
-        // the queue folded to its rail: the shortest row
-        f.ctx
-            .data_mut(|d| d.insert_persisted(egui::Id::unique("import_queue_width"), 64.0_f32));
-        f.imports.demo_started = true;
-        f.world.balance = Some(1_000_000);
-        f.imports.entries.remove(0);
-        f.imports.active = Some(f.imports.entries[0].id);
-        f.imports.message = error.into();
-        for large in [false, true] {
-            f.imports.cost_overrides.insert((Kind::Texture, large), cost);
-        }
-        f.settle();
-        widgets::size_floater(&f.ctx, WINDOW, Vec2::new(super::studio::MIN_SIZE.x, 700.0));
-        f.settle();
-        let (options, message, price) = (
-            f.rect("import_options_button"),
-            f.rect("import_footer_message"),
-            f.rect("import_footer_price"),
-        );
-        let case = format!("{letters}, L$ {cost}: {options:?}, {message:?}, {price:?}");
-        assert!(
-            message.left() >= options.right() && message.right() <= price.left(),
-            "clear of both: {case}"
-        );
-        assert_eq!(message.width() <= 18.0, sign, "words, or their sign: {case}");
-        f.frame(vec![egui::Event::PointerMoved(message.center())]);
-        let output = f.settle();
-        let texts: Vec<_> = output
-            .shapes
-            .iter()
-            .filter_map(|s| match &s.shape {
-                egui::Shape::Text(t) => Some(t),
-                _ => None,
-            })
-            .collect();
-        let tips = texts.iter().filter(|t| t.galley.text() == error && !t.galley.elided).count();
-        assert_eq!(tips, 1, "the whole message, once: {case}");
-        let priced = texts
-            .iter()
-            .find(|t| t.galley.text() == format!("L$ {cost}") && price.contains(t.visual_bounding_rect().center()))
-            .expect("the price");
-        assert_eq!(!priced.galley.elided, whole, "the price whole: {case}");
-        let word = aurora_i18n::tr!("import-options");
-        assert!(
-            texts.iter().all(|t| t.galley.text() != word || !t.galley.elided),
-            "Options whole: {case}"
-        );
+    // The message's and the price's room is what the row's words leave, so
+    // it depends on the interface language, which is process-wide and
+    // follows the PC's by default: English in the CI, French on a French PC,
+    // where "Tout envoyer" is wider than "Upload all": the message is its
+    // sign from 160 % letters, and at 200 % a price of five figures is cut
+    // short too, whole under the pointer. Run alone and check each language
+    // with its own widths. Japanese is left out: the tests' fonts do not
+    // have its letters.
+    const ALONE: &str = "AURORA_TEST_IMPORT_FOOTER_SIGN_ALONE";
+    if std::env::var_os(ALONE).is_none() {
+        let path = concat!(module_path!(), "::the_footers_message_keeps_a_sign_beside_the_price_in_a_short_row");
+        let (_, name) = path.split_once("::").expect("test module path");
+        let run = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+            .args([name, "--exact", "--test-threads=1"])
+            .env(ALONE, "1")
+            .output()
+            .expect("the test binary starts");
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "the run in each language failed:\n{stdout}\n{stderr}");
+        assert!(stdout.contains("1 passed"), "the run in each language ran this test:\n{stdout}");
+        return;
     }
+    // letters, price, then in English and in French: the message as its
+    // sign, the price whole
+    let cases = [
+        (1.0, 960, [(false, true), (false, true)]),
+        (1.6, 960, [(false, true), (true, true)]),
+        (2.0, 20_000, [(true, true), (true, false)]),
+        (2.0, 1_000_000, [(true, false), (true, false)]),
+    ];
+    for (column, language) in ["en", "fr"].into_iter().enumerate() {
+        aurora_i18n::select(language, None);
+        assert_eq!(aurora_i18n::language(), language);
+        for (letters, cost, expected) in cases {
+            let (sign, whole) = expected[column];
+            footer_message_in_a_short_row(language, letters, cost, sign, whole);
+        }
+    }
+}
+
+/// One case of the test above, in the current language.
+fn footer_message_in_a_short_row(language: &str, letters: f32, cost: i32, sign: bool, whole: bool) {
+    let error = "photo 023.png changed or is no longer there since it was imported. Reload the file before uploading it.";
+    let mut f = Fixture::new();
+    f.theme.apply(&f.ctx, letters);
+    f.ctx.all_styles_mut(|style| {
+        style.interaction.tooltip_delay = 0.0;
+        style.interaction.show_tooltips_only_when_still = false;
+    });
+    // the queue folded to its rail: the shortest row
+    f.ctx
+        .data_mut(|d| d.insert_persisted(egui::Id::unique("import_queue_width"), 64.0_f32));
+    f.imports.demo_started = true;
+    f.world.balance = Some(1_000_000);
+    f.imports.entries.remove(0);
+    f.imports.active = Some(f.imports.entries[0].id);
+    f.imports.message = error.into();
+    for large in [false, true] {
+        f.imports.cost_overrides.insert((Kind::Texture, large), cost);
+    }
+    f.settle();
+    widgets::size_floater(&f.ctx, WINDOW, Vec2::new(super::studio::MIN_SIZE.x, 700.0));
+    f.settle();
+    let (options, message, price) = (
+        f.rect("import_options_button"),
+        f.rect("import_footer_message"),
+        f.rect("import_footer_price"),
+    );
+    let case = format!("{language}, {letters}, L$ {cost}: {options:?}, {message:?}, {price:?}");
+    assert!(
+        message.left() >= options.right() && message.right() <= price.left(),
+        "clear of both: {case}"
+    );
+    assert_eq!(message.width() <= 18.0, sign, "words, or their sign: {case}");
+    f.frame(vec![egui::Event::PointerMoved(message.center())]);
+    let output = f.settle();
+    let texts: Vec<_> = output
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some(t),
+            _ => None,
+        })
+        .collect();
+    let tips = texts.iter().filter(|t| t.galley.text() == error && !t.galley.elided).count();
+    assert_eq!(tips, 1, "the whole message, once: {case}");
+    let priced = texts
+        .iter()
+        .find(|t| t.galley.text() == format!("L$ {cost}") && price.contains(t.visual_bounding_rect().center()))
+        .expect("the price");
+    assert_eq!(!priced.galley.elided, whole, "the price whole: {case}");
+    let word = aurora_i18n::tr!("import-options");
+    assert!(
+        texts.iter().all(|t| t.galley.text() != word || !t.galley.elided),
+        "Options whole: {case}"
+    );
 }
 
 /// The second word is about as wide as the Japanese one, whose letters the

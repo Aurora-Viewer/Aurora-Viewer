@@ -139,6 +139,7 @@ mod exposure;
 pub mod far_objects;
 pub mod far_survey;
 pub mod far_terrain;
+mod fg_labels;
 mod film_readback;
 mod fit_clip;
 pub use fit_clip::FitClipParams;
@@ -182,6 +183,7 @@ pub mod pipeline_cache;
 #[cfg(test)]
 mod portal_tests;
 pub mod present;
+pub mod present_gate;
 pub mod preview;
 mod preview_blend;
 mod preview_mesh;
@@ -243,6 +245,8 @@ pub mod vulkan_drivers;
 pub mod vulkan_layers;
 pub mod water_effects;
 pub mod water_fft;
+#[cfg(test)]
+mod water_mirror_tests;
 mod water_ocean_gpu;
 mod water_optics;
 pub mod water_sea;
@@ -287,7 +291,7 @@ pub use film_readback::{FilmFrame, FilmRequest, Shutter, overlay_rect};
 pub use gpu_cull::set_whole_chunk_uploads;
 pub use histogram::HISTOGRAM_BINS;
 pub use hud::HudView;
-pub use label_depth::{WORLD_OVERLAY_NEAR_W, clip_world_line, world_label_at, world_line_at};
+pub use label_depth::{WORLD_OVERLAY_NEAR_W, clip_world_line, world_label_at, world_label_of, world_line_at};
 pub use main_thread::{GpuInfo, Renderer, VulkanLimits};
 pub use outside::{OutsideEvent, OutsideFrame, same_picture};
 /// The window's settings trace nothing for DLSS Ray Reconstruction
@@ -426,7 +430,7 @@ pub use textures::{MASK_CUTOFF, MipLevel, alpha_coverage, build_mips, build_mips
 pub use types::*;
 pub use ui_blur::{blurred_backdrop, set_ui_blur};
 pub use ui_frame::{EguiFrame, EguiHandOver, vr_hint_marker};
-pub use ui_glass::{glass_diamond, glass_panel, glass_panel_faded, glass_region, scale_glass_radius};
+pub use ui_glass::{glass_diamond, glass_panel, glass_panel_faded, glass_panel_over, glass_region, scale_glass_radius};
 pub use ui_world::end_world_labels;
 pub use upload::{StagedMesh, StagedTexture, StagingPool, TexelFormat};
 
@@ -492,9 +496,18 @@ pub(crate) fn water_shader_source(files: &[&str], baked: &'static str) -> std::b
     if !demo && !reload {
         return baked.into();
     }
+    // the demo alone reads its build's own checkout, or keeps the baked shader
+    let demo_folder = match (demo && !reload).then(shader_reload::demo_folder) {
+        Some(None) => return baked.into(),
+        found => found.flatten(),
+    };
     let mut source = String::new();
     for file in files {
-        match shader_reload::read(file) {
+        let text = match demo_folder {
+            Some(dir) => std::fs::read_to_string(dir.join(file)).map(std::sync::Arc::<str>::from),
+            None => shader_reload::read(file),
+        };
+        match text {
             Ok(text) => {
                 source.push_str(&text);
                 source.push('\n');

@@ -279,6 +279,9 @@ pub mod market;
 /// A Mask of cutoff 255 over an alpha just under opaque (AURORA_DEMO_MASK_255).
 #[path = "demo_mask_255.rs"]
 pub mod mask_255;
+/// Our avatar wears a rigged mesh body with stockings (AURORA_DEMO_MESH_BODY).
+#[path = "demo_mesh_body.rs"]
+pub mod mesh_body;
 /// The plaza's mirror, and blended faces in front of it
 /// (AURORA_DEMO_MIRROR).
 #[path = "demo_mirror.rs"]
@@ -647,7 +650,14 @@ fn sea_island(x: f32, y: f32) -> f32 {
     let r2 = (x - 26.0).powi(2) + (y - 152.0).powi(2);
     // and an inland lake, about 90 m across, in a hollow of the dunes
     let lake2 = (x - 150.0).powi(2) / 1.6 + (y - 80.0).powi(2);
-    7.5 * (-r2 / 220.0).exp() - 14.0 * (-lake2 / 1400.0).exp()
+    // (tall enough to stand well over the waves in their reflection)
+    static TALL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let top = if *TALL.get_or_init(|| water::mode().is_some_and(|m| m.contains("sea-mirror"))) {
+        22.0
+    } else {
+        7.5
+    };
+    top * (-r2 / 220.0).exp() - 14.0 * (-lake2 / 1400.0).exp()
 }
 
 /// `AURORA_DEMO_ALPHA_PLANES=<n>[,<alpha>[,<spacing>]]`: the panes (from
@@ -4103,6 +4113,7 @@ fn demo_folder(f: Uuid, owner: Uuid) -> aurora_net::inventory::FolderContents {
             everyone_mask: 0,
             next_owner_mask: 0,
             thumbnail: Uuid::nil(),
+            thumbnail_known: false,
             base_mask: 0x7fffffff,
             owner_mask: 0x7fffffff,
             last_owner: uuid::Uuid::nil(),
@@ -7967,12 +7978,14 @@ pub fn events() -> Vec<NetEvent> {
         let haze = fields.next().and_then(|s| s.parse::<f64>().ok());
         let ambient = fields.next().and_then(demo_ambient);
         let probe_ambiance = fields.next().and_then(|s| s.parse::<f64>().ok());
+        let sunlight = fields.next().and_then(demo_ambient);
         Some(demo_sky(
             Vec3::new(0.55, 0.35, 0.6).normalize(),
             gamma,
             haze,
             ambient,
             probe_ambiance,
+            sunlight,
         ))
     });
     if let Some(environment) = sky {
@@ -11834,14 +11847,21 @@ fn demo_ambient(s: &str) -> Option<[f64; 3]> {
     }
 }
 
-fn demo_sky(sun: Vec3, gamma: f64, haze_distance: Option<f64>, ambient: Option<[f64; 3]>, probe_ambiance: Option<f64>) -> Llsd {
+fn demo_sky(
+    sun: Vec3,
+    gamma: f64,
+    haze_distance: Option<f64>,
+    ambient: Option<[f64; 3]>,
+    probe_ambiance: Option<f64>,
+    sunlight: Option<[f64; 3]>,
+) -> Llsd {
     use aurora_llsd::llsd_map;
     let q = Quat::from_rotation_arc(Vec3::X, sun);
     let arr = |v: &[f64]| Llsd::Array(v.iter().map(|x| Llsd::Real(*x)).collect());
     let mut sky = llsd_map! {
         "type" => "sky",
         "sun_rotation" => arr(&[q.x as f64, q.y as f64, q.z as f64, q.w as f64]),
-        "sunlight_color" => arr(&[2.2, 2.34, 2.7]),
+        "sunlight_color" => arr(&sunlight.unwrap_or([2.2, 2.34, 2.7])),
         "gamma" => gamma,
     };
     let mut haze = aurora_llsd::Map::new();

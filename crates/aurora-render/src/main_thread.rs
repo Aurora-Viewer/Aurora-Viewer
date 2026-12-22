@@ -582,6 +582,9 @@ pub struct Renderer {
     /// The second camera's view to draw after the next frame
     /// (second_view.rs); asked again every frame the window is open.
     pub second_view: Option<crate::second_view::SecondViewJob>,
+    /// The window's present gate, for the next frame to take
+    /// ([`Renderer::set_present_gate`]).
+    present_gate: Option<Box<dyn crate::present_gate::PresentGate>>,
     /// Set by the device-lost callback (device_lost.rs).
     lost: DeviceLost,
     /// Reads the driver's fault report at a loss; `lost` holds it weakly.
@@ -1252,6 +1255,7 @@ impl Renderer {
             shore_maps: Vec::new(),
             lost_textures: Vec::new(),
             second_view: None,
+            present_gate: None,
             lost,
             _fault_report: fault_report,
             // one of the list for each renderer of the run (a recovery's
@@ -1573,6 +1577,11 @@ impl Renderer {
         &self.msaa_supported
     }
 
+    /// The surface can be read back: a capture asked of it answers.
+    pub fn can_capture(&self) -> bool {
+        self.can_capture
+    }
+
     /// Whether the device can draw the blended faces in the exact order of
     /// their fragments (`RiggedBlendDepth::Exact`).
     pub fn blend_exact_supported(&self) -> bool {
@@ -1706,6 +1715,14 @@ impl Renderer {
 
     pub fn set_vsync(&mut self, vsync: bool) {
         self.vsync = vsync;
+    }
+
+    /// The windowing side of the window's present gate (present_gate.rs):
+    /// on a Wayland compositor without `wp_fifo_manager_v1`, a Fifo present
+    /// then waits a bounded time for the compositor instead of the driver's
+    /// unbounded wait. Sent with the next frame.
+    pub fn set_present_gate(&mut self, gate: Box<dyn crate::present_gate::PresentGate>) {
+        self.present_gate = Some(gate);
     }
 
     /// Frame generation may run on the next frames: only while the
@@ -2394,6 +2411,7 @@ impl Renderer {
             histogram: self.histogram_request.take(),
             thumbnail: self.thumbnail_request.take(),
             second_view: self.second_view.take(),
+            present_gate: self.present_gate.take(),
             motion_cut: std::mem::take(&mut self.motion_cut),
             world_shift: std::mem::take(&mut self.world_shift),
             input_at: self.input_at.take(),

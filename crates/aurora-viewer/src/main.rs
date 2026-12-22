@@ -123,6 +123,7 @@ mod physics_editor;
 mod pose_stand;
 mod power_saving;
 mod power_state;
+mod present_gate;
 mod proxy;
 mod raw_mouse;
 mod recorder;
@@ -213,9 +214,6 @@ fn main() -> anyhow::Result<()> {
     // the stochastic transparency's measurement switches that weaken it
     // (AURORA_ST_GUARDS) are read by development builds alone
     aurora_render::oit_stochastic::set_development_build(env!("AURORA_BUILD_PROFILE") != "release");
-    // the shader reload (Dev Toolbox T2, AURORA_SHADER_RELOAD) reads the
-    // source checkout: development builds alone
-    aurora_render::shader_reload::set_development_build(env!("AURORA_BUILD_PROFILE") != "release");
     // the network's measurement variables that ask the grid for more than
     // a Second Life viewer does (AURORA_THROTTLE_MAX_KBPS,
     // AURORA_FETCH_SLOTS): development builds alone
@@ -258,6 +256,10 @@ fn main() -> anyhow::Result<()> {
     aurora_i18n::select("default", cli::get().language.as_deref());
     crash::start();
     logging::init();
+    // the shader reload (Dev Toolbox T2, AURORA_SHADER_RELOAD) reads the
+    // source checkout: development builds alone. After the log starts, so
+    // that the folder it found reaches the log
+    aurora_render::shader_reload::set_development_build(env!("AURORA_BUILD_PROFILE") != "release");
     // #2970: a desktop's 1024 open files run out in a busy region
     open_files::raise();
     // Preferences › Network › Proxy: before the first connection of the

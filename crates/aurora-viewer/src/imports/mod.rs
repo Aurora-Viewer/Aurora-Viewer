@@ -137,6 +137,113 @@ impl ImageSizeLimit {
     }
 }
 
+/// What wears a rigged mesh in its preview's Weights view (human request,
+/// 2026-12-21): our own avatar in what it wears, the standard body, or the
+/// skeleton alone (the rig preview, as before).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum MeshBody {
+    #[default]
+    Own,
+    Standard,
+    Skeleton,
+}
+
+/// What the body of a rigged mesh's Weights view does (human request,
+/// 2026-12-21): a still T-pose or A-pose, made by this viewer, or a move,
+/// played from the Aurora AO's list for that state (the animation its list
+/// is on now) and offered only where it has one, the AO on or off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum MeshPose {
+    TPose,
+    /// The default: the same for everyone, whatever their AO has (human
+    /// request, 2026-12-22).
+    #[default]
+    APose,
+    Standing,
+    Walking,
+    Running,
+    Sitting,
+    Flying,
+}
+
+impl MeshPose {
+    pub const ALL: [Self; 7] = [
+        Self::TPose,
+        Self::APose,
+        Self::Standing,
+        Self::Walking,
+        Self::Running,
+        Self::Sitting,
+        Self::Flying,
+    ];
+    /// The moves, in `AoMoves`' order.
+    pub const MOVES: [crate::ao::State; 5] = [
+        crate::ao::State::Standing,
+        crate::ao::State::Walking,
+        crate::ao::State::Running,
+        crate::ao::State::Sitting,
+        crate::ao::State::Flying,
+    ];
+
+    /// The AO state of a move; None for the still poses.
+    pub fn state(self) -> Option<crate::ao::State> {
+        match self {
+            Self::TPose | Self::APose => None,
+            Self::Standing => Some(Self::MOVES[0]),
+            Self::Walking => Some(Self::MOVES[1]),
+            Self::Running => Some(Self::MOVES[2]),
+            Self::Sitting => Some(Self::MOVES[3]),
+            Self::Flying => Some(Self::MOVES[4]),
+        }
+    }
+
+    /// Whether it can be shown: a still pose always, a move once our AO has
+    /// an animation for it (human request, 2026-12-22).
+    pub fn usable(self, ao: &AoMoves) -> bool {
+        self.state().is_none() || ao.of(self).is_some()
+    }
+
+    /// The pose shown for this choice: the T-pose stands in for a move our AO
+    /// has nothing for. The choice itself is kept.
+    pub fn shown(self, ao: &AoMoves) -> Self {
+        if self.usable(ao) { self } else { Self::TPose }
+    }
+
+    /// The animations it plays: the still poses' own, or our AO's for the
+    /// move (all of an entry that plays several together, and its layers').
+    pub fn animations(self, ao: &AoMoves) -> Vec<Uuid> {
+        match self.shown(ao) {
+            Self::APose => vec![mesh::preview::A_POSE],
+            pose => ao.of(pose).map_or_else(|| vec![mesh::preview::T_POSE], <[Uuid]>::to_vec),
+        }
+    }
+}
+
+/// What the Aurora AO's set has for the mesh preview's moves.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AoMoves {
+    /// In `MeshPose::MOVES`' order; empty: nothing usable for that move.
+    pub animations: [Vec<Uuid>; 5],
+    pub folders: AoFolders,
+}
+
+/// How far the AO's folders are read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AoFolders {
+    #[default]
+    Loading,
+    Failed,
+    Read,
+}
+
+impl AoMoves {
+    fn of(&self, pose: MeshPose) -> Option<&[Uuid]> {
+        let state = pose.state()?;
+        let index = MeshPose::MOVES.iter().position(|s| *s == state)?;
+        Some(self.animations[index].as_slice()).filter(|a| !a.is_empty())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
@@ -180,6 +287,12 @@ pub struct Preferences {
     #[serde(deserialize_with = "animation_model::deserialize_local_models")]
     pub animation_models: Vec<animation_model::Saved>,
     pub animation_model_last: Option<Uuid>,
+    /// What wears a rigged mesh in the Weights view (our own avatar by
+    /// default, as the animation preview; the standard body stands in while
+    /// we are not in the world).
+    pub mesh_preview_body: MeshBody,
+    /// What that body does (T-pose, A-pose or a move).
+    pub mesh_preview_pose: MeshPose,
     pub mesh_auto_weights: bool,
     pub mesh_auto_preview_weights: bool,
     pub mesh_reliable_default: bool,
@@ -221,6 +334,8 @@ impl Default for Preferences {
             animation_own_avatar: true,
             animation_models: Vec::new(),
             animation_model_last: None,
+            mesh_preview_body: MeshBody::Own,
+            mesh_preview_pose: MeshPose::APose,
             mesh_auto_weights: true,
             mesh_auto_preview_weights: true,
             mesh_reliable_default: false,
@@ -477,6 +592,12 @@ pub struct Entry {
     pub local_published: bool,
     pub local_generation: u64,
     pub local_failed_generation: Option<u64>,
+    /// What was being prepared for the world was out of date once ready (the
+    /// row or its preview changed meanwhile): it is prepared again, a first
+    /// Try it on included.
+    pub local_again: bool,
+    /// The generation being prepared (`local_pending`).
+    pub local_job_generation: u64,
     pub local_slots: HashMap<Uuid, u32>,
     pub local_mesh_ids: Vec<Uuid>,
     /// A local mesh's faces' two looks (`local::UPLOAD_LOOK`, `FULL_LOOK`):
@@ -587,6 +708,30 @@ impl Entry {
         true
     }
 
+    /// Its local look is to be prepared (again) for the world: one already
+    /// there, coming back or dropped on the way and out of date, or an image
+    /// or a material, selectable before its first application (a mesh's
+    /// resources load on demand).
+    pub fn wants_local(&self) -> bool {
+        (self.local_published
+            || self.local_restore_active
+            || self.local_again
+            || (self.local && matches!(self.source, Some(Source::Texture(_) | Source::Stored(..) | Source::Material { .. }))))
+            && self.source.is_some()
+            && !self.local_pending
+            && (!self.local_published || self.local_generation != self.preview_generation)
+            && self.local_failed_generation != Some(self.preview_generation)
+    }
+
+    /// What was prepared for `generation` came out of date: prepared again,
+    /// unless a newer one is already on its way.
+    pub fn local_outdated(&mut self, generation: u64) {
+        if self.local_job_generation == generation {
+            self.local_pending = false;
+            self.local_again = true;
+        }
+    }
+
     pub fn invalidate_preview(&mut self) -> Option<String> {
         self.preview_generation += 1;
         // Keep the last model on screen while a worker prepares its replacement.
@@ -659,6 +804,8 @@ impl Entry {
             local_published: false,
             local_generation: 0,
             local_failed_generation: None,
+            local_again: false,
+            local_job_generation: 0,
             local_slots: HashMap::new(),
             local_mesh_ids: Vec::new(),
             local_mesh_materials: Vec::new(),
@@ -890,8 +1037,17 @@ pub struct Imports {
     /// Our avatar is in the world: the own stage can be made (else the
     /// chosen model stands in). Set by the app each frame.
     pub own_stage_possible: bool,
+    /// The Aurora AO's animation for each of `MeshPose::MOVES`, the one its
+    /// list is on now (set by the app each frame).
+    pub ao_moves: AoMoves,
     /// The animation the own stage's copy put in the scene's store.
     pub own_stage_bound: Option<Uuid>,
+    /// The preview fills the window beside the queue, the settings column
+    /// set aside (its expand button, Esc back; human request, 2026-12-21).
+    /// Not kept between sessions.
+    pub preview_expanded: bool,
+    /// The layer the window was last drawn on (`takes_escape`).
+    pub window_layer: Option<egui::LayerId>,
     pub animation_model_cache: HashMap<Uuid, std::sync::Weak<animation_model::Model>>,
     animation_model_selection: animation_model::Selection,
     pub animation_models_dirty: bool,
@@ -982,7 +1138,10 @@ impl Default for Imports {
             own_stage: Default::default(),
             own_stage_wanted: None,
             own_stage_possible: false,
+            ao_moves: AoMoves::default(),
             own_stage_bound: None,
+            preview_expanded: false,
+            window_layer: None,
             animation_model_cache: HashMap::new(),
             animation_model_selection: Default::default(),
             animation_models_dirty: false,
@@ -1117,6 +1276,7 @@ impl Imports {
     /// dialog could not be left open behind it (a waiting confirmation holds
     /// Live rows, Add to the upload and folders).
     pub fn window_closed(&mut self) {
+        self.preview_expanded = false;
         let quick = self.quick.as_ref().is_some_and(|quick| self.pending_files == Some(quick.request()));
         if !quick && let Some(owner) = self.pending_picker.as_ref().and_then(|picker| picker.owner) {
             self.cancel_file_picker(owner);
@@ -1131,6 +1291,20 @@ impl Imports {
         {
             self.local_rez = None;
         }
+    }
+
+    /// Escape sets the expanded preview back, and does nothing else: the
+    /// window is the one in front, with nothing over it (a menu, a dialog, a
+    /// text being typed). The app asks too, so that the key does not also
+    /// put the world's camera back.
+    pub fn takes_escape(&self, ctx: &egui::Context) -> bool {
+        self.open
+            && self.preview_expanded
+            && !ctx.text_edit_focused()
+            && !egui::Popup::is_any_open(ctx)
+            && ctx.memory(|m| m.top_modal_layer()).is_none()
+            && self.window_layer.is_some()
+            && ctx.top_layer_id() == self.window_layer
     }
 
     /// Open the queue without requesting a native file picker.
@@ -2049,7 +2223,7 @@ impl Imports {
                                 }
                             }
                         } else {
-                            entry.local_pending = false;
+                            entry.local_outdated(generation);
                         }
                     }
                 }

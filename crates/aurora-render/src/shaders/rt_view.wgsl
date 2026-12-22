@@ -254,19 +254,32 @@ const LAYER_REACH: f32 = 0.03;
 // is `flat` is a layer lying on that surface: met within `lying`
 // (`lying_on`) and turned as the surface (within about 25°), as the sheets
 // of a sea's waves and foam over the sand. A wall or a plant rising from
-// the surface is not, and casts. Only the alpha-masked and blended faces
-// come here (the traversal commits the opaque ones itself): an opaque
-// sheet lying on a surface still casts.
+// the surface is not, and casts. Nor is a face drawn from one side that
+// the ray meets from its front: a layer lying on the surface is met from
+// behind by the ray that leaves the surface, and a front is a way into
+// what the face closes. A worn mesh body's skin is alpha-masked under its
+// bakes and met from both sides (rt_shadows.rs: the posed level is not
+// culled), and a grazing ray, whose reach is long (`lying_on`), crossed the
+// low swell of skin before it in and out as two layers, wherever that skin
+// was turned like the facet the ray left: the sun came through in the
+// shapes of those facets, and the edge of the shadow down a body's side was
+// saw-toothed (the demo's mesh body, its skin masked). Asked before the
+// face's surface is read. Only the alpha-masked and blended faces come
+// here (the traversal commits the opaque ones itself): an opaque sheet
+// lying on a surface still casts.
 fn lies_on(c: RayIntersection, posed: bool, dir: vec3<f32>, flat: vec3<f32>, lying: f32) -> bool {
     if (c.kind != RAY_QUERY_INTERSECTION_TRIANGLE || c.t >= lying) {
         return false;
     }
     let h = hit_of(posed, c.instance_custom_data, c.geometry_index, c.primitive_index);
+    // (`AURORA_RT_AB`'s `fold` taken out, rt_shadows.rs `ab_fold_off`: from
+    // either side, as before)
+    if (c.front_face && !two_sided(h.record) && (tex_clock.w & 16u) == 0u) {
+        return false;
+    }
     let s = surface_at(h.record, h.primitive, c.barycentrics, dir);
     return abs(dot(s.normal, flat)) > LAYER_TURN;
 }
-
-// The cosine of the most a layer lying on a surface may be turned from it.
 const LAYER_TURN: f32 = 0.9;
 
 // What a pane of glass (the candidate `c` of a sun ray, as `lies_on`)

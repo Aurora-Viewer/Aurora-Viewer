@@ -3040,6 +3040,12 @@ LUT_3D_SIZE {n}
         crate::ui::widgets::toggle_floater(&self.egui_ctx, id, &mut self.panels.snapshot);
     }
 
+    /// The toolbar's 360 button closes the photo window, minimized or not.
+    pub(super) fn photo_window_toggled_off(&mut self) {
+        self.panels.snapshot = false;
+        crate::ui::widgets::closed_by_user(&self.egui_ctx, photo_window_id(self.photo_style()));
+    }
+
     /// Escape leaves the full-frame view, then brings the free camera back,
     /// instead of resetting the camera. In the viewfinder: a menu open
     /// closes, the free camera comes back, the first person view ends, then
@@ -3494,6 +3500,18 @@ LUT_3D_SIZE {n}
                 log::info!("photo quality: climbed to step {current} of {}", plan.steps - 1);
                 self.photo_quality_log(renderer, &plan);
             }
+            // The step held, but the user's values may have changed
+            // meanwhile (a blend order switched in Preferences): the plan
+            // is rebuilt from them, so its values must be reconciled even
+            // at the same step, or a change that only alters the boost's
+            // anti-aliasing (the exact order keeping the user's, the sorted
+            // order taking MSAA 8x) never reaches the settings. `retarget`
+            // keeps the settings the user changed themselves.
+            let before = crate::graphics_presets::Values::read(&self.settings);
+            held.retarget(&mut self.settings, plan.values);
+            if crate::graphics_presets::Values::read(&self.settings) != before {
+                self.snapshots.settings_changed = true;
+            }
             return;
         }
         let lowered = next.step > current;
@@ -3822,7 +3840,7 @@ LUT_3D_SIZE {n}
                 vf.drawer = v.drawer;
                 vf.light = v.light;
                 vf.hinted = v.menu || v.help || v.drawer || vf.looks || v.light;
-                if v.poser && self.ik_editor.toggle_poser() {
+                if v.poser && self.ik_editor.toggle_poser(&self.egui_ctx) {
                     // the window in its mode (the compact one by default)
                     let window = self.ik_editor.poser_window(&self.settings.poser);
                     crate::ui::widgets::open_floater(&self.egui_ctx, window, &mut self.ik_editor.open);

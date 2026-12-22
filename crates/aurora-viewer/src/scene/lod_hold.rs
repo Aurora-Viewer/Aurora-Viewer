@@ -1,65 +1,32 @@
-//! When the generated levels of detail are made: once the scene has loaded.
+//! Showing original meshes and scheduling optional geometry.
 //!
-//! With "Repair poor levels of detail" or "Lighten dense meshes seen from a
-//! distance" on, a mesh is drawn as uploaded first and its generated levels
-//! are made afterwards (meshes.rs, "Shown as uploaded first"). While the
-//! scene loads they are held back (`MeshStreamer::set_hold`): the block of
-//! the high level a repair downloads and the simplifier's job would compete
-//! with the meshes and textures still arriving, for the connections to the
-//! asset servers and for the job pool. Aurora's own: the reference viewers
-//! draw every level as uploaded.
+//! With mesh optimization and the default order, a viewer can draw a
+//! mesh as uploaded as soon as its level arrives. Lighter high versions
+//! use source blocks already held. On pools of two or more workers,
+//! `load` samples the whole machine in the background. Spare capacity
+//! and steady frames allow small batches even during network activity.
+//! Leave a worker for ordinary streaming. When short jobs use the pool
+//! every frame but drain before the next, one high can follow them.
 //!
-//! **The signal.** The scene loads while:
-//! - a mesh arrives (`MeshStreamer::loading`): a download that what is
-//!   shown first waits for, a disk cache read or a parse not kept yet, a
-//!   first geometry not on the GPU yet. Any of them, since a mesh not shown
-//!   yet is what the generated levels must not delay;
-//! - more than `TEXTURES_QUIET` textures are downloading or decoding
-//!   (`TextureStats::fetching`, `decoding`). Not none: a few textures
-//!   refine at every move of the camera, which is not an arrival, and each
-//!   takes one thread of a pool of a dozen or more.
+//! Lower-level repairs may need another download. Keep their usual
+//! release after `QUIET` without initial mesh work and with at most
+//! `TEXTURES_QUIET` textures downloading or decoding. In repair-only
+//! mode, a fully idle pool can build small batches of local static
+//! meshes before that. Generated requests do not count as initial
+//! loading, so they cannot keep each other waiting.
 //!
-//! It is calm once neither was true for `QUIET`, so that a gap between two
-//! bursts of an arrival does not let everything go. `Jobs::pending` is not
-//! read: it counts every job, those of the generated levels too, which
-//! would hold each other back; the downloads and jobs of the generated
-//! levels are left out of `MeshStreamer::loading` for the same reason.
+//! A busy region may never settle. After `LONGEST` each request can
+//! leave the hold independently. On the paced path even overdue high
+//! variants are limited to one at a time when normal admission is
+//! blocked. This always requires spare capacity and steady frames.
 //!
-//! A short idle interval can serve a few requested levels whose blocks
-//! are already in memory. Only static meshes qualify: their jobs cannot
-//! recruit extra workers to process faces. Arrival, the visible textures,
-//! pending uploads, pipeline builds and other jobs take priority. Neither the usual
-//! two-second hold nor the maximum wait of the remaining meshes changes.
-//!
-//! **Never for ever.** A busy region may never stop streaming (avatars
-//! come and go, the camera turns). The levels of a mesh held for `LONGEST`
-//! (30 s, or the seconds of `AURORA_LOD_AFTER_LOAD`) are let go although
-//! the scene still loads. Each mesh waits its own time
-//! (`MeshStreamer::release_held_since`): in an arrival longer than that,
-//! the generated levels are made in the order and at the pace the meshes
-//! came, `LONGEST` later, and not all together when the first one has
-//! waited long enough, which flooded the job pool.
-//!
-//! **What the disk cache kept does not wait.** In a place seen before, the
-//! generated levels were made by an earlier visit and kept
-//! (`level_cache`): reading them back costs neither a download nor the
-//! simplifier. The first geometry of a level under the high one takes the
-//! repaired level kept (`MeshEntry::takes_kept`). A lighter version of the
-//! high level, asked for once the level as uploaded is drawn, is tried
-//! from the cache alone while the scene loads (`MeshEntry::tries_kept`):
-//! held back like the others, the dense high levels were drawn for the
-//! time of the hold (on the grid 36 million triangles at the peak of an
-//! arrival in a busy region, for 16 in the order before). A job that finds
-//! nothing kept makes nothing, and the version is held back then
-//! (`Scene::geometry_not_kept`).
-//!
-//! **Shown meanwhile** (`Scene::stand_in`). An object that wants a
-//! generated geometry not made yet draws the level as uploaded: when it has
-//! nothing else to draw, and when the generated one is held back (the
-//! scene loads: every level is drawn as with the setting off). An object
-//! that already draws another level while the scene is calm keeps it for
-//! the few frames of the job, as before: a poor level does not flash at
-//! each change of level.
+//! Cached repairs can supply the first geometry of a lower level.
+//! Lighter high versions are probed on disk before joining the hold.
+//! A miss schedules the full job if still wanted. An object can draw
+//! the original or a finer resident high version in the meantime.
+//! See `MeshStreamer::want_variant` and `Scene::stand_in`.
+
+mod load;
 
 use super::{GeomKey, Scene, sync_plan};
 use std::time::{Duration, Instant};
@@ -103,11 +70,27 @@ pub(super) fn longest() -> Option<Duration> {
 /// the scene loads.
 const TOLD_EVERY: Duration = Duration::from_secs(10);
 
+/// Timing of the ordinary releases and permission for a single
+/// backstop job when the machine has stayed busy for a long time.
+#[derive(Clone, Copy)]
+pub(super) struct Pace {
+    pub calm: bool,
+    pub overdue: bool,
+    pub limit: Option<Instant>,
+}
+
+impl Pace {
+    pub fn expired(self, since: Instant) -> bool {
+        self.limit.is_some_and(|t| since <= t)
+    }
+}
+
 /// Whether the scene loads, from one frame to the next.
 pub(super) struct LodHold {
     /// Since when nothing loads.
     quiet_since: Option<Instant>,
     idle_since: Option<Instant>,
+    load: load::Load,
     longest: Duration,
     /// Meshes let go while the scene loads that the log has not told of
     /// yet, and since when.
@@ -124,6 +107,7 @@ impl LodHold {
         LodHold {
             quiet_since: None,
             idle_since: None,
+            load: load::Load::default(),
             longest,
             untold: 0,
             untold_since: None,
@@ -220,13 +204,15 @@ pub(super) fn available_level(
 }
 
 impl Scene {
-    /// Once a frame, after the mesh streamer's visit: the generated levels
-    /// are held back while the scene loads (the module comment). Except for
-    /// the in-memory batch, those let go are asked for at its next visit.
-    pub(super) fn hold_generated_levels(&mut self, now: Instant, pipelines_ready: impl FnOnce() -> bool) {
+    /// Give the asset streamers first use of the job pool each frame.
+    pub(super) fn hold_generated_levels(&mut self, now: Instant, spare_before: bool, pipelines_ready: impl FnOnce() -> bool) {
         let textures = self.textures.stats.fetching + self.textures.stats.decoding;
         let busy = self.meshes.loading() || textures > TEXTURES_QUIET;
         let calm = self.lod_hold.step(now, busy);
+        if self.lod_lighten && self.meshes.after_load && !self.lod_hold.longest.is_zero() && self.jobs.workers() >= 2 {
+            self.pace_high_levels(now, calm, spare_before, pipelines_ready);
+            return;
+        }
         let mut long_held = 0;
         if calm {
             let waited = self.meshes.held_since().map(|t| now.saturating_duration_since(t));
@@ -262,6 +248,48 @@ impl Scene {
         self.meshes.set_hold(!calm, now);
     }
 
+    /// A busy network alone need not occupy workers. Sample the CPU
+    /// while the first meshes arrive. When the renderer is still applying
+    /// settings, one job can use spare capacity on a steady machine.
+    fn pace_high_levels(&mut self, now: Instant, calm: bool, spare_before: bool, pipelines_ready: impl FnOnce() -> bool) {
+        self.meshes.set_hold(true, now);
+        let waiting = self.meshes.held() > 0;
+        let sampling = waiting || self.meshes.loading();
+        let (limit, overdue) = self.lod_hold.load.capacity(now, &self.jobs, sampling, calm, spare_before);
+        if !waiting {
+            return;
+        }
+        let room = if limit == 0 || !self.sets.arrivals.is_empty() || !self.sets.backlog.is_empty() {
+            0
+        } else if !self.job_rx.is_empty() {
+            usize::from(spare_before)
+        } else if limit > 1 && !pipelines_ready() {
+            1
+        } else {
+            limit
+        };
+        let pace = Pace {
+            calm,
+            // A continuous stream of arrivals may never empty all queues.
+            // Still require spare workers and a steady frame for this path.
+            overdue,
+            limit: self.lod_hold.limit(now),
+        };
+        let levels = self.meshes.dispatch_local(&self.jobs, &self.avatar_lib.rig, room, Some(pace));
+        if levels > 0 {
+            if room == 0 {
+                self.lod_hold.load.started_overdue(now);
+            }
+            if crate::frame_profile::collecting() {
+                log::info!(
+                    "generated levels of detail: started={levels} room={room} cpu={:.1}% calm={calm} queued={}",
+                    self.lod_hold.load.last_percent().unwrap_or(-1.),
+                    self.meshes.held()
+                );
+            }
+        }
+    }
+
     /// No work still to upload or apply. `stats.listed` includes missing
     /// textures on a long retry timer. Only count reachable ones in view.
     fn local_lod_workers(&self) -> usize {
@@ -283,8 +311,8 @@ impl Scene {
         workers
     }
 
-    /// The geometry an object draws while `wanted`, a generated level of a
-    /// mesh, is not made yet: the level as uploaded (the module comment).
+    /// What an object can draw while its generated geometry is pending.
+    /// Prefer a resident finer high version over the full original.
     /// `drawn`: what the object draws now. None when it waits for `wanted`
     /// as it is.
     pub(super) fn stand_in(&self, wanted: GeomKey, drawn: Option<GeomKey>) -> Option<GeomKey> {
@@ -311,10 +339,26 @@ impl Scene {
         if uploaded == wanted {
             return None;
         }
+        // A finer high variant of the same asset is a valid stand-in.
+        // Never ask for another version just to bridge the wait.
+        if lod == 3
+            && let Some(finer) = (1..alt)
+                .rev()
+                .map(|alt| GeomKey::Mesh { id, lod, alt })
+                .find(|k| self.geom_drawn(k))
+        {
+            return Some(finer);
+        }
         let shown = match drawn {
-            // (already built for another object, or `wanted` takes a while)
             None => self.geom_drawn(&uploaded) || self.meshes.slow_variant(&id, lod, alt),
-            Some(drawn) => drawn == uploaded || self.meshes.held_back(&id, lod, alt),
+            Some(drawn) => {
+                // A cache probe can change the request to a lighter
+                // version on the very frame the uploaded one arrives.
+                // Don't keep showing a previous outfit or a coarser LOD.
+                let current = matches!(drawn, GeomKey::Mesh { id: other, lod: level, alt: band }
+                    if other == id && (level > lod || (level == lod && (lod != 3 || band <= alt))));
+                drawn == uploaded || self.meshes.held_back(&id, lod, alt) || (!current && self.geom_drawn(&uploaded))
+            }
         };
         shown.then_some(uploaded)
     }
@@ -351,6 +395,8 @@ impl Scene {
         if matches!(self.geoms.get(&key).map(|e| &e.state), Some(super::GeomState::Pending)) {
             self.geoms.remove(&key);
             self.geom_pending = self.geom_pending.saturating_sub(1);
+            // (its last object may have gone during the build)
+            self.release_mesh_if_unused(key);
         }
         self.sets.geometry_changed(sync_plan::wait_token(&key));
     }
@@ -465,6 +511,57 @@ mod tests {
 
     /// What an object draws while the generated level it wants is not made.
     #[test]
+    fn a_replacement_outfit_uses_a_ready_source_while_its_cache_is_checked() {
+        let mut scene = scene();
+        let [id, old] = [9, 10].map(Uuid::from_u128);
+        let mesh = |id, lod, alt| GeomKey::Mesh { id, lod, alt };
+        let source = mesh(id, 3, 0);
+        let wanted = mesh(id, 3, 1);
+        let previous = mesh(old, 3, 1);
+        scene.meshes.test_uploaded_level(id, 3);
+        scene.geom_insert(previous, built());
+        scene.geom_insert(wanted, GeomState::Pending);
+        assert_eq!(scene.stand_in(wanted, Some(previous)), None);
+        scene.geom_insert(source, built());
+        assert_eq!(scene.stand_in(wanted, Some(previous)), Some(source));
+        assert_eq!(scene.stand_in(wanted, Some(mesh(id, 2, 0))), Some(source));
+        assert_eq!(scene.stand_in(wanted, Some(mesh(id, 3, 3))), Some(source));
+        assert_eq!(scene.stand_in(source, Some(previous)), None);
+        scene.meshes.after_load = false;
+        assert_eq!(scene.stand_in(wanted, Some(previous)), None);
+    }
+
+    #[test]
+    fn a_distant_version_can_borrow_only_finer_resident_geometry_of_the_same_mesh() {
+        let mut scene = scene();
+        let id = Uuid::from_u128(9);
+        let key = |alt| GeomKey::Mesh { id, lod: 3, alt };
+        scene.meshes.test_uploaded_level(id, 3);
+        scene.meshes.set_hold(true, Instant::now());
+        scene.meshes.want_variant(id, 3, 3);
+        scene.geom_insert(key(0), built());
+        scene.geom_insert(
+            GeomKey::Mesh {
+                id: Uuid::from_u128(10),
+                lod: 3,
+                alt: 1,
+            },
+            built(),
+        );
+        assert_eq!(scene.stand_in(key(3), Some(key(0))), Some(key(0)));
+        scene.geom_insert(key(1), built());
+        scene.geom_insert(key(2), GeomState::Pending);
+        assert_eq!(scene.stand_in(key(3), Some(key(1))), Some(key(1)));
+        assert_eq!(scene.stand_in(key(3), None), Some(key(1)));
+        scene.geom_insert(key(2), built());
+        assert_eq!(scene.stand_in(key(3), Some(key(0))), Some(key(2)));
+        assert_eq!(scene.stand_in(key(1), None), Some(key(0)));
+        assert_eq!(scene.stand_in(key(0), Some(key(2))), None);
+        scene.meshes.after_load = false;
+        assert_eq!(scene.stand_in(key(3), Some(key(1))), None);
+    }
+
+    #[test]
     fn an_object_shows_the_level_as_uploaded_until_its_generated_one_is_made() {
         let mut scene = scene();
         let id = Uuid::from_u128(9);
@@ -550,6 +647,22 @@ mod tests {
         let build = scene.meshes.test_build(id, 1, 0);
         scene.geometry_same(uploaded, build);
         assert!(scene.geom_drawn(&uploaded) && scene.geom_pending == 0);
+    }
+
+    /// The last object left while a generated variant was being built: the
+    /// variant came out as the level uploaded, and nothing of the mesh is
+    /// left in the scene.
+    #[test]
+    fn a_level_kept_as_uploaded_after_the_last_object_left_lets_its_mesh_go() {
+        let mut scene = scene();
+        let id = Uuid::from_u128(9);
+        let generated = GeomKey::Mesh { id, lod: 1, alt: 1 };
+        scene.meshes.want_variant(id, 1, 1);
+        scene.geom_insert(generated, GeomState::Pending);
+        let build = scene.meshes.test_build(id, 1, 1);
+        assert!(scene.meshes.test_in_scene(&id));
+        scene.geometry_same(generated, build);
+        assert!(!scene.geoms.contains_key(&generated) && !scene.meshes.test_in_scene(&id));
     }
 
     /// A lighter high level the disk cache did not keep is asked for again

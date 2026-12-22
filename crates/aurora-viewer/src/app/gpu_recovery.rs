@@ -174,8 +174,8 @@ impl App {
 const LOSS_SPAN: Duration = Duration::from_secs(crate::crash::LOSS_CHAIN_S as u64);
 
 /// Starts of the renderer after a loss whose device is lost again while it
-/// starts, and the wait between them: time for the driver to finish
-/// resetting the card (#4508).
+/// starts, or refused (`start_retried`), and the wait between them: time
+/// for the driver to finish resetting the card (#4508).
 const RESTART_ATTEMPTS: u32 = 2;
 const RESTART_WAIT: Duration = Duration::from_secs(2);
 
@@ -253,6 +253,56 @@ fn restart_failure(error: &aurora_render::RenderError) -> crate::crash::RestartF
     }
 }
 
+/// Whether a start of the renderer after a loss that failed with `error` is
+/// made again, after `RESTART_WAIT`: the new device was lost while it
+/// started (#4508), or the card refused it (`RenderError::Device`: the
+/// device request failed, or the new device refused a small buffer for
+/// another reason than its memory), as a card still resetting may. A crash
+/// report had the card refuse the device about a second after the loss, and
+/// the viewer closed at once (#6916). Every other failure closes at once.
+/// A card that refuses a device for good (a feature it lacks) is refused
+/// again: the viewer closes `RESTART_WAIT` later than it did.
+fn start_retried(error: &aurora_render::RenderError) -> bool {
+    matches!(
+        error,
+        aurora_render::RenderError::DeviceLost | aurora_render::RenderError::Device(_)
+    )
+}
+
+/// `AURORA_DEMO_GPU_RESTART_FAIL` (docs/TESTING.md): which starts of the
+/// renderer after a simulated loss fail, and how.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DemoRestartFail {
+    /// The card refuses the device (`RenderError::Device`), instead of
+    /// wgpu's panic on a device lost while the renderer starts.
+    refused: bool,
+    /// Every start fails, not only the first: the recovery gives up.
+    every: bool,
+}
+
+/// `1` (or any other value): the first start panics; `all`: every start;
+/// `device`: the first start is refused; `device-all`: every start.
+fn parse_demo_restart_fail(value: &str) -> DemoRestartFail {
+    match value.trim() {
+        "all" => DemoRestartFail {
+            refused: false,
+            every: true,
+        },
+        "device" => DemoRestartFail {
+            refused: true,
+            every: false,
+        },
+        "device-all" => DemoRestartFail {
+            refused: true,
+            every: true,
+        },
+        _ => DemoRestartFail {
+            refused: false,
+            every: false,
+        },
+    }
+}
+
 /// `AURORA_GPU_RECOVERY`: `1` on, `0` off, whatever the setting.
 fn forced() -> Option<bool> {
     // read every frame: once per run
@@ -290,6 +340,25 @@ impl App {
             held.drawn = None;
         }
         self.snapshots.gpu_lost();
+        // an item's picture under way: failed, or the world would stay drawn
+        // bare (`photo_pending`) with no answer to come
+        if let Some(request) = self.inventory_images.capturing.take() {
+            self.inventory_images.staged = false;
+            self.finish_inventory_image(request, Some(aurora_i18n::tr!("app-inventory-thumbnail-invalid-capture").into()));
+        }
+        // the loading backdrop's capture: asked again of the new renderer,
+        // or every later item's picture would wait behind it
+        if self.scene_capture_pending {
+            self.scene_capture_pending = false;
+            self.want_scene_capture = true;
+        }
+        // the same for an AURORA_CAPTURE frame (its files are still listed,
+        // so the next frame asks again) and the abuse report's screenshot
+        self.inventory_images.auto_capture_pending = false;
+        if self.report_abuse.capture_pending {
+            self.report_abuse.capture_pending = false;
+            self.report_abuse.capture_at = Some(std::time::Instant::now());
+        }
     }
 
     /// On the new renderer: the textures get its slots, and what `clear`
@@ -381,8 +450,9 @@ impl App {
     /// nothing submitted yet"): wgpu answers that with a panic in the first
     /// buffer made (`aurora_render::start_guarded`), or the renderer finds
     /// the device lost once its objects are made (`RenderError::DeviceLost`).
-    /// Either start is made again once, after `RESTART_WAIT`, on a window of
-    /// its own: the failed start may have left its configured surface to the
+    /// The card may also refuse the new device (`RenderError::Device`,
+    /// #6916). Each of them is made again once, after `RESTART_WAIT`
+    /// (`start_retried`), on a window of its own: the failed start may have left its configured surface to the
     /// process (`lost_at_start` in aurora-render renderer.rs, #1650), and a
     /// window keeps one swapchain (the reason the recovery opens a new
     /// window at all). The failed window was never seen.
@@ -396,11 +466,12 @@ impl App {
     /// instead is noted in the AV plan.
     fn open_renderer_after_loss(&mut self, event_loop: &ActiveEventLoop, plan: &WindowPlan) -> Option<(Arc<Window>, Renderer)> {
         // AURORA_DEMO_GPU_RESTART_FAIL=1: the first start fails as on a
-        // device lost while it starts, with wgpu's panic; =all: every start
-        // does, and the recovery gives up (docs/TESTING.md)
-        let demo_fail = std::env::var_os("AURORA_DEMO_GPU_RESTART_FAIL").filter(|_| self.demo);
-        let demo_fail_all = demo_fail.as_deref().is_some_and(|value| value == "all");
-        let demo_fail = demo_fail.is_some();
+        // device lost while it starts, with wgpu's panic; =device: the card
+        // refuses the first device; =all, =device-all: every start fails,
+        // and the recovery gives up (docs/TESTING.md)
+        let demo_fail = std::env::var_os("AURORA_DEMO_GPU_RESTART_FAIL")
+            .filter(|_| self.demo)
+            .map(|value| parse_demo_restart_fail(&value.to_string_lossy()));
         for attempt in 1..=RESTART_ATTEMPTS {
             let window = match self.open_window(event_loop, plan) {
                 Ok(w) => w,
@@ -411,7 +482,12 @@ impl App {
                 }
             };
             match aurora_render::start_guarded(|| {
-                if demo_fail && (attempt == 1 || demo_fail_all) {
+                if let Some(fail) = demo_fail.filter(|fail| attempt == 1 || fail.every) {
+                    if fail.refused {
+                        return Err(aurora_render::RenderError::Device(
+                            "the card refused the device (AURORA_DEMO_GPU_RESTART_FAIL)".to_owned(),
+                        ));
+                    }
                     panic!(
                         "Failed to get mapped range for buffer created with mapped_at_creation: Buffer with '' label is invalid (AURORA_DEMO_GPU_RESTART_FAIL)"
                     );
@@ -419,9 +495,13 @@ impl App {
                 self.open_renderer(&window)
             }) {
                 Ok(Ok(renderer)) => return Some((window, renderer)),
-                Ok(Err(aurora_render::RenderError::DeviceLost)) => {
-                    log::error!("GPU recovery: the new device was lost while the renderer started (attempt {attempt})");
-                    crate::crash::gpu_restart_failed(crate::crash::RestartFailure::DeviceLost, attempt == RESTART_ATTEMPTS);
+                Ok(Err(e)) if start_retried(&e) => {
+                    if matches!(e, aurora_render::RenderError::DeviceLost) {
+                        log::error!("GPU recovery: the new device was lost while the renderer started (attempt {attempt})");
+                    } else {
+                        log::error!("GPU recovery: the card refused the new device (attempt {attempt}): {e}");
+                    }
+                    crate::crash::gpu_restart_failed(restart_failure(&e), attempt == RESTART_ATTEMPTS);
                 }
                 Ok(Err(e)) => {
                     log::error!("GPU recovery: no new renderer: {e}");
@@ -498,13 +578,16 @@ impl App {
         self.retired_staging.retain(|pool| pool.strong_count() > 0);
         self.retired_staging.push(Arc::downgrade(&renderer.staging_pool()));
         // the lost renderer first: its surface is made from this window's
-        // handles (Renderer::new's contract)
+        // handles (Renderer::new's contract); its present gate, on the
+        // window's surface, before it
+        self.present_gate.close();
         drop(renderer);
         self.retired_window = Some(old_win);
         if safe {
             self.safe_graphics_after_losses();
         }
         let (window, mut renderer) = self.open_renderer_after_loss(event_loop, &plan)?;
+        self.present_gate.open(event_loop, &window, &mut renderer);
         renderer.apply_settings(self.photo_render_settings());
         self.adopt_gpu_scene(&mut renderer);
         self.note_gpus(&renderer);
@@ -576,6 +659,31 @@ mod tests {
         assert!(!begins_run(&history, t + m(6)));
         // far from the last loss: a new run
         assert!(begins_run(&history, t + m(8)));
+    }
+
+    #[test]
+    fn a_start_lost_or_refused_is_made_again_and_any_other_failure_closes() {
+        use aurora_render::RenderError;
+        assert!(start_retried(&RenderError::DeviceLost));
+        assert!(start_retried(&RenderError::Device("ERROR_INITIALIZATION_FAILED".to_owned())));
+        assert!(!start_retried(&RenderError::NoAdapter(String::new())));
+        assert!(!start_retried(&RenderError::Surface(String::new())));
+        assert!(!start_retried(&RenderError::VideoMemoryFull));
+        assert!(!start_retried(&RenderError::Lacks {
+            gpu: String::new(),
+            lack: aurora_render::adapter_choice::Lack::DescriptorIndexing,
+            driver: aurora_render::adapter_choice::Driver::Own,
+        }));
+    }
+
+    #[test]
+    fn the_demo_fails_the_first_start_or_every_one_with_a_panic_or_a_refusal() {
+        let fail = |refused, every| DemoRestartFail { refused, every };
+        assert_eq!(parse_demo_restart_fail("1"), fail(false, false));
+        assert_eq!(parse_demo_restart_fail("yes"), fail(false, false));
+        assert_eq!(parse_demo_restart_fail("all"), fail(false, true));
+        assert_eq!(parse_demo_restart_fail(" device "), fail(true, false));
+        assert_eq!(parse_demo_restart_fail("device-all"), fail(true, true));
     }
 
     #[test]

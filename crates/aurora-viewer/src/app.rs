@@ -126,7 +126,7 @@
 //     on movement, no object return notices, open IMs restored, only the
 //     agent's region), Selo Jacobus (FIRE-2434, unnamed objects marked) and
 //     Zi Ree (FS:Zi, default Bento idle animation; FIRE-360, camera kept on
-//     a click on oneself)
+//     a click on oneself; FIRE-24133, redirect chat channel messages)
 //   newview/llpresetsmanager.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -1391,6 +1391,9 @@ pub struct App {
     /// The main window not shown by the compositor, on Wayland, where
     /// winit tells nothing of it (window_hidden.rs).
     window_hidden: crate::window_hidden::WindowHidden,
+    /// The window's present gate, given to its renderer on a Wayland
+    /// compositor without `wp_fifo_manager_v1` (present_gate.rs).
+    present_gate: crate::present_gate::WindowGate,
     /// The session's lock, followed once the window's signal is on and the
     /// mute when minimised first is (session_lock.rs): only the mute reads
     /// it, and waits a lock out.
@@ -2325,7 +2328,7 @@ impl App {
         }
         // (an adapter known to drop under many downloads keeps them
         // limited: #1545, net_adapters.rs)
-        let net = NetClient::new(crate::net_adapters::startup_mode(settings.download_connections))?;
+        let net = NetClient::new(crate::net_adapters::startup_mode(&settings))?;
         net.set_agent_language(aurora_i18n::grid_language(), settings.language_is_public);
         // the capabilities' client, its requests on the network runtime:
         // a voice session's own runtime ends with it (VoiceHttp)
@@ -2385,6 +2388,7 @@ impl App {
         crate::disable_glass::set(wanted_disable_glass(&settings));
         crate::interface_colors::set(wanted_interface_colors(&settings));
         crate::scroll_bars::set(wanted_scroll_bars(&settings));
+        ui::object_stage::set_camera_buttons(settings.preview_camera_buttons);
         ui::surface_opacity::set(wanted_opacity(&settings));
         ui::widgets::title_buttons::publish(&wanted_title_buttons(&settings));
         let skin = Skin::load(&egui_ctx, "aurora", text_scale(&settings));
@@ -2895,6 +2899,7 @@ impl App {
             crash_timeline: Default::default(),
             occluded: false,
             window_hidden: Default::default(),
+            present_gate: Default::default(),
             #[cfg(target_os = "linux")]
             session_lock: None,
             gpu_stall: Default::default(),
@@ -3875,6 +3880,9 @@ impl App {
                     next_owner_mask: permissions.map_or(0x7fff_ffff, |p| p.next_owner),
                     group_mask: permissions.map_or(0, |p| p.group),
                     everyone_mask: permissions.map_or(0, |p| p.everyone),
+                    // the server dates every item it creates: the Recent
+                    // tab leaves out an undated one (#5891)
+                    created_at: crate::ui::inventory::view::now(),
                     ..Default::default()
                 };
                 self.on_app_event(NetEvent::InventoryCreated(item));
@@ -4145,6 +4153,7 @@ impl App {
         } else {
             crate::world::chat_log::grid_name(&s.grid, &s.custom_login_uri, self.demo)
         });
+        log.set_grid_labels(crate::world::chat_log::grid_labels(s, self.demo));
         // the chosen folder (InstantMessageLogPath) and the yes to sharing
         // a Legacy Viewer's
         bind_chat_log_folder(log, s);
@@ -6249,13 +6258,96 @@ impl App {
         }
     }
 
-    /// Escape / "Reset camera" (handle_reset_view).
+    /// The Reset Camera key (Escape by default): one press, one action.
+    /// While a pilot is walking — a Follow and its teleport recovery, or a
+    /// Go-to walk — Escape recentres the camera if it is not on the avatar
+    /// and leaves the pilot going; pressed again once the camera is on the
+    /// avatar and there is nothing to reset, it cancels the pilot instead
+    /// and leaves the camera alone. Deliberate difference from
+    /// LLAgentCamera::resetView (Second Life viewer and Firestorm,
+    /// indra/newview/llagentcamera.cpp), which recentres and stops the
+    /// autopilot together: camming round while following, then Escape to
+    /// come back, used to lose the follow. A movement key, or the follow
+    /// window's Stop, still cancels the pilot (`update_autopilot`,
+    /// `follow_window`). Every other reset — the menus, the toolbar, the
+    /// controls window, Reset Camera Angles, RLVa and the gamepad — calls
+    /// `reset_camera_view` itself and keeps stopping the pilot as before:
+    /// only this key stages.
+    ///
+    /// One exception: a walk that performs an action on arrival (ground-sit,
+    /// attach: `Arrival`) is cancelled by the recentring Escape too, its
+    /// success callback suppressed as `stopAutoPilot(true)` does in both
+    /// reference viewers. Keeping such a walk going would fire the sit or
+    /// the attach on arrival even when the Escape was meant to stop it;
+    /// pure travel (Follow, Go-to, the recovery) has no deferred action to
+    /// commit, so it alone gets the staged Escape.
+    ///
+    /// A pending friend join is cancelled independently, whatever the
+    /// camera: after the first teleport leg lands, the altitude hop (and
+    /// the deferred flight after it) waits in the world with no pilot
+    /// running, and Escape — like a movement key — is how that hop is
+    /// called off before fresh target data fires it (`finish_friend_join`).
+    /// Before this staging, every camera reset cancelled it through
+    /// `stop_autopilot(true)`; the direct resets above still do, and the
+    /// Escape key cancels it here independently of the pilot staging.
+    ///
+    /// Pressed again while the recentring glide is still running — or
+    /// while the boom is still easing out of mouselook towards it —
+    /// Escape leaves the transition to finish rather than restarting
+    /// it: the pose is already the reset pose in every other respect
+    /// (`settled_except_animation`), and once it lands and the boom has
+    /// reached its distance the next Escape cancels the pilot.
+    /// Restarting it on every press would prolong exactly the state
+    /// that blocks cancellation.
+    fn escape_reset_camera_view(&mut self) {
+        if self.vr_mode.is_none() {
+            self.world.cancel_friend_join();
+            if self.autopilot.is_some() || self.follow_recovery.is_some() {
+                if self.camera.on_avatar() {
+                    self.stop_autopilot(true);
+                    return;
+                }
+                if self.autopilot.as_ref().is_some_and(|ap| ap.on_arrival.is_some()) {
+                    self.stop_autopilot(true);
+                } else if self.camera.settled_except_animation() {
+                    // A reset glide is still running toward the avatar:
+                    // leave it to finish (the next Escape, once landed,
+                    // cancels) instead of restarting it, which repeated
+                    // presses would prolong indefinitely.
+                    return;
+                }
+            }
+        }
+        self.reset_camera_view_only();
+    }
+
+    /// "Reset camera" (handle_reset_view): back on the avatar and the
+    /// autopilot stopped, together, as `LLAgentCamera::resetView` does in
+    /// the Second Life viewer and Firestorm. Every reset but the Escape
+    /// key goes through here (the toolbar, the context menu, the controls
+    /// window, Reset Camera Angles, RLVa, the gamepad), so they keep
+    /// cancelling a Follow, a Go-to walk, a walk carrying an arrival
+    /// action and a pending friend join, exactly as on `main`. Only
+    /// `escape_reset_camera_view` stages, through the camera-only core.
     fn reset_camera_view(&mut self) {
         if self.vr_mode.is_some() {
             self.reset_gamepad_view();
             return;
         }
         self.stop_autopilot(true);
+        self.reset_camera_view_only();
+    }
+
+    /// The camera half of "Reset camera" (`handle_reset_view`): back on
+    /// the avatar, nothing else touched. The direct resets reach it
+    /// through `reset_camera_view`, which stops the pilot first; the
+    /// staged Escape key reaches it directly when it recentres a pure
+    /// travel pilot and leaves that pilot going.
+    fn reset_camera_view_only(&mut self) {
+        if self.vr_mode.is_some() {
+            self.reset_gamepad_view();
+            return;
+        }
         self.joystick.active = false;
         self.camera.clear_flycam();
         let was = self.camera.mouselook();
@@ -6612,7 +6704,7 @@ impl App {
             }
             Action::ResetCamera => {
                 if !self.photo_escape() {
-                    self.reset_camera_view();
+                    self.escape_reset_camera_view();
                 }
             }
             Action::ResetCameraAngles => self.reset_camera_angles(),
@@ -7048,7 +7140,8 @@ impl App {
                     None => self.scene.interaction_at(&self.world, p, now, self.build.open),
                 };
                 let object = idx.and_then(|i| crate::camera::pick_focus_object(&self.world, i, now));
-                self.camera.alt_focus(p, object, ray, &mut self.world.agent, &self.settings.camera);
+                let (s, joint) = self.own_follow_joint();
+                self.camera.alt_focus_posed(p, object, ray, joint, &mut self.world.agent, &s);
                 self.camera.begin_drag(false);
                 self.mouse_mode = MouseMode::FocusOrbit;
                 self.hold_focus_cursor();
@@ -7066,10 +7159,8 @@ impl App {
             let object = own_idx.and_then(|i| crate::camera::pick_focus_object(&self.world, i, now));
             if s.click_avatar_keeps_camera {
                 if self.world.rlva.camera_value("setcam_unlock").is_none() {
-                    let joint = s
-                        .third_person_follow_joint
-                        .and_then(|joint| self.scene.joint_offset(&self.world, &self.world.agent_id, joint.rig_name()));
-                    self.camera.focus_own_surface(p, object, joint, s);
+                    let (s, joint) = self.own_follow_joint();
+                    self.camera.focus_own_surface(p, object, joint, &s);
                 }
             } else {
                 self.camera.alt_focus(p, object, ray, &mut self.world.agent, s);
@@ -8867,9 +8958,11 @@ impl App {
 
     fn record_inventory_logout(&mut self) {
         if self.in_world() && !self.demo {
-            self.settings.inventory.last_logout = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs() as i64);
+            // LLAppViewer::disconnectViewer (indra/newview/llappviewer.cpp)
+            // stores LastLogoff on the grid's clock (`view::now`), the clock
+            // of the items' creation dates the Recent tab compares it with
+            // (#5891).
+            self.settings.inventory.last_logout = crate::ui::inventory::view::now();
             self.settings.save();
             // LLAppViewer::disconnectViewer: the next login flies if this
             // session ends flying (world/flying_at_exit.rs)
@@ -10197,6 +10290,14 @@ impl App {
         used
     }
 
+    /// Our camera settings and followed joint for a click on our own body
+    /// (`camera::own_follow_joint`).
+    fn own_follow_joint(&self) -> (crate::camera::CameraSettings, Option<Vec3>) {
+        crate::camera::own_follow_joint(&self.settings.camera, self.ik_editor.posing(), |joint| {
+            self.scene.joint_offset(&self.world, &self.world.agent_id, joint.rig_name())
+        })
+    }
+
     /// Focus tool press (LLToolCamera): focus on the clicked point, then
     /// the drag zooms, orbits or pans as the tool's radio or Ctrl / Shift say.
     fn focus_tool_down(&mut self) -> bool {
@@ -10213,7 +10314,8 @@ impl App {
                 None => self.scene.pick_at(&self.world, p, now),
             };
             let object = idx.and_then(|i| crate::camera::pick_focus_object(&self.world, i, now));
-            self.camera.alt_focus(p, object, ray, &mut self.world.agent, &self.settings.camera);
+            let (s, joint) = self.own_follow_joint();
+            self.camera.alt_focus_posed(p, object, ray, joint, &mut self.world.agent, &s);
         }
         self.camera.begin_drag(false);
         self.mouse_mode = MouseMode::FocusOrbit;
@@ -11425,6 +11527,8 @@ impl App {
             legacy_format: s.legacy_username_format,
             trim_resident: s.trim_resident,
         };
+        // before the lookups are sent: a card's resident is asked for now
+        self.world.name_calling_cards();
         let caps = self
             .world
             .main()
@@ -11590,11 +11694,13 @@ impl App {
             ContactsAction::GroupInvite(group) => self.group_profile_ui.invite.show_for_group(group),
             ContactsAction::ToggleTornOff => {
                 let torn_off = !self.settings.contacts.torn_off;
-                self.settings.contacts.torn_off = torn_off;
                 // FSFloaterIMContainer::removeFloater / addFloater
                 self.panels.contacts = torn_off;
                 self.chat_ui.contacts = !torn_off;
-                if !torn_off {
+                if torn_off {
+                    self.settings.contacts.torn_off = true;
+                } else {
+                    ui::contacts::dock_back(&self.egui_ctx, &mut self.settings.contacts);
                     ui::widgets::open_floater(&self.egui_ctx, "conversations", &mut self.panels.chat);
                 }
             }
@@ -12968,6 +13074,7 @@ impl App {
             crate::demo::rigged_prop::tick(&mut self.world, &mut self.scene, self.frame_count);
             crate::demo::wear::tick(&mut self.world, &mut self.scene, self.frame_count);
             crate::demo::coplanar_layers::tick(&mut self.world, &mut self.scene, self.frame_count);
+            crate::demo::mesh_body::tick(&mut self.world, &mut self.scene, self.frame_count);
             crate::demo::alpha_sort::tick(&mut self.world, &mut self.scene, self.frame_count);
             crate::demo::mirror::tick(&mut self.world, self.frame_count);
             crate::demo::deck::tick(&mut self.world, self.frame_count);
@@ -14089,8 +14196,13 @@ impl App {
             // it: the outlines here, the faces' halo and pattern, and below
             // the Create tool's preview, the holograms and the physics
             // shapes. The tools may be open behind the photo view, or in a
-            // window outside.
-            let bare = self.photo_full_frame() || self.director_playing() || self.director_filming() || self.interface.ui_off;
+            // window outside. (Nor in an inventory item's picture, from its
+            // bare frame to its capture: `ImageJobs::photo_pending`, #5652.)
+            let bare = self.photo_full_frame()
+                || self.director_playing()
+                || self.director_filming()
+                || self.interface.ui_off
+                || self.inventory_images.photo_pending();
             // (and LiveMesh's Fit lab clipping map)
             if bare {
                 self.scene.fit_clip = None;
@@ -14134,7 +14246,10 @@ impl App {
             } else {
                 build_faces
             };
-            if let Some((object, face)) = ui::texture_picker::pipette::highlighted(&self.egui_ctx)
+            // The pipette's face, a drag's and the repair bar's flash are
+            // the interface's too: none of them in a bare frame
+            if !bare
+                && let Some((object, face)) = ui::texture_picker::pipette::highlighted(&self.egui_ctx)
                 && face < 64
                 && let Some(idx) = self.world.objects.index_of_uuid(&object)
             {
@@ -14142,12 +14257,14 @@ impl App {
             }
             // The UI pass retains drag feedback for the next world frame.
             // Merge it before sync/list construction, alongside real selection.
-            for &(idx, mask) in &self.library_drag.highlighted {
-                *selected_faces.entry(idx).or_default() |= mask;
-            }
-            // the objects the test bar of the repaired levels makes flash
-            for idx in self.lod_repair_revealed() {
-                *selected_faces.entry(idx).or_default() = u64::MAX;
+            if !bare {
+                for &(idx, mask) in &self.library_drag.highlighted {
+                    *selected_faces.entry(idx).or_default() |= mask;
+                }
+                // the objects the test bar of the repaired levels makes flash
+                for idx in self.lod_repair_revealed() {
+                    *selected_faces.entry(idx).or_default() = u64::MAX;
+                }
             }
             self.scene.set_face_selection(&mut self.world, selected_faces);
             self.scene.set_face_pattern(&mut self.world, &pattern);
@@ -15148,17 +15265,17 @@ impl App {
             rlva_spheres: self.world.rlva_sphere_frames(self.camera.position, Instant::now()),
             // the poser's hovered part, drawn from the subject's meshes
             // none in a photo: the part is the poser's interface, not the
-            // scene (a photo without the interface must not carry it)
+            // scene (a photo, an item's picture included, must not carry it)
             part_joints: self
                 .ik_editor
                 .poser_part_overlay()
-                .filter(|_| self.snapshots.capturing.is_none())
+                .filter(|_| self.snapshots.capturing.is_none() && !self.inventory_images.photo_pending())
                 .map_or([0; 8], |(_, mask)| mask),
             part_classes: self.ik_editor.poser_pick_classes(&self.world.avatar_lib.rig),
             part_pick: self
                 .ik_editor
                 .poser_pick_subject()
-                .filter(|_| self.snapshots.capturing.is_none())
+                .filter(|_| self.snapshots.capturing.is_none() && !self.inventory_images.photo_pending())
                 .filter(|_| self.cursor_pos.0 >= 0.0 && self.cursor_pos.1 >= 0.0)
                 .map(|_| [self.cursor_pos.0 as u32, self.cursor_pos.1 as u32]),
             // softer than a selection: the alpha scales the halo, its dark
@@ -15173,7 +15290,7 @@ impl App {
                 .scene
                 .fit_clip
                 .as_ref()
-                .filter(|_| self.snapshots.capturing.is_none())
+                .filter(|_| self.snapshots.capturing.is_none() && !self.inventory_images.photo_pending())
                 .map(|_| {
                     let [r, g, b, _] = egui::Rgba::from(self.palette.danger).to_array();
                     let [tr, tg, tb, _] = egui::Rgba::from(self.palette.warn).to_array();
@@ -16301,6 +16418,7 @@ impl App {
             self.cursors.set_preferences(&self.palette, &self.settings.pointer);
             // before the theme, which takes the scroll bars from there
             crate::scroll_bars::set(wanted_scroll_bars(&self.settings));
+            ui::object_stage::set_camera_buttons(self.settings.preview_camera_buttons);
             ui::surface_opacity::set(wanted_opacity(&self.settings));
             ui::widgets::title_buttons::publish(&wanted_title_buttons(&self.settings));
             self.skin.theme.apply(&self.egui_ctx, text_scale(&self.settings));
@@ -16325,6 +16443,7 @@ impl App {
             apply_ui_scale(&self.egui_ctx, &self.settings);
             self.disk_cache.set_limit_mb(self.settings.cache_size_mb);
             self.net.set_bandwidth(bandwidth_kbps(&self.settings));
+            self.net.set_asset_connections(crate::net_adapters::mode(&self.settings));
         }
         if let Some(el) = event_loop {
             self.handle_actions(actions, el);
@@ -16433,7 +16552,16 @@ impl App {
 
         self.poll_outfit_photo(&gfx.renderer);
         if let Some(request) = self.inventory_images.capture.take() {
-            if self.scene_capture_pending
+            if !gfx.renderer.can_capture() {
+                // a surface that cannot be read back never answers: refused
+                // before anything is staged, so the world's overlays stay
+                // and the other captures are not held behind it
+                self.inventory_images.staged = false;
+                self.finish_inventory_image(
+                    request,
+                    Some(aurora_i18n::tr!("app-inventory-thumbnail-snapshot-unavailable").into()),
+                );
+            } else if self.scene_capture_pending
                 || self.inventory_images.capturing.is_some()
                 || self.inventory_images.auto_capture_pending
                 // Bug report form (disabled, see main.rs):
@@ -16441,7 +16569,13 @@ impl App {
                 || self.report_abuse.capture_pending
             {
                 self.inventory_images.capture = Some(request);
+            } else if !self.inventory_images.staged {
+                // first a frame drawn bare (`photo_pending`): the request
+                // came after this one's world was prepared (#5652)
+                self.inventory_images.staged = true;
+                self.inventory_images.capture = Some(request);
             } else {
+                self.inventory_images.staged = false;
                 gfx.renderer.capture_scene = true;
                 self.inventory_images.capturing = Some(request);
             }
@@ -16449,6 +16583,7 @@ impl App {
         if self.want_scene_capture
             && !self.scene_capture_pending
             && self.inventory_images.capturing.is_none()
+            && !self.inventory_images.staged
             && !self.inventory_images.auto_capture_pending
             // Bug report form (disabled, see main.rs):
             // && !self.bug_report.capture_pending
@@ -16530,6 +16665,7 @@ impl App {
                 .render_with_texture_update(fp, lists, Some(egui_frame), &mut reduce_textures)
         };
         self.window_hidden.presented(stats.presented);
+        self.window_hidden.unshown(stats.unshown);
         self.photo_gpu_time(&stats);
         self.capture_360_drawn(&mut gfx.renderer);
         self.photo_drawn(&mut gfx.renderer);
@@ -16634,10 +16770,14 @@ impl App {
         gfx.renderer
             .set_frame_generation_allowed(frame_generation_allowed(self.in_front(), timed, self.power_saving.lowers()));
         // the cap counts the frames shown; with frame generation the loop
-        // draws fewer (`drawn_cap`)
+        // draws fewer (`drawn_cap`). Vertical sync paces the frames drawn,
+        // not the frames shown, so it paces the loop only when the drawn
+        // cap reaches the screen's rate: a shown cap at the refresh rate
+        // with frame generation still needs the limiter, at the drawn
+        // rate, or the screen would show twice the cap (#5575).
         let per_drawn = shown_per_drawn(ui::perf::fg_shown_per_drawn());
-        let paced_by_vsync = vsync && cap >= monitor_hz - 0.5;
         let drawn = drawn_cap(cap, per_drawn);
+        let paced_by_vsync = paced_by_vsync(vsync, monitor_hz, drawn);
         let target = (drawn >= 1.0 && !paced_by_vsync).then(|| Duration::from_secs_f32(1.0 / drawn));
         // (while Windows holds the window, this thread is left to its loop:
         // the wait is done between the frames, on another thread)
@@ -17326,6 +17466,7 @@ impl App {
             if !self.inventory_images.auto_capture_pending
                 && files.iter().any(|(at, _)| *at <= self.frame_count)
                 && self.inventory_images.capturing.is_none()
+                && !self.inventory_images.staged
                 && !self.scene_capture_pending
                 // (with the MSAA and SSR asked, once their pipelines compiled)
                 && gfx.renderer.settings_applied()
@@ -18344,6 +18485,10 @@ impl App {
                             self.build.open_task_items_properties(object, &items);
                         }
                     }
+                    crate::build::demo::Step::ContentsDelete => {
+                        crate::build::ui::demo_delete_contents(&mut self.build, &self.world);
+                        self.flush_build();
+                    }
                     crate::build::demo::Step::ContentsNew => {
                         if let Some(idx) = self.build.contents_target(&self.world) {
                             self.build.new_notecard(&self.world, idx);
@@ -19209,6 +19354,21 @@ impl App {
                 self.ask_sysinfo(to, false);
                 continue;
             }
+            // FIRE-24133 (FSFloaterIM::sendMsgFromInputEditor): "/1 text" is
+            // said on channel 1 in nearby chat, not sent to the conversation;
+            // sendChatFromViewer with animate off, so no talk animation, and
+            // no gesture or chat bar command either
+            if let Some((channel, message)) = ui::chat::im_channel_redirect(&text) {
+                log::info!("conversation line said on channel {channel} instead (FIRE-24133)");
+                let message = ui::emoji::expand_shortcodes(&message);
+                self.chat_ui.recent_emojis.note(&message);
+                self.send(NetCommand::Chat {
+                    message,
+                    channel,
+                    chat_type: aurora_net::ChatType::Normal,
+                });
+                continue;
+            }
             // the OOC close and ":" as "/me" in the conversations too
             // (FSFloaterIM::sendMsg)
             self.line_rewrite().apply(&mut text);
@@ -19379,7 +19539,7 @@ impl App {
                 let window = self.ik_editor.poser_window(&self.settings.poser);
                 if self.ik_editor.open && self.ik_editor.posing() && ui::widgets::floater_minimized(&self.egui_ctx, window) {
                     ui::widgets::expand_floater(&self.egui_ctx, window);
-                } else if self.ik_editor.toggle_poser() {
+                } else if self.ik_editor.toggle_poser(&self.egui_ctx) {
                     ui::widgets::open_floater(&self.egui_ctx, window, &mut self.ik_editor.open);
                 }
             }
@@ -19397,8 +19557,9 @@ impl App {
                     _ => None,
                 };
                 let can_build = self.world.rlva_can_build();
-                self.build
-                    .bar_click(mode, button || mode.is_none(), can_build, &mut self.world, &mut self.settings.build);
+                crate::build::ui::user_step(&self.egui_ctx, &mut self.build, |build| {
+                    build.bar_click(mode, button || mode.is_none(), can_build, &mut self.world, &mut self.settings.build);
+                });
                 self.flush_build();
             }
             BarAction::Logout => {
@@ -19573,7 +19734,7 @@ impl App {
             BarAction::PhotoRoll => self.photo_reel_show_newest(),
             BarAction::Photo360 => {
                 if self.pano_open() {
-                    self.panels.snapshot = false;
+                    self.photo_window_toggled_off();
                 } else {
                     self.panels.snapshot = true;
                     if self.snapshots.ui.set_pano(true) {
@@ -21762,7 +21923,8 @@ impl App {
                 // no tag, mark nor guide (they are drawn before the film's frame is
                 // taken, `Capture::Scene`)
                 let filming = self.director_filming();
-                let bare = held || filming;
+                // (nor in an item's picture, #5652: inventory_thumbnail.rs)
+                let bare = held || filming || self.inventory_images.photo_pending();
                 // what belongs to the world first: the HUD attachments, the bars and
                 // every window cover the name tags, the floating texts and the beacon
                 // the look-at crosshairs under the name tags (none over a held
@@ -21828,7 +21990,11 @@ impl App {
                 }
                 let tg = crate::frame_profile::step("tags_bubbles", tg);
                 self.name_tags = if bare {
-                    self.name_tag_visibility.clear();
+                    // an item's picture lasts a frame or two: the temporary
+                    // tags keep their timers, and come back as they were
+                    if held || filming {
+                        self.name_tag_visibility.clear();
+                    }
                     Vec::new()
                 } else {
                     ui::hud::draw(
@@ -21925,7 +22091,9 @@ impl App {
                 if let Some(action) = self.draw_hover_tips(&ctx, &p, !self.camera.mouselook() && !bare) {
                     a.ctx_action = Some(action);
                 }
-                if !filming {
+                // (nor in an item's picture: the beacons go with render_ui
+                // too, `ImageJobs::photo_pending`)
+                if !filming && !self.inventory_images.photo_pending() {
                     ui::sky_beacons::draw(
                         &ctx,
                         &p,
@@ -21950,15 +22118,17 @@ impl App {
                             alt: self.alt,
                         },
                     );
+                    // the debug hitboxes are world overlays too: none in an
+                    // item's picture (#5652), a film or over a held photo
+                    ui::debug_overlay::draw_hitboxes(
+                        &ctx,
+                        &self.world,
+                        &self.scene,
+                        projector,
+                        self.camera.position,
+                        &self.settings.debug,
+                    );
                 }
-                ui::debug_overlay::draw_hitboxes(
-                    &ctx,
-                    &self.world,
-                    &self.scene,
-                    projector,
-                    self.camera.position,
-                    &self.settings.debug,
-                );
                 let tg = crate::frame_profile::step("tags_hover", tg);
                 aurora_render::end_world_labels(&ctx);
                 ui::hud::draw_attachments(&ctx, &self.world, &self.scene);
@@ -22945,6 +23115,7 @@ impl App {
                             &self.world,
                             &self.build,
                         ));
+                        self.build.confirm_contents_delete = self.settings.inventory.confirm_delete;
                         crate::build::ui::shortcuts(&ctx, &mut self.build, &mut self.world, &mut self.settings.build);
                     }
                     self.build
@@ -24135,6 +24306,7 @@ impl App {
                 {
                     self.apply_contents_action(action);
                 }
+                self.contents_delete_dialog(&ctx);
                 self.show_task_notecards(&ctx, &p);
                 self.show_scripts(&ctx, &p);
                 self.show_script_recovery(&ctx, &p);
@@ -25546,6 +25718,7 @@ impl ApplicationHandler for App {
             }
         };
         let mut renderer = renderer;
+        self.present_gate.open(event_loop, &window, &mut renderer);
         renderer.apply_settings(self.photo_render_settings());
         self.note_gpus(&renderer);
         self.login_form.driver_notice = self.driver_notice(&renderer.info);
@@ -27347,6 +27520,7 @@ impl ApplicationHandler for App {
                             first: l.first_name.clone(),
                             last: l.last_name.clone(),
                             grid: "demo".into(),
+                            labels: Vec::new(),
                         });
                         let place = self.world.chat_log.dir().map(chatlog::legacy_root).and_then(|root| {
                             let folder = account.as_ref()?.chat_folder(&root)?;
@@ -29050,7 +29224,8 @@ impl ApplicationHandler for App {
         // or from the start of `App::shutdown`, and from this wait in any
         // case (an `AURORA_CAPTURE` exit skips `shutdown`). The decodes
         // running take milliseconds.
-        let jobs_done = self.scene.jobs.finish_for_exit(Duration::from_secs(5));
+        let jobs = &self.scene.jobs;
+        let jobs_done = jobs.finish_with_mesh_saves(Duration::from_secs(5), || self.scene.meshes.submit_exit_saves(jobs));
         // before the renderer: LiveMesh's listener thread shares its staging
         // memory. It usually ends within 150 ms; a large snapshot being
         // prepared, or a reply Blender does not read, can take longer.
@@ -29087,6 +29262,7 @@ impl ApplicationHandler for App {
         // (their surfaces went with the renderer)
         self.outside.exit();
         self.window_hidden.exit();
+        self.present_gate.close();
         // The voice threads end before the process does, the current
         // session's and those of the sessions left moments ago: still
         // running at the exit, an HTTPS logout found the TLS library's
@@ -29506,6 +29682,7 @@ impl ApplicationHandler for App {
                             || self.texture_pipette()
                             || self.chat_ui.previews.takes_escape(&self.egui_ctx, self.outside.viewport_of(id))
                             || self.chat_ui.previews.image_window_open()
+                            || self.imports.takes_escape(&self.egui_ctx)
                             || ui::emoji::picker_open(&self.egui_ctx))
                     {
                         return;
@@ -30112,6 +30289,17 @@ fn presents_in_vsync(mode: Option<aurora_render::wgpu::PresentMode>, setting: bo
     mode.map_or(setting, |m| matches!(m, M::Fifo | M::FifoRelaxed))
 }
 
+/// Vertical sync already paces the loop: it waits for the screen on
+/// each frame drawn, so the frame limiter may stand aside only when
+/// the drawn cap reaches the screen's rate (within half a frame per
+/// second). The drawn cap, not the shown one: with frame generation
+/// the screen shows more frames than the loop draws, so a shown cap
+/// at the refresh rate still draws slower than the screen and needs
+/// the limiter.
+fn paced_by_vsync(vsync: bool, monitor_hz: f32, drawn: f32) -> bool {
+    vsync && monitor_hz <= drawn + 0.5
+}
+
 /// The rate the frames are shown at under `cap` (0 = none, and then 0 =
 /// unlimited): the cap, and the screen's under vertical sync.
 fn shown_rate(cap: f32, vsync: bool, monitor_hz: f32) -> f32 {
@@ -30409,7 +30597,8 @@ fn dlss_update_dialog(update: &aurora_render::DlssUpdate, dlss_wanted: bool) -> 
 mod tests {
     use super::{
         RightGesture, UiActions, WindowedGeometry, capture_files, drawn_cap, exit_prompt_key, exit_prompt_modifiers, frame_cap,
-        frame_generation_allowed, fullscreen_shortcut, presents_in_vsync, restore_suppressed_sounds, shown_per_drawn, shown_rate,
+        frame_generation_allowed, fullscreen_shortcut, paced_by_vsync, presents_in_vsync, restore_suppressed_sounds, shown_per_drawn,
+        shown_rate,
     };
     use crate::keybinds::Mods;
     use crate::settings::Settings;
@@ -31306,6 +31495,26 @@ mod tests {
         assert!(!presents_in_vsync(Some(M::Mailbox), true));
         assert!(presents_in_vsync(None, true), "before the first frame: the setting");
         assert!(!presents_in_vsync(None, false));
+    }
+
+    #[test]
+    fn vsync_paces_only_when_the_drawn_cap_reaches_the_screen() {
+        // without frame generation, a cap at the screen's rate is paced
+        assert!(paced_by_vsync(true, 60.0, 60.0));
+        assert!(paced_by_vsync(true, 59.94, 59.94));
+        assert!(paced_by_vsync(true, 120.0, 119.6), "within half a frame per second");
+        assert!(!paced_by_vsync(true, 120.0, 119.0));
+        // without vertical sync the limiter always applies
+        assert!(!paced_by_vsync(false, 60.0, 60.0));
+        // #5575: a shown cap of 60 on a 60 Hz screen with one generated
+        // frame per drawn draws 30: vsync alone would pace the drawn
+        // frames at 60 and show 120
+        assert!(!paced_by_vsync(true, 60.0, drawn_cap(60.0, 2.0)));
+        // the same at a higher rate: a shown cap of 144 on a 120 Hz
+        // screen draws 72, still below the screen
+        assert!(!paced_by_vsync(true, 120.0, drawn_cap(144.0, 2.0)));
+        // a shown cap above twice the screen's rate draws at the screen
+        assert!(paced_by_vsync(true, 60.0, drawn_cap(144.0, 2.0)));
     }
 
     #[test]
