@@ -25,6 +25,8 @@ use std::sync::atomic::{AtomicI64, AtomicU8, Ordering};
 
 use mimalloc::MiMalloc;
 
+pub mod refused;
+
 const UNSET: u8 = 0;
 const MIMALLOC: u8 = 1;
 const SYSTEM: u8 = 2;
@@ -197,28 +199,38 @@ fn system_wanted() -> bool {
 unsafe impl GlobalAlloc for Allocator {
     #[inline]
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        // SAFETY: the caller's contract, passed on unchanged
-        let block = unsafe {
-            if use_system() {
-                System.alloc(layout)
-            } else {
-                MiMalloc.alloc(layout)
-            }
-        };
-        failed(block, layout.size())
+        given(
+            layout.size(),
+            #[inline(always)]
+            move || {
+                // SAFETY: the caller's contract, passed on unchanged
+                unsafe {
+                    if use_system() {
+                        System.alloc(layout)
+                    } else {
+                        MiMalloc.alloc(layout)
+                    }
+                }
+            },
+        )
     }
 
     #[inline]
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        // SAFETY: the caller's contract, passed on unchanged
-        let block = unsafe {
-            if use_system() {
-                System.alloc_zeroed(layout)
-            } else {
-                MiMalloc.alloc_zeroed(layout)
-            }
-        };
-        failed(block, layout.size())
+        given(
+            layout.size(),
+            #[inline(always)]
+            move || {
+                // SAFETY: the caller's contract, passed on unchanged
+                unsafe {
+                    if use_system() {
+                        System.alloc_zeroed(layout)
+                    } else {
+                        MiMalloc.alloc_zeroed(layout)
+                    }
+                }
+            },
+        )
     }
 
     #[inline]
@@ -236,28 +248,48 @@ unsafe impl GlobalAlloc for Allocator {
 
     #[inline]
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        // SAFETY: the caller's contract, passed on unchanged; `ptr` comes
-        // from the same allocator (see the impl)
-        let block = unsafe {
-            if use_system() {
-                System.realloc(ptr, layout, new_size)
-            } else {
-                MiMalloc.realloc(ptr, layout, new_size)
-            }
-        };
-        failed(block, new_size)
+        given(
+            new_size,
+            #[inline(always)]
+            move || {
+                // SAFETY: the caller's contract, passed on unchanged; `ptr` comes
+                // from the same allocator (see the impl), and a refused request
+                // leaves it as it was, so it can be asked again
+                unsafe {
+                    if use_system() {
+                        System.realloc(ptr, layout, new_size)
+                    } else {
+                        MiMalloc.realloc(ptr, layout, new_size)
+                    }
+                }
+            },
+        )
     }
 }
 
-/// A failed allocation is noted for the crash report (crash/native.rs,
-/// without allocating) before the caller aborts: out of memory used to end
-/// the viewer with no stack at all.
-#[inline]
-fn failed(block: *mut u8, size: usize) -> *mut u8 {
-    if block.is_null() {
-        crate::crash::out_of_memory(size);
-    }
-    block
+/// `ask`'s block; one the system refuses is asked for again for a while
+/// (refused.rs), and noted for the crash report (crash/native.rs) when it
+/// stays refused: out of memory used to end the viewer with no stack at all.
+/// `ask` is copied to the slow path, not borrowed: a borrow would keep its
+/// size and pointer in memory on every allocation (0.6 ns of 6).
+#[inline(always)]
+fn given(size: usize, ask: impl Fn() -> *mut u8 + Copy) -> *mut u8 {
+    #[cfg(test)]
+    let ask = || {
+        if refused::refused_by_a_test() {
+            std::ptr::null_mut()
+        } else {
+            ask()
+        }
+    };
+    let block = ask();
+    if block.is_null() { ask_again(size, ask) } else { block }
+}
+
+#[cold]
+#[inline(never)]
+fn ask_again(size: usize, mut ask: impl FnMut() -> *mut u8) -> *mut u8 {
+    refused::recover(size, &mut ask)
 }
 
 #[cfg(test)]

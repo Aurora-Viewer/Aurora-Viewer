@@ -125,7 +125,7 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     let oom = out_of_memory(&text("oom.txt")).filter(|_| !window_refused && matches!(exit_code, None | Some(FAST_FAIL)));
     let (reason, title_reason) = if !panic.trim().is_empty() {
         ("Rust panic".to_owned(), "Rust panic".to_owned())
-    } else if let Some((size, _)) = &oom {
+    } else if let Some((size, ..)) = &oom {
         (format!("Out of memory ({size} bytes)"), "out of memory".to_owned())
     } else if let Some(code) = native_text
         .lines()
@@ -172,11 +172,27 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     let version = token(&record.version, 40);
     let title = format!("Crash: {title_reason}{at} ({version})");
 
+    // `alive.txt` was last written up to 5 s before that request gave up
+    // (a panic comes first: that request was then handled, long before maybe)
+    let refused = oom
+        .as_ref()
+        .filter(|_| panic.trim().is_empty())
+        .and_then(|(_, waited, _)| waited.clone());
+    let value = |key: &str| {
+        refused
+            .as_ref()
+            .filter(|_| key == "memory_refused")
+            .map(|(_, counts)| counts.as_str())
+            .or_else(|| value(key))
+    };
     let mut rows = vec![("Version", version), ("Build", token(&record.profile, 16))];
     if !record.commit.is_empty() {
         rows.insert(1, ("Commit", token(&record.commit, 40)));
     }
     rows.push(("Crash", reason));
+    if let Some((ms, _)) = &refused {
+        rows.push(("Waited for that memory (ms)", ms.to_string()));
+    }
     if let Some(thread) = super::read_limited(&dir.join("thread.txt"), 64)
         .ok()
         .and_then(|name| super::threads::published_name(&name))
@@ -423,7 +439,7 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     // start that never showed its window, else those of the freeze the
     // window came out of just before Windows ended it.
     let panic = (!panic.trim().is_empty()).then(|| Stack::parse(&panic));
-    let oom = oom.map(|(_, stack)| stack);
+    let oom = oom.map(|(_, _, stack)| stack);
     let fault_stack = panic.or(oom).or(native);
     // A walk cut short before its first frame has nothing to show, but
     // still says so when no thread's stack takes its place.
@@ -850,6 +866,10 @@ const STATE_ROWS: &[(&str, &str)] = &[
     ("ram_mb", "Memory (MB)"),
     ("private_mb", "Memory committed by the viewer (MB)"),
     ("allocator_mb", "Of it, by the viewer's own allocator (MB)"),
+    (
+        "memory_refused",
+        "Memory requests the system refused (count / given after a wait / longest wait in ms)",
+    ),
     ("meshes", "Mesh assets in memory (count / MB / MB nothing uses any more)"),
     ("pc_ram_mb", "PC memory available / total (MB)"),
     ("pc_commit_mb", "PC memory committed by all programs / limit (MB)"),
@@ -1297,13 +1317,22 @@ fn oom_kill_end(line: &str) -> Option<&'static str> {
 /// allocation among others.
 const FAST_FAIL: u32 = 0xC000_0409;
 
-/// The last failed allocation of `oom.txt` (crash/native.rs): its size and
-/// its stack, re-validated like the others.
-fn out_of_memory(text: &str) -> Option<(u64, Stack)> {
+/// How long a refused allocation waited (ms), and the refusals of the
+/// session by then (allocator/refused.rs `Counts`).
+type Waited = (u32, String);
+
+/// The last failed allocation of `oom.txt` (crash/native.rs): its size, its
+/// wait (None: a viewer from before there was one) and its stack,
+/// re-validated like the others.
+fn out_of_memory(text: &str) -> Option<(u64, Option<Waited>, Stack)> {
     let last = text.rsplit("Out of memory: ").next().filter(|_| text.contains("Out of memory: "))?;
     let (first, rest) = last.split_once('\n')?;
     let size = first.strip_suffix(" bytes")?.parse().ok()?;
-    Some((size, Stack::parse(rest)))
+    let waited = rest.lines().next().and_then(|line| {
+        let (ms, counts) = line.strip_prefix("Waited: ")?.split_once(" ms, refused ")?;
+        Some((ms.parse().ok()?, state_value(counts)?))
+    });
+    Some((size, waited, Stack::parse(rest)))
 }
 
 /// `Native signal 11 (SIGSEGV)`, the first line of a Linux `native.txt`
@@ -3470,9 +3499,32 @@ mod tests {
             "{}",
             summary.body
         );
+        assert!(!summary.body.contains("Waited for that memory"), "{}", summary.body);
+        // with the wait: its own counts, newer than the sign of life's
+        std::fs::write(dir.join("alive.txt"), "tick=1098\nmemory_refused=3/3/40\n").unwrap();
+        let waited = OOM.replace(" bytes\n", " bytes\nWaited: 2003 ms, refused 12/11/2003\n");
+        std::fs::write(dir.join("oom.txt"), waited).unwrap();
+        let summary = build_at(&record, &dir, None);
+        for line in [
+            "| Crash | Out of memory (70368744177664 bytes) |\n| Waited for that memory (ms) | 2003 |",
+            "| Memory requests the system refused (count / given after a wait / longest wait in ms) | 12/11/2003 |",
+            "00 aurora_viewer+0x1234\n01 aurora_viewer+0x5678\n",
+        ] {
+            assert!(summary.body.contains(line), "{line}: {}", summary.body);
+        }
+        // handled, and a panic ended the session later: nothing of it is told
+        std::fs::write(dir.join("panic.txt"), "Rust panic: panicked at src/a.rs:1:1:\nboom\n").unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(!body.contains("Waited for that memory") && body.contains("| 3/3/40 |"), "{body}");
+        std::fs::remove_file(dir.join("panic.txt")).unwrap();
         // handled (the process went on and ended another way): not the cause
         std::fs::write(dir.join("exit-code.txt"), "0xC0000005").unwrap();
-        assert!(!build_at(&record, &dir, None).body.contains("Out of memory ("));
+        let body = build_at(&record, &dir, None).body;
+        assert!(
+            !body.contains("Out of memory (") && !body.contains("Waited for that memory"),
+            "{body}"
+        );
+        assert!(body.contains("longest wait in ms) | 3/3/40 |"), "{body}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

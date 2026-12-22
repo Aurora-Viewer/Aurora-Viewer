@@ -60,7 +60,6 @@ mod platform {
     static TRACE: OnceLock<std::fs::File> = OnceLock::new();
     static WRITING: AtomicBool = AtomicBool::new(false);
     static OOM: OnceLock<std::fs::File> = OnceLock::new();
-    static OOM_WRITING: AtomicBool = AtomicBool::new(false);
     const STATUS_STACK_OVERFLOW: i32 = 0xC000_00FDu32 as i32;
     const FRAMES: usize = 64;
 
@@ -812,14 +811,12 @@ mod platform {
     /// was opened at start and the stack goes through fixed arrays. An
     /// allocation that fails without ending the process (`try_reserve`)
     /// writes it too; the report only uses it for a fast fail (summary.rs).
-    pub fn out_of_memory(size: usize) {
-        if let Some(mut file) = OOM.get()
-            && !OOM_WRITING.swap(true, Ordering::Relaxed)
-        {
-            let _ = writeln!(file, "Out of memory: {size} bytes");
+    pub fn out_of_memory(size: usize, waited_ms: u32) {
+        if let Some(mut file) = OOM.get() {
+            let counts = crate::allocator::refused::counts();
+            let _ = writeln!(file, "Out of memory: {size} bytes\nWaited: {waited_ms} ms, refused {counts}");
             write_stack(&mut file);
             let _ = file.sync_all();
-            OOM_WRITING.store(false, Ordering::Relaxed);
         }
     }
 
@@ -1518,7 +1515,7 @@ mod platform {
         Ok(())
     }
     pub fn write_stack(_out: &mut impl std::io::Write) {}
-    pub fn out_of_memory(_size: usize) {}
+    pub fn out_of_memory(_size: usize, _waited_ms: u32) {}
     pub fn boot_unix() -> Option<u64> {
         None
     }

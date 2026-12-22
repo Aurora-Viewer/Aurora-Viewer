@@ -61,7 +61,6 @@ static WRITER: AtomicI32 = AtomicI32::new(0);
 /// `native.txt` is complete.
 static WRITTEN_TRACE: AtomicBool = AtomicBool::new(false);
 static OOM: OnceLock<std::fs::File> = OnceLock::new();
-static OOM_WRITING: AtomicBool = AtomicBool::new(false);
 /// The handlers found at install, one per [`SIGNALS`], handed the signal on.
 static PREVIOUS: [OnceLock<libc::sigaction>; SIGNALS.len()] = [const { OnceLock::new() }; SIGNALS.len()];
 /// The executable's file name: the loader lists it without one.
@@ -443,14 +442,12 @@ pub(super) fn signal_name(signal: c_int) -> Option<&'static str> {
 /// From the allocator, when an allocation fails: its size and the failing
 /// thread's stack, before the standard library aborts. No allocation: the
 /// file was opened at start and the stack goes through fixed arrays.
-pub fn out_of_memory(size: usize) {
-    if let Some(mut file) = OOM.get()
-        && !OOM_WRITING.swap(true, Ordering::Relaxed)
-    {
-        let _ = writeln!(file, "Out of memory: {size} bytes");
+pub fn out_of_memory(size: usize, waited_ms: u32) {
+    if let Some(mut file) = OOM.get() {
+        let counts = crate::allocator::refused::counts();
+        let _ = writeln!(file, "Out of memory: {size} bytes\nWaited: {waited_ms} ms, refused {counts}");
         write_stack(&mut file);
         let _ = file.sync_all();
-        OOM_WRITING.store(false, Ordering::Relaxed);
     }
 }
 
