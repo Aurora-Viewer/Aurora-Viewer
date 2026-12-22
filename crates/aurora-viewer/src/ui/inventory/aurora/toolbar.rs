@@ -355,8 +355,9 @@ fn sort_menu(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, prefs: &mut I
             (SearchField::Uuid, "UUID"),
             (SearchField::All, aurora_i18n::tr!("ui-inventory-controls-all-fields")),
         ] {
-            if menu::check(ui, p, "search", label, prefs.search_field == field, true) {
+            if menu::check(ui, p, "search", label, prefs.search_field == field, true) && prefs.search_field != field {
                 prefs.search_field = field;
+                st.view_changed();
             }
         }
     });
@@ -461,7 +462,7 @@ pub(super) fn search_row(
 ) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        let lit = st.filters_open || st.filters.active();
+        let lit = st.filters_open || st.filters.active_in(st.tab);
         if tool_button(ui, p, "adjustments-horizontal-filled", filters_tip(st), lit).clicked() {
             st.filters_open = !st.filters_open;
         }
@@ -746,18 +747,19 @@ pub(super) fn chip_list(st: &InventoryUi) -> Vec<Chip> {
             });
         }
     }
-    match f.links {
-        Links::Include => {}
-        Links::Only => chips.push(Chip {
-            text: aurora_i18n::tr!("ui-inventory-controls-links-only").to_owned(),
+    // against the tab's own default: the Worn tab leaves links out unasked
+    // (`Filters::for_tab`), so there it is including them that shows a chip
+    if f.links != super::super::view::Filters::for_tab(st.tab).links {
+        let text = match f.links {
+            Links::Include => aurora_i18n::tr!("ui-inventory-controls-include-links"),
+            Links::Only => aurora_i18n::tr!("ui-inventory-controls-links-only"),
+            Links::Exclude => aurora_i18n::tr!("ui-inventory-controls-hide-links"),
+        };
+        chips.push(Chip {
+            text: text.to_owned(),
             types: Vec::new(),
-            remove: |st| st.filters.links = Links::Include,
-        }),
-        Links::Exclude => chips.push(Chip {
-            text: aurora_i18n::tr!("ui-inventory-controls-hide-links").to_owned(),
-            types: Vec::new(),
-            remove: |st| st.filters.links = Links::Include,
-        }),
+            remove: |st| st.filters.links = super::super::view::Filters::for_tab(st.tab).links,
+        });
     }
     match f.creator {
         Creator::All => {}

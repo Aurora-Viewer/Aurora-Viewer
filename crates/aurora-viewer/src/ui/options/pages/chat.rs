@@ -7,13 +7,30 @@
 //   newview/llfloaterpreference.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Holy Gavenkrantz (FS:HG, moderator name and text styles),
+//     Kitty Barnett (RLVa:KB, @sendim busy reply lock), Ansariel Hiller
+//     (FS:Ansariel, chat button flashing), Cinder Roxley (chat history format
+//     options), Zi Ree (IM tabs grouped by type) and PanteraPolnocy (FS:PP,
+//     restore open IMs)
 //   newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
+//     with changes by Cinder Roxley (timestamp options)
 //   newview/skins/default/xui/en/panel_preferences_general.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Arrehn Oberlander (sit when away)
+//   newview/app_settings/settings.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Selo Jacobus (FIRE-2434, unnamed objects marked), Tonya
+//     Souther (online notices in chat) after a patch by Peyton Menges, Holy
+//     Gavenkrantz (patch provided, optional gesture completion), Cinder
+//     Roxley (FIRE-3192, name prediction, after Satomi Ahn), PanteraPolnocy
+//     (FS:PP, mention autocomplete, ad-hoc session ignoring), Satomi Ahn
+//     (patch provided, MU* poses and OOC), Kitty Barnett (Catznip viewer,
+//     group chat snooze) and Ansariel Hiller (per-group snooze duration)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -280,6 +297,13 @@ pub fn page(cx: &mut Cx, tab: usize) {
                         &field!(typing_bubbles),
                     );
                 });
+                // an Aurora option, apart from the residents' bubbles: no
+                // reference viewer draws one over an object
+                cx.toggle(
+                    tr!("ui-options-object-chat-bubbles"),
+                    tr!("ui-options-object-chat-bubbles-hint"),
+                    &field!(object_chat_bubbles),
+                );
             });
             script_errors(cx);
             cx.group(tr!("ui-options-conversations"), |cx| {
@@ -1329,7 +1353,7 @@ fn history(cx: &mut Cx) {
     cx.group(tr!("ui-options-folder"), |cx| {
         cx.note(tr!("ui-options-chat-logs-note"));
         let p = cx.p;
-        cx.below().row_with(
+        cx.link_as("chat.logs_folder").below().row_with(
             tr!("ui-options-chat-logs-folder"),
             tr!("ui-options-chat-logs-folder-help"),
             &Nothing,

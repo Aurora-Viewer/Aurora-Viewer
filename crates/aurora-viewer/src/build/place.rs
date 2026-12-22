@@ -435,7 +435,6 @@ impl BuildTool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use glam::EulerRot;
 
     fn cube(center: Vec3, half: Vec3, rotation: Quat) -> Bounds {
         Bounds { center, rotation, half }
@@ -443,7 +442,7 @@ mod tests {
 
     /// The build floater's rotation (degrees, X then Y then Z).
     fn euler(x: f32, y: f32, z: f32) -> Quat {
-        Quat::from_euler(EulerRot::ZYX, z.to_radians(), y.to_radians(), x.to_radians())
+        crate::build::geom::rotation_from_euler(Vec3::new(x, y, z).map(f32::to_radians))
     }
 
     #[test]

@@ -591,6 +591,8 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     word(fsr, "fsr-sharpness", Some(s.fsr_sharpness));
     let fsr_fg = !dlss && matches!(s.antialiasing, 5 | 7) && !cfg!(target_os = "macos");
     word(fsr_fg && s.fsr_fg, "fsr-fg", None);
+    // MetalFX's frame interpolation, on a Mac, with any anti-aliasing
+    word(cfg!(target_os = "macos") && s.metalfx_fg, "metalfx-fg", None);
     word(hdr, "hdr", None);
     word(hdr, "tonemapper", Some(u32::from(s.tonemapper)));
     word(hdr, "tonemap-mix", Some(hundredths(s.tonemap_mix)));
@@ -666,6 +668,9 @@ struct Live {
     sample: Sample,
     /// How the GPU was lost, once it is.
     loss: Option<(&'static str, &'static str, &'static str)>,
+    /// The web page plugins running, at the loss itself: one that started
+    /// between the last note and the loss is the one that matters.
+    web_pages: aurora_media::WebPages,
 }
 
 impl Live {
@@ -682,6 +687,7 @@ impl Live {
             stall_ms,
         } = self.sample;
         state.loss = self.loss;
+        state.web_pages = (self.web_pages.running, self.web_pages.newest_s, self.web_pages.oldest_s);
         state.stall_ms = stall_ms;
         state.swapchain_10s = self.swapchain_10s;
         if self.headroom_min_mb.is_some() {
@@ -746,6 +752,9 @@ impl App {
             return;
         }
         self.crash_state_at = Some(now);
+        if !lost {
+            self.scene.meshes.count_held();
+        }
         let swapchain_10s = self.crash_swapchain.note(now, aurora_render::present::recreations(), lost);
         let live = Live {
             swapchain_10s,
@@ -753,6 +762,7 @@ impl App {
             headroom_min_mb: renderer.video_memory.tightest_headroom().map(|b| b >> 20),
             sample: self.crash_recent.note(now, lost),
             loss: if lost { aurora_render::loss_details() } else { None },
+            web_pages: aurora_media::WebPages::now(now),
         };
         let mut kept = std::mem::take(&mut self.crash_kept);
         let next = kept.next(lost, live, || self.crash_state_now(renderer, window, now, live));
@@ -821,6 +831,7 @@ impl App {
         state.viewers_on_card = viewers_on_card(running, &self.instances.peers());
         (state.card_used_mb, state.card_others_mb) = card_memory_mb(self.scene.textures.card_used(), self.scene.textures.video_usage());
         state.loading = (tex.fetching + tex.decoding, tex.pending_upload, self.scene.stats.geom_pending);
+        state.meshes = (self.scene.meshes.held_counted()).map(|held| (held.meshes, held.bytes >> 20, held.unused >> 20));
         state
     }
 
@@ -998,6 +1009,7 @@ mod tests {
             dlss_fg: true,
             dlss_reflex: 2,
             fsr_fg: true,
+            metalfx_fg: true,
             hdr_emissive: true,
             tonemapper: 1,
             ..Default::default()
@@ -1099,9 +1111,11 @@ mod tests {
             assert!(crate::crash::summary_state_value(list).is_some(), "{} chars: {list}", list.len());
         }
         // every word of the list is written by some choice: none is stale
-        // (FSR frame generation is never chosen on macOS)
+        // (FSR frame generation is never chosen on macOS, MetalFX's only
+        // there)
         for word in OPTION_WORDS {
-            if cfg!(target_os = "macos") && *word == "fsr-fg" {
+            let skipped = if cfg!(target_os = "macos") { "fsr-fg" } else { "metalfx-fg" };
+            if *word == skipped {
                 continue;
             }
             assert!(variants.iter().any(|list| named(list, word)), "{word} never written");
