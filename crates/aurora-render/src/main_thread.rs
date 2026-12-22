@@ -406,6 +406,9 @@ pub struct Renderer {
     /// Its entries written since the ray tracer last read it.
     rt_written: Vec<std::ops::Range<usize>>,
     rt_poses: crate::rt_shadows::PoseTracker,
+    /// This renderer's number among those the process made
+    /// ([`Renderer::rt_levels_made`]).
+    serial: u64,
     /// The last frame's `Faces::waiting` and `Faces::behind`.
     rt_waiting: (u32, f32),
     /// The next frame starts the motion history again (`cut_motion_history`).
@@ -1145,6 +1148,10 @@ impl Renderer {
             rt_written: Vec::new(),
             rt_poses: Default::default(),
             rt_waiting: (0, 0.0),
+            serial: {
+                static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            },
             vertices_uploaded: 0,
             geometry_uploaded: 0,
             skin_bind_buffer,
@@ -1357,6 +1364,15 @@ impl Renderer {
     /// shadow is.
     pub fn rt_skeletons_waiting(&self) -> (u32, f32) {
         self.rt_waiting
+    }
+
+    /// The skeletons' ray-traced levels asked of the render thread anew
+    /// since this renderer started (a first level, or one for faces that
+    /// changed; one refused for want of memory is asked again) and their
+    /// triangles, with the renderer's number: one made again after a lost
+    /// device counts from 0.
+    pub fn rt_levels_made(&self) -> (u64, (u64, u64)) {
+        (self.serial, self.rt_poses.made())
     }
 
     /// The same distance for one avatar, the one whose palette starts at
@@ -2362,6 +2378,7 @@ impl Renderer {
             input_at: self.input_at.take(),
             rt: rt_gather.then(|| {
                 let mut faces = crate::rt_shadows::Faces::default();
+                (faces.freed, faces.freed_all) = self.geometry.take_freed();
                 let free = self.video_memory.read(&self.device);
                 crate::rt_shadows::budget_memory(free.map(|m| crate::gpu_alloc::ahead_allowance(m.budget, m.usage)));
                 crate::rt_shadows::gather(

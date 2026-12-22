@@ -202,6 +202,57 @@ impl Making {
     }
 }
 
+/// The video memory a bottom level of these geometries takes, and the
+/// scratch memory a full build and an update in place of it ask for
+/// (wgpu-core 30 allocates it afresh at each `build_acceleration_structures`,
+/// from the sizes the level was made with), in bytes; Vulkan only, for the
+/// profile's log.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn level_bytes(
+    device: &wgpu::Device,
+    flags: wgpu::AccelerationStructureFlags,
+    sizes: &[wgpu::BlasTriangleGeometrySizeDescriptor],
+) -> Option<(u64, u64, u64)> {
+    use wgpu::hal::Device as _;
+    // SAFETY: the hal device is only borrowed for this size query, which
+    // reads the descriptors and touches no GPU memory.
+    let hal = unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }?;
+    let entries = wgpu::hal::AccelerationStructureEntries::Triangles(
+        sizes
+            .iter()
+            .map(|s| wgpu::hal::AccelerationStructureTriangles {
+                vertex_buffer: None,
+                vertex_format: s.vertex_format,
+                first_vertex: 0,
+                vertex_count: s.vertex_count,
+                vertex_stride: s.vertex_format.size(),
+                indices: None,
+                transform: None,
+                flags: s.flags,
+            })
+            .collect(),
+    );
+    // SAFETY: a query of the driver's sizes; no buffer is read (none is
+    // given) and `flags` has no USE_TRANSFORM, which would read one.
+    let got = unsafe {
+        hal.get_acceleration_structure_build_sizes(&wgpu::hal::GetAccelerationStructureBuildSizesDescriptor {
+            entries: &entries,
+            flags: flags - wgpu::AccelerationStructureFlags::USE_TRANSFORM,
+        })
+    };
+    Some((got.acceleration_structure_size, got.build_scratch_size, got.update_scratch_size))
+}
+
+/// [`level_bytes`]: Metal's sizes are not asked (no Vulkan on macOS).
+#[cfg(target_os = "macos")]
+pub(crate) fn level_bytes(
+    _device: &wgpu::Device,
+    _flags: wgpu::AccelerationStructureFlags,
+    _sizes: &[wgpu::BlasTriangleGeometrySizeDescriptor],
+) -> Option<(u64, u64, u64)> {
+    None
+}
+
 /// The flags and the update mode of a bottom level made with `flags`,
 /// `updated` in place or built from scratch each time. wgpu updates a level
 /// only when it has both `ALLOW_UPDATE` and `PreferUpdate` and is built
