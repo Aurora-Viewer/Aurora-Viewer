@@ -17701,7 +17701,8 @@ impl App {
                 self.camera.forward(),
             );
         }
-        // AURORA_DEMO_PARKED=…,drive=…: the parked body drives off
+        // AURORA_DEMO_PARKED=…,drive=…: the parked body drives off; the view
+        // of AURORA_DEMO_PLANTS=hedge
         if self.demo {
             crate::demo::parked::tick(self.frame_count, &mut self.world);
             if let Some((eye, target)) = crate::demo::parked::view(self.frame_count) {

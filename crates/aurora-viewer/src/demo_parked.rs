@@ -55,8 +55,10 @@
 //! frames a second, for `DRIVE_FOR` frames: what its wheels and its shade
 //! leave on the floor behind it (`solid,round,drive=3`). The slab is then
 //! 60 m long and orange, so that the light it sends back and the sky's
-//! tell apart, and the view follows from behind. With `,watch` it
-//! stands beside the middle of the way, and the body goes by.
+//! tell apart, and the view follows from behind. A fast one leaves from one
+//! end of the slab and stops at the other. With `,weave` it goes from side
+//! to side, as one that is steered. With `,watch` the view stands beside
+//! the middle of the way, and the body goes by.
 //!
 //! From the start position, or AURORA_DEMO_POS="x,y" (open land: "80,100").
 
@@ -92,9 +94,15 @@ const SLIT_SKEW: f32 = 8.0;
 /// slab (m).
 const PANE: Vec3 = Vec3::new(64.0, 64.0, 0.02);
 const PANE_AT: f32 = 5.0;
-/// `drive`: the frame the body leaves at, and for how many it drives.
+/// `drive`: the frame the body leaves at, and for how many it drives, or
+/// fewer at a speed that takes it to the other end of its way (m) sooner.
 const DRIVE_FROM: u64 = 700;
 const DRIVE_FOR: u64 = 240;
+const WAY: f32 = 52.0;
+/// With `weave`: how far it goes to either side, and how much road a bend
+/// to one side and back takes (m).
+const WEAVE: f32 = 1.5;
+const BEND: f32 = 30.0;
 /// With `frame`: a bar's thickness (m).
 const BAR: f32 = 0.07;
 
@@ -130,6 +138,7 @@ struct Asked {
     lamps: bool,
     pane: Option<f32>,
     drive: Option<f32>,
+    weave: bool,
     watch: bool,
 }
 
@@ -176,7 +185,8 @@ fn asked(value: &str) -> Option<Asked> {
         drive: rest
             .iter()
             .find_map(|p| p.strip_prefix("drive=")?.trim().parse::<f32>().ok())
-            .map(|speed| speed.clamp(0.1, 20.0)),
+            .map(|speed| speed.clamp(0.1, 60.0)),
+        weave: rest.contains(&"weave"),
         watch: rest.contains(&"watch"),
     })
 }
@@ -200,13 +210,45 @@ pub fn materials() -> Option<(Uuid, aurora_assets::PbrMaterial)> {
     })
 }
 
-/// How far along the slab the body has driven at `frame` (m).
+/// How far along the slab the body is at `frame` (m from its middle): it
+/// leaves from there, or from as far before it as its way needs.
 fn driven(speed: f32, frame: u64) -> f32 {
-    speed / 60.0 * frame.saturating_sub(DRIVE_FROM).min(DRIVE_FOR) as f32
+    let way = (speed / 60.0 * DRIVE_FOR as f32).min(WAY);
+    let from = (WAY * 0.5 - way).min(0.0);
+    from + (speed / 60.0 * frame.saturating_sub(DRIVE_FROM) as f32).min(way)
 }
 
-/// The middle of the slab's top, and the way the body stands on it.
-fn stand(variant: Variant) -> (Vec3, Quat) {
+/// Where the body is drawn at `frame`: behind [`driven`], as the viewer
+/// eases what moves (world/motion.rs `drawable_step`), 2.4 m at 30 m/s. The
+/// view goes along with what is drawn, so that the body stands still on the
+/// screen and what differs from the same body at rest is its light.
+fn drawn(speed: f32, frame: u64) -> f32 {
+    let k = crate::world::motion::drawable_interpolant(1.0 / 60.0);
+    (DRIVE_FROM..=frame.min(DRIVE_FROM + 2 * DRIVE_FOR)).fold(driven(speed, 0), |at, f| at + (driven(speed, f) - at) * k)
+}
+
+/// Where the body stands on the slab once it has driven to `along`, and
+/// how it is turned: with `weave` it goes from side to side, its nose along
+/// its way.
+fn course(along: f32, weave: bool) -> (Vec3, Quat) {
+    if !weave {
+        return (Vec3::Y * along, Quat::IDENTITY);
+    }
+    let turn = std::f32::consts::TAU / BEND;
+    let aside = WEAVE * (turn * along).sin();
+    let slope = WEAVE * turn * (turn * along).cos();
+    (Vec3::new(aside, along, 0.0), Quat::from_rotation_z(-slope.atan()))
+}
+
+/// The slab's width, length and thickness (m), longer where the body drives.
+fn slab(drives: bool) -> Vec3 {
+    Vec3::new(9.0, if drives { 60.0 } else { 12.0 }, 0.2)
+}
+
+/// The middle of the slab's top, and the way the body stands on it. A long
+/// one lies over the highest land of its way, which rose through its far
+/// end: a fast body ended its drive on the grass.
+fn stand(variant: Variant, drives: bool) -> (Vec3, Quat) {
     let eye = std::env::var("AURORA_DEMO_POS")
         .ok()
         .map(|v| v.split(',').filter_map(|s| s.trim().parse::<f32>().ok()).collect::<Vec<_>>())
@@ -214,13 +256,18 @@ fn stand(variant: Variant) -> (Vec3, Quat) {
         .map_or(Vec3::new(132.0, 126.0, 0.0), |p| Vec3::new(p[0], p[1], 0.0));
     let look = Vec3::new(0.8, 0.4, 0.0).normalize();
     let at = eye + look * 7.0;
-    let ground = height(at.x, at.y);
     // x across the body (along the view), y along it; the slit a few
     // degrees off, so that its line crosses the screen's rows wherever the
     // view settles (level with them, it fell on a row's centres or between
     // two rows from one run to the next, and showed or not)
     let skew = if variant == Variant::Slit { SLIT_SKEW.to_radians() } else { 0.0 };
     let rot = Quat::from_rotation_z(look.y.atan2(look.x) + skew);
+    let half = if drives { slab(true) * 0.5 } else { Vec3::ZERO };
+    let ground = (-1..=1)
+        .flat_map(|x| (-30..=30).map(move |y| Vec3::new(x as f32 * half.x, y as f32 / 30.0 * half.y, 0.0)))
+        .map(|local| at + rot * local)
+        .map(|p| height(p.x, p.y))
+        .fold(f32::MIN, f32::max);
     (Vec3::new(at.x, at.y, ground + 0.2), rot)
 }
 
@@ -229,15 +276,16 @@ fn stand(variant: Variant) -> (Vec3, Quat) {
 /// the middle of its way.
 pub fn view(frame: u64) -> Option<(Vec3, Vec3)> {
     let asked = variant()?;
-    let (middle, rot) = stand(asked.variant);
+    let (middle, rot) = stand(asked.variant, asked.drive.is_some());
     if asked.watch {
-        let half_way = middle + rot * (Vec3::Y * driven(asked.drive?, DRIVE_FROM + DRIVE_FOR / 2));
+        let speed = asked.drive?;
+        let half_way = middle + rot * (Vec3::Y * 0.5 * (driven(speed, DRIVE_FROM) + driven(speed, DRIVE_FROM + DRIVE_FOR)));
         return Some((
             half_way + rot * Vec3::new(-6.0, 0.0, 1.6),
             half_way + rot * Vec3::new(0.0, 0.0, 0.2),
         ));
     }
-    let along = Vec3::Y * driven(asked.drive?, frame);
+    let along = Vec3::Y * drawn(asked.drive?, frame);
     Some((
         middle + rot * (along + Vec3::new(0.0, -7.0, 2.2)),
         middle + rot * (along + Vec3::new(0.0, -2.0, 0.3)),
@@ -256,7 +304,8 @@ pub fn tick(frame: u64, world: &mut crate::world::World) {
 }
 
 pub fn events() -> Vec<NetEvent> {
-    objects(0.0, false)
+    let speed = variant().and_then(|asked| asked.drive);
+    objects(speed.map_or(0.0, |speed| driven(speed, 0)), false)
 }
 
 /// The demo's objects, the body `along` metres down the slab; the body and
@@ -274,23 +323,23 @@ fn objects(along: f32, body_only: bool) -> Vec<NetEvent> {
         lamps,
         pane,
         drive,
+        weave,
         watch: _,
     }) = variant()
     else {
         return Vec::new();
     };
-    let (middle, rot) = stand(variant);
+    let (middle, rot) = stand(variant, drive.is_some());
     let still = |local: Vec3| middle + rot * local;
-    let place = |local: Vec3| still(local + Vec3::Y * along);
+    let (gone, turned) = course(along, weave);
+    let place = |local: Vec3| still(gone + turned * local);
+    let way = rot * turned;
     let grey = [0.55, 0.56, 0.6, 1.0];
     let paint = [0.85, 0.86, 0.9, 1.0];
     let tyre = [0.08, 0.08, 0.09, 1.0];
     // (the last: without its bottom face)
-    let (slab, slab_colour) = match drive {
-        Some(_) => (Vec3::new(9.0, 60.0, 0.2), [0.85, 0.5, 0.2, 1.0]),
-        None => (Vec3::new(9.0, 12.0, 0.2), grey),
-    };
-    let mut boxes = vec![(Vec3::new(0.0, 0.0, -0.1), slab, slab_colour, sheet)];
+    let slab_colour = if drive.is_some() { [0.85, 0.5, 0.2, 1.0] } else { grey };
+    let mut boxes = vec![(Vec3::new(0.0, 0.0, -0.1), slab(drive.is_some()), slab_colour, sheet)];
     let wheel = floor + 0.3;
     let wheels = [(-1.0, -1.7), (1.0, -1.7), (-1.0, 1.7), (1.0, 1.7)].map(|(x, y)| Vec3::new(x * 0.85, y, wheel * 0.5));
     let body = !matches!(variant, Variant::Balls | Variant::Slit);
@@ -368,7 +417,7 @@ fn objects(along: f32, body_only: bool) -> Vec<NetEvent> {
     }
     let square = shape(LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_SQUARE, 100, 0, 0);
     // a cylinder's axis is its z: laid along the axle, across the body
-    let axle = rot * Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+    let axle = way * Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
     let cylinder = shape(LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_CIRCLE, 100, 0, 0);
     let first = FIRST_ID + boxes.len() as u32;
     // what is not a box: the round wheels, or the spheres
@@ -486,8 +535,8 @@ fn objects(along: f32, body_only: bool) -> Vec<NetEvent> {
                 },
                 ..Default::default()
             };
-            let at = if id == FIRST_ID { still(local) } else { place(local) };
-            prim(id, at, rot, scale, square, entry, extra, "")
+            let (at, turned) = if id == FIRST_ID { (still(local), rot) } else { (place(local), way) };
+            prim(id, at, turned, scale, square, entry, extra, "")
         })
         .chain(rounded)
         .chain(lights)
@@ -517,6 +566,7 @@ mod tests {
             lamps: false,
             pane: None,
             drive: None,
+            weave: false,
             watch: false,
         };
         let solid = plain(Variant::Solid);
@@ -568,6 +618,26 @@ mod tests {
         });
         assert_eq!(asked("solid,drive=3,watch"), watched);
         assert_eq!((driven(3.0, 700), driven(3.0, 720), driven(3.0, 5000)), (0.0, 1.0, 12.0));
+        // (a fast one leaves from one end of the slab and stops at the other)
+        assert_eq!((driven(30.0, 0), driven(30.0, 760), driven(30.0, 5000)), (-26.0, 4.0, 26.0));
+        // (what is drawn follows it, and is there once it has stood)
+        assert_eq!(drawn(30.0, 0), -26.0);
+        assert!((driven(30.0, 760) - drawn(30.0, 760) - 2.36).abs() < 0.05);
+        assert!((drawn(30.0, 1000) - 26.0).abs() < 1e-3);
+        assert_eq!(
+            asked("solid,drive=3,weave"),
+            Some(Asked {
+                drive: Some(3.0),
+                weave: true,
+                ..solid
+            })
+        );
+        assert_eq!(course(4.0, false), (Vec3::Y * 4.0, Quat::IDENTITY));
+        for along in [0.0f32, 3.0, 11.0] {
+            let (at, turned) = course(along, true);
+            let ahead = (course(along + 0.01, true).0 - at).normalize();
+            assert!((turned * Vec3::Y).dot(ahead) > 0.9999, "{along}: {ahead}");
+        }
         assert_eq!(asked("solid,pane=3"), Some(Asked { pane: Some(0.99), ..solid }));
         assert_eq!(asked("solid,pane"), Some(solid));
         assert_eq!(asked("solid,lamp"), Some(solid));
