@@ -316,7 +316,7 @@ impl App {
         if self.capture_360.wanted.is_some() || self.photo_busy() {
             return;
         }
-        self.snapshots.message = None;
+        self.snapshots.empty_line();
         self.snapshots.message_item = None;
         self.snapshots.message_profile = false;
         self.capture_360.wanted = Some(dest);

@@ -393,19 +393,6 @@ fn open_dialog(photo: Option<&'static str>, pano: Option<&'static str>, lut: Opt
     photo.or(pano).or(lut)
 }
 
-/// The message line shows a notice (`Snapshots::notice`), not a result: it
-/// offers no Show in inventory, View or Open of an earlier photo. A result
-/// said since replaces the text, and its action comes back.
-/// The refusal said in the Photo window's message line goes with its
-/// dialog, unless the line says something else since (a result, an error).
-fn clear_refusal(message: &mut Option<(String, bool)>, refusal: Option<String>) {
-    if let Some(refusal) = refusal
-        && message.as_ref().is_some_and(|(text, _)| *text == refusal)
-    {
-        *message = None;
-    }
-}
-
 /// The refusal said in a looks editor's note goes with its dialog too, but
 /// only while the note still says it: an import's result or error said
 /// there since stays.
@@ -415,21 +402,37 @@ fn clear_note(note: &mut Option<String>, refusal: &str) {
     }
 }
 
-type Refusal = (Asker, String, bool);
-
-/// The refusals that end, and those kept: a dialog's refusal ends once no
-/// photo dialog is open (`closed`), "the tables are still being read" once
-/// they are (`read`), whatever other dialog is open then (a Save as opened
-/// while they were read).
-fn refusals_ending(refusals: Vec<Refusal>, closed: bool, read: bool) -> (Vec<Refusal>, Vec<Refusal>) {
-    refusals
-        .into_iter()
-        .partition(|(_, _, reading)| if *reading { read } else { closed })
+/// How long a refusal is said.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Until {
+    /// While the dialog of that title, the one it names, is open.
+    Closed(&'static str),
+    /// While the LUT import's chosen tables are read.
+    Read,
 }
 
+type Refusal = (Asker, String, Until);
+
+/// The refusals that end, and those kept: a dialog's refusal ends once the
+/// dialog it names is not the `open` one any more, even with another opened
+/// since; "the tables are still being read" once they are (`read`),
+/// whatever dialog is open then (a Save as opened while they were read).
+fn refusals_ending(refusals: Vec<Refusal>, open: Option<&str>, read: bool) -> (Vec<Refusal>, Vec<Refusal>) {
+    refusals.into_iter().partition(|(_, _, until)| match until {
+        Until::Closed(title) => open != Some(*title),
+        Until::Read => read,
+    })
+}
+
+/// The message line shows a notice (`Snapshots::notice`), not a result: it
+/// offers no Show in inventory, View or Open of an earlier photo. A result
+/// said since replaces the text, and its action comes back.
 fn message_is_notice(message: Option<&(String, bool)>, notice: Option<&String>) -> bool {
     message.zip(notice).is_some_and(|((text, _), notice)| text == notice)
 }
+
+/// `Snapshots::message` and `Snapshots::notice`, set aside.
+type Covered = (Option<(String, bool)>, Option<String>);
 
 pub(super) struct Snapshots {
     pub ui: crate::ui::snapshot::SnapshotUi,
@@ -481,16 +484,18 @@ pub(super) struct Snapshots {
     /// worker may still be reading the chosen files.
     lut_picking: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The refusals said (`photo_dialog_refused`), each with the window
-    /// it was said in: they go once no photo file dialog is open any more,
-    /// each only where its window still says it (`clear_refusal`,
+    /// it was said in and what ends it (`Until`): the dialog it names
+    /// closed, or for "the tables chosen are still being read"
+    /// (`photo-lut-importing`) the reading over, whatever other dialog is
+    /// open then. Each goes only where its window still says it (`unrefuse`,
     /// `clear_note`), so that a result or an error said since stays. The
     /// viewfinder's line is held as long (`photo_refusals_hold`): its own
     /// time is too short to read behind the dialog that came to the front.
-    /// The last of each: true for "the tables chosen are still being
-    /// read" (`photo-lut-importing`), which stays until the reading ends
-    /// and goes then, even with another dialog open, where a dialog's
-    /// refusal goes as soon as no dialog is open.
     refusals: Vec<Refusal>,
+    /// The message line and its notice from before the refusal it says now:
+    /// they come back when the refusal ends, a result with its action
+    /// (`say_refusal`, `unrefuse`). None once anything else is said.
+    covered: Option<Covered>,
     /// The LUT import's dialog title, as it was when that dialog opened: a
     /// language changed since does not change the window's title, which
     /// `raise_dialog` looks for.
@@ -848,6 +853,31 @@ impl Snapshots {
     pub(super) fn say(&mut self, text: String, error: bool) {
         self.message = Some((text, error));
         self.message_seq = self.message_seq.wrapping_add(1);
+        self.covered = None;
+    }
+
+    /// The line empty again (a new photo), nothing left to come back in it.
+    pub(super) fn empty_line(&mut self) {
+        self.message = None;
+        self.covered = None;
+    }
+
+    /// A refusal said in that line for a time. What it covers is set aside,
+    /// not lost: an upload already done keeps its result and its action. A
+    /// refusal over another keeps what the first one covered.
+    fn say_refusal(&mut self, text: String) {
+        let covered = self.covered.take().unwrap_or_else(|| (self.message.clone(), self.notice.clone()));
+        self.notice = Some(text.clone());
+        self.say(text, false);
+        self.covered = Some(covered);
+    }
+
+    /// The refusal is over: the line says again what it covered, unless it
+    /// says something else since (a result, an error).
+    fn unrefuse(&mut self, refusal: &str) {
+        if self.message.as_ref().is_some_and(|(text, _)| text == refusal) {
+            (self.message, self.notice) = self.covered.take().unwrap_or_default();
+        }
     }
 
     /// The previous outcome is not a real new photo's: drop its line, as its
@@ -919,6 +949,7 @@ impl Default for Snapshots {
             lut_import: None,
             lut_picking: Default::default(),
             refusals: Vec::new(),
+            covered: None,
             lut_dialog_title: "",
             lut_import_for: Asker::Photo,
             look_focus: None,
@@ -2103,34 +2134,37 @@ impl App {
         let raised = raise_dialog(title);
         log::info!("photo: a file dialog is already open ({title}), raised: {raised}");
         let text = aurora_i18n::tr!("photo-dialog-already-open", dialog = title).to_owned();
-        self.photo_refuse(asker, text, false);
+        self.photo_refuse(asker, text, Until::Closed(title));
     }
 
-    /// A refusal said in `asker` until the photo window's open dialog
-    /// closes, or with `reading`, until the LUT import's tables are read,
-    /// whatever dialog is open then (`photo_refusals_end`).
-    fn photo_refuse(&mut self, asker: Asker, text: String, reading: bool) {
+    /// A refusal said in `asker` until the dialog it names closes, or the
+    /// LUT import's tables are read (`photo_refusals_end`).
+    fn photo_refuse(&mut self, asker: Asker, text: String, until: Until) {
         // (each kept once, however often the click is repeated)
-        let refusal = (asker, text.clone(), reading);
+        let refusal = (asker, text.clone(), until);
         if !self.snapshots.refusals.contains(&refusal) {
             self.snapshots.refusals.push(refusal);
         }
-        self.photo_say_to(asker, text, false);
+        if asker == Asker::Photo && !self.viewfinder_on() {
+            self.snapshots.say_refusal(text);
+        } else {
+            self.photo_say_to(asker, text, false);
+        }
     }
 
-    /// With `closed` (no photo dialog open), the dialogs' refusals go; with
+    /// The refusals naming a dialog that is not `open` any more go, and with
     /// `read`, the LUT import's "still being read"; each from the looks
     /// editor's note or the Photo window's line only while it still says
     /// it, so that a result or an error said since stays.
-    fn photo_refusals_end(&mut self, closed: bool, read: bool) {
-        let (ended, kept) = refusals_ending(std::mem::take(&mut self.snapshots.refusals), closed, read);
+    fn photo_refusals_end(&mut self, open: Option<&str>, read: bool) {
+        let (ended, kept) = refusals_ending(std::mem::take(&mut self.snapshots.refusals), open, read);
         self.snapshots.refusals = kept;
         for (asker, text, _) in ended {
             match asker {
                 Asker::Photo => {
                     let now = self.egui_ctx.input(|i| i.time);
                     self.snapshots.vf.unsay(&text, now);
-                    clear_refusal(&mut self.snapshots.message, Some(text));
+                    self.snapshots.unrefuse(&text);
                 }
                 Asker::Director => clear_note(&mut self.director.looks.note, &text),
                 Asker::World => clear_note(&mut self.snapshots.world_ui.looks.note, &text),
@@ -2854,7 +2888,7 @@ impl App {
                     // the dialog closed, the tables it chose still being
                     // read: one import at a time, and it says so
                     Err(None) => {
-                        self.photo_refuse(asker, aurora_i18n::tr!("photo-lut-importing").to_owned(), true);
+                        self.photo_refuse(asker, aurora_i18n::tr!("photo-lut-importing").to_owned(), Until::Read);
                         return;
                     }
                 }
@@ -2909,16 +2943,14 @@ impl App {
         if self.snapshots.ui.lut_names != names {
             self.snapshots.ui.lut_names = names;
         }
-        // a dialog's refusal is said until no dialog is open (the LUT
+        // a dialog's refusal is said until that dialog closes (the LUT
         // picker closed, its tables still being read, included); "still
-        // being read" until they are, even with a dialog opened since (a
-        // Save as asked while they were read)
+        // being read" until they are; either even with another dialog
+        // opened since (a Save as asked while they were read)
         if !self.snapshots.refusals.is_empty() {
-            let closed = self.photo_open_dialog().is_none();
+            let open = self.photo_open_dialog();
             let read = self.snapshots.lut_import.is_none();
-            if closed || read {
-                self.photo_refusals_end(closed, read);
-            }
+            self.photo_refusals_end(open, read);
         }
         let Some(rx) = &self.snapshots.lut_import else { return };
         let result = match rx.try_recv() {
@@ -2931,20 +2963,17 @@ impl App {
                 self.snapshots.lut_import = None;
                 self.snapshots.lut_picking.store(false, std::sync::atomic::Ordering::Relaxed);
                 // the refusals said while it was open go next frame (above):
-                // "still being read" at once, a dialog's once no other photo
-                // dialog is open; the error is said in the window that
-                // asked, and kept
+                // the import's dialog and its reading are both over; the
+                // error is said in the window that asked, and kept
                 let text = aurora_i18n::tr!("photo-lut-import-stopped");
                 let asker = self.snapshots.lut_import_for;
                 self.photo_say_to(asker, text.to_owned(), true);
-                self.photo_vf_error(text);
                 return;
             }
         };
         self.snapshots.lut_import = None;
-        // (the refusals said while its dialog was open go next frame:
-        // "still being read" at once, a dialog's once no other photo dialog
-        // is open; its outcome stays where it is said)
+        // (the refusals said while its dialog was open or its tables read go
+        // next frame; its outcome stays where it is said)
         let asker = self.snapshots.lut_import_for;
         let to_world = asker == Asker::World;
         let Some(results) = result else { return };
@@ -4647,20 +4676,49 @@ mod tests {
     }
 
     /// A refusal said after an upload offers no Show in inventory of that
-    /// upload; a result said since gets its action back.
+    /// upload, and gives the result back with its action once it ends; a
+    /// line said since stays.
     #[test]
     fn a_refusal_goes_with_its_dialog_but_a_later_line_stays() {
         let refusal = "A file window is already open".to_owned();
-        let mut message = Some((refusal.clone(), false));
-        clear_refusal(&mut message, Some(refusal.clone()));
-        assert_eq!(message, None);
-        let saved = Some(("Photo saved".to_owned(), false));
-        let mut message = saved.clone();
-        clear_refusal(&mut message, Some(refusal.clone()));
-        assert_eq!(message, saved, "a result said since stays");
-        let mut message = Some((refusal.clone(), false));
-        clear_refusal(&mut message, None);
-        assert!(message.is_some(), "no refusal recorded: the line is left alone");
+        let posted = Some(("Posted to the profile feed".to_owned(), false));
+        let notice = |s: &Snapshots| message_is_notice(s.message.as_ref(), s.notice.as_ref());
+        // nothing said before: the line is empty again
+        let mut s = Snapshots::default();
+        s.say_refusal(refusal.clone());
+        s.unrefuse(&refusal);
+        assert_eq!(s.message, None);
+        // a post's result, covered twice (two clicks, then the tables read)
+        s.say("Posted to the profile feed".to_owned(), false);
+        s.message_profile = true;
+        s.say_refusal(refusal.clone());
+        s.say_refusal(refusal.clone());
+        s.say_refusal("Still reading".to_owned());
+        assert!(notice(&s), "no View under a refusal");
+        s.unrefuse(&refusal);
+        assert!(notice(&s), "the line says the other refusal");
+        s.unrefuse("Still reading");
+        assert_eq!(s.message, posted, "the result is back");
+        assert!(s.message_profile && !notice(&s), "with its View");
+        // an import's notice covered stays a notice: no View under it
+        s.notice = Some("LUT imported".to_owned());
+        s.say("LUT imported".to_owned(), false);
+        s.say_refusal(refusal.clone());
+        s.unrefuse(&refusal);
+        assert_eq!(s.message, Some(("LUT imported".to_owned(), false)));
+        assert!(notice(&s));
+        // a line said since stays, and what was covered is forgotten
+        s.say_refusal(refusal.clone());
+        s.say("Photo saved".to_owned(), false);
+        s.unrefuse(&refusal);
+        assert_eq!(s.message, Some(("Photo saved".to_owned(), false)));
+        assert!(s.covered.is_none());
+        // so does a new photo's empty line
+        s.say_refusal(refusal.clone());
+        s.empty_line();
+        s.say_refusal(refusal.clone());
+        s.unrefuse(&refusal);
+        assert_eq!(s.message, None);
         // a looks editor's note: the refusal goes, an import's error stays
         let mut note = Some(refusal.clone());
         clear_note(&mut note, &refusal);
@@ -4672,32 +4730,31 @@ mod tests {
     }
 
     /// The LUT picker closed, its tables still being read: the refusal
-    /// naming the picker goes, "still being read" waits for the reading.
+    /// naming the picker goes, even with a Save as opened since, and "still
+    /// being read" waits for the reading.
     #[test]
     fn a_dialog_refusal_ends_with_the_dialog_and_a_reading_one_with_the_reading() {
-        let dialog = (Asker::Director, "Import LUTs is open".to_owned(), false);
-        let reading = (Asker::World, "Still reading".to_owned(), true);
-        let (ended, kept) = refusals_ending(vec![dialog.clone(), reading.clone()], true, false);
-        assert_eq!(ended, vec![dialog.clone()]);
-        assert_eq!(kept, vec![reading.clone()]);
-        let (ended, kept) = refusals_ending(vec![dialog.clone(), reading.clone()], true, true);
-        assert_eq!(ended, vec![dialog, reading]);
-        assert!(kept.is_empty());
+        let dialog = (Asker::Director, "Import LUTs is open".to_owned(), Until::Closed("Import LUTs"));
+        let reading = (Asker::World, "Still reading".to_owned(), Until::Read);
+        let both = || vec![dialog.clone(), reading.clone()];
+        for open in [None, Some("Save as")] {
+            let (ended, kept) = refusals_ending(both(), open, false);
+            assert_eq!(ended, vec![dialog.clone()], "{open:?}");
+            assert_eq!(kept, vec![reading.clone()], "{open:?}");
+        }
+        assert_eq!(refusals_ending(both(), Some("Import LUTs"), false), (Vec::new(), both()));
+        assert_eq!(refusals_ending(both(), None, true), (both(), Vec::new()));
     }
 
     /// The tables read while a Save as asked since is open: "still being
     /// read" goes with the reading, the Save as's own refusal waits for it.
     #[test]
     fn a_reading_refusal_ends_with_the_reading_while_another_dialog_is_open() {
-        let save_as = (Asker::Photo, "Save as is open".to_owned(), false);
-        let reading = (Asker::Director, "Still reading".to_owned(), true);
-        let (ended, kept) = refusals_ending(vec![save_as.clone(), reading.clone()], false, true);
-        assert_eq!(ended, vec![reading.clone()]);
-        assert_eq!(kept, vec![save_as.clone()]);
-        // neither over: both kept
-        let (ended, kept) = refusals_ending(vec![save_as.clone(), reading.clone()], false, false);
-        assert!(ended.is_empty());
-        assert_eq!(kept, vec![save_as, reading]);
+        let save_as = (Asker::Photo, "Save as is open".to_owned(), Until::Closed("Save as"));
+        let reading = (Asker::Director, "Still reading".to_owned(), Until::Read);
+        let (ended, kept) = refusals_ending(vec![save_as.clone(), reading.clone()], Some("Save as"), true);
+        assert_eq!(ended, vec![reading]);
+        assert_eq!(kept, vec![save_as]);
     }
 
     #[test]
