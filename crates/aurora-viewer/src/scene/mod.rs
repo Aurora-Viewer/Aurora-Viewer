@@ -5031,6 +5031,16 @@ impl Scene {
         self.sets.synced(&world.objects, world.agent_id, idx, rigged);
     }
 
+    /// Where a full sync places the object (`xf` when it was planned), its
+    /// light listed with it. None while its parent is not known: its light
+    /// is not listed yet, or it would be at the zero of a centre never
+    /// written, the corner of the region.
+    fn sync_transform(&mut self, world: &World, idx: usize, now: Instant, xf: Option<Xf>) -> Option<Xf> {
+        let xf = xf.or_else(|| Self::object_transform_in(world, idx, now, 0, Some(&self.xf_cache)))?;
+        self.note_light(world, idx);
+        Some(xf)
+    }
+
     fn sync_object(&mut self, renderer: &mut Renderer, world: &mut World, idx: usize, now: Instant, view: &CullView, xf: Option<Xf>) {
         let parcel_visibility = world.parcel_object_visibility(idx);
         if parcel_visibility != Some(true) {
@@ -5054,8 +5064,7 @@ impl Scene {
         if let Some(g) = self.gpu.get_mut(idx) {
             g.parcel_hidden = false;
         }
-        self.note_light(world, idx);
-        let Some((pos, rot, hud)) = xf.or_else(|| Self::object_transform_in(world, idx, now, 0, Some(&self.xf_cache))) else {
+        let Some((pos, rot, hud)) = self.sync_transform(world, idx, now, xf) else {
             return;
         };
         let Some(o) = world.objects.get(idx) else {

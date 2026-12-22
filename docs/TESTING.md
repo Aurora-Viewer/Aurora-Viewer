@@ -7778,7 +7778,11 @@ both open states and the selection count. Capture at frame 620.
   skin), each with its texture: `avatars=30,worn=6` is a busy place. With
   `pbr=1`, one object in twelve, a prim, wears a PBR material (the `.mat` files of
   the folder's `mat` subfolder), whose textures are served from `tex`
-  when it holds them, else one of the others in their place. `<folder>`
+  when it holds them, else one of the others in their place. The default
+  textures of the sky and the water (clouds, moon, waves…) are served from
+  `tex` when it holds them, else refused with a 404: the demo keeps its
+  built-in ones, and the disk cache shared by every demo never holds
+  another texture under their ids. `<folder>`
   holds plain asset files; a development build (`dev`, `ci`,
   `debugging`) also reads files of the cache's format, such as the cache
   store (`cache/store`, through `crate::cache`; an earlier build cannot
@@ -17494,7 +17498,8 @@ What the inventory must show with these scenarios:
   frame, each moved half way back to where the last real frame had it (a
   tag, a floating text or a chat bubble half way between where the two
   real frames drew it; any other label by the camera's motion), hidden
-  where the real frame hid it; the HUD
+  where the generated frame has what stands in front of it (that moved by
+  its own motion, not by the label's); the HUD
   attachments and the windows stay the real frame's. To see it:
   `AURORA_DEMO_CROWD=30 AURORA_DEMO_POS=150,127 AURORA_AA=7
   AURORA_FG_PROTO=present AURORA_FPS_LIMIT=60

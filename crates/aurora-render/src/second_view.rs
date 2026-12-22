@@ -295,6 +295,7 @@ pub(crate) fn packet(main: &FramePacket, job: &SecondViewJob) -> FramePacket {
         histogram: None,
         thumbnail: None,
         second_view: None,
+        present_gate: None,
         motion_cut: main.motion_cut,
         // (each renderer moves its weather memory once, the window's from
         // its own packet)
