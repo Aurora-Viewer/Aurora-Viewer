@@ -361,7 +361,7 @@ fn spinner(
     let typing_id = ui.next_auto_id().with("build_spinner_typing");
     let held = ui.data(|data| data.get_temp::<SpinnerTyping>(typing_id));
     let target = ui.data(|data| data.get_temp::<u64>(field_target_id())).unwrap_or_default();
-    let pass = ui.ctx().cumulative_pass_nr();
+    let pass = ui.ctx().cumulative_pass_nr_for(egui::ViewportId::ROOT);
     let typing = held.filter(|typing| {
         ui.is_enabled() && typing.target == target && (typing.pass + 1 == pass || ui.ctx().memory(|m| m.has_focus(typing.widget)))
     });
