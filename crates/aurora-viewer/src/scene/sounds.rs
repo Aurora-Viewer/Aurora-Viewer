@@ -688,7 +688,7 @@ impl SoundManager {
         // sound expired (or was dropped) must not restart it with a
         // fresh patience. A sound still playing is left alone.
         if !new_request && flags & FLAG_LOOP == 0 && now.saturating_duration_since(asked) > ONE_SHOT_PATIENCE {
-            log::info!(
+            log::debug!(
                 "sound: source {object} snapshot replay refused, asked {}s ago (already past its patience)",
                 now.saturating_duration_since(asked).as_secs()
             );
@@ -715,7 +715,7 @@ impl SoundManager {
         if created {
             // where a fresh source came from is what tells a packet
             // ahead of its object from a snapshot waking a dead sound
-            log::info!(
+            log::debug!(
                 "sound: source {object} created by {} ({})",
                 if new_request { "packet" } else { "snapshot" },
                 if flags & FLAG_LOOP != 0 { "loop" } else { "one-shot" }
@@ -770,6 +770,11 @@ impl SoundManager {
         } else {
             self.radius.remove(&object);
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_radius(&self, object: Uuid) -> Option<f32> {
+        self.radius.get(&object).copied()
     }
 
     /// A sound played once at a place (or following an object).

@@ -2247,17 +2247,6 @@ fn world_press_stops_for_poser_subject(posing_self: bool, alt: bool, build_open:
 /// touch the child's sound), so the version-change recheck in
 /// `flush_object_sounds` would be the only restore. Objects with a
 /// full update pending are left to that flush's own pass.
-/// Whether a stored one-shot snapshot is past its deadline: asked
-/// longer ago than the sound manager's patience, counted from the
-/// packet that asked for it (full object updates re-sending the
-/// snapshot do not restamp it; each new AttachedSound packet does).
-/// Loops never expire this way.
-fn snapshot_one_shot_expired(o: &crate::world::objects::Object, now: std::time::Instant) -> bool {
-    o.sound.flags & 1 == 0
-        && o.sound_asked
-            .is_some_and(|t| now.saturating_duration_since(t) > crate::scene::sounds::ONE_SHOT_PATIENCE)
-}
-
 fn restore_suppressed_sounds(
     world: &World,
     suppressed: &mut std::collections::HashSet<uuid::Uuid>,
@@ -2285,11 +2274,8 @@ fn restore_suppressed_sounds(
             continue;
         }
         suppressed.remove(&id);
-        // a one-shot suppressed longer ago than its patience is stale:
-        // consume the suppression without playing it late
-        if !snapshot_one_shot_expired(o, now) {
-            sounds.apply_object_sound_at(engine, id, o.sound, o.sound_asked.unwrap_or(now));
-        }
+        // Restore the radius even when the sound manager rejects a stale one-shot.
+        sounds.apply_object_sound_at(engine, id, o.sound, o.sound_asked.unwrap_or(now));
     }
 }
 
@@ -7572,7 +7558,7 @@ impl App {
                             },
                         );
                     }
-                } else if self.sound_blocks.1.remove(&o.full_id) && !snapshot_one_shot_expired(o, now) {
+                } else if self.sound_blocks.1.remove(&o.full_id) {
                     self.scene
                         .sounds
                         .apply_object_sound_at(engine, o.full_id, o.sound, o.sound_asked.unwrap_or(now));
@@ -30506,11 +30492,14 @@ mod tests {
             o.sound_asked = Some(now - crate::scene::sounds::ONE_SHOT_PATIENCE - std::time::Duration::from_secs(1));
         }
         suppressed.insert(child);
+        world.objects.get_mut_untracked(idx).unwrap().sound.radius = 10.0;
+        sounds.set_radius(child, 0.0);
         restore_suppressed_sounds(&world, &mut suppressed, &mut sounds, None, now);
         assert!(suppressed.contains(&child), "still suppressed while unresolved");
         world.objects.get_mut_untracked(idx).unwrap().parent_id = parent_id;
         restore_suppressed_sounds(&world, &mut suppressed, &mut sounds, None, now);
         assert!(suppressed.is_empty(), "the stale one-shot is consumed by the restore");
+        assert_eq!(sounds.test_radius(child), Some(10.0), "the stale sound still restores its radius");
         sounds.update(None, &world, &listener, now + std::time::Duration::from_millis(10));
         assert_eq!(sounds.voices(), 0, "the stale one-shot is not played late");
         // the same one-shot asked within its patience still restores
