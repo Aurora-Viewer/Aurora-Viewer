@@ -1578,4 +1578,70 @@ mod tests {
         );
         assert_stored_samples_match(joint);
     }
+
+    /// The bits are those the parser gave when it still unpacked every key at
+    /// load. They are written out, not worked out here, so a wrong field, range
+    /// or rounding in the shared steps shows. The numbers are ones that round
+    /// the same however a processor adds up and divides when it normalizes.
+    #[test]
+    fn stored_keys_unpack_to_the_known_bits() {
+        let mut new = build_keys(&[(0, 0); 2], &[(0, 0); 2]);
+        let end = new.len() - 4;
+        let raw = |keys: [[u16; 4]; 2]| keys.as_flattened().iter().flat_map(|n| n.to_le_bytes()).collect::<Vec<_>>();
+        new[end - 36..end - 20].copy_from_slice(&raw([[13107, 45000, 20000, 38000], [40000, 32767, 50000, 10000]]));
+        new[end - 16..end].copy_from_slice(&raw([[13107, 45000, 20000, 38000], [40000, 32767, 0, 65535]]));
+        let old = build_old_keys(&[[1.5, 0.7, 1.45, 0.35]], &[[0.5, 7.5, -9.25, 0.001]]);
+        type Bits<const N: usize> = Vec<(u32, [u32; N])>;
+        let files: [(&str, Vec<u8>, Bits<4>, Bits<3>); 2] = [
+            (
+                "version 1.0",
+                new,
+                vec![
+                    (0x3ecc_cccd, [0x3ebf_22c0, 0xbec7_7ec8, 0x3e23_84a0, 0x3f53_9e23]),
+                    (0x3f9c_409c, [0, 0x3f06_a186, 0xbf31_dfb2, 0x3efb_2b28]),
+                ],
+                vec![
+                    (0x3ecc_cccd, [0x3fee_eb70, 0xbff9_5e7a, 0x3f4c_65c8]),
+                    (0x3f9c_409c, [0, 0xc0a0_0000, 0x40a0_0000]),
+                ],
+            ),
+            (
+                "version 0.1",
+                old,
+                vec![(0x3fc0_0000, [0x3e13_be7a, 0x3f28_7977, 0xbdcf_dd08, 0x3f3b_6272])],
+                vec![(0x3f00_0000, [0x40f0_0000, 0xc114_0000, 0x3a83_126f])],
+            ),
+        ];
+        for (version, data, rot, pos) in files {
+            let loaded = &parse_animation(&data).expect(version).joints[0];
+            let keys: Vec<_> = loaded
+                .rot_keys
+                .iter()
+                .map(|k| (k.time.to_bits(), rotation_bits(k.rotation)))
+                .collect();
+            assert_eq!(keys, rot, "rotation, {version}");
+            let keys: Vec<_> = loaded
+                .pos_keys
+                .iter()
+                .map(|k| (k.time.to_bits(), position_bits(k.position)))
+                .collect();
+            assert_eq!(keys, pos, "position, {version}");
+
+            // before the first key and after the last, a sample is that key
+            let (stored, _) = parse_animation_with_constraints(&data).expect(version);
+            let joint = &stored.joints[0];
+            for (t, i) in [(0.0, 0), (2.0, rot.len() - 1)] {
+                assert_eq!(
+                    joint.rotation_at(t).map(rotation_bits),
+                    Some(rot[i].1),
+                    "rotation at {t}, {version}"
+                );
+                assert_eq!(
+                    joint.position_at(t).map(position_bits),
+                    Some(pos[i].1),
+                    "position at {t}, {version}"
+                );
+            }
+        }
+    }
 }
