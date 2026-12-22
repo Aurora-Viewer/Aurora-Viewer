@@ -1095,10 +1095,14 @@ mod tests {
             updater.poll(&mut settings, &mut LoginInfo::preview_release("0.2.0"), rt.handle());
             updater
         };
-        assert!(
-            matches!(late(false, false, false).state, State::Downloading(_)),
-            "Automatic downloads otherwise"
-        );
+        let otherwise = late(false, false, false);
+        if aurora_updater::installs_here() {
+            assert!(matches!(otherwise.state, State::Downloading(_)), "Automatic downloads otherwise");
+        } else {
+            // (macOS: no package to install here, the notice offers the version)
+            assert!(matches!(otherwise.state, State::Offer), "nothing to download here");
+            assert!(otherwise.notice.is_some_and(|notice| !notice.ready), "the version is offered");
+        }
         let told = late(true, false, false);
         assert!(!told.open && matches!(told.state, State::Offer), "told, not downloaded");
         for rollback in [false, true] {
