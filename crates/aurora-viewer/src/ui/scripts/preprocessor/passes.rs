@@ -747,7 +747,10 @@ fn is_ref(tokens: &[Token], index: usize) -> bool {
 fn is_assignment(tokens: &[Token], index: usize) -> bool {
     let next = tokens.get(index + 1).map(|t| t.text.as_str());
     let prev = tokens.get(index.wrapping_sub(1)).map(|t| t.text.as_str());
-    matches!(next, Some("=" | "+=" | "-=" | "*=" | "/=" | "&=" | "|=" | "^=" | "++" | "--")) || matches!(prev, Some("++" | "--"))
+    matches!(
+        next,
+        Some("=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "++" | "--")
+    ) || matches!(prev, Some("++" | "--"))
 }
 
 fn int_value(text: &str) -> Option<i64> {
@@ -832,8 +835,8 @@ fn builtin_ret(name: &str) -> Option<&'static str> {
         "llGetPos" | "llGetAgentSize" => "vector",
         "llGetRot" | "llList2Rot" => "rotation",
         "llGetOwner" | "llGetOwnerKey" | "llList2Key" => "key",
-        "llGetName" | "llGetObjectName" | "llList2String" => "string",
-        "llGetTimestamp" | "llGetUnixTime" | "llGetListLength" | "llGetNumberOfPrims" | "llList2Integer" => "integer",
+        "llGetName" | "llGetObjectName" | "llGetTimestamp" | "llList2String" => "string",
+        "llGetUnixTime" | "llGetListLength" | "llGetNumberOfPrims" | "llList2Integer" => "integer",
         "llGetTimeOfDay" | "llList2Float" => "float",
         "llList2Vector" => "vector",
         "llList2List" => "list",
@@ -1050,7 +1053,7 @@ fn is_any_literal(tokens: &[Token]) -> bool {
         return true;
     }
     if let Some(parts) = vector_parts(tokens) {
-        return parts.len() == 3 || parts.len() == 4;
+        return (parts.len() == 3 || parts.len() == 4) && parts.iter().all(|part| signed_number(part).is_some());
     }
     is_list_literal(tokens)
 }
@@ -1059,7 +1062,10 @@ fn default_text(ty: &str) -> &'static str {
     match ty {
         "integer" => "0",
         "float" => "0.0",
-        "string" | "key" => "\"\"",
+        "string" => "\"\"",
+        // A bare string would change list element type from key to
+        // string; the cast keeps it.
+        "key" => "(key)\"\"",
         "vector" => "<0,0,0>",
         "rotation" | "quaternion" => "<0,0,0,1>",
         _ => "[]",
@@ -1083,9 +1089,12 @@ fn postfix_assignment(tokens: &[Token], analysis: &Analysis, reference: usize) -
         }
     }
     at > reference + 1
-        && tokens
-            .get(at)
-            .is_some_and(|t| matches!(t.text.as_str(), "=" | "+=" | "-=" | "*=" | "/=" | "&=" | "|=" | "^=" | "++" | "--"))
+        && tokens.get(at).is_some_and(|t| {
+            matches!(
+                t.text.as_str(),
+                "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "++" | "--"
+            )
+        })
 }
 
 /// Replace references to globals that are never reassigned by their
@@ -1118,7 +1127,12 @@ pub(super) fn const_globals_by(source: &str, deadline: Option<Instant>) -> Strin
                 if text.contains('\u{1}') {
                     continue;
                 }
-                text.to_owned()
+                // A key's bare string would lose its type in a list.
+                if decl.ty == "key" {
+                    format!("(key){text}")
+                } else {
+                    text.to_owned()
+                }
             } else {
                 default_text(&decl.ty).to_owned()
             };
@@ -1398,6 +1412,16 @@ fn find_inlines(source: &str, tokens: &[Token], analysis: &Analysis) -> Vec<Vec<
         if disqualified {
             continue;
         }
+        // Loop ranges, for the argument-snapshot check below.
+        let mut loop_ranges: Vec<(usize, usize)> = Vec::new();
+        for index in body.open + 1..body.close {
+            if tokens[index].kind == Kind::Word
+                && matches!(tokens[index].text.as_str(), "for" | "while" | "do")
+                && let Some(end) = statement_end(tokens, index, &analysis.brace_match, &analysis.paren_match, 0)
+            {
+                loop_ranges.push((index, end));
+            }
+        }
         let mut body_edits: Vec<Edit> = Vec::new();
         let body_start = tokens[body.open].end;
         for (param_pos, param_id) in body.params.iter().enumerate() {
@@ -1416,7 +1440,10 @@ fn find_inlines(source: &str, tokens: &[Token], analysis: &Analysis) -> Vec<Vec<
                     && is_ref(tokens, index)
                     && resolve_var(analysis, index, &param.name) == Resolution::Decl(*param_id)
                 {
-                    if is_assignment(tokens, index) {
+                    // A write through the parameter (`p = …`,
+                    // `p.x = …`, `p[0] = …`) stays a write to the
+                    // caller's variable if substituted.
+                    if is_assignment(tokens, index) || postfix_assignment(tokens, analysis, index) {
                         disqualified = true;
                         break;
                     }
@@ -1467,6 +1494,28 @@ fn find_inlines(source: &str, tokens: &[Token], analysis: &Analysis) -> Vec<Vec<
                     // the use would change what the inlined read sees.
                     for index in body.open + 1..*reference {
                         if tokens[index].kind == Kind::Word && tokens[index].text == *var && is_assignment(tokens, index) {
+                            disqualified = true;
+                        }
+                    }
+                    // Inside a loop, a write after the use in source
+                    // order still runs before the next iteration's
+                    // read: the parameter copy would not see it, the
+                    // substituted variable would. A user-function
+                    // call in the body can do the same to a global.
+                    if loop_ranges.iter().any(|(from, to)| *from < *reference && *reference < *to) {
+                        let mutated_in_body = (body.open + 1..body.close).any(|k| {
+                            tokens[k].kind == Kind::Word
+                                && tokens[k].text == *var
+                                && (is_assignment(tokens, k) || postfix_assignment(tokens, analysis, k))
+                        });
+                        let global_arg =
+                            matches!(resolve_var(analysis, call, var), Resolution::Decl(id) if analysis.decls[id].kind == DeclKind::Global);
+                        let calls_user = (body.open + 1..body.close).any(|k| {
+                            tokens[k].kind == Kind::Word
+                                && tokens.get(k + 1).is_some_and(|t| t.text == "(")
+                                && matches!(resolve_function(analysis, &tokens[k].text), Resolution::Decl(_))
+                        });
+                        if mutated_in_body || (global_arg && calls_user) {
                             disqualified = true;
                         }
                     }
@@ -1747,6 +1796,9 @@ fn in_i32(value: i64) -> bool {
 }
 
 fn float_token(value: f64) -> Option<String> {
+    // LSL floats are single precision: emit the shortest text that
+    // parses back to the same f32 the evaluator computed.
+    let value = value as f32;
     if !value.is_finite() {
         return None;
     }
@@ -1774,7 +1826,8 @@ fn emit_val(value: &Val) -> Option<String> {
         Val::Int(v) if in_i32(*v) => v.to_string(),
         Val::Int(_) => return None,
         Val::Float(v) => float_token(*v)?,
-        Val::Str(s) | Val::Key(s) => lex::quoted(s),
+        Val::Str(s) => lex::quoted(s),
+        Val::Key(s) => format!("(key){}", lex::quoted(s)),
         Val::Vector(parts) => {
             let parts: Option<Vec<_>> = parts.iter().map(|p| float_token(*p)).collect();
             format!("<{}>", parts?.join(","))
@@ -1808,7 +1861,7 @@ fn apply_binary(op: &str, left: Val, right: Val) -> Option<Val> {
                 (Val::Vector(a), Val::Vector(b)) => a == b,
                 (Val::Rot(a), Val::Rot(b)) => a == b,
                 _ => {
-                    let (a, b) = (left.numeric()?, right.numeric()?);
+                    let (a, b) = (left.numeric()? as f32, right.numeric()? as f32);
                     a == b
                 }
             };
@@ -1816,8 +1869,8 @@ fn apply_binary(op: &str, left: Val, right: Val) -> Option<Val> {
         }
         "<" | "<=" | ">" | ">=" => {
             let (a, b) = match (&left, &right) {
-                (Val::Int(a), Val::Int(b)) => (*a as f64, *b as f64),
-                _ => (left.numeric()?, right.numeric()?),
+                (Val::Int(a), Val::Int(b)) => (*a as f32, *b as f32),
+                _ => (left.numeric()? as f32, right.numeric()? as f32),
             };
             if !a.is_finite() || !b.is_finite() {
                 return None;
@@ -1857,7 +1910,11 @@ fn apply_binary(op: &str, left: Val, right: Val) -> Option<Val> {
             };
             let mut out = [0.0; 3];
             for i in 0..3 {
-                out[i] = if op == "+" { a[i] + b[i] } else { a[i] - b[i] };
+                out[i] = (if op == "+" {
+                    a[i] as f32 + b[i] as f32
+                } else {
+                    a[i] as f32 - b[i] as f32
+                }) as f64;
                 if !out[i].is_finite() {
                     return None;
                 }
@@ -1875,14 +1932,14 @@ fn apply_binary(op: &str, left: Val, right: Val) -> Option<Val> {
                 };
                 return in_i32(value).then_some(Val::Int(value));
             }
-            let (a, b) = (left.numeric()?, right.numeric()?);
+            let (a, b) = (left.numeric()? as f32, right.numeric()? as f32);
             let value = match op {
                 "+" => a + b,
                 "-" => a - b,
                 "*" => a * b,
                 _ => a / b,
             };
-            value.is_finite().then_some(Val::Float(value))
+            value.is_finite().then_some(Val::Float(value as f64))
         }
         "*" | "/" => {
             let (vector, scalar) = match (&left, &right) {
@@ -1892,7 +1949,11 @@ fn apply_binary(op: &str, left: Val, right: Val) -> Option<Val> {
             };
             let mut out = [0.0; 3];
             for i in 0..3 {
-                out[i] = if op == "*" { vector[i] * scalar } else { vector[i] / scalar };
+                out[i] = (if op == "*" {
+                    vector[i] as f32 * scalar as f32
+                } else {
+                    vector[i] as f32 / scalar as f32
+                }) as f64;
                 if !out[i].is_finite() {
                     return None;
                 }
@@ -1927,7 +1988,7 @@ fn apply_cast(ty: &str, value: Val) -> Option<Val> {
         ("integer", Val::Int(v)) if in_i32(*v) => value,
         ("integer", Val::Float(v)) if v.is_finite() && *v >= i32::MIN as f64 && *v <= i32::MAX as f64 => Val::Int(*v as i64),
         ("float", Val::Float(_)) => value,
-        ("float", Val::Int(v)) if in_i32(*v) => Val::Float(*v as f64),
+        ("float", Val::Int(v)) if in_i32(*v) => Val::Float(*v as f32 as f64),
         ("string", Val::Str(_)) | ("string", Val::Key(_)) => Val::Str(match value {
             Val::Str(s) | Val::Key(s) => s,
             _ => unreachable!(),
@@ -1981,8 +2042,9 @@ impl<'a> ConstParser<'a> {
         }
     }
 
-    binary_level!(parse_or, parse_and, ["||"]);
-    binary_level!(parse_and, parse_bitor, ["&&"]);
+    // LSL gives `&&` and `||` the same precedence (left-associative),
+    // unlike C: `1 || 1 && 0` is `(1 || 1) && 0`.
+    binary_level!(parse_or, parse_bitor, ["||", "&&"]);
     binary_level!(parse_bitor, parse_xor, ["|"]);
     binary_level!(parse_xor, parse_bitand, ["^"]);
     binary_level!(parse_bitand, parse_equality, ["&"]);
@@ -2058,13 +2120,13 @@ impl<'a> ConstParser<'a> {
         {
             let text = format!("{}{}{}", first, self.toks[self.pos + 1].text, self.toks[self.pos + 2].text);
             self.pos += 3;
-            return text.parse::<f64>().ok().filter(|v| v.is_finite()).map(Val::Float);
+            return text.parse::<f32>().ok().filter(|v| v.is_finite()).map(|v| Val::Float(v as f64));
         }
         self.pos += 1;
         if let Some(v) = int_value(&first) {
             Some(Val::Int(v))
         } else {
-            first.parse::<f64>().ok().filter(|v| v.is_finite()).map(Val::Float)
+            first.parse::<f32>().ok().filter(|v| v.is_finite()).map(|v| Val::Float(v as f64))
         }
     }
 
@@ -2112,7 +2174,7 @@ impl<'a> ConstParser<'a> {
                 let mut parts = Vec::new();
                 loop {
                     let component = self.parse_unary()?;
-                    parts.push(component.numeric()?);
+                    parts.push(component.numeric()? as f32 as f64);
                     if self.eat(",") {
                         continue;
                     }
@@ -2173,7 +2235,7 @@ fn pure_expr(tokens: &[Token], start: usize, end: usize) -> bool {
         !(token.kind == Kind::Word && tokens.get(i + 1).is_some_and(|t| t.text == "("))
             && !matches!(
                 token.text.as_str(),
-                "=" | "+=" | "-=" | "*=" | "/=" | "&=" | "|=" | "^=" | "++" | "--" | "[" | "/" | "%"
+                "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "++" | "--" | "[" | "/" | "%"
             )
     })
 }
@@ -2195,10 +2257,19 @@ fn statement_semi(tokens: &[Token], start: usize) -> Option<usize> {
 /// The token range of a whole simple assignment statement to the local
 /// whose name is at `reference`, when removing it leaves valid code.
 fn removable_assignment(tokens: &[Token], reference: usize) -> Option<(usize, usize)> {
-    if matches!(tokens.get(reference.wrapping_sub(1)).map(|t| t.text.as_str()), Some("++" | "--"))
-        && tokens.get(reference + 1).is_some_and(|t| t.text == ";")
-    {
-        return Some((reference - 1, reference + 1));
+    // Only a whole statement in a block may go: an increment as an
+    // if/else/loop body or in a `for` header is a required statement
+    // (or the header separator), never removable.
+    let at_block_start = |start: usize| start > 0 && matches!(tokens[start - 1].text.as_str(), ";" | "{" | "}");
+    if matches!(tokens.get(reference.wrapping_sub(1)).map(|t| t.text.as_str()), Some("++" | "--")) {
+        let start = reference - 1;
+        if at_block_start(start) && tokens.get(reference + 1).is_some_and(|t| t.text == ";") {
+            return Some((start, reference + 1));
+        }
+        return None;
+    }
+    if !at_block_start(reference) {
+        return None;
     }
     if matches!(tokens.get(reference + 1).map(|t| t.text.as_str()), Some("++" | "--"))
         && tokens.get(reference + 2).is_some_and(|t| t.text == ";")
@@ -2207,11 +2278,18 @@ fn removable_assignment(tokens: &[Token], reference: usize) -> Option<(usize, us
     }
     if matches!(
         tokens.get(reference + 1).map(|t| t.text.as_str()),
-        Some("=" | "+=" | "-=" | "*=" | "/=" | "&=" | "|=" | "^=")
-    ) && reference > 0
-        && matches!(tokens[reference - 1].text.as_str(), ";" | "{" | "}")
-    {
+        Some("=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=")
+    ) {
         let semi = statement_semi(tokens, reference)?;
+        // The statement's semicolon must lie in the same container:
+        // a `for` increment's search would cross its `)`.
+        let mut depths = Depths::default();
+        for k in reference..semi {
+            depths.step(tokens, k, k == reference);
+            if depths.paren < 0 || depths.bracket < 0 || depths.brace < 0 || depths.angle < 0 {
+                return None;
+            }
+        }
         if pure_expr(tokens, reference + 2, semi) {
             return Some((reference, semi));
         }
@@ -2266,13 +2344,19 @@ pub(super) fn local_constants_by(source: &str, deadline: Option<Instant>) -> Str
             {
                 let literal = &current[tokens[init.first].start..tokens[init.last - 1].end];
                 if !literal.contains('\u{1}') {
+                    // A key's bare string would lose its type in a list.
+                    let literal = if decl.ty == "key" {
+                        format!("(key){literal}")
+                    } else {
+                        literal.to_owned()
+                    };
                     let mut remaining = false;
                     let mut mine = Vec::new();
                     for reference in &reads {
                         if tokens.get(reference + 1).is_some_and(|t| matches!(t.text.as_str(), "." | "[")) {
                             remaining = true;
                         } else {
-                            mine.push((tokens[*reference].start, tokens[*reference].end, literal.to_owned()));
+                            mine.push((tokens[*reference].start, tokens[*reference].end, literal.clone()));
                         }
                     }
                     if !remaining {
@@ -2457,7 +2541,9 @@ fn builtin_fold(name: &str, args: &[Val]) -> Option<Val> {
             Val::Float(v) if v.is_finite() && *v >= i64::MIN as f64 && *v <= i64::MAX as f64 => Val::Int(*v as i64),
             _ => return None,
         },
-        ("llList2Float", [Val::List(items), Val::Int(index)]) => Val::Float(items.get(usize::try_from(*index).ok()?)?.numeric()?),
+        ("llList2Float", [Val::List(items), Val::Int(index)]) => {
+            Val::Float(items.get(usize::try_from(*index).ok()?)?.numeric()? as f32 as f64)
+        }
         ("llList2Key", [Val::List(items), Val::Int(index)]) => match items.get(usize::try_from(*index).ok()?)? {
             Val::Str(s) | Val::Key(s) => Val::Key(s.clone()),
             _ => return None,
@@ -3256,5 +3342,87 @@ mod tests {
         let broken = "default { state_entry() { llSay(0, (string)(1 + 2)); llSay(0, (string)llStringLength(\"abcd\")); }";
         assert_eq!(fold_constants(broken), broken);
         assert_eq!(fold_builtin_calls(broken), broken);
+    }
+
+    #[test]
+    fn remainder_assignment_counts_as_a_write_for_constant_propagation() {
+        let global = "integer value_g = 7;\ndefault { state_entry() { value_g %= 2; llSay(0, (string)value_g); } }";
+        let result = const_globals(global);
+        assert!(result.contains("value_g %= 2;"), "{result}");
+        assert!(result.contains("(string)value_g"), "{result}");
+        let local = "default { state_entry() { integer local_value = 7; local_value %= 2; llSay(0, (string)local_value); } }";
+        let result = local_constants(local);
+        assert!(result.contains("local_value %= 2;"), "{result}");
+        assert!(result.contains("(string)local_value"), "{result}");
+    }
+
+    #[test]
+    fn timestamp_cast_is_not_removed() {
+        let source = "default { state_entry() { integer stamp_value = (integer)llGetTimestamp(); llSay(0, (string)stamp_value); } }";
+        assert!(
+            remove_casts(source).contains("(integer)llGetTimestamp()"),
+            "{}",
+            remove_casts(source)
+        );
+    }
+
+    #[test]
+    fn key_values_keep_their_type_in_replacements() {
+        let global = "key owner_key = \"\";\ndefault { state_entry() { list values = [owner_key]; llSay(0, (string)llGetListEntryType(values, 0)); } }";
+        let result = const_globals(global);
+        assert!(!result.contains("[\"\"]"), "{result}");
+        assert!(result.contains("[(key)\"\"]"), "{result}");
+        let local = "default { state_entry() { key local_key = \"\"; list values = [local_key]; llSay(0, (string)llGetListEntryType(values, 0)); } }";
+        let result = local_constants(local);
+        assert!(result.contains("[(key)\"\"]"), "{result}");
+        let folded =
+            "default { state_entry() { list values = [llList2Key([\"abc\"], 0)]; llSay(0, (string)llGetListEntryType(values, 0)); } }";
+        let result = fold_builtin_calls(folded);
+        assert!(result.contains("[(key)\"abc\"]"), "{result}");
+    }
+
+    #[test]
+    fn list_literals_with_variable_vector_components_are_not_propagated() {
+        let source = "integer x_value = 1;\ndefault { state_entry() { list values = [<x_value, 0, 0>]; x_value = 2; llSay(0, (string)llList2Integer(values, 0)); } }";
+        let result = local_constants(source);
+        assert!(result.contains("list values = [<x_value, 0, 0>];"), "{result}");
+        assert!(result.contains("llList2Integer(values, 0)"), "{result}");
+    }
+
+    #[test]
+    fn inline_rejects_component_writes_to_parameters() {
+        let source = "change_axis(vector axis_value) { axis_value.x = 9.0; }\ndefault { state_entry() { vector some_vector = <1, 2, 3>; change_axis(some_vector); llSay(0, (string)some_vector); } }";
+        assert_eq!(inline_helpers(source), source);
+    }
+
+    #[test]
+    fn inline_rejects_loop_carried_argument_snapshots() {
+        let source = "integer counter_value = 2;\nshow_value(integer shown_value) { do { llOwnerSay((string)shown_value); --counter_value; } while (counter_value > 0); }\ndefault { state_entry() { show_value(counter_value); } }";
+        assert_eq!(inline_helpers(source), source);
+    }
+
+    #[test]
+    fn folding_evaluates_floats_at_single_precision() {
+        let source = "default { state_entry() { if ((16777216.0 + 1.0) == 16777216.0) { llSay(0, \"kept-branch\"); } else { llSay(0, \"dropped-branch\"); } } }";
+        let result = fold_constants(source);
+        assert!(result.contains("kept-branch"), "{result}");
+        assert!(!result.contains("dropped-branch"), "{result}");
+    }
+
+    #[test]
+    fn folding_uses_lsl_logical_precedence() {
+        let source = "default { state_entry() { if (1 || 1 && 0) { llSay(0, \"kept-branch\"); } else { llSay(0, \"dropped-branch\"); } } }";
+        let result = fold_constants(source);
+        assert!(!result.contains("kept-branch"), "{result}");
+        assert!(result.contains("dropped-branch"), "{result}");
+    }
+
+    #[test]
+    fn dead_increment_as_an_if_body_is_kept() {
+        let source = "integer flag_value = 1;\ndefault { state_entry() { integer scratch_value = 1; if (flag_value) scratch_value++; else llOwnerSay(\"kept\"); } }";
+        let result = local_constants(source);
+        assert!(result.contains("scratch_value++"), "{result}");
+        assert!(result.contains("integer scratch_value = 1;"), "{result}");
+        assert!(result.contains("else llOwnerSay(\"kept\")"), "{result}");
     }
 }

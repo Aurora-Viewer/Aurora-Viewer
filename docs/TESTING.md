@@ -3178,7 +3178,7 @@ tests compare the complete physical trajectories at 30–500 fps, variable
 rates, the smoothing between steps, the anchoring, the change of origin and
 the catch-up after a long frame.
 
-**`AURORA_DEMO_SCRIPTS=inventory|object|object-readonly|object-running|both|save|object-save|save-status|error|readonly|syntax|object-syntax|syntax-readonly|indent|object-indent|tabstops|object-tabstops|close-brace|object-close-brace|colors|color-picker|color-accept|color-cancel|comment-lines|comment-block|multiline-indent|multiline-outdent|folding|object-folding|word-wrap|no-word-wrap|word-wrap-preferences|experience|experience-save|workbench|object-workbench|insert-filter|insert-empty|insert-docs|hover-docs|completion|snippet|aids|long|search|search-left|search-inline|search-overlay|search-outside|preferences|help|preprocessor|object-preprocessor|processed|preprocessor-error|lua|slua`**:
+**`AURORA_DEMO_SCRIPTS=inventory|object|object-readonly|object-running|both|save|object-save|save-status|error|readonly|syntax|object-syntax|syntax-readonly|indent|object-indent|tabstops|object-tabstops|close-brace|object-close-brace|colors|color-picker|color-accept|color-cancel|comment-lines|comment-block|multiline-indent|multiline-outdent|folding|object-folding|word-wrap|no-word-wrap|word-wrap-preferences|experience|experience-save|workbench|object-workbench|insert-filter|insert-empty|insert-docs|hover-docs|completion|snippet|aids|long|search|search-left|search-inline|search-overlay|search-outside|preferences|help|preprocessor|object-preprocessor|processed|preprocessor-error|optimizations|optimizations-preferences|lua|slua`**:
 `slua` opens an SLua script (the SLua subtype in its item flags, on a demo region with SLua enabled): Lua colors, `ll.` names and Lua help, the compile target on Lua.
 `object-readonly` opens an object script without Modify permission: its source
 and save controls stay unavailable, but Reset remains usable without waiting
@@ -3305,7 +3305,12 @@ colour preview to see both switches.
 the inventory, a macro, an extended list and a `switch`, then reopen it: the
 original text must be kept. `processed` shows the result sent to the
 simulator, read-only; `preprocessor-error` shows an error before sending,
-with the draft kept.
+with the draft kept. `optimizations` saves a fixture exercising every
+optimization pass (all ten on, on the editor's snapshot only) and shows the
+processed result at frame 430: the generated code is shortened and folded
+while the editable source is unchanged. `optimizations-preferences` opens
+Script editor settings on the Optimisations page, showing the profile's own
+switch choices.
 New `llOwnerSay` messages open Script debug if their routing is enabled; the
 errors of owned objects also appear there, after filtering of the bridge and
 of blocked objects. The window allows seeing all the objects or a single one
