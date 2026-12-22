@@ -169,9 +169,7 @@ impl Backup {
         Self::live(&s.own())
     }
 
-    /// The values `s` draws with: what tells whether the user changed them
-    /// since a click. The user's own ([`Backup::read`]) may stay as they are
-    /// then: High chosen over a test variable's Low, where High was saved.
+    /// The values `s` draws with.
     fn live(s: &crate::settings::Settings) -> Backup {
         let saved_profile = s.graphics_saved_active.clone();
         Backup {
@@ -308,6 +306,26 @@ pub(super) struct Job {
     /// ones kept before stay: Restore gives back those older ones, and the
     /// card says so (`SafeGraphics::Older`), after a restart too ([`OLDER`]).
     older: bool,
+    /// The user's own values at the click of the Use or Restore under way
+    /// ([`own_beside_live`]).
+    own_at_click: Option<Box<Backup>>,
+}
+
+/// The user's own values ([`Backup::read`]) where a test variable of this
+/// launch may hold others; `None` without one: they are those drawn with.
+fn own_beside_live(s: &crate::settings::Settings) -> Option<Box<Backup>> {
+    match s.own() {
+        std::borrow::Cow::Owned(own) => Some(Box::new(Backup::live(&own))),
+        std::borrow::Cow::Borrowed(_) => None,
+    }
+}
+
+/// Whether the user changed the graphics settings since the click of a Use
+/// or a Restore: what is drawn with (`live`, then) or their own values
+/// (`own`, then). With a test variable's Low over a saved High, High chosen
+/// changes only the first, and Low only the second.
+fn changed_since(s: &crate::settings::Settings, live: &Backup, own: Option<&Backup>) -> bool {
+    Backup::live(s) != *live || own.is_some_and(|own| Backup::read(s) != *own)
 }
 
 /// What the safe graphics asked of the file on the settings' save queue
@@ -350,7 +368,7 @@ enum Step {
     KeepAside { answer: std::sync::mpsc::Receiver<Forced> },
     /// The login card's Use: the user's settings at the click written to
     /// the file ([`queue_backup`]), with what was drawn then (`at_click`,
-    /// [`Backup::live`]) to see a change since; the Potato level
+    /// [`Backup::live`]) to see a change since ([`changed_since`]); the Potato level
     /// applies only once they are, so no save of the settings (another
     /// option, the one at exit) ever holds it without them. `overtaken`:
     /// forced safe graphics asked since, which settle the card and keep
@@ -523,7 +541,7 @@ impl Job {
                         // it stays, the user's own settings of a moment ago
                         // (the next start lets it go once the level is not
                         // Potato, [`left_by_hand`])
-                        Ok(()) if Backup::live(settings) != **at_click => {
+                        Ok(()) if changed_since(settings, at_click, self.own_at_click.as_deref()) => {
                             log::info!("safe graphics not applied: the graphics settings changed while {FILE} was written");
                             waiting.card = None;
                         }
@@ -549,7 +567,7 @@ impl Job {
                     };
                     if *overtaken {
                         log::info!("graphics settings not restored: the safe graphics were forced meanwhile");
-                    } else if Backup::live(settings) != **at_click {
+                    } else if changed_since(settings, at_click, self.own_at_click.as_deref()) {
                         // the card as it was: the file is still there
                         log::info!("graphics settings not restored: they changed while {FILE} was read");
                     } else {
@@ -1071,6 +1089,7 @@ fn use_safe_graphics(
         at_click: Box::new(Backup::live(settings)),
         overtaken: false,
     };
+    job.own_at_click = own_beside_live(settings);
     job.queued(use_it, card);
     false
 }
@@ -1091,6 +1110,7 @@ fn restore_kept(
         at_click: Box::new(Backup::live(settings)),
         overtaken: false,
     };
+    job.own_at_click = own_beside_live(settings);
     job.queued(restore, card);
 }
 
@@ -1543,9 +1563,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// A launch with `AURORA_GRAPHICS_PRESET=low`, High saved: High chosen
-    /// while the save queue is busy with a Use or a Restore leaves the user's
-    /// own values as they were, and is a newer choice all the same.
+    /// A launch with `AURORA_GRAPHICS_PRESET=low`, High saved: a level chosen
+    /// while the save queue is busy with a Use or a Restore is a newer choice,
+    /// also High, which leaves the user's own values as they were, and Low,
+    /// which leaves what is drawn with as it was.
     #[test]
     fn the_users_own_level_chosen_over_a_variables_cancels_use_and_restore() {
         let (dir, queue, path) = files();
@@ -1557,7 +1578,7 @@ mod tests {
                 Preset::Medium.apply(&mut medium);
                 write_backup(&path, &Backup::read(&medium)).unwrap();
             }
-            for chosen in [false, true] {
+            for chosen in [None, Some(Preset::High), Some(Preset::Low)] {
                 let mut settings = own.clone();
                 settings.hold_over(|s| Preset::Low.apply(s));
                 let (mut job, mut card) = (Job::default(), Some(SafeGraphics::Offer));
@@ -1568,20 +1589,18 @@ mod tests {
                 } else {
                     assert!(!use_safe_graphics(&mut settings, &mut job, &mut card, (&queue, &path), false, done));
                 }
-                if chosen {
-                    Preset::High.apply(&mut settings);
-                    assert_eq!(Backup::read(&settings), Backup::read(&own), "the user's own values did not change");
+                if let Some(level) = chosen {
+                    let live = Backup::live(&settings);
+                    level.apply(&mut settings);
+                    let same = (Backup::live(&settings) == live, Backup::read(&settings) == Backup::read(&own));
+                    assert_eq!(same, (level == Preset::Low, level == Preset::High), "one side alone changed");
                 }
                 go.send(()).unwrap();
                 woke.recv_timeout(std::time::Duration::from_secs(10)).expect("the frame is woken");
                 let settled = job.settle(&mut settings, &mut card, safe_start);
-                let level = match (chosen, restoring) {
-                    (true, _) => Preset::High,
-                    (false, false) => Preset::Potato,
-                    (false, true) => Preset::Medium,
-                };
-                let what = format!("restoring {restoring}, chosen {chosen}");
-                assert_eq!(settled.save.is_none(), chosen, "{what}");
+                let level = chosen.unwrap_or(if restoring { Preset::Medium } else { Preset::Potato });
+                let what = format!("restoring {restoring}, chosen {chosen:?}");
+                assert_eq!(settled.save.is_none(), chosen.is_some(), "{what}");
                 assert_eq!(Preset::matching(&settings), Some(level), "drawn with, {what}");
                 assert_eq!(Preset::matching(&settings.to_saved()), Some(level), "saved, {what}");
                 if !restoring {

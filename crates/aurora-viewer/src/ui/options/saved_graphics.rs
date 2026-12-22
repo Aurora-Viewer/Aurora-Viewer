@@ -189,10 +189,11 @@ pub(super) fn confirm(ctx: &egui::Context, p: &Palette, s: &mut Settings, st: &m
                 s.graphics_saved.insert(name.clone(), *values);
                 s.graphics_saved_active = Some(name);
             }
-            Some(Pending::Replace(name, values)) => {
-                s.graphics_saved.insert(name.clone(), *values);
-                s.graphics_saved_active = Some(name);
-            }
+            // (chosen: also the profile the demo had selected)
+            Some(Pending::Replace(name, values)) => s.choose(|s| {
+                s.graphics_saved.insert(name.clone(), (*values).clone());
+                s.graphics_saved_active = Some(name.clone());
+            }),
             Some(Pending::Delete(name)) => {
                 s.graphics_saved.remove(&name);
                 if s.graphics_saved_active.as_ref() == Some(&name) {
@@ -348,6 +349,28 @@ mod tests {
         s.graphics_saved.get_mut("Dusk").unwrap().quality.shadow_quality = 0;
         s.graphics_saved.get_mut("Dusk").unwrap().shadows = false;
         assert!(modified(&mut frames, &mut s, &mut st, "Dusk"), "Save would change it");
+    }
+
+    #[test]
+    fn graphics_saved_replacing_the_demos_selected_profile_makes_it_the_users() {
+        let mut frames = Frames::new();
+        let mut st = OptionsUi::default();
+        let mut s = Settings::default();
+        let own = Saved::capture(&s);
+        s.hold_over(saved::demo);
+        let name = "My photo profile";
+        assert_eq!(saved::selected(&s), Some(name));
+        button(&mut frames, &mut s, &mut st, tr!("graphics-saved-save-as"));
+        frame(&mut frames, &mut s, &mut st, vec![egui::Event::Text(name.into())]);
+        button(&mut frames, &mut s, &mut st, tr!("common-save"));
+        assert!(matches!(st.saved_graphics.pending, Some(Pending::Replace(..))));
+        button(&mut frames, &mut s, &mut st, tr!("common-save"));
+        assert!(st.saved_graphics.pending.is_none(), "replaced");
+        assert!(s.graphics_saved[name] == own, "the user's own values");
+        assert!(!saved::modified(&s), "no mark right after it");
+        let file = s.to_saved();
+        assert_eq!(saved::selected(&file), Some(name));
+        assert!(file.graphics_saved[name] == own);
     }
 
     #[test]
