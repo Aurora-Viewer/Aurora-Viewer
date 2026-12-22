@@ -369,12 +369,22 @@ impl World {
         self.log_nearby(&line);
         self.chat.push_back(line);
         self.chat_clock.pushed_back();
-        trim(&mut self.chat, &mut self.chat_clock);
+        self.trim_nearby_chat();
+    }
+
+    fn trim_nearby_chat(&mut self) {
+        while self.chat.len() > MAX_CHAT {
+            if let Some(line) = self.chat.pop_front() {
+                self.notice_topics.forget_nearby(&line);
+                self.chat_clock.popped_front();
+            }
+        }
     }
 
     /// Empty the nearby chat (the "clear" command of the chat bar).
     pub fn clear_nearby_chat(&mut self) {
         self.chat.clear();
+        self.notice_topics.clear_nearby();
         self.chat_objects.clear();
         self.chat_clock.renumbered();
     }
@@ -741,7 +751,7 @@ impl World {
             for l in lines.into_iter().rev() {
                 self.chat.push_front(l);
             }
-            trim(&mut self.chat, &mut self.chat_clock);
+            self.trim_nearby_chat();
             return;
         }
         let Some(s) = self.social.ims.iter_mut().find(|s| s.other == loaded.conversation) else {

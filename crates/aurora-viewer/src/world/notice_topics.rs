@@ -19,7 +19,7 @@
 //! (one read back from a transcript, one of a conversation) is `Info`.
 
 use super::ChatLine;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::time::SystemTime;
 
@@ -50,13 +50,13 @@ pub enum Topic {
     Warning,
 }
 
-/// Notices kept: more than the nearby chat holds on screen; an older one
-/// shows as `Info`.
+/// Conversation notices kept independently of retained nearby notices.
 const KEEP: usize = 512;
 
 #[derive(Debug, Default)]
 pub struct Topics {
     recent: VecDeque<(SystemTime, u64, Topic)>,
+    nearby: HashMap<(SystemTime, u64), Topic>,
 }
 
 fn text_key(text: &str) -> u64 {
@@ -77,9 +77,27 @@ impl Topics {
         self.recent.push_back((line.time, text_key(&line.text), topic));
     }
 
+    /// Record a nearby notice after filtering its text.
+    pub(super) fn note_nearby(&mut self, line: &ChatLine, topic: Topic) {
+        if topic != Topic::Info {
+            self.nearby.insert((line.time, text_key(&line.text)), topic);
+        }
+    }
+
+    pub(super) fn forget_nearby(&mut self, line: &ChatLine) {
+        self.nearby.remove(&(line.time, text_key(&line.text)));
+    }
+
+    pub(super) fn clear_nearby(&mut self) {
+        self.nearby.clear();
+    }
+
     /// What `line` is about.
     pub fn of(&self, line: &ChatLine) -> Topic {
         let key = text_key(&line.text);
+        if let Some(topic) = self.nearby.get(&(line.time, key)) {
+            return *topic;
+        }
         self.recent
             .iter()
             .rev()
@@ -107,6 +125,32 @@ mod tests {
             speaker: Default::default(),
             private_history: false,
         }
+    }
+
+    #[test]
+    fn nearby_media_survives_conversation_notices_until_removed() {
+        let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.system_notice("Now playing: a track", Topic::Media);
+        let media = world.chat.back().unwrap().clone();
+
+        for i in 0..KEEP + 1 {
+            world.conversation_notice(uuid::Uuid::from_u128(7), format!("Conversation notice {i}"), Topic::Call);
+        }
+
+        assert_eq!(world.notice_topics.of(&media), Topic::Media);
+
+        for _ in 0..crate::world::MAX_CHAT {
+            world.system_message("Nearby message");
+        }
+
+        assert_eq!(world.notice_topics.of(&media), Topic::Info);
+        assert!(world.notice_topics.nearby.is_empty());
+
+        world.system_notice("Now playing: another track", Topic::Media);
+        let media = world.chat.back().unwrap().clone();
+        world.clear_nearby_chat();
+        assert_eq!(world.notice_topics.of(&media), Topic::Info);
+        assert!(world.notice_topics.nearby.is_empty());
     }
 
     #[test]

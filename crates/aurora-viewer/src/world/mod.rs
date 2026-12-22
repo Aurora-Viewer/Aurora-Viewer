@@ -3097,8 +3097,10 @@ impl World {
             speaker: Default::default(),
             private_history: false,
         };
-        self.notice_topics.note(&line, topic);
         self.push_chat(line);
+        if let Some(line) = self.chat.back() {
+            self.notice_topics.note_nearby(line, topic);
+        }
     }
 
     /// A notice of the viewer in a conversation (a call, an automatic

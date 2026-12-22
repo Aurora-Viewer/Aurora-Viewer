@@ -1673,6 +1673,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn filtered_media_notice_retains_its_topic() {
+        use crate::world::notice_topics::Topic;
+
+        let (mut world, _) = shownames_world();
+        restrict(&mut world, "showloc=n");
+        world.refresh_rlva_privacy();
+        let region = world.region_name();
+        assert!(!region.is_empty());
+        let text = format!("Now playing: {region}");
+        world.system_notice(text.clone(), Topic::Media);
+
+        let line = world.chat.back().unwrap();
+        assert_ne!(line.text, text);
+        assert_eq!(world.notice_topics.of(line), Topic::Media);
+    }
+
     /// `@shownames` and `@showloc` rewrite what an object or the system
     /// says, never what a resident typed: LLFloaterIMNearbyChatHandler::
     /// processChat runs RlvUtil::filterNames and filterLocation only when

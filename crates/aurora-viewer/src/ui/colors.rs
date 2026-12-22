@@ -204,8 +204,12 @@ pub fn keyword_or_contact_color_toned(line: &ChatLine, world: &World, toned: boo
 /// Aurora separates stream titles from other system messages, unlike Firestorm's
 /// system chat and Alchemy's StreamInfo notification.
 pub fn now_playing_color(line: &ChatLine, world: &World) -> Option<Color32> {
+    now_playing_color_with_settings(line, world, get)
+}
+
+fn now_playing_color_with_settings(line: &ChatLine, world: &World, settings: impl FnOnce() -> ColorSettings) -> Option<Color32> {
     (line.kind == ChatKind::System && world.notice_topics.of(line) == crate::world::notice_topics::Topic::Media)
-        .then(|| text(get().chat_now_playing))
+        .then(|| text(settings().chat_now_playing))
 }
 
 /// Text color of a chat line (LLViewerChat::getChatColor): the keyword
@@ -466,7 +470,15 @@ pub(crate) mod tests {
         let mut world = world();
         world.system_notice("Now playing: a track", Topic::Media);
         let media = world.chat.back().expect("media notice").clone();
-        assert_eq!(now_playing_color(&media, &world), Some(text(get().chat_now_playing)));
+        let settings = ColorSettings {
+            chat_now_playing: [255, 0, 0, 255],
+            chat_system: [0, 255, 0, 255],
+            ..Default::default()
+        };
+        assert_eq!(
+            now_playing_color_with_settings(&media, &world, || settings.clone()),
+            Some(Color32::RED)
+        );
         world.system_notice("Other notice", Topic::Region);
         assert_eq!(now_playing_color(world.chat.back().expect("region notice"), &world), None);
         assert_eq!(now_playing_color(&line(ChatKind::Local(ChatType::Normal), false), &world), None);
