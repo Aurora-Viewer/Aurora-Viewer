@@ -3480,6 +3480,10 @@ impl BuildTool {
         let Some(point) = hit else {
             return;
         };
+        if place::on_attachment(world, target) {
+            world.ui_sounds.push(crate::ui_sound::UiSound::InvalidOp);
+            return;
+        }
         if s.select_limit().is_some_and(|max| point.distance(world.agent.position) > max) || !world.rlva_can_place_at(point) {
             self.status = aurora_i18n::tr!("build-mod-too-far-away-to-create-an-object-here").into();
             return;

@@ -248,6 +248,15 @@ pub fn creation_hit(world: &World, scene: &Scene, s: &BuildSettings, ray: (Vec3,
     CreationHit { point, normal, prim }
 }
 
+/// Whether the surface `target` belongs to something an avatar wears, where
+/// LLToolPlacer::addObject creates nothing ("Can't create objects on avatars
+/// or attachments").
+pub fn on_attachment(world: &World, target: Option<usize>) -> bool {
+    target
+        .and_then(|i| super::contents_drop::linkset(world, i))
+        .is_some_and(|(_, attached)| attached)
+}
+
 /// The ground's normal at `p`, from the height map around it.
 fn ground_normal(world: &World, p: Vec3) -> Vec3 {
     let e = 0.5;

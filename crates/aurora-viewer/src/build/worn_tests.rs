@@ -913,3 +913,22 @@ fn a_worn_prims_huge_pasted_position_keeps_its_direction() {
     assert!((at.length() - MAX_ATTACHMENT_DIST).abs() < 1e-4, "{at}");
     assert!(at.normalize().abs_diff_eq(Vec3::new(1.0, 1.0, 0.0).normalize(), 1e-4), "{at}");
 }
+
+/// LLToolPlacer::addObject refuses an avatar's attachment, its child prims
+/// too, with the refusal sound; the ground at the same point is accepted.
+#[test]
+fn nothing_is_created_on_an_attachment() {
+    let mut world = world();
+    let (root, child) = worn(&world);
+    let point = world.agent.position + Vec3::X * 2.0;
+    for (target, refused) in [(Some(root), true), (Some(child), true), (None, false)] {
+        assert_eq!(place::on_attachment(&world, target), refused);
+        let mut tool = BuildTool::default();
+        tool.open_build(Tool::Create);
+        world.ui_sounds.clear();
+        tool.place(&mut world, &BuildSettings::default(), Some(point), target, (0.0, 0.0));
+        let sent = tool.out.iter().any(|c| matches!(c, NetCommand::Build(BuildCmd::Add(_))));
+        assert_eq!(sent, !refused);
+        assert_eq!(world.ui_sounds.contains(&crate::ui_sound::UiSound::InvalidOp), refused);
+    }
+}

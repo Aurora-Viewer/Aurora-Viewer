@@ -400,7 +400,22 @@ impl App {
         }
     }
 
+    /// Which faces the picks take, from Build's window, tool and Select
+    /// invisible objects as they are now. Every frame, and before each button
+    /// is handled: Build may have opened, closed or changed tool since the
+    /// last frame.
+    pub(super) fn refresh_pick_policy(&mut self) {
+        // LLToolGrab::handleMouseDown always picks transparent ("scripters
+        // rely on this"), whatever Select invisible objects says
+        let select_invisible = self.settings.build.select_invisible && !(self.demo && world_click_demo::build_select_invisible_off());
+        self.scene.set_pick_transparent(
+            self.build.open && select_invisible,
+            self.build.open && self.build.tool == crate::build::Tool::Grab,
+        );
+    }
+
     fn mouse_button(&mut self, button: MouseButton, pressed: bool, over_ui: bool) {
+        self.refresh_pick_policy();
         match button {
             MouseButton::Right => self.on_right_button(pressed, over_ui),
             MouseButton::Left if pressed && self.mouse_mode == MouseMode::Steer && self.steer_by_right => {

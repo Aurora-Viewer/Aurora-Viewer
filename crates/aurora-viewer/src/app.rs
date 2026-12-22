@@ -13780,13 +13780,7 @@ impl App {
                 _ => None,
             };
             self.scene.set_debug_alpha(&mut self.world, debug_alpha);
-            // LLToolGrab::handleMouseDown always picks transparent ("scripters
-            // rely on this"), whatever Select invisible objects says
-            let select_invisible = self.settings.build.select_invisible && !(self.demo && world_click_demo::build_select_invisible_off());
-            self.scene.set_pick_transparent(
-                self.build.open && select_invisible,
-                self.build.open && self.build.tool == crate::build::Tool::Grab,
-            );
+            self.refresh_pick_policy();
             self.scene.set_pass_view(&mut self.world, self.settings.debug.pass_view);
             // finished jobs only leave cheap work to the main thread (their
             // data is staged for the GPU by the jobs): a short budget is
@@ -14419,6 +14413,8 @@ impl App {
                         .creation_surface(&self.world, ray, self.settings.draw_distance, &mut candidates);
                     self.scene.creation_preview.candidates = candidates;
                     let anchor_mesh = (anchor_armed && !self.build.open).then(|| self.anchor_mesh()).flatten();
+                    // (nothing is created on an attachment: no hologram there)
+                    let surface = surface.filter(|&(_, target)| !crate::build::place::on_attachment(&self.world, target));
                     surface.and_then(|(point, target)| {
                         let hit = crate::build::place::creation_hit(&self.world, &self.scene, settings, ray, point, target);
                         let placement = crate::scene::creation_preview::Placement::new(&self.world, settings, hit)?;
