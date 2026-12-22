@@ -1163,7 +1163,14 @@ impl Camera {
     pub fn free_lens_fraction(&self, s: &CameraSettings, aspect: f32) -> f32 {
         let (min, max) = (mouselook_zoom::min_view(aspect), mouselook_zoom::max_view(aspect));
         // bound order does not hold in a sliver window (a clamp would panic there)
-        let angle = self.free_lens.unwrap_or(s.fov).max(min).min(max);
+        let angle = self
+            .ml_zoom
+            .angle()
+            .or_else(|| self.gamepad_ml_zoom.angle())
+            .or(self.free_lens)
+            .unwrap_or(s.fov)
+            .max(min)
+            .min(max);
         if max <= min {
             return 0.0;
         }
@@ -1833,6 +1840,8 @@ impl Camera {
             self.photo_framing_lens = Some(PhotoFramingLens::NewFlight);
         }
         self.clear_avatar_pan();
+        // Flycam frames do not run the ordinary mouselook lens cleanup.
+        self.clear_free_lens();
         // A mode switch precedes the next camera update: fov_y still holds
         // the previous frame's first-person zoom, even after its lens resets.
         if from_mouselook {
@@ -9811,6 +9820,9 @@ mod tests {
         }
         let shown = cam.gamepad_ml_zoom.angle().expect("a gamepad lens is held");
         assert!(shown < s.fov - 0.1, "zoomed in: {shown}");
+        let (min, max) = (mouselook_zoom::min_view(aspect), mouselook_zoom::max_view(aspect));
+        let expected_fraction = ((max - shown) / (max - min)).clamp(0.0, 1.0);
+        assert!((cam.free_lens_fraction(&s, aspect) - expected_fraction).abs() < 1e-5);
         // one narrowing step must narrow what is on screen, not widen it
         cam.nudge_free_lens(-0.05, s.fov, aspect);
         let after = cam.base_fov(&s);
@@ -9870,6 +9882,23 @@ mod tests {
         cam.change_to_mouselook(&mut w.agent, &s, false);
         cam.update(&mut w, &s, &frame(1.0 / 60.0));
         assert!((cam.fov_y - s.fov).abs() < 1e-4, "{}", cam.fov_y);
+    }
+
+    #[test]
+    fn flycam_takes_over_and_clears_the_first_person_session_lens() {
+        let s = CameraSettings {
+            mouselook_free_cursor: true,
+            ..Default::default()
+        };
+        let mut w = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut cam = Camera::default();
+        cam.change_to_mouselook(&mut w.agent, &s, false);
+        cam.set_free_lens_fraction(0.2, 16.0 / 9.0);
+        assert!(cam.free_lens.is_some());
+
+        cam.start_flycam(&s, false);
+
+        assert!(cam.free_lens.is_none());
     }
 
     #[test]

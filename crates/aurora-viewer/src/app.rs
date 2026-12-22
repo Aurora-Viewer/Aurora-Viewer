@@ -11221,8 +11221,8 @@ impl App {
     }
 
     fn update_move_input(&mut self, typing: bool, dt: f32) {
-        // the free pointer's walk approval does not outlive mouselook
-        if !self.camera.mouselook() {
+        // the free pointer's walk approval does not outlive mouselook or its setting
+        if !self.camera.mouselook() || !self.settings.world_mouse_walk {
             self.free_mouselook_walk_pending = false;
         }
         if (self.avatar_studio.active && !self.viewfinder_on()) || self.studio_transition.busy() {
@@ -11575,7 +11575,7 @@ impl App {
             // (`self.input` was copied from `i` above: the agent reads it)
             self.input.free_turn = true;
             let orbit_rate = std::f32::consts::FRAC_PI_2;
-            let yaw = (rate[1] - rate[0]) * orbit_rate * dt;
+            let yaw = (rate[0] - rate[1]) * orbit_rate * dt;
             let pitch = (rate[2] - rate[3]) * orbit_rate * dt;
             if yaw != 0.0 || pitch != 0.0 {
                 self.camera.turn_view_by(yaw, pitch, &mut self.world.agent);
@@ -11589,7 +11589,11 @@ impl App {
             // the third person's "both buttons walk forward": the press had
             // to be the pie's for this walk (armed after the actions had
             // their turn), and the right button's release opens no menu for it
-            if self.free_mouselook_walk_pending && self.left_down && self.right_drag {
+            if self.settings.world_mouse_walk
+                && self.free_mouselook_walk_pending
+                && self.left_down
+                && self.right_drag
+            {
                 self.input.forward = true;
                 self.right_gesture.walked = true;
             }
