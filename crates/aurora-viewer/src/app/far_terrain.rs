@@ -133,9 +133,9 @@ impl App {
         }
         let objects_lead = self.far_objects_lead(renderer.gpu_culling());
         let photo_job = self.photo_job_open().is_some();
-        // (nothing pictured during a teleport: what is around is being left,
-        // or still coming)
-        let teleporting = self.world.teleporting;
+        // (nothing pictured during a teleport or a region crossing: what is
+        // around is being left, or still coming)
+        let between_regions = self.world.between_regions();
         let far = self.far_terrain.get_or_insert_with(|| {
             match distance {
                 Some(distance) => log::info!("far terrain on: {distance:.0} m"),
@@ -199,7 +199,7 @@ impl App {
                 // square asked for would be waited for until it is given
                 // up, holding the others back: none is asked for, and the
                 // range is still followed)
-                survey_held: photo_job || teleporting,
+                survey_held: photo_job || between_regions,
                 quiet,
                 limits,
                 dt: self.prev_dt,

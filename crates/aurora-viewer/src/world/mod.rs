@@ -2014,6 +2014,13 @@ impl World {
         self.movement_complete || !self.teleporting
     }
 
+    /// Whether the agent is on its way to another region: a teleport under
+    /// way, or a border crossing the new region has not confirmed yet
+    /// (AgentMovementComplete).
+    pub fn between_regions(&self) -> bool {
+        self.teleporting || self.crossing
+    }
+
     /// How far what is kept in main-region coordinates outside the world
     /// (the camera) must move since last asked, after a border crossing.
     pub fn take_origin_shift(&mut self) -> Vec3 {
@@ -8291,6 +8298,31 @@ mod motion_tests {
         assert!(!world.arrival_overdue(start + Duration::from_secs(100), 0));
         world.begin_teleport(true);
         assert!(!world.arrival_overdue(start + Duration::from_secs(200), 0));
+    }
+
+    #[test]
+    fn a_crossing_or_a_teleport_is_between_regions_until_its_arrival() {
+        let (mut world, handle) = teleport_fixture();
+        let arrive = |world: &mut World, handle: RegionHandle| {
+            world.apply(NetEvent::AgentMovementComplete {
+                handle,
+                position: Vec3::new(2.0, 50.0, 30.0),
+                look_at: Vec3::X,
+            });
+        };
+        assert!(!world.between_regions(), "arrived");
+
+        let (x, y) = aurora_net::handle_to_origin(handle);
+        let next = aurora_net::origin_to_handle(x + 256, y);
+        world.apply(NetEvent::MainRegionChanged { handle: next });
+        assert!(!world.teleporting && world.between_regions(), "a crossing is no teleport");
+        arrive(&mut world, next);
+        assert!(!world.between_regions(), "the new region confirmed it");
+
+        world.begin_teleport(true);
+        assert!(world.between_regions());
+        arrive(&mut world, handle);
+        assert!(!world.between_regions());
     }
 
     fn teleport_fixture() -> (World, RegionHandle) {
