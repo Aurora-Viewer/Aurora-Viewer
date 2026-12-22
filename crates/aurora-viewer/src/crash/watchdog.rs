@@ -104,9 +104,10 @@ pub struct State {
     /// Swapchain recreations (window resizes among them) in the 10 s
     /// before this note, or before the GPU was lost.
     pub swapchain_10s: u64,
-    /// The images of the viewer's window that timed out, each after 1 s
-    /// without a frame: in the last 10 s, and since the start. No row when
-    /// there was none.
+    /// The images of the viewer's window that timed out, each after 1 s or
+    /// more without a frame (the driver gave none, or the GPU had not
+    /// finished an earlier frame): in the last 10 s, and since the start. No
+    /// row when there was none.
     pub image_timeouts: (u64, u64),
     /// The GPU effects and quality switches on, as fixed words
     /// ([`EFFECT_WORDS`]) with a number where they have a level, comma

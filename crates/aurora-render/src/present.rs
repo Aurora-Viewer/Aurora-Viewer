@@ -184,7 +184,7 @@ static MAIN_NO_IMAGE: LazyLock<Mutex<(NoImages, Timeouts)>> = LazyLock::new(Defa
 const TIMEOUTS_SPAN: Duration = Duration::from_secs(10);
 
 /// Images that timed out: how many since the start, and when the recent ones
-/// did. Each held its thread for a second, so a span holds few.
+/// did. Each held its thread for a second or more, so a span holds few.
 #[derive(Debug, Default)]
 struct Timeouts {
     total: u64,
@@ -213,7 +213,10 @@ impl Timeouts {
 
 /// The main window's surface gave no image: the frame is not shown, and a
 /// timeout held its thread for wgpu's 1 s first (#6989, a viewer at 0.4 fps
-/// whose log said nothing of its own window). Counted for the crash report
+/// whose log said nothing of its own window). wgpu gives the same timeout for
+/// two waits, up to 1 s each: for the GPU to finish the earlier frame that
+/// used this image's semaphore, then for the driver to give an image
+/// (wgpu-hal vulkan/swapchain/native.rs `acquire`). Counted for the crash report
 /// ([`main_timeouts`]) and logged as a window outside's (outside.rs
 /// `NoImages`): at once, then at most a line every 10 s. Called by the render
 /// thread and by frame generation's pacing thread, only when no image came.

@@ -309,10 +309,14 @@ What each part tells the one who fixes it:
   recreations of the last 10 seconds (window resizes among them), frozen
   when the graphics card is lost. When images of the viewer's window timed
   out, how many in the last 10 seconds and since the start (no row otherwise):
-  the driver gave the window no image to draw to for a second, and that
-  frame was not shown. A viewer stuck this way runs at a frame a second or
-  less with little GPU work. A hidden window can do it too, so read it with
-  the window state. It also tells the cause of a GPU loss
+  either the driver gave the window no image to draw to for a second, or the
+  card had not finished an earlier frame within a second. That frame was not
+  shown. A viewer stuck this way runs at a frame a second or less. The report
+  does not tell the two apart by itself: a **Last GPU frame time** near a
+  second or above points to the card, but a low one settles nothing, since it
+  is that of the last frame the card finished. After a loss, read **GPU work
+  at the loss** too. A hidden window can do it as well, so read it with the
+  window state. It also tells the cause of a GPU loss
   apart from another: the graphics switches on (shadows level, contact
   shadows, ambient occlusion, SSR, anti-aliasing, bloom, indirect light,
   probes, render scale, draw distance, VR, and photo when one was drawn in
