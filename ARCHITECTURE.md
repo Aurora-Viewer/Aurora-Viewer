@@ -4216,7 +4216,8 @@ into an environment (no code in a sky's or day's name, nothing in a sky's
 numbers) and reads none from one (Second Life's shared experience policy;
 AGENTS.md, "No data of our own in shared places"). `App::update_weather_now` takes the settings each frame. The rain and
 snow are drawn by `aurora-render` (`shaders/env.wgsl`, the rain sections:
-drops or flakes, the shelter map, distant layers, wet ground and puddles),
+drops or flakes, the shelter map, distant layers, wet ground and puddles;
+`puddle_tests.rs` checks on the GPU that a puddle goes up to what stands before it),
 the snow lying on the ground by the same wet pass from the memory's third channel, with its detail
 texture uploaded by `scene/snow_detail.rs` (assets/snow, CC0) and footprints pressed by
 `scene/snow_trail.rs` (the feet of the avatars near, set down) into a trail map
