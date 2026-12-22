@@ -2167,8 +2167,9 @@ like any other web link (`open_web_link`: refused schemes, link question,
 browser choice), never with more trust.
 `app/rlva.rs` owns the viewer batch and executes each native action before
 advancing to the next command. `world/rlva/viewer_drain.rs` handles one
-item for both App and offline tests, using camera and height values sampled
-for that item. The frame loop advances RLVa once even with the UI hidden.
+item for both App and offline tests, using camera values sampled for that
+item. The leg length of extended `@adjustheight` is measured once per batch,
+at its first use. The frame loop advances RLVa once even with the UI hidden.
 Drawing Preferences only refreshes settings. Queue processing takes a monotonic
 sample for elapsed waits and a wall-clock sample for day cycles.
 Camera constraints

@@ -145,10 +145,17 @@ impl World {
         if !ours && remembered.peek().is_none() {
             return;
         }
-        let mut gone: std::collections::BTreeSet<Uuid> = self
-            .objects
-            .subtree(idx)
+        let subtree = self.objects.subtree(idx);
+        // Who sits on it gets off and keeps what they wear
+        // (LLViewerObject::markDead, llviewerobject.cpp).
+        let staying: std::collections::BTreeSet<usize> = subtree
+            .iter()
+            .filter(|&&i| self.objects.get(i).is_some_and(|o| o.is_avatar()))
+            .flat_map(|&i| self.objects.subtree(i))
+            .collect();
+        let mut gone: std::collections::BTreeSet<Uuid> = subtree
             .into_iter()
+            .filter(|i| !staying.contains(i))
             .filter_map(|i| self.objects.get(i).map(|o| o.full_id))
             .collect();
         // Firestorm's onDetach uses m_idRoot because the child may already

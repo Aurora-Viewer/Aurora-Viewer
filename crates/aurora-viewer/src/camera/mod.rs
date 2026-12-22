@@ -2184,7 +2184,10 @@ impl Camera {
     /// mouselook), `clicks` > 0 zooms out. Returns true when the settings
     /// changed: Ctrl / Shift + wheel raise the camera / the focus point.
     pub fn scroll(&mut self, clicks: f32, ctrl: bool, shift: bool, agent: &mut AgentState, s: &mut CameraSettings) -> bool {
-        if self.zoom_pinned() {
+        // Firestorm's Shift / Ctrl + wheel edits the offsets, not the zoom:
+        // the distance limits leave it alone.
+        let edits_offset = (shift || ctrl) && self.focus_on_avatar && self.third_person() && self.vr_mode != Some(VrView::Avatar);
+        if self.zoom_pinned() && !edits_offset {
             return false;
         }
         if self.vr_mode == Some(VrView::Avatar) {
@@ -5736,6 +5739,23 @@ mod tests {
             cam.scroll(1.0, false, false, &mut w.agent, &mut s);
             assert!(cam.zoom_fraction > zoom);
         }
+    }
+
+    #[test]
+    fn rlva_forced_head_view_keeps_the_offset_wheel_shortcuts() {
+        let (mut cam, mut w, mut s) = rlva_avatar_camera("@camdistmax:0=n");
+        assert!(cam.zoom_pinned());
+        let (zoom, camera, focus) = (cam.zoom_fraction, s.camera_offset[2], s.focus_offset[2]);
+        assert!(cam.scroll(2.0, true, false, &mut w.agent, &mut s));
+        assert!((s.camera_offset[2] - camera - 0.2).abs() < 1e-5);
+        assert!(cam.scroll(-1.0, false, true, &mut w.agent, &mut s));
+        assert!((s.focus_offset[2] - focus + 0.1).abs() < 1e-5);
+        assert_eq!(cam.zoom_fraction, zoom);
+
+        rlva_command(&mut w, "@setcam_eyeoffset:1/0/0=n");
+        settle(&mut cam, &mut w, &s);
+        assert!(cam.zoom_pinned());
+        assert!(!cam.scroll(2.0, true, false, &mut w.agent, &mut s));
     }
 
     #[test]

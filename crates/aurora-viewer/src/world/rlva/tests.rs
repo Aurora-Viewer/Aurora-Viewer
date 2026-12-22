@@ -3841,6 +3841,50 @@ fn rlva_killing_a_dropped_root_preserves_independent_issuers_and_their_queries()
 }
 
 #[test]
+fn rlva_killing_a_dropped_seat_keeps_the_rules_of_what_its_sitter_wears() {
+    use aurora_net::NetEvent;
+
+    let mut world = parity_demo_world();
+    let handle = world.main_region.unwrap();
+    let mut seat = crate::demo::outfit_attachment(&attach_request(Uuid::from_u128(0x7040), 5, true));
+    let worn = crate::demo::outfit_attachment(&attach_request(Uuid::from_u128(0x7041), 6, true));
+    world.objects.upsert(handle, seat.clone());
+    world.objects.upsert(handle, worn.clone());
+    command(&mut world.rlva, seat.full_id, "@jump=n");
+    world.rlva_resolve_sources(seat.full_id);
+    command(&mut world.rlva, worn.full_id, "@fly=n,getsitid=42");
+    world.rlva_resolve_sources(worn.full_id);
+
+    seat.parent_id = 0;
+    seat.state = 0;
+    seat.name_values.clear();
+    world.objects.upsert(handle, seat.clone());
+    let mut sitter = crate::demo::events()
+        .into_iter()
+        .find_map(|event| match event {
+            NetEvent::ObjectUpdates { objects, .. } => objects.into_iter().find(|o| o.full_id == world.agent_id),
+            _ => None,
+        })
+        .unwrap();
+    sitter.parent_id = seat.local_id;
+    world.objects.upsert(handle, sitter);
+    let subtree = world.objects.subtree(world.objects.index_of_uuid(&seat.full_id).unwrap());
+    assert!(subtree.contains(&world.objects.index_of_uuid(&worn.full_id).unwrap()));
+
+    world.movement_complete = true;
+    world.apply(NetEvent::ObjectsKilled {
+        handle,
+        local_ids: vec![seat.local_id],
+    });
+    assert!(world.objects.index_of_uuid(&seat.full_id).is_none());
+    assert!(world.objects.index_of_uuid(&worn.full_id).is_some());
+    assert!(!world.rlva.has("jump"));
+    assert!(world.rlva.has("fly"));
+    world.rlva_pending();
+    assert_eq!(parity_replies(&mut world.rlva), [parity_reply(42, &Uuid::nil().to_string())]);
+}
+
+#[test]
 fn rlva_unlinked_attachment_kill_releases_a_child_before_the_first_watchdog_tick() {
     use aurora_net::NetEvent;
     let mut world = parity_demo_world();
