@@ -303,7 +303,8 @@ pub fn typed_second_life(settings: &Settings) -> Option<&'static str> {
     typed.then(|| {
         // the host as the login reads it: `authority` refuses what a service
         // address cannot have (a query, a fragment), and the login takes
-        let beta = aurora_net::login::login_authority(&settings.custom_login_uri).is_some_and(|host| host.contains(".aditi."));
+        let beta = aurora_net::login::login_authority(&settings.custom_login_uri)
+            .is_some_and(|host| host.split('.').any(|label| label == "aditi"));
         if beta { "aditi" } else { "agni" }
     })
 }
@@ -773,6 +774,7 @@ mod tests {
         for typed in [
             "https://LOGIN.ADITI.LINDENLAB.COM/cgi-bin/login.cgi#local",
             "https://login.aditi.lindenlab.com:443/cgi-bin/login.cgi?x=1",
+            "https://aditi.lindenlab.com/cgi-bin/login.cgi",
         ] {
             settings.custom_login_uri = typed.into();
             assert_eq!((home(&settings), typed_second_life(&settings)), (None, Some("aditi")), "{typed}");
