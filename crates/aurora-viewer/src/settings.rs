@@ -5195,6 +5195,8 @@ impl Settings {
             occlusion: self.occlusion_culling,
             // the stochastic choice of the order of the blended faces
             oit: self.blend_order == crate::graphics_presets::BLEND_ORDER_STOCHASTIC,
+            // the photo window's (`snapshot::light::render_settings`)
+            photo_paths: false,
         }
     }
 

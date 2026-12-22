@@ -109,6 +109,24 @@ impl ShaderPaths {
         if on { self | path } else { self }
     }
 
+    /// `self`, the paths the frames and the settings need, with those kept
+    /// ready while the photo window is open (`RenderSettings::photo_paths`):
+    /// the mirror's, which the photo quality turns on and which a photo would
+    /// otherwise wait for as one comes into the view (#6979).
+    pub(crate) fn kept_for_photo(self, open: bool) -> Self {
+        self.with(Self::MIRROR, open)
+    }
+
+    /// Whether a photo drawn now, with the pipelines of `self`, would differ
+    /// from one drawn with the set still compiling: that set is for other
+    /// targets (`other_targets`), or `self` lacks a path of `needed` (the
+    /// frames' and the settings'). A set that only leaves paths out, or adds
+    /// one kept ready ([`Self::kept_for_photo`]) that no frame uses, draws
+    /// the same picture: each path is ANDed into its feature's own test.
+    pub(crate) fn photo_waits(self, other_targets: bool, needed: Self) -> bool {
+        other_targets || !self.contains(needed)
+    }
+
     /// `src` (the common shader, object.wgsl, or a module made of them) as
     /// the pipelines with the paths of `self` take it: a path outside
     /// `self` has its constant set to `false` (a constant line not found
@@ -439,5 +457,31 @@ mod tests {
         let t0 = Instant::now();
         let used = PathUse::with_hold(t0, Duration::MAX);
         assert_eq!(used.wanted(t0 + Duration::from_secs(3600)), ShaderPaths::ALL);
+    }
+
+    /// The sets of a photo at High (#6979): a mirror came into the view of
+    /// the open window, or left it 15 seconds ago.
+    #[test]
+    fn a_photo_waits_only_for_a_set_that_changes_it() {
+        let drawn = ShaderPaths::PROBE | ShaderPaths::SHADOW | ShaderPaths::SCREEN;
+        let mirror = drawn | ShaderPaths::MIRROR;
+        assert!(!mirror.photo_waits(false, drawn), "a set without the mirror's path alone compiles");
+        assert!(
+            !drawn.photo_waits(false, drawn),
+            "the mirror's path compiles ahead, no mirror in the view"
+        );
+        assert!(drawn.photo_waits(false, mirror), "a mirror in the view, not drawn yet");
+        assert!(drawn.photo_waits(false, drawn | ShaderPaths::SOFT), "a path the settings turn on");
+        assert!(mirror.photo_waits(true, drawn), "other samples, or another G-buffer");
+    }
+
+    #[test]
+    fn the_open_photo_window_keeps_the_mirror_path() {
+        let start = Instant::now();
+        let used = PathUse::started_with(ShaderPaths::PROBE | ShaderPaths::MIRROR, start, HOLD);
+        let later = used.wanted(start + HOLD);
+        assert_eq!(later, ShaderPaths::NONE, "no mirror for the whole hold");
+        assert_eq!(later.kept_for_photo(true), ShaderPaths::MIRROR);
+        assert_eq!(later.kept_for_photo(false), ShaderPaths::NONE, "gone with the window");
     }
 }

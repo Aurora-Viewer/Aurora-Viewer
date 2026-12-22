@@ -149,7 +149,16 @@ pub fn render_settings(settings: &crate::settings::Settings, light: &PhotoLight,
     let mut out = settings.render_settings();
     out.shadow_resolution = crate::settings::Settings::shadow_params_of(shadow_quality).0;
     out.ssao = ssao;
+    out.photo_paths = photo_paths(settings, open);
     out
+}
+
+/// The shader paths of the photo quality are compiled from the opening of
+/// the window on, and kept until it closes (`RenderSettings::photo_paths`),
+/// where mirrors are drawn already or the quality would draw them with the
+/// samples of now; else its switch compiles them, with its samples.
+pub fn photo_paths(settings: &crate::settings::Settings, open: bool) -> bool {
+    open && (settings.mirrors > 0 || crate::snapshot::quality::keeps_samples(settings))
 }
 
 #[cfg(test)]
@@ -234,5 +243,30 @@ mod tests {
         assert_eq!(open.contact_shadows, settings.contact_shadows, "kept: drawn only with the shadows");
         let closed = render_settings(&settings, &light, false);
         assert_eq!(closed, settings.render_settings());
+    }
+
+    /// #6979: High draws no mirror until the photo quality is on.
+    #[test]
+    fn the_photo_paths_are_compiled_from_the_opening_to_the_closing() {
+        let high = crate::settings::Settings {
+            mirrors: 0,
+            blend_order: crate::graphics_presets::BLEND_ORDER_FULL,
+            ..Default::default()
+        };
+        let light = PhotoLight::default();
+        assert!(render_settings(&high, &light, true).photo_paths, "the switch off: ahead of it");
+        assert!(!render_settings(&high, &light, false).photo_paths);
+        let mut raised = high.clone();
+        let _held = crate::snapshot::quality::boost(&mut raised);
+        assert!(render_settings(&raised, &light, true).photo_paths, "the switch on");
+        // the quality takes MSAA 8x: another set altogether, its switch's
+        let sorted = crate::settings::Settings {
+            antialiasing: 6,
+            blend_order: 0,
+            ..high
+        };
+        assert!(!render_settings(&sorted, &light, true).photo_paths);
+        let mirrors = crate::settings::Settings { mirrors: 1, ..sorted };
+        assert!(render_settings(&mirrors, &light, true).photo_paths, "mirrors drawn already");
     }
 }

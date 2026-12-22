@@ -11800,11 +11800,25 @@ impl Backend {
     /// (shader_paths.rs): those the frames used within the hold, and those
     /// the settings `s` draw with (`paths_of`), compiled before a frame
     /// does (a photo's settings are applied, and their pipelines waited
-    /// for, before its frames: `settings_applied`). Every path once a set
-    /// failed (`PathUse::keep_all`).
+    /// for, before its frames: `photo_ready`), and those kept for the open
+    /// photo window. Every path once a set failed (`PathUse::keep_all`).
     fn paths_wanted(&self, s: &RenderSettings) -> ShaderPaths {
+        self.paths_needed(s).kept_for_photo(s.photo_paths)
+    }
+
+    /// [`Self::paths_wanted`] without those only kept for the photo window.
+    fn paths_needed(&self, s: &RenderSettings) -> ShaderPaths {
         let traced = crate::rt_shadows::traced(&self.device, self.external, s.ray_tracing);
         self.path_use.wanted(Instant::now()) | paths_of(traced, s)
+    }
+
+    /// Whether a photo waits for the pipelines still compiling, if any
+    /// (`ShaderPaths::photo_waits`).
+    fn photo_waits(&self) -> bool {
+        self.pipeline_build.as_ref().is_some_and(|b| {
+            let other_targets = (b.samples, b.gbuf, b.albedo) != (self.msaa_samples, self.gbuf_pipelines, self.rr_compiled);
+            self.shader_paths.photo_waits(other_targets, self.paths_needed(&self.settings))
+        })
     }
 
     /// Compile the pipelines for `samples`, the G-buffer `gbuf` (the
@@ -14860,6 +14874,8 @@ impl Backend {
         }
         // (none while their pipelines compile: `Renderer::settings_applied`)
         stats.settings = self.pipeline_build.is_none().then_some(self.settings);
+        // (`Renderer::photo_ready`)
+        stats.photo_settings = (!self.photo_waits()).then_some(self.settings);
         // (a development build's shader reload compiles what was just edited)
         stats.shader_work = ShaderWork::of(
             (self.pipeline_build.as_ref().filter(|b| b.noticed).map(|b| b.cached).into_iter())

@@ -17998,7 +17998,10 @@ What the inventory must show with these scenarios:
   tracer's paths follow the settings; the pipelines are compiled without
   the others once no frame has used them for 15 seconds (the screen-space
   effects, reflection probes, a mirror, the water effects, Aurora
-  Weather's fog, the debug views). A start compiles only the paths its
+  Weather's fog, the debug views). While the photo window is open the
+  mirror's path is compiled and kept without one in view, for the photo
+  quality (`RenderSettings::photo_paths`; not where the quality's MSAA 8x
+  makes another set anyway). A start compiles only the paths its
   settings draw with (every path on macOS, whose compiler refused sets
   without some of them on an M5). A path needed again, or turned on by a
   setting, is compiled back at once on the pipeline worker, and its

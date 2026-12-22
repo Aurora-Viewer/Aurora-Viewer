@@ -222,6 +222,14 @@ pub fn boosted(user: Values) -> Values {
     }
 }
 
+/// The photo quality leaves the anti-aliasing of `s` as it is: the
+/// pipelines it needs draw to the targets of now, so that they can be made,
+/// and drawn with, before the switch is on.
+pub fn keeps_samples(s: &Settings) -> bool {
+    let user = Values::read(s);
+    boosted(user).antialiasing == user.antialiasing
+}
+
 /// The photo is drawn at this many times its size, then reduced (a box
 /// filter over whole pixels), while its larger side stays within
 /// `snapshot::MAX_SIDE`: an 8K photo is drawn once, a 4K one at 8K.
