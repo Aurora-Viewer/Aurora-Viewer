@@ -150,8 +150,8 @@ pub enum MeshBody {
 
 /// What the body of a rigged mesh's Weights view does (human request,
 /// 2026-12-21): a still T-pose or A-pose, made by this viewer, or a move,
-/// played from the Aurora AO's list for that state while it is on (the
-/// animation its list is on now), otherwise the stock one.
+/// played from the Aurora AO's list for that state (the animation its list
+/// is on now) and offered only where it has one, the AO on or off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum MeshPose {
     TPose,
@@ -174,7 +174,7 @@ impl MeshPose {
         Self::Sitting,
         Self::Flying,
     ];
-    /// The moves, in `Imports::ao_moves`' order.
+    /// The moves, in `AoMoves`' order.
     pub const MOVES: [crate::ao::State; 5] = [
         crate::ao::State::Standing,
         crate::ao::State::Walking,
@@ -195,18 +195,49 @@ impl MeshPose {
         }
     }
 
-    /// The animation it plays: the still poses' own, the AO's for the move
-    /// (`ao`: `Imports::ao_moves`, while the AO is on), else the stock one.
-    pub fn animation(self, ao: Option<&[Option<Uuid>; 5]>) -> Uuid {
-        match self {
-            Self::TPose => mesh::preview::T_POSE,
+    /// Whether it can be shown: a still pose always, a move once our AO has
+    /// an animation for it (human request, 2026-12-22).
+    pub fn usable(self, ao: &AoMoves) -> bool {
+        self.state().is_none() || ao.animation(self).is_some()
+    }
+
+    /// The pose shown for this choice: the T-pose stands in for a move our AO
+    /// has nothing for. The choice itself is kept.
+    pub fn shown(self, ao: &AoMoves) -> Self {
+        if self.usable(ao) { self } else { Self::TPose }
+    }
+
+    /// The animation it plays: the still poses' own, or our AO's for the move.
+    pub fn animation(self, ao: &AoMoves) -> Uuid {
+        match self.shown(ao) {
             Self::APose => mesh::preview::A_POSE,
-            _ => {
-                let state = self.state().unwrap_or_default();
-                let index = Self::MOVES.iter().position(|s| *s == state).unwrap_or(0);
-                ao.and_then(|moves| moves[index]).unwrap_or_else(|| state.motion())
-            }
+            pose => ao.animation(pose).unwrap_or(mesh::preview::T_POSE),
         }
+    }
+}
+
+/// What the Aurora AO's set has for the mesh preview's moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AoMoves {
+    /// In `MeshPose::MOVES`' order; None: nothing usable for that move.
+    pub animations: [Option<Uuid>; 5],
+    pub folders: AoFolders,
+}
+
+/// How far the AO's folders are read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AoFolders {
+    #[default]
+    Loading,
+    Failed,
+    Read,
+}
+
+impl AoMoves {
+    fn animation(&self, pose: MeshPose) -> Option<Uuid> {
+        let state = pose.state()?;
+        let index = MeshPose::MOVES.iter().position(|s| *s == state)?;
+        self.animations[index]
     }
 }
 
@@ -973,7 +1004,7 @@ pub struct Imports {
     pub own_stage_possible: bool,
     /// The Aurora AO's animation for each of `MeshPose::MOVES`, the one its
     /// list is on now; None while the AO is off (set by the app each frame).
-    pub ao_moves: Option<[Option<Uuid>; 5]>,
+    pub ao_moves: AoMoves,
     /// The animation the own stage's copy put in the scene's store.
     pub own_stage_bound: Option<Uuid>,
     /// The preview fills the window beside the queue, the settings column
@@ -1070,7 +1101,7 @@ impl Default for Imports {
             own_stage: Default::default(),
             own_stage_wanted: None,
             own_stage_possible: false,
-            ao_moves: None,
+            ao_moves: AoMoves::default(),
             own_stage_bound: None,
             preview_expanded: false,
             animation_model_cache: HashMap::new(),

@@ -94,10 +94,11 @@ fn mesh_import_parity_animated_pose_keeps_the_bend_diagnostic_and_pelvis_offset(
 
 /// The pose menu: the still T-pose holds the arms out at the shoulders'
 /// height, the A-pose lowers them, and a move plays the AO's animation for
-/// it while the AO gives one, the stock one otherwise.
+/// it where the AO has one, the T-pose standing in otherwise.
 #[test]
 fn the_pose_menu_holds_still_poses_and_plays_the_aos_moves() {
-    use crate::imports::MeshPose;
+    use crate::imports::{AoMoves, MeshPose};
+    let none = AoMoves::default();
     let avatars = crate::scene::avatar::AvatarLibrary::load();
     let rig = &avatars.rig;
     let mut draft = draft();
@@ -113,11 +114,11 @@ fn the_pose_menu_holds_still_poses_and_plays_the_aos_moves() {
         player.tick(draft, rig, streamer, now + Duration::from_secs(2));
         player.pose.expect("posed")[wrist][3]
     };
-    draft.preview_motion = MeshPose::TPose.animation(None);
+    draft.preview_motion = MeshPose::TPose.animation(&none);
     let t = held(&draft, &mut streamer);
     assert!((t[2] - rest(wrist).z).abs() < 0.01, "the T-pose's arms out: {t:?}");
     assert!((t[2] - rest(shoulder).z).abs() < 0.05, "at the shoulders' height");
-    draft.preview_motion = MeshPose::APose.animation(None);
+    draft.preview_motion = MeshPose::APose.animation(&none);
     let a = held(&draft, &mut streamer);
     let reach = (rest(wrist) - rest(shoulder)).truncate().length();
     let lowered = rest(shoulder).z - a[2];
@@ -128,18 +129,13 @@ fn the_pose_menu_holds_still_poses_and_plays_the_aos_moves() {
     assert!(a[1] > 0.0, "the left arm stays on the left: {a:?}");
     // the moves
     let walk = uuid::Uuid::new_v4();
-    let ao = [None, Some(walk), None, None, None];
-    assert_eq!(MeshPose::Walking.animation(Some(&ao)), walk, "the AO's walk");
-    assert_eq!(
-        MeshPose::Running.animation(Some(&ao)),
-        crate::ao::State::Running.motion(),
-        "none in the AO: the stock run"
-    );
-    assert_eq!(
-        MeshPose::Walking.animation(None),
-        crate::own_motion::ANIM_WALK,
-        "the AO off: the stock walk"
-    );
-    assert_eq!(MeshPose::Standing.animation(None), crate::own_motion::ANIM_STAND);
-    assert_eq!(MeshPose::TPose.animation(Some(&ao)), T_POSE, "the AO never changes a still pose");
+    let ao = AoMoves {
+        animations: [None, Some(walk), None, None, None],
+        ..Default::default()
+    };
+    assert_eq!(MeshPose::Walking.animation(&ao), walk, "the AO's walk");
+    assert!(!MeshPose::Running.usable(&ao));
+    assert_eq!(MeshPose::Running.animation(&ao), T_POSE, "none in the AO: the T-pose stands in");
+    assert_eq!(MeshPose::Standing.shown(&AoMoves::default()), MeshPose::TPose);
+    assert_eq!(MeshPose::APose.animation(&ao), A_POSE, "the AO never changes a still pose");
 }

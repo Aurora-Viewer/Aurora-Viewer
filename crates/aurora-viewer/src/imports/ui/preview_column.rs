@@ -110,7 +110,17 @@ pub(super) fn show(
                 possible,
             };
             let chosen = Chosen { body: chosen, pose, ao };
-            mesh_preview(&mut child, p, entry, prefs, full, &mut imports.preview_expanded, own, chosen);
+            mesh_preview(
+                &mut child,
+                p,
+                entry,
+                prefs,
+                full,
+                &mut imports.preview_expanded,
+                own,
+                chosen,
+                actions,
+            );
         }
         Some(Source::Texture(_) | Source::Stored(..)) => texture_preview(&mut child, p, entry, prefs, actions, full, &caption),
         Some(Source::Material { .. }) => material_preview(&mut child, p, entry, prefs, full, loading_demo, &caption),
@@ -722,12 +732,12 @@ fn material_preview(
 /// The animation preview's stage of our own outfit (`Imports::own_stage`),
 /// and where the column says it drew it.
 /// What the Weights view of a rigged mesh shows, as chosen (or a demo
-/// capture's): the body, its pose, and our AO's moves while it is on.
+/// capture's): the body, its pose, and our AO's moves.
 #[derive(Clone, Copy)]
 struct Chosen {
     body: MeshBody,
     pose: MeshPose,
-    ao: Option<[Option<Uuid>; 5]>,
+    ao: AoMoves,
 }
 
 struct OwnStage<'a> {
@@ -891,10 +901,11 @@ fn mesh_preview(
     expanded: &mut bool,
     own: OwnStage,
     chosen: Chosen,
+    actions: &mut Vec<Action>,
 ) {
     let id = entry.id;
     // the animation the body plays, as the pose menu chose it
-    let motion = chosen.pose.animation(chosen.ao.as_ref());
+    let motion = chosen.pose.animation(&chosen.ao);
     if let Some(Source::Mesh(draft)) = &mut entry.source {
         draft.preview_motion = motion;
     }
@@ -1129,7 +1140,9 @@ fn mesh_preview(
         );
         body_menu(&mut row, p, prefs, chosen, own.possible);
         row.add_space(6.0);
-        pose_menu(&mut row, p, prefs, pose, ao.is_some());
+        if pose_menu(&mut row, p, prefs, pose, &ao) {
+            actions.push(Action::OpenAo);
+        }
     }
     if switched {
         entry.view.edges = mode == 1;
@@ -1239,8 +1252,12 @@ fn stage_keys(ui: &egui::Ui, response: &egui::Response, view: &mut aurora_render
 }
 
 /// The pose menu of a rigged mesh's Weights view: the still T-pose and
-/// A-pose, then the moves, our AO's while it is on (its pill says so).
-fn pose_menu(ui: &mut egui::Ui, p: &Palette, prefs: &mut Preferences, chosen: MeshPose, ao: bool) {
+/// A-pose, then the moves our AO has an animation for (its pill says so).
+/// For those it has none for, a line says which, and a row opens the AO
+/// window: true when it was clicked.
+fn pose_menu(ui: &mut egui::Ui, p: &Palette, prefs: &mut Preferences, chosen: MeshPose, ao: &AoMoves) -> bool {
+    let chosen = chosen.shown(ao);
+    let mut open_ao = false;
     let name = |pose: MeshPose| -> String {
         match pose.state() {
             Some(state) => state.label().to_owned(),
@@ -1257,7 +1274,7 @@ fn pose_menu(ui: &mut egui::Ui, p: &Palette, prefs: &mut Preferences, chosen: Me
         MeshPose::Sitting => "armchair",
         MeshPose::Flying => "plane-filled",
     };
-    let shown = if ao && chosen.state().is_some() {
+    let shown = if chosen.state().is_some() {
         aurora_i18n::tr!("import-mesh-pose-from-ao", pose = name(chosen)).to_owned()
     } else {
         name(chosen)
@@ -1277,18 +1294,44 @@ fn pose_menu(ui: &mut egui::Ui, p: &Palette, prefs: &mut Preferences, chosen: Me
     crate::ui::menu::dropdown(&response, p, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
         crate::ui::menu::over_window(ui);
         ui.set_min_width(rect.width().max(200.0));
-        for (index, pose) in MeshPose::ALL.into_iter().enumerate() {
-            if index == 2 {
-                crate::ui::menu::separator(ui, p);
-                if ao {
-                    crate::ui::menu::heading(ui, p, aurora_i18n::tr!("import-mesh-pose-ao"));
-                }
-            }
+        let mut choice = |ui: &mut egui::Ui, pose: MeshPose| {
             if crate::ui::menu::check(ui, p, icon(pose), &name(pose), chosen == pose, true) {
                 prefs.mesh_preview_pose = pose;
             }
+        };
+        choice(ui, MeshPose::TPose);
+        choice(ui, MeshPose::APose);
+        crate::ui::menu::separator(ui, p);
+        let (usable, missing): (Vec<_>, Vec<_>) = MeshPose::ALL
+            .into_iter()
+            .filter(|pose| pose.state().is_some())
+            .partition(|pose| pose.usable(ao));
+        if !usable.is_empty() {
+            crate::ui::menu::heading(ui, p, aurora_i18n::tr!("import-mesh-pose-ao"));
+        }
+        for pose in &usable {
+            choice(ui, *pose);
+        }
+        if missing.is_empty() {
+            return;
+        }
+        let missing: Vec<String> = missing.into_iter().map(name).collect();
+        let line = match ao.folders {
+            AoFolders::Loading => aurora_i18n::tr!("ao-loading").to_owned(),
+            AoFolders::Failed => aurora_i18n::tr!("ao-fetch-failed").to_owned(),
+            AoFolders::Read if usable.is_empty() => aurora_i18n::tr!("import-mesh-pose-ao-none").to_owned(),
+            AoFolders::Read => aurora_i18n::tr!("import-mesh-pose-ao-missing", poses = missing.join(", ")).to_owned(),
+        };
+        if !usable.is_empty() {
+            crate::ui::menu::separator(ui, p);
+        }
+        crate::ui::menu::info(ui, p, "info-circle-filled", &line);
+        if ao.folders != AoFolders::Loading && crate::ui::menu::item(ui, p, "settings-filled", aurora_i18n::tr!("import-mesh-pose-ao-open"))
+        {
+            open_ao = true;
         }
     });
+    open_ao
 }
 
 /// The menu of what wears a rigged mesh in the Weights view: our own
@@ -1334,6 +1377,97 @@ fn body_menu(ui: &mut egui::Ui, p: &Palette, prefs: &mut Preferences, chosen: Me
 mod tests {
     use super::*;
 
+    /// The words of the pose menu, opened, for an AO with these moves.
+    fn pose_menu_words(ao: AoMoves) -> Vec<String> {
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let mut prefs = Preferences::default();
+        let at = egui::pos2(30.0, 14.0);
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let mut words = Vec::new();
+        for events in [
+            vec![],
+            vec![egui::Event::PointerMoved(at)],
+            vec![press(true)],
+            vec![press(false)],
+            vec![],
+            vec![],
+        ] {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(900.0, 600.0))),
+                events,
+                ..Default::default()
+            };
+            let output = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                pose_menu(ui, &p, &mut prefs, MeshPose::Standing, &ao);
+            }));
+            words = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect();
+        }
+        assert_eq!(
+            prefs.mesh_preview_pose,
+            Preferences::default().mesh_preview_pose,
+            "the choice is kept"
+        );
+        words
+    }
+
+    /// Only the moves our AO has an animation for are offered; the menu says
+    /// what is missing and leads to the AO window.
+    #[test]
+    fn the_pose_menu_offers_only_what_the_ao_has() {
+        let label = |pose: MeshPose| pose.state().expect("a move").label().to_owned();
+        let open = aurora_i18n::tr!("import-mesh-pose-ao-open").to_owned();
+        let mut ao = AoMoves {
+            animations: [Some(Uuid::new_v4()); 5],
+            folders: AoFolders::Read,
+        };
+        let words = pose_menu_words(ao);
+        assert!(
+            words.contains(&label(MeshPose::Running)) && words.contains(&label(MeshPose::Flying)),
+            "{words:?}"
+        );
+        assert!(!words.contains(&open), "nothing is missing: {words:?}");
+
+        ao.animations[2] = None;
+        let words = pose_menu_words(ao);
+        assert!(!words.contains(&label(MeshPose::Running)), "{words:?}");
+        assert!(words.contains(&label(MeshPose::Walking)) && words.contains(&open), "{words:?}");
+        let missing = aurora_i18n::tr!("import-mesh-pose-ao-missing", poses = label(MeshPose::Running));
+        assert!(words.iter().any(|w| *w == *missing), "{words:?}");
+
+        ao.animations = [None; 5];
+        let words = pose_menu_words(ao);
+        assert!(
+            !words.contains(&label(MeshPose::Standing)),
+            "no move, on the button either: {words:?}"
+        );
+        assert!(
+            words.iter().any(|w| w == aurora_i18n::tr!("import-mesh-pose-ao-none")) && words.contains(&open),
+            "{words:?}"
+        );
+
+        ao.folders = AoFolders::Loading;
+        let words = pose_menu_words(ao);
+        assert!(
+            words.iter().any(|w| w == aurora_i18n::tr!("ao-loading")) && !words.contains(&open),
+            "{words:?}"
+        );
+    }
+
     /// The menus over the stage, which is opaque, blur the window: the world
     /// behind it showed through them (human report, 2026-12-21).
     #[test]
@@ -1367,7 +1501,7 @@ mod tests {
                 };
                 crate::ui::login::test_output(ctx.run_ui(input, |ui| {
                     if pose {
-                        pose_menu(ui, &p, &mut prefs, MeshPose::Walking, true);
+                        pose_menu(ui, &p, &mut prefs, MeshPose::Walking, &AoMoves::default());
                     } else {
                         body_menu(ui, &p, &mut prefs, MeshBody::Own, true);
                     }

@@ -628,6 +628,7 @@ impl App {
                         }
                     }
                 }
+                Action::OpenAo => crate::ui::widgets::open_floater(&self.egui_ctx, "ao", &mut self.panels.ao),
                 Action::AnimationModel(id) => {
                     let own = self.settings.imports.animation_own_avatar;
                     if self

@@ -221,19 +221,29 @@ impl App {
 
     /// The Aurora AO's animation for each of the mesh preview's moves, the
     /// one its list for that state is on now (as the AO window's mini strip
-    /// shows it); None while it is off or has no set.
-    pub(super) fn import_ao_moves(&self) -> Option<[Option<Uuid>; 5]> {
-        let account = self.settings.ao.accounts.get(&self.world.agent_id).filter(|a| a.enabled)?;
-        let set = self.ao_catalog.selected(account.selected)?;
-        Some(crate::imports::MeshPose::MOVES.map(|state| {
-            let config = set.animation_config(state)?;
-            let index = self.ao_runtime.index(state, config.folder).min(config.steps.len().checked_sub(1)?);
-            config.steps[index]
-                .members
-                .iter()
-                .find(|animation| !animation.asset.is_nil())
-                .map(|animation| animation.asset)
-        }))
+    /// shows it), whether the AO is on or off: only the preview plays it.
+    pub(super) fn import_ao_moves(&self) -> crate::imports::AoMoves {
+        use crate::imports::{AoFolders, AoMoves, MeshPose};
+        let catalog = &self.ao_catalog;
+        let folders = if catalog.failed {
+            AoFolders::Failed
+        } else if catalog.loading || self.ao_ui.startup_loading {
+            AoFolders::Loading
+        } else {
+            AoFolders::Read
+        };
+        let chosen = self
+            .settings
+            .ao
+            .accounts
+            .get(&self.world.agent_id)
+            .map_or(Uuid::nil(), |a| a.selected);
+        let set = catalog.selected(chosen);
+        let animations = MeshPose::MOVES.map(|state| {
+            let config = set?.animation_config(state)?;
+            usable_animation(&config.steps, self.ao_runtime.index(state, config.folder))
+        });
+        AoMoves { animations, folders }
     }
 
     /// What we wear on a preview stage (not the HUDs), with our own body
@@ -335,5 +345,48 @@ impl App {
             crate::object_stage::shown_joints(w, &copy, model.map(|m| &**m))
         });
         stage.set_joints(joints.flatten());
+    }
+}
+
+/// The animation of a state's list at `index`, or its first one that has an
+/// asset (a link whose animation is gone has none).
+fn usable_animation(steps: &[crate::ao::Step], index: usize) -> Option<Uuid> {
+    let of = |step: &crate::ao::Step| step.members.iter().map(|a| a.asset).find(|asset| !asset.is_nil());
+    let index = index.min(steps.len().checked_sub(1)?);
+    of(&steps[index]).or_else(|| steps.iter().find_map(of))
+}
+
+#[cfg(test)]
+mod usable_tests {
+    use super::*;
+
+    #[test]
+    fn a_move_needs_an_animation_that_is_still_there() {
+        let step = |assets: &[Uuid]| crate::ao::Step {
+            id: Uuid::new_v4(),
+            name: String::new(),
+            order: 0,
+            group: false,
+            members: assets
+                .iter()
+                .map(|asset| crate::ao::Animation {
+                    link: Uuid::new_v4(),
+                    original: Uuid::new_v4(),
+                    asset: *asset,
+                    name: String::new(),
+                    order: 0,
+                })
+                .collect(),
+        };
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        assert_eq!(usable_animation(&[], 0), None, "an empty list");
+        assert_eq!(usable_animation(&[step(&[]), step(&[Uuid::nil()])], 0), None, "nothing left in it");
+        assert_eq!(usable_animation(&[step(&[a]), step(&[b])], 1), Some(b), "the one the list is on");
+        assert_eq!(usable_animation(&[step(&[a]), step(&[b])], 9), Some(b));
+        assert_eq!(
+            usable_animation(&[step(&[Uuid::nil()]), step(&[b])], 0),
+            Some(b),
+            "the next that works"
+        );
     }
 }

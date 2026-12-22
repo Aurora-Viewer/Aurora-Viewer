@@ -138,6 +138,8 @@ pub(crate) fn factor_swatch(ui: &mut egui::Ui, p: &Palette, id_salt: impl egui::
 
 pub enum Action {
     Files,
+    /// The Aurora AO window (the pose menu, for the moves it lacks).
+    OpenAo,
     Choose(Choice),
     Folder,
     Start,
