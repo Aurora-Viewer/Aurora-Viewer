@@ -70,12 +70,13 @@ pub(super) struct MenuRules {
     pub delete: Option<bool>,
 }
 
-/// `menu_rules` under RLVa. LLAppearanceMgr::getCanReplaceCOF /
-/// getCanAddToCOF / getCanRemoveFromCOF: a wear lock on the outfit folder
-/// greys them. An old-style outfit holds originals, so Firestorm's
-/// getCanRemoveOutfit (RlvFolderLocks::canRemoveFolder and canRemoveItem,
-/// through LLFindNonRemovableObjects) hides its Delete while an RLVa
-/// inventory lock holds the folder; outfit folders hold links, which stay
+/// `menu_rules` under RLVa and the active gestures.
+/// LLAppearanceMgr::getCanReplaceCOF / getCanAddToCOF / getCanRemoveFromCOF:
+/// a wear lock on the outfit folder greys them. An old-style outfit holds
+/// originals, so Firestorm's getCanRemoveOutfit (RlvFolderLocks::canRemoveFolder
+/// and canRemoveItem, through LLFindNonRemovableObjects) hides its Delete
+/// while an RLVa inventory lock holds the folder or a gesture in it is active
+/// (`outfit_delete_refused`); outfit folders hold links, which stay
 /// removable. Rename follows get_is_category_renameable on both kinds, as
 /// LLOutfitListBase::isActionEnabled does (Firestorm, lloutfitslist.cpp).
 pub(super) fn rlva_rules(world: &World, id: Uuid, mut rules: MenuRules) -> MenuRules {
@@ -84,7 +85,7 @@ pub(super) fn rlva_rules(world: &World, id: Uuid, mut rules: MenuRules) -> MenuR
     rules.add &= locks.folder_allows(id, true);
     rules.remove &= locks.folder_allows(id, false);
     rules.rename &= world.rlva_folder_renameable(id, Uuid::nil());
-    if crate::world::outfit_folders::old_style_outfit(&world.inventory, id) && !world.rlva_outfit_removable(id) {
+    if super::items::outfit_delete_refused(world, id) {
         rules.delete = None;
     }
     rules
@@ -991,6 +992,37 @@ mod tests {
         inv.folders.get_mut(&old).expect("old style").items.truncate(3);
         let group = menu_rules(&inv, &worn, false, old).expect("folder");
         assert!(!group.folder && !group.replace && group.delete.is_none());
+    }
+
+    /// An active gesture counts as worn (get_is_item_worn), so an old-style
+    /// outfit holding its original stays; its link in an outfit folder never
+    /// keeps that folder.
+    #[test]
+    fn an_active_gesture_keeps_its_old_style_outfit_from_the_trash() {
+        use crate::world::outfit_folders::{DEMO_OLD_STYLE, old_style_outfit, seed_demo_old_style};
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        model::seed_demo(&mut world.inventory, Uuid::from_u128(1));
+        seed_demo_old_style(&mut world.inventory, Uuid::from_u128(1));
+        let gesture = *world.inventory.folders[&DEMO_OLD_STYLE].items.first().expect("an original");
+        world.inventory.items.get_mut(&gesture).expect("an original").asset_type = 21;
+        assert!(old_style_outfit(&world.inventory, DEMO_OLD_STYLE));
+        let delete = |world: &World, id| {
+            let worn = super::super::items::worn_items(world);
+            let rules = menu_rules(&world.inventory, &worn, false, id).expect("outfit");
+            rlva_rules(world, id, rules).delete
+        };
+        let refused = super::super::items::outfit_delete_refused;
+        assert!(!refused(&world, DEMO_OLD_STYLE));
+        assert_eq!(delete(&world, DEMO_OLD_STYLE), Some(true), "inactive");
+        let outfit = Uuid::from_u128(704);
+        let before = delete(&world, outfit);
+        world.active_gestures.insert(gesture);
+        assert!(refused(&world, DEMO_OLD_STYLE), "refused as it is sent too");
+        assert_eq!(delete(&world, DEMO_OLD_STYLE), None, "active");
+        assert!(!refused(&world, outfit));
+        assert_eq!(delete(&world, outfit), before, "an outfit folder holds links");
+        world.active_gestures.clear();
+        assert_eq!(delete(&world, DEMO_OLD_STYLE), Some(true), "deactivated");
     }
 
     #[test]
