@@ -156,7 +156,7 @@ impl Movers {
         self.found.sort_by(|a, b| prominence(b).total_cmp(&prominence(a)));
         let mut table = [[0.0; 4]; MAX_MOVERS * MOVER_VECTORS];
         let count = self.found.len().min(MAX_MOVERS);
-        for (m, row) in self.found.iter().zip(table.chunks_exact_mut(MOVER_VECTORS)) {
+        for (m, row) in self.found.iter().zip(table.as_chunks_mut::<MOVER_VECTORS>().0) {
             row[0] = m.centre().extend(m.step).to_array();
             row[1] = m.half().extend(m.radius()).to_array();
             row[2] = [m.way.x, m.way.y, 0.0, 0.0];
@@ -181,7 +181,7 @@ mod tests {
         const LAG: f32 = 0.05;
         const NEAR: f32 = 0.25;
         let mut fresh = 0.0;
-        for row in table.chunks_exact(MOVER_VECTORS).take(count) {
+        for row in table.as_chunks::<MOVER_VECTORS>().0.iter().take(count) {
             let d = p - Vec3::from_slice(&row[0]);
             let q = Vec3::new(row[2][0] * d.x + row[2][1] * d.y, row[2][0] * d.y - row[2][1] * d.x, d.z);
             let near = (q.abs() - Vec3::from_slice(&row[1])).max(Vec3::ZERO).length();
