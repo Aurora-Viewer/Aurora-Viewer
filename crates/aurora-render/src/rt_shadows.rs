@@ -239,7 +239,7 @@ pub struct Motion {
 impl Motion {
     /// Of an instance whose place last frame is not known (a face that
     /// just came among the moving ones): past what any shadow keeps.
-    const UNKNOWN: Self = Self {
+    pub(crate) const UNKNOWN: Self = Self {
         came: [0.0; 12],
         pace: PACE_UNKNOWN,
     };
@@ -248,7 +248,7 @@ impl Motion {
     /// (each from its own space to the world). In doubles: a place is
     /// hundreds of metres from the region's corner, and a step a part of a
     /// millimetre.
-    fn between(then: &glam::Mat4, now: &glam::Mat4) -> Self {
+    pub(crate) fn between(then: &glam::Mat4, now: &glam::Mat4) -> Self {
         if then == now {
             return Self::default();
         }
@@ -273,13 +273,24 @@ impl Motion {
         words
     }
 
+    /// Whether its place last frame is known.
+    pub(crate) fn known(&self) -> bool {
+        self.pace < PACE_UNKNOWN
+    }
+
+    /// Where the point `at` of the instance was last frame, less where it
+    /// is (m), its pose aside.
+    pub(crate) fn came_from(&self, at: glam::Vec3) -> glam::Vec3 {
+        let p = at.extend(1.0);
+        let row = |r: usize| glam::Vec4::from_slice(&self.came[4 * r..4 * r + 4]).dot(p);
+        glam::Vec3::new(row(0), row(1), row(2))
+    }
+
     /// How far the point `at` of the instance moved since last frame (m),
     /// as rt_common.wgsl `caster_shift` reads it.
     #[cfg(test)]
     fn shift(&self, at: glam::Vec3) -> f32 {
-        let p = at.extend(1.0);
-        let row = |r: usize| glam::Vec4::from_slice(&self.came[4 * r..4 * r + 4]).dot(p);
-        glam::Vec3::new(row(0), row(1), row(2)).length() + self.pace
+        self.came_from(at).length() + self.pace
     }
 }
 
@@ -371,6 +382,9 @@ pub struct Faces {
     /// Where the see-through rigged layers of each skeleton take the
     /// place's indirect light ([`fiber_places`]): none, or [`FIBER_SLOTS`].
     pub fibers: Vec<[f32; 4]>,
+    /// The things that moved since last frame, as rt_gi.wgsl reads them, and
+    /// how many ([`crate::rt_movers::Movers::table`]).
+    pub movers: ([[f32; 4]; MOVER_ROWS], usize),
 }
 
 /// Slots of the table of the places the see-through rigged layers take the
@@ -378,6 +392,8 @@ pub struct Faces {
 /// `FIBER_SLOTS`): a skeleton each, in its own ([`fiber_slot`]) or one of
 /// the next few when another skeleton has it.
 pub(crate) const FIBER_SLOTS: usize = 64;
+/// The vectors of the things that move ([`crate::rt_movers::Movers::table`]).
+const MOVER_ROWS: usize = crate::rt_movers::MAX_MOVERS * crate::rt_movers::MOVER_VECTORS;
 const FIBER_PROBES: usize = 4;
 /// Rows the table takes under the layers' light in its image (`GiTargets`'
 /// `shading_sky`): a slot's skeleton, then the light along the six axes,
@@ -386,6 +402,9 @@ pub(crate) const FIBER_ROWS: u32 = 13;
 /// How far above its skeleton's origin an avatar's place is taken (m):
 /// about its chest, clear of the floor it stands or sits on.
 const FIBER_LIFT: f32 = 0.5;
+/// How far around it a skeleton reaches when its object's sphere is not
+/// known (m): an avatar's.
+const FIGURE_RADIUS: f32 = 1.1;
 /// The palette entries the table can name: 22 bits, in two 16-bit floats.
 const FIBER_BASES: u32 = 1 << 22;
 
@@ -1522,6 +1541,8 @@ pub(crate) struct PoseTracker {
     /// Where each placed face among the moving ones stood last frame, by
     /// its record ([`Faces::steps`]).
     movers_were: HashMap<u32, [[f32; 4]; 4]>,
+    /// The things those and the skeletons that move make up.
+    movers: crate::rt_movers::Movers,
 }
 
 /// A skeleton's faces, and the pose its bottom level was last built in: a
@@ -1811,6 +1832,9 @@ const GLASS: u32 = 2;
 /// projectors alone meet them, and stop where their texture is dense
 /// (rt_common.wgsl `strand_stops`), as in the Second Life viewer's maps.
 const STRANDS: u32 = 4;
+/// The placed faces that move, beside [`SOLID`]: traced with the avatars,
+/// which hide no sky, where these do (rt_gi.wgsl `placed_hit`).
+pub(crate) const PLACED: u32 = 8;
 
 /// Whether a face of the records is glass: a blended one
 /// ([`Instance::glass`]).
@@ -2482,6 +2506,25 @@ pub(crate) fn gather(
     let ceiling = ceiling_at(frame, pose_every(), ceiling);
     choose_rebuilds(palettes, written, camera, tracker.own, ceiling, budget, &mut tracker.skeletons, out);
     out.fibers = fiber_places(&tracker.skeletons, palettes, camera);
+    let movers = &mut tracker.movers;
+    movers.clear();
+    for (face, motion) in out.moving.iter().zip(&out.steps) {
+        movers.face(&glam::Mat4::from_cols_array_2d(&face.model), *motion);
+    }
+    for group in &out.groups {
+        let Some(s) = tracker.skeletons.get(&group.key).filter(|s| s.first & flags::SKINNED != 0) else {
+            continue;
+        };
+        let radius = s
+            .ids
+            .first()
+            .and_then(|&id| records.faces.get(id as usize))
+            .filter(|face| face.object != NO_OBJECT)
+            .and_then(|face| cull.objects.get(face.object as usize))
+            .map_or(FIGURE_RADIUS, |object| object.sphere[3]);
+        movers.figure(s.origin(group.key, palettes), radius, group.motion);
+    }
+    out.movers = movers.table(camera);
     written.clear();
     tracker.spent[0] += started.elapsed().as_micros() as u64;
     out.spent = tracker.spent;
@@ -3143,7 +3186,11 @@ const PART_SETTLE: u32 = 64;
 /// `start`: a pixel nothing is kept for begins with the probes' light, at
 /// the scale of the settled light beside it (rt_gi.wgsl `started`).
 const PART_START: u32 = 128;
-const PARTS_DEFAULT: u32 = PART_STILL | PART_FACING | PART_TWIN | PART_CREASE | PART_STRETCH | PART_TURN | PART_SETTLE | PART_START;
+/// `wake`: a still surface keeps fewer frames near what moves
+/// (rt_gi.wgsl `movers_fresh`).
+const PART_WAKE: u32 = 256;
+const PARTS_DEFAULT: u32 =
+    PART_STILL | PART_FACING | PART_TWIN | PART_CREASE | PART_STRETCH | PART_TURN | PART_SETTLE | PART_START | PART_WAKE;
 
 /// What `AURORA_RT_AB` names (`ab_of`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -3297,6 +3344,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
             "turn" => ab.parts |= PART_TURN,
             "settle" => ab.parts |= PART_SETTLE,
             "start" => ab.parts |= PART_START,
+            "wake" => ab.parts |= PART_WAKE,
             _ => return Err(name),
         }
     }
@@ -4033,6 +4081,7 @@ struct GiU {
     prev_clip_from_clip: [[f32; 4]; 4],
     jitter_back: [f32; 4],
     fibers: [[f32; 4]; FIBER_SLOTS],
+    movers: [[f32; 4]; MOVER_ROWS],
 }
 
 /// Last frame's clip position of what this frame draws at a clip position
@@ -4595,6 +4644,8 @@ pub(crate) struct RtShadows {
     /// The frame's places for the see-through rigged layers
     /// ([`Faces::fibers`]), for the indirect light's pass.
     fibers: Vec<[f32; 4]>,
+    /// The things that moved ([`Faces::movers`]), for the same pass.
+    movers: ([[f32; 4]; MOVER_ROWS], usize),
     /// The still faces by size, for the log: how many have up to 64, 256,
     /// 1024 and 4096 triangles or more, and their triangles.
     still_sizes: [(u32, u64); 5],
@@ -4631,6 +4682,8 @@ pub(crate) struct RtShadows {
     noise: Option<crate::rt_noise::NoiseMeter>,
     /// The posed top level holds a skeleton this frame.
     posed_live: bool,
+    /// Whether it holds a placed face that moves and stops a ray.
+    posed_placed: bool,
 }
 
 /// The frames since the timer's last report, for [`next_budget`].
@@ -5131,6 +5184,7 @@ impl RtShadows {
             left_waiting: (0, 0.0),
             waited: 0,
             fibers: Vec::new(),
+            movers: ([[0.0; 4]; MOVER_ROWS], 0),
             still_sizes: [(0, 0); 5],
             why: [0; 10],
             spent: [0; 3],
@@ -5157,6 +5211,7 @@ impl RtShadows {
             lights: Some(Lights::new(device, queue, &scene_layout, textures, options.lights)),
             noise: crate::rt_noise::asked().then(|| crate::rt_noise::NoiseMeter::new(device)),
             posed_live: false,
+            posed_placed: false,
             scene_layout,
             warned: false,
             made,
@@ -6183,6 +6238,7 @@ impl RtShadows {
         ];
         queue.write_buffer(&self.tex_clock, 8, bytemuck::cast_slice(&words));
         self.fibers.clone_from(&faces.fibers);
+        self.movers = faces.movers;
         if let Some(timer) = &mut self.timer {
             let last = std::mem::replace(&mut self.paced.last, started);
             self.paced.frames += 1;
@@ -6662,15 +6718,17 @@ impl RtShadows {
                     motion: faces.steps.get(n).copied().unwrap_or(Motion::UNKNOWN),
                     record: i.record,
                     flags: i.flags,
-                    mask: mask_of(i),
+                    mask: mask_of(i) | if i.glass { 0 } else { PLACED as u8 },
                 })
             })
             .collect();
         let (skeletons_built, skeletons) = self.poser.build(device, queue, encoder, faces, &movers, &mut self.making);
         let moving = movers.len();
+        let placed_moves = movers.iter().any(|m| u32::from(m.mask) & PLACED != 0);
         drop(movers);
         part(3);
         self.posed_live = skeletons > 0 || moving > 0;
+        self.posed_placed = placed_moves;
         // the trace reads the posed top level only when it holds a face
         queue.write_buffer(
             &self.buffer,
@@ -9223,12 +9281,19 @@ impl RtShadows {
             ],
             mode: [
                 GI_REACH,
-                if self.posed_live { 1.0 } else { 0.0 },
+                match (self.posed_live, self.posed_placed) {
+                    (false, _) => 0.0,
+                    (true, false) => 1.0,
+                    (true, true) => 2.0,
+                },
                 (g.frame % (1 << 20)) as f32,
                 if valid { 1.0 } else { 0.0 },
             ],
             changed: changed.places,
-            changes: changed.flags(),
+            changes: {
+                let [count, everywhere, frames, _] = changed.flags();
+                [count, everywhere, frames, self.movers.1 as f32]
+            },
             lamps: [
                 self.lamps_count as f32,
                 if lamps_shadowed { 1.0 } else { 0.0 },
@@ -9259,6 +9324,7 @@ impl RtShadows {
                 .extend(if ab_off().0 { 1.0 } else { 0.0 })
                 .to_array(),
             fibers,
+            movers: self.movers.0,
         };
         put(device, queue, encoder, &g.buffer, bytemuck::bytes_of(&u), round);
         // the probes first: the hits of this frame's rays read their light
@@ -10499,10 +10565,11 @@ mod tests {
             ("PART_TURN", PART_TURN),
             ("PART_SETTLE", PART_SETTLE),
             ("PART_START", PART_START),
+            ("PART_WAKE", PART_WAKE),
         ] {
             assert!(gi.contains(&format!("const {name}: u32 = {value}u;")), "{name}");
         }
-        let launch = PART_STILL | PART_FACING | PART_TWIN | PART_CREASE | PART_STRETCH | PART_TURN | PART_SETTLE | PART_START;
+        let launch = PART_STILL | PART_FACING | PART_TWIN | PART_CREASE | PART_STRETCH | PART_TURN | PART_SETTLE | PART_START | PART_WAKE;
         assert_eq!(gi_parts_of(0, true), launch);
         assert_eq!(gi_parts_of(0, false), launch);
         fn parts(names: &str) -> Result<u32, &str> {
@@ -10518,6 +10585,7 @@ mod tests {
             ("turn", PART_TURN),
             ("settle", PART_SETTLE),
             ("start", PART_START),
+            ("wake", PART_WAKE),
         ] {
             assert_eq!(parts(name), Ok(part), "{name}");
             assert_eq!(gi_parts_of(part, true), launch, "{name}");
@@ -10525,12 +10593,12 @@ mod tests {
         }
         assert_eq!(
             parts("glow").map(|named| gi_parts_of(named, false)),
-            Ok(PART_CREASE | PART_STRETCH | PART_TURN | PART_SETTLE | PART_START)
+            Ok(PART_CREASE | PART_STRETCH | PART_TURN | PART_SETTLE | PART_START | PART_WAKE)
         );
         assert_eq!(parts("twin + crease").map(|named| gi_parts_of(named, true)), Ok(launch));
         assert_eq!(
             parts("twin + crease").map(|named| gi_parts_of(named, false)),
-            Ok(PART_STILL | PART_FACING | PART_STRETCH | PART_TURN | PART_SETTLE | PART_START)
+            Ok(PART_STILL | PART_FACING | PART_STRETCH | PART_TURN | PART_SETTLE | PART_START | PART_WAKE)
         );
         // (the shadows' own names switch none of them)
         assert_eq!(parts("both+turned+own+lift"), Ok(0));
@@ -11520,7 +11588,7 @@ fn rule(v: vec4<f32>) -> f32 {{
         assert_eq!(ab_of("smooth"), Ok(Ab { smooth: true, ..none }));
         assert_eq!(ab_of("around"), Ok(Ab { around: true, ..none }));
         assert_eq!(
-            ab_of("both+turned+own+beside+glow+crease+stretch+turn+settle+start,8"),
+            ab_of("both+turned+own+beside+glow+crease+stretch+turn+settle+start+wake,8"),
             Ok(Ab {
                 height: true,
                 new: true,
@@ -11608,8 +11676,11 @@ fn rule(v: vec4<f32>) -> f32 {{
         let reuse = reuse.split("\n}\n").next().expect("its body");
         // (the history's length: the frame's, a moving surface's and what
         // its own last frames make of it (`settled_frames`), a lamp's that
-        // moves, a light's that changed, and no other)
-        assert_eq!(reuse.matches("most = ").count(), 4, "the history's length follows something more");
+        // moves, what goes by a still surface (`movers_fresh`: its step over
+        // its distance, no sample's word for it), a light's that changed,
+        // and no other)
+        assert_eq!(reuse.matches("most = ").count(), 5, "the history's length follows something more");
+        assert!(reuse.contains("if (!back.moving && part(PART_WAKE)) {"));
         assert!(reuse.contains("most = settled_frames(slow, fast, sigma, params.half.w, short);"));
         assert!(!reuse.contains("pick_moves"), "the history's length follows what the pick met");
     }

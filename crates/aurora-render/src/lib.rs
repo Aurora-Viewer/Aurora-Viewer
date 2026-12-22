@@ -201,6 +201,7 @@ mod rt_hit_light;
 mod rt_levels;
 mod rt_light_changes;
 mod rt_lights_debug;
+mod rt_movers;
 mod rt_noise;
 mod rt_shadows;
 pub mod second_view;

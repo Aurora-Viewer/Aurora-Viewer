@@ -87,13 +87,15 @@ struct Params {
     // (rt_shadows.rs `gi_history_frames`: half a second of them)
     half: vec4<f32>,
     // x: the rays' reach (m), y: 1 when the avatars' top level is traced,
+    // 2 when it holds placed faces that move as well (`placed_hit`),
     // z: the frame's number, w: 1 when last frame's history is valid.
     mode: vec4<f32>,
     // Where the light changed lately (rt_light_changes.rs): xyz a ball's
     // centre, w its radius.
     changed: array<vec4<f32>, 8>,
     // x: how many of them, y: 1 when it changed everywhere, z: the frames
-    // the history averages at most where it did.
+    // the history averages at most where it did; w: how many things move
+    // (`movers`).
     changes: vec4<f32>,
     // x: the point lights (`lights`), y: 1 when their shadows are traced,
     // z: 1 when one of them moved since the last frame, w: the view has
@@ -128,10 +130,17 @@ struct Params {
     // light (`fiber_place`, rt_shadows.rs `fiber_places`): xyz the place, w
     // its palette's first entry plus one, 0 for an empty slot.
     fibers: array<vec4<f32>, FIBER_SLOTS>,
+    // The things that moved since the last frame (`movers_fresh`,
+    // rt_movers.rs), three vectors each: the middle of its box and the step
+    // it made (m); the box's half sizes along its way, across and up, and
+    // the radius of a disc as large as its faces; its way (xy).
+    movers: array<vec4<f32>, 3u * MOVERS>,
 };
 
 // rt_shadows.rs `FIBER_SLOTS`.
 const FIBER_SLOTS: u32 = 64u;
+// rt_movers.rs `MAX_MOVERS`.
+const MOVERS: u32 = 8u;
 
 // Frames the history averages at most on a surface that moved on its own,
 // whose light changes as it goes.
@@ -154,6 +163,11 @@ const PICK_RAYS: f32 = 20.0;
 // more grain.
 const LAMP_LAG: f32 = 0.03;
 const PICK_RAYS_MOVING: f32 = 8.0;
+// How far a thing that moves may go while the history holds its light at a
+// place, over its distance to the place, and the least that distance counts
+// as (m): `movers_fresh`.
+const MOVER_LAG: f32 = 0.05;
+const MOVER_NEAR: f32 = 0.25;
 // The changes the diagnosis `AURORA_RT_AB` takes out again in one launch,
 // and whether this frame runs with one (`params.jitter_back.z`,
 // rt_shadows.rs `gi_parts`). #5720's three: `follows`, the facing test of
@@ -171,6 +185,8 @@ const PART_TURN: u32 = 32u;
 const PART_SETTLE: u32 = 64u;
 // A pixel nothing is kept for begins with the probes' light (`started`).
 const PART_START: u32 = 128u;
+// A still surface keeps fewer frames near what moves (`movers_fresh`).
+const PART_WAKE: u32 = 256u;
 // The frames that light counts for: at the scale of the settled light beside
 // the pixel, and with none beside it to tell the scale.
 const START_FRAMES: f32 = 8.0;
@@ -419,6 +435,30 @@ fn lamps_fresh(p: vec3<f32>, slowest: f32) -> f32 {
         fresh += w * clamp(lt.source.z / (LAMP_LAG * max(d, 0.5)), slowest, 1.0);
     }
     return fresh / max(all, 1e-6);
+}
+
+// The share of a frame in the history of what a still surface at `p`
+// receives, `slowest` where nothing moves. What goes by lights the floor
+// beside it and hides the sky from it, and the floor kept half a second of
+// both: a vehicle drew streaks of its ground's colour behind it, and dark
+// ones. The share is the thing's step over what `MOVER_LAG` of its distance
+// allows, by the square of how much of the place's view it fills: a car
+// that goes by renews the floor beside it at each frame, and the one across
+// the street nothing.
+fn movers_fresh(p: vec3<f32>, slowest: f32) -> f32 {
+    var fresh = 0.0;
+    let count = min(u32(params.changes.w), MOVERS);
+    for (var i = 0u; i < count; i++) {
+        let at = params.movers[3u * i];
+        let size = params.movers[3u * i + 1u];
+        let way = params.movers[3u * i + 2u].xy;
+        let d = p - at.xyz;
+        let q = vec3<f32>(dot(way, d.xy), way.x * d.y - way.y * d.x, d.z);
+        let near = length(max(abs(q) - size.xyz, vec3<f32>(0.0)));
+        let share = size.w / (size.w + near);
+        fresh += share * share * at.w / (MOVER_LAG * max(near, MOVER_NEAR));
+    }
+    return clamp(fresh, slowest, 1.0);
 }
 
 // A direction about `n`, more of them where the cosine is larger.
@@ -1073,6 +1113,7 @@ fn gi_trace_pixel(id: vec3<u32>) {
                 bary = candidate_hit.barycentrics;
                 behind = !candidate_hit.front_face;
                 moving = on_avatar;
+                missed = missed && !(on_avatar && ray == 0u && is_placed(record) && part(PART_WAKE));
             } else if (!on_avatar && ray == 0u) {
                 missed = true;
             }
@@ -1583,6 +1624,9 @@ fn cs_gi_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
             most = settled_frames(slow, fast, sigma, params.half.w, short);
         }
         most = 1.0 / lamps_fresh(world, 1.0 / most);
+        if (!back.moving && part(PART_WAKE)) {
+            most = 1.0 / movers_fresh(world, 1.0 / most);
+        }
         if (light_changed(world)) {
             most = min(most, params.changes.z);
         }
@@ -1824,10 +1868,37 @@ fn pack_sky(share: f32, count: f32) -> f32 {
     return round(count) + clamp(share, 0.0, 1.0) * SKY_PACK;
 }
 
+// How far along `dir` from `origin` a ray meets a placed thing that moves (a
+// vehicle, a door), or -1. Those are traced with the avatars, and the rays
+// that ask for the sky left all of that level out: the floor under a
+// vehicle, dark while it stood, took the whole sky's light from its first
+// step to the next still set after its last.
+fn placed_hit(origin: vec3<f32>, dir: vec3<f32>, ray_flags: u32) -> f32 {
+    if (params.mode.y < 1.5 || !posed_traced() || !part(PART_WAKE)) {
+        return -1.0;
+    }
+    var rq: ray_query;
+    rayQueryInitialize(&rq, posed_tlas, RayDesc(ray_flags, PLACED, 0.0, params.mode.x, origin, dir));
+    while (rayQueryProceed(&rq)) {
+        if (stops(rayQueryGetCandidateIntersection(&rq), true, dir)) {
+            rayQueryConfirmIntersection(&rq);
+        }
+    }
+    let hit = rayQueryGetCommittedIntersection(&rq);
+    return select(-1.0, hit.t, hit.kind != RAY_QUERY_INTERSECTION_NONE);
+}
+
+// Whether `record` is a placed face's, not one an avatar's bones or its
+// attachment points carry.
+fn is_placed(record: u32) -> bool {
+    return (record_vec(record, RECORD_FLAGS).x & (FLAG_SKINNED | FLAG_ANCHORED)) == 0u;
+}
+
 // The share of `rays` cosine-weighted rays from `origin` about `n` that meet
 // no face of the scene within the rays' reach: what the pixel sees of the
 // sky. Any face stops a ray, from either side, as it stops the view's rays
-// (`gi_trace_pixel`); the avatars stop none, as they hide no probe.
+// (`gi_trace_pixel`); the avatars stop none, as they hide no probe, and
+// what is placed and moves does (`placed_hit`).
 fn sky_seen(id: vec2<u32>, origin: vec3<f32>, n: vec3<f32>, rays: u32) -> f32 {
     let frame = u32(params.mode.z);
     var rq: ray_query;
@@ -1840,7 +1911,8 @@ fn sky_seen(id: vec2<u32>, origin: vec3<f32>, n: vec3<f32>, rays: u32) -> f32 {
                 rayQueryConfirmIntersection(&rq);
             }
         }
-        if (rayQueryGetCommittedIntersection(&rq).kind == RAY_QUERY_INTERSECTION_NONE) {
+        if (rayQueryGetCommittedIntersection(&rq).kind == RAY_QUERY_INTERSECTION_NONE
+            && placed_hit(origin, dir, RAY_FLAG_TERMINATE_ON_FIRST_HIT) < 0.0) {
             seen += 1.0;
         }
     }
@@ -1875,16 +1947,20 @@ fn open_seen(id: vec2<u32>, origin: vec3<f32>, v: vec3<f32>, n: vec3<f32>, flat:
             }
         }
         let hit = rayQueryGetCommittedIntersection(&rq);
-        if (hit.kind == RAY_QUERY_INTERSECTION_NONE) {
-            seen += 1.0;
-            continue;
+        var shows = 1.0;
+        if (hit.kind != RAY_QUERY_INTERSECTION_NONE) {
+            let record = hit_of(false, hit.instance_custom_data, hit.geometry_index, hit.primitive_index).record;
+            if ((record_vec(record, RECORD_FLAGS).x & FLAG_TERRAIN) == 0u) {
+                shows = smoothstep(0.5 * reach, reach, hit.t);
+            }
         }
-        let record = hit_of(false, hit.instance_custom_data, hit.geometry_index, hit.primitive_index).record;
-        if ((record_vec(record, RECORD_FLAGS).x & FLAG_TERRAIN) != 0u) {
-            seen += 1.0;
-        } else {
-            seen += smoothstep(0.5 * reach, reach, hit.t);
+        if (shows > 0.0) {
+            let moved = placed_hit(origin, dir, 0u);
+            if (moved >= 0.0) {
+                shows = min(shows, smoothstep(0.5 * reach, reach, moved));
+            }
         }
+        seen += shows;
     }
     return seen / f32(rays);
 }
@@ -2242,6 +2318,20 @@ fn gi_sky_start(id: vec3<u32>) -> vec3<u32> {
             sky_start.past.count = kept.x;
             sky_start.past.open_count = kept.y;
         }
+    }
+    // What passes a still face hides the sky from it, and then no longer:
+    // the history gives way as far as `movers_fresh` says, and the rays that
+    // takes from it are traced again as a turn's are. Each frame then adds
+    // one ray and as many as a history shorter than a reset's lacks.
+    if (part(PART_WAKE) && !sky_start.truth && !sky_start.back.moving && params.changes.w > 0.5) {
+        let had = vec2<f32>(sky_start.past.count, sky_start.past.open_count);
+        let fresh = movers_fresh(pos, 1.0 / max(params.half.w, SKY_FRAMES));
+        let reset = f32(RESET_RAYS);
+        let holds = select((reset + 1.0) * (1.0 - fresh), 1.0 / fresh - 1.0, fresh * (reset + 1.0) <= 1.0);
+        let kept = min(had, vec2<f32>(max(holds, 1.0)));
+        sky_start.turned = max(sky_start.turned, ceil(clamp(vec2<f32>(reset) - kept, vec2<f32>(0.0), had - kept)));
+        sky_start.past.count = kept.x;
+        sky_start.past.open_count = kept.y;
     }
     sky_start.fresh = sky_start.truth || params.mode.w < 0.5 || sky_start.past.count < 0.5;
     return vec3<u32>(1u, select(0u, 1u, sky_start.fresh), select(0u, 1u, sky_start.turned.x + sky_start.turned.y > 0.0));

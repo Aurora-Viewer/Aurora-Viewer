@@ -16605,6 +16605,18 @@ What the inventory must show with these scenarios:
     `AURORA_DEMO_CAMERA=drift,800,700,60,12,680` and
     `AURORA_CAPTURE_FRAMES=780,830,900`: the walking shadow (780, 830) is
     as dark and as clear as the one of the avatar that stopped (900).
+  - `wake`: a still surface keeps fewer frames of the light and the sky it
+    receives while something goes by (rt_movers.rs, rt_gi.wgsl
+    `movers_fresh`): by the step the thing makes a frame over its distance,
+    and by how much of the place's view it fills. A vehicle's parts are one
+    box; the eight most prominent things are carried, avatars that walk
+    included. And a placed thing that moves hides the sky as it does at
+    rest (`placed_hit`): the floor under a vehicle lit up at its first
+    step. Before, half a second of its light stayed on the floor it had
+    left: two bright streaks of the ground's colour, a dark one between.
+    To see with `AURORA_DEMO_PARKED=solid,round,drive=3` (below). No cost
+    while nothing moves; 0.03 ms more for the sky's share while the body
+    drives (534 x 334 rays, an NVIDIA RTX 5090).
   - `contact`: the contact shadows are not drawn where the sun's shadow is
     traced (contact_shadows.rs `drawn`): the rays meet the geometry itself.
     Drawn over them, the march through the screen's depth put a dark mark

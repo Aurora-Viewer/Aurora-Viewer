@@ -1,0 +1,349 @@
+//! What moves near a still surface, for the histories of the traced
+//! indirect light (rt_shadows.rs `Gi`, shaders/rt_gi.wgsl `movers_fresh`).
+//! A thing that moves lights what it passes and hides the sky from it, and
+//! a still floor kept half a second of both: a vehicle drew two bright
+//! streaks of its ground's colour behind it, and a dark one between them
+//! (a grid report, 2026-12-21; `AURORA_DEMO_PARKED=solid,round,drive=3`).
+//! A lamp that moves shortens that history by its step over its distance
+//! (`lamps_fresh`). So does a thing, by as much of the view of a place as
+//! it fills: NVIDIA's guide to its denoisers asks for the same of an
+//! application, a confidence in the history that falls where the light
+//! changes, rather than an anti-lag that must tell a change from noise.
+//!
+//! The parts of one thing (a vehicle is a hundred prims) move as one rigid
+//! body: they are one box, laid along its way.
+
+use glam::{Mat4, Vec2, Vec3};
+
+use crate::rt_shadows::Motion;
+
+/// The most things that move a frame carries (rt_gi.wgsl `MOVERS`).
+pub(crate) const MAX_MOVERS: usize = 8;
+/// The vectors of each in the pass's parameters ([`Movers::table`]).
+pub(crate) const MOVER_VECTORS: usize = 3;
+/// The things told apart before the most prominent are kept.
+const CANDIDATES: usize = 32;
+/// A step a frame under this (m) changes no light the history cannot
+/// follow.
+const LEAST_STEP: f32 = 2.0e-4;
+/// Parts further apart than this (m) are not one thing, though they move
+/// as one.
+const APART: f32 = 0.5;
+
+/// Corners of the box a face's model lays in the world (prims and meshes
+/// are a metre a side in their own space).
+fn corners(model: &Mat4) -> [Vec3; 8] {
+    std::array::from_fn(|i| {
+        let side = |bit: usize| if i >> bit & 1 == 0 { -0.5 } else { 0.5 };
+        model.transform_point3(Vec3::new(side(0), side(1), side(2)))
+    })
+}
+
+/// One thing that moves: its box in axes laid along its way (x along, y
+/// across, z up).
+#[derive(Clone, Copy, Debug)]
+struct Mover {
+    motion: Motion,
+    way: Vec2,
+    lo: Vec3,
+    hi: Vec3,
+    step: f32,
+}
+
+impl Mover {
+    fn turned(way: Vec2, p: Vec3) -> Vec3 {
+        Vec3::new(way.dot(p.truncate()), way.perp_dot(p.truncate()), p.z)
+    }
+
+    fn new(motion: Motion, step: Vec3, points: &[Vec3]) -> Self {
+        let way = step.truncate().normalize_or(Vec2::X);
+        let mut mover = Self {
+            motion,
+            way,
+            lo: Vec3::INFINITY,
+            hi: Vec3::NEG_INFINITY,
+            step: 0.0,
+        };
+        mover.take(step.length(), points);
+        mover
+    }
+
+    fn take(&mut self, step: f32, points: &[Vec3]) {
+        for &p in points {
+            let p = Self::turned(self.way, p);
+            self.lo = self.lo.min(p);
+            self.hi = self.hi.max(p);
+        }
+        self.step = self.step.max(step);
+    }
+
+    /// Whether a part at `centre` that came from `came` further moves as
+    /// this thing does, and touches it or nearly.
+    fn holds(&self, centre: Vec3, came: Vec3, points: &[Vec3]) -> bool {
+        let as_one = self.motion.came_from(centre);
+        if as_one.distance(came) > 1.0e-3 + 0.05 * came.length() {
+            return false;
+        }
+        let (mut lo, mut hi) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+        for &p in points {
+            let p = Self::turned(self.way, p);
+            lo = lo.min(p);
+            hi = hi.max(p);
+        }
+        (lo - self.hi).max(self.lo - hi).max(Vec3::ZERO).length() <= APART
+    }
+
+    fn half(&self) -> Vec3 {
+        0.5 * (self.hi - self.lo)
+    }
+
+    fn centre(&self) -> Vec3 {
+        let c = 0.5 * (self.lo + self.hi);
+        (self.way * c.x + self.way.perp() * c.y).extend(c.z)
+    }
+
+    /// The radius of a disc as large as its faces are on average.
+    fn radius(&self) -> f32 {
+        let h = self.half();
+        (4.0 / (3.0 * std::f32::consts::PI) * (h.x * h.y + h.y * h.z + h.z * h.x)).sqrt()
+    }
+}
+
+/// The things that move this frame.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Movers {
+    found: Vec<Mover>,
+}
+
+impl Movers {
+    pub(crate) fn clear(&mut self) {
+        self.found.clear();
+    }
+
+    /// A placed face, by its model.
+    pub(crate) fn face(&mut self, model: &Mat4, motion: Motion) {
+        self.part(model.w_axis.truncate(), &corners(model), motion);
+    }
+
+    /// An avatar or an animated object that stands at `at`, `radius` around
+    /// it: a figure, upright, a third as wide as it is tall.
+    pub(crate) fn figure(&mut self, at: Vec3, radius: f32, motion: Motion) {
+        let half = radius * Vec3::new(0.3, 0.3, 0.9);
+        self.part(at, &[at - half, at + half], motion);
+    }
+
+    fn part(&mut self, centre: Vec3, points: &[Vec3], motion: Motion) {
+        // (one that just came among those that move has no step yet)
+        if !motion.known() || !points.iter().all(|p| p.is_finite()) {
+            return;
+        }
+        let came = motion.came_from(centre);
+        if came.length() < LEAST_STEP {
+            return;
+        }
+        if let Some(mover) = self.found.iter_mut().find(|m| m.holds(centre, came, points)) {
+            mover.take(came.length(), points);
+        } else if self.found.len() < CANDIDATES {
+            self.found.push(Mover::new(motion, -came, points));
+        }
+    }
+
+    /// The most prominent of them from `eye`, as rt_gi.wgsl reads them:
+    /// (the box's middle, the step a frame), (its half sizes along its way,
+    /// across and up, its radius), (its way); and how many.
+    pub(crate) fn table(&mut self, eye: Vec3) -> ([[f32; 4]; MAX_MOVERS * MOVER_VECTORS], usize) {
+        let prominence = |m: &Mover| m.radius() / m.centre().distance(eye).max(1.0);
+        self.found.sort_by(|a, b| prominence(b).total_cmp(&prominence(a)));
+        let mut table = [[0.0; 4]; MAX_MOVERS * MOVER_VECTORS];
+        let count = self.found.len().min(MAX_MOVERS);
+        for (m, row) in self.found.iter().zip(table.chunks_exact_mut(MOVER_VECTORS)) {
+            row[0] = m.centre().extend(m.step).to_array();
+            row[1] = m.half().extend(m.radius()).to_array();
+            row[2] = [m.way.x, m.way.y, 0.0, 0.0];
+        }
+        (table, count)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glam::Quat;
+
+    const EYE: Vec3 = Vec3::new(100.0, 90.0, 24.0);
+
+    fn placed(size: Vec3, turn: f32, at: Vec3) -> Mat4 {
+        Mat4::from_scale_rotation_translation(size, Quat::from_rotation_z(turn), at)
+    }
+
+    /// rt_gi.wgsl `movers_fresh`, its twin.
+    fn fresh(table: &[[f32; 4]], count: usize, p: Vec3, slowest: f32) -> f32 {
+        const LAG: f32 = 0.05;
+        const NEAR: f32 = 0.25;
+        let mut fresh = 0.0;
+        for row in table.chunks_exact(MOVER_VECTORS).take(count) {
+            let d = p - Vec3::from_slice(&row[0]);
+            let q = Vec3::new(row[2][0] * d.x + row[2][1] * d.y, row[2][0] * d.y - row[2][1] * d.x, d.z);
+            let near = (q.abs() - Vec3::from_slice(&row[1])).max(Vec3::ZERO).length();
+            let share = (row[1][3] / (row[1][3] + near)).powi(2);
+            fresh += share * row[0][3] / (LAG * near.max(NEAR));
+        }
+        fresh.clamp(slowest, 1.0)
+    }
+
+    #[test]
+    fn rt_movers_the_shader_reads_what_the_table_holds() {
+        let gi = include_str!("shaders/rt_gi.wgsl").replace("\r\n", "\n");
+        for line in [
+            "const MOVERS: u32 = 8u;",
+            "    movers: array<vec4<f32>, 3u * MOVERS>,",
+            "const MOVER_LAG: f32 = 0.05;",
+            "const MOVER_NEAR: f32 = 0.25;",
+            "        let near = length(max(abs(q) - size.xyz, vec3<f32>(0.0)));",
+            "        let share = size.w / (size.w + near);",
+            "        fresh += share * share * at.w / (MOVER_LAG * max(near, MOVER_NEAR));",
+            "    return clamp(fresh, slowest, 1.0);",
+            // a still surface's light, and its share of the sky
+            "        if (!back.moving && part(PART_WAKE)) {\n            most = 1.0 / movers_fresh(world, 1.0 / most);",
+            "    if (part(PART_WAKE) && !sky_start.truth && !sky_start.back.moving && params.changes.w > 0.5) {",
+        ] {
+            assert!(gi.contains(line), "{line}");
+        }
+        assert_eq!((MAX_MOVERS, MOVER_VECTORS), (8, 3));
+    }
+
+    /// A thing that moves hides the sky as it does at rest: the floor under a
+    /// vehicle was dark while it stood and light from its first step. Only
+    /// what is placed does: an avatar hides none, moving or not.
+    #[test]
+    fn rt_movers_hide_the_sky_as_they_do_at_rest() {
+        let gi = include_str!("shaders/rt_gi.wgsl").replace("\r\n", "\n");
+        let common = include_str!("shaders/rt_common.wgsl").replace("\r\n", "\n");
+        assert!(common.contains("const PLACED: u32 = 8u;"));
+        assert_eq!(crate::rt_shadows::PLACED, 8);
+        let body = |name: &str| {
+            let rest = gi.split(name).nth(1).expect("the function");
+            rest.split("\n}\n").next().expect("its body").to_string()
+        };
+        assert!(body("fn placed_hit(").contains("RayDesc(ray_flags, PLACED, 0.0, params.mode.x, origin, dir)"));
+        // (no ray more where nothing placed moves)
+        assert!(body("fn placed_hit(").contains("if (params.mode.y < 1.5 || !posed_traced() || !part(PART_WAKE)) {"));
+        for asks in ["fn sky_seen(", "fn open_seen("] {
+            assert!(body(asks).contains("placed_hit(origin, dir, "), "{asks}");
+        }
+        assert!(gi.contains("missed = missed && !(on_avatar && ray == 0u && is_placed(record) && part(PART_WAKE));"));
+    }
+
+    /// The parts of a vehicle that drives and turns are one box along its
+    /// way; one that stands beside it is none, nor is another going by.
+    #[test]
+    fn rt_movers_a_vehicle_is_one_box() {
+        let hub = Vec3::new(120.0, 80.0, 23.0);
+        let go = |step: f32, turn: f32| {
+            Mat4::from_translation(hub + Vec3::X * step) * Mat4::from_rotation_z(turn) * Mat4::from_translation(-hub)
+        };
+        let mut movers = Movers::default();
+        let parts = [
+            placed(Vec3::new(5.0, 2.0, 1.8), 0.0, hub),
+            placed(Vec3::splat(0.6), 0.0, hub + Vec3::new(1.7, 0.85, -1.0)),
+            placed(Vec3::splat(0.6), 0.0, hub + Vec3::new(-1.7, -0.85, -1.0)),
+        ];
+        for then in parts {
+            let now = go(0.05, 0.01) * then;
+            movers.face(&now, Motion::between(&then, &now));
+        }
+        let still = placed(Vec3::ONE, 0.3, hub + Vec3::Y * 3.0);
+        movers.face(&still, Motion::between(&still, &still));
+        movers.face(&still, Motion::UNKNOWN);
+        let (table, count) = movers.table(EYE);
+        assert_eq!(count, 1, "{movers:?}");
+        let half = Vec3::from_slice(&table[1]);
+        assert!(half.distance(Vec3::new(2.5, 1.15, 1.1)) < 0.12, "{half}");
+        assert!((0.049..0.08).contains(&table[0][3]), "{}", table[0][3]);
+
+        let then = placed(Vec3::ONE, 0.0, hub + Vec3::Y * 2.0);
+        let now = Mat4::from_translation(Vec3::NEG_X * 0.05) * then;
+        movers.face(&now, Motion::between(&then, &now));
+        assert_eq!(movers.table(EYE).1, 2);
+        movers.clear();
+        assert_eq!(movers.table(EYE).1, 0);
+    }
+
+    /// A box laid along its way, whatever way it goes, and the nearest ones
+    /// kept of a crowd.
+    #[test]
+    fn rt_movers_the_box_follows_its_way() {
+        for turn in [0.0f32, 0.7, 2.0, -1.3] {
+            let way = Vec3::new(turn.cos(), turn.sin(), 0.0);
+            let then = placed(Vec3::new(5.0, 2.0, 1.8), turn, Vec3::new(40.0, 50.0, 23.0));
+            let now = Mat4::from_translation(way * 0.05) * then;
+            let mut movers = Movers::default();
+            movers.face(&now, Motion::between(&then, &now));
+            let (table, _) = movers.table(EYE);
+            assert!(Vec3::from_slice(&table[1]).distance(Vec3::new(2.5, 1.0, 0.9)) < 2e-3);
+            assert!(Vec3::from_slice(&table[0]).distance(now.w_axis.truncate()) < 2e-3);
+            assert!((table[2][0] - way.x).abs() < 1e-2 && (table[2][1] - way.y).abs() < 1e-2);
+        }
+        let mut movers = Movers::default();
+        for n in 0..20 {
+            let then = EYE + Vec3::X * (60.0 - 3.0 * n as f32);
+            let now = then + Vec3::Y * 0.03;
+            let motion = Motion::between(&Mat4::from_translation(then), &Mat4::from_translation(now));
+            movers.figure(now, 1.1, motion);
+        }
+        let (table, count) = movers.table(EYE);
+        assert_eq!(count, MAX_MOVERS);
+        assert!(table.chunks(MOVER_VECTORS).all(|row| row[0][0] - EYE.x < 25.0));
+    }
+
+    /// The light a vehicle's side sends to the floor beside it goes with
+    /// it: half a second of history left a quarter of it and more on the
+    /// floor it had passed.
+    #[test]
+    fn rt_movers_a_vehicles_light_goes_with_it() {
+        const SLOWEST: f32 = 1.0 / 32.0;
+        let size = Vec3::new(5.0, 2.0, 1.8);
+        // what a floor `out` metres from the side at `along` from its
+        // middle receives of it, one patch of the side at a time
+        let lit = |along: f32, out: f32| -> f32 {
+            let mut sum = 0.0;
+            for i in 0..50 {
+                for k in 0..18 {
+                    let to = Vec3::new((i as f32 + 0.5) * 0.1 - 2.5 - along, out, (k as f32 + 0.5) * 0.1 + 0.3);
+                    sum += 0.01 * to.z * out / (std::f32::consts::PI * to.length_squared().powi(2));
+                }
+            }
+            sum
+        };
+        for (speed, out) in [(3.0f32, 0.5f32), (3.0, 1.0), (10.0, 0.5), (10.0, 1.5)] {
+            let step = speed / 60.0;
+            let left = |new: bool| -> f32 {
+                let (mut held, mut most, mut frames) = (0.0f32, 0.0f32, 32.0f32);
+                let mut x = -12.0f32;
+                while x < 12.0 {
+                    let then = placed(size, 0.0, Vec3::new(x, 0.0, 1.2));
+                    x += step;
+                    let now = placed(size, 0.0, Vec3::new(x, 0.0, 1.2));
+                    let mut movers = Movers::default();
+                    movers.face(&now, Motion::between(&then, &now));
+                    let (table, count) = movers.table(Vec3::ZERO);
+                    let floor = Vec3::new(0.0, 1.0 + out, 0.0);
+                    let f = if new { fresh(&table, count, floor, SLOWEST) } else { SLOWEST };
+                    frames = (frames + 1.0).min(1.0 / f);
+                    let light = lit(-x, out);
+                    held += (light - held) / frames;
+                    // (behind it: its back end has passed)
+                    if x > 3.0 {
+                        most = most.max(held - light);
+                    }
+                }
+                most / lit(0.0, out)
+            };
+            let (old, new) = (left(false), left(true));
+            assert!(old > 0.25, "{speed} m/s at {out} m: {old}");
+            assert!(new < 0.08, "{speed} m/s at {out} m: {new}, was {old}");
+        }
+        // nothing moves: the history is as it was
+        assert_eq!(fresh(&[], 0, Vec3::ZERO, SLOWEST), SLOWEST);
+    }
+}

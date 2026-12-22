@@ -130,6 +130,9 @@ const GLASS: u32 = 2u;
 // (The blended faces an avatar wears: the rays to the sun and to the
 // projectors, which stop at them: `strand_stops`.)
 const STRANDS: u32 = 4u;
+// (The placed faces that move, beside `SOLID`: they are traced with the
+// avatars, and a ray that asks for the sky meets them alone.)
+const PLACED: u32 = 8u;
 
 @group(2) @binding(0) var tex_pages: binding_array<texture_2d_array<f32>>;
 @group(2) @binding(1) var tex_sampler: sampler;
