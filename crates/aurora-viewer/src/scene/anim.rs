@@ -990,12 +990,13 @@ pub struct Controller {
     /// their rest rotation: the rotation they held when the ease began and
     /// when it began (`RELEASE_EASE`). Aurora's own, see `release_joints`.
     release: Vec<(usize, Option<(Quat, Instant)>)>,
-    /// Per rig joint, the motion whose rotation came first in the last
-    /// blend (highest priority, newer first among equals, among the states
-    /// the blend kept), by `Motion::serial`: only that motion's removal
+    /// Per rig joint, the motion that gave the rotation the joint shows or
+    /// holds, by `Motion::serial`: the one whose rotation came first in the
+    /// last blend that had one (highest priority, newer first among equals,
+    /// among the states the blend kept). Only that motion's removal
     /// releases the joint, so a one-shot that ended by itself on top keeps
     /// its held frame and a motion under it takes nothing away. Kept
-    /// through a pause.
+    /// through a pause, and while the blend has no rotation for the joint.
     rot_owner: Vec<Option<u64>>,
     /// The last `Motion::serial` given.
     motion_serial: u64,
@@ -2179,9 +2180,9 @@ impl Controller {
             self.rot = rig.local_rot.clone();
             self.pos_delta = vec![Vec3::ZERO; rig.len()];
             self.tag_pos_delta = vec![0.0; rig.len()];
+            self.rot_owner.clear();
         }
         if !hold_pose {
-            self.rot_owner.clear();
             self.rot_owner.resize(rig.len(), None);
             self.pos_driven.clear();
             self.pos_driven.resize(rig.len(), false);
@@ -2311,10 +2312,11 @@ impl Controller {
             }
         }
         // the owner is the first rotation among the states kept, once
-        // every insertion and eviction is done
+        // every insertion and eviction is done; without one the joint holds
+        // its rotation, and the owner that gave it stays
         if !hold_pose {
             for (owner, o) in self.rot_owner.iter_mut().zip(&mut owners) {
-                *owner = o.iter().find_map(|&serial| serial);
+                *owner = o.iter().find_map(|&serial| serial).or(*owner);
                 o.clear();
             }
         }
@@ -4885,6 +4887,21 @@ mod tests {
         rot(&mut c, at(1.3));
         let after = rot(&mut c, at(2.5));
         assert!(after.angle_between(shown) < 1e-3, "held: {}", after.angle_between(shown));
+        // a loop that bent the joint before the six tracks evicted it still
+        // gave the rotation held: stopping it brings the joint back to rest
+        let mut c = synchronized_controller();
+        c.sync(&[signal(two, 1, epoch)], at(0.0), |_| Some(newer.clone()));
+        let bent = rot(&mut c, at(0.5));
+        assert!(bent.angle_between(rest) > 0.5, "the loop bends the spine");
+        let mut both = list.clone();
+        both.push(signal(two, 1, epoch));
+        c.sync(&both, at(1.1), |id| Some(if *id == two { newer.clone() } else { strong.clone() }));
+        let during = rot(&mut c, at(1.2));
+        assert!(during.angle_between(bent) < 1e-3, "evicted, its rotation stays held");
+        c.sync(&list, at(1.3), |_| None);
+        rot(&mut c, at(1.3));
+        let after = rot(&mut c, at(2.5));
+        assert!(after.angle_between(rest) < 1e-3, "released: {}", after.angle_between(rest));
         // a one-shot whose end passed unseen (no sync while out of drawing
         // range), then dropped by the simulator: it ended by itself
         let mut c = synchronized_controller();
