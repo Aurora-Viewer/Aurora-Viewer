@@ -52,6 +52,14 @@ pub(super) struct MeshBlock<'a> {
 }
 
 impl MeshBlock<'_> {
+    pub(super) fn small(&self) -> bool {
+        self.range.len() <= 64 * 1024
+    }
+
+    pub(super) fn decode_each(&self, each: &mut dyn FnMut(&MeshFace)) -> Result<Option<Vec<MeshFace>>, AssetError> {
+        aurora_assets::mesh::decode_mesh_lod_each(self.part, self.range.clone(), 128 * 1024, each)
+    }
+
     pub(super) fn decode_lod(&self) -> Result<Vec<MeshFace>, AssetError> {
         aurora_assets::mesh::decode_mesh_lod_part(self.part, self.range.clone())
     }

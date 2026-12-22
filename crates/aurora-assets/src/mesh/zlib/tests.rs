@@ -1,4 +1,13 @@
-use super::{MAX_DECOMPRESSED_SIZE, adler, expand, prefix};
+use super::{MAX_DECOMPRESSED_SIZE, PROBE, expand};
+
+fn prefix(input: &[u8], out: &mut Vec<u8>) -> Result<bool, super::AssetError> {
+    let mut buffer = [0; PROBE];
+    let bytes = super::prefix(input, &mut buffer)?;
+    out.clear();
+    out.extend_from_slice(bytes);
+    Ok(bytes.len() < PROBE)
+}
+use aurora_mesh::inflate::adler32 as adler;
 
 fn stored(data: &[u8]) -> Vec<u8> {
     let len = u16::try_from(data.len()).unwrap();
@@ -22,7 +31,7 @@ fn prefix_only_certifies_a_short_checksummed_stream() {
         assert_eq!(out, data);
         *stream.last_mut().unwrap() ^= 1;
         assert!(expand(&stream, &mut out).is_err());
-        if len < 64 {
+        if len <= 64 {
             assert!(prefix(&stream, &mut out).is_err());
         } else {
             assert!(!prefix(&stream, &mut out).unwrap());
@@ -151,6 +160,12 @@ fn short_matches_overlap_and_the_next_dynamic_block_has_no_distances() {
     let mut out = vec![0xff; 4096];
     expand(stream, &mut out).unwrap();
     assert_eq!(out, expected);
+    // The same stream at the start of a larger reply exercises the joined
+    // entries. Its trailing bytes cannot change the decoded section.
+    let mut padded = stream.to_vec();
+    padded.resize(4096, 0x55);
+    expand(&padded, &mut out).unwrap();
+    assert_eq!(out, expected);
     assert!(!prefix(stream, &mut out).unwrap());
     assert_eq!(out, &expected[..64]);
     for cut in 0..stream.len() {
@@ -191,56 +206,17 @@ fn adler_matches_a_byte_at_a_time_across_row_and_reduction_boundaries() {
         }
         let expected = (b << 16) | a;
         assert_eq!(adler(bytes), expected, "{size} bytes");
-        assert_eq!(super::adler_portable(1, bytes), expected, "{size} portable");
-        let (first, rest) = bytes.split_at(size / 3);
-        assert_eq!(super::extend_adler(adler(first), rest), expected, "{size} split");
     }
 }
 
 #[test]
-fn fused_entries_agree_with_separate_length_and_distance_codes() {
-    use super::{LITERAL_SLOTS, PAIR, Trees, pair, value};
-
-    let mut trees = Trees::empty();
-    let mut sizes = [0u8; 259];
-    sizes[65] = 2;
-    sizes[66] = 2;
-    sizes[256..].copy_from_slice(&[2, 3, 3]);
-    trees.literals.rebuild(&sizes).unwrap();
-    let original = trees.literals.lookup;
-    let mut seen = 0;
-    for symbol in 1..30 {
-        let mut distances = [0; 30];
-        distances[0] = 1;
-        distances[symbol] = 1;
-        trees.distances.rebuild(&distances).unwrap();
-        for window in [256, 32768] {
-            trees.literals.lookup = original;
-            trees.join(window);
-            for (i, &e) in trees.literals.lookup.iter().enumerate() {
-                if e < PAIR {
-                    assert_eq!(e, original[i]);
-                    continue;
-                }
-                seen += 1;
-                for extra in [0, u64::MAX] {
-                    let word = i as u64 | (extra & !(LITERAL_SLOTS as u64 - 1));
-                    let len = original[i];
-                    let rest = word.wrapping_shr(len);
-                    let d = trees.distances.read(rest).unwrap();
-                    let expected = (value(len, word) - 256, value(d, rest));
-                    assert_eq!(pair(e, word), expected);
-                    assert_eq!(e as u8, len as u8 + d as u8);
-                    assert!((3..=4).contains(&expected.0));
-                    assert!(expected.1 <= window && (expected.1 == 2 || expected.1 >= expected.0));
-                }
-            }
-        }
-    }
-    assert!(seen > 0);
-    // Rebuilding an empty tree must remove every old distance.
-    trees.distances.rebuild(&[0]).unwrap();
-    for word in 0..256 {
-        assert!(trees.distances.read(word).is_err());
+fn stored_blocks_reuse_the_allocation_and_expose_only_the_current_output() {
+    let mut bytes = vec![0x83; 4096];
+    for data in [b"ab".as_slice(), b"", b"a longer stored section"] {
+        let stream = stored(data);
+        let storage = bytes.as_ptr();
+        expand(&stream, &mut bytes).unwrap();
+        assert_eq!(bytes, data);
+        assert_eq!(bytes.as_ptr(), storage);
     }
 }

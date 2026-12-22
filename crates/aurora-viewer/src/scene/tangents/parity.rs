@@ -266,6 +266,35 @@ fn high_valence_wraps_and_shared_edges() {
 }
 
 #[test]
+fn the_fast_fan_budget_never_changes_the_drawn_seams() {
+    // At the centre the UV directions turn all the way around. Angular
+    // tests exceed the fast kernel's work limit, even with 16-bit indices.
+    use aurora_mesh::tangents::{Limit, Scratch, prepare};
+    let count = 2056u16;
+    let mut f = MeshFace::default();
+    f.positions.push([0.0; 3]);
+    f.uvs.push([0.0; 2]);
+    for i in 0..count {
+        let (y, x) = (f32::from(i) / f32::from(count) * std::f32::consts::TAU).sin_cos();
+        f.positions.push([x, y, 0.3]);
+        f.uvs.push([f32::from(i), 1.0]);
+        f.indices.extend([0, i + 1, (i + 1) % count + 1]);
+    }
+    f.normals.resize(f.positions.len(), [0., 0., 1.]);
+    let mut base: Vec<_> = (0..f.positions.len())
+        .map(|i| Vertex::new(f.positions[i], f.normals[i], f.uvs[i]))
+        .collect();
+    assert!(matches!(prepare(&f, &base, None, &mut Scratch::default()), Err(Limit::Work)));
+    let gold = super::frames::build(&f, &mut base.clone(), None)
+        .and_then(super::Layout::welded)
+        .unwrap();
+    let actual = generate(&f, &mut base, None).unwrap();
+    assert_eq!(gold.sources, actual.sources);
+    assert_eq!(gold.indices, actual.indices);
+    assert!(gold.vertices.iter().map(|v| v.normal).eq(actual.vertices.iter().map(|v| v.normal)));
+}
+
+#[test]
 fn dense_weld_buckets_never_discard_a_normal_or_a_weight_source() {
     let mut f = panel(19, 13);
     for j in (0..f.positions.len()).step_by(3) {

@@ -38,18 +38,16 @@ mod reference;
 
 /// A face with one tangent per corner: its vertices split where corners of
 /// one vertex pack different tangents, and the source vertex of each.
-pub struct Welded {
-    pub vertices: Vec<Vertex>,
-    pub indices: Vec<u16>,
-    pub sources: Vec<u16>,
-}
+pub use aurora_mesh::tangents::Welded;
 
 pub(crate) fn generator_name() -> &'static str {
-    #[cfg(target_arch = "x86_64")]
-    if std::is_x86_feature_detected!("avx") {
-        return "aurora-avx";
+    use aurora_mesh::cpu::Path;
+    match aurora_mesh::cpu::path() {
+        Path::Avx2 => "quasar-avx2",
+        Path::Avx => "quasar-avx",
+        Path::Sse41 => "quasar-sse41",
+        Path::Portable => "quasar-portable",
     }
-    "aurora-portable"
 }
 
 pub(super) fn generate(f: &aurora_assets::MeshFace, vertices: &mut [Vertex], bind: Option<glam::Mat4>) -> Option<Welded> {
@@ -73,13 +71,36 @@ impl Layout {
 
 pub(super) fn calculate(f: &aurora_assets::MeshFace, vertices: &mut [Vertex], bind: Option<glam::Mat4>) -> Option<Layout> {
     let start = crate::deep_profile::timer();
-    let result = frames::build(f, vertices, bind);
+    let result = mesh_layout(f, vertices, bind);
     let indexed = matches!(result, Some(Layout::Indexed(_)));
     crate::deep_profile::tangents_generated(start, indexed, f.indices.len());
     if let Some(start) = start {
         slow_face(f, indexed, start.elapsed());
     }
     result
+}
+
+fn mesh_layout(f: &aurora_assets::MeshFace, vertices: &mut [Vertex], bind: Option<glam::Mat4>) -> Option<Layout> {
+    use aurora_mesh::tangents::{self, Limit, Scratch};
+    if f.indices.len() < 3 || !f.indices.len().is_multiple_of(3) || vertices.len() != f.positions.len() {
+        return None;
+    }
+    thread_local! { static WORK: std::cell::RefCell<Option<Box<Scratch>>> = const { std::cell::RefCell::new(None) }; }
+    // A panic retires the scratch for that worker. It is not shared with
+    // another face and no lock spans the calculation.
+    let mut scratch = WORK.take().unwrap_or_default();
+    let result = tangents::prepare(f, vertices, bind, &mut scratch);
+    scratch.trim(f);
+    WORK.set(Some(scratch));
+    match result {
+        Ok(welded) => welded.map(Layout::Indexed),
+        Err(Limit::Split) => {
+            pack_volume_tangents(vertices, &f.indices);
+            Some(Layout::Original)
+        }
+        // Running out of work space must never lose a mirrored UV seam.
+        Err(Limit::Work) => frames::build(f, vertices, bind),
+    }
 }
 
 fn slow_face(face: &aurora_assets::MeshFace, indexed: bool, elapsed: std::time::Duration) {

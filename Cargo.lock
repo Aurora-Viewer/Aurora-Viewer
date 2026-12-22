@@ -520,6 +520,7 @@ name = "aurora-assets"
 version = "0.1.0"
 dependencies = [
  "aurora-llsd",
+ "aurora-mesh",
  "base64 0.23.1",
  "cc",
  "flate2",
@@ -616,6 +617,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "aurora-mesh"
+version = "0.1.0"
+dependencies = [
+ "aurora-llsd",
+ "bevy_mikktspace",
+ "bytemuck",
+ "flate2",
+ "glam 0.34.3",
+]
+
+[[package]]
 name = "aurora-msg"
 version = "0.1.0"
 dependencies = [
@@ -683,6 +695,7 @@ dependencies = [
  "ash",
  "aurora-assets",
  "aurora-llsd",
+ "aurora-mesh",
  "aurora-version",
  "bcdec_rs",
  "block2 0.6.2",
@@ -753,6 +766,7 @@ dependencies = [
  "aurora-i18n",
  "aurora-llsd",
  "aurora-media",
+ "aurora-mesh",
  "aurora-net",
  "aurora-prim",
  "aurora-proxy",

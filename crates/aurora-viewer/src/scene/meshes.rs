@@ -295,6 +295,22 @@ impl MeshEntry {
             && self.stage != Stage::Reading
     }
 
+    /// Only the first original high, with another worker still available.
+    /// The parser checks spare capacity again before continuing.
+    fn can_continue_high(&self, jobs: &Jobs, outstanding: usize) -> bool {
+        self.header.is_none()
+            && self.in_scene
+            && !self.local
+            && self.wanted_lods.contains(&3)
+            && self.building.is_empty()
+            && self.made(3, 0) == MADE_NONE
+            && !self.high_cached
+            && !self.generates(3)
+            && self.kept_tries == 0
+            && outstanding < jobs.workers()
+            && jobs.spare_workers() > 0
+    }
+
     fn begin_build(&mut self, code: u8) -> Option<u64> {
         let std::collections::hash_map::Entry::Vacant(slot) = self.building.entry(code) else {
             return None;
@@ -1786,9 +1802,26 @@ impl MeshStreamer {
                         if !admitted || !e.has_work() {
                             break 'visit;
                         }
+                        let path = cache_path(&self.tangents.dir, &id);
+                        // Only an explicit demand for the original, whichever
+                        // skin the header reveals. A view can become closer,
+                        // never farther (MeshEntry::prefer). Leave every
+                        // possible cached lighter version to initial_high.
+                        let first = (path.is_some()
+                            && matches!(e.first_view, Some(HighView { object: 0, worn: 0 }))
+                            && e.wanted_lods.len() == 1
+                            && e.inflight.is_empty()
+                            && e.can_continue_high(jobs, self.parsing + self.builds))
+                        .then(|| FirstUpload {
+                            device_epoch: self.device_epoch,
+                            rig: rig.clone(),
+                            level: e.level(&id, 3, (&self.budgets, &self.worn_budgets), &self.tangents),
+                            invalid: e.invalid_lods.clone(),
+                            pool: self.staging.clone(),
+                            jobs: jobs.clone(),
+                        });
                         e.stage = Stage::Reading;
                         self.parsing += 1;
-                        let path = cache_path(&self.tangents.dir, &id);
                         // (a failed read is a cache miss: the mesh is downloaded)
                         jobs.spawn_or(
                             move || {
@@ -1799,7 +1832,10 @@ impl MeshStreamer {
                                 let timer = crate::deep_profile::timer();
                                 let arrival = bytes.map(|bytes| Box::new(arrival(bytes, None, true)));
                                 crate::deep_profile::mesh_parsed(timer.filter(|_| arrival.is_some()));
-                                JobResult::MeshCache { id, arrival }
+                                match (first, arrival) {
+                                    (Some(first), Some(a)) if a.bytes.is_whole() => first.continue_after_parse(id, a),
+                                    (_, arrival) => JobResult::MeshCache { id, arrival },
+                                }
                             },
                             move || JobResult::MeshCache { id, arrival: None },
                         );
@@ -2054,18 +2090,8 @@ impl MeshStreamer {
                         whole
                             && !extra
                             && e.stage == Stage::Fetching
-                            && header.is_none()
-                            && e.in_scene
-                            && !e.local
                             && e.inflight.len() == 1
-                            && e.wanted_lods.contains(&3)
-                            && e.building.is_empty()
-                            && e.made(3, 0) == MADE_NONE
-                            && !e.high_cached
-                            && !e.generates(3)
-                            && e.kept_tries == 0
-                            && self.parsing + self.builds < jobs.workers()
-                            && jobs.spare_workers() > 0
+                            && e.can_continue_high(jobs, self.parsing + self.builds)
                     })
                     .map(|rig| FirstUpload {
                         device_epoch: self.device_epoch,
@@ -2137,26 +2163,12 @@ impl MeshStreamer {
             };
             e.inflight.swap_remove(i);
         }
-        let started = a.started_high;
         if !self.keep(id, a, true) {
             return;
         }
         let Some(e) = self.entries.get_mut(&id) else {
             return;
         };
-        // The channel delivers this part before any geometry for it.
-        // Cancellation and replacement still win. Without this exact token
-        // a result cannot reach the GPU or retire a later request.
-        if let Some(FirstTicket { build, device_epoch }) = started
-            && device_epoch == self.device_epoch
-            && let std::collections::hash_map::Entry::Vacant(slot) = e.building.entry(3)
-            && e.wanted_lods.remove(&3)
-        {
-            slot.insert(build);
-            e.external &= !(1 << 3);
-            self.first_builds += 1;
-            self.builds += 1;
-        }
         if self.tangents.dir.as_os_str().is_empty() {
             return;
         }
@@ -2334,6 +2346,19 @@ impl MeshStreamer {
         e.failures = 0;
         e.gone = false;
         e.retry_at = None;
+        // The channel delivers metadata before any geometry for it.
+        // Cancellation and replacement still win. Without this exact token
+        // a result cannot reach the GPU or retire a later request.
+        if let Some(FirstTicket { build, device_epoch }) = a.started_high
+            && device_epoch == self.device_epoch
+            && let std::collections::hash_map::Entry::Vacant(slot) = e.building.entry(3)
+            && e.wanted_lods.remove(&3)
+        {
+            slot.insert(build);
+            e.external &= !(1 << 3);
+            self.first_builds += 1;
+            self.builds += 1;
+        }
         Self::attend(&mut self.todo, id, e);
         true
     }
@@ -2788,9 +2813,8 @@ struct FirstTicket {
     device_epoch: u64,
 }
 
-/// The high level of a fresh, complete scene download is displayed as
-/// uploaded. Its parsing worker may keep going once the scene can already
-/// receive the header, skin and raw bytes.
+/// The scene needs the original high level of a complete asset. The
+/// worker may continue after sending the header, skin and raw bytes.
 struct FirstUpload {
     device_epoch: u64,
     rig: Arc<super::anim::Rig>,
@@ -2802,8 +2826,18 @@ struct FirstUpload {
 
 impl FirstUpload {
     fn continue_after_parse(self, id: Uuid, mut arrival: Box<MeshArrival>) -> JobResult {
+        let metadata = |arrival: Box<MeshArrival>| {
+            if arrival.request.is_some() {
+                JobResult::MeshPart { id, arrival }
+            } else {
+                JobResult::MeshCache {
+                    id,
+                    arrival: Some(arrival),
+                }
+            }
+        };
         let Some(header) = arrival.header.as_ref() else {
-            return JobResult::MeshPart { id, arrival };
+            return metadata(arrival);
         };
         let skin = arrival.skin.as_ref().and_then(|s| s.as_ref().ok()).cloned();
         if (header.skin.is_some() && skin.is_none())
@@ -2813,7 +2847,7 @@ impl FirstUpload {
                 .is_none_or(|range| !arrival.bytes.holds(range))
             || self.jobs.spare_workers() == 0
         {
-            return JobResult::MeshPart { id, arrival };
+            return metadata(arrival);
         }
         let header = header.clone();
         let bytes = arrival.bytes.clone();
@@ -2823,7 +2857,7 @@ impl FirstUpload {
             device_epoch: self.device_epoch,
         });
         let key = GeomKey::Mesh { id, lod: 3, alt: 0 };
-        self.jobs.continue_mesh(JobResult::MeshPart { id, arrival }, key, build, || {
+        self.jobs.continue_mesh(metadata(arrival), key, build, || {
             let timer = crate::deep_profile::timer();
             let target = MeshTarget {
                 build,
@@ -2872,22 +2906,29 @@ fn build_mesh_lod(
         return JobResult::GeometryFailed { key, build };
     };
     let made = &level.made[made_slot(lod, alt)];
+    // Packed joint numbers stay in the mesh palette until skinning. The
+    // maximum local joint index is 255, including on an oversized palette.
+    const LOCAL_JOINTS: [u8; 256] = {
+        let mut map = [0; 256];
+        let mut i = 0;
+        while i < 256 {
+            map[i] = i as u8;
+            i += 1;
+        }
+        map
+    };
+    let xform = skin.as_ref().map(|s| s.bind_shape);
+    let joints = skin
+        .as_ref()
+        .filter(|s| !s.joint_names.is_empty())
+        .map(|s| &LOCAL_JOINTS[..s.joint_names.len().min(256)]);
     let finish = |target: Option<MeshTarget>, faces: Vec<MeshFace>, first_high: u8| {
-        // Rigged meshes are shown in bind pose: apply the bind shape matrix
-        // (avatar skeleton space). Static meshes keep normalized object space.
-        let xform = skin.as_ref().map(|s| s.bind_shape);
-        // joints stay mesh-local: the record's skin bindings map them to the
-        // owner's skeleton with this mesh's inverse bind matrices
-        let map: Option<Vec<u8>> = skin
-            .as_ref()
-            .filter(|s| !s.joint_names.is_empty())
-            .map(|s| (0..s.joint_names.len()).map(|i| i.min(255) as u8).collect());
         let cache = level.tangents.clone();
         let pool = target.as_ref().and_then(|t| t.pool.clone());
         // A spare slot covers the complete level. Avoid recruiting
         // tangent helpers or handing off to another worker on a small CPU.
         if target.as_ref().is_some_and(|t| t.single_worker) {
-            let built = super::jobs::serial_faces(&faces, xform, map.as_deref(), Some(&cache));
+            let built = super::jobs::serial_faces(&faces, xform, joints, Some(&cache));
             return JobResult::mesh_geometry(key, build, first_high, built, pool.as_deref());
         }
         let prepare = move |faces| {
@@ -2895,7 +2936,7 @@ fn build_mesh_lod(
                 key,
                 build,
                 first_high,
-                mesh_job_faces(faces, xform, map, Some(cache)),
+                mesh_job_faces(faces, xform, joints, Some(cache)),
                 pool.as_deref(),
             )
         };
@@ -2961,10 +3002,31 @@ fn build_mesh_lod(
         return JobResult::GeometryNotKept { key, build };
     }
 
+    let requested = level.max_error.filter(|_| !probe || files.peek().is_some());
+    let remember_upload = || {
+        if alt == 0 && first {
+            let varies = !level.plain && plan != Plan::Keep;
+            made.store(if varies { MADE_UPLOADED } else { MADE_SAME }, Ordering::Relaxed);
+        }
+    };
     let mut shared = None;
     let decoded = match level.shared_high.as_ref().map(|high| high.decode(&block)) {
         Some(Ok(source)) => Ok(Cow::Borrowed(shared.insert(source).as_slice())),
         Some(Err(e)) => Err(e),
+        // Only a small unmodified level can release attributes after each
+        // face. No geometry is published until the whole document validates.
+        None if requested.is_none() && block.small() => {
+            let mut serial = super::jobs::SerialFaces::new(xform, joints, Some(&level.tangents));
+            match block.decode_each(&mut |f| serial.push(f)) {
+                Ok(None) => {
+                    remember_upload();
+                    let pool = target.as_ref().and_then(|t| t.pool.as_deref());
+                    return JobResult::mesh_geometry(key, build, 0, serial.finish(), pool);
+                }
+                Ok(Some(faces)) => Ok(Cow::Owned(faces)),
+                Err(e) => Err(e),
+            }
+        }
         None => block.decode_lod().map(Cow::Owned),
     };
     let faces = match decoded {
@@ -2975,12 +3037,8 @@ fn build_mesh_lod(
             return JobResult::GeometryFailed { key, build };
         }
     };
-    let Some(max_error) = level.max_error.filter(|_| !probe || files.peek().is_some()) else {
-        // As uploaded. Remember whether the repair would look at it.
-        if alt == 0 && first {
-            let varies = !level.plain && plan != Plan::Keep;
-            made.store(if varies { MADE_UPLOADED } else { MADE_SAME }, Ordering::Relaxed);
-        }
+    let Some(max_error) = requested else {
+        remember_upload();
         return finish(target, faces.into_owned(), 0);
     };
 
@@ -3732,6 +3790,59 @@ mod tests {
             data: Ok(data.to_vec()),
             cancelled: false,
         }
+    }
+
+    #[test]
+    fn original_cache_hit_can_continue_after_admission_but_never_skips_a_variant_or_rewrites_the_file() {
+        let lib = crate::scene::avatar::AvatarLibrary::load();
+        let asset = Arc::new(rigged_asset(&lib));
+        let (_rt, fetcher) = idle_fetcher();
+        let dir = std::env::temp_dir().join(format!("aurora-original-high-{}", Uuid::new_v4()));
+        let id = Uuid::new_v4();
+        let original = Some(HighView::default());
+        let variant = Some(HighView { object: 0, worn: 1 });
+        for (threads, view, cancel, direct) in [
+            (4, original, false, true),
+            (4, original, true, true),
+            (4, variant, false, false),
+            (4, None, false, false),
+            (2, original, false, false),
+        ] {
+            let (jobs, rx) = Jobs::with_parallelism(threads);
+            let mut s = MeshStreamer::new(dir.clone());
+            s.after_load = true;
+            s.budgets = [0.02, 0.01, 0.002, 0.0005, 0.001, 0.002];
+            MeshBytes::whole(asset.clone()).save(&cache_path(&dir, &id).unwrap()).unwrap();
+            s.want_variant(id, 3, 0);
+            if let Some(view) = view {
+                s.entries.get_mut(&id).unwrap().prefer(view);
+            }
+            s.update_with_room(&jobs, &fetcher, None, &lib.rig, 0);
+            assert_eq!(s.entries[&id].stage, Stage::New);
+            s.update_with_room(&jobs, &fetcher, None, &lib.rig, 1);
+            let JobResult::MeshCache { arrival: Some(a), .. } = rx.recv_timeout(Duration::from_secs(10)).unwrap() else {
+                panic!("cache metadata first");
+            };
+            assert_eq!(a.started_high.is_some(), direct);
+            if cancel {
+                s.unwant(&id);
+            }
+            s.on_cache(id, Some(*a));
+            assert_eq!(s.parsing, 0);
+            assert!(s.meta(&id).unwrap().skin.is_some() && s.raw_saves.is_empty());
+            assert_eq!(s.builds, usize::from(direct && !cancel));
+            if direct {
+                let JobResult::Geometry { geom, .. } = next_geometry(&rx) else {
+                    panic!("expected geometry");
+                };
+                assert_eq!(geom.first_high, 0);
+                assert_eq!(s.on_geometry_done(&id, 3, 0, geom.mesh_build), !cancel);
+            } else {
+                assert!(s.entries[&id].wanted_lods.contains(&3));
+            }
+            assert_eq!((s.builds, s.first_builds), (0, 0));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

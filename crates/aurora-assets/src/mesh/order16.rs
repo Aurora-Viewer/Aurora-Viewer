@@ -27,7 +27,11 @@
  * OTHER DEALINGS IN THE SOFTWARE.
  */
 
-use std::borrow::Cow;
+use std::cell::RefCell;
+
+thread_local! {
+    static TABLES: RefCell<aurora_mesh::order::Scratch> = RefCell::default();
+}
 
 // Keep the GPU's u16 indices. A large face can still need more than
 // 16 bits for a triangle id. Limit the temporary arrays independently.
@@ -37,120 +41,6 @@ const MAX_VERTICES: usize = u16::MAX as usize + 1;
 #[inline]
 fn fits(input: &[u16], count: usize) -> bool {
     input.len() <= 3 * MAX_TRIANGLES && count <= MAX_VERTICES && count <= input.len() && input.len().is_multiple_of(3)
-}
-
-// The current triangle is guaranteed to occur in the live prefix. A short
-// list may share a SIMD load with its neighbor, but the first match belongs
-// to this list, even for triangles with repeated corners.
-#[inline(always)]
-fn find_triangle(refs: &[u16], now: u16) -> usize {
-    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-    {
-        use std::arch::x86_64::*;
-        let head = refs.first_chunk::<8>().unwrap();
-        // SAFETY: SSE2 is enabled and refs contains at least eight u16s.
-        let mask = unsafe {
-            let ids = _mm_loadu_si128(head.as_ptr().cast());
-            _mm_movemask_epi8(_mm_cmpeq_epi16(ids, _mm_set1_epi16(now as i16)))
-        };
-        if mask != 0 {
-            return mask.trailing_zeros() as usize / 2;
-        }
-        8 + refs[8..]
-            .iter()
-            .position(|&id| id == now)
-            .expect("current triangle is still adjacent")
-    }
-    #[cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))]
-    refs.iter().position(|&id| id == now).expect("current triangle is still adjacent")
-}
-
-// Cache positions 16 through 18 just left the simulated cache.
-const POSITION: [f32; 19] = [
-    0.779, 0.791, 0.789, 0.981, 0.843, 0.726, 0.847, 0.882, 0.867, 0.799, 0.642, 0.613, 0.600, 0.568, 0.372, 0.234, 0.0, 0.0, 0.0,
-];
-const LIVE: [f32; 9] = [0.0, 0.995, 0.713, 0.450, 0.404, 0.059, 0.005, 0.147, 0.006];
-
-// Sum the same f32 operands once for every (cache position, live count).
-// Position 16 and above represents a vertex that just left the cache.
-const VALUES: [[f32; 9]; 19] = {
-    let mut scores = [[0.; 9]; 19];
-    let mut i = 0;
-    while i < 19 {
-        let mut j = 0;
-        while j < 9 {
-            scores[i][j] = POSITION[i] + LIVE[j];
-            j += 1;
-        }
-        i += 1;
-    }
-    scores
-};
-
-// The maximum live count and the last offset are both bounded by
-// input.len() + 2 * count, including padding. Store the two counters in
-// 16 bits when that bound fits, otherwise retain full 32-bit counters.
-trait Slot: Copy + Default {
-    fn from_index(n: usize) -> Self;
-    fn index(self) -> usize;
-}
-
-// The ids stored in each vertex's list are triangle numbers. Only
-// these and the reserved sentinel need the wider search on large faces.
-trait Triangle: Slot {
-    fn locate(adj: &[Self], id: Self) -> usize;
-}
-impl Triangle for u16 {
-    #[inline(always)]
-    fn locate(adj: &[Self], id: Self) -> usize {
-        find_triangle(adj, id)
-    }
-}
-impl Triangle for u32 {
-    #[inline(always)]
-    fn locate(adj: &[Self], id: Self) -> usize {
-        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-        {
-            use std::arch::x86_64::*;
-            let head = adj.first_chunk::<4>().unwrap();
-            // SAFETY: SSE2 is enabled and head contains four u32s.
-            let mask = unsafe {
-                let ids = _mm_loadu_si128(head.as_ptr().cast());
-                _mm_movemask_epi8(_mm_cmpeq_epi32(ids, _mm_set1_epi32(id as i32)))
-            };
-            if mask != 0 {
-                return mask.trailing_zeros() as usize / 4;
-            }
-            4 + adj[4..].iter().position(|&n| n == id).expect("current triangle is still adjacent")
-        }
-        #[cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))]
-        adj.iter().position(|&n| n == id).expect("current triangle is still adjacent")
-    }
-}
-impl Slot for u16 {
-    fn from_index(n: usize) -> Self {
-        debug_assert!(n <= u16::MAX as usize);
-        n as Self
-    }
-    fn index(self) -> usize {
-        self as usize
-    }
-}
-
-impl Slot for u32 {
-    fn from_index(n: usize) -> Self {
-        n as Self
-    }
-    fn index(self) -> usize {
-        self as usize
-    }
-}
-
-#[derive(Default, Clone, Copy)]
-struct Vertex<S> {
-    score: f32,
-    count: S,
-    offset: S,
 }
 
 // Each pair owns a disjoint, increasing vertex range. Its first
@@ -210,168 +100,32 @@ fn strips(input: &[u16], count: usize) -> bool {
 }
 
 pub(super) fn reorder(input: &mut [u16], count: usize) -> bool {
-    match sorted(input, count, None) {
-        None => return false,
-        Some(Cow::Owned(ordered)) => input.copy_from_slice(&ordered),
-        Some(Cow::Borrowed(_)) => {}
-    }
-    true
+    sort(input, count, None)
 }
 
-// The tangent cache needs the pre-sort indices for its seam table. Give it
-// the sorted buffer directly and record the triangle IDs during emission.
-pub(super) fn sorted<'a>(input: &'a [u16], count: usize, sources: Option<&mut Vec<u32>>) -> Option<Cow<'a, [u16]>> {
+pub(super) fn sorted(input: &[u16], count: usize) -> Option<(Vec<u16>, Vec<u32>)> {
+    // Reject oversized lists before copying the whole face.
     if input.len() < 6 || !fits(input, count) {
         return None;
     }
-    if input.len() <= count * 2 && isolated_pairs(input, count) {
-        return Some(Cow::Borrowed(input));
-    }
-    if input.len() / 3 + 2 <= count && strips(input, count) {
-        return Some(Cow::Borrowed(input));
-    }
-    // All rejection paths leave the input intact. Bound scratch allocations
-    // and let the library handle large or sparse meshes.
-    let ordered = if input.len() + 2 * count <= u16::MAX as usize {
-        order_with::<u16, u16>(input, count, sources)
-    } else if input.len() / 3 <= u16::MAX as usize {
-        order_with::<u32, u16>(input, count, sources)
-    } else {
-        order_with::<u32, u32>(input, count, sources)
-    }?;
-    Some(Cow::Owned(ordered))
+    let mut ids = Vec::new();
+    let mut sorted = input.to_vec();
+    sort(&mut sorted, count, Some(&mut ids)).then_some((sorted, ids))
 }
 
-fn order_with<S: Slot, T: Triangle>(input: &[u16], count: usize, mut sources: Option<&mut Vec<u32>>) -> Option<Vec<u16>> {
-    let tris = input.as_chunks::<3>().0;
-    let mut vertices = vec![Vertex::<S>::default(); count];
-    for &id in input.iter() {
-        let v = vertices.get_mut(id as usize)?;
-        v.count = S::from_index(v.count.index() + 1);
+// Avoid preparing a whole table for isolated pairs and ribbons. The same
+// proof allows an implicit identity permutation in the tangent cache.
+fn sort(input: &mut [u16], count: usize, mut sources: Option<&mut Vec<u32>>) -> bool {
+    if input.len() < 6 || !fits(input, count) {
+        return false;
     }
-    // Reserve at least two slots per vertex for the unrolled score updates.
-    // Extra padding at the end permits an eight-lane search at any offset.
-    // The sentinel has a score of negative infinity. It cannot win a tie
-    // or change score as the remaining vertices are processed.
-    let sentinel = T::from_index(tris.len());
-    let mut total = 0; // At most input.len() + 2 * count, well within u32.
-    for v in &mut vertices {
-        v.score = LIVE[v.count.index().min(8)];
-        v.offset = S::from_index(total);
-        total += v.count.index().max(2);
-        v.count = S::from_index(0);
+    if (input.len() <= count * 2 && isolated_pairs(input, count)) || (input.len() / 3 + 2 <= count && strips(input, count)) {
+        return true;
     }
-    let mut refs = vec![sentinel; total + 8];
-    for (i, t) in tris.iter().enumerate() {
-        for &idx in t {
-            let v = &mut vertices[idx as usize];
-            refs[v.offset.index() + v.count.index()] = T::from_index(i);
-            v.count = S::from_index(v.count.index() + 1);
-        }
-    }
-    // Preserve the addition order of meshopt_optimizeVertexCacheTable.
-    let mut scores = Vec::with_capacity(tris.len() + 1);
-    scores.extend(tris.iter().map(|t| {
-        let [a, b, c] = t.map(|i| vertices[i as usize].score);
-        a + b + c
-    }));
-    scores.push(f32::NEG_INFINITY);
-    let mut ordered = Vec::with_capacity(tris.len());
     if let Some(ids) = &mut sources {
-        ids.reserve_exact(tris.len());
+        ids.reserve_exact(input.len() / 3);
     }
-    // Each entry carries the index and its original cache position. A vertex
-    // with no live triangles cannot occur in a later triangle. We can drop
-    // it from the list as long as its slot still counts for later entries.
-    // Three new corners are followed by at most sixteen previous entries.
-    let mut old = &mut [(0u16, 0u16); 19];
-    let mut cache = &mut [(0u16, 0u16); 19];
-    let mut used = 0usize;
-    let mut cursor = 1;
-    let mut now = 0usize;
-    loop {
-        let tri = tris[now];
-        ordered.push(tri);
-        if let Some(ids) = &mut sources {
-            ids.push(now as u32);
-        }
-        scores[now] = f32::NEG_INFINITY;
-        let [a, b, c] = tri;
-        // Each occurrence, including a repeated index, removes the first
-        // live match by swapping in the last one. This order breaks ties.
-        for id in tri {
-            let v = &mut vertices[id as usize];
-            let adj = &mut refs[v.offset.index()..];
-            let j = T::locate(adj, T::from_index(now));
-            debug_assert!(j < v.count.index());
-            v.count = S::from_index(v.count.index() - 1);
-            adj[j] = adj[v.count.index()];
-            adj[v.count.index()] = sentinel;
-        }
-        let mut best = 0i32;
-        let mut next = T::from_index(0);
-        let mut len = 0;
-        for (pos, idx) in tri.into_iter().enumerate() {
-            if vertices[idx as usize].count.index() != 0 {
-                cache[len] = (idx, pos as u16);
-                len += 1;
-            }
-        }
-        // Only a, b and c just lost live triangles. Remove every old copy
-        // of them, including repeated corners. Each retained entry moves
-        // by three positions minus the number removed before it.
-        let mut removed = 0;
-        for &(idx, pos) in &old[..used] {
-            cache[len] = (idx, pos + 3 - removed);
-            let take = (idx != a) & (idx != b) & (idx != c);
-            removed += u16::from(!take);
-            len += usize::from(take);
-        }
-        // Positions stay strictly increasing. Score evictions at 16..=18
-        // once before retaining only the prefix still inside the cache.
-        used = 0;
-        for &(idx, pos) in &cache[..len] {
-            used += usize::from(pos < 16);
-            let v = &mut vertices[idx as usize];
-            let row = &VALUES[pos as usize];
-            let updated = row[v.count.index().min(8)];
-            let delta = updated - v.score;
-            v.score = updated;
-            let mut visit = |t: T| {
-                let score = &mut scores[t.index()];
-                *score += delta;
-                // Only positive scores can beat zero. Their integer bit
-                // patterns sort in the same order. Keep the first equal score.
-                let bits = score.to_bits() as i32;
-                if bits > best {
-                    best = bits;
-                    next = t;
-                }
-            };
-            let adj = &refs[v.offset.index()..];
-            visit(adj[0]);
-            visit(adj[1]);
-            if v.count.index() > 2 {
-                for &t in &adj[2..v.count.index()] {
-                    visit(t);
-                }
-            }
-        }
-        std::mem::swap(&mut old, &mut cache);
-        if best > 0 {
-            now = next.index();
-        } else {
-            while cursor < tris.len() && scores[cursor] == f32::NEG_INFINITY {
-                cursor += 1;
-            }
-            if cursor == tris.len() {
-                break;
-            }
-            now = cursor;
-            cursor += 1;
-        }
-    }
-    (ordered.len() == tris.len()).then(|| ordered.into_flattened())
+    TABLES.with_borrow_mut(|mem| aurora_mesh::order::reorder(input, count, mem, sources))
 }
 
 #[cfg(test)]
@@ -506,19 +260,16 @@ mod tests {
         assert!(!isolated_pairs(&[0, 1, 2, 0, 2, 3, 4, 5, 2], 6));
         assert!(!isolated_pairs(&[0, 1, 2, 0, 2, 3, 4, 5, 6], 6));
         assert!(check(vec![0, 1, 2, 3, 4, 5, 0, 1, 6], 7));
-        // With 16,383 vertices the narrow upper bound is exactly 65,535.
-        // The next triangle switches to wide offsets. Exercise that path
-        // on larger inputs without quadratic fans.
+        // Probe both widths of the vectorized sorter and the original
+        // thresholds of the seam cache without building a quadratic fan.
         let count = 16383;
-        for nt in [10923, 10924, 32768] {
+        for nt in [10923, 10924, 32768, 65528, 65529, 65536] {
             let input: Vec<u16> = (0..nt)
                 .flat_map(|j| {
                     let a = (j % count) as u16;
                     [a, ((j + 1) % count) as u16, ((j + 2) % count) as u16]
                 })
                 .collect();
-            let wide = order_with::<u32, u16>(&input, count, None).unwrap();
-            assert_eq!(wide, reference(&input, count));
             assert!(check(input, count));
         }
     }

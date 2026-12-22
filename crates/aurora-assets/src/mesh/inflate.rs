@@ -4,7 +4,7 @@
 use std::ops::Range;
 use std::sync::{Arc, Mutex, Weak};
 
-use super::{AssetError, MAX_DECOMPRESSED_SIZE, zlib};
+use super::{AssetError, zlib};
 
 const MAX_SCRATCH: usize = 5 << 19; // 2.5 MiB
 const SKIN_LIMIT: usize = 512 << 10;
@@ -27,7 +27,7 @@ impl Section {
 
 enum Lease {
     Hit(Arc<Vec<u8>>),
-    Scratch(Vec<u8>),
+    Scratch(Arc<Vec<u8>>),
 }
 
 struct Buffer {
@@ -50,10 +50,15 @@ impl Buffer {
         let expired = pool
             .iter()
             .position(|b| b.section.as_ref().is_none_or(|s| s.part.strong_count() == 0));
-        if let Some(i) = expired.or_else(|| (pool.len() == SLOTS).then_some(0)) {
-            return Lease::Scratch(Arc::try_unwrap(pool.remove(i).bytes).unwrap_or_default());
+        // An unkeyed caller can borrow unused memory without displacing
+        // a live range that another variant could still parse.
+        if let Some(i) = expired.or_else(|| (key.is_some() && pool.len() == SLOTS).then_some(0)) {
+            let bytes = pool.remove(i).bytes;
+            if Arc::strong_count(&bytes) == 1 {
+                return Lease::Scratch(bytes);
+            }
         }
-        Lease::Scratch(Vec::new())
+        Lease::Scratch(Arc::default())
     }
 }
 
@@ -85,30 +90,21 @@ fn use_buffer<T>(
 ) -> Result<T, AssetError> {
     let lease = pool.try_lock().map(|mut slots| Buffer::take(&mut slots, key.as_ref()));
     let mut bytes = match lease {
-        Ok(Lease::Hit(bytes)) => return Ok(read(&bytes)),
+        Ok(Lease::Hit(bytes)) => return Ok(read(bytes.as_slice())),
         Ok(Lease::Scratch(bytes)) => bytes,
-        Err(_) => Vec::new(),
+        Err(_) => Arc::default(),
     };
-    let guess = if limit == SKIN_LIMIT {
-        input.len().saturating_mul(8).clamp(4096, SKIN_LIMIT)
-    } else {
-        input.len().saturating_add(input.len() / 2).clamp(4096, MAX_DECOMPRESSED_SIZE)
-    };
-    // Reuse initialized space. Only the prefix written by this decode
-    // counts as history, and expand truncates it to the verified length.
-    bytes.reserve_exact(guess.next_power_of_two().saturating_sub(bytes.len()));
-    zlib::expand(input, &mut bytes)?;
+    // Only this pool ever clones these arcs. A removed entry with no
+    // other reader is exclusive, and there are no weak byte references.
+    zlib::expand(input, Arc::make_mut(&mut bytes))?;
     if bytes.capacity() <= limit
         && let Ok(mut slots) = pool.try_lock()
         && slots.len() < SLOTS
     {
-        let shared = Arc::new(bytes);
         slots.push(Buffer {
             section: key,
-            bytes: shared.clone(),
+            bytes: bytes.clone(),
         });
-        drop(slots);
-        return Ok(read(&shared));
     }
     Ok(read(&bytes))
 }
@@ -145,6 +141,39 @@ mod tests {
     }
 
     #[test]
+    fn scratch_reuses_the_owner_and_leaves_live_sections_alone() {
+        let pool = Mutex::new(Vec::new());
+        let data = compressed(b"test");
+        let replies: Vec<_> = (0..SLOTS).map(|_| Arc::new(data.clone())).collect();
+        let k = |i: usize| {
+            Some(Section {
+                part: Arc::downgrade(&replies[i]),
+                range: 0..data.len(),
+            })
+        };
+        use_buffer(&pool, MAX_SCRATCH, &data, None, |_| ()).unwrap();
+        let original = Arc::as_ptr(&pool.lock().unwrap()[0].bytes);
+        use_buffer(&pool, MAX_SCRATCH, &data, k(0), |_| ()).unwrap();
+        assert_eq!(Arc::as_ptr(&pool.lock().unwrap()[0].bytes), original);
+        for i in 1..SLOTS {
+            use_buffer(&pool, MAX_SCRATCH, &data, k(i), |_| ()).unwrap();
+        }
+        use_buffer(&pool, MAX_SCRATCH, &compressed(b"other"), None, |bytes| assert_eq!(bytes, b"other")).unwrap();
+        for i in 0..SLOTS {
+            use_buffer(&pool, MAX_SCRATCH, &[], k(i), |bytes| assert_eq!(bytes, b"test")).unwrap();
+        }
+        // An ongoing reader must not see an overlapping expansion mutate its bytes.
+        let active = pool.lock().unwrap()[0].bytes.clone();
+        let newer = Arc::new(compressed(b"new"));
+        let next = Some(Section {
+            part: Arc::downgrade(&newer),
+            range: 0..newer.len(),
+        });
+        use_buffer(&pool, MAX_SCRATCH, &newer, next, |bytes| assert_eq!(bytes, b"new")).unwrap();
+        assert_eq!(&active[..], b"test");
+    }
+
+    #[test]
     fn levels_can_outgrow_the_pool_without_changing_error_handling() {
         let repeated = vec![19u8; MAX_SCRATCH + 1];
         let stream = compressed(&repeated);
@@ -176,6 +205,35 @@ mod tests {
     }
 
     #[test]
+    fn shorter_sections_keep_storage_private_even_on_a_cache_hit() {
+        let pool = Mutex::new(Vec::new());
+        let large = vec![19; 32768];
+        use_buffer(&pool, MAX_SCRATCH, &compressed(&large), None, |bytes| assert_eq!(bytes, large)).unwrap();
+        let storage = || {
+            let slots = pool.lock().unwrap();
+            let bytes = &slots[0].bytes;
+            (bytes.as_ptr(), bytes.capacity())
+        };
+        let before = storage();
+        assert!(before.1 >= large.len());
+        let part = Arc::new(compressed(b"abc"));
+        let key = || {
+            Some(Section {
+                part: Arc::downgrade(&part),
+                range: 0..part.len(),
+            })
+        };
+        use_buffer(&pool, MAX_SCRATCH, &part, key(), |bytes| assert_eq!(bytes, b"abc")).unwrap();
+        assert_eq!(storage(), before);
+        // An empty input can only succeed if the original section is shared.
+        use_buffer(&pool, MAX_SCRATCH, &[], key(), |bytes| assert_eq!(bytes, b"abc")).unwrap();
+        drop(part);
+        let medium = vec![8; 25000];
+        use_buffer(&pool, MAX_SCRATCH, &compressed(&medium), None, |bytes| assert_eq!(bytes, medium)).unwrap();
+        assert_eq!(storage(), before);
+    }
+
+    #[test]
     fn only_the_same_range_of_the_same_reply_can_hit() {
         let mut reply = Arc::new(vec![2; 200]);
         let key = |reply: &Arc<Vec<u8>>, range| Section {
@@ -190,7 +248,7 @@ mod tests {
         let Lease::Hit(hit) = Buffer::take(&mut pool, Some(&exact)) else {
             panic!("miss")
         };
-        assert_eq!(hit.len(), 61);
+        assert_eq!(hit.as_slice().len(), 61);
         assert!(Arc::ptr_eq(&hit, &pool[0].bytes));
         assert_eq!(Arc::strong_count(&reply), 1);
         assert!(matches!(Buffer::take(&mut pool, Some(&key(&reply, 100..200))), Lease::Scratch(_)));

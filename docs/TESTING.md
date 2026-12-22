@@ -16207,7 +16207,9 @@ What the inventory must show with these scenarios:
 | `AURORA_ALT_SECONDS=<n>` | How long each half of the alternations of `AURORA_PIPELINE_FOLD`, `AURORA_PIPELINE_FOLD_MORE`, `AURORA_SHADER_PRUNE`, `AURORA_RT_SUN_MORE_PASS` and `AURORA_RT_GLASS` lasts (five seconds by default), to leave the seconds that follow a change out of a measure |
 | `AURORA_SHADER_RELOAD=1` or `watch` | The scene and water shaders read from the source checkout from the start; `watch`: reloaded each time one is saved (Dev Toolbox T2 reloads them on demand); development builds only |
 | `AURORA_DEMO_SHADER_RELOAD=<frame>` | The demo presses T2 (shader reload) at that frame |
-| `AURORA_MESH_ORDER=adaptive\|baseline\|asset` | Choose P22 adaptively, use Meshoptimizer alone, or keep the asset order |
+| `AURORA_MESH_CPU=portable\|sse41\|avx\|avx2` | Limit the instruction set used by Quasar mesh kernels |
+| `AURORA_VERTEX_BATCHES=0\|p18\|four\|1` | Select mesh vertex preparation for comparison |
+| `AURORA_MESH_ORDER=adaptive\|baseline\|asset` | Choose the Quasar sorter, Meshoptimizer, or the asset order |
 | `AURORA_TANGENT_CACHE=off\|memory\|disk` | Compare mesh tangent generation with memory or disk reuse separately |
 | `AURORA_LOD_HIGH_BANDS=<n>` | How many lighter versions of a dense high level are drawn, the finest first, 0 to 3 (3 by default): 0 draws the high levels as uploaded; with `AURORA_LOD_OBJECT_BANDS=2`, 1 is the single version of before, for an A/B measurement |
 | `AURORA_LOD_OBJECT_BANDS=<n>` | How many lighter versions of a dense high level objects have, each for half the size of the one before, 1 to 3 (3 by default, under about 1,500 pixels): 2 is the layout of before (under about 750 pixels), for an A/B measurement |
@@ -18576,19 +18578,35 @@ What the inventory must show with these scenarios:
   to read a test on the grid afterwards. The lines grow the bar upwards:
   the controls under them do not move. With vertical sync the frame rate
   is capped: compare the time of the graphics card and the triangles.
+- **`AURORA_MESH_CPU=portable|sse41|avx|avx2`** caps the CPU path used
+  by Quasar for the lifetime of the process. By default the viewer
+  checks the processor and OS at startup of the first mesh operation.
+  Unsupported requests use the best available lower path. Restart after
+  changing the variable. Use the same meshes and an isolated cold cache
+  in each run. Compare positions, packed normals and tangents, UVs,
+  skin records, bounds and triangle order. `portable` uses no optional
+  x86 extensions in the mesh kernels.
+- **`AURORA_MESH_TEST_ROUNDS=2`** doubles the number of generated LLSD
+  inputs in the `aurora-mesh` decoder comparisons. The default multiplier
+  is 1. This variable only affects tests.
+- **Multi-material mesh uploads.** On a machine with a GPU, run
+  `cargo test --workspace --locked mesh_materials_share_a_chunk -- --ignored --nocapture`.
+  Check the log for an available adapter. The test leaves room for just
+  one material in the current staging chunk, then uploads a mesh with
+  two occupied material slots and two empty ones. It reads the vertex,
+  skin and padded index streams back from the GPU. Both populated slots
+  should use the same new chunk and release their regions independently.
 - **`AURORA_VERTEX_BATCHES=0|p18|four|1`** selects scalar preparation,
-  P18, P26 limited to groups of four or automatic P26 (default). Restart
-  after changing it. Keep the same tangent generator and cache settings.
+  P18, P26 in groups of four, or Quasar (default). Restart after
+  changing it. Keep the same tangent generator and cache settings.
   With `AURORA_PROFILE=1`, compare `mesh vertices` for the same frames
   of `AURORA_DEMO_LOD_REPAIR=field`. The `wide` count is the subset of
-  `batched` processed in groups of eight. It requires AVX2 on x86-64,
-  at least 32 vertices and a complete face without a bind transform.
-  `four` tests the SSE2 vertex path on x86-64 without changing the
-  tangent generator's CPU detection. Expect `mode=p26-sse2` and zero
-  wide vertices. Check that
-  total vertices (`batched` plus `scalar`) and geometry agree. The summed
+  `batched` prepared by the eight-lane AVX or AVX2 kernel. A short
+  last group counts only the vertices stored. The `four` diagnostic
+  reports `mode=p26-four` and zero wide vertices. Check that the total
+  vertices (`batched` plus `scalar`) and geometry agree. The summed
   worker time includes allocation and transformation and can overlap
-  across threads. Run `cargo test --workspace --locked scene::jobs`
+  across threads. Run `cargo.exe test --workspace --locked scene::jobs`
   for snorm8, UV, bounds and bind transform checks.
 - **`AURORA_ISOLATE_LARGE_MESHES=0`** disables the extra worker for
   expensive mesh levels on machines with up to four shared workers.
@@ -18600,11 +18618,10 @@ What the inventory must show with these scenarios:
   time including welding. Compare on the same cold cache. Run
   `cargo test --workspace --locked large_mesh_` to check the queue
   limit and that a blocked level leaves the shared worker available.
-- **`AURORA_MESH_ORDER=adaptive|baseline`** compares the default Windows
-  x64 selector with the original Meshoptimizer call. The `p22` counter
-  tracks the selected implementation including its P23 to P26 updates.
-  Use the earlier binary to compare the entire P20 and P22 build with
-  P26. The decoder and tangent improvements apply to both order modes.
+- **`AURORA_MESH_ORDER=adaptive|baseline`** compares Quasar with
+  the original Meshoptimizer call. The `p22` counter includes the
+  current Rust kernel and direct recognition of unchanged triangle
+  order. The decoder and tangent improvements apply to both modes.
   Leave vertex preparation unchanged to isolate the cost of ordering.
   Each `mesh order` sample counts faces and triangles by implementation.
   Its elapsed worker time includes the choice. Ordered cache replays
@@ -18613,7 +18630,8 @@ What the inventory must show with these scenarios:
   decisions. Compare transparency in `AURORA_DEMO_HAIR_CARDS=160,layered,outer`.
   Run `cargo test --workspace --locked mesh::` for exact index comparisons.
 - **Mesh tangent generation** runs in the viewer on all CPUs. The log
-  reports `aurora-avx` on x86-64 with AVX and `aurora-portable` elsewhere.
+  reports `quasar-avx2`, `quasar-avx`, `quasar-sse41` or
+  `quasar-portable` as selected above.
   Run `cargo test --workspace --locked scene::tangent` for comparisons
   against MikkTSpace, including opposite directions, collapsed faces,
   mirrored UVs, index overflow, split order and source indices.

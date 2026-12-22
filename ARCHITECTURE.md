@@ -3545,7 +3545,10 @@ Scripts use a shared editor (`ui/scripts.rs`, actions in `app/scripts.rs`) for i
 |---|---|
 | `imports/`, `app/imports.rs` | Per-file import drafts removed after acknowledged uploads (discarded on a worker), local previews and unfinished drafts kept; preview, selection of the material maps, texture / animation / LOD / physics parameters; sequential upload queue with deduplicated material dependencies, mesh quote frozen before confirmation and processing of the files on the workers. `local.rs` watches the local textures, materials and meshes and prepares their GPU resources; meshes, textures and materials target the selection or a support prim through visual overlays kept in `world/objects.rs`, without changing the server data. The textures use the scene's staging pool, or a main-thread write of one 2048² chain a frame at most when the pool cannot take the chain (`local::Texels`); the render loop installs and frees their GPU slots explicitly, and prepares an import again when video memory lost its write (`app/lost_textures.rs`). The local picker recognises the three types, including glTF/GLB documents according to their content. `ui/local_status.rs` exposes applied texture/material counts, a direct face-coverage highlight toggle and confirmed account/grid-wide appearance removal, retaining the library and mesh previews. `persistence.rs` saves the references/settings and the applications per account/grid in the private profile; read back on a worker, atomic writes batched and flushed on close, missing sources kept. Texture/material face bindings have absolute seven-day deadlines renewed only on application, with backward-compatible migration and expiry during restoration and live sessions; the library and mesh bindings remain intact. Returned parked objects reinstall appearances from current bindings rather than stale render copies. Connection, missing quote, unknown price and account-specific mesh permission denial have distinct statuses. `ui/studio.rs` is the one import window (queue, settings, preview column, footer); its "In your inventory" card holds the name, the folder path bar, the description and the next owner's rights; `ui/material_panel.rs` keeps the 3D canvas and gesture hints stable while loading, beside four distinct PBR cards in a 2 × 2 grid without scrolling, with left-aligned titles and names, right-aligned actions and common parameter rows; `ui/mesh_panel/cards.rs` lays out the mesh's cards and `ui/mesh_panel/panels.rs` supplies the Avatar joint/override controls and actual Journal diagnostics inside its Advanced fold; `ui/zoom.rs` enlarges a material map, prepared on a worker at native resolution (2,048 pixels per side maximum, one large GPU cache at a time); `permissions.rs` stores per-type next-owner defaults with migration from the legacy shared preferences, frozen into each confirmed upload step; `ui/permission_panel.rs` is the Upload defaults page: Modify / Copy / Transfer for the five importable types, then the options common to every type; `animation.rs` keeps an independent clock; `preview.rs` also prepares the imported hand poses, expressions and joint positions |
 | `aurora-assets/src/import_*` | Pure validation and conversion: dimensions / alpha / JPEG2000, WAV to Vorbis, BVH to animation, RGB / ORM PBR maps, shared glTF / GLB resources, Collada / glTF geometry, LOD through meshoptimizer, spatial transfer of the weights, convex hulls and serialisation of the mesh into compressed LLSD sections. `import_mesh/vhacd.rs` and `native/vhacd/` wrap V-HACD 4.1: bounded allocations, contained exceptions, atomic cancellation / progress; each model runs on a Rust worker |
-| `aurora-assets/src/mesh/zlib.rs`, `mesh/inflate.rs`, `aurora-llsd/src/binary.rs` | One Rust decoder reads mesh levels, skins and physics sections. It checks distances, the 32 MiB expansion limit and Adler-32. Only a face count query may stop at a 64-byte prefix. Four slots share up to 10 MiB of expanded levels by weak reply reference and byte range. Variants can parse the same validated bytes concurrently. Skin buffers have a separate 2 MiB budget. `from_binary_records` borrows the position, normal, UV, index and weight arrays until parsing finishes. The general LLSD reader handles irregular arrays and extra faces. |
+| `aurora-mesh/src/inflate.rs`, `inflate/` | Rust DEFLATE decoder for mesh sections. Short blocks use a single symbol chain. Large blocks can decode eight interleaved portions, reconciling token boundaries before copying their output. The zlib history, expansion limit and Adler-32 apply to the entire section. |
+| `aurora-mesh/src/llsd.rs`, `header.rs`, `lod.rs`, `skin.rs`, `unpack.rs`, `weights.rs` | Read the binary document once and borrow its streams. Preserve material slots, skin matrices, quantization domains and the LLSD parsing budget. Small original levels reuse one face of attribute storage. |
+| `aurora-mesh/src/build.rs`, `vertex.rs`, `vertices/`, `skin_records/`, `tangents/`, `order/` | Base vertices, welded tangent seams, skinning records and triangle permutations. `cpu.rs` selects supported kernels at runtime. Both the scene and renderer use the same GPU layouts. |
+| `aurora-assets/src/mesh.rs`, `mesh/zlib.rs`, `mesh/inflate.rs` | Apply viewer limits and diagnostics. Four slots share up to 10 MiB of expanded levels by weak reply reference and byte range. Variants can parse the same validated bytes concurrently. Skin buffers have a separate 2 MiB budget. |
 | `aurora-assets/src/mesh_lod.rs` | Aurora's simplifier: lighter levels of detail of a mesh, a chain of them in one run (`simplify`). Quadric error metrics (Garland and Heckbert) with Hoppe's quadrics for the texture coordinates and for the normals (`Shading`, per vertex: a fine relief keeps its light, `LodOptions::normal_weight`; with `LodOptions::normal_detail` the normals are first averaged over the width a level shows as a few pixels, `smoothed_normals`, and the level draws them: a relief finer than that holds no triangle), in passes of independent collapses onto existing vertices (no attribute is blended: skin weights, texture coordinates and, without a width of detail, normals are those of a source vertex); seams and material borders are costs, open borders of faces are welded across their 16-bit grids, the two sides of a double-sided shell follow each other; bounded on hostile input. The error of a level is a fraction of the mesh's largest dimension. `lod_bench` compares algorithms including meshoptimizer. `lod_bench --lighten` measures the viewer's dense mesh path on decoded faces, including levels kept as uploaded |
 | `aurora-assets/src/mesh_lod/deviation.rs` | How far a level of detail stands from the high level of its mesh (`deviation`): the mean distance between the two surfaces, the larger of the two ways, as a fraction of the mesh's largest dimension (the unit of the simplifier's error). Points spread over each surface by area, exact point-triangle distances through a grid of the triangles, bounds against hostile meshes. `measure` gives that distance and the slide of the texture (`Deviation::texture`): how far, along the surface, what the level draws at a point stands from where the same face of the high level has it |
 | `aurora-assets/src/mesh_lod/repair.rs` | Which levels of a mesh are replaced by generated ones: `plan` suspects a level nearly empty (`Rebuild`, from the high level) or as heavy as the high level (`Lighten`, from its own triangles) from the sizes of the blocks in the header; `rebuild` and `lighten` make the level and confirm the fault on the decoded triangles; every generated level averages its normals over 10 times its error (`RELIEF`). Any other lower level is `Check`: `reshape` compares it with the high level (`deviation::measure`) and makes it again when its shape is wrong, whatever its triangles, or when its shape is right and its texture stands elsewhere on it (`Fault`) (a shape that resists the simplifier is drawn whole when light, and keeps its level when nothing closer can be made). A dense high level (1,536 triangles) is `Lighten` too, for the version drawn while the object does not fill the screen. `lighten` gathers the final faces only if at least a quarter of the triangles were removed. The Second Life viewer draws every level as uploaded |
@@ -3882,7 +3885,7 @@ Scripts use a shared editor (`ui/scripts.rs`, actions in `app/scripts.rs`) for i
 | `scene/textures.rs`, `cache.rs` | Pending BC7 reads follow visible demand. HTTP retries keep the latest rank received in flight. Source saves and invalidations run in order per texture on one or two background lanes. A single decode worker gets a separate save thread. Source buffers and derived files each have a 256 MiB queue budget. A refresh also waits on the derived writer from a background lane, keeping stale files unavailable until removal succeeds. A failed rejection marker is retried on the same lane with backoff. |
 | `scene/texture_cache.rs` | Disk cache of the transcoded textures (`cache/tex/<id>.bc7`): BC7 mip chain produced by a decoding task, alpha class, picking mask and header of the JPEG2000 image; read back at the wanted level without decoding when returning to a region, written by the `aurora-texcache` thread; a file with no levels records that a texture must stay in RGBA8. Version 7 adds the source digest to each chain. Older chains remain usable outside rejected assets. |
 | `app/texture_refresh.rs` | "Refresh textures" of an object (every texture of its linkset), of an avatar (its bakes, then `avatartexturesrequest`) and "Force appearance update (rebake)" (`World::rebake`: IncrementCOFVersion then the bake request, `world/outfit.rs`). `TextureStreamer::refresh` forgets a texture once no read, decode or download of it is under way, removes its files in the disk cache and downloads it again; an upload decoded before is dropped (`Entry::epoch`) |
-| `scene/tangents.rs` | Background workers generate one-byte tangent frames for normal maps. Prims and sculpts use the volume convention of LLVolumeFace::createTangents. Indexed meshes use Aurora's MikkTSpace-compatible generator in `scene/tangents/frames.rs` and its modules. It preserves the upload proportions (`NormalizedScale`), bind shape, mirrored islands and source indices for skinning. `aurora_render::pack_tangent` stores the signed angle in the fourth component of the packed normal. `object.wgsl` reads it without increasing the 24-byte vertex size. Faces without tangents use the per-pixel frame in `perturb_normal` (`AURORA_TANGENTS`). |
+| `scene/tangents.rs` | Background workers generate one-byte tangent frames for normal maps. Prims and sculpts use the volume convention of LLVolumeFace::createTangents. The MikkTSpace-compatible generator in `aurora-mesh` handles indexed meshes. The general solver in `scene/tangents/frames.rs` handles faces beyond its working limits. It preserves the upload proportions (`NormalizedScale`), bind shape, mirrored islands and source indices for skinning. `aurora_render::pack_tangent` stores the signed angle in the fourth component of the packed normal. `object.wgsl` reads it without increasing the 24-byte vertex size. Faces without tangents use the per-pixel frame in `perturb_normal` (`AURORA_TANGENTS`). |
 | `scene/mesh_bytes.rs` | The mesh header and the blocks needed for display. Nearby ranges are combined. For a block up to 1 MiB with at least 1 KiB already in the initial 8 or 32 KiB, download the missing suffix and join the reply on a worker. A received block still covers its range while a worker parses it. The disk file holds individual parts (`AMSH`) or the original whole asset. |
 | `scene/meshes.rs` (generated levels) | "Repair poor levels of detail" can replace a poor lower level after comparing it with the high level. "Lighten dense meshes seen from a distance" selects a high variant within the projected error budget. The uploaded high level always owns slot zero. `scene/meshes/first_high.rs` lets the first job try a compatible cached variant when the source is local or cached and all current views allow it. A miss builds the original in that job. A hit goes to its own slot, leaving the original available on demand. A close view, HUD, inspector pin or foot support can still require the upload. For worn meshes, focus can promote the requested level while distance and field of view determine the variant. Zooming across a threshold triggers a new check. |
 | `scene/lod_hold.rs`, `scene/lod_hold/load.rs` | Cached repairs and lighter high variants can display while the scene loads. On a miss the uploaded level or an available substitute can stay visible. With at least two workers, spare CPU time and steady frames, the viewer can reduce resident high levels during arrival. An idle pool before frame submissions and a fresh CPU reading can allow one job behind visible work. Lower-level repairs normally wait for two seconds without initial mesh work and with at most eight texture transfers or decodes. Each request has its own timeout (`AURORA_LOD_AFTER_LOAD`, 30 seconds by default). Overdue reductions still respect worker and frame limits. |
@@ -5035,24 +5038,38 @@ and the memory the main thread gives back (decoded levels, J2C data, picking
 triangles) is freed by a separate thread (`Jobs::discard`): while the tasks
 allocate on all the cores, freeing it in place cost several milliseconds.
 
-The Rust reader in `aurora-assets/src/mesh/zlib.rs` can stop after a
+The Rust reader in `aurora-mesh/src/inflate.rs` can stop after a
 64-byte probe for the face count. Geometry, skin and collision readers
 require a complete zlib stream with a valid checksum and at most 32 MiB
-per section. A short length and its distance can share a Huffman table
-entry. The reader reuses table storage across blocks, checks the
-declared history window and batches Adler-32 over the decoded bytes.
-On x86-64 it checks BMI2 and AVX2 support at runtime for shifts and
-checksum arithmetic. The same decoder handles the end of the input
-one token at a time.
+per section. Back references stay within the declared history and the
+bytes written for the current section. A reduced window uses the
+distance checks of the symbol chain for both fixed and dynamic codes.
+The full-window decoder can start at several positions in a large block,
+join their token streams in input order and copy matches using the
+already produced bytes. Tables and temporary buffers belong to the
+worker. Runtime instruction checks select the appropriate kernels.
 
 Up to four expanded levels can be shared by byte range within the same
 live reply. A weak reference identifies the source. The two pools
-retain at most 10 MiB for levels and 2 MiB for skins. Decoding and
-parsing happen outside the pool locks.
+retain at most 10 MiB for levels and 2 MiB for skins. Only verified
+output is shared. Decoding and parsing happen outside the pool locks.
+
+The mesh LLSD reader validates the complete document as it selects
+fields. A small original level (at most 64 KiB compressed and 128 KiB
+expanded) can feed faces directly to the worker in material order.
+Each face reuses the temporary attribute and base vertex arrays. A
+failed section publishes no geometry. If the expanded level is too
+large, the same bytes supply all its faces without a second inflation.
+Multiple variants can share the original decoded level. Simplification
+and selection retain their original error limits and work priorities.
 
 On a complete first download, a worker with spare pool capacity can
 send the header and skin to the scene and continue with the requested
-original high level. Both messages use the same channel, in that order.
+original high level. A complete disk hit can use the same path when
+the only requested level is the original high and the current view
+requires it for both worn and static meshes. Other views still check
+for a cached lighter version before choosing a level. Both messages
+use the same channel, with metadata first.
 The scene accepts the build ticket only for a current request and the
 same GPU device generation. A cancelled request or a lost device cannot
 install an obsolete staged buffer. Partial downloads and later levels
@@ -5084,6 +5101,16 @@ It waits only for work already claimed. This avoids a nested Rayon join
 running another asset task on the same stack. Per-mesh limits bound the
 extra temporary storage. The direct path also serves the demo and physics.
 
+The scene can only draw a mesh once all of its material faces are ready.
+For at least two nonempty faces that fit together in 2 MiB after alignment,
+`StagedMesh::together` in `aurora-render/src/upload.rs` reserves one
+region. One worker writes the vertex, skin and index streams in material
+order. Each face owns a separate aligned slice of that region and can
+release it independently. This keeps one face from holding a closed chunk
+while another waits for a new chunk. Larger meshes use the individual
+face path. The pool capacity, copy budget, draw order, material slots
+and picking indices are unchanged.
+
 On pools with up to four workers, `scene/meshes.rs` can transfer the
 last part of a decoded level to one lazy background worker in
 `scene/jobs.rs`. A face with complete attributes and at least 65,536
@@ -5093,27 +5120,27 @@ including the running one, can hold 8 MiB each of decoded vectors on
 this path. Saturation, larger buffers or an unavailable worker keep the
 usual path. Both paths use the same generator, cache and geometry result.
 
-On Windows x64, the mesh decoder expands eight quantized records at a
-time, keeping the scale and offset in stream order. Missing words still
-decode as zero. Before looking up tangents, `scene/jobs/vertices.rs`
-uses SSE2 on x86-64 to transpose and pack four normals at a time. P26
-prepares complete, untransformed faces of at least 32 vertices in a
-dedicated loop. It handles eight vertices when AVX2 is detected at
-run time and four otherwise. Tails and missing attributes still have a
-scalar path. All modes preserve the snorm8 rounding of `Vertex::new`,
-the order of the bounds reduction, the layout and the tangent cache keys.
+`aurora-mesh` expands little-endian positions, normals, texture
+coordinates and weights. Missing words decode as zero. Each level
+prepares its bind transform and joint map once. Workers reduce bounds
+in material order, then pack the final vertices and skin records in
+the order of the splits. The scalar and vector implementations share
+the rounding rules of `Vertex::new` and the same tangent cache keys.
 
-On Windows x64, `aurora_assets::adaptive_triangle_order` keeps 16-bit
-vertex indices for faces of 2 to 131,072 triangles with up to 65,536
-vertices and at least as many indices as vertices. `mesh/order16.rs`
-selects the width of triangle numbers and offsets independently.
-It verifies complete runs of strips and disjoint triangle pairs before
-skipping a sort. When the tangent cache needs the permutation, the
-native sort records the source triangle as it emits each triple. This
-avoids a second search for duplicate triangles. Both the native path and the Meshoptimizer fallback
-keep the same order, including ties on transparent surfaces.
+`aurora_assets::adaptive_triangle_order` keeps 16-bit vertex indices for
+faces of 2 to 131,072 triangles with up to 65,536 vertices and at least
+as many indices as vertices. `mesh/order16.rs` verifies complete runs of
+strips and disjoint triangle pairs before skipping a sort. The Rust
+sorter in `aurora-mesh/src/order.rs` records the exact source triangle
+during emission when the cache needs a permutation. It handles duplicate
+triples without a second search. Refusal leaves the input intact for the
+existing Meshoptimizer path. Both preserve ties on transparent surfaces.
 
-`scene/tangents/frames.rs` computes MikkTSpace-compatible frames from
+`aurora-mesh/src/tangents.rs` evaluates compatible tangent frames in
+batches and resolves uncertain rounding and orientation with the scalar
+rules. Mirrored islands, shared endpoints and unusual fans may require
+the full corner ordering. Exhausting the fast solver's work budget
+continues with `scene/tangents/frames.rs`, the general solver for
 indexed triangles. It groups identical shading inputs without merging
 skin weights. An ordered spill handles crowded hash buckets. The
 `frames/edges.rs` module pairs directed edges, resolves non-manifold
