@@ -2096,7 +2096,7 @@ impl App {
         let drawn = (
             self.photo_shadow_quality(),
             self.photo_ambient_occlusion(),
-            snapshot::light::photo_paths(&self.settings, self.panels.snapshot),
+            snapshot::light::photo_paths(&self.settings, &self.snapshots.ui.light, self.panels.snapshot),
         );
         if self.snapshots.quality_drawn != Some(drawn) {
             self.snapshots.quality_drawn = Some(drawn);

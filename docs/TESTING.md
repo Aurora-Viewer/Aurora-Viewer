@@ -18000,11 +18000,13 @@ What the inventory must show with these scenarios:
   effects, reflection probes, a mirror, the water effects, Aurora
   Weather's fog, the debug views). While the photo window is open the
   mirror's path is compiled and kept without one in view, for the photo
-  quality (`RenderSettings::photo_paths`; not where the quality's MSAA 8x
-  makes another set anyway). A start compiles only the paths its
-  settings draw with (every path on macOS, whose compiler refused sets
-  without some of them on an M5). A path needed again, or turned on by a
-  setting, is compiled back at once on the pipeline worker, and its
+  quality (`RenderSettings::photo_paths`; before its switch is on, only
+  where the quality needs no other set: not with its MSAA 8x, nor where the
+  shadows or the ambient occlusion are off, as at Medium). A start
+  compiles only the paths its settings draw with (every path on macOS,
+  whose compiler refused sets without some of them on an M5). A path
+  needed again, or turned on by a setting, is compiled back at once on
+  the pipeline worker, and its
   feature shows once it is there (a second or a few). On Apple GPUs the
   paths a frame never takes still made the compiler spill the registers
   of every object, terrain and sky fragment: a skybox drew at 85 FPS with

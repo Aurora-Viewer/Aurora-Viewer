@@ -149,16 +149,26 @@ pub fn render_settings(settings: &crate::settings::Settings, light: &PhotoLight,
     let mut out = settings.render_settings();
     out.shadow_resolution = crate::settings::Settings::shadow_params_of(shadow_quality).0;
     out.ssao = ssao;
-    out.photo_paths = photo_paths(settings, open);
+    out.photo_paths = photo_paths(settings, light, open);
     out
 }
 
-/// The shader paths of the photo quality are compiled from the opening of
-/// the window on, and kept until it closes (`RenderSettings::photo_paths`),
-/// where mirrors are drawn already or the quality would draw them with the
-/// samples of now; else its switch compiles them, with its samples.
-pub fn photo_paths(settings: &crate::settings::Settings, open: bool) -> bool {
-    open && (settings.mirrors > 0 || crate::snapshot::quality::keeps_samples(settings))
+/// Whether the mirrors' shader path is compiled and kept without one in the
+/// view (`RenderSettings::photo_paths`), for a photo not to wait for it: while
+/// the photo quality is on, and from the opening of the window where the set
+/// of now, with that path, is the one the quality draws with. Elsewhere (its
+/// MSAA 8x, or shadows or an ambient occlusion that are off now) a set made
+/// ahead would only be replaced: the quality's switch makes its own.
+pub fn photo_paths(settings: &crate::settings::Settings, light: &PhotoLight, open: bool) -> bool {
+    let same_set = || {
+        let user = crate::graphics_presets::Values::read(settings);
+        let quality = crate::snapshot::quality::boosted(user);
+        let same = |chosen, now, then| (photo_level(true, chosen, now, false) > 0) == (photo_level(true, chosen, then, true) > 0);
+        quality.antialiasing == user.antialiasing
+            && same(light.shadow_quality, user.shadow_quality, quality.shadow_quality)
+            && same(light.ambient_occlusion, user.ssao, quality.ssao)
+    };
+    open && (settings.photo_held.is_some() || same_set())
 }
 
 #[cfg(test)]
@@ -245,28 +255,61 @@ mod tests {
         assert_eq!(closed, settings.render_settings());
     }
 
+    /// A level of Preferences with no photo quality on.
+    fn level(preset: crate::graphics_presets::Preset) -> crate::settings::Settings {
+        let mut settings = crate::settings::Settings::default();
+        preset.values().write(&mut settings);
+        settings
+    }
+
     /// #6979: High draws no mirror until the photo quality is on.
     #[test]
     fn the_photo_paths_are_compiled_from_the_opening_to_the_closing() {
-        let high = crate::settings::Settings {
-            mirrors: 0,
-            blend_order: crate::graphics_presets::BLEND_ORDER_FULL,
-            ..Default::default()
-        };
+        let high = level(crate::graphics_presets::Preset::High);
+        assert_eq!(high.mirrors, 0);
         let light = PhotoLight::default();
         assert!(render_settings(&high, &light, true).photo_paths, "the switch off: ahead of it");
         assert!(!render_settings(&high, &light, false).photo_paths);
         let mut raised = high.clone();
-        let _held = crate::snapshot::quality::boost(&mut raised);
+        raised.photo_held = Some(crate::snapshot::quality::boost(&mut raised));
         assert!(render_settings(&raised, &light, true).photo_paths, "the switch on");
-        // the quality takes MSAA 8x: another set altogether, its switch's
-        let sorted = crate::settings::Settings {
-            antialiasing: 6,
-            blend_order: 0,
-            ..high
+        // the photo's own shadows off stay off under the quality: its set
+        let unlit = PhotoLight {
+            shadow_quality: Some(0),
+            ..light
         };
-        assert!(!render_settings(&sorted, &light, true).photo_paths);
-        let mirrors = crate::settings::Settings { mirrors: 1, ..sorted };
-        assert!(render_settings(&mirrors, &light, true).photo_paths, "mirrors drawn already");
+        assert!(render_settings(&high, &unlit, true).photo_paths);
+        assert!(render_settings(&raised, &unlit, true).photo_paths);
+    }
+
+    /// Where the quality needs another set, the opening makes none that its
+    /// switch would replace; the switch makes the one set, mirrors included.
+    #[test]
+    fn no_set_is_compiled_ahead_that_the_photo_quality_replaces() {
+        use crate::graphics_presets::Preset;
+        let light = PhotoLight::default();
+        let by_hand = |change: fn(&mut crate::settings::Settings)| {
+            let mut settings = level(Preset::High);
+            change(&mut settings);
+            settings
+        };
+        for (what, settings) in [
+            ("Medium has no sun shadows", level(Preset::Medium)),
+            ("High, the shadows off by hand", by_hand(|s| s.shadow_quality = 0)),
+            ("High, the ambient occlusion off by hand", by_hand(|s| s.ssao = 0)),
+            ("High, the sorted order: the quality's MSAA 8x", by_hand(|s| s.blend_order = 0)),
+            ("the same with mirrors", by_hand(|s| (s.blend_order, s.mirrors) = (0, 1))),
+        ] {
+            assert!(!render_settings(&settings, &light, true).photo_paths, "{what}");
+            let mut raised = settings.clone();
+            raised.photo_held = Some(crate::snapshot::quality::boost(&mut raised));
+            assert!(render_settings(&raised, &light, true).photo_paths, "{what}, the switch on");
+        }
+        // the photo's own shadows on Medium: now the quality's set
+        let lit = PhotoLight {
+            shadow_quality: Some(3),
+            ..light
+        };
+        assert!(render_settings(&level(Preset::Medium), &lit, true).photo_paths);
     }
 }
