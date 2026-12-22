@@ -15904,7 +15904,6 @@ impl Backend {
         // last places, which a cut makes another view's)
         let label_cut = self.motion_cut || self.prev_motion_view.is_none();
         let label_steady = self.taa.as_ref().map(|taa| crate::label_depth::Steady {
-            reproj: Mat4::from_cols_array_2d(&main.motion_reproj),
             frame: self.frame_index,
             reset: taa.reset || self.motion_cut || self.prev_motion_view.is_none(),
         });
@@ -21926,6 +21925,16 @@ impl Backend {
                     &self.device,
                     &self.queue,
                     &self.targets.depth_ss,
+                    motion_view(
+                        self.motion_now,
+                        &self.targets,
+                        self.taa.as_ref(),
+                        self.prepass_motion.as_ref().map(|(_, v)| v),
+                    )
+                    .map(|view| crate::label_depth::SceneMotion {
+                        view,
+                        by_normal: cards_by_normal,
+                    }),
                     labels,
                     &crate::label_depth::LabelView {
                         view_proj: unjittered_vp,
