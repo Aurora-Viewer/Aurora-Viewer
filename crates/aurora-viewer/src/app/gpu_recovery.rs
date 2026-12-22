@@ -578,13 +578,16 @@ impl App {
         self.retired_staging.retain(|pool| pool.strong_count() > 0);
         self.retired_staging.push(Arc::downgrade(&renderer.staging_pool()));
         // the lost renderer first: its surface is made from this window's
-        // handles (Renderer::new's contract)
+        // handles (Renderer::new's contract); its present gate, on the
+        // window's surface, before it
+        self.present_gate.close();
         drop(renderer);
         self.retired_window = Some(window);
         if safe {
             self.safe_graphics_after_losses();
         }
         let (window, mut renderer) = self.open_renderer_after_loss(event_loop, &plan)?;
+        self.present_gate.open(event_loop, &window, &mut renderer);
         renderer.apply_settings(self.photo_render_settings());
         self.adopt_gpu_scene(&mut renderer);
         self.note_gpus(&renderer);

@@ -3363,6 +3363,11 @@ pub(crate) struct Backend {
     /// Streamline's lock busy. Asked again each frame (`dlss::fg_let_go`),
     /// and not evaluated until it is.
     fg_release_owed: Option<&'static str>,
+    /// The window's Fifo presents waiting a bounded time for the compositor
+    /// (present_gate.rs): its windowing side, sent once by the viewer on a
+    /// Wayland compositor without `wp_fifo_manager_v1`, and the image a
+    /// present kept.
+    present_gate: crate::present_gate::Gate,
     /// Frame generation is off because video memory refused something
     /// (`frame_gen::memory_settled`), for its message.
     frame_gen_memory_full: bool,
@@ -3682,8 +3687,13 @@ impl Drop for Backend {
             // to dlss.rs, which never calls Streamline on it again)
             log::warn!("GPU device lost: the window surface is left to the process");
             self.outside.leak();
+            // (an image kept by the present gate too: the work that drew it
+            // never finishes)
+            self.present_gate.leak();
             return;
         }
+        // (the image the present gate kept, before the surface)
+        self.present_gate.release();
         self.pipeline_build = None;
         self.wait_pipeline_workers();
         // Windows: frame generation asked off and DLSS's feature let go
@@ -7847,6 +7857,7 @@ impl Backend {
             frame_gen_refused: false,
             frame_gen_resized: None,
             fg_release_owed: None,
+            present_gate: Default::default(),
             frame_gen_memory_full: false,
             rlva_overlays: None,
             rlva_resolution_divisor: 1,
@@ -12922,6 +12933,8 @@ impl Backend {
             }
         }
         let unwind = AbortOnUnwind;
+        // (an image the present gate kept goes before its surface)
+        self.present_gate.release();
         self.first_configuration.made_again();
         // SAFETY: the surface is taken out once and `self.surface` is
         // written again below, on every path that does not abort (a panic
@@ -12953,6 +12966,8 @@ impl Backend {
     /// and no swapchain of wgpu's may be made on it (nor while one that
     /// could not be stopped is left).
     fn configure_window(&mut self) {
+        // (wgpu makes no swapchain while an image of the old one is out)
+        self.present_gate.release();
         #[cfg(all(feature = "dlss", target_os = "linux"))]
         if let Some(presenter) = &self.fg_presenter {
             presenter.resize(self.config.width, self.config.height);
@@ -12979,6 +12994,7 @@ impl Backend {
     /// the viewer is already told to close (`RenderStats::window_refused`). A
     /// device lost meanwhile is left to the recovery.
     fn configure_first(&mut self) -> bool {
+        self.present_gate.release();
         if self.first_configuration.given_up() {
             return false;
         }
@@ -13826,7 +13842,7 @@ impl Backend {
 
     /// What a frame gives back: its statistics, the readbacks that have
     /// arrived, the packet's buffers.
-    fn result(&mut self, index: u64, stats: RenderStats, captured: Option<(u32, u32, Vec<u8>)>, spent: Spent) -> FrameResult {
+    fn result(&mut self, index: u64, mut stats: RenderStats, captured: Option<(u32, u32, Vec<u8>)>, spent: Spent) -> FrameResult {
         let cube_face = std::mem::take(&mut self.cube_step).is_some();
         // (a face of a 360° capture is answered by nothing: it stays on the
         // GPU, and the main thread did not wait for it)
@@ -13852,6 +13868,7 @@ impl Backend {
             self.lost.poll(&self.device);
         }
         let films = self.film_reads.answers();
+        stats.unshown = self.present_gate.holds();
         FrameResult {
             index,
             stats,
@@ -14193,6 +14210,7 @@ impl Backend {
             histogram: None,
             thumbnail: None,
             second_view: None,
+            present_gate: None,
             motion_cut: packet.motion_cut,
             // (moved above, every renderer once)
             world_shift: [0.0; 2],
@@ -14251,6 +14269,13 @@ impl Backend {
         if let Some(grading) = grading.as_ref() {
             grading.encode(&self.device, &self.queue, &eyes.textures, grade);
         }
+        // (the mirror configures the window's swapchain itself, and
+        // presents without the gate; an image kept from a frame the headset
+        // skipped is one of that swapchain's, which it then makes again)
+        if self.present_gate.holds() {
+            world.mirror.image_let_go();
+        }
+        self.present_gate.release();
         first.stats.presented = world.mirror.present(
             &self.device,
             &self.queue,
@@ -14291,6 +14316,13 @@ impl Backend {
                 &mut self.equirect_reads,
             );
             self.cube = None;
+        }
+        // (the present gate's windowing side, sent once: the window's own
+        // renderer only)
+        if let Some(side) = packet.present_gate.take()
+            && !self.external
+        {
+            self.present_gate.install(side);
         }
         let outside = std::mem::take(&mut packet.outside);
         let index = packet.index;
@@ -14602,6 +14634,9 @@ impl Backend {
         // (how long a try holds the frame: the render thread makes the
         // whole renderer, its pipelines included)
         let started = Instant::now();
+        // (the new one configures the window's swapchain: an image the
+        // present gate kept goes first)
+        self.present_gate.release();
         let made = Backend::new_with(init, true).map(|mut fresh| {
             // the settings the frame asks for, as part of the remake: the
             // atlases they make again could still be refused
@@ -14628,6 +14663,7 @@ impl Backend {
                 // (what was refused before stays remembered: the water's
                 // copy still waits on it, `Refusals::required_quiet`)
                 fresh.oom.keep_required(&self.oom);
+                fresh.present_gate = std::mem::take(&mut self.present_gate);
                 *self = fresh;
             }
             Ok(mut refused) => {
@@ -14723,6 +14759,8 @@ impl Backend {
             thumbnail,
             // (taken by `render_frame` before the frame)
             second_view: _,
+            // (taken by `render` before the frame)
+            present_gate: _,
             motion_cut,
             world_shift,
             input_at,
@@ -15049,7 +15087,9 @@ impl Backend {
         // skipped, as the desktop's, and as one the presenter has no room
         // for)
         #[cfg(all(feature = "dlss", target_os = "linux"))]
-        let fg_slot = if !self.lost.get() && !surface.minimised && output.is_none() && snapshot.is_none() {
+        // (nor while the window's image is kept, present_gate.rs: the
+        // presenter would take the window with that image out)
+        let fg_slot = if !self.lost.get() && !surface.minimised && output.is_none() && snapshot.is_none() && !self.present_gate.holds() {
             self.fg_slot()
         } else {
             FgSlot::None
@@ -15120,6 +15160,22 @@ impl Backend {
             // (its surface made again, and refused by wgpu: an image asked
             // of it would panic; tried again by `retry_window`)
             None
+        } else if self.present_gate.holds() {
+            // the image a present kept, the compositor not having shown the
+            // one before (present_gate.rs): this frame's target once it has;
+            // otherwise skipped, after the card's earlier work (a hang stays
+            // on the frame, for the stall watchdog). Before frame generation,
+            // whose presenter would ask the window for a second image. Drawn
+            // to at once for a capture, read back and kept again: the
+            // login place's picture is taken as the viewer closes, hidden
+            // or not (not with DLSS frame generation on, whose presents
+            // pass the gate by)
+            let read = matches!(wanted, Some(Capture::Scene | Capture::Full)) && !self.fg_on();
+            self.present_gate
+                .take_kept(read, || {
+                    self.lost.wait(&self.device);
+                })
+                .map(FrameTarget::Surface)
         } else if let Some(target) = {
             // FSR frame generation with the setting: while TAA or FSR writes
             // the motion vectors, in the window's own frames (not a photo,
@@ -15135,6 +15191,7 @@ impl Backend {
             // frame generation is off until then)
             if !surface.minimised && crate::present::take_main_outdated() && !self.external {
                 self.quiet_fsr_fg();
+                self.present_gate.release();
                 crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
             }
             if crate::frame_gen::mode().is_none() {
@@ -15279,33 +15336,38 @@ impl Backend {
             #[cfg(all(feature = "dlss", target_os = "linux"))]
             if fg_presented {
                 stats.presented = self.fg_hand_over(false);
+                self.present_gate.untracked();
             }
             if let FrameTarget::Surface(t) = surface_tex {
-                // (Windows' frame generation: off for a present with no
-                // scene, and the frame's markers to its end)
-                #[cfg(windows)]
-                let mut fg_dlss = if self.external {
-                    None
-                } else {
-                    self.taa.as_mut().and_then(|t| t.dlss.as_mut()).map(|(d, _)| d)
-                };
-                #[cfg(windows)]
-                let fg_setup = fg_dlss.as_mut().and_then(|dlss| {
-                    dlss.fg_off();
-                    dlss.fg_submitted();
-                    // (none once off: a guard only if turning it off failed,
-                    // once per feature; no scene here, so the first present
-                    // stays to come)
-                    dlss.fg_presenting(false)
-                });
-                self.queue.present(t);
-                #[cfg(windows)]
-                drop(fg_setup);
-                #[cfg(windows)]
-                if let Some(dlss) = fg_dlss {
-                    dlss.fg_end();
+                // (a window image the present gate kept: presented by a
+                // later frame, present_gate.rs)
+                if let Some(t) = self.present_gate.present(self.config.present_mode, t) {
+                    // (Windows' frame generation: off for a present with no
+                    // scene, and the frame's markers to its end)
+                    #[cfg(windows)]
+                    let mut fg_dlss = if self.external {
+                        None
+                    } else {
+                        self.taa.as_mut().and_then(|t| t.dlss.as_mut()).map(|(d, _)| d)
+                    };
+                    #[cfg(windows)]
+                    let fg_setup = fg_dlss.as_mut().and_then(|dlss| {
+                        dlss.fg_off();
+                        dlss.fg_submitted();
+                        // (none once off: a guard only if turning it off failed,
+                        // once per feature; no scene here, so the first present
+                        // stays to come)
+                        dlss.fg_presenting(false)
+                    });
+                    self.queue.present(t);
+                    #[cfg(windows)]
+                    drop(fg_setup);
+                    #[cfg(windows)]
+                    if let Some(dlss) = fg_dlss {
+                        dlss.fg_end();
+                    }
+                    stats.presented = true;
                 }
-                stats.presented = true;
             } else if let Some(fg) = self
                 .frame_gen
                 .as_mut()
@@ -15313,6 +15375,7 @@ impl Backend {
             {
                 fg.present(&self.device, &self.queue, index, None);
                 stats.presented = true;
+                self.present_gate.untracked();
             }
             let captured = capture.and_then(|capture| self.read_capture(capture, false));
             let spent = Spent { writes, lists: draw_lists };
@@ -22698,6 +22761,7 @@ impl Backend {
             {
                 let real_before = self.fg.as_ref().map(|fg| fg.presented_real);
                 stats.presented = self.fg_hand_over(fg_generated);
+                self.present_gate.untracked();
                 // (Reflex alone, real frames only: the presenter's numbers
                 // at the first frame and each 600th, as frame generation's,
                 // once each: a frame not taken leaves the count where it was)
@@ -22719,6 +22783,7 @@ impl Backend {
             // DLSS frame generation: the generated frame, then the real one
             // in a second window image (under Fifo, a refresh later)
             self.queue.present(held);
+            self.present_gate.untracked();
             if fg_generated {
                 prof.mark("fg present");
                 let second = self.surface.get_current_texture();
@@ -22749,32 +22814,36 @@ impl Backend {
             stats.presented = true;
             stats.input_ms = input_at.map(|at| at.elapsed().as_secs_f32() * 1000.0);
         } else if let FrameTarget::Surface(t) = surface_tex {
-            // (Windows' frame generation: the present's markers around it,
-            // Streamline's frames made in it)
-            #[cfg(windows)]
-            let mut fg_dlss = if self.external {
-                None
-            } else {
-                self.taa.as_mut().and_then(|t| t.dlss.as_mut()).map(|(d, _)| d)
-            };
-            #[cfg(windows)]
-            let fg_setup = fg_dlss.as_mut().and_then(|dlss| dlss.fg_presenting(true));
-            self.queue.present(t);
-            #[cfg(windows)]
-            drop(fg_setup);
-            #[cfg(windows)]
-            if let Some(dlss) = fg_dlss {
-                dlss.fg_end();
-                // (off from the next frame after failures in a row, as
-                // Linux's: `fg_on`)
-                match dlss.fg_outcome() {
-                    Some(Ok(())) => self.fg_gave_up.ran(),
-                    Some(Err(e)) if self.fg_gave_up.failed() => log::error!("{}", self.fg_gave_up.off_line(&e)),
-                    _ => {}
+            // (a window image the present gate kept: presented by a later
+            // frame, present_gate.rs)
+            if let Some(t) = self.present_gate.present(self.config.present_mode, t) {
+                // (Windows' frame generation: the present's markers around it,
+                // Streamline's frames made in it)
+                #[cfg(windows)]
+                let mut fg_dlss = if self.external {
+                    None
+                } else {
+                    self.taa.as_mut().and_then(|t| t.dlss.as_mut()).map(|(d, _)| d)
+                };
+                #[cfg(windows)]
+                let fg_setup = fg_dlss.as_mut().and_then(|dlss| dlss.fg_presenting(true));
+                self.queue.present(t);
+                #[cfg(windows)]
+                drop(fg_setup);
+                #[cfg(windows)]
+                if let Some(dlss) = fg_dlss {
+                    dlss.fg_end();
+                    // (off from the next frame after failures in a row, as
+                    // Linux's: `fg_on`)
+                    match dlss.fg_outcome() {
+                        Some(Ok(())) => self.fg_gave_up.ran(),
+                        Some(Err(e)) if self.fg_gave_up.failed() => log::error!("{}", self.fg_gave_up.off_line(&e)),
+                        _ => {}
+                    }
                 }
+                stats.presented = true;
+                stats.input_ms = input_at.map(|at| at.elapsed().as_secs_f32() * 1000.0);
             }
-            stats.presented = true;
-            stats.input_ms = input_at.map(|at| at.elapsed().as_secs_f32() * 1000.0);
         } else if let Some(fg) = self
             .frame_gen
             .as_mut()
@@ -22782,6 +22851,7 @@ impl Backend {
         {
             fg.present(&self.device, &self.queue, index, self.fg_labels.shown(index));
             stats.presented = true;
+            self.present_gate.untracked();
             // (the real image reaches the screen later: the pacing thread's
             // mean delay added)
             let added = fg.added_latency_ms();
