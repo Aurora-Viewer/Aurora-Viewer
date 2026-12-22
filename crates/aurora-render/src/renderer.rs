@@ -3553,6 +3553,9 @@ pub(crate) struct Backend {
     /// Whether the window's surface took its first configuration since it
     /// was last made: no image is asked of it before (`configure_first`)
     first_configuration: crate::present::FirstConfiguration,
+    /// The window's first frames still shown with vsync before its own mode
+    /// (`AURORA_PRESENT_VSYNC_FIRST`); None once they were (`end_vsync_first`)
+    vsync_first: Option<crate::present::VsyncFirst>,
     /// Linux: sl-ngx's presenter on the window's surface while frame
     /// generation runs (dlss.rs `Presenter`), and why it last could not
     /// run or stopped: frame generation then presents the prototype's way
@@ -6765,13 +6768,23 @@ impl Backend {
         let surface_srgb = format.is_srgb();
         // one rule for the creation and for later vsync switches (present.rs)
         let present_modes = caps.present_modes.clone();
-        let present_mode = crate::present::choose(&present_modes, vsync, crate::present::forced());
+        let chosen_mode = crate::present::choose(&present_modes, vsync, crate::present::forced());
         log::info!(
             "presentation: {} (vsync {}, surface supports {:?})",
-            crate::present::name(present_mode),
+            crate::present::name(chosen_mode),
             if vsync { "on" } else { "off" },
             present_modes
         );
+        // (a trial, off by default: the window's own surface only)
+        let vsync_first_frames = if external { 0 } else { crate::present::vsync_first_frames() };
+        let vsync_first = crate::present::VsyncFirst::new(&present_modes, chosen_mode, vsync_first_frames);
+        let present_mode = vsync_first.as_ref().map_or(chosen_mode, |first| first.mode());
+        if vsync_first.is_some() {
+            log::info!(
+                "presentation: {} for the first {vsync_first_frames} frames (AURORA_PRESENT_VSYNC_FIRST)",
+                crate::present::name(present_mode)
+            );
+        }
         let mut surface_usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
         if caps.usages.contains(wgpu::TextureUsages::COPY_SRC) {
             surface_usage |= wgpu::TextureUsages::COPY_SRC;
@@ -7939,6 +7952,7 @@ impl Backend {
             #[cfg(all(feature = "dlss", target_os = "linux"))]
             fg_stalls: (0, None),
             first_configuration,
+            vsync_first,
             #[cfg(all(feature = "dlss", target_os = "linux"))]
             reflex_alone_failed: false,
             reflex_alone_shown: None,
@@ -12836,8 +12850,7 @@ impl Backend {
         self.fg_paced = fg;
         // The rule of the creation (present.rs): switching the setting in a
         // session ends on the mode a launch with that setting presents with.
-        let forced = crate::present::forced().or(fg.then_some(wgpu::PresentMode::Fifo));
-        let mode = crate::present::choose(&self.present_modes, vsync, forced);
+        let mode = self.wanted_present_mode();
         log::info!(
             "presentation: {} (vsync {}{})",
             crate::present::name(mode),
@@ -12861,6 +12874,31 @@ impl Backend {
         if renew && self.renew_surface() {
             return;
         }
+        self.quiet_fsr_fg();
+        self.configure_window();
+    }
+
+    /// The mode of `set_presentation`'s two settings as they are now.
+    fn wanted_present_mode(&self) -> wgpu::PresentMode {
+        let forced = crate::present::forced().or(self.fg_paced.then_some(wgpu::PresentMode::Fifo));
+        crate::present::choose(&self.present_modes, self.vsync, forced)
+    }
+
+    /// The window's swapchain made again in the mode chosen for it, once its
+    /// first frames were shown with vsync (`present::VsyncFirst`); not while
+    /// minimised, where the window has no size to give a swapchain. The mode
+    /// is read now: vsync may have been switched since the start.
+    fn end_vsync_first(&mut self, minimised: bool) {
+        if minimised || self.vsync_first.as_ref().is_none_or(|first| !first.done()) {
+            return;
+        }
+        self.vsync_first = None;
+        let mode = self.wanted_present_mode();
+        if mode == self.config.present_mode {
+            return;
+        }
+        log::info!("presentation: {} after the first frames with vsync", crate::present::name(mode));
+        self.config.present_mode = mode;
         self.quiet_fsr_fg();
         self.configure_window();
     }
@@ -15025,6 +15063,7 @@ impl Backend {
             // camera's or an outside frame's renderer)
             if !self.external {
                 self.retry_window(surface.minimised);
+                self.end_vsync_first(surface.minimised);
                 // (before it: failures in a row forgotten, or its one try
                 // again, so that the presenter and Reflex follow; that try
                 // waits for a frame that can run it)
@@ -22864,6 +22903,9 @@ impl Backend {
         if window_frame {
             self.publish_fg_status(if cfg!(windows) { fg_on } else { fg_linux });
             self.publish_reflex_alone();
+            if let Some(first) = self.vsync_first.as_mut().filter(|_| stats.presented) {
+                first.presented();
+            }
         }
         prof.mark("present");
         self.lost.poll(&self.device);

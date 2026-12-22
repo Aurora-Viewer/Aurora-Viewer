@@ -105,6 +105,74 @@ pub(crate) fn forced() -> Option<PresentMode> {
     })
 }
 
+/// AURORA_PRESENT_VSYNC_FIRST value (diagnostics): how many frames the
+/// window first shows with vsync before the mode chosen for it. None when it
+/// is not a number.
+fn parse_vsync_first(value: &str) -> Option<u32> {
+    value.trim().parse().ok()
+}
+
+/// The frames shown with vsync first in this process, read once: 0 (the
+/// default) presents in the chosen mode from the first one.
+pub(crate) fn vsync_first_frames() -> u32 {
+    static FRAMES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *FRAMES.get_or_init(|| {
+        let Ok(value) = std::env::var("AURORA_PRESENT_VSYNC_FIRST") else {
+            return 0;
+        };
+        parse_vsync_first(&value).unwrap_or_else(|| {
+            log::warn!("AURORA_PRESENT_VSYNC_FIRST={value}: not a number of frames, ignored");
+            0
+        })
+    })
+}
+
+/// A new window's first frames shown with vsync, before its swapchain is
+/// made again in a mode that never waits for the screen
+/// (`AURORA_PRESENT_VSYNC_FIRST`, off by default: a trial).
+///
+/// NVIDIA's Windows driver seems to keep a window on a slow present path
+/// until one of its swapchains was made with vsync. Seen on an RTX 4070 Ti
+/// SUPER (621.47, one 60 Hz screen): 165 FPS from a start in `Mailbox`, each
+/// present about as long as the GPU's work, and the same from one in
+/// `Immediate`; after a start with vsync, switched off in the session,
+/// PresentMon reads `Hardware: Independent Flip`, but `Mailbox` holds at 120
+/// FPS, twice the screen's rate. `Immediate` after vsync is what this trial
+/// is for (with `AURORA_PRESENT_MODE=immediate`).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct VsyncFirst {
+    mode: PresentMode,
+    left: u32,
+}
+
+impl VsyncFirst {
+    /// `frames` frames with vsync before `chosen`; None without any, or when
+    /// `chosen` waits for the screen already.
+    pub(crate) fn new(supported: &[PresentMode], chosen: PresentMode, frames: u32) -> Option<Self> {
+        let unpaced = matches!(chosen, PresentMode::Mailbox | PresentMode::Immediate);
+        (unpaced && frames > 0).then(|| Self {
+            // the mode the vsync setting takes, which that session went through
+            mode: choose_with(supported, true, None, false),
+            left: frames,
+        })
+    }
+
+    /// The mode of the first frames.
+    pub(crate) fn mode(&self) -> PresentMode {
+        self.mode
+    }
+
+    /// One more frame reached the window.
+    pub(crate) fn presented(&mut self) {
+        self.left = self.left.saturating_sub(1);
+    }
+
+    /// They were all shown: the chosen mode is due.
+    pub(crate) fn done(&self) -> bool {
+        self.left == 0
+    }
+}
+
 /// Whether the window's surface is made again before a switch from `old` to
 /// `new`, for DLSS frame generation (`fg`): from a mode that never waits for
 /// the screen to Fifo, on Wayland ([`WindowHandles`]).
@@ -623,6 +691,42 @@ mod tests {
         // not offered by the surface: the usual rule
         assert_eq!(choose(&[Fifo, Mailbox], false, Some(Immediate)), Mailbox);
         assert_eq!(choose(&[Fifo], true, Some(Mailbox)), Fifo);
+    }
+
+    #[test]
+    fn vsync_first_shows_its_frames_then_gives_way() {
+        let mut first = VsyncFirst::new(&ALL, Immediate, 2).expect("two frames asked");
+        assert_eq!(first.mode(), FifoRelaxed);
+        assert!(!first.done());
+        first.presented();
+        assert!(!first.done());
+        first.presented();
+        assert!(first.done());
+        // a frame shown before the switch is made changes nothing
+        first.presented();
+        assert!(first.done());
+        // a surface without the relaxed mode
+        assert_eq!(VsyncFirst::new(&[Fifo, Mailbox], Mailbox, 1).map(|f| f.mode()), Some(Fifo));
+    }
+
+    #[test]
+    fn vsync_first_only_before_a_mode_that_never_waits() {
+        for chosen in ALL {
+            assert_eq!(VsyncFirst::new(&ALL, chosen, 0), None, "off by default: {chosen:?}");
+        }
+        assert!(VsyncFirst::new(&ALL, Mailbox, 1).is_some());
+        assert_eq!(VsyncFirst::new(&ALL, Fifo, 1), None);
+        assert_eq!(VsyncFirst::new(&ALL, FifoRelaxed, 1), None);
+    }
+
+    #[test]
+    fn vsync_first_values() {
+        assert_eq!(parse_vsync_first("1"), Some(1));
+        assert_eq!(parse_vsync_first(" 60 "), Some(60));
+        assert_eq!(parse_vsync_first("0"), Some(0));
+        for bad in ["", "on", "-1", "1.5"] {
+            assert_eq!(parse_vsync_first(bad), None, "{bad}");
+        }
     }
 
     #[test]

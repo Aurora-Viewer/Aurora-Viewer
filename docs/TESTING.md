@@ -16008,6 +16008,7 @@ What the inventory must show with these scenarios:
 | `AURORA_REFLECT_LATE_MASK=1` | The water and mirror reflections light their faces before the clip plane and the alpha mask, as before (A/B) |
 | `AURORA_NOVSYNC=1` | Turns off vertical sync |
 | `AURORA_PRESENT_MODE=<mode>` | Forces the present mode of the swapchain |
+| `AURORA_PRESENT_VSYNC_FIRST=<frames>` | Shows the first frames with vsync before the chosen present mode: a trial for NVIDIA on Windows (Details) |
 | `AURORA_SURFACE_REFUSE=<from>[-<to>]` | Linux under Wayland: wgpu refuses these first configurations of the window's surface once DLSS frame generation gives it back, counted from the first (Details) |
 | `AURORA_WINDOW_HOLD=0` | No frames while a mouse button is held on the window frame or the system menu is open, as before (Windows) |
 | `AURORA_CPU_CULL=1` | Draw lists built on the CPU |
@@ -19004,6 +19005,21 @@ What the inventory must show with these scenarios:
   the screen under the window and its refresh rate at each change
   (`screen under the window: \\.\DISPLAY2, 144 Hz`); `present=` and
   `screen_hz=` appear in the `perf settings` line.
+- **`AURORA_PRESENT_VSYNC_FIRST=<frames>`**: the window's first frames are
+  shown with vsync, then its swapchain is made again in the mode of the
+  vsync setting or of `AURORA_PRESENT_MODE`; nothing changes when that mode
+  is a vsync one. Off by default: a trial for Windows with an NVIDIA card,
+  where a window that never had vsync can stay on a slow present path
+  (`aurora-render/src/present.rs`, `VsyncFirst`). Set the NVIDIA setting
+  "Vulkan/OpenGL present method" to Auto, stay on one spot with vsync and
+  the frame rate limit off, and restart the viewer for each run: no
+  variable; `AURORA_PRESENT_MODE=immediate` alone; both, with
+  `AURORA_PRESENT_VSYNC_FIRST=1`; then `60` in place of `1` if one frame
+  changes nothing. Compare the fps and `r_present` (`AURORA_PROFILE=1`),
+  look for tearing, and do it again after moving the window to another
+  screen and back. The log says `presentation: FifoRelaxed for the first 1
+  frames`, then `presentation: Immediate after the first frames with
+  vsync`.
 - **`AURORA_J2K=openjpeg`**: every JPEG2000 texture is decoded by
   OpenJPEG, as before pnj2k (the codec of the Alchemy viewer), to compare
   them on the same place: the image, and the decode time of the
