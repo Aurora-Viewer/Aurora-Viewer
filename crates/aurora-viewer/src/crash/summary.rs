@@ -2010,7 +2010,7 @@ mod tests {
         let body = build_at(&record, &dir, None).body;
         for expected in [
             "| Windows restart | Windows started again 60 s after the last sign of life; its records give bugcheck 0x116 (VIDEO_TDR_FAILURE) |",
-            "| Windows error record | 0xC0000409 in nvoglv64.dll 32.0.15.6094 at +0x1a2b3c, fast fail code 7 (abort, by Rust or the C runtime), recorded 1 s before the end |",
+            "| Windows error record | 0xC0000409 in nvoglv64.dll 32.0.15.6094 at +0x1a2b3c, fast fail code 7 (fatal application exit), recorded 1 s before the end |",
         ] {
             assert!(body.contains(expected), "missing {expected:?} in\n{body}");
         }

@@ -111,8 +111,8 @@ fn events(xml: &str) -> Vec<Event> {
 /// Windows started again after the session's last sign of life
 /// (`last_seen`): its bugcheck, an unclean end with no bugcheck code (the
 /// power button held, or not: power loss, a hard hang, the reset button,
-/// or a bugcheck Windows could not write), its normal shutdown
-/// (Kernel-General 13, written by the boot that ends), or no record. The
+/// or a bugcheck Windows could not write), its shutdown begun
+/// (Kernel-General 13, which that boot writes as it goes down), or no record. The
 /// next boot is the first start (Kernel-General 12) after `last_seen`,
 /// taken only within the report's restart window (a later one may follow
 /// another end); its records are the ones from its start to 15 minutes
@@ -146,8 +146,8 @@ pub fn restart_record(system_xml: &str, last_seen: u64) -> Option<String> {
         .iter()
         .filter(window)
         .find(|event| event.is(41, "Microsoft-Windows-Kernel-Power"));
-    // the ending boot's own record of a normal shutdown or restart
-    let clean = events
+    // the ending boot's own record that it was shutting down or restarting
+    let shutting_down = events
         .iter()
         .any(|event| event.is(13, "Microsoft-Windows-Kernel-General") && event.unix >= last_seen && event.unix <= next);
     // Kernel-Power 41 gives the code in decimal: 278 is 0x116
@@ -166,7 +166,7 @@ pub fn restart_record(system_xml: &str, last_seen: u64) -> Option<String> {
                 .is_some_and(|stamp| stamp != 0);
             if pressed { "power-button" } else { "unclean" }.to_owned()
         }
-        (None, None) if clean => "clean".to_owned(),
+        (None, None) if shutting_down => "shutdown".to_owned(),
         // Windows does not always write its unclean-shutdown record: its
         // absence tells nothing either way
         (None, None) => "unrecorded".to_owned(),
@@ -376,7 +376,7 @@ pub fn rows(text: &str) -> Vec<(&'static str, String)> {
                     ["power-button"] => Some(
                         "its records give an unclean shutdown with no bugcheck code, the power button held".to_owned(),
                     ),
-                    ["clean"] => Some("a normal shutdown of Windows was recorded before it".to_owned()),
+                    ["shutdown"] => Some("Windows had recorded that it was shutting down".to_owned()),
                     ["unrecorded"] => Some("no record found of how it had stopped".to_owned()),
                     _ => None,
                 };
@@ -468,8 +468,8 @@ fn fast_fail_name(code: u32) -> Option<&'static str> {
         2 => "stack buffer overrun",
         3 => "corrupt list entry",
         4 => "incorrect stack",
-        5 => "invalid argument to the C runtime",
-        7 => "abort, by Rust or the C runtime",
+        5 => "invalid argument",
+        7 => "fatal application exit",
         8 => "range check failure",
         10 => "Control Flow Guard: invalid indirect call",
         14 => "invalid reference count",
@@ -635,14 +635,14 @@ mod tests {
     }
 
     #[test]
-    fn a_normal_shutdown_before_the_next_start_is_told_as_such() {
+    fn a_shutdown_begun_before_the_next_start_is_told_as_such() {
         let shutdown = |time: &str| event("Microsoft-Windows-Kernel-General", 13, time, "<Data Name='StopTime'>x</Data>");
         let next = boot("2026-11-16T10:01:00Z");
         assert_eq!(
             restart(&[shutdown("2026-11-16T10:00:20Z"), next.clone()]).as_deref(),
-            Some("restart 60 clean")
+            Some("restart 60 shutdown")
         );
-        assert!(rows_of("restart 60 clean").ends_with("a normal shutdown of Windows was recorded before it"));
+        assert!(rows_of("restart 60 shutdown").ends_with("Windows had recorded that it was shutting down"));
         // the next boot's own shutdown, later, is not the session's
         assert_eq!(
             restart(&[next.clone(), shutdown("2026-11-16T10:02:00Z")]).as_deref(),
@@ -792,7 +792,7 @@ mod tests {
         let records = app(&[fault(), wer("BEX64", "aurora-viewer.exe", "c0000409", "00000007")]);
         assert_eq!(
             rows_of(&records.join("\n")),
-            "0xC0000409 in aurora-viewer.exe 0.9.15.50 at +0x9eb96c1, fast fail code 7 (abort, by Rust or the C runtime), recorded 1 s before the end"
+            "0xC0000409 in aurora-viewer.exe 0.9.15.50 at +0x9eb96c1, fast fail code 7 (fatal application exit), recorded 1 s before the end"
         );
     }
 

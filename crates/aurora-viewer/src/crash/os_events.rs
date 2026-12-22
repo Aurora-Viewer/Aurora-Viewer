@@ -385,7 +385,7 @@ fn end_query(since: u64, until: u64) -> String {
 }
 
 /// The XPath of the records that tell how a boot ended, between `since`
-/// and `until` (Unix seconds): a boot's start and its normal shutdown
+/// and `until` (Unix seconds): a boot's start and its shutdown
 /// (Kernel-General 12 and 13), the
 /// unclean-shutdown record (Kernel-Power 41) and WER's BugCheck record
 /// (1001), each of its own provider.

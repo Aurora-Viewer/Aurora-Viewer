@@ -158,9 +158,10 @@ What each part tells the one who fixes it:
     - "an unclean shutdown with no bugcheck code": power loss, a hard
       hang, the reset button, or a bugcheck Windows could not write; "the
       power button held" when Windows noted it;
-    - "a normal shutdown of Windows was recorded before it": a shut down
-      or a restart asked of Windows (Kernel-General 13), by the user or an
-      update, that the watcher did not hear;
+    - "Windows had recorded that it was shutting down" (Kernel-General
+      13): a shutdown or a restart asked of Windows, by the user or an
+      update, that the watcher did not hear. It says that it began, not
+      that it went to its end;
     - "no record found of how it had stopped": Windows does not always
       write one, so it tells nothing either way.
 
@@ -177,8 +178,9 @@ What each part tells the one who fixes it:
     version's symbols. The module is the one the fault was in, loaded in
     the viewer: a driver or an overlay as well as the viewer itself.
     Where Windows Error Reporting is on, its BEX record adds the fast
-    fail's code: 7 an abort (by Rust or the C runtime), 2 a stack buffer
-    overrun, 5 an invalid argument to the C runtime, 10 Control Flow
+    fail's code: 7 a fatal application exit (what an abort of Rust or of
+    the C runtime gives, though any module may ask for it), 2 a stack
+    buffer overrun, 5 an invalid argument, 10 Control Flow
     Guard. That record names no process: it is taken only after the
     session's own fast fail, at the same module and offset, within two
     minutes, and left out when another process of the viewer failed at
