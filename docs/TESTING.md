@@ -16130,8 +16130,8 @@ What the inventory must show with these scenarios:
 | `AURORA_TANGENTS=vertex\|pixel\|derivative\|alt` | Tangent frame of the normal maps: the vertices' (default), per pixel, the former one, or vertex and pixel alternated each second |
 | `AURORA_ALPHA_COVERAGE=0` | Mips of alpha-masked textures plainly averaged, as before (foliage thins out with the distance) |
 | `AURORA_MIP_FILTER=weighted` | Colour of the mips averaged by the alpha, as before (distant foliage brighter than in the Legacy Viewer) |
-| `AURORA_SHADOW_FILTER=gaps\|mapped\|before` | Shadow lookup of before (lines along the shadow edges), to compare |
-| `AURORA_SHADOW_BIAS=legacy\|new\|alt` | Shadow receiver bias of before (stairs on avatars' backs), or one second in two |
+| `AURORA_SHADOW_FILTER=mapped` | Shadow lookup of before (normal maps' relief along the shadow edges), to compare |
+| `AURORA_SHADOW_BIAS=texels\|plane\|alt` | Sun shadow lookup of before (lit, saw-toothed band under ledges), or one second in two |
 | `AURORA_BLEND_SHADOWS=0` | Alpha-blended faces that are not rigged cast no shadow, as before |
 | `AURORA_DEBUG_SHADOWS=1` | Shadow view: the cascade each pixel reads, and its shadow |
 | `AURORA_PROFILE=1` | Profiling in the log (see [Profiling](#profiling)) |
@@ -16833,7 +16833,7 @@ What the inventory must show with these scenarios:
   save). With `1` or `watch` the files
   are read from the checkout from the start, unchecked; otherwise the build's
   copy stays until a reload validates. The renderer reads `common.wgsl`,
-  `water_spectrum.wgsl`, `object.wgsl`, `env.wgsl`, `water_sim.wgsl`,
+  `shadow_plane.wgsl`, `water_spectrum.wgsl`, `object.wgsl`, `env.wgsl`, `water_sim.wgsl`,
   `water_caustics.wgsl` and `water_wake.wgsl` once, puts them together as
   the build does (`object_shader_source`, `env_shader_source`, `scene_shader_source`, the
   soft-shadow and early-depth rewrites), has naga validate every module
@@ -16850,7 +16850,8 @@ What the inventory must show with these scenarios:
   to the log, and the chat line gives the file and line (`object.wgsl:671:
   no definition in scope…`). Once a reload has run, every module made later
   (a settings change) reads the last files that validated. The other
-  shaders (clouds, SSR, post…) keep their baked copy. Do not commit a
+  shaders (clouds, SSR, post…) keep their baked copy, the soft shadows'
+  mask too: test an edit of `shadow_plane.wgsl` with `AURORA_SOFT_SHADOWS=0`. Do not commit a
   shader edited only for a test: Cargo bakes the checkout at the next
   build. Demo check: build, tint the sky in `fs_sky` of `env.wgsl`, run the
   built executable (not `cargo run`, which would bake the edit) with
@@ -18209,7 +18210,7 @@ What the inventory must show with these scenarios:
   light's size (2.3 degrees across at a softness of 1) gives the
   penumbra, and 12 rotated taps take the light (32 in a photo), then a
   bilateral blur in the world's metres removes their noise. The penumbra is
-  never narrower than the filter of before (3 cm across): where it would be, the shadow takes that filter (the same taps for every pixel, so no grain and nothing that crawls with the camera; it ignores the `AURORA_SHADOW_FILTER=gaps` and `AURORA_SHADOW_BIAS=legacy` comparisons), fading into the rotated taps over three times the half width that filter spans in the cascade, and the two cascades of a split are mixed as before where both take it. At the default softness (0.25) a caster less than about 9 m above the receiver gives that filter, so the default is close to the previous shadows by design. A softness of 0 draws no mask at all: exactly the shadows of before. The shading reads the mask where its surface is the one of the
+  never narrower than the filter of before (3 cm across): where it would be, the shadow takes that filter (the same taps for every pixel, so no grain and nothing that crawls with the camera; it ignores the `AURORA_SHADOW_BIAS=texels` comparison), fading into the rotated taps over three times the half width that filter spans in the cascade, and the two cascades of a split are mixed as before where both take it. At the default softness (0.25) a caster less than about 9 m above the receiver gives that filter, so the default is close to the previous shadows by design. A softness of 0 draws no mask at all: exactly the shadows of before. The shading reads the mask where its surface is the one of the
   prepass; blended faces in front of it, water, reflections and probes keep
   the filter of before. Off, nothing is created or drawn, the scene's shaders are compiled without the soft path (a variant built in the background when the setting changes, like the samples and SSR) and the casters'
   culling planes are those of before. **`AURORA_SHADOW_SOFTNESS=<0-2>`**
@@ -19711,30 +19712,31 @@ What the inventory must show with these scenarios:
   weighted average than next to the Legacy Viewer. The mips are made at
   decode and kept in the transcoded cache: delete the `.bc7` files of the
   textures compared (`<cache>/tex/<id>.bc7`) before each of the two launches.
-- **`AURORA_SHADOW_FILTER=gaps|mapped|before`**: the sun shadow lookup as it
-  was before its edges were cleaned (`cascade_shadow` in `common.wgsl`,
-  `shadow_normal` in `object.wgsl`). `gaps`: 4 × 4 filter taps up to two
-  texels apart, so flat steps between their ramps drew parallel lines along
-  every shadow edge in the two finer cascades (now as many taps as texels
-  covered, at most 7 × 7: the same penumbra). `mapped`: the lookup of an
-  object moved off its surface along its normal-mapped normal, so the
-  relief of the normal map showed as a row of dots along the shadow edges
-  (now the face's own normal). `before`: both. To look at with
+- **`AURORA_SHADOW_FILTER=mapped`**: the sun shadow lookup as it was before
+  its edges were cleaned (`shadow_normal` in `object.wgsl`): moved off its
+  surface along its normal-mapped normal, so the relief of the normal map
+  showed as a row of dots along the shadow edges (now the face's own
+  normal). Only a surface read as round is moved, and a flat one with
+  `AURORA_SHADOW_BIAS=texels`: set both. To look at with
   `AURORA_DEMO_TOD=2`, `AURORA_DEMO_PBR_OVERRIDE=1` and
   `AURORA_DEBUG_SHADOWS=1`: the edge of the torus's shadow across the
-  "Normal + specular" panel is a row of dots with `mapped`, and the shadow
-  of our avatar on the plaza has several parallel edges with `gaps`.
+  "Normal + specular" panel is a row of dots.
 
-- **`AURORA_SHADOW_BIAS=legacy|new|alt`**: the receiver bias of the sun
-  shadow lookup (`cascade_shadow` in `common.wgsl`). `legacy`: a fixed 0.0005
-  of the cascade's depth range, about 0.4 m in the finest cascade (its range
-  is the square plus 400 m on each side), so a point only fell in shadow
-  behind a caster more than 0.4 m nearer the sun and the limit where that
-  distance crossed 0.4 m followed the stored depth texel by texel: sharp
-  stairs on an avatar's back and on a skirt under the waist. `new` (the
-  default): two texels of the cascade, in metres along the light. `alt`:
-  one second in two each. In the demo at noon (`AURORA_DEMO_TOD` unset),
-  camera behind our avatar: the stairs on the skirt under the waist.
+- **`AURORA_SHADOW_BIAS=texels|plane|alt`**: how the sun's shadow map is
+  compared with the surface it falls on (`cascade_shadow` in `common.wgsl`,
+  `shadow_plane.wgsl`). `plane` (the default): each texel against the depth
+  of the surface's own plane at that texel, the casters drawn at their own
+  depth. `texels`: as before, every texel against the depth of the point
+  itself less two texels, the point moved off the surface and the casters
+  pushed back with their slope: under a ledge, a balcony or a cornice a lit
+  band stays on the wall, several texels wide and saw-toothed. `alt`: one
+  second in two each. Only flat surfaces take the plane: a round one (a body,
+  a cloth), the water, the snow, the wind's debris and the reflection probes
+  keep the lookup of `texels`, so avatars look the same in both. The soft
+  shadows' mask ignores the variable: compare with `AURORA_SOFT_SHADOWS=0`. For
+  the true shadows of the same frame: `AURORA_RT_SHADOWS=1` with
+  `AURORA_SHADOW_SOFTNESS=0`. In the demo: `AURORA_DEMO_SOFT_SHADOWS=1`, the
+  foot of the post and the walls under what stands out of them.
 - **`AURORA_DEBUG_SHADOWS=1`**: instead of the image, objects and terrain
   show the cascade each pixel reads — red, green then blue from the finest,
   mixed where two cascades are blended, black beyond the shadow distance —

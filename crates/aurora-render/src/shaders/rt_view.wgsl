@@ -232,10 +232,9 @@ fn ray_lift(dist: f32) -> f32 {
 //   shadow (2026-11-22, grid report of beta6). Its shadow on the surface
 //   under it is left with it: the Legacy Viewer shadows no point light.
 // - The sun's (rt_shadows.wgsl, `lies_on`): a layer lying on the surface
-//   casts nothing on it, as in the shadow maps, whose biases leave out
-//   what lies that near a surface (common.wgsl `cascade_shadow`: the
-//   normal offset, two texels along the light, the slope bias of the
-//   shadow pipelines; the Legacy Viewer's RenderShadowOffset and
+//   casts nothing on it, as in the shadow maps, which draw the faces with
+//   alpha as far behind their place as what lies that near a surface
+//   (object.wgsl `layer_push`; the Legacy Viewer's RenderShadowOffset and
 //   RenderShadowBias, shadowUtil.glsl `sampleDirectionalShadow` and
 //   `pcfShadow`). The stacked layers of a sea's waves cast brown patches
 //   on the sand where the maps show none (2026-11-22, grid report of
