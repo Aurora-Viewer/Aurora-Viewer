@@ -8557,6 +8557,38 @@ impl App {
         }
     }
 
+    /// The keys, modifiers and buttons held are let go of, as
+    /// LLViewerWindow::handleFocusLost does: their releases may never come,
+    /// the focus gone or the window replaced (`replace_renderer`).
+    fn let_go_of_input(&mut self) {
+        self.super_held = false;
+        self.ime_preedit = false;
+        self.options_ui.cancel_joystick_capture();
+        self.alt_codes.reset();
+        self.chat_ui.cancel_gesture_key();
+        self.gesture_state.manager.release(None);
+        self.numeric_drag.cancel();
+        self.build.reset_selection_wheel();
+        self.down.clear();
+        // (the release of a button held when the focus goes never comes)
+        self.alt_cursor.left_button(false);
+        self.confine_window_drag_cursor(false);
+        self.alt = false;
+        self.alt_graph = false;
+        // LLViewerWindow::handleFocusLost -> LLKeyboard::resetKeys
+        self.modifier_levels = 0;
+        self.ctrl = false;
+        self.command = false;
+        self.shift = false;
+        self.right_drag = false;
+        self.mic_button_held = false;
+        self.drop_clicks();
+        self.on_left_release();
+        if self.temp_run.take().is_some() && !self.always_run {
+            self.send(NetCommand::SetAlwaysRun(false));
+        }
+    }
+
     fn request_exit(&mut self) {
         if self
             .gfx
@@ -29433,36 +29465,11 @@ impl ApplicationHandler for App {
                 if !from_outside {
                     self.own_modifiers = ModifiersState::empty();
                 }
-                self.super_held = false;
-                self.ime_preedit = false;
-                self.options_ui.cancel_joystick_capture();
-                self.alt_codes.reset();
-                self.chat_ui.cancel_gesture_key();
-                self.gesture_state.manager.release(None);
-                self.numeric_drag.cancel();
-                self.build.reset_selection_wheel();
                 self.focused = false;
-                self.down.clear();
-                // (the release of a button held when the focus goes never comes)
-                self.alt_cursor.left_button(false);
-                self.confine_window_drag_cursor(false);
-                self.alt = false;
-                self.alt_graph = false;
-                // LLViewerWindow::handleFocusLost -> LLKeyboard::resetKeys
-                self.modifier_levels = 0;
-                self.ctrl = false;
-                self.command = false;
-                self.shift = false;
-                self.right_drag = false;
-                self.mic_button_held = false;
-                self.drop_clicks();
-                self.on_left_release();
+                self.let_go_of_input();
                 // LLViewerWindow::handleFocusLost: the cursor shown and free
                 // again, also in mouselook (taken back with the focus)
                 self.release_cursor(true);
-                if self.temp_run.take().is_some() && !self.always_run {
-                    self.send(NetCommand::SetAlwaysRun(false));
-                }
             }
             WindowEvent::KeyboardInput { event: ke, .. } => {
                 self.last_input = Instant::now();

@@ -613,6 +613,10 @@ impl App {
             unpresented: None,
             layout_watch,
         });
+        // a key or a button held at the loss may be released in the retired
+        // window, whose events are not read: the avatar would walk on
+        self.own_modifiers = Default::default();
+        self.let_go_of_input();
         self.gpu_stall = Default::default();
         // the crash report's state froze at the loss; it follows the session
         // again, and a report that comes later counts this recovery
