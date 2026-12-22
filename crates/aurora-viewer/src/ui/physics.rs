@@ -142,7 +142,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
             );
             let ui = &mut controls;
             let available = ui.available_height().max(0.0);
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("physics_parameters")
                 .max_height(available)
                 .auto_shrink([false, false])

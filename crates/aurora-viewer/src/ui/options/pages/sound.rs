@@ -3,9 +3,17 @@
 //   newview/fspanelpreferenceuisounds.cpp, newview/fspanelpreferenceuisounds.h
 //     Copyright (C) 2026, Firestorm Viewer Project
 //     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (FS:PP, interface sounds panel)
 //   newview/llvieweraudio.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, audio stream fading)
+//   newview/app_settings/settings.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by WoLf Loonie (IM sound when not focused), Ansariel
+//     Hiller (stream title display and announce) and Beq Janus (FIRE-30947,
+//     sounds auto-unmute) after a patch by Rebecca Ashbourne
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

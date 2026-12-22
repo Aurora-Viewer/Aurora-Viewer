@@ -7,6 +7,8 @@
 //   llmath/llvolume.cpp, llmath/llvolume.h
 //     Copyright (C) 2010-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, the mesh creator for
+//     export)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -36,6 +38,9 @@
 //!   inv_bind` (row-vector) is therefore `inverse_bind[i] * bind_shape` here.
 //! - Sculpt mirror/invert flags (applied by LL from `LLVolumeParams`) are not
 //!   applied; callers handle them.
+
+#[cfg(all(target_arch = "x86_64", target_os = "windows"))]
+mod order16;
 
 use aurora_llsd::{Llsd, LlsdError};
 use glam::Mat4;
@@ -228,6 +233,39 @@ fn u16_at(b: &[u8], i: usize) -> u16 {
 
 /// Decode full little-endian records without a bounds check per component.
 /// As before, a short normal/UV stream contributes zero for any missing word.
+#[cfg(all(target_arch = "x86_64", target_os = "windows"))]
+fn decode_components<const N: usize>(bytes: &[u8], count: usize, scale: [f32; N], offset: [f32; N]) -> Vec<[f32; N]> {
+    use glam::Vec4;
+    let words = bytes.as_chunks::<2>().0;
+    let records = words.as_chunks::<N>().0;
+    // Four N-component records form N consecutive groups of four words.
+    // Cycle the scale and offset in stream order to avoid a transpose.
+    let (batches, _) = records[..records.len().min(count)].as_chunks::<4>();
+    let factors = std::array::from_fn::<_, N, _>(|k| Vec4::from_array(std::array::from_fn(|i| scale[(k * 4 + i) % N])));
+    let offsets = std::array::from_fn::<_, N, _>(|k| Vec4::from_array(std::array::from_fn(|i| offset[(k * 4 + i) % N])));
+    let mut out = Vec::with_capacity(count.div_ceil(4));
+    for batch in batches {
+        let lanes = batch.as_flattened().as_chunks::<4>().0;
+        let mut group = [[0.0; N]; 4];
+        let dest = group.as_flattened_mut().as_chunks_mut::<4>().0;
+        for k in 0..N {
+            let x = Vec4::from_array(lanes[k].map(|v| u16::from_le_bytes(v) as f32));
+            dest[k] = (x / 65535.0 * factors[k] + offsets[k]).to_array();
+        }
+        out.push(group);
+    }
+    // Complete partial records exactly as the scalar decoder does, including
+    // a trailing odd byte or a normal/UV stream shorter than the positions.
+    let mut out = out.into_flattened();
+    for j in out.len()..count {
+        out.push(std::array::from_fn(|k| {
+            (u16_at(bytes, j * N + k) as f32 / 65535.0) * scale[k] + offset[k]
+        }));
+    }
+    out
+}
+
+#[cfg(not(all(target_arch = "x86_64", target_os = "windows")))]
 fn decode_components<const N: usize>(bytes: &[u8], count: usize, scale: [f32; N], offset: [f32; N]) -> Vec<[f32; N]> {
     let words = bytes.as_chunks::<2>().0;
     let records = words.as_chunks::<N>().0;
@@ -407,6 +445,18 @@ pub fn legacy_triangle_order(indices: &mut [u16], vertex_count: usize) {
     }
 }
 
+/// Produce the same draw order as [`legacy_triangle_order`]. Returns true
+/// when the 16-bit path handled this face, false for the library fallback
+/// or invalid input. The caller never needs to repeat the sort.
+pub fn adaptive_triangle_order(indices: &mut [u16], vertex_count: usize) -> bool {
+    #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
+    if order16::choose(indices, vertex_count) && order16::reorder(indices, vertex_count) {
+        return true;
+    }
+    legacy_triangle_order(indices, vertex_count);
+    false
+}
+
 /// Packed weight format: per vertex up to 4 `(joint u8, weight u16 LE)` pairs,
 /// terminated by a 0xFF joint byte unless all 4 influences are present.
 fn unpack_weights(face_index: usize, mut w: &[u8], num_verts: usize) -> (Vec<[u8; 4]>, Vec<[f32; 4]>) {
@@ -551,6 +601,36 @@ mod tests {
     use aurora_llsd::{Map, llsd_map, to_binary};
     use flate2::{Compression, write::ZlibEncoder};
     use std::io::Write;
+
+    #[test]
+    fn component_batches_match_each_u16_and_truncated_streams() {
+        fn verify<const N: usize>(src: &[u8], count: usize, s: [f32; N], off: [f32; N]) {
+            let actual = decode_components(src, count, s, off);
+            assert_eq!(actual.len(), count);
+            for (j, record) in actual.iter().enumerate() {
+                for k in 0..N {
+                    let i = 2 * (j * N + k);
+                    let word = match src.get(i..i + 2) {
+                        Some(b) => u16::from_le_bytes([b[0], b[1]]),
+                        None => 0,
+                    };
+                    let value = (f32::from(word) / 65535.0) * s[k] + off[k];
+                    assert_eq!(record[k].to_bits(), value.to_bits());
+                }
+            }
+        }
+        let bytes: Vec<_> = (0..=u16::MAX).flat_map(u16::to_le_bytes).collect();
+        for src in [&bytes[..], &bytes[1..]] {
+            for n in 0..=83 {
+                for count in 0..=19 {
+                    verify(&src[..n], count, [2.0, -0.5], [-1.0, 0.25]);
+                    verify(&src[..n], count, [1.25, 4.0, 7.3], [-1.0, 0.125, -2.5]);
+                }
+            }
+            verify(src, 32768, [1.0; 2], [0.0; 2]);
+            verify(src, 21846, [2.0; 3], [-1.0; 3]);
+        }
+    }
 
     fn zip(v: &Llsd) -> Vec<u8> {
         let mut e = ZlibEncoder::new(Vec::new(), Compression::default());
@@ -896,5 +976,19 @@ mod tests {
         let mut out_of_range = vec![0u16, 1, 2, 0, 2, 9];
         legacy_triangle_order(&mut out_of_range, 4);
         assert_eq!(out_of_range, [0, 1, 2, 0, 2, 9]);
+    }
+
+    #[test]
+    fn adaptive_order_matches_the_legacy_order_on_every_platform() {
+        // Interleave the triangles of 16 cards so the operation changes
+        // the input even when the platform always takes the fallback.
+        let mut indices: Vec<_> = (0u16..16).flat_map(|i| [4 * i, 4 * i + 1, 4 * i + 2]).collect();
+        indices.extend((0u16..16).flat_map(|i| [4 * i, 4 * i + 2, 4 * i + 3]));
+        let mut expected = indices.clone();
+        legacy_triangle_order(&mut expected, 64);
+        assert_ne!(indices, expected);
+        let handled = adaptive_triangle_order(&mut indices, 64);
+        assert_eq!(handled, cfg!(all(target_arch = "x86_64", target_os = "windows")));
+        assert_eq!(indices, expected);
     }
 }

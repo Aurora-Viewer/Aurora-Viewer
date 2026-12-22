@@ -317,16 +317,76 @@ pub(super) async fn reread(http: &reqwest::Client, fetch: &str, owner: Uuid, id:
     reply(response).await.map_err(|_| Error::Verification)
 }
 
+/// Rounds of an upload, each with an uploader of its own
+/// (`MAX_UPLOAD_RETRIES` + 1 of AssetInventoryUploadCoproc).
+const UPLOAD_ROUNDS: u32 = 3;
+/// Wait after a failed binary POST, before a new uploader is asked for.
+const UPLOADER_RETRY_WAIT: Duration = Duration::from_secs(1);
+
 pub async fn upload(http: &reqwest::Client, cap: &str, fetch: &str, owner: Uuid, request: Request) -> Result<Receipt, Error> {
     if matches!(request.kind, Kind::Material | Kind::Mesh) {
         return Err(Error::Invalid);
     }
-    let body = request.body()?;
+    let body = aurora_llsd::to_xml(&request.body()?);
+
+    // LLViewerAssetUpload::AssetInventoryUploadCoproc (Second Life viewer,
+    // indra/newview/llviewerassetupload.cpp): an uploader is used once, so
+    // a binary POST that fails or does not end "complete" asks the
+    // capability for a new one, a second later. A failed first stage is
+    // final in every round; past the first, its error is not reported as
+    // it is (below).
+    let mut sent = None;
+    for round in 1..=UPLOAD_ROUNDS {
+        if round > 1 {
+            tokio::time::sleep(UPLOADER_RETRY_WAIT).await;
+        }
+
+        sent = match send_once(http, cap, &body, &request).await {
+            Ok(ack) => ack,
+            // An earlier round's data may have reached the server and been
+            // paid for: never report it as "not uploaded".
+            Err(_) if round > 1 => return Err(Error::Unknown),
+            Err(error) => return Err(error),
+        };
+        if sent.is_some() {
+            break;
+        }
+    }
+    let ack = sent.ok_or(Error::Unknown)?;
+
+    let item_id = ack["new_inventory_item"].as_uuid();
+    let asset = ack["new_asset"].as_uuid();
+    if item_id.is_nil() || asset.is_nil() {
+        return Err(Error::Unknown);
+    }
+    // The re-read preserves the permissions actually granted by the server.
+    let reread = reread(http, fetch, owner, item_id).await?;
+    let item = super::parse_items_response(&reread)
+        .into_iter()
+        .find(|item| {
+            item.id == item_id
+                && item.asset_id == asset
+                && item.asset_type == request.kind.asset_type()
+                && item.parent == request.folder
+                && item.owner == owner
+        })
+        .ok_or(Error::Verification)?;
+    let cost = match &ack["upload_price"] {
+        Llsd::Integer(n) if *n >= 0 => *n,
+        _ => request.expected_cost,
+    };
+    Ok(Receipt { item, cost })
+}
+
+/// One round: asks the capability for an uploader, then posts the data to
+/// it. The uploader's "complete" reply, or None when the binary POST
+/// failed: the round to run again with a new uploader.
+async fn send_once(http: &reqwest::Client, cap: &str, body: &[u8], request: &Request) -> Result<Option<Llsd>, Error> {
     let negotiation = http
         .post(cap)
         .header("Content-Type", "application/llsd+xml")
         .header("Accept", "application/llsd+xml")
-        .body(aurora_llsd::to_xml(&body))
+        .body(body.to_vec())
         .timeout(Duration::from_secs(60))
         .send()
         .await
@@ -347,34 +407,21 @@ pub async fn upload(http: &reqwest::Client, cap: &str, fetch: &str, owner: Uuid,
     let response = http
         .post(offer["uploader"].as_str())
         .header("Content-Type", "application/octet-stream")
-        .body(request.data)
+        .body(request.data.clone())
         .timeout(Duration::from_secs(60))
         .send()
-        .await
-        .map_err(|_| Error::Unknown)?;
-    let ack = reply(response).await.map_err(|_| Error::Unknown)?;
-    let item_id = ack["new_inventory_item"].as_uuid();
-    let asset = ack["new_asset"].as_uuid();
-    if ack["state"].as_str() != "complete" || item_id.is_nil() || asset.is_nil() {
-        return Err(Error::Unknown);
-    }
-    // The re-read preserves the permissions actually granted by the server.
-    let reread = reread(http, fetch, owner, item_id).await?;
-    let item = super::parse_items_response(&reread)
-        .into_iter()
-        .find(|item| {
-            item.id == item_id
-                && item.asset_id == asset
-                && item.asset_type == request.kind.asset_type()
-                && item.parent == request.folder
-                && item.owner == owner
-        })
-        .ok_or(Error::Verification)?;
-    let cost = match &ack["upload_price"] {
-        Llsd::Integer(n) if *n >= 0 => *n,
-        _ => request.expected_cost,
+        .await;
+    let Ok(response) = response else {
+        return Ok(None);
     };
-    Ok(Receipt { item, cost })
+    let Ok(ack) = reply(response).await else {
+        return Ok(None);
+    };
+    if ack["state"].as_str() != "complete" {
+        return Ok(None);
+    }
+
+    Ok(Some(ack))
 }
 
 #[cfg(test)]

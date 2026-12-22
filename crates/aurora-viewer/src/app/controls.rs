@@ -94,6 +94,7 @@ impl App {
             }
         }
         self.controls_held = out.held;
+        self.controls_pad_yaw = out.pad_yaw;
         self.controls_free = (out.free_move, out.free_look);
         // the object view ends with the window (LLFloaterCamera::onClose)
         if !self.panels.camera_controls && !self.panels.movement_controls {

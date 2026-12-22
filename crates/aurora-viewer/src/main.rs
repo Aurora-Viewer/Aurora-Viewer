@@ -134,6 +134,7 @@ mod screen_info;
 #[cfg(any(target_os = "linux", test))]
 mod screen_power;
 mod screen_rate;
+mod scroll_bars;
 #[cfg(target_os = "linux")]
 mod session_lock;
 mod settings;
@@ -212,9 +213,6 @@ fn main() -> anyhow::Result<()> {
     // the stochastic transparency's measurement switches that weaken it
     // (AURORA_ST_GUARDS) are read by development builds alone
     aurora_render::oit_stochastic::set_development_build(env!("AURORA_BUILD_PROFILE") != "release");
-    // the shader reload (Dev Toolbox T2, AURORA_SHADER_RELOAD) reads the
-    // source checkout: development builds alone
-    aurora_render::shader_reload::set_development_build(env!("AURORA_BUILD_PROFILE") != "release");
     // the network's measurement variables that ask the grid for more than
     // a Second Life viewer does (AURORA_THROTTLE_MAX_KBPS,
     // AURORA_FETCH_SLOTS): development builds alone
@@ -248,6 +246,10 @@ fn main() -> anyhow::Result<()> {
     aurora_i18n::select("default", cli::get().language.as_deref());
     crash::start();
     logging::init();
+    // the shader reload (Dev Toolbox T2, AURORA_SHADER_RELOAD) reads the
+    // source checkout: development builds alone. After the log starts, so
+    // that the folder it found reaches the log
+    aurora_render::shader_reload::set_development_build(env!("AURORA_BUILD_PROFILE") != "release");
     // #2970: a desktop's 1024 open files run out in a busy region
     open_files::raise();
     // Preferences › Network › Proxy: before the first connection of the
@@ -426,7 +428,7 @@ fn run_viewer() -> anyhow::Result<()> {
     // a save asked on a way out other than `shutdown` (saves.rs)
     saves::wait(std::time::Duration::from_secs(5));
     // the browsers stop with the app; their private profiles are removed
-    // while the plugins let go of their files
+    // once the plugins have ended (no wait without a private browser)
     let restart_vr = app.requested_vr_restart();
     let restart = app.requested_restart();
     app.leak_session_at_exit();

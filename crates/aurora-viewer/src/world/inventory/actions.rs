@@ -25,6 +25,9 @@
 //   newview/llvoavatar.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, protected folders), Zi
+//     Ree (FS:Zi, no-copy items not restored) and Hecklezz (FS:TJ, folder
+//     from selection on recent tabs)
 //   newview/daeexport.cpp
 //     Copyright (C) 2013 Latif Khalifa
 //     Authors: Latif Khalifa, Cinder Biscuits
@@ -174,7 +177,7 @@ pub fn task_rez_allowed(item: &aurora_net::build::TaskItem, agent: Uuid, active_
 /// group (`member`) gets the group's and everyone's masks, anyone else
 /// everyone's. An item nobody owns allows nothing. A god's rights are the
 /// caller's (`with_god`). A friend's grant to modify their objects
-/// (LLAgent::isGrantedProxy) is not counted yet: stricter, see TASKS.md.
+/// (LLAgent::isGrantedProxy) is not counted yet: stricter, see the AV plan.
 /// The same rule as `task_operation_mask`, without the grant.
 pub fn task_script_mask(item: &aurora_net::build::TaskItem, agent: Uuid, member: bool, manipulate: bool) -> u32 {
     task_operation_mask(item, agent, member, manipulate, false)
@@ -878,6 +881,17 @@ pub fn paste(
         ..Default::default()
     };
     let outfit = links && outfit_destination(inv, to);
+    // a link is not linked again (LLInvFVBridge::isClipboardPasteableAsLink,
+    // as `paste_allowed`; #6028), whether pasted or dropped as a link: every
+    // id of the selection, before `roots` drops a link inside a selected
+    // folder
+    if links
+        && ids
+            .iter()
+            .any(|id| inv.items.get(id).is_some_and(|it| matches!(it.asset_type, 24 | 25)))
+    {
+        return Err(aurora_i18n::tr!("world-inventory-actions-this-item-type-cannot-be-linked").into());
+    }
     for id in roots(inv, ids) {
         if id == to || under(inv, to, id) {
             return Err(aurora_i18n::tr!("world-inventory-actions-a-folder-cannot-be-copied-into-itself").into());
@@ -1277,7 +1291,13 @@ pub fn paste_allowed(
             if cut {
                 relocatable(inv, *id, protected) && !holds_worn.contains(id)
             } else if links {
-                original(inv, *id).is_some_and(|id| {
+                // LLInvFVBridge::isClipboardPasteableAsLink
+                // (indra/newview/llinventorybridge.cpp): a link's actual
+                // type cannot be linked (LLAssetType::lookupCanLink), so a
+                // copied link does not offer Paste as link (#6028; Aurora
+                // linked its original instead)
+                inv.items.get(id).is_none_or(|it| !matches!(it.asset_type, 24 | 25))
+                    && original(inv, *id).is_some_and(|id| {
                     !library(inv, id) && !in_type(inv, id, 14) && inv.items.get(&id).is_none_or(|it| !matches!(it.asset_type, 2 | 49))
                 })
             } else {

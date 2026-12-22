@@ -20,10 +20,14 @@
 //   newview/llviewerwindow.cpp, newview/llviewerwindow.h
 //     Copyright (C) 2009-2018, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, group chat snooze; typing
+//     chevron prefix), Kitty Barnett (Catznip viewer, group chat snooze) and
+//     Zi Ree (FS:Zi, redirect chat channel messages, FIRE-24133)
 //   [Firestorm] newview/fscommon.cpp, newview/fscommon.h,
 //   newview/fsfloaterplacedetails.cpp, newview/fsfloaterplacedetails.h
 //     Copyright (c) 2012 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
+//     with changes by Satomi Ahn (patch provided, MU* poses and OOC closing)
 //   [Firestorm] newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
 //     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
 //     originally LGPL 2.1 only
@@ -33,6 +37,7 @@
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (typing animation during emotes)
 //   [Firestorm] newview/fsmoneytracker.cpp, newview/fsmoneytracker.h
 //     Copyright (c) 2011 Arrehn Oberlander
 //     Copyright (c) 2015 Ansariel Hiller
@@ -1190,6 +1195,24 @@ pub fn parse_channel(text: &str) -> (i32, String) {
         }
     }
     (0, text.to_owned())
+}
+
+/// The channel and message of a conversation line that opens with a channel
+/// ("/1 hello", "/-5 ping"): FSFloaterIM::sendMsgFromInputEditor
+/// (fsfloaterim.cpp, FIRE-24133) says such a line in nearby chat on that
+/// channel, through FSNearbyChat::sendChatFromViewer, instead of sending it
+/// to the conversation, in a 1:1 conversation as in a group. It is checked
+/// after the Alt+Enter OOC wrap, which hides the channel behind "((", and
+/// before the OOC close and the MU* pose, which the line does not take. A
+/// number too long for a channel is not redirected and stays in the
+/// conversation, where Firestorm would say it on channel 0 in public:
+/// Aurora's own, safer rule. The line is trimmed first, as
+/// sendMsgFromInputEditor trims it.
+pub fn im_channel_redirect(text: &str) -> Option<(i32, String)> {
+    let text = text.trim();
+    let (channel, message) = parse_channel(text);
+    // parse_channel gives the text back unchanged when it has no `/n`
+    (message != text).then_some((channel, message))
 }
 
 /// The nearby chat's chat-type triggers (sChatTypeTriggers), in the
@@ -3795,7 +3818,7 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
     let mut opened_fold = None;
     // the lines' id, once they are drawn (`keep_lines_focus`)
     let mut lines_id = None;
-    let area = super::widgets::scroll_offset::show(ui, egui::ScrollArea::vertical(), ("conv", st.selected));
+    let area = super::widgets::scroll_offset::show(ui, crate::ui::scroll_area::ScrollArea::vertical(), ("conv", st.selected));
     // our own live line brings the end back; others stay put (#5590)
     let mut follow_own = false;
     let out = area
@@ -4404,7 +4427,7 @@ fn list_entry(
 /// shows at its right edge reaches the others. An entry asked into view
 /// (`scroll_to_me`) is there at once, the window may just have opened.
 fn scrolling_list<R>(ui: &mut egui::Ui, height: f32, entries: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("conversation_list")
         .max_height(height.max(LIST_ENTRY_H))
         .animated(false)
@@ -4962,7 +4985,7 @@ fn classic_pane(
                             .color(p.muted),
                     );
                 }
-                egui::ScrollArea::vertical().max_height(90.0).show(ui, |ui| {
+                crate::ui::scroll_area::ScrollArea::vertical().max_height(90.0).show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         for (id, n, moderator) in names {
                             let t = RichText::new(n).size(12.0).color(if moderator { p.violet_light } else { p.ink });
@@ -7838,6 +7861,36 @@ mod tests {
         assert_eq!(parse_channel("/5-3"), (5, "-3".into()), "the sign only before the digits");
         assert_eq!(parse_channel("/-"), (0, "/-".into()));
         assert_eq!(parse_channel("/--5 x"), (0, "/--5 x".into()));
+    }
+
+    /// FIRE-24133: a conversation line opening with `/n` is said on channel
+    /// n in nearby chat; any other line stays in the conversation.
+    #[test]
+    fn a_conversation_line_with_a_channel_goes_to_that_channel() {
+        assert_eq!(im_channel_redirect("/1 example"), Some((1, "example".into())));
+        assert_eq!(im_channel_redirect("/-42 ping"), Some((-42, "ping".into())));
+        assert_eq!(im_channel_redirect("/7cmd"), Some((7, "cmd".into())));
+        assert_eq!(im_channel_redirect("/0 hello"), Some((0, "hello".into())));
+        // a bare channel says an empty line on it, as in nearby chat
+        assert_eq!(im_channel_redirect("/5"), Some((5, String::new())));
+        assert_eq!(im_channel_redirect("/2147483647 max"), Some((i32::MAX, "max".into())));
+        assert_eq!(im_channel_redirect("/-2147483648 min"), Some((i32::MIN, "min".into())));
+        // trimmed first, as sendMsgFromInputEditor does
+        assert_eq!(im_channel_redirect(" /5 hi \n"), Some((5, "hi".into())));
+        for stays in [
+            "hello",
+            "/me waves",
+            "/sysinfo",
+            "/-",
+            "//5 again",
+            "(( /5 hi ))",
+            "/99999999999 too long",
+            "/2147483648 too long",
+            "/-2147483649 too long",
+            "/--5 x",
+        ] {
+            assert_eq!(im_channel_redirect(stays), None, "{stays}");
+        }
     }
 
     /// A line that is only a channel says an empty line on it, as the Legacy

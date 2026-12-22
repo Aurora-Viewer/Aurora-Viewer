@@ -24,8 +24,6 @@ pub struct Folders {
     pub layout: Layout,
     pub roots: SourceRoots,
     pub collapsed: BTreeSet<Vec<String>>,
-    pub editing: Option<Vec<String>>,
-    pub edited_path: String,
     resolved_destination: Uuid,
     resolved: HashMap<Vec<String>, Uuid>,
     todo: VecDeque<Vec<String>>,
@@ -101,29 +99,6 @@ fn layout_path(entry: &Entry, layout: Layout) -> Vec<String> {
     SourceRoots::default().layout_path(entry, layout)
 }
 
-/// Change a complete subtree, retaining separate files with equal names.
-pub fn rename(entries: &mut [Entry], old: &[String], new: &[String]) -> bool {
-    if old.is_empty()
-        || !valid_path(new)
-        || entries
-            .iter()
-            .filter_map(|e| e.upload_path.as_ref())
-            .filter(|path| path.starts_with(old))
-            .any(|path| path.len() - old.len() + new.len() > 64)
-    {
-        return false;
-    }
-    for entry in entries {
-        if let Some(path) = &mut entry.upload_path
-            && path.starts_with(old)
-        {
-            let suffix = path[old.len()..].to_vec();
-            *path = new.iter().cloned().chain(suffix).collect();
-        }
-    }
-    true
-}
-
 impl Imports {
     pub(super) fn batch_folder(world: &crate::world::World, requested: Uuid) -> Uuid {
         if requested.is_nil() { world.inventory.root } else { requested }
@@ -153,7 +128,6 @@ impl Imports {
         roots.include = prefs.include_source_folder;
         self.update_source_roots(roots);
         if layout_changed {
-            self.folders.editing = None;
             self.folders.collapsed.clear();
             for entry in self.entries.iter_mut().filter(|entry| !entry.local) {
                 entry.upload_path = Some(self.folders.roots.layout_path(entry, layout));
@@ -225,7 +199,6 @@ impl Imports {
         }
         if mode_changed {
             self.folders.collapsed.clear();
-            self.folders.editing = None;
         }
     }
 

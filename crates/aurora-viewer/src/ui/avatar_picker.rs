@@ -4,6 +4,7 @@
 //   llui/llscrolllistctrl.cpp, llui/llscrolllistctrl.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (RLVa:KB, @shownames Near Me tab)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -209,7 +210,7 @@ impl AvatarPicker {
             egui::Frame::new().fill(p.field).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.set_min_height(list_h);
-                egui::ScrollArea::vertical()
+                crate::ui::scroll_area::ScrollArea::vertical()
                     .id_salt((&self.id, self.tab))
                     .max_height(list_h)
                     .auto_shrink([false, false])
