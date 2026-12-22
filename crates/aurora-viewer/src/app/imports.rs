@@ -1369,8 +1369,7 @@ impl App {
                 continue;
             };
             if entry.preview_generation != prepared.generation {
-                entry.local_pending = false;
-                entry.local_again = true;
+                entry.local_outdated(prepared.generation);
                 self.scene.jobs.discard(prepared);
                 continue;
             }

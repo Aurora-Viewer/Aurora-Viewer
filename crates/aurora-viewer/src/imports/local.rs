@@ -1224,6 +1224,7 @@ impl Imports {
         entry.local_again = false;
         entry.local_failed_generation = None;
         let generation = entry.preview_generation;
+        entry.local_job_generation = generation;
         let options = entry.options;
         let tx = self.tx.clone();
         let wake = ctx.clone();
@@ -1264,8 +1265,7 @@ impl Imports {
                 continue;
             };
             if entry.preview_generation != prepared.generation {
-                entry.local_pending = false;
-                entry.local_again = true;
+                entry.local_outdated(prepared.generation);
                 jobs.discard(prepared);
                 continue;
             }
@@ -1916,6 +1916,10 @@ mod tests {
         assert!(!imports.install_local_meshes(&mut streamer, &mut looks, &jobs));
         assert!(!imports.entries[0].local_published && imports.entries[0].wants_local());
         imports.publish_local(id, &jobs, &ctx, None);
+        // (an older one coming back late leaves the new one its place)
+        let older = imports.entries[0].preview_generation - 1;
+        imports.entries[0].local_outdated(older);
+        assert!(imports.entries[0].local_pending && !imports.entries[0].local_again);
         receive(&mut imports);
         assert!(imports.install_local_meshes(&mut streamer, &mut looks, &jobs));
         let original = imports.entries[0].local_mesh_ids[0];

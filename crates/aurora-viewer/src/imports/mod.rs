@@ -596,6 +596,8 @@ pub struct Entry {
     /// row or its preview changed meanwhile): it is prepared again, a first
     /// Try it on included.
     pub local_again: bool,
+    /// The generation being prepared (`local_pending`).
+    pub local_job_generation: u64,
     pub local_slots: HashMap<Uuid, u32>,
     pub local_mesh_ids: Vec<Uuid>,
     /// A local mesh's faces' two looks (`local::UPLOAD_LOOK`, `FULL_LOOK`):
@@ -721,6 +723,15 @@ impl Entry {
             && self.local_failed_generation != Some(self.preview_generation)
     }
 
+    /// What was prepared for `generation` came out of date: prepared again,
+    /// unless a newer one is already on its way.
+    pub fn local_outdated(&mut self, generation: u64) {
+        if self.local_job_generation == generation {
+            self.local_pending = false;
+            self.local_again = true;
+        }
+    }
+
     pub fn invalidate_preview(&mut self) -> Option<String> {
         self.preview_generation += 1;
         // Keep the last model on screen while a worker prepares its replacement.
@@ -794,6 +805,7 @@ impl Entry {
             local_generation: 0,
             local_failed_generation: None,
             local_again: false,
+            local_job_generation: 0,
             local_slots: HashMap::new(),
             local_mesh_ids: Vec::new(),
             local_mesh_materials: Vec::new(),
@@ -2211,8 +2223,7 @@ impl Imports {
                                 }
                             }
                         } else {
-                            entry.local_pending = false;
-                            entry.local_again = true;
+                            entry.local_outdated(generation);
                         }
                     }
                 }
