@@ -27,6 +27,9 @@ const EDGE: usize = 3;
 /// back and forth. (A goal in the window that cannot be reached has no way:
 /// the straight walk.)
 const LAST_RESORT: f32 = 10_000.0;
+/// The places where the goal's side leaves the window are kept this far
+/// apart.
+const EXIT_SPACING: f32 = 2.0;
 /// Such an edge costs this much more for each metre it is nearer than
 /// [`BEEN_FAR`] to where the walk has been: it goes on, not back.
 const BEEN_COST: f32 = 10.0;
@@ -35,6 +38,9 @@ const BEEN_FAR: f32 = 20.0;
 /// even when it is nearer the goal, else the walk would come back to the
 /// spot of the wall nearest the goal again and again.
 const BEEN_NEAR: f32 = 6.0;
+/// The places of the last metres walked (one each 2 m: 10 m) are not where
+/// it has been: an edge ahead along a wall is near them, and is the way on.
+const BEEN_RECENT: usize = 5;
 /// What an edge of the window costs, walking along something, for turning
 /// from the way the walk goes: this much for a right angle, twice for back.
 const HEADING_COST: f32 = 50.0;
@@ -53,11 +59,22 @@ pub fn answer(grid: &Grid, r: &Request) -> Outcome {
         return Outcome::Keep;
     }
     let trail = along_trail(grid, r);
-    let mut planned = search(grid, r, goal, grid.around(goal, r.slack, GOAL_SPARE));
+    let ends = grid.around(goal, r.slack, GOAL_SPARE);
+    let mut planned = search(grid, r, goal, ends.clone(), &[]);
     if matches!(planned, Found::Nothing(_)) && trail.is_none() {
         let foot = grid.at_foot_of(goal, r.slack);
         if !foot.is_empty() {
-            planned = search(grid, r, goal, foot);
+            planned = search(grid, r, goal, foot, &[]);
+        }
+    }
+    // the goal in the window, the way to it out of it (a road winding up a
+    // hill, a maze): when the goal's side runs to the window's edge, walk to
+    // the edge, toward where it leaves, and plan again from there. A goal
+    // shut in (a closed room, a ledge too high) has no way: the straight walk.
+    if matches!(planned, Found::Nothing(_)) && trail.is_none() && grid.contains(goal) {
+        let exits = exits(grid, &ends);
+        if !exits.is_empty() {
+            planned = search(grid, r, goal, ends, &exits);
         }
     }
     let route = |points, complete| Outcome::Route { points, complete };
@@ -219,14 +236,60 @@ impl Ord for Open {
     }
 }
 
-/// A* to one of the places `ends`, beside `goal`.
-fn search(grid: &Grid, r: &Request, goal: Vec3, ends: Vec<Node>) -> Found {
+/// Where the places that lead to `ends` reach the edge of the window, a few
+/// metres apart: what comes to them from the edge, so following the moves
+/// backwards (a drop leads down, not up).
+fn exits(grid: &Grid, ends: &[Node]) -> Vec<Vec2> {
+    let mut seen = vec![false; grid.len()];
+    let mut todo = Vec::new();
+    for &n in ends {
+        if !std::mem::replace(&mut seen[n as usize], true) {
+            todo.push(n);
+        }
+    }
+    let (mut exits, mut spots) = (Vec::new(), HashSet::new());
+    let mut near = Vec::new();
+    while let Some(at) = todo.pop() {
+        if grid.edge_distance(at) < EDGE {
+            let p = grid.point(at).truncate();
+            if spots.insert((p / EXIT_SPACING).floor().as_ivec2()) {
+                exits.push(p);
+            }
+            continue;
+        }
+        near.clear();
+        grid.next(at, &mut |n, _| near.push(n));
+        for &n in &near {
+            if seen[n as usize] {
+                continue;
+            }
+            let mut back = false;
+            grid.next(n, &mut |m, _| back |= m == at);
+            if back {
+                seen[n as usize] = true;
+                todo.push(n);
+            }
+        }
+    }
+    exits
+}
+
+/// A* to one of the places `ends`, beside `goal`; or, given `exits`, to the
+/// edge of the window nearest them.
+fn search(grid: &Grid, r: &Request, goal: Vec3, ends: Vec<Node>, exits: &[Vec2]) -> Found {
     let mut reached = Reached {
         from: vec![NOWHERE; grid.len()],
         cost: vec![f32::INFINITY; grid.len()],
     };
     let mut open = BinaryHeap::new();
-    let to_goal = |n: Node| grid.point(n).truncate().distance(goal.truncate());
+    let toward = |p: Vec2| {
+        if exits.is_empty() {
+            p.distance(goal.truncate())
+        } else {
+            exits.iter().map(|e| e.distance(p)).fold(f32::MAX, f32::min)
+        }
+    };
+    let to_goal = |n: Node| toward(grid.point(n).truncate());
     let push = |reached: &mut Reached, open: &mut BinaryHeap<Reverse<Open>>, node: Node, from: Node, cost: f32| {
         if cost < reached.cost[node as usize] {
             reached.cost[node as usize] = cost;
@@ -250,8 +313,8 @@ fn search(grid: &Grid, r: &Request, goal: Vec3, ends: Vec<Node>) -> Found {
         }
     }
     let ends: HashSet<Node> = ends.into_iter().collect();
-    let inside = grid.contains(goal);
-    let far = r.start.truncate().distance(goal.truncate());
+    let inside = grid.contains(goal) && exits.is_empty();
+    let far = toward(r.start.truncate());
     let mut visited = 0;
     while let Some(Reverse(at)) = open.pop() {
         if at.arrived {
@@ -278,7 +341,8 @@ fn search(grid: &Grid, r: &Request, goal: Vec3, ends: Vec<Node>) -> Found {
                 0.0
             } else {
                 let p = grid.point(at.node).truncate();
-                let been = r.been.iter().map(|b| b.truncate().distance(p)).fold(BEEN_FAR, f32::min);
+                let old = &r.been[..r.been.len().saturating_sub(BEEN_RECENT)];
+                let been = old.iter().map(|b| b.truncate().distance(p)).fold(BEEN_FAR, f32::min);
                 let back = (BEEN_FAR - been) * BEEN_COST + if been < BEEN_NEAR { LAST_RESORT } else { 0.0 };
                 match r.heading {
                     Some(on) => back + (1.0 - (p - r.start.truncate()).normalize_or_zero().dot(on)) * HEADING_COST,

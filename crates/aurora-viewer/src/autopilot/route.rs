@@ -703,6 +703,13 @@ mod tests {
     }
 
     #[test]
+    fn a_goal_behind_a_wall_longer_than_the_window_is_reached() {
+        let long_wall = Place::new().with([120.0, 60.0, 0.0], [120.5, 200.0, 4.0]);
+        let mut walk = Walk::to(long_wall, [116.0, 130.0, 0.0], [124.0, 130.0, 0.0]);
+        assert_eq!(walk.run(150.0), Some(Finish::Arrived), "at {}", walk.feet());
+    }
+
+    #[test]
     fn a_walk_across_a_region_ends_on_the_spot() {
         let long_wall = Place::new().with([120.0, 60.0, 0.0], [120.5, 200.0, 4.0]);
         let places = std::iter::once(long_wall).chain((0..6).map(|seed| town(seed, 120)));
@@ -761,10 +768,9 @@ mod tests {
 
     #[test]
     fn no_way_at_all_is_the_straight_walk_and_its_end() {
-        let closed = Place::new().with([104.0, 60.0, 0.0], [104.2, 140.0, 3.0]);
-        let mut walk = Walk::to(closed, [100.0, 100.0, 0.0], [110.0, 100.0, 0.0]);
+        let mut walk = Walk::to(crate::pathing::tests::shut_in(), [146.0, 130.0, 0.0], [154.0, 130.0, 0.0]);
         assert_eq!(walk.run(20.0), Some(Finish::NoProgress));
-        assert!(walk.feet().x > 103.0, "it did try");
+        assert!(walk.feet().x > 149.0, "it did try");
         assert_eq!(walk.reroutes, 0);
     }
 

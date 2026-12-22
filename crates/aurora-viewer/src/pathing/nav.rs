@@ -32,7 +32,7 @@ const BEEN_KEPT: usize = 200;
 /// Walked this far without getting [`PROGRESS`] nearer the goal, the walk
 /// goes straight as it always did: round a goal it cannot reach, it would
 /// wander on. (A guess: a walk round a long building fits in it.)
-const DETOUR: f32 = 150.0;
+const DETOUR: f32 = 300.0;
 
 /// How long the walk stands for a first plan, or for one after a stop:
 /// better than setting off into the wall it goes round.

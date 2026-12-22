@@ -301,9 +301,14 @@ fn a_doorway_is_taken_when_a_body_fits() {
         let way = doorway(y, 1.0).way([100.0, 97.0, 0.0], [108.0, 97.0, 0.0]);
         assert!(length(at([100.0, 97.0, 0.0]), &way) < 20.0, "{way:?}");
     }
-    // narrower than the body: the wall is longer than the window
+    // narrower than the body: not through it (the wall is longer than the
+    // window: along it to the window's edge, at most)
     for y in [100.0, 100.06, 100.13] {
-        assert_eq!(doorway(y, 0.6).ask([100.0, 100.0, 0.0], [108.0, 100.0, 0.0]), Outcome::None);
+        let answer = doorway(y, 0.6).ask([100.0, 100.0, 0.0], [108.0, 100.0, 0.0]);
+        assert!(
+            matches!(answer, Outcome::None | Outcome::Route { complete: false, .. }),
+            "{answer:?}"
+        );
     }
 }
 
@@ -477,9 +482,13 @@ fn the_route_under_way_is_kept_until_something_closes_it() {
         ..request([100.3, 100.2, 0.0], [108.0, 100.0, 0.0])
     };
     assert_eq!(place.answer(again.clone()), Outcome::Keep);
-    // the door closes
+    // the door closes: not through it any more
     place = place.with([104.0, 102.0, 0.0], [104.2, 104.0, 2.3]);
-    assert_eq!(place.answer(again), Outcome::None);
+    let answer = place.answer(again);
+    assert!(
+        matches!(answer, Outcome::None | Outcome::Route { complete: false, .. }),
+        "{answer:?}"
+    );
 }
 
 #[test]
@@ -506,12 +515,16 @@ fn the_leaders_steps_lead_through_what_the_plan_cannot_see() {
         "{points:?}"
     );
     assert!(points.len() < trail.len(), "it skips ahead: {points:?}");
-    // stopped there: no way any more
+    // stopped there: not that way any more
     let stopped = Request {
         blocked: vec![stop([104.0, 103.0, 0.0])],
         ..r
     };
-    assert_eq!(place.answer(stopped), Outcome::None);
+    let answer = place.answer(stopped);
+    assert!(
+        matches!(answer, Outcome::None | Outcome::Route { complete: false, .. }),
+        "{answer:?}"
+    );
 }
 
 #[test]
@@ -551,10 +564,32 @@ fn a_wall_longer_than_the_window_is_walked_along_not_back() {
         panic!("a way along the wall");
     };
     let end = points[points.len() - 1];
-    assert!(end.y > 155.0 && end.x < 120.0, "on along the wall, not back: {end}");
+    assert!(end.y > 152.0 && end.x < 120.0, "on past the wall's side, not back: {end}");
     // before: no edge nearer the goal, no way at all
     let plain = request([119.3, 147.4, 0.0], [246.0, 128.0, 0.0]);
     assert!(matches!(place.answer(plain), Outcome::Route { complete: false, .. }));
+}
+
+#[test]
+fn a_goal_behind_a_wall_longer_than_the_window_is_gone_round() {
+    // the goal 8 m away, the way round the end of a wall 70 m off
+    let place = Place::new().with([120.0, 60.0, 0.0], [120.5, 200.0, 4.0]);
+    let Outcome::Route { points, complete: false } = place.answer(request([116.0, 130.0, 0.0], [124.0, 130.0, 0.0])) else {
+        panic!("a way to the edge of the window");
+    };
+    let end = points[points.len() - 1];
+    assert!(end.x < 120.0 && (end.y - 130.0).abs() > 15.0, "along the wall, to the edge: {end}");
+    // shut in, still no way
+    assert_eq!(shut_in().answer(request([146.0, 130.0, 0.0], [154.0, 130.0, 0.0])), Outcome::None);
+}
+
+/// A yard with no way in, round (154, 130), well inside a window.
+pub fn shut_in() -> Place {
+    Place::new()
+        .with([150.0, 125.0, 0.0], [150.5, 135.0, 4.0])
+        .with([158.0, 125.0, 0.0], [158.5, 135.0, 4.0])
+        .with([150.0, 125.0, 0.0], [158.5, 125.5, 4.0])
+        .with([150.0, 135.0, 0.0], [158.5, 135.5, 4.0])
 }
 
 #[test]
