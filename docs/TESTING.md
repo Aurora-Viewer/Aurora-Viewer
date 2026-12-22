@@ -12513,9 +12513,10 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   notifications" does not bring them back. Open People › Friends, Nova's
   "…" menu or her contact sheet: "Mute online / offline alerts" is on
   (kept in memory only). The demo sends no presence change after 360: to
-  see her alerts come back, start the demo again and turn the entry off
-  between frames 60 and 300; she then gets her lines and toasts at 300 and
-  360 too.
+  see her alerts come back, start the demo again with `AURORA_FPS_LIMIT=10`
+  and turn the entry off between frames 60 and 300 (about 24 s at that
+  rate, a fraction of a second uncapped); she then gets her lines and
+  toasts at 300 and 360 too.
     In Aurora's look, Friends has no display-options gear: search, profile
     pictures and friendship rights stay available. Contact-set lists always
     show pictures; names use the set's explicit UI-name appearance and
