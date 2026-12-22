@@ -599,7 +599,8 @@ pub struct DrawCmd {
     pub base_vertex: i32,
     pub record: u32,
     /// World bounding sphere (center, radius) for the GPU occlusion test;
-    /// radius 0 = never culled.
+    /// radius 0 = never culled; negative radius = avatar (magnitude is the
+    /// radius, exempt from CPU distant culling).
     pub bounds: [f32; 4],
 }
 

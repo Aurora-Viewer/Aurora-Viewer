@@ -4258,7 +4258,7 @@ fn cull_cmds_to_view(view_proj: Mat4, list: &[DrawCmd]) -> Vec<DrawCmd> {
     let planes = crate::gpu_cull::view_planes(view_proj).map(|p| p.to_array());
     list.iter()
         .filter(|c| {
-            c.bounds[3] <= 0.0 || crate::gpu_cull::sphere_in(&planes, Vec3::new(c.bounds[0], c.bounds[1], c.bounds[2]), c.bounds[3])
+            c.bounds[3] == 0.0 || crate::gpu_cull::sphere_in(&planes, Vec3::new(c.bounds[0], c.bounds[1], c.bounds[2]), c.bounds[3].abs())
         })
         .copied()
         .collect()
@@ -17154,7 +17154,7 @@ impl Backend {
             cull.clear();
             for (l, kind) in main_lists {
                 cull.extend(l.iter().map(|c| CullDraw {
-                    sphere: c.bounds,
+                    sphere: [c.bounds[0], c.bounds[1], c.bounds[2], c.bounds[3].abs()],
                     kind,
                     _pad: [0; 3],
                 }));

@@ -7246,9 +7246,12 @@ impl Scene {
             // its faces below: each level over the pixels its fade keeps
             // (object.wgsl `glow_amount`). Without it a lamp's glow dims
             // where the old level still covers the new one (lod_fade.rs)
+            // Negative radius marks avatar draws so the CPU distant filter
+            // skips them (matching gpu_cull.rs); occlusion takes `.abs()`.
+            let cmd_r = if avatar.is_some() { -sr.abs() } else { sr };
             for f in self.lod_fade.old_faces(idx) {
                 if f.glow && face_in_view(f) && f.pass != Pass::Blend && f.pass != Pass::Hidden {
-                    let cmd = f.cmd.with_bounds(sc, sr);
+                    let cmd = f.cmd.with_bounds(sc, cmd_r);
                     if f.glow_pool {
                         l.glow_alpha.push(cmd);
                     } else {
@@ -7259,7 +7262,7 @@ impl Scene {
             for f in &g.faces {
                 // object sphere for the GPU occlusion test
                 let in_view = face_in_view(f);
-                let cmd = f.cmd.with_bounds(sc, sr);
+                let cmd = f.cmd.with_bounds(sc, cmd_r);
                 let pass = f.pass;
                 // blended faces glow in their sorted place; hidden faces do not glow
                 if f.glow && in_view && pass != Pass::Blend && pass != Pass::Hidden {
