@@ -142,6 +142,9 @@ pub fn show(
             });
         });
     });
+    if close {
+        closed_by_user(ctx, slot);
+    }
     (open && !close, events)
 }
 
@@ -274,6 +277,12 @@ fn full_target(t: CompileTarget) -> &'static str {
         CompileTarget::LslLuau => aurora_i18n::tr!("script-target-lsl-luau"),
         CompileTarget::Luau => aurora_i18n::tr!("script-target-luau"),
     }
+}
+
+/// The user closed the window of `slot` by its Close button, or by taking
+/// its last object out: it opens inside the viewer the next time.
+pub fn closed_by_user(ctx: &egui::Context, slot: usize) {
+    widgets::closed_by_user(ctx, &window_id(slot));
 }
 
 /// Forget the chosen target once the window is closed.
@@ -820,6 +829,58 @@ mod tests {
                 show(ctx, p, 0, queue, None, false);
             },
         );
+    }
+
+    /// Moved outside the viewer, then closed by its Close button: each
+    /// window forgets it for itself.
+    #[test]
+    fn closed_by_its_close_button_it_opens_inside_the_next_time() {
+        let mut frames = widgets::elide_tests::Frames::new();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&frames.ctx, 1.0);
+        let ctx = frames.ctx.clone();
+        let [first, second] = [0, 1].map(|slot| egui::Id::unique(window_id(slot).as_str()));
+        for window in [first, second] {
+            crate::outside::want(&ctx, window, true);
+        }
+        crate::outside::set_native(&ctx, second, true);
+        let mut queue = ScriptQueue::new(QueueKind::Reset, Vec::new());
+        queue.done = true;
+        let mut open = true;
+        let mut frame = |events, open: &mut bool| {
+            frames.run(events, |ui| {
+                *open &= show(ui.ctx(), &theme.palette(), 1, &queue, None, false).0;
+            })
+        };
+        let mut texts = Vec::new();
+        for _ in 0..8 {
+            texts = frame(Vec::new(), &mut open);
+        }
+        assert!(open && crate::outside::wanted(&ctx, second));
+        let label = aurora_i18n::tr!("common-close");
+        let close = texts
+            .iter()
+            .find(|text| text.source == label)
+            .expect("the Close button")
+            .rect
+            .center();
+        for pressed in [true, false] {
+            frame(
+                vec![
+                    egui::Event::PointerMoved(close),
+                    egui::Event::PointerButton {
+                        pos: close,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                &mut open,
+            );
+        }
+        assert!(!open);
+        assert!(!crate::outside::wanted(&ctx, second));
+        assert!(crate::outside::wanted(&ctx, first), "the first window was not closed");
     }
 
     /// A recompile of three objects: one listed with a failure (opened by

@@ -837,6 +837,7 @@ impl App {
                 .iter()
                 .any(|w| w.slot == slot && w.recompile.as_ref().is_some_and(|r| r.objects.is_empty()))
             {
+                ui::script_queue::closed_by_user(ctx, slot);
                 self.close_queue(ctx, slot);
             }
         }
