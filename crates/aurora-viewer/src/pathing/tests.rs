@@ -84,7 +84,7 @@ impl Place {
 
     pub fn snapshot(&self, request: Request) -> Snapshot {
         Snapshot {
-            corner: window(request.start, request.goal),
+            corner: window(request.start, request.goal, request.wide),
             pieces: self
                 .boxes
                 .iter()
@@ -188,6 +188,7 @@ pub(crate) fn request(start: [f32; 3], goal: [f32; 3]) -> Request {
         blocked: Vec::new(),
         been: Vec::new(),
         heading: None,
+        wide: false,
     }
 }
 
@@ -579,6 +580,13 @@ fn a_goal_behind_a_wall_longer_than_the_window_is_gone_round() {
     };
     let end = points[points.len() - 1];
     assert!(end.x < 120.0 && (end.y - 130.0).abs() > 15.0, "along the wall, to the edge: {end}");
+    // in the wide window, the ends of a wall 60 m long
+    let shorter = Place::new().with([120.0, 100.0, 0.0], [120.5, 160.0, 4.0]);
+    let wide = Request {
+        wide: true,
+        ..request([116.0, 130.0, 0.0], [124.0, 130.0, 0.0])
+    };
+    assert!(matches!(shorter.answer(wide), Outcome::Route { complete: true, .. }));
     // shut in, still no way
     assert_eq!(shut_in().answer(request([146.0, 130.0, 0.0], [154.0, 130.0, 0.0])), Outcome::None);
     // stopped on the way: no lap of the window's edges either
@@ -608,12 +616,34 @@ fn a_stale_answer_is_thrown_away() {
     nav.ask(1, goal, now);
     assert!(!nav.due(goal, None, false, now + Duration::from_secs(5)), "one at a time");
     nav.shift(Vec3::X * 256.0);
-    assert!(!nav.answered(1, &Outcome::None), "asked before the origin moved");
+    assert!(!nav.answered(1, &Outcome::None, Vec3::ZERO), "asked before the origin moved");
     assert!(nav.leads());
     assert!(nav.due(goal, None, false, now), "asked again at once");
     nav.ask(2, goal, now);
     assert!(nav.stalled(Vec3::ZERO, Vec3::X, false, now));
-    assert!(!nav.answered(2, &Outcome::Direct { floor: 20.0 }), "asked before the stop");
+    assert!(
+        !nav.answered(2, &Outcome::Direct { floor: 20.0 }, Vec3::ZERO),
+        "asked before the stop"
+    );
+}
+
+#[test]
+fn a_route_that_goes_round_more_than_on_widens_the_window() {
+    let now = Instant::now();
+    let goal = Vec3::new(30.0, 0.0, 0.0);
+    let answer = |points: Vec<Vec3>| {
+        let mut nav = Navigator::default();
+        nav.start();
+        nav.ask(1, goal, now);
+        assert!(nav.answered(1, &Outcome::Route { points, complete: false }, Vec3::ZERO));
+        nav.wide()
+    };
+    // round a box on the way: on
+    assert!(!answer(vec![Vec3::new(10.0, 3.0, 0.0), Vec3::new(20.0, 0.0, 0.0)]));
+    // along a wall across it: round
+    assert!(answer(vec![Vec3::new(2.0, 18.0, 0.0)]));
+    // a step aside tells nothing
+    assert!(!answer(vec![Vec3::new(0.0, 2.0, 0.0)]));
 }
 
 #[test]
@@ -623,7 +653,7 @@ fn plans_are_spaced_and_follow_the_goal() {
     nav.start();
     let goal = Vec3::new(10.0, 0.0, 20.0);
     nav.ask(1, goal, now);
-    assert!(nav.answered(1, &Outcome::Direct { floor: 20.0 }));
+    assert!(nav.answered(1, &Outcome::Direct { floor: 20.0 }, Vec3::ZERO));
     let moved = goal + Vec3::X * 2.5;
     assert!(!nav.due(moved, None, true, now + Duration::from_millis(300)));
     assert!(nav.due(moved, None, true, now + Duration::from_millis(600)));
@@ -653,7 +683,11 @@ fn three_stops_without_progress_end_it() {
     assert!(nav.stalled(Vec3::X * 5.0, Vec3::X, false, now), "nearer the goal: three more");
     nav.ask(1, goal, later);
     assert!(nav.blocked().is_empty(), "the spots open again");
-    assert!(nav.answered(1, &Outcome::None));
+    assert!(nav.answered(1, &Outcome::None, Vec3::ZERO));
+    assert!(nav.leads() && nav.wide() && nav.holds(0.01), "no way: the wide window, standing");
+    assert!(nav.due(goal, None, false, later), "at once");
+    nav.ask(2, goal, later);
+    assert!(nav.answered(2, &Outcome::None, Vec3::ZERO));
     assert!(!nav.leads());
     assert!(!nav.stalled(Vec3::X * 15.0, Vec3::X, false, now), "no way: as without a route");
 }
@@ -676,7 +710,7 @@ fn a_heavy_place_is_planned_less_often_even_after_a_runner() {
     let mut nav = Navigator::default();
     nav.start();
     nav.ask(1, Vec3::ZERO, now);
-    assert!(nav.answered(1, &Outcome::Direct { floor: 0.0 }));
+    assert!(nav.answered(1, &Outcome::Direct { floor: 0.0 }, Vec3::ZERO));
     nav.took = Duration::from_millis(400);
     let moved = Vec3::X * 5.0;
     assert!(!nav.due(moved, None, false, now + Duration::from_millis(1500)));

@@ -137,7 +137,7 @@ impl AutoPilot {
     /// False when it is stale: nothing changes.
     pub fn planned(&mut self, generation: u64, outcome: Outcome, position: Vec3, lift: f32) -> bool {
         let led = self.leads();
-        if !self.nav.answered(generation, &outcome) || self.flying {
+        if !self.nav.answered(generation, &outcome, position - Vec3::Z * lift) || self.flying {
             return false;
         }
         match outcome {
@@ -463,6 +463,7 @@ mod tests {
                         blocked: self.pilot.nav.blocked(),
                         been: self.pilot.nav.been().to_vec(),
                         heading: self.pilot.nav.heading(),
+                        wide: self.pilot.nav.wide(),
                     }),
                 };
                 // (a tenth of a second for the snapshot and the worker)
@@ -582,8 +583,11 @@ mod tests {
         // and once a plan found no way
         let mut lost = plain.clone();
         lost.plan_ways(true, from);
+        // (no way in the window, nor in the wide one)
         lost.nav.ask(1, to, Instant::now());
         assert!(lost.planned(1, Outcome::None, from, LIFT));
+        lost.nav.ask(2, to, Instant::now());
+        assert!(lost.planned(2, Outcome::None, from, LIFT));
         let (mut position, mut yaw) = (from, 1.0f32);
         for _ in 0..400 {
             let step = plain.step(position, yaw, 1.0 / 60.0);
@@ -707,6 +711,25 @@ mod tests {
         let long_wall = Place::new().with([120.0, 60.0, 0.0], [120.5, 200.0, 4.0]);
         let mut walk = Walk::to(long_wall, [116.0, 130.0, 0.0], [124.0, 130.0, 0.0]);
         assert_eq!(walk.run(150.0), Some(Finish::Arrived), "at {}", walk.feet());
+    }
+
+    #[test]
+    fn a_wall_the_window_does_not_see_the_end_of_is_gone_round_in_the_wide_one() {
+        // its ends 30 m off: out of the first window, in the wide one
+        let wall = Place::new().with([120.0, 100.0, 0.0], [120.5, 160.0, 4.0]);
+        let mut walk = Walk::to(wall, [116.0, 130.0, 0.0], [124.0, 130.0, 0.0]);
+        let mut walked = 0.0;
+        let finish = (0..(90.0 / walk.dt) as u32).find_map(|_| {
+            let from = walk.feet();
+            let finish = walk.frame();
+            walked += from.truncate().distance(walk.feet().truncate());
+            finish
+        });
+        assert_eq!(finish, Some(Finish::Arrived), "at {}", walk.feet());
+        assert!(walk.pilot.nav.wide());
+        assert_eq!(walk.reroutes, 0);
+        // round one end and back, not to and fro (the shortest is 61 m)
+        assert!(walked < 80.0, "{walked} m walked");
     }
 
     #[test]

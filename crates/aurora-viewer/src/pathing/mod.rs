@@ -47,8 +47,21 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub const CELL: f32 = 0.25;
 /// Cells on a side of the window planned at once: 40 m.
 pub const WINDOW_CELLS: usize = 160;
-/// Half the side of that window.
-pub const WINDOW_HALF: f32 = WINDOW_CELLS as f32 * CELL * 0.5;
+/// The wide window, 80 m, for a walk whose first window saw no way to its
+/// goal (a ramp that starts on the far side of a building, a long wall).
+/// Four times the cells, and several times the plan's time: only the walks
+/// that need it pay for it.
+pub const WIDE_CELLS: usize = 320;
+
+/// Cells on a side of the window.
+pub fn cells(wide: bool) -> usize {
+    if wide { WIDE_CELLS } else { WINDOW_CELLS }
+}
+
+/// Half the side of the window.
+pub fn half(wide: bool) -> f32 {
+    cells(wide) as f32 * CELL * 0.5
+}
 /// How far above and below the walk the window reaches: two or three
 /// storeys, not the skyboxes over them.
 pub const WINDOW_REACH_Z: f32 = 12.0;
@@ -257,16 +270,19 @@ pub struct Request {
     pub been: Vec<Vec3>,
     /// The way it goes, while its routes end at the edge of their window.
     pub heading: Option<Vec2>,
+    /// In the wide window ([`WIDE_CELLS`]).
+    pub wide: bool,
 }
 
 /// The south-west corner of the window for a walk from `start` to `goal`:
 /// it holds the start and as much as it can of the way. On the cells'
 /// lattice, so that two snapshots cut the world into the same cells.
-pub fn window(start: Vec3, goal: Vec3) -> Vec2 {
+pub fn window(start: Vec3, goal: Vec3, wide: bool) -> Vec2 {
+    let half = half(wide);
     let way = (goal - start).truncate();
-    let ahead = way.clamp_length_max((WINDOW_HALF - 8.0) * 2.0) * 0.5;
+    let ahead = way.clamp_length_max((half - 8.0) * 2.0) * 0.5;
     let middle = start.truncate() + ahead;
-    ((middle - Vec2::splat(WINDOW_HALF)) / CELL).round() * CELL
+    ((middle - Vec2::splat(half)) / CELL).round() * CELL
 }
 
 /// The heights the window covers: what lies above or below is another place.

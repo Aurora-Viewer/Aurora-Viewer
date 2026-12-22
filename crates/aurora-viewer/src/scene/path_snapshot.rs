@@ -99,8 +99,8 @@ fn recent_refusal(world: &World) -> Option<&crate::world::worldmap::Collision> {
 }
 
 /// The land of the loaded regions under the window.
-fn lands(world: &World, corner: Vec2) -> Vec<Land> {
-    let side = Vec2::splat(pathing::WINDOW_HALF * 2.0);
+fn lands(world: &World, corner: Vec2, wide: bool) -> Vec<Land> {
+    let side = Vec2::splat(pathing::half(wide) * 2.0);
     world
         .regions
         .values()
@@ -163,10 +163,10 @@ impl Scene {
     /// List what the window of `request` holds.
     pub fn begin_path_snapshot(&self, world: &World, request: Request) -> PathSnapshot {
         let started = Instant::now();
-        let corner = pathing::window(request.start, request.goal);
+        let corner = pathing::window(request.start, request.goal, request.wide);
         let (low, high) = pathing::window_heights(request.start, request.goal);
         let mut candidates = Vec::new();
-        let far = corner + Vec2::splat(pathing::WINDOW_HALF * 2.0);
+        let far = corner + Vec2::splat(pathing::half(request.wide) * 2.0);
         self.pick.box_candidates(corner.extend(low), far.extend(high), &mut candidates);
         let avatars = world
             .objects
@@ -183,7 +183,7 @@ impl Scene {
             snapshot: Snapshot {
                 corner,
                 pieces: Vec::with_capacity(candidates.len()),
-                lands: lands(world, corner),
+                lands: lands(world, corner, request.wide),
                 avatars,
                 request,
             },
@@ -378,6 +378,7 @@ mod tests {
             blocked: Vec::new(),
             been: Vec::new(),
             heading: None,
+            wide: false,
         }
     }
 

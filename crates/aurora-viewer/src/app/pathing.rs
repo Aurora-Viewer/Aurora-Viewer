@@ -229,6 +229,7 @@ impl App {
                 blocked: Vec::new(),
                 been: ap.nav.been().to_vec(),
                 heading: ap.nav.heading(),
+                wide: ap.nav.wide(),
             };
             ap.nav.ask(request.generation, goal, now);
             let request = Request {

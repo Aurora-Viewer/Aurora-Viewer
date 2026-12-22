@@ -53,6 +53,8 @@ pub enum Room {
 
 pub struct Grid {
     corner: Vec2,
+    /// Cells on a side: [`WINDOW_CELLS`], or [`WIDE_CELLS`].
+    side: usize,
     /// What a body needs above its feet.
     height: f32,
     columns: Vec<Column>,
@@ -228,6 +230,7 @@ struct Shares {
 /// What a thread makes of its share of the objects.
 struct Solids {
     corner: Vec2,
+    side: usize,
     height: f32,
     columns: Vec<Column>,
     near: Vec<[Vec3; 3]>,
@@ -238,10 +241,12 @@ impl Solids {
     /// Take pieces one after the other, up to about `most` triangles.
     fn of(snapshot: &Snapshot, shares: &Shares, most: usize, cancel: &AtomicBool) -> Solids {
         let r = &snapshot.request;
+        let side = cells(r.wide);
         let mut own = Solids {
             corner: snapshot.corner,
+            side,
             height: r.height.clamp(0.5, 4.0) + HEAD_MARGIN,
-            columns: std::iter::repeat_with(Column::default).take(WINDOW_CELLS * WINDOW_CELLS).collect(),
+            columns: std::iter::repeat_with(Column::default).take(side * side).collect(),
             near: Vec::new(),
             triangles: 0,
         };
@@ -276,9 +281,10 @@ impl Solids {
         {
             self.near.push(*t);
         }
+        let side = self.side;
         let range = |lo: f32, hi: f32| {
             let a = ((lo - REACH) / CELL - 0.5).ceil().max(0.0);
-            let b = ((hi + REACH) / CELL - 0.5).floor().min(WINDOW_CELLS as f32 - 1.0);
+            let b = ((hi + REACH) / CELL - 0.5).floor().min(side as f32 - 1.0);
             (a <= b).then_some((a as usize, b as usize))
         };
         let (Some((x0, x1)), Some((y0, y1))) = (
@@ -316,7 +322,7 @@ impl Solids {
         let corner = self.corner;
         for y in y0..=y1 {
             for x in x0..=x1 {
-                let column = &mut self.columns[y * WINDOW_CELLS + x];
+                let column = &mut self.columns[y * side + x];
                 let known = column.solids.iter().any(|s| s.0 <= lo.z && s.1 >= hi.z);
                 if known && !flat {
                     continue;
@@ -370,9 +376,11 @@ impl Grid {
     /// None when cancelled.
     pub fn build(snapshot: &Snapshot, cancel: &AtomicBool) -> Option<Grid> {
         let r = &snapshot.request;
-        let count = WINDOW_CELLS * WINDOW_CELLS;
+        let side = cells(r.wide);
+        let count = side * side;
         let mut grid = Grid {
             corner: snapshot.corner,
+            side,
             height: r.height.clamp(0.5, 4.0) + HEAD_MARGIN,
             columns: std::iter::repeat_with(Column::default).take(count).collect(),
             first: Vec::with_capacity(count + 1),
@@ -445,10 +453,10 @@ impl Grid {
 
     /// The ground, the water and the land that refuses us, per column.
     fn land(&mut self, lands: &[Land]) {
-        for y in 0..WINDOW_CELLS {
-            for x in 0..WINDOW_CELLS {
+        for y in 0..self.side {
+            for x in 0..self.side {
                 let c = self.middle(x, y);
-                let i = y * WINDOW_CELLS + x;
+                let i = y * self.side + x;
                 let Some((land, (height, slope))) = lands.iter().find_map(|l| Some((l, l.sample(c)?))) else {
                     // (no region there, or not loaded: nowhere to go)
                     self.columns[i].floors.clear();
@@ -482,7 +490,7 @@ impl Grid {
         self.fits = vec![Cell::new(None); self.places.len()];
         self.free = vec![Cell::new(None); self.places.len()];
         if let Some((x, y)) = self.cell(r.start.truncate()) {
-            let i = y * WINDOW_CELLS + x;
+            let i = y * self.side + x;
             self.wet = self.water[i].is_some_and(|w| w - r.start.z > DEEP_WATER);
             self.trespassing = self.refused[i].is_some_and(|top| r.start.z < top);
         }
@@ -495,7 +503,7 @@ impl Grid {
 
     fn cell(&self, p: Vec2) -> Option<(usize, usize)> {
         let c = ((p - self.corner) / CELL).floor();
-        let inside = |v: f32| v >= 0.0 && v < WINDOW_CELLS as f32;
+        let inside = |v: f32| v >= 0.0 && v < self.side as f32;
         (inside(c.x) && inside(c.y)).then_some((c.x as usize, c.y as usize))
     }
 
@@ -506,12 +514,12 @@ impl Grid {
     /// How far a place is from the edge of the window, in cells.
     pub fn edge_distance(&self, node: Node) -> usize {
         let (x, y) = self.xy(node);
-        x.min(y).min(WINDOW_CELLS - 1 - x).min(WINDOW_CELLS - 1 - y)
+        x.min(y).min(self.side - 1 - x).min(self.side - 1 - y)
     }
 
     fn xy(&self, node: Node) -> (usize, usize) {
         let i = self.places[node as usize].0 as usize;
-        (i % WINDOW_CELLS, i / WINDOW_CELLS)
+        (i % self.side, i / self.side)
     }
 
     fn floor(&self, node: Node) -> f32 {
@@ -529,8 +537,8 @@ impl Grid {
 
     fn column(&self, (x, y): (usize, usize), (dx, dy): (i32, i32)) -> Option<usize> {
         let (x, y) = (x as i32 + dx, y as i32 + dy);
-        let side = 0..WINDOW_CELLS as i32;
-        (side.contains(&x) && side.contains(&y)).then(|| y as usize * WINDOW_CELLS + x as usize)
+        let side = 0..self.side as i32;
+        (side.contains(&x) && side.contains(&y)).then(|| y as usize * self.side + x as usize)
     }
 
     /// The place `d` cells from `at` whose floor is the nearest to `z`, no
@@ -553,7 +561,7 @@ impl Grid {
     pub fn ground_of(&self, p: Vec3) -> Vec3 {
         self.cell(p.truncate())
             .and_then(|c| {
-                let floors = self.nodes_at(c.1 * WINDOW_CELLS + c.0).map(|n| self.floor(n));
+                let floors = self.nodes_at(c.1 * self.side + c.0).map(|n| self.floor(n));
                 floors
                     .clone()
                     .filter(|z| *z <= p.z + STEP_UP)

@@ -337,7 +337,7 @@ mod tests {
             let (start, goal) = (course.start(), course.goal());
             let deck = block([0.0, 0.0, -0.5], [SIZE.x, SIZE.y, 0.0]);
             let snapshot = Snapshot {
-                corner: window(start, goal),
+                corner: window(start, goal, false),
                 pieces: course
                     .blocks()
                     .iter()
@@ -371,6 +371,7 @@ mod tests {
                     blocked: Vec::new(),
                     been: Vec::new(),
                     heading: None,
+                    wide: false,
                 },
             };
             let outcome = plan(&snapshot, &std::sync::atomic::AtomicBool::new(false));

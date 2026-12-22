@@ -1554,7 +1554,8 @@ when unfocused") is ignored during a screenshot.
   planner as the demo does (`pathing:` lines, otherwise at debug level), with
   the feet where it was asked and the end of the route, in the region's
   coordinates. A walk stopped by something always logs where
-  (`autopilot: stopped by something at …`). For a walk that goes the wrong
+  (`autopilot: stopped by something at …`), and so does a walk that goes on
+  planning in the wide window (`no way seen within 20 m`). For a walk that goes the wrong
   way or will not take a ramp or stairs: look for `None` (no way seen), for a
   route that ends short of them, and for the stops at their foot.
 - **`AURORA_DEMO_AVATAR_TRAVEL=<mode>`**: at frame 600, `menu` opens

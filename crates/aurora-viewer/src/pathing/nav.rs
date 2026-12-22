@@ -37,6 +37,13 @@ const DETOUR: f32 = 300.0;
 /// How long the walk stands for a first plan, or for one after a stop:
 /// better than setting off into the wall it goes round.
 const HOLD: f32 = 1.0;
+/// A route to the edge of its window that brings the goal nearer by less
+/// than this share of its length goes round something the window does not
+/// see the end of: the walk looks in the wide window from then on. (A
+/// guess: a box on the way costs a tenth, a wall across it more than half.)
+const GOES_ROUND: f32 = 0.5;
+/// Routes shorter than this tell nothing of the way.
+const GOES_ROUND_FROM: f32 = 4.0;
 
 #[derive(Clone, Debug, Default)]
 pub struct Navigator {
@@ -72,6 +79,8 @@ pub struct Navigator {
     detour: Option<(f32, f32)>,
     /// It went [`DETOUR`] without getting nearer.
     wandered: bool,
+    /// The walk plans in the wide window: the first saw no way.
+    wide: bool,
     /// How long the last plan took.
     pub took: Duration,
 }
@@ -106,25 +115,35 @@ impl Navigator {
         self.awaited == Some(generation)
     }
 
-    /// An answer came. False when it is stale: to throw away.
-    pub fn answered(&mut self, generation: u64, outcome: &Outcome) -> bool {
+    /// An answer came, asked with our feet at `feet`. False when it is
+    /// stale: to throw away.
+    pub fn answered(&mut self, generation: u64, outcome: &Outcome, feet: Vec3) -> bool {
         if !self.awaits(generation) {
             return false;
         }
         self.awaited = None;
         self.hold = 0.0;
-        let goal = self.asked.map_or(0.0, |(goal, _)| goal.z);
+        let goal = self.asked.map_or(feet, |(goal, _)| goal);
         match outcome {
             Outcome::Keep => {}
             Outcome::Direct { floor } => {
                 self.partly = false;
                 self.lost = false;
-                self.drop = floor - goal;
+                self.drop = floor - goal.z;
             }
             Outcome::Route { points, complete } => {
                 self.partly = !complete;
                 self.lost = false;
-                self.drop = points.last().filter(|_| *complete).map_or(0.0, |p| p.z - goal);
+                self.drop = points.last().filter(|_| *complete).map_or(0.0, |p| p.z - goal.z);
+                if !complete && !self.wide && goes_round(feet, goal, points) {
+                    self.widen(false);
+                }
+            }
+            // (no way in the window: once more in the wide one, standing,
+            // before the straight walk)
+            Outcome::None if !self.wide && self.on => {
+                self.partly = false;
+                self.widen(true);
             }
             Outcome::None => {
                 self.partly = false;
@@ -132,6 +151,22 @@ impl Navigator {
             }
         }
         true
+    }
+
+    /// Plan in the wide window from now on, at once.
+    fn widen(&mut self, stand: bool) {
+        log::info!("autopilot: no way seen within 20 m, looking 40 m around");
+        self.wide = true;
+        self.urgent = true;
+        // (until its plan comes: the wide window's first takes longer)
+        if stand {
+            self.hold = LONGEST_PAUSE.as_secs_f32();
+        }
+    }
+
+    /// Whether the walk plans in the wide window.
+    pub fn wide(&self) -> bool {
+        self.wide
     }
 
     /// The plan awaited will not come (no thread to make it): the straight
@@ -282,4 +317,15 @@ impl Navigator {
             self.urgent = true;
         }
     }
+}
+
+/// Whether a route to the edge of its window goes round more than it goes
+/// on ([`GOES_ROUND`]).
+fn goes_round(feet: Vec3, goal: Vec3, points: &[Vec3]) -> bool {
+    let Some(end) = points.last() else {
+        return false;
+    };
+    let walked = length(feet, points);
+    let nearer = feet.truncate().distance(goal.truncate()) - end.truncate().distance(goal.truncate());
+    walked >= GOES_ROUND_FROM && nearer < walked * GOES_ROUND
 }

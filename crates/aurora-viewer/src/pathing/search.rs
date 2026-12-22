@@ -52,10 +52,17 @@ pub fn answer(grid: &Grid, r: &Request) -> Outcome {
         return Outcome::None;
     }
     let goal = grid.ground_of(r.goal);
-    if straight(grid, r, goal) {
+    // A route to the edge of its window is walked while it is clear: the
+    // straight line, clear now up to the edge of this window, would turn back
+    // toward what the route goes round, and the next plan round it again.
+    let partly = r.keep.last().is_some_and(|end| short_of(r, *end, goal));
+    if partly && kept(grid, r, goal) {
+        return Outcome::Keep;
+    }
+    if straight(grid, r, goal, partly) {
         return Outcome::Direct { floor: goal.z };
     }
-    if kept(grid, r, goal) {
+    if !partly && kept(grid, r, goal) {
         return Outcome::Keep;
     }
     let trail = along_trail(grid, r);
@@ -115,16 +122,17 @@ fn walks(grid: &Grid, a: Vec3, b: Vec3, spacious: bool) -> Result<f32, f32> {
 
 /// Nothing in the way of a straight walk, up to the goal or to the edge of
 /// the window.
-fn straight(grid: &Grid, r: &Request, goal: Vec3) -> bool {
+fn straight(grid: &Grid, r: &Request, goal: Vec3, partly: bool) -> bool {
     let way = (goal - r.start).truncate();
     match walks(grid, r.start, goal, false) {
         Ok(z) => (z - goal.z).abs() <= SAME_FLOOR,
         Err(done) => {
             let on = way.normalize_or_zero();
             let after = r.start + (on * (done + CELL * 2.0)).extend(0.0);
-            // (out of the window: the rest is looked at on the way)
+            // (out of the window: the rest is looked at on the way; not
+            // while going round something, see [`answer`])
             if !grid.contains(goal) && !grid.contains(after) {
-                return true;
+                return !partly;
             }
             // (a goal against a wall is reached from beside it)
             let at = r.start.truncate() + on * (done - 0.1).max(0.0);
@@ -143,9 +151,10 @@ fn straight(grid: &Grid, r: &Request, goal: Vec3) -> bool {
 fn kept(grid: &Grid, r: &Request, goal: Vec3) -> bool {
     let mut from = r.start;
     let there = r.keep.last().is_some_and(|end| {
-        (end.truncate().distance(goal.truncate()) <= r.slack + CELL * 2.0 && (-SAME_FLOOR..=TABLE).contains(&(goal.z - end.z)))
-            // (one to the edge of its window, with some of it left)
-            || (!grid.contains(r.goal) && length(r.start, &r.keep) >= nav::PARTLY_LEFT)
+        reaches(r, *end, goal)
+            // (one to the edge of its window, or round the goal's side, with
+            // some of it left)
+            || (short_of(r, *end, goal) && length(r.start, &r.keep) >= nav::PARTLY_LEFT)
     });
     there
         && r.keep.iter().enumerate().all(|(i, &to)| {
@@ -153,6 +162,17 @@ fn kept(grid: &Grid, r: &Request, goal: Vec3) -> bool {
             from = to;
             ok
         })
+}
+
+/// Whether a route that ends at `end` reaches the goal.
+fn reaches(r: &Request, end: Vec3, goal: Vec3) -> bool {
+    !short_of(r, end, goal) && (-SAME_FLOOR..=TABLE).contains(&(goal.z - end.z))
+}
+
+/// Whether a route that ends at `end` ends away from the goal: at the edge of
+/// its window, or on the way round to the goal's side.
+fn short_of(r: &Request, end: Vec3, goal: Vec3) -> bool {
+    end.truncate().distance(goal.truncate()) > r.slack + CELL * 2.0
 }
 
 /// A leg of a route: a line, or the step from a place to the next, a drop
@@ -332,7 +352,7 @@ fn search(grid: &Grid, r: &Request, goal: Vec3, ends: Vec<Node>, exits: &[Vec2])
             continue; // (reached cheaper since)
         }
         visited += 1;
-        if visited > MAX_VISITED {
+        if visited > MAX_VISITED * if r.wide { 4 } else { 1 } {
             break;
         }
         let end = ends.contains(&at.node);
