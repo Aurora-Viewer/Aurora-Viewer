@@ -10711,7 +10711,6 @@ ui-options-aurora-people-help = Zeilen mit Bild, Abzeichen und Entfernung oder e
 ui-options-aurora-people-rows = Ausführliche Zeilen
 ui-options-aurora-people-table = Tabelle (Legacy)
 ui-options-aurora-profiles = Profile
-ui-options-aurora-profiles-help = Eine Kopfzeile mit Bild, Abzeichen und Aktionen, der Inhalt in Karten; oder Fenster mit den Registerkarten „Second Life“, „Feed“, „Favoriten“ wie der Legacy Viewer. Für Avatare und Gruppen.
 ui-options-aurora-profiles-aurora = Aurora
 ui-options-aurora-profiles-classic = Klassisches Fenster (Legacy)
 ui-options-aurora-profiles-rights = Freundschaftsrechte

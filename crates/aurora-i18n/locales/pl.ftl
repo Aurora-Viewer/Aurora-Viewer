@@ -10820,7 +10820,6 @@ ui-options-aurora-people-help = Wiersze ze zdjęciem, odznakami i odległością
 ui-options-aurora-people-rows = Szczegółowe wiersze
 ui-options-aurora-people-table = Tabela (Legacy)
 ui-options-aurora-profiles = Profile
-ui-options-aurora-profiles-help = Nagłówek ze zdjęciem, odznakami i działaniami, a treść na kartach; albo okna z zakładkami Second Life, Kanał, Ulubione… jak w Legacy Viewer. Dla awatarów i grup.
 ui-options-aurora-profiles-aurora = Aurora
 ui-options-aurora-profiles-classic = Klasyczne okno (Legacy)
 ui-options-aurora-profiles-rights = Prawa znajomych

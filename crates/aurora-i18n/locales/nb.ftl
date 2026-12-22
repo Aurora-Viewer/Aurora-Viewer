@@ -10609,7 +10609,6 @@ ui-options-aurora-people-help = Rader med bilde, merker og avstand, eller en tab
 ui-options-aurora-people-rows = Utvidede rader
 ui-options-aurora-people-table = Tabell (Legacy)
 ui-options-aurora-profiles = Profiler
-ui-options-aurora-profiles-help = En topptekst med bilde, merker og handlinger, og innholdet i kort; eller vinduer med fanene Second Life, Strøm, Favoritter… som i Legacy Viewer. For avatarer og grupper.
 ui-options-aurora-profiles-aurora = Aurora
 ui-options-aurora-profiles-classic = Klassisk vindu (Legacy)
 ui-options-aurora-profiles-rights = Vennskapsrettigheter

@@ -10619,7 +10619,6 @@ ui-options-aurora-people-help = Resimli, rozetli ve mesafeli satırlar ya da Leg
 ui-options-aurora-people-rows = Ayrıntılı satırlar
 ui-options-aurora-people-table = Tablo (Legacy)
 ui-options-aurora-profiles = Profiller
-ui-options-aurora-profiles-help = Resim, rozetler ve eylemler içeren bir başlık, içerik kartlarda; ya da Legacy Viewer'daki gibi Second Life, Kaynak, Favoriler… sekmeli pencereler. Avatarlar ve gruplar için.
 ui-options-aurora-profiles-aurora = Aurora
 ui-options-aurora-profiles-classic = Klasik pencere (Legacy)
 ui-options-aurora-profiles-rights = Arkadaşlık hakları

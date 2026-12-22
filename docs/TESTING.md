@@ -13065,9 +13065,10 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   `friend:classic:3` for Classifieds). `self:classic:2:new-pick` clicks
   **New…** on our classic Picks tab, beside our two picks: the new pick's
   form shows, selected at the end of the list (#4685).
-  Click a picture of another resident to check its read-only enlarged preview;
-  on our own classic Picks tab (`self:classic:2`) the click opens the image
-  picker, which closes when another pick is selected (#7048). `:compact` gives the
+  Click a picture of another resident, or our own pick in the Aurora style
+  outside edit mode, to check its read-only enlarged preview; on our own
+  classic Picks tab (`self:classic:2`) the click opens the image picker,
+  which closes when another pick is selected (#7048). `:compact` gives the
   window the width of the compact layout (380 px). With this variable the
   three residents of the scenarios have a profile picture, so a banner:
   the scenarios of the profile mock-up are

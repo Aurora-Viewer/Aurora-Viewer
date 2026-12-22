@@ -250,7 +250,7 @@ pub fn page(cx: &mut Cx, tab: usize) {
             look(
                 cx,
                 tr!("ui-options-aurora-profiles"),
-                tr!("ui-options-aurora-profiles-help"),
+                tr!("ui-options-aurora-profiles-styles-help"),
                 tr!("ui-options-aurora-profiles-aurora"),
                 tr!("ui-options-aurora-profiles-classic"),
                 &field!(classic_profiles),

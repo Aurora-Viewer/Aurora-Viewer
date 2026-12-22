@@ -10593,7 +10593,6 @@ ui-options-aurora-people-help = 帶頭像、徽標與距離的行；或者是傳
 ui-options-aurora-people-rows = 詳細行
 ui-options-aurora-people-table = 表格（舊版）
 ui-options-aurora-profiles = 個人檔案
-ui-options-aurora-profiles-help = 帶頭像、徽標與操作的頁頭，內容以卡片呈現；或者是傳統檢視器那樣帶 Second Life、動態、收藏…分頁的視窗。適用於化身與群組。
 ui-options-aurora-profiles-aurora = Aurora
 ui-options-aurora-profiles-classic = 經典視窗（舊版）
 ui-options-aurora-profiles-rights = 好友權限

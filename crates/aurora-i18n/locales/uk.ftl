@@ -10815,7 +10815,6 @@ ui-options-aurora-people-help = Рядки із зображенням, знач
 ui-options-aurora-people-rows = Докладні рядки
 ui-options-aurora-people-table = Таблиця (класичний)
 ui-options-aurora-profiles = Профілі
-ui-options-aurora-profiles-help = Заголовок із зображенням, значками й діями, а вміст у картках; або вікна з вкладками Second Life, «Стрічка», «Обране»…, як у класичному переглядачі. Для аватарів і груп.
 ui-options-aurora-profiles-aurora = Aurora
 ui-options-aurora-profiles-classic = Вікно (класичний)
 ui-options-aurora-profiles-rights = Права дружби

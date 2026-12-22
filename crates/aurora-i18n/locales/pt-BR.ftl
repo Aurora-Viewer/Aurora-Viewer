@@ -10710,7 +10710,6 @@ ui-options-aurora-people-help = Linhas com imagem, emblemas e alcance, ou tabela
 ui-options-aurora-people-rows = Linhas detalhadas
 ui-options-aurora-people-table = Tabela (Legado)
 ui-options-aurora-profiles = Perfis
-ui-options-aurora-profiles-help = Cabeçalho com imagem, emblemas e ações, conteúdo em cartões; ou janelas com guias Second Life, Feed, Favoritos… como o Legacy Viewer. Para avatares e grupos.
 ui-options-aurora-profiles-aurora = Aurora
 ui-options-aurora-profiles-classic = Janela clássica (Legado)
 ui-options-aurora-profiles-rights = Direitos de amizade

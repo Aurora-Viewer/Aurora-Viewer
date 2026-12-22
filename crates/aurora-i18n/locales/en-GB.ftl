@@ -601,8 +601,6 @@ radar-opt-color-names = Colour names by distance
 
 ui-options-reset-windows-text = Every window is reset to its default place and size, and a minimised window opens expanded. Your settings are kept. You can still undo for a few seconds.
 
-ui-options-aurora-profiles-help = A header with an image, badges and actions, with content in cards, or Legacy Viewer-style windows with tabs such as Second Life, Feed and Favourites. Both styles apply to avatars and groups.
-
 ui-options-aurora-rez-effect-help = An object or avatar appearing while you watch: a glowing grid while it loads, then a line of light that reveals it. Or grey until it has loaded, like the Legacy Viewer. Off with Reduce animations.
 
 ui-options-aurora-rez-effect-classic = Grey (Legacy)

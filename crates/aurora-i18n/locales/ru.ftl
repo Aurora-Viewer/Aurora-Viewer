@@ -10921,7 +10921,6 @@ ui-options-aurora-people-help = Строки с портретом, значка
 ui-options-aurora-people-rows = Подробные строки
 ui-options-aurora-people-table = Классическая таблица
 ui-options-aurora-profiles = Профили
-ui-options-aurora-profiles-help = Заголовок с портретом, значками и действиями, остальные сведения в карточках. Можно выбрать классическое окно с вкладками Second Life, «Лента», «Избранное» и другими. Действует для аватаров и групп.
 ui-options-aurora-profiles-aurora = Aurora
 ui-options-aurora-profiles-classic = Классическое окно
 ui-options-aurora-profiles-rights = Права друзей

@@ -18,9 +18,18 @@
 //     with changes by Nicky Dasmijn (FS:ND, text paste truncation) and
 //     PanteraPolnocy (FS:PP, contact sets in profiles)
 //   [Firestorm] newview/skins/default/xui/en/floater_profile.xml,
+//   newview/skins/default/xui/en/menu_fs_profile_image_actions.xml,
+//   newview/skins/default/xui/en/menu_fs_profile_name_field.xml,
+//   newview/skins/default/xui/en/menu_fs_profile_overflow.xml,
+//   newview/skins/default/xui/en/menu_profile_other.xml,
+//   newview/skins/default/xui/en/menu_profile_self.xml,
 //   newview/skins/default/xui/en/notifications.xml,
+//   newview/skins/default/xui/en/panel_profile_classified.xml,
+//   newview/skins/default/xui/en/panel_profile_firstlife.xml,
+//   newview/skins/default/xui/en/panel_profile_notes.xml,
 //   newview/skins/default/xui/en/panel_profile_pick.xml,
-//   newview/skins/default/xui/en/panel_profile_picks.xml
+//   newview/skins/default/xui/en/panel_profile_picks.xml,
+//   newview/skins/default/xui/en/panel_profile_secondlife.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
 //   [Firestorm] newview/rlvactions.cpp, newview/rlvactions.h
@@ -1038,51 +1047,59 @@ impl ProfileUi {
         }
         self.windows.retain(|w| w.open);
         if let Some((slot, current)) = pick_picture {
-            let title = match slot {
-                PictureSlot::SecondLife => aurora_i18n::tr!("ui-profile-profile-picture"),
-                PictureSlot::FirstLife => aurora_i18n::tr!("ui-profile-rl-picture"),
-                PictureSlot::Pick(_) | PictureSlot::Classified(_) => aurora_i18n::tr!("ui-profile-aurora-snapshot"),
-            };
-            self.picker.open(title, current);
-            self.picker_slot = Some(slot);
-            self.picker_pick = self.picked_edit().map(|e| (e.id, e.snapshot));
+            self.open_picker(slot, current);
         }
         self.close_stale_picker(ctx);
         if let Some(asset) = self.picker.show_live(ctx, p, world, images) {
-            // a snapshot goes into the edit, saved with it
-            match self.picker_slot {
-                Some(PictureSlot::Pick(id)) => {
-                    if let Some((e, _)) = self.windows.iter_mut().find(|w| w.id == id).and_then(|w| w.pick_edit.as_mut()) {
-                        e.snapshot = asset;
-                        self.picker_pick = Some((e.id, asset));
-                    }
-                }
-                Some(PictureSlot::Classified(id)) => {
-                    if let Some((e, _)) = self
-                        .windows
-                        .iter_mut()
-                        .find(|w| w.id == id)
-                        .and_then(|w| w.classified_edit.as_mut())
-                    {
-                        e.snapshot = asset;
-                    }
-                }
-                slot => {
-                    let key = match slot {
-                        Some(PictureSlot::FirstLife) => "fl_image_id",
-                        _ => "sl_image_id",
-                    };
-                    let mut data = Llsd::new_map();
-                    data.insert(key, asset);
-                    actions.push(ProfileAction::Save {
-                        target: world.agent_id,
-                        data,
-                    });
-                }
-            }
+            actions.extend(self.picture_chosen(asset, world.agent_id));
         }
         self.wanted_images.extend(self.picker.wanted_images.drain());
         actions
+    }
+
+    fn open_picker(&mut self, slot: PictureSlot, current: Uuid) {
+        let title = match slot {
+            PictureSlot::SecondLife => aurora_i18n::tr!("ui-profile-profile-picture"),
+            PictureSlot::FirstLife => aurora_i18n::tr!("ui-profile-rl-picture"),
+            PictureSlot::Pick(_) | PictureSlot::Classified(_) => aurora_i18n::tr!("ui-profile-aurora-snapshot"),
+        };
+        self.picker.open(title, current);
+        self.picker_slot = Some(slot);
+        self.picker_pick = self.picked_edit().map(|e| (e.id, e.snapshot));
+    }
+
+    /// The picker gave a picture: a snapshot goes into the edit, saved with
+    /// it; a profile picture is saved at once.
+    fn picture_chosen(&mut self, asset: Uuid, agent: Uuid) -> Option<ProfileAction> {
+        match self.picker_slot {
+            Some(PictureSlot::Pick(id)) => {
+                if let Some((e, _)) = self.windows.iter_mut().find(|w| w.id == id).and_then(|w| w.pick_edit.as_mut()) {
+                    e.snapshot = asset;
+                    self.picker_pick = Some((e.id, asset));
+                }
+                None
+            }
+            Some(PictureSlot::Classified(id)) => {
+                if let Some((e, _)) = self
+                    .windows
+                    .iter_mut()
+                    .find(|w| w.id == id)
+                    .and_then(|w| w.classified_edit.as_mut())
+                {
+                    e.snapshot = asset;
+                }
+                None
+            }
+            slot => {
+                let key = match slot {
+                    Some(PictureSlot::FirstLife) => "fl_image_id",
+                    _ => "sl_image_id",
+                };
+                let mut data = Llsd::new_map();
+                data.insert(key, asset);
+                Some(ProfileAction::Save { target: agent, data })
+            }
+        }
     }
 
     /// The pick being edited that the picker changes, if it changes one.
@@ -1094,10 +1111,13 @@ impl ProfileUi {
         w.pick_edit.as_ref().map(|(e, _)| e)
     }
 
-    /// In Firestorm each pick has its own picture control, whose picker
+    /// In Firestorm each pick has its own picture control (LLTextureCtrl,
+    /// indra/newview/lltexturectrl.cpp, in LLPanelProfilePick,
+    /// indra/newview/llpanelprofilepicks.cpp), whose picker stays open and
     /// changes that pick only. Our window has one draft for all of them: the
     /// picker closes once the draft is another pick, is gone, or has another
-    /// picture than the picker's (Cancel), rather than change the wrong one.
+    /// picture than the picker's (Cancel), rather than change the wrong one
+    /// (visible difference).
     fn close_stale_picker(&mut self, ctx: &egui::Context) {
         if self.picker.open
             && matches!(self.picker_slot, Some(PictureSlot::Pick(_)))
@@ -2256,8 +2276,9 @@ fn picks_tab(
                 w.confirm_delete = true;
             }
             if w.confirm_delete {
-                // ProfileDeletePick (notifications.xml): the name being typed,
-                // like LLPanelProfilePick::getPickName
+                // ProfileDeletePick (skins/default/xui/en/notifications.xml):
+                // the name being typed, like LLPanelProfilePick::getPickName
+                // (indra/newview/llpanelprofilepicks.cpp)
                 let name = match &w.pick_edit {
                     Some((e, _)) => e.name.clone(),
                     None => w
@@ -2427,8 +2448,9 @@ fn pick_detail(
     );
     if own {
         // pick_snapshot is a texture picker, disabled on someone else's pick
-        // (LLPanelProfilePick::processProperties): ours changes the picture
-        // on a click, like the two others of this window
+        // (LLPanelProfilePick::processProperties,
+        // indra/newview/llpanelprofilepicks.cpp): ours changes the picture on
+        // a click, like the two others of this window
         if picture.on_hover_text(aurora_i18n::tr!("ui-profile-click-change-image")).clicked() {
             *pick_picture = Some((PictureSlot::Pick(w.id), snapshot));
         }
@@ -3254,17 +3276,20 @@ mod tests {
         let draft = w.pick_edit.clone().expect("our pick is edited in a copy");
         let mut ui = ProfileUi {
             windows: vec![w],
-            picker_slot: Some(slot),
             ..Default::default()
         };
         let open = |ui: &mut ProfileUi| {
             ui.windows[0].pick_edit = Some(draft.clone());
-            ui.picker.open("", old);
-            ui.picker_pick = Some((pick.id, old));
+            ui.open_picker(slot, old);
             ui.close_stale_picker(&ctx);
             assert!(ui.picker.open, "still its pick");
         };
         open(&mut ui);
+        let chosen = Uuid::from_u128(8);
+        assert!(ui.picture_chosen(chosen, world.agent_id).is_none(), "sent with Save pick only");
+        assert_eq!(ui.windows[0].pick_edit.as_ref().unwrap().0.snapshot, chosen);
+        ui.close_stale_picker(&ctx);
+        assert!(ui.picker.open, "our own choice keeps the picker open");
         ui.windows[0].pick_edit.as_mut().unwrap().0.id = Uuid::from_u128(9);
         ui.close_stale_picker(&ctx);
         assert!(!ui.picker.open, "another pick is selected");
