@@ -898,7 +898,10 @@ impl ChatUi {
                 super::widgets::open_floater(ctx, "conversations", conversations_open);
                 super::widgets::bring_floater_front(ctx, "conversations");
             }
-            NearbyChatShortcut::CloseDocked => *conversations_open = false,
+            NearbyChatShortcut::CloseDocked => {
+                *conversations_open = false;
+                super::widgets::closed_by_user(ctx, "conversations");
+            }
         }
     }
 

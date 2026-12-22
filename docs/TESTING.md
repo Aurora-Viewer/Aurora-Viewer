@@ -10325,8 +10325,11 @@ Viewer's upload window.
   row of buttons; its menus and its emoji picker open in it; the windows it
   opens (a profile) open in the viewer's; its first button brings it back
   where it was; closed by the system's cross and opened again, it opens
-  outside, as large as it was (it must not come back shorter by the height
-  of its title bar); quitting the viewer with it outside leaves no crash.
+  inside; sent outside again, it is as large as it was there (it must not
+  come back shorter by the height of its title bar); quitting the viewer
+  with it outside leaves no crash. The demo profile keeps the choice like
+  any other: close the window with its cross before quitting, unless the
+  next start is the test (it opens outside again).
   With `AURORA_DEMO_GPU_LOST=400`, the recovery replaces the window
   outside as it replaces the viewer's: the log has a second
   `window outside 2: …` line of the same size after
