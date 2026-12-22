@@ -219,8 +219,12 @@ impl World {
     /// is no resident's (the group of a group-owned object), and while
     /// `@shownames` hides them: the entry would name them, and Block is
     /// greyed then (enable_object_mute, indra/newview/llviewermenu.cpp).
+    /// None as well until the server's block list came: the resident may be
+    /// on it, and an entry made without knowing it is sent whole, over the
+    /// parts that one blocks (a cached copy, or a list that a block made
+    /// here opened, does not say).
     pub fn list_name_of_local(&self, id: &Uuid) -> Option<String> {
-        if id.is_nil() || !self.rlva_can_name(*id) {
+        if id.is_nil() || !self.rlva_can_name(*id) || !self.mutes.is_loaded_from_server() {
             return None;
         }
         let name = self.resident_block_name(id);
@@ -426,6 +430,7 @@ mod tests {
         w.social.avatar_names.on_legacy(joe, "Joe", "Tester");
         sound(&mut w, joe, SOUND_WORN);
         follow(&mut w);
+        w.mutes.on_server(aurora_net::MuteListSource::ServerEmpty, None);
         let name = |w: &World| w.blocked_entries().into_iter().find(|m| m.id == joe).expect("listed").name;
         assert!(name(&w).contains("Tester"), "{}", name(&w));
         assert!(w.list_name_of_local(&joe).is_some_and(|n| n.contains("Tester")));
@@ -454,12 +459,31 @@ mod tests {
     fn a_block_list_entry_from_a_local_row_waits_for_the_real_name() {
         let mut w = world();
         let joe = Uuid::from_u128(2);
+        w.mutes.on_server(aurora_net::MuteListSource::ServerEmpty, None);
         sound(&mut w, joe, SOUND_WORN);
         follow(&mut w);
         assert_eq!(w.list_name_of_local(&joe), None);
         assert_eq!(w.list_name_of_local(&Uuid::nil()), None);
         w.social.avatar_names.on_legacy(joe, "Joe", "Tester");
         assert!(w.list_name_of_local(&joe).is_some_and(|n| n.contains("Tester")));
+    }
+
+    /// Nor before the server's block list came, a block made here meanwhile
+    /// or not: the resident may be on it with other parts blocked, which an
+    /// entry made from the row would let through.
+    #[test]
+    fn a_block_list_entry_from_a_local_row_waits_for_the_servers_list() {
+        let mut w = world();
+        let (jane, joe) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        w.social.avatar_names.on_legacy(joe, "Joe", "Tester");
+        sound(&mut w, joe, SOUND_WORN);
+        follow(&mut w);
+        assert_eq!(w.list_name_of_local(&joe), None, "no list yet");
+        w.block(jane, "Jane Doe", MuteType::Agent).expect("blocked");
+        assert!(w.mutes.is_loaded());
+        assert_eq!(w.list_name_of_local(&joe), None, "opened by a block made here");
+        w.mutes.on_server(aurora_net::MuteListSource::File(String::new()), None);
+        assert!(w.list_name_of_local(&joe).is_some());
     }
 
     /// "Unblock" on a row of local blocks only takes nothing from the block

@@ -342,8 +342,8 @@ pub(super) fn parts_menu(
 ) {
     // a row of local blocks only is not on the block list: ticking a part
     // the list holds makes its entry, under the resident's own name and
-    // not the row's, so those parts wait for that name
-    // (`World::list_name_of_local`)
+    // not the row's, so those parts wait for that name, and for the
+    // server's list (`World::list_name_of_local`)
     let list_name = if local_only(m) {
         world.list_name_of_local(&m.id)
     } else {
