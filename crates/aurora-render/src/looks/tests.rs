@@ -1105,16 +1105,18 @@ fn the_retro_style_is_drawn_over_a_full_stack() {
     };
     let size = (97u32, 63u32);
     let image = test_image(97, 63);
-    // eight negatives give the picture back
     let mut look = look_over(legacy_look("Negative").expect("Negative"), size);
     look.layers = vec![look.layers[0].clone(); MAX_LAYERS];
+    let full = draw(&device, &queue, wgpu::TextureFormat::Rgba8Unorm, &look, size, &image);
     look.layers.push(LookLayer {
         ops: Arc::from([RETRO]),
         intensity: 1.0,
         lut: None,
     });
     let got = draw(&device, &queue, wgpu::TextureFormat::Rgba8Unorm, &look, size, &image);
-    let by_hand = retro_by_hand(&image, (97, 63), 5, 32, true);
-    // (a negative may be a level off, which moves a few thresholds)
+    let by_hand = retro_by_hand(&full, (97, 63), 5, 32, true);
+    assert!(off(&got, &full) > 0.5, "the ninth is drawn");
+    // (the eight looks are not rounded to a level before it, which moves a
+    // few thresholds)
     assert!(off(&got, &by_hand) < 0.05, "{:.1} % off", off(&got, &by_hand) * 100.0);
 }
