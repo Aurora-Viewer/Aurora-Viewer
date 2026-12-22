@@ -1,29 +1,19 @@
-//! Whole zlib streams from the mesh repository. The size of an expanded
-//! level is unknown, but for dense meshes the packed vertex and index
-//! arrays usually need less than twice the compressed size.
+//! Shared mesh sections. Keep expanded levels available to other variants
+//! while parsing, keyed by an immutable range in the same live HTTP reply.
 
 use std::ops::Range;
 use std::sync::{Arc, Mutex, Weak};
 
-use libdeflater::Decompressor;
-
-use super::{AssetError, MAX_DECOMPRESSED_SIZE, inflate_capped};
+use super::{AssetError, MAX_DECOMPRESSED_SIZE, zlib};
 
 const MAX_SCRATCH: usize = 5 << 19; // 2.5 MiB
-const SLOTS: usize = 4;
-static IDLE: Mutex<Vec<Buffer>> = Mutex::new(Vec::new());
-static SKINS: Mutex<Vec<Buffer>> = Mutex::new(Vec::new());
 const SKIN_LIMIT: usize = 512 << 10;
+const SLOTS: usize = 4;
+static LEVELS: Mutex<Vec<Buffer>> = Mutex::new(Vec::new());
+static SKINS: Mutex<Vec<Buffer>> = Mutex::new(Vec::new());
 
-#[derive(Clone, Copy)]
-enum Block {
-    Level,
-    Skin,
-}
-
-/// Identify a section by the allocation holding the HTTP reply and its
-/// range in that reply. A weak reference prevents address reuse without
-/// keeping the compressed bytes alive. Even Arc::make_mut detaches it.
+/// A weak reference prevents address reuse without keeping the compressed
+/// bytes alive. Even Arc::make_mut detaches it.
 struct Section {
     part: Weak<Vec<u8>>,
     range: Range<usize>,
@@ -35,70 +25,46 @@ impl Section {
     }
 }
 
-#[derive(Default)]
+enum Lease {
+    Hit(Arc<Vec<u8>>),
+    Scratch(Vec<u8>),
+}
+
 struct Buffer {
-    last: Option<(Section, usize)>,
-    decoder: Decompressor,
-    bytes: Vec<u8>,
+    section: Option<Section>,
+    bytes: Arc<Vec<u8>>,
 }
 
 impl Buffer {
-    /// Prefer a buffer with the requested bytes. Otherwise recycle the
-    /// oldest one, even if the viewer has used fewer than four workers.
-    fn take(idle: &mut Vec<Self>, key: Option<&Section>) -> Option<Self> {
+    /// Promote a hit and share its bytes. On a miss, recycle expired
+    /// entries first, then the least recently used level when full.
+    fn take(pool: &mut Vec<Self>, key: Option<&Section>) -> Lease {
         if let Some(key) = key
-            && let Some(i) = idle.iter().position(|b| b.last.as_ref().is_some_and(|(s, _)| s.matches(key)))
+            && let Some(i) = pool.iter().position(|b| b.section.as_ref().is_some_and(|s| s.matches(key)))
         {
-            return Some(idle.remove(i));
+            let hit = pool.remove(i);
+            let bytes = hit.bytes.clone();
+            pool.push(hit);
+            return Lease::Hit(bytes);
         }
-        if idle.is_empty() {
-            return None;
+        let expired = pool
+            .iter()
+            .position(|b| b.section.as_ref().is_none_or(|s| s.part.strong_count() == 0));
+        if let Some(i) = expired.or_else(|| (pool.len() == SLOTS).then_some(0)) {
+            return Lease::Scratch(Arc::try_unwrap(pool.remove(i).bytes).unwrap_or_default());
         }
-        let mut buffer = idle.remove(0);
-        buffer.last = None;
-        Some(buffer)
-    }
-
-    fn decode(&mut self, input: &[u8], block: Block) -> Option<&[u8]> {
-        let n = input.len().min(MAX_DECOMPRESSED_SIZE);
-        let (size, limit) = match block {
-            Block::Level => {
-                // Predict packed attributes and the index stream.
-                let guess = n + n / 2 + if n < 1 << 20 { n / 8 } else { 0 };
-                (guess.clamp(4096, MAX_DECOMPRESSED_SIZE).next_multiple_of(4096), MAX_SCRATCH)
-            }
-            // Two sets of 110 matrices plus names fit in 64 KiB. Most
-            // of the zeros disappear in the compressed representation.
-            Block::Skin => ((n * 8).clamp(64 << 10, SKIN_LIMIT).next_power_of_two(), SKIN_LIMIT),
-        };
-        if self.bytes.len() < size {
-            self.bytes = vec![0; size];
-        }
-        let written = match self.decoder.zlib_decompress(input, &mut self.bytes) {
-            Ok(len) => len,
-            Err(libdeflater::DecompressionError::InsufficientSpace) if self.bytes.len() < limit => {
-                let more = match block {
-                    Block::Level => (n * 2 + n / 2).max(self.bytes.len() + 1).next_power_of_two().min(MAX_SCRATCH),
-                    Block::Skin => SKIN_LIMIT,
-                };
-                self.bytes = vec![0; more];
-                self.decoder.zlib_decompress(input, &mut self.bytes).ok()?
-            }
-            Err(_) => return None,
-        };
-        self.bytes.get(..written)
+        Lease::Scratch(Vec::new())
     }
 }
 
-/// Keep at most 10 MiB of idle level buffers and 2 MiB for skins. No
-/// worker waits for a slot, and neither inflation nor parsing holds a lock.
+/// Keep at most 10 MiB of expanded levels and 2 MiB of skins. No worker
+/// waits for a slot. Neither inflation nor parsing holds the pool lock.
 pub(super) fn with_bytes<T>(input: &[u8], read: impl FnOnce(&[u8]) -> T) -> Result<T, AssetError> {
-    use_buffer(input, None, Block::Level, read)
+    use_buffer(&LEVELS, MAX_SCRATCH, input, None, read)
 }
 
-/// A skin must not evict a level that another variant can still reuse.
 pub(super) fn with_skin<T>(input: &[u8], read: impl FnOnce(&[u8]) -> T) -> Result<T, AssetError> {
-    use_buffer(input, None, Block::Skin, read)
+    use_buffer(&SKINS, SKIN_LIMIT, input, None, read)
 }
 
 pub(super) fn from_part<T>(part: &Arc<Vec<u8>>, range: Range<usize>, read: impl FnOnce(&[u8]) -> T) -> Result<T, AssetError> {
@@ -107,44 +73,48 @@ pub(super) fn from_part<T>(part: &Arc<Vec<u8>>, range: Range<usize>, read: impl 
         part: Arc::downgrade(part),
         range,
     };
-    use_buffer(input, Some(key), Block::Level, read)
+    use_buffer(&LEVELS, MAX_SCRATCH, input, Some(key), read)
 }
 
-fn use_buffer<T>(input: &[u8], key: Option<Section>, block: Block, read: impl FnOnce(&[u8]) -> T) -> Result<T, AssetError> {
-    let pool = match block {
-        Block::Level => &IDLE,
-        Block::Skin => &SKINS,
+fn use_buffer<T>(
+    pool: &Mutex<Vec<Buffer>>,
+    limit: usize,
+    input: &[u8],
+    key: Option<Section>,
+    read: impl FnOnce(&[u8]) -> T,
+) -> Result<T, AssetError> {
+    let lease = pool.try_lock().map(|mut slots| Buffer::take(&mut slots, key.as_ref()));
+    let mut bytes = match lease {
+        Ok(Lease::Hit(bytes)) => return Ok(read(&bytes)),
+        Ok(Lease::Scratch(bytes)) => bytes,
+        Err(_) => Vec::new(),
     };
-    let mut buffer = pool
-        .try_lock()
-        .ok()
-        .and_then(|mut idle| Buffer::take(&mut idle, key.as_ref()))
-        .unwrap_or_default();
-    let bytes = if let Some((_, len)) = &buffer.last {
-        &buffer.bytes[..*len]
-    } else if let Some(bytes) = buffer.decode(input, block) {
-        bytes
+    bytes.clear();
+    let guess = if limit == SKIN_LIMIT {
+        input.len().saturating_mul(8).clamp(4096, SKIN_LIMIT)
     } else {
-        // Highly compressible or malformed. Drop the failed guess first.
-        // The streaming path grows only as needed and preserves errors
-        // for truncated, oversized and invalid data.
-        drop(buffer);
-        return inflate_capped(input).map(|raw| read(&raw));
+        input.len().saturating_add(input.len() / 2).clamp(4096, MAX_DECOMPRESSED_SIZE)
     };
-    let len = bytes.len();
-    let result = read(bytes);
-    if buffer.bytes.capacity() <= MAX_SCRATCH
-        && let Ok(mut idle) = pool.try_lock()
-        && idle.len() < SLOTS
+    bytes.reserve_exact(guess.next_power_of_two());
+    zlib::expand(input, &mut bytes)?;
+    if bytes.capacity() <= limit
+        && let Ok(mut slots) = pool.try_lock()
+        && slots.len() < SLOTS
     {
-        buffer.last = key.map(|section| (section, len));
-        idle.push(buffer);
+        let shared = Arc::new(bytes);
+        slots.push(Buffer {
+            section: key,
+            bytes: shared.clone(),
+        });
+        drop(slots);
+        return Ok(read(&shared));
     }
-    Ok(result)
+    Ok(read(&bytes))
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::inflate_capped;
     use super::*;
     use flate2::{Compression, write::ZlibEncoder};
     use std::io::Write;
@@ -157,7 +127,7 @@ mod tests {
 
     #[test]
     fn a_reused_buffer_exposes_only_the_current_stream() {
-        let mut b = Buffer::default();
+        let mut bytes = Vec::new();
         for n in [25000, 127, 16384, 0] {
             let mut state = 143u32;
             let data: Vec<_> = (0..n)
@@ -168,15 +138,15 @@ mod tests {
                 .collect();
             let mut stream = compressed(&data);
             stream.extend_from_slice(b"trailing data");
-            assert_eq!(b.decode(&stream, Block::Level).unwrap(), data);
+            zlib::expand(&stream, &mut bytes).unwrap();
+            assert_eq!(bytes, data);
         }
     }
 
     #[test]
-    fn the_streaming_fallback_preserves_limits_and_errors() {
+    fn levels_can_outgrow_the_pool_without_changing_error_handling() {
         let repeated = vec![19u8; MAX_SCRATCH + 1];
         let stream = compressed(&repeated);
-        assert!(Buffer::default().decode(&stream, Block::Level).is_none());
         assert!(with_bytes(&stream, |bytes| bytes == repeated).unwrap());
         for n in [0, 1, stream.len() / 2, stream.len() - 1] {
             let expected = inflate_capped(&stream[..n]).unwrap_err();
@@ -189,16 +159,13 @@ mod tests {
     }
 
     #[test]
-    fn dense_skins_retry_once_then_stream_and_do_not_expose_stale_bytes() {
-        let mut b = Buffer::default();
+    fn dense_skins_can_outgrow_the_pool_and_do_not_expose_stale_bytes() {
         for n in [330_000, 61, 0] {
             let data = vec![33; n];
-            assert_eq!(b.decode(&compressed(&data), Block::Skin).unwrap(), data);
-            assert!(b.bytes.len() <= SKIN_LIMIT);
+            assert!(with_skin(&compressed(&data), |bytes| bytes == data).unwrap());
         }
         let data = vec![40; SKIN_LIMIT + 1];
         let stream = compressed(&data);
-        assert!(b.decode(&stream, Block::Skin).is_none());
         assert!(with_skin(&stream, |bytes| bytes == data).unwrap());
         for n in [0, stream.len() / 2, stream.len() - 1] {
             let expected = inflate_capped(&stream[..n]).unwrap_err();
@@ -214,27 +181,49 @@ mod tests {
             part: Arc::downgrade(reply),
             range,
         };
-        let first = key(&reply, 0..100);
-        let mut idle = vec![
-            Buffer::default(),
-            Buffer {
-                last: Some((first, 61)),
-                ..Buffer::default()
-            },
-        ];
+        let mut pool = vec![Buffer {
+            section: Some(key(&reply, 0..100)),
+            bytes: Arc::new(vec![5; 61]),
+        }];
         let exact = key(&reply, 0..100);
-        let hit = Buffer::take(&mut idle, Some(&exact)).expect("available");
-        assert_eq!(hit.last.as_ref().map(|(_, n)| *n), Some(61));
+        let Lease::Hit(hit) = Buffer::take(&mut pool, Some(&exact)) else {
+            panic!("miss")
+        };
+        assert_eq!(hit.len(), 61);
+        assert!(Arc::ptr_eq(&hit, &pool[0].bytes));
         assert_eq!(Arc::strong_count(&reply), 1);
-        idle.push(hit);
-        let other = key(&reply, 100..200);
-        assert!(Buffer::take(&mut idle, Some(&other)).unwrap().last.is_none());
+        assert!(matches!(Buffer::take(&mut pool, Some(&key(&reply, 100..200))), Lease::Scratch(_)));
         let replacement = Arc::new(vec![2; 200]);
         assert!(!exact.matches(&key(&replacement, 0..100)));
         Arc::make_mut(&mut reply)[0] = 3;
         assert!(exact.part.upgrade().is_none());
         let changed = key(&reply, 0..100);
-        assert!(Buffer::take(&mut idle, Some(&changed)).unwrap().last.is_none());
+        assert!(matches!(Buffer::take(&mut pool, Some(&changed)), Lease::Scratch(_)));
+        assert_eq!(hit.as_slice(), [5; 61]);
+    }
+
+    #[test]
+    fn four_interleaved_levels_remain_available_during_parsing() {
+        let pool = Mutex::new(Vec::new());
+        let reply = Arc::new(vec![1; 4]);
+        let key = |i| {
+            Some(Section {
+                part: Arc::downgrade(&reply),
+                range: i..i + 1,
+            })
+        };
+        for i in 0..4 {
+            use_buffer(&pool, MAX_SCRATCH, &compressed(&[i as u8; 100]), key(i), |outer| {
+                use_buffer(&pool, MAX_SCRATCH, &[], key(i), |inner| {
+                    assert!(std::ptr::eq(inner, outer));
+                })
+                .unwrap();
+            })
+            .unwrap();
+        }
+        for i in 0..4 {
+            use_buffer(&pool, MAX_SCRATCH, &[], key(i), |bytes| assert_eq!(bytes, [i as u8; 100])).unwrap();
+        }
     }
 
     #[test]

@@ -43,6 +43,7 @@
 mod order16;
 
 mod inflate;
+mod zlib;
 
 use aurora_llsd::{Llsd, LlsdError};
 use glam::Mat4;
@@ -157,37 +158,8 @@ pub fn parse_mesh_header(data: &[u8]) -> Result<MeshHeader, AssetError> {
 /// Inflate a zlib block, refusing output larger than `MAX_DECOMPRESSED_SIZE`.
 /// Like `LLUZipHelper::unzip_llsd`, the zlib stream must be complete.
 pub(crate) fn inflate_capped(input: &[u8]) -> Result<Vec<u8>, AssetError> {
-    use flate2::{Decompress, FlushDecompress, Status};
-
-    if input.is_empty() {
-        return Err(AssetError::Truncated("compressed mesh section"));
-    }
-    let mut d = Decompress::new(true);
-    let mut out: Vec<u8> = Vec::with_capacity(input.len().saturating_mul(4).clamp(4096, MAX_DECOMPRESSED_SIZE + 1));
-    loop {
-        if out.len() == out.capacity() {
-            if out.len() > MAX_DECOMPRESSED_SIZE {
-                return Err(AssetError::TooLarge("decompressed mesh section"));
-            }
-            let grow = out.capacity().max(4096).min(MAX_DECOMPRESSED_SIZE + 1 - out.len());
-            out.reserve_exact(grow);
-        }
-        let before_in = d.total_in();
-        let before_out = d.total_out();
-        let rest = input.get(before_in as usize..).unwrap_or(&[]);
-        let status = d
-            .decompress_vec(rest, &mut out, FlushDecompress::None)
-            .map_err(|e| AssetError::Decompress(e.to_string()))?;
-        if status == Status::StreamEnd {
-            break;
-        }
-        if d.total_in() == before_in && d.total_out() == before_out {
-            return Err(AssetError::Truncated("zlib stream"));
-        }
-    }
-    if out.len() > MAX_DECOMPRESSED_SIZE {
-        return Err(AssetError::TooLarge("decompressed mesh section"));
-    }
+    let mut out = Vec::new();
+    zlib::expand(input, &mut out)?;
     Ok(out)
 }
 
@@ -313,31 +285,25 @@ fn vec2_llsd(v: &Llsd) -> [f32; 2] {
 /// submeshes. Its LLSD array starts with its length. Large LODs are fully
 /// validated later by the geometry decoder.
 pub fn mesh_lod_face_count(section: &[u8]) -> Result<usize, AssetError> {
-    use flate2::{Decompress, FlushDecompress, Status};
-    let mut prefix = [0; 64];
-    let mut inflater = Decompress::new(true);
-    let input = &section[..section.len().min(1024)];
-    let status = inflater
-        .decompress(input, &mut prefix, FlushDecompress::None)
-        .map_err(|e| AssetError::Decompress(e.to_string()))?;
-    let raw = &prefix[..inflater.total_out() as usize];
-    if status != Status::StreamEnd && (raw.len() == prefix.len() || input.len() < section.len()) {
-        let payload = raw.strip_prefix(b"<? LLSD/Binary ?>").map_or(raw, |rest| rest.trim_ascii_start());
-        if let [b'[', a, b, c, d, ..] = payload {
-            let count = u32::from_be_bytes([*a, *b, *c, *d]) as usize;
-            if count == 0 || count > MAX_DECOMPRESSED_SIZE - 6 {
-                return Err(AssetError::invalid("invalid mesh face count"));
-            }
-            return Ok(count.min(MAX_MESH_FACES));
+    let mut raw = Vec::with_capacity(64);
+    if zlib::prefix(section, &mut raw)? {
+        return parse_lod(&raw).map(|faces| faces.len());
+    }
+    let payload = raw
+        .strip_prefix(b"<? LLSD/Binary ?>")
+        .map_or(raw.as_slice(), |rest| rest.trim_ascii_start());
+    if let [b'[', a, b, c, d, ..] = payload {
+        let count = u32::from_be_bytes([*a, *b, *c, *d]) as usize;
+        if count == 0 || count > MAX_DECOMPRESSED_SIZE - 6 {
+            return Err(AssetError::invalid("invalid mesh face count"));
         }
-        if payload.first().is_some_and(|c| *c != b'[') && !b"<? LLSD/Binary ?>".starts_with(payload) {
-            return Err(AssetError::invalid("mesh LOD is not an array"));
-        }
+        return Ok(count.min(MAX_MESH_FACES));
+    }
+    if payload.first().is_some_and(|c| *c != b'[') {
+        return Err(AssetError::invalid("mesh LOD is not an array"));
     }
 
-    // Validate small blocks that fit the probe. An unusually long legal
-    // binary preamble (or many empty DEFLATE blocks) can hide the array
-    // header from the probe; the asset reader still accepts those LODs.
+    // An unusually long legal preamble can hide the array header.
     decode_mesh_lod(section).map(|faces| faces.len())
 }
 
