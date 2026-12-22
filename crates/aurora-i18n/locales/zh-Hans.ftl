@@ -1340,7 +1340,6 @@ inventory-tile-small = 小
 inventory-tile-medium = 中
 inventory-tile-large = 大
 inventory-folder-empty = 文件夹为空。
-inventory-column-modified = 修改时间
 inventory-pill-link = 联结
 inventory-pill-protected = 锁定
 inventory-take-off = 脱下

@@ -1387,7 +1387,6 @@ inventory-tile-small = Маленькие
 inventory-tile-medium = Средние
 inventory-tile-large = Большие
 inventory-folder-empty = Папка пуста.
-inventory-column-modified = Изменено
 inventory-pill-link = Ссылка
 inventory-pill-protected = Заблокировано
 inventory-take-off = Снять

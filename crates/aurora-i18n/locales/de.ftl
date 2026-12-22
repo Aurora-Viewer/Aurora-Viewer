@@ -1361,7 +1361,6 @@ inventory-tile-small = Klein
 inventory-tile-medium = Mittel
 inventory-tile-large = Groß
 inventory-folder-empty = Der Ordner ist leer.
-inventory-column-modified = Geändert
 inventory-pill-link = Link
 inventory-pill-protected = Gesperrt
 inventory-take-off = Ausziehen

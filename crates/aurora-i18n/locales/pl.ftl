@@ -1373,7 +1373,6 @@ inventory-tile-small = Małe
 inventory-tile-medium = Średnie
 inventory-tile-large = Duże
 inventory-folder-empty = Folder jest pusty.
-inventory-column-modified = Zmodyfikowano
 inventory-pill-link = Link
 inventory-pill-protected = Zablokowane
 inventory-take-off = Zdejmij

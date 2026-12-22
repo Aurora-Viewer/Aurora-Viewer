@@ -1348,7 +1348,6 @@ inventory-tile-small = Küçük
 inventory-tile-medium = Orta
 inventory-tile-large = Büyük
 inventory-folder-empty = Klasör boş.
-inventory-column-modified = Değiştirildi
 inventory-pill-link = Bağlantı
 inventory-pill-protected = Kilitli
 inventory-take-off = Çıkar

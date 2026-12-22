@@ -1566,7 +1566,6 @@ inventory-tile-small = Small
 inventory-tile-medium = Medium
 inventory-tile-large = Large
 inventory-folder-empty = This folder is empty.
-inventory-column-modified = Modified
 inventory-pill-link = Link
 inventory-pill-protected = Locked
 inventory-search-no-copy = no copy

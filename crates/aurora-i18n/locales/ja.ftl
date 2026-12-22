@@ -1512,7 +1512,6 @@ inventory-tile-small = 小
 inventory-tile-medium = 中
 inventory-tile-large = 大
 inventory-folder-empty = フォルダは空です。
-inventory-column-modified = 更新日
 inventory-pill-link = リンク
 inventory-pill-protected = ロック中
 inventory-search-no-copy = コピー不可

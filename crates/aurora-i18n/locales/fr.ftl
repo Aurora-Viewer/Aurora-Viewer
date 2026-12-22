@@ -1572,7 +1572,6 @@ inventory-tile-small = Petite
 inventory-tile-medium = Moyenne
 inventory-tile-large = Grande
 inventory-folder-empty = Le dossier est vide.
-inventory-column-modified = Modifié
 inventory-pill-link = Lien
 inventory-pill-protected = Verrouillé
 inventory-search-no-copy = pas de copie

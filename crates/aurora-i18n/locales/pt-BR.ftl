@@ -1361,7 +1361,6 @@ inventory-tile-small = Pequenas
 inventory-tile-medium = Médias
 inventory-tile-large = Grandes
 inventory-folder-empty = A pasta está vazia.
-inventory-column-modified = Modificado
 inventory-pill-link = Link
 inventory-pill-protected = Bloqueado
 inventory-take-off = Tirar

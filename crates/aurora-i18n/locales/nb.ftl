@@ -1348,7 +1348,6 @@ inventory-tile-small = Små
 inventory-tile-medium = Middels
 inventory-tile-large = Store
 inventory-folder-empty = Mappen er tom.
-inventory-column-modified = Endret
 inventory-pill-link = Lenke
 inventory-pill-protected = Låst
 inventory-take-off = Ta av
