@@ -38,7 +38,6 @@ struct AssetProbes {
     mesh_lod: Hist,
     /// The header and skin of downloaded or cached mesh bytes.
     mesh_parse: Hist,
-    mesh_cache: [AtomicU64; 2],
     /// Generated faces (P16 and reference), input corners and worker time
     /// in nanoseconds. Cached replays bypass tangent generation entirely.
     tangents: Mutex<[u64; 4]>,
@@ -54,11 +53,27 @@ static ASSETS: AssetProbes = AssetProbes {
     bc7: Hist::new(),
     mesh_lod: Hist::new(),
     mesh_parse: Hist::new(),
-    mesh_cache: [AtomicU64::new(0), AtomicU64::new(0)],
     tangents: Mutex::new([0; 4]),
     vertices: Mutex::new([0; 4]),
     order: Mutex::new([0; 5]),
 };
+
+/// Mesh disk cache reads found, missed: cumulative, never reset, so the
+/// monitor and the profiler each read them against their own baseline.
+#[derive(Default)]
+struct MeshCacheReads([AtomicU64; 2]);
+
+impl MeshCacheReads {
+    fn record(&self, hit: bool) {
+        self.0[usize::from(!hit)].fetch_add(1, Relaxed);
+    }
+
+    fn totals(&self) -> [u64; 2] {
+        self.0.each_ref().map(|counter| counter.load(Relaxed))
+    }
+}
+
+static MESH_CACHE: MeshCacheReads = MeshCacheReads([const { AtomicU64::new(0) }; 2]);
 
 /// The start of a timed job, when the probes are on.
 pub fn timer() -> Option<Instant> {
@@ -131,8 +146,19 @@ pub fn mesh_parsed(start: Option<Instant>) {
 /// A mesh's disk cache file was found (`hit`) or not.
 pub fn mesh_cache_read(hit: bool) {
     if probe::enabled() {
-        ASSETS.mesh_cache[usize::from(!hit)].fetch_add(1, Relaxed);
+        MESH_CACHE.record(hit);
     }
+}
+
+/// Cumulative reads while monitoring or profiling. Each reader keeps
+/// its own baseline, independent of the current probe sample.
+pub fn mesh_cache_counts() -> [u64; 2] {
+    MESH_CACHE.totals()
+}
+
+/// The reads counted between two [`mesh_cache_counts`] readings.
+pub fn mesh_cache_delta(before: [u64; 2], after: [u64; 2]) -> [u64; 2] {
+    std::array::from_fn(|i| after[i].saturating_sub(before[i]))
 }
 
 /// What the main thread knows of each frame.
@@ -230,8 +256,6 @@ pub struct ProbeTotals {
     bc7: Durations,
     mesh_lod: Durations,
     mesh_parse: Durations,
-    /// Mesh disk cache reads found, missed.
-    pub mesh_cache: [u64; 2],
     tangents: [u64; 4],
     vertices: [u64; 4],
     order: [u64; 5],
@@ -251,7 +275,6 @@ impl ProbeTotals {
             bc7: ASSETS.bc7.take(),
             mesh_lod: ASSETS.mesh_lod.take(),
             mesh_parse: ASSETS.mesh_parse.take(),
-            mesh_cache: [ASSETS.mesh_cache[0].swap(0, Relaxed), ASSETS.mesh_cache[1].swap(0, Relaxed)],
             tangents: std::mem::take(&mut *ASSETS.tangents.lock()),
             vertices: std::mem::take(&mut *ASSETS.vertices.lock()),
             order: std::mem::take(&mut *ASSETS.order.lock()),
@@ -270,8 +293,6 @@ impl ProbeTotals {
         self.bc7.merge(&later.bc7);
         self.mesh_lod.merge(&later.mesh_lod);
         self.mesh_parse.merge(&later.mesh_parse);
-        self.mesh_cache[0] += later.mesh_cache[0];
-        self.mesh_cache[1] += later.mesh_cache[1];
         for (total, more) in self.tangents.iter_mut().zip(later.tangents) {
             *total += more;
         }
@@ -316,8 +337,8 @@ struct CameraActivity {
 }
 
 impl CameraActivity {
-    // Closing a ten-second probe report can reset the resource monitor's
-    // partial second. Keep the camera's interval independent of that cut.
+    // The probe window restarts when the resource monitor opens. Keep the
+    // camera's interval independent of that cut.
     fn sample(&mut self, view: View, now: Instant) {
         self.observe(view);
         if now.duration_since(*self.since.get_or_insert(now)) >= SECOND {
@@ -363,9 +384,12 @@ pub struct DeepProfile {
     second: Option<Instant>,
     /// The probes of the 10 s period so far (with AURORA_PROFILE).
     probes: ProbeTotals,
-    /// The probes of the last second, and its number.
+    /// The last complete probe sample shown by the monitor.
     last_second: Option<ProbeTotals>,
-    serial: u64,
+    /// A shared profiling interval is visible only if it starts after the monitor opened.
+    monitor_opened: Option<Instant>,
+    /// The mesh cache reads at the last logged period (with AURORA_PROFILE).
+    mesh_cache_base: [u64; 2],
 }
 
 impl Default for DeepProfile {
@@ -378,6 +402,7 @@ impl DeepProfile {
     /// Turns the probes on and starts the CPU thread when `enabled`; call
     /// it from the main thread (its id names the `main` group).
     pub fn new(enabled: bool) -> Self {
+        let mesh_cache_base = mesh_cache_counts();
         if enabled {
             probe::enable();
             crate::sys_probe::start(crate::sys_probe::current_thread_id());
@@ -392,7 +417,8 @@ impl DeepProfile {
             second: None,
             probes: ProbeTotals::default(),
             last_second: None,
-            serial: 0,
+            monitor_opened: None,
+            mesh_cache_base,
         }
     }
 
@@ -403,11 +429,26 @@ impl DeepProfile {
             return;
         }
         self.live = live;
-        if !self.enabled {
-            probe::set_enabled(live);
-            self.second = None;
+        if self.enabled {
+            self.monitor_opened = live.then(Instant::now);
             self.last_second = None;
+        } else {
+            self.reset_probe_window(live, || {
+                ProbeTotals::take(0.0);
+            });
+            probe::set_enabled(live);
         }
+    }
+
+    fn reset_probe_window(&mut self, live: bool, drain: impl FnOnce()) {
+        // Drop the UDP message and object counts left from before the
+        // monitor opened. probe::set_enabled already drops the HTTP bytes
+        // (#5043); a take keeps the in-flight HTTP gauge either way.
+        if live {
+            drain();
+        }
+        self.second = live.then(Instant::now);
+        self.last_second = None;
     }
 
     /// Reads the probes once a second, while they count; true when the
@@ -417,27 +458,37 @@ impl DeepProfile {
             return false;
         }
         let now = Instant::now();
-        let second = *self.second.get_or_insert(now);
-        let elapsed = now.duration_since(second);
         if self.enabled {
             self.camera(camera, now);
         }
-        if elapsed >= SECOND {
-            self.second = Some(now);
-            let taken = ProbeTotals::take(elapsed.as_secs_f32());
-            if self.enabled {
-                self.probes.merge(&taken);
-            }
-            self.last_second = Some(taken);
-            self.serial += 1;
-        }
+        self.sample_at(now, ProbeTotals::take);
         self.enabled
     }
 
-    /// What the probes counted over the last second, with the second's
-    /// number (None while they are off or before the first second).
-    pub fn last_second(&self) -> Option<(u64, &ProbeTotals)> {
-        self.last_second.as_ref().map(|p| (self.serial, p))
+    fn sample_at(&mut self, now: Instant, take: impl FnOnce(f32) -> ProbeTotals) {
+        let second = *self.second.get_or_insert(now);
+        let elapsed = now.duration_since(second);
+        if elapsed >= SECOND {
+            self.second = Some(now);
+            let taken = take(elapsed.as_secs_f32());
+            if self.enabled {
+                self.probes.merge(&taken);
+            }
+            if self.monitor_opened.is_none_or(|opened| second >= opened) {
+                self.last_second = Some(taken);
+            }
+        }
+    }
+
+    /// What the probes counted over the latest complete interval.
+    pub fn last_second(&self) -> Option<&ProbeTotals> {
+        self.last_second.as_ref()
+    }
+
+    /// Log at a sample boundary so the logger never drains an interval
+    /// before the monitor has seen it.
+    fn take_log_probes(&mut self) -> Option<ProbeTotals> {
+        (self.probes.secs >= PERIOD.as_secs_f32()).then(|| std::mem::take(&mut self.probes))
     }
 
     /// Only called while logging.
@@ -465,9 +516,9 @@ impl DeepProfile {
         let start = *self.start.get_or_insert(now);
         self.add(&frame);
         let elapsed = now.duration_since(start);
-        if elapsed < PERIOD {
+        let Some(p) = self.take_log_probes() else {
             return;
-        }
+        };
         self.start = Some(now);
         let sample = period();
         let frames = std::mem::take(&mut self.frames);
@@ -477,20 +528,20 @@ impl DeepProfile {
             geometry_uploaded: sample.geometry_uploaded,
             page_faults: sample.process.map_or(0, |p| p.page_faults),
         });
-        // the part of a second not read yet belongs to this period
-        let rest = ProbeTotals::take(self.second.map_or(0.0, |s| now.duration_since(s).as_secs_f32()));
-        self.second = Some(now);
-        let mut p = std::mem::take(&mut self.probes);
-        p.merge(&rest);
-        log::info!("msg summary: {}", probe::message_line(&p.messages, &p.objects, secs, TOP_MESSAGES));
-        log::info!("http summary: {}", probe::http_line(&p.http, sample.http_queued, secs, TOP_HOSTS));
+        log::info!(
+            "msg summary: {}",
+            probe::message_line(&p.messages, &p.objects, p.secs, TOP_MESSAGES)
+        );
+        log::info!("http summary: {}", probe::http_line(&p.http, sample.http_queued, p.secs, TOP_HOSTS));
+        let mesh_cache = mesh_cache_counts();
         let jobs = JobTimes {
             texture: p.texture,
             bc7: p.bc7,
             mesh_lod: p.mesh_lod,
             mesh_parse: p.mesh_parse,
-            mesh_cache: p.mesh_cache,
+            mesh_cache: mesh_cache_delta(self.mesh_cache_base, mesh_cache),
         };
+        self.mesh_cache_base = mesh_cache;
         let before = before.unwrap_or(Before {
             texture_cache: sample.texture_cache,
             geometry_uploaded: sample.geometry_uploaded,
@@ -780,7 +831,8 @@ mod tests {
             second: None,
             probes: ProbeTotals::default(),
             last_second: None,
-            serial: 0,
+            monitor_opened: None,
+            mesh_cache_base: [0; 2],
         };
         for (decoding, rebuilt) in [(10, 0), (30, 2)] {
             p.add(&FrameSample {
@@ -829,6 +881,117 @@ mod tests {
             "{line}"
         );
         assert!(line.ends_with("skeletons_rebuilt avg=1.00 max=2"), "{line}");
+    }
+
+    #[test]
+    fn reopening_the_monitor_clears_the_old_window_and_unseen_counts() {
+        use std::cell::Cell;
+
+        let mut p = DeepProfile::new(false);
+        let bytes = Cell::new(0);
+        let take = |secs| {
+            let mut sample = ProbeTotals {
+                secs,
+                ..ProbeTotals::default()
+            };
+            sample.http.kinds[0].bytes = bytes.replace(0);
+            sample
+        };
+        p.reset_probe_window(true, || bytes.set(0));
+        bytes.set(80);
+        p.sample_at(p.second.unwrap() + SECOND, take);
+        assert_eq!(p.last_second().unwrap().http.kinds[0].bytes, 80);
+
+        bytes.set(150);
+        p.reset_probe_window(false, || panic!("the monitor is stopping"));
+        assert!(p.last_second().is_none());
+        p.reset_probe_window(true, || bytes.set(0));
+        assert!(p.last_second().is_none());
+        bytes.set(20);
+        p.sample_at(p.second.unwrap() + SECOND, take);
+        assert_eq!(p.last_second().unwrap().http.kinds[0].bytes, 20);
+    }
+
+    #[test]
+    fn profile_logging_uses_complete_samples_without_consuming_the_displayed_sample() {
+        let mut p = DeepProfile::new(false);
+        p.enabled = true;
+        let start = Instant::now();
+        p.sample_at(start, |_| panic!("the first interval has not elapsed"));
+        for second in 1..=10 {
+            p.sample_at(start + Duration::from_secs(second), |secs| {
+                let mut sample = ProbeTotals {
+                    secs,
+                    ..ProbeTotals::default()
+                };
+                sample.http.kinds[0].bytes = second;
+                sample
+            });
+            if second < 10 {
+                assert!(p.take_log_probes().is_none());
+            }
+        }
+        let period = p.take_log_probes().expect("ten complete intervals");
+        assert_eq!(period.secs, 10.0);
+        assert_eq!(period.http.kinds[0].bytes, 55);
+        assert_eq!(p.last_second().unwrap().http.kinds[0].bytes, 10);
+        assert!(p.take_log_probes().is_none());
+        p.sample_at(start + Duration::from_millis(10_500), |_| {
+            panic!("the logger must leave the window running")
+        });
+        p.sample_at(start + Duration::from_secs(11), |secs| ProbeTotals {
+            secs,
+            ..ProbeTotals::default()
+        });
+        assert_eq!(p.last_second().unwrap().secs, 1.0);
+    }
+
+    #[test]
+    fn reopening_while_profiling_rejects_intervals_started_before_opening() {
+        let mut p = DeepProfile::new(false);
+        p.enabled = true;
+        p.set_live(true);
+        let first_open = p.monitor_opened.unwrap() - SECOND * 2;
+        p.monitor_opened = Some(first_open);
+        p.second = Some(first_open);
+        let sample = |bytes| {
+            move |secs| {
+                let mut totals = ProbeTotals {
+                    secs,
+                    ..ProbeTotals::default()
+                };
+                totals.http.kinds[0].bytes = bytes;
+                totals
+            }
+        };
+        p.sample_at(first_open + SECOND, sample(80));
+        assert_eq!(p.last_second().unwrap().http.kinds[0].bytes, 80);
+
+        p.set_live(false);
+        p.set_live(true);
+        let reopened = p.monitor_opened.unwrap();
+        assert!(p.last_second().is_none());
+
+        p.sample_at(reopened + Duration::from_millis(500), sample(150));
+        assert!(p.last_second().is_none());
+        p.sample_at(reopened + Duration::from_millis(1500), sample(20));
+        assert_eq!(p.last_second().unwrap().http.kinds[0].bytes, 20);
+        assert_eq!(p.probes.http.kinds[0].bytes, 250);
+    }
+
+    #[test]
+    fn mesh_cache_readers_use_independent_baselines_between_samples() {
+        let cache = MeshCacheReads::default();
+        cache.record(false);
+        let monitor_open = cache.totals();
+        cache.record(true);
+        let log_boundary = cache.totals();
+        // The monitor can skip snapshots during pause while the log is read.
+        cache.record(false);
+        cache.record(true);
+        let resumed = cache.totals();
+        assert_eq!(mesh_cache_delta(monitor_open, resumed), [2, 1]);
+        assert_eq!(mesh_cache_delta(log_boundary, resumed), [1, 1]);
     }
 
     #[test]
