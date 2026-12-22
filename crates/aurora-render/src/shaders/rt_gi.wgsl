@@ -1179,6 +1179,8 @@ fn gi_trace_pixel(id: vec3<u32>) {
                 // the scene hides a probe, whereas avatars cast direct shadows too.
                 var gathered: GiRead;
                 gi_shares = vec3<f32>(0.0);
+                let nears_mover = params.mode.y > 1.5 && posed && part(PART_WAKE)
+                    && ((moving && is_placed(record)) || (params.changes.w > 0.5 && movers_fresh(hit, 0.0) > 0.02));
                 if (gi.frame.y != 0u) {
                     var blend = GiBlend(vec4<f32>(0.0), 0.0, 1.0);
                     for (var c = 0u; c < GI_CASCADES; c++) {
@@ -1203,6 +1205,20 @@ fn gi_trace_pixel(id: vec3<u32>) {
                                     let tri = rayQueryGetCandidateIntersection(&rq);
                                     gi_note_candidate(tri);
                                     if (stops(tri, false, toward)) {
+                                        rayQueryConfirmIntersection(&rq);
+                                    }
+                                }
+                                blocked = rayQueryGetCommittedIntersection(&rq).kind != RAY_QUERY_INTERSECTION_NONE;
+                            }
+                            // What moves hid no probe: the underside of a vehicle
+                            // took the light of the probes inside it and above,
+                            // in patches that went by as it drove over them.
+                            if (!blocked && nears_mover && p.reach > 1e-3) {
+                                let toward = p.delta / p.reach;
+                                rayQueryInitialize(&rq, posed_tlas,
+                                    RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, PLACED, 0.0, p.reach, p.position, toward));
+                                while (rayQueryProceed(&rq)) {
+                                    if (stops(rayQueryGetCandidateIntersection(&rq), true, toward)) {
                                         rayQueryConfirmIntersection(&rq);
                                     }
                                 }

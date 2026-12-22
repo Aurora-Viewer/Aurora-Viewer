@@ -226,6 +226,10 @@ mod tests {
             rest.split("\n}\n").next().expect("its body").to_string()
         };
         assert!(body("fn placed_hit(").contains("RayDesc(ray_flags, PLACED, 0.0, params.mode.x, origin, dir)"));
+        // the probes above a vehicle, or inside it, do not light what is under
+        assert!(gi.contains("if (!blocked && nears_mover && p.reach > 1e-3) {\n"));
+        assert!(gi.contains("let nears_mover = params.mode.y > 1.5 && posed && part(PART_WAKE)\n"));
+        assert!(gi.contains("RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, PLACED, 0.0, p.reach, p.position, toward)"));
         // (no ray more where nothing placed moves)
         assert!(body("fn placed_hit(").contains("if (params.mode.y < 1.5 || !posed_traced() || !part(PART_WAKE)) {"));
         for asks in ["fn sky_seen(", "fn open_seen("] {

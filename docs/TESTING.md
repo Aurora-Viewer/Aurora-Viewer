@@ -16612,11 +16612,12 @@ What the inventory must show with these scenarios:
     box; the eight most prominent things are carried, avatars that walk
     included. And a placed thing that moves hides the sky as it does at
     rest (`placed_hit`): the floor under a vehicle lit up at its first
-    step. Before, half a second of its light stayed on the floor it had
+    step. It hides the probes too from what its rays meet: the probes it
+    drove over lit its underside, in red patches that went by. Before, half a second of its light stayed on the floor it had
     left: two bright streaks of the ground's colour, a dark one between.
     To see with `AURORA_DEMO_PARKED=solid,round,drive=3` (below). No cost
-    while nothing moves; 0.03 ms more for the sky's share while the body
-    drives (534 x 334 rays, an NVIDIA RTX 5090).
+    while nothing moves; 0.03 to 0.05 ms more while the body drives and
+    just after (534 x 334 rays, an NVIDIA RTX 5090).
   - `contact`: the contact shadows are not drawn where the sun's shadow is
     traced (contact_shadows.rs `drawn`): the rays meet the geometry itself.
     Drawn over them, the march through the screen's depth put a dark mark
