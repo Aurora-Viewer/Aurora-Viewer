@@ -432,7 +432,8 @@ impl Draft {
             show_textures: true,
             explode: 0.0,
             preview_weights: skin,
-            show_joints: false,
+            // Rig preview: on until the creator turns it off
+            show_joints: true,
             show_overrides: false,
         };
         draft.clamp_scale();
@@ -958,7 +959,10 @@ pub fn request(
                 && let Some(image) = draft.images.get(&index)
                 && !texture_index.contains_key(&image.key)
             {
-                let pixels = import_texture::prepare(&image.pixels, texture_options)?;
+                let pixels = import_texture::prepare(
+                    &*image.loaded().map_err(|error| AssetError::invalid(error.to_string()))?,
+                    texture_options,
+                )?;
                 texture_index.insert(image.key, texture_list.len() as i32);
                 texture_info.push(llsd_map! { "width" => pixels.width as i32, "height" => pixels.height as i32 });
                 texture_list.push(Llsd::Binary(import_texture::encode(&pixels, texture_options)?));

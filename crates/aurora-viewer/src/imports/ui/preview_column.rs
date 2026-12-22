@@ -72,7 +72,7 @@ pub(super) fn show(
     let mut child = ui.new_child(egui::UiBuilder::new().id_salt("import_preview_inner").max_rect(full));
     match &entry.source {
         Some(Source::Mesh(_)) => mesh_preview(&mut child, p, entry, prefs, full, &caption),
-        Some(Source::Texture(_)) => texture_preview(&mut child, p, entry, prefs, actions, full, &caption),
+        Some(Source::Texture(_) | Source::Stored(..)) => texture_preview(&mut child, p, entry, prefs, actions, full, &caption),
         Some(Source::Material { .. }) => material_preview(&mut child, p, entry, prefs, full, loading_demo, &caption),
         Some(Source::Sound(source)) => {
             // a card of its own height at the top of the column, not a stage
@@ -198,14 +198,20 @@ fn floors_key() -> egui::Id {
 }
 
 /// The lowest point of a model, for the studio's floor: its vertices'
-/// lowest height, or the foot of its bounds when it has none. Measured on
-/// the preview worker.
+/// lowest height at rest (a skinned mesh as the Weights view poses it), or
+/// the foot of its bounds when it has none. Measured on the preview worker.
+/// The rig preview does not count: the floor stays under the mesh, framed,
+/// as in the other views, whatever part of the body the item covers.
 pub(in crate::imports) fn lowest(model: &aurora_render::preview::Model) -> f32 {
     let lowest = model
         .parts
         .iter()
-        .flat_map(|part| part.vertices.iter())
-        .map(|vertex| vertex.position[2])
+        .filter(|part| part.guide.is_none())
+        .flat_map(|part| {
+            part.vertices
+                .iter()
+                .map(move |vertex| super::super::preview::rest_point(part, vertex).z)
+        })
         .fold(f32::INFINITY, f32::min);
     if lowest.is_finite() {
         lowest
@@ -837,6 +843,11 @@ fn mesh_preview(ui: &mut egui::Ui, p: &Palette, entry: &mut Entry, prefs: &mut P
     let Some(Source::Mesh(draft)) = &entry.source else { return };
     let rigged = draft.inspector.avatar.valid() && draft.options.skin;
     let before = (entry.view.edges, draft.preview_physics, draft.preview_weights, draft.preview_lod);
+    // the studio's light in every view, so that switching views changes
+    // what is shown, never the light; but a see-through collision fill is
+    // composited after the outlines in the studio, which would hide the
+    // degenerate triangles' warning lines under it: that one stays flat
+    let studio = !(draft.preview_physics && prefs.preview_physics_fill.is_some_and(|fill| fill[3] < 1.0));
     let mut mode = if draft.preview_weights && rigged {
         3
     } else if draft.preview_physics {
@@ -849,7 +860,6 @@ fn mesh_preview(ui: &mut egui::Ui, p: &Palette, entry: &mut Entry, prefs: &mut P
     let strip = 44.0;
     let caption = caption_top(rect, CAPTION + 8.0 + strip);
     mesh_panel::prepare_view(entry, p, prefs);
-    // the studio's light for the model as it is; the diagnostic views flat
     let failed = entry.preview_error.is_some() && !entry.preview_pending;
     let response = stage(
         ui,
@@ -860,7 +870,7 @@ fn mesh_preview(ui: &mut egui::Ui, p: &Palette, entry: &mut Entry, prefs: &mut P
         entry.mesh_player.pose.clone(),
         rect,
         caption,
-        mode == 0,
+        studio,
         prefs.preview_background.is_some(),
         "cube-3d-sphere",
         failed,

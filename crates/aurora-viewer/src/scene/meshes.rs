@@ -109,6 +109,9 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
+mod admission;
+mod rebuilds;
+
 pub const FETCH_KIND_MESH: u64 = 2 << 60;
 pub const FETCH_KIND_MATERIAL: u64 = 3 << 60;
 
@@ -210,7 +213,18 @@ struct MeshEntry {
     /// (`wanted_code`).
     wanted_lods: HashSet<u8>,
     wanted_physics: bool,
-    building: HashSet<u8>,
+    /// Direct requests for mesh bytes (export), independent of the scene.
+    external: u16,
+    /// The scene holds or waits for a geometry of it: from its first
+    /// request (`want_variant`) until the last one goes (`leave_scene`).
+    in_scene: bool,
+    /// One bit per requested level and variant, retained across GPU evictions.
+    prepared: u16,
+    rebuilt: u16,
+    reused: u16,
+    refused: u16,
+    /// One dispatch per code. A worker can outlive a GPU or a local mesh.
+    building: FastMap<u8, u64>,
     /// Those of `building` that make a generated level, one bit per
     /// `wanted_code`: the others are what is shown first
     /// (`MeshStreamer::first_builds`).
@@ -234,6 +248,8 @@ struct MeshEntry {
     after_load: bool,
     /// Listed in `MeshStreamer::todo`.
     queued: bool,
+    /// Counted by the latest admission plan until its last first level goes.
+    deferred_first: bool,
     /// Since when its levels are held, listed in `MeshStreamer::held`
     /// with that time.
     held_since: Option<Instant>,
@@ -250,6 +266,30 @@ struct MeshEntry {
 }
 
 impl MeshEntry {
+    /// Nothing uses it: no geometry of the scene, no export or inspector,
+    /// and no job or download of it is under way.
+    fn unused(&self) -> bool {
+        !self.local
+            && !self.in_scene
+            && self.external == 0
+            && !self.wanted_physics
+            && self.wanted_lods.is_empty()
+            && self.held.is_empty()
+            && self.building.is_empty()
+            && self.inflight.is_empty()
+            && self.stage != Stage::Reading
+    }
+
+    fn begin_build(&mut self, code: u8) -> Option<u64> {
+        let std::collections::hash_map::Entry::Vacant(slot) = self.building.entry(code) else {
+            return None;
+        };
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let build = NEXT.fetch_add(1, Ordering::Relaxed);
+        slot.insert(build);
+        Some(build)
+    }
+
     fn lane(&self) -> (Lane, f32) {
         if self.own {
             (Lane::Urgent, urgent::OWN)
@@ -424,7 +464,8 @@ impl MeshEntry {
     /// download, a block to download or a level to build.
     fn has_work(&self) -> bool {
         match self.stage {
-            Stage::New | Stage::ToFetch => true,
+            Stage::New => self.wanted_physics || !self.wanted_lods.is_empty(),
+            Stage::ToFetch => true,
             Stage::Known => self.buildable() || (!self.local && !self.uncovered().is_empty()),
             Stage::Failed => self.retries(),
             Stage::Reading | Stage::Fetching | Stage::Unwanted => false,
@@ -545,13 +586,44 @@ fn cache_path(cache_dir: &std::path::Path, id: &Uuid) -> Option<PathBuf> {
     (!cache_dir.as_os_str().is_empty()).then(|| crate::cache::path(cache_dir, "mesh", id, "mesh"))
 }
 
+/// What the mesh assets in memory hold (`MeshStreamer::held_bytes`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HeldBytes {
+    /// Those with any of their asset held.
+    pub meshes: usize,
+    pub bytes: usize,
+    /// Of `bytes`, those of the meshes nothing uses any more.
+    pub unused: usize,
+}
+
+/// A pass over the meshes that adds up what they hold, a part of them at a
+/// time: at once, 28,000 meshes took 1.1 ms of a frame, and it would be more
+/// where the system moved their memory out to the disk.
+#[derive(Default)]
+struct HeldPass {
+    /// The meshes of this pass, as it started: one that arrives meanwhile
+    /// is counted by the next.
+    ids: Vec<Uuid>,
+    started: bool,
+    /// How many of them it has counted.
+    counted: usize,
+    sum: HeldBytes,
+    /// The result of the last whole pass.
+    last: HeldBytes,
+    /// That pass had meshes to count: those of the login screen have none.
+    any: bool,
+}
+
 pub struct MeshStreamer {
     entries: FastMap<Uuid, MeshEntry>,
+    held_pass: HeldPass,
     /// The meshes `update` has something to do for (`MeshEntry::has_work`),
     /// each listed once. It only visits these: a region leaves thousands of
     /// loaded meshes behind, and walking them all at each frame cost 0.13 ms
     /// for good after one visit to a busy region (7,700 meshes).
     todo: Vec<Uuid>,
+    admission: admission::Admission,
+    rebuilds: rebuilds::Stats,
     by_key: FastMap<u64, Uuid>,
     next_key: u64,
     /// Downloads to rank again, or to drop (no object wants them any more),
@@ -607,6 +679,8 @@ pub struct MeshStreamer {
     /// generated levels, `MeshEntry::generating`).
     parsing: usize,
     first_builds: usize,
+    /// Including generated levels, for the share of the job pool.
+    builds: usize,
     /// Lighter versions of high levels tried from the disk cache alone
     /// while the scene loaded (`MeshEntry::tries_kept`), and those of them
     /// it did not keep: for the `mesh load:` line.
@@ -738,10 +812,12 @@ impl MeshStreamer {
     /// #3134). The entries save nothing when dropped: the cache files are
     /// written as the meshes arrive.
     pub(crate) fn leak_at_exit(&mut self) {
+        self.rebuilds.report(Instant::now(), true);
         self.log_tangents();
         std::mem::forget(std::mem::take(&mut self.entries));
         std::mem::forget(std::mem::take(&mut self.by_key));
         self.todo.clear();
+        self.admission = Default::default();
         self.held.clear();
         self.local_cursor = 0;
         self.let_go.clear();
@@ -755,7 +831,10 @@ impl MeshStreamer {
         }
         MeshStreamer {
             entries: FastMap::default(),
+            held_pass: Default::default(),
             todo: Vec::new(),
+            admission: Default::default(),
+            rebuilds: Default::default(),
             by_key: FastMap::default(),
             next_key: 1,
             moved: Vec::new(),
@@ -781,6 +860,7 @@ impl MeshStreamer {
             extra_keys: HashSet::new(),
             parsing: 0,
             first_builds: 0,
+            builds: 0,
             kept_tried: 0,
             kept_not_kept: 0,
             // (those of a level of detail factor of 2 on a screen 1080 high)
@@ -814,17 +894,42 @@ impl MeshStreamer {
 
     /// Ask for a LOD of a mesh; geometry arrives later as `JobResult::Geometry`.
     pub fn want(&mut self, id: Uuid, lod: u8) {
-        self.want_variant(id, lod, 0);
+        self.ask(id, lod, 0);
+        if let Some(e) = self.entries.get_mut(&id) {
+            let code = wanted_code(lod, 0);
+            if !e.building.contains_key(&code) {
+                e.external |= 1 << code;
+            }
+        }
     }
 
-    /// `want`, of the level (`alt` false) or of its other variant
-    /// (`GeomKey::Mesh::alt`).
+    /// `want` for a geometry of the scene, of the level (`alt` false) or of
+    /// its other variant (`GeomKey::Mesh::alt`).
     pub fn want_variant(&mut self, id: Uuid, lod: u8, alt: u8) {
+        self.entries.entry(id).or_default().in_scene = true;
+        self.ask(id, lod, alt);
+    }
+
+    /// The scene has a geometry of the mesh: one built for an export, or
+    /// asked for and let go meanwhile, gets there without `want_variant`.
+    pub(super) fn enter_scene(&mut self, id: &Uuid) {
+        if let Some(e) = self.entries.get_mut(id) {
+            e.in_scene = true;
+        }
+    }
+
+    fn ask(&mut self, id: Uuid, lod: u8, alt: u8) {
         let e = self.entries.entry(id).or_default();
         e.repair = self.repair;
         e.after_load = self.after_load;
         let code = wanted_code(lod, alt);
-        if self.after_load && e.generates(code) && !e.wanted_lods.contains(&code) && !e.building.contains(&code) {
+        // The result already on its way serves a new user of the same key.
+        // Leaving another request queued could build it again just after
+        // on_geometry_done removed it from the in-flight set.
+        if e.building.contains_key(&code) {
+            return;
+        }
+        if self.after_load && e.generates(code) && !e.wanted_lods.contains(&code) {
             let kept = keeps_levels(&self.tangents.dir, &id, code);
             if !self.hold || e.quick(code, kept) {
                 if !std::mem::replace(&mut e.watched, true) {
@@ -987,7 +1092,7 @@ impl MeshStreamer {
                 rig,
                 self.staging.as_ref(),
                 (self.budgets, self.worn_budgets),
-                (&self.tangents, &mut self.first_builds),
+                (&self.tangents, &mut self.first_builds, &mut self.builds),
             );
             // No other build was in progress for this mesh.
             e.early = e.generating;
@@ -1076,19 +1181,24 @@ impl MeshStreamer {
     /// asked for (no capability yet, a retry time ahead): nothing of it is
     /// drawn, so no generated level of it is asked for either.
     pub fn loading(&self) -> bool {
-        self.by_key.len() > self.extra_keys.len() || self.parsing > 0 || self.first_builds > 0
+        self.by_key.len() > self.extra_keys.len() || self.parsing > 0 || self.first_builds > 0 || self.admission.waiting_first > 0
     }
 
     /// The builds under way of an entry that goes are no longer waited for.
     fn forget_builds(&mut self, e: &MeshEntry) {
+        self.admission.waiting_first -= usize::from(e.deferred_first);
         let first = e.building.len().saturating_sub(e.generating.count_ones() as usize);
         self.first_builds = self.first_builds.saturating_sub(first);
+        self.builds = self.builds.saturating_sub(e.building.len());
     }
 
     /// Fetch collision blocks only while the build inspector needs them.
     pub fn want_physics(&mut self, id: Uuid, wanted: bool) {
         let e = self.entries.entry(id).or_default();
         e.wanted_physics = wanted;
+        if !wanted {
+            self.admission.withdrawn(e);
+        }
         if wanted && e.stage == Stage::Unwanted {
             e.stage = Stage::ToFetch;
         }
@@ -1121,6 +1231,19 @@ impl MeshStreamer {
         }
     }
 
+    /// The scene let the last geometry of the mesh go. An export or
+    /// inspector may still need the asset: neither owns a geometry cache
+    /// entry, and its requests stay.
+    pub(super) fn leave_scene(&mut self, id: &Uuid) {
+        let Some(e) = self.entries.get_mut(id) else {
+            return;
+        };
+        e.in_scene = false;
+        if e.external == 0 && !e.wanted_physics {
+            self.unwant(id);
+        }
+    }
+
     /// No object uses the mesh any more (the scene let all its geometries
     /// go). Its downloads still waiting for a slot are dropped, as Firestorm
     /// drops pending mesh requests whose volumes are gone; those already
@@ -1130,12 +1253,15 @@ impl MeshStreamer {
         let Some(e) = self.entries.get_mut(id) else {
             return;
         };
+        e.in_scene = false;
         e.wanted_lods.clear();
+        e.external = 0;
         e.held.clear();
         e.held_since = None;
         // (those being built end by themselves)
         e.kept_tries &= e.generating;
         e.wanted_physics = false;
+        self.admission.withdrawn(e);
         e.px = 0.0;
         e.own = false;
         for (key, _) in e.inflight.drain(..) {
@@ -1394,6 +1520,19 @@ impl MeshStreamer {
         true
     }
 
+    #[cfg(test)]
+    pub(super) fn test_build(&mut self, id: Uuid, lod: u8, alt: u8) -> u64 {
+        self.builds += 1;
+        self.first_builds += 1;
+        self.entries.entry(id).or_default().begin_build(wanted_code(lod, alt)).unwrap()
+    }
+
+    /// For the scene's tests: a geometry of the scene uses mesh `id`.
+    #[cfg(test)]
+    pub(super) fn test_in_scene(&self, id: &Uuid) -> bool {
+        self.entries.get(id).is_some_and(|e| e.in_scene)
+    }
+
     /// For the scene's tests: mesh `id` known, its level `lod` built as
     /// uploaded, which the repair would look at.
     #[cfg(test)]
@@ -1428,8 +1567,7 @@ impl MeshStreamer {
             .filter(|s| *s > 0)
             .map(|s| format!(", retry in {s} s"))
             .unwrap_or_default();
-        let sorted = |codes: &HashSet<u8>| {
-            let mut codes: Vec<u8> = codes.iter().copied().collect();
+        let sorted = |mut codes: Vec<u8>| {
             codes.sort_unstable();
             codes
         };
@@ -1437,9 +1575,9 @@ impl MeshStreamer {
             "{state}, {} bytes held, failures {}{retry}, LODs being built {:?}, asked for {:?}, held back {:?}",
             e.bytes.held(),
             e.failures,
-            sorted(&e.building),
-            sorted(&e.wanted_lods),
-            sorted(&e.held)
+            sorted(e.building.keys().copied().collect()),
+            sorted(e.wanted_lods.iter().copied().collect()),
+            sorted(e.held.iter().copied().collect())
         )
     }
 
@@ -1458,7 +1596,13 @@ impl MeshStreamer {
     }
 
     pub fn update(&mut self, jobs: &Jobs, fetcher: &Fetcher, viewer_asset: Option<&str>, rig: &Arc<super::anim::Rig>) {
+        let room = admission::room(jobs.workers(), jobs.pending(), self.parsing + self.builds);
+        self.update_with_room(jobs, fetcher, viewer_asset, rig, room);
+    }
+
+    fn update_with_room(&mut self, jobs: &Jobs, fetcher: &Fetcher, viewer_asset: Option<&str>, rig: &Arc<super::anim::Rig>, room: usize) {
         let now = Instant::now();
+        self.rebuilds.report(now, false);
         for key in self.dropped.drain(..) {
             fetcher.cancel(key);
         }
@@ -1483,12 +1627,14 @@ impl MeshStreamer {
         if !self.hold {
             self.release_held();
         }
+        self.admission.plan(&self.todo, &self.entries, now, room);
         let mut todo = std::mem::take(&mut self.todo);
-        for id in todo.drain(..) {
+        for (index, id) in todo.drain(..).enumerate() {
             let Some(e) = self.entries.get_mut(&id) else {
                 continue;
             };
             e.queued = false;
+            let admitted = self.admission.allows(index, e);
             // (a block: whatever stops the visit, the mesh is listed again
             // below while it has work left)
             'visit: {
@@ -1497,6 +1643,9 @@ impl MeshStreamer {
                 }
                 match e.stage {
                     Stage::New => {
+                        if !admitted || !e.has_work() {
+                            break 'visit;
+                        }
                         e.stage = Stage::Reading;
                         self.parsing += 1;
                         let path = cache_path(&self.tangents.dir, &id);
@@ -1524,7 +1673,7 @@ impl MeshStreamer {
                 }
                 let Some(base) = viewer_asset.filter(|_| !e.local) else {
                     // (without the capability yet: asked again at the next frame)
-                    if e.stage == Stage::Known {
+                    if admitted && e.stage == Stage::Known {
                         Self::build(
                             jobs,
                             id,
@@ -1532,7 +1681,7 @@ impl MeshStreamer {
                             rig,
                             self.staging.as_ref(),
                             (self.budgets, self.worn_budgets),
-                            (&self.tangents, &mut self.first_builds),
+                            (&self.tangents, &mut self.first_builds, &mut self.builds),
                         );
                     }
                     break 'visit;
@@ -1574,6 +1723,9 @@ impl MeshStreamer {
                             fetcher.request(Self::request(key, base, &id, Some(range), lane, priority));
                         }
                     }
+                    if !admitted {
+                        break 'visit;
+                    }
                     Self::build(
                         jobs,
                         id,
@@ -1581,7 +1733,7 @@ impl MeshStreamer {
                         rig,
                         self.staging.as_ref(),
                         (self.budgets, self.worn_budgets),
-                        (&self.tangents, &mut self.first_builds),
+                        (&self.tangents, &mut self.first_builds, &mut self.builds),
                     );
                 }
             }
@@ -1653,7 +1805,7 @@ impl MeshStreamer {
         rig: &Arc<super::anim::Rig>,
         staging: Option<&Arc<StagingPool>>,
         (budgets, worn_budgets): ([f32; BUDGETS], [f32; BUDGETS]),
-        (tangents, first_builds): (&Arc<tangent_cache::Store>, &mut usize),
+        (tangents, first_builds, builds): (&Arc<tangent_cache::Store>, &mut usize, &mut usize),
     ) {
         if !e.ready() {
             return;
@@ -1667,15 +1819,17 @@ impl MeshStreamer {
             && e.skin.is_none()
             && lods
                 .iter()
-                .filter(|&&c| c & 3 == 3 && c >> 2 > 0 && e.generates(c) && !e.building.contains(&c))
+                .filter(|&&c| c & 3 == 3 && c >> 2 > 0 && e.generates(c) && !e.building.contains_key(&c))
                 .nth(1)
                 .is_some())
         .then(Arc::<SharedHigh>::default);
         for wanted in lods {
             e.wanted_lods.remove(&wanted);
-            if !e.building.insert(wanted) {
+            e.external &= !(1 << wanted);
+            let Some(build) = e.begin_build(wanted) else {
                 continue;
-            }
+            };
+            *builds += 1;
             let (lod, alt) = (wanted & 3, wanted >> 2);
             if e.generates(wanted) {
                 e.generating |= 1 << wanted;
@@ -1692,15 +1846,27 @@ impl MeshStreamer {
             let invalid_lods = Arc::clone(&e.invalid_lods);
             let rig = rig.clone();
             let pool = staging.cloned();
+            let workers = jobs.clone();
             jobs.spawn_or(
                 move || {
                     let timer = crate::deep_profile::timer();
-                    let built = build_mesh_lod(id, &level, &bytes, &header, skin, &rig, &invalid_lods, pool.as_deref());
-                    crate::deep_profile::mesh_built(timer);
+                    let target = MeshTarget {
+                        workers,
+                        pool,
+                        timer,
+                        build,
+                    };
+                    let built = build_mesh_lod(id, &level, &bytes, &header, skin, &rig, &invalid_lods, Some(target));
+                    // Done means the large mesh worker now owns the timer
+                    // and the sole geometry result for this level.
+                    if !matches!(built, JobResult::Done) {
+                        crate::deep_profile::mesh_built(timer);
+                    }
                     built
                 },
                 move || JobResult::GeometryFailed {
                     key: GeomKey::Mesh { id, lod, alt },
+                    build,
                 },
             );
         }
@@ -1795,7 +1961,13 @@ impl MeshStreamer {
         let kept = a.is_some_and(|a| self.keep(id, a, false));
         if let Some(e) = self.entries.get_mut(&id) {
             if !kept || e.header.is_none() {
-                e.stage = Stage::ToFetch;
+                // A last object can leave during the disk read. Keep its
+                // cache miss for next time without launching a download.
+                e.stage = if e.wanted_lods.is_empty() && !e.wanted_physics {
+                    Stage::Unwanted
+                } else {
+                    Stage::ToFetch
+                };
             }
             Self::attend(&mut self.todo, id, e);
         }
@@ -1868,6 +2040,54 @@ impl MeshStreamer {
         }
     }
 
+    /// What the mesh assets in memory hold, for the crash report, as
+    /// `count_held` last found it.
+    pub fn held_bytes(&self) -> HeldBytes {
+        self.held_pass.last
+    }
+
+    /// `held_bytes`, or None while there are meshes and no pass has counted
+    /// any yet: its zero is not one that was measured.
+    pub fn held_counted(&self) -> Option<HeldBytes> {
+        (self.held_pass.any || self.entries.is_empty()).then(|| self.held_bytes())
+    }
+
+    /// Goes on with the sum of what the meshes hold (every 2 seconds,
+    /// `app/crash_state.rs`); true when all of them have been seen, and the
+    /// next call starts again.
+    pub fn count_held(&mut self) -> bool {
+        // (with 28,000 meshes: a pass of 30 seconds, steps of 0.3 ms)
+        const AT_ONCE: usize = 2048;
+        let pass = &mut self.held_pass;
+        if !pass.started {
+            // (a step of its own, which reads every key)
+            pass.ids.clear();
+            pass.ids.extend(self.entries.keys().copied());
+            (pass.started, pass.counted, pass.sum) = (true, 0, HeldBytes::default());
+            if !pass.ids.is_empty() {
+                return false;
+            }
+        }
+        let end = pass.ids.len().min(pass.counted + AT_ONCE);
+        for e in pass.ids[pass.counted..end].iter().filter_map(|id| self.entries.get(id)) {
+            let bytes = e.bytes.held();
+            if bytes == 0 {
+                continue;
+            }
+            pass.sum.meshes += 1;
+            pass.sum.bytes += bytes;
+            if e.unused() {
+                pass.sum.unused += bytes;
+            }
+        }
+        pass.counted = end;
+        let done = end == pass.ids.len();
+        if done {
+            (pass.started, pass.last, pass.any) = (false, pass.sum, !pass.ids.is_empty());
+        }
+        done
+    }
+
     /// (ready, fetching, failed) mesh assets.
     pub fn counts(&self) -> (usize, usize, usize) {
         let mut c = (0, 0, 0);
@@ -1901,25 +2121,37 @@ impl MeshStreamer {
         }
     }
 
-    /// The GPU device is lost: the builds under way stage into the old
-    /// device's pool and are dropped when they come back
-    /// (`Staged::is_from`); the levels are built again when asked.
+    /// The GPU device is lost. Workers still run, including builds that
+    /// return no staged faces. Retire their tickets before asking again.
     pub fn gpu_reset(&mut self) {
         self.staging = None;
         for e in self.entries.values_mut() {
-            e.building.clear();
+            // (its geometries went with the device: what is still drawn
+            // asks for them again)
+            e.in_scene = false;
+            if !e.building.is_empty() {
+                // Old workers may still record their choice of variant.
+                e.made = Arc::new(std::array::from_fn(|i| AtomicU8::new(e.made[i].load(Ordering::Relaxed))));
+                e.building.clear();
+            }
             e.generating = 0;
             e.early = 0;
             e.kept_tries = 0;
         }
         self.first_builds = 0;
+        self.builds = 0;
     }
 
-    pub fn on_geometry_done(&mut self, id: &Uuid, lod: u8, alt: u8) {
+    /// Only the current dispatch can retire this level and update the
+    /// scene. Late results must leave the replacement request pending.
+    pub fn on_geometry_done(&mut self, id: &Uuid, lod: u8, alt: u8, build: u64) -> bool {
         let code = wanted_code(lod, alt);
         if let Some(e) = self.entries.get_mut(id)
-            && e.building.remove(&code)
+            && let std::collections::hash_map::Entry::Occupied(slot) = e.building.entry(code)
+            && *slot.get() == build
         {
+            slot.remove();
+            self.builds = self.builds.saturating_sub(1);
             if e.generating & (1 << code) != 0 {
                 e.generating &= !(1 << code);
                 e.early &= !(1 << code);
@@ -1930,21 +2162,26 @@ impl MeshStreamer {
                 e.kept_tries &= !(1 << code);
                 self.kept_tried += 1;
             }
+            return true;
         }
+        false
     }
 
     /// The lighter version of a high level tried from the disk cache alone
     /// was not kept there (`JobResult::GeometryNotKept`): it is not tried
     /// again, and asked for once more it is held back like the others.
-    pub fn on_not_kept(&mut self, id: &Uuid, lod: u8, alt: u8) {
+    pub fn on_not_kept(&mut self, id: &Uuid, lod: u8, alt: u8, build: u64) -> bool {
         let before = self.kept_tried;
-        self.on_geometry_done(id, lod, alt);
+        if !self.on_geometry_done(id, lod, alt, build) {
+            return false;
+        }
         self.kept_not_kept += self.kept_tried - before;
         if let Some(e) = self.entries.get_mut(id) {
             let bit = 1 << wanted_code(lod, alt);
             e.kept_tries &= !bit;
             e.kept_missed |= bit;
         }
+        true
     }
 }
 
@@ -2162,6 +2399,13 @@ fn repaired<'a>(
     (Cow::Owned(level.faces), Some(origin))
 }
 
+struct MeshTarget {
+    build: u64,
+    workers: Jobs,
+    pool: Option<Arc<StagingPool>>,
+    timer: Option<Instant>,
+}
+
 fn build_mesh_lod(
     id: Uuid,
     level: &Level,
@@ -2170,24 +2414,25 @@ fn build_mesh_lod(
     skin: Option<Arc<SkinInfo>>,
     rig: &super::anim::Rig,
     invalid_lods: &AtomicU8,
-    pool: Option<&StagingPool>,
+    target: Option<MeshTarget>,
 ) -> JobResult {
     let (lod, alt) = (level.lod, level.alt);
     let key = GeomKey::Mesh { id, lod, alt };
+    let build = target.as_ref().map_or(0, |t| t.build);
     // a lighter version tried from the disk cache alone, which has no file
     // of it: nothing to decode
     let not_kept = level.kept_only && alt > 0;
     if not_kept && !level.stored.as_deref().is_some_and(std::path::Path::is_file) {
-        return JobResult::GeometryNotKept { key };
+        return JobResult::GeometryNotKept { key, build };
     }
     let Some(actual) = header.actual_lod(lod as usize) else {
-        return JobResult::GeometryFailed { key };
+        return JobResult::GeometryFailed { key, build };
     };
     let Some(range) = header.lods.get(actual).copied().flatten() else {
-        return JobResult::GeometryFailed { key };
+        return JobResult::GeometryFailed { key, build };
     };
     let Some(section) = bytes.section(range) else {
-        return JobResult::GeometryFailed { key };
+        return JobResult::GeometryFailed { key, build };
     };
     let finish = |faces: Vec<MeshFace>, freshly_generated| {
         // Rigged meshes are shown in bind pose: apply the bind shape matrix
@@ -2203,7 +2448,13 @@ fn build_mesh_lod(
             store: level.tangents.clone(),
             freshly_generated,
         };
-        JobResult::geometry(key, mesh_job_faces(faces, xform, map, Some(cache)), (1.0, 0.0), pool)
+        let pool = target.as_ref().and_then(|t| t.pool.clone());
+        let prepare = move |faces| JobResult::mesh_geometry(key, build, mesh_job_faces(faces, xform, map, Some(cache)), pool.as_deref());
+        if let Some(target) = target {
+            target.workers.finish_mesh(key, build, faces, target.timer, prepare)
+        } else {
+            prepare(faces)
+        }
     };
     let mut shared = None;
     let decoded = match level.shared_high.as_ref().map(|high| high.decode(section)) {
@@ -2261,7 +2512,7 @@ fn build_mesh_lod(
                             }
                         }
                         // (kept for another error or by another simplifier)
-                        None if not_kept => return JobResult::GeometryNotKept { key },
+                        None if not_kept => return JobResult::GeometryNotKept { key, build },
                         None if level.kept_only => {
                             // shown as uploaded first: whether the repair
                             // would look at it, as below
@@ -2308,7 +2559,7 @@ fn build_mesh_lod(
                 }
             };
             if same {
-                return JobResult::GeometrySame { key };
+                return JobResult::GeometrySame { key, build };
             }
             // A shared high level either returned GeometrySame above
             // or produced its own faces for this variant.
@@ -2319,7 +2570,7 @@ fn build_mesh_lod(
         Err(e) => {
             invalid_lods.fetch_or(1 << actual, Ordering::Relaxed);
             log::debug!("mesh {id} lod {lod}: {e}");
-            JobResult::GeometryFailed { key }
+            JobResult::GeometryFailed { key, build }
         }
     }
 }
@@ -2758,6 +3009,148 @@ mod tests {
         );
     }
 
+    /// The bytes held for nothing are those of the meshes the scene let go:
+    /// not those drawn, whose levels are built and no longer asked for, nor
+    /// a mesh held in memory only, which could not be read again.
+    #[test]
+    fn the_bytes_nothing_uses_are_those_of_the_meshes_let_go() {
+        let mut s = mesh_streamer();
+        let (drawn, gone, exported, local) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3), Uuid::from_u128(4));
+        for (id, len) in [(drawn, 1000), (gone, 200), (exported, 30), (local, 4)] {
+            let e = s.entries.entry(id).or_default();
+            e.bytes = MeshBytes::whole(Arc::new(vec![0; len]));
+            e.stage = Stage::Known;
+            e.local = id == local;
+        }
+        // (an entry that holds nothing is not counted)
+        s.want_physics(Uuid::from_u128(5), true);
+        for id in [drawn, gone, local] {
+            s.want_variant(id, 3, 0);
+            // its geometry is built: nothing more is asked for
+            s.entries.get_mut(&id).unwrap().wanted_lods.clear();
+        }
+        s.want(exported, 3);
+        let all = HeldBytes {
+            meshes: 4,
+            bytes: 1234,
+            unused: 0,
+        };
+        assert_eq!(counted(&mut s), all);
+        s.leave_scene(&gone);
+        s.leave_scene(&local);
+        assert_eq!(counted(&mut s), HeldBytes { unused: 200, ..all });
+        // the inspector looks at it, then closes
+        s.want_physics(gone, true);
+        assert_eq!(counted(&mut s), all);
+        s.want_physics(gone, false);
+        assert_eq!(counted(&mut s).unused, 200);
+        // the export has its bytes: nothing else used that mesh
+        let e = s.entries.get_mut(&exported).unwrap();
+        (e.external, e.wanted_lods) = (0, HashSet::new());
+        assert_eq!(counted(&mut s).unused, 230);
+        // drawn again, then let go while the inspector looks at it: the
+        // inspector's end is the end of its use
+        s.want_variant(gone, 2, 0);
+        s.entries.get_mut(&gone).unwrap().wanted_lods.clear();
+        s.want_physics(gone, true);
+        s.leave_scene(&gone);
+        assert_eq!(counted(&mut s).unused, 30);
+        s.want_physics(gone, false);
+        assert_eq!(counted(&mut s).unused, 230);
+        // a GPU loss takes every geometry: the mesh drawn counts again as
+        // soon as the scene asks for it on the new device
+        s.gpu_reset();
+        assert_eq!(counted(&mut s).unused, 1230);
+        s.want_variant(drawn, 3, 0);
+        assert_eq!(counted(&mut s).unused, 230);
+    }
+
+    /// A whole new pass over what the meshes hold.
+    fn counted(s: &mut MeshStreamer) -> HeldBytes {
+        s.held_pass = HeldPass::default();
+        while !s.count_held() {}
+        s.held_bytes()
+    }
+
+    #[test]
+    fn what_the_meshes_hold_is_added_up_a_part_at_a_time() {
+        let mut s = mesh_streamer();
+        let hold = |s: &mut MeshStreamer, n: u128, size: usize| {
+            let e = s.entries.entry(Uuid::from_u128(n)).or_default();
+            e.bytes = MeshBytes::whole(Arc::new(vec![0; size]));
+            e.stage = Stage::Known;
+        };
+        let held = |meshes, bytes| HeldBytes {
+            meshes,
+            bytes,
+            unused: bytes,
+        };
+        let pass = |s: &mut MeshStreamer| (0..10).map(|_| s.count_held()).position(|done| done);
+        (0..5000).for_each(|n| hold(&mut s, n, 10));
+        // the keys, then 2,048 meshes at a time
+        assert_eq!(pass(&mut s), Some(3));
+        assert_eq!(s.held_bytes(), held(5000, 50_000));
+        // those that arrive during a pass are counted by the next
+        assert!(!s.count_held());
+        (5000..6000).for_each(|n| hold(&mut s, n, 10));
+        assert_eq!(pass(&mut s), Some(2));
+        assert_eq!(s.held_bytes(), held(5000, 50_000));
+        // as many meshes as before, others: the new ones are counted
+        for n in 0..1000 {
+            s.entries.remove(&Uuid::from_u128(n));
+            hold(&mut s, 10_000 + n, 30);
+        }
+        assert_eq!(pass(&mut s), Some(3));
+        assert_eq!(s.held_bytes(), held(6000, 5000 * 10 + 1000 * 30));
+        s.entries.clear();
+        assert!(s.count_held());
+        assert_eq!(s.held_bytes(), HeldBytes::default());
+    }
+
+    /// Until a pass has counted meshes, there is no number: the passes of
+    /// the login screen, which has none, don't make it a zero.
+    #[test]
+    fn what_the_meshes_hold_is_not_known_before_the_first_pass_over_them() {
+        let mut s = mesh_streamer();
+        assert_eq!(s.held_counted(), Some(HeldBytes::default()));
+        assert!(s.count_held());
+        assert_eq!(s.held_counted(), Some(HeldBytes::default()));
+        for n in 0..3000 {
+            let e = s.entries.entry(Uuid::from_u128(n)).or_default();
+            e.bytes = MeshBytes::whole(Arc::new(vec![0; 10]));
+        }
+        assert_eq!(s.held_counted(), None);
+        // the keys, then the first 2,048 of them
+        assert!(!s.count_held() && !s.count_held());
+        assert_eq!(s.held_counted(), None);
+        assert!(s.count_held());
+        assert_eq!(s.held_counted().map(|h| (h.meshes, h.bytes)), Some((3000, 30_000)));
+        // the next pass leaves the number of the last one
+        assert!(!s.count_held());
+        assert_eq!(s.held_counted().map(|h| h.meshes), Some(3000));
+        // meshes known, none of them held: a zero that was counted
+        s.entries.values_mut().for_each(|e| e.bytes = MeshBytes::default());
+        while !s.count_held() {}
+        assert_eq!(s.held_counted(), Some(HeldBytes::default()));
+    }
+
+    /// A geometry that reaches the scene without having been asked for by
+    /// it (built for an export, then drawn) is a use of the mesh.
+    #[test]
+    fn a_geometry_built_for_an_export_and_drawn_is_a_use() {
+        let mut s = mesh_streamer();
+        let id = Uuid::from_u128(1);
+        s.want(id, 3);
+        let e = s.entries.get_mut(&id).unwrap();
+        (e.external, e.wanted_lods, e.stage) = (0, HashSet::new(), Stage::Known);
+        e.bytes = MeshBytes::whole(Arc::new(vec![0; 10]));
+        assert_eq!(counted(&mut s).unused, 10);
+        s.enter_scene(&id);
+        assert_eq!(counted(&mut s).unused, 0);
+        s.leave_scene(&id);
+        assert_eq!(counted(&mut s).unused, 10);
+    }
+
     /// Triangles of the geometry a job built; None: nothing to upload.
     fn triangles(built: JobResult) -> Option<usize> {
         match built {
@@ -2818,6 +3211,19 @@ mod tests {
             match rx.recv_timeout(Duration::from_secs(10)).expect("job result") {
                 JobResult::MeshPart { id, arrival } => return s.on_part(id, *arrival, jobs),
                 _ => continue,
+            }
+        }
+    }
+
+    /// The original job can report Done before the large mesh worker
+    /// delivers the geometry. Both messages share one deadline.
+    fn next_geometry(rx: &crossbeam_channel::Receiver<JobResult>) -> JobResult {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match rx.recv_deadline(deadline).expect("geometry") {
+                JobResult::Done => continue,
+                level @ JobResult::Geometry { .. } => return level,
+                _ => panic!("expected mesh geometry"),
             }
         }
     }
@@ -3308,7 +3714,7 @@ mod tests {
         assert_eq!(s.variant_wanted(&kept, 2, 1), 1);
         s.want_variant(kept, 2, 1);
         let other = GeomKey::Mesh { id: kept, lod: 2, alt: 1 };
-        assert!(matches!(run_level(&s, &rig, kept, (2, 1), &whole), JobResult::GeometrySame { key } if key == other));
+        assert!(matches!(run_level(&s, &rig, kept, (2, 1), &whole), JobResult::GeometrySame { key, .. } if key == other));
         assert_eq!(s.variant_wanted(&kept, 2, 1), 0);
         assert!(!s.level_replaced(&kept, 2));
 
@@ -3397,7 +3803,7 @@ mod tests {
             let e = s.entries.get_mut(&id).expect("entry");
             let code = e.wanted_lods.iter().next().copied().expect("a geometry asked for");
             e.wanted_lods.remove(&code);
-            e.building.insert(code);
+            e.begin_build(code).unwrap();
             if e.generates(code) {
                 e.generating |= 1 << code;
             } else {
@@ -3411,7 +3817,7 @@ mod tests {
             s.entries.get_mut(&id).expect("entry").bytes = whole.clone();
             s.want(id, 3);
             let uploaded = triangles(next(s)).expect("geometry");
-            s.on_geometry_done(&id, 3, 0);
+            s.on_geometry_done(&id, 3, 0, s.entries[&id].building[&wanted_code(3, 0)]);
             assert_eq!(s.variant_wanted(&id, 3, 1), 1);
             uploaded
         };
@@ -3423,14 +3829,15 @@ mod tests {
         s.want_variant(id, 3, 1);
         assert!(!s.held_back(&id, 3, 1) && s.slow_variant(&id, 3, 1) && s.held() == 0);
         let tried = next(&mut s);
-        assert!(s.entries[&id].building.contains(&lighter) && !s.loading());
+        assert!(s.entries[&id].building.contains_key(&lighter) && !s.loading());
         assert!(matches!(
             tried,
             JobResult::GeometryNotKept {
-                key: GeomKey::Mesh { lod: 3, alt: 1, .. }
+                key: GeomKey::Mesh { lod: 3, alt: 1, .. },
+                ..
             }
         ));
-        s.on_not_kept(&id, 3, 1);
+        s.on_not_kept(&id, 3, 1, s.entries[&id].building[&wanted_code(3, 1)]);
         assert!(s.entries[&id].building.is_empty() && s.entries[&id].made(3, 1) == MADE_NONE);
         assert_eq!((s.kept_tried, s.kept_not_kept), (1, 1));
         // asked for again: held back, and made once let go
@@ -3438,7 +3845,7 @@ mod tests {
         assert!(s.held_back(&id, 3, 1) && s.held() == 1 && s.entries[&id].wanted_lods.is_empty());
         assert_eq!(s.release_held_since(at), 1);
         let made = triangles(next(&mut s)).expect("geometry");
-        s.on_geometry_done(&id, 3, 1);
+        s.on_geometry_done(&id, 3, 1, s.entries[&id].building[&wanted_code(3, 1)]);
         assert!(made > 500 && made * 2 < uploaded, "{made} of {uploaded}");
         assert_eq!((s.kept_tried, s.kept_not_kept), (1, 1));
 
@@ -3447,7 +3854,7 @@ mod tests {
         s.want_variant(id, 3, 1);
         assert!(!s.held_back(&id, 3, 1) && s.held() == 0);
         assert_eq!(triangles(next(&mut s)), Some(made));
-        s.on_geometry_done(&id, 3, 1);
+        s.on_geometry_done(&id, 3, 1, s.entries[&id].building[&wanted_code(3, 1)]);
         assert_eq!((s.kept_tried, s.kept_not_kept), (2, 1));
         assert!(s.entries[&id].kept_tries == 0 && s.entries[&id].made(3, 1) == MADE_GENERATED);
 
@@ -3459,7 +3866,7 @@ mod tests {
         s.set_hold(true, at);
         assert!(!s.held_back(&id, 3, 1) && s.entries[&id].wanted_lods.contains(&lighter));
         assert_eq!(triangles(next(&mut s)), Some(made));
-        s.on_geometry_done(&id, 3, 1);
+        s.on_geometry_done(&id, 3, 1, s.entries[&id].building[&wanted_code(3, 1)]);
         // no object draws the mesh any more: nothing of it stays tried
         arrive(&mut s);
         s.want_variant(id, 3, 1);
@@ -3473,7 +3880,7 @@ mod tests {
         arrive(&mut s);
         s.want_variant(id, 3, 1);
         assert!(matches!(next(&mut s), JobResult::GeometryNotKept { .. }));
-        s.on_not_kept(&id, 3, 1);
+        s.on_not_kept(&id, 3, 1, s.entries[&id].building[&wanted_code(3, 1)]);
         s.want_variant(id, 3, 1);
         assert!(s.held_back(&id, 3, 1));
 
@@ -3528,8 +3935,8 @@ mod tests {
         s.want_variant(id, 2, 0);
         assert!(!s.held_back(&id, 2, 0) && !s.slow_variant(&id, 2, 0));
         s.update(&jobs, &fetcher, CAP, &rig);
-        assert!(s.entries[&id].building.contains(&wanted_code(2, 0)) && s.loading());
-        s.on_geometry_done(&id, 2, 0);
+        assert!(s.entries[&id].building.contains_key(&wanted_code(2, 0)) && s.loading());
+        s.on_geometry_done(&id, 2, 0, s.entries[&id].building[&wanted_code(2, 0)]);
         assert!(!s.loading() && s.held_back(&id, 2, 1));
 
         // calm: let go, and the high level's block is asked for, which is
@@ -3557,12 +3964,12 @@ mod tests {
         // not the scene loading either, is not held back again
         assert_eq!(s.release_held_since(at), 1);
         s.update(&jobs, &fetcher, CAP, &rig);
-        assert!(s.entries[&id].building.contains(&generated) && s.held() == 0);
+        assert!(s.entries[&id].building.contains_key(&generated) && s.held() == 0);
         assert!(!s.loading());
         s.set_hold(false, at);
         s.set_hold(true, at);
-        assert!(!s.held_back(&id, 2, 1) && s.entries[&id].building.contains(&generated));
-        s.on_geometry_done(&id, 2, 1);
+        assert!(!s.held_back(&id, 2, 1) && s.entries[&id].building.contains_key(&generated));
+        s.on_geometry_done(&id, 2, 1, s.entries[&id].building[&wanted_code(2, 1)]);
         assert!(!s.loading());
 
         // no object draws the mesh any more: nothing of it stays held
@@ -3635,7 +4042,7 @@ mod tests {
         assert_eq!(s.todo, ids[..4]);
         assert_eq!(s.requests, 0);
         for _ in 0..2 {
-            assert!(triangles(rx.recv_timeout(Duration::from_secs(10)).expect("geometry")).is_some_and(|n| n > 40));
+            assert!(triangles(next_geometry(&rx)).is_some_and(|n| n > 40));
         }
     }
 
@@ -3661,7 +4068,7 @@ mod tests {
         s.unwant(&ids[4]);
         s.entries.get_mut(&ids[0]).unwrap().bytes = MeshBytes::whole(Arc::new(asset));
         assert_eq!(s.build_held_local(&jobs, &rig, 1), 1);
-        assert!(triangles(rx.recv_timeout(Duration::from_secs(10)).expect("geometry")).is_some_and(|n| n > 40));
+        assert!(triangles(next_geometry(&rx)).is_some_and(|n| n > 40));
         assert_eq!(s.build_held_local(&jobs, &rig, 1), 0);
         assert_eq!(s.release_held(), 3);
         assert_eq!(s.todo, ids[1..4]);
@@ -3671,7 +4078,7 @@ mod tests {
 
     #[test]
     fn local_work_counts_levels_and_never_asks_for_missing_blocks() {
-        let (jobs, rx) = Jobs::new();
+        let (jobs, rx) = Jobs::single_worker();
         let rig = crate::scene::avatar::AvatarLibrary::load().rig.clone();
         let (asset, _) = crate::demo::lod_repair::asset(true).expect("asset");
         let header = aurora_assets::parse_mesh_header(&asset).expect("header");
@@ -3718,13 +4125,18 @@ mod tests {
         assert!(s.held_back(&missing, 2, 1));
         assert_eq!(s.build_held_local(&jobs, &rig, 4), 0);
         assert_eq!(s.requests, 0);
-        let level = rx.recv_timeout(Duration::from_secs(10)).expect("geometry");
+        let level = next_geometry(&rx);
+        let JobResult::Geometry { ref geom, key, .. } = level else {
+            panic!("missing build")
+        };
+        assert_eq!(key, GeomKey::Mesh { id: ready, lod: 2, alt: 1 });
+        assert!(s.on_geometry_done(&ready, 2, 1, geom.mesh_build));
         assert!(triangles(level).is_some_and(|n| n > 40));
-        s.on_geometry_done(&ready, 2, 1);
         assert!(!s.held_back(&ready, 2, 1) && s.held_back(&ready, 3, 1));
         assert_eq!(s.build_held_local(&jobs, &rig, 1), 1);
         assert_eq!(s.entries[&ready].held_since, None);
-        let level = rx.recv_timeout(Duration::from_secs(10)).expect("geometry");
+        let level = next_geometry(&rx);
+        assert!(matches!(level, JobResult::Geometry { key: GeomKey::Mesh { id, lod: 3, alt: 1 }, .. } if id == ready));
         assert!(triangles(level).is_some_and(|n| n > 40));
         assert!(s.held_back(&ready, 3, 1));
         s.gpu_reset();
@@ -3765,8 +4177,8 @@ mod tests {
         take_part(&mut s, &jobs, &rx);
         // the low level came with the header: built, and placed
         s.update(&jobs, &fetcher, CAP, &rig);
-        assert!(s.entries[&id].building.contains(&1) && s.loading());
-        s.on_geometry_done(&id, 1, 0);
+        assert!(s.entries[&id].building.contains_key(&1) && s.loading());
+        s.on_geometry_done(&id, 1, 0, s.entries[&id].building[&wanted_code(1, 0)]);
         s.update(&jobs, &fetcher, CAP, &rig);
         assert!(!s.loading());
 
@@ -4007,7 +4419,7 @@ mod tests {
         take_part(&mut s, &jobs, &rx);
         assert!(s.meta(&id).is_some_and(|m| m.skin.is_some()));
         s.update(&jobs, &fetcher, CAP, &rig);
-        assert!(s.entries[&id].building.contains(&1));
+        assert!(s.entries[&id].building.contains_key(&1));
         assert_eq!(s.requests, 2);
 
         // near: the whole asset in one request
@@ -4095,6 +4507,90 @@ mod tests {
     }
 
     const CAP: Option<&str> = Some("https://assets.example/cap");
+
+    #[test]
+    fn a_full_job_pool_leaves_reads_and_builds_queued_but_downloads_start() {
+        let (jobs, _rx) = Jobs::new();
+        let (_rt, fetcher) = idle_fetcher();
+        let rig = crate::scene::avatar::AvatarLibrary::load().rig.clone();
+        let mut s = mesh_streamer();
+        let [read, build, network] = [1, 2, 3].map(Uuid::from_u128);
+        let (asset, _) = crate::demo::lod_repair::asset(true).expect("asset");
+        let header = aurora_assets::parse_mesh_header(&asset).expect("header");
+        s.insert_local(build, Arc::new(asset), header, None);
+        s.want(read, 1);
+        s.want(build, 1);
+        s.want(network, 1);
+        s.entries.get_mut(&network).unwrap().stage = Stage::ToFetch;
+        s.update_with_room(&jobs, &fetcher, CAP, &rig, 0);
+        assert_eq!(s.entries[&network].stage, Stage::Fetching);
+        assert_eq!(s.todo, [read, build]);
+        assert_eq!((s.parsing, s.builds), (0, 0));
+        s.unwant(&network);
+        assert!(s.loading(), "deferred first builds still hold the generated levels");
+        s.need(build, 10.0, true);
+        s.update_with_room(&jobs, &fetcher, CAP, &rig, 1);
+        assert_eq!((s.parsing, s.builds), (0, 1));
+        assert_eq!(s.todo, [read]);
+        s.on_geometry_done(&build, 1, 0, s.entries[&build].building[&wanted_code(1, 0)]);
+        s.update_with_room(&jobs, &fetcher, CAP, &rig, 1);
+        assert_eq!((s.parsing, s.builds), (1, 0));
+        assert_eq!(s.entries[&read].stage, Stage::Reading);
+        assert!(s.todo.is_empty());
+    }
+
+    #[test]
+    fn withdrawing_the_last_deferred_first_level_ends_loading_immediately() {
+        let (jobs, _rx) = Jobs::new();
+        let (_rt, fetcher) = idle_fetcher();
+        let rig = crate::scene::avatar::AvatarLibrary::load().rig.clone();
+        let mut s = mesh_streamer();
+        let [id, other] = [1, 2].map(Uuid::from_u128);
+        let key = |lod| GeomKey::Mesh { id, lod, alt: 0 };
+        s.want_variant(id, 1, 0);
+        s.want_variant(id, 2, 0);
+        s.want_variant(other, 1, 0);
+        s.update_with_room(&jobs, &fetcher, CAP, &rig, 0);
+        assert!(s.cancel_queued_level(key(1)));
+        assert!(s.loading());
+        s.unwant(&other);
+        assert!(s.loading());
+        assert!(s.cancel_queued_level(key(2)));
+        assert!(!s.loading());
+
+        s.want_variant(id, 1, 0);
+        s.update_with_room(&jobs, &fetcher, CAP, &rig, 0);
+        assert!(s.loading());
+        s.unwant(&id);
+        assert!(!s.loading());
+    }
+
+    #[test]
+    fn cache_reads_follow_priority_and_oldest_first_without_losing_a_waiter() {
+        let (jobs, _rx) = Jobs::new();
+        let (_rt, fetcher) = idle_fetcher();
+        let rig = crate::scene::avatar::AvatarLibrary::load().rig.clone();
+        let mut s = mesh_streamer();
+        let [old, cancelled, small, medium, large, own] = [1, 2, 3, 4, 5, 6].map(Uuid::from_u128);
+        for id in [old, cancelled, small, medium, large, own] {
+            s.want(id, 1);
+        }
+        s.need(large, 500.0, false);
+        s.need(medium, 200.0, false);
+        s.need(own, 10.0, true);
+        for id in [own, large, medium, old, small] {
+            s.update_with_room(&jobs, &fetcher, CAP, &rig, 0);
+            s.update_with_room(&jobs, &fetcher, CAP, &rig, 1);
+            assert_eq!(s.entries[&id].stage, Stage::Reading);
+            s.unwant(&cancelled);
+        }
+        assert_eq!(s.parsing, 5);
+        assert!(s.todo.is_empty());
+        assert_eq!(s.entries[&cancelled].stage, Stage::New);
+        s.want(cancelled, 1);
+        s.update_with_room(&jobs, &fetcher, CAP, &rig, 1);
+        assert_eq!(s.entries[&cancelled].stage, Stage::Reading);
+    }
 
     #[test]
     fn physics_shape_blocks_are_requested_only_while_inspecting_without_forcing_visual_lods() {
@@ -4231,7 +4727,7 @@ mod tests {
         s.want(loaded, 1);
         assert_eq!(s.todo, [loaded]);
         s.update(&jobs, &fetcher, CAP, &rig);
-        assert!(s.entries[&loaded].building.contains(&1));
+        assert!(s.entries[&loaded].building.contains_key(&1));
         assert!(s.todo.is_empty());
     }
 

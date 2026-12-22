@@ -111,36 +111,40 @@ while rethinking the user interface.
   </tr>
 </table>
 
-### New in 0.9.14 <img src="docs/readme/pill-new.svg" alt="New" height="18" align="absmiddle">
+### New in 0.9.15 <img src="docs/readme/pill-new.svg" alt="New" height="18" align="absmiddle">
 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <h3>Your own interface</h3>
-      Put any button or menu command on four bars, group them into blocks,
-      drawers or floating blocks, save your interfaces and switch in one
-      click, with undo and redo in the editor.
+      <h3>Steadier and faster</h3>
+      More than 360 fixes, with fewer crashes and graphics card losses, and
+      more than 50 changes made only for speed: cheaper foliage and
+      transparent faces, textures decoded about 2.5 times faster with
+      <a href="https://github.com/AlchemyViewer/pnj2k">pnj2k</a>, and a much
+      shorter first start.
     </td>
     <td width="50%" valign="top">
-      <h3>An inventory like a file manager</h3>
-      The wide inventory gets Back and Forward, a breadcrumb, columns,
-      filters, a preview pane, tabs, a split view and undo. Inspect and
-      Area Search are redesigned, with a 3D view.
+      <h3>A living sea, snow and far terrain</h3>
+      The sea of Enhanced water (experimental) follows the wind, snow
+      settles as fresh powder and keeps footprints, and Far terrain
+      (experimental) takes the land to the horizon. Objects fade in and out
+      instead of popping.
     </td>
   </tr>
   <tr>
     <td valign="top">
-      <h3>LiveMesh for Maya, a new AO</h3>
-      LiveMesh works with Maya 2022 and later, and its Fit lab shows a
-      garment on several bodies at once. The AO window is rebuilt with a 3D
-      preview of your avatar. Voice carries across region borders.
+      <h3>New maps and windows</h3>
+      A mini-map that draws buildings as the ground they cover, a globe for
+      the world map, About Land in three pages, one Import window for
+      meshes, textures, materials, sounds and animations, vehicle
+      instruments and a new login screen.
     </td>
     <td valign="top">
-      <h3>Light, weather and credits</h3>
-      Sun and moon rays (experimental), adjustable motion blur and fog for
-      Aurora Weather. Ported files carry their authors' copyright notices,
-      listed on the <a href="https://aurora-viewer.org/attributions/">Attributions page</a>.
-      <a href="docs/DLSS.md">NVIDIA DLSS</a> is optional, for a viewer you build yourself.
+      <h3>For every graphics card</h3>
+      FSR Frame Generation on Windows and Linux (experimental), Apple MetalFX
+      on Macs, lighter shaders on integrated graphics. On Windows, the
+      <a href="docs/DLSS.md#the-dlss-compilerupdater-windows">DLSS Compiler/Updater</a>
+      builds your own viewer with NVIDIA DLSS.
     </td>
   </tr>
 </table>

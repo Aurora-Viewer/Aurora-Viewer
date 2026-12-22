@@ -748,11 +748,13 @@ fn vs_terrain_pbr(in: VsIn) -> TerrainPbrOut {
     out.clip = eye_clip(rec, ep);
     out.world_pos = ep.xyz + frame.eye.xyz;
     out.normal = vertex_normal(rec, in, morph[1]);
-    let raw = vec4<f32>(terrain_tangent(in.weights), in.normal.w);
-    out.tangent0 = terrain_transform_tangent(records[rec.tex.x], out.normal, raw);
-    out.tangent1 = terrain_transform_tangent(records[rec.tex.y], out.normal, raw);
-    out.tangent2 = terrain_transform_tangent(records[rec.tex.z], out.normal, raw);
-    out.tangent3 = terrain_transform_tangent(records[rec.tex.w], out.normal, raw);
+    if (rec.legacy.w >= 0.0) {
+        let raw = vec4<f32>(terrain_tangent(in.weights), in.normal.w);
+        out.tangent0 = terrain_transform_tangent(records[rec.tex.x], out.normal, raw);
+        out.tangent1 = terrain_transform_tangent(records[rec.tex.y], out.normal, raw);
+        out.tangent2 = terrain_transform_tangent(records[rec.tex.z], out.normal, raw);
+        out.tangent3 = terrain_transform_tangent(records[rec.tex.w], out.normal, raw);
+    }
     out.uv = in.pos.xy;
     out.region_pos = in.pos;
     out.comp = in.uv.x;
@@ -912,6 +914,9 @@ fn terrain_layer(rec: DrawRecord, p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, n:
 
 fn terrain_material(in: TerrainPbrOut, dx: vec3<f32>, dy: vec3<f32>, blend_dx: vec2<f32>, blend_dy: vec2<f32>, alpha_only: bool, clamp_sampler: sampler) -> TerrainMaterial {
     let rec = records[in.record];
+    // The alpha pass already samples the whole base colour, including
+    // paint weights, triplanar projections, transforms and tint.
+    let base_only = rec.legacy.w < 0.0;
     let n = normalize(in.normal);
     let tangents = array<vec4<f32>, 4>(in.tangent0, in.tangent1, in.tangent2, in.tangent3);
     var result = TerrainMaterial(vec4<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), 0.0);
@@ -924,14 +929,20 @@ fn terrain_material(in: TerrainPbrOut, dx: vec3<f32>, dy: vec3<f32>, blend_dx: v
         if (weights[layer] <= 0.0) { continue; }
         let layer_record = records[rec.tex[layer]];
         let tangent = tangents[layer];
-        let sample = terrain_layer(layer_record, in.region_pos, dx, dy, n, tangent, planes, alpha_only);
+        let sample = terrain_layer(layer_record, in.region_pos, dx, dy, n, tangent, planes, alpha_only || base_only);
         result.color += sample.color * weights[layer];
         result.orm += sample.orm * weights[layer];
         result.normal += sample.normal * weights[layer];
         result.emissive += sample.emissive * weights[layer];
         result.cutoff += sample.cutoff * weights[layer];
     }
-    result.normal = normalize(result.normal + n * 0.000001);
+    if (base_only) {
+        // The rough, nonmetallic surface of the classic terrain.
+        result.normal = n;
+        result.orm = vec3<f32>(1.0, 0.92, 0.0);
+    } else {
+        result.normal = normalize(result.normal + n * 0.000001);
+    }
     return result;
 }
 
@@ -1047,6 +1058,7 @@ fn terrain_pbr_shaded(in: TerrainPbrOut) -> Shaded {
     let blend_dy = dpdy(vec2<f32>(in.comp, in.blend_noise));
     let geo = normalize(in.normal);
     let material = terrain_material(in, dx, dy, blend_dx, blend_dy, false, lin_clamp);
+    let base_only = records[in.record].legacy.w < 0.0;
     surface_occlusion = normal_map_occlusion(geo, material.normal, in.world_pos, 1.0 / in.clip.w);
     screen_share = 1.0;
     contact_share = 1.0;
@@ -1069,9 +1081,15 @@ fn terrain_pbr_shaded(in: TerrainPbrOut) -> Shaded {
         let in_water = water_fogs_source(in.world_pos);
         if (is_classic_sky()) {
             let a = ll_atmos(in.world_pos - frame.camera_pos.xyz);
-            let local = ll_classic_pbr_local(material.color.rgb, metal, rough, n, v, in.world_pos, in.clip.xy);
-            color = (ll_classic_pbr(material.color.rgb, metal, rough, rough, ao, n, v, in.world_pos, sh, in.clip.xy, a)
-                + emissive) * ll_final_scale() + local;
+            var local: vec3<f32>;
+            if (base_only) {
+                local = ll_local_diffuse(material.color.rgb, n, in.world_pos, in.clip.xy);
+                color = ll_classic_sun_ambient(material.color.rgb, n, sh, in.clip.xy, a) * ll_final_scale() + local;
+            } else {
+                local = ll_classic_pbr_local(material.color.rgb, metal, rough, n, v, in.world_pos, in.clip.xy);
+                color = (ll_classic_pbr(material.color.rgb, metal, rough, rough, ao, n, v, in.world_pos, sh, in.clip.xy, a)
+                    + emissive) * ll_final_scale() + local;
+            }
             // (the caustics lift the classic sky's shadow themselves, as above)
             color = ll_haze(color + material.color.rgb * water_caustic_light(in.world_pos, n) * shadow_lift(sh), a);
             if (in_water) {
@@ -1080,7 +1098,7 @@ fn terrain_pbr_shaded(in: TerrainPbrOut) -> Shaded {
                 color = weather_fog(color, in.world_pos);
             }
         } else {
-            color = shade_pbr(material.color.rgb, metal, rough, rough, ao, n, v, in.world_pos, sh, in.clip.xy, false) + emissive;
+            color = shade_pbr(material.color.rgb, metal, rough, rough, ao, n, v, in.world_pos, sh, in.clip.xy, base_only) + emissive;
             let own = shade_pbr_local + emissive;
             color += material.color.rgb * water_caustic_light(in.world_pos, n) * sh;
             color = apply_fog_known(water_scene_lit(color, own, in.world_pos), in.world_pos, in_water);
@@ -1606,6 +1624,94 @@ fn water_meniscus(color:vec3<f32>,surface:vec3<f32>,uv:vec2<f32>,d0:f32)->vec3<f
 // The sun glint under which its shadow is not looked up (water_pixel):
 // 1 / 255 / 1000 of the white the surface is capped at.
 const WATER_GLINT_FLOOR: f32 = 0.0000039;
+
+// The planar reflection as a wave's facet sees it, along its own reflected
+// ray. The picture is the world turned over the still water, seen by the
+// main camera: the same ray turned over goes through it as a ray goes
+// through the screen, and the picture's depth tells where it meets
+// something. A point seen in still water sends its ray along the view's own
+// line, which is one pixel of the picture: a mirror-flat sea's reflection is
+// the plain one. (The picture was read at the pixel's own place, moved a few
+// pixels by the slope: an island stood across the waves' faces that look at
+// the sky, as if the sea were flat.) Aurora's own: the reference viewers
+// have no planar reflection, their water reads the probes along the waves'
+// normal (class3/environment/waterF.glsl).
+fn water_mirror(surface: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
+    let origin = vec3<f32>(surface.xy, 2.0 * frame.params.y - surface.z);
+    let ray = vec3<f32>(dir.xy, -dir.z);
+    let size = vec2<f32>(textureDimensions(water_refl_depth));
+    let last = vec2<i32>(size) - 1;
+    // `world_clip` along the ray, worked out once: a line, and the planet's
+    // drop (apply_curvature), which goes with the distance squared
+    let from_eye = origin.xy - frame.curvature.xy;
+    let drop = frame.curvature.z * vec3<f32>(dot(from_eye, from_eye), 2.0 * dot(from_eye, ray.xy), dot(ray.xy, ray.xy));
+    let down = frame.view_proj[2];
+    let start = frame.view_proj * vec4<f32>(origin, 1.0) - down * drop.x;
+    let along = frame.view_proj * vec4<f32>(ray, 0.0);
+    let way = along - down * drop.y;
+    let bend = down * drop.z;
+    // from 1 m to 2 km off (what is nearer is found from 0 below), 9 steps
+    // at Medium water quality to 13 at Ultra (Low has no trace)
+    let steps = 7u + water_fx.counts.w * 2u;
+    let growth = pow(2000.0, 1.0 / f32(steps - 1u));
+    var t = 1.0;
+    var before = 0.0;
+    var reached = start.w;
+    for (var i = 0u; i < steps; i++) {
+        let c = start + (way - bend * t) * t;
+        if (c.w <= 0.01) { break; }
+        // (a little past the picture's edge, what stands at the edge goes on:
+        // ripples along the screen's sides keep their reflection)
+        let out_at = c.xy / c.w * vec2<f32>(0.5, -0.5) + 0.5;
+        let at = clamp(out_at, vec2<f32>(0.0), vec2<f32>(1.0));
+        if (distance(out_at, at) > 0.15) { break; }
+        // (reversed depth, near / distance with clip z the near distance:
+        // what is drawn there stands before the ray when its own is larger)
+        let depth = textureLoad(water_refl_depth, min(vec2<i32>(at * size), last), 0);
+        if (depth * c.w > c.z) {
+            // (met on this step only if it is no nearer than the last one
+            // reached: else the ray passes behind it. With some room, as
+            // the step's pixel may show a surface a little nearer than where
+            // the ray crossed it (the ground, seen low), but less than a
+            // quarter of the step: on the first ones, a post just before
+            // the wave stays out of its reflection. None on the very first,
+            // which starts at the wave: nothing nearer can be met)
+            let floor_w = select(reached - min(0.1 * reached, 0.25 * max(c.w - reached, 0.0)), reached, i == 0u);
+            if (depth * floor_w < c.z) {
+                var lo = before;
+                var hi = t;
+                var hit = at;
+                for (var k = 0u; k < 4u; k++) {
+                    let mid = (lo + hi) * 0.5;
+                    let m = start + (way - bend * mid) * mid;
+                    let u = m.xy / m.w * vec2<f32>(0.5, -0.5) + 0.5;
+                    let d = textureLoad(water_refl_depth, clamp(vec2<i32>(u * size), vec2<i32>(0), last), 0);
+                    // (the same rule: what the ray passes behind is not met)
+                    if (d * m.w > m.z && d * floor_w < m.z) {
+                        hi = mid;
+                        hit = u;
+                    } else {
+                        lo = mid;
+                    }
+                }
+                return textureSampleLevel(water_refl_tex, lin_clamp, hit, 0.0).rgb;
+            }
+        }
+        before = t;
+        reached = c.w;
+        t *= growth;
+    }
+    // Nothing on the way: the picture's far end, the sky with its clouds. A
+    // steep facet looks past the picture's edge, higher than it goes: it
+    // takes the sky at the edge. Where something nearer stands in front of
+    // that sky, a boat between the camera and the wave, the ray left it
+    // behind: the plain sky, or its colours would be strewn over the waves
+    // far past it.
+    let far = clamp(along.xy / max(along.w, 0.001) * vec2<f32>(0.5, -0.5) + 0.5, vec2<f32>(0.001), vec2<f32>(0.999));
+    let depth = textureLoad(water_refl_depth, min(vec2<i32>(far * size), last), 0);
+    if (depth * 2000.0 * max(along.w, 0.5) > start.z) { return sky_color(dir); }
+    return textureSampleLevel(water_refl_tex, lin_clamp, far, 0.0).rgb;
+}
 
 fn water_pixel(in: WaterOut) -> vec4<f32> {
     if(water_excluded(in.world_pos)){discard;}
@@ -2137,10 +2243,42 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
     }
     var radiance = vec3<f32>(0.0);
     if (frame_misc().z > 0.5) {
-        // the planar reflection stands for the sky and the probes: neither
-        // is read under it
-        let ruv = clamp(uv + n.xy * 0.035 / max(dmod * 0.25, 1.0), vec2<f32>(0.001), vec2<f32>(0.999));
-        radiance = textureSampleLevel(water_refl_tex, lin_clamp, ruv, 0.0).rgb;
+        // (not at Low water quality: the trace adds a third to the water's
+        // time there, 0.65 ms on an RTX 2070 at 1600 x 900, and Low is for
+        // the weakest GPUs)
+        if (water_fx_on(1u) && water_fx.counts.w > 0u) {
+            // Enhanced water's waves: each one looks along its own ray. By
+            // the waves' own slope, with a third of the ripples' on it: in
+            // full, neighbouring pixels looked at the sky, the shore and the
+            // next wave in turn, a grain over the whole sea. Far off, where
+            // a pixel spans the waves, it settles to their mean.
+            let far_off = smoothstep(0.15, 1.2, footprint);
+            // (the ripples much sooner: on a crest seen edge-on, two pixels side
+            // by side are on two ripples, and one took the sky, the other the
+            // pier over it, a speckle)
+            let ripple_off = smoothstep(0.02, 0.25, footprint);
+            let wave = -swell.gradient;
+            let ripple = n.xy / max(n.z, 0.2) - wave;
+            let tilt = wave * mix(1.0, 0.5, far_off) + ripple * mix(0.35, 0.08, ripple_off);
+            let ray = reflect(view_vec, normalize(vec3<f32>(tilt, 1.0)));
+            // What stands low over the sea is hidden from a tilted facet by
+            // the waves around it, all of it once its ray goes well down: it
+            // meets the next wave there. None of this without a slope, where
+            // every ray goes up.
+            let slope = length(tilt);
+            let hidden = (1.0 - smoothstep(-0.35 * slope - 0.05, 0.15 * slope, ray.z)) * (1.0 - far_off);
+            if (hidden < 1.0 && legacy_reflects) {
+                radiance = water_mirror(in.world_pos, normalize(vec3<f32>(ray.xy, max(ray.z, 0.001))));
+            }
+            // (the next wave's near face: mostly the water's own colour,
+            // with a little of the sky)
+            radiance = mix(radiance, mix(fb, frame.sky_horizon.rgb * 0.3, 0.25), hidden);
+        } else {
+            // the planar reflection stands for the sky and the probes:
+            // neither is read under it
+            let ruv = clamp(uv + n.xy * 0.035 / max(dmod * 0.25, 1.0), vec2<f32>(0.001), vec2<f32>(0.999));
+            radiance = textureSampleLevel(water_refl_tex, lin_clamp, ruv, 0.0).rgb;
+        }
     } else {
         radiance = sky_color(vec3<f32>(sky_dir.x, sky_dir.y, abs(sky_dir.z)));
         if (probes_on()) {

@@ -197,6 +197,14 @@ pub fn section(ui: &mut egui::Ui, p: &Palette, title: &str) {
 
 /// A label of fixed width then the content (Firestorm's two-column rows).
 pub fn row<R>(ui: &mut egui::Ui, p: &Palette, name: &str, width: f32, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let mut out = None;
+    row_dyn(ui, p, name, width, &mut crate::ui::widgets::dyn_body(body, &mut out));
+    out.expect("row_dyn draws the content")
+}
+
+/// `row` for every field: one copy, not one per content
+/// (`widgets::dyn_body`).
+fn row_dyn(ui: &mut egui::Ui, p: &Palette, name: &str, width: f32, body: &mut dyn FnMut(&mut egui::Ui)) {
     let row_h = 20.0 * font_scale(ui);
     ui.horizontal(|ui| {
         if super::legacy::active(ui) {
@@ -216,9 +224,8 @@ pub fn row<R>(ui: &mut egui::Ui, p: &Palette, name: &str, width: f32, body: impl
                 label(ui, p, name)
             });
         }
-        body(ui)
-    })
-    .inner
+        body(ui);
+    });
 }
 
 /// LLSpinCtrl: a number to drag or type. `tentative` shows it as mixed

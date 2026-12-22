@@ -222,7 +222,7 @@ struct Frame {
     lightning: vec4<f32>,       // the lightning's glow: xy the way to it, z its height (sine), w how bright
     aurora: vec4<f32>,          // the aurora: x how bright (0: none), y its heading (rad, clockwise from north), z its foot's height (0..1), w colours (0 green, 1 violet, 2 red)
     photo: vec4<f32>,           // the main view of a photo tile: its part of the photo (left, top, width, height); zero otherwise
-    tex_lod: vec4<f32>,         // x: the material textures' mip bias (FSR drawing the world smaller than the window, fsr.rs mip_bias); 0 otherwise. y: 1 = the objects fade at the draw distance (object.wgsl edge_gone; main view)
+    tex_lod: vec4<f32>,         // x: the material textures' mip bias (FSR drawing the world smaller than the window, fsr.rs mip_bias); 0 otherwise. y: 1 = the objects fade at the draw distance (object.wgsl edge_gone; main view). zw: this frame's anti-aliasing jitter in pixels, x right and y down (frame_jitter)
     soft: vec4<f32>,            // x: 1 = the soft shadows' mask is read (main view), y: share of the light the sun's shadows let through (1 - intensity), z: projectors' light size in metres (0: the 5-tap filter), main view only; w: skip Ignore Object in the narrowed pick view
     snow_stamp_z: array<vec4<f32>, 4>, // the soles' heights of snow_stamps (m), four to a vec4
     snow_far: vec4<f32>,        // x how far the snow lying is drawn (m), whatever falls (while it snows and while it melts); y the rough snow texture's slot (0: none); zw the corner of deep snow's base map (snow_base)
@@ -482,6 +482,13 @@ fn frame_sky_obj_light_w() -> f32 {
     return frame.sky_obj_light.w;
 }
 
+// This frame's anti-aliasing jitter in pixels (x right, y down): where it
+// moved the image. What a pixel's centre shows this frame is drawn that far
+// from it without the jitter. Zero without a jittered anti-aliasing.
+fn frame_jitter() -> vec2<f32> {
+    return frame.tex_lod.zw;
+}
+
 // (the mip bias: 0 unless FSR draws the world smaller than the window)
 fn frame_tex_lod_x() -> f32 {
     if ((FOLD_MORE & MORE_VALUES) != 0u) { return FOLD_TEX_LOD_X; }
@@ -639,6 +646,8 @@ const PALETTE_STRIDE: u32 = 277u;
 @group(0) @binding(20) var water_interface: texture_depth_2d;
 @group(0) @binding(21) var water_air_color: texture_2d<f32>;
 @group(0) @binding(22) var water_air_depth: texture_depth_2d;
+// The depth of `water_refl_tex` (env.wgsl `water_mirror`)
+@group(0) @binding(47) var water_refl_depth: texture_depth_2d;
 @group(0) @binding(23) var water_exclusion_mask: texture_2d<f32>;
 // GTAO's screen-space indirect light (gtao.rs), when SCREEN_INDIRECT
 @group(0) @binding(14) var il_tex: texture_2d<f32>;
@@ -2188,6 +2197,11 @@ const READ_SKIP_OFF: u32 = 0x2000u;
 // (`AURORA_RT_AB`'s `lying`, rt_shadows.rs `ab_lying_off`; object.wgsl
 // `texel_lies`)
 const LAYER_LYING_OFF: u32 = 0x8000u;
+// frame.light_mode.w, main view only: the reflections' roughness is the
+// material's own on a normal map's fine grain too, as it was
+// (`AURORA_RT_AB`'s `grain`, rt_shadows.rs `ab_grain_off`; object.wgsl
+// `eval_material_base`)
+const GRAIN_OWN_OFF: u32 = 0x10000u;
 // frame.light_mode.w, main view only: the traced reflections take the
 // place of the reflection the shading gives a pixel (ssr.wgsl `fs_ssr_rt`),
 // which works it out again from the G-buffer's roughness (object.wgsl
@@ -2257,6 +2271,26 @@ fn toksvig_variance(map_len: f32) -> f32 {
     let len = clamp(map_len, 1e-3, 1.0);
     return max(SPECULAR_AA_TOKSVIG_FROM - len, 0.0) / len;
 }
+
+// How many texels of its normal map a pixel covers along its longer side,
+// from which the map's relief counts as a grain the pixel cannot resolve,
+// and from which all of it does (object.wgsl `eval_material_base`). Under
+// half a texel a pixel the relief is drawn over several pixels: a mirror
+// shows it whole.
+const GRAIN_TEXELS_FROM: f32 = 0.5;
+const GRAIN_TEXELS_ALL: f32 = 1.0;
+// The level of the map the grain is read from, above the one whose texels
+// are a pixel wide: texels of two pixels, which hold the pixel, what the
+// jitter adds around it and its neighbours' share, and whose filtered read
+// changes smoothly from a pixel to the next (no dot of mirror in a grained
+// face, no dot of grain in a mirror).
+const GRAIN_LOD: f32 = 1.0;
+// The widest roughness a grain gives the reflections: the one to which the
+// glossy rays' share is whole (ssr.wgsl `gloss_share`). A polished face with
+// a grain then reflects, blurred, the room its rays meet. Past it the
+// probes' image takes over, which is not the room's own: a grained panel
+// showed paler than the dark room around it.
+const GRAIN_ROUGH_MAX: f32 = 0.45;
 
 // Perceptual roughness widened by the normal's variance.
 fn specular_aa_roughness(perceptual: f32, variance: f32) -> f32 {

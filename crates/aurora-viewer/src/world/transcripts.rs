@@ -101,6 +101,12 @@ impl SessionLog {
     pub(super) fn opened_by(&mut self, opener: Opener) {
         self.opener = Some(opener);
     }
+
+    /// Where the server's history will stop, for the tests.
+    #[cfg(test)]
+    pub(super) fn opener(&self) -> Option<&Opener> {
+        self.opener.as_ref()
+    }
 }
 
 /// What a view needs to follow a list of lines without reading them all
@@ -1105,6 +1111,7 @@ mod tests {
             first: "Jane".into(),
             last: "Doe".into(),
             grid: "agni".into(),
+            labels: Vec::new(),
         };
         w.chat_log.cfg.log_im = false;
         w.chat_log.cfg.log_nearby = false;
@@ -1116,6 +1123,35 @@ mod tests {
         assert!(w.chat_log.import(vec![from.clone()]));
         assert_eq!(imported(&mut w).added, 2);
         std::fs::remove_dir_all(from).unwrap();
+        clean(&w, &root);
+    }
+
+    #[test]
+    fn the_login_import_runs_on_another_grid_once_its_label_is_known() {
+        use crate::world::chat_log::import::Account;
+        let root = temp();
+        let app = temp();
+        for (folder, peer) in [("jane_doe.osgrid", "Bob"), ("jane_doe.metropolis", "Carol"), ("jane_doe", "Dave")] {
+            std::fs::create_dir_all(app.join(folder)).unwrap();
+            let line = format!("[2026/10/01 12:00]  {peer}: hello\n");
+            std::fs::write(app.join(folder).join(format!("{peer}.txt")), line).unwrap();
+        }
+        let mut w = world(&root, Uuid::from_u128(1));
+        w.chat_log.set_legacy_apps(vec![app.clone()]);
+        w.chat_log.cfg.log_im = true;
+        let mut account = Account {
+            first: "Jane".into(),
+            last: "Doe".into(),
+            grid: "custom_http___login_osgrid_org".into(),
+            labels: Vec::new(),
+        };
+        // another grid's folders cannot be told apart: nothing read
+        assert!(!w.chat_log.import_found(account.clone()));
+        account.labels = vec!["osgrid".into()];
+        assert!(w.chat_log.import_found(account));
+        // that grid's folder only
+        assert_eq!(imported(&mut w).added, 1);
+        std::fs::remove_dir_all(app).unwrap();
         clean(&w, &root);
     }
 

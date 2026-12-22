@@ -509,6 +509,8 @@ pub enum DownloadConnections {
     Adaptive,
     /// Always the Legacy Viewer's bounded connections.
     Limited,
+    /// The user's own number, `Settings::downloads_at_once`, on every grid.
+    Custom,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -1038,6 +1040,16 @@ pub struct Settings {
     /// (the Legacy Viewer's RenderMaxTextureResolution: 512, 1024 or 2048,
     /// 2048 by default): `TextureStreamer::max_resolution`.
     pub max_texture_resolution: u32,
+    /// Start new world textures at lower detail during busy arrivals or
+    /// fast movement. Aurora's own, independent of the graphics level:
+    /// 0 automatic, 1 always, 2 off.
+    pub adaptive_texture_loading: u8,
+    /// Give scenery textures priority over other avatars and their outfits.
+    /// Independent of adaptive texture loading, off by default.
+    pub prioritize_world_textures: bool,
+    /// Full PBR materials on objects and terrain. Potato keeps base color and alpha
+    /// and skips the secondary texture maps to save video memory.
+    pub pbr_enabled: bool,
     /// The windows' scale (Preferences › Interface › Windows): egui's zoom,
     /// so everything that is not a bar follows it (windows, dialogs,
     /// notifications, the overlays over the world). Firestorm has a single
@@ -1073,10 +1085,11 @@ pub struct Settings {
     /// A window whose title bar is dragged past the viewer's edge becomes a
     /// window of its own, outside the viewer's (`outside.rs`); off, it
     /// slides off the screen as in Firestorm, where a floater never leaves
-    /// the viewer. Aurora's own, on: what a drag past the edge always did
-    /// before the switch (human request of 2026-12-03, Firestorm's way is
-    /// the user's choice). The title bar's button sends a window outside
-    /// either way.
+    /// the viewer. Aurora's own; off by default since 2026-12-15 (human
+    /// request: Firestorm's way unless the user turns it on; it was on from
+    /// the switch of 2026-12-03 until then). Every earlier file turns it off
+    /// once (settings version 54), a choice made since stays. The title
+    /// bar's button sends a window outside either way.
     pub windows_tear_off: bool,
     /// Performance opens with the session (Preferences › General, off):
     /// the user's choice only, not the window's state at exit. Off, the
@@ -2276,6 +2289,9 @@ pub struct Settings {
     /// Avatars still loading: 0 particle cloud + progress bar under the name
     /// (Firestorm), 1 progress bar only (drawn as they load), 2 nothing.
     pub loading_avatars: u8,
+    /// How other avatars appear while loading: 0 usual progressive display
+    /// with `loading_avatars`, 1 camera-facing Aurora logo, 2 hidden until ready.
+    pub avatar_loading_mode: u8,
     /// Aurora's own: while an avatar's worn objects are on their way, draw
     /// copies of the ones kept from the last time (world/avatar_cache), then
     /// the region's own.
@@ -2379,8 +2395,12 @@ pub struct Settings {
     /// How many asset downloads may be under way at once (Preferences ›
     /// Network and cache): automatic follows the link, or stays limited
     /// when a network adapter known to drop under it is present
-    /// (`net_adapters.rs`). Read when the network starts.
+    /// (`net_adapters.rs`). A change applies at once.
     pub download_connections: DownloadConnections,
+    /// The number of `DownloadConnections::Custom`
+    /// (`aurora_net::CUSTOM_FETCH_SLOTS`). Kept as chosen with an adapter
+    /// that allows fewer: `net_adapters::resolve` applies its ceiling.
+    pub downloads_at_once: u32,
     /// Connect only to the region we are in (the Legacy Viewer's
     /// FSDisableNeighbourRegionConnections, off): the neighbours are not
     /// shown nor their nearby voice heard (`voice.rs`), and crossings on
@@ -2561,7 +2581,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 53;
+const SETTINGS_VERSION: u32 = 56;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -3055,6 +3075,9 @@ impl Default for Settings {
             texture_budget_auto: true,
             texture_budget_mb: 1536,
             max_texture_resolution: MAX_TEXTURE_RESOLUTION,
+            adaptive_texture_loading: 0,
+            prioritize_world_textures: false,
+            pbr_enabled: true,
             ui_scale: 1.0,
             bar_scale: 1.0,
             use_pie_menu: false,
@@ -3065,7 +3088,7 @@ impl Default for Settings {
             windows_stop_right: false,
             windows_stop_bottom: false,
             title_buttons: Default::default(),
-            windows_tear_off: true,
+            windows_tear_off: false,
             // First launch (no settings file): the radar (People on its
             // first tab, top left), the mini-map (top right) and
             // Conversations (bottom right) are open, as asked by the human;
@@ -3466,6 +3489,7 @@ impl Default for Settings {
             max_attachment_area: 1000.0,
             complexity_notice_seconds: 0,
             loading_avatars: 0,
+            avatar_loading_mode: 0,
             avatar_cache: true,
             complexity_mode: 0,
             avatar_physics: true,
@@ -3504,6 +3528,7 @@ impl Default for Settings {
             chat_log_account: None,
             bandwidth_kbps: aurora_net::throttle::DEFAULT_KBPS as u32,
             download_connections: DownloadConnections::Automatic,
+            downloads_at_once: aurora_net::LIMITED_FETCH_SLOTS as u32,
             no_neighbour_regions: false,
             proxy: Default::default(),
             parcel_visibility: Default::default(),
@@ -4377,6 +4402,13 @@ impl Settings {
             // stays, and so does 4,000 picked again since
             self.bandwidth_kbps = aurora_net::throttle::DEFAULT_KBPS as u32;
         }
+        if self.settings_version < 54 {
+            // dragging a window past the viewer's edge no longer sends it
+            // outside by default (#6606): every earlier file wrote the
+            // former "on", which cannot be told from a choice, so it goes
+            // off once, and a choice made since stays
+            self.windows_tear_off = false;
+        }
         if !self.audio.enabled[VOICE_CHANNEL] {
             // this box used to switch a mixer channel of its own, leaving
             // voice connected and the microphone open: whoever unticked it
@@ -4392,6 +4424,16 @@ impl Settings {
             // which only stood in for the active one: they follow the layout
             // the compositor reports first (`keybinds::LayoutWatch`)
             self.defaults_follow_reported_layout = true;
+        }
+        if self.settings_version < 55 {
+            // the world map's globe is on by default since the sectors came
+            // (a human choice, 2026-12-18): every earlier file wrote the
+            // former "off", which almost nobody chose, so it turns on once,
+            // and turning it off since stays
+            self.maps.world_globe = true;
+        }
+        if self.settings_version < 56 {
+            crate::graphics_presets::upgrade_pbr(&mut self);
         }
         if !self.audio.mic_gain.is_finite() {
             self.audio.mic_gain = 1.0;
@@ -4420,6 +4462,9 @@ impl Settings {
             1.0
         };
         self.loading_avatars = self.loading_avatars.min(2);
+        if self.avatar_loading_mode > 2 {
+            self.avatar_loading_mode = 0;
+        }
         self.complexity_notice_seconds = self.complexity_notice_seconds.min(60);
         self.max_attachment_area = if self.max_attachment_area.is_finite() {
             self.max_attachment_area.clamp(0.0, 100_000.0)
@@ -4444,8 +4489,13 @@ impl Settings {
             _ => 16,
         };
         self.max_texture_resolution = max_texture_resolution_choice(self.max_texture_resolution);
+        if self.adaptive_texture_loading > 2 {
+            self.adaptive_texture_loading = 0;
+        }
         self.cache_size_mb = self.cache_size_mb.clamp(512, 65536);
         self.bandwidth_kbps = self.bandwidth_kbps.clamp(50, aurora_net::throttle::MAX_SETTING_KBPS as u32);
+        let at_once = aurora_net::CUSTOM_FETCH_SLOTS;
+        self.downloads_at_once = self.downloads_at_once.clamp(*at_once.start() as u32, *at_once.end() as u32);
         if !self.chat_bar_width.is_finite() || self.chat_bar_width < 0.0 {
             self.chat_bar_width = 0.0;
         }
@@ -5243,8 +5293,17 @@ pub struct MapSettings {
     /// onTeleportFinished does (the default). Not in Firestorm.
     pub world_keep_place_on_teleport: bool,
     /// The world map as a globe at every zoom (its Globe switch; not in
-    /// Firestorm). Off, the flat map, whose widest view goes on to the globe.
+    /// Firestorm), on by default since the sectors came (a human choice,
+    /// 2026-12-18; earlier files turn it on once, settings version 55). Off,
+    /// the flat map, whose widest view goes on to the globe.
     pub world_globe: bool,
+    /// The sectors of Second Life's main grid on the world map: named areas
+    /// from Veyrn Ashrynthal's community atlas (its Sectors layer,
+    /// `ui/worldmap/sectors.rs`; not in Firestorm).
+    pub world_sectors: bool,
+    /// The regions' faint borders on the world map (its layer options and
+    /// the side panel's legend; not in Firestorm).
+    pub world_region_borders: bool,
     /// ShowBanLines: 0 hidden, 1 on collision, 2 on proximity.
     pub ban_lines: u8,
 }
@@ -5281,7 +5340,9 @@ impl Default for MapSettings {
             world_grid_coords: false,
             world_double_click_tp: true,
             world_keep_place_on_teleport: false,
-            world_globe: false,
+            world_globe: true,
+            world_sectors: true,
+            world_region_borders: true,
             ban_lines: 1,
         }
     }
@@ -5525,6 +5586,19 @@ mod tests {
         assert!(!old.world_keep_place_on_teleport);
         let kept: MapSettings = serde_json::from_str(r#"{"world_keep_place_on_teleport":true}"#).expect("map preferences");
         assert!(kept.world_keep_place_on_teleport);
+    }
+
+    #[test]
+    fn the_world_map_shows_its_sectors_and_borders_by_default_and_for_older_preferences() {
+        use super::MapSettings;
+        let new = MapSettings::default();
+        assert!(new.world_sectors && new.world_region_borders && new.world_globe);
+        // saved before the sectors: both on, the globe as it was saved
+        let old: MapSettings = serde_json::from_str(r#"{"world_globe":false}"#).expect("older map preferences");
+        assert!(old.world_sectors && old.world_region_borders);
+        assert!(!old.world_globe);
+        let off: MapSettings = serde_json::from_str(r#"{"world_sectors":false,"world_region_borders":false}"#).expect("map preferences");
+        assert!(!off.world_sectors && !off.world_region_borders);
     }
 
     #[test]
@@ -7189,6 +7263,21 @@ mod tests {
         assert!(chosen.pay_contactless);
     }
 
+    /// The world map's globe is on by default since version 55: an earlier
+    /// file, which wrote the former "off", turns it on once; one saved since
+    /// keeps its choice.
+    #[test]
+    fn the_world_map_globe_turns_on_once() {
+        let read = |file: serde_json::Value| serde_json::from_value::<Settings>(file).expect("read settings").sanitized();
+        assert!(Settings::default().sanitized().maps.world_globe);
+        for version in [0, 53, 54] {
+            let former = read(serde_json::json!({ "settings_version": version, "maps": { "world_globe": false } }));
+            assert!(former.maps.world_globe, "version {version}");
+        }
+        let chosen = read(serde_json::json!({ "settings_version": SETTINGS_VERSION, "maps": { "world_globe": false } }));
+        assert!(!chosen.maps.world_globe);
+    }
+
     /// The bandwidth is the Second Life viewer's 3,000 by default since
     /// version 53 (#3249): an earlier file still on the former 4,000 takes
     /// it once; another value stays, as does 4,000 picked again since.
@@ -7250,14 +7339,16 @@ mod tests {
         assert_eq!((lost.ui_scale, lost.bar_scale), (1.0, 1.0));
     }
 
-    /// The window drag keeps what Aurora did before its switches: a file
-    /// keeps its edge stops, and a drag past the edge still sends a window
-    /// outside, in a file written before the switch too.
+    /// The window drag options: a file keeps its edge stops, and a drag past
+    /// the edge sends a window outside only once the user turns it on (off
+    /// by default, as Firestorm keeps a floater inside). Every file written
+    /// before version 54 held the former default "on", so it goes off once;
+    /// turned on since, it stays.
     #[test]
-    fn window_drag_options_keep_the_former_behaviour() {
+    fn window_drag_options_defaults_and_saved_choices() {
         let read = |file: serde_json::Value| serde_json::from_value::<Settings>(file).expect("read settings").sanitized();
         let stops = |s: &Settings| (s.windows_stop_left, s.windows_stop_right, s.windows_stop_bottom);
-        assert!(Settings::default().windows_tear_off);
+        assert!(!Settings::default().windows_tear_off);
         let all = serde_json::json!({
             "settings_version": 49,
             "windows_stop_left": true,
@@ -7266,11 +7357,30 @@ mod tests {
         });
         let kept = read(all);
         assert_eq!(stops(&kept), (true, true, true));
-        assert!(kept.windows_tear_off);
+        assert!(!kept.windows_tear_off);
         let one = serde_json::json!({ "settings_version": 49, "windows_stop_right": true });
-        assert_eq!(stops(&read(one)), (false, true, false));
+        let one = read(one);
+        assert_eq!(stops(&one), (false, true, false));
+        // a file without the field (never rewritten since the switch came)
+        // takes the new default
+        assert!(!one.windows_tear_off);
         let off = serde_json::json!({ "settings_version": 49, "windows_tear_off": false });
         assert!(!read(off).windows_tear_off);
+        for version in [49, 53] {
+            let former = serde_json::json!({ "settings_version": version, "windows_tear_off": true });
+            let former = read(former);
+            assert!(!former.windows_tear_off, "version {version}: the former default goes off once");
+            assert_eq!(former.settings_version, SETTINGS_VERSION);
+        }
+        let chosen = serde_json::json!({ "settings_version": SETTINGS_VERSION, "windows_tear_off": true });
+        assert!(read(chosen).windows_tear_off, "a choice made since stays");
+        let chosen = Settings {
+            windows_tear_off: true,
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&chosen).expect("save settings");
+        let reloaded = serde_json::from_str::<Settings>(&json).expect("reload settings").sanitized();
+        assert!(reloaded.windows_tear_off, "a choice made since stays after a save and reload");
     }
 
     /// "Hide the chat bar when not in use" became the "Chat bar" choice
@@ -8034,6 +8144,7 @@ mod tests {
         };
         Preset::Potato.apply(&mut old);
         old.local_light_count = all;
+        old.pbr_enabled = true; // before version 56
         let read = old.sanitized();
         assert_eq!(read.local_light_count, 8);
         assert_eq!(Preset::matching(&read), Some(Preset::Potato));
@@ -8140,6 +8251,85 @@ mod tests {
     }
 
     #[test]
+    fn only_a_profile_still_on_potato_moves_to_simplified_pbr_once() {
+        use crate::graphics_presets::Preset;
+        let mut s = Settings::default();
+        assert!(s.pbr_enabled);
+        for level in Preset::ALL {
+            level.apply(&mut s);
+            assert_eq!(s.pbr_enabled, level != Preset::Potato, "{level:?}");
+            s.pbr_enabled = !s.pbr_enabled;
+            assert_eq!(Preset::matching(&s), None);
+        }
+        Preset::Potato.apply(&mut s);
+        let mut former = serde_json::to_value(&s).expect("settings");
+        former["settings_version"] = serde_json::json!(55);
+        former.as_object_mut().expect("settings fields").remove("pbr_enabled");
+        let read = |file| serde_json::from_value::<Settings>(file).expect("profile").sanitized();
+        for version in [53, 54, 55] {
+            let mut older = former.clone();
+            older["settings_version"] = serde_json::json!(version);
+            older["maps"]["world_globe"] = serde_json::json!(false);
+            let upgraded = read(older);
+            assert!(!upgraded.pbr_enabled);
+            assert_eq!(upgraded.maps.world_globe, version < 55);
+        }
+        let mut migrated = read(former.clone());
+        assert!(!migrated.pbr_enabled);
+        assert_eq!(Preset::matching(&migrated), Some(Preset::Potato));
+        former["draw_distance"] = serde_json::json!(96);
+        assert!(read(former).pbr_enabled, "a custom profile keeps full PBR");
+        migrated.pbr_enabled = true;
+        assert!(read(serde_json::to_value(migrated).expect("saved choice")).pbr_enabled);
+    }
+
+    #[test]
+    fn adaptive_texture_loading_defaults_to_automatic_and_keeps_explicit_choices() {
+        let mut value = serde_json::to_value(Settings::default()).expect("settings JSON");
+        value.as_object_mut().expect("object").remove("adaptive_texture_loading");
+        let old: Settings = serde_json::from_value(value).expect("settings JSON");
+        assert_eq!(old.sanitized().adaptive_texture_loading, 0);
+        for (choice, expected) in [(0, 0), (1, 1), (2, 2), (3, 0)] {
+            let settings = Settings {
+                adaptive_texture_loading: choice,
+                ..Settings::default()
+            };
+            let saved = serde_json::to_string(&settings).expect("settings JSON");
+            let loaded: Settings = serde_json::from_str(&saved).expect("settings JSON");
+            assert_eq!(loaded.sanitized().adaptive_texture_loading, expected);
+        }
+    }
+
+    #[test]
+    fn scenery_priority_and_avatar_loading_keep_old_defaults_and_save_independently() {
+        let mut value = serde_json::to_value(Settings::default()).expect("settings JSON");
+        let fields = value.as_object_mut().expect("object");
+        fields.remove("prioritize_world_textures");
+        fields.remove("avatar_loading_mode");
+        let old: Settings = serde_json::from_value(value).expect("settings JSON");
+        let old = old.sanitized();
+        assert!(!old.prioritize_world_textures);
+        assert_eq!(old.avatar_loading_mode, 0);
+
+        for (mode, expected) in [(0, 0), (1, 1), (2, 2), (3, 0)] {
+            let settings = Settings {
+                prioritize_world_textures: true,
+                adaptive_texture_loading: 2,
+                avatar_loading_mode: mode,
+                loading_avatars: 1,
+                ..Settings::default()
+            };
+            let saved = serde_json::to_string(&settings).expect("settings JSON");
+            let loaded: Settings = serde_json::from_str(&saved).expect("settings JSON");
+            let loaded = loaded.sanitized();
+            assert!(loaded.prioritize_world_textures);
+            assert_eq!(loaded.adaptive_texture_loading, 2);
+            assert_eq!(loaded.avatar_loading_mode, expected);
+            assert_eq!(loaded.loading_avatars, 1);
+        }
+    }
+
+    #[test]
     fn download_connections_stay_automatic_for_earlier_files() {
         assert_eq!(Settings::default().download_connections, DownloadConnections::Automatic);
         // a file written before the setting existed: automatic, the fast
@@ -8156,6 +8346,55 @@ mod tests {
         let saved = serde_json::to_string(&limited).expect("settings JSON");
         let loaded: Settings = serde_json::from_str(&saved).expect("settings JSON");
         assert_eq!(loaded.download_connections, DownloadConnections::Limited);
+    }
+
+    #[test]
+    fn a_custom_number_of_downloads_is_kept_within_its_range() {
+        // a file written before the choice existed
+        let mut value = serde_json::to_value(Settings {
+            download_connections: DownloadConnections::Limited,
+            ..Settings::default()
+        })
+        .expect("settings JSON");
+        value.as_object_mut().expect("object").remove("downloads_at_once");
+        let loaded: Settings = serde_json::from_value(value).expect("settings JSON");
+        let loaded = loaded.sanitized();
+        assert_eq!(loaded.download_connections, DownloadConnections::Limited);
+        assert_eq!(loaded.downloads_at_once, 24);
+
+        for (saved, kept) in [(0, 2), (2, 2), (60, 60), (192, 192), (5000, 192)] {
+            let json = serde_json::to_string(&Settings {
+                download_connections: DownloadConnections::Custom,
+                downloads_at_once: saved,
+                ..Settings::default()
+            })
+            .expect("settings JSON");
+            let loaded: Settings = serde_json::from_str(&json).expect("settings JSON");
+            let loaded = loaded.sanitized();
+            assert_eq!(loaded.download_connections, DownloadConnections::Custom);
+            assert_eq!(loaded.downloads_at_once, kept, "{saved}");
+        }
+    }
+
+    /// What an Aurora without the Custom choice does with it: a choice this
+    /// build does not know stands for it. Only that choice is lost.
+    #[test]
+    fn an_unknown_download_choice_costs_only_itself() {
+        let path = scratch_settings_file();
+        let mut file = serde_json::to_value(Settings {
+            draw_distance: 180.0,
+            bandwidth_kbps: 1500,
+            ..Settings::default()
+        })
+        .expect("synthetic settings");
+        file["download_connections"] = serde_json::json!("SomethingLater");
+        std::fs::write(&path, serde_json::to_vec(&file).expect("serialize")).expect("write");
+        let (s, newer) = Settings::read_document(file, &path).expect("readable settings");
+        let s = s.finished(newer);
+        assert_eq!(s.download_connections, DownloadConnections::Automatic);
+        assert_eq!((s.draw_distance, s.bandwidth_kbps), (180.0, 1500));
+        assert!(crate::tolerant::backup_path(&path).exists(), "the file is kept aside");
+        let _ = std::fs::remove_dir_all(path.parent().expect("settings directory"));
     }
 
     #[test]

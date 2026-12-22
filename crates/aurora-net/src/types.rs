@@ -792,6 +792,12 @@ pub enum NetEvent {
         handle: RegionHandle,
         visibility: crate::render_info::Visibility,
     },
+    /// The SimulatorFeatures World holds for a region came from a circuit
+    /// that is gone, and the one still holding the handle cannot ask its
+    /// own yet: they go back to a region's before any answer.
+    SimulatorFeaturesUnknown {
+        handle: RegionHandle,
+    },
     /// SimulatorFeatures of a region (voice server type: "webrtc" / "vivox",
     /// RenderMaterials limits read by LLViewerRegion::resetMaterialsCapThrottle
     /// and getMaxMaterialsPerTransaction; `None` = not given by the region).
@@ -1610,6 +1616,11 @@ pub enum NetEvent {
         attachment: bool,
         coalesced: bool,
     },
+    /// The main circuit, including changes that reuse a region handle.
+    BakeDestination {
+        destination: crate::local_bakes::Destination,
+        caps: Arc<HashMap<String, String>>,
+    },
     /// Answer to `UploadBake`: the new texture.
     BakeUploaded {
         request: Uuid,
@@ -1623,7 +1634,10 @@ pub enum NetEvent {
     },
     /// The simulator lacks one of our bakes (RebakeAvatarTextures): the
     /// texture it named, or all of them when it named none.
-    RebakeRequested(Uuid),
+    RebakeRequested {
+        source: crate::local_bakes::Destination,
+        texture: Uuid,
+    },
     /// Answer to a server appearance (bake) request: success, or the COF
     /// version the server expected.
     AppearanceRequestResult {
@@ -2747,14 +2761,21 @@ pub enum NetCommand {
     /// Upload one of our own bakes, on a grid that does not bake
     /// (`UploadBakedTexture`): answered by `BakeUploaded`.
     UploadBake {
+        permit: Arc<crate::local_bakes::Permit>,
         request: Uuid,
         j2c: Vec<u8>,
     },
-    /// Send our appearance with our own bakes (AgentSetAppearance).
-    SetAppearance(Box<crate::local_bakes::Appearance>),
+    /// Send our appearance with our own bakes (AgentSetAppearance). Report
+    /// the first successful socket write or the reason it never went out.
+    SetAppearance {
+        permit: Arc<crate::local_bakes::Permit>,
+        appearance: Box<crate::local_bakes::Appearance>,
+        dispatched: crossbeam_channel::Sender<crate::local_bakes::Dispatch>,
+    },
     /// Ask the region for the bakes it keeps, by (cache key, face):
     /// answered by `CachedBakes`.
     QueryCachedBakes {
+        permit: Arc<crate::local_bakes::Permit>,
         serial: i32,
         keys: Vec<(Uuid, u8)>,
     },

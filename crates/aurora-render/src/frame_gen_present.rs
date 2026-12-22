@@ -150,13 +150,13 @@ pub(crate) fn open_with_present_queue(
         log::info!("frame gen: the graphics family has {count} queue(s), the presents share wgpu's");
         return None;
     }
-    let mut fault_feature = fault.feature();
+    let mut fault_feature = fault.features();
     // SAFETY: the callback only raises the first family's queue count to
     // two, which the family offers, and adds the driver's fault report
     // where it is offered (its feature outliving the call); it removes
     // nothing. A refusal is wgpu-hal's panic, taken as the error while the
-    // fault report is asked for (gpu_diagnostics::refusal_as_error).
-    let opened = crate::gpu_diagnostics::refusal_as_error(fault.enabled, || unsafe {
+    // fault report or the markers are asked for (gpu_diagnostics::refusal_as_error).
+    let opened = crate::gpu_diagnostics::refusal_as_error(fault.asks(), || unsafe {
         hal_adapter.open_with_callback(
             descriptor.required_features,
             &descriptor.required_limits,
@@ -567,16 +567,17 @@ impl Presenter {
     /// The end of frame `frame`, drawn into `target`: the generated frame
     /// (`generated`: its picture and the scene before the interface)
     /// composed with the interface, and both handed to the pacing thread.
+    /// False for a frame drawn aside, which is not.
     pub(crate) fn present(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         frame: u64,
         generated: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
-    ) {
+    ) -> bool {
         // (a frame drawn aside: its image still holds an older frame)
         if !self.held.handed(frame) {
-            return;
+            return false;
         }
         let slot = (frame % SLOTS as u64) as usize;
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -619,6 +620,14 @@ impl Presenter {
                 sent: Instant::now(),
             });
         }
+        true
+    }
+
+    /// The images frame `frame` was handed over in, for the test modes'
+    /// files: the real frame, and the generated one as shown.
+    pub(crate) fn shown_images(&self, frame: u64) -> (&wgpu::Texture, &wgpu::Texture) {
+        let slot = (frame % SLOTS as u64) as usize;
+        (&self.real[slot], &self.composed_tex[slot])
     }
 }
 
