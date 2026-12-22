@@ -684,6 +684,9 @@ Left for later, each an item of the AV plan linked to AV-4849:
   team decides to ship them. A card is Aurora's own data in a notecard,
   which AGENTS.md section 2 ("No data of our own in shared places")
   forbids as it stands: the team decides first.
+- The index rebuilt from the whole inventory at each change while the
+  Wardrobe is open, where the list follows the item journal
+  (`Items::changed_since`).
 - Per-frame costs left with very large inventories: the grid's cells
   rebuilt for every card in the filter, the "Unsorted" dialog's list, the
   passes of Wearing now.
