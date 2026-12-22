@@ -10033,7 +10033,6 @@ update-mode-disabled = Tylko wymagane
 update-mode-ask = Pytaj przed pobraniem
 update-mode-auto = Pobieraj automatycznie
 update-channel = Wersje
-update-channel-help = Beta dostarcza zmiany kilka dni przed wersją stabilną, budowana dwa razy dziennie: nowości wcześniej, ale więcej błędów. Powrót do wersji stabilnej zachowuje tę betę do następnej wersji stabilnej.
 update-channel-stable = Stabilna
 update-channel-beta = Beta (budowana dwa razy dziennie)
 update-interval = Sprawdzaj dostępność nowych wersji

@@ -71,11 +71,42 @@ main a few days before a stable version, to catch crashes before everyone.
   agree with the version: a stable number marked pre-release is skipped).
   A beta build keeps checking for updates; a development build (Git
   distance after the tag) never does.
-- **Back to Stable.** The installed beta stays until a stable version newer
-  than it is out, usually the stable of the same number a few days later:
-  no downgrade, since a beta may already have migrated the settings or the
-  cache in a way the older stable does not read. Switching channel checks
-  again at once.
+- **Back to Stable.** A tester who chooses Stable in the preferences while a
+  beta runs, or checks for updates on Stable, is offered the newest signed
+  stable version below the beta, once no stable version above it is
+  listed, even one not signed yet: that one is the update to come
+  (`Source::back_to_stable`). It is never offered by itself (a check at
+  launch, a periodic check, a settings file restored or reset; a later
+  check forgets an offer, even when that check fails), never to a
+  development build or a package manager's installation, and never needed
+  to sign in. The window says what it does and offers "Install 0.9.14" or
+  "Keep this beta"; keeping it leaves the beta until a newer stable, as
+  before. No stable older than `OLDEST_STABLE_TARGET` (`feed.rs`) is
+  offered: the files a beta writes were checked against that version's
+  reader, and its start against the helper of this one. A beta that writes
+  a file that version misreads raises it.
+  Since a beta may have written the settings in a newer form, the helper
+  (the beta's own, so this rule applies to every later pair), once it has
+  swapped the files and before the stable version starts, sets the
+  viewer's cache aside (the default one or the `AuroraViewerCache` of a
+  chosen folder, never anything else, nor one that holds the settings
+  folder or sits inside it; a link inside it is moved, never followed),
+  then copies the settings folder beside it as
+  `<folder>.aurora-before-downgrade-<token>`, without the conversation
+  transcripts, the photos and the cache key, and never following a link.
+  A cache another program holds stops the install before any copy is
+  made: the beta's files go back and its settings are left as they are.
+  A start that fails puts the beta's files, its settings and its cache
+  back (a file that cannot go back does not stop the others, the copy then
+  stays, and the beta's notice names that file and the copy); a start that
+  succeeds keeps the copy as
+  `<folder>.aurora-before-downgrade`, replacing the one before, and
+  empties the cache. Uninstalling lists the copies with the settings
+  folder. The other viewers on the PC share the settings folder: the
+  window asks to close them first. Where the viewer cannot install
+  (macOS, a protected folder), the window offers the release page and says
+  that installing by hand neither copies the settings nor empties the
+  cache. Switching channel checks again at once.
 - **Signing.** Betas are not signed: code signing ("Code signing" below)
   asks for a manual approval of every release, which a build every 12 hours
   cannot wait for, so the Release workflow skips the tags with a

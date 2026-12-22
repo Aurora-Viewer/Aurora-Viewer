@@ -270,6 +270,7 @@ fn release(server: &Server, size: usize, name: &str, path: &str, sha256: [u8; 32
         minimum: None,
         grace: aurora_updater::feed::DEFAULT_GRACE,
         maintenance: Default::default(),
+        downgrade: false,
         archive: Some(Asset {
             name: name.into(),
             size: size as u64,
@@ -1036,8 +1037,57 @@ fn the_beta_channel_takes_betas_and_moves_on_to_the_stable_of_the_same_number() 
     assert_eq!(check("0.7.6", Channel::Beta, false).as_deref(), Some("0.8.0-beta.20261026.1"));
     // Once the stable of that number is out, the beta tester moves on to it.
     assert_eq!(check("0.7.7-beta.20261025.1", Channel::Beta, true).as_deref(), Some("0.7.7"));
-    // Back on Stable, a beta waits for the next stable instead of a downgrade.
+    // Back on Stable, a beta waits for the next stable instead of a downgrade:
+    // going back is offered only when the tester asks (`back_to_stable`).
     assert_eq!(check("0.7.7-beta.20261025.1", Channel::Stable, false), None);
+}
+
+#[test]
+fn a_beta_going_back_is_offered_the_newest_signed_stable_below_it() {
+    let signer = signer(1);
+    let mut feed = Feed::new();
+    feed.release("v0.9.17-beta.20261220.2", Some(&signer), None)
+        // not signed: skipped, as a check skips it
+        .release("v0.9.16", None, None)
+        .release(
+            "v0.9.15",
+            Some(&signer),
+            Some(&policy(
+                "0.9.15",
+                ",\"minimum_supported_version\":\"0.9.15\",\"cache_invalidation_before\":\"0.9.15\",\"settings_reset_before\":\"0.9.15\"",
+            )),
+        )
+        .release("v0.9.14", Some(&signer), None)
+        // older than the oldest stable version a beta goes back to
+        .release("v0.9.13", Some(&signer), None);
+    let server = feed.serve();
+    let source = server.trusting(&signer);
+    let back = |current: &str| run(source.back_to_stable(current)).expect("back to stable");
+    let release = back("0.9.17-beta.20261220.1").expect("a stable version");
+    assert_eq!(release.version, "0.9.15");
+    assert!(release.downgrade);
+    // the policy speaks of updates to 0.9.15, not of going back to it
+    assert!(!release.required);
+    assert_eq!(release.minimum, None);
+    assert!(!release.maintenance.clear_cache && !release.maintenance.reset_settings);
+    if aurora_updater::installs_here() {
+        assert_eq!(release.sha256, Some(sha256(&package_bytes("v0.9.15"))));
+    }
+    // the same beta's check on Stable still offers nothing newer
+    assert_eq!(offered(&server, &signer, "0.9.17-beta.20261220.1", Channel::Stable), None);
+    // a stable version, a development build or a beta with nothing signed
+    // at or above the oldest target goes nowhere
+    assert_eq!(back("0.9.16").map(|r| r.version), None);
+    assert_eq!(back("0.9.17-beta.20261220.1+3.gabc123").map(|r| r.version), None);
+    assert_eq!(back("0.9.14-beta.20261201.1").map(|r| r.version), None);
+    // a stable version above the beta, listed before its signatures are
+    // up: the update to come, not a reason to go back to an older one
+    let mut upcoming = Feed::new();
+    upcoming.release("v0.9.18", None, None).release("v0.9.15", Some(&signer), None);
+    let server = upcoming.serve();
+    let source = server.trusting(&signer);
+    let back = run(source.back_to_stable("0.9.17-beta.20261220.1")).expect("back to stable");
+    assert_eq!(back.map(|r| r.version), None);
 }
 
 #[test]

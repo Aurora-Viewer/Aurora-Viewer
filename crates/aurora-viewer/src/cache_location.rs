@@ -29,8 +29,9 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// The viewer's folder inside the chosen one.
-pub const ROOT_NAME: &str = "AuroraViewerCache";
+/// The viewer's folder inside the chosen one: the updater knows it too, to
+/// empty only the viewer's own cache when going back to a stable version.
+pub const ROOT_NAME: &str = aurora_updater::CHOSEN_CACHE;
 /// The cache used by the last run (in the settings folder).
 const MARKER: &str = "cache_location.txt";
 

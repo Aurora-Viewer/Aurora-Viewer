@@ -1002,6 +1002,9 @@ pub struct OptionsResult {
     pub show_contacts_tab_on: bool,
     /// Show the folder of the conversation transcripts.
     pub open_chat_logs: bool,
+    /// The tester chose Stable on the Versions row while a beta runs: the
+    /// update window may offer to go back now (`Updater::ask_back_to_stable`).
+    pub back_to_stable: bool,
     /// Open the World filters window (Graphics › Image).
     pub open_world_look: bool,
     /// Open the far terrain's Saved regions window (Graphics).

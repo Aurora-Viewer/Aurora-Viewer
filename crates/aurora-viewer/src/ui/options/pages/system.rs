@@ -124,15 +124,21 @@ pub fn page(cx: &mut Cx) {
             );
         }
         use aurora_updater::feed::Channel;
-        cx.combo(
+        // Stable chosen on this row by the tester (its list, or its reset
+        // dot) may offer to go back from this beta now: a settings file
+        // restored or reset never does
+        if cx.combo(
             tr!("update-channel"),
-            tr!("update-channel-help"),
+            tr!("update-channel-help-back"),
             &field!(update_channel),
             &[
                 (Channel::Stable, tr!("update-channel-stable")),
                 (Channel::Beta, tr!("update-channel-beta")),
             ],
-        );
+        ) && cx.s.update_channel == Channel::Stable
+        {
+            cx.r.back_to_stable = true;
+        }
         use crate::updater::Interval;
         if packaged {
             return;
