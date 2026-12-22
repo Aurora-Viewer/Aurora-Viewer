@@ -7209,7 +7209,17 @@ impl Scene {
             else {
                 return;
             };
-            if in_view && !distant {
+            let _ = distant;
+            let (dc_dist, dc_ratio) = ctx.distant_cull;
+            let d_now = (sc - view.eye).length();
+            let distant_draw = dc_ratio > 0.0
+                && sr > 0.0
+                && d_now > dc_dist
+                && sr < d_now * dc_ratio
+                && !g.is_avatar
+                && avatar.is_none()
+                && !g.rigged;
+            if in_view && !distant_draw {
                 l.visible += 1;
             }
             // texture usage and blend order on the object's own bounds: its
