@@ -7,9 +7,11 @@
 //! winit reads the connection; a queue only hands its objects what was
 //! read for them, once a frame (`Queue::pump`). The present gate, on the
 //! render thread, reads it itself, a bounded time (`Queue::read_for`):
-//! winit's thread may be waiting for that thread meanwhile. The surfaces are winit's:
-//! they are named by their address, and read as objects only from a window
-//! that is open when they are used.
+//! winit's thread may be waiting for that thread meanwhile. The surfaces
+//! are winit's: they are named by their address, and read as objects only
+//! from a window that is open. The object is used before the caller
+//! returns, but for the present gate, which keeps it for its window's
+//! renderer: the renderer keeps that window open (`Queue::object`).
 
 use std::ffi::c_void;
 use std::os::fd::AsRawFd;
@@ -110,12 +112,20 @@ impl<S> Queue<S> {
         }
     }
 
-    /// `surface` as an object of this connection: used before the caller
-    /// returns, while its window is open, and never kept.
+    /// `surface` as an object of this connection, to be used while its
+    /// window is open: before the caller returns, or, by the present gate
+    /// (present_gate.rs), in the presents of the window's renderer.
     pub fn object(&self, surface: NonNull<c_void>) -> Option<wl_surface::WlSurface> {
         // SAFETY: the surface of a window of winit's that is open (the
         // callers take it from the window): a live `wl_surface` of the
-        // display this connection is on, used before they return.
+        // display this connection is on. All but one use it before they
+        // return. The present gate keeps it and asks its frame callbacks
+        // of it from the renderer's presents alone: the renderer keeps the
+        // window open until it is dropped (the host's `Arc`, or
+        // `render_thread::KeepAlive` for a render thread left behind), so
+        // the surface outlives the last use. What the gate still holds
+        // after that (`WindowGate::close`, at the exit) is let go without
+        // a request to the surface.
         let id = unsafe { ObjectId::from_ptr(wl_surface::WlSurface::interface(), surface.as_ptr().cast()) }.ok()?;
         wl_surface::WlSurface::from_id(&self.connection, id).ok()
     }

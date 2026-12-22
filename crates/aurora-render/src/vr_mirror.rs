@@ -79,6 +79,12 @@ struct Vertex { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f3
             last: None,
         }
     }
+    /// An image of the window's swapchain was let go without a present: the
+    /// driver gets it back only with a new swapchain, made at the next
+    /// present.
+    pub fn image_let_go(&mut self) {
+        self.configured = false;
+    }
     pub fn present(
         &mut self,
         device: &wgpu::Device,

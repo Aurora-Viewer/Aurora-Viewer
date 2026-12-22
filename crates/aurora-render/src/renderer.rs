@@ -13828,7 +13828,7 @@ impl Backend {
 
     /// What a frame gives back: its statistics, the readbacks that have
     /// arrived, the packet's buffers.
-    fn result(&mut self, index: u64, stats: RenderStats, captured: Option<(u32, u32, Vec<u8>)>, spent: Spent) -> FrameResult {
+    fn result(&mut self, index: u64, mut stats: RenderStats, captured: Option<(u32, u32, Vec<u8>)>, spent: Spent) -> FrameResult {
         let cube_face = std::mem::take(&mut self.cube_step).is_some();
         // (a face of a 360° capture is answered by nothing: it stays on the
         // GPU, and the main thread did not wait for it)
@@ -13854,6 +13854,7 @@ impl Backend {
             self.lost.poll(&self.device);
         }
         let films = self.film_reads.answers();
+        stats.unshown = self.present_gate.holds();
         FrameResult {
             index,
             stats,
@@ -14255,7 +14256,11 @@ impl Backend {
             grading.encode(&self.device, &self.queue, &eyes.textures, grade);
         }
         // (the mirror configures the window's swapchain itself, and
-        // presents without the gate)
+        // presents without the gate; an image kept from a frame the headset
+        // skipped is one of that swapchain's, which it then makes again)
+        if self.present_gate.holds() {
+            world.mirror.image_let_go();
+        }
         self.present_gate.release();
         first.stats.presented = world.mirror.present(
             &self.device,

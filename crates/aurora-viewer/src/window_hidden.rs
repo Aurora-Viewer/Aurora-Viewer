@@ -5,21 +5,22 @@
 //! (`App::sync_minimized_mute`) and gaming mode's rate out of sight
 //! (app/gaming_mode.rs) need it.
 //!
-//! A compositor does not answer the frame callback of a surface it does
-//! not draw (`wl_surface.frame`). The viewer keeps one callback of its own
+//! A compositor does not answer the frame callback of a surface it does not
+//! draw (`wl_surface.frame`). The viewer keeps one callback of its own
 //! asked of the main window's surface, on a queue of its own on winit's
 //! connection (wayland_queue.rs), and asks the next once the compositor
 //! answers. The request is pending state of the surface: it reaches the
-//! compositor with the surface's next commit, the swapchain's next
-//! present; the viewer never commits the surface itself. A callback the
-//! compositor has held for `UNANSWERED` makes the window not drawn:
-//! minimised, on another workspace, behind a lock screen, or its screen
-//! asleep; while the viewer has the focus (its window or one of its windows
-//! outside, `App::in_front`) it still counts as shown. The first answer
-//! draws it again. A loop that presents nothing hands the compositor no
-//! callback, and the window keeps its last state. A surface never answered
-//! yet (the window being mapped, when an answer can take most of a second)
-//! is not counted hidden.
+//! compositor with the surface's next commit, the swapchain's next present;
+//! the viewer never commits the surface itself. A callback the compositor
+//! has held for `UNANSWERED` makes the window not drawn: minimised, on
+//! another workspace, behind a lock screen, or its screen asleep; while the
+//! viewer has the focus (its window or one of its windows outside,
+//! `App::in_front`) it still counts as shown. The first answer draws it
+//! again. A loop that presents nothing hands the compositor no callback,
+//! and the window keeps its last state; but one whose presents wait for the
+//! compositor (present_gate.rs) says so, and counts as a callback held. A
+//! surface never answered yet (the window being mapped, when an answer can
+//! take most of a second) is not counted hidden.
 //!
 //! The compositor is asked nothing while no reader wants the state (the
 //! mute when minimised off and gaming mode off): no frame callback, no
@@ -273,7 +274,8 @@ struct Asked {
     since: Instant,
     /// The presents reported since it was asked, up to `CARRIED`.
     presents: u8,
-    /// Since when the compositor surely has it.
+    /// Since when the compositor surely has it, or holds the one of the
+    /// last present (`Watch::unshown`).
     held: Option<Instant>,
     /// `present_stalled` said so.
     stall_told: bool,
@@ -475,6 +477,17 @@ impl Watch {
             if asked.presents >= CARRIED {
                 asked.held = Some(now);
             }
+        }
+    }
+
+    /// The renderer keeps the window's image, the compositor holding the
+    /// frame callback of the last present (`RenderStats::unshown`,
+    /// present_gate.rs): nothing more is presented until it answers, so the
+    /// presents that start the clock (`CARRIED`) may never come. The clock
+    /// starts with the first of these reports.
+    fn unshown(&mut self, now: Instant) {
+        if let Some(asked) = &mut self.asked {
+            asked.held.get_or_insert(now);
         }
     }
 
@@ -718,6 +731,18 @@ impl WindowHidden {
         }
         #[cfg(not(target_os = "linux"))]
         let _ = presented;
+    }
+
+    /// The renderer's report that it keeps the window's image
+    /// (`RenderStats::unshown`): as `presented`, only while the
+    /// compositor's answers are read.
+    pub fn unshown(&mut self, unshown: bool) {
+        #[cfg(target_os = "linux")]
+        if unshown && self.wayland.is_some() {
+            self.watch.unshown(Instant::now());
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = unshown;
     }
 
     /// A Wayland session, found the first time a reader wanted the state:
@@ -1053,6 +1078,50 @@ mod tests {
             assert!(!watch.state(at(start, frame * 16 + 10), false, false, LIT).hidden);
             watch.answered();
         }
+    }
+
+    /// The present gate lets one present go after the last the compositor
+    /// showed, then keeps the image: the second report never comes.
+    #[test]
+    fn an_image_kept_unshown_hides_the_window_whatever_was_presented() {
+        let start = Instant::now();
+        for presents in 0..=CARRIED {
+            let mut watch = drawn();
+            watch.asked(start);
+            for _ in 0..presents {
+                watch.presented(at(start, 10));
+            }
+            // (a report each frame, 50 ms apart: the clock counts from the
+            // first)
+            for ms in (60..60 + U).step_by(50) {
+                watch.unshown(at(start, ms));
+                if presents < CARRIED {
+                    assert!(
+                        !watch.state(at(start, ms), false, false, LIT).hidden,
+                        "{presents} presents, {ms} ms"
+                    );
+                }
+            }
+            let state = watch.state(at(start, 60 + U), false, false, LIT);
+            assert!(state.hidden && state.muted, "{presents} presents");
+            // shown again; the report of the frame before comes after it
+            watch.answered();
+            watch.asked(at(start, 70 + U));
+            watch.unshown(at(start, 70 + U));
+            assert!(!watch.state(at(start, 80 + U), false, false, LIT).hidden);
+            watch.answered();
+            watch.asked(at(start, 90 + U));
+            assert!(!watch.state(at(start, 10 * U), false, false, LIT).hidden);
+        }
+    }
+
+    #[test]
+    fn an_image_kept_while_the_window_is_mapped_does_not_hide_it() {
+        let start = Instant::now();
+        let mut watch = Watch::default();
+        watch.asked(start);
+        watch.unshown(at(start, 60));
+        assert!(!watch.state(at(start, 2 * U), false, false, LIT).hidden);
     }
 
     #[test]
