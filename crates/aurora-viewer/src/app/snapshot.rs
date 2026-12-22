@@ -1760,6 +1760,8 @@ impl App {
 
     fn photo_save(&mut self, size: (u32, u32), rgba: Vec<u8>, chosen: Option<PathBuf>, cutout: bool) {
         let s = &self.settings.snapshot;
+
+        
         // a cut-out photo is a PNG or WebP whatever the format chosen: the only
         // two of them with an alpha
         let alpha_format = if s.format.alpha_support() {
@@ -1770,7 +1772,20 @@ impl App {
 
         let wanted = if cutout { alpha_format } else { s.format };
         let (format, path) = match chosen {
-            Some(path) if cutout => (wanted, path.with_extension(wanted.extension())),
+            //path isn't blank, but we are isolating something
+            Some(path) if cutout => {
+                //lets sanity check the given extention
+                let given = snapshot::FileFormat::of_path(&path).unwrap();
+
+                if given.alpha_support() {(given,path)}
+                else
+                //if provided path doesn't pick an alpha format fall back to png
+                {(snapshot::FileFormat::Png,path)}
+
+
+            }
+            
+            ,
             Some(path) => (snapshot::FileFormat::of_path(&path).unwrap_or(wanted), path),
             None => {
                 let stamp = s.timestamp_names.then(snapshot::local_stamp);
@@ -2393,7 +2408,7 @@ impl App {
                         dialog
                             .set_title(aurora_i18n::tr!("photo-save-dialog"))
                             .set_file_name(name)
-                            .add_filter(aurora_i18n::tr!("photo-images"), &["png", "jpg", "jpeg", "bmp"])
+                            .add_filter(aurora_i18n::tr!("photo-images"), &["png", "jpg", "jpeg", "bmp","webp"])
                             .save_file()
                     } else {
                         dialog.set_title(aurora_i18n::tr!("photo-folder-dialog")).pick_folder()
