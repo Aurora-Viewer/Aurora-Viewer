@@ -41,6 +41,11 @@ Plus the Vulkan driver of your graphics card if it is not there yet:
 `vulkan-radeon` (AMD), `vulkan-intel` (Intel) or the NVIDIA driver on Arch;
 `mesa-vulkan-drivers` or the NVIDIA driver on Debian and Ubuntu.
 
+Optional: `zenity` draws the box that says the graphics card is not
+responding, and the file picker when no desktop portal offers one. Without
+it, no box opens: the viewer keeps waiting for the card, and the window's
+close button still closes it.
+
 ## 2. Download and extract
 
 From the [latest release](https://github.com/Aurora-Viewer/Aurora-Viewer/releases/latest),
