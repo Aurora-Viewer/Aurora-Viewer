@@ -138,7 +138,8 @@ struct Params {
     // may send a frame (`sun_more_count`), 0 for none; w: the further rays
     // to the sun from a pixel the view just uncovered (rt_shadows.rs
     // `uncovered_rays`), and 16 more for the history read at its old place
-    // (rt_shadows.rs `ab_off`: the diagnosis `AURORA_RT_AB`).
+    // (rt_shadows.rs `ab_off`: the diagnosis `AURORA_RT_AB`), 32 more
+    // without `calm` and 64 more without `edge`.
     tuning: vec4<f32>,
     // x: the most frames the history averages, 0 for HISTORY's (1 under
     // DLSS Ray Reconstruction's raw passes, which average them itself)
@@ -2363,12 +2364,15 @@ fn glass_history(pixel: vec2<i32>, size: vec2<i32>, back: vec4<f32>, now: vec4<f
     return mix(was, now, 1.0 / frames);
 }
 
+// GLASS-COLOUR-BEGIN (the test `a_shadows_soft_edge_under_glass_keeps_the_glasss_colour` runs it alone)
 // The colour the glass gives the sunlight that arrives at `pixel`: the
 // glass history's colour times the light over its light, over the pixels of its 3 × 3 on the same surface, which smooths what the
 // history's reprojection leaves of the rays' grain where the view moves.
 // A stopped ray counting white would pale a pane's colour within the
 // penumbra of another shadow; over the light, it does not count. Where
-// hardly any light arrives the colour fades to 1: it lights nothing there.
+// hardly any light arrives the colour fades to that of the light beside
+// (`glass_beside`): the mask, filtered further than these pixels, still
+// lets some of it in there.
 fn glass_of(pixel: vec2<i32>) -> vec3<f32> {
     let size = vec2<i32>(params.screen.xy);
     let centre = textureLoad(guide_now, pixel, 0);
@@ -2391,8 +2395,55 @@ fn glass_of(pixel: vec2<i32>) -> vec3<f32> {
         }
     }
     let through = clamp(colour / max(light, 1e-4), vec3<f32>(0.0), vec3<f32>(1.0));
-    return mix(vec3<f32>(1.0), through, clamp(light * 20.0, 0.0, 1.0));
+    let own = clamp(light * 20.0, 0.0, 1.0);
+    if (own >= 1.0) {
+        return through;
+    }
+    return mix(glass_beside(pixel, centre.z), through, own);
 }
+
+// The colour the glass gives the light nearest to `pixel`, a surface at the
+// distance `dist` that hardly any arrives at: of the first of four rings of
+// eight pixels where some does, out to where the mask's passes reach
+// (rt_shadows.rs `ATROUS_PASSES`: 2 * (1 + 2 + 4 + 8) pixels). It was white:
+// the dark half of a soft shadow's edge under a dim pane, a sky's shell of
+// clouds, took the whole of the sun's light, brighter than the ground on
+// either side of the edge and sparkling with the rays (2026-12-21, grid
+// report). White with no light in reach: the mask lets none in there.
+fn glass_beside(pixel: vec2<i32>, dist: f32) -> vec3<f32> {
+    // (`AURORA_RT_AB`'s `edge` taken out)
+    if ((u32(params.tuning.w) & 64u) != 0u) {
+        return vec3<f32>(1.0);
+    }
+    let size = vec2<i32>(params.screen.xy);
+    var rings = array<i32, 4>(4, 8, 16, 30);
+    var sum = vec4<f32>(0.0);
+    for (var r = 0; r < 4; r++) {
+        for (var k = 0; k < 9; k++) {
+            let q = pixel + (vec2<i32>(k % 3, k / 3) - vec2<i32>(1)) * rings[r];
+            if (k == 4 || any(q < vec2<i32>(0)) || any(q >= size)) {
+                continue;
+            }
+            let kept = textureLoad(glass_kept, q, 0);
+            // (most of a wide shade ends here: nothing arrives there either)
+            if (kept.a <= 0.0) {
+                continue;
+            }
+            let z = textureLoad(guide_now, q, 0).z;
+            if (z > 0.0 && abs(z - dist) <= 0.25 * dist) {
+                sum += kept;
+            }
+        }
+        if (sum.a > 0.05) {
+            break;
+        }
+    }
+    if (sum.a <= 1e-4) {
+        return vec3<f32>(1.0);
+    }
+    return clamp(sum.rgb / sum.a, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+// GLASS-COLOUR-END
 
 @compute @workgroup_size(8, 8)
 fn cs_lights_filter(@builtin(global_invocation_id) id: vec3<u32>) {

@@ -46,7 +46,11 @@
 //! side, low, and one 3 m up on either side. Several reach each point of
 //! the slab and the body hides some of them from it: the traced lamps'
 //! shadows on a still floor (`solid,frame,lamps,clearance=0.5`,
-//! aurora-render rt_lights.wgsl).
+//! aurora-render rt_lights.wgsl). `,pane=<opacity>` hangs a grey
+//! translucent roof, 64 m wide, 5 m over the slab: the sun reaches the
+//! ground and the body through it only, so that the soft edges of the body's
+//! shadow must stay between the shade and the dimmed light
+//! (`solid,pane=0.95`, rt_lights.wgsl `glass_of`).
 //!
 //! From the start position, or AURORA_DEMO_POS="x,y" (open land: "80,100").
 
@@ -78,6 +82,10 @@ const GAP: f32 = 0.004;
 /// With `slit`: how far the sheets are turned from the view's across
 /// (degrees).
 const SLIT_SKEW: f32 = 8.0;
+/// With `pane`: the roof's width and thickness, and its height over the
+/// slab (m).
+const PANE: Vec3 = Vec3::new(64.0, 64.0, 0.02);
+const PANE_AT: f32 = 5.0;
 /// With `frame`: a bar's thickness (m).
 const BAR: f32 = 0.07;
 
@@ -97,7 +105,8 @@ pub const POLISHED: Uuid = Uuid::from_u128(0xDE40_3A70_0000_0000_0000_0000_0000_
 /// roughness when it is, whether a chassis hangs under the body, whether
 /// its wheels are round, the body's clearance over the slab (m), the
 /// width of the gap between `slit`'s sheets (m), whether the slab has no
-/// underside, and whether lamps stand about the body. `metal`: the polished
+/// underside, whether lamps stand about the body, and the opacity of the
+/// translucent roof over it all where there is one. `metal`: the polished
 /// slab is a metal, which shows nothing but what it reflects.
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Asked {
@@ -110,6 +119,7 @@ struct Asked {
     gap: f32,
     sheet: bool,
     lamps: bool,
+    pane: Option<f32>,
 }
 
 fn asked(value: &str) -> Option<Asked> {
@@ -148,6 +158,10 @@ fn asked(value: &str) -> Option<Asked> {
         gap,
         sheet: rest.contains(&"sheet"),
         lamps: rest.contains(&"lamps"),
+        pane: rest
+            .iter()
+            .find_map(|p| p.strip_prefix("pane=")?.trim().parse::<f32>().ok())
+            .map(|a| a.clamp(0.05, 0.99)),
     })
 }
 
@@ -181,6 +195,7 @@ pub fn events() -> Vec<NetEvent> {
         gap,
         sheet,
         lamps,
+        pane,
     }) = variant()
     else {
         return Vec::new();
@@ -369,6 +384,18 @@ pub fn events() -> Vec<NetEvent> {
     } else {
         Vec::new()
     };
+    let pane = pane.map(|alpha| {
+        prim(
+            first + (rounded.len() + lights.len()) as u32,
+            place(Vec3::new(0.0, 0.0, PANE_AT)),
+            rot,
+            PANE,
+            square,
+            te([0.5, 0.5, 0.5, alpha], 0, false, 0.0),
+            ExtraParams::default(),
+            "",
+        )
+    });
     let objects = boxes
         .into_iter()
         .zip(FIRST_ID..)
@@ -391,6 +418,7 @@ pub fn events() -> Vec<NetEvent> {
         })
         .chain(rounded)
         .chain(lights)
+        .chain(pane)
         .collect();
     vec![NetEvent::ObjectUpdates { handle: HANDLE, objects }]
 }
@@ -411,6 +439,7 @@ mod tests {
             gap: GAP,
             sheet: false,
             lamps: false,
+            pane: None,
         };
         let solid = plain(Variant::Solid);
         assert_eq!(asked("1"), Some(plain(Variant::Shell)));
@@ -452,6 +481,9 @@ mod tests {
         assert_eq!(asked("solid, round"), Some(Asked { round: true, ..solid }));
         assert_eq!(asked("solid,rounded"), Some(solid));
         assert_eq!(asked("solid, lamps"), Some(Asked { lamps: true, ..solid }));
+        assert_eq!(asked("solid,pane=0.95"), Some(Asked { pane: Some(0.95), ..solid }));
+        assert_eq!(asked("solid,pane=3"), Some(Asked { pane: Some(0.99), ..solid }));
+        assert_eq!(asked("solid,pane"), Some(solid));
         assert_eq!(asked("solid,lamp"), Some(solid));
         assert_eq!(
             asked("solid, frame ,polished=0.5, clearance=0.7"),

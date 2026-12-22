@@ -3202,6 +3202,7 @@ struct Ab {
     /// `calm`: the lamps' and the sun's shadows on a moving surface kept as
     /// long as a still one's while their last few frames agree with them.
     calm: bool,
+    edge: bool,
     /// `fill`: a glossy pixel that lost its history sends a first frame's
     /// rays.
     fill: bool,
@@ -3245,6 +3246,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
         around: false,
         guide: false,
         calm: false,
+        edge: false,
         fill: false,
         image: false,
         parts: 0,
@@ -3276,6 +3278,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
             "around" => ab.around = true,
             "guide" => ab.guide = true,
             "calm" => ab.calm = true,
+            "edge" => ab.edge = true,
             "fill" => ab.fill = true,
             "image" => ab.image = true,
             "records" => ab.records = true,
@@ -3413,6 +3416,13 @@ fn ab_fill_off() -> bool {
 /// as before (rt_lights.wgsl `calm_frames`).
 fn ab_calm_off() -> bool {
     ab_out().is_some_and(|ab| ab.calm)
+}
+
+/// Whether `edge` is taken out this frame: the dark half of a soft shadow's
+/// edge under glass then takes the sun's light undimmed, as before
+/// (rt_lights.wgsl `glass_beside`).
+fn ab_edge_off() -> bool {
+    ab_out().is_some_and(|ab| ab.edge)
 }
 
 /// Whether `guide` is taken out this frame: Ray Reconstruction is then told
@@ -8690,8 +8700,12 @@ impl RtShadows {
                     sun_more_budget(t.size, LampQuality::of(tuning).sun_more),
                     LampQuality::of(tuning).reuse as f32,
                     // (16 more for the history's old place, `ab_off`; 32
-                    // more for a moving surface's few frames, `ab_calm_off`)
-                    uncovered as f32 + if old_place { 16.0 } else { 0.0 } + if ab_calm_off() { 32.0 } else { 0.0 },
+                    // more for a moving surface's few frames, `ab_calm_off`;
+                    // 64 more for a soft edge's white glass, `ab_edge_off`)
+                    uncovered as f32
+                        + if old_place { 16.0 } else { 0.0 }
+                        + if ab_calm_off() { 32.0 } else { 0.0 }
+                        + if ab_edge_off() { 64.0 } else { 0.0 },
                 ]
             },
             sun: self.sun.light,
@@ -11446,6 +11460,7 @@ fn rule(v: vec4<f32>) -> f32 {{
             around: false,
             guide: false,
             calm: false,
+            edge: false,
             fill: false,
             image: false,
             parts: 0,
@@ -11505,6 +11520,7 @@ fn rule(v: vec4<f32>) -> f32 {{
                 around: false,
                 guide: false,
                 calm: false,
+                edge: false,
                 fill: false,
                 image: false,
                 parts: PARTS_DEFAULT,
@@ -14441,6 +14457,143 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                     "case {n}, corner {k}: {seen:?} for {corner:?}"
                 );
                 assert_eq!(seen[3], 1.0, "case {n}, corner {k}");
+            }
+        }
+    }
+
+    /// The colour of the sunlight that came through glass, in the dark half
+    /// of a shadow's soft edge, on a GPU (rt_lights.wgsl `glass_of`): the
+    /// filtered mask still lets light in up to 30 pixels past the last pixel
+    /// a ray arrived at, and that light came through the same glass as the
+    /// light beside it. White there, it drew a bright line along every soft
+    /// shadow under a dim pane (2026-12-21, grid report).
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn a_shadows_soft_edge_under_glass_keeps_the_glasss_colour() {
+        use crate::pipeline_cache::CachedPipelines;
+        use wgpu::util::DeviceExt;
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("device");
+        let lights = include_str!("shaders/rt_lights.wgsl").replace("\r\n", "\n");
+        let text = |source: &str, from: &str, to: &str| -> String {
+            let start = source.find(from).unwrap_or_else(|| panic!("{from}"));
+            let end = source[start..].find(to).unwrap_or_else(|| panic!("{to}"));
+            source[start..start + end].to_owned()
+        };
+        let source = format!(
+            "{}{}{}",
+            r#"
+struct Params { screen: vec4<f32>, tuning: vec4<f32> };
+const params: Params = Params(vec4<f32>(96.0, 8.0, 0.0, 0.0), vec4<f32>(0.0));
+@group(0) @binding(0) var guide_now: texture_2d<f32>;
+@group(0) @binding(1) var glass_kept: texture_2d<f32>;
+@group(0) @binding(2) var<storage, read_write> written: array<vec4<f32>>;
+
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    written[id.x] = vec4<f32>(glass_of(vec2<i32>(i32(id.x), 4)), 1.0);
+}
+"#,
+            text(&lights, "fn unpack_normal(", "\n}\n") + "\n}\n",
+            text(&lights, "// GLASS-COLOUR-BEGIN", "// GLASS-COLOUR-END"),
+        );
+        let (w, h) = (96u32, 8u32);
+        let texture = |texels: Vec<[f32; 4]>| {
+            device
+                .create_texture_with_data(
+                    &queue,
+                    &wgpu::TextureDescriptor {
+                        label: Some("test glass"),
+                        size: wgpu::Extent3d {
+                            width: w,
+                            height: h,
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: wgpu::TextureFormat::Rgba32Float,
+                        usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                        view_formats: &[],
+                    },
+                    wgpu::util::TextureDataOrder::LayerMajor,
+                    bytemuck::cast_slice(&texels),
+                )
+                .create_view(&Default::default())
+        };
+        // a floor 5 m away under a pane that leaves a twentieth of the
+        // light, blue more than red: in full shade up to pixel 47, then an
+        // edge of 16 pixels up to the open
+        let pane = [0.03f32, 0.05, 0.08];
+        let share = |x: u32| ((x as f32 - 47.0) / 16.0).clamp(0.0, 1.0);
+        let guide = texture(vec![[0.0, 0.0, 5.0, 0.0]; (w * h) as usize]);
+        let kept = texture(
+            (0..w * h)
+                .map(|i| {
+                    let s = share(i % w);
+                    [pane[0] * s, pane[1] * s, pane[2] * s, s]
+                })
+                .collect(),
+        );
+        let bytes = u64::from(w * 16);
+        let written = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test glass written"),
+            size: bytes,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let read = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test glass read"),
+            size: crate::readback::readback_size(bytes),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("test glass"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let pipeline = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+            label: Some("test glass"),
+            layout: None,
+            module: &module,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("test glass"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                entry(0, wgpu::BindingResource::TextureView(&guide)),
+                entry(1, wgpu::BindingResource::TextureView(&kept)),
+                entry(2, written.as_entire_binding()),
+            ],
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.dispatch_workgroups(w, 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&written, 0, &read, 0, bytes);
+        queue.submit([encoder.finish()]);
+        read.slice(..bytes).map_async(wgpu::MapMode::Read, |r| r.expect("map"));
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        let data = read.slice(..bytes).get_mapped_range().expect("mapped");
+        let got: &[[f32; 4]] = bytemuck::cast_slice(&data);
+        // (the mask's passes reach 2 x (1 + 2 + 4 + 8) pixels)
+        let reach = 2 * ((1usize << ATROUS_PASSES) - 1);
+        assert_eq!(ab_of("edge").map(|ab| ab.edge), Ok(true));
+        assert!(lights.contains(&format!("array<i32, 4>(4, 8, 16, {reach});")));
+        for (x, seen) in got.iter().enumerate().skip(48 - reach) {
+            for (c, leaves) in pane.iter().enumerate() {
+                assert!((seen[c] - leaves).abs() < 0.005, "pixel {x}: {seen:?} for {pane:?}");
             }
         }
     }
