@@ -1,3 +1,10 @@
+### Messages that follow the Second Life viewer's and Firestorm's interface take
+### their text, in English and in its translations, from those viewers'
+### indra/newview/skins/default/xui/<lang>/ files (Copyright (C) Linden
+### Research, Inc. and The Phoenix Firestorm Project, Inc.; no notice in those
+### files: originally the sources' LICENSE, LGPL 2.1), distributed here under
+### GPL-3.0-or-later. See NOTICE.md.
+
 ## Unofficial Aurora Viewer translation preview.
 ## Adapted from Aurora Viewer PR #2678 via OpenCC; Taiwan terminology requires review.
 ## Missing messages use the viewer's English catalog.
@@ -1039,57 +1046,30 @@ login-accounts-forget-password = 忘記密碼
 login-accounts-remove = 移除帳號
 login-accounts-confirm = 僅影響 { $name }。確認？
 import-title = 匯入資產
-import-type-title = 匯入 — { $type }
 import-open-inventory = 在庫存中顯示
 import-lod-high = 高
 import-lod-medium = 中
 import-lod-low = 低
 import-lod-lowest = 最低
-import-source-file = 檔案
-import-lod-auto = 自動生成
-import-lod-reliable = 可靠生成
-import-lod-above = 高精度 LOD
-import-mesh-info = { $models } { $models ->
-    [one] 個模型
-    *[other] 個模型
-    } · { $instances } { $instances ->
-    [one] 個實例
-    *[other] 個實例
-    } · { $triangles } { $triangles ->
-    [one] 個三角面
-    *[other] 個三角面
-    }
 import-lods = 細節層次（LOD）
 import-browse = 瀏覽…
-import-error-threshold = 誤差閾值
 import-lod-result-help = 此 LOD 保留原始模型 { $original } 個三角面中的 { $remaining }%。
-import-error-threshold-help = 以模型尺寸的百分比限制幾何偏差。值越小保留細節越多；值越大簡化程度越高。接縫與面邊界可能阻止進一步減少。
-import-triangles = 三角面：
-import-generate-normals = 生成法線
 import-crease-angle = 平滑角度
-import-convex-only = 僅凸包
 import-bounding-box = 包圍盒
-import-decompose = 分析凸包
-import-retain = 保留的碰撞三角面
 import-fill-surface = 僅表面
 import-fill-flood = 泛洪填充
 import-fill-raycast = 射線投射填充
 import-physics-cube = 立方體
 import-physics-hex = 六邊形
 import-user-physics = 使用者物理預設
-import-generated-model-limit = 拆分時額外生成的模型
-import-mesh-upload-timeout = 網格模型傳輸超時（秒）
 import-load-preset = 載入預設
 import-save-preset = 另存為預設
-import-analysis-progress = 分析：{ $percent }%
-import-animation-settings = 動畫設定
 import-gltf-resource-limit = 外部 glTF 資源過大：{ $bytes } 位元組；每個資源最多 { $limit } 位元組。
 import-mesh-fee-required = 上傳前請先計算費用。
 import-hands-spread-right = 右手張開
 import-local-mesh-selection = 套用此本地預覽前，請先在場景中選擇一個元素或網格模型。
 import-local-mesh-scale = 預覽中使用匯入的尺寸
 import-local-meters = 假定單位為米
-import-local-mesh-rez-hint = 在場景中按一下以建立用於顯示此本地預覽的元素。
 import-voxel-resolution = 精度
 import-physics-resolution-low = 低
 import-physics-resolution-normal = 普通
@@ -1102,42 +1082,28 @@ import-physics-resolution-help = 用於分析碰撞的 3D 網格精度（{ $voxe
 import-max-hulls = 最大凸包數
 import-hull-vertices = 每個凸包的頂點數
 import-error-tolerance = 誤差容限
-import-modifiers = 修改器
 import-scale = 匯入縮放
 import-include-textures = 包含紋理
-import-rigging = 骨骼繫結
 import-include-weights = 包含蒙皮權重
 import-include-joints = 包含關節位置
 import-lock-scale = 為重定位的關節鎖定縮放
 import-pelvis-offset = Z 偏移（升高/降低化身）
-import-calculate-fee = 計算費用
 import-land-impact = 土地佔用量
-import-streaming-cost = 下載
-import-server-cost = 伺服器
-import-physics-cost = 物理
 import-physics = 物理
 import-textures = 紋理
 import-edges = 邊
 import-uv-guide = UV 參考線
 import-pause = 暫停/繼續
-import-preview-own-avatar = 也在我的化身上播放
 import-local = 本地預覽
-import-load-settings = 載入設定
-import-auto-weights = 自動啟用權重
-import-auto-preview-weights = 自動預覽權重
-import-default-reliable = 預設使用可靠生成
 import-suffix-sl = SL 標準
 import-suffix-games = 遊戲引擎標準
 import-suffix-words = 描述性字尾
 import-show-payment = 顯示上傳費用
 import-preview-weights = 蒙皮權重
-import-preview-joints = 關節
 import-preview-overrides = 匯入的關節位置
 import-explode-hulls = 展開凸包
 import-local-free = 免費本地預覽
-import-local-apply = 套用到所選
 import-local-images-only = 為本地預覽選擇紋理或材質。
-import-local-staging-busy = 顯示卡準備正忙，請稍後重試。
 import-base-standing = 站立
 import-base-walking = 行走
 import-base-sitting = 坐下
@@ -1149,31 +1115,14 @@ import-animation-model-remove = 從清單移除 { $name }
 import-animation-model-kept = 保留上一次的預覽。
 import-animation-model-help = 一次新增本地繫結的 DAE、glTF 或 GLB 模型，之後從這份已儲存的清單中選擇。該選擇會套用於所有排隊的動畫，並在以後匯入時記住。模型必須使用 Second Life 骨骼（含 Bento）。移除條目時不會刪除其檔案。模型僅用於預覽，不會上傳。
 import-animation-model-rigged = 選擇已繫結到 Second Life 骨架的模型。
-import-animation-base = 預覽基礎動畫
 import-animation-base-help = 在預覽人偶上與所選檔案一起播放的動畫。此選擇不會修改匯入的檔案。
-import-mesh-choose-high = 載入高精度模型…
-import-mesh-section-lods = LOD
-import-mesh-section-physics = 碰撞
-import-mesh-section-upload = 選項
-import-lods-help = LOD 隨距離降低細節：近處用“高”，遠處用“最低”。可使用自己的檔案或生成各層級。
 import-lod-preview-help = 在預覽中顯示此層級。
-import-lod-count = { $count } 個三角面
-import-lod-level = LOD { $level }
-import-source = 來源
-import-triangle-target = 目標三角面數
-import-physics-source = 碰撞形狀
-import-physics-help = 定義模型的實體表面。可使用簡化檔案、某個 LOD 或預設形狀。
-import-choose-physics = 選擇碰撞檔案…
 import-no-source-file = 未選擇檔案
-import-upload-options-help = 上傳前請設定尺寸與紋理。
 import-physics-preview = 碰撞
-import-physics-preview-help = 在預覽中顯示碰撞形狀。
 import-preview-camera-help = 拖動：環繞 · Shift + 拖動或中鍵：平移 · 滾輪：縮放 · 按兩下：重設
 import-preview-reset-view = 重設視角
-import-preview-model = 預覽模型
 import-preview-sphere = 球體
 import-preview-cube = 立方體
-import-preview-aurora = Aurora 3D
 import-no-map = 無
 keybinds-import-files = 開啟匯入視窗
 keybinds-hide-interface = 隱藏/顯示介面
@@ -1186,11 +1135,8 @@ keybinds-look-at-last-chatter = 看向最近說話者
 keybinds-mute-all-sound = 靜音 / 取消靜音全部聲音
 keybinds-double-click-teleport = 開啟 / 關閉按兩下瞬間傳送
 keybinds-selection-outlines = 顯示 / 隱藏選擇輪廓
-import-preview-tools = 預覽工具
 import-local-mesh-instance = 要套用的模型
 import-local-mesh-scene = 所有部件（適配元素）
-import-suffix-help = 這些設定在下一次載入時生效。更改後請重新載入模型。
-import-file-associations = 檔案匹配
 import-emote-none = 無表情
 import-emote-open-mouth = 張嘴
 import-emote-afraid = 害怕
@@ -1225,24 +1171,12 @@ import-hands-salute = 右手敬禮
 import-hands-typing = 打字
 import-hands-peace = 右手比耶
 import-menu = 匯入
-import-settings-title = 匯入設定
 import-texture = 紋理
 import-sound = 聲音
-import-sound-volume = 匯入音量
-import-sound-split = 分割為片段
-import-sound-piece-max = 最大
-import-sound-pieces = { $count } 個片段 · { $first } … { $last }
 import-sound-too-long = 上限：每次匯入 { $limit } 秒。請裁剪或分割所選內容。
-import-sound-clipping = 橙色峰值超出上限，將被削波。
-import-sound-start = 起始
-import-sound-end = 結束
-import-sound-selection = 所選：{ $duration } 秒
-import-sound-crop-help = 拖動起始與結束標記以裁剪聲音。
 import-sound-edit-invalid = 請選擇有效且非空的聲音區間。
 import-animation-hands = 手部姿勢
 import-animation-expression = 表情
-import-animation-seconds = 秒
-import-animation-frame = 影格
 import-animation = 動畫
 import-material = PBR 材質
 import-mesh = 網格模型
@@ -1250,8 +1184,6 @@ import-bulk = 多個
 import-choose-files = 新增檔案…
 import-loading = 正在讀取檔案…
 import-files = 檔案
-import-destination = 目標位置
-import-no-folder = 無可用資料夾
 import-empty = 選擇檔案以顯示其預覽與設定。
 import-ready = 就緒
 import-restore-draft = 繼續此草稿
@@ -1272,8 +1204,6 @@ import-everyone-copy = 所有人可複製
 import-total = 總費用：L${ $cost }
 import-upload = 匯入
 import-cancel-remaining = 取消剩餘
-import-confirm-title = 確認匯入
-import-confirm-price = 這些匯入將花費 L${ $cost }。
 import-confirm-shared-textures = 共享紋理只會被上傳一次。
 import-price-unavailable = 價格不可用；請先登入再上傳。
 import-insufficient-balance = 您的餘額不足以完成此匯入。
@@ -1294,13 +1224,10 @@ import-unverified = 上傳已完成，但無法校驗該項目。重試前請重
 import-price-changed = 價格已變更。再次確認前請檢查新價格。
 import-new-price = 價格現為 L${ $cost }。請重新載入檔案並確認此新價格。
 import-resume = 繼續處理剩餘檔案
-import-paid = 上傳費用：L${ $cost }。
 import-local-live = 自動重新整理
-import-log = 記錄與警告
 import-preview = 預覽
 import-preview-colors = 預覽顏色
 import-reset-settings = 重設參數
-import-dimensions = 尺寸：{ $x } × { $y } × { $z } 米
 import-preview-background = 背景
 import-preview-physics-fill = 物理填充
 import-preview-physics-edges = 物理邊線
@@ -1310,7 +1237,6 @@ import-degenerate-physics = { $count ->
     [one] 物理需要修復：{ $count } 個三角面對碰撞來說過小、過窄或已塌陷。
    *[other] 物理需要修復：{ $count } 個三角面對碰撞來說過小、過窄或已塌陷。
     }
-import-physics-convex-repair = 建立凸形碰撞外殼
 import-physics-convex-help = 凸包會近似碰撞形狀，可能填滿開口。視覺 LOD 保持不變。請先檢視物理預覽再取得報價。
 import-texture-size = 上傳尺寸：{ $width } × { $height } 畫素
 import-lossless = 無失真壓縮
@@ -1321,7 +1247,6 @@ import-animation-info = { $duration } 秒 · { $joints } { $joints ->
     [one] 個關節
     *[other] 個關節
     }
-import-animation-frames = { $frames } 影格 · { $rate } fps
 import-priority = 優先順序
 import-loop = 循環
 import-loop-in = 循環起點
@@ -1342,7 +1267,6 @@ import-alpha-blend = 混合
 import-alpha-mask = 遮罩
 import-alpha-cutoff = 透明度閾值
 import-double-sided = 雙面
-import-no-local-image = 無本地影像
 import-preview-image = 影像
 import-preview-hair = 頭髮
 import-preview-female-head = 女性頭部
@@ -2530,16 +2454,14 @@ splash-update-installing = 正在安裝更新…
 splash-update-cache = 正在清理快取…
 splash-update-launching = 正在啟動新版本…
 app-aurora-viewer-unable-to-initialize-metal = { "Aurora Viewer：無法初始化 Metal：" }{ $e }
-app-graphics-start-memory-full =
+app-graphics-start-memory-full-advice =
     顯示卡沒有可供 Aurora Viewer 使用的顯示記憶體。另一個程式正在使用這些記憶體。
 
     可以嘗試：
     • 關閉使用顯示卡的程式（例如其他檢視器、遊戲、影片編輯器或 3D 編輯器），再啟動 Aurora Viewer。
     • 如果筆記型電腦裝有兩張顯示卡，請確認 Aurora Viewer 使用哪一張。
-
-    這次啟動的記錄：{ $log }
 app-graphics-start-failed-title = Aurora Viewer 無法啟動
-app-graphics-start-failed =
+app-graphics-start-failed-advice =
     Aurora Viewer 無法初始化用於繪製視窗的顯示卡。
 
     可以嘗試以下方法：
@@ -2549,8 +2471,7 @@ app-graphics-start-failed =
     • 重啟電腦。
 
     詳細資訊：{ $e }
-
-    本次啟動的日誌：{ $log }
+app-graphics-start-log = 本次啟動的日誌：{ $log }
 app-gpu-stall-title = Aurora Viewer：顯示卡無回應
 app-gpu-stall =
     顯示卡已持續 { $seconds } 秒未能完成一影格畫面。Aurora 仍在工作（世界、聲音、聊天照常），但在顯示卡重新回應前無法繪製任何內容。
@@ -6334,7 +6255,6 @@ ui-options-private-edit-beam = 隱藏編輯光束
 ui-options-private-edit-beam-help = 編輯或抓取物件時徹底隱藏編輯光束，自己與其他人都看不到，也不會傳送。不影響選取目標提示以及給予或放下物品時的光束。
 ui-options-private-look-at-help = 他人看到您直視前方，而非看您所看之處
 ui-options-private-local-look-at = 完全不傳送注視目標，連我自己也不例外
-ui-options-private-local-look-at-help = 在您自己的檢視中，化身的頭和眼睛也直視前方，而不朝向您注視的對象。配合上方設定，將完全不傳送任何注視目標
 ui-options-limit-look-at-distance = 限制距頭部距離
 ui-options-head-follows-mouse = 頭部跟隨滑鼠
 ui-options-head-vertical-range = 垂直範圍
@@ -6442,8 +6362,6 @@ controls-pan-tip = 上下左右移動相機：按住並拖動。
 controls-pan = 平移
 controls-object-view = 物件視角
 controls-object-view-tip = 在世界中點選即可將相機聚焦到該處，與按住 Alt 相同。
-controls-reset-camera = 重設相機（類似偏好設定 › 相機）
-controls-reset-view = 返回化身
 controls-shots = 相機預設
 controls-shots-none = 無相機預設
 controls-shot-name = 此相機位置的名稱
@@ -7581,7 +7499,6 @@ login-camera-limits-title = 相機限制已恢復
 login-camera-limits = 與傳統檢視器一樣，相機再次限制在繪製距離內，並會在牆壁與物件前停下。若要再次關閉：偏好設定 › 相機 › 行為，“相機無限制”與“停用相機碰撞”。
 login-camera-limits-ok = 確定
 login-camera-limits-preferences = 相機偏好設定
-ui-perf-downloaded = 已下載
 common-teleport-2 = 瞬間傳送
 common-teleport-accepted = 已接受瞬間傳送…
 world-mod-teleporting = 正在瞬間傳送…
@@ -7674,7 +7591,6 @@ common-empty-trash = 清空垃圾桶
 ui-options-clear-cache = 清除快取
 ui-options-cache-folder = 位置
 ui-options-cache-folder-help = 快取所在的資料夾。新資料夾在下次啟動時生效；舊資料夾中的快取隨後被刪除，並按需重新下載。
-ui-options-cache-folder-next-start = 下次啟動時：{ $path }（目前快取將被刪除）
 ui-options-change-folder = 更改資料夾
 ui-options-default-folder = 預設資料夾
 ui-profile-real-life = 現實生活
@@ -8865,7 +8781,6 @@ ui-bars-conversations-open = 開啟對話
 ui-bars-conversations-no-nearby-flash = 附近聊天不閃爍
 ui-bars-unread = { $value0 }{ "（" }{ $unread }{ " 條未讀）" }
 ui-options-mb-of-video-memory-detected = 偵測到 { $value0 } MB 顯示記憶體
-ui-perf-active-queued = { $value0 } 進行中 · { $value1 } 等待
 ui-environment-skies-waters-day-cycles = { $value0 }{ " 天空 · " }{ $value1 }{ " 水體 · " }{ $value2 }{ " 晝夜循環" }
 ui-land-access-entries-imported = { $value0 }{ " 條項目已匯入。" }
 build-mod-object-s-sent-to-trash = { $value0 }{ " 個物件已送入垃圾桶" }
@@ -10376,8 +10291,6 @@ workspace-outfit-items =
 ui-inventory-received-purchases = 已收項目
 ui-inventory-no-received-purchases = 尚無已收項目。
 import-local-settings = 網格模型載入設定
-import-local-clear = 從選擇中移除
-import-local-rez = 為此預覽生成一個元素
 ui-context-sit-stand = 坐下 / 起立
 ui-context-save-backup = 備份
 ui-context-save-collada = Collada
@@ -11279,18 +11192,12 @@ ui-land-mod-objects-over-capacity = { $count ->
     }
 ui-land-overview-tab = 概覽
 ui-land-overview-manage-tab = 管理
-ui-land-overview-people-tab = 人員與物件
 ui-land-overview-change-picture = 更換圖片
 ui-land-overview-public-land = 公共土地
-ui-land-overview-group-owner = 歸群組所有
-ui-land-overview-group-word = 群組
 ui-land-overview-objects-free = { $n ->
     [one] { $count } 可用
    *[other] { $count } 可用
     }
-ui-land-overview-access = 出入許可
-ui-land-overview-arrival = 到達
-ui-land-overview-open-to-all = 對所有人開放
 ui-land-overview-group-and-list = 群組與清單
 ui-land-overview-list-only = 僅清單內
 ui-land-overview-arrival-blocked = 封鎖
@@ -11298,11 +11205,6 @@ ui-land-overview-arrival-fixed = 著陸點
 ui-land-overview-arrival-fixed-at = 著陸點（{ $position }）
 ui-land-overview-arrival-anywhere = 任意位置
 ui-land-overview-build = 建造
-ui-land-overview-build-group = 建造：群組
-ui-land-overview-no-build = 禁止建造
-ui-land-overview-scripts = 指令碼
-ui-land-overview-scripts-group = 指令碼：群組
-ui-land-overview-no-scripts = 禁止指令碼
 ui-land-overview-fly = 飛行
 ui-land-overview-no-fly = 禁止飛行
 ui-land-overview-push = 推動
@@ -11312,15 +11214,11 @@ ui-land-overview-damage = 傷害
 ui-land-overview-damage-tip = 允許傷害：此處會受傷
 ui-land-overview-voice = 語音
 ui-land-overview-no-voice = 禁止語音
-ui-land-overview-object-entry = 物件進入
-ui-land-overview-object-entry-group = 物件進入：群組
-ui-land-overview-no-object-entry = 禁止物件進入
 ui-land-overview-no-object-entry-tip = 其他地塊的物件無法進入此地塊
 ui-land-overview-go-to-landing-point = 前往著陸點
 ui-land-overview-go-to-parcel = 前往地塊
 ui-land-overview-slurl = SLURL
 ui-land-overview-landmark-here = 站在此地塊上以建立其地標。
-ui-land-overview-buy = 購買……
 ui-land-overview-report = 檢舉
 ui-land-overview-more = 更多操作
 ui-land-overview-copy-land-id = 複製土地 ID
@@ -11342,22 +11240,13 @@ ui-land-overview-never-modified = 從未修改
 ui-land-overview-date = { $year }年{ $month }{ $day }日
 ui-land-overview-info = 資訊
 ui-land-overview-estate = 領地
-ui-land-overview-region = 區域
 ui-land-overview-in-search = 在搜尋中
 ui-land-overview-traffic = 人氣
-ui-land-overview-acquired = 獲得於
-ui-land-overview-sale = 出售
-ui-land-overview-for-sale-price = 出售：L$ { $price }
 ui-land-overview-land-id = 土地 ID
-ui-land-overview-click-to-copy = 按一下以複製
-ui-land-overview-media-and-sound = 媒體與聲音
-ui-land-overview-media = 媒體
 ui-land-overview-none = 無
-ui-land-overview-no-page = 無頁面
 ui-land-overview-visitor = 訪客
 ui-land-overview-officer = 管理員
 ui-land-overview-view-as = 檢視方式
-ui-land-overview-view-as-tip = 以訪客視角檢視地塊：開啟時無法更改任何內容
 region-title = 區域/領地
 region-help = 您所在區域及其領地：規則、模擬主機狀態、契約
 region-people-tab = 人員
@@ -11834,24 +11723,14 @@ region-grid-position = 位置
 region-server = 伺服器
 region-experiences-value = 受信任 { $trusted } 個 · 允許 { $allowed } 個
 ui-land-manage-access = 誰可進入
-ui-land-manage-rules = 訪客可做什麼
-ui-land-manage-objects = 物件與元素
-ui-land-manage-visibility = 可見性與搜尋
-ui-land-manage-media = 媒體與聲音
-ui-land-manage-environment = 環境
 ui-land-manage-experiences = 體驗
-ui-land-manage-sale = 出售與所有權
 ui-land-manage-build = 建造
 ui-land-manage-group = 群組
 ui-land-manage-apparent-time = 目前環境時間
-ui-land-manage-home-page = 首頁
 ui-land-manage-replace-texture = 替換紋理
 ui-land-manage-avatar-sounds = 化身聲音
 ui-land-manage-size = 大小
 ui-land-manage-type = 類型
-ui-land-manage-xp-allowed = 允許的體驗
-ui-land-manage-xp-blocked = 封鎖的體驗
-ui-land-manage-sold-to = 給 { $who }
 ui-land-scripts-parcel-tab = 此土地
 ui-land-scripts-mine-tab = 我的附件
 ui-land-scripts-waiting = 正在請求資訊……
@@ -11877,7 +11756,6 @@ ui-land-scripts-attachments-search = 物件名稱……
 ui-land-scripts-results = 物件：{ $shown } / { $total }
 ui-land-scripts-sort-tip = 點選排序，再次點選反向排序。
 ui-land-manage-choose = 選擇……
-ui-land-manage-env-custom-tip = “來自庫存”開啟設定選擇器，“自訂”則開啟該地塊晝夜循環的編輯器。
 ui-land-picker-experience-title = 選擇體驗
 ui-land-picker-experience-hint = 體驗名稱
 ui-land-picker-experience-rating = 最高至
@@ -11905,62 +11783,30 @@ ui-land-manage-lock-public = 您可檢視設定但無法更改：公共土地由
 ui-land-manage-lock-group = 您可檢視設定但無法更改：僅 { $group } 中具有相應權限的管理員可以。
 ui-land-manage-lock-owner = 您可檢視設定但無法更改：僅地塊所有者可以。
 ui-land-manage-missing-power = 唯讀：此操作需要群組權限“{ $power }”。
-ui-land-manage-access-why = 選擇誰可進入。若未勾選“所有人”，其他人看到的地塊周圍會出現紅線。
 ui-land-manage-access-estate = 領地不允許地塊自行限制出入。
 ui-land-manage-set-by-estate = 由領地要求。
 ui-land-manage-see-in-region = 在區域/領地中檢視 ›
 ui-land-manage-age = 必須年滿 18 歲
 ui-land-manage-age-desc = 這也是領地設定：領地所有者可以強制要求。
 ui-land-manage-payment = 需有付款方式
-ui-land-manage-group-enters = 群組 { $group } 可無限制進入
-ui-land-manage-passes = 出售通行證
-ui-land-manage-passes-desc = 通行證為不在清單上的人提供臨時出入許可。
 ui-land-manage-routing = 瞬間傳送路徑
-ui-land-manage-routing-desc = 瞬間傳送到此處者將到達的位置。
 ui-land-manage-landing-point = 著陸點
-ui-land-manage-landing-point-at = （{ $position }），朝向 { $heading }°。必須位於地塊上才能設定。
-ui-land-manage-landing-point-none = 無。必須位於地塊上才能設定。
 ui-land-manage-clear = 清除
-ui-land-manage-set-here = 在此設定
-ui-land-manage-lists-elsewhere = 出入許可與封鎖清單：在“人員與物件”中
-ui-land-manage-rules-why = “所有人”包含群組。領地可強制覆蓋某些設定（傷害、推動）。
-ui-land-manage-everyone-head = 所有人
-ui-land-manage-group-head = 群組
 ui-land-manage-object-entry = 允許物件進入
 ui-land-manage-run-scripts = 執行指令碼
-ui-land-manage-use-with-care = 謹慎使用
 ui-land-manage-safe = 無傷害（安全）
-ui-land-manage-safe-desc = 此處打鬥不損健康。
 ui-land-manage-push-desc = 他人的指令碼無法推動您。
 ui-land-manage-push-region = 區域規則優先。
 ui-land-manage-see-avatars = 可從相鄰地塊檢視並交談
-ui-land-manage-others = 其他
-ui-land-manage-impact = 地塊佔用量 { $impact } / { $capacity } · 區域 { $used } / { $max }
-ui-land-manage-selected-sat = 已選取或有人坐下：{ $count }
 ui-land-manage-auto-return = 自動歸還其他居民的物件
-ui-land-manage-auto-return-desc = 超過此延遲後，非成員遺留的物件將歸還給其所有者。0 = 從不。
-ui-land-manage-return = 歸還物件
-ui-land-manage-return-desc = 按類別；在“人員與物件”中一次只處理一位所有者。
-ui-land-manage-return-others = 他人的
-ui-land-manage-return-group = 群組的
-ui-land-manage-return-owner = 所有者的
 ui-land-manage-show-tip = 在世界中醒目提示這些物件
 ui-land-people-show-tip = 在世界中醒目提示此所有者的物件
 ui-land-manage-search-desc = 每週 L$ { $fee }。結果使用類別、等級、圖片與描述。
-ui-land-manage-category-rating = 類別與等級
-ui-land-manage-visibility-advanced = 進階：名稱、描述、圖片（名稱和圖片也會顯示在頂欄）
-ui-land-manage-name = 名稱
 ui-land-manage-picture-desc = 顯示在搜尋與頂欄中。
-ui-land-manage-show = 顯示
-ui-land-manage-hide = 隱藏
-ui-land-manage-media-why = 音樂（URL、收藏）、地塊媒體（類型、頁面、替換紋理、大小、循環）、手勢與物件聲音、化身聲音（所有人/群組）、語音（開啟、限於地塊）、隱藏元素表面媒體。
-ui-land-manage-parcel-media = 地塊媒體
 ui-land-manage-env-region = 區域的
 ui-land-manage-env-inventory = 來自庫存
 ui-land-manage-env-custom = 自訂
-ui-land-manage-environment-why = 地塊上看到的天空、水體與晝夜循環。
 ui-land-manage-environment-advanced = 進階：晝夜長度與偏移、天空高度
-ui-land-manage-ground-water = 地面與水
 ui-land-manage-experiences-count = { $allowed ->
     [one] { $allowed } 個允許
    *[other] { $allowed } 個允許
@@ -11968,12 +11814,8 @@ ui-land-manage-experiences-count = { $allowed ->
     [one] { $blocked } 個封鎖
    *[other] { $blocked } 個封鎖
     }
-ui-land-manage-sale-why = 出售（價格、買家、是否含物件）、取消出售、選擇群組、轉讓給群組與貢獻、放棄、收回、指令碼資訊。
-ui-land-manage-ownership = 所有權
-ui-land-manage-acquired-on = 獲得於 { $date }
 ui-land-people-allowed = 始終允許
 ui-land-people-banned = 封鎖
-ui-land-people-ban = 封鎖
 ui-land-people-left = 剩餘 { $left }
 ui-land-people-allowed-hint = 即使出入受限，他們也能進入。
 ui-land-people-banned-hint = 被封鎖的居民既不能進入也不能飛越。
@@ -11982,7 +11824,6 @@ ui-land-people-selected = { $count ->
    *[other] 已選 { $count }
     }
 ui-land-people-remove = 移除
-ui-land-people-duration = 時長……
 ui-land-people-owners = 按所有者列出物件
 ui-land-people-owners-count = { $objects ->
     [one] { $objects } 個物件
@@ -12526,8 +12367,6 @@ demo-buy-land-plan-annual = 進階會員，US$ 99.00/年，按年計費
 demo-buy-land-land-use-up = 將您的每月土地使用費提高至 US$ 15.00/月。
 demo-buy-land-land-use-same = 您的土地使用費不變。
 demo-buy-land-bought = 模擬的土地購買：地塊歸您所有（演示）。
-import-permissions-tab = 權限
-import-permissions-help = 這些設定適用於上傳的紋理、聲音、動畫、材質和網格模型。
 import-permissions-sharing = 分享
 import-preview-enlarge = 放大預覽
 import-preview-enlarged = 放大預覽 — { $name }
@@ -12536,9 +12375,6 @@ import-permissions-basic-help = 設定各類型的權限。將自動儲存。
 import-permissions-type = 匯入類型
 import-permissions-fair-use = 停用複製權限時，必須保留轉讓權限。
 import-alpha-cutoff-short = 截斷值
-import-triangles-unit = 三角面
-import-lod-count-short = { $count } 個三角面
-import-lod-retained = 保留 { $percent } %
 import-mesh-account-denied = 此帳號無權上傳網格模型。
 import-fix-errors-before-upload = 上傳前請先修復檔案錯誤。
 import-price-pending = 此資源類型暫無上傳價格。
@@ -13328,11 +13164,6 @@ texture-library-open-hint = 按兩下開啟。拖入物件內容物，或按住 
 import-preview-settings = 預覽選項
 import-section-avatar = 化身
 import-section-journal = 記錄
-import-collision-step-source = 細節層次
-import-collision-step-hulls = 建立凸包
-import-collision-use-triangles = 使用三角形網格
-import-collision-results = 結果 — 三角面：{ $triangles } · 頂點：{ $vertices } · 凸包：{ $hulls }
-import-collision-results-pending = 結果 — 三角面：N/A · 頂點：N/A · 凸包：N/A
 import-avatar-joints = 關節：
 import-avatar-model = 模型
 import-avatar-positions = 關節“{ $joint }”的位置覆蓋：
@@ -13353,7 +13184,6 @@ import-log-loaded = { $models ->
 import-log-calculating = 正在計算模型資料。
 import-log-lod-ready = LOD{ $level }：已準備 { $triangles } 個三角面。
 import-log-model-detail = 模型 { $model }，LOD{ $level }：{ $vertices } 個頂點，{ $faces } 個面。
-import-collision-analyze = 分析
 import-collision-analyzing = 分析中…
 import-fill-mode = 填充模式
 poser-title = 姿勢器
@@ -13535,7 +13365,6 @@ poser-bone-toe = 腳趾
 poser-mode-rotation = 旋轉
 poser-mode-position = 位置
 poser-mode-scale = 縮放
-poser-delta = 滑塊只顯示我的改動（未改動顯示 0）
 poser-mirror = 鏡像到另一側
 poser-flip = 翻轉
 poser-symmetry-lr = 左 → 右
@@ -13653,8 +13482,6 @@ poser-options-overwrite = 替換姿勢前先詢問
 poser-show-gizmo = 在所選關節上顯示控制柄
 poser-handles = 控制柄
 poser-values-total = 總計
-poser-tip-values-total = 每個滑塊顯示關節的完整角度，包括其起始彎曲。
-poser-tip-values-change = 每個滑塊只顯示自擺姿勢以來您改動的量。未改動顯示 0。
 poser-values-change = 變化量
 poser-handles-show = 顯示
 poser-handles-hide = 隱藏
@@ -14183,10 +14010,7 @@ blender-live-title = 即時模型預覽
 blender-live-invalid-source = 即時物件識別碼無效或重複。
 blender-live-connection = 連線
 blender-live-objects = 物件
-blender-live-plugins = 外掛
-blender-shape-send = 以我的身形新增骨架
 import-preview-bend = 測試彎曲（°）
-blender-shape-apply = 將我的身形套用到所選骨架
 blender-shape-missing = 必須先載入所穿戴的身形及其庫存權限。
 blender-shape-no-modify = 此身形在 Second Life 中無法修改。無法傳輸。
 blender-shape-sending = 正在傳輸身形…
@@ -14194,9 +14018,7 @@ blender-shape-changed = 所穿戴的身形或其修改權限已改變。傳輸�
 blender-shape-failed = 身形傳輸失敗：{ $error }
 blender-shape-invalid = 此身形不含有效可用的化身定義。
 blender-shape-too-large = 此身形超出 8 MiB 傳輸上限。
-blender-live-bundled-version = Aurora LiveMesh { $version }
 blender-live-detect = 搜尋 Blender
-blender-live-choose-blender = 安裝到 Blender…
 blender-live-choose-executable = 選擇要安裝外掛的 Blender 執行檔
 blender-live-choosing = 正在選擇 Blender 執行檔…
 blender-live-checking = 正在檢查所選的 Blender…
@@ -14221,7 +14043,6 @@ blender-live-invalid-executable = 請選擇 Blender 執行檔（Windows 上為 b
 blender-live-installer-timeout = Blender 未能及時完成。請重試。安裝時之前的檔案會被備份。
 blender-live-installer-no-report = Blender 無法完成此操作。請確認該執行檔能正常啟動後重試。
 blender-live-empty = 此預覽中沒有物件。
-blender-live-visible = 在我的化身上顯示此物件
 blender-live-upload = 匯入
 blender-live-restore = 恢復已移除的物件
 blender-live-upload-frozen = 即時模型快照。後續即時編輯不會改變此草稿。再次匯入可生成新快照。
@@ -14248,7 +14069,6 @@ blender-live-invalid-color = 表面為空或材質顏色無效。
 blender-live-invalid-weights = 頂點未加權、法線無效或關節索引無效。
 blender-live-invalid-revision = 同一次連線內修訂號必須遞增。
 blender-live-port = 埠
-blender-live-addon-outdated = Blender 外掛已過時，無法連線。請在“外掛”分頁更新，然後重啟 Blender。
 blender-live-stopped = 預覽已停用
 blender-live-start = 啟用預覽
 blender-live-stop = 停止並移除
@@ -14261,7 +14081,6 @@ blender-live-counts =
         [one] { $triangles } 個三角面
        *[other] { $triangles } 個三角面
     }
-blender-live-revision = 修訂 { $revision }
 blender-live-error = 預覽：{ $error }
 blender-live-no-avatar = 您的化身尚不可用。請等其出現後重新發送。
 blender-live-instructions = 在 Blender 中安裝 Aurora LiveMesh，選擇網格模型，然後開啟側邊欄 › Aurora › Connect to Aurora。
@@ -14325,17 +14144,6 @@ blender-live-invalid-link = 即時物件的父子關係無效。
 blender-object-root = { $name }（根）
 blender-object-child = { $name } — 聯結到 { $root }
 blender-object-child-frame = 相對根部的位置與旋轉：{ $root }
-blender-live-linkset-counts =
-    { $objects ->
-        [one] { $objects } 個物件
-       *[other] { $objects } 個物件
-    } · { $prims ->
-        [one] { $prims } 個元素
-       *[other] { $prims } 個元素
-    } · { $triangles ->
-        [one] { $triangles } 個三角面
-       *[other] { $triangles } 個三角面
-    }
 blender-object-linkset = { $name } — 根部 #1 · { $prims } 個元素
 blender-object-linked-prim = #{ $number } · { $name }
 inventory-bulk-permissions = 批次權限
@@ -14863,21 +14671,11 @@ local-appearance-library = 開啟本地預覽
 local-appearance-remove = 移除所有本地紋理/材質…
 local-appearance-confirm-title = 移除本地紋理與材質？
 local-appearance-confirm-body = 為此帳號與此伺服器中被記住的物件（共 { $count } 個）恢復伺服器端外觀，包括目前不在場的物件。重新連線後將不再恢復這些已套用的效果。您的本地檔案、預覽庫與網格預覽會保留。
-import-folders = 資料夾
 import-choose-folder = 新增資料夾…
-import-folders-enable = 整理上傳資料夾
 import-folders-arrange = 結構
 import-folders-mirror = 鏡像來源資料夾
 import-folders-type = 按類型分組
 import-folders-flat = 單一目標
-import-folders-preview = 庫存預覽
-import-folders-path = 資料夾路徑
-import-folders-path-help = 以 / 分隔的相對資料夾。留空則使用目標本身。
-import-folders-edit-help = 在“資料夾”分頁中編輯此目標。
-import-folders-summary = { $folders } 個資料夾 · { $files } 個所選檔案
-import-folders-create = 建立資料夾
-import-folders-ready = 目標已就緒。請在下方檢查檔案並確認上傳。
-import-folders-prepare-first = 計算費用或上傳前，請先建立計劃中的資料夾。
 import-folders-invalid-path = 請使用非空、最多 63 位元組的資料夾名，以 / 分隔。不允許控制字元、|、. 與 ..。
 import-folders-failed = 建立資料夾失敗。已確認的資料夾會保留；請檢查目標後再試。未開始上傳。
 import-folders-empty = 此資料夾中沒有受支援的批次上傳檔案。
@@ -14890,22 +14688,14 @@ import-folders-materials = 材質
 import-folders-meshes = 網格模型
 import-folders-other = 其他
 import-window-title = 匯入
-import-queue = 匯入佇列
 import-queue-empty = 佇列中沒有可見檔案。
 import-queue-clear = 清空佇列
-import-queue-resize = 拖動以調整檔案清單的寬度。按兩下可恢復其寬度。
-import-tab-batch = 檔案
-import-tab-folder = 資料夾預覽
-import-tab-permissions = 權限
-import-use-default-folders = 使用預設資料夾
 import-folders-auto-create = 確認上傳後將建立缺失的目標資料夾。
 import-include-source-folder = 包含來源資料夾
 import-create-folder = 建立資料夾
 import-create-folder-help = 把直接新增的檔案放入所選目標下的新資料夾。該資料夾在確認匯入後建立。
 import-folder-name = 資料夾名稱
 import-source-folder-name-help = 為 { $source } 建立的庫存資料夾名稱。您電腦上的資料夾不會改變。
-import-local-stage-upload = 加入上傳（{ $count }）
-import-local-stage-upload-help = 保留本地預覽，並準備上傳勾選的檔案（包括隱藏檔案）。上傳費用另行確認。
 vr-view = VR 視圖
 vr-unavailable = VR 不可用。請檢查 OpenXR 執行階段與頭戴裝置是否已連線。
 vr-restart-title = 頭戴裝置已連線
@@ -15179,7 +14969,6 @@ debug-settings-warning-ignore = 不再顯示此警告
 debug-settings-type-color = 顏色
 ui-options-trees = 樹木
 ui-options-trees-hint = 距離較遠時林登樹木的細節度（預設為 0.5）。設定為 0 時，將不繪製樹木和草地。
-ui-options-about-build = 使用“建立”工具製作的元素的初始設定。
 ui-options-build-new-objects = 新物件
 ui-options-build-new-objects-note = 使用“建立”工具製作的元素生成時會套用這些設定。
 ui-options-build-size-hint = 寬度、深度與高度（單位：米，範圍 0.01 至 10）

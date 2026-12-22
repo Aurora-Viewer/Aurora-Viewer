@@ -38,6 +38,22 @@
 //   newview/skins/default/xui/en/panel_volume_pulldown.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Ansariel Hiller (FS:Ansariel, about 40 options),
+//     PanteraPolnocy (FS:PP, menu, IM and notice options), Cinder Roxley
+//     (FS:CR, flashing, mini-map, names, pose stand, stream list and
+//     timestamp options), Beq Janus (FS:Beq, turn speed, rigged alpha
+//     debug, environment and teleport options; sounds auto-unmute after a
+//     patch by Rebecca Ashbourne), Liny Odell (FS:LO, home page, chat
+//     window, Growl and teleport cancel options), Hecklezz (FS:TJ, help
+//     buttons and IM opacity), minerjr (FS:minerjr, floating text
+//     background), Kadah Coba (FS:KC, object IM flash, group notices in the
+//     IM log), Zi Ree (FS:Zi, default Bento pose), Tonya Souther (FS:TS,
+//     legacy names in tags), Selo Jacobus (FIRE-2434, unnamed objects
+//     marked), Tinker (FS:TP, outfit list sort order), Holy Gavenkrantz
+//     (patch provided, optional gesture completion), Satomi Ahn (patch
+//     provided, name prediction), Zwagoth Klaar (patch provided, large
+//     surface protection) and Arrehn Oberlander (FIRE-713, that protection
+//     off by default)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -499,7 +515,9 @@ pub enum DownloadConnections {
 pub enum CrashReports {
     #[default]
     Ask,
-    /// Published as soon as the window opens, once GitHub is authorized.
+    /// The crash window opens straight on the report to publish; it is still
+    /// sent only once the tester has typed a description and clicked to
+    /// publish it (`crash/window.rs`, `opens_on_preview`).
     Always,
     /// No sending from the window; the report stays on the PC.
     Never,
@@ -969,6 +987,33 @@ pub struct Settings {
     /// the new default.
     pub occlusion_culling: bool,
     pub lod_factor: f32,
+    /// A level of detail of a mesh that its creator left nearly empty, or as
+    /// heavy as the high level, is replaced by one Aurora generates from the
+    /// mesh (scene/meshes.rs, `aurora_assets::mesh_lod`). The Legacy Viewer
+    /// draws every level as uploaded. Off by default while it is marked
+    /// experimental (the human's request, 2026-12-09; it was on by default
+    /// from 2026-11-17 until then).
+    pub lod_repair: bool,
+    /// A mesh with a dense high level is drawn from a lighter version that
+    /// Aurora generates from it while the object does not fill the screen
+    /// (`scene::high_band`), and as uploaded up close. The Legacy Viewer has
+    /// one high level. Off by default while it is marked experimental, like
+    /// `lod_repair`.
+    pub lod_lighten: bool,
+    /// With `lod_lighten`, what an avatar wears is drawn as uploaded while
+    /// the avatar stands closer than `lod_worn_distance`; off, from its
+    /// lighter version at any distance (`Scene::worn_near`). Aurora's own;
+    /// on by default (the human's request, 2026-11-17).
+    pub lod_worn_original: bool,
+    /// That distance, in metres (`scene::WORN_NEAR` by default, within
+    /// `scene::WORN_NEAR_BOUNDS`).
+    pub lod_worn_distance: f32,
+    /// The test bar of these optimizations at the bottom of the screen
+    /// (app/lod_repair_bar.rs): their switches, a flash of the objects each
+    /// one changes and what each combination costs. Off by default (the
+    /// human's request, 2026-12-09); `AURORA_LOD_REPAIR_BAR=1` shows it for
+    /// a launch.
+    pub lod_test_bar: bool,
     /// Smooth level-of-detail changes (scene/lod_fade.rs, Aurora's own): a
     /// short dithered cross-fade from an object's old level to its new one,
     /// and a margin before it takes a coarser one. The Second Life viewer,
@@ -993,6 +1038,16 @@ pub struct Settings {
     /// (the Legacy Viewer's RenderMaxTextureResolution: 512, 1024 or 2048,
     /// 2048 by default): `TextureStreamer::max_resolution`.
     pub max_texture_resolution: u32,
+    /// Start new world textures at lower detail during busy arrivals or
+    /// fast movement. Aurora's own, independent of the graphics level:
+    /// 0 automatic, 1 always, 2 off.
+    pub adaptive_texture_loading: u8,
+    /// Give scenery textures priority over other avatars and their outfits.
+    /// Independent of adaptive texture loading, off by default.
+    pub prioritize_world_textures: bool,
+    /// Full PBR materials on objects and terrain. Potato keeps base color and alpha
+    /// and skips the secondary texture maps to save video memory.
+    pub pbr_enabled: bool,
     /// The windows' scale (Preferences › Interface › Windows): egui's zoom,
     /// so everything that is not a bar follows it (windows, dialogs,
     /// notifications, the overlays over the world). Firestorm has a single
@@ -1028,10 +1083,11 @@ pub struct Settings {
     /// A window whose title bar is dragged past the viewer's edge becomes a
     /// window of its own, outside the viewer's (`outside.rs`); off, it
     /// slides off the screen as in Firestorm, where a floater never leaves
-    /// the viewer. Aurora's own, on: what a drag past the edge always did
-    /// before the switch (human request of 2026-12-03, Firestorm's way is
-    /// the user's choice). The title bar's button sends a window outside
-    /// either way.
+    /// the viewer. Aurora's own; off by default since 2026-12-15 (human
+    /// request: Firestorm's way unless the user turns it on; it was on from
+    /// the switch of 2026-12-03 until then). Every earlier file turns it off
+    /// once (settings version 54), a choice made since stays. The title
+    /// bar's button sends a window outside either way.
     pub windows_tear_off: bool,
     /// Performance opens with the session (Preferences › General, off):
     /// the user's choice only, not the window's state at exit. Off, the
@@ -1189,9 +1245,17 @@ pub struct Settings {
     pub window_display_recovery: bool,
     /// Start in a borderless window covering the current monitor.
     pub window_fullscreen: bool,
-    /// Legacy single-account authorization, read once for migration only.
+    /// Legacy single-account authorization, read once for migration only,
+    /// and written back to the file alone until the credential store has
+    /// taken it (`file_value`).
     #[serde(skip_serializing)]
     pub mfa_hash: String,
+    /// The account (login URI, user name in lower case) `mfa_hash` belongs
+    /// to: the one the file named when it was read without this field
+    /// (`finished`), kept through account switches so that it goes to that
+    /// account's store entry only (`legacy_mfa_for`).
+    #[serde(default, skip_serializing)]
+    pub mfa_hash_for: Option<(String, String)>,
     pub font: String,
     pub font_scale: f32,
     /// Text size of the conversations, independent of `font_scale`
@@ -1340,6 +1404,10 @@ pub struct Settings {
     /// Three dots in the bubble of a resident who types
     /// (UseTypingBubbles, off).
     pub typing_bubbles: bool,
+    /// Nearby chat in bubbles above the objects that speak, in the Objects
+    /// colour (Appearance › Messages). Off; an Aurora option: neither
+    /// Firestorm nor the Second Life viewer draws a bubble over an object.
+    pub object_chat_bubbles: bool,
     /// Opacity of the bubbles' background (ChatBubbleOpacity, 0.5).
     pub chat_bubble_opacity: f32,
     /// The objects' floating texts (llSetText) fade from this far from the
@@ -1646,8 +1714,9 @@ pub struct Settings {
     /// The Aurora Pay window pays with its contactless terminal: the click
     /// held on a card until its four lights are on, or its Pay button that
     /// holds it in our place (`ui/pay/terminal.rs`); off, the Pay button
-    /// pays at the click. Aurora's own, on by default (the human's choice,
-    /// 2026-11-28); the Legacy look never shows it.
+    /// pays at the click. Aurora's own, under Preferences › Just for fun and
+    /// off by default (the human's choice, 2026-12-09; it was on under
+    /// Preferences › Aurora from 2026-11-28); the Legacy look never shows it.
     pub pay_contactless: bool,
     /// The Legacy Viewer's money tracker (floater_fs_money_tracker.xml)
     /// instead of the Aurora look of `ui/money_tracker/aurora.rs`.
@@ -1784,6 +1853,9 @@ pub struct Settings {
     /// Surfaces stay opaque, without frosting the world. High contrast
     /// already does this.
     pub disable_glass: bool,
+    /// Preferences › Accessibility › Scrolling: the width, look and
+    /// behaviour of every scroll bar (`crate::scroll_bars`).
+    pub scroll_bars: crate::scroll_bars::ScrollBars,
     /// Preferences › Appearance › Skin: the accent, background and text
     /// colours of the interface (`crate::interface_colors`), each the
     /// skin's by default.
@@ -2074,6 +2146,12 @@ pub struct Settings {
     /// experimental and off by default; it follows the motion vectors TAA
     /// and FSR write, and needs Vulkan.
     pub fsr_fg: bool,
+    /// On a Mac: Apple MetalFX's frame interpolator makes a frame between
+    /// each two drawn (aurora-render metalfx_fg.rs, macOS 26 and later), with
+    /// any anti-aliasing. An Aurora addition, experimental and off by
+    /// default; `AURORA_METALFX_FG` overrides it for a run. Like `metalfx`,
+    /// this computer's.
+    pub metalfx_fg: bool,
     /// World resolution as a percentage of the window; HUDs and UI stay native.
     pub render_scale_percent: u32,
     /// "Match the display": the world follows the display's logical
@@ -2143,6 +2221,15 @@ pub struct Settings {
     /// Gaming mode (app/gaming_mode.rs) ends by itself when the window
     /// comes back in front. On by default; not in the Legacy Viewer.
     pub gaming_mode_leave_on_focus: bool,
+    /// Lower cap while the system is in Low Power Mode (on by default),
+    /// and while the computer runs hot (experimental, off by default), each
+    /// at 30 frames per second (power_saving.rs). Read where the system
+    /// reports them (macOS); not in the Second Life viewer, Firestorm or
+    /// Alchemy.
+    pub low_power_fps_cap: bool,
+    pub low_power_fps_limit: u32,
+    pub heat_fps_cap: bool,
+    pub heat_fps_limit: u32,
     /// Maximum live particles (0 = particles off).
     pub max_particles: u32,
     /// RenderAttachedParticles: the particles of what avatars wear (on;
@@ -2200,6 +2287,9 @@ pub struct Settings {
     /// Avatars still loading: 0 particle cloud + progress bar under the name
     /// (Firestorm), 1 progress bar only (drawn as they load), 2 nothing.
     pub loading_avatars: u8,
+    /// How other avatars appear while loading: 0 usual progressive display
+    /// with `loading_avatars`, 1 camera-facing Aurora logo, 2 hidden until ready.
+    pub avatar_loading_mode: u8,
     /// Aurora's own: while an avatar's worn objects are on their way, draw
     /// copies of the ones kept from the last time (world/avatar_cache), then
     /// the region's own.
@@ -2296,8 +2386,9 @@ pub struct Settings {
     #[serde(skip)]
     pub(crate) chat_log_account: Option<String>,
     /// The most the simulators may send, all channels together, in kb/s
-    /// (Firestorm's ThrottleBandwidthKBPS; the default and the top of the
-    /// range are Aurora's, `aurora_net::throttle::DEFAULT_KBPS`).
+    /// (ThrottleBandwidthKBPS: the Second Life viewer's default,
+    /// `aurora_net::throttle::DEFAULT_KBPS`; the top of the range is
+    /// Aurora's, `MAX_SETTING_KBPS`).
     pub bandwidth_kbps: u32,
     /// How many asset downloads may be under way at once (Preferences ›
     /// Network and cache): automatic follows the link, or stays limited
@@ -2367,6 +2458,16 @@ pub struct Settings {
     /// graphics card once it is known (`graphics_presets::for_machine`).
     #[serde(skip)]
     pub new_profile: bool,
+    /// settings.json was there but could not be read at the start (another
+    /// program held it): this session runs on the defaults and never writes
+    /// over the player's file, rather than taking it for a first launch.
+    #[serde(skip)]
+    pub(crate) save_blocked: bool,
+    /// The keyboard's defaults were placed for a layout that may only stand
+    /// in for the active one (a new profile, or a file older than version
+    /// 53). Keep this pending across a save and restart until the window hears its layout.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub defaults_follow_reported_layout: bool,
     /// Version 33 turned the camera's limits back on in this file: the login
     /// screen says so once (`ui/login/camera_limits_notice.rs`).
     #[serde(skip)]
@@ -2395,6 +2496,23 @@ pub(crate) fn foot_height_limit(value: f32) -> f32 {
         value.clamp(0.0, MAX_GROUND_FEET_HEIGHT)
     } else {
         DEFAULT_GROUND_FEET_HEIGHT
+    }
+}
+
+/// `AURORA_GROUND_FEET=0|1`: Aurora's foot placement for this launch,
+/// without changing the shared setting (a profile of the placement
+/// must not change it for the next viewers). Read once: the frame
+/// loop asks for it every frame.
+pub fn ground_feet_override() -> Option<bool> {
+    static OVERRIDE: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    *OVERRIDE.get_or_init(|| ground_feet_env(std::env::var("AURORA_GROUND_FEET").ok().as_deref()))
+}
+
+fn ground_feet_env(value: Option<&str>) -> Option<bool> {
+    match value?.trim() {
+        "0" => Some(false),
+        "1" => Some(true),
+        _ => None,
     }
 }
 
@@ -2457,7 +2575,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 50;
+const SETTINGS_VERSION: u32 = 56;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -2563,7 +2681,9 @@ impl Default for ColorSettings {
             tag_mismatch: hex(0xE8EDFB),
             map_me: hex(0x8B5CF6),
             map_other: hex(0x4ADE80),
-            map_friend: hex(0x818CF8),
+            // gold since version 52: the indigo of the friends' tags and chat
+            // lines sank into the map tiles, next to our own violet
+            map_friend: hex(0xFBBF24),
             map_linden: hex(0xF472B6),
             map_muted: hex(0x6F7BA0),
             map_ranges: true,
@@ -2938,12 +3058,20 @@ impl Default for Settings {
             far_objects: false,
             occlusion_culling: true,
             lod_factor: 2.0,
+            lod_repair: false,
+            lod_lighten: false,
+            lod_worn_original: true,
+            lod_worn_distance: crate::scene::WORN_NEAR,
+            lod_test_bar: false,
             smooth_lod: true,
             tree_lod_factor: 0.5,
             object_fade: true,
             texture_budget_auto: true,
             texture_budget_mb: 1536,
             max_texture_resolution: MAX_TEXTURE_RESOLUTION,
+            adaptive_texture_loading: 0,
+            prioritize_world_textures: false,
+            pbr_enabled: true,
             ui_scale: 1.0,
             bar_scale: 1.0,
             use_pie_menu: false,
@@ -2954,7 +3082,7 @@ impl Default for Settings {
             windows_stop_right: false,
             windows_stop_bottom: false,
             title_buttons: Default::default(),
-            windows_tear_off: true,
+            windows_tear_off: false,
             // First launch (no settings file): the radar (People on its
             // first tab, top left), the mini-map (top right) and
             // Conversations (bottom right) are open, as asked by the human;
@@ -3034,6 +3162,7 @@ impl Default for Settings {
             window_display_recovery: true,
             window_fullscreen: false,
             mfa_hash: String::new(),
+            mfa_hash_for: None,
             font: crate::ui::fonts::DEFAULT.into(),
             font_scale: 1.0,
             chat_font_scale: 1.0,
@@ -3074,6 +3203,7 @@ impl Default for Settings {
             chat_bubbles: false,
             chat_bubbles_hide_console: true,
             typing_bubbles: false,
+            object_chat_bubbles: false,
             chat_bubble_opacity: 0.5,
             floating_text_fade_distance: 8.0,
             floating_text_fade_range: 4.0,
@@ -3173,7 +3303,7 @@ impl Default for Settings {
             classic_profiles: false,
             profile_rights: true,
             classic_pay_window: false,
-            pay_contactless: true,
+            pay_contactless: false,
             legacy_money_tracker: false,
             classic_bars: false,
             place_bar_stretch: true,
@@ -3217,6 +3347,7 @@ impl Default for Settings {
             color_blindness_strength: 1.0,
             high_contrast: false,
             disable_glass: false,
+            scroll_bars: crate::scroll_bars::ScrollBars::DEFAULT,
             interface_colors: Default::default(),
             classic_controls: false,
             compact_controls: false,
@@ -3310,6 +3441,7 @@ impl Default for Settings {
             dlss_reflex: 0,
             dlss_rr_model: 0,
             fsr_fg: false,
+            metalfx_fg: false,
             render_scale_percent: 100,
             render_scale_auto: cfg!(target_os = "macos"),
             specular_aa: true,
@@ -3329,6 +3461,10 @@ impl Default for Settings {
             background_gpu_pause: true,
             gpu_recovery: true,
             gaming_mode_leave_on_focus: true,
+            low_power_fps_cap: true,
+            low_power_fps_limit: 30,
+            heat_fps_cap: false,
+            heat_fps_limit: 30,
             max_particles: 4096,
             attached_particles: true,
             tracker_beacon: true,
@@ -3347,6 +3483,7 @@ impl Default for Settings {
             max_attachment_area: 1000.0,
             complexity_notice_seconds: 0,
             loading_avatars: 0,
+            avatar_loading_mode: 0,
             avatar_cache: true,
             complexity_mode: 0,
             avatar_physics: true,
@@ -3403,6 +3540,8 @@ impl Default for Settings {
             settings_version: SETTINGS_VERSION,
             newer_file: None,
             new_profile: false,
+            save_blocked: false,
+            defaults_follow_reported_layout: false,
             camera_limits_restored: false,
         }
     }
@@ -3494,6 +3633,38 @@ pub fn config_dir() -> PathBuf {
         return test.root.join("profile");
     }
     for_mode(default_config_root())
+}
+
+/// settings.json's writes refused, the latest one kept: tried again a
+/// little later, then less and less often, and once more at exit
+/// ([`save_before_exit`]). Nothing reads settings.json back during a
+/// session (it is read at the start only), so what a reader sees is the
+/// file as before; once a write goes through, the file holds it.
+static OWED: crate::save_retry::OwedFiles = crate::save_retry::OwedFiles::new("aurora-settings-retry", "settings");
+
+/// How long the viewer closing waits for the last try of a refused
+/// settings write ([`save_before_exit`]): a flush and the 2 s a file held
+/// by another program may take on Windows (atomic_file.rs), as a read waits
+/// for a save (`saves::BEFORE_READ`).
+const EXIT_RETRY_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// The viewer closing, after the save threads (`saves::wait`), whose last
+/// save of the settings may have been refused and kept owed: tried once
+/// more, waited for [`EXIT_RETRY_WAIT`] at most. Past it, a disk that does
+/// not answer is not waited for: the viewer closes, and the try ends with
+/// the process, settings.json left as it was (atomic_file.rs).
+pub fn save_before_exit() {
+    finish_owed(&OWED, EXIT_RETRY_WAIT);
+}
+
+/// [`save_before_exit`] for the writes kept in `owed`, waiting `timeout` at
+/// most: true when its last try ended within it, or none was needed.
+fn finish_owed(owed: &crate::save_retry::OwedFiles, timeout: std::time::Duration) -> bool {
+    let ended = owed.finish_within(timeout);
+    if !ended {
+        log::warn!("settings: the last try of a refused write still runs after {timeout:?}; the viewer closes without it");
+    }
+    ended
 }
 
 /// The settings folder before the demo's subfolder.
@@ -3644,11 +3815,24 @@ impl Settings {
     }
 
     fn load_from(path: &Path) -> Settings {
+        Self::load_read(path, crate::atomic_file::read_published(path))
+    }
+
+    /// [`Self::load_from`] with the file as it was read. Only an absent file
+    /// is a first launch: a file another program held too long (a viewer
+    /// replacing it, an antivirus) gives the defaults for this session, and
+    /// they are never saved over it.
+    fn load_read(path: &Path, read: crate::atomic_file::Published) -> Settings {
+        use crate::atomic_file::Published;
         // what the file says of the window: nothing on a first launch
         let mut saved_window = (None, false);
         let mut newer = None;
-        let file = std::fs::read(path).ok();
-        let new_profile = file.is_none();
+        let (file, refused) = match read {
+            Published::Bytes(bytes) => (Some(bytes), None),
+            Published::Absent => (None, None),
+            Published::Refused(e) => (None, Some(e)),
+        };
+        let new_profile = file.is_none() && refused.is_none();
         let mut s = file
             .and_then(|b| {
                 let Ok(value) = serde_json::from_slice::<serde_json::Value>(&b) else {
@@ -3671,6 +3855,11 @@ impl Settings {
         let forced = std::env::var_os("AURORA_CAPTURE").is_some();
         s.window_maximized = window_starts_maximized(saved_window.0, saved_window.1, forced);
         s.new_profile = new_profile;
+        s.defaults_follow_reported_layout |= new_profile;
+        if let Some(e) = refused {
+            log::error!("settings.json could not be read ({e}): this session uses the defaults and never writes settings.json");
+            s.save_blocked = true;
+        }
         s.finished(newer)
     }
 
@@ -3719,6 +3908,15 @@ impl Settings {
     /// Migrated and bounded, remembering a newer build's file to save over.
     fn finished(self, newer: Option<(serde_json::Value, Vec<String>)>) -> Settings {
         let mut s = self.sanitized();
+        // the old 2FA value belongs to the account the file names, until a
+        // file written since says which one
+        s.mfa_hash_for = match s.mfa_hash.is_empty() {
+            true => None,
+            false => s
+                .mfa_hash_for
+                .take()
+                .or_else(|| Some((s.login_uri(), s.username.trim().to_lowercase()))),
+        };
         if let Some((theirs, kept)) = newer
             && let Ok(loaded) = serde_json::to_value(&s)
         {
@@ -3894,6 +4092,9 @@ impl Settings {
         }
         self.fps_limit = self.fps_limit.clamp(10, 500);
         self.background_fps_limit = self.background_fps_limit.clamp(1, 120);
+        for limit in [&mut self.low_power_fps_limit, &mut self.heat_fps_limit] {
+            *limit = (*limit).clamp(crate::power_saving::LIMIT_MIN, crate::power_saving::LIMIT_MAX);
+        }
         // the Legacy Viewer's sliders: 0 to 10 s
         for (secs, default) in [(&mut self.audio.music_fade_in, 3.0), (&mut self.audio.music_fade_out, 2.0)] {
             *secs = if secs.is_finite() { secs.clamp(0.0, 10.0) } else { default };
@@ -4175,6 +4376,32 @@ impl Settings {
             // stays
             self.object_fade = true;
         }
+        if self.settings_version < 51 {
+            // the Pay window's contactless terminal went to Just for fun,
+            // off by default: every earlier file wrote the former "on", so
+            // it goes off once, and a choice made since stays
+            self.pay_contactless = false;
+        }
+        if self.settings_version < 52 && self.colors.map_friend == hex(0x818CF8) {
+            // new default: friends in gold on the maps; a colour chosen in
+            // the preferences stays, and so does the former indigo once it
+            // is picked again
+            self.colors.map_friend = ColorSettings::default().map_friend;
+        }
+        if self.settings_version < 53 && self.bandwidth_kbps == 4000 {
+            // the default bandwidth went back to the Second Life viewer's
+            // 3,000 (#3249, throttle.rs): a file still on the former 4,000
+            // takes it once; another value chosen in the preferences
+            // stays, and so does 4,000 picked again since
+            self.bandwidth_kbps = aurora_net::throttle::DEFAULT_KBPS as u32;
+        }
+        if self.settings_version < 54 {
+            // dragging a window past the viewer's edge no longer sends it
+            // outside by default (#6606): every earlier file wrote the
+            // former "on", which cannot be told from a choice, so it goes
+            // off once, and a choice made since stays
+            self.windows_tear_off = false;
+        }
         if !self.audio.enabled[VOICE_CHANNEL] {
             // this box used to switch a mixer channel of its own, leaving
             // voice connected and the microphone open: whoever unticked it
@@ -4183,6 +4410,23 @@ impl Settings {
             // sharing the file can still write it
             self.audio.enabled[VOICE_CHANNEL] = true;
             self.audio.voice_enabled = false;
+        }
+        if self.settings_version < 53 {
+            // the letter shortcuts of version 12 (or older defaults moved
+            // then) were placed for the first layout of a Wayland keymap,
+            // which only stood in for the active one: they follow the layout
+            // the compositor reports first (`keybinds::LayoutWatch`)
+            self.defaults_follow_reported_layout = true;
+        }
+        if self.settings_version < 55 {
+            // the world map's globe is on by default since the sectors came
+            // (a human choice, 2026-12-18): every earlier file wrote the
+            // former "off", which almost nobody chose, so it turns on once,
+            // and turning it off since stays
+            self.maps.world_globe = true;
+        }
+        if self.settings_version < 56 {
+            crate::graphics_presets::upgrade_pbr(&mut self);
         }
         if !self.audio.mic_gain.is_finite() {
             self.audio.mic_gain = 1.0;
@@ -4211,6 +4455,9 @@ impl Settings {
             1.0
         };
         self.loading_avatars = self.loading_avatars.min(2);
+        if self.avatar_loading_mode > 2 {
+            self.avatar_loading_mode = 0;
+        }
         self.complexity_notice_seconds = self.complexity_notice_seconds.min(60);
         self.max_attachment_area = if self.max_attachment_area.is_finite() {
             self.max_attachment_area.clamp(0.0, 100_000.0)
@@ -4235,8 +4482,11 @@ impl Settings {
             _ => 16,
         };
         self.max_texture_resolution = max_texture_resolution_choice(self.max_texture_resolution);
+        if self.adaptive_texture_loading > 2 {
+            self.adaptive_texture_loading = 0;
+        }
         self.cache_size_mb = self.cache_size_mb.clamp(512, 65536);
-        self.bandwidth_kbps = self.bandwidth_kbps.clamp(50, aurora_net::throttle::DEFAULT_KBPS as u32);
+        self.bandwidth_kbps = self.bandwidth_kbps.clamp(50, aurora_net::throttle::MAX_SETTING_KBPS as u32);
         if !self.chat_bar_width.is_finite() || self.chat_bar_width < 0.0 {
             self.chat_bar_width = 0.0;
         }
@@ -4299,6 +4549,12 @@ impl Settings {
             FAR_TERRAIN_KM_DEFAULT
         };
         self.lod_factor = self.lod_factor.clamp(0.5, 4.0);
+        self.lod_worn_distance = if self.lod_worn_distance.is_finite() {
+            let bounds = crate::scene::WORN_NEAR_BOUNDS;
+            self.lod_worn_distance.clamp(*bounds.start(), *bounds.end())
+        } else {
+            crate::scene::WORN_NEAR
+        };
         let area = |v: f32, default: f32| if v.is_finite() { v.clamp(0.0, 1.0e6) } else { default };
         self.large_surface_prim_threshold = area(self.large_surface_prim_threshold, 75.0);
         self.large_surface_sculpt_threshold = area(self.large_surface_sculpt_threshold, 150.0);
@@ -4473,8 +4729,21 @@ impl Settings {
     /// Back to the defaults ("Reset everything"), keeping the account and
     /// grid used to log in, the start location and the window size.
     pub fn reset_keeping_account(&mut self) {
+        self.reset_keeping_account_holding(crate::cache_location::scripted_hold());
+    }
+
+    /// `reset_keeping_account`, with the demo's scripted cache folder `hold`
+    /// (`None`: none): the scenario's own choice stays, so that a save still
+    /// writes the folder the file held at the launch (`ScriptedHold`) and not
+    /// the default one; a folder picked by hand goes back to the default.
+    pub(crate) fn reset_keeping_account_holding(&mut self, hold: Option<&crate::cache_location::ScriptedHold>) {
         let responses = self.autoresponse_binding();
         let mut old = std::mem::take(self);
+        let cache_location = if hold.is_some_and(|hold| hold.holds(&old.cache_location)) {
+            std::mem::take(&mut old.cache_location)
+        } else {
+            String::new()
+        };
         // the account logged in keeps its file, which takes the default bars
         let interface = old.interface_account.take();
         *self = Settings {
@@ -4494,6 +4763,9 @@ impl Settings {
             window_fullscreen: old.window_fullscreen,
             // a newer build's own values are not this build's to reset
             newer_file: old.newer_file,
+            // a file this session could not read is not this session's to
+            // reset either: what it held was never loaded
+            save_blocked: old.save_blocked,
             // Named profiles are user content, like separate preset files.
             graphics_saved: old.graphics_saved,
             // Reset this avatar's hover and transcript folder options while keeping other accounts.
@@ -4503,6 +4775,7 @@ impl Settings {
             chat_log_accounts: old.chat_log_accounts,
             chat_log_account: old.chat_log_account,
             chat_log_legacy_default: old.chat_log_legacy_default,
+            cache_location,
             ..Settings::default()
         };
         // the account logged in keeps its file, its responses and the shared
@@ -4532,13 +4805,28 @@ impl Settings {
         let copy = self.to_saved();
         let path = Self::path();
         crate::saves::replace(path.clone(), move || {
-            if let Some(dir) = path.parent()
-                && let Err(e) = std::fs::create_dir_all(dir)
-            {
-                log::warn!("cannot create config dir: {e}");
-                return;
+            copy.write_owed(&OWED, &path);
+        });
+    }
+
+    /// [`save`](Self::save), in turn on the file's save queue and never
+    /// dropped by a newer save, then `then` once the settings are on the
+    /// disk; never when their write was refused (kept owed, tried again
+    /// later), so that what `then` would let go of stays (safe_graphics.rs:
+    /// the settings kept aside go once the ones they gave back are saved).
+    pub fn save_then(&self, then: impl FnOnce() + Send + 'static) {
+        self.save_autoresponse_account();
+        self.save_interface_account();
+        self.to_saved().write_in_turn(&OWED, Self::path(), then);
+    }
+
+    /// `self`, a copy from `to_saved`, written to `path` by
+    /// [`save_then`](Self::save_then)'s rule, a refused write kept in `owed`.
+    pub(crate) fn write_in_turn(self, owed: &'static crate::save_retry::OwedFiles, path: PathBuf, then: impl FnOnce() + Send + 'static) {
+        crate::saves::in_turn(path.clone(), move || {
+            if self.write_owed(owed, &path) {
+                then();
             }
-            copy.write_saved(&path);
         });
     }
 
@@ -4560,6 +4848,11 @@ impl Settings {
     /// What is written to the file: the user's own graphics values while
     /// the photo quality raises them, no user name unless remembered.
     pub(crate) fn to_saved(&self) -> Settings {
+        self.to_saved_holding(crate::cache_location::scripted_hold())
+    }
+
+    /// `to_saved`, with the demo's scripted cache folder `hold` (`None`: none).
+    pub(crate) fn to_saved_holding(&self, hold: Option<&crate::cache_location::ScriptedHold>) -> Settings {
         let mut copy = self.clone();
         copy.remember_hover_account();
         copy.shared_autoresponse();
@@ -4578,6 +4871,10 @@ impl Settings {
         if let Some(hold) = copy.autotune_hold.take() {
             hold.restore(&mut copy);
         }
+        // the demo's scripted cache folder is never written (cache_location.rs)
+        if let Some(hold) = hold {
+            copy.cache_location = hold.saved(&copy.cache_location).to_owned();
+        }
         if !copy.remember_username {
             copy.username.clear();
             copy.last_login = None;
@@ -4590,24 +4887,91 @@ impl Settings {
         self.to_saved().write_saved(path);
     }
 
-    /// Write `self`, a copy from `to_saved`, as the file at `path`.
+    /// `self` as the file holds it: with the old single-account 2FA value
+    /// (`mfa_hash`) while it waits for the credential store to take it
+    /// (`LoginForm::migrate_legacy_mfa`), so that an exit meanwhile does not
+    /// lose it. Only the file: a backup, the settings list and every other
+    /// copy of the settings leave it out (`skip_serializing`).
+    fn file_value(&self) -> serde_json::Result<serde_json::Value> {
+        let mut value = serde_json::to_value(self)?;
+        if !self.mfa_hash.is_empty()
+            && let serde_json::Value::Object(map) = &mut value
+        {
+            map.insert("mfa_hash".to_owned(), serde_json::Value::String(self.mfa_hash.clone()));
+            if let Some(account) = &self.mfa_hash_for {
+                map.insert("mfa_hash_for".to_owned(), serde_json::to_value(account)?);
+            }
+        }
+        Ok(value)
+    }
+
+    /// The old 2FA value is `key`'s: only that account's store entry takes
+    /// it, and only that account's login or forgetting drops it.
+    pub fn legacy_mfa_for(&self, key: &(String, String)) -> bool {
+        !self.mfa_hash.is_empty() && self.mfa_hash_for.as_ref() == Some(key)
+    }
+
+    /// The old 2FA value goes: the store has it, or its account forgot it.
+    pub fn clear_legacy_mfa(&mut self) {
+        self.mfa_hash.clear();
+        self.mfa_hash_for = None;
+    }
+
+    /// Write `self`, a copy from `to_saved`, as the file at `path`, once.
+    #[cfg(test)]
     fn write_saved(&self, path: &Path) {
+        if let Some(bytes) = self.saved_bytes()
+            && let Err(e) = crate::atomic_file::write(path, &bytes)
+        {
+            log::warn!("cannot save settings: {e}");
+        }
+    }
+
+    /// Write `self`, a copy from `to_saved`, as the file at `path` (its
+    /// folder made if needed); a write refused (a full disk, a folder that
+    /// refuses writes, a file held by another program) keeps these bytes
+    /// owed in `owed`, tried again later and once more at exit
+    /// (`save_retry::OwedFiles`, [`save_before_exit`]). A newer save that
+    /// goes through drops them, so an older state never lands after it.
+    /// The Second Life viewer logs a settings file it cannot open and keeps
+    /// nothing to write again (LLControlGroup::saveToFile,
+    /// indra/llxml/llcontrol.cpp): Aurora's own, as for the other files of
+    /// `save_retry`.
+    /// Whether the file was written now.
+    fn write_owed(&self, owed: &'static crate::save_retry::OwedFiles, path: &Path) -> bool {
+        let Some(bytes) = self.saved_bytes() else {
+            return false;
+        };
+        match owed.write(path, bytes) {
+            Ok(()) => true,
+            Err(e) => {
+                log::warn!("cannot save settings ({e}): kept, tried again later");
+                false
+            }
+        }
+    }
+
+    /// The bytes of the file `self` (a copy from `to_saved`) is written as;
+    /// `None` when nothing is to be written (logged).
+    fn saved_bytes(&self) -> Option<Vec<u8>> {
+        if self.save_blocked {
+            static TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !TOLD.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                log::warn!("settings not saved: settings.json was unreadable at start");
+            }
+            return None;
+        }
         // Over a newer build's file, write ours over theirs: what this build
         // does not know, and what it could not read and left unchanged, stay.
         let bytes = match &self.newer_file {
-            Some(newer) => serde_json::to_value(self)
+            Some(newer) => self
+                .file_value()
                 .map(|ours| crate::tolerant::merge_over_newer(&newer.theirs, ours, &newer.loaded, &newer.kept))
                 .and_then(|merged| serde_json::to_vec_pretty(&merged)),
-            None => serde_json::to_vec_pretty(self),
+            None if self.mfa_hash.is_empty() => serde_json::to_vec_pretty(self),
+            None => self.file_value().and_then(|value| serde_json::to_vec_pretty(&value)),
         };
-        match bytes {
-            Ok(b) => {
-                if let Err(e) = crate::atomic_file::write(path, &b) {
-                    log::warn!("cannot save settings: {e}");
-                }
-            }
-            Err(e) => log::warn!("cannot serialize settings: {e}"),
-        }
+        bytes.map_err(|e| log::warn!("cannot serialize settings: {e}")).ok()
     }
 
     pub fn login_uri(&self) -> String {
@@ -4648,6 +5012,12 @@ impl Settings {
             3 => (2048, 192.0),
             _ => (4096, 256.0),
         }
+    }
+
+    /// The distance under which what an avatar wears is drawn as uploaded
+    /// (`Scene::worn_near`): none when the close-up is not kept.
+    pub fn lod_worn_near(&self) -> Option<f32> {
+        self.lod_worn_original.then_some(self.lod_worn_distance)
     }
 
     /// The large surface protection the scene applies.
@@ -4782,6 +5152,7 @@ impl Settings {
                 _ => aurora_render::DlssRrModel::Default,
             },
             fsr_fg: self.fsr_fg,
+            metalfx_fg: self.metalfx_fg,
             tonemapper: if self.tonemapper == 1 {
                 Tonemapper::Aces
             } else {
@@ -4902,8 +5273,17 @@ pub struct MapSettings {
     /// onTeleportFinished does (the default). Not in Firestorm.
     pub world_keep_place_on_teleport: bool,
     /// The world map as a globe at every zoom (its Globe switch; not in
-    /// Firestorm). Off, the flat map, whose widest view goes on to the globe.
+    /// Firestorm), on by default since the sectors came (a human choice,
+    /// 2026-12-18; earlier files turn it on once, settings version 55). Off,
+    /// the flat map, whose widest view goes on to the globe.
     pub world_globe: bool,
+    /// The sectors of Second Life's main grid on the world map: named areas
+    /// from Veyrn Ashrynthal's community atlas (its Sectors layer,
+    /// `ui/worldmap/sectors.rs`; not in Firestorm).
+    pub world_sectors: bool,
+    /// The regions' faint borders on the world map (its layer options and
+    /// the side panel's legend; not in Firestorm).
+    pub world_region_borders: bool,
     /// ShowBanLines: 0 hidden, 1 on collision, 2 on proximity.
     pub ban_lines: u8,
 }
@@ -4937,7 +5317,9 @@ impl Default for MapSettings {
             world_grid_coords: false,
             world_double_click_tp: true,
             world_keep_place_on_teleport: false,
-            world_globe: false,
+            world_globe: true,
+            world_sectors: true,
+            world_region_borders: true,
             ban_lines: 1,
         }
     }
@@ -5181,6 +5563,19 @@ mod tests {
         assert!(!old.world_keep_place_on_teleport);
         let kept: MapSettings = serde_json::from_str(r#"{"world_keep_place_on_teleport":true}"#).expect("map preferences");
         assert!(kept.world_keep_place_on_teleport);
+    }
+
+    #[test]
+    fn the_world_map_shows_its_sectors_and_borders_by_default_and_for_older_preferences() {
+        use super::MapSettings;
+        let new = MapSettings::default();
+        assert!(new.world_sectors && new.world_region_borders && new.world_globe);
+        // saved before the sectors: both on, the globe as it was saved
+        let old: MapSettings = serde_json::from_str(r#"{"world_globe":false}"#).expect("older map preferences");
+        assert!(old.world_sectors && old.world_region_borders);
+        assert!(!old.world_globe);
+        let off: MapSettings = serde_json::from_str(r#"{"world_sectors":false,"world_region_borders":false}"#).expect("map preferences");
+        assert!(!off.world_sectors && !off.world_region_borders);
     }
 
     #[test]
@@ -6086,6 +6481,79 @@ mod tests {
         }
     }
 
+    /// A settings file another program held too long is not a first launch:
+    /// the session runs on the defaults and leaves the player's file as it
+    /// is; only an absent file is a new profile, saved as usual.
+    #[test]
+    fn a_refused_settings_file_is_never_overwritten_with_the_defaults() {
+        use crate::atomic_file::Published;
+        let path = scratch_settings_file();
+        let player = Settings {
+            draw_distance: 333.0,
+            ..Settings::default()
+        };
+        player.save_to(&path);
+        let before = std::fs::read(&path).expect("saved settings");
+        let held = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let session = Settings::load_read(&path, Published::Refused(held));
+        assert!(!session.new_profile, "a refused file is no first launch");
+        assert!(session.save_blocked);
+        session.save_to(&path);
+        session.clone().save_to(&path);
+        // Reset everything starts from what this session holds, not from the
+        // file it could not read: still not saved over it
+        let mut reset = session.clone();
+        reset.reset_keeping_account();
+        reset.save_to(&path);
+        assert_eq!(
+            std::fs::read(&path).expect("file kept"),
+            before,
+            "the player's file is left as it is"
+        );
+        let fresh = Settings::load_read(&path, Published::Absent);
+        assert!(fresh.new_profile && !fresh.save_blocked);
+        fresh.save_to(&path);
+        assert_ne!(std::fs::read(&path).expect("new profile saved"), before);
+        assert_eq!(Settings::load_from(&path).draw_distance, fresh.draw_distance);
+    }
+
+    #[test]
+    fn the_old_2fa_value_stays_in_the_file_alone_until_the_store_has_it() {
+        let path = scratch_settings_file();
+        let mut settings = Settings {
+            mfa_hash: "synthetic-legacy-authorization".into(),
+            ..Settings::default()
+        };
+        settings.save_to(&path);
+        assert!(
+            std::fs::read_to_string(&path)
+                .expect("saved")
+                .contains("synthetic-legacy-authorization")
+        );
+        assert_eq!(Settings::load_from(&path).mfa_hash, "synthetic-legacy-authorization");
+        // never in another copy of the settings
+        assert!(serde_json::to_value(&settings).expect("json").get("mfa_hash").is_none());
+        let backup = serde_json::to_string(&backup::Backup::new(&settings, None)).expect("json");
+        assert!(!backup.contains("synthetic-legacy-authorization"));
+        // a file of the version before names no account: the one the file
+        // names, which then stays through an account switch
+        let loaded = Settings::load_from(&path);
+        let first = (loaded.login_uri(), loaded.username.trim().to_lowercase());
+        assert!(loaded.legacy_mfa_for(&first));
+        let mut switched = loaded.clone();
+        switched.username = "synthetic.other-account".into();
+        assert!(!switched.legacy_mfa_for(&(switched.login_uri(), "synthetic.other-account".into())));
+        switched.save_to(&path);
+        let reloaded = Settings::load_from(&path);
+        assert_eq!(reloaded.username, "synthetic.other-account");
+        assert!(reloaded.legacy_mfa_for(&first), "still the first account's");
+        // the store took it: the file no longer holds it
+        settings.clear_legacy_mfa();
+        settings.save_to(&path);
+        assert!(Settings::load_from(&path).mfa_hash.is_empty());
+        assert!(!std::fs::read_to_string(&path).expect("saved").contains("mfa_hash"));
+    }
+
     #[test]
     fn construction_layout_is_saved_locally_and_shared_between_accounts() {
         use crate::build::layout::{Item, Panel};
@@ -6175,6 +6643,14 @@ mod tests {
             .sanitized();
             assert_eq!(settings.ground_feet_max_height, expected);
         }
+    }
+
+    #[test]
+    fn ground_feet_env_forces_the_placement_for_one_launch() {
+        assert_eq!(ground_feet_env(Some("1")), Some(true));
+        assert_eq!(ground_feet_env(Some("0")), Some(false));
+        assert_eq!(ground_feet_env(Some("yes")), None);
+        assert_eq!(ground_feet_env(None), None);
     }
 
     #[test]
@@ -6750,6 +7226,70 @@ mod tests {
         assert!(!chosen.object_fade);
     }
 
+    /// The contactless terminal is off by default since version 51: an
+    /// earlier file turns it off once, one saved since keeps its choice.
+    #[test]
+    fn the_contactless_terminal_goes_off_once() {
+        let read = |file: serde_json::Value| serde_json::from_value::<Settings>(file).expect("read settings").sanitized();
+        assert!(!Settings::default().sanitized().pay_contactless);
+        for version in [0, 49, 50] {
+            let former = read(serde_json::json!({ "settings_version": version, "pay_contactless": true }));
+            assert!(!former.pay_contactless, "version {version}");
+        }
+        let chosen = read(serde_json::json!({ "settings_version": SETTINGS_VERSION, "pay_contactless": true }));
+        assert!(chosen.pay_contactless);
+    }
+
+    /// The world map's globe is on by default since version 55: an earlier
+    /// file, which wrote the former "off", turns it on once; one saved since
+    /// keeps its choice.
+    #[test]
+    fn the_world_map_globe_turns_on_once() {
+        let read = |file: serde_json::Value| serde_json::from_value::<Settings>(file).expect("read settings").sanitized();
+        assert!(Settings::default().sanitized().maps.world_globe);
+        for version in [0, 53, 54] {
+            let former = read(serde_json::json!({ "settings_version": version, "maps": { "world_globe": false } }));
+            assert!(former.maps.world_globe, "version {version}");
+        }
+        let chosen = read(serde_json::json!({ "settings_version": SETTINGS_VERSION, "maps": { "world_globe": false } }));
+        assert!(!chosen.maps.world_globe);
+    }
+
+    /// The bandwidth is the Second Life viewer's 3,000 by default since
+    /// version 53 (#3249): an earlier file still on the former 4,000 takes
+    /// it once; another value stays, as does 4,000 picked again since.
+    #[test]
+    fn the_former_default_bandwidth_goes_back_to_3000_once() {
+        let read = |file: serde_json::Value| serde_json::from_value::<Settings>(file).expect("read settings").sanitized();
+        assert_eq!(Settings::default().sanitized().bandwidth_kbps, 3000);
+        for version in [0, 51, 52] {
+            let former = read(serde_json::json!({ "settings_version": version, "bandwidth_kbps": 4000 }));
+            assert_eq!(former.bandwidth_kbps, 3000, "version {version}");
+            let own = read(serde_json::json!({ "settings_version": version, "bandwidth_kbps": 1500 }));
+            assert_eq!(own.bandwidth_kbps, 1500, "version {version}");
+        }
+        let again = read(serde_json::json!({ "settings_version": SETTINGS_VERSION, "bandwidth_kbps": 4000 }));
+        assert_eq!(again.bandwidth_kbps, 4000);
+    }
+
+    /// Friends are gold on the maps since version 52: an earlier file that
+    /// kept the former indigo takes the new default once; a colour chosen in
+    /// the preferences stays, as does the indigo picked again since.
+    #[test]
+    fn the_friends_map_colour_turns_gold_once() {
+        let read = |file: serde_json::Value| serde_json::from_value::<Settings>(file).expect("read settings").sanitized();
+        let (indigo, gold, chosen) = (hex(0x818CF8), hex(0xFBBF24), hex(0x00C7C7));
+        assert_eq!(Settings::default().sanitized().colors.map_friend, gold);
+        for version in [0, 50, 51] {
+            let former = read(serde_json::json!({ "settings_version": version, "colors": { "map_friend": indigo } }));
+            assert_eq!(former.colors.map_friend, gold, "version {version}");
+            let own = read(serde_json::json!({ "settings_version": version, "colors": { "map_friend": chosen } }));
+            assert_eq!(own.colors.map_friend, chosen, "version {version}");
+        }
+        let again = read(serde_json::json!({ "settings_version": SETTINGS_VERSION, "colors": { "map_friend": indigo } }));
+        assert_eq!(again.colors.map_friend, indigo);
+    }
+
     /// The one interface scale became two (version 49): the bars start at
     /// the scale the file had, so nothing moves; a bar scale saved since is
     /// kept, and neither leaves the Preferences' range.
@@ -6776,14 +7316,16 @@ mod tests {
         assert_eq!((lost.ui_scale, lost.bar_scale), (1.0, 1.0));
     }
 
-    /// The window drag keeps what Aurora did before its switches: a file
-    /// keeps its edge stops, and a drag past the edge still sends a window
-    /// outside, in a file written before the switch too.
+    /// The window drag options: a file keeps its edge stops, and a drag past
+    /// the edge sends a window outside only once the user turns it on (off
+    /// by default, as Firestorm keeps a floater inside). Every file written
+    /// before version 54 held the former default "on", so it goes off once;
+    /// turned on since, it stays.
     #[test]
-    fn window_drag_options_keep_the_former_behaviour() {
+    fn window_drag_options_defaults_and_saved_choices() {
         let read = |file: serde_json::Value| serde_json::from_value::<Settings>(file).expect("read settings").sanitized();
         let stops = |s: &Settings| (s.windows_stop_left, s.windows_stop_right, s.windows_stop_bottom);
-        assert!(Settings::default().windows_tear_off);
+        assert!(!Settings::default().windows_tear_off);
         let all = serde_json::json!({
             "settings_version": 49,
             "windows_stop_left": true,
@@ -6792,11 +7334,30 @@ mod tests {
         });
         let kept = read(all);
         assert_eq!(stops(&kept), (true, true, true));
-        assert!(kept.windows_tear_off);
+        assert!(!kept.windows_tear_off);
         let one = serde_json::json!({ "settings_version": 49, "windows_stop_right": true });
-        assert_eq!(stops(&read(one)), (false, true, false));
+        let one = read(one);
+        assert_eq!(stops(&one), (false, true, false));
+        // a file without the field (never rewritten since the switch came)
+        // takes the new default
+        assert!(!one.windows_tear_off);
         let off = serde_json::json!({ "settings_version": 49, "windows_tear_off": false });
         assert!(!read(off).windows_tear_off);
+        for version in [49, 53] {
+            let former = serde_json::json!({ "settings_version": version, "windows_tear_off": true });
+            let former = read(former);
+            assert!(!former.windows_tear_off, "version {version}: the former default goes off once");
+            assert_eq!(former.settings_version, SETTINGS_VERSION);
+        }
+        let chosen = serde_json::json!({ "settings_version": SETTINGS_VERSION, "windows_tear_off": true });
+        assert!(read(chosen).windows_tear_off, "a choice made since stays");
+        let chosen = Settings {
+            windows_tear_off: true,
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&chosen).expect("save settings");
+        let reloaded = serde_json::from_str::<Settings>(&json).expect("reload settings").sanitized();
+        assert!(reloaded.windows_tear_off, "a choice made since stays after a save and reload");
     }
 
     /// "Hide the chat bar when not in use" became the "Chat bar" choice
@@ -7237,6 +7798,59 @@ mod tests {
         assert_eq!(saved.sanitized().keybinds, existing.keybinds);
     }
 
+    /// A file older than version 53 had its letters placed for the first
+    /// layout of a Wayland keymap: they follow the first reported layout,
+    /// once (`KeyBindings::follow_layout_change`); a newer file waits for none.
+    #[test]
+    fn older_files_follow_the_reported_keyboard_layout_once() {
+        for (version, follows) in [
+            (12, true),
+            (31, true),
+            (33, true),
+            (37, true),
+            (38, true),
+            (39, true),
+            (40, true),
+            (41, true),
+            (42, true),
+            (43, true),
+            (44, true),
+            (45, true),
+            (46, true),
+            (47, true),
+            (48, true),
+            (49, true),
+            (50, true),
+            (51, true),
+            (52, true),
+            (SETTINGS_VERSION, false),
+        ] {
+            let file = Settings {
+                settings_version: version,
+                ..Settings::default()
+            };
+            let loaded = file.sanitized();
+            assert_eq!(loaded.defaults_follow_reported_layout, follows, "version {version}");
+            assert_eq!(loaded.settings_version, SETTINGS_VERSION);
+        }
+        let path = scratch_settings_file();
+        let fresh = Settings::load_from(&path);
+        assert!(fresh.defaults_follow_reported_layout);
+        fresh.save_to(&path);
+        let mut reopened = Settings::load_from(&path);
+        assert!(
+            reopened.defaults_follow_reported_layout,
+            "a save before focus preserves pending defaults"
+        );
+        reopened.defaults_follow_reported_layout = false;
+        reopened.save_to(&path);
+        assert!(!Settings::load_from(&path).defaults_follow_reported_layout);
+        assert!(
+            read_back(&path).get("defaults_follow_reported_layout").is_none(),
+            "only pending work is stored"
+        );
+    }
+
     /// The move of the letter shortcuts to the layout's letters runs once
     /// (`KeyBindings::follow_layout_letters`, tested per layout there): a
     /// key chosen afterwards, even the former QWERTY place, is kept.
@@ -7507,6 +8121,7 @@ mod tests {
         };
         Preset::Potato.apply(&mut old);
         old.local_light_count = all;
+        old.pbr_enabled = true; // before version 56
         let read = old.sanitized();
         assert_eq!(read.local_light_count, 8);
         assert_eq!(Preset::matching(&read), Some(Preset::Potato));
@@ -7613,6 +8228,85 @@ mod tests {
     }
 
     #[test]
+    fn only_a_profile_still_on_potato_moves_to_simplified_pbr_once() {
+        use crate::graphics_presets::Preset;
+        let mut s = Settings::default();
+        assert!(s.pbr_enabled);
+        for level in Preset::ALL {
+            level.apply(&mut s);
+            assert_eq!(s.pbr_enabled, level != Preset::Potato, "{level:?}");
+            s.pbr_enabled = !s.pbr_enabled;
+            assert_eq!(Preset::matching(&s), None);
+        }
+        Preset::Potato.apply(&mut s);
+        let mut former = serde_json::to_value(&s).expect("settings");
+        former["settings_version"] = serde_json::json!(55);
+        former.as_object_mut().expect("settings fields").remove("pbr_enabled");
+        let read = |file| serde_json::from_value::<Settings>(file).expect("profile").sanitized();
+        for version in [53, 54, 55] {
+            let mut older = former.clone();
+            older["settings_version"] = serde_json::json!(version);
+            older["maps"]["world_globe"] = serde_json::json!(false);
+            let upgraded = read(older);
+            assert!(!upgraded.pbr_enabled);
+            assert_eq!(upgraded.maps.world_globe, version < 55);
+        }
+        let mut migrated = read(former.clone());
+        assert!(!migrated.pbr_enabled);
+        assert_eq!(Preset::matching(&migrated), Some(Preset::Potato));
+        former["draw_distance"] = serde_json::json!(96);
+        assert!(read(former).pbr_enabled, "a custom profile keeps full PBR");
+        migrated.pbr_enabled = true;
+        assert!(read(serde_json::to_value(migrated).expect("saved choice")).pbr_enabled);
+    }
+
+    #[test]
+    fn adaptive_texture_loading_defaults_to_automatic_and_keeps_explicit_choices() {
+        let mut value = serde_json::to_value(Settings::default()).expect("settings JSON");
+        value.as_object_mut().expect("object").remove("adaptive_texture_loading");
+        let old: Settings = serde_json::from_value(value).expect("settings JSON");
+        assert_eq!(old.sanitized().adaptive_texture_loading, 0);
+        for (choice, expected) in [(0, 0), (1, 1), (2, 2), (3, 0)] {
+            let settings = Settings {
+                adaptive_texture_loading: choice,
+                ..Settings::default()
+            };
+            let saved = serde_json::to_string(&settings).expect("settings JSON");
+            let loaded: Settings = serde_json::from_str(&saved).expect("settings JSON");
+            assert_eq!(loaded.sanitized().adaptive_texture_loading, expected);
+        }
+    }
+
+    #[test]
+    fn scenery_priority_and_avatar_loading_keep_old_defaults_and_save_independently() {
+        let mut value = serde_json::to_value(Settings::default()).expect("settings JSON");
+        let fields = value.as_object_mut().expect("object");
+        fields.remove("prioritize_world_textures");
+        fields.remove("avatar_loading_mode");
+        let old: Settings = serde_json::from_value(value).expect("settings JSON");
+        let old = old.sanitized();
+        assert!(!old.prioritize_world_textures);
+        assert_eq!(old.avatar_loading_mode, 0);
+
+        for (mode, expected) in [(0, 0), (1, 1), (2, 2), (3, 0)] {
+            let settings = Settings {
+                prioritize_world_textures: true,
+                adaptive_texture_loading: 2,
+                avatar_loading_mode: mode,
+                loading_avatars: 1,
+                ..Settings::default()
+            };
+            let saved = serde_json::to_string(&settings).expect("settings JSON");
+            let loaded: Settings = serde_json::from_str(&saved).expect("settings JSON");
+            let loaded = loaded.sanitized();
+            assert!(loaded.prioritize_world_textures);
+            assert_eq!(loaded.adaptive_texture_loading, 2);
+            assert_eq!(loaded.avatar_loading_mode, expected);
+            assert_eq!(loaded.loading_avatars, 1);
+        }
+    }
+
+    #[test]
     fn download_connections_stay_automatic_for_earlier_files() {
         assert_eq!(Settings::default().download_connections, DownloadConnections::Automatic);
         // a file written before the setting existed: automatic, the fast
@@ -7693,6 +8387,92 @@ mod tests {
         dir.join("settings.json")
     }
 
+    /// A settings write refused (a file stands where the folder should be)
+    /// keeps the latest state owed, the file left as it was; once the
+    /// folder is free, the retry writes that latest state, and so does the
+    /// last try when the viewer closes. A save blocked
+    /// (settings.json unreadable at start) owes nothing.
+    #[test]
+    fn a_refused_settings_write_is_kept_and_written_later() {
+        static OWED: crate::save_retry::OwedFiles = crate::save_retry::OwedFiles::new("aurora-test-settings-retry", "settings");
+        let dir = scratch_settings_file().parent().expect("scratch folder").to_owned();
+        let folder = dir.join("profile");
+        std::fs::write(&folder, b"in the way").expect("blocker");
+        let path = folder.join("settings.json");
+        let older = Settings {
+            glow: false,
+            ..Settings::default()
+        };
+        let newer = Settings {
+            glow: true,
+            draw_distance: 96.0,
+            ..Settings::default()
+        };
+        older.to_saved().write_owed(&OWED, &path);
+        newer.to_saved().write_owed(&OWED, &path);
+        assert!(!path.exists(), "nothing written while refused");
+        let owed = OWED.owed(&path).expect("kept owed");
+        assert_eq!(Some(owed), newer.to_saved().saved_bytes(), "the latest state only");
+        std::fs::remove_file(&folder).expect("blocker removed");
+        OWED.retry_now();
+        assert_eq!(OWED.owed(&path), None, "nothing owed once written");
+        let read = Settings::load_from(&path);
+        assert!(read.glow);
+        assert_eq!(read.draw_distance, 96.0);
+        // refused again: the viewer closing tries it once more
+        std::fs::remove_file(&path).expect("file removed");
+        std::fs::remove_dir(&folder).expect("folder removed");
+        std::fs::write(&folder, b"in the way").expect("blocker");
+        older.to_saved().write_owed(&OWED, &path);
+        assert!(OWED.owed(&path).is_some());
+        std::fs::remove_file(&folder).expect("blocker removed");
+        assert!(finish_owed(&OWED, std::time::Duration::from_secs(10)), "ended within the bound");
+        assert_eq!(OWED.owed(&path), None, "written at exit");
+        assert!(!Settings::load_from(&path).glow);
+        // blocked: nothing to write, nothing owed
+        let blocked_path = dir.join("blocked").join("settings.json");
+        Settings {
+            save_blocked: true,
+            ..Settings::default()
+        }
+        .write_owed(&OWED, &blocked_path);
+        assert_eq!(OWED.owed(&blocked_path), None);
+        assert!(!blocked_path.exists());
+        OWED.finish();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The old 2FA value waiting for the credential store reaches the file
+    /// through the viewer's own write (`save`'s `write_owed`), and a refused
+    /// write keeps it in the bytes owed, so the retry and the last try at
+    /// exit write it too.
+    #[test]
+    fn the_old_2fa_value_reaches_the_file_through_an_owed_write() {
+        static OWED: crate::save_retry::OwedFiles = crate::save_retry::OwedFiles::new("aurora-test-settings-mfa-retry", "settings");
+        let dir = scratch_settings_file().parent().expect("scratch folder").to_owned();
+        let settings = Settings {
+            mfa_hash: "synthetic-legacy-authorization".into(),
+            ..Settings::default()
+        };
+        // written at once
+        let path = dir.join("settings.json");
+        settings.to_saved().write_owed(&OWED, &path);
+        assert_eq!(OWED.owed(&path), None);
+        assert_eq!(Settings::load_from(&path).mfa_hash, "synthetic-legacy-authorization");
+        // refused, then written by the last try at exit
+        let folder = dir.join("profile");
+        std::fs::write(&folder, b"in the way").expect("blocker");
+        let refused = folder.join("settings.json");
+        settings.to_saved().write_owed(&OWED, &refused);
+        let owed = OWED.owed(&refused).expect("kept owed");
+        assert!(String::from_utf8_lossy(&owed).contains("synthetic-legacy-authorization"));
+        std::fs::remove_file(&folder).expect("blocker removed");
+        assert!(finish_owed(&OWED, std::time::Duration::from_secs(10)), "ended within the bound");
+        assert_eq!(Settings::load_from(&refused).mfa_hash, "synthetic-legacy-authorization");
+        OWED.finish();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn glow_off_survives_saving_and_loading_settings() {
         let path = scratch_settings_file();
@@ -7705,6 +8485,26 @@ mod tests {
         let loaded = Settings::load_from(&path);
 
         assert!(!loaded.glow);
+        let _ = std::fs::remove_dir_all(path.parent().expect("settings directory"));
+    }
+
+    #[test]
+    fn camera_follow_body_part_off_survives_saving_and_loading_settings() {
+        // #5166: Head chosen, saved, then Disabled again: the next start
+        // must read Disabled.
+        let path = scratch_settings_file();
+        let mut settings = Settings::default();
+        settings.camera.third_person_follow_joint = Some(crate::camera::CameraFollowJoint::Head);
+        settings.save_to(&path);
+        let mut loaded = Settings::load_from(&path);
+        assert_eq!(
+            loaded.camera.third_person_follow_joint,
+            Some(crate::camera::CameraFollowJoint::Head)
+        );
+        loaded.camera.third_person_follow_joint = None;
+        loaded.save_to(&path);
+        let reopened = Settings::load_from(&path);
+        assert_eq!(reopened.camera.third_person_follow_joint, None, "{}", read_back(&path)["camera"]);
         let _ = std::fs::remove_dir_all(path.parent().expect("settings directory"));
     }
 
