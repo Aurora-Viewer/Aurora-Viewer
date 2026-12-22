@@ -16639,6 +16639,17 @@ What the inventory must show with these scenarios:
     `AURORA_DEMO_CAM=0.4,0.5,3.5`: the shadow of the legs and the trunk is
     as sharp and as steady as that of the avatar that holds still
     (`AURORA_DEMO_ANIM_LOOP` left out).
+  - `lamp`: of the hits the bounced light keeps from the frames before
+    (rt_gi.wgsl `rays_for`, `counted`), one that a moving lamp lights is
+    left to this frame's ray, and the pixel keeps the count of its rays.
+    Let go with the rays it stood for, a hit went for being near the lamp,
+    so for being bright, and a pixel that had met the dark kept it: at
+    night, at 8 m/s under its own lamps, the back of a vehicle was 24
+    levels of 255 darker than at rest and the ground behind it 8, one or
+    less now. To see with
+    `AURORA_DEMO_PARKED=solid,round,frame,clearance=0.5,drive=8,lamps`,
+    `AURORA_DEMO_POS=80,100` and `AURORA_DEMO_TOD=4`, at frame 840, against
+    the same body at rest there.
   - `wake`: a still surface keeps fewer frames of the light and the sky it
     receives while something goes by (rt_movers.rs, rt_gi.wgsl
     `movers_fresh`): by the step the thing makes a frame over its distance,

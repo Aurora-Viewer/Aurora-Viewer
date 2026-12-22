@@ -3207,8 +3207,11 @@ const PART_START: u32 = 128;
 /// `wake`: a still surface keeps fewer frames near what moves
 /// (rt_gi.wgsl `movers_fresh`).
 const PART_WAKE: u32 = 256;
+/// `lamp`: a kept hit whose light a lamp's move changed goes without the
+/// rays it stood for (rt_gi.wgsl `rays_for`).
+const PART_LAMP: u32 = 512;
 const PARTS_DEFAULT: u32 =
-    PART_STILL | PART_FACING | PART_TWIN | PART_CREASE | PART_STRETCH | PART_TURN | PART_SETTLE | PART_START | PART_WAKE;
+    PART_STILL | PART_FACING | PART_TWIN | PART_CREASE | PART_STRETCH | PART_TURN | PART_SETTLE | PART_START | PART_WAKE | PART_LAMP;
 
 /// What `AURORA_RT_AB` names (`ab_of`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -3375,6 +3378,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
             "settle" => ab.parts |= PART_SETTLE,
             "start" => ab.parts |= PART_START,
             "wake" => ab.parts |= PART_WAKE,
+            "lamp" => ab.parts |= PART_LAMP,
             _ => return Err(name),
         }
     }
@@ -10730,10 +10734,20 @@ mod tests {
             ("PART_SETTLE", PART_SETTLE),
             ("PART_START", PART_START),
             ("PART_WAKE", PART_WAKE),
+            ("PART_LAMP", PART_LAMP),
         ] {
             assert!(gi.contains(&format!("const {name}: u32 = {value}u;")), "{name}");
         }
-        let launch = PART_STILL | PART_FACING | PART_TWIN | PART_CREASE | PART_STRETCH | PART_TURN | PART_SETTLE | PART_START | PART_WAKE;
+        let launch = PART_STILL
+            | PART_FACING
+            | PART_TWIN
+            | PART_CREASE
+            | PART_STRETCH
+            | PART_TURN
+            | PART_SETTLE
+            | PART_START
+            | PART_WAKE
+            | PART_LAMP;
         assert_eq!(gi_parts_of(0, true), launch);
         assert_eq!(gi_parts_of(0, false), launch);
         fn parts(names: &str) -> Result<u32, &str> {
@@ -10750,6 +10764,7 @@ mod tests {
             ("settle", PART_SETTLE),
             ("start", PART_START),
             ("wake", PART_WAKE),
+            ("lamp", PART_LAMP),
         ] {
             assert_eq!(parts(name), Ok(part), "{name}");
             assert_eq!(gi_parts_of(part, true), launch, "{name}");
@@ -10757,12 +10772,12 @@ mod tests {
         }
         assert_eq!(
             parts("glow").map(|named| gi_parts_of(named, false)),
-            Ok(PART_CREASE | PART_STRETCH | PART_TURN | PART_SETTLE | PART_START | PART_WAKE)
+            Ok(PART_CREASE | PART_STRETCH | PART_TURN | PART_SETTLE | PART_START | PART_WAKE | PART_LAMP)
         );
         assert_eq!(parts("twin + crease").map(|named| gi_parts_of(named, true)), Ok(launch));
         assert_eq!(
             parts("twin + crease").map(|named| gi_parts_of(named, false)),
-            Ok(PART_STILL | PART_FACING | PART_STRETCH | PART_TURN | PART_SETTLE | PART_START | PART_WAKE)
+            Ok(PART_STILL | PART_FACING | PART_STRETCH | PART_TURN | PART_SETTLE | PART_START | PART_WAKE | PART_LAMP)
         );
         // (the shadows' own names switch none of them)
         assert_eq!(parts("both+turned+own+lift"), Ok(0));
@@ -11684,8 +11699,8 @@ fn rule(v: vec4<f32>) -> f32 {{
             "seat = seat_then(q, guide.z, seat_n);",
             "let stood = select(origin, seat, reseated);",
             "if (part(PART_WAKE) && (back.moving || any(step_of(world) != vec3<f32>(0.0)))) {",
-            "w *= f32(there) * moved_share(was.hit, was.normal, f32(rays), was.rays, stood + rides, seat_n, origin, n).y;",
-            "sum *= moved_share(pick.hit, pick.normal, f32(rays), was.rays, stood + goes, seat_n, origin, n).x;",
+            "w *= f32(there) * moved_share(was.hit, was.normal, f32(rays), old, stood + rides, seat_n, origin, n).y;",
+            "sum *= moved_share(pick.hit, pick.normal, f32(rays), young, stood + goes, seat_n, origin, n).x;",
             // (the numbers the rule below copies)
             "const JACOBIAN_MAX: f32 = 4.0;",
             "const MOVED_AGES: vec4<f32> = vec4<f32>(0.0, 3.0, 7.0, 15.0);",
@@ -11925,8 +11940,8 @@ fn rule(v: vec4<f32>) -> f32 {{
         for line in [
             "rides = step_since(was.hit);",
             "at = follows(origin, was.hit + rides, any(rides != vec3<f32>(0.0)));",
-            "w *= f32(there) * moved_share(was.hit, was.normal, f32(rays), was.rays, stood + rides, seat_n, origin, n).y;",
-            "sum *= moved_share(pick.hit, pick.normal, f32(rays), was.rays, stood + goes, seat_n, origin, n).x;",
+            "w *= f32(there) * moved_share(was.hit, was.normal, f32(rays), old, stood + rides, seat_n, origin, n).y;",
+            "sum *= moved_share(pick.hit, pick.normal, f32(rays), young, stood + goes, seat_n, origin, n).x;",
         ] {
             assert_eq!(gi.matches(line).count(), 1, "{line}");
         }
@@ -12033,6 +12048,97 @@ fn rule(v: vec4<f32>) -> f32 {{
             let due = received(step, 1.0).expect("a GPU, as above");
             assert!((comes / due - 1.0).abs() < 0.03, "{step} m a frame: {comes} of {due}");
         }
+    }
+
+    /// Beside a lamp that moves a surface receives what it does with no
+    /// memory, however bright the lamp's own light is among what its rays
+    /// meet: a hit whose light changed is left to this frame's rays
+    /// (rt_gi.wgsl `rays_for`), and the others are shared with those kept.
+    /// Let go with all the rays it stood for, the bright hits went and the
+    /// dark ones stayed, and each pixel kept the dark: the back of a
+    /// vehicle that drove at night under its own lamps lost a third of the
+    /// light the road sends it.
+    #[test]
+    fn rt_gi_the_hits_a_moving_lamp_lights_count_as_much_as_the_others_gpu() {
+        let gi = include_str!("shaders/rt_gi.wgsl").replace("\r\n", "\n");
+        for line in [
+            "old = rays_for(was.hit, was.rays, longest);",
+            "young = rays_for(pick.hit, was.rays, longest);",
+            "w *= counted(f32(rays), was.rays, old);",
+            "sum *= counted(f32(rays), was.rays, young);",
+        ] {
+            assert_eq!(gi.matches(line).count(), 1, "{line}");
+        }
+        let own = |name: &str| {
+            let from = gi.find(&format!("\nfn {name}(")).unwrap_or_else(|| panic!("{name}"));
+            let to = from + gi[from..].find("\n}\n").expect("its end") + 3;
+            gi[from..to].to_string()
+        };
+        // x of a hit: 1 where the light changed, 2 where it changes slowly,
+        // 0 elsewhere; its light 6, 2 and a half; met by 2, 3 and 5 rays in ten.
+        // (v.z: 1 the rule, 0 each frame's own ray, -1 the hits let go with
+        // their rays)
+        let rule = format!(
+            "fn light_changed(p: vec3<f32>) -> bool {{ return p.x == 1.0; }}
+fn lamps_fresh(p: vec3<f32>, slowest: f32) -> f32 {{ return select(slowest, 0.5, p.x == 2.0); }}
+{}{}
+var<private> seed: u32;
+fn toss() -> f32 {{
+    seed = seed * 747796405u + 2891336453u;
+    let word = ((seed >> ((seed >> 28u) + 4u)) ^ seed) * 277803737u;
+    return f32(((word >> 22u) ^ word) >> 8u) / 16777216.0;
+}}
+fn glow(kind: f32) -> f32 {{ return select(select(0.5, 2.0, kind == 2.0), 6.0, kind == 1.0); }}
+fn rule(v: vec4<f32>) -> f32 {{
+    seed = u32(v.x) * 1973u + u32(v.y) * 9277u + 26699u;
+    var hit = 0.0;
+    var weight = 0.0;
+    var rays = 0.0;
+    var got = 0.0;
+    for (var frame = 0u; frame < 64u; frame++) {{
+        let u = toss();
+        var chosen = select(select(0.0, 2.0, u < 0.5), 1.0, u < 0.2);
+        var sum = glow(chosen);
+        var count = 1.0;
+        let most = min(rays, 8.0);
+        if (v.z > 0.5 && most > 0.0) {{
+            let old = rays_for(vec3<f32>(hit), most, 8.0);
+            let young = rays_for(vec3<f32>(chosen), most, 8.0);
+            sum *= counted(1.0, most, young);
+            let w = glow(hit) * weight * old * counted(1.0, most, old);
+            sum += w;
+            count += most;
+            if (toss() * sum < w) {{ chosen = hit; }}
+        }} else if (v.z < -0.5 && most > 0.0 && hit != 1.0) {{
+            let old = min(most, select(8.0, 2.0, hit == 2.0));
+            let w = glow(hit) * weight * old;
+            sum += w;
+            count += old;
+            if (toss() * sum < w) {{ chosen = hit; }}
+        }}
+        hit = chosen;
+        rays = count;
+        weight = sum / (count * glow(hit));
+        if (frame >= 32u) {{ got += glow(hit) * weight / 32.0; }}
+    }}
+    return got;
+}}",
+            own("rays_for"),
+            own("counted"),
+        );
+        let received = |how: f32| {
+            let pixels: Vec<[f32; 4]> = (0..49152).map(|i| [(i % 256) as f32, (i / 256) as f32, how, 0.0]).collect();
+            let got = crate::blend_tests::evaluate(&rule, &pixels)?;
+            Some(got.iter().sum::<f32>() / got.len() as f32)
+        };
+        let Some(due) = received(0.0) else {
+            return;
+        };
+        assert!((due - 2.05).abs() < 0.02, "{due}");
+        let comes = received(1.0).expect("a GPU, as above");
+        assert!((comes / due - 1.0).abs() < 0.01, "{comes} of {due}");
+        let let_go = received(-1.0).expect("a GPU, as above");
+        assert!(let_go / due < 0.85, "the model shows the loss: {let_go} of {due}");
     }
 
     /// A hit on what drives takes the light last frame's picture has of it,
@@ -12494,7 +12600,7 @@ fn rule(v: vec4<f32>) -> f32 {{
         assert_eq!(ab_of("smooth"), Ok(Ab { smooth: true, ..none }));
         assert_eq!(ab_of("around"), Ok(Ab { around: true, ..none }));
         assert_eq!(
-            ab_of("both+turned+own+beside+glow+crease+stretch+turn+settle+start+wake,8"),
+            ab_of("both+turned+own+beside+glow+crease+stretch+turn+settle+start+wake+lamp,8"),
             Ok(Ab {
                 height: true,
                 new: true,

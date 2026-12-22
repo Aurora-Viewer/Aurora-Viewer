@@ -198,6 +198,9 @@ const PART_SETTLE: u32 = 64u;
 const PART_START: u32 = 128u;
 // A still surface keeps fewer frames near what moves (`movers_fresh`).
 const PART_WAKE: u32 = 256u;
+// `lamp`: a kept hit whose light a lamp's move changed goes without the rays
+// it stood for (`rays_for`).
+const PART_LAMP: u32 = 512u;
 // The frames that light counts for: at the scale of the settled light beside
 // the pixel, and with none beside it to tell the scale.
 const START_FRAMES: f32 = 8.0;
@@ -1499,23 +1502,37 @@ fn gi_trace_pixel(id: vec3<u32>) {
         // (a hit where the light changed kept the light it had: left; and so
         // is one on something that moved away, `follows`; one that went along
         // and is hidden now brings nothing, and its rays count)
-        if (q.x >= 0 && !light_changed(was.hit) && (there || any(rides != vec3<f32>(0.0)))) {
+        let fair = part(PART_LAMP);
+        if (q.x >= 0 && (fair || !light_changed(was.hit)) && (there || any(rides != vec3<f32>(0.0)))) {
             let longest = select(PICK_RAYS, PICK_RAYS_MOVING, back.moving);
-            was.rays = min(was.rays, 1.0 / lamps_fresh(was.hit, 1.0 / longest)) * spread(world, n, back);
-            pick.rays += was.rays;
-            var w = worth(was.light, was.hit, origin, n) * was.weight * was.rays;
+            was.rays = min(was.rays, select(1.0 / lamps_fresh(was.hit, 1.0 / longest), longest, fair)) * spread(world, n, back);
+            // of the kept rays, those that speak for a hit where last
+            // frame's lies, and for one where this frame's does
+            var old = was.rays;
+            var young = was.rays;
+            if (fair) {
+                old = rays_for(was.hit, was.rays, longest);
+                young = rays_for(pick.hit, was.rays, longest);
+            }
+            var w = 0.0;
+            if (old > 0.0) {
+                w = worth(was.light, was.hit, origin, n) * was.weight * old;
+            }
             // Where the pixel stood then, from the hit: either may have moved
             // (`moved_share`). A hit on something that moves and is not in
             // the table goes along with the surface as often as not: it
             // counts by its rays.
             let stood = select(origin, seat, reseated);
-            if (any(rides != vec3<f32>(0.0)) || (reseated && !was_moving)) {
-                w *= f32(there) * moved_share(was.hit, was.normal, f32(rays), was.rays, stood + rides, seat_n, origin, n).y;
+            if (w > 0.0 && (any(rides != vec3<f32>(0.0)) || (reseated && !was_moving))) {
+                w *= f32(there) * moved_share(was.hit, was.normal, f32(rays), old, stood + rides, seat_n, origin, n).y;
             }
+            w *= counted(f32(rays), was.rays, old);
             let goes = select(vec3<f32>(0.0), step_of(pick.hit), pick_moving && part(PART_WAKE));
             if (sum > 0.0 && (any(goes != vec3<f32>(0.0)) || (reseated && !pick_moving))) {
-                sum *= moved_share(pick.hit, pick.normal, f32(rays), was.rays, stood + goes, seat_n, origin, n).x;
+                sum *= moved_share(pick.hit, pick.normal, f32(rays), young, stood + goes, seat_n, origin, n).x;
             }
+            sum *= counted(f32(rays), was.rays, young);
+            pick.rays += was.rays;
             sum += w;
             if (w > 0.0 && chance(id.xy, frame, 20u).x * sum < w) {
                 pick.hit = was.hit;
@@ -1571,6 +1588,26 @@ fn seat_then(q: vec2<i32>, dist: f32, n: vec3<f32>) -> vec3<f32> {
     let far = params.prev_eye_from_clip * vec4<f32>(ndc, 0.5, 1.0);
     let toward = normalize(far.xyz / far.w);
     return params.prev_camera.xyz + toward * dist + normalize(n - toward) * ray_lift(dist);
+}
+
+// Of `rays` rays kept, those that speak for a hit at `hit`: none where the
+// light changed (`light_changed`), few where a lamp moves (`lamps_fresh`).
+// The pixel keeps the count of them all, and each hit is shared among those
+// that speak for it (`counted`). Let go with its rays instead, a hit went for
+// being near the lamp, which is for being bright, while the pixels that had
+// met the dark kept it: the back of a vehicle that drove under its own lamps
+// at night lost a third of the light the road sends it.
+fn rays_for(hit: vec3<f32>, rays: f32, longest: f32) -> f32 {
+    if (light_changed(hit)) {
+        return 0.0;
+    }
+    return min(rays, 1.0 / lamps_fresh(hit, 1.0 / longest));
+}
+
+// What a hit that `own` rays of this frame and `then` of the `most` kept
+// could have drawn counts for, over what it would if all of them could.
+fn counted(own: f32, most: f32, then: f32) -> f32 {
+    return (own + most) / (own + then);
 }
 
 // What a hit counts for at a surface that moved since last frame, or on
