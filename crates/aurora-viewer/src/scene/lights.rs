@@ -348,7 +348,11 @@ impl Scene {
             if filtered && !light_visible(worn(world, o), world.agent_id, photo_attached, view.others_attached_lights) {
                 continue;
             }
-            let dist = light_dist(center, l.radius, eye);
+            let xf = (o.parent_id != 0 || o.visual_light_image().is_some())
+                .then(|| Self::object_transform(world, idx, now, 0))
+                .flatten();
+            let mut position = xf.map_or(center, |(pos, _, _)| pos);
+            let dist = light_dist(position, l.radius, eye);
             if dist >= view.range {
                 continue;
             }
@@ -356,10 +360,6 @@ impl Scene {
             // falloff (pipeline.cpp: getLightRadius() * 1.5,
             // getLightFalloff(DEFERRED_LIGHT_FALLOFF = 0.5))
             let radius = (l.radius * 1.5).clamp(0.1, 30.0);
-            let xf = (o.parent_id != 0 || o.visual_light_image().is_some())
-                .then(|| Self::object_transform(world, idx, now, 0))
-                .flatten();
-            let mut position = xf.map_or(center, |(pos, _, _)| pos);
             let mut projector = None;
             let mut texture = None;
             if let Some(image) = o.visual_light_image().filter(|i| !i.texture.is_nil())

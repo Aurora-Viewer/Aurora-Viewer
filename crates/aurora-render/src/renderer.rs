@@ -18473,7 +18473,7 @@ impl Backend {
             self.occlusion.encode_prepare(&self.device, &mut encoder, &self.indirect);
         }
         {
-            let ts = if take_first() {
+            let ts = if take_first() && self.timer.as_ref().is_some_and(|t| t.marks) {
                 ts_begin(&self.timer)
             } else {
                 ts_span(&self.timer, Some(MARK_SHADOWS_END), Some(MARK_DEPTH_END))
@@ -20855,7 +20855,7 @@ impl Backend {
                     &self.targets,
                     label,
                     last,
-                    false,
+                    None,
                     ts_span(&self.timer, None, (!split && !st_on).then_some(MARK_BLEND_END)),
                 );
                 bind_mesh(&mut pass, water_copy.map_or(&self.groups.b, |(water_group, _)| water_group));
