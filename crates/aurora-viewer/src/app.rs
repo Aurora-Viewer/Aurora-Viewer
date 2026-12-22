@@ -17705,7 +17705,8 @@ impl App {
         // of AURORA_DEMO_PLANTS=hedge
         if self.demo {
             crate::demo::parked::tick(self.frame_count, &mut self.world);
-            if let Some((eye, target)) = crate::demo::parked::view(self.frame_count) {
+            let view = crate::demo::parked::view(self.frame_count).or_else(|| crate::demo::plants::view(self.frame_count));
+            if let Some((eye, target)) = view {
                 self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
                 self.camera.snap();
             }
