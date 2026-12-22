@@ -40,10 +40,13 @@ pub enum State {
 enum Request {
     Load(u64, PathBuf),
     Save(u64, PathBuf, Document),
-    Flush(Sender<()>),
+    Flush(Sender<bool>),
+    Import(PathBuf, Document, Document, Sender<bool>),
+    Restore(Vec<(PathBuf, String)>, Sender<bool>),
 }
 
 enum Reply {
+    Unsaved(u64, Document),
     Loaded(u64, Result<Option<Document>, String>),
     Saved(u64, Result<(), String>),
 }
@@ -76,12 +79,23 @@ fn read(path: &Path) -> Result<Option<Document>, String> {
         Ok(_) => {}
     }
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    let mut document: Document = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    decode(&bytes).map(Some)
+}
+
+fn decode(bytes: &[u8]) -> Result<Document, String> {
+    if bytes.len() > 1024 * 1024 {
+        return Err("quick views file exceeds 1 MiB".into());
+    }
+    let mut document: Document = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     if document.version != 1 {
         return Err("unsupported quick views version".into());
     }
-    document.slots = quick_only(&document.slots);
-    Ok(Some(document))
+    let slots = quick_only(&document.slots);
+    if slots.len() != document.slots.len() {
+        return Err("invalid or duplicate quick view".into());
+    }
+    document.slots = slots;
+    Ok(document)
 }
 
 fn write(path: &Path, document: &Document) -> Result<(), String> {
@@ -90,6 +104,14 @@ fn write(path: &Path, document: &Document) -> Result<(), String> {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     crate::atomic_file::write(path, &bytes).map_err(|e| e.to_string())
+}
+
+/// Execute both writes on the account queue. A failed import leaves the
+/// live slots and their original file alone.
+fn import(path: &Path, before: &Document, after: &Document) -> Result<(), String> {
+    let backup = path.with_file_name(format!("camera_quick_views.before-legacy-import-{}.json", Uuid::new_v4()));
+    write(&backup, before)?;
+    write(path, after)
 }
 
 impl Store {
@@ -108,8 +130,21 @@ impl Store {
             .join(FILE))
     }
 
-    pub fn path(&self) -> &Path {
-        &self.path
+    pub fn import(&mut self, slots: Vec<CameraShot>) -> Receiver<bool> {
+        let (done, wait) = mpsc::channel();
+        let before = Document {
+            version: 1,
+            slots: self.slots.clone(),
+        };
+        let after = Document { version: 1, slots };
+        self.send(Request::Import(self.path.clone(), before, after, done));
+        wait
+    }
+
+    pub fn restore(&mut self, files: Vec<(PathBuf, String)>) -> Receiver<bool> {
+        let (done, wait) = mpsc::channel();
+        self.send(Request::Restore(files, done));
+        wait
     }
 
     fn send(&mut self, request: Request) -> bool {
@@ -117,16 +152,43 @@ impl Store {
             let (tx, requests) = mpsc::channel();
             let (replies, rx) = mpsc::channel();
             let spawned = std::thread::Builder::new().name("aurora-camera-slots".into()).spawn(move || {
+                // Keep only the newest failed snapshot per account, even across logout.
+                let mut unsaved = std::collections::HashMap::<PathBuf, Document>::new();
                 while let Ok(request) = requests.recv() {
                     match request {
                         Request::Load(generation, path) => {
-                            let _ = replies.send(Reply::Loaded(generation, read(&path)));
+                            let reply = match unsaved.get(&path) {
+                                Some(doc) => Reply::Unsaved(generation, doc.clone()),
+                                None => Reply::Loaded(generation, read(&path)),
+                            };
+                            let _ = replies.send(reply);
                         }
                         Request::Save(generation, path, document) => {
-                            let _ = replies.send(Reply::Saved(generation, write(&path, &document)));
+                            let result = write(&path, &document);
+                            if result.is_err() {
+                                unsaved.insert(path, document);
+                            } else {
+                                unsaved.remove(&path);
+                            }
+                            let _ = replies.send(Reply::Saved(generation, result));
+                        }
+                        Request::Import(path, before, after, done) => {
+                            let ok = !unsaved.contains_key(&path) && import(&path, &before, &after).is_ok();
+                            let _ = done.send(ok);
+                        }
+                        Request::Restore(files, done) => {
+                            let valid = files
+                                .iter()
+                                .all(|(path, text)| !unsaved.contains_key(path) && decode(text.as_bytes()).is_ok());
+                            let ok = valid
+                                && files.iter().all(|(path, text)| {
+                                    path.parent().is_some_and(|dir| std::fs::create_dir_all(dir).is_ok())
+                                        && crate::atomic_file::write(path, text.as_bytes()).is_ok()
+                                });
+                            let _ = done.send(ok);
                         }
                         Request::Flush(done) => {
-                            let _ = done.send(());
+                            let _ = done.send(unsaved.is_empty());
                         }
                     }
                 }
@@ -187,6 +249,13 @@ impl Store {
                 _ => break,
             };
             match reply {
+                Reply::Unsaved(generation, document) if generation == self.generation => {
+                    self.slots = document.slots;
+                    self.state = State::Ready;
+                    self.write_failed = true;
+                    self.prompt_open = true;
+                    changed = true;
+                }
                 Reply::Loaded(generation, result) if generation == self.generation => {
                     changed = true;
                     match result {
@@ -236,7 +305,7 @@ impl Store {
     }
 
     /// A backup worker can wait without blocking the frame thread.
-    pub fn barrier(&mut self) -> Receiver<()> {
+    pub fn barrier(&mut self) -> Receiver<bool> {
         let (done, wait) = mpsc::channel();
         self.send(Request::Flush(done));
         wait
@@ -246,7 +315,7 @@ impl Store {
         if self.worker.is_none() {
             return true;
         }
-        self.barrier().recv_timeout(std::time::Duration::from_secs(5)).is_ok()
+        matches!(self.barrier().recv_timeout(std::time::Duration::from_secs(5)), Ok(true))
     }
 }
 
@@ -389,6 +458,42 @@ mod tests {
     }
 
     #[test]
+    fn account_slots_restore_validates_before_replacement_and_orders_login() {
+        let root = directory();
+        let path = root.join(FILE);
+        let mut store = Store::default();
+        let original = Document {
+            version: 1,
+            slots: vec![shot("Original", 0)],
+        };
+        write(&path, &original).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        for bad in ["{".into(), r#"{"version":2,"slots":[]}"#.into(), " ".repeat(1024 * 1024 + 1)] {
+            assert!(!store.restore(vec![(path.clone(), bad)]).recv().unwrap());
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+        let restored = Document {
+            version: 1,
+            slots: vec![shot("Restored", 0)],
+        };
+        let done = store.restore(vec![(path.clone(), serde_json::to_string(&restored).unwrap())]);
+        store.select(Some(Uuid::from_u128(1)), path.clone());
+        settle(&mut store);
+        assert!(done.recv().unwrap());
+        assert_eq!(store.slots[0].name, "Restored");
+        assert!(store.import(vec![shot("Imported", 0)]).recv().unwrap());
+        assert_eq!(read(&path).unwrap().unwrap().slots[0].name, "Imported");
+        let backup = std::fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| *p != path)
+            .unwrap();
+        assert_eq!(read(&backup).unwrap().unwrap().slots[0].name, "Restored");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn account_slots_failed_writes_retain_edits_and_can_be_retried() {
         let root = directory();
         let path = root.join("account").join(FILE);
@@ -400,10 +505,19 @@ mod tests {
         std::fs::write(path.parent().unwrap(), b"blocks directory").unwrap();
         store.slots.push(shot("Unsaved", 0));
         store.save();
-        settle(&mut store);
+        assert!(!store.flush());
+        store.poll();
         assert!(store.write_failed && store.prompt_open);
         assert_eq!(store.slots[0].name, "Unsaved");
+        store.select(None, PathBuf::new());
+        store.select(Some(Uuid::from_u128(1)), path.clone());
+        assert!(!store.flush());
+        store.poll();
+        assert!(store.write_failed);
+        assert_eq!(store.slots[0].name, "Unsaved");
         std::fs::remove_file(path.parent().unwrap()).unwrap();
+        assert!(!store.import(vec![shot("Import", 0)]).recv().unwrap());
+        assert!(!path.exists());
         store.save();
         settle(&mut store);
         assert!(!store.write_failed);

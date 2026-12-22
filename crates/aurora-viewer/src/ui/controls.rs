@@ -1,5 +1,7 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
+// Second Life viewer, Firestorm and Aperture Viewer sources (indra/):
+//   [Aperture Viewer] newview/skins/default/xui/en/floater_phototools_camera.xml
+//     No individual copyright notice; originally the sources' LICENSE (LGPL 2.1)
 //   newview/llagent.cpp, newview/llagent.h, newview/llagentcamera.cpp,
 //   newview/llagentcamera.h, llui/llf32uictrl.cpp, llui/llf32uictrl.h,
 //   newview/llfloatercamera.cpp, newview/llfloatercamera.h,
@@ -616,9 +618,10 @@ impl ControlsUi {
                         ui.push_id(slot, |ui| {
                             ui.horizontal(|ui| {
                                 ui.label((slot + 1).to_string());
-                                let width = (ui.available_width() - 2.0 * BUTTON_H - 2.0 * ui.spacing().item_spacing.x).max(40.0);
+                                let height = control_height(ui);
+                                let width = (ui.available_width() - 2.0 * height - 2.0 * ui.spacing().item_spacing.x).max(40.0);
                                 ui.add_sized(
-                                    Vec2::new(width, BUTTON_H),
+                                    Vec2::new(width, height),
                                     egui::TextEdit::singleline(name)
                                         .char_limit(64)
                                         .hint_text(aurora_i18n::tr!("camera-quick-name", slot = i64::from(slot) + 1)),

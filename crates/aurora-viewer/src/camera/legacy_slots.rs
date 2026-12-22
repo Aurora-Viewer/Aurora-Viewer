@@ -89,7 +89,7 @@ pub fn parse(bytes: &[u8]) -> Result<Imported, String> {
         }
         let name = match value(&root, &format!("saved_name_camera_view{suffix}")) {
             Llsd::String(s) if !s.trim().is_empty() => s.trim().chars().take(64).collect(),
-            _ => format!("View {number}"),
+            _ => aurora_i18n::tr!("camera-quick-name", slot = i64::from(number)),
         };
         let defaults = CameraSettings::default();
         let mut shot = CameraShot::at_avatar(name, defaults.camera_offset, defaults.focus_offset);
