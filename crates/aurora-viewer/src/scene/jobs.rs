@@ -1672,10 +1672,11 @@ pub(crate) fn order_mesh(indices: &mut [u16], count: usize) {
 pub(super) fn order_mesh_for_cache(indices: &[u16], count: usize) -> (Vec<u16>, Option<Vec<u32>>) {
     if mesh_order() == MeshOrder::Adaptive {
         let start = crate::deep_profile::timer();
-        if let Some((sorted, sources)) = aurora_assets::mesh::try_triangle_order_with_sources(indices, count) {
-            crate::deep_profile::mesh_ordered(start, true, indices.len() / 3);
-            return (sorted, Some(sources));
-        }
+        let ordered = aurora_assets::mesh::try_triangle_order_with_sources(indices, count);
+        crate::deep_profile::mesh_ordered(start, ordered.is_some(), indices.len() / 3);
+        // (a face it refuses keeps its order: an identity, with no source)
+        let (sorted, sources) = ordered.unwrap_or_else(|| (indices.to_vec(), Vec::new()));
+        return (sorted, Some(sources));
     }
     let mut sorted = indices.to_vec();
     order_mesh(&mut sorted, count);
