@@ -301,7 +301,9 @@ pub fn home(settings: &Settings) -> Option<String> {
 pub fn typed_second_life(settings: &Settings) -> Option<&'static str> {
     let typed = settings.grid == GridChoice::Custom && aurora_net::login::is_linden_login(&settings.custom_login_uri);
     typed.then(|| {
-        let beta = authority(&settings.custom_login_uri).is_some_and(|host| host.contains(".aditi."));
+        // the host as the login reads it: `authority` refuses what a service
+        // address cannot have (a query, a fragment), and the login takes
+        let beta = aurora_net::login::login_authority(&settings.custom_login_uri).is_some_and(|host| host.contains(".aditi."));
         if beta { "aditi" } else { "agni" }
     })
 }
@@ -768,6 +770,13 @@ mod tests {
         assert_eq!((home(&settings), typed_second_life(&settings)), (None, Some("agni")));
         settings.custom_login_uri = "https://login.aditi.lindenlab.com/cgi-bin/login.cgi/".into();
         assert_eq!((home(&settings), typed_second_life(&settings)), (None, Some("aditi")));
+        for typed in [
+            "https://LOGIN.ADITI.LINDENLAB.COM/cgi-bin/login.cgi#local",
+            "https://login.aditi.lindenlab.com:443/cgi-bin/login.cgi?x=1",
+        ] {
+            settings.custom_login_uri = typed.into();
+            assert_eq!((home(&settings), typed_second_life(&settings)), (None, Some("aditi")), "{typed}");
+        }
         settings.custom_login_uri = "http://grid.example:8002/".into();
         assert_eq!(home(&settings).as_deref(), Some("grid.example:8002"));
         assert_eq!(typed_second_life(&settings), None);
