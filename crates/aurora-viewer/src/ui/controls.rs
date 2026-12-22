@@ -608,7 +608,7 @@ impl ControlsUi {
                 // The Controls floater starts near the bottom of the screen.
                 // Keep all eight slots reachable without growing past it.
                 let room = (ui.ctx().content_rect().bottom() - ui.cursor().top() - 48.0).clamp(48.0, 240.0);
-                egui::ScrollArea::vertical().max_height(room).show(ui, |ui| {
+                crate::ui::scroll_area::ScrollArea::vertical().max_height(room).show(ui, |ui| {
                     for slot in 0..8u8 {
                         let saved = view.shots.iter().find(|s| s.quick_slot == Some(slot));
                         let name =
