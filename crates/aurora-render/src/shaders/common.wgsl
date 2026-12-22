@@ -2161,9 +2161,6 @@ fn apply_fog_additive(col: vec3<f32>, world_pos: vec3<f32>, in_water: bool) -> v
 
 // ------------------------------------------------------------- shadows
 
-// frame.light_mode.z: the shadow filter of before, with its gaps
-// (AURORA_SHADOW_FILTER=gaps, to compare).
-const SHADOW_FILTER_GAPS: u32 = 0x100u;
 // frame.light_mode.z: the shadow lookup of an object offset along its
 // normal-mapped normal, as before (AURORA_SHADOW_FILTER=mapped; object.wgsl
 // shadow_normal).
@@ -2384,17 +2381,8 @@ fn cascade_shadow(world_pos: vec3<f32>, n: vec3<f32>, cascade: u32) -> f32 {
     let row_x = vec3<f32>(m[0].x, m[1].x, m[2].x);
     let row_z = vec3<f32>(m[0].z, m[1].z, m[2].z);
     let radius = 1.0 / max(length(row_x), 1e-6);
-    // A bilinear compare tap only blends over one texel: taps more than a
-    // texel apart leave flat steps between their ramps, which show as
-    // parallel lines along every shadow edge (in the finest cascade, where
-    // the penumbra covers four to six texels). There the same span takes as
-    // many taps as it covers texels, at most 7 x 7, so that the ramps meet:
-    // the same penumbra, without the lines.
     let span = shadow_span(radius, texel);
-    var taps = shadow_taps(span, texel);
-    if ((frame_light_mode_z() & SHADOW_FILTER_GAPS) != 0u) {
-        taps = 4u;
-    }
+    let taps = shadow_taps(span, texel);
     // On a flat face each texel is compared with its plane; on a round one,
     // and where there is no face (the water, the snow, the wind's debris),
     // with the point's own depth, less two texels of the cascade along the

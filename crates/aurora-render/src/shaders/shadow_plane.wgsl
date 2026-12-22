@@ -42,7 +42,11 @@ const SHADOW_PENUMBRA: f32 = 0.03;
 
 // Taps per axis for a filter spanning `span` (tile coordinates), so that
 // two taps are never more than a texel apart: 4 when they already are not,
-// up to 7 (a span of six texels, the most `shadow_span` gives).
+// up to 7 (a span of six texels, the most `shadow_span` gives). A bilinear
+// compare tap only blends over one texel: further apart they would leave
+// flat steps between their ramps, parallel lines along every shadow edge.
+// `shadow_plane_light` spreads the light as they did, and no wider than the
+// eight texels it reads.
 // Mirrored by `shadow_cull::shadow_taps`, which the tests check.
 fn shadow_taps(span: f32, texel: f32) -> u32 {
     return clamp(u32(ceil(span / texel - 1e-3)) + 1u, 4u, 7u);

@@ -1110,6 +1110,61 @@ mod tests {
         assert!(apart < 0.001, "the same light at both heights: {apart}");
     }
 
+    /// How flat the mask takes a surface for, from the depth alone: a wall is
+    /// flat up to its edge, a limb or a pole is round whatever stands behind
+    /// it, the sky included.
+    #[test]
+    fn gpu_a_pole_is_round_and_a_wall_flat_whatever_is_behind_them() {
+        let Some(gpu) = GpuScene::new() else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        // the camera is at the origin and looks along +y; `t`: how far along
+        // the ray through a pixel the surface is
+        let pole = |r: Vec3| {
+            // upright, 4 cm of radius, its axis 2 m away
+            let (a, b) = (r.x * r.x + r.y * r.y, -2.0 * r.y * 2.0);
+            let left = b * b - 4.0 * a * (4.0 - 0.04 * 0.04);
+            (left >= 0.0).then(|| (-b - left.sqrt()) / (2.0 * a))
+        };
+        // a wall 2 m away turned 40 degrees, which ends at the image's middle
+        let (sin, cos) = 40.0_f32.to_radians().sin_cos();
+        let wall = |r: Vec3| {
+            let t = 2.0 * cos / (r.y * cos + r.x * sin);
+            (r.x < 0.0).then_some(t)
+        };
+        for (behind, far) in [
+            ("the sky", None),
+            ("a wall 8 m behind", Some(10.0f32)),
+            ("a wall 1 m behind", Some(3.0)),
+        ] {
+            let back = |r: Vec3| far.map(|y| y / r.y);
+            let flat = gpu.flatness(|r| pole(r).or_else(|| back(r)));
+            let (mut most, mut seen) = (0.0f32, 0);
+            for (at, flat) in flat.iter().enumerate() {
+                if pole(gpu.ray(at)).is_some() {
+                    most = most.max(*flat);
+                    seen += 1;
+                }
+            }
+            assert!(seen > 5000, "the pole is in the image: {seen}");
+            assert!(most < 0.01, "a pole before {behind} is round: {most}");
+            let flat = gpu.flatness(|r| wall(r).or_else(|| back(r)));
+            let (mut least, mut seen) = (1.0f32, 0);
+            for (at, flat) in flat.iter().enumerate() {
+                let (x, y) = (at as u32 % VIEW, at as u32 / VIEW);
+                // (the ring of the image and the wall's last pixels have no
+                // neighbour to take their normal from)
+                if wall(gpu.ray(at)).is_some() && x < VIEW / 2 - 3 && x > 3 && (3..VIEW - 3).contains(&y) {
+                    least = least.min(*flat);
+                    seen += 1;
+                }
+            }
+            assert!(seen > 100_000, "the wall is in the image: {seen}");
+            assert!(least > 0.99, "a wall before {behind} is flat up to its edge: {least}");
+        }
+    }
+
     /// A ground plane seen from 10 m above, a 2 m square slab at some
     /// height above it, a sun 45 degrees up, on a 1024 x 512 shadow atlas
     /// (the first tile holds the cascade; a tile is as high as the atlas).
@@ -1128,7 +1183,7 @@ mod tests {
             let lock = crate::test_gpu::lock();
             let instance = wgpu::Instance::default();
             let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
-            let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).ok()?;
+            let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("soft shadows GPU device");
             let soft = SoftShadows::new(&device);
             Some(GpuScene {
                 device,
@@ -1136,6 +1191,138 @@ mod tests {
                 soft,
                 _lock: lock,
             })
+        }
+
+        /// The projection of `flatness`: 50 degrees, reversed infinite depth.
+        fn eye() -> (Mat4, Mat4) {
+            (
+                glam::camera::rh::proj::directx::perspective_infinite_reverse(50.0_f32.to_radians(), 1.0, 0.1),
+                glam::camera::rh::view::look_at_mat4(Vec3::ZERO, Vec3::Y, Vec3::Z),
+            )
+        }
+
+        /// The ray through the pixel `at` (counted row by row) of `flatness`.
+        fn ray(&self, at: usize) -> Vec3 {
+            let half = 25.0_f32.to_radians().tan();
+            let (x, y) = (at as u32 % VIEW, at as u32 / VIEW);
+            let ndc = |v: u32| (v as f32 + 0.5) / VIEW as f32 * 2.0 - 1.0;
+            Vec3::new(ndc(x) * half, 1.0, -ndc(y) * half).normalize()
+        }
+
+        /// `face_at`'s flatness of every pixel of a view from the origin along
+        /// +y, `surface` giving how far along its ray a pixel's surface is
+        /// (none: the sky).
+        fn flatness(&self, surface: impl Fn(Vec3) -> Option<f32>) -> Vec<f32> {
+            let (device, queue) = (&self.device, &self.queue);
+            let (proj, view) = Self::eye();
+            let vp = proj * view;
+            let depth: Vec<f32> = (0..(VIEW * VIEW) as usize)
+                .map(|at| {
+                    let ray = self.ray(at);
+                    surface(ray).map_or(0.0, |t| {
+                        let clip = vp * (ray * t).extend(1.0);
+                        clip.z / clip.w
+                    })
+                })
+                .collect();
+            let depth_tex = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("test flatness depth"),
+                size: wgpu::Extent3d {
+                    width: VIEW,
+                    height: VIEW,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Depth32Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            });
+            self.upload_depth(&depth_tex, &depth, VIEW, VIEW);
+            let from_clip = crate::renderer::inv_view_proj_rot(proj, view);
+            let mut params = ParamsU::zeroed();
+            params.from_clip = from_clip.to_cols_array_2d();
+            params.pixel[0] = pixel_angle(from_clip, VIEW);
+            params.size = [VIEW, VIEW, 0, 0];
+            let params_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("test flatness params"),
+                size: size_of::<ParamsU>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            queue.write_buffer(&params_buffer, 0, bytemuck::bytes_of(&params));
+            let harness = "
+@group(0) @binding(9) var<storage, read_write> flatness: array<f32>;
+@compute @workgroup_size(8, 8)
+fn test_flatness(@builtin(global_invocation_id) id: vec3<u32>) {
+    let px = vec2<i32>(id.xy);
+    let depth = textureLoad(depth_tex, px, 0);
+    var flat_ = -1.0;
+    if (depth > 0.0) {
+        let pos = seen_at(px, depth);
+        flat_ = face_at(px, depth, pos, length(pos)).flat_;
+    }
+    flatness[id.y * p.size.x + id.x] = flat_;
+}
+";
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("test flatness"),
+                source: wgpu::ShaderSource::Wgsl(format!("{}\n{harness}", source()).into()),
+            });
+            let pipeline = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+                label: Some("test flatness"),
+                layout: None,
+                module: &module,
+                entry_point: Some("test_flatness"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+            let size = u64::from(VIEW * VIEW * 4);
+            let out = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("test flatness out"),
+                size,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            });
+            let readback = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("test flatness readback"),
+                size: crate::readback::readback_size(size),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: params_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&depth_tex.create_view(&Default::default())),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 9,
+                        resource: out.as_entire_binding(),
+                    },
+                ],
+            });
+            let mut encoder = device.create_command_encoder(&Default::default());
+            {
+                let mut pass = encoder.begin_compute_pass(&Default::default());
+                pass.set_pipeline(&pipeline);
+                pass.set_bind_group(0, &group, &[]);
+                pass.dispatch_workgroups(VIEW.div_ceil(8), VIEW.div_ceil(8), 1);
+            }
+            encoder.copy_buffer_to_buffer(&out, 0, &readback, 0, size);
+            queue.submit([encoder.finish()]);
+            let slice = readback.slice(..size);
+            slice.map_async(wgpu::MapMode::Read, |r| r.expect("map"));
+            device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+            let data = slice.get_mapped_range().expect("mapped");
+            bytemuck::cast_slice(&data).to_vec()
         }
 
         /// Fill a depth texture with `values` (a depth texture cannot be a copy

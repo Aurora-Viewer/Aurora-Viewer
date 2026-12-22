@@ -5552,7 +5552,7 @@ fn layer_push(rec: DrawRecord, in: VsIn, model: mat4x4<f32>) -> f32 {
     }
     let vp = shadow_params.vp;
     let along = vec3<f32>(vp[0].z, vp[1].z, vp[2].z);
-    let n = (model * vec4<f32>(vertex_normal(rec, in, vec3<f32>(0.0)), 0.0)).xyz;
+    let n = cofactor(model) * vertex_normal(rec, in, vec3<f32>(0.0));
     let facing = abs(dot(n, along)) * inverseSqrt(max(dot(n, n) * dot(along, along), 1e-30));
     return bitcast<f32>(shadow_params.kind.w) / max(facing, 0.1);
 }

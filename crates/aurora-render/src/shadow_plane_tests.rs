@@ -10,11 +10,13 @@ use glam::{Mat4, Vec3};
 const TILE: u32 = 512;
 const RADIUS: f32 = 6.0;
 const TEXEL: f32 = 2.0 * RADIUS / TILE as f32;
+/// The half extent of a far cascade: a texel of 19 cm, that of the last one
+/// at the default quality.
+const FAR_RADIUS: f32 = 8.0 * RADIUS;
 /// The cascade read: its tile is not the first of the atlas.
 const CASCADE: u32 = 1;
-/// Half extent of the cascade before it, and how much of the scene that one
-/// covers: a texel of it is 2.3 times finer.
-const FINER_RADIUS: f32 = RADIUS / 2.3;
+/// How much finer a texel of the cascade before it is.
+const FINER: f32 = 2.3;
 
 const HARNESS: &str = "
 struct Receiver { vp: mat4x4<f32>, face: vec4<f32>, cascade: vec4<u32> }
@@ -81,7 +83,7 @@ impl Gpu {
         let lock = crate::test_gpu::lock();
         let instance = wgpu::Instance::default();
         let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
-        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).ok()?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("shadow plane GPU device");
         Some(Gpu {
             device,
             queue,
@@ -104,10 +106,15 @@ impl Gpu {
     /// surface of normal `face` (w: 1 read as flat, 0 as round), under a sun
     /// travelling along `light`.
     fn light(&self, map: Map, light: Vec3, casters: &[Vec3], face: glam::Vec4, points: &[Vec3]) -> Vec<f32> {
+        self.light_in(RADIUS, map, light, casters, face, points)
+    }
+
+    /// The same in a cascade of half extent `radius`.
+    fn light_in(&self, radius: f32, map: Map, light: Vec3, casters: &[Vec3], face: glam::Vec4, points: &[Vec3]) -> Vec<f32> {
         let (device, queue) = (&self.device, &self.queue);
         let from = map;
-        let vp = cascade(light, RADIUS);
-        let finer = cascade(light, FINER_RADIUS);
+        let vp = cascade(light, radius);
+        let finer = cascade(light, radius / FINER);
         let map = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("shadow plane test map"),
             size: wgpu::Extent3d {
@@ -311,6 +318,39 @@ fn gpu_a_slanted_face_does_not_shadow_itself() {
             assert!(darkest > 0.999, "{name}, {degrees} degrees from the sun: {darkest}");
         }
     }
+}
+
+/// The same in a far cascade, whose texels are wide: from one to the next a
+/// steep face goes further along the light than the step the merge takes for
+/// the edge of a surface, and its depth is still read at the right place.
+#[test]
+fn gpu_a_steep_face_copied_from_a_finer_cascade_keeps_its_plane() {
+    let Some(gpu) = Gpu::new() else {
+        eprintln!("no GPU adapter: skipped");
+        return;
+    };
+    let light = Vec3::new(0.35, -0.2, -0.9).normalize();
+    // turned about the map's own axis: the whole slope is along one of them
+    let up = Vec3::Z;
+    let right = light.cross(up).normalize();
+    let mut dark = Vec::new();
+    for degrees in [60.0f32, 70.0, 74.0, 76.0, 77.0, 78.0, 80.0, 84.0] {
+        let face = glam::Quat::from_axis_angle(right, degrees.to_radians()) * -light;
+        let b = face.cross(right);
+        let casters = quad(-300.0 * right - 300.0 * b, 600.0 * right, 600.0 * b);
+        let points: Vec<Vec3> = (0..4000)
+            .map(|i| {
+                let i = i as f32;
+                right * ((i * 0.754_877_7).fract() * 24.0 - 12.0) + b * ((i * 0.569_840_3).fract() * 24.0 - 12.0)
+            })
+            .collect();
+        let lit = gpu.light_in(FAR_RADIUS, Map::Merged, light, &casters, face.extend(1.0), &points);
+        let darkest = lit.iter().copied().fold(1.0f32, f32::min);
+        if darkest <= 0.999 {
+            dark.push(format!("{degrees} degrees from the sun: {darkest}"));
+        }
+    }
+    assert!(dark.is_empty(), "{dark:#?}");
 }
 
 /// The shadow of a ledge begins at the ledge: no lit band is left on the wall

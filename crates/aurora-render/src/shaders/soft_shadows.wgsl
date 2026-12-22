@@ -126,7 +126,11 @@ struct Face {
 const FLAT_REACH: f32 = 0.1;
 
 // How much the surface leaves the plane of `n` through `pos` along `axis`, as
-// a curvature (1/m): on the side that leaves it less, since a wall ends.
+// a curvature (1/m): on the side that leaves it less, since a wall ends. A
+// surface that ends on both sides (a limb, a pole, a thin board) is read as
+// round, with the wide margin. What is seen past its edge may be far away:
+// the length is then that to the plane under the pixel, not to what is seen,
+// which would make anything far behind look flat.
 fn bend_at(px: vec2<i32>, axis: vec2<i32>, pos: vec3<f32>, n: vec3<f32>) -> f32 {
     var least = 1e30;
     for (var i = -1; i <= 1; i += 2) {
@@ -134,8 +138,16 @@ fn bend_at(px: vec2<i32>, axis: vec2<i32>, pos: vec3<f32>, n: vec3<f32>) -> f32 
         if (any(at < vec2<i32>(0)) || any(at >= vec2<i32>(p.size.xy))) {
             continue;
         }
-        let d = seen_at(at, max(depth_at(at), 1e-7)) - pos;
-        least = min(least, 2.0 * abs(dot(d, n)) / max(dot(d, d), 1e-12));
+        let there = depth_at(at);
+        // (the sky)
+        if (there <= 0.0) {
+            continue;
+        }
+        let seen = seen_at(at, there);
+        let d = seen - pos;
+        let toward = dot(seen, n);
+        let under = seen * (dot(pos, n) / select(toward, 1e-12, abs(toward) < 1e-12)) - pos;
+        least = min(least, 2.0 * abs(dot(d, n)) / max(min(dot(d, d), dot(under, under)), 1e-12));
     }
     return least;
 }
