@@ -197,13 +197,17 @@ impl App {
         let group = |root: &Uuid| super::inspect::stage_group(w, root);
         let stage = &mut self.imports.own_stage;
         // (another row's mesh, or none: never shown on this one)
-        if stage.stage.extra.as_ref().is_none_or(|extra| extra.id != mesh.0) && stage.stage.model().is_ok() {
+        // (nor a stage still being made for it)
+        let other = stage.stage.extra.as_ref().is_none_or(|extra| extra.id != mesh.0);
+        if other {
+            stage.stage.extra = None;
             stage.stage.clear(&self.scene);
         }
         match mesh.1 {
             Some(model) => stage.stage.extra = Some(crate::object_stage::Extra { id: mesh.0, model }),
-            None if stage.stage.extra.as_ref().is_some_and(|extra| extra.id == mesh.0) => {}
-            None => stage.stage.extra = None,
+            // (its first model is being made: nothing to show yet)
+            None if other => return,
+            None => {}
         }
         stage.stage.update(w, &self.scene, &roots, group, Place::Worn(own), ctx, now);
         stage.worn = true;
@@ -295,6 +299,18 @@ impl App {
             self.remove_ao_preview_copy();
             return;
         }
+        // the stage's ground, light or dark, shared with Inspect's: a change
+        // made in the window is kept, as Inspect keeps it (app/inspect.rs),
+        // one made while the copy is being made too
+        let light = self.ao_ui.stage.light;
+        if self.ao_preview_light.is_some_and(|given| given != light) {
+            self.settings.stage_light = light;
+            if !self.demo {
+                self.settings.save();
+            }
+        }
+        self.ao_ui.stage.light = self.settings.stage_light;
+        self.ao_preview_light = Some(self.settings.stage_light);
         let now = std::time::Instant::now();
         // the set open in the window, which is not always the one in use
         let account = self.settings.ao.accounts.get(&self.world.agent_id).cloned().unwrap_or_default();
@@ -333,16 +349,6 @@ impl App {
         stage.own_bar = false;
         stage.player = false;
         stage.upright = true;
-        // the stage's ground, light or dark, shared with Inspect's: a change
-        // made in the window is kept, as Inspect keeps it (app/inspect.rs)
-        if self.ao_preview_light.is_some_and(|given| given != stage.light) {
-            self.settings.stage_light = stage.light;
-            if !self.demo {
-                self.settings.save();
-            }
-        }
-        stage.light = self.settings.stage_light;
-        self.ao_preview_light = Some(stage.light);
         let joints = stage.wants_joints().then(|| {
             let model = stage.stage.model().ok();
             crate::object_stage::shown_joints(w, &copy, model.map(|m| &**m))

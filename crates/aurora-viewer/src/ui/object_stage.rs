@@ -334,6 +334,14 @@ impl StageUi {
         } else {
             self.over = None;
         }
+        // a double-click on the ground (not on a part to pick, looked for
+        // where the click is) puts the camera back, as the import window's
+        // previews do: the bars have no reset button (human request,
+        // 2026-12-21)
+        if resp.double_clicked() && self.over.is_none() {
+            self.camera = CAMERA;
+            ui.ctx().request_repaint();
+        }
         let pose = self.pose(&model, standing, frame);
         let highlight = if self.picking {
             self.highlight(ui, p, id, &model, showing)
@@ -438,12 +446,6 @@ impl StageUi {
     /// Drag to turn, right or middle drag (or Shift) to move, wheel to come
     /// closer; the arrows, + and - do the same with the keyboard.
     fn steer(&mut self, ui: &egui::Ui, resp: &egui::Response, rect: Rect, middle: Vec2) {
-        // a double-click on the ground (not on a part to pick) puts the
-        // camera back, as the import window's previews do: the bars have no
-        // reset button (human request, 2026-12-21)
-        if resp.double_clicked() && !(self.picking && self.over.is_some()) {
-            self.camera = CAMERA;
-        }
         let camera = &mut self.camera;
         let shift = ui.input(|i| i.modifiers.shift);
         let d = resp.drag_delta();
@@ -542,7 +544,7 @@ impl StageUi {
     ) {
         let now = ui.input(|i| i.time);
         match resp.hover_pos().filter(|_| !resp.dragged()) {
-            Some(at) if now - self.looked > POINTED => {
+            Some(at) if now - self.looked > POINTED || resp.double_clicked() => {
                 self.looked = now;
                 let (from, dir) = view.ray(&model.model, rect, at);
                 self.over = model.pick(standing, frame, &self.bones, from, dir).map(|unit| Hit {
@@ -802,11 +804,8 @@ impl StageUi {
             self.player(ui, p, rect);
             return;
         }
-        let hint = aurora_i18n::tr!("stage-hint-short");
-        let room = ui.available_width() - 8.0;
         let font = egui::FontId::proportional(11.0);
-        let width = ui.painter().layout_no_wrap(hint.to_owned(), font.clone(), p.muted).size().x;
-        if width < room {
+        if let Some((hint, width)) = fitting_hint(ui, &font) {
             let at = egui::pos2(rect.right() - 8.0 - width, rect.center().y);
             widgets::paint_elided(ui, hint, at, width + 1.0, font, self.muted(p));
         }
@@ -1044,6 +1043,22 @@ pub(crate) fn tool_lit(ui: &mut egui::Ui, p: &Palette, dark: bool, icon: &str, t
     super::sheet::icon_at(ui, icon, rect.center(), 16.0, ink);
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, tip));
     resp.on_hover_text(tip).clicked()
+}
+
+/// What the pointer does in a preview, as much of it as the room left in
+/// `ui` holds, and its width: all of it, or how the view is put back alone
+/// (the one a user would not guess, with no button for it).
+pub(crate) fn fitting_hint(ui: &egui::Ui, font: &egui::FontId) -> Option<(&'static str, f32)> {
+    let room = ui.available_width() - 8.0;
+    [aurora_i18n::tr!("stage-hint-short"), aurora_i18n::tr!("stage-hint-reset")]
+        .into_iter()
+        .map(|hint| {
+            let galley = ui
+                .painter()
+                .layout_no_wrap(hint.to_owned(), font.clone(), egui::Color32::PLACEHOLDER);
+            (hint, galley.size().x)
+        })
+        .find(|(_, width)| *width < room)
 }
 
 /// The ground's switch: a sun on the dark ground (to the light one), a moon

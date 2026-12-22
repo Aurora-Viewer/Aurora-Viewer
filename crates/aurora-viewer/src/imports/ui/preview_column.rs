@@ -459,11 +459,9 @@ fn stage_bar(ui: &mut egui::Ui, p: &Palette, rect: egui::Rect, view: &mut aurora
     if switch && crate::ui::object_stage::ground_switch(ui, p, light) {
         ui.data_mut(|data| data.insert_persisted(egui::Id::unique(LIGHT), !light));
     }
-    let hint = aurora_i18n::tr!("stage-hint-short");
     let font = egui::FontId::proportional(11.0);
     let muted = if light { p.bar.lerp_to_gamma(p.muted, 0.25) } else { p.muted };
-    let width = ui.painter().layout_no_wrap(hint.to_owned(), font.clone(), muted).size().x;
-    if width < ui.available_width() - 8.0 {
+    if let Some((hint, width)) = crate::ui::object_stage::fitting_hint(ui, &font) {
         widgets::paint_elided(
             ui,
             hint,
@@ -780,7 +778,7 @@ fn animation_preview(
     if own_avatar {
         *own.wanted = Some(id);
         let (ground, light) = ground(ui, p);
-        if own.stage.stage.model().is_ok() {
+        if own.stage.stage.shows(None) {
             ui.painter().rect_filled(rect, egui::CornerRadius::ZERO, ground);
             own.stage.light = light;
             own.stage.ground_in_bar = true;
@@ -793,7 +791,7 @@ fn animation_preview(
             // the copy and its outfit being made turn the spinner; a stage
             // that came back with nothing to draw (or that RLVa hides) shows
             // its icon alone, as a failed preview does
-            let waiting = matches!(own.stage.stage.model(), Err(crate::object_stage::Absent::Loading));
+            let waiting = matches!(own.stage.stage.model(), Ok(_) | Err(crate::object_stage::Absent::Loading));
             stage(
                 ui,
                 p,
@@ -976,7 +974,7 @@ fn mesh_preview(
     let mut own_drawn = false;
     if on_own {
         let (ground, light) = ground(ui, p);
-        if own.stage.stage.model().is_ok() {
+        if own.stage.stage.shows(Some(id)) {
             ui.painter().rect_filled(rect, egui::CornerRadius::ZERO, ground);
             own.stage.light = light;
             // (its switch is with the tools above)
@@ -990,7 +988,7 @@ fn mesh_preview(
             own_drawn = true;
         } else {
             // our copy and its outfit being made turn the spinner
-            let waiting = matches!(own.stage.stage.model(), Err(crate::object_stage::Absent::Loading));
+            let waiting = matches!(own.stage.stage.model(), Ok(_) | Err(crate::object_stage::Absent::Loading));
             stage(
                 ui,
                 p,
@@ -1251,7 +1249,8 @@ fn stage_keys(ui: &egui::Ui, response: &egui::Response, view: &mut aurora_render
         view.pan[1] += (down - up) * 0.06;
     } else {
         view.yaw += (left - right) * 0.5;
-        view.pitch = (view.pitch + (up - down) * 0.25).clamp(-1.2, 1.4);
+        // (the drag's own limits: a focused view is not turned back)
+        view.pitch = (view.pitch + (up - down) * 0.25).clamp(-1.5, 1.5);
     }
     view.distance = (view.distance * 0.8f32.powf(nearer - further)).clamp(0.2, 20.0);
 }
@@ -1429,6 +1428,36 @@ mod tests {
             "the choice is kept"
         );
         words
+    }
+
+    /// The keys leave a focused view where a drag put it.
+    #[test]
+    fn a_focused_view_keeps_the_pitch_a_drag_gave_it() {
+        let ctx = egui::Context::default();
+        let mut view = aurora_render::preview::View {
+            pitch: 1.45,
+            ..Default::default()
+        };
+        for key in [None, None, Some(egui::Key::ArrowDown)] {
+            let before = view.pitch;
+            let events = key.map(|key| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            });
+            let input = egui::RawInput {
+                events: events.into_iter().collect(),
+                ..Default::default()
+            };
+            crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                let response = ui.interact(ui.max_rect(), ui.scope_id().with("view"), egui::Sense::click_and_drag());
+                response.request_focus();
+                stage_keys(ui, &response, &mut view);
+            }));
+            assert_eq!(view.pitch == before, key.is_none(), "{key:?}: {before} to {}", view.pitch);
+        }
     }
 
     /// Only the moves our AO has an animation for are offered; the menu says

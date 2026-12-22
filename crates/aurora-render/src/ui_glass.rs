@@ -78,7 +78,8 @@ fn blur_region(
     over: Option<egui::Color32>,
 ) -> egui::Shape {
     if !enabled {
-        return egui::Shape::Noop;
+        // (no blur to stand in for: the plain face at once)
+        return over.map_or(egui::Shape::Noop, |face| egui::Shape::rect_filled(rect, radius, face));
     }
     egui::Shape::Callback(egui::PaintCallback {
         rect,
@@ -412,6 +413,15 @@ mod tests {
     }
 
     use super::*;
+
+    /// Glass turned off: a menu over a window still gets its plain face.
+    #[test]
+    fn a_menu_over_a_window_keeps_its_face_without_glass() {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(40.0, 20.0));
+        let shape = |over| blur_region(false, rect, 6.0, 1.0, 1.0, false, over);
+        assert!(matches!(shape(Some(egui::Color32::RED)), egui::Shape::Rect(face) if face.fill == egui::Color32::RED && face.rect == rect));
+        assert!(matches!(shape(None), egui::Shape::Noop));
+    }
 
     #[test]
     fn rounded_windows_sample_their_own_screen_coordinates_at_any_dpi() {

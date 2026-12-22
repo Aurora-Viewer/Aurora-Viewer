@@ -139,3 +139,37 @@ fn the_pose_menu_holds_still_poses_and_plays_the_aos_moves() {
     assert_eq!(MeshPose::Standing.shown(&AoMoves::default()), MeshPose::TPose);
     assert_eq!(MeshPose::APose.animations(&ao), [A_POSE], "the AO never changes a still pose");
 }
+
+/// A move that shifts a joint leaves nothing of it in the still pose chosen
+/// after it, in the same preview.
+#[test]
+fn a_still_pose_drops_what_the_move_before_it_shifted() {
+    let avatars = crate::scene::avatar::AvatarLibrary::load();
+    let rig = &avatars.rig;
+    let mut streamer = AnimStreamer::new(crate::settings::cache_dir());
+    keep_still_poses(&mut streamer, rig);
+    let lift = uuid::Uuid::new_v4();
+    let mut animation = crate::demo::tags::height_animation(rig);
+    animation.looping = true;
+    streamer.insert(lift, Arc::new(crate::scene::anim::BoundAnim::bind(animation, rig)));
+    let torso = rig.names["mTorso"];
+    let mut draft = draft();
+    let mut player = Player::default();
+    let start = Instant::now();
+    let mut height = |draft: &Draft, seconds: f32| {
+        player.tick(draft, rig, &mut streamer, start + Duration::from_secs_f32(seconds));
+        player.pose.as_ref().expect("posed")[torso][3][2]
+    };
+    draft.preview_motion = vec![A_POSE];
+    height(&draft, 0.0);
+    let still = height(&draft, 2.0);
+    draft.preview_motion = vec![lift];
+    height(&draft, 2.1);
+    let lifted = height(&draft, 5.0);
+    assert!(lifted > still + 0.3, "the move lifts it: {lifted} over {still}");
+    draft.preview_motion = vec![A_POSE];
+    height(&draft, 5.1);
+    height(&draft, 8.0);
+    let after = height(&draft, 8.1);
+    assert!((after - still).abs() < 1e-3, "back in its place: {after}, not {still}");
+}

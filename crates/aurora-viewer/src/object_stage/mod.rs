@@ -102,6 +102,9 @@ pub struct Stage {
     pub extra: Option<Extra>,
     /// The model of `extra` last taken: another is not made to wait.
     extra_taken: usize,
+    /// The `extra` the shown model carries, and that of the one under way.
+    extra_shown: Option<Uuid>,
+    extra_asked: Option<Uuid>,
 }
 
 impl Default for Stage {
@@ -119,6 +122,8 @@ impl Default for Stage {
             absent: Absent::Loading,
             extra: None,
             extra_taken: 0,
+            extra_shown: None,
+            extra_asked: None,
         }
     }
 }
@@ -127,6 +132,12 @@ impl Stage {
     /// The model to draw, or why there is none.
     pub fn model(&self) -> Result<&Arc<StageModel>, Absent> {
         self.model.as_ref().ok_or(self.absent)
+    }
+
+    /// Whether there is a model to draw, and it carries `extra` (None: no
+    /// extra): one made for another import row is not shown for this one.
+    pub fn shows(&self, extra: Option<Uuid>) -> bool {
+        self.model.is_some() && self.extra_shown == extra
     }
 
     /// Which model it is.
@@ -144,6 +155,7 @@ impl Stage {
         self.asked = None;
         self.looked = None;
         self.groups.clear();
+        (self.extra_shown, self.extra_asked) = (None, None);
         self.absent = Absent::Loading;
     }
 
@@ -182,6 +194,7 @@ impl Stage {
             self.key = key;
             self.absent = Absent::Nothing;
             self.serial += 1;
+            self.extra_shown = self.extra_asked;
             if let Some(old) = std::mem::replace(&mut self.model, model.map(Arc::new)) {
                 scene.jobs.discard(old);
             }
@@ -227,6 +240,7 @@ impl Stage {
         let (key, tx, ctx) = (input.key, self.tx.clone(), ctx.clone());
         let (lib, previous) = (world.avatar_lib.clone(), self.model.clone());
         self.asked = Some(key);
+        self.extra_asked = self.extra.as_ref().map(|extra| extra.id);
         scene.jobs.run(move || {
             let model = crate::scene::jobs::caught(|| input.prepare(&lib, previous.as_deref())).flatten();
             let _ = tx.send((key, model));

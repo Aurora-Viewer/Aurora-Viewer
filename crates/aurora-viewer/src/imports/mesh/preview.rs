@@ -46,6 +46,12 @@ impl Player {
             .map(|id| crate::world::PlayingAnimation::from_signal(*id, 0, self.started, None))
             .collect();
         self.controller.sync(&playing, now, |id| streamer.get(id));
+        // a still pose keeps no joint where the move before it left it: its
+        // own keys only turn the joints (and place the pelvis)
+        if let [T_POSE | A_POSE] = draft.preview_motion[..] {
+            let joints = self.controller.held_positions().0.len();
+            self.controller.hold_positions((&vec![Some(Vec3::ZERO); joints], None));
+        }
         let base = draft.show_overrides.then(|| imported_base(draft, rig));
         let mut pose = vec![Mat4::IDENTITY.to_cols_array_2d(); rig.len()];
         self.controller.evaluate(rig, now, base.as_ref(), &mut pose);

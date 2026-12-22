@@ -372,3 +372,27 @@ fn picking_follows_the_bones() {
         );
     }
 }
+
+/// A stage made with one import row's mesh is shown for that row alone.
+#[test]
+fn a_stage_is_shown_only_for_the_extra_it_was_made_with() {
+    let (world, model) = worn_model();
+    let scene = crate::scene::Scene::new(
+        std::env::temp_dir().join(format!("aurora-stage-{}", uuid::Uuid::new_v4())),
+        world.avatar_lib.clone(),
+    );
+    let (row, other) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    let mut stage = super::Stage::default();
+    (stage.asked, stage.extra_asked) = (Some(5), Some(row));
+    stage.tx.send((5, Some(model))).expect("the stage listens");
+    assert!(!stage.shows(Some(row)), "still being made");
+    let now = std::time::Instant::now();
+    stage.update(&world, &scene, &[], |_| None, Place::World, &egui::Context::default(), now);
+    assert!(stage.shows(Some(row)));
+    assert!(
+        !stage.shows(Some(other)) && !stage.shows(None),
+        "not for another row nor an animation"
+    );
+    stage.clear(&scene);
+    assert!(!stage.shows(Some(row)) && !stage.shows(None));
+}
