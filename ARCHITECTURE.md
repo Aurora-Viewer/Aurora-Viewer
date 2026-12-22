@@ -715,7 +715,9 @@ only under the resident's own name once the name cache has it
 local block and the block list's part; the list's one sounds part switched
 off for one kind leaves the two other kinds to local blocks (`sound_off`),
 and is refused, with a message, for a resident the asset blacklist holds as
-derendered (it could keep no kind of theirs).
+derendered (it could keep no kind of theirs). A gesture's emitter is the
+resident: `World::sound_blocked` reads the sounds part of their entry alone
+for it, where the reference viewers silence it for any part.
 
 Nearby chat keeps its coordinate frame through the network event queue:
 `aurora-net::ChatMessage::region` is the sending simulator circuit's handle

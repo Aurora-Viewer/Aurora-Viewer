@@ -532,6 +532,41 @@ mod tests {
         assert!(!w.clear_local_blocks(&mut filters, Uuid::nil()));
     }
 
+    /// "Block gesture sounds" unticked on a full block: the entry keeps its
+    /// other parts, and the resident's gestures are heard (their emitter,
+    /// or its parent, is the resident). Their worn and rezzed sounds stay
+    /// blocked, and so does an object blocked by itself.
+    #[test]
+    fn gesture_sounds_let_through_are_heard_while_the_rest_stays_blocked() {
+        let mut w = world();
+        let (jane, prim, asset) = (Uuid::from_u128(1), Uuid::from_u128(5), Uuid::from_u128(71));
+        let heard = |w: &World, object: Uuid| !w.sound_blocked(&object, &jane) && !w.sound_blacklisted(asset, object, jane);
+        assert!(heard(&w, jane));
+        w.block(jane, "Jane Doe", MuteType::Agent).expect("blocked");
+        assert!(!heard(&w, jane) && !heard(&w, prim), "a full block");
+
+        let (list, keep) = sound_off(w.list_blocks_sounds(&jane), w.local_blocks(&jane).sounds, SOUND_GESTURE);
+        assert!(list);
+        w.unblock(jane, "Jane Doe", flag::OBJECT_SOUNDS);
+        for kind in [SOUND_WORN, SOUND_REZZED] {
+            assert!(keep & kind != 0);
+            sound(&mut w, jane, kind);
+        }
+        assert!(w.mutes.is_muted_id(&jane), "the entry keeps its other parts");
+        assert!(heard(&w, jane), "the gestures");
+        assert!(!heard(&w, prim), "a worn or rezzed emitter");
+
+        // ticked again: silent, by the local block alone
+        sound(&mut w, jane, SOUND_GESTURE);
+        assert!(!heard(&w, jane));
+
+        // an object's own block does not depend on its owner's parts
+        let thing = Uuid::from_u128(6);
+        w.block(thing, "Thing", MuteType::Object).expect("blocked");
+        w.unblock(thing, "Thing", flag::TEXT_CHAT);
+        assert!(w.sound_blocked(&thing, &jane));
+    }
+
     /// The sound categories of an owner cannot be kept beside another kind
     /// of entry of the same id (a derendered resident).
     #[test]

@@ -398,8 +398,16 @@ impl World {
 
     /// Object sounds of a blocked owner / object (process_sound_trigger,
     /// process_attached_sound).
+    ///
+    /// Aurora difference: a gesture's emitter is the resident, whose entry
+    /// is then read for its sounds part alone. The three reference viewers
+    /// test the emitter with a plain isMuted (indra/newview/
+    /// llviewermessage.cpp), so an entry that keeps any part (text, voice)
+    /// silences the gestures too, and "Block gesture sounds" unticked in
+    /// the avatar menu (`partial_blocks`) would let nothing through.
     pub fn sound_blocked(&self, object: &Uuid, owner: &Uuid) -> bool {
-        self.mutes.is_muted_id(object)
+        let gesture = object == owner && !owner.is_nil();
+        (!gesture && self.mutes.is_muted_id(object))
             || self.root_muted(object, 0)
             || (!owner.is_nil() && self.mutes.sounds_muted(owner))
             || self.anti_spam.is_blocked(super::anti_spam::Queue::Sound, *object)
