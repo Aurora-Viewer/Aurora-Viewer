@@ -2320,7 +2320,7 @@ impl App {
         }
         // (an adapter known to drop under many downloads keeps them
         // limited: #1545, net_adapters.rs)
-        let net = NetClient::new(crate::net_adapters::startup_mode(settings.download_connections))?;
+        let net = NetClient::new(crate::net_adapters::startup_mode(&settings))?;
         net.set_agent_language(aurora_i18n::grid_language(), settings.language_is_public);
         // the capabilities' client, its requests on the network runtime:
         // a voice session's own runtime ends with it (VoiceHttp)
@@ -16239,6 +16239,7 @@ impl App {
             apply_ui_scale(&self.egui_ctx, &self.settings);
             self.disk_cache.set_limit_mb(self.settings.cache_size_mb);
             self.net.set_bandwidth(bandwidth_kbps(&self.settings));
+            self.net.set_asset_connections(crate::net_adapters::mode(&self.settings));
         }
         self.handle_actions(actions, event_loop);
         if self.vr_at_start && self.in_world() {

@@ -6563,7 +6563,6 @@ ui-options-network = 网络
 ui-options-maximum-bandwidth = 最大带宽
 ui-options-maximum-bandwidth-hint = 模拟主机最多可发送的量。调高后物件、化身及其装扮加载更快；丢包时会自动降低需求。
 ui-options-download-connections = 下载连接数
-ui-options-download-connections-hint = 同时下载多少纹理与网格。“自动”会跟随连接情况；“限制”在区域加载时网络掉线的场合更稳。若检测到在大量下载时会掉线的网卡，则始终保持限制。下次启动时生效。
 ui-options-download-connections-detected = 在这台电脑上，下载将保持受限：检测到 { $adapter }。
 ui-options-download-connections-blocked = 在此电脑上不可用：{ $adapter } 在同时运行过多下载时会断线。
 ui-options-download-connections-automatic = 自动

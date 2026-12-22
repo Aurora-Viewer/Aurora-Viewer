@@ -64,22 +64,25 @@ pub fn page(cx: &mut Cx) {
             },
         );
         // Aurora's own: the adaptive pace by default, the Legacy Viewer's
-        // bounded connections when asked, and always for an adapter known to
-        // drop under the adaptive pace (net_adapters.rs, #1545)
+        // bounded connections or a number of the user's own when asked, and
+        // never more than the bounded ones for an adapter known to drop under
+        // the adaptive pace (net_adapters.rs, #1545)
         let detected = crate::net_adapters::detected();
-        let mut hint = tr!("ui-options-download-connections-hint").to_owned();
+        let mut hint = tr!("ui-options-download-connections-help").to_owned();
         if let Some(adapter) = detected {
             hint.push('\n');
             hint.push_str(&tr!("ui-options-download-connections-detected", adapter = adapter.to_owned()));
         }
         let choices = download_choices(detected);
         let choices: Vec<_> = choices.iter().map(|(v, l, why)| (*v, *l, why.as_deref())).collect();
-        cx.combo_blocked(
+        cx.unfolded().combo_blocked(
             tr!("ui-options-download-connections"),
             &hint,
             &field!(download_connections),
             &choices,
         );
+        let custom = cx.s.download_connections == DownloadConnections::Custom;
+        cx.conditional(custom, |cx| cx.subs(!custom, |cx| downloads_at_once(cx, detected)));
         // Legacy Viewer › Move & View (FSDisableNeighbourRegionConnections)
         cx.toggle(
             tr!("ui-options-no-neighbour-regions"),
@@ -279,10 +282,36 @@ pub fn page(cx: &mut Cx) {
     });
 }
 
+/// The number of the Custom choice. With an adapter known to drop, the slider
+/// stops at what it carries and the help says why; a higher number saved
+/// before is shown as that, and stays saved until the slider is moved.
+fn downloads_at_once(cx: &mut Cx, detected: Option<&str>) {
+    use aurora_i18n::tr;
+    let range = crate::net_adapters::custom_range(detected);
+    let mut hint = tr!("ui-options-downloads-at-once-help").to_owned();
+    if let Some(adapter) = detected {
+        let most = *range.end();
+        hint.push('\n');
+        hint.push_str(&tr!(
+            "ui-options-downloads-at-once-most",
+            count = most,
+            adapter = adapter.to_owned()
+        ));
+    }
+    cx.row(tr!("ui-options-downloads-at-once"), &hint, &field!(downloads_at_once), |ui, s| {
+        let mut shown = s.downloads_at_once.clamp(*range.start(), *range.end());
+        let changed = super::super::slider(ui, &mut shown, range, "");
+        if changed {
+            s.downloads_at_once = shown;
+        }
+        changed
+    });
+}
+
 /// The download connections' choices, and why one cannot be picked: with
 /// an adapter known to drop under the adaptive pace, "Follow the
 /// connection" would take it offline until a reboot (#1545).
-fn download_choices(detected: Option<&str>) -> [(DownloadConnections, &'static str, Option<String>); 3] {
+fn download_choices(detected: Option<&str>) -> [(DownloadConnections, &'static str, Option<String>); 4] {
     use aurora_i18n::tr;
     let blocked = detected.map(|adapter| tr!("ui-options-download-connections-blocked", adapter = adapter.to_owned()).to_string());
     [
@@ -297,6 +326,7 @@ fn download_choices(detected: Option<&str>) -> [(DownloadConnections, &'static s
             blocked,
         ),
         (DownloadConnections::Limited, tr!("ui-options-download-connections-limited"), None),
+        (DownloadConnections::Custom, tr!("ui-options-download-connections-custom"), None),
     ]
 }
 
