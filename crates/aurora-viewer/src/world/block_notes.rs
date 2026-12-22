@@ -24,6 +24,8 @@
 use super::mutes::{Mute, MuteList, MuteType};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use uuid::Uuid;
 
 /// The notes' file in an account's settings folder; the settings backup
@@ -130,7 +132,15 @@ impl Note {
             text: String::new(),
         }
     }
+
+    /// The user wrote something in it: a reason or a text.
+    fn written(&self) -> bool {
+        self.reason.is_some() || !self.text.is_empty()
+    }
 }
+
+/// Seconds before a write that failed is tried again.
+const RETRY: i64 = 30;
 
 /// A block just made from Aurora: the "Why?" dialog asks for its note.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -152,6 +162,11 @@ pub struct BlockNotes {
     /// server's (the server's answer may confirm a list without changing it).
     synced: Option<(u64, bool)>,
     dirty: bool,
+    /// Set by the last write of this account's notes when it failed: they
+    /// are written again (`RETRY`), as nothing else holds them.
+    failed: Arc<AtomicBool>,
+    /// When a failed write was last tried again.
+    retried: i64,
     /// The entries of the block list last looked at: one that leaves it
     /// here loses its note, whatever the list's source.
     listed: BTreeSet<Key>,
@@ -198,6 +213,10 @@ impl BlockNotes {
             self.synced = Some(seen);
             self.follow(&mutes.entries(), seen.1, now);
         }
+        if self.failed.load(Ordering::Acquire) && now.abs_diff(self.retried) >= RETRY as u64 {
+            self.retried = now;
+            self.dirty = true;
+        }
         self.flush(accounts);
     }
 
@@ -232,6 +251,8 @@ impl BlockNotes {
         if self.enabled && self.dirty && self.agent.is_nil() && !agent.is_nil() && accounts.is_some() {
             self.load(accounts, agent);
         }
+        // the last chance of a write that failed
+        self.dirty |= self.enabled && self.failed.load(Ordering::Acquire);
         self.flush(accounts);
     }
 
@@ -267,13 +288,20 @@ impl BlockNotes {
             }
         };
         // a block made before this first reading (still nobody's notes)
-        // keeps its date and note; another account's never mix in
+        // keeps its date and note; another account's never mix in. One with
+        // a date alone gives way to what the file says of the same entry
         if self.agent.is_nil() {
             self.dirty |= !self.notes.is_empty();
-            notes.append(&mut self.notes);
+            for (key, early) in std::mem::take(&mut self.notes) {
+                if early.written() || !notes.get(&key).is_some_and(Note::written) {
+                    notes.insert(key, early);
+                }
+            }
         }
         self.notes = notes;
         self.agent = agent;
+        // (a write still queued for another account answers its own flag)
+        self.failed = Arc::default();
         self.synced = None;
         self.listed.clear();
         self.version += 1;
@@ -294,13 +322,16 @@ impl BlockNotes {
             return;
         };
         let (path, text) = (Self::file(dir, &self.agent), to_text(&self.notes));
+        let failed = self.failed.clone();
         crate::saves::replace(path.clone(), move || {
             if let Some(dir) = path.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
-            if let Err(e) = crate::atomic_file::publish(&path, text.as_bytes()) {
+            let result = crate::atomic_file::publish(&path, text.as_bytes());
+            if let Err(e) = &result {
                 log::warn!("block notes: {e}");
             }
+            failed.store(result.is_err(), Ordering::Release);
         });
     }
 
@@ -324,13 +355,17 @@ impl BlockNotes {
     }
 
     /// A new entry blocked from Aurora: its real date, and the "Why?"
-    /// dialog when `ask`.
+    /// dialog when `ask`. A note already written for it stays: an unblock
+    /// takes its note, so the entry was still blocked, and looked new only
+    /// because the server's list had not come yet.
     pub fn blocked(&mut self, key: Key, name: &str, object: bool, now: i64, ask: bool) {
         if !self.enabled {
             return;
         }
-        self.notes.insert(key.clone(), Note::dated(now, false));
-        self.changed();
+        if !self.notes.get(&key).is_some_and(Note::written) {
+            self.notes.insert(key.clone(), Note::dated(now, false));
+            self.changed();
+        }
         if ask {
             self.prompt = Some(Prompt {
                 key,
@@ -695,6 +730,84 @@ mod tests {
         nobody.set_note(key, None, "early", 100);
         nobody.flush(Some(&dir));
         assert!(nobody.dirty, "kept for the account's first reading");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Blocking again an entry that was still blocked (the server's list had
+    /// not come yet) keeps what was written of it, whether the file was read
+    /// before the block or after it.
+    #[test]
+    fn a_block_made_again_keeps_the_written_note() {
+        let dir = cache_dir("again");
+        let me = Uuid::from_u128(99);
+        let path = BlockNotes::file(&dir, &me);
+        let (ann, bob) = (Key::Id(Uuid::from_u128(1)), Key::Id(Uuid::from_u128(2)));
+        let mut file = on();
+        file.set_note(ann.clone(), Some(Reason::Scam), "saved", 50);
+        file.notes.insert(bob.clone(), Note::dated(50, true));
+        std::fs::create_dir_all(path.parent().expect("account folder")).expect("folder");
+        std::fs::write(&path, to_text(&file.notes)).expect("file");
+        for read_first in [true, false] {
+            let mut n = on();
+            if read_first {
+                assert!(n.load(Some(&dir), me));
+            }
+            n.blocked(ann.clone(), "Ann", false, 200, false);
+            n.blocked(bob.clone(), "Bob", false, 200, false);
+            if !read_first {
+                assert!(n.load(Some(&dir), me));
+            }
+            let kept = n.get(&ann).expect("kept");
+            assert_eq!((kept.date, kept.reason, kept.text.as_str()), (50, Some(Reason::Scam), "saved"));
+            // nothing written of Bob: the block's own date
+            assert_eq!(n.get(&bob), Some(&Note::dated(200, false)));
+        }
+        // written before the file was read: the newer words win
+        let mut n = on();
+        n.set_note(ann.clone(), None, "newer", 200);
+        assert!(n.load(Some(&dir), me));
+        assert_eq!(n.get(&ann).map(|x| x.text.as_str()), Some("newer"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A write that failed is tried again later, and once more as the
+    /// session ends: the notes are nowhere else.
+    #[test]
+    fn a_failed_write_is_tried_again() {
+        let dir = cache_dir("retry");
+        let me = Uuid::from_u128(99);
+        let path = BlockNotes::file(&dir, &me);
+        let wait = || assert!(crate::saves::wait_for(&path, std::time::Duration::from_secs(10)));
+        let mut mutes = MuteList::default();
+        mutes.reset(me);
+        let mut n = on();
+        n.tick(&mutes, me, Some(&dir), 100);
+        let key = Key::Id(Uuid::from_u128(1));
+        n.set_note(key.clone(), None, "typed", 100);
+        // a folder in the file's place: the write fails
+        std::fs::create_dir_all(path.join("in the way")).expect("folder");
+        n.tick(&mutes, me, Some(&dir), 100);
+        wait();
+        assert!(n.failed.load(Ordering::Acquire) && !n.dirty);
+        n.tick(&mutes, me, Some(&dir), 100 + RETRY);
+        wait();
+        assert!(n.failed.load(Ordering::Acquire), "tried, and failed again");
+        std::fs::remove_dir_all(&path).expect("out of the way");
+        // not before its time; then written, and not again after that
+        n.tick(&mutes, me, Some(&dir), 101 + RETRY);
+        wait();
+        assert!(!path.exists());
+        n.tick(&mutes, me, Some(&dir), 100 + 2 * RETRY);
+        wait();
+        let written = parse(&std::fs::read_to_string(&path).expect("written"));
+        assert_eq!(written.get(&key).map(|x| x.text.as_str()), Some("typed"));
+        assert!(!n.failed.load(Ordering::Acquire));
+        // the session's end does not wait for the next try
+        n.failed.store(true, Ordering::Release);
+        std::fs::remove_file(&path).expect("removed");
+        n.finish(me, Some(&dir));
+        wait();
+        assert!(path.is_file());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
