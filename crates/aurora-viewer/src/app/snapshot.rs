@@ -404,9 +404,9 @@ pub(super) struct Snapshots {
     /// The field of view before the viewfinder opened: its focal length
     /// is the photo's, the view gets this back when it closes.
     pub(super) fov_before: Option<f32>,
-    /// The shadow quality and ambient occlusion last given to the renderer
-    /// (`photo_render_settings`).
-    pub(super) quality_drawn: Option<(u8, u8)>,
+    /// The shadow quality, the ambient occlusion and the shader paths kept
+    /// (`photo_paths`) last given to the renderer (`photo_render_settings`).
+    pub(super) quality_drawn: Option<(u8, u8, bool)>,
     /// The viewfinder's tilt (radians) when it last closed: the view is
     /// levelled meanwhile, the next opening takes it back (feedback 585:
     /// leaving the photo mode to change a setting lost the angle).
@@ -2093,7 +2093,11 @@ impl App {
         self.photo_light();
         // the photo's shadows and occlusion reach the renderer when they
         // change (the window opening and closing included), not every frame
-        let drawn = (self.photo_shadow_quality(), self.photo_ambient_occlusion());
+        let drawn = (
+            self.photo_shadow_quality(),
+            self.photo_ambient_occlusion(),
+            snapshot::light::photo_paths(&self.settings, &self.snapshots.ui.light, self.panels.snapshot),
+        );
         if self.snapshots.quality_drawn != Some(drawn) {
             self.snapshots.quality_drawn = Some(drawn);
             renderer.apply_settings(self.photo_render_settings());
@@ -2105,7 +2109,7 @@ impl App {
             // (no time limit for the pipelines: without them the photo
             // would not have the quality's MSAA, nor the shadows it asks)
             let settled = pending == 0 && !self.photo_quality_climbing();
-            if (off || settled || t.elapsed() >= snapshot::quality::DETAIL_WAIT) && renderer.settings_applied() {
+            if (off || settled || t.elapsed() >= snapshot::quality::DETAIL_WAIT) && renderer.photo_ready() {
                 log::info!(
                     "photo quality: details loaded in {} ms ({pending} textures left)",
                     t.elapsed().as_millis()
@@ -2298,13 +2302,12 @@ impl App {
                 // them out while they are off, `ShaderPaths`)
                 let quality =
                     self.settings.photo_held.is_some() && (self.scene.textures.pending_in_view() > 0 || self.photo_quality_climbing());
-                if !self.snapshots.ui.pano && (quality || !renderer.settings_applied()) && !std::mem::take(&mut self.snapshots.detail_ready)
-                {
+                if !self.snapshots.ui.pano && (quality || !renderer.photo_ready()) && !std::mem::take(&mut self.snapshots.detail_ready) {
                     if self.snapshots.detail_wait.is_none() && !self.photo_busy() {
                         log::info!(
                             "photo quality: waiting for {} textures{}{}",
                             self.scene.textures.pending_in_view(),
-                            if renderer.settings_applied() { "" } else { " and the pipelines" },
+                            if renderer.photo_ready() { "" } else { " and the pipelines" },
                             if self.photo_quality_climbing() {
                                 ", the boost climbing"
                             } else {
@@ -3479,7 +3482,7 @@ LUT_3D_SIZE {n}
         // which the readings must hold, nor on the readings of small 3D
         // targets (`quality_may_raise`)
         let wait = if fit.climbing { FIT_SETTLE } else { FIT_RAISE_AFTER };
-        let may_raise = quality_may_raise(now.duration_since(fit.changed), since_small, wait) && renderer.settings_applied();
+        let may_raise = quality_may_raise(now.duration_since(fit.changed), since_small, wait) && renderer.photo_ready();
         let current = fit.step;
         let from = quality_fit_from(current, fit.held_start, may_raise);
         let plan = self.photo_quality_plan(renderer, held.user(), from, may_raise);

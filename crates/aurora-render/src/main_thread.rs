@@ -1731,9 +1731,18 @@ impl Renderer {
         self.last_stats.settings == Some(self.settings)
     }
 
+    /// A photo taken now has everything the settings last applied draw:
+    /// [`Self::settings_applied`], or the pipelines still compiling would
+    /// draw the same picture (a set that only leaves unused shader paths out,
+    /// or the photo window's, made before a mirror is in the view).
+    pub fn photo_ready(&self) -> bool {
+        self.last_stats.photo_settings == Some(self.settings)
+    }
+
     /// The last frame the backend finished had the sorted order in place of
     /// the stochastic one, whose pipelines are still to come. Apart from
-    /// [`Self::settings_applied`]: a photo does not wait for them.
+    /// [`Self::settings_applied`] and [`Self::photo_ready`]: a photo does not
+    /// wait for them.
     pub fn order_pending(&self) -> bool {
         self.last_stats.order_pending
     }
