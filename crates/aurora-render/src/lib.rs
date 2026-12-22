@@ -244,6 +244,8 @@ pub mod vulkan_drivers;
 pub mod vulkan_layers;
 pub mod water_effects;
 pub mod water_fft;
+#[cfg(test)]
+mod water_mirror_tests;
 mod water_ocean_gpu;
 mod water_optics;
 pub mod water_sea;

@@ -34,6 +34,7 @@ pub mod currency;
 pub mod estate;
 pub mod experience;
 pub mod fetch;
+mod fetch_hosts;
 mod fetch_pace;
 pub mod freeze;
 pub mod god;
@@ -98,6 +99,7 @@ pub use social::{CallMethod, GroupMembership, HistoryLine, MuteListSource, Sessi
 pub use stats::{NetStats, NetStatsSnapshot};
 pub use types::*;
 
+use fetch_hosts::HostLimits;
 use parking_lot::Mutex;
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -163,7 +165,8 @@ pub(crate) fn simulator_tls() -> Result<rustls::ClientConfig, NetError> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AssetConnections {
     /// Follow the link (`fetch_pace.rs`): from 24 up to 192 while it keeps
-    /// up. Aurora's default.
+    /// up. Aurora's default. Fewer to another grid's host (`fetch_hosts.rs`),
+    /// in both modes.
     Adaptive,
     /// A fixed 24 requests and at most 32 kept connections per host, like
     /// the Legacy Viewer's bounded llcorehttp policy
@@ -331,27 +334,39 @@ impl NetClient {
         // decoding, a 30 s connect timeout and up to 10 redirects. Some
         // assets are served with an odd Content-Encoding that must not
         // make the fetch fail.
-        let (fetch_slots, idle_per_host) = asset_limits(asset_connections, fetch_slots_override());
+        let slots_override = fetch_slots_override();
+        let (fetch_slots, idle_per_host) = asset_limits(asset_connections, slots_override);
         match fetch_slots {
             None => log::info!("asset fetch: adaptive (24 to {} requests at once)", fetch_pace::MAX),
             Some(n) => log::info!("asset fetch: limited to {n} requests at once, {idle_per_host} kept connections per host"),
         }
+        if slots_override.is_none() {
+            log::info!("asset fetch: at most {}", fetch_hosts::describe());
+        }
         let asset_tls = simulator_tls()?;
-        let asset_http = aurora_proxy::http_client(|b| {
-            // an answer that stops arriving is given up long before a mesh's
-            // transfer timeout (fetch::STALL_TIMEOUT)
-            fetch::cut_when_stalled(
-                b.user_agent(aurora_version::user_agent())
-                    .pool_max_idle_per_host(idle_per_host)
-                    .connect_timeout(std::time::Duration::from_secs(30))
-                    .gzip(false)
-                    .redirect(reqwest::redirect::Policy::limited(10))
-                    .tls_backend_preconfigured(asset_tls),
-                fetch::STALL_TIMEOUT,
-            )
-        })
-        .map_err(|e| NetError::Http(e.to_string()))?;
-        let (fetcher, fetch_results) = Fetcher::paced(rt.handle(), asset_http, fetch_slots, stats.clone());
+        let asset_client = |pool: &dyn Fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder| {
+            aurora_proxy::http_client(|b| {
+                // an answer that stops arriving is given up long before a mesh's
+                // transfer timeout (fetch::STALL_TIMEOUT)
+                fetch::cut_when_stalled(
+                    pool(b)
+                        .user_agent(aurora_version::user_agent())
+                        .connect_timeout(std::time::Duration::from_secs(30))
+                        .gzip(false)
+                        .redirect(reqwest::redirect::Policy::limited(10))
+                        .tls_backend_preconfigured(asset_tls.clone()),
+                    fetch::STALL_TIMEOUT,
+                )
+            })
+            .map_err(|e| NetError::Http(e.to_string()))
+        };
+        let asset_http = asset_client(&|b| b.pool_max_idle_per_host(idle_per_host))?;
+        let hosts = match slots_override {
+            // (it lifts the other grids' limits too, to compare)
+            Some(n) => HostLimits::fixed(n),
+            None => HostLimits::with_client(asset_client(&fetch_hosts::pool)?),
+        };
+        let (fetcher, fetch_results) = Fetcher::paced(rt.handle(), asset_http, fetch_slots, hosts, stats.clone());
 
         let shared_caps_http = caps_http.clone();
         let login_cancel = Arc::new(login_cancel::LoginCancel::default());
