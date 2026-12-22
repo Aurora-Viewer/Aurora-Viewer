@@ -1984,6 +1984,8 @@ mod tests {
             .expect("the demo object's update");
         world.objects.remove_idx(world.objects.index_of_uuid(&update.full_id).unwrap());
         (handle, update)
+    }
+
     #[test]
     fn friends_filter_follows_wearer_and_updates_live_loops_without_replaying_one_shots() {
         let mut world = hud_world();

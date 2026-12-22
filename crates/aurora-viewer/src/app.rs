@@ -2270,7 +2270,8 @@ fn restore_suppressed_sounds(
             continue;
         }
         suppressed.remove(&id);
-        sounds.apply_object_sound(engine, id, o.sound);
+        sounds.set_radius(id, o.sound.radius);
+        sounds.set_attached_filtered(engine, id, o.sound, world.friend_sound_allowed(id, o.owner_id));
     }
 }
 
