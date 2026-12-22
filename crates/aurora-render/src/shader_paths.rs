@@ -12,8 +12,10 @@
 //! ray tracer's, the sun's shadows; renderer.rs `paths_of`), the others the
 //! frames: they are compiled out once no frame has used them for a while
 //! ([`PathUse`]). A start compiles the paths its settings draw with and no
-//! others ([`ShaderPaths::at_start`]): every path cost a first start four
-//! times the work, half of it the sea's, for sets no frame drew with. A path a frame or the settings need again is
+//! others ([`ShaderPaths::at_start`]; with those of an open photo window,
+//! for a renderer made again under it, renderer.rs `start_paths`): every
+//! path cost a first start four times the work, half of it the sea's, for
+//! sets no frame drew with. A path a frame or the settings need again is
 //! compiled back at once, on the pipeline worker (renderer.rs
 //! `apply_settings`). Until it is there, its feature is not
 //! drawn, as a soft shadow waits for its pipelines: each path is ANDed into

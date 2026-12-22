@@ -4387,6 +4387,40 @@ fn paths_of(traced: RayTracing, s: &RenderSettings) -> ShaderPaths {
         .with(ShaderPaths::WATER_FX, s.water_effects.flags() != 0)
 }
 
+/// The paths a renderer starts with for `s`, before
+/// [`ShaderPaths::at_start`]: those of [`paths_of`], and those kept for the
+/// photo window when the window's own renderer is made again under it (a lost
+/// device), which the first frame would otherwise compile a second set for.
+/// Not for an `external` one (the second camera's, a VR eye's), made from the
+/// settings the window's was made with.
+fn start_paths(traced: RayTracing, s: &RenderSettings, external: bool) -> ShaderPaths {
+    paths_of(traced, s).kept_for_photo(s.photo_paths && !external)
+}
+
+/// The settings the frames draw with while the pipelines of `asked` compile,
+/// `current` those applied: all of `asked` when the set only changes the
+/// frames' paths (`paths_alone`: the same targets draw meanwhile, and a photo
+/// need not wait for the set, `Backend::photo_waits`). Otherwise the samples,
+/// SSR, soft shadows and Ray Reconstruction come with their pipelines (the
+/// sun shadows and the traced light wait for theirs in the frame,
+/// `shader_paths`; the soft shadows' mask is made once the pipelines that
+/// read it are there; the G-buffer keeps the format of the pipelines in use,
+/// `gbuf_pipelines`).
+fn settings_meanwhile(current: &RenderSettings, asked: RenderSettings, paths_alone: bool) -> RenderSettings {
+    if paths_alone {
+        return asked;
+    }
+    RenderSettings {
+        aa: current.aa,
+        ssr: current.ssr,
+        dlss: current.dlss,
+        dlss_rr: current.dlss_rr,
+        soft_shadows: current.soft_shadows,
+        rain_surfaces: current.rain_surfaces,
+        ..asked
+    }
+}
+
 /// The MSAA samples the scene is drawn with under `aa`, on a device that has
 /// the counts of `supported`.
 fn scene_samples(supported: &[u32], aa: AntiAliasing) -> u32 {
@@ -7481,7 +7515,11 @@ impl Backend {
         // took (46 s before the first window of a new build instead of
         // 13, #6165)
         let msaa_samples = scene_samples(&msaa_supported, start.aa);
-        let mut shader_paths = ShaderPaths::at_start(paths_of(crate::rt_shadows::traced(&device, external, start.ray_tracing), &start));
+        let mut shader_paths = ShaderPaths::at_start(start_paths(
+            crate::rt_shadows::traced(&device, external, start.ray_tracing),
+            &start,
+            external,
+        ));
         let gbuf_wide: Vec<u32> = if device.features().contains(GBUF_WIDE) {
             let wide = adapter.get_texture_format_features(wgpu::TextureFormat::Rgba16Unorm).flags;
             [1u32, 2, 4, 8].into_iter().filter(|n| wide.sample_count_supported(*n)).collect()
@@ -11749,22 +11787,8 @@ impl Backend {
                 self.apply_settings_with(s, Some((samples, gbuf, scene, impostors)));
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {
-                // the other settings now, the samples, SSR, soft shadows and
-                // Ray Reconstruction with their pipelines (the sun shadows
-                // and the traced light wait for theirs in the frame,
-                // `shader_paths`; the soft shadows'
-                // mask is made once the pipelines that read it are there; the
-                // G-buffer keeps the format of the pipelines in use,
-                // `gbuf_pipelines`)
-                let now = RenderSettings {
-                    aa: self.settings.aa,
-                    ssr: self.settings.ssr,
-                    dlss: self.settings.dlss,
-                    dlss_rr: self.settings.dlss_rr,
-                    soft_shadows: self.settings.soft_shadows,
-                    rain_surfaces: self.settings.rain_surfaces,
-                    ..s
-                };
+                // (what can be drawn without the set now, the rest with it)
+                let now = settings_meanwhile(&self.settings, s, paths_alone);
                 if now != self.settings {
                     self.apply_settings_with(now, None);
                 }
@@ -23265,6 +23289,58 @@ mod tests {
         );
         // (nothing is traced with the shadows off)
         assert!(!paths_of(traced, &off).contains(ShaderPaths::TRACED));
+    }
+
+    #[test]
+    fn a_renderer_made_again_under_the_photo_window_starts_with_its_paths() {
+        let untraced = RayTracing::default();
+        let closed = RenderSettings::default();
+        let open = RenderSettings {
+            photo_paths: true,
+            ..closed
+        };
+        assert!(!paths_of(untraced, &open).contains(ShaderPaths::MIRROR));
+        // one set, not one without the mirror's path then one with it (#6979)
+        assert_eq!(start_paths(untraced, &open, false), paths_of(untraced, &open) | ShaderPaths::MIRROR);
+        assert_eq!(start_paths(untraced, &closed, false), paths_of(untraced, &closed));
+        // the second camera's and the VR eyes': made from the settings the
+        // window's renderer started with, not those of the moment
+        assert_eq!(start_paths(untraced, &open, true), paths_of(untraced, &open));
+    }
+
+    #[test]
+    fn only_a_set_for_other_targets_holds_settings_back() {
+        let current = RenderSettings {
+            aa: AntiAliasing::Taa,
+            ssr: false,
+            dlss: false,
+            dlss_rr: false,
+            soft_shadows: false,
+            rain_surfaces: false,
+            photo_paths: false,
+            ..Default::default()
+        };
+        let asked = RenderSettings {
+            aa: AntiAliasing::Smaa,
+            ssr: true,
+            dlss: true,
+            dlss_rr: true,
+            soft_shadows: true,
+            rain_surfaces: true,
+            photo_paths: true,
+            ..current
+        };
+        // the frames' paths alone: all at once, a photo then has the settings
+        // it waits for (`Renderer::photo_ready`, #6979)
+        assert_eq!(settings_meanwhile(&current, asked, true), asked);
+        // other targets: these with their pipelines, the rest now
+        assert_eq!(
+            settings_meanwhile(&current, asked, false),
+            RenderSettings {
+                photo_paths: true,
+                ..current
+            }
+        );
     }
 
     #[test]

@@ -18004,10 +18004,11 @@ What the inventory must show with these scenarios:
   where the quality changes the anti-aliasing, as at Potato and Low, nor
   where the shadows or the ambient occlusion are off in Preferences, as
   the shadows at Medium, unless the photo window sets its own level for
-  them, Off included). A start
+  them, Off included; never for the second camera). A start
   compiles only the paths its settings draw with (every path on macOS,
-  whose compiler refused sets without some of them on an M5). A path
-  needed again, or turned on by a setting, is compiled back at once on
+  whose compiler refused sets without some of them on an M5), and the
+  mirror's where the renderer is made again with the photo window open.
+  A path needed again, or turned on by a setting, is compiled back at once on
   the pipeline worker, and its
   feature shows once it is there (a second or a few). On Apple GPUs the
   paths a frame never takes still made the compiler spill the registers
