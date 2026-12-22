@@ -477,10 +477,18 @@ impl Updater {
                 }
                 // the check at launch ended after the login went on past its
                 // wait (#4168): no window over the world, a notice instead
-                Event::Checked { result, blocked, .. } if !self.manual && !self.rollback_notice && !self.on_login_screen => {
+                // (after an update taken back too: its window showed on the
+                // login screen, and was closed for the login to start)
+                Event::Checked { result, blocked, .. } if !self.manual && !self.on_login_screen => {
                     self.last_check = Some(Instant::now());
                     self.policy_pending = false;
-                    if matches!(self.state, State::Checking) {
+                    // (the update taken back was told on the login screen: its
+                    // state would refuse the answer, a required update's too)
+                    if matches!(self.state, State::Rollback) {
+                        self.rollback_notice = false;
+                        self.open = false;
+                    }
+                    if matches!(self.state, State::Checking | State::Rollback) {
                         self.state = State::Idle;
                     }
                     if result.is_err() {
@@ -1033,6 +1041,28 @@ mod tests {
         checked(&updater, Err(Failure::Network));
         updater.poll(&mut Settings::default(), &mut LoginInfo::preview_release("0.2.0"), rt.handle());
         assert!(!updater.open && !updater.policy_pending);
+    }
+
+    /// #4168: the window of an update taken back, closed before the login,
+    /// does not open again over the world, whatever the late answer; a
+    /// required update still applies.
+    #[test]
+    fn a_late_launch_check_does_not_reopen_the_rollback_window() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        for result in [Err(Failure::Network), Ok(None), Ok(Some(release("v0.3.0", true)))] {
+            let required = matches!(&result, Ok(Some(_)));
+            let mut updater = Updater::new(rt.handle(), Channel::Stable);
+            updater.rollback_notice = true;
+            updater.open = false;
+            updater.policy_pending = true;
+            updater.state = State::Rollback;
+            updater.on_login_screen = false;
+            checked(&updater, result);
+            updater.poll(&mut Settings::default(), &mut LoginInfo::preview_release("0.2.0"), rt.handle());
+            assert!(!updater.open, "nothing opens over the world");
+            assert!(!updater.policy_pending);
+            assert_eq!(updater.required(), required);
+        }
     }
 
     /// #4168: "Required updates only" still holds for a late check at launch.

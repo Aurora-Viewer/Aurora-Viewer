@@ -86,6 +86,14 @@ impl App {
             self.cancel_login_wait();
             return;
         }
+        // a required update found while the login was held (its check may
+        // end after the login's own wait, #4168) stops it: the form is back,
+        // with the reason the update gives
+        if self.updater.required() {
+            log::info!("held login dropped: an update is required");
+            self.cancel_login_wait();
+            return;
+        }
         if now >= pending.until {
             self.relogin.pending = None;
             self.relogin.skip = true;
