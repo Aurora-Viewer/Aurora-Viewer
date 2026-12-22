@@ -974,8 +974,8 @@ pub fn history_sections() -> [&'static str; 9] {
 
 /// LLTeleportHistoryPanel::getNextTab with FSTPHistoryTZ: the first six
 /// sections are days starting at midnight in the history's zone (`offset`:
-/// seconds to add to UTC there, 0 for UTC), "6 days ago or earlier" goes
-/// back to the same day of the previous month and "1 month ago or earlier"
+/// seconds to add to UTC there, 0 for UTC), "6 days and older" goes
+/// back to the same day of the previous month and "1 month and older"
 /// to six months ago, both from midnight UTC as the source counts them. A
 /// date in the future counts as today. The returned lookup gives the index
 /// in the translated section titles for each date in the same frame.
