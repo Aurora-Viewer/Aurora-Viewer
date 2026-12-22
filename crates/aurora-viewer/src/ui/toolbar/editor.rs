@@ -1000,6 +1000,19 @@ pub fn demo_settings(settings: &mut ToolbarSettings, layout: &Layout) {
         }
         return;
     }
+    // the Aurora menu's button on another edge, the rest as by default
+    if mode.starts_with("aurora-menu-") {
+        *settings = ToolbarSettings::default();
+        settings.compose_top();
+        settings.compose_chat(layout);
+        let button = crate::ui::bars::top::button("aurora_menu", "wolf");
+        let mut transaction = ToolbarUi {
+            pending: Some(Edit::Insert(proximity_bar(mode), button, usize::MAX)),
+            ..Default::default()
+        };
+        transaction.commit(layout, settings);
+        return;
+    }
     if mode.starts_with("separators")
         || mode.starts_with("conversations-")
         || mode.starts_with("split-controls")
@@ -1606,7 +1619,7 @@ pub fn demo_events(ctx: &egui::Context, frame: u64, state: &mut ToolbarUi) -> Ve
     let Some(mode) = demo_mode() else {
         return Vec::new();
     };
-    if mode.starts_with("notecard-") {
+    if mode.starts_with("notecard-") || mode.starts_with("aurora-menu-") {
         return Vec::new();
     }
     if mode.starts_with("notice") {
