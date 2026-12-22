@@ -537,7 +537,10 @@ fn dragging_a_chip_reorders_the_chips_and_the_sections_of_all() {
     apply(&mut world, requests.into_iter().map(SearchAction::Find).collect());
     let places_head = aurora_i18n::text("common-places").to_uppercase();
     let people_head = aurora_i18n::text("common-people").to_uppercase();
-    let y_of = |texts: &Texts, text: &str| texts.iter().find(|(_, t)| t == text).map(|(pos, _)| pos.y);
+    let y_of = |texts: &Texts, text: &str| {
+        let head = texts.iter().find(|(_, t)| t == text);
+        head.map(|(pos, _)| pos.y).unwrap_or_else(|| panic!("{text} not drawn"))
+    };
     let texts = w.settle(&mut world);
     assert!(y_of(&texts, &people_head) < y_of(&texts, &places_head), "the default order");
     let at = |texts: &Texts, label: &str| texts.iter().find(|(_, t)| t == label).map(|(pos, _)| *pos).expect("chip");
@@ -625,6 +628,47 @@ fn the_demo_order_is_shown_for_the_launch_and_never_saved() {
     assert!(chips.is_sorted(), "the chips: named first, then the default order");
     assert!(w.settings.aurora_order.is_empty(), "the saved order is untouched");
     assert!(actions.iter().all(|a| !matches!(a, SearchAction::SettingsChanged)));
+}
+
+/// The right click's "Reset the order" on the chip `label`; its actions.
+fn reset_order(w: &mut Window, world: &mut World, label: &str) -> Vec<SearchAction> {
+    let texts = w.settle(world);
+    let at = texts.iter().find(|(_, t)| t == label).map(|(pos, _)| *pos).expect("chip");
+    let press = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Secondary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    w.frame(world, vec![egui::Event::PointerMoved(at), press(true)]);
+    w.frame(world, vec![press(false)]);
+    w.click(world, aurora_i18n::tr!("search-aurora-reset-order"))
+}
+
+/// "Reset the order" puts the default order back and saves it; over the
+/// demo's order, it leaves the saved one alone.
+#[test]
+fn resetting_the_order_saves_it_unless_the_demo_gave_one() {
+    let mine = ["places", "people", "events", "groups", "classifieds"].map(String::from).to_vec();
+    for demo in [false, true] {
+        let mut world = world();
+        let mut w = Window::new("aurora");
+        w.settings.aurora_order = mine.clone();
+        if demo {
+            w.st.aurora_launch_order("groups");
+        }
+        let actions = reset_order(&mut w, &mut world, aurora_i18n::tr!("common-groups"));
+        let saved = actions.iter().any(|a| matches!(a, SearchAction::SettingsChanged));
+        assert_eq!(saved, !demo);
+        assert_eq!(w.settings.aurora_order, if demo { mine.clone() } else { Vec::new() });
+        let texts = w.settle(&mut world);
+        let x_of = |key: &'static str| {
+            let label = aurora_i18n::text(key);
+            texts.iter().find(|(_, t)| t == label).map(|(pos, _)| pos.x).expect("chip")
+        };
+        let chips = ["common-people", "common-places", "search-tab-events", "common-groups"].map(x_of);
+        assert!(chips.is_sorted(), "the default order (demo: {demo})");
+    }
 }
 
 #[test]

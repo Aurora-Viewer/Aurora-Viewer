@@ -105,6 +105,14 @@ fn moved(order: [Tab; 5], from: Tab, to: Tab, before: bool) -> [Tab; 5] {
 #[derive(Clone, Copy)]
 struct ChipDrag(Tab);
 
+/// What the user did to the order of the section chips.
+#[derive(Clone, Copy)]
+enum Reorder {
+    Dropped([Tab; 5]),
+    /// "Reset the order".
+    Default,
+}
+
 impl Kind {
     /// The chip of a Legacy tab (a window opened on a tab: a group link,
     /// the demo).
@@ -184,7 +192,7 @@ pub struct Aurora {
     order: [Tab; 5],
     /// The order of `AURORA_DEMO_SEARCH_ORDER`, for this launch only: it
     /// is read instead of the saved one and never saved, until a chip is
-    /// dragged.
+    /// dragged ("Reset the order" empties it: the default order).
     launch_order: Option<Vec<String>>,
     /// "Price ≤" and "Area ≥" of land sales: empty, no limit.
     land_price: String,
@@ -534,7 +542,20 @@ impl SearchUi {
                 picked = Some(Kind::Web);
             }
         });
-        if let Some(order) = reorder.filter(|o| *o != self.aurora.order) {
+        let order = match reorder {
+            Some(Reorder::Dropped(order)) => Some(order),
+            Some(Reorder::Default) => match &mut self.aurora.launch_order {
+                Some(names) => {
+                    // the saved order stays as it is
+                    names.clear();
+                    self.aurora.order = SECTIONS;
+                    None
+                }
+                None => Some(SECTIONS),
+            },
+            None => None,
+        };
+        if let Some(order) = order.filter(|o| *o != self.aurora.order) {
             self.aurora.order = order;
             self.aurora.launch_order = None;
             settings.aurora_order = if order == SECTIONS {
@@ -606,8 +627,8 @@ impl SearchUi {
 
     /// A section chip is dragged onto another to change the order of the
     /// chips and of the sections of "All"; its right click puts the
-    /// default order back. The chip, and the new order when it changes.
-    fn section_chip_drag(&self, ui: &egui::Ui, p: &Palette, chip: egui::Response, tab: Tab) -> (egui::Response, Option<[Tab; 5]>) {
+    /// default order back. The chip, and what changes the order.
+    fn section_chip_drag(&self, ui: &egui::Ui, p: &Palette, chip: egui::Response, tab: Tab) -> (egui::Response, Option<Reorder>) {
         let chip = chip.interact(Sense::click_and_drag());
         if chip.drag_started_by(egui::PointerButton::Primary) {
             chip.dnd_set_drag_payload(ChipDrag(tab));
@@ -625,13 +646,13 @@ impl SearchUi {
                 .vline(x, r.y_range().shrink(2.0), egui::Stroke::new(2.0, p.violet_light));
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
             if chip.dnd_release_payload::<ChipDrag>().is_some() {
-                out = Some(moved(self.aurora.order, drag.0, tab, before));
+                out = Some(Reorder::Dropped(moved(self.aurora.order, drag.0, tab, before)));
             }
         }
         if self.aurora.order != SECTIONS {
             crate::ui::menu::context_menu(&chip, p, |ui| {
                 if crate::ui::menu::item(ui, p, "restore", aurora_i18n::tr!("search-aurora-reset-order")) {
-                    out = Some(SECTIONS);
+                    out = Some(Reorder::Default);
                 }
             });
         }

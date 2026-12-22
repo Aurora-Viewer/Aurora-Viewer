@@ -13307,8 +13307,10 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   Groups and Classifieds chips of Aurora's "Search", and of the sections
   of All, for this launch only, as if the user had dragged them: the
   saved order (`SearchSettings::aurora_order`) is neither read nor
-  changed. Names left out keep their default place; a chip dragged in the
-  window saves the new order as usual.
+  changed. Names left out follow the named ones, in their default order
+  (`groups` alone: Groups, People, Places, Events, Classifieds). "Reset the
+  order" shows the default order, still for this launch only; a chip
+  dragged in the window saves the new order as usual.
 - **`AURORA_DEMO_EVENT_TIMES=1`** (with `AURORA_DEMO_SEARCH=events`): the
   demo events start at the next whole hour, then 2, 5, 8, 12 and 26 hours
   later, instead of their fixed October dates, so the list reads "Today"
