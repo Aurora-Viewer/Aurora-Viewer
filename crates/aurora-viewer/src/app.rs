@@ -14048,6 +14048,9 @@ impl App {
             self.build.wireframe_supported = gfx.renderer.supports_selection_wireframe();
             let mut highlights = self.build.prepare_highlights(&self.world, &self.settings.build, bare);
             if !bare {
+                // the object of the open Pay, Buy or Open window
+                self.build
+                    .add_window_outline(&mut highlights, &self.settings.build, self.interactions.outline(&self.world));
                 // another avatar's attachment the open menu is about, outlined
                 // like a child prim of a selection, when the menu could not
                 // select it

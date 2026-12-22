@@ -1,8 +1,9 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   llcommon/indra_constants.h, llprimitive/llprimitive.h,
+// Firestorm sources (indra/):
+//   [Firestorm] llcommon/indra_constants.h, llprimitive/llprimitive.h,
 //   newview/llfloaterbuy.cpp, newview/llfloaterbuy.h,
 //   newview/llfloaterbuycontents.cpp, newview/llfloaterbuycontents.h,
+//   newview/llfloateropenobject.cpp,
 //   newview/llfloaterpay.cpp, newview/llfloaterpay.h,
 //   newview/llfolderviewmodelinventory.cpp,
 //   newview/llpanelobjectinventory.cpp, newview/llpanelobjectinventory.h,
@@ -14,7 +15,7 @@
 //     originally LGPL 2.1 only
 //     with changes by Ansariel Hiller (FS:Ansariel, FIRE-16812, last amount
 //     paid kept)
-//   newview/rlvactions.cpp, newview/rlvactions.h
+//   [Firestorm] newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -393,6 +394,32 @@ impl GrabMotion {
 }
 
 impl Interactions {
+    /// The objects whose Pay, Buy or Open window is up, whole linksets
+    /// (true = root colour), for the outline that says which object the
+    /// window is about. LLToolPie::handleLeftClickPick selects the linkset
+    /// for these three actions, "Edit linked" or not, and the windows
+    /// (LLFloaterPay, LLFloaterBuy, LLFloaterBuyContents,
+    /// LLFloaterOpenObject) hold that selection until they close. A payment
+    /// made ends it, even while the terminal still shows it (`paid`).
+    ///
+    /// Only an outline here: nothing is selected for the build tools, and it
+    /// stays as long as the window does, where Firestorm drops the selection,
+    /// not the window, once the avatar is too far
+    /// (LLSelectMgr::deselectAllIfTooFar). RLVa's part of that rule holds:
+    /// under @interact only a HUD keeps it.
+    pub fn outline(&self, world: &World) -> Vec<(usize, bool)> {
+        let dialog = self.dialog.as_ref().map(|d| &d.target);
+        let contents = self.contents.as_ref().map(|c| &c.target);
+        let roots: Vec<ObjKey> = dialog
+            .into_iter()
+            .chain(contents)
+            .filter_map(|target| world.objects.index_of_uuid(&target.root))
+            .filter(|&idx| crate::build::rlva_keeps_menu_selection(world, idx))
+            .filter_map(|idx| Some(world.objects.get(idx)?.key))
+            .collect();
+        crate::build::highlighted_of(world, &roots, false)
+    }
+
     /// The L$ a refused confirmation was missing, once.
     pub fn take_shortfall(&mut self) -> Option<i32> {
         self.shortfall.take()
@@ -769,6 +796,132 @@ mod tests {
         w.objects.get_mut(root).unwrap().parent_id = 9000;
         w.objects.get_mut(child).unwrap().click_action = code::SIT;
         assert_eq!(target(&w, child, &props).unwrap().action, Action::Touch);
+    }
+    fn index(w: &World, local_id: u32) -> usize {
+        w.objects.index_of_uuid(&crate::demo::action_id(local_id)).unwrap()
+    }
+
+    fn contents_of(target: Target) -> Contents {
+        Contents {
+            target,
+            result: None,
+            opened: Instant::now(),
+        }
+    }
+
+    #[test]
+    fn an_open_window_outlines_its_whole_object_until_it_closes() {
+        let w = world();
+        let mut state = Interactions::default();
+        assert!(state.outline(&w).is_empty());
+
+        // Pay
+        let pay = index(&w, 972);
+        state.open(target(&w, pay, &state.props).unwrap());
+        assert_eq!(state.outline(&w), vec![(pay, true)]);
+
+        // Buy, clicked on a child: the root and the child
+        let (root, child) = (index(&w, 971), index(&w, 974));
+        state.open(target(&w, child, &state.props).unwrap());
+        assert_eq!(state.outline(&w), vec![(root, true), (child, false)]);
+        state.dialog = None;
+        assert!(state.outline(&w).is_empty());
+
+        // Open, beside a Pay window of its own
+        let open = index(&w, 976);
+        state.contents = Some(contents_of(target(&w, open, &state.props).unwrap()));
+        assert_eq!(state.outline(&w), vec![(open, true)]);
+        state.open(target(&w, pay, &state.props).unwrap());
+        assert_eq!(state.outline(&w), vec![(pay, true), (open, true)]);
+        // both windows on one object: outlined once
+        state.contents = Some(contents_of(menu_target(&w, pay, Action::Open).unwrap()));
+        assert_eq!(state.outline(&w), vec![(pay, true)]);
+        state.dialog = None;
+        state.contents = None;
+        assert!(state.outline(&w).is_empty());
+    }
+
+    #[test]
+    fn a_window_from_the_menu_outlines_the_linkset_of_the_paid_child() {
+        let mut w = world();
+        let (root, child) = (index(&w, 971), index(&w, 974));
+        w.objects.get_mut(child).unwrap().update_flags |= 1 << 9;
+        let mut state = Interactions::default();
+        state.open(menu_target(&w, child, Action::Pay).unwrap());
+        assert_eq!(state.outline(&w), vec![(root, true), (child, false)]);
+    }
+
+    #[test]
+    fn a_payment_made_or_an_object_gone_ends_the_outline() {
+        let mut w = world();
+        w.balance = Some(100);
+        let pay = index(&w, 972);
+        let mut state = Interactions::default();
+        let t = target(&w, pay, &state.props).unwrap();
+        state.open(t);
+        state.on_properties(&[ObjectProps {
+            object_id: t.root,
+            name: "Tip jar".into(),
+            ..Default::default()
+        }]);
+        state.on_prices(t.object, -1, vec![20]);
+        assert!(state.confirm(&w, Some(20)).is_some());
+        assert!(state.paid.is_some(), "the terminal still shows the payment");
+        assert!(state.outline(&w).is_empty());
+
+        state.open(t);
+        assert_eq!(state.outline(&w).len(), 1);
+        w.apply(aurora_net::NetEvent::ObjectsKilled {
+            handle: t.clicked.region,
+            local_ids: vec![t.clicked.local_id],
+        });
+        assert!(state.outline(&w).is_empty());
+    }
+
+    /// LLSelectMgr::deselectAllIfTooFar: @interact leaves only a HUD.
+    #[test]
+    fn rlva_interact_leaves_the_outline_of_a_hud_only() {
+        let mut w = world();
+        for event in crate::demo::worn::events().into_iter().chain(crate::demo::hud::events()) {
+            w.apply(event);
+        }
+        let pay = index(&w, 972);
+        let mut state = Interactions::default();
+        state.open(target(&w, pay, &state.props).unwrap());
+        let restrict = |w: &mut World, text: &str| {
+            w.rlva.receive(&aurora_net::ChatMessage {
+                from_name: "Test object".to_owned(),
+                source_id: Uuid::from_u128(1),
+                owner_id: Uuid::from_u128(2),
+                source_type: aurora_net::ChatSourceType::Object,
+                chat_type: aurora_net::ChatType::OwnerSay,
+                region: None,
+                position: glam::Vec3::ZERO,
+                message: text.to_owned(),
+            })
+        };
+        // RLVa off: the restriction does not exist
+        w.rlva.configure(false);
+        restrict(&mut w, "@interact=n");
+        assert_eq!(state.outline(&w), vec![(pay, true)]);
+
+        w.rlva.configure(true);
+        assert_eq!(state.outline(&w), vec![(pay, true)]);
+        assert!(restrict(&mut w, "@interact=n"));
+        assert!(state.outline(&w).is_empty());
+
+        let hud = w
+            .objects
+            .index_of_uuid(&crate::demo::hud::object(31, false).full_id)
+            .expect("the demo HUD");
+        assert!(w.hud_root(hud).is_some());
+        state.contents = Some(contents_of(menu_target(&w, hud, Action::Open).unwrap()));
+        let outlined = state.outline(&w);
+        assert!(!outlined.is_empty());
+        assert!(outlined.iter().all(|&(idx, _)| w.hud_root(idx).is_some()));
+
+        assert!(restrict(&mut w, "@interact=y"));
+        assert!(state.outline(&w).contains(&(pay, true)));
     }
     #[test]
     fn no_sale_no_money_and_price_reply_for_another_object() {

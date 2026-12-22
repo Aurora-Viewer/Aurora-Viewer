@@ -3705,6 +3705,26 @@ impl BuildTool {
         highlights
     }
 
+    /// Add the objects a Pay, Buy or Open window is about
+    /// (`Interactions::outline`), drawn as the selection a right click makes:
+    /// the style chosen for selections, "Show highlight" asked, and never
+    /// through walls (LLSelectMgr::renderSilhouettes, a transient node). There
+    /// is one selection in the reference viewers: a real one takes its place,
+    /// and here the outline comes back once it is gone if the window is still
+    /// up.
+    pub fn add_window_outline(&self, highlights: &mut ObjectHighlights, s: &BuildSettings, outline: Vec<(usize, bool)>) {
+        if !s.show_highlight || !self.selection.is_empty() {
+            return;
+        }
+        for (idx, root) in outline {
+            if self.wireframe_supported && s.show_detailed_selection {
+                highlights.wire.entry(idx).or_insert(root);
+            } else if !highlights.wire.contains_key(&idx) {
+                highlights.contours.insert(idx, root);
+            }
+        }
+    }
+
     /// LLToolCompCreate uses Shift / Ctrl to select instead of placing.
     /// The local loading hologram is an Aurora placement aid (#854).
     pub fn creation_preview_enabled(&self, s: &BuildSettings, over_ui: bool, mods: Mods) -> bool {

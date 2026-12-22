@@ -3679,3 +3679,41 @@ fn a_create_beside_a_given_up_preview_takes_no_look_of_its_own() {
     let last = tool.new_asked.back().unwrap();
     assert!(!last.no_defaults && last.pose.is_some(), "another size: its look and place");
 }
+
+/// A Pay, Buy or Open window outlines its object in the selection's style,
+/// with "Show highlight" on, unless something is selected.
+#[test]
+fn a_window_outline_follows_the_selection_options_and_yields_to_a_selection() {
+    let (mut world, mut tool, mut settings) = fixture();
+    let (paid, other) = (object(&world, 99612), object(&world, 99614));
+    let drawn = |tool: &BuildTool, world: &World, settings: &BuildSettings| {
+        let mut highlights = tool.prepare_highlights(world, settings, false);
+        tool.add_window_outline(&mut highlights, settings, vec![(paid, true)]);
+        highlights
+    };
+    settings.show_highlight = true;
+    settings.occlude_selection = false;
+    for (supported, detailed) in [(true, true), (true, false), (false, true), (false, false)] {
+        tool.wireframe_supported = supported;
+        settings.show_detailed_selection = detailed;
+        let highlights = drawn(&tool, &world, &settings);
+        let wire = supported && detailed;
+        assert_eq!(highlights.wire.get(&paid), wire.then_some(&true));
+        assert_eq!(highlights.contours.get(&paid), (!wire).then_some(&true));
+        assert!(!highlights.through_walls, "never seen through walls");
+    }
+
+    settings.show_highlight = false;
+    let highlights = drawn(&tool, &world, &settings);
+    assert!(highlights.wire.is_empty() && highlights.contours.is_empty());
+    settings.show_highlight = true;
+
+    tool.click_select(&mut world, &settings, Some(other), false);
+    assert!(!tool.selection.is_empty());
+    let highlights = drawn(&tool, &world, &settings);
+    assert!(highlights.contours.contains_key(&other));
+    assert!(!highlights.contours.contains_key(&paid) && !highlights.wire.contains_key(&paid));
+    tool.click_select(&mut world, &settings, None, false);
+    assert!(tool.selection.is_empty());
+    assert!(drawn(&tool, &world, &settings).contours.contains_key(&paid));
+}
