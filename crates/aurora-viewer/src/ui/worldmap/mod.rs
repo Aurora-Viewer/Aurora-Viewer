@@ -1875,7 +1875,9 @@ fn draw_pin(painter: &egui::Painter, p: &Palette, at: Pos2) -> Pos2 {
 /// loaded or known missing (LLWorldMapView::drawMipmapLevel), and whole: a
 /// tile that came less than `fade` seconds ago fades in over the coarser
 /// levels, which stay drawn under it until then (Aurora's own: the
-/// reference viewers show a tile at once; `fade` 0 does too).
+/// reference viewers show a tile at once; `fade` 0 does too). `load`: the
+/// level the map is at, whose tiles are downloaded; the others are only
+/// drawn under it while it loads.
 #[allow(clippy::too_many_arguments)]
 fn draw_level(
     painter: &egui::Painter,
@@ -1917,8 +1919,11 @@ fn draw_level(
                 Err(missing) => complete &= missing,
             }
             // the viewer's own picture over the region's tile, where it
-            // surveyed (MapSettings::mini_surveyed)
+            // surveyed (MapSettings::mini_surveyed); only with the map at
+            // that level: drawn under a coarser one while it loads, the
+            // pictures would go as its tiles come
             if level == 1
+                && load
                 && let Some(t) = tiles.surveys.get((gx, gy))
             {
                 proj.paint_tile(painter, t, x, y, tile_m);
@@ -2735,6 +2740,25 @@ mod focus_tests {
     use super::*;
     use crate::scene::avatar::AvatarLibrary;
     use std::sync::Arc;
+
+    /// The viewer's own pictures are drawn with the map at its closest level
+    /// only, not when that level stands in for a coarser one still loading.
+    #[test]
+    fn the_own_pictures_show_at_the_closest_level_only() {
+        let ctx = egui::Context::default();
+        let painter = egui::Painter::new(ctx.clone(), egui::LayerId::background(), Rect::EVERYTHING);
+        let mut tiles = MapTiles::new();
+        tiles.surveys.set_on(true);
+        let at = (1000.0 * 256.0 + 128.0, 1000.0 * 256.0 + 128.0);
+        let proj = projection::Projection::Flat(View::new(pos2(100.0, 100.0), at, 1.0, 0.0));
+        let mut asked = |level: u32, load: bool| {
+            draw_level(&painter, &mut tiles, &proj, at, (at.0 + 1.0, at.1 + 1.0), level, load, 0.0);
+            tiles.surveys.take_wanted()
+        };
+        assert!(asked(1, false).is_empty(), "under level 2 while it loads");
+        assert!(asked(2, true).is_empty());
+        assert_eq!(asked(1, true), vec![(1000, 1000)]);
+    }
 
     struct Bench {
         ctx: egui::Context,

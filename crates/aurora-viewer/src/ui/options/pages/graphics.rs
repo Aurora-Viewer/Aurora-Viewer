@@ -167,7 +167,7 @@ fn environment(cx: &mut Cx) {
         let p = cx.p;
         cx.link_as("graphics.saved_regions").row_with(
             tr!("ui-options-far-regions"),
-            tr!("ui-options-far-regions-help"),
+            tr!("ui-options-far-regions-maps-help"),
             &Nothing,
             |ui, _, _, r| {
                 use crate::ui::widgets::{ActionKind, action_button};

@@ -2577,14 +2577,14 @@ ui-options-far-terrain-distance-help = How far the distant land goes, in kilomet
 ui-options-far-objects = Objects on the far terrain
 ui-options-far-objects-help = Shows simple copies of the buildings and other large objects of the regions you have visited, up to about 2.5 km away, and no farther than the far terrain distance. They are saved on this PC while you are there, so they can be out of date. They cannot be clicked. Differs from Firestorm
 ui-options-far-regions = Saved regions
-ui-options-far-regions-help = The regions whose land and objects this PC keeps for the far terrain, on the grid you are on: when each was seen and how much room it takes. Forget one to delete it; it is saved again at your next visit
+ui-options-far-regions-maps-help = The regions this PC keeps for the far terrain and the detailed map, on the grid you are on: when each was seen and how much room it takes. Forget one to delete it; it is saved again at your next visit
 ui-options-far-regions-open = Show
 far-regions-title = Saved regions
-far-regions-help = The regions this PC keeps for the far terrain on this grid, the latest seen first. Forget deletes what is kept of a region, for example one saved while it was still loading; it is saved again when you next visit it.
+far-regions-maps-help = The regions this PC keeps for the far terrain and the detailed map on this grid, the latest seen first. Forget deletes what is kept of a region, for example one saved while it was still loading; it is saved again when you next visit it.
 far-regions-offline = Log in to see the regions saved for that grid.
 far-regions-unsure = The region you are on has not said which grid it belongs to, so no saved regions are listed.
 far-regions-reading = Reading the saved regions…
-far-regions-none = Nothing is saved for { $grid } yet. Regions are saved as you visit them with the far terrain on.
+far-regions-maps-none = Nothing is saved for { $grid } yet. Regions are saved as you visit them with the far terrain or the detailed map on.
 far-regions-summary = { $count ->
     [one] 1 region, { $size }
    *[other] { $count } regions, { $size }

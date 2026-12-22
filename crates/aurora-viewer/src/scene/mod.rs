@@ -6517,7 +6517,15 @@ impl Scene {
         for (idx, g) in self.gpu.iter().enumerate() {
             let part = g.is_avatar || g.hud || g.rigged || g.owner_avatar.is_some() || g.skeleton_owner.is_some();
             let unseen = g.hidden || g.unseen || g.parcel_hidden || g.rlva_hidden;
-            if part || unseen || g.center.z - g.radius > highest || !over(g.center, g.radius) {
+            if part || unseen {
+                continue;
+            }
+            // (one whose shape is being replaced is waited for below where
+            // the new shape may reach, which the bounds of the one still
+            // drawn do not tell: a cut box made whole)
+            let within = |center: Vec3, radius: f32| center.z - radius <= highest && over(center, radius);
+            let drawn_here = within(g.center, g.radius);
+            if !drawn_here && !Self::next_shape_over(world, idx, g, within) {
                 continue;
             }
             // (an object the simulator removed, its faces still drawn while
@@ -6580,6 +6588,10 @@ impl Scene {
                 }
                 old_shape |= coming;
             }
+            // (only its next shape may reach here: nothing to draw yet)
+            if !drawn_here {
+                continue;
+            }
             // (blended faces too, their see-through parts left out by the
             // survey's shader: roads and decals are often blended; those
             // parts drawn again apart, laid over what is under them: a
@@ -6601,30 +6613,41 @@ impl Scene {
     /// `over` a place (its centre and radius in the scene); not those
     /// `survey` leaves out (worn, physical, temporary).
     fn arriving_over(&self, world: &World, over: impl Fn(Vec3, f32) -> bool) -> bool {
+        self.sets
+            .arrivals
+            .iter()
+            .chain(self.sets.backlog.iter())
+            .any(|idx| Self::world_ball(world, idx).is_some_and(|(center, radius)| over(center, radius)))
+    }
+
+    /// Whether the shape object `idx` waits for (`GeomKey::shape_to_come`)
+    /// may stand `over` a place, wherever the one drawn meanwhile does: its
+    /// size is known, not its bounds yet.
+    fn next_shape_over(world: &World, idx: usize, g: &ObjGpu, over: impl Fn(Vec3, f32) -> bool) -> bool {
+        GeomKey::shape_to_come(g.geom, g.wanted_geom) && Self::world_ball(world, idx).is_some_and(|(center, radius)| over(center, radius))
+    }
+
+    /// Where the world puts an object the survey pictures (its centre and
+    /// radius in the scene, from its size: whatever its shape); None for one
+    /// it leaves out (worn, physical, temporary).
+    fn world_ball(world: &World, idx: usize) -> Option<(Vec3, f32)> {
         use crate::build::edits::FLAGS_USE_PHYSICS;
-        self.sets.arrivals.iter().chain(self.sets.backlog.iter()).any(|idx| {
-            let Some(o) = world.objects.get(idx) else {
-                return false;
-            };
-            if o.pcode != aurora_prim::params::LL_PCODE_VOLUME || crate::far_terrain::survey::left_out(o.update_flags) {
-                return false;
+        let o = world.objects.get(idx)?;
+        if o.pcode != aurora_prim::params::LL_PCODE_VOLUME || crate::far_terrain::survey::left_out(o.update_flags) {
+            return None;
+        }
+        let mut at = o.position;
+        if o.parent_id != 0 {
+            let par = world.objects.parent_of(o).and_then(|i| world.objects.get(i))?;
+            // (a physical root's children are left out of the survey
+            // too: not waited for)
+            if par.is_avatar() || par.parent_id != 0 || par.update_flags & FLAGS_USE_PHYSICS != 0 {
+                return None;
             }
-            let mut at = o.position;
-            if o.parent_id != 0 {
-                let Some(par) = world.objects.parent_of(o).and_then(|i| world.objects.get(i)) else {
-                    return false;
-                };
-                // (a physical root's children are left out of the survey
-                // too: not waited for)
-                if par.is_avatar() || par.parent_id != 0 || par.update_flags & FLAGS_USE_PHYSICS != 0 {
-                    return false;
-                }
-                at = par.position + par.rotation * o.position;
-            }
-            world
-                .region_offset(o.key.region)
-                .is_some_and(|off| over(off + at, o.scale.length() * 0.5))
-        })
+            at = par.position + par.rotation * o.position;
+        }
+        let off = world.region_offset(o.key.region)?;
+        Some((off + at, o.scale.length() * 0.5))
     }
 
     /// Starts to look at the objects of a 256 m square of the grid, to be
@@ -9286,6 +9309,32 @@ mod layer_rank_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A shape being replaced is waited for wherever the new one may reach,
+    /// though the one still drawn does not reach there.
+    #[test]
+    fn a_shape_to_come_counts_where_it_may_reach() {
+        let (world, mut scene, front, _) = super::picking::tests::scene_with_two_objects();
+        let (center, radius) = Scene::world_ball(&world, front).expect("a prim of the region");
+        assert!((radius - 0.5 * 3f32.sqrt()).abs() < 1e-4, "its size, whatever its shape");
+        // drawn cut, on the far side of a line its whole box crosses
+        let line = center.x;
+        let past = |c: Vec3, r: f32| c.x + r > line;
+        let g = &mut scene.gpu[front];
+        g.center = center - Vec3::X * 0.3;
+        g.radius = 0.2;
+        assert!(!past(g.center, g.radius));
+        g.geom = Some(GeomKey::Prim { hash: 1, lod: 3 });
+        g.wanted_geom = Some(GeomKey::Prim { hash: 2, lod: 3 });
+        assert!(Scene::next_shape_over(&world, front, g, past));
+        assert!(
+            !Scene::next_shape_over(&world, front, g, |c, r| c.x + r > line + 1.0),
+            "out of its reach"
+        );
+        // another level of the same shape is that shape
+        g.wanted_geom = Some(GeomKey::Prim { hash: 1, lod: 2 });
+        assert!(!Scene::next_shape_over(&world, front, g, past));
+    }
     use aurora_net::NetEvent;
 
     #[test]

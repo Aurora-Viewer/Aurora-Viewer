@@ -130,8 +130,9 @@ pub struct Input<'a> {
     pub objects_lead: f32,
     /// Whether to survey the land around, and nothing is left to build there.
     pub survey: bool,
-    /// A photo job has the renderer, which draws no survey then: no square
-    /// is asked for, and the range is still followed (`survey::Around::hold`).
+    /// A photo job has the renderer, which draws no survey then, or a
+    /// teleport is under way: no square is asked for, and the range is still
+    /// followed (`survey::Around::hold`).
     pub survey_held: bool,
     pub quiet: bool,
     /// Whether the far land is drawn. Off, only the land around is surveyed,

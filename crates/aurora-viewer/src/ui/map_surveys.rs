@@ -205,8 +205,11 @@ impl MapSurveys {
     /// said which grid it is on, `far_terrain::maps_grid`): the pictures
     /// shown stay for `GRID_WAIT`, the time a region usually takes to say
     /// it, so that a crossing does not blink them; past it they are let go,
-    /// as under a grid with no name, until the name is sure again.
+    /// as under a grid with no name, until the name is sure again. Those
+    /// still being made are let go at once: they would be new pictures under
+    /// a name that is not sure. The maps ask for them again once it is.
     pub fn grid_unsure(&mut self, now: Instant) {
+        self.decoding.clear();
         let since = *self.unsure.get_or_insert(now);
         if now.saturating_duration_since(since) >= GRID_WAIT && !self.grid.is_empty() {
             self.grid.clear();
@@ -522,27 +525,55 @@ mod tests {
 
     #[test]
     fn a_grid_name_that_stays_unsure_lets_go_of_the_pictures_after_a_while() {
+        use std::sync::Arc;
         use std::time::{Duration, Instant};
+        let shown = |at: Instant| super::Shown {
+            from: Arc::new(super::RegionSurvey::blank()),
+            tex: None,
+            used: at,
+        };
         let mut maps = super::MapSurveys::default();
         let start = Instant::now();
         maps.set_grid("one");
-        maps.decoding.insert((1000, 1000), 1);
+        maps.shown.insert((1000, 1000), shown(start));
         // a region crossing: the name comes back in time, the pictures stay
         maps.grid_unsure(start);
         maps.grid_unsure(start + super::GRID_WAIT - Duration::from_millis(1));
-        assert_eq!(maps.decoding.len(), 1);
+        assert_eq!(maps.shown.len(), 1);
         maps.set_grid("one");
-        assert_eq!(maps.decoding.len(), 1);
+        assert_eq!(maps.shown.len(), 1);
         // the wait starts over at each time the name stops being sure
         maps.grid_unsure(start + super::GRID_WAIT * 2);
-        assert_eq!(maps.decoding.len(), 1);
+        assert_eq!(maps.shown.len(), 1);
         // a region that never says its grid: the pictures go
         maps.grid_unsure(start + super::GRID_WAIT * 3);
-        assert!(maps.decoding.is_empty());
+        assert!(maps.shown.is_empty());
         // and the same name, once sure, reads them again
-        maps.decoding.insert((1000, 1000), 2);
+        maps.shown.insert((1000, 1000), shown(start));
         maps.set_grid("one");
-        assert!(maps.decoding.is_empty());
+        assert!(maps.shown.is_empty());
+    }
+
+    #[test]
+    fn a_picture_still_being_made_is_not_shown_once_the_grid_name_is_unsure() {
+        use std::sync::Arc;
+        let ctx = egui::Context::default();
+        let mut maps = super::MapSurveys::default();
+        maps.set_on(true);
+        maps.set_grid("one");
+        let cell = (1000, 1000);
+        maps.decoding.insert(cell, 1);
+        maps.grid_unsure(std::time::Instant::now());
+        let image = Some(egui::ColorImage::filled([4, 4], egui::Color32::BLACK)); // theme-guard: content — a test image
+        maps.tx
+            .send((cell, 1, Arc::new(super::RegionSurvey::blank()), image))
+            .expect("open channel");
+        maps.update(&ctx);
+        assert!(maps.shown.is_empty(), "it came under a name that is not sure");
+        // the name sure again: the maps ask for it as for any other
+        maps.set_grid("one");
+        assert!(maps.get(cell).is_none());
+        assert_eq!(maps.take_wanted(), vec![cell]);
     }
 
     #[test]
