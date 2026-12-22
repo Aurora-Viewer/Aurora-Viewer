@@ -2152,6 +2152,22 @@ impl App {
         }
     }
 
+    /// The refusals that are over go: a dialog's once that dialog is closed
+    /// (the LUT picker closed, its tables still being read, included),
+    /// "still being read" once they are, either even with another dialog
+    /// opened since (a Save as asked while they were read). Called once the
+    /// answers of every photo file dialog are read (the 360° one's before
+    /// `photo_update`) and before the interface: a dialog of the same title
+    /// asked by the next click never keeps the refusal of the one that ended.
+    fn photo_refusals_settle(&mut self) {
+        if self.snapshots.refusals.is_empty() {
+            return;
+        }
+        let open = self.photo_open_dialog();
+        let read = self.snapshots.lut_import.is_none();
+        self.photo_refusals_end(open, read);
+    }
+
     /// The refusals naming a dialog that is not `open` any more go, and with
     /// `read`, the LUT import's "still being read"; each from the looks
     /// editor's note or the Photo window's line only while it still says
@@ -2677,6 +2693,7 @@ impl App {
                 }
             }
         }
+        self.photo_refusals_settle();
         let in_world = self.in_world();
         let viewfinder = self.viewfinder_on();
         let s = &mut self.snapshots;
@@ -2943,15 +2960,6 @@ impl App {
         if self.snapshots.ui.lut_names != names {
             self.snapshots.ui.lut_names = names;
         }
-        // a dialog's refusal is said until that dialog closes (the LUT
-        // picker closed, its tables still being read, included); "still
-        // being read" until they are; either even with another dialog
-        // opened since (a Save as asked while they were read)
-        if !self.snapshots.refusals.is_empty() {
-            let open = self.photo_open_dialog();
-            let read = self.snapshots.lut_import.is_none();
-            self.photo_refusals_end(open, read);
-        }
         let Some(rx) = &self.snapshots.lut_import else { return };
         let result = match rx.try_recv() {
             Ok(result) => result,
@@ -2962,9 +2970,9 @@ impl App {
                 log::warn!("photo LUT import: the dialog's thread ended without an answer");
                 self.snapshots.lut_import = None;
                 self.snapshots.lut_picking.store(false, std::sync::atomic::Ordering::Relaxed);
-                // the refusals said while it was open go next frame (above):
-                // the import's dialog and its reading are both over; the
-                // error is said in the window that asked, and kept
+                // the refusals said while it was open go this frame too
+                // (`photo_refusals_settle`); the error is said in the window
+                // that asked, and kept
                 let text = aurora_i18n::tr!("photo-lut-import-stopped");
                 let asker = self.snapshots.lut_import_for;
                 self.photo_say_to(asker, text.to_owned(), true);
@@ -2973,7 +2981,8 @@ impl App {
         };
         self.snapshots.lut_import = None;
         // (the refusals said while its dialog was open or its tables read go
-        // next frame; its outcome stays where it is said)
+        // this frame, `photo_refusals_settle`; its outcome stays where it is
+        // said)
         let asker = self.snapshots.lut_import_for;
         let to_world = asker == Asker::World;
         let Some(results) = result else { return };

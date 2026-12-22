@@ -2286,6 +2286,42 @@ mod tests {
         assert!(said(false, true) && said(false, false), "nothing in progress");
     }
 
+    /// A result has its action beside it (Show in inventory, View, Open);
+    /// a refusal said in its place offers none, and the result that comes
+    /// back once it ends has it again.
+    #[test]
+    fn a_result_shows_its_action_and_a_refusal_none() {
+        let catalog = crate::world::env_select::SettingsCatalog::default();
+        let message = ("the line".to_owned(), false);
+        let photo = std::path::Path::new("photo.png");
+        let shown = |item_saved: bool, profile_posted: bool, notice: bool| {
+            let view = View {
+                message: Some(&message),
+                last_saved: Some(photo),
+                item_saved,
+                profile_posted,
+                notice,
+                ..test_view(&catalog)
+            };
+            let texts = actions_texts(&view);
+            assert!(texts.iter().any(|text| text == "the line"));
+            [
+                aurora_i18n::tr!("photo-show-in-inventory"),
+                aurora_i18n::tr!("photo-profile-show"),
+                aurora_i18n::tr!("photo-open"),
+            ]
+            .map(|label| texts.iter().any(|text| text == label))
+        };
+        for (item, profile, action) in [
+            (true, false, [true, false, false]),
+            (false, true, [false, true, false]),
+            (false, false, [false, false, true]),
+        ] {
+            assert_eq!(shown(item, profile, false), action, "a result");
+            assert_eq!(shown(item, profile, true), [false; 3], "a refusal");
+        }
+    }
+
     #[test]
     fn a_sun_value_differs_past_its_shown_degree_and_azimuths_wrap() {
         assert!(!sun_differs(120.3, 120.0, true));
