@@ -114,12 +114,16 @@ fn edits_text(ui: &egui::Ui) -> bool {
 /// How many times a text field said this pass that its text changed. One
 /// more once a number field is drawn: its text changed, by a key that
 /// [`edits_text`] cannot tell as well, Ctrl+Z or Ctrl+Y, which do nothing in
-/// a field with nothing to undo.
+/// a field with nothing to undo. An undo that only moves the caret is
+/// reported too, without a previous text: it is not counted.
 fn text_changes(ui: &egui::Ui) -> usize {
     ui.ctx().output(|o| {
         o.events
             .iter()
-            .filter(|e| matches!(e, egui::output::OutputEvent::ValueChanged(info) if info.role == egui::Role::TextInput))
+            .filter(|e| {
+                matches!(e, egui::output::OutputEvent::ValueChanged(info)
+                    if info.role == egui::Role::TextInput && info.prev_text_value.is_some())
+            })
             .count()
     })
 }

@@ -5563,8 +5563,8 @@ fn a_field_focused_without_typing_follows_the_object() {
 }
 
 /// Digits that only Ctrl+Z brought back in a field just clicked are an
-/// entry like typed ones, and reach the object. Ctrl+Z with nothing to undo
-/// is none: leaving the field sends nothing.
+/// entry like typed ones, and reach the object. Ctrl+Z with nothing to undo,
+/// or only the caret's place, is none: leaving the field sends nothing.
 #[test]
 fn digits_an_undo_brings_back_reach_the_object() {
     for legacy in [false, true] {
@@ -5609,11 +5609,20 @@ fn digits_an_undo_brings_back_reach_the_object() {
         let moved = glam::Vec3::new(101.123_46, 99.0, 31.5);
         let idx = inspector.tool.sel_prims(&inspector.world)[0];
         inspector.world.objects.get_mut(idx).unwrap().position = moved;
-        click(&mut inspector, "101.1235");
-        inspector.show(undo());
-        key(&mut inspector, egui::Key::Enter);
-        rest(&mut inspector);
-        assert_eq!(object_position(&inspector), moved, "legacy={legacy}: nothing to undo");
+        for caret in [false, true] {
+            click(&mut inspector, "101.1235");
+            if caret {
+                rest(&mut inspector);
+                key(&mut inspector, egui::Key::Home);
+            }
+            inspector.show(undo());
+            inspector.tool.out.clear();
+            key(&mut inspector, egui::Key::Enter);
+            rest(&mut inspector);
+            assert_eq!(object_position(&inspector), moved, "legacy={legacy} caret={caret}");
+            let sent = &inspector.tool.out;
+            assert!(sent.is_empty(), "legacy={legacy} caret={caret}: {sent:?}");
+        }
     }
 }
 
