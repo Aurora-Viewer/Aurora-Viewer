@@ -24,6 +24,7 @@
 //! 499–599 statuses and transport errors, 1 s doubling backoff capped at
 //! 20 s, `Retry-After` honoured below 30 s).
 
+use crate::fetch_hosts::{Bounded, HostLimits, bounded_host};
 use crate::fetch_pace::{self, Answer, Pace};
 use crate::http_body::{self, BodyError};
 use crate::probe::{self, HttpKind};
@@ -415,7 +416,10 @@ impl Ord for Node {
 /// a key may publish its result or return to the queue for another try.
 #[derive(Default)]
 struct FetchQueue {
-    heap: BinaryHeap<Node>,
+    /// One heap for the hosts that are not bounded (Second Life's), and one
+    /// for each that is: a full host's requests never hold back another's.
+    heaps: HashMap<Bounded, BinaryHeap<Node>>,
+    hosts: HostLimits,
     // JoinSet IDs distinguish concurrent attempts for the same key. Retain
     // only live owners, never a generation history of downloaded assets.
     // The rank can change in flight. Only a retry needs the new value.
@@ -425,12 +429,19 @@ struct FetchQueue {
     deadlines: std::collections::BTreeSet<(Deadline, u64)>,
     delayed: HashMap<u64, (Deadline, FetchRequest)>,
     retries: HashMap<u64, u32>,
-    /// key -> the request and the generation of its live heap node
-    waiting: HashMap<u64, (FetchRequest, u64)>,
+    waiting: HashMap<u64, Waiting>,
     generation: u64,
     /// When each waiting request was first queued (AURORA_PROFILE only:
     /// the wait for a slot, `http summary`).
     queued_at: HashMap<u64, Instant>,
+}
+
+struct Waiting {
+    req: FetchRequest,
+    /// Of its live heap node.
+    generation: u64,
+    /// The heap of that node.
+    host: Bounded,
 }
 
 struct Owner {
@@ -523,29 +534,30 @@ impl FetchQueue {
         None
     }
 
-    fn insert_node(&mut self, key: u64, lane: Lane, priority: f32) -> u64 {
+    fn insert_node(&mut self, key: u64, host: Bounded, lane: Lane, priority: f32) -> u64 {
         self.generation += 1;
-        self.heap.push(Node {
+        let heap = self.heaps.entry(host).or_default();
+        heap.push(Node {
             lane,
             priority,
             generation: self.generation,
             key,
         });
         // (the stale nodes left by new priorities, swept now and then)
-        if self.heap.len() > 2 * self.waiting.len() + 64 {
+        if heap.len() > 2 * self.waiting.len() + 64 {
             let waiting = &self.waiting;
-            self.heap
-                .retain(|n| waiting.get(&n.key).is_some_and(|(_, g)| *g == n.generation) || n.generation == self.generation);
+            heap.retain(|n| waiting.get(&n.key).is_some_and(|w| w.generation == n.generation) || n.generation == self.generation);
         }
         self.generation
     }
 
     /// Queue a request; one already waiting under its key is replaced.
-    fn push(&mut self, r: FetchRequest) {
-        let (key, lane, priority) = (r.key, r.lane, r.priority);
+    fn push(&mut self, req: FetchRequest) {
+        let (key, lane, priority) = (req.key, req.lane, req.priority);
+        let host = bounded_host(&req.url);
         self.waiting.remove(&key);
-        let generation = self.insert_node(key, lane, priority);
-        self.waiting.insert(key, (r, generation));
+        let generation = self.insert_node(key, host.clone(), lane, priority);
+        self.waiting.insert(key, Waiting { req, generation, host });
         if probe::enabled() {
             self.queued_at.entry(key).or_insert_with(Instant::now);
         }
@@ -557,17 +569,17 @@ impl FetchQueue {
             r.priority = priority;
             return true;
         }
-        let Some(lane) = self.waiting.get(&key).map(|(r, _)| r.lane) else {
+        let Some((lane, host)) = self.waiting.get(&key).map(|w| (w.req.lane, w.host.clone())) else {
             let Some(owner) = self.owners.get_mut(&key) else {
                 return false;
             };
             owner.priority = priority;
             return true;
         };
-        let generation = self.insert_node(key, lane, priority);
-        if let Some((r, g)) = self.waiting.get_mut(&key) {
-            r.priority = priority;
-            *g = generation;
+        let generation = self.insert_node(key, host, lane, priority);
+        if let Some(w) = self.waiting.get_mut(&key) {
+            w.req.priority = priority;
+            w.generation = generation;
         }
         true
     }
@@ -587,21 +599,31 @@ impl FetchQueue {
         self.queued_at.remove(&key).map(|at| at.elapsed())
     }
 
-    /// Lane of the most urgent request waiting.
-    fn next_lane(&mut self) -> Option<Lane> {
-        while let Some(n) = self.heap.peek() {
-            if self.waiting.get(&n.key).is_some_and(|(_, g)| *g == n.generation) {
-                return Some(n.lane);
+    /// The most urgent request waiting among the hosts with room for one
+    /// more: its lane and its heap.
+    fn next(&mut self) -> Option<(Lane, Bounded)> {
+        let waiting = &self.waiting;
+        self.heaps.retain(|_, heap| {
+            while heap
+                .peek()
+                .is_some_and(|n| waiting.get(&n.key).is_none_or(|w| w.generation != n.generation))
+            {
+                heap.pop();
             }
-            self.heap.pop();
-        }
-        None
+            !heap.is_empty()
+        });
+        self.heaps
+            .iter()
+            .filter(|(host, _)| self.hosts.has_room(host))
+            .filter_map(|(host, heap)| Some((heap.peek()?, host)))
+            .max_by(|a, b| a.0.cmp(b.0))
+            .map(|(node, host)| (node.lane, host.clone()))
     }
 
-    fn pop(&mut self) -> Option<FetchRequest> {
-        self.next_lane()?;
-        let n = self.heap.pop()?;
-        self.waiting.remove(&n.key).map(|(r, _)| r)
+    fn pop(&mut self) -> Option<Waiting> {
+        let (_, host) = self.next()?;
+        let node = self.heaps.get_mut(&host)?.pop()?;
+        self.waiting.remove(&node.key)
     }
 
     /// A message of the callers; the answer to a cancel that took a
@@ -651,14 +673,15 @@ impl Fetcher {
     }
 
     /// Requests under way at once follow the link (`fetch_pace.rs`), or
-    /// stay at `fixed` when given (`AURORA_FETCH_SLOTS`).
-    pub fn paced(
+    /// stay at `fixed` when given; `hosts` bounds those of the other grids.
+    pub(crate) fn paced(
         rt: &tokio::runtime::Handle,
         http: reqwest::Client,
         fixed: Option<usize>,
+        hosts: HostLimits,
         stats: Arc<NetStats>,
     ) -> (Fetcher, crossbeam_channel::Receiver<FetchResult>) {
-        Self::with_policy(rt, http, fixed, stats, RetryPolicy::FIRESTORM)
+        Self::start(rt, http, fixed, hosts, stats, RetryPolicy::FIRESTORM)
     }
 
     pub fn with_policy(
@@ -668,9 +691,20 @@ impl Fetcher {
         stats: Arc<NetStats>,
         policy: RetryPolicy,
     ) -> (Fetcher, crossbeam_channel::Receiver<FetchResult>) {
+        Self::start(rt, http, fixed, HostLimits::default(), stats, policy)
+    }
+
+    fn start(
+        rt: &tokio::runtime::Handle,
+        http: reqwest::Client,
+        fixed: Option<usize>,
+        hosts: HostLimits,
+        stats: Arc<NetStats>,
+        policy: RetryPolicy,
+    ) -> (Fetcher, crossbeam_channel::Receiver<FetchResult>) {
         let (tx, rx) = mpsc::unbounded_channel();
         let (res_tx, res_rx) = crossbeam_channel::unbounded();
-        rt.spawn(dispatcher(rx, res_tx, http, fixed, stats, policy));
+        rt.spawn(dispatcher(rx, res_tx, http, fixed, hosts, stats, policy));
         (Fetcher { tx }, res_rx)
     }
 
@@ -699,6 +733,7 @@ async fn dispatcher(
     res_tx: crossbeam_channel::Sender<FetchResult>,
     http: reqwest::Client,
     fixed: Option<usize>,
+    hosts: HostLimits,
     stats: Arc<NetStats>,
     policy: RetryPolicy,
 ) {
@@ -709,7 +744,10 @@ async fn dispatcher(
     });
     let mut link = stats.connectivity.subscribe();
     let mut jobs = tokio::task::JoinSet::new();
-    let mut queue = FetchQueue::default();
+    let mut queue = FetchQueue {
+        hosts,
+        ..FetchQueue::default()
+    };
     let mut recovery = None;
     let mut next = Deadline::now();
     loop {
@@ -730,7 +768,7 @@ async fn dispatcher(
         stats.http_queued.store(queue.len() as u32, Ordering::Relaxed);
         probe::http_queue(queue.len());
         let interrupted = *link.borrow();
-        let ready = queue.next_lane().is_some() && !interrupted && !link.has_changed().unwrap_or(false);
+        let ready = queue.next().is_some() && !interrupted && !link.has_changed().unwrap_or(false);
         let full = jobs.len() >= paced.pace.lock().limit();
         if ready && full {
             paced.pace.lock().note_saturated();
@@ -768,7 +806,7 @@ async fn dispatcher(
             }
             continue;
         }
-        let Some(req) = queue.pop() else {
+        let Some(Waiting { req, host, .. }) = queue.pop() else {
             continue;
         };
         let retry = queue.retries.remove(&req.key).unwrap_or_default();
@@ -781,6 +819,9 @@ async fn dispatcher(
         } else {
             None
         };
+        let own_client = queue.hosts.http.as_ref().filter(|_| host.is_some());
+        let http = own_client.unwrap_or(&http).clone();
+        let place = queue.hosts.take(host);
         if recovery.is_some_and(|until| now < until) {
             next = now + Duration::from_millis(20);
         }
@@ -790,12 +831,11 @@ async fn dispatcher(
         if let (Some(kind), Some(waited)) = (kind, queue.waited(req.key)) {
             probe::http_waited(kind, waited);
         }
-        let http = http.clone();
         let (key, priority) = (req.key, req.priority);
         let stats = stats.clone();
         let paced = paced.clone();
         let worker = jobs.spawn(async move {
-            let _bake = bake;
+            let (_bake, _place) = (bake, place);
             let _active = InFlight::start(&stats);
             let timed = kind.and_then(probe::HttpRequest::start);
             let result = match attempt(&http, &req, asset_kind, retry + 1, Some(&paced)).await {
@@ -1195,7 +1235,7 @@ mod tests {
     }
 
     fn drain(q: &mut FetchQueue) -> Vec<u64> {
-        std::iter::from_fn(|| q.pop().map(|r| r.key)).collect()
+        std::iter::from_fn(|| q.pop().map(|w| w.req.key)).collect()
     }
 
     #[test]
@@ -1206,9 +1246,9 @@ mod tests {
         q.push(request(3, 9000.0, Lane::Bulk));
         q.push(request(4, 5000.0, Lane::Bulk));
         q.push(request(5, 3.0, Lane::Urgent));
-        assert_eq!(q.next_lane(), Some(Lane::Urgent));
+        assert_eq!(q.next().map(|n| n.0), Some(Lane::Urgent));
         assert_eq!(drain(&mut q), [5, 2, 3, 1, 4]);
-        assert_eq!(q.next_lane(), None);
+        assert_eq!(q.next().map(|n| n.0), None);
     }
 
     #[test]
@@ -1228,7 +1268,7 @@ mod tests {
         // the same key again replaces the waiting request
         q.push(request(2, 50.0, Lane::Bulk));
         assert_eq!(q.len(), 3);
-        assert_eq!(q.pop().map(|r| (r.key, r.priority)), Some((1, 100.0)));
+        assert_eq!(q.pop().map(|w| (w.req.key, w.req.priority)), Some((1, 100.0)));
         // No queued request or active worker owns this key.
         assert!(!q.reprioritise(1, 1.0));
         assert_eq!(drain(&mut q), [2, 4]);
@@ -1319,7 +1359,7 @@ mod tests {
         assert!(!q.reprioritise(1, 20.0));
         assert!(q.owners.is_empty());
         q.push(request(1, 1.0, Lane::Bulk));
-        assert_eq!(q.pop().unwrap().priority, 1.0);
+        assert_eq!(q.pop().unwrap().req.priority, 1.0);
     }
 
     #[tokio::test]
@@ -1356,7 +1396,7 @@ mod tests {
         assert!(q.finish(old.id(), stale(), &stats).is_none());
         assert_eq!(q.len(), 1);
         assert!(q.deadlines.is_empty() && q.retries.is_empty());
-        let replacement = q.pop().unwrap();
+        let replacement = q.pop().unwrap().req;
         assert_eq!(replacement.lane, Lane::Urgent);
         assert_eq!(replacement.priority, 8.0);
         q.owners.insert(key, Owner::new(new.id(), replacement.priority));
@@ -1380,6 +1420,111 @@ mod tests {
         assert_eq!(q.len(), 0);
     }
 
+    /// #4975: a grid's simulator that has all its connections keeps its
+    /// requests, in order, and holds back no other host's.
+    #[test]
+    fn a_full_host_holds_back_its_own_requests_only() {
+        let to = |key, priority, url: &str| FetchRequest {
+            url: url.into(),
+            ..request(key, priority, Lane::Bulk)
+        };
+        let (old, new, cdn) = (
+            "http://old.example.org:9000/?mesh_id=1",
+            "http://new.example.org:9000/?mesh_id=1",
+            "http://asset-cdn.glb.agni.lindenlab.com/?mesh_id=1",
+        );
+        let mut q = FetchQueue::default();
+        let mut places: Vec<_> = (0..18).map(|_| q.hosts.take(bounded_host(old)).expect("a place")).collect();
+        q.push(to(1, 10.0, old));
+        q.push(to(2, 9.0, new));
+        q.push(to(3, 8.0, cdn));
+        q.push(to(4, 7.0, old));
+        assert_eq!(drain(&mut q), [2, 3]);
+        assert_eq!(q.len(), 2);
+        // ranked again and cancelled while the host is full
+        assert!(q.reprioritise(4, 11.0));
+        q.push(to(5, 20.0, old));
+        assert!(q.cancel(5));
+        assert!(q.next().is_none());
+        places.pop();
+        assert_eq!(drain(&mut q), [4, 1]);
+    }
+
+    /// A fetcher with 64 requests allowed at once, given 200 to `host`
+    /// (this machine under that name), answered after `hold`; the
+    /// connections its server counts.
+    async fn ask(
+        host: &str,
+        hold: Duration,
+    ) -> (
+        Fetcher,
+        crossbeam_channel::Receiver<FetchResult>,
+        Arc<crate::test_http::ConnectionCounts>,
+    ) {
+        let (addr, counts) = crate::test_http::keep_alive_server(hold).await;
+        let builder = || reqwest::Client::builder().no_proxy().resolve(host, addr);
+        let (fetcher, rx) = Fetcher::paced(
+            &tokio::runtime::Handle::current(),
+            builder().build().expect("HTTP client"),
+            Some(64),
+            HostLimits::with_client(crate::fetch_hosts::pool(builder()).build().expect("HTTP client")),
+            Arc::default(),
+        );
+        for key in 0..200 {
+            fetcher.request(FetchRequest {
+                url: format!("http://{host}:{}/?texture_id={key}", addr.port()),
+                ..request(key, 1.0, Lane::Bulk)
+            });
+        }
+        (fetcher, rx, counts)
+    }
+
+    /// The connections open once `host`, which never answers, has as many
+    /// requests as the fetcher sends it.
+    async fn connections_to(host: &str, expected: usize) -> usize {
+        let (_fetcher, _rx, counts) = ask(host, Duration::from_secs(600)).await;
+        let busy = || counts.busy.load(Ordering::SeqCst);
+        crate::test_http::eventually(Duration::from_secs(20), || busy() >= expected).await;
+        // (time for one too many)
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(busy(), expected, "requests at once");
+        counts.open.load(Ordering::SeqCst)
+    }
+
+    /// #4975: the connections really opened to a simulator of another grid.
+    #[tokio::test]
+    async fn another_grids_host_gets_the_second_life_viewers_connections() {
+        assert_eq!(connections_to("sim.example.org", 18).await, 18);
+    }
+
+    /// The same downloads from Second Life's CDN, in HTTP/1.1 like the
+    /// others, are not bounded by the host.
+    #[tokio::test]
+    async fn second_lifes_hosts_keep_every_request_of_the_pace() {
+        assert_eq!(connections_to("asset-cdn.glb.agni.lindenlab.com", 64).await, 64);
+    }
+
+    /// Every download arrives, and the connections do not outlive them long:
+    /// the next region's come on top of what is left of these.
+    #[tokio::test]
+    async fn another_grids_connections_close_soon_after_the_downloads() {
+        let (_fetcher, rx, counts) = ask("sim.example.org", Duration::from_millis(5)).await;
+        let answers = tokio::task::spawn_blocking(move || {
+            (0..200)
+                .map(|_| rx.recv_timeout(Duration::from_secs(20)).expect("an answer"))
+                .filter(|r| r.data.as_deref() == Ok(&b"ok"[..]))
+                .count()
+        });
+        assert_eq!(answers.await.expect("answers"), 200);
+        assert!(counts.busy_peak.load(Ordering::SeqCst) <= 18);
+        let open = || counts.open.load(Ordering::SeqCst);
+        assert!(
+            crate::test_http::eventually(Duration::from_secs(20), || open() == 0).await,
+            "{} still open",
+            open()
+        );
+    }
+
     #[test]
     fn places_left_by_new_ranks_are_swept() {
         let mut q = FetchQueue::default();
@@ -1388,7 +1533,8 @@ mod tests {
         for i in 0..1000 {
             q.reprioritise(1, i as f32);
         }
-        assert!(q.heap.len() <= 2 * q.len() + 65, "{}", q.heap.len());
+        let places = q.heaps[&None].len();
+        assert!(places <= 2 * q.len() + 65, "{places}");
         assert_eq!(drain(&mut q), [1, 2]);
     }
 
