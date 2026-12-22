@@ -1,6 +1,6 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/llavataractions.cpp, newview/llavataractions.h,
+// Firestorm sources (indra/):
+//   [Firestorm] newview/llavataractions.cpp, newview/llavataractions.h,
 //   llmessage/llavatarname.cpp, llmessage/llavatarname.h,
 //   llmessage/llcachename.cpp, llmessage/llcachename.h, llui/llfloater.cpp,
 //   llui/llfloater.h, newview/llfloaterprofile.cpp,
@@ -9,23 +9,24 @@
 //   newview/llfloaterworldmap.h, newview/llpanelprofile.cpp,
 //   newview/llpanelprofile.h, newview/llpanelprofileclassifieds.cpp,
 //   newview/llpanelprofilepicks.cpp, newview/llpanelprofilepicks.h,
-//   newview/lltexturectrl.cpp,
-//   newview/lltooldraganddrop.cpp, newview/lltooldraganddrop.h,
-//   newview/llviewermenu.cpp, llui/lltextbase.cpp, llui/lltexteditor.cpp,
+//   newview/lltexturectrl.cpp, newview/lltooldraganddrop.cpp,
+//   newview/lltooldraganddrop.h, newview/llviewermenu.cpp,
+//   llui/lltextbase.cpp, llui/lltexteditor.cpp,
 //   llmessage/lltemplatemessagebuilder.cpp
 //     Copyright (C) 2009-2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by Nicky Dasmijn (FS:ND, text paste truncation) and
 //     PanteraPolnocy (FS:PP, contact sets in profiles)
-//   newview/skins/default/xui/en/floater_profile.xml,
+//   [Firestorm] newview/skins/default/xui/en/floater_profile.xml,
 //   newview/skins/default/xui/en/notifications.xml,
-//   newview/skins/default/xui/en/panel_profile_pick.xml
+//   newview/skins/default/xui/en/panel_profile_pick.xml,
+//   newview/skins/default/xui/en/panel_profile_picks.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
-//   newview/rlvactions.cpp, newview/rlvactions.h
+//   [Firestorm] newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
-//   newview/rlvhandler.cpp
+//   [Firestorm] newview/rlvhandler.cpp
 //     Copyright (c) 2009-2018, Kitty Barnett
 //     originally LGPL 2.1
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -2227,7 +2228,8 @@ fn picks_tab(
     if own {
         ui.vertical_centered(|ui| {
             // the Aurora style's text: picks are not only places, unlike the
-            // reference viewers' header_text ("your favorite places")
+            // reference viewers' header_text (panel_profile_picks.xml, "your
+            // favorite places"): visible difference
             ui.label(
                 RichText::new(aurora_i18n::tr!("ui-profile-aurora-picks-empty-own-text"))
                     .size(12.0)

@@ -319,7 +319,6 @@ ui-chat-gif-no-favorites = No favourite yet: hover a GIF and click its star.
 
 ui-land-options-prevents-scripts-from-pushing-people-useful-for-preventing-abusive = Prevents scripts from pushing people. Useful for preventing abusive behaviour on your land.
 
-
 ui-places-drag-a-landmark-here-to-add-it-to-your = Drag a landmark here to add it to your Favourites.
 
 common-favorites = Favourites
@@ -424,7 +423,6 @@ report-abuse-category-55 = Harassment > Targeted behaviour intended to disrupt
 ui-options-below-the-name-from-green-to-red-based-on-2 = Below the name, from green to red based on the complexity limit (like the Legacy Viewer); grey for yourself
 
 ui-options-each-object-s-tested-sphere-green-drawn-red-outside = Each object’s tested sphere: green drawn, red outside view, orange too far, grey too small
-
 
 common-remove-from-favorites = Remove from favourites
 
