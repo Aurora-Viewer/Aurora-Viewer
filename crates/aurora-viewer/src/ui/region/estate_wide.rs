@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llestateinfomodel.cpp, newview/llestateinfomodel.h,
+//   newview/llfloaterregioninfo.cpp, newview/llpanelenvironment.cpp
+//     Copyright (C) 2010-2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "Manage › Environment", "Experiences" and "Covenant" of the Region /
 //! Estate window: what holds for the whole region or estate, as the Legacy
 //! Viewer's Environment, Experiences and Covenant tabs change it
@@ -743,7 +755,7 @@ fn show_dialog(ctx: &egui::Context, p: &Palette, s: &mut RegionUi, v: &View, wor
                 ui.add_space(4.0);
                 let needle = filter.trim().to_lowercase();
                 let mut double = false;
-                egui::ScrollArea::vertical()
+                crate::ui::scroll_area::ScrollArea::vertical()
                     .id_salt("region_env_picker")
                     .max_height(240.0)
                     .min_scrolled_height(240.0)
@@ -775,7 +787,7 @@ fn show_dialog(ctx: &egui::Context, p: &Palette, s: &mut RegionUi, v: &View, wor
                             } else {
                                 aurora_i18n::tr!("ui-land-picker-environment-none")
                             };
-                            ui.label(RichText::new(text).size(12.0).color(p.muted));
+                            crate::ui::widgets::dialog_text(ui, RichText::new(text).size(12.0).color(p.muted));
                         }
                     });
                 let ok = selected.is_some();
@@ -847,7 +859,7 @@ fn show_dialog(ctx: &egui::Context, p: &Palette, s: &mut RegionUi, v: &View, wor
                 let (there, default) = shown_ids(world, *list);
                 let results = world.land.experience_search.clone();
                 let mut double = false;
-                egui::ScrollArea::vertical()
+                crate::ui::scroll_area::ScrollArea::vertical()
                     .id_salt("region_xp_picker")
                     .max_height(220.0)
                     .min_scrolled_height(220.0)
@@ -952,7 +964,7 @@ fn show_dialog(ctx: &egui::Context, p: &Palette, s: &mut RegionUi, v: &View, wor
                 let order = crate::ui::inventory::view::picker_order(ctx, &world.inventory);
                 cards.sort_by_key(|(id, _)| order.rank(*id));
                 let mut double = false;
-                egui::ScrollArea::vertical()
+                crate::ui::scroll_area::ScrollArea::vertical()
                     .id_salt("region_cov_picker")
                     .max_height(240.0)
                     .min_scrolled_height(240.0)

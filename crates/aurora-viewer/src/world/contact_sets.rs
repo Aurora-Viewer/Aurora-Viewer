@@ -1,3 +1,26 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloateraddtocontactset.cpp,
+//   newview/fsfloatercontactsetconfiguration.cpp,
+//   newview/fspanelcontactsets.cpp, newview/fspanelcontactsets.h
+//     (C) 2013 Cinder Roxley @ Second Life
+//     Boost Software License 1.0
+//   newview/lggcontactsets.cpp, newview/lggcontactsets.h
+//     Copyright (C) 2011 Greg Hendrickson (LordGregGreg Back)
+//     originally LGPL 2.1 or later
+//   newview/llavataractions.cpp, newview/llavataractions.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/app_settings/settings.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Selo Jacobus (SJ, contact set notice settings)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Contact sets, port of Firestorm's LGGContactSets
 //! (indra/newview/lggcontactsets.cpp, originally LGPL 2.1): named sets of
 //! friends (and non-friends, kept in the "extraAvs" list) with a color,

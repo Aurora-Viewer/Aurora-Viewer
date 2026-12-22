@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fspanelface.cpp, newview/fspanelface.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2024, Zi Ree@Second Life
+//     originally LGPL 2.1 only
+//   newview/llpanelobject.cpp, newview/llpanelobject.h,
+//   newview/lltexturectrl.cpp, newview/lltexturectrl.h,
+//   newview/lltooldraganddrop.cpp, newview/lltooldraganddrop.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! An inventory texture or material dropped on a slot of the Texture tab.
 //! Port of LLTextureCtrl::handleDragAndDrop / allowDrop
 //! (indra/newview/lltexturectrl.cpp) with the filters and the drag callbacks
@@ -14,6 +31,7 @@ use crate::world::World;
 use crate::world::inventory::actions as rules;
 use aurora_net::inventory::InvItem;
 use std::collections::BTreeSet;
+use uuid::Uuid;
 
 const AT_MATERIAL: i32 = 57;
 
@@ -107,6 +125,21 @@ pub(in crate::build::ui) fn picker_permissions(world: &World, sel: &[Sel], targe
         .filter_map(|s| contents_drop::linkset(world, s.idx))
         .any(|(_, worn)| worn);
     if worn && image(target) { rules::COPY | rules::TRANSFER } else { 0 }
+}
+
+/// Whether the inventory item `item_id` (through a link, its original)
+/// passes the picker filter of `target` for the faces `sel`
+/// (`picker_permissions`), read as the picker reads its rows
+/// (`rules::agent_mask`). A picker choice is checked again with it before it
+/// is applied: what the picker greys out never reaches the faces, whichever
+/// way it was chosen. An id that is no inventory item passes, as in
+/// `admit_item` (a typed id, a built-in button).
+pub(in crate::build::ui) fn picker_takes(world: &World, sel: &[Sel], target: PickTarget, item_id: Uuid) -> bool {
+    let required = picker_permissions(world, sel, target);
+    let inv = &world.inventory;
+    rules::original(inv, item_id)
+        .and_then(|id| inv.items.get(&id))
+        .is_none_or(|item| rules::agent_mask(item, world.agent_id) & required == required)
 }
 
 /// The drop over one slot: the copy cursor and outline while the item held

@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/chatbar_as_cmdline.cpp
+//     Copyright (c) 2010, Modular Systems
+//     3-clause BSD
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Token reader with the semantics of `std::istringstream >> value`, which
 //! cmd_line_chat uses to read command arguments: whitespace is skipped, a
 //! number is read as a prefix ("20+5" gives 20, then "+5" stays for the next

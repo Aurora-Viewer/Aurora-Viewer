@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llscrolllistctrl.cpp, llui/llscrolllistctrl.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Saved expanded-inventory splitters. Like LLScrollListCtrl::updateColumnWidths
 //! (indra/llui/llscrolllistctrl.cpp), the name absorbs remaining space. Adjacent
 //! columns share a dragged boundary; shrinking the window only fits the display.
@@ -58,13 +69,8 @@ fn default_width(id: ColumnId, frame: Frame) -> f32 {
                 140.0
             }
         }
-        ColumnId::Worn => {
-            if wide {
-                104.0
-            } else {
-                80.0
-            }
-        }
+        // "Worn · Left Shoulder": the point is named at every width
+        ColumnId::Worn => 104.0,
         ColumnId::Count => 56.0,
     }
 }

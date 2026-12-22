@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llpreviewgesture.cpp, newview/llpreviewgesture.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 use super::*;
 use aurora_assets::gesture::{ANIM_STOP, MAX_STEPS, Step, WAIT_ANIMATIONS, WAIT_RELEASE, WAIT_TIME};
 
@@ -262,7 +273,7 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, inv: &Inventory, manager: &
                 });
                 widgets::section_header(ui, p, "list", aurora_i18n::tr!("gesture-steps"));
                 let (mut list, foot) = widgets::above_footer(ui);
-                egui::ScrollArea::vertical()
+                crate::ui::scroll_area::ScrollArea::vertical()
                     .max_height(list.available_height())
                     .auto_shrink([false, false])
                     .show(&mut list, |ui| {

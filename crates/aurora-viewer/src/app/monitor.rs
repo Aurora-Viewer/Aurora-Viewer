@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaterperformance.cpp, newview/fsfloaterperformance.h,
+//   newview/llagentui.cpp, newview/llagentui.h, newview/llviewerstats.cpp,
+//   newview/llviewerstats.h
+//     Copyright (C) 2010-2021, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvcommon.cpp
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The resource monitor's snapshots (ui/monitor): while Performance shows
 //! its full view, the frame profile, the network probes and the system
 //! sampler measure without a log line, and every half second the app
@@ -194,7 +210,7 @@ impl App {
         let net = self.net.stats.snapshot();
         let link = &self.net_profile.last;
         let net_info = NetInfo {
-            in_kbps: self.perf.net_rate.2 + self.perf.http_rate_kbps,
+            in_kbps: self.perf.net_rate.2,
             out_kbps: self.perf.net_rate.3,
             ping_ms: link.ping_ms,
             loss: crate::net_profile::loss_percent(link),
@@ -205,18 +221,19 @@ impl App {
             unacked: link.unacked,
             input_delay_ms: self.net_profile.totals.input_delay_ms,
             loop_ms: link.loop_busy_ms,
-            http_active: net.http_in_flight,
-            http_queued: net.http_queued,
+            assets_queued: net.http_queued,
             corrections: (
                 u64::from(self.net_profile.totals.corrections.count),
                 self.net_profile.totals.corrections.largest,
             ),
             event_wait_ms: link.event_wait_ms,
-            downloaded: net.http_bytes,
-            http_failed: net.http_failed,
+            assets_downloaded: net.http_bytes,
+            assets_failed: net.http_failed,
             throttle_asked: self.net.stats.throttle_asked_kbps.load(std::sync::atomic::Ordering::Relaxed),
             throttle_setting: bandwidth_kbps(&self.settings) as u32,
-        };
+            ..NetInfo::default()
+        }
+        .with_http(probes.as_ref());
         let inputs = model::Inputs {
             cpu: cpu.as_ref(),
             frame: frame.as_ref(),
@@ -242,6 +259,7 @@ impl App {
             target: tex.target_bytes,
             pressure: tex.pressure,
             max_pressure: crate::scene::texture_budget::MAX_PRESSURE,
+            stepped_back: tex.stepped_back,
             reduced: tex.reduced,
             budget_auto: self.settings.texture_budget_auto,
             jobs: self.scene.stats.jobs,
@@ -327,11 +345,15 @@ impl App {
             cpu,
             probes,
             fps: frame.as_ref().map_or(self.perf.fps, |f| f.fps),
+            fg_shown_fps: crate::ui::perf::fg_rates().map(|(shown, _)| shown),
             frame_ms: frame.as_ref().map_or(self.perf.frames.avg, |f| f.frame_ms),
             parts: FrameParts {
                 cpu: cpu_parts,
                 gpu: gpu_parts,
+                gpu_total: self.perf.gpu_total(),
+                gpu_by_pass: self.perf.gpu_by_pass,
                 render_thread: r.render_thread.then_some(self.perf.render_thread_shown),
+                held_fps: self.held_to(),
             },
             memory,
             page_faults_per_s,

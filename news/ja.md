@@ -26,6 +26,34 @@ Aurora Viewer のログイン画面のニュース（日本語）。
 
 # Aurora Viewer のニュース
 
+## 2026-12-20 — Aurora 0.9.15：風に動く海、新雪、そして地平線の向こうへ
+0.9.14 から 500 以上の変更があり、その多くは安定性と速度のためのものです。360 以上の修正で、クラッシュやグラフィックカードの停止が減りました。「強化された水面のエフェクト」をオンにすると、海が風に合わせて動きます。雪は新雪のように積もって足あとが残り、オーロラは描き直され、新しい「遠景の地形」で陸地が地平線まで続きます。オブジェクトは急に現れず、ゆっくり表示されます。ワールドマップは地球儀になりました。設定はそのまま残ります。
+[詳しく見る](https://github.com/Aurora-Viewer/Aurora-Viewer/releases/tag/v0.9.15)
+
+## 2026-12-20 — より速く、AMD・Intel・Mac でより安定
+草や植物の GPU 負荷は最大 75 %、半透明の面は最大 3 分の 1 減りました。テクスチャは、Rye さんが Alchemy ビューアのために書いた pnj2k で約 2.5 倍速くデコードされます。初回の起動は、高速な PC で最大 48 秒から 9〜16 秒になりました。内蔵 GPU ではフレームレートが約 20 % 上がり、Mac では Apple MetalFX が使えます。FSR と MetalFX のフレーム生成は、試験的なオプションです。設定のせいで画面が真っ黒になったときは、--safe を付けて起動してください。
+
+## 2026-12-20 — 新しいミニマップ、土地情報、インポートウィンドウ
+ミニマップは建物を地面に接する形で描き、フレンドは金色、上下にいる人は矢印で示します。土地情報は 3 ページになり、1 つのウィンドウでメッシュ、テクスチャ、マテリアル、サウンド、アニメーションをインポートできます。船、飛行機、車には計器が付きました。オブジェクトの発言を吹き出しで表示でき、壁の向こうの音は開いたドアから聞こえます。Windows では、DLSS Compiler/Updater が NVIDIA DLSS 対応のビューアを自分用にビルドします。
+[DLSS ガイド（英語）](https://github.com/Aurora-Viewer/Aurora-Viewer/blob/main/docs/DLSS.md)
+
+## 2026-12-20 — ありがとうございます
+ご協力ありがとうございます：anakima, baddawge, Bruica, circuskid, ClifHofmann, dash-sl, Diviniity, DJQuadRocks, emmelinedevere, etherealkeshii, Gaalrauch, Glychd, iGao, Izusl, KanikaBreed, kiss-spicoli, KuraiKitsune, LunarSerenade, Marakiinfinity, Memekiller, MilkIsPrettyGood, novamcdowell, Nowalski, nybyl, Odessa-Draekavik, p1u3o, pingledingle-tech, portghost-dev, PumpkinSpicePanda, RheaMercury, SmurfCat1234, taylb, trisskelia-sl, Varelion。pnj2k の Rye さん（Alchemy ビューア）と、地図のセクターの Veyrn Ashrynthal さんにも感謝します。
+
+## 2026-11-29 — Aurora 0.9.14：自分だけのインターフェース、新しいインベントリエクスプローラー、新しい調査
+4本のバーのボタン、ブロック、ドロワー、保存したインターフェースで、画面を自由に組み替えられ、元に戻すこともできます。幅を広げたインベントリは、タブ、分割表示、元に戻すを備え、ファイルマネージャーのように使えます。「調査」とエリアサーチは作り直され、3D ビューが付きました。0.9.14 より前のバージョンは 48 時間以内にアップデートが必要です。キャッシュは初回起動時に一度だけ消去され、自動で再構築されます。設定はそのまま残ります。
+[詳しく見る](https://github.com/Aurora-Viewer/Aurora-Viewer/releases/tag/v0.9.14)
+
+## 2026-11-29 — 制作、アバター、ボイス
+LiveMesh が Maya 2022 以降に対応しました。新しいフィットラボでは、1着の服を複数の体で同時に確認できます。AO ウィンドウは作り直され、自分のアバターの 3D プレビューが付きました。アニメーションのキーは回転、位置、またはその両方を記録できます。ボイスはリージョンの境界を越えて聞こえるようになりました。Firestorm のテレポート履歴、ブラックリスト、メディアフィルタ、連絡先セットを取り込めます。
+
+## 2026-11-29 — 光、天気、クレジット
+太陽と月の光線（試験的）とモーションブラーが新しいオプションとして加わりました（初期設定はオフ）。Aurora の天気には、通りにたまる霧が加わりました。12月はログイン画面に雪が降ります。移植したファイルには元の作者の著作権表示が付き、全員を掲載したウェブページもできました。NVIDIA DLSS は任意の機能です。配布版には含まれず、自分でビルドしたビューアでのみ使えます。
+[クレジット一覧](https://aurora-viewer.org/attributions/)
+
+## 2026-11-29 — ありがとうございます
+ご協力ありがとうございます：1615424277, anakima, anpage, baddawge, capkz, circuskid, ClifHofmann, dash-sl, Diviniity, dzmitryj, emmelinedevere, etherealkeshii, Gaalrauch, Glychd, iGao, Izusl, KanikaBreed, KuraiKitsune, Marakiinfinity, Memekiller, Nowalski, nybyl, Odessa-Draekavik, p1u3o, PumpkinSpicePanda, SmurfCat1234, t-noami, tasia-ai, taylb, zdub0is
+
 ## 2026-11-23 — Aurora 0.9.13：レイトレーシング、ビューアの外のウィンドウ、より速いテクスチャ
 Deluxe (RT) は、レイトレーシング対応のグラフィックカード向けの新しいグラフィックレベルです。太陽・月・ライトの影を光線で計算し、物が接する部分まで正確で、色ガラスは光に色を付け、光は部屋の中まで回り込みます。どのウィンドウもビューアの外、別の画面に出せます。Aurora 独自の JPEG 2000 デコーダ aurora-j2k で、テクスチャのデコードが速くなりました。0.9.13 より前のバージョンは 12 時間以内にアップデートが必要です。キャッシュは初回起動時に一度だけ消去され、自動で再構築されます。設定はそのまま引き継がれます。
 [詳しく見る](https://github.com/Aurora-Viewer/Aurora-Viewer/releases/tag/v0.9.13)

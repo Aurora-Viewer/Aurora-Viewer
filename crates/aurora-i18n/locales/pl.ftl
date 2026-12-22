@@ -1,3 +1,10 @@
+### Messages that follow the Second Life viewer's and Firestorm's interface take
+### their text, in English and in its translations, from those viewers'
+### indra/newview/skins/default/xui/<lang>/ files (Copyright (C) Linden
+### Research, Inc. and The Phoenix Firestorm Project, Inc.; no notice in those
+### files: originally the sources' LICENSE, LGPL 2.1), distributed here under
+### GPL-3.0-or-later. See NOTICE.md.
+
 ## Polish localization based on the draft by SmurfCat1234 (branch localization-review of their fork, Aurora-Viewer/Aurora-Viewer#4220).
 
 language-name = Polski
@@ -43,6 +50,16 @@ anim-timeline-mirror = Odbicie lustrzane: edytuj i wstawiaj klucze także po prz
 anim-timeline-limb-handles = Pokaż uchwyty dłoni, stóp, łokci i kolan
 anim-timeline-key = Klucz
 anim-timeline-key-hint = Wstaw klucz wybranej kości w tej klatce (K)
+anim-timeline-channels-hint = Pokaż klucze obrotu i położenia tej kości w osobnych wierszach
+anim-timeline-channel-rotation = Obrót
+anim-timeline-channel-location = Położenie
+anim-timeline-keying-hint = Co zapisuje klucz. Przy Położeniu Przesuń bierze sam staw, poza jego łańcuchem IK. Animacje Second Life nie mają kluczy skali.
+anim-timeline-keying-auto = Auto: obrót oraz położenie miednicy i przesuniętych stawów
+anim-timeline-keying-auto-short = Auto
+anim-timeline-keying-loc-rot = Położenie i obrót
+anim-timeline-keying-loc-rot-short = Poł. + Obr.
+anim-timeline-keying-rot-short = Obr.
+anim-timeline-keying-loc-short = Poł.
 anim-timeline-zoom-out = Pomniejsz (Ctrl+kółko)
 anim-timeline-zoom-in = Powiększ (Ctrl+kółko)
 anim-timeline-fit = Pokaż całą animację (Shift+kółko przesuwa widok)
@@ -301,7 +318,6 @@ owned-land-contribution = { $area } m²
 toolbar-edit = Przyciski paska narzędzi…
 toolbar-title = Przyciski paska narzędzi
 toolbar-remove = Usuń ten przycisk
-toolbar-locked = Zablokowane
 toolbar-locked-bars = Zablokuj paski
 toolbar-help = Przeciągnij przycisk do doku lub na pasek boczny; upuść go z powrotem tutaj, aby go usunąć. Kliknij pasek prawym przyciskiem myszy, aby otworzyć te same ustawienia.
 toolbar-help-classic = Przeciągnij przycisk do dolnego paska lub paska bocznego; upuść go z powrotem tutaj, aby go usunąć. Kliknij prawym przyciskiem myszy pasek, aby uzyskać te same ustawienia.
@@ -340,8 +356,6 @@ toolbar-size-fixed = Przyciski o stałym rozmiarze
 toolbar-size-fill = Przyciski wypełniają pasek
 toolbar-restore = Przywróć domyślne
 toolbar-clear = Wyczyść wszystko
-toolbar-confirm-restore = Przywrócić domyślne przyciski i paski narzędzi? Nie można tego cofnąć.
-toolbar-confirm-clear = Przywrócić wszystkie przyciski do tego okna i pozostawić puste paski narzędzi? Tego nie można cofnąć.
 toolbar-command-profile = Profil
 toolbar-command-landmark-here = Utwórz landmark
 toolbar-command-environments = Otoczenia
@@ -361,18 +375,13 @@ toolbar-command-quickprefs = Szybkie ustawienia
 toolbar-command-web-browser = Przeglądarka internetowa
 toolbar-command-chat-bar = Pasek czatu
 toolbar-command-area-search = Przeszukiwanie obszaru
-area-search-hint = Szukaj obiektów, opisów, właścicieli, twórców lub UUID…
 area-search-refresh = Odśwież
-area-search-parcel = Tylko bieżąca działka
-area-search-children = Uwzględnij scalone primy
 area-search-mine = Moje obiekty
 area-search-filters = Filtry
 area-search-sale = Na sprzedaż
 area-search-physical = Fizyczne
 area-search-phantom = Widmowe
 area-search-temporary = Tymczasowe
-area-search-distance = Maksymalna odległość
-area-search-reset = Wyczyść filtry
 area-search-count = Obiekty: { $shown } / { $total } · oczekujące na szczegóły: { $pending }
 area-search-parcel-pending = Oczekiwanie na granice bieżącej działki…
 area-search-scope = Wyświetlane są tylko obiekty odebrane przez przeglądarkę.
@@ -381,7 +390,6 @@ area-search-price = Cena
 area-search-inspect = Inspekcja
 area-search-zoom = Przybliż
 area-search-copy = Kopiuj UUID
-area-search-neighbors = Uwzględnij sąsiednie regiony
 area-search-demo-description = Obiekt offline do testowania wyszukiwania i filtrów
 area-search-empty = Żaden obiekt nie pasuje do tych filtrów.
 area-search-sit = Usiądź
@@ -1059,68 +1067,30 @@ login-accounts-forget-password = Zapomnij hasło
 login-accounts-remove = Usuń konto
 login-accounts-confirm = Dotyczy to tylko konta { $name }. Potwierdzić?
 import-title = Import zasobów
-import-entry-point = Otwieraj importy za pomocą
-import-entry-point-help = Wybierz, co otwiera skrót Import (domyślnie Ctrl+U) i Buduj > Import. Pasek szybkiego importu otwiera też pełne okno przesyłania.
-import-entry-window = Okno przesyłania
-import-launcher-folder = Folder
-import-icon-bar = Pasek szybkiego importu
-import-type-title = Import — { $type }
 import-open-inventory = Pokaż w szafie
 import-lod-high = Wysoki
 import-lod-medium = Średni
 import-lod-low = Niski
 import-lod-lowest = Najniższy
-import-source-file = Plik
-import-lod-auto = Automatyczne generowanie
-import-lod-reliable = Wiarygodne generowanie
-import-lod-above = LOD powyżej
-import-mesh-info = { $models } { $models ->
-    [one] model
-    [few] modele
-    [many] modeli
-    *[other] modelu
-    } · { $instances } { $instances ->
-    [one] instancja
-    [few] instancje
-    [many] instancji
-    *[other] instancji
-    } · { $triangles } { $triangles ->
-    [one] trójkąt
-    [few] trójkąty
-    [many] trójkątów
-    *[other] trójkąta
-    }
 import-lods = Poziomy szczegółowości (LOD)
 import-browse = Przeglądaj…
-import-error-threshold = Próg błędu
 import-lod-result-help = Ten LOD zachowuje { $remaining } % z { $original } trójkątów oryginalnego modelu.
-import-error-threshold-help = Ogranicza odchylenie geometrii jako procent rozmiaru modelu. Niższe wartości zachowują więcej szczegółów; wyższe pozwalają na większe uproszczenie. Szwy i granice stron mogą uniemożliwić dalsze zmniejszanie.
-import-triangles = Trójkąty:
-import-generate-normals = Generuj wektory normalne
 import-crease-angle = Kąt zagnieceń
-import-convex-only = Tylko powłoka wypukła
 import-bounding-box = Bryła brzegowa
-import-decompose = Analizuj powłoki wypukłe
-import-retain = Trójkąty kolizyjne do zachowania
 import-fill-surface = Tylko powierzchnia
 import-fill-flood = Wypełnianie zalewowe
 import-fill-raycast = Wypełnianie promieniami
 import-physics-cube = Sześcian
 import-physics-hex = Heksagon
 import-user-physics = Fizyka użytkownika
-import-generated-model-limit = Dodatkowe modele generowane podczas dzielenia
-import-mesh-upload-timeout = Limit czasu przesyłania meszu (sekundy)
 import-load-preset = Wczytaj profil
 import-save-preset = Zapisz jako profil
-import-analysis-progress = Analiza: { $percent } %
-import-animation-settings = Ustawienia animacji
 import-gltf-resource-limit = Zewnętrzny zasób glTF jest za duży: { $bytes } B; maksymalnie { $limit } B na zasób.
 import-mesh-fee-required = Oblicz opłatę przed przesłaniem.
 import-hands-spread-right = Prawa dłoń rozłożona
 import-local-mesh-selection = Przed zastosowaniem tego lokalnego podglądu zaznacz prim lub mesz w świecie.
 import-local-mesh-scale = Użyj importowanych wymiarów w podglądzie
 import-local-meters = Jednostki to metry
-import-local-mesh-rez-hint = Kliknij w świecie, aby utworzyć prim, który wyświetli ten lokalny podgląd.
 import-voxel-resolution = Rozdzielczość
 import-physics-resolution-low = Niska
 import-physics-resolution-normal = Normalna
@@ -1133,42 +1103,28 @@ import-physics-resolution-help = Precyzja siatki 3D używanej do analizy kolizji
 import-max-hulls = Maksymalna liczba powłok
 import-hull-vertices = Wierzchołki na powłokę
 import-error-tolerance = Tolerancja błędów
-import-modifiers = Modyfikatory
 import-scale = Skala importu
 import-include-textures = Dołącz tekstury
-import-rigging = Riggowanie
 import-include-weights = Dołącz wagi skórki
 import-include-joints = Dołącz pozycje stawów
 import-lock-scale = Blokuj skalę przesuniętych stawów
 import-pelvis-offset = Przesunięcie Z (podniesienie / obniżenie awatara)
-import-calculate-fee = Oblicz opłaty
 import-land-impact = Wpływ na ziemię
-import-streaming-cost = Pobieranie
-import-server-cost = Serwer
-import-physics-cost = Fizyka
 import-physics = Fizyka
 import-textures = Tekstury
 import-edges = Krawędzie
 import-uv-guide = Siatka UV
 import-pause = Wstrzymaj / wznów
-import-preview-own-avatar = Odtwarzaj także na własnym awatarze
 import-local = Lokalne podglądy
-import-load-settings = Ustawienia wczytywania
-import-auto-weights = Automatycznie włączaj wagi
-import-auto-preview-weights = Automatycznie pokazuj podgląd wag
-import-default-reliable = Domyślnie używaj wiarygodnego generowania
 import-suffix-sl = Standard SL
 import-suffix-games = Standard silników gier
 import-suffix-words = Sufiksy opisowe
 import-show-payment = Pokazuj opłaty za przesyłanie
 import-preview-weights = Wagi skórki
-import-preview-joints = Stawy
 import-preview-overrides = Importowane pozycje stawów
 import-explode-hulls = Rozsuń powłoki
 import-local-free = Darmowy lokalny podgląd
-import-local-apply = Zastosuj do zaznaczenia
 import-local-images-only = Wybierz teksturę lub materiał dla lokalnego podglądu.
-import-local-staging-busy = Przygotowanie GPU jest zajęte; spróbuj ponownie za chwilę.
 import-base-standing = Stanie
 import-base-walking = Chodzenie
 import-base-sitting = Siedzenie
@@ -1180,31 +1136,14 @@ import-animation-model-remove = Usuń { $name } z listy
 import-animation-model-kept = Poprzedni podgląd jest zachowany.
 import-animation-model-help = Dodaj raz lokalne riggowane modele DAE, glTF lub GLB, a następnie wybieraj je z tej zapisanej listy. Wybór dotyczy każdej animacji w kolejce i jest zapamiętywany dla przyszłych importów. Modele muszą używać kości Second Life, łącznie z Bento. Usunięcie wpisu zachowuje jego plik. Modele służą tylko do podglądu i nie są przesyłane.
 import-animation-model-rigged = Wybierz model z wagami przypisanymi do szkieletu Second Life.
-import-animation-base = Podgląd animacji bazowej
 import-animation-base-help = Animacja odtwarzana na manekinie podglądu wraz z wybranym plikiem. Ten wybór nie modyfikuje importowanego pliku.
-import-mesh-choose-high = Wczytaj modele HIGH…
-import-mesh-section-lods = LOD
-import-mesh-section-physics = Kolizje
-import-mesh-section-upload = Opcje
-import-lods-help = Poziomy LOD zmniejszają szczegółowość wraz z odległością: Wysoki dla bliskich widoków, Najniższy dla odległych. Użyj własnych plików lub wygeneruj poziomy.
 import-lod-preview-help = Wyświetl ten poziom w podglądzie.
-import-lod-count = Trójkąty: { $count }
-import-lod-level = LOD { $level }
-import-source = Źródło
-import-triangle-target = Docelowa liczba trójkątów
-import-physics-source = Kształt kolizji
-import-physics-help = Określa bryłowe powierzchnie modelu. Użyj uproszczonego pliku, poziomu LOD lub gotowego kształtu.
-import-choose-physics = Wybierz plik kolizji…
 import-no-source-file = Nie wybrano pliku
-import-upload-options-help = Ustaw wymiary i tekstury przed przesłaniem.
 import-physics-preview = Kolizje
-import-physics-preview-help = Wyświetl kształt kolizji w podglądzie.
 import-preview-camera-help = Przeciągnij: orbita · Shift + przeciągnij lub środkowy przycisk: przesuwanie · Kółko: przybliżenie · Dwukrotne kliknięcie: reset
 import-preview-reset-view = Resetuj widok
-import-preview-model = Model podglądowy
 import-preview-sphere = Sfera
 import-preview-cube = Sześcian
-import-preview-aurora = Aurora 3D
 import-no-map = Brak
 keybinds-import-files = Otwórz okno importu
 keybinds-hide-interface = Ukryj / pokaż interfejs
@@ -1217,11 +1156,8 @@ keybinds-look-at-last-chatter = Spójrz na ostatniego mówcę
 keybinds-mute-all-sound = Wycisz / przywróć wszystkie dźwięki
 keybinds-double-click-teleport = Teleport dwukrotnym kliknięciem: włącz / wyłącz
 keybinds-selection-outlines = Pokaż / ukryj kontury zaznaczenia
-import-preview-tools = Narzędzia podglądu
 import-local-mesh-instance = Model do zastosowania
 import-local-mesh-scene = Wszystkie części (dopasowane do prima)
-import-suffix-help = Te ustawienia dotyczą następnego wczytania. Po zmianach wczytaj model ponownie.
-import-file-associations = Dopasowywanie plików
 import-emote-none = Brak ekspresji
 import-emote-open-mouth = Otwarte usta
 import-emote-afraid = Obawa
@@ -1256,25 +1192,12 @@ import-hands-salute = Salut prawą
 import-hands-typing = Pisanie na klawiaturze
 import-hands-peace = Znak pokoju prawą
 import-menu = Import
-import-launcher-settings = Ustawienia
-import-settings-title = Ustawienia importu
 import-texture = Tekstura
 import-sound = Dźwięk
-import-sound-volume = Głośność importu
-import-sound-split = Podziel na części
-import-sound-piece-max = Maks.
-import-sound-pieces = Części: { $count } · { $first } … { $last }
 import-sound-too-long = Limit: { $limit } s na import. Przytnij lub podziel zaznaczenie.
-import-sound-clipping = Pomarańczowe szczyty przekraczają pułap i zostaną obcięte.
-import-sound-start = Początek
-import-sound-end = Koniec
-import-sound-selection = Zaznaczenie: { $duration } s
-import-sound-crop-help = Przeciągnij znaczniki początku i końca, aby przyciąć dźwięk.
 import-sound-edit-invalid = Wybierz prawidłowy, niepusty fragment dźwięku.
 import-animation-hands = Poza dłoni
 import-animation-expression = Ekspresja
-import-animation-seconds = Sekundy
-import-animation-frame = Klatka
 import-animation = Animacja
 import-material = Materiał PBR
 import-mesh = Mesz
@@ -1282,8 +1205,6 @@ import-bulk = Wiele
 import-choose-files = Dodaj pliki…
 import-loading = Odczytywanie plików…
 import-files = Pliki
-import-destination = Miejsce docelowe
-import-no-folder = Brak dostępnego folderu
 import-empty = Wybierz pliki, aby wyświetlić ich podgląd i ustawienia.
 import-ready = Gotowy
 import-restore-draft = Wznów ten szkic
@@ -1304,8 +1225,6 @@ import-everyone-copy = Każdy może kopiować
 import-total = Łączny koszt: { $cost } L$
 import-upload = Importuj
 import-cancel-remaining = Anuluj pozostałe
-import-confirm-title = Potwierdź import
-import-confirm-price = Te importy będą kosztować { $cost } L$.
 import-confirm-shared-textures = Udostępnione tekstury zostaną przesłane tylko raz.
 import-price-unavailable = Cena niedostępna; zaloguj się przed przesłaniem.
 import-insufficient-balance = Saldo jest niewystarczające do tego importu.
@@ -1326,13 +1245,10 @@ import-unverified = Przesyłanie zakończone, ale nie udało się zweryfikować 
 import-price-changed = Cena uległa zmianie. Sprawdź nową cenę przed ponownym potwierdzeniem.
 import-new-price = Cena wynosi teraz { $cost } L$. Wczytaj plik ponownie i potwierdź nową cenę.
 import-resume = Wznów pozostałe pliki
-import-paid = Opłata za przesłanie: { $cost } L$.
 import-local-live = Odśwież automatycznie
-import-log = Dziennik i ostrzeżenia
 import-preview = Podgląd
 import-preview-colors = Kolory podglądu
 import-reset-settings = Resetuj parametry
-import-dimensions = Wymiary: { $x } × { $y } × { $z } m
 import-preview-background = Tło
 import-preview-physics-fill = Wypełnienie fizyki
 import-preview-physics-edges = Krawędzie fizyki
@@ -1344,7 +1260,6 @@ import-degenerate-physics = { $count ->
     [many] Fizyka wymaga naprawy: { $count } trójkątów jest zbyt małych, wąskich lub zapadniętych dla kolizji.
    *[other] Fizyka wymaga naprawy: { $count } trójkątów jest zbyt małych, wąskich lub zapadniętych dla kolizji.
     }
-import-physics-convex-repair = Utwórz wypukłe powłoki kolizji
 import-physics-convex-help = Powłoki wypukłe przybliżają kształt kolizji i mogą wypełniać otwory. Wizualne poziomy LOD pozostają bez zmian. Przed poproszeniem o wycenę sprawdź podgląd fizyki.
 import-texture-size = Rozmiar przesyłania: { $width } × { $height } px
 import-lossless = Kompresja bezstratna
@@ -1357,7 +1272,6 @@ import-animation-info = { $duration } s · { $joints } { $joints ->
     [many] stawów
     *[other] stawu
     }
-import-animation-frames = Klatki: { $frames } · { $rate } kl./s
 import-priority = Priorytet
 import-loop = Pętla
 import-loop-in = Start pętli
@@ -1378,7 +1292,6 @@ import-alpha-blend = Mieszanie
 import-alpha-mask = Maska
 import-alpha-cutoff = Próg alfa
 import-double-sided = Dwustronny
-import-no-local-image = Brak lokalnego obrazu
 import-preview-image = Obraz
 import-preview-hair = Włosy
 import-preview-female-head = Kobieca głowa
@@ -1582,10 +1495,7 @@ inventory-move-confirm = Przenieś
 inventory-move-connection-unavailable = Nie można przenieść: połączenie z regionem jest niedostępne.
 inventory-move-invalid-target = Nie można znaleźć przedmiotu lub folderu docelowego. Wczytaj szafę ponownie.
 ao-title = AO · Animacje awatara
-ao-help = Wybierz stan po lewej stronie. Kliknij animację, aby ją wybrać, lub przeciągnij, aby zmienić jej kolejność. „Połącz…” tworzy grupę jednoczesną lub ścieżkę z własnym cyklem. Zestawy i opcje są przechowywane w #Aurora/Aurora AO.
 ao-enabled = Włącz AO
-ao-pause = Wstrzymaj
-ao-stands = Stanie i obroty
 ao-set = Zestaw
 ao-reload = Wczytaj zestawy z szafy ponownie
 ao-new = Nowy zestaw
@@ -1608,22 +1518,16 @@ ao-empty = Utwórz zestaw lub zaimportuj notkę, aby rozpocząć.
 ao-sits = Zastępuj siadanie
 ao-smart = Sprytne siadanie
 ao-mouselook = Wyłącz stanie w widoku pierwszoosobowym
-ao-default = Domyślny zestaw
 ao-current = Bieżący stan: { $state }
 ao-previous = Poprzednia animacja
 ao-next = Następna animacja
-ao-add = Dodaj animację
 ao-play-tip = Kliknij dwukrotnie, aby wybrać tę animację
 ao-up = Przesuń w górę
 ao-down = Przesuń w dół
-ao-track = Ścieżka
-ao-group = Grupa
-ao-drop = Dodaj lub upuść animację tutaj.
 ao-container-name = Nazwa grupy lub ścieżki
 ao-target = Dodaj do: { $name }
 ao-state-root = Stan główny
 ao-cycle = Cykl
-ao-random = Losowo
 ao-set-name = Nazwa zestawu AO
 ao-remove-confirm = Usunąć ten wpis AO? Oryginalne animacje zostaną zachowane. Usunięte foldery trafiają do kosza.
 ao-choose = Wybierz z szafy
@@ -1673,7 +1577,6 @@ ao-water-shore-exit = Wyskok na przeszkodę
 ao-swim-slots = Animacje pływackie dla tego zestawu
 ao-swim-required = Brakuje wymaganych animacji pływania.
 ao-swim-required-missing = Wymagane do włączenia pływania: brak animacji.
-ao-swim-required-present = Wymagane do włączenia pływania: animacja przypisana.
 ao-swim-choose = Wybierz animację…
 ao-swim-ready = Wymagane animacje pływania są przypisane.
 ao-swimming-forward = Pływanie na powierzchni
@@ -1684,13 +1587,11 @@ ao-water-dive-entry = Nurkowanie · wejście do wody
 ao-water-cannonball = Bomba
 ao-swim-optional = Opcjonalne. Bieżące animacje pływania działają dalej bez tego miejsca.
 movement-water-jumps = Skoki do wody i bomby
-movement-water-jumps-help = Po skoku naciśnij ponownie w ciągu 0,45 s, aby zanurkować. Późniejsze naciśnięcie, kolejne naciśnięcie podczas nurkowania lub naciśnięcie podczas lotu nad wodą wykonuje bombę.
 ao-swimming-up = Pływanie w górę
 ao-swimming-down = Pływanie w dół
 ao-always = Zawsze
 rez-under-land-group = Rezzuj z grupą działki
 ui-sound-object-rezzed = Obiekt zrezzowany z szafy
-rez-marketplace = Przed upuszczeniem przenieś ten obiekt poza folder Rzeczy na Marketplace.
 rez-incomplete = Przedmiot lub awatar nie został jeszcze wczytany.
 rez-object-only = Do świata można upuszczać tylko obiekty z szafy.
 rez-worn = Odłącz ten obiekt przed upuszczeniem go w świecie.
@@ -2093,7 +1994,6 @@ keybinds-numpad-2 = + (blok numeryczny)
 keybinds-numpad-3 = - (blok numeryczny)
 ui-land-dialogs-select = - Wybierz -
 cli-fps-limit-requires-a-value-between-1-and-500 = --fps-limit wymaga wartości od 1 do 500
-cli-login-requires-three-values = --login wymaga imienia, nazwiska i hasła
 cli-unknown-grid = Nieznany świat dla --grid: { $grid } (agni, aditi, nazwa zapisanego świata lub URI logowania)
 keybinds-numpad-4 = . (blok numeryczny)
 keybinds-numpad-5 = / (blok numeryczny)
@@ -2315,7 +2215,6 @@ world-mod-voice-moderation-failed = Nie można zmienić wyciszenia głosu w pobl
 world-mod-voice-moderation-all-failed = Nie można zmienić głosu w pobliżu dla wszystkich rezydentów.
 world-mod-voice-muted-by-moderator = Moderator wyciszył czat głosowy. Osoby w tym miejscu nie usłyszą wypowiedzi.
 world-mod-voice-unmuted-by-moderator = Czat głosowy jest teraz słyszalny dla osób w tym miejscu.
-build-ui-texture-aligns-the-available-texture-layers = Wyrównuje dostępne warstwy tekstury
 ui-options-synchronizes-frames-with-the-monitor-refresh-rate-no-tearing = Synchronizuje klatki z częstotliwością odświeżania monitora (bez rozrywania obrazu, nieco większe opóźnienie). Domyślnie wyłączone
 common-align = Wyrównaj
 build-ui-texture-align-planar-faces = Wyrównaj płaskie strony
@@ -2621,16 +2520,14 @@ splash-update-installing = Instalowanie aktualizacji…
 splash-update-cache = Czyszczenie pamięci podręcznej…
 splash-update-launching = Uruchamianie nowej wersji…
 app-aurora-viewer-unable-to-initialize-metal = { "Aurora Viewer: nie można zainicjować Metal: " }{ $e }
-app-graphics-start-memory-full =
+app-graphics-start-memory-full-advice =
     Na karcie graficznej nie ma już wolnej pamięci wideo dla Aurora Viewer: zajmuje ją inny program.
 
     Co można zrobić:
     • zamknij programy używające karty graficznej (inną przeglądarkę, grę, edytor wideo lub 3D), a następnie uruchom Aurora Viewer ponownie;
     • w laptopie z dwiema kartami graficznymi sprawdź, na której z nich działa Aurora Viewer.
-
-    Dziennik tego uruchomienia: { $log }
 app-graphics-start-failed-title = Aurora Viewer nie może się uruchomić
-app-graphics-start-failed =
+app-graphics-start-failed-advice =
     Nie udało się otworzyć karty graficznej do rysowania okna Aurora Viewer.
 
     Co można zrobić:
@@ -2640,8 +2537,7 @@ app-graphics-start-failed =
     • uruchom komputer ponownie.
 
     Szczegóły: { $e }
-
-    Dziennik tego uruchomienia: { $log }
+app-graphics-start-log = Dziennik tego uruchomienia: { $log }
 app-gpu-stall-title = Aurora Viewer: karta graficzna nie odpowiada
 app-gpu-stall =
     Karta graficzna nie ukończyła obrazu od { $seconds } s. Aurora nadal działa (świat, dźwięk i czat trwają dalej), ale nic nie może zostać narysowane, dopóki karta znów nie odpowie.
@@ -3351,9 +3247,6 @@ ui-options-show-chat-channel-hint = Pokazuje wybór kanału (/0) w polach czatu 
 ui-options-show-recent-emojis = Pokazuj ostatnie emoji
 ui-options-show-recent-emojis-hint = Ostatnio używane emoji w wierszu nad polami czatu, widocznym po wysłaniu pierwszego. Kliknij jedno, aby dodać je do wiadomości.
 ui-options-show-recent-emojis-legacy = Pokazuj ostatnie emoji (styl Legacy)
-ui-options-show-recent-emojis-legacy-hint = W stylu czatu Legacy: ostatnio używane emoji w wierszu pod polami czatu. Domyślnie wyłączone, bo Legacy Viewer trzyma ten wiersz zamknięty.
-ui-options-favorite-emojis = Ulubione emoji
-ui-options-favorite-emojis-hint = Kliknij prawym przyciskiem emoji w selektorze lub w wierszu ostatnich, aby je zachować: ulubione są pierwsze w tym wierszu i mają własną kartę w selektorze.
 ui-options-script-errors = Błędy skryptów
 ui-options-script-errors-in-chat = Pokazuj błędy skryptów w czacie w pobliżu
 ui-options-script-errors-in-chat-hint = Błędy skryptów własnych obiektów pojawiają się w czacie w pobliżu na czerwono, ze znakiem ostrzeżenia, a okno debugowania skryptów zbiera je bez otwierania się. Gdy wyłączone, okno otwiera się przy każdym błędzie. Nikt inny ich nie widzi.
@@ -3598,8 +3491,6 @@ common-debug = Debugowanie
 world-mod-requesting-teleport = Wysyłanie prośby o teleport…
 common-request-teleport = Poproś o teleport
 ui-contacts-ask-to-teleport-you = { "Poprosić osobę " }{ $value0 }{ " o teleport?" }
-ui-contacts-message-hint = Wiadomość (opcjonalnie)
-ui-contacts-enter-to-confirm = Naciśnij Enter, aby potwierdzić
 ui-contacts-offer-teleport-to = { "Zaproponować osobie " }{ $value0 }{ " teleport do bieżącego położenia z następującą wiadomością?" }
 ui-contacts-offer-teleport-to-residents = { $count ->
     [one] Zaproponować { $count } rezydentowi teleport do bieżącego położenia z następującą wiadomością?
@@ -3615,7 +3506,6 @@ ui-environment-blue-density = Gęstość błękitu
 ui-environment-haze-density = Gęstość mgły
 build-ui-features-density-in-100-kg-m-3 = { "Gęstość w\u000A100 kg/m^3" }
 ui-inventory-controls-since-last-logout = Od ostatniego wylogowania
-ui-login-latest = Najnowsze
 ui-land-covenant-last-modified = Ostatnio zmodyfikowano: { $when }
 ui-login-last-location = Ostatnie położenie
 ui-login-favorites = Ulubione
@@ -4906,8 +4796,6 @@ ui-land-general-script-info = Informacje o skrypcie
 world-profiles-joined-today = Konto od dzisiaj
 keybinds-insert = Insert
 ui-context-inspect-2 = Zbadaj
-ui-context-inspect-all-attachments = Zbadaj wszystkie dodatki
-inspect-title = Zbadaj obiekty
 inspect-col-name = Nazwa obiektu
 inspect-col-description = Opis
 inspect-col-owner = Właściciel
@@ -4921,27 +4809,11 @@ inspect-col-created = Data utworzenia
 inspect-date = { $year }-{ $month }-{ $day } { $hour }:{ $minute }
 inspect-empty = Nic do sprawdzenia.
 inspect-group-owner = [{ $name }] (grupa)
-inspect-owner-profile = Pokaż profil właściciela…
 inspect-owner-profile-tip = Profil właściciela wyróżnionego obiektu
-inspect-creator-profile = Pokaż profil twórcy…
 inspect-creator-profile-tip = Profil pierwotnego twórcy wyróżnionego obiektu
-inspect-options = Widoczne kolumny
-inspect-totals = Statystyki łączne
-inspect-totals-objects = { $objects ->
-    [one] { $objects } obiekt
-    [few] { $objects } obiekty
-    [many] { $objects } obiektów
-   *[other] { $objects } obiektu
-    }, { $prims ->
-    [one] { $prims } prim
-    [few] { $prims } primy
-    [many] { $prims } primów
-   *[other] { $prims } prima
-    }
 inspect-totals-visible = Widoczne strony
 inspect-totals-complexity = Złożoność
 inspect-totals-textures = Tekstury
-ui-login-installed = Zainstalowane
 world-inventory-demo-instructions = Instrukcje
 build-ui-features-intensity = Intensywność
 ui-environment-intensity-of-lighting-effects-such-as-realistic-bright-skies = Intensywność efektów świetlnych, takich jak realistyczne jasne niebo i dynamiczna ekspozycja. Domyślnie 1,0; 0 wyłącza efekt; wartości od 0 do 1 mieszają oświetlenie otoczenia i HDR.
@@ -5013,7 +4885,6 @@ ui-sound-movelock-toggle = Blokada ruchu włączona / wyłączona
 world-mod-invitation-to-join-a-group = Zaproszenie do dołączenia do grupy
 world-notifications-group-fee = Opłata członkowska: { $fee } L$
 ui-context-invite-to-group = Zaproś do grupy
-ui-profile-invite-to-group-coming-soon = Zaproś do grupy (wkrótce)
 ui-contacts-invite = Zaproś...
 ui-contacts-invite-help = Zaproś rezydentów do tej grupy
 ui-login-i-accept-the-terms-and-want-to-log-in = Akceptuję warunki i chcę się zalogować
@@ -5108,7 +4979,6 @@ session-this-region-does-not-support-uploading-this-image = Ten region nie obsł
 build-land-region-does-not-allow-terraforming = { "Region " }{ $value0 }{ " nie pozwala na terraformowanie." }
 world-groups-the-session-was-closed = Sesja została zamknięta{ $value0 }
 world-inventory-actions-the-selection-contains-a-no-copy-item = Zaznaczenie zawiera przedmiot bez prawa kopiowania.
-world-inventory-actions-the-selection-contains-a-non-transferable-item-or-a = Zaznaczenie zawiera przedmiot bez prawa transferu lub link.
 world-inventory-actions-the-selection-contains-a-protected-or-worn-item = Zaznaczenie zawiera przedmiot chroniony lub noszony.
 world-inventory-actions-the-selection-contains-a-protected-system-or-worn-item = Zaznaczenie zawiera przedmiot chroniony, systemowy lub noszony.
 world-inventory-actions-the-selection-exceeds-marketplace-limits = Zaznaczenie przekracza limity Marketplace.
@@ -5222,9 +5092,6 @@ build-ui-general-next-owner = Następny właściciel:
 build-ui-floaters-next-owner-can = Następny właściciel może:
 world-mod-could-not-save-the-profile = Nie można zapisać profilu ({ $reason }).
 ui-land-general-owner-contributes-when-deeding-land = Właściciel wnosi wkład przy przypisywaniu ziemi
-world-status-the-resident-you-messaged-has-enabled-aurora-viewer-s = Rezydent, do którego wysłano wiadomość, włączył tryb Aurora Viewer odrzucający wszystkie prośby o znajomość. Nie chce, by przeszkadzały mu prośby o znajomość, ale nadal można wysłać mu wiadomość IM.
-world-status-the-resident-you-messaged-has-enabled-aurora-viewer-s-2 = Rezydent, do którego wysłano wiadomość, włączył tryb Aurora Viewer odrzucający wszystkie propozycje i prośby o teleport. Nie chce, by przeszkadzały mu prośby o teleport, ale nadal można wysłać mu wiadomość IM.
-world-status-the-resident-you-messaged-has-enabled-aurora-viewer-s-3 = Rezydent, do którego wysłano wiadomość, włączył tryb automatycznej odpowiedzi Aurora Viewer i nie chce, by mu przeszkadzano. Wiadomość i tak pojawi się w jego oknie IM do późniejszego przeczytania.
 world-status-the-resident-you-messaged-is-away-your-message-will = Rezydent, do którego wysłano wiadomość, jest nieobecny. Wiadomość pojawi się w jego oknie IM do późniejszego przeczytania.
 world-status-the-resident-you-messaged-has-blocked-all-messages-from = Rezydent, do którego wysłano wiadomość, zablokował wszystkie wiadomości od nadawcy.
 inventory-operations-the-script-contains-compilation-errors-check-the-code-and = Skrypt zawiera błędy kompilacji. Sprawdź kod i spróbuj ponownie.
@@ -5397,7 +5264,6 @@ ui-options-stream-title-announce = Wysyłaj tytuł na kanał
 ui-options-stream-title-announce-help = Dodatkowo szepcze tytuł na tym kanale, dla nasłuchujących go skryptów
 ui-options-stream-title-channel = Kanał
 ui-options-mute-when-minimized = Wycisz po zminimalizowaniu
-ui-options-mute-when-minimized-help = Całkowity brak dźwięku, gdy przeglądarka jest zminimalizowana do paska zadań (sama utrata fokusu nie wystarczy). Nie działa w Waylandzie, który nie informuje okna o jego zminimalizowaniu
 ui-options-camera-smoothing = Wygładzanie
 build-land-smooth = Wygładź
 ui-bars-block-list = Lista zablokowanych
@@ -5603,7 +5469,6 @@ ui-appearance-show-current-outfit = Pokaż aktualny strój na liście
 ui-appearance-current-outfit-not-in-my-outfits = Bieżący strój nie jest zapisany w „Moich strojach”
 build-ui-tools-edit-parcel = Edytuj działkę
 ui-context-edit-shape = Edytuj kształt
-ui-context-export-shape-xml = Eksportuj kształt do XML
 ui-context-edit-outfit = Edytuj strój
 ui-context-edit-pbr-material = Edytuj materiał PBR
 ui-context-edit-land = Edytuj teren
@@ -6510,10 +6375,11 @@ ui-options-look-at-lines-help = Linia od każdego awatara do celownika w miejscu
 ui-options-my-look-at = Mój cel spojrzenia
 ui-options-private-look-at = Nie wysyłaj mojego celu innym
 ui-options-private-point-at = Nie wysyłaj wskazówek mojego celu zaznaczenia
-ui-options-private-point-at-help = Ukrywa, który obiekt jest edytowany, i trzyma rękę edytującą opuszczoną
+ui-options-private-point-at-help = Ukrywa edytowany obiekt, utrzymuje rękę opuszczoną i ukrywa promień edycji.
+ui-options-private-edit-beam = Ukryj promień edycji
+ui-options-private-edit-beam-help = Całkowicie ukrywa promień podczas edycji lub chwytania obiektów, zarówno na twoim ekranie, jak i u innych. Nie zmienia wskazówek celu ani promieni przy przekazywaniu lub upuszczaniu.
 ui-options-private-look-at-help = Inni widzą, że awatar patrzy prosto przed siebie, a nie tam, gdzie naprawdę patrzy
 ui-options-private-local-look-at = Nie wysyłaj żadnego celu, nawet do mnie
-ui-options-private-local-look-at-help = Głowa i oczy awatara patrzą prosto przed siebie zamiast w stronę tego, na co się patrzy, także we własnym widoku. Razem z ustawieniem powyżej nic nie jest wysyłane
 ui-options-limit-look-at-distance = Ogranicz odległość od głowy
 ui-options-head-follows-mouse = Głowa podąża za myszą
 ui-options-head-vertical-range = Zakres pionowy
@@ -6623,8 +6489,6 @@ controls-pan-tip = Przesuwaj kamerę w górę, w dół, w lewo i w prawo: naciś
 controls-pan = Przesuń
 controls-object-view = Widok obiektu
 controls-object-view-tip = Kliknięcie w świecie kieruje tam kamerę, jak z klawiszem Alt.
-controls-reset-camera = Resetuj kamerę (jak Ustawienia › Kamera)
-controls-reset-view = Wróć do awatara
 controls-shots = Profile kamery
 controls-shots-none = Brak profilu kamery
 controls-shot-name = Nazwa tej pozycji kamery
@@ -6832,7 +6696,6 @@ ui-options-network = Sieć
 ui-options-maximum-bandwidth = Maksymalna przepustowość
 ui-options-maximum-bandwidth-hint = Ile mogą wysyłać symulatory. Obiekty, awatary i to, co mają na sobie, docierają szybciej przy większej wartości; przy utracie pakietów przeglądarka sama prosi o mniej.
 ui-options-download-connections = Połączenia pobierania
-ui-options-download-connections-hint = Ile tekstur i meszy pobiera się jednocześnie. „Automatycznie” dopasowuje się do połączenia; „Ograniczone” pomaga, gdy sieć zrywa się podczas wczytywania regionu. Przy karcie sieciowej znanej z gubienia łącza przy wielu pobraniach pozostają zawsze ograniczone. Działa od następnego uruchomienia.
 ui-options-download-connections-detected = Na tym komputerze pobieranie pozostaje ograniczone: wykryto { $adapter }.
 ui-options-download-connections-blocked = Niedostępne na tym komputerze: { $adapter } traci połączenie, gdy jednocześnie trwa zbyt wiele pobrań.
 ui-options-download-connections-automatic = Automatycznie
@@ -7140,7 +7003,6 @@ ui-options-mouse = Mysz
 keybinds-mouse-back = Mysz: wstecz
 keybinds-mouse-forward = Mysz: do przodu
 keybinds-mouse = { "Mysz " }{ $value0 }
-ui-options-below-the-name-in-name-tags-beside-it-in = Pod imieniem w tagach imion, obok imienia w czacie
 ui-options-below-the-name-from-green-to-red-based-on = Pod imieniem, od zielonego do czerwonego według limitu złożoności (jak w Legacy Viewer)
 ui-options-below-the-name-from-green-to-red-based-on-2 = Pod imieniem, od zielonego do czerwonego według limitu złożoności (jak w Legacy Viewer); szary dla własnego awatara
 common-subdivide = Podziel
@@ -7783,7 +7645,6 @@ login-camera-limits-title = Limity kamery są znowu włączone
 login-camera-limits = Jak w Legacy Viewer, kamera znowu trzyma się w polu widzenia i zatrzymuje się przed ścianami i obiektami. Aby to ponownie wyłączyć: Ustawienia › Kamera › Zachowanie, „Nieograniczona kamera” i „Wyłącz kolizje kamery”.
 login-camera-limits-ok = OK
 login-camera-limits-preferences = Ustawienia kamery
-ui-perf-downloaded = Pobrano
 common-teleport-2 = Teleportuj
 common-teleport-accepted = Teleport przyjęty…
 world-mod-teleporting = Teleportowanie…
@@ -7837,7 +7698,6 @@ world-appearance-a-worn-object-is-still-loading = Noszony obiekt wciąż się wc
 world-appearance-a-worn-object-is-not-yet-loaded-in-inventory = Noszony obiekt nie jest jeszcze wczytany w szafie.
 ui-land-general-a-group-officer-can-deed-this-land-to-the = Oficer grupy może przypisać tę działkę na grupę, aby była objęta przydziałem ziemi grupy.
 ui-land-general-a-pass-grants-temporary-access-to-this-land = Przepustka daje tymczasowy dostęp do tej działki.
-world-inventory-actions-a-protected-trashed-or-worn-item-cannot-be-shared = Nie można udostępnić przedmiotu chronionego, przeniesionego do kosza lub noszonego.
 world-inventory-actions-a-protected-worn-trashed-or-already-listed-item-cannot = Nie można wysłać przedmiotu chronionego, noszonego, przeniesionego do kosza lub już wystawionego.
 ui-options-more-distant-targets-are-limited-to-this-distance-from = Dalsze cele są ograniczone do tej odległości od głowy: inni nie widzą, na co się patrzy w oddali
 session-a-creation-or-copy-was-not-confirmed-reload-the = Nie potwierdzono utworzenia ani skopiowania. Przed ponowną próbą wczytaj folder od nowa.
@@ -7866,7 +7726,6 @@ build-ui-features-glass = Szkło
 build-ui-object-locked = Zablokowany
 ui-options-commands-to-an-avatar = Do awatara
 ui-options-commands-to-a-region = Do regionu
-ui-login-version = Wersja
 ui-perf-compact-version = Wersja skrócona
 ui-login-development-version = Wersja rozwojowa
 ui-minimap-green = Zielony
@@ -7878,7 +7737,6 @@ common-empty-trash = Opróżnij kosz
 ui-options-clear-cache = Wyczyść pamięć podręczną
 ui-options-cache-folder = Lokalizacja
 ui-options-cache-folder-help = Folder pamięci podręcznej. Nowy folder zaczyna działać przy następnym uruchomieniu; pamięć podręczna w starym folderze jest wtedy usuwana i w razie potrzeby pobierana ponownie.
-ui-options-cache-folder-next-start = Przy następnym uruchomieniu: { $path } (obecna pamięć podręczna zostanie usunięta)
 ui-options-change-folder = Zmień folder
 ui-options-default-folder = Folder domyślny
 ui-profile-real-life = Prawdziwe życie
@@ -8238,7 +8096,6 @@ photo-quality-warning-title = Podnieść grafikę do maksimum?
 photo-quality-warning-text = Jakość zdjęć podnosi każde ustawienie grafiki do maksimum, dopóki okno zdjęć jest otwarte: pole widzenia, poziom szczegółów (LOD), cienie, odbicia, tekstury w pełnej rozdzielczości, MSAA 8x i obraz rysowany w podwójnym rozmiarze. Na skromnym komputerze lub karcie graficznej przeglądarka może bardzo zwolnić, zawiesić się albo ulec awarii. Ustawienia wracają po wyłączeniu tej opcji lub zamknięciu okna zdjęć.
 photo-quality-warning-ok = Włącz mimo wszystko
 photo-quality-loading = Wczytywanie szczegółów… (tekstury: { $count })
-photo-quality-reduced = Obniżono jakość: pamięć wideo prawie pełna
 photo-quality-off-after-crash = Wyłączaj jakość zdjęć po awarii
 photo-quality-off-after-crash-help = Gdy Aurora ulegnie awarii lub zostanie zatrzymana przy włączonej jakości zdjęć, następne uruchomienie ją wyłącza i informuje o tym na ekranie logowania.
 photo-freeze-hint = Zrobione teraz i trzymane na ekranie do zapisania
@@ -9078,7 +8935,6 @@ ui-bars-conversations-open = Otwarte rozmowy
 ui-bars-conversations-no-nearby-flash = Nie migaj przy czacie w pobliżu
 ui-bars-unread = { $value0 }{ " (nieprzeczytane: " }{ $unread }{ ")" }
 ui-options-mb-of-video-memory-detected = { "Wykryta pamięć wideo: " }{ $value0 }{ " MB" }
-ui-perf-active-queued = { "aktywne: " }{ $value0 }{ " · w kolejce: " }{ $value1 }{ "" }
 ui-environment-skies-waters-day-cycles = { "nieba: " }{ $value0 }{ " · wody: " }{ $value1 }{ " · cykle dnia: " }{ $value2 }{ "" }
 ui-land-access-entries-imported = { "Zaimportowane wpisy: " }{ $value0 }{ "." }
 build-mod-object-s-sent-to-trash = { "Obiekty wysłane do Kosza: " }{ $value0 }{ "" }
@@ -9247,8 +9103,6 @@ common-scale = Skala
 demo-scale-scale-alpha-mask = Skala (SCALE), maska alfa
 ui-environment-hdr-scale = Skala HDR
 ui-land-media-automatic-scaling = Automatyczne skalowanie
-ui-options-interface-scale = Skala interfejsu
-ui-options-interface-scale-help = Przeciągnij, aby zmienić rozmiar interfejsu na żywo. Środek to rozmiar domyślny (100%). Można też wpisać wartość procentową i nacisnąć Enter.
 ui-environment-personal-lighting = Oświetlenie osobiste
 common-personal-lighting = Osobiste oświetlenie…
 ui-options-listen = Słuchaj
@@ -9514,7 +9368,6 @@ hud-move-locked = Zablokuj szybkie przesuwanie
 hud-local-scale-reset = Przywróć 100%
 hud-local-scale-forget = Zapomnij zapisany rozmiar
 hud-local-scale-help = Przytrzymaj klawisz HUD: przeciąganie lewym przyciskiem przesuwa, kółko zmienia rozmiar, Shift daje drobniejsze kroki. Rozmiar jest zapisywany na tym komputerze według nazwy i twórcy, dla tego konta. Podczas edycji HUD-a kółko bez tego klawisza przybliża widok wszystkich HUD-ów.
-cli-help = { "Aurora Viewer\u000A\u000AUżycie: aurora-viewer [--title <tekst>] [--fps-limit <fps>] [--vr] [--language <kod>] [--grid <nazwa>]\u000A                      [--login <imię> <nazwisko> <hasło>] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <tekst>  Nadaje nazwę temu oknu (\"Aurora Viewer <wersja> - <tekst>\") i jego plikowi\u000A                   dziennika (aurora-<tekst>.log, aurora-demo-<tekst>.log w trybie demo)\u000A  --fps-limit <fps>  Ogranicza ten proces do 1..500 FPS bez zapisywania ustawień\u000A  --language <kod>  Zastępuje język interfejsu tego procesu (" }{ $languages }{ ")\u000A  --grid <nazwa>   Uruchamia w agni, aditi, zapisanym świecie lub pod URI logowania (także --loginuri <uri>)\u000A  --login <imię> <nazwisko> <hasło>  Od razu loguje na to konto\u000A  <slurl>, --url <slurl>  Uruchamia w tym miejscu; nic po nim nie jest czytane. Przeglądarka,\u000A                   która już działa, otrzymuje go zamiast tego\u000A  --vr             Wchodzi w VR, gdy pojawi się świat (podłączone gogle)\u000A  -V, --version   Pokazuje skompilowaną wersję przeglądarki bez jej uruchamiania\u000A  --uninstall      Usuwa to, co Aurora zarejestrowała poza swoimi folderami (obsługa linków,\u000A                   magazyn danych logowania, dodatek Blendera), wypisuje to i pozostałe foldery, po czym kończy\u000A  -h, --help       Pokazuje tę pomoc\u000A\u000APrzełączniki testowe to zmienne środowiskowe (AURORA_DEMO=1, AURORA_CAPTURE=...):\u000Azobacz README.md." }
 demo-media-page = { "data:text/html;charset=utf-8,<html><body style='margin:0;height:100vh;background:linear-gradient(135deg,%232a1f4a,%230f6d6d);color:white;font:56px sans-serif;text-align:center'><h1 style='margin:40px 0 10px'>Media Aurora</h1><p id='t' style='font-size:90px;margin:10px'>--</p><button onclick=\"document.body.style.background='%237a3b9c';this.textContent='Kliknięto!'\" style='font-size:48px;padding:10px 40px'>Kliknij</button><br><input placeholder='Pisz tutaj' style='font-size:44px;margin-top:30px;width:70%'><script>setInterval(function(){document.getElementById('t').textContent=new Date().toLocaleTimeString()},250)</script></body></html>" }
 demo-nearby-media-page-cinema = { "data:text/html;charset=utf-8,<html><head><title>Kino na placu</title></head><body style='margin:0;height:100vh;background:%23402060;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Kino</h1></body></html>" }
 demo-nearby-media-page-next-door = { "data:text/html;charset=utf-8,<html><head><title>Sąsiednia działka</title></head><body style='margin:0;height:100vh;background:%23205040;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Po sąsiedzku</h1></body></html>" }
@@ -10125,13 +9978,7 @@ update-title = Aktualizacja jest dostępna
 update-downloading-title = Pobieranie aktualizacji
 update-ready-title = Gotowe do aktualizacji
 update-intro = Czeka nowa wersja przeglądarki Aurora.
-update-current = BIEŻĄCA WERSJA
-update-new = NOWA WERSJA
 update-release-notes = Co nowego
-update-demo-notes =
-    • Bardziej przyjazny interfejs, po angielsku i po francusku.
-    • Poprawki stabilności i wydajności.
-    • Weryfikowana instalacja z wycofaniem, jeśli uruchomienie się nie powiedzie.
 update-downloading = Pobieranie w toku…
 update-transfer = { $downloaded } / { $total } MB
 update-ready = Pobieranie zakończone.
@@ -10642,8 +10489,6 @@ workspace-outfit-items =
 ui-inventory-received-purchases = Otrzymane przedmioty
 ui-inventory-no-received-purchases = Brak otrzymanych przedmiotów.
 import-local-settings = Ustawienia wczytywania meszu
-import-local-clear = Usuń z zaznaczenia
-import-local-rez = Umieść prim dla tego podglądu
 ui-context-sit-stand = Usiądź / wstań
 ui-context-save-backup = Kopia zapasowa
 ui-context-save-collada = Collada
@@ -10950,8 +10795,8 @@ ui-options-aurora-look-at = Cele spojrzeń
 ui-options-aurora-look-at-help = Świecąca kropka z etykietą imienia albo druciany celownik. Widoczne, gdy włączono „Pokazuj cele spojrzenia” (Prywatność).
 ui-options-aurora-halo = Halo
 ui-options-aurora-crosshair = Celownik (Legacy)
-ui-options-aurora-beams = Wiązki zaznaczenia
-ui-options-aurora-beams-help = Wiązka od ręki awatara do tego, co edytuje lub daje: świecąca nić z halo i nazwą albo strumień cząsteczek jak w Legacy Viewer.
+ui-options-aurora-beams = Promienie zaznaczania
+ui-options-aurora-beams-help = Promień od ręki awatara do tego, co edytuje lub daje: świecąca nić z halo i nazwą albo strumień cząsteczek jak w Legacy Viewer.
 ui-options-aurora-beams-thread = Nić
 ui-options-aurora-beams-particles = Cząsteczki (Legacy)
 ui-options-aurora-notifications = Powiadomienia
@@ -11126,8 +10971,6 @@ ui-options-chat-logs-dated-help = Jeden plik na miesiąc dla każdej rozmowy (na
 ui-options-chat-logs-note = Te pliki to zwykły tekst, który może przeczytać każdy, kto korzysta z tego komputera. Pozostają na tym komputerze, osobno dla każdego konta i każdego świata, i nigdy nie są dołączane do zgłoszenia błędu.
 ui-options-chat-logs-open = Otwórz folder
 ui-options-chat-logs-folder-help = Pliki tego konta zostaną przeniesione do nowego folderu.
-ui-options-chat-logs-legacy-layout = Wspólny folder z Legacy Viewer
-ui-options-chat-logs-legacy-layout-help = Zapisuje pliki tego konta w wybranym folderze w układzie samego Legacy Viewer (first_last), tak aby obie przeglądarki czytały i uzupełniały tę samą historię. Wybierz powyżej folder logów czatu Legacy Viewer. Aurora tylko dopisuje tam wiersze: nic nie jest przenoszone, importowane ani usuwane, a po wyłączeniu wracają własne pliki Aurora. Zachowaj to samo ustawienie „Pliki z datą” w obu przeglądarkach. Tylko Second Life. Domyślnie wyłączone.
 ui-options-chat-logs-moved = { $count ->
     [one] Przeniesiono { $count } plik.
     [few] Przeniesiono { $count } pliki.
@@ -11549,8 +11392,6 @@ search-aurora-remind = Przypomnij mi
 ui-context-do-not-show-again = Nie pokazuj ponownie
 ui-options-confirm-teleports = Potwierdzaj teleporty
 ui-options-ask-before-teleporting-to-a-landmark-a-history-entry = Pytaj przed teleportacją do landmarka, wpisu historii lub linku teleportu
-ui-options-confirm-inventory-delete = Potwierdzaj usuwanie przedmiotów z szafy
-ui-options-confirm-inventory-delete-help = Pyta przed przeniesieniem przedmiotów do Kosza. Trwałe usuwanie z Kosza zawsze wymaga potwierdzenia.
 ui-options-warn-hypergrid-suitcase = Ostrzegaj o pozostawionych założonych przedmiotach
 ui-options-warn-hypergrid-suitcase-help = Przed teleportacją przez Hypergrid wymienia założone przedmioty, których nie ma w folderze Moja walizka: drugi świat nie może ich wczytać
 ui-hypergrid-suitcase-title = Część założonych rzeczy zostaje tutaj
@@ -11607,20 +11448,14 @@ ui-land-mod-objects-over-capacity = { $count ->
     }
 ui-land-overview-tab = Przegląd
 ui-land-overview-manage-tab = Zarządzanie
-ui-land-overview-people-tab = Ludzie i obiekty
 ui-land-overview-change-picture = Zmień zdjęcie
 ui-land-overview-public-land = Teren publiczny
-ui-land-overview-group-owner = Własność grupy
-ui-land-overview-group-word = grupa
 ui-land-overview-objects-free = { $n ->
     [one] { $count } wolny
     [few] { $count } wolne
     [many] { $count } wolnych
    *[other] { $count } wolnego
     }
-ui-land-overview-access = Dostęp
-ui-land-overview-arrival = Przybycie
-ui-land-overview-open-to-all = Otwarte dla wszystkich
 ui-land-overview-group-and-list = Grupa i lista
 ui-land-overview-list-only = Tylko lista
 ui-land-overview-arrival-blocked = Zablokowane
@@ -11628,11 +11463,6 @@ ui-land-overview-arrival-fixed = Punkt lądowania
 ui-land-overview-arrival-fixed-at = Punkt lądowania ({ $position })
 ui-land-overview-arrival-anywhere = Dowolne miejsce
 ui-land-overview-build = Budowanie
-ui-land-overview-build-group = Budowanie: grupa
-ui-land-overview-no-build = Bez budowania
-ui-land-overview-scripts = Skrypty
-ui-land-overview-scripts-group = Skrypty: grupa
-ui-land-overview-no-scripts = Brak skryptów
 ui-land-overview-fly = Latanie
 ui-land-overview-no-fly = Bez latania
 ui-land-overview-push = Popychanie
@@ -11642,15 +11472,11 @@ ui-land-overview-damage = Obrażenia
 ui-land-overview-damage-tip = Obrażenia dozwolone: tutaj awatar może zostać zraniony
 ui-land-overview-voice = Głos
 ui-land-overview-no-voice = Bez głosu
-ui-land-overview-object-entry = Wejście obiektów
-ui-land-overview-object-entry-group = Wejście obiektów: grupa
-ui-land-overview-no-object-entry = Bez wejścia obiektów
 ui-land-overview-no-object-entry-tip = Obiekty z innych działek nie mogą wejść na tę działkę
 ui-land-overview-go-to-landing-point = Przejdź do punktu lądowania
 ui-land-overview-go-to-parcel = Przejdź do działki
 ui-land-overview-slurl = SLURL
 ui-land-overview-landmark-here = Stań na tej działce, aby utworzyć jej landmark.
-ui-land-overview-buy = Kup…
 ui-land-overview-report = Zgłoś
 ui-land-overview-more = Więcej działań
 ui-land-overview-copy-land-id = Kopiuj ID działki
@@ -11673,22 +11499,13 @@ ui-land-overview-never-modified = Nigdy nie modyfikowano
 ui-land-overview-date = { $day } { $month } { $year }
 ui-land-overview-info = Info
 ui-land-overview-estate = Majątek
-ui-land-overview-region = Region
 ui-land-overview-in-search = W wyszukiwarce
 ui-land-overview-traffic = Ruch
-ui-land-overview-acquired = Nabyto
-ui-land-overview-sale = Sprzedaż
-ui-land-overview-for-sale-price = Na sprzedaż: { $price } L$
 ui-land-overview-land-id = ID działki
-ui-land-overview-click-to-copy = Kliknij, aby skopiować
-ui-land-overview-media-and-sound = Media i dźwięk
-ui-land-overview-media = Media
 ui-land-overview-none = Brak
-ui-land-overview-no-page = Brak strony
 ui-land-overview-visitor = Gość
 ui-land-overview-officer = Oficer
 ui-land-overview-view-as = Zobacz jako
-ui-land-overview-view-as-tip = Pokazuje działkę tak, jak widzi ją gość: gdy to jest włączone, nic nie można zmienić
 region-title = Region / majątek
 region-help = Region, w którym znajduje się awatar, i jego majątek: zasady, stan symulatora, umowa
 region-people-tab = Ludzie
@@ -12181,24 +11998,14 @@ region-grid-position = Pozycja
 region-server = Serwer
 region-experiences-value = Zaufane: { $trusted } · dozwolone: { $allowed }
 ui-land-manage-access = Kto może wejść
-ui-land-manage-rules = Co odwiedzający mogą robić
-ui-land-manage-objects = Obiekty i primy
-ui-land-manage-visibility = Widoczność i wyszukiwanie
-ui-land-manage-media = Media i dźwięk
-ui-land-manage-environment = Otoczenie
 ui-land-manage-experiences = Przygody
-ui-land-manage-sale = Sprzedaż i własność
 ui-land-manage-build = Budowanie
 ui-land-manage-group = Grupa
 ui-land-manage-apparent-time = Pozorny czas dnia
-ui-land-manage-home-page = Strona główna
 ui-land-manage-replace-texture = Zastąpiona tekstura
 ui-land-manage-avatar-sounds = Dźwięki awatarów
 ui-land-manage-size = Rozmiar
 ui-land-manage-type = Typ
-ui-land-manage-xp-allowed = Dozwolone przygody
-ui-land-manage-xp-blocked = Zablokowane przygody
-ui-land-manage-sold-to = dla { $who }
 ui-land-scripts-parcel-tab = Ta działka
 ui-land-scripts-mine-tab = Moje dodatki
 ui-land-scripts-waiting = Pobieranie informacji…
@@ -12226,7 +12033,6 @@ ui-land-scripts-attachments-search = Nazwa obiektu…
 ui-land-scripts-results = Obiekty: { $shown } / { $total }
 ui-land-scripts-sort-tip = Kliknij, aby posortować, a następnie kliknij ponownie, aby odwrócić kolejność.
 ui-land-manage-choose = Wybierz…
-ui-land-manage-env-custom-tip = „Z szafy” otwiera wybór ustawień, „Własne” – edytor cyklu dnia na dobie działki.
 ui-land-picker-experience-title = Wybierz przygodę
 ui-land-picker-experience-hint = Nazwa przygody
 ui-land-picker-experience-rating = Maksymalnie
@@ -12254,62 +12060,30 @@ ui-land-manage-lock-public = Ustawienia są widoczne, ale nie można ich zmieni�
 ui-land-manage-lock-group = Ustawienia są widoczne, ale nie można ich zmienić: mogą to zrobić tylko oficerowie grupy { $group } z odpowiednimi uprawnieniami.
 ui-land-manage-lock-owner = Ustawienia są widoczne, ale nie można ich zmienić: może to zrobić tylko właściciel działki.
 ui-land-manage-missing-power = Tylko do odczytu: wymagane uprawnienie grupy „{ $power }”.
-ui-land-manage-access-why = Wybierz, kto może wejść. Bez opcji „Wszyscy” wokół działki pojawiają się dla pozostałych czerwone linie.
 ui-land-manage-access-estate = Majątek nie pozwala działkom ograniczać dostępu.
 ui-land-manage-set-by-estate = Wymagane przez majątek.
 ui-land-manage-see-in-region = Zobacz w Region / majątek ›
 ui-land-manage-age = Wymagane ukończone 18 lat
 ui-land-manage-age-desc = To także ustawienie majątku: właściciel majątku może tego wymagać.
 ui-land-manage-payment = Zapisane dane płatności
-ui-land-manage-group-enters = Grupa { $group } wchodzi bez ograniczeń
-ui-land-manage-passes = Sprzedawaj przepustki
-ui-land-manage-passes-desc = Przepustka daje tymczasowy dostęp osobom spoza listy.
 ui-land-manage-routing = Kierowanie teleportów
-ui-land-manage-routing-desc = Gdzie pojawiają się osoby teleportujące się tutaj.
 ui-land-manage-landing-point = Punkt lądowania
-ui-land-manage-landing-point-at = ({ $position }), kierunek { $heading }°. Aby go ustawić, trzeba być na działce.
-ui-land-manage-landing-point-none = Brak. Aby go ustawić, trzeba być na działce.
 ui-land-manage-clear = Wyczyść
-ui-land-manage-set-here = Ustaw tutaj
-ui-land-manage-lists-elsewhere = Listy dostępu i banów: w „Ludzie i obiekty”
-ui-land-manage-rules-why = „Wszyscy” obejmuje grupę. Majątek może narzucić niektóre ustawienia (obrażenia, popychanie).
-ui-land-manage-everyone-head = WSZYSCY
-ui-land-manage-group-head = GRUPA
 ui-land-manage-object-entry = Wnoszenie obiektów
 ui-land-manage-run-scripts = Uruchamianie skryptów
-ui-land-manage-use-with-care = ostrożnie
 ui-land-manage-safe = Bez obrażeń (bezpieczna)
-ui-land-manage-safe-desc = Walki nie odbierają tu zdrowia.
 ui-land-manage-push-desc = Skrypty innych osób nie mogą popychać awatara.
 ui-land-manage-push-region = Zasady regionu mają pierwszeństwo.
 ui-land-manage-see-avatars = Widzenie i rozmowa z sąsiednich działek
-ui-land-manage-others = Inni
-ui-land-manage-impact = Wpływ { $impact } / { $capacity } na działce · region { $used } / { $max }
-ui-land-manage-selected-sat = Zaznaczone lub zajęte: { $count }
 ui-land-manage-auto-return = Automatyczny zwrot obiektów innych rezydentów
-ui-land-manage-auto-return-desc = Po tym czasie obiekty pozostawione przez osoby spoza grupy wracają do właścicieli. 0 = nigdy.
-ui-land-manage-return = Zwróć obiekty
-ui-land-manage-return-desc = Według kategorii; po jednym właścicielu w „Ludzie i obiekty”.
-ui-land-manage-return-others = Innych
-ui-land-manage-return-group = Grupy
-ui-land-manage-return-owner = Właściciela
 ui-land-manage-show-tip = Podświetl te obiekty w świecie
 ui-land-people-show-tip = Podświetl obiekty tego właściciela w świecie
 ui-land-manage-search-desc = { $fee } L$ tygodniowo. Kategoria, klasyfikacja wiekowa, zdjęcie i opis są używane w wynikach.
-ui-land-manage-category-rating = Kategoria i ograniczenia wieku
-ui-land-manage-visibility-advanced = Zaawansowane: nazwa, opis, zdjęcie (nazwa i zdjęcie także w nagłówku)
-ui-land-manage-name = Nazwa
 ui-land-manage-picture-desc = Wyświetlane w wyszukiwarce i w nagłówku.
-ui-land-manage-show = Pokaż
-ui-land-manage-hide = Ukryj
-ui-land-manage-media-why = Muzyka (URL, ulubione), media działki (typ, strona, zastępowana tekstura, rozmiar, pętla), dźwięki gestów i obiektów, dźwięki awatarów (wszyscy / grupa), głos (włączony, ograniczony do działki), ukrywanie MOAP.
-ui-land-manage-parcel-media = Media działki
 ui-land-manage-env-region = Otoczenie regionu
 ui-land-manage-env-inventory = Z szafy
 ui-land-manage-env-custom = Własne
-ui-land-manage-environment-why = Niebo, woda i cykl dnia widoczne na działce.
 ui-land-manage-environment-advanced = Zaawansowane: długość doby i przesunięcie, wysokości nieba
-ui-land-manage-ground-water = Teren i woda
 ui-land-manage-experiences-count =
     { $allowed ->
         [one] { $allowed } dozwolona
@@ -12322,12 +12096,8 @@ ui-land-manage-experiences-count =
         [many] { $blocked } zablokowanych
        *[other] { $blocked } zablokowanej
     }
-ui-land-manage-sale-why = Sprzedaż (cena, komu, z obiektami), anulowanie sprzedaży, wybór grupy, przypisanie na grupę i wkład, porzucenie, odzyskanie, informacje o skryptach.
-ui-land-manage-ownership = Własność
-ui-land-manage-acquired-on = Nabyto { $date }
 ui-land-people-allowed = Zawsze dozwoleni
 ui-land-people-banned = Zbanowani
-ui-land-people-ban = Zbanuj
 ui-land-people-left = zostało: { $left }
 ui-land-people-allowed-hint = Mogą wejść nawet wtedy, gdy dostęp jest ograniczony.
 ui-land-people-banned-hint = Zbanowani rezydenci nie mogą ani wejść, ani przelatywać nad działką.
@@ -12338,7 +12108,6 @@ ui-land-people-selected = { $count ->
    *[other] Zaznaczono: { $count }
     }
 ui-land-people-remove = Usuń
-ui-land-people-duration = Czas trwania…
 ui-land-people-owners = Obiekty według właściciela
 ui-land-people-owners-count = { $objects ->
     [one] { $objects } obiekt
@@ -12369,7 +12138,6 @@ ui-land-dialogs-return-objects-of-owners = { $owners ->
    *[other] Zwrócić tym właścicielom ({ $owners }) ich obiekty ({ $count })?
     }
 ui-land-dialogs-objects-of-owners-returned = Obiekty wybranych właścicieli zostały zwrócone.
-ui-group-profile-title = Profil grupy
 ui-group-profile-view = Zobacz profil grupy
 ui-group-profile-members-and-roles = Członkowie i funkcje
 ui-group-profile-leave = Opuść
@@ -12909,10 +12677,7 @@ demo-buy-land-plan-annual = Premium, 99,00 US$/rok, płatne co rok
 demo-buy-land-land-use-up = Wzrost miesięcznych opłat za użytkowanie ziemi do 15,00 US$/miesiąc.
 demo-buy-land-land-use-same = Opłaty za użytkowanie ziemi nie zmieniają się.
 demo-buy-land-bought = Symulowany zakup ziemi: działka należy teraz do tego konta (demo).
-import-permissions-tab = Uprawnienia
-import-permissions-help = Te ustawienia dotyczą przesyłanych tekstur, dźwięków, animacji, materiałów i meszy.
 import-permissions-sharing = Udostępnianie
-import-permissions-payment = Płatność
 import-preview-enlarge = Powiększ podgląd
 import-preview-enlarged = Powiększony podgląd — { $name }
 import-preview-gestures = Przeciągnij: obrót · Shift + przeciągnij: przesuwanie · Kółko: przybliżanie
@@ -12920,14 +12685,6 @@ import-permissions-basic-help = Ustaw uprawnienia dla każdego typu. Zapisują s
 import-permissions-type = Typ importu
 import-permissions-fair-use = Transfer pozostaje obowiązkowy, gdy kopiowanie jest wyłączone.
 import-alpha-cutoff-short = Próg
-import-triangles-unit = trójkątów
-import-lod-count-short = { $count ->
-    [one] { $count } trójkąt
-    [few] { $count } trójkąty
-    [many] { $count } trójkątów
-   *[other] { $count } trójkąta
-    }
-import-lod-retained = zachowano { $percent }%
 import-mesh-account-denied = To konto nie ma uprawnień do przesyłania meszy.
 import-fix-errors-before-upload = Napraw błędy pliku przed przesłaniem.
 import-price-pending = Cena przesłania jest niedostępna dla tego typu zasobu.
@@ -13520,19 +13277,7 @@ movement-running = Ulepszony bieg
 movement-fly-assist = Ulepszone latanie
 movement-swimming = Włącz pływanie
 movement-jump-obstacles = Wyskakuj z wody przy stromych przeszkodach
-movement-key-unbound = Nieprzypisane
-movement-key-double = Dwukrotne naciśnięcie
-movement-water-submerge = Na powierzchni: zanurzenie
-movement-water-surface = Pod wodą: powrót na powierzchnię
-movement-water-leap = Na powierzchni: skok z wody
-movement-water-takeoff = Na powierzchni: wzbij się w powietrze
-movement-water-dive = Nurkowanie: bezpośrednio po skoku
-movement-water-cannonball = Bomba: w locie lub naciśnij ponownie podczas nurkowania
-movement-water-walk-crouch = Kucnięcie / chód w przykucu
-movement-water-walk-jump = Skok i lądowanie na wodzie
 movement-water-walk = Chód / bieg po wodzie
-movement-run-multiplier = Mnożnik biegu
-movement-run-help = ×1 pozostawia zwykły bieg bez zmian. Zwiększ do ×5, aby przyspieszyć bieg; chód pozostaje bez zmian.
 movement-run-awaiting-script = Bieg: oczekiwanie na świeżą odpowiedź mostu.
 movement-run-no-command = Bieg: skrypt nie otrzymuje obecnie polecenia przyspieszenia.
 movement-run-no-controls = oczekiwanie na klawisze ruchu
@@ -13548,8 +13293,6 @@ movement-run-ramping = stopniowe przyspieszanie
 movement-run-saturated = osiągnięto limit ciągu
 movement-run-regulation = Żądany ciąg: { $power }%; cel narastania: { $ramp } m/s; restarty: { $restarts }.
 movement-run-feedback = Bieg: { $state }. Cel { $target } m/s; pomiar skryptu { $speed } m/s; aktualizacje ciągu: { $pushes }.
-movement-swim-speed = Pływanie
-movement-fly-multiplier = Mnożnik lotu
 movement-float-height = Wysokość unoszenia się
 movement-float-help = Przesunięcie względem domyślnej pozycji na powierzchni: wartość dodatnia unosi wyżej, ujemna niżej. 0 m przywraca domyślną wysokość.
 movement-speed-help = Każde ulepszenie można przełączać osobno. Fizyka symulatora i opóźnienia mogą ograniczać prędkość. Movelock ma pierwszeństwo.
@@ -13653,26 +13396,8 @@ bridge-request-http = Symulator odrzucił żądanie mostu (HTTP { $status }). Po
 bridge-request-gone = Adres mostu zmienił się wraz z regionem. Ponowne łączenie.
 bridge-request-response = Most zwrócił nieczytelny lub niepełny stan. Ponowna próba.
 bridge-request-sequence = Odpowiedź mostu nie pasuje do wysłanego polecenia. Ponowna próba.
-ao-design-title = Studium układu AO
-ao-design-help = Porównanie obecnego natywnego okna AO z dwoma układami ruchu. Istniejące elementy sterujące AO używają tego samego okna i widżetów.
-ao-design-current = Bieżące okno
-ao-design-tabs = Karty Animacje / Ruch
-ao-design-section = Zwijana sekcja ruchu
-ao-design-avatar = Stan podglądu awatara
-ao-design-animations = Animacje
-ao-design-movement = Ruch
-ao-design-swim-animations = Wybierz animacje pływania w AO
-ao-design-open = Otwórz AO
-ao-design-reset = Resetuj wartości ruchu
-ao-design-session = Prototyp offline. Wartości ruchu są tymczasowe; żaden silnik ani konto online nie zostanie zmienione.
-ao-design-movement-help = Każde wspomaganie ruchu jest niezależne. Aktywacja AO steruje odtwarzaniem animacji.
-ao-design-animation-help = Animacje pływania wybiera się w stanach pływania AO, z jego list szafy.
-ao-design-passage = Tylko podgląd: tutaj zostałoby wysłane żądanie przejścia przez przeszkodę.
-ao-tab-animations = Animacje
-ao-tab-movement = Ruch (EKSPERYMENTALNE)
 ao-movement-help = Wspomaganie ruchu konfiguruje się niezależnie od pozostałych animacji AO.
 movement-pass-enable = Przejście przez przeszkody
-movement-fly-help = ×1 utrzymuje normalny lot. Zwiększ do ×5, aby latać szybciej.
 radar-opt-bridge = Popraw brakujące wysokości za pomocą mostu Aurora
 bridge-script-info-loading = Pobieranie informacji o skrypcie przez most Aurora…
 bridge-script-info-region = Informacje o skrypcie są dostępne tylko dla obiektu w bieżącym regionie.
@@ -13709,63 +13434,11 @@ bridge-object-info-result =
     Bieżąca pozycja własnego awatara: { $observer }
 bridge-query-timeout = Most nie zwrócił żądanych informacji na czas. Spróbuj ponownie.
 bridge-query-interrupted = Żądanie informacji zostało przerwane przez zmianę regionu lub połączenia z mostem. Spróbuj ponownie.
-ao-states = Stany
-ao-combine = Połącz…
 ao-combine-title = Łączenie animacji
-ao-new-group = Nowa grupa
-ao-new-track = Nowa ścieżka
-ao-group-name = Nazwa grupy
-ao-track-name = Nazwa ścieżki
-ao-create-group = Utwórz grupę
-ao-create-track = Utwórz ścieżkę
-ao-combine-name-exists = Grupa lub ścieżka ma już taką nazwę.
-ao-rename-combination = Zmień nazwę grupy lub ścieżki
-ao-group-example = Grupa odtwarza kilka animacji naraz. Na przykład: pozę ciała i animację dłoni.
-ao-track-example = Ścieżka ma własny cykl obok cyklu głównego. Na przykład: zmiana gestów dłoni, podczas gdy pozy ciała mają własny cykl.
 ao-combine-existing = Przenieś animacje tutaj z { $state }
 ao-combine-existing-help = Zaznaczone animacje zostaną usunięte z listy głównej.
-ao-back-state = ← Powrót do: { $state }
-ao-group-kind = Grupa · Jednoczesne odtwarzanie
-ao-track-kind = Ścieżka · Niezależny cykl
-ao-group-explanation = Wszystkie animacje tej grupy są odtwarzane naraz.
-ao-track-explanation = Jedna animacja naraz, obok cyklu: { $state }.
-ao-add-group = Dodaj do grupy
-ao-add-track = Dodaj do ścieżki
-ao-group-cycle-help = Ta grupa jest jednym wpisem w naprzemienności: { $state }.
-ao-dissolve-group = Rozgrupuj animacje
-ao-dissolve-track = Rozwiąż ścieżkę
 ao-combine-empty = Dodaj animacje tutaj.
-ao-parallel-tracks = Ścieżki równoległe
-ao-entry-help = Kliknij, aby wybrać lub otworzyć · Przeciągnij, by zmienić kolejność
-ao-track-cycle = Naprzemienność ścieżki
-ao-state-cycle = Naprzemienność: { $state }
-ao-auto-cycle = Przełączaj automatycznie
-ao-cycle-interval = Interwał
-ao-group-summary =
-    { $count ->
-        [one] Grupa · { $count } animacja
-        [few] Grupa · { $count } animacje naraz
-        [many] Grupa · { $count } animacji naraz
-       *[other] Grupa · { $count } animacji naraz
-    }
-ao-track-summary =
-    { $count ->
-        [one] Ścieżka · { $count } animacja · Niezależny cykl
-        [few] Ścieżka · { $count } animacje · Niezależny cykl
-        [many] Ścieżka · { $count } animacji · Niezależny cykl
-       *[other] Ścieżka · { $count } animacji · Niezależny cykl
-    }
-ao-group-count =
-    { $count ->
-        [one] { $count } animacja do odtworzenia
-        [few] { $count } animacje do odtworzenia naraz
-        [many] { $count } animacji do odtworzenia naraz
-       *[other] { $count } animacji do odtworzenia naraz
-    }
-movement-run-speed = Prędkość biegu
-movement-flight-speed = Prędkość lotu
 ao-combine-group-choice = Odtwarzaj kilka animacji naraz
-ao-combine-track-choice = Dodaj niezależny cykl
 numeric-increase = Zwiększ
 numeric-decrease = Zmniejsz
 build-status-no-mod = Bez prawa modyfikacji
@@ -13783,7 +13456,6 @@ water-effects-title = Woda
 water-effects-enabled = Ulepszone efekty wodne
 water-effects-help = Lokalne efekty dla wody regionu. Obiekty i awatary zachowują fizykę symulatora.
 water-effects-quality = Jakość efektów
-water-effects-quality-help = Steruje odległością interakcji, szczegółowością symulacji oraz liczbą kropel i pęcherzyków. Indywidualne wybory są zachowywane.
 water-effects-waves = Fale geometryczne
 water-effects-shore = Piana przybrzeżna
 water-effects-contact = Piana wokół obiektów
@@ -13808,11 +13480,6 @@ texture-library-open-hint = Kliknij dwukrotnie, aby otworzyć. Przeciągnij do z
 import-preview-settings = Opcje podglądu
 import-section-avatar = Awatar
 import-section-journal = Dziennik
-import-collision-step-source = Poziom szczegółowości
-import-collision-step-hulls = Utwórz otoczki wypukłe
-import-collision-use-triangles = Użyj siatki trójkątów
-import-collision-results = Wyniki — trójkąty: { $triangles } · wierzchołki: { $vertices } · otoczki: { $hulls }
-import-collision-results-pending = Wyniki — trójkąty: b.d. · wierzchołki: b.d. · otoczki: b.d.
 import-avatar-joints = Stawy:
 import-avatar-model = Model
 import-avatar-positions = Nadpisania pozycji stawu „{ $joint }”:
@@ -13839,7 +13506,6 @@ import-log-loaded =
 import-log-calculating = Obliczanie danych modelu.
 import-log-lod-ready = LOD{ $level }: przygotowano trójkąty: { $triangles }.
 import-log-model-detail = Model { $model }, LOD{ $level }: wierzchołki: { $vertices }, strony: { $faces }.
-import-collision-analyze = Analizuj
 import-collision-analyzing = Analizowanie…
 import-fill-mode = Tryb wypełniania
 poser-title = Pozer
@@ -14027,7 +13693,6 @@ poser-bone-toe = Palce stóp
 poser-mode-rotation = Obrót
 poser-mode-position = Pozycja
 poser-mode-scale = Skala
-poser-delta = Suwaki pokazują tylko moją zmianę (nieruszone = 0)
 poser-mirror = Odbij na drugą stronę
 poser-flip = Odwróć
 poser-symmetry-lr = Lewo → prawo
@@ -14151,8 +13816,6 @@ poser-options-overwrite = Pytaj przed zastąpieniem pozy
 poser-show-gizmo = Pokazuj uchwyty na zaznaczonym stawie
 poser-handles = Uchwyty
 poser-values-total = Całość
-poser-tip-values-total = Każdy suwak pokazuje cały kąt stawu, łącznie z jego początkowym zgięciem.
-poser-tip-values-change = Każdy suwak pokazuje tylko zmiany od rozpoczęcia pozowania. Nieruszony pokazuje 0.
 poser-values-change = Zmiana
 poser-handles-show = Pokaż
 poser-handles-hide = Ukryj
@@ -14407,7 +14070,6 @@ rlva-hidden-region = (Ukryty region)
 rlva-hidden-parcel = (Ukryta działka)
 rlva-enable = Włącz RLVa
 rlva-enable-hint = Pozwala obiektom sterować działaniami przeglądarki za pomocą poleceń RestrainedLove. Zablokowana sesja może wymagać zalogowania w ostatniej pozycji. Domyślnie wyłączone.
-rlva-session-hint = Wyłączenie RLVa natychmiast zwalnia wszystkie ograniczenia i usuwa ograniczenie następnego logowania.
 rlva-blocked = Ta akcja jest ograniczona przez RLVa.
 rlva-active = Aktywne ograniczenia
 rlva-none = Brak aktywnych ograniczeń
@@ -14700,33 +14362,15 @@ blender-live-title = LiveMesh
 blender-live-invalid-source = Nieprawidłowy lub zduplikowany identyfikator obiektu na żywo.
 blender-live-connection = Połączenie
 blender-live-objects = Obiekty
-blender-live-plugins = Wtyczki
-blender-shape-send = Dodaj szkielet z moim kształtem
-blender-import-connect = Aby przygotować LOD-y importu, połącz Blendera z wtyczką 0.11.0 lub nowszą.
-blender-import-preparing = Przygotowywanie obiektu i jego LOD-ów w Blenderze…
-blender-import-ready = Otrzymano LOD-y z Blendera. Gotowe w imporcie.
-blender-import-failed = Przygotowanie importu Blendera nie powiodło się: { $error }
-blender-import-timeout = Blender nie zakończył przygotowania importu. Sprawdź połączenie, przejdź do trybu Object Mode i spróbuj ponownie.
 import-preview-bend = Testowe zgięcie (°)
-blender-shape-apply = Zastosuj mój kształt do wybranego szkieletu
-blender-shape-apply-tooltip = Sprawdza prawo modyfikacji, a następnie dopasowuje szkielet zaznaczony w Blenderze i powiązane z nim mesze. Zaznacz lokalny szkielet zgodny z Second Life.
-blender-shape-update-apply = Zaktualizuj wtyczkę Blendera do wersji 0.10.0 lub nowszej, a następnie połącz ją ponownie.
-blender-shape-applied = Zastosowano kształt do zaznaczonego szkieletu w Blenderze.
-blender-shape-tooltip = Sprawdza prawo modyfikacji założonego kształtu i tworzy w Blenderze nowe riggowane ciało referencyjne.
 blender-shape-missing = Najpierw należy wczytać założony kształt i jego uprawnienia w szafie.
 blender-shape-no-modify = Tego kształtu nie można modyfikować w Second Life. Przeniesienie jest niedostępne.
-blender-shape-connect = Najpierw połącz wtyczkę Aurora w Blenderze.
-blender-shape-update-plugin = Zaktualizuj wtyczkę Blendera do wersji 0.9.0 lub nowszej, a następnie połącz ją ponownie.
 blender-shape-sending = Przenoszenie kształtu…
 blender-shape-changed = Założony kształt lub jego prawo modyfikacji się zmieniło. Przeniesienie anulowane.
-blender-shape-timeout = Blender nie potwierdził importu. Przejdź do trybu Object Mode i spróbuj ponownie.
-blender-shape-success = Zaimportowano kształt do Blendera jako nowe riggowane ciało referencyjne.
 blender-shape-failed = Przeniesienie kształtu nie powiodło się: { $error }
 blender-shape-invalid = Ten kształt nie zawiera prawidłowej, użytecznej definicji awatara.
 blender-shape-too-large = Ten kształt przekracza limit przenoszenia 8 MiB.
-blender-live-bundled-version = Aurora LiveMesh { $version }
 blender-live-detect = Szukaj Blendera
-blender-live-choose-blender = Zainstaluj w Blenderze…
 blender-live-choose-executable = Wybierz plik wykonywalny Blendera, aby zainstalować wtyczkę
 blender-live-choosing = Wybierz plik wykonywalny Blendera…
 blender-live-checking = Sprawdzanie wybranego Blendera…
@@ -14751,7 +14395,6 @@ blender-live-invalid-executable = Wybierz plik wykonywalny Blendera (blender.exe
 blender-live-installer-timeout = Blender nie zakończył pracy na czas. Ponów operację. Podczas instalacji poprzednie pliki są zachowywane w kopii zapasowej.
 blender-live-installer-no-report = Blender nie mógł zakończyć tej operacji. Sprawdź, czy ten plik wykonywalny uruchamia się normalnie, a następnie spróbuj ponownie.
 blender-live-empty = Brak obiektów w tym podglądzie.
-blender-live-visible = Pokazuj ten obiekt na moim awatarze
 blender-live-upload = Importuj
 blender-live-restore = Przywróć usunięte obiekty
 blender-live-upload-frozen = Zrzut LiveMesh. Dalsze edycje na żywo nie zmieniają tej wersji roboczej. Aby uzyskać nowy zrzut, użyj ponownie Importuj.
@@ -14778,10 +14421,6 @@ blender-live-invalid-color = Pusta powierzchnia lub nieprawidłowy kolor materia
 blender-live-invalid-weights = Wierzchołek bez wag, nieprawidłowa normalna lub nieprawidłowy indeks stawu.
 blender-live-invalid-revision = Numery rewizji muszą rosnąć w ramach połączenia.
 blender-live-port = Port
-blender-live-connected = Blender połączony
-blender-live-addon-outdated = Wtyczka Blendera jest nieaktualna i nie może się połączyć. Zaktualizuj ją w karcie Wtyczki, a następnie uruchom ponownie Blendera.
-blender-live-token-refused = Program próbował połączyć się bez klucza tego podglądu. Połączyć może się tylko wtyczka Aurora w Blenderze.
-blender-live-waiting = Oczekiwanie na Blendera…
 blender-live-stopped = Podgląd wyłączony
 blender-live-start = Włącz podgląd
 blender-live-stop = Zatrzymaj i usuń
@@ -14798,7 +14437,6 @@ blender-live-counts =
         [many] { $triangles } trójkątów
        *[other] { $triangles } trójkąta
     }
-blender-live-revision = Rewizja { $revision }
 blender-live-error = Podgląd: { $error }
 blender-live-no-avatar = Awatar nie jest jeszcze dostępny. Wyślij ponownie, gdy się pojawi.
 blender-live-instructions = W Blenderze zainstaluj Aurora LiveMesh, zaznacz mesze, a następnie otwórz Sidebar › Aurora › Connect to Aurora.
@@ -14862,23 +14500,6 @@ blender-live-invalid-link = Nieprawidłowe powiązanie rodzic-dziecko obiektu na
 blender-object-root = { $name } (główny)
 blender-object-child = { $name } — scalony z { $root }
 blender-object-child-frame = Pozycja i obrót względem primu głównego: { $root }
-blender-live-linkset-counts =
-    { $objects ->
-        [one] { $objects } obiekt
-        [few] { $objects } obiekty
-        [many] { $objects } obiektów
-       *[other] { $objects } obiektu
-    } · { $prims ->
-        [one] { $prims } prim
-        [few] { $prims } primy
-        [many] { $prims } primów
-       *[other] { $prims } primu
-    } · { $triangles ->
-        [one] { $triangles } trójkąt
-        [few] { $triangles } trójkąty
-        [many] { $triangles } trójkątów
-       *[other] { $triangles } trójkąta
-    }
 blender-object-linkset = { $name } — główny #1 · primy: { $prims }
 blender-object-linked-prim = #{ $number } · { $name }
 inventory-bulk-permissions = Zbiorcze uprawnienia
@@ -15010,7 +14631,6 @@ wearable-not-worn = Przed edycją należy założyć ten przedmiot.
 wearable-changed = Ten element wyglądu zmienił się lub nie jest już założony. Otwórz go ponownie, aby go edytować.
 wearable-error = Nie udało się odczytać ani zapisać tego zasobu wyglądu.
 wearable-readonly = Tego przedmiotu nie można modyfikować.
-wearable-texture-inventory = Wybierz teksturę z szafy.
 wearable-local-preview = Zapisanie zachowuje odwołania do lokalnych tekstur bez przesyłania obrazów.
 wearable-loading = Wczytywanie elementu wyglądu…
 wearable-saving = Zapisywanie…
@@ -15215,7 +14835,6 @@ about-commit = Commit kompilacji
 about-build = Profil kompilacji
 about-language = Język
 about-window-size = Rozmiar okna
-about-ui-scale = Skalowanie interfejsu
 about-rlva = RestrainedLove API
 about-off = Wyłączone
 about-os = Wersja systemu
@@ -15258,7 +14877,6 @@ ui-appearance-folders-empty = Pusty folder
 ui-appearance-folders-save-in = Zapisz w
 world-outfit-folders-cannot-move-here = Nie można go przenieść do tego folderu.
 world-outfit-folders-already-there = Jest już w tym folderze.
-world-outfit-folders-too-deep = Foldery strojów mogą mieć najwyżej cztery poziomy.
 world-outfit-paste-cannot-be-used-in-outfits = Co najmniej jednego przedmiotu nie można użyć w strojach.
 world-outfit-paste-already-in-outfit = Już jest w tym stroju.
 world-outfit-paste-already-worn = Już założony.
@@ -15385,24 +15003,11 @@ area-search-group = Grupa
 area-search-last-owner = Ostatni właściciel
 area-search-land-impact = Wpływ na ziemię
 area-search-prim-count = Liczba primów
-area-search-search = Szukaj
-area-search-columns = Kolumny
-area-search-regex = Używaj wyrażeń regularnych
 area-search-regex-error = Wyrażenie regularne: { $error }
-area-search-required = Pokazuj tylko obiekty, które są
-area-search-excluded = Wyklucz obiekty, które są
-area-search-ranges = Odległość i cena sprzedaży
-area-search-attachment = Dodatki
 area-search-media = Media współdzielone
 area-search-copy-perm = Kopiuj
 area-search-modify-perm = Modyfikacja
 area-search-transfer-perm = Transfer
-area-search-probes = Sondy refleksyjne
-area-search-child-prim = Primy podrzędne
-area-search-neighbor-regions = W sąsiednich regionach
-area-search-distance-range = Odległość
-area-search-min = Min
-area-search-max = Maks.
 area-search-click-action = Akcja kliknięcia myszą
 area-search-click-unrestricted = Bez ograniczeń
 area-search-click-any = Dowolna akcja
@@ -15414,13 +15019,7 @@ area-search-save-defaults = Zapisz jako domyślne
 area-search-copy-link = Kopiuj jako link
 area-search-reset-columns = Resetuj kolumny
 area-search-regex-limit = Limit dopasowania został przekroczony. Uprość wyrażenie.
-area-search-reset-all-tip = Resetuje całe wyszukiwanie.
-area-search-reset-search-tip = Czyści pola wyszukiwania i wyrażenia regularne.
-area-search-reset-options-tip = Przywraca początkowe opcje filtrowania.
 area-search-reset-columns-tip = Przywraca domyślne kolumny.
-area-search-range-options = Zakresy
-area-search-reset-ranges-tip = Przywraca domyślne zakresy odległości i ceny sprzedaży.
-area-search-results = Wyniki
 local-appearance-warning =
     { $count ->
         [one] Lokalne tekstury / materiały: { $count } obiekt
@@ -15437,21 +15036,11 @@ local-appearance-library = Otwórz lokalne podglądy
 local-appearance-remove = Usuń wszystkie lokalne tekstury / materiały…
 local-appearance-confirm-title = Usunąć lokalne tekstury i materiały?
 local-appearance-confirm-body = Przywraca wygląd z serwera dla zapamiętanych obiektów na tym koncie i w tym świecie (łącznie: { $count }), także obiektów obecnie nieobecnych. Te zastosowania nie będą już przywracane po ponownym połączeniu. Lokalne pliki, biblioteka podglądów i podglądy meszy zostają zachowane.
-import-folders = Foldery
 import-choose-folder = Dodaj folder…
-import-folders-enable = Porządkuj foldery przesyłania
 import-folders-arrange = Struktura
 import-folders-mirror = Odwzoruj foldery źródłowe
 import-folders-type = Grupuj według typu
 import-folders-flat = Jeden cel
-import-folders-preview = Podgląd w szafie
-import-folders-path = Ścieżka folderu
-import-folders-path-help = Względne foldery oddzielone znakiem /. Pozostaw puste, aby użyć samego miejsca docelowego.
-import-folders-edit-help = Edytuj ten cel w zakładce Foldery.
-import-folders-summary = Foldery: { $folders } · zaznaczone pliki: { $files }
-import-folders-create = Utwórz foldery
-import-folders-ready = Foldery docelowe gotowe. Przejrzyj pliki i potwierdź ich przesłanie poniżej.
-import-folders-prepare-first = Przed obliczeniem opłat lub przesłaniem utwórz zaplanowane foldery.
 import-folders-invalid-path = Użyj niepustych nazw folderów o długości maksymalnie 63 bajty, oddzielonych znakami /. Znaki kontrolne, |, . i .. są niedozwolone.
 import-folders-failed = Tworzenie folderów nie powiodło się. Potwierdzone foldery zostają zachowane; przed ponowną próbą sprawdź miejsce docelowe. Nie rozpoczęto przesyłania.
 import-folders-empty = Ten folder nie zawiera żadnych obsługiwanych plików do przesyłania zbiorczego.
@@ -15464,22 +15053,14 @@ import-folders-materials = Materiały
 import-folders-meshes = Mesze
 import-folders-other = Inne
 import-window-title = Import
-import-queue = Kolejka importu
 import-queue-empty = Brak widocznych plików w kolejce.
 import-queue-clear = Wyczyść kolejkę
-import-queue-resize = Przeciągnij, aby zmienić rozmiar listy plików. Kliknij dwukrotnie, aby przywrócić jej szerokość.
-import-tab-batch = Pliki
-import-tab-folder = Podgląd folderu
-import-tab-permissions = Uprawnienia
-import-use-default-folders = Używaj domyślnych folderów
 import-folders-auto-create = Brakujące foldery docelowe zostaną utworzone po potwierdzeniu przesłania.
 import-include-source-folder = Uwzględniaj folder źródłowy
 import-create-folder = Utwórz folder
 import-create-folder-help = Umieszcza pliki dodane bezpośrednio w nowym folderze w wybranym miejscu docelowym. Folder jest tworzony po potwierdzeniu importu.
 import-folder-name = Nazwa folderu
 import-source-folder-name-help = Nazwa folderu szafy dla { $source }. Folder na komputerze pozostaje bez zmian.
-import-local-stage-upload = Dodaj do przesyłania ({ $count })
-import-local-stage-upload-help = Zachowuje lokalne podglądy i przygotowuje przesłanie zaznaczonych plików, także ukrytych. Opłaty za przesłanie są potwierdzane osobno.
 vr-view = Widok VR
 vr-unavailable = VR jest niedostępne. Sprawdź, czy środowisko OpenXR i gogle są podłączone.
 vr-restart-title = Gogle podłączone
@@ -15555,7 +15136,6 @@ ui-weather-northern-lights-direction-tip = Gdzie stoi zorza, jak na kompasie (0�
 ui-weather-northern-lights-height = Wysokość
 ui-weather-northern-lights-height-tip = Jak wysoko widać jej podstawę: nisko nad horyzontem lub wysoko nad głową
 ui-weather-northern-lights-colours = Kolory
-ui-weather-northern-lights-colours-tip = Cała zielona, zielona pod fioletem lub pod czerwienią jak przy silnej burzy
 ui-weather-northern-lights-green = Zielona
 ui-weather-northern-lights-violet = Fioletowa
 ui-weather-northern-lights-red = Czerwona
@@ -15754,7 +15334,6 @@ debug-settings-warning-ignore = Nie pokazuj tego ostrzeżenia ponownie
 debug-settings-type-color = Kolor
 ui-options-trees = Drzewa
 ui-options-trees-hint = Szczegółowość drzew Lindenów z daleka (domyślnie 0,5). Przy 0 drzewa i trawa nie są rysowane.
-ui-options-about-build = Jak wygląda na początku prim utworzony narzędziem Utwórz.
 ui-options-build-new-objects = Nowe obiekty
 ui-options-build-new-objects-note = Prim utworzony narzędziem Utwórz przyjmuje te ustawienia, gdy się pojawi.
 ui-options-build-size-hint = Szerokość, głębokość i wysokość w metrach (od 0,01 do 10)
@@ -15767,7 +15346,7 @@ ui-options-build-editing = Edycja
 ui-options-build-auto-material-tab = Otwieraj kartę materiału pasującą do zaznaczenia
 ui-options-build-auto-material-tab-hint = Zaznaczenie obiektu otwiera kartę PBR, gdy jedna z jego stron ma materiał PBR, a w przeciwnym razie Blinn-Phong. Po wyłączeniu zostaje ostatnio wybrana karta.
 ui-options-build-show-beams = Pokazuj promienie zaznaczania
-ui-options-build-show-beams-hint = Własne i innych awatarów, gdy edytują, chwytają lub coś dają. Są wysyłane niezależnie od tego ustawienia.
+ui-options-build-show-beams-hint = Pokazuje promienie zaznaczania twoje i innych awatarów podczas edycji, chwytania lub przekazywania. Ta opcja steruje tylko wyświetlaniem; w Prywatności „Ukryj promień edycji” wyłącza też lokalną widoczność i wysyłanie.
 ui-options-build-beam-color = Kolor promienia
 ui-options-build-beam-color-hint = Kolor własnych promieni, tak jak widzą go też inni.
 large-surface-title = Duże powierzchnie

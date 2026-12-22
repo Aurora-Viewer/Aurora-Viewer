@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaterperformance.cpp, newview/fsfloaterperformance.h
+//     Copyright (C) 2021, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Scene: what costs the most around the camera, the avatars (complexity,
 //! triangles, attachments, the video memory of their textures, how they are
 //! drawn) or the objects (triangles, faces, texture memory, what makes them
@@ -417,7 +428,7 @@ fn table<T: SceneRow>(
             draw::text(ui, tr!("monitor-scene-empty"), draw::BODY, p.muted_dim);
             return;
         }
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt(("monitor-scene", view as u8))
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -499,6 +510,7 @@ mod tests {
             cpu: None,
             probes: None,
             fps: 60.0,
+            fg_shown_fps: None,
             frame_ms: 16.7,
             parts: FrameParts::default(),
             memory: None,

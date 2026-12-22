@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llchatservicehistory.cpp, newview/llchatservicehistory.h,
+//   newview/llchatservicehistorycore.cpp, newview/llchatservicehistorycore.h,
+//   llcommon/lldate.cpp, llcommon/lldate.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The Chat Service's wire format: ids, field checks and the two response
 //! validators, which also tell why they refused an answer (the LL viewer
 //! refuses silently; the reason only goes to the log, never row text).

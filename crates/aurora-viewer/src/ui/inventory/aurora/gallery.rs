@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llinventorygallery.cpp, newview/llinventorygallery.h,
+//   newview/llpanelmaininventory.cpp, newview/llpanelmaininventory.h,
+//   newview/llthumbnailctrl.cpp, newview/llthumbnailctrl.h
+//     Copyright (C) 2010-2023, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The explorer's tiles: the gallery and combination views of the Legacy
 //! Viewer's single folder mode, port of LLInventoryGallery
 //! (indra/newview/llinventorygallery.cpp, originally LGPL 2.1). Each entry
@@ -361,9 +374,7 @@ pub(super) fn combination(
 fn prepare(inv: &mut Inventory, st: &mut InventoryUi, prefs: &InventoryPreferences, root: Uuid) {
     st.view.prepare(inv, prefs.sort_for(st.tab));
     st.plain.prepare(&st.view, inv, root, false, prefs.show_library);
-    if inv.shown_needs_fetch(root, std::time::Instant::now()) {
-        inv.request(root);
-    }
+    inv.request_shown(root, std::time::Instant::now());
 }
 
 /// The tiles in their scroll area, `height` high: every row of the tree
@@ -391,11 +402,17 @@ fn pane(
     let more = st.plain.rows.len() > count && !own;
     let width = (ui.available_width() - ui.spacing().scroll.allocated_width()).max(1.0);
     let grid = Grid::for_style(style, width, side(&prefs.explorer), name_height(ui));
-    let navigated = keys(ui, st, grid, count, more);
+    // in the frame a copied folder was selected in, the arrows act on the
+    // selection it replaced (`InventoryUi::keys_before_copied`)
+    let navigated = st.keys_before_copied(|st| keys(ui, st, grid, count, more));
     if own {
         // the deletion's reconciling and the shown order, as a list's
         keyboard::navigate(ui, inv, st, false);
     }
+    // the keys chose a tile, or changed the selection without choosing one
+    // (Esc, Invert selection): a copied folder still waiting gives up its
+    // reveal before it would override the keys' scroll or scroll to it
+    st.drop_stale_pending();
     // where the tiles were scrolled last, and how much of them showed
     let place = egui::Id::unique(("inventory_tiles_place", st.ui_id, own));
     let (current, viewport) = ui.ctx().data(|d| d.get_temp::<(f32, f32)>(place)).unwrap_or((0.0, height));
@@ -418,7 +435,7 @@ fn pane(
         zoom(ui, &mut prefs.explorer, height);
     }
     // a drag between the tiles is no scroll: the tiles are dragged themselves
-    let mut area = egui::ScrollArea::vertical()
+    let mut area = crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("aurora_inventory_tiles")
         .auto_shrink([false, false])
         .scroll_source(egui::scroll_area::ScrollSource {
@@ -433,10 +450,12 @@ fn pane(
         let content = grid.height(count);
         ui.set_height(content.max(viewport.height()));
         let origin = ui.max_rect().min;
-        // a click between the tiles takes the keyboard to the list
+        // a click between the tiles takes the keyboard to the list and, like
+        // the list's empty space, selects nothing
         let blank = ui.interact(ui.max_rect(), ui.scope_id().with("tiles_blank"), Sense::click());
         if blank.clicked() {
             clipboard::request_focus(ui, st);
+            clipboard::blank_click(ui, st, &blank);
         }
         // its right-click: the menu of the folder shown
         if blank.secondary_clicked()
@@ -644,6 +663,7 @@ fn tile(
     let opacity = ui.opacity();
     ui.multiply_opacity(clipboard::opacity(inv, st, id));
     st.visible.push(id);
+    st.note_row_rect(ui, id, rect);
     let selected = st.selection.contains(&id);
     let picture = Rect::from_min_size(rect.min + Vec2::splat(PAD), Vec2::splat(side));
     let name_rect = Rect::from_min_max(
@@ -735,7 +755,7 @@ fn tile(
     };
     let key = if item.is_some() { "inv_item" } else { "inv_folder" };
     let r = ui.interact(rect, ui.make_persistent_id((key, id)), sense);
-    super::marquee::record(st, id, rect);
+    super::marquee::record(ui, st, id, rect);
     if st.selected == Some(id) {
         st.selected_rect = Some(rect);
     }
@@ -844,6 +864,8 @@ fn tile(
         (_, Some(_)) => {
             let mut open = false;
             let r = folder_response(ui, p, inv, id, r, None, &mut open, st, prefs, facts, actions);
+            // the middle click opens a tab behind: no auto-scroll
+            crate::ui::scroll_area::claim_middle(ui, &r);
             // a double-click, or cargo held over it, goes into the folder
             // (LLInventoryGalleryItem::handleDoubleClick)
             if r.double_clicked() || open {
@@ -885,6 +907,7 @@ fn small_tile(
     let opacity = ui.opacity();
     ui.multiply_opacity(clipboard::opacity(inv, st, id));
     st.visible.push(id);
+    st.note_row_rect(ui, id, rect);
     let selected = st.selection.contains(&id);
     let radius = ui.visuals().widgets.inactive.corner_radius;
     let card = style == Style::Card;
@@ -968,7 +991,7 @@ fn small_tile(
     };
     let key = if item.is_some() { "inv_item" } else { "inv_folder" };
     let r = ui.interact(rect, ui.make_persistent_id((key, id)), sense);
-    super::marquee::record(st, id, rect);
+    super::marquee::record(ui, st, id, rect);
     if st.selected == Some(id) {
         st.selected_rect = Some(rect);
     }

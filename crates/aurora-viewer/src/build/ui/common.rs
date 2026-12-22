@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llcolorswatch.cpp, newview/llcolorswatch.h, llui/lllineeditor.cpp,
+//   llui/lllineeditor.h, llmath/llmath.h, newview/llpanelobject.cpp,
+//   newview/llpanelobject.h, llui/llspinctrl.cpp, llui/llspinctrl.h,
+//   newview/lltexturectrl.cpp, newview/lltexturectrl.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Kadah Coba (FS:KC, spinner steps)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Small building blocks of the build floater: labels, Firestorm-style
 //! spinners (LLSpinCtrl: drag or type, commit on release / Enter), three-
 //! state check boxes, combo boxes, texture and color swatches.
@@ -143,6 +158,26 @@ struct SpinnerDrag {
     changed: bool,
 }
 
+/// Reads a Build number field like LLLineEditor::evaluateFloat
+/// (indra/llui/lllineeditor.cpp): a plain number first, in the interface's
+/// decimal separator, else the text as an LLCalc expression (`1.5+0.25`,
+/// `10/3`, `2*PI`), through the port of the `calc` command. `None` leaves
+/// the value as it was, like a failed evaluation in the Legacy Viewer.
+pub(crate) fn parse_expression(text: &str) -> Option<f64> {
+    if let Some(value) = aurora_i18n::parse_number(text) {
+        return Some(value);
+    }
+    let value = crate::cmdline::calc::eval(text).or_else(|| {
+        // A comma separator becomes the dot LLCalc reads, unless the text
+        // only parses with it as a function's argument separator (above).
+        let separator = aurora_i18n::tr!("number-decimal-separator");
+        (separator != ".")
+            .then(|| crate::cmdline::calc::eval(&text.replace(separator, ".")))
+            .flatten()
+    })?;
+    value.is_finite().then_some(f64::from(value))
+}
+
 pub fn label(ui: &mut egui::Ui, p: &Palette, t: &str) -> egui::Response {
     ui.label(RichText::new(t).size(12.0).color(p.muted))
 }
@@ -162,6 +197,14 @@ pub fn section(ui: &mut egui::Ui, p: &Palette, title: &str) {
 
 /// A label of fixed width then the content (Firestorm's two-column rows).
 pub fn row<R>(ui: &mut egui::Ui, p: &Palette, name: &str, width: f32, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let mut out = None;
+    row_dyn(ui, p, name, width, &mut crate::ui::widgets::dyn_body(body, &mut out));
+    out.expect("row_dyn draws the content")
+}
+
+/// `row` for every field: one copy, not one per content
+/// (`widgets::dyn_body`).
+fn row_dyn(ui: &mut egui::Ui, p: &Palette, name: &str, width: f32, body: &mut dyn FnMut(&mut egui::Ui)) {
     let row_h = 20.0 * font_scale(ui);
     ui.horizontal(|ui| {
         if super::legacy::active(ui) {
@@ -181,9 +224,8 @@ pub fn row<R>(ui: &mut egui::Ui, p: &Palette, name: &str, width: f32, body: impl
                 label(ui, p, name)
             });
         }
-        body(ui)
-    })
-    .inner
+        body(ui);
+    });
 }
 
 /// LLSpinCtrl: a number to drag or type. `tentative` shows it as mixed
@@ -296,7 +338,7 @@ fn spinner(
     .update_while_editing(false)
     .range(range.clone())
     .clamp_existing_to_range(false)
-    .custom_parser(aurora_i18n::parse_number)
+    .custom_parser(parse_expression)
     .max_decimals(decimals)
     .min_decimals(min_decimals.min(decimals));
     if tentative {
@@ -316,7 +358,7 @@ fn spinner(
     // Deliberate difference: LLSpinCtrl::handleScrollWheel calls onUpBtn /
     // onDownBtn, which step from the typed text and commit it; here the
     // wheel leaves a field being typed in alone, as a spin arrow pressed
-    // while typing does (TASKS.md). With the window's "wheel on hover" off
+    // while typing does (the AV plan). With the window's "wheel on hover" off
     // (the default) only the field clicked into takes the wheel, and steps
     // while nothing is typed there yet (`wheel_targets`).
     let (take, typed_keeps) = wheel_targets(ui, &r);
@@ -398,7 +440,7 @@ pub fn spin_i(ui: &mut egui::Ui, v: &mut i32, range: std::ops::RangeInclusive<i3
             [(width - 13.0).max(16.0), height],
             egui::DragValue::new(&mut *v)
                 .update_while_editing(false)
-                .custom_parser(aurora_i18n::parse_number)
+                .custom_parser(parse_expression)
                 .speed(0.25)
                 .range(range.clone()),
         );
@@ -793,7 +835,7 @@ mod tests {
             };
             let mut current = value.get();
             let mut output = ctx.run_ui(input(time, events), |ui| {
-                let scrolled = egui::ScrollArea::vertical().max_height(90.0).show(ui, |ui| {
+                let scrolled = crate::ui::scroll_area::ScrollArea::vertical().max_height(90.0).show(ui, |ui| {
                     ui.add_space(30.0);
                     shown.gap = ui.min_rect().min + egui::vec2(12.0, 8.0);
                     shown.field = ui.cursor().min + egui::vec2(20.0, 10.0);
@@ -1240,7 +1282,7 @@ mod tests {
             let mut offset = 0.0;
             let mut current = value.get();
             let mut output = ctx.run_ui(input(time, events), |ui| {
-                let scrolled = egui::ScrollArea::vertical().max_height(90.0).show(ui, |ui| {
+                let scrolled = crate::ui::scroll_area::ScrollArea::vertical().max_height(90.0).show(ui, |ui| {
                     ui.add_space(30.0);
                     field = ui.cursor().min + egui::vec2(20.0, 10.0);
                     edit = spin(ui, &mut current, 1.0, 0.0..=100.0, 2, 90.0, false);
@@ -1414,5 +1456,19 @@ mod tests {
         }
         assert_eq!(same([1, 1, 1].into_iter()), (Some(1), false));
         assert_eq!(same([1, 2].into_iter()), (Some(1), true));
+    }
+
+    #[test]
+    fn number_fields_evaluate_expressions_like_llcalc() {
+        assert_eq!(parse_expression(" 12.5 "), Some(12.5));
+        assert_eq!(parse_expression("1.5+0.25"), Some(1.75));
+        assert_eq!(parse_expression("2*(3+1)"), Some(8.0));
+        assert!((parse_expression("10/3").unwrap() - 10.0 / 3.0).abs() < 1e-5);
+        assert!((parse_expression("pi").unwrap() - std::f64::consts::PI).abs() < 1e-5);
+        assert_eq!(parse_expression("=4-6"), Some(-2.0));
+        // A failed evaluation keeps the field's value, like evaluateFloat.
+        assert_eq!(parse_expression("1+"), None);
+        assert_eq!(parse_expression("abc"), None);
+        assert_eq!(parse_expression("1/0"), None);
     }
 }

@@ -1,3 +1,32 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/character/avatar_lad.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//   newview/llappearancemgr.cpp, newview/llappearancemgr.h,
+//   newview/llinventorybridge.cpp, newview/llinventoryfunctions.cpp,
+//   newview/llinventorymodel.cpp, newview/llinventorymodel.h,
+//   newview/llvoavatar.cpp, newview/llvoavatar.h, newview/llvoavatarself.cpp,
+//   newview/llvoavatarself.h, llappearance/llwearabledata.cpp,
+//   llappearance/llwearabledata.h, llappearance/llwearabletype.cpp,
+//   llappearance/llwearabletype.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvhandler.cpp, newview/rlvhandler.h
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvhelper.cpp, newview/rlvinventory.cpp, newview/rlvinventory.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvlocks.cpp, newview/rlvlocks.h
+//     Copyright (c) 2009-2011, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Shared inventory paths and wear locks, following RlvInventory,
 //! RlvAttachmentLocks and RlvWearableLocks (rlvinventory.cpp, rlvlocks.cpp).
 

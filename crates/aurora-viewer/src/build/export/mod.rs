@@ -1,3 +1,24 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/daeexport.cpp
+//     Copyright (C) 2013 Latif Khalifa
+//     Authors: Latif Khalifa, Cinder Biscuits
+//     originally LGPL 2.1 or later
+//     with changes by Beq Janus (FS:Beq, single UV map option)
+//   newview/fsexportperms.cpp
+//     Copyright (C) 2013 Cinder Biscuits
+//     Authors: Cinder Biscuits
+//     originally LGPL 2.1 or later
+//   newview/app_settings/settings.xml,
+//   newview/skins/default/xui/en/floater_export_collada.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Object › Save as › Collada / OBJ: the selected objects written to a 3D
 //! file for an outside tool, with their textures beside it. Port of the
 //! Legacy Viewer's Collada export (ColladaExportFloater and DAESaver,
@@ -11,6 +32,8 @@
 //! - `model.rs`: the faces gathered per prim, with materials and options.
 //! - `collada.rs`, `obj.rs`: the file formats.
 //! - `textures.rs`: the texture files beside the model.
+//! - `sidecar.rs`: unique filenames and exclusive publication of images and materials.
+//! - `storage.rs`: bounded storage for verified originals and sculpt pixels.
 //!
 //! The window is `build/ui/export.rs`, the steps on the app's side
 //! `app/object_export.rs`.
@@ -20,6 +43,8 @@ pub mod gather;
 pub mod model;
 pub mod obj;
 pub mod rights;
+pub(crate) mod sidecar;
+pub(crate) mod storage;
 pub mod textures;
 
 use serde::{Deserialize, Serialize};

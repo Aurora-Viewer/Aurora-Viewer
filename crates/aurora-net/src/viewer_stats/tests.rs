@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llviewerstats.cpp, newview/llviewerstats.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 use super::*;
 
 fn viewer() -> ViewerSide {
@@ -225,6 +236,8 @@ fn the_report_carries_the_values_it_was_given() {
         invalid: 6,
         texture_bytes: 1024 * 1024,
         mesh_bytes: 512,
+        object_bytes: 3 * 1024,
+        world_bytes: 2048,
         ping_ms: 87.0,
     };
     let report = body(&viewer(), &counters, 61.5, 1_800_000_000, 2);
@@ -241,12 +254,38 @@ fn the_report_carries_the_values_it_was_given() {
     assert_eq!(at(&report, "system.opengl_version").as_str(), "Vulkan");
     assert_eq!(at(&report, "downloads.texture_kbytes").as_f64(), 1024.0);
     assert_eq!(at(&report, "downloads.mesh_kbytes").as_f64(), 0.5);
+    assert_eq!(at(&report, "downloads.object_kbytes").as_f64(), 3.0);
+    assert_eq!(at(&report, "downloads.world_kbytes").as_f64(), 2.0);
     assert_eq!(at(&report, "stats.net.in.kbytes").as_f64(), 10.0);
     assert_eq!(at(&report, "stats.net.in.compressed_packets").as_i32(), 100);
     assert_eq!(at(&report, "stats.net.in.savings").as_f64(), 2.0);
     assert_eq!(at(&report, "stats.failures.dropped").as_i32(), 2);
     assert_eq!(at(&report, "stats.failures.failed_resends").as_i32(), 4);
     assert_eq!(at(&report, "stats.failures.invalid").as_i32(), 6);
+}
+
+/// The Legacy Viewer measures both download counters: the object updates
+/// and the layer packets, each as received and without its appended acks.
+#[test]
+fn object_updates_and_layer_packets_feed_the_download_counters() {
+    use aurora_msg::Msg;
+    use aurora_msg::msgs::{
+        ImprovedTerseObjectUpdate, KillObject, LayerData, ObjectUpdate, ObjectUpdateCached, ObjectUpdateCompressed, PacketAck,
+    };
+    for id in [
+        ObjectUpdate::ID,
+        ObjectUpdateCompressed::ID,
+        ObjectUpdateCached::ID,
+        ImprovedTerseObjectUpdate::ID,
+    ] {
+        assert_eq!(Download::of(id), Some(Download::Object));
+    }
+    assert_eq!(Download::of(LayerData::ID), Some(Download::World));
+    assert_eq!(Download::of(KillObject::ID), None, "process_kill_object counts nothing");
+    assert_eq!(Download::of(PacketAck::ID), None);
+    assert_eq!(counted_size(1200, 0), 1200);
+    assert_eq!(counted_size(1200, 3), 1200 - 13, "three acks of four bytes and their count");
+    assert_eq!(counted_size(4, 10), 0, "never below zero");
 }
 
 #[test]

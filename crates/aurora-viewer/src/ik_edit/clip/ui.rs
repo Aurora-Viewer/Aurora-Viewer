@@ -229,7 +229,7 @@ impl Editor {
         } else {
             150.0
         };
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt(("animation-editor-page", tab))
             .auto_shrink([false, true])
             .max_height((ui.available_height() - footer).max(60.0))
@@ -927,7 +927,7 @@ impl Editor {
             .filter(|(_, object)| {
                 object.is_avatar()
                     && object.full_id != world.agent_id
-                    && !world.is_mirror(&object.full_id)
+                    && !world.is_local_copy(&object.full_id)
                     && poser_consent::nearby(world, object.full_id)
             })
             .map(|(_, object)| {

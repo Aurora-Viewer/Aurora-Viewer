@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llinventorypanel.cpp, newview/llpanelmaininventory.cpp,
+//   newview/llpanelmaininventory.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "Open in a new window": a whole-inventory window in the Legacy Viewer's
 //! single folder mode, on one folder. Port of
 //! LLPanelMainInventory::newFolderWindow, onBackFolderClicked,
@@ -96,6 +108,7 @@ pub(super) fn contents(
 ) {
     if !inv.folders.contains_key(&st.browse) {
         st.browse = inv.root;
+        st.browse_moved_itself();
     }
     sync(st);
     let mut go = None;

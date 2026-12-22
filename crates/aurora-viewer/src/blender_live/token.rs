@@ -1,4 +1,4 @@
-//! The secret a Blender add-on must send before the preview accepts it.
+//! The secret a Blender or Maya add-on must send before the preview accepts it.
 //!
 //! An Aurora addition (the Legacy Viewer has no live link): the loopback port
 //! alone let any local program, another user's included, push meshes while
@@ -17,8 +17,8 @@ use std::{
 pub(super) const LEN: usize = 64;
 
 /// The folder of the token files, the add-on's `token_path` in
-/// blender/aurora_live/client.py.
-pub(super) fn folder() -> Option<PathBuf> {
+/// blender/aurora_live/client.py. The uninstall window lists it.
+pub(crate) fn folder() -> Option<PathBuf> {
     directories::ProjectDirs::from("org", "Aurora", "AuroraViewer").map(|d| d.data_local_dir().join("blender-live"))
 }
 

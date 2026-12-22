@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/rlvactions.cpp, newview/rlvactions.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvfloaters.cpp
+//     Copyright (c) 2009-2011, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Native RLVa restrictions, exceptions, modifiers, locks and console inspection.
 //! Port of RlvFloaterBehaviours / Locks / Console (rlvfloaters.cpp, LGPL 2.1).
 use super::widgets::{self, Floater};
@@ -308,7 +322,7 @@ impl Tools {
                 });
                 // the input and its button measure what the text size gives them
                 let (mut list, footer) = widgets::above_footer(ui);
-                egui::ScrollArea::vertical()
+                crate::ui::scroll_area::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .stick_to_bottom(true)
                     .show(&mut list, |ui| {
@@ -422,19 +436,16 @@ impl Tools {
                     };
                     ui.label(RichText::new(empty).color(p.muted));
                 }
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(
-                    ui,
-                    ui.text_style_height(&egui::TextStyle::Monospace),
-                    rows.len(),
-                    |ui, range| {
+                crate::ui::scroll_area::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show_rows(ui, ui.text_style_height(&egui::TextStyle::Monospace), rows.len(), |ui, range| {
                         for row in &rows[range] {
                             let name = object_name(row);
                             let mut cells: Vec<&str> = row.cells.iter().map(String::as_str).collect();
                             cells.push(&name);
                             table_row(ui, p, &widths, &cells, row.source, if row.muted { p.muted } else { p.ink });
                         }
-                    },
-                );
+                    });
             }
         });
         actions.closed = !self.open;

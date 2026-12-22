@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llperfstats.cpp, newview/llperfstats.h, newview/llvoavatar.cpp,
+//   newview/llvoavatar.h
+//     Copyright (C) 2010-2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Autotune's frame (settings/autotune.rs): each frame the work time goes to
 //! the tuner, whose decision is written through the hold that keeps the
 //! user's own values; the avatars the user keeps in full are handed to the
@@ -217,6 +229,11 @@ impl App {
 }
 
 impl App {
+    /// The rate the loop was held to last frame (0 for none).
+    pub(super) fn held_to(&self) -> f32 {
+        self.autotune.held_to
+    }
+
     /// What the Performance window shows of Autotune.
     pub(super) fn autotune_view(&self) -> crate::ui::monitor::autotune::View {
         let live = Tuned::read(&self.settings);

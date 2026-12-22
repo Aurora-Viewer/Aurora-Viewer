@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/pipeline.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Beq Janus (FS:Beq, focus lock, free aim, focal point),
+//     after a feature by NiranV Dean (Black Dragon viewer)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The depth of field of a frame (LLPipeline::renderDoF's focus point:
 //! the camera's focus, the point under the pointer or the crosshair, a
 //! clicked or locked point), and its demo (`AURORA_DEMO_DOF`).
@@ -122,7 +135,7 @@ impl App {
         let pointer = if self.camera.mouselook() {
             // the crosshair
             renderer.hover_pick(w as f32 * 0.5, h as f32 * 0.5)
-        } else if self.egui_ctx.is_pointer_over_egui() {
+        } else if self.interface_under_cursor() {
             None
         } else {
             renderer.hover_pick(self.cursor_pos.0, self.cursor_pos.1)

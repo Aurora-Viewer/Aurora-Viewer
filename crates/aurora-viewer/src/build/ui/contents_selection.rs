@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llfolderview.cpp, llui/llfolderview.h, llwindow/llkeyboardwin32.cpp,
+//   llwindow/llkeyboardwin32.h, newview/llpanelobjectinventory.cpp,
+//   newview/llpanelobjectinventory.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/menu_viewer.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Focus, multiple selection and in-place rename for task inventory.
 //! LLPanelObjectInventory::handleKeyHere and LLFolderView selection/renamer
 //! (Firestorm llpanelobjectinventory.cpp / llfolderview.cpp, LGPL 2.1).
@@ -78,6 +94,32 @@ pub(super) fn finish_rename(tool: &mut BuildTool, world: &World) {
     }
 }
 
+/// Whether the build window shows a panel that has the Contents section:
+/// the Legacy style's single window on any tool but Land; the Aurora
+/// style's main window, which always shows Edit (`main_tool`), even while
+/// Camera, Move, Create or Land is the tool in use from its own window.
+fn contents_tool_shown(tool: &BuildTool) -> bool {
+    tool.open
+        && if tool.ui.legacy_window {
+            tool.tool != Tool::Land
+        } else {
+            tool.main_tool() == Some(Tool::Edit)
+        }
+}
+
+/// Whether Build › Contents shows `object`'s contents this frame: the build
+/// window open on a panel that has the Contents section, that section on
+/// screen (the build window's own, its second section or a detached
+/// Contents window) and listing that object.
+pub(super) fn contents_shown(tool: &BuildTool, world: &World, object: Uuid) -> bool {
+    contents_tool_shown(tool)
+        && tool.section_visible(4)
+        && tool
+            .contents_target(world)
+            .and_then(|idx| world.objects.get(idx))
+            .is_some_and(|o| o.full_id == object)
+}
+
 /// Runs after the panel too: clicking a later row/widget can remove focus
 /// after the renamer's own response has already been evaluated this pass.
 pub(super) fn finish_if_hidden_or_blurred(ctx: &egui::Context, tool: &mut BuildTool, world: &World) {
@@ -90,13 +132,7 @@ pub(super) fn finish_if_hidden_or_blurred(ctx: &egui::Context, tool: &mut BuildT
         ctx.memory_mut(|m| m.request_focus(focus_id(object)));
         return;
     }
-    let visible = tool.open
-        && (tool.tool == Tool::Edit || (tool.ui.legacy_window && tool.tool != Tool::Land))
-        && tool.section_visible(4)
-        && tool
-            .contents_target(world)
-            .and_then(|idx| world.objects.get(idx))
-            .is_some_and(|o| o.full_id == edit.object);
+    let visible = contents_shown(tool, world, edit.object);
     if !visible || (!edit.focus && !ctx.memory(|m| m.has_focus(rename_id(edit)))) {
         finish_rename(tool, world);
     }
@@ -159,7 +195,7 @@ pub(super) fn delete_selected(tool: &mut BuildTool, world: &World) {
     let selection = &tool.ui.contents_selection;
     let Some(object) = selection.object else { return };
     let Some(idx) = world.objects.index_of_uuid(&object) else { return };
-    if !tool.contents_editable(world, idx) {
+    if !tool.contents_removable(world, idx) {
         return;
     }
     let ids: Vec<_> = selection.order.iter().filter(|id| selection.items.contains(id)).copied().collect();
@@ -171,19 +207,32 @@ pub(super) fn delete_selected(tool: &mut BuildTool, world: &World) {
     if !valid {
         return;
     }
-    for id in ids {
-        tool.remove_item(world, idx, id);
+    // LLInventoryAction::doToSelected "delete": the DeleteItems question first
+    let name = match &ids[..] {
+        [one] => tool
+            .contents
+            .objects
+            .get(&object)
+            .and_then(|inv| inv.items.iter().find(|it| it.item_id == *one))
+            .map(|it| it.name.clone())
+            .unwrap_or_default(),
+        _ => String::new(),
+    };
+    let delete = super::contents_delete::ContentsDelete::new(object, ids, name, false);
+    if let Some(now) = super::contents_delete::ask(tool, delete) {
+        // checked above: the object can be modified
+        let _ = super::contents_delete::delete_now(tool, world, now.object, &now.items);
     }
-    tool.ui.contents_selection.items.clear();
 }
 
 /// The list owns Delete even when empty/read-only. Dispatch before global
 /// object shortcuts, and consume repeated presses so none reaches ObjectDelete.
 pub(super) fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &World) -> bool {
     finish_if_hidden_or_blurred(ctx, tool, world);
-    if !tool.open
-        || (tool.tool != Tool::Edit && !(tool.ui.legacy_window && tool.tool != Tool::Land))
-        || (tool.tab != 4 && tool.ui.second.shown != Some(4))
+    if !contents_tool_shown(tool)
+        // The build window's section, its second section or a detached
+        // Contents window (#4506): section_visible covers all three.
+        || !tool.section_visible(4)
         || ctx.text_edit_focused()
     {
         return false;

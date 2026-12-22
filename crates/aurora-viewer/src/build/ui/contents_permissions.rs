@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterbulkpermission.cpp, newview/llfloaterbulkpermission.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/floater_bulk_perms.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! LLFloaterBulkPermission: eleven type filters above three permission
 //! columns and the request status (Firestorm llfloaterbulkpermission.cpp,
 //! floater_bulk_perms.xml, originally LGPL 2.1). Aurora widgets and palette.
@@ -220,7 +234,7 @@ pub(crate) fn controls(
     // status needs more room. Measure the footer and scroll only the options
     // above it, so neither can overlap the other.
     let (mut body, footer) = widgets::above_footer(ui);
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("bulk_permission_options")
         .show(&mut body, |ui| {
             // The running job owns a snapshot of these choices. Keep the shown

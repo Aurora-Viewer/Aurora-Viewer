@@ -1,3 +1,32 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloateraddtocontactset.cpp, newview/fsfloateraddtocontactset.h,
+//   newview/fsfloatercontactsetconfiguration.cpp,
+//   newview/fspanelcontactsets.cpp
+//     (C) 2013 Cinder Roxley @ Second Life
+//     Boost Software License 1.0
+//   newview/fsradarmenu.cpp, newview/fsradarmenu.h
+//     Copyright (c) 2013 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/lggcontactsets.cpp
+//     Copyright (C) 2011 Greg Hendrickson (LordGregGreg Back)
+//     originally LGPL 2.1 or later
+//   newview/llagent.cpp, newview/llagent.h, newview/llavataractions.cpp,
+//   newview/llavataractions.h, newview/llviewermenu.cpp,
+//   newview/llvoavatar.cpp, newview/llvoavatar.h, newview/llvoavatarself.cpp,
+//   newview/llvoavatarself.h
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Cinder Roxley (FS:CR, own attachments with RLVa)
+//   newview/rlvactions.cpp, newview/rlvactions.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Shared world menu entries and permissions, following Legacy Viewer menu_*.xml.
 
 use super::{CtxAction, Facts, Target};
@@ -316,7 +345,7 @@ fn object_menu(ui: &mut Builder, f: &Facts, key: ObjKey, id: Uuid, offset: Vec3,
         );
         ui.check(
             "ban",
-            aurora_i18n::tr!("common-ignore"),
+            aurora_i18n::tr!("common-block"),
             o.blocked,
             true,
             CtxAction::ToggleBlockObject { id, name: o.name.clone() },
@@ -852,7 +881,7 @@ fn avatar_groups(ui: &mut Builder, f: &Facts, id: Uuid, attachment: Option<Uuid>
         |ui| {
             ui.item_if(
                 "zoom-scan-filled",
-                aurora_i18n::tr!("ui-context-inspect-all-attachments"),
+                aurora_i18n::tr!("ui-context-inspect-avatar"),
                 f.worn,
                 CtxAction::InspectAvatar(id),
             );
@@ -880,21 +909,21 @@ fn avatar_groups(ui: &mut Builder, f: &Facts, id: Uuid, attachment: Option<Uuid>
         // indra/newview/llviewermenu.cpp).
         ui.check(
             "ban",
-            aurora_i18n::tr!("common-ignore"),
+            aurora_i18n::tr!("common-block"),
             f.blocked,
             !f.name_hidden,
             CtxAction::ToggleBlock(id),
         );
-        // Local mute of their nearby/call voice only (flagVoiceChat), same as
-        // People › Block voice and the menu volume row — not land moderation.
-        // An Aurora entry: it files the resident in the same block list, so
-        // it follows the same rule (stricter than the Legacy Viewer, whose
-        // menu has no such entry).
+        // Their voice only, the mute of People › Block voice and of the voice
+        // row's microphone (LLAvatarActions::toggleMuteVoice and
+        // isVoiceMuted, indra/newview/llavataractions.cpp). Greyed for a
+        // Linden (canBlock) and, like Ignore, while `@shownames` hides the
+        // resident.
         ui.check(
             "microphone-off",
             aurora_i18n::tr!("ui-people-block-voice"),
-            f.voice_blocked,
-            f.can_block_voice && !f.name_hidden,
+            f.voice_muted,
+            !f.name_hidden && !f.voice_mute_refused,
             CtxAction::ToggleVoiceMute(id),
         );
         ui.separator();
@@ -1147,11 +1176,19 @@ fn appearance_submenu(ui: &mut Builder, f: &Facts) {
             f.worn_shape.is_some(),
             CtxAction::EditWorn(f.worn_shape.unwrap_or_default()),
         );
+        // The whole avatar, in the place of the shape-only "Export shape
+        // XML" it replaces (human choice, 2026-11-25): a shape creator took
+        // that one for the whole appearance, and the whole file holds the
+        // shape too; the shape editor's Export XML button still writes the
+        // shape alone. The Legacy Viewer's "Dump XML" of this menu
+        // (LLVOAvatar::dumpArchetypeXML, menu_pie_avatar_self.xml) shows
+        // only with the DebugAvatarAppearanceMessage setting; Aurora always
+        // shows its entry.
         ui.item_if(
             "file-export",
-            aurora_i18n::tr!("ui-context-export-shape-xml"),
-            f.worn_shape.is_some() && f.shape_xml_export,
-            CtxAction::ExportShapeXml(f.worn_shape.unwrap_or_default()),
+            aurora_i18n::tr!("appearance-xml-export-mine"),
+            f.appearance_xml_export,
+            CtxAction::ExportAppearanceXml,
         );
         ui.item_if(
             "pencil-filled",
@@ -1180,7 +1217,9 @@ fn appearance_submenu(ui: &mut Builder, f: &Facts) {
 
 /// "Add to contact set" (Avatar.AddToContactSet): the sets of
 /// FSFloaterAddToContactSet's list in a submenu, then its "+"
-/// (AddNewContactSet), as `contact_set_submenu` of the lists.
+/// (AddNewContactSet), as `contact_set_submenu` of the lists
+/// (fsfloateraddtocontactset.cpp, originally under the Boost Software
+/// License: see NOTICE.md).
 fn contact_set_entries(ui: &mut Builder, f: &Facts, id: Uuid) {
     // Avatar.AddToContactSet: RLV.CanShowName. Its handler
     // (FSAddToContactSet) opens nothing while `@shownames` is set, for an
@@ -1783,7 +1822,7 @@ mod tests {
             attachment: None,
         };
         // "Inspect" lists what the avatar wears: greyed when it wears nothing in view
-        let inspect = |f: &Facts| find(world_menu(&on_avatar, f, Vec3::ZERO), "ui-context-inspect-all-attachments", false);
+        let inspect = |f: &Facts| find(world_menu(&on_avatar, f, Vec3::ZERO), "ui-context-inspect-avatar", false);
         assert!(!inspect(&Facts::default()).enabled);
         let wearing = Facts {
             worn: true,
@@ -1850,38 +1889,42 @@ mod tests {
     }
 
     #[test]
-    fn the_worn_shape_exports_to_xml_only_when_the_rule_allows_it() {
-        let item = Uuid::from_u128(43);
-        let target = Target::Avatar {
-            id: Uuid::nil(),
-            own: true,
-            attachment: None,
-        };
-        let find = |facts: &Facts| {
+    fn our_whole_appearance_exports_to_xml_after_edit_shape_and_only_from_our_menu() {
+        let mine = aurora_i18n::tr!("appearance-xml-export-mine");
+        let submenu = |own: bool, facts: &Facts| {
+            let target = Target::Avatar {
+                id: Uuid::nil(),
+                own,
+                attachment: None,
+            };
             world_menu(&target, facts, Vec3::ZERO)
                 .into_iter()
-                .find_map(|entry| {
-                    let Kind::Submenu(entries) = entry.kind else { return None };
-                    entries
-                        .into_iter()
-                        .find(|entry| entry.label == aurora_i18n::tr!("ui-context-export-shape-xml"))
+                .filter_map(|entry| match entry.kind {
+                    Kind::Submenu(entries) => Some(entries),
+                    _ => None,
                 })
-                .expect("export action")
+                .find(|entries| entries.iter().any(|entry| entry.label == mine))
         };
-        let allowed = Facts {
-            worn_shape: Some(item),
-            shape_xml_export: true,
+        let ready = Facts {
+            worn_shape: Some(Uuid::from_u128(43)),
+            appearance_xml_export: true,
             ..Default::default()
         };
-        let entry = find(&allowed);
-        assert!(entry.enabled);
-        assert!(matches!(entry.kind, Kind::Action(CtxAction::ExportShapeXml(id)) if id == item));
-        let refused = Facts {
-            shape_xml_export: false,
-            ..allowed
-        };
-        assert!(!find(&refused).enabled, "no modify rights");
-        assert!(!find(&Facts::default()).enabled, "no worn shape");
+        let entries = submenu(true, &ready).expect("our Appearance submenu");
+        let at = entries
+            .iter()
+            .position(|entry| entry.label == mine)
+            .expect("whole appearance export");
+        assert!(
+            matches!(entries[at - 1].kind, Kind::Action(CtxAction::EditWorn(_))),
+            "right after Edit shape, in the place of the shape-only export"
+        );
+        assert!(entries[at].enabled);
+        assert!(matches!(entries[at].kind, Kind::Action(CtxAction::ExportAppearanceXml)));
+        let entries = submenu(true, &Facts::default()).expect("our Appearance submenu");
+        let entry = entries.iter().find(|entry| entry.label == mine).expect("whole appearance export");
+        assert!(!entry.enabled, "appearance not ready, or an export or outfit change runs");
+        assert!(submenu(false, &ready).is_none(), "never on another avatar");
     }
 
     #[test]
@@ -2226,18 +2269,8 @@ mod tests {
             }
             // blocking would file their real name in the block list
             // (enable_object_mute, LLObjectMute)
-            let voice = Facts {
-                can_block_voice: true,
-                ..open.clone()
-            };
-            let hidden_voice = Facts {
-                name_hidden: true,
-                ..voice.clone()
-            };
-            for key in ["common-ignore", "ui-people-block-voice"] {
-                assert!(find(world_menu(&target, &voice, Vec3::ZERO), key).enabled, "{key}");
-                assert!(!find(world_menu(&target, &hidden_voice, Vec3::ZERO), key).enabled, "{key}");
-            }
+            assert!(find(world_menu(&target, &open, Vec3::ZERO), "common-block").enabled);
+            assert!(!find(world_menu(&target, &hidden, Vec3::ZERO), "common-block").enabled);
             // @startim and @shownames each grey IM and Call on their own
             let startim = Facts {
                 im_blocked: true,
@@ -2246,12 +2279,52 @@ mod tests {
             for key in ["ui-context-send-im", "common-voice-call"] {
                 assert!(!find(world_menu(&target, &startim, Vec3::ZERO), key).enabled, "{key}");
             }
-            // a friend is never offered "Become friends"
+            // a friend is never offered "Add friend"
             let friend = Facts {
                 friend: true,
                 ..open.clone()
             };
             assert!(!find(world_menu(&target, &friend, Vec3::ZERO), "common-become-friends").enabled);
+        }
+    }
+
+    /// Disturbance › Block voice, on the avatar and on what they wear: the
+    /// voice mute alone (LLAvatarActions::toggleMuteVoice), checked while it
+    /// is set, greyed for a Linden (canBlock) and while `@shownames` hides
+    /// the resident, as Ignore is.
+    #[test]
+    fn the_disturbance_menu_blocks_a_residents_voice_alone() {
+        let id = Uuid::from_u128(7);
+        let block_voice = |target: &Target, f: &Facts| row(world_menu(target, f, Vec3::ZERO), "ui-people-block-voice");
+        for attachment in [None, Some(Uuid::from_u128(8))] {
+            let target = Target::Avatar {
+                id,
+                own: false,
+                attachment,
+            };
+            let heard = block_voice(&target, &Facts::default());
+            assert!(heard.enabled);
+            assert_eq!(heard.checked, Some(false));
+            assert!(matches!(heard.kind, Kind::Action(CtxAction::ToggleVoiceMute(who)) if who == id));
+            let muted = Facts {
+                voice_muted: true,
+                ..Facts::default()
+            };
+            let entry = block_voice(&target, &muted);
+            assert!(entry.enabled);
+            assert_eq!(entry.checked, Some(true));
+            // a full block is another row: muting the voice leaves Block unchecked
+            assert_eq!(row(world_menu(&target, &muted, Vec3::ZERO), "common-block").checked, Some(false));
+            let linden = Facts {
+                voice_mute_refused: true,
+                ..Facts::default()
+            };
+            assert!(!block_voice(&target, &linden).enabled);
+            let hidden = Facts {
+                name_hidden: true,
+                ..Facts::default()
+            };
+            assert!(!block_voice(&target, &hidden).enabled);
         }
     }
 
@@ -2296,7 +2369,7 @@ mod tests {
             let invite = find(world_menu(&target, &f, Vec3::ZERO), "ui-context-invite-to-group");
             assert!(invite.enabled);
             assert!(matches!(invite.kind, Kind::Action(CtxAction::InviteToGroup(i)) if i == id));
-            // "Give my calling card": enabled, OfferCallingCard to them
+            // "Give calling card": enabled, OfferCallingCard to them
             let card = find(world_menu(&target, &f, Vec3::ZERO), "ui-context-give-my-calling-card");
             assert!(card.enabled);
             assert!(matches!(card.kind, Kind::Action(CtxAction::GiveCallingCard(i)) if i == id));
@@ -2339,18 +2412,6 @@ mod tests {
             assert!(row.enabled);
             assert_eq!(row.checked, Some(blocked));
             assert!(matches!(row.kind, Kind::Action(CtxAction::ToggleOwnerParticleFilter(i)) if i == id));
-        }
-        // Disturbance › Block voice: mute list voice flag, greyed for Lindens
-        for (voice_blocked, can_block_voice) in [(false, true), (true, true), (false, false)] {
-            let f = Facts {
-                voice_blocked,
-                can_block_voice,
-                ..Facts::default()
-            };
-            let row = find(world_menu(&target, &f, Vec3::ZERO), "ui-people-block-voice");
-            assert_eq!(row.enabled, can_block_voice);
-            assert_eq!(row.checked, Some(voice_blocked));
-            assert!(matches!(row.kind, Kind::Action(CtxAction::ToggleVoiceMute(i)) if i == id));
         }
     }
 }

@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer sources (indra/):
+//   [Second Life viewer] llmessage/llpacketring.cpp,
+//   newview/llviewerthrottle.cpp, newview/llviewerthrottle.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/app_settings/settings.xml
+//     no copyright line in its header; the sources' LICENSE (LGPL 2.1)
+// Translated to Rust and modified by the Aurora Viewer contributors from
+// October 2026 on (dates in the Git history). LGPL 2.1 code is distributed
+// here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The bandwidth asked from the simulator (AgentThrottle): how much it may
 //! send per second on each of its seven channels. Port of LLViewerThrottle
 //! (indra/newview/llviewerthrottle.cpp, originally LGPL 2.1).
@@ -10,16 +23,18 @@
 //! and is lowered by a tenth of it every five seconds while packets are
 //! lost or the viewer falls behind, raised again when all is well.
 //!
-//! One deliberate difference from Firestorm, the default setting: 4,000
-//! instead of 3,000, that is 6,000 kb/s asked at first instead of 4,500,
-//! the most its own code ever asks (`MAX_BANDWIDTH` of `getThrottleGroup`,
-//! reached there through the debug setting). Measured on Agni on
-//! 2026-10-13, arrivals in busy regions that were not in the cache, same
-//! link: with the 800 kb/s for the objects asked until then a simulator
-//! sent about 600 kb/s and the avatars stayed clouds for 35 to 43 s at the
-//! median; with Firestorm's default, 1,531 kb/s and 22 s; with this one,
-//! 2,475 kb/s and 10 s, with 0.07 % of the packets lost.
+//! The default setting is 3,000 kb/s, the Second Life viewer's (Firestorm
+//! and Alchemy have the same): 4,500 kb/s asked at first. Aurora used
+//! 4,000 from 2026-10-13 (6,000 asked, measured faster on a fast link) to
+//! 2026-12-12, when #3249 showed it on a slow and lossy one: about 300 ms
+//! of ping and 20 to 58 % of the packets lost in busy regions, where
+//! Firestorm lost 13 to 20 % at the same place and a lower setting brought
+//! the loss down to nothing. AGENTS.md takes such a default from the
+//! Second Life viewer; a file still on the former 4,000 takes 3,000 once
+//! (settings.rs), and the Preferences still go up to 4,000
+//! ([`MAX_SETTING_KBPS`]) for a fast link.
 
+use crate::Build;
 use std::time::{Duration, Instant};
 
 /// Resend, Land, Wind, Cloud, Task, Texture, Asset (`LLViewerThrottle::sNames`).
@@ -27,10 +42,14 @@ pub const CHANNELS: usize = 7;
 /// What a simulator may send per second on each channel, in kb/s.
 pub type Group = [f32; CHANNELS];
 
-/// The setting by default (`ThrottleBandwidthKBPS` is 3,000 in Firestorm's
-/// settings.xml: see the head of this file), and the most the Preferences
-/// and the `bw` command give it: beyond, nothing more is asked.
-pub const DEFAULT_KBPS: f32 = 4000.0;
+/// The setting by default (`ThrottleBandwidthKBPS` in the Second Life
+/// viewer's settings.xml: see the head of this file).
+pub const DEFAULT_KBPS: f32 = 3000.0;
+/// The most the Preferences and the `bw` command give the setting: one and
+/// a half times it is the 6,000 a group is built for, and beyond nothing
+/// more is asked (Firestorm's slider stops at 3,000, the Second Life
+/// viewer's goes to 10,000).
+pub const MAX_SETTING_KBPS: f32 = 4000.0;
 /// The range the setting takes (`LLViewerThrottle::getMaxBandwidthKbps`).
 pub const SETTING_KBPS: std::ops::RangeInclusive<f32> = 100.0..=10000.0;
 
@@ -77,23 +96,30 @@ fn total(group: &Group) -> f32 {
 /// The most a group is built for: `GROUP_KBPS`'s end, unless
 /// `AURORA_THROTTLE_MAX_KBPS=<n>` (6,000 to 50,000) raises it for a launch,
 /// to measure what a simulator sends when asked for more than the Legacy
-/// Viewer ever asks (with `AURORA_BANDWIDTH_KBPS` for the setting).
+/// Viewer ever asks (with `AURORA_BANDWIDTH_KBPS` for the setting). A
+/// measurement variable (docs/TESTING.md): a published build ignores it and
+/// keeps `MAX_BANDWIDTH`, as every Second Life viewer does.
+fn group_max_from(value: Option<&str>, build: Build) -> f32 {
+    let end = *GROUP_KBPS.end();
+
+    if build == Build::Published {
+        return end;
+    }
+
+    match value.and_then(|v| v.trim().parse::<f32>().ok()) {
+        Some(n) if n.is_finite() => {
+            let n = n.clamp(end, 50_000.0);
+            log::info!("simulator bandwidth: up to {n:.0} kb/s asked (AURORA_THROTTLE_MAX_KBPS)");
+            n
+        }
+        _ => end,
+    }
+}
+
+/// `AURORA_THROTTLE_MAX_KBPS` read once.
 fn group_max() -> f32 {
     static MAX: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-    *MAX.get_or_init(|| {
-        let end = *GROUP_KBPS.end();
-        match std::env::var("AURORA_THROTTLE_MAX_KBPS")
-            .ok()
-            .and_then(|v| v.trim().parse::<f32>().ok())
-        {
-            Some(n) if n.is_finite() => {
-                let n = n.clamp(end, 50_000.0);
-                log::info!("simulator bandwidth: up to {n:.0} kb/s asked (AURORA_THROTTLE_MAX_KBPS)");
-                n
-            }
-            _ => end,
-        }
-    })
+    *MAX.get_or_init(|| group_max_from(std::env::var("AURORA_THROTTLE_MAX_KBPS").ok().as_deref(), crate::build()))
 }
 
 /// The channels for a total of `kbps` (`LLViewerThrottle::getThrottleGroup`).
@@ -226,6 +252,12 @@ mod tests {
     }
 
     #[test]
+    fn a_published_build_ignores_the_max_kbps_variable() {
+        assert_eq!(group_max_from(Some("50000"), Build::Development), 50_000.0);
+        assert_eq!(group_max_from(Some("50000"), Build::Published), *GROUP_KBPS.end());
+    }
+
+    #[test]
     fn channels_follow_the_presets() {
         // a preset itself, and the total of every group is what was asked
         assert!(close(&group(1000.0), &PRESETS[3]));
@@ -244,13 +276,14 @@ mod tests {
 
     #[test]
     fn a_session_starts_at_one_and_a_half_times_the_setting() {
-        // Firestorm's default
-        let t = Throttle::new(3000.0, Instant::now());
+        // the Second Life viewer's default
+        let t = Throttle::new(DEFAULT_KBPS, Instant::now());
         assert_eq!(t.asked(), 4500.0);
         // the objects, in bits per second
         assert!((t.bits_per_second()[4] - 1528.0 * 1024.0).abs() < 1.0);
-        // ours: the most a group is built for, nothing more beyond it
-        let t = Throttle::new(DEFAULT_KBPS, Instant::now());
+        // the top of the Preferences: the most a group is built for,
+        // nothing more beyond it
+        let t = Throttle::new(MAX_SETTING_KBPS, Instant::now());
         assert_eq!(t.asked(), *GROUP_KBPS.end());
         assert!((t.bits_per_second()[4] - 2050.0 * 1024.0).abs() < 1.0);
         assert_eq!(Throttle::new(10000.0, Instant::now()).bits_per_second(), t.bits_per_second());

@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcharacter/llkeyframemotion.cpp, llcharacter/llkeyframemotion.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/animationexplorer.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2013, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! AnimationExplorer (indra/newview/animationexplorer.cpp,
 //! floater_animation_explorer.xml): the animations objects and residents
 //! played on our avatar, newest first, with who played them, whether they
@@ -154,7 +169,7 @@ impl AnimationExplorer {
                     let size = Vec2::splat(PREVIEW);
                     match model {
                         Some(model) => {
-                            aurora_render::preview::paint_with_pose(
+                            let response = aurora_render::preview::paint_with_pose(
                                 ui,
                                 egui::Id::unique("animation_explorer_preview"),
                                 model,
@@ -163,6 +178,9 @@ impl AnimationExplorer {
                                 pose,
                             )
                             .on_hover_text(aurora_i18n::tr!("import-preview-camera-help"));
+                            // the middle-drag pans the 3D view: not the auto-scroll of
+                            // Preferences › Accessibility › Scrolling in the list around it
+                            crate::ui::scroll_area::claim_middle(ui, &response);
                         }
                         None => {
                             widgets::picture(ui, p, None, size, "run", "");
@@ -220,7 +238,7 @@ impl AnimationExplorer {
                 }
             }
         });
-        let out = egui::ScrollArea::vertical()
+        let out = crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("animation_rows")
             .auto_shrink([false, false])
             .show_rows(ui, 26.0, shown.len().max(1), |ui, range| {

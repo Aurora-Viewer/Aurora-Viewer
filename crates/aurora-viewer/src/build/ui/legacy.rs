@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloatertools.cpp, newview/llfloatertools.h,
+//   llui/lltabcontainer.cpp, llui/lltabcontainer.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (FS:PP, linkset cycle buttons)
+//   newview/skins/default/xui/en/floater_tools.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Reference construction geometry from LLFloaterTools / floater_tools.xml.
 //! The top block follows the 295-point reference canvas. Object keeps flags
 //! and vertical XYZ vectors on the left, shape parameters on the right.
@@ -348,7 +364,7 @@ pub(super) fn body(
                 }
                 let height = (ui.available_height() - 17.0).max(30.0);
                 let width = widgets::scrolled_width(ui).max(1.0);
-                let _scrolled = egui::ScrollArea::vertical()
+                let _scrolled = crate::ui::scroll_area::ScrollArea::vertical()
                     .id_salt(("legacy-build-body", tool.tool as u8, tool.tab))
                     .max_height(height)
                     .auto_shrink([false, false])

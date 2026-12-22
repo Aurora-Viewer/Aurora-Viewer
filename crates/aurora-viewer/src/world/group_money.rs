@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterlandholdings.cpp, newview/llfloaterlandholdings.h,
+//   newview/llgroupactions.cpp, newview/llgroupactions.h,
+//   newview/llpanelgrouplandmoney.cpp, newview/llpanelgrouplandmoney.h,
+//   newview/llstartup.cpp, newview/llviewermenu.cpp
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/strings.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! A group's land and L$ while its profile shows them, as
 //! LLPanelGroupLandMoney keeps them (indra/newview/llpanelgrouplandmoney.cpp,
 //! originally LGPL 2.1): the parcels of the latest PlacesQuery (its
@@ -22,7 +39,7 @@ pub struct Page {
     pub interval: i32,
     /// StartDate of the reply, "YYYY-MM-DD".
     pub start_date: String,
-    /// None while loading ("Loading...").
+    /// None while loading ("Loading…").
     pub body: Option<AccountBody>,
 }
 
@@ -137,7 +154,7 @@ impl GroupMoney {
         self.out.push(NetCommand::GroupLandQuery { group, transaction });
     }
 
-    /// A page shown (onClickTab → requestData): its week asked, "Loading..."
+    /// A page shown (onClickTab → requestData): its week asked, "Loading…"
     /// meanwhile.
     pub fn request(&mut self, group: Uuid, ledger: Ledger) {
         let g = self.groups.entry(group).or_default();

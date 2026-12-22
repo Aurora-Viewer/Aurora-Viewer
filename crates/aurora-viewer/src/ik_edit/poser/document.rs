@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llappearance/llavatarappearance.cpp, llappearance/llavatarappearance.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaterposer.cpp, newview/fsfloaterposer.h,
+//   newview/fsjointpose.h, newview/fsposeranimator.cpp,
+//   newview/fsposeranimator.h
+//     Copyright (c) 2024 Angeldark Raymaker @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Named local pose format. No subject identity, names, region or world coordinates.
 use super::*;
 use serde::{Deserialize, Serialize};
@@ -168,6 +184,7 @@ impl Document {
         let rotations_only = matches!(mode, LoadMode::Rotations | LoadMode::SelectiveRotations);
         let mut pose = (*session.pose).clone();
         let mut lock = Vec::new();
+        let mut released = vec![false; rig.len()];
         for joint in &self.joints {
             let Some(&bone) = rig.names.get(&joint.name) else { continue };
             if selective && session.edited(bone) {
@@ -178,6 +195,7 @@ impl Document {
                 pose.rotations[bone] = (pose.origin[bone] * rotation).normalize();
             } else {
                 pose.rotations[bone] = rotation;
+                released[bone] = !pose.exports_in_full(rig, bone);
                 pose.origin[bone] = rig.local_rot[bone];
                 pose.hold_rotation[bone] = joint.change == Some(false);
             }
@@ -203,6 +221,9 @@ impl Document {
         if !pose.valid(rig) {
             return false;
         }
+        // a joint kept in a selective load keeps its lock, unless the file
+        // now drives its chain (`Pose::forget_locks`)
+        pose.forget_locks(rig, &released);
         pose.keep_offsets(rig, &session.base);
         let world = pose.matrices(rig, model);
         for bone in lock {

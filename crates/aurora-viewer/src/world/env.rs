@@ -1,3 +1,22 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/shaders/class1/windlight/atmosphericsFuncs.glsl,
+//   newview/lldrawpoolwlsky.cpp, newview/lldrawpoolwlsky.h,
+//   newview/llenvironment.cpp, newview/llenvironment.h,
+//   llinventory/llsettingssky.cpp, llinventory/llsettingssky.h,
+//   newview/pipeline.cpp,
+//   newview/app_settings/shaders/class1/deferred/skyV.glsl
+//     Copyright (C) 2005-2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/app_settings/settings.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Frame lighting and sky parameters derived from the region's EEP sky
 //! (or Second Life's default sky with the simulator's sun direction).
 //!

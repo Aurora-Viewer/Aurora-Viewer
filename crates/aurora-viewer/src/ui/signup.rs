@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fspanellogin.cpp, newview/fspanellogin.h,
+//   newview/llcommandhandler.cpp, newview/llfloaterjoin.cpp,
+//   newview/llfloaterjoin.h, newview/llfloaterwebmodal.cpp,
+//   newview/llfloaterwebmodal.h, newview/llmediactrl.cpp,
+//   newview/llmediactrl.h, newview/llpanellogin.cpp, newview/llpanellogin.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "Create an account" on the login screen, like the LL viewer 26.5's Join
 //! floater (LLFloaterJoin and LLFloaterJoinHandler, indra/newview/
 //! llfloaterjoin.cpp, LLFloaterWebModal, llfloaterwebmodal.cpp,
@@ -204,14 +219,11 @@ impl SignupUi {
         self.is_open() && [&self.web, &self.legal_web].iter().any(|w| w.focused && w.running())
     }
 
-    pub fn focused_web(&mut self) -> Option<&mut aurora_media::MediaPlugin> {
+    pub fn focused_web(&mut self) -> Option<&mut WebView> {
         if !self.is_open() {
             return None;
         }
-        [&mut self.legal_web, &mut self.web]
-            .into_iter()
-            .find(|w| w.focused && w.running())
-            .and_then(WebView::plugin_mut)
+        [&mut self.legal_web, &mut self.web].into_iter().find(|w| w.focused && w.running())
     }
 
     /// The system ids of the window's browser processes.

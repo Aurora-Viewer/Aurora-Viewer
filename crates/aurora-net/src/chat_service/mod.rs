@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llchatservicehistory.cpp, newview/llchatservicehistory.h,
+//   newview/llchatservicehistorycore.cpp, newview/llchatservicehistorycore.h
+//     Copyright (C) 2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The Chat Service's direct-IM history, as the LL viewer 26.5 reads it from
 //! two region capabilities: the conversation list and the history pages of
 //! one conversation. Port of the wire half of LLChatServiceHistoryCore

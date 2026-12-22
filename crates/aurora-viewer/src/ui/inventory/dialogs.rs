@@ -1,3 +1,28 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llavataractions.cpp, newview/llavataractions.h,
+//   newview/llfloaterproperties.cpp, newview/llfloaterproperties.h,
+//   newview/llgiveinventory.cpp, newview/llgiveinventory.h,
+//   newview/llinventoryfunctions.cpp, llui/llmodaldialog.cpp,
+//   llui/llmodaldialog.h, llui/llpanel.cpp, llui/llpanel.h,
+//   newview/llpreview.cpp, newview/llpreview.h, newview/llpreviewanim.cpp,
+//   newview/llpreviewanim.h, newview/llpreviewnotecard.cpp,
+//   newview/llpreviewnotecard.h, newview/llpreviewsound.cpp,
+//   newview/llpreviewsound.h, newview/lltoastalertpanel.cpp,
+//   newview/lltoastalertpanel.h, newview/lltooldraganddrop.cpp,
+//   newview/lltooldraganddrop.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, notecard search button)
+//   newview/rlvui.cpp, newview/rlvui.h
+//     Copyright (c) 2009-2011, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Inventory properties, thumbnail and confirmation floaters.
 //! Follows LLFloaterProperties / LLFloaterInventory (Firestorm, LGPL 2.1).
 
@@ -37,8 +62,8 @@ pub(super) fn show(
     let mut done = false;
     let title = match &dialog {
         EditDialog::Properties(..) => aurora_i18n::tr!("ui-inventory-dialogs-object-properties"),
-        EditDialog::Delete(_, true) => aurora_i18n::tr!("ui-inventory-dialogs-purge-selection"),
-        EditDialog::Delete(_, false) => aurora_i18n::tr!("ui-inventory-dialogs-delete-selection"),
+        EditDialog::Delete { purge: true, .. } => aurora_i18n::tr!("ui-inventory-dialogs-purge-selection"),
+        EditDialog::Delete { purge: false, .. } => aurora_i18n::tr!("ui-inventory-dialogs-delete-selection"),
         EditDialog::DetachDelete(_) => aurora_i18n::tr!("ui-inventory-dialogs-detach-and-delete"),
         EditDialog::Empty(_) => aurora_i18n::tr!("common-empty-trash"),
         EditDialog::Ungroup(_) => aurora_i18n::tr!("ui-inventory-dialogs-ungroup-folder"),
@@ -52,7 +77,10 @@ pub(super) fn show(
         dialog,
         EditDialog::Discard(_) | EditDialog::CopyEmbedded(..) | EditDialog::SaveEmbedded(_)
     );
-    let confirmation = matches!(dialog, EditDialog::Delete(..) | EditDialog::DetachDelete(_) | EditDialog::Empty(_));
+    let confirmation = matches!(
+        dialog,
+        EditDialog::Delete { .. } | EditDialog::DetachDelete(_) | EditDialog::Empty(_)
+    );
     let window_id = format!(
         "inventory_{}_{}",
         if properties {
@@ -167,7 +195,7 @@ pub(super) fn show(
             }
             // windows of their own (`share`, `replace_links::show`)
             EditDialog::Share(..) | EditDialog::ReplaceLinks(..) => done = true,
-            EditDialog::Delete(ids, purge) => {
+            EditDialog::Delete { ids, purge, from_places } => {
                 ui.add_space(4.0);
                 ui.label(
                     RichText::new(if ids.len() == 1 {
@@ -219,7 +247,13 @@ pub(super) fn show(
                             if silence {
                                 actions.push(InvAction::StopConfirmingDelete);
                             }
-                            actions.push(InvAction::Delete(Box::new(super::DeleteRequest::new(inv, st, ids, change))));
+                            actions.push(InvAction::Delete(Box::new(super::DeleteRequest::with_origin(
+                                inv,
+                                st,
+                                ids,
+                                change,
+                                *from_places,
+                            ))));
                             done = true;
                         }
                         Err(reason) => st.message = reason,
@@ -363,7 +397,7 @@ pub(super) fn show(
     }
     if open && !done {
         st.dialog = Some(dialog);
-    } else if matches!(dialog, EditDialog::Delete(..)) {
+    } else if matches!(dialog, EditDialog::Delete { .. }) {
         st.delete_dont_ask = false;
     }
 }
@@ -466,10 +500,16 @@ fn share(
                     (Fate::NoCopy, aurora_i18n::tr!("ui-inventory-dialogs-no-copy"), String::new())
                 }
                 Ok(_) => (Fate::Given, "", String::new()),
-                Err(why) if item.is_some_and(|it| rules::held(inv, it) & rules::TRANSFER == 0) => {
-                    (Fate::Excluded, aurora_i18n::tr!("ui-inventory-dialogs-no-transfer"), why)
-                }
-                Err(why) => (Fate::Excluded, aurora_i18n::tr!("ui-inventory-dialogs-left-out"), why),
+                Err(why @ rules::OfferRefusal::NoTransfer) if item.is_some() => (
+                    Fate::Excluded,
+                    aurora_i18n::tr!("ui-inventory-dialogs-no-transfer"),
+                    why.text().to_owned(),
+                ),
+                Err(why) => (
+                    Fate::Excluded,
+                    aurora_i18n::tr!("ui-inventory-dialogs-left-out"),
+                    why.text().to_owned(),
+                ),
             };
             (icon, rules::name(inv, *id).to_string(), fate, tag, why)
         })
@@ -551,17 +591,15 @@ fn share(
         // icons line up
         if excluded > 0 {
             ui.add_space(4.0);
-            share_note(
-                ui,
-                "info-circle-filled",
-                p.muted,
-                None,
-                aurora_i18n::tr!(
+            let reason = match rows.as_slice() {
+                [(_, _, Fate::Excluded, _, why)] if !why.is_empty() => why.clone(),
+                _ => aurora_i18n::tr!(
                     "ui-inventory-dialogs-not-given",
                     count = excluded,
                     number = aurora_i18n::integer(excluded as i64)
                 ),
-            );
+            };
+            share_note(ui, "info-circle-filled", p.muted, None, reason);
         }
         if no_copy > 0 {
             ui.add_space(4.0);
@@ -579,13 +617,16 @@ fn share(
         }
         ui.add_space(14.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            // nothing left to give: Give stays greyed, the line above says why
-            ui.add_enabled_ui(!given.is_empty(), |ui| {
-                let primary =
-                    crate::ui::widgets::primary_button_sized(ui, p, aurora_i18n::tr!("ui-inventory-dialogs-give"), Vec2::new(96.0, 28.0));
-                ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("inventory_share_give", ui_id)), primary.rect));
-                give = !given.is_empty() && (primary.clicked() || crate::ui::widgets::enter_pressed(ui));
-            });
+            let label = aurora_i18n::tr!("ui-inventory-dialogs-give");
+            let size = Vec2::new(96.0, 28.0);
+            let primary = if given.is_empty() {
+                widgets::action_button_if(ui, p, "", label, widgets::ActionKind::Flat, size, false)
+            } else {
+                let primary = widgets::primary_button_sized(ui, p, label, size);
+                give = primary.clicked() || widgets::enter_pressed(ui);
+                primary
+            };
+            ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("inventory_share_give", ui_id)), primary.rect));
             cancel = crate::ui::widgets::flat_button_sized(ui, p, aurora_i18n::tr!("common-cancel"), Vec2::new(96.0, 28.0)).clicked();
         });
     });
@@ -665,6 +706,7 @@ pub(super) fn preview(
     let Some(it) = inv.items.get(&id) else {
         st.preview = None;
         super::clipboard::return_document_focus(ctx, st);
+        stop_shown_animation(st, actions);
         return;
     };
     if it.asset_type == 20 {
@@ -880,7 +922,7 @@ pub(super) fn preview(
                             script_settings,
                         );
                     } else {
-                        egui::ScrollArea::both()
+                        crate::ui::scroll_area::ScrollArea::both()
                             .id_salt(("inventory_document_scroll", st.ui_id, id, view as usize))
                             .max_height(if documents { editor_size.y } else { 300.0 })
                             .auto_shrink(if documents { [false, false] } else { [true, true] })
@@ -1044,13 +1086,6 @@ pub(super) fn preview(
         // The closed document gives the list that opened it its keyboard
         // back (LLToastAlertPanel restores the focus it saved).
         super::clipboard::return_document_focus(ctx, st);
-        if let Some((asset, local)) = st.playing {
-            actions.push(InvAction::Animation {
-                asset,
-                local,
-                start: false,
-            });
-        }
     }
 }
 
@@ -1098,6 +1133,9 @@ fn notecard_description(
     });
 }
 
+/// The animation preview's width.
+const ANIMATION_WIDTH: f32 = 430.0;
+
 fn animation(
     ctx: &egui::Context,
     p: &Palette,
@@ -1110,12 +1148,13 @@ fn animation(
         st.animation_description = Some((it.id, it.desc.clone()));
         st.animation_details = true;
     }
+    st.animation_asset = Some(it.asset_id);
     let mut open = true;
     Floater::new(
         &format!("inventory_preview_{}_{}", st.ui_id, it.id),
         aurora_i18n::tr!("ui-inventory-dialogs-animation", value0 = it.name.to_string()),
         ctx.content_rect().center() - egui::vec2(215.0, 85.0),
-        Vec2::new(430.0, 170.0),
+        Vec2::new(ANIMATION_WIDTH, 170.0),
     )
     .cascade(crate::ui::widgets::CascadeGroup::Animation)
     .fixed()
@@ -1141,12 +1180,12 @@ fn animation(
             }
         });
         ui.horizontal(|ui| {
-            let playing = st.playing.filter(|(asset, _)| *asset == it.asset_id);
+            let playing = super::plays::playing(&st.plays, it.asset_id);
             for (local, label) in [
                 (false, aurora_i18n::tr!("ui-inventory-dialogs-play-for-everyone")),
                 (true, aurora_i18n::tr!("common-play-locally")),
             ] {
-                let same = playing.is_some_and(|(_, mode)| mode == local);
+                let same = playing.is_some_and(|play| play.local == local);
                 if ui
                     .add_enabled(
                         playing.is_none() || same,
@@ -1224,13 +1263,20 @@ fn animation(
         // The closed document gives the list that opened it its keyboard
         // back (LLToastAlertPanel restores the focus it saved).
         super::clipboard::return_document_focus(ctx, st);
-        if let Some((asset, local)) = st.playing.filter(|(asset, _)| *asset == it.asset_id) {
-            actions.push(InvAction::Animation {
-                asset,
-                local,
-                start: false,
-            });
-        }
+        stop_shown_animation(st, actions);
+    }
+}
+
+/// LLPreviewAnim::onClose: the window stops its own animation, and leaves
+/// those of the other windows playing.
+fn stop_shown_animation(st: &mut InventoryUi, actions: &mut Vec<InvAction>) {
+    let asset = st.animation_asset.take();
+    if let Some(play) = st.plays.iter().find(|play| Some(play.asset) == asset) {
+        actions.push(InvAction::Animation {
+            asset: play.asset,
+            local: play.local,
+            start: false,
+        });
     }
 }
 
@@ -1348,6 +1394,184 @@ mod tests {
                 );
             },
         );
+    }
+
+    /// A wide preview's saved rect (one with a long name, or from an older
+    /// run) gives the next preview its place, not its width (#6179).
+    #[test]
+    fn an_animation_preview_opens_at_its_own_width_after_a_wide_one() {
+        use crate::ui::widgets::elide_tests::Frames;
+        let item = Uuid::from_u128(8103);
+        let p = crate::theme::Theme::default().palette();
+        let mut frames = Frames::new();
+        crate::theme::Theme::default().apply(&frames.ctx, 1.0);
+        crate::ui::fonts::apply(&frames.ctx, crate::ui::fonts::DEFAULT);
+        frames.ctx.data_mut(|d| {
+            d.insert_persisted(
+                egui::Id::unique(("inventory_cascade_rect", crate::ui::widgets::CascadeGroup::Animation)),
+                egui::Rect::from_min_size(egui::pos2(40.0, 40.0), egui::vec2(815.0, 296.0)),
+            )
+        });
+        let (mut inv, mut st) = note_fixture();
+        inv.items.get_mut(&item).expect("item").asset_type = 20;
+        let id = format!("inventory_preview_{}_{item}", st.ui_id);
+        for _ in 0..10 {
+            frames.run(Vec::new(), |ui| {
+                let mut actions = Vec::new();
+                preview(
+                    ui.ctx(),
+                    &p,
+                    &Icons::default(),
+                    &inv,
+                    &inv,
+                    &mut st,
+                    &Default::default(),
+                    &mut InventoryPreferences::default(),
+                    &Default::default(),
+                    0,
+                    &mut actions,
+                );
+            });
+        }
+        let rect = frames
+            .ctx
+            .memory(|m| m.area_rect(egui::Id::unique(id.as_str())))
+            .expect("the preview is shown");
+        assert!(
+            rect.width() < super::ANIMATION_WIDTH + 40.0,
+            "the preview took the saved width: {rect:?}"
+        );
+    }
+
+    /// A preview drawn wide before the fix (egui's stored size of the window
+    /// itself, not the group's rect) opens at its own width again: opened
+    /// anew, after a restart (the memory through `ron`) and after "Reset
+    /// window positions and sizes" (#6179).
+    #[test]
+    fn an_animation_preview_drawn_wide_before_opens_at_its_own_width() {
+        use crate::ui::widgets::elide_tests::Frames;
+        let item = Uuid::from_u128(8103);
+        let p = crate::theme::Theme::default().palette();
+        let (mut inv, mut st) = note_fixture();
+        inv.items.get_mut(&item).expect("item").asset_type = 20;
+        let id = format!("inventory_preview_{}_{item}", st.ui_id);
+        let group = egui::Id::unique(("inventory_cascade_rect", crate::ui::widgets::CascadeGroup::Animation));
+        let new_frames = || {
+            let frames = Frames::new();
+            crate::theme::Theme::default().apply(&frames.ctx, 1.0);
+            crate::ui::fonts::apply(&frames.ctx, crate::ui::fonts::DEFAULT);
+            frames
+        };
+        let run = |frames: &mut Frames, st: &mut InventoryUi, count: usize| {
+            for _ in 0..count {
+                frames.run(Vec::new(), |ui| {
+                    let mut actions = Vec::new();
+                    preview(
+                        ui.ctx(),
+                        &p,
+                        &Icons::default(),
+                        &inv,
+                        &inv,
+                        st,
+                        &Default::default(),
+                        &mut InventoryPreferences::default(),
+                        &Default::default(),
+                        0,
+                        &mut actions,
+                    );
+                });
+            }
+        };
+        let width = |frames: &Frames| {
+            frames
+                .ctx
+                .memory(|m| m.area_rect(egui::Id::unique(id.as_str())))
+                .expect("the preview is shown")
+                .width()
+        };
+        // the preview as a run with the bug left it: drawn 815 px wide, then
+        // closed, the group's saved rect gone
+        let mut frames = new_frames();
+        run(&mut frames, &mut st, 4);
+        crate::ui::widgets::place_floater(&frames.ctx, &id, egui::pos2(40.0, 40.0), egui::vec2(815.0, 296.0));
+        run(&mut frames, &mut st, 4);
+        assert!(width(&frames) > 800.0, "the preview was drawn wide: {}", width(&frames));
+        st.preview = None;
+        run(&mut frames, &mut st, 3);
+        frames.ctx.data_mut(|d| d.remove::<egui::Rect>(group));
+        let saved = ron::to_string(&frames.ctx.memory(|m| m.clone())).expect("layout");
+        // opened again
+        st.preview = Some(item);
+        run(&mut frames, &mut st, 10);
+        assert!(width(&frames) < super::ANIMATION_WIDTH + 40.0, "opened again: {}", width(&frames));
+        // after a restart
+        let mut restarted = new_frames();
+        restarted
+            .ctx
+            .memory_mut(|m| *m = ron::from_str::<egui::Memory>(&saved).expect("layout"));
+        run(&mut restarted, &mut st, 10);
+        assert!(
+            width(&restarted) < super::ANIMATION_WIDTH + 40.0,
+            "after a restart: {}",
+            width(&restarted)
+        );
+        // reset while it is open
+        crate::ui::widgets::place_floater(&frames.ctx, &id, egui::pos2(40.0, 40.0), egui::vec2(815.0, 296.0));
+        run(&mut frames, &mut st, 4);
+        assert!(width(&frames) > 800.0, "the preview was drawn wide again: {}", width(&frames));
+        crate::ui::widgets::reset_windows(&frames.ctx);
+        run(&mut frames, &mut st, 10);
+        assert!(width(&frames) < super::ANIMATION_WIDTH + 40.0, "after a reset: {}", width(&frames));
+    }
+
+    /// An animation's preview keeps the width it opens at (#6179), with its
+    /// statistics loading and loaded, at the scales of the steady-window check.
+    #[test]
+    fn an_animation_preview_keeps_its_size() {
+        let item = Uuid::from_u128(8103);
+        let ui_id = Uuid::from_u128(77);
+        for stats in [false, true] {
+            crate::ui::widgets::steady_tests::assert_window_steady(
+                &format!("inventory_preview_{ui_id}_{item}"),
+                &[egui::vec2(super::ANIMATION_WIDTH, 170.0)],
+                aurora_i18n::tr!("common-description"),
+                || {
+                    let (mut inv, mut st) = note_fixture();
+                    inv.items.get_mut(&item).expect("item").asset_type = 20;
+                    st.ui_id = ui_id;
+                    if stats {
+                        st.animation_stats = Some((
+                            item,
+                            AnimationStats {
+                                priority: 4,
+                                duration: 2.5,
+                                looping: true,
+                                entry: 0.25,
+                                exit: 0.25,
+                                joints: 21,
+                            },
+                        ));
+                    }
+                    (inv, st)
+                },
+                |(inv, st), ctx, p| {
+                    let mut actions = Vec::new();
+                    preview(
+                        ctx,
+                        p,
+                        &Icons::default(),
+                        inv,
+                        inv,
+                        st,
+                        &Default::default(),
+                        &mut InventoryPreferences::default(),
+                        &Default::default(),
+                        0,
+                        &mut actions,
+                    );
+                },
+            );
+        }
     }
 
     #[test]
@@ -2108,6 +2332,90 @@ mod tests {
         }
     }
 
+    /// #4913: a selection dragged below a long notecard scrolls it, in the
+    /// editable note and in its read-only Markdown view, like LLTextEditor.
+    #[test]
+    fn a_selection_held_below_a_long_notecard_scrolls_it() {
+        use super::super::markdown::View;
+        let body: String = (0..300).map(|i| format!("Line {i} of a long notecard\n")).collect();
+        for view in [View::Classic, View::Markdown] {
+            let ctx = egui::Context::default();
+            crate::theme::Theme::default().apply(&ctx, 1.0);
+            let (inv, mut st) = note_fixture();
+            st.load_document(7, true, &Ok(body.clone().into_bytes()));
+            st.notecard_view = Some(view);
+            let editor = egui::Id::unique(("inventory_document_text", st.ui_id, st.preview.expect("item")));
+            let pane = if view == View::Markdown { editor.with("markdown") } else { editor };
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                document_frame(&ctx, &inv, &mut st, vec![]);
+                // the Markdown view shows once its background parse is done
+                if ctx
+                    .data_mut(|d| d.get_temp::<(egui::Rect, egui::Vec2)>(pane.with("test_scroll_geometry")))
+                    .is_some_and(|(view, content)| content.y > view.height() * 2.0)
+                {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "{view:?}: the note was not drawn: {:?}",
+                    ctx.data_mut(|d| d.get_temp::<(egui::Rect, egui::Vec2)>(pane.with("test_scroll_geometry")))
+                );
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            let (view_rect, content) = ctx
+                .data_mut(|d| d.get_temp::<(egui::Rect, egui::Vec2)>(pane.with("test_scroll_geometry")))
+                .expect("scroll area");
+            assert!(content.y > view_rect.height() * 2.0, "{view:?}: the note is longer than its view");
+            let start = view_rect.left_top() + egui::vec2(40.0, 8.0);
+            let button = |pressed| egui::Event::PointerButton {
+                pos: start,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            document_frame(&ctx, &inv, &mut st, vec![egui::Event::PointerMoved(start)]);
+            document_frame(&ctx, &inv, &mut st, vec![button(true)]);
+            let selection = |ctx: &egui::Context| {
+                egui::TextEdit::load_state(ctx, pane)
+                    .and_then(|state| state.cursor.char_range())
+                    .expect("a selection")
+            };
+            let anchor = selection(&ctx).secondary.index;
+            // Held below the view: the note scrolls and the selection follows.
+            let below = egui::pos2(start.x, view_rect.bottom() + 30.0);
+            document_frame(&ctx, &inv, &mut st, vec![egui::Event::PointerMoved(below)]);
+            let at_edge = selection(&ctx).primary.index;
+            for _ in 0..60 {
+                document_frame(&ctx, &inv, &mut st, vec![]);
+            }
+            let held = selection(&ctx);
+            assert!(
+                held.primary.index.0 > at_edge.0 + 20,
+                "{view:?}: the selection grew past the first view ({at_edge:?} → {:?})",
+                held.primary.index
+            );
+            assert_eq!(held.secondary.index, anchor, "{view:?}: the selection keeps its start");
+            // Released, nothing scrolls any more.
+            document_frame(
+                &ctx,
+                &inv,
+                &mut st,
+                vec![egui::Event::PointerButton {
+                    pos: below,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            let released = selection(&ctx).primary.index;
+            for _ in 0..10 {
+                document_frame(&ctx, &inv, &mut st, vec![]);
+            }
+            assert_eq!(selection(&ctx).primary.index, released, "{view:?}");
+        }
+    }
+
     #[test]
     fn notecard_split_edit_geometry_stays_stable() {
         for scale in [1.0, 1.125, 1.25, 1.5, 2.0] {
@@ -2319,7 +2627,11 @@ mod tests {
         let mut inv = Inventory::default();
         crate::world::inventory::demo::seed(&mut inv, Uuid::from_u128(2));
         let mut st = InventoryUi {
-            dialog: Some(EditDialog::Delete(vec![Uuid::from_u128(8100)], false)),
+            dialog: Some(EditDialog::Delete {
+                ids: vec![Uuid::from_u128(8100)],
+                purge: false,
+                from_places: false,
+            }),
             delete_dont_ask: true,
             ..Default::default()
         };
@@ -2365,10 +2677,11 @@ mod tests {
         let mut inv = Inventory::default();
         crate::world::inventory::demo::seed(&mut inv, Uuid::from_u128(2));
         let mut st = InventoryUi {
-            dialog: Some(EditDialog::Delete(
-                vec![Uuid::from_u128(8100), Uuid::from_u128(8109), Uuid::from_u128(8110)],
-                false,
-            )),
+            dialog: Some(EditDialog::Delete {
+                ids: vec![Uuid::from_u128(8100), Uuid::from_u128(8109), Uuid::from_u128(8110)],
+                purge: false,
+                from_places: false,
+            }),
             ..Default::default()
         };
         let mut output = None;
@@ -2519,7 +2832,11 @@ mod tests {
                 dialog: Some(if empty {
                     EditDialog::Empty(trash)
                 } else {
-                    EditDialog::Delete(vec![Uuid::from_u128(8100)], false)
+                    EditDialog::Delete {
+                        ids: vec![Uuid::from_u128(8100)],
+                        purge: false,
+                        from_places: false,
+                    }
                 }),
                 pending: Some(Uuid::from_u128(1)),
                 ..Default::default()
@@ -2577,7 +2894,11 @@ mod tests {
                 if empty {
                     EditDialog::Empty(trash)
                 } else {
-                    EditDialog::Delete(vec![Uuid::from_u128(8100), Uuid::from_u128(8109)], false)
+                    EditDialog::Delete {
+                        ids: vec![Uuid::from_u128(8100), Uuid::from_u128(8109)],
+                        purge: false,
+                        from_places: false,
+                    }
                 }
             };
             let name = if empty { "Empty Trash" } else { "Delete" };
@@ -2641,6 +2962,64 @@ mod tests {
         }
     }
 
+    #[test]
+    fn delete_origin_preserves_unrelated_selection_only_from_places() {
+        let mut inv = Inventory::default();
+        crate::world::inventory::demo::seed(&mut inv, Uuid::from_u128(2));
+        let deleted = Uuid::from_u128(8100);
+        let selected = Uuid::from_u128(8109);
+
+        for from_places in [false, true] {
+            for confirm_delete in [false, true] {
+                let ctx = egui::Context::default();
+                let mut st = InventoryUi {
+                    selected: Some(selected),
+                    selection: HashSet::from([selected]),
+                    anchor: Some(selected),
+                    ..Default::default()
+                };
+                let prefs = InventoryPreferences {
+                    confirm_delete,
+                    ..Default::default()
+                };
+                let facts = Facts::default();
+                let mut actions = Vec::new();
+
+                if from_places {
+                    super::super::delete::confirm_or_run_from_places(&inv, &mut st, &prefs, &facts, &mut actions, vec![deleted]);
+                } else {
+                    super::super::delete::confirm_or_run(&inv, &mut st, &prefs, &facts, &mut actions, vec![deleted]);
+                }
+
+                if confirm_delete {
+                    assert!(actions.is_empty());
+                    assert!(
+                        matches!(&st.dialog, Some(EditDialog::Delete { ids, purge: false, from_places: origin })
+                        if ids == &[deleted] && *origin == from_places)
+                    );
+
+                    for _ in 0..3 {
+                        assert!(confirmation_pass(&ctx, &inv, &mut st, Vec::new()).is_empty());
+                    }
+
+                    actions.extend(confirmation_pass(&ctx, &inv, &mut st, vec![key(egui::Key::Enter)]));
+                    actions.extend(confirmation_pass(&ctx, &inv, &mut st, Vec::new()));
+                }
+
+                assert!(st.dialog.is_none());
+
+                let [InvAction::Delete(deletion)] = actions.as_slice() else {
+                    panic!("expected exactly one deletion");
+                };
+
+                st.begin_delete(Uuid::from_u128(90), deletion.selection.clone());
+                assert_eq!(st.pending_delete.is_some(), !from_places);
+                assert_eq!(st.selected, Some(selected));
+                assert_eq!(st.selection, HashSet::from([selected]));
+            }
+        }
+    }
+
     /// Tab reaches the buttons (`LLPanel::handleKeyHere`: a focused button
     /// clicks itself on Return). Focus starts on Delete, then Cancel, then
     /// the ignore choice when offered. Purge has no ignore choice.
@@ -2665,7 +3044,11 @@ mod tests {
             }
             let ctx = egui::Context::default();
             let mut st = InventoryUi {
-                dialog: Some(EditDialog::Delete(vec![Uuid::from_u128(8100)], purge)),
+                dialog: Some(EditDialog::Delete {
+                    ids: vec![Uuid::from_u128(8100)],
+                    purge,
+                    from_places: false,
+                }),
                 ..Default::default()
             };
             for _ in 0..3 {
@@ -2692,7 +3075,11 @@ mod tests {
         crate::world::inventory::demo::seed(&mut inv, Uuid::from_u128(2));
         let ctx = egui::Context::default();
         let mut st = InventoryUi {
-            dialog: Some(EditDialog::Delete(vec![Uuid::from_u128(8100)], false)),
+            dialog: Some(EditDialog::Delete {
+                ids: vec![Uuid::from_u128(8100)],
+                purge: false,
+                from_places: false,
+            }),
             ..Default::default()
         };
         for _ in 0..3 {
@@ -2905,9 +3292,22 @@ mod tests {
             modifiers: Default::default(),
         };
         st.dialog = Some(EditDialog::Share(vec![no_transfer], vec![resident]));
+        let mut texts = Vec::new();
         for _ in 0..3 {
-            frame(&mut st, Vec::new());
+            texts = frame(&mut st, Vec::new()).0;
         }
+        assert!(
+            texts
+                .iter()
+                .any(|text| text == aurora_i18n::tr!("inventory-give-transfer-required"))
+        );
+        let disabled_give = ctx
+            .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(("inventory_share_give", st.ui_id))))
+            .expect("give button")
+            .center();
+        frame(&mut st, vec![egui::Event::PointerMoved(disabled_give), press(true, disabled_give)]);
+        let (_, actions) = frame(&mut st, vec![press(false, disabled_give)]);
+        assert!(actions.is_empty() && st.dialog.is_some(), "clicking cannot give the excluded item");
         let (_, actions) = frame(&mut st, vec![enter]);
         assert!(actions.is_empty() && st.dialog.is_some(), "nothing to give");
         // Escape

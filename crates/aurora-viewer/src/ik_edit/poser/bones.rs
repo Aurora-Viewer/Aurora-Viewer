@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaterposer.cpp, newview/fsjointpose.h,
+//   newview/fsposeranimator.cpp
+//     Copyright (c) 2024 Angeldark Raymaker @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Canonical paired Bento/collision rows. Technical names remain data/tooltips.
 use super::*;
 use aurora_i18n::UiUpper;
@@ -132,6 +144,18 @@ fn section(name: &str) -> usize {
 /// unpaired.
 pub(super) fn side_of(name: &str) -> Option<bool> {
     stem(name).1
+}
+/// A joint's label with its own side when it has one ("Elbow · left"),
+/// whatever side the window edits: for a notice that names joints of both
+/// sides.
+pub(super) fn sided_label(name: &str) -> String {
+    match side_of(name) {
+        Some(left) => {
+            let side = aurora_i18n::text(if left { "poser-side-word-left" } else { "poser-side-word-right" });
+            aurora_i18n::tr!("poser-joint-side", joint = label(name), side = side).to_string()
+        }
+        None => label(name),
+    }
 }
 /// The finger rows of the Hands grid, in the window's order, with their
 /// Bento stem and label.

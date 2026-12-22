@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llinventorybridge.cpp
+//     Copyright (C) 2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Destination picker for the inventory's "Move to…" action.
 //! Uses LLFolderBridge's move / protected-folder rules (Firestorm
 //! indra/newview/llinventorybridge.cpp, originally LGPL 2.1). The searchable
@@ -194,7 +205,7 @@ pub(super) fn show(
                 .visible
                 .iter()
                 .position(|index| Some(picker.destinations[*index].id) == picker.selected);
-            crate::ui::widgets::search_scroll_to_row(ui, egui::ScrollArea::vertical(), selected_row, 40.0)
+            crate::ui::widgets::search_scroll_to_row(ui, crate::ui::scroll_area::ScrollArea::vertical(), selected_row, 40.0)
                 .id_salt(("inventory_move_destinations", st.ui_id))
                 .max_height(ui.available_height())
                 .auto_shrink([false, false])

@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloatereditenvironmentbase.cpp,
+//   newview/llfloatereditenvironmentbase.h,
+//   newview/llfloaterfixedenvironment.cpp, newview/llpaneleditsky.cpp,
+//   newview/llpaneleditwater.cpp, newview/lltexturectrl.cpp,
+//   newview/lltexturectrl.h, llui/llvirtualtrackball.cpp,
+//   llui/llvirtualtrackball.h, llui/llxyvector.cpp, llui/llxyvector.h
+//     Copyright (C) 2010-2018, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Sky and water editors: Firestorm's LLFloaterFixedEnvironmentSky and
 //! LLFloaterFixedEnvironmentWater (newview/llfloaterfixedenvironment.cpp,
 //! llfloatereditenvironmentbase.cpp, floater_fixedenvironment.xml) with the
@@ -274,7 +290,7 @@ impl EnvEditorUi {
             );
             ui.add_space(4.0);
         }
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt(("env_panels", kind == SettingsKind::Water))
             .max_height(height - if kind == SettingsKind::Sky { 34.0 } else { 0.0 })
             .auto_shrink([false, false])
@@ -355,7 +371,7 @@ impl EnvEditorUi {
                 if items.is_empty() {
                     ui.label(RichText::new(aurora_i18n::tr!("ui-env-editor-no-items")).size(12.0).color(p.muted));
                 }
-                egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                crate::ui::scroll_area::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                     for (id, name) in items {
                         let icon = if kind == SettingsKind::Water {
                             "droplet-filled"
@@ -493,7 +509,7 @@ impl EnvEditorUi {
                 ui.set_width(380.0);
                 ui.label(RichText::new(aurora_i18n::tr!("common-save-as")).size(17.0).strong().color(p.ink));
                 ui.add_space(6.0);
-                ui.label(aurora_i18n::tr!("ui-env-editor-save-as-prompt"));
+                crate::ui::widgets::dialog_text(ui, aurora_i18n::tr!("ui-env-editor-save-as-prompt"));
                 ui.add_space(8.0);
                 crate::ui::widgets::restricted_text_field(ui, true, &mut name, crate::ui::widgets::TextPolicy::Ascii, |b, _| {
                     egui::TextEdit::singleline(b).desired_width(f32::INFINITY).char_limit(63)

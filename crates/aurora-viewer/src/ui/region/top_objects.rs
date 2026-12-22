@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llfloaterreg.cpp, llui/llfloaterreg.h,
+//   newview/llfloatertopobjects.cpp, newview/llfloatertopobjects.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The Top scripts / Top colliders window of the Region / Estate window
 //! (LLFloaterTopObjects, newview/llfloatertopobjects.cpp,
 //! floater_top_objects.xml, originally LGPL 2.1): the simulator's report of
@@ -83,9 +95,10 @@ impl TopState {
     }
 }
 
-/// The window opens on `report`, asked as the Debug panel asks it.
-pub(super) fn open(s: &mut RegionUi, v: &View, world: &mut World, report: u32) {
-    s.top.open = true;
+/// The window opens on `report`, asked as the Debug panel asks it; shown
+/// again, a minimized one expands (LLFloaterReg::showInstance).
+pub(super) fn open(ctx: &egui::Context, s: &mut RegionUi, v: &View, world: &mut World, report: u32) {
+    widgets::open_floater(ctx, WINDOW, &mut s.top.open);
     s.top.report = report;
     s.top.selected.clear();
     s.top.sort = None;
@@ -143,7 +156,7 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, s: &mut RegionUi, v: &View,
     if world.estate.region.is_some()
         && let Some(report) = s.top.demo.take()
     {
-        open(s, v, world, report);
+        open(ctx, s, v, world, report);
     }
     if !s.top.open {
         return;
@@ -439,7 +452,7 @@ fn table(ui: &mut egui::Ui, p: &Palette, s: &mut TopState, rows: &[&TopObject], 
     }
     let height = ui.available_height();
     let selected_row = rows.iter().position(|o| s.selected.contains(&o.task_id));
-    widgets::search_scroll_to_row(ui, egui::ScrollArea::vertical(), selected_row, 26.0)
+    widgets::search_scroll_to_row(ui, crate::ui::scroll_area::ScrollArea::vertical(), selected_row, 26.0)
         .id_salt("region_top_objects_list")
         .max_height(height)
         .min_scrolled_height(height)

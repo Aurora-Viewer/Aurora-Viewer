@@ -9,7 +9,8 @@
 .EXAMPLE
     ./scripts/pr-slots.ps1 -Sweep -DryRun
     What the sweep would do for every outside contributor: writes nothing
-    (GITHUB_REPOSITORY, or the origin remote).
+    (GITHUB_REPOSITORY, or the main repository's remote: origin, or upstream
+    in a clone of a personal fork).
 
 .EXAMPLE
     ./scripts/pr-slots.ps1 -Author someone -Pr 2900 -Preferred 2900
@@ -29,8 +30,14 @@ if (-not $Author -and -not $Sweep) { throw 'Give -Author (and -Pr), or -Sweep.' 
 
 $repo = $env:GITHUB_REPOSITORY
 if (-not $repo) {
-    $repo = (gh repo view (git -C $PSScriptRoot remote get-url origin).Trim() --json nameWithOwner --jq .nameWithOwner)
-    if (-not $repo) { throw 'GITHUB_REPOSITORY is not set and the origin remote is unknown.' }
+    # a local run (the workflow sets GITHUB_REPOSITORY): Get-MainRepo, from
+    # common.ps1, which sets the error preference back to Continue
+    . "$PSScriptRoot/common.ps1"
+    $main = Get-MainRepo $PSScriptRoot
+    $ErrorActionPreference = 'Stop'
+    if (-not $main) { throw 'GITHUB_REPOSITORY is not set and no remote names the main repository on GitHub.' }
+    $repo = (gh repo view $main --json nameWithOwner --jq .nameWithOwner)
+    if (-not $repo) { throw "Could not look up $main on GitHub." }
 }
 $owner, $name = $repo -split '/', 2
 function Invoke-Gh {
@@ -49,14 +56,40 @@ function Send-Comment([int]$Number, [string]$Body) {
     }
 }
 
+# Whether a login is one of the team: its association first, then its access
+# to the repository (Test-PrSlotTeamPermission), asked once per login. A login
+# GitHub does not know as a user (a bot, a deleted account) is not the team;
+# any other failure stops this author, so that a hiccup never makes a
+# maintainer's PR wait.
+$teamLogins = @{}
+function Test-TeamLogin([string]$Login, [string]$Association) {
+    if (Test-PrSlotTeam $Association) { return $true }
+    if (-not $Login) { return $false }
+    if (-not $teamLogins.ContainsKey($Login)) {
+        # gh writes its error to stderr: read it without stopping on it
+        $ErrorActionPreference = 'Continue'
+        $out = @(& gh api "repos/$repo/collaborators/$Login/permission" --jq .permission 2>&1 | ForEach-Object { "$_" })
+        if ($LASTEXITCODE -eq 0) {
+            $teamLogins[$Login] = Test-PrSlotTeamPermission ($out | Select-Object -Last 1)
+        } elseif (($out -join ' ') -match 'HTTP 404') {
+            $teamLogins[$Login] = $false
+        } else {
+            throw "Could not read the repository permission of ${Login}: $($out -join ' ')"
+        }
+    }
+    $teamLogins[$Login]
+}
+
 # The fields of a pull request the plan needs. No double quote in the
 # queries: PowerShell 5.1 drops the inner quotes of a native argument.
 $fields = 'number isDraft createdAt authorAssociation author { login } labels(first: 30) { nodes { name } } mergeQueueEntry { id } autoMergeRequest { enabledAt } comments(last: 50) { nodes { databaseId authorAssociation author { login } body } }'
 function ConvertTo-SlotItem($node) {
     $labels = @($node.labels.nodes | ForEach-Object { $_.name })
+    # the heading first: the team check may ask GitHub
     $reviewed = [bool]@($node.comments.nodes | Where-Object {
-        $_.author.login -ne 'github-actions' -and (Test-PrSlotTeam $_.authorAssociation) -and
-        $_.body -match '^\s*## (Review|Relecture|Maintainer review|Changes requested)'
+        $_.author.login -ne 'github-actions' -and
+        $_.body -match '^\s*## (Review|Relecture|Maintainer review|Changes requested)' -and
+        (Test-TeamLogin $_.author.login $_.authorAssociation)
     }).Count
     [pscustomobject]@{
         Number = [int]$node.number; Draft = [bool]$node.isDraft
@@ -93,17 +126,35 @@ function Set-SlotLabel([int]$Number, [bool]$On) {
         }
         Invoke-Gh api -X POST "repos/$repo/issues/$Number/labels" -f "labels[]=$PrSlotLabel" | Out-Null
     } else {
-        & gh api -X DELETE "repos/$repo/issues/$Number/labels/$PrSlotLabel" --silent 2>$null
+        # a label already gone is what we want; any other failure stops
+        # this author, the label kept so that the next run tries again
+        $ErrorActionPreference = 'Continue'
+        $out = @(& gh api -X DELETE "repos/$repo/issues/$Number/labels/$PrSlotLabel" --silent 2>&1 | ForEach-Object { "$_" })
+        if ($LASTEXITCODE -ne 0 -and ($out -join ' ') -notmatch 'HTTP 404') {
+            throw "Could not remove $PrSlotLabel from #${Number}: $($out -join ' ')"
+        }
     }
 }
 function Remove-WaitComments($Item) {
     foreach ($c in $Item.Comments) { Invoke-Gh api -X DELETE "repos/$repo/issues/comments/$($c.databaseId)" | Out-Null }
 }
+# A PR leaves the waiting list: its waiting comments first, then the label,
+# so that a failure in between leaves the label, and the next run, in place.
+function Remove-Wait($Items, [int]$Number) {
+    Remove-WaitComments ($Items | Where-Object { $_.Number -eq $Number })
+    Set-SlotLabel $Number $false
+}
 
 function Update-Author([string]$Login, [int]$Event, [int]$Prefer) {
     $items = @(Get-AuthorPrs $Login $Event)
     if (-not $items.Count) { Write-Host "${Login}: no open pull request."; return }
-    if (Test-PrSlotTeam $items[0].Association) { Write-Host "${Login}: team ($($items[0].Association)), no limit."; return }
+    if (Test-TeamLogin $Login $items[0].Association) {
+        $plan = Get-PrSlotPlan $items -Team
+        Write-Host ("{0}: team, no limit; label to drop: {1}" -f $Login, (($plan.Unlabel | ForEach-Object { "#$_" }) -join ' '))
+        if ($DryRun) { return }
+        foreach ($n in $plan.Unlabel) { Remove-Wait $items $n }
+        return
+    }
     $preferredArg = $null
     if ($Prefer) { $preferredArg = $Prefer }
     $plan = Get-PrSlotPlan $items $PrSlotLimit $preferredArg
@@ -119,24 +170,23 @@ function Update-Author([string]$Login, [int]$Event, [int]$Prefer) {
         if (-not $item.Comments.Count) { Send-Comment $n (Format-PrSlotWait $Login $open $links) }
     }
     foreach ($n in $plan.Back) {
-        Set-SlotLabel $n $false
-        Remove-WaitComments ($items | Where-Object { $_.Number -eq $n })
+        Remove-Wait $items $n
         Send-Comment $n (Format-PrSlotBack $Login)
     }
-    foreach ($n in $plan.Unlabel) {
-        Set-SlotLabel $n $false
-        Remove-WaitComments ($items | Where-Object { $_.Number -eq $n })
-    }
+    foreach ($n in $plan.Unlabel) { Remove-Wait $items $n }
 }
 
 if ($Author) { Update-Author $Author $Pr $Preferred; exit 0 }
 
-# The sweep: every outside author with an open PR (one line each: login,
-# association, account type).
-$rows = @(Invoke-Gh api "repos/$repo/pulls?state=open&per_page=100" --paginate --jq '.[] | [.user.login, .author_association, .user.type] | @tsv')
+# The sweep: every author with an open PR whose association does not name
+# the team (Update-Author asks GitHub about the rest), and every author with
+# a waiting PR (a team member's loses its label). One line each: login,
+# association, account type, then the labels.
+$rows = @(Invoke-Gh api "repos/$repo/pulls?state=open&per_page=100" --paginate --jq '.[] | [.user.login, .author_association, .user.type] + [.labels[].name] | @tsv')
 $authors = @($rows | Where-Object { $_ } | ForEach-Object { , ($_ -split "`t") } |
-    Where-Object { $_[2] -ne 'Bot' -and -not (Test-PrSlotTeam $_[1]) } | ForEach-Object { $_[0] } | Sort-Object -Unique)
-Write-Host "$($authors.Count) outside author(s) with open pull requests."
+    Where-Object { $_[2] -ne 'Bot' -and (-not (Test-PrSlotTeam $_[1]) -or @($_ | Select-Object -Skip 3) -contains $PrSlotLabel) } |
+    ForEach-Object { $_[0] } | Sort-Object -Unique)
+Write-Host "$($authors.Count) author(s) to balance: outside the team by their association, or with a waiting PR."
 $failed = 0
 foreach ($a in $authors) {
     # one author that fails (API hiccup) does not stop the others

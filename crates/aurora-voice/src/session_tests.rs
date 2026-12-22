@@ -13,7 +13,7 @@ use glam::{DVec3, Quat};
 use rtc::ice::network_type::NetworkType;
 use uuid::Uuid;
 
-use crate::{ChannelKind, VoiceConnectParams, VoiceSession};
+use crate::{ChannelKind, VoiceConnectParams, VoiceHttp, VoiceSession};
 
 pub(crate) static LOOPBACK_ONLY: AtomicBool = AtomicBool::new(false);
 
@@ -344,7 +344,7 @@ fn provisioning_reply_size_is_bounded() {
         }
     });
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let http = VoiceHttp::of_one_session(reqwest::Client::builder().no_proxy().build().unwrap());
     // unbounded, this all-blank body would read as an empty answer
     let reply = rt.block_on(post_llsd(&http, &url, &Llsd::Undef, Duration::from_secs(10)));
     assert!(
@@ -379,7 +379,34 @@ fn loopback_webrtc_session() {
     check_quit_without_logout();
     check_quit_while_logging_out();
     check_quit_while_signaling();
+    check_shutdown_during_stun();
     LOOPBACK_ONLY.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// A real Binding request, deliberately unanswered. Cancelling gathering
+/// must not wait for the STUN retry timeout or start provisioning.
+fn check_shutdown_during_stun() {
+    let stun = UdpSocket::bind("127.0.0.1:0").unwrap();
+    stun.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
+    let provision = TcpListener::bind("127.0.0.1:0").unwrap();
+    let params = VoiceConnectParams {
+        provision_cap_url: format!("http://{}/provision", provision.local_addr().unwrap()),
+        signaling_cap_url: None,
+        agent_id: Uuid::from_u128(42),
+        voice_server_type: "webrtc".into(),
+        channel: ChannelKind::Local { parcel_local_id: None },
+        grid: "local".into(),
+        stun_servers: Some(vec![format!("stun:{}", stun.local_addr().unwrap())]),
+    };
+    let http = VoiceHttp::of_one_session(reqwest::Client::builder().no_proxy().build().unwrap());
+    let session = VoiceSession::connect(http, params, VoiceSink::null());
+    let mut packet = [0u8; 512];
+    let (n, from) = stun.recv_from(&mut packet).expect("STUN binding request");
+    assert!(from.ip().is_loopback() && n >= 20 && packet[..2] == [0, 1]);
+    let closing = session.disconnect();
+    wait_for("leave during STUN", Duration::from_secs(3), || closing.is_finished());
+    provision.set_nonblocking(true).unwrap();
+    assert_eq!(provision.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
 }
 
 /// Quitting closes the connection without the logout, and the session's
@@ -401,7 +428,7 @@ fn check_quit_without_logout() {
         grid: "agni".into(),
         stun_servers: Some(vec![]),
     };
-    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let http = VoiceHttp::of_one_session(reqwest::Client::builder().no_proxy().build().unwrap());
     let (sink, _tap) = PcmSink::loopback(48_000);
     let session = VoiceSession::connect(http, params, sink);
     wait_for("connected", Duration::from_secs(30), || {
@@ -439,7 +466,7 @@ fn check_quit_while_logging_out() {
         grid: "agni".into(),
         stun_servers: Some(vec![]),
     };
-    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let http = VoiceHttp::of_one_session(reqwest::Client::builder().no_proxy().build().unwrap());
     let (sink, _tap) = PcmSink::loopback(48_000);
     let session = VoiceSession::connect(http, params, sink);
     wait_for("connected", Duration::from_secs(30), || {
@@ -487,7 +514,7 @@ fn check_quit_while_signaling() {
         grid: "agni".into(),
         stun_servers: Some(vec![]),
     };
-    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let http = VoiceHttp::of_one_session(reqwest::Client::builder().no_proxy().build().unwrap());
     let (sink, _tap) = PcmSink::loopback(48_000);
     state.hold_ice.store(true, std::sync::atomic::Ordering::Relaxed);
     let session = VoiceSession::connect(http, params, sink);
@@ -532,10 +559,11 @@ fn check_loopback_channel(channel: ChannelKind) {
         grid: "agni".into(),
         stun_servers: Some(vec![]),
     };
-    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let http = VoiceHttp::of_one_session(reqwest::Client::builder().no_proxy().build().unwrap());
     let session = VoiceSession::connect(http, params, sink);
+    // the avatar's head, as the viewer gives it (1 m above the avatar)
     session.set_position(
-        DVec3::new(256_100.0, 256_200.0, 22.0),
+        DVec3::new(256_100.0, 256_200.0, 23.0),
         Quat::IDENTITY,
         DVec3::new(256_101.0, 256_200.0, 24.0),
         Quat::IDENTITY,
@@ -582,10 +610,29 @@ fn check_loopback_channel(channel: ChannelKind) {
         wait_for("position update", Duration::from_secs(5), || {
             state.data_messages.lock().iter().any(|m| m.starts_with(r#"{"sp":"#))
         });
-        let msgs = state.data_messages.lock();
-        assert_eq!(msgs[0], r#"{"j":{"p":true}}"#);
-        let pos = msgs.iter().find(|m| m.starts_with(r#"{"sp":"#)).unwrap();
-        assert!(pos.contains(r#""sp":{"x":25610000,"y":25620000,"z":2300}"#), "{pos}");
+        wait_for("primary join", Duration::from_secs(5), || {
+            state.data_messages.lock().iter().any(|m| m == r#"{"j":{"p":true}}"#)
+        });
+        {
+            // a spatial connection joins as non-primary, sends its position,
+            // then says it is primary (connectionStateMachine)
+            let msgs = state.data_messages.lock();
+            assert_eq!(msgs[0], r#"{"j":{}}"#);
+            assert!(msgs[1].starts_with(r#"{"sp":"#), "{msgs:?}");
+            let pos = &msgs[1];
+            assert!(pos.contains(r#""sp":{"x":25610000,"y":25620000,"z":2300}"#), "{pos}");
+            assert_eq!(msgs.iter().filter(|m| m.starts_with(r#"{"j":"#)).count(), 2, "{msgs:?}");
+        }
+        // a crossing makes it a neighbour's connection: joined again as
+        // non-primary, then primary again once we come back
+        session.set_primary(false);
+        wait_for("non-primary join", Duration::from_secs(5), || {
+            state.data_messages.lock().iter().filter(|m| *m == r#"{"j":{}}"#).count() == 2
+        });
+        session.set_primary(true);
+        wait_for("primary join again", Duration::from_secs(5), || {
+            state.data_messages.lock().iter().filter(|m| *m == r#"{"j":{"p":true}}"#).count() == 2
+        });
     }
 
     // Mute / volume are forwarded on the data channel.
@@ -598,7 +645,7 @@ fn check_loopback_channel(channel: ChannelKind) {
 
     // Exercise the periodic position path as well as the initial join.
     session.set_position(
-        DVec3::new(256_110.0, 256_200.0, 22.0),
+        DVec3::new(256_110.0, 256_200.0, 23.0),
         Quat::from_rotation_z(1.0),
         DVec3::new(256_111.0, 256_200.0, 24.0),
         Quat::from_rotation_z(1.0),
@@ -628,4 +675,357 @@ fn check_loopback_channel(channel: ChannelKind) {
     for pc in peers {
         let _ = server_rt.block_on(pc.close());
     }
+}
+
+/// A keep-alive HTTP server, with the connections it accepted and the held
+/// requests whose client went away before the answer.
+struct KeepAliveServer {
+    url: String,
+    connections: Arc<std::sync::atomic::AtomicUsize>,
+    given_up: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+/// The first request of a connection is answered at once, the following
+/// ones after `hold`, as an event queue holds a poll.
+fn start_keep_alive_server(hold: Duration) -> KeepAliveServer {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = KeepAliveServer {
+        url: format!("http://{}/", listener.local_addr().unwrap()),
+        connections: Default::default(),
+        given_up: Default::default(),
+    };
+    let (accepted, given_up) = (server.connections.clone(), server.given_up.clone());
+    std::thread::spawn(move || {
+        for sock in listener.incoming() {
+            let Ok(mut sock) = sock else { break };
+            accepted.fetch_add(1, Ordering::SeqCst);
+            let given_up = given_up.clone();
+            std::thread::spawn(move || {
+                let mut pending = Vec::new();
+                for request in 0.. {
+                    // the head, then the body its Content-Length announces
+                    let head_end = loop {
+                        if let Some(at) = pending.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break at + 4;
+                        }
+                        let mut buf = [0u8; 4096];
+                        match sock.read(&mut buf) {
+                            Ok(n) if n > 0 => pending.extend_from_slice(&buf[..n]),
+                            _ => return,
+                        }
+                    };
+                    let head = String::from_utf8_lossy(&pending[..head_end]).to_ascii_lowercase();
+                    let length = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length:"))
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    while pending.len() < head_end + length {
+                        let mut buf = [0u8; 4096];
+                        match sock.read(&mut buf) {
+                            Ok(n) if n > 0 => pending.extend_from_slice(&buf[..n]),
+                            _ => return,
+                        }
+                    }
+                    pending.drain(..head_end + length);
+                    if request > 0 {
+                        // held: nothing more comes unless the client leaves
+                        sock.set_read_timeout(Some(hold)).unwrap();
+                        if matches!(sock.read(&mut [0u8; 1]), Ok(0)) {
+                            given_up.fetch_add(1, Ordering::SeqCst);
+                            return;
+                        }
+                        sock.set_read_timeout(None).unwrap();
+                    }
+                    let body = "<llsd><map /></llsd>";
+                    let reply = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/llsd+xml\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    );
+                    if sock.write_all(reply.as_bytes()).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    server
+}
+
+/// The end of a session leaves alone what others have in flight on a client
+/// it shares with them: the connection its request opened is kept by the
+/// client, reused here by a held poll (the simulator's event queue), and
+/// outlives the session's runtime. Driven from that runtime, it took the
+/// poll down with it ("runtime dropped the dispatch task"), and with the
+/// poll the events of its answer: the agent's parcel after a crossing.
+#[test]
+fn a_shared_client_poll_outlives_the_session_runtime() {
+    let server = start_keep_alive_server(Duration::from_millis(600));
+    let url = server.url.clone();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let others = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let http = VoiceHttp::shared(client.clone(), others.handle().clone());
+    let session = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    session
+        .block_on(post_llsd(&http, &url, &Llsd::Undef, Duration::from_secs(10)))
+        .unwrap();
+    let poll = others.spawn({
+        let url = url.clone();
+        async move { client.get(&url).send().await?.text().await }
+    });
+    // the poll is held by the server when the session ends
+    std::thread::sleep(Duration::from_millis(200));
+    session.shutdown_timeout(Duration::from_secs(2));
+    let reply = others.block_on(poll).unwrap();
+    assert_eq!(
+        server.connections.load(Ordering::SeqCst),
+        1,
+        "the poll reuses the session's connection"
+    );
+    assert!(reply.is_ok(), "{reply:?}");
+}
+
+/// A request given up (a session shut down while it provisions) is given up
+/// on the runtime that carries it too.
+#[test]
+fn a_dropped_post_is_given_up_on_the_shared_runtime() {
+    let server = start_keep_alive_server(Duration::from_secs(30));
+    let url = server.url.clone();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let others = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let http = VoiceHttp::shared(client, others.handle().clone());
+    let session = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    session.block_on(async {
+        // the first request of a connection is answered at once, the second held
+        post_llsd(&http, &url, &Llsd::Undef, Duration::from_secs(10)).await.unwrap();
+        let held = post_llsd(&http, &url, &Llsd::Undef, Duration::from_secs(60));
+        assert!(tokio::time::timeout(Duration::from_millis(200), held).await.is_err());
+    });
+    wait_for("the request given up", Duration::from_secs(5), || {
+        server.given_up.load(Ordering::SeqCst) == 1
+    });
+}
+
+/// Run alone for process-wide sampling. The fake signaling service, separate
+/// from the provisioning/logout service, holds each reply for two seconds.
+#[test]
+#[ignore = "isolated process measurement, loopback only"]
+fn voice_shutdown_measurement() {
+    LOOPBACK_ONLY.store(true, Ordering::Relaxed);
+    let server = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let state = Arc::new(ServerState::default());
+    let provision = start_fake_server(server.handle().clone(), state.clone(), Uuid::from_u128(57));
+    let mut sessions = Vec::new();
+    let mut signals = Vec::new();
+    eprintln!("sample: start");
+    std::thread::sleep(Duration::from_millis(350));
+    for _ in 0..4 {
+        let signal = Arc::new(ServerState::default());
+        signal.hold_ice.store(true, Ordering::Relaxed);
+        let url = start_fake_server(server.handle().clone(), signal.clone(), Uuid::from_u128(56));
+        signals.push(signal);
+        let params = VoiceConnectParams {
+            provision_cap_url: provision.clone(),
+            signaling_cap_url: Some(url),
+            agent_id: Uuid::from_u128(42),
+            voice_server_type: "webrtc".into(),
+            channel: ChannelKind::Local { parcel_local_id: None },
+            grid: "local".into(),
+            stun_servers: Some(vec![]),
+        };
+        let http = VoiceHttp::of_one_session(reqwest::Client::builder().no_proxy().build().unwrap());
+        let (sink, tap) = PcmSink::loopback(48_000);
+        sessions.push((VoiceSession::connect(http, params, sink), tap));
+    }
+    wait_for("signaling", Duration::from_secs(30), || {
+        signals.iter().all(|s| !s.ice.lock().is_empty())
+    });
+    eprintln!("sample: connected");
+    std::thread::sleep(Duration::from_millis(350));
+    let start = Instant::now();
+    let closing: Vec<_> = sessions.into_iter().map(|(s, _)| s.disconnect()).collect();
+    eprintln!("sample: leaving");
+    let release = signals.clone();
+    let unblock = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(2));
+        for s in release {
+            s.hold_ice.store(false, Ordering::Relaxed);
+        }
+    });
+    wait_for("sessions closed", Duration::from_secs(10), || {
+        closing.iter().all(crate::Closing::is_finished)
+    });
+    let elapsed = start.elapsed();
+    crate::transport::assert_idle();
+    eprintln!("sample: closed after {} ms", elapsed.as_millis());
+    unblock.join().unwrap();
+    let requests: usize = signals.iter().map(|s| s.ice.lock().len()).sum();
+    eprintln!("signaling requests: {requests}, logouts: {}", state.logouts.lock().len());
+    assert_eq!(requests, 4);
+    assert_eq!(state.logouts.lock().len(), 4);
+    assert!(elapsed < Duration::from_secs(2));
+    let peers: Vec<_> = state.peers.lock().drain(..).collect();
+    for pc in peers {
+        server.block_on(pc.close()).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(400));
+    LOOPBACK_ONLY.store(false, Ordering::Relaxed);
+}
+
+#[test]
+fn port_exhaustion_checks_the_whole_range_once() {
+    let mut ports = std::collections::BTreeSet::new();
+    assert_eq!(
+        free_udp_port(|port| {
+            assert!(ports.insert(port));
+            false
+        }),
+        None
+    );
+    assert_eq!(ports, (60000..=60100).collect());
+    assert_eq!(free_udp_port(|port| port == 60100), Some(60100));
+}
+
+#[tokio::test(start_paused = true)]
+async fn outage_recovery_wakes_retry_and_shutdown_interrupts_it() {
+    let (tx, rx) = watch::channel(false);
+    let primary = AtomicBool::new(true);
+    let mut link = Some(rx);
+    let mut worst = Duration::ZERO;
+    for _ in 0..223 {
+        // The network layer raises its hint at 12 s. One existing 10 s
+        // retry has already run. Under the old timer alone, the next ones
+        // would start at 20, 30, 40 and 50 s.
+        let at = tokio::time::Instant::now();
+        tokio::time::sleep(MAX_RETRY_WAIT).await;
+        let recovery = async {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            tx.send_replace(true);
+            tokio::time::sleep(Duration::from_secs(33)).await;
+            tx.send_replace(false);
+        };
+        let retry = async {
+            assert!(wait_for_link(&mut link, MAX_RETRY_WAIT, &primary).await);
+            at.elapsed()
+        };
+        let (resumed, ()) = tokio::join!(retry, recovery);
+        assert!(resumed >= Duration::from_secs(45), "retry during outage at {resumed:?}");
+        let delay = resumed - Duration::from_secs(45);
+        worst = worst.max(delay);
+        assert!(delay <= Duration::from_millis(251));
+        tokio::time::sleep(Duration::from_secs(95) - delay).await;
+    }
+    eprintln!("223 outages, worst primary retry delay {worst:?}");
+    tx.send_replace(true);
+    let (cmd, mut cmds) = mpsc::unbounded_channel();
+    let shutdown = async {
+        tokio::time::sleep(MAX_RETRY_WAIT * 2).await;
+        cmd.send(Cmd::Shutdown).unwrap();
+    };
+    let waiting = async {
+        tokio::select! {
+            _ = wait_for_link(&mut link, MAX_RETRY_WAIT, &primary) => panic!("unexpected restart"),
+            _ = wait_shutdown(&mut cmds) => {}
+        }
+    };
+    tokio::join!(waiting, shutdown);
+}
+
+/// Exercise the real peer, offer, HTTP failure and close path repeatedly
+/// on one runtime. No retry sleeps or grid traffic. Run in isolation for
+/// the process-wide socket and task counters.
+#[tokio::test]
+#[ignore = "isolated process measurement, loopback only"]
+async fn voice_failure_cycles() {
+    LOOPBACK_ONLY.store(true, Ordering::Relaxed);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let params = VoiceConnectParams {
+        provision_cap_url: format!("http://{}/provision", listener.local_addr().unwrap()),
+        signaling_cap_url: None,
+        agent_id: Uuid::from_u128(42),
+        voice_server_type: "webrtc".into(),
+        channel: ChannelKind::Local { parcel_local_id: None },
+        grid: "local".into(),
+        stun_servers: Some(vec![]),
+    };
+    let http = VoiceHttp::of_one_session(reqwest::Client::builder().no_proxy().build().unwrap());
+    let sink = Arc::new(Mutex::new(VoiceSink::null()));
+    let shared = Arc::new(Shared::new());
+    let (_tx, mut rx) = mpsc::unbounded_channel();
+    let start = Instant::now();
+    for cycle in 1..=2000 {
+        // Simulate a level left behind by a sender aborted before its epilogue.
+        shared.tx.set_level(0.75);
+        let reply = async {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 8192];
+            loop {
+                stream.readable().await.unwrap();
+                match stream.try_read(&mut buf) {
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
+                    bytes => {
+                        assert!(bytes.unwrap() > 0);
+                        break;
+                    }
+                }
+            }
+            let mut response = &b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"[..];
+            while !response.is_empty() {
+                stream.writable().await.unwrap();
+                match stream.try_write(response) {
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
+                    sent => {
+                        let n = sent.unwrap();
+                        assert!(n > 0);
+                        response = &response[n..];
+                    }
+                }
+            }
+        };
+        let outcome = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(connect_once(&http, &params, &sink, &shared, &mut rx), reply).0
+        })
+        .await
+        .unwrap();
+        assert!(matches!(outcome, Outcome::Retry));
+        assert_eq!(shared.tx.level(), 0.0);
+        tokio::task::yield_now().await;
+        if cycle % 250 == 0 {
+            eprintln!(
+                "{cycle} cycles in {:?}, {} live Tokio tasks",
+                start.elapsed(),
+                tokio::runtime::Handle::current().metrics().num_alive_tasks()
+            );
+            crate::transport::assert_idle();
+        }
+    }
+    LOOPBACK_ONLY.store(false, Ordering::Relaxed);
+}
+
+#[test]
+fn late_connection_still_has_time_to_join_the_channel() {
+    let start = Instant::now();
+    let late = start + CONNECT_TIMEOUT - Duration::from_millis(100);
+    let joined = late + Duration::from_secs(1);
+    assert!(!connection_expired(start, None, false, late));
+    assert!(connection_expired(start, None, false, joined));
+    assert!(!connection_expired(start, Some(late), false, joined));
+    assert!(!connection_expired(start, Some(late), true, joined + CONNECT_TIMEOUT));
+    assert!(connection_expired(start, Some(late), false, joined + CONNECT_TIMEOUT));
 }

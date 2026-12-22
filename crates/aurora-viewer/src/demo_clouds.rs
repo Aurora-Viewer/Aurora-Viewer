@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Firestorm sources (indra/):
+//   [Firestorm] llinventory/llsettingssky.cpp
+//     Copyright (C) 2017, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Volumetric clouds in the offline demo
 //! (`AURORA_DEMO_CLOUDS=fair|broken|stratocumulus|overcast`): the setting
 //! Preferences › Aurora › Clouds is turned on, and the region answers its
@@ -93,8 +104,9 @@ pub fn view_direction() -> Option<Vec3> {
     Some(Vec3::new(up.cos(), 0.0, up.sin()))
 }
 
-/// An ExtEnvironment `environment` map with a one-key day.
-fn environment(sky: Llsd) -> Llsd {
+/// An ExtEnvironment `environment` map with a one-key day (the fog's
+/// scenario's too).
+pub(super) fn environment(sky: Llsd) -> Llsd {
     let mut frames = aurora_llsd::Map::new();
     frames.insert("sky".into(), sky);
     frames.insert("water".into(), llsd_map! { "type" => "water" });

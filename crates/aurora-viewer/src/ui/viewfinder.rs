@@ -5,7 +5,7 @@
 //! exposure bar, the histogram, the level, the dock for the mouse, the
 //! quick menu, the help, a drawer with every setting of the photo panel,
 //! the isolation panel (`isolate`) and the camera presets (`presets`). The logic is `snapshot::viewfinder`, the frames and the keys
-//! `app::viewfinder`; TASKS.md (photo window, part 6) tells what it does.
+//! `app::viewfinder`; the AV plan (photo window, part 6) tells what it does.
 
 use super::snapshot::{self as panel, Action, Destination, SnapshotUi, View};
 use super::widgets;
@@ -347,6 +347,29 @@ fn icon_text_button(ui: &mut egui::Ui, p: &Palette, name: &str, text: &str, colo
     );
     keep_keys(&resp);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip)
+}
+
+/// The kept framing's switch of the top bar: the quick menu's "Keep the
+/// framing", a click away. Lit, the next opening of the photo mode comes
+/// back to this view; struck through, it starts from the camera as it is.
+fn framing_switch(ui: &mut egui::Ui, p: &Palette, prefs: &mut vf::Prefs) -> egui::Response {
+    let (name, color) = if prefs.keep_framing {
+        ("capture-filled", p.ink)
+    } else {
+        ("capture-off", p.muted)
+    };
+    let resp = icon_text_button(
+        ui,
+        p,
+        name,
+        aurora_i18n::tr!("photo-vf-keep-framing"),
+        color,
+        aurora_i18n::tr!("photo-vf-keep-framing-tip"),
+    );
+    if resp.clicked() {
+        prefs.keep_framing = !prefs.keep_framing;
+    }
+    resp
 }
 
 /// The overlay's controls never keep the keyboard: after a click on one,
@@ -746,6 +769,8 @@ impl Viewfinder {
                     {
                         s.guide = next_guide(s.guide);
                     }
+                    // (before the states below, which come and go: it keeps its place)
+                    framing_switch(ui, p, &mut s.viewfinder);
                     if s.viewfinder.timer > 0 {
                         let text = format!("{} s", s.viewfinder.timer);
                         icon_text_button(ui, p, "clock-filled", &text, p.amber, aurora_i18n::tr!("photo-vf-timer"));
@@ -2044,7 +2069,7 @@ impl Viewfinder {
                             v
                         }),
                     ];
-                    egui::ScrollArea::vertical()
+                    crate::ui::scroll_area::ScrollArea::vertical()
                         .id_salt("vf_help_scroll")
                         .max_height((screen.height() - 112.0).max(80.0))
                         .show(ui, |ui| {
@@ -2111,7 +2136,7 @@ impl Viewfinder {
                     });
                     let mut actions = Vec::new();
                     // above the bottom bar, the shutter and the gallery under it
-                    let room = (screen.height() - 128.0 - 120.0 - 170.0).max(160.0);
+                    let room = (screen.height() - 128.0 - 120.0 - 190.0).max(160.0);
                     panel.drawer(ui, p, s, fov, default_fov, view, room, &mut actions);
                     out.extend(actions.into_iter().map(Out::Panel));
                 });
@@ -2616,6 +2641,76 @@ fn tiles(s: &Settings, panel: &SnapshotUi, f: &Frame) -> Vec<(&'static str, Stri
         Box::new(move |_, _| Some(Out::FirstPerson(!first))),
     ));
     v
+}
+
+#[cfg(test)]
+mod framing_switch_tests {
+    use super::*;
+
+    #[test]
+    fn a_click_on_the_top_bars_switch_turns_the_kept_framing_off_then_on() {
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+        let mut prefs = vf::Prefs::default();
+        let mut time = 0.0;
+        // one frame of the switch alone: where it is, and its label as painted
+        let mut frame = |prefs: &mut vf::Prefs, events: Vec<egui::Event>| {
+            time += 0.1;
+            let mut rect = Rect::NOTHING;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::Area::new(Id::unique("framing_switch_test"))
+                        .fade_in(false)
+                        .fixed_pos(Pos2::new(GAP, 12.0))
+                        .show(ui.ctx(), |ui| rect = framing_switch(ui, &p, prefs).rect);
+                },
+            );
+            output.textures_delta.clear();
+            let label = aurora_i18n::tr!("photo-vf-keep-framing");
+            let painted = output
+                .shapes
+                .iter()
+                .any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == label));
+            (rect, painted)
+        };
+        let mut click = |prefs: &mut vf::Prefs| {
+            // (the area is laid out first)
+            for _ in 0..3 {
+                frame(prefs, Vec::new());
+            }
+            let (rect, painted) = frame(prefs, Vec::new());
+            assert!(painted, "the switch keeps its label in both states");
+            let pos = rect.center();
+            for pressed in [true, false] {
+                frame(
+                    prefs,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        },
+                    ],
+                );
+            }
+        };
+        assert!(prefs.keep_framing);
+        click(&mut prefs);
+        assert!(!prefs.keep_framing, "a click turns the kept framing off");
+        click(&mut prefs);
+        assert!(prefs.keep_framing, "and the next one back on");
+    }
 }
 
 #[cfg(test)]

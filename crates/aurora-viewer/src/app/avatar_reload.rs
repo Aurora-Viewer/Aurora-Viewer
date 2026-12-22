@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llattachmentsmgr.cpp, newview/llattachmentsmgr.h,
+//   newview/llviewermenu.cpp, newview/llviewerregion.cpp,
+//   newview/llviewerregion.h
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "Reload avatar", in the right-click menu of an avatar, ours or another's:
 //! every refresh the viewer has for an avatar, in one entry. The Legacy
 //! Viewer has no such entry; each step is one of its own, in
@@ -15,7 +28,9 @@
 //!   (`MeshStreamer::retry_failed`);
 //! - the avatar and every worn prim asked again from the simulator, as a
 //!   cache miss is (RequestMultipleObjects, LLViewerRegion::requestCacheMisses
-//!   in indra/newview/llviewerregion.cpp);
+//!   in indra/newview/llviewerregion.cpp); that brings the root prim of
+//!   what never came and not its linked prims, so the region of another's
+//!   avatar is also asked for everything for a moment (app/worn_complete.rs);
 //! - its skeleton reset, its animations kept (LLAvatarResetSkeleton).
 //!
 //! Another resident's avatar is reloaded on our screen only: the protocol
@@ -103,6 +118,9 @@ impl App {
             self.send(NetCommand::RequestObjects { handle, local_ids });
         }
         self.reset_skeleton(id, false);
+        if !me {
+            self.worn_complete_reload(id);
+        }
         log::info!(
             "reload avatar {id}: {} worn objects, {} prims asked again, {meshes} failed meshes retried",
             roots.len(),

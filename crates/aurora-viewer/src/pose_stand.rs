@@ -1,3 +1,22 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/posestand.xml, newview/app_settings/settings.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//   newview/fsfloaterposestand.cpp, newview/fsfloaterposestand.h,
+//   newview/fspose.cpp, newview/fspose.h
+//     by Cinder Roxley
+//     Beer-Ware Licence (Revision 42)
+//   newview/llagent.cpp, newview/llagent.h, llui/llcombobox.cpp,
+//   llui/llcombobox.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 // ----------------------------------------------------------------------------
 // "THE BEER-WARE LICENSE" (Revision 42):
 // Cinder Roxley wrote this file. As long as you retain this notice you can do

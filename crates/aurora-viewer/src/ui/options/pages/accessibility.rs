@@ -2,7 +2,8 @@
 //! no colour blindness option): the high contrast palette
 //! (`crate::high_contrast`, #906), disable glass (`crate::disable_glass`),
 //! the colour vision the interface adapts to (`crate::colorblind`, #418)
-//! with a preview of the status dots, the reduced motion, and the settings
+//! with a preview of the status dots, the scroll bars (`crate::scroll_bars`),
+//! the reduced motion, and the settings
 //! of other pages that help to see, read and hear, gathered here
 //! (`Cx::borrow`: their own rows, so the same settings).
 
@@ -16,7 +17,7 @@ pub fn page(cx: &mut Cx) {
     use aurora_i18n::tr;
     let p = cx.p;
     cx.group(tr!("ui-options-vision"), |cx| {
-        cx.borrow(Page::Layout, 0, &["ui_scale"]);
+        cx.borrow(Page::Layout, 0, &["ui_scale", "bar_scale"]);
         cx.borrow(Page::Appearance, 0, &["font_scale", "font"]);
         cx.borrow(Page::Chat, 0, &["chat_font_scale"]);
         cx.toggle(
@@ -30,6 +31,44 @@ pub fn page(cx: &mut Cx) {
             &field!(disable_glass),
         );
         cx.borrow(Page::Avatars, 0, &["name_tag_distance"]);
+    });
+    cx.group(tr!("ui-options-scrolling"), |cx| {
+        use crate::scroll_bars::Width;
+        cx.choice(
+            tr!("ui-options-scroll-bar-width"),
+            tr!("ui-options-scroll-bar-width-help"),
+            &field!(scroll_bars.width),
+            &[
+                (Width::Standard, tr!("ui-options-scroll-bar-standard"), false),
+                (Width::Wide, tr!("ui-options-scroll-bar-wide"), false),
+                (Width::ExtraWide, tr!("ui-options-scroll-bar-extra-wide"), false),
+            ],
+        );
+        cx.toggle(
+            tr!("ui-options-scroll-bar-visible"),
+            tr!("ui-options-scroll-bar-visible-help"),
+            &field!(scroll_bars.high_visibility),
+        );
+        cx.toggle(
+            tr!("ui-options-scroll-bar-arrows"),
+            tr!("ui-options-scroll-bar-arrows-help"),
+            &field!(scroll_bars.arrow_buttons),
+        );
+        cx.toggle(
+            tr!("ui-options-scroll-fine-drag"),
+            tr!("ui-options-scroll-fine-drag-help"),
+            &field!(scroll_bars.fine_drag),
+        );
+        cx.toggle(
+            tr!("ui-options-scroll-track-pages"),
+            tr!("ui-options-scroll-track-pages-help"),
+            &field!(scroll_bars.track_click_pages),
+        );
+        cx.toggle(
+            tr!("ui-options-scroll-autoscroll"),
+            tr!("ui-options-scroll-autoscroll-help"),
+            &field!(scroll_bars.middle_click_autoscroll),
+        );
     });
     cx.group(tr!("ui-options-interface-colors"), |cx| {
         if crate::high_contrast::current() {
@@ -66,7 +105,7 @@ pub fn page(cx: &mut Cx) {
                 },
             );
         });
-        cx.wide().row(
+        cx.link_as("accessibility.color_blindness_preview").wide().row(
             tr!("ui-options-color-blindness-preview"),
             tr!("ui-options-color-blindness-preview-help"),
             &Nothing,
@@ -79,8 +118,8 @@ pub fn page(cx: &mut Cx) {
     cx.group(tr!("ui-options-reading"), |cx| {
         cx.borrow(Page::Chat, 0, &["chat_toast_seconds"]);
         cx.borrow(Page::Chat, 1, &["im_toast_seconds"]);
-        // world tooltips name what is under the pointer — useful when focus
-        // is hard to track; same rows as World › World tooltips
+        // what the pointer is over, told in words: the world's tips and
+        // their delay, the inventory's tips and pictures
         cx.borrow(Page::Layout, 1, &["hover_tips.enabled", "hover_tips.delay"]);
         cx.borrow(
             Page::Inventory,
@@ -102,6 +141,49 @@ pub fn page(cx: &mut Cx) {
         cx.borrow(Page::Sound, 1, &["audio.ui_sounds"]);
         cx.borrow(Page::Sound, 2, &["audio.voice_visualizer"]);
         cx.borrow(Page::Chat, 0, &["link_previews.subtitles"]);
+    });
+    cx.group(tr!("ui-options-pointer"), |cx| {
+        cx.greyed(cx.s.pointer.look == crate::cursors::PointerLook::System);
+        cx.slider(
+            tr!("ui-options-pointer-size"),
+            tr!("ui-options-pointer-size-help"),
+            &field!(pointer.size),
+            16..=64,
+            " px",
+        );
+        cx.greyed(false);
+        cx.combo(
+            tr!("ui-options-pointer-look"),
+            tr!("ui-options-pointer-look-help"),
+            &field!(pointer.look),
+            &[
+                (crate::cursors::PointerLook::Original, tr!("ui-options-pointer-original")),
+                (crate::cursors::PointerLook::Arrow, tr!("ui-options-pointer-arrow")),
+                (crate::cursors::PointerLook::Crosshair, tr!("ui-options-pointer-crosshair")),
+                (crate::cursors::PointerLook::Ring, tr!("ui-options-pointer-ring")),
+                (crate::cursors::PointerLook::System, tr!("ui-options-pointer-system")),
+            ],
+        );
+    });
+    cx.group(tr!("ui-options-touch-cursor"), |cx| {
+        cx.slider(
+            tr!("ui-options-touch-size"),
+            tr!("ui-options-touch-size-help"),
+            &field!(pointer.touch_size),
+            16..=64,
+            " px",
+        );
+        cx.combo(
+            tr!("ui-options-touch-look"),
+            tr!("ui-options-touch-look-help"),
+            &field!(pointer.touch_look),
+            &[
+                (crate::cursors::TouchLook::Finger, tr!("ui-options-touch-finger")),
+                (crate::cursors::TouchLook::Click, tr!("ui-options-touch-click")),
+                (crate::cursors::TouchLook::Move, tr!("ui-options-touch-move")),
+                (crate::cursors::TouchLook::NormalPointer, tr!("ui-options-touch-pointer")),
+            ],
+        );
     });
 }
 

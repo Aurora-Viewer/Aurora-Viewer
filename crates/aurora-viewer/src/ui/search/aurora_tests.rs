@@ -175,6 +175,71 @@ fn has(texts: &Texts, text: &str) -> bool {
 }
 
 #[test]
+fn search_places_fallback_notice_is_visible_with_rows_in_both_styles_and_all() {
+    for (classic, all) in [(true, false), (false, false), (false, true)] {
+        let mut world = world();
+        let mut w = Window::new("example");
+        w.classic = classic;
+        if !all {
+            w.st.open_tab(Tab::Places);
+        }
+        w.st.set_text(Tab::Places, "example");
+        let category = if all { aurora_net::search::PLACE_CATEGORY_ANY } else { 12 };
+        w.st.places_category = category;
+        if all {
+            w.settings.aurora_ratings = super::RatingBoxes {
+                pg: false,
+                mature: true,
+                adult: false,
+            };
+        }
+        world.search.set_web_places_session(Some(uuid::Uuid::from_u128(1)));
+        let requests = if classic {
+            w.st.request(Tab::Places, &w.settings).into_iter().collect()
+        } else {
+            w.st.aurora_requests(&w.settings)
+        };
+        for request in requests {
+            world
+                .search
+                .find(request, aurora_net::search::AgentAccess { max: 42, preferred: 42 }, Instant::now());
+        }
+        let commands = world.search.take_commands();
+        let id = commands
+            .into_iter()
+            .find_map(|command| match command {
+                aurora_net::NetCommand::DirQuery {
+                    id,
+                    query: aurora_net::search::DirQuery::Places { category: actual, .. },
+                    ..
+                } if actual == category => Some(id),
+                _ => None,
+            })
+            .expect("directory fallback");
+        world.search.apply_reply(&aurora_net::search::DirReply {
+            query_id: id,
+            status: None,
+            rows: aurora_net::search::DirRows::Places(vec![aurora_net::search::PlaceRow {
+                parcel: uuid::Uuid::from_u128(100),
+                name: "Example Store".into(),
+                for_sale: false,
+                auction: false,
+                dwell: 10.0,
+            }]),
+        });
+        let mut texts = Vec::new();
+        for _ in 0..4 {
+            texts = w.frame(&world, Vec::new()).0;
+        }
+        assert!(
+            has(&texts, aurora_i18n::tr!("search-places-traffic-fallback")),
+            "fallback notice missing: classic={classic}, all={all}"
+        );
+        assert!(has(&texts, "Example Store"));
+    }
+}
+
+#[test]
 fn search_places_drag_to_the_world_before_details_load_in_both_styles_and_all() {
     use crate::ui::places::drag::{PlaceDrag, Target};
     for (classic, tab, all) in [

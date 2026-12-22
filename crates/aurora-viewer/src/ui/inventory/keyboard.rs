@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llfolderview.cpp, llui/llfolderview.h, newview/llinventorypanel.cpp,
+//   newview/llinventorypanel.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Port of LLFolderView::handleKeyHere (indra/llui/llfolderview.cpp,
 //! originally LGPL 2.1): arrows follow displayed rows; Shift grows/shrinks
 //! sibling selections without selecting an open folder's children as well.
@@ -15,49 +27,63 @@ pub(super) fn navigate(ui: &egui::Ui, inv: &Inventory, st: &mut InventoryUi, fil
     // in place, so Left and Right stay unused.
     let explorer = st.lists_flat();
     st.shown_order = order_kind(st, filtered);
-    let selected_after_delete = delete::reconcile_selection(inv, st);
-    if !clipboard::list_has_focus(ui, st) || st.rename.is_some() {
-        return selected_after_delete;
+    // A click starts a new prefix, as LLFolderView::handleMouseDown does for a
+    // press on the folder view. Aurora also clears it when the click gives the
+    // keyboard to another field (harmless: the prefix only counts while the
+    // list has the keyboard).
+    if ui.input(|i| i.pointer.any_pressed()) {
+        st.type_ahead.clear();
     }
-    let selected_by_key = select_keys::handle(ui, inv, st, explorer);
-    let mut keys = Vec::new();
-    ui.input_mut(|input| {
-        input.events.retain(|event| {
-            if let egui::Event::Key {
-                key,
-                pressed: true,
-                modifiers,
-                ..
-            } = event
-                && !modifiers.alt
-                && !modifiers.ctrl
-                && !modifiers.command
-            {
-                let arrow = match key {
-                    egui::Key::ArrowUp => Arrow::Up,
-                    egui::Key::ArrowDown => Arrow::Down,
-                    egui::Key::ArrowLeft if !explorer => Arrow::Left,
-                    egui::Key::ArrowRight if !explorer => Arrow::Right,
-                    _ => return true,
-                };
-                keys.push((arrow, modifiers.shift));
-                false
-            } else {
-                true
-            }
-        });
-    });
-    let navigated = !keys.is_empty();
-    if navigated {
-        select_keys::adopt_focus(st);
-    }
-    for (arrow, shift) in keys {
-        match arrow {
-            Arrow::Up | Arrow::Down => step(inv, st, filtered, arrow == Arrow::Down, shift),
-            Arrow::Left | Arrow::Right => fold(inv, st, filtered, arrow == Arrow::Right),
+    // in the frame a copied folder was selected in, a Delete's next row and
+    // the keys act on the selection it replaced, the one they were meant
+    // for (`InventoryUi::keys_before_copied`)
+    let mut selected_after_delete = false;
+    let selected_by_key = st.keys_before_copied(|st| {
+        selected_after_delete = delete::reconcile_selection(inv, st);
+        if !clipboard::list_has_focus(ui, st) || st.rename.is_some() {
+            return false;
         }
-    }
-    navigated || selected_after_delete || selected_by_key
+        let selected_by_key = select_keys::handle(ui, inv, st, explorer);
+        let mut keys = Vec::new();
+        ui.input_mut(|input| {
+            input.events.retain(|event| {
+                if let egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } = event
+                    && !modifiers.alt
+                    && !modifiers.ctrl
+                    && !modifiers.command
+                {
+                    let arrow = match key {
+                        egui::Key::ArrowUp => Arrow::Up,
+                        egui::Key::ArrowDown => Arrow::Down,
+                        egui::Key::ArrowLeft if !explorer => Arrow::Left,
+                        egui::Key::ArrowRight if !explorer => Arrow::Right,
+                        _ => return true,
+                    };
+                    keys.push((arrow, modifiers.shift));
+                    false
+                } else {
+                    true
+                }
+            });
+        });
+        let navigated = !keys.is_empty();
+        if navigated {
+            select_keys::adopt_focus(st);
+        }
+        for (arrow, shift) in keys {
+            match arrow {
+                Arrow::Up | Arrow::Down => step(inv, st, filtered, arrow == Arrow::Down, shift),
+                Arrow::Left | Arrow::Right => fold(inv, st, filtered, arrow == Arrow::Right),
+            }
+        }
+        navigated || selected_by_key
+    });
+    selected_after_delete || selected_by_key
 }
 
 /// The list's file-manager commands that act on the selection: a new
@@ -95,22 +121,11 @@ pub(super) fn commands(
     for command in shortcuts::take(ui, wanted) {
         match command {
             shortcuts::Command::NewFolder => {
-                let explorer = st.aurora.is_some_and(|frame| frame.layout != aurora::Layout::Compact) && st.tab == 0;
-                let to = if explorer {
-                    root
-                } else {
-                    st.selected
-                        .filter(|id| inv.folders.contains_key(id))
-                        .or_else(|| st.selected.and_then(|id| rules::parent(inv, id)))
-                        .unwrap_or(root)
-                };
+                let (to, in_all) = st.new_folder_target(inv, root, st.aurora.map(|frame| frame.layout));
                 if st.pending.is_some() || !rules::destination(inv, to) {
                     continue;
                 }
-                match rules::create_folder(to, crate::text_validation::default_name("common-new-folder")) {
-                    Ok(plan) => actions.push(InvAction::Edit(plan)),
-                    Err(reason) => st.message = reason,
-                }
+                context::new_folder(st, actions, to, in_all);
             }
             // Explorer's Alt+Enter: the item's properties in a window of
             // its own, as many as asked for, the list free behind them
@@ -170,7 +185,11 @@ pub(super) fn purge(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPref
     }
     let in_trash = ids.iter().all(|id| rules::in_type(inv, *id, 14));
     if in_trash && delete::allowed(inv, &ids, prefs, facts) {
-        st.dialog = Some(EditDialog::Delete(ids, true));
+        st.dialog = Some(EditDialog::Delete {
+            ids,
+            purge: true,
+            from_places: false,
+        });
     } else {
         delete::request(inv, st, prefs, facts, actions);
     }
@@ -267,6 +286,11 @@ fn open_selected(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPrefere
                 st.browse = id;
                 st.selection.clear();
                 st.selected = None;
+                // the letters typed so far named a row of the folder left:
+                // Firestorm's folder view starts afresh in the folder it goes
+                // into (LLInventorySingleFolderPanel::updateSingleFolderRoot),
+                // and a double-click clears them with its click
+                st.type_ahead.clear();
             } else if st.result_view() {
                 // a folder without a caret stays shut (`rows::branches`)
                 if st.result_tree.folds(id) {

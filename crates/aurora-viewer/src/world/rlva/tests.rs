@@ -1,3 +1,47 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fslslbridge.cpp, newview/fslslbridge.h
+//     Copyright (C) 2011-2017, The Phoenix Firestorm Project, Inc.
+//     originally LGPL 2.1 only
+//   newview/llagent.cpp, newview/llagent.h, newview/llagentcamera.cpp,
+//   newview/llagentcamera.h, newview/llagentwearables.cpp,
+//   newview/llagentwearables.h, newview/llappearancemgr.cpp,
+//   newview/llappearancemgr.h, newview/llattachmentsmgr.cpp,
+//   newview/llattachmentsmgr.h, newview/llgroupactions.cpp,
+//   newview/llgroupactions.h, newview/llinventorymodel.cpp,
+//   newview/llinventorymodel.h, newview/llpanelcontents.cpp,
+//   newview/llpanelcontents.h, newview/llpanelobjectinventory.cpp,
+//   newview/llpanelprofileclassifieds.cpp, newview/llselectmgr.cpp,
+//   newview/llselectmgr.h, newview/llsidepaneliteminfo.cpp,
+//   newview/llsidepaneliteminfo.h, newview/lltooldraganddrop.cpp,
+//   newview/lltooldraganddrop.h, newview/lltoolplacer.cpp,
+//   newview/lltoolplacer.h, newview/lltoolselect.cpp, newview/lltoolselect.h,
+//   newview/llviewerdisplay.cpp, newview/llviewermenu.cpp,
+//   newview/llviewerobject.cpp, newview/llviewerobject.h,
+//   newview/llviewerwindow.cpp, newview/llviewerwindow.h,
+//   newview/llvoavatarself.cpp, newview/llvoavatarself.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.cpp,
+//   newview/rlvenvironment.cpp, newview/rlvenvironment.h,
+//   newview/rlvhelper.cpp, newview/rlvinventory.cpp, newview/rlvinventory.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlveffects.cpp
+//     Copyright (c) 2021, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvhandler.cpp, newview/rlvhandler.h
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvextensions.cpp, newview/rlvlocks.cpp, newview/rlvlocks.h
+//     Copyright (c) 2009-2011, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 use super::*;
 
 const A: Uuid = Uuid::from_u128(1);
@@ -319,7 +363,7 @@ fn rlva_privacy_strict_exceptions_landmarks_profile_locations_and_nearby_release
     };
     assert!(!world.rlva_allows_command(&landmark, Uuid::nil()));
     let mut dialog = crate::ui::landmark_create::CreateLandmarkUi::default();
-    assert!(dialog.open(&world, None).is_none() && !dialog.open);
+    assert!(dialog.open(&egui::Context::default(), &world, None).is_none() && !dialog.open);
     let mut pick = PickInfo {
         id: TARGET,
         creator: world.agent_id,
@@ -3271,6 +3315,7 @@ fn rlva_delete_take_return_and_duplicate_follow_the_delete_or_return_rule() {
     world.god_level = 1;
     assert!(!tool.contents_editable(&world, seat) && tool.contents_editable(&world, other));
     assert!(tool.contents_items_editable(&world, seat) && tool.contents_modifiable(&world, seat));
+    assert!(!tool.contents_removable(&world, seat) && tool.contents_removable(&world, other));
     world.god_level = 0;
     let update = |world: &World, item_id: Uuid| {
         let key = world.objects.get(seat).unwrap().key;
@@ -3636,7 +3681,7 @@ fn rlva_killed_attachment_clears_the_rules_rooted_on_it_but_not_during_a_telepor
     assert!(world.objects.index_of_uuid(&root).is_some(), "a kill during a teleport is ignored");
     assert!(world.rlva.has("fly") && world.rlva.has("jump") && world.rlva.has("alwaysrun"));
     assert!(parity_replies(&mut world.rlva).iter().all(|(channel, _)| *channel != 123));
-    world.apply(NetEvent::TeleportFailed { reason: "no".into() });
+    world.apply(NetEvent::viewer_teleport_failed("no"));
 
     // a child prim killed on its own, before its root: nothing is cleared yet
     world.apply(NetEvent::ObjectsKilled {
@@ -4084,11 +4129,12 @@ fn locked_attachment_prevents_script_rename() {
 
     // Object permissions must not obscure the RLVa restriction.
     world.god_level = 1;
-    assert!(tool.contents_items_editable(&world, worn));
+    assert!(tool.contents_items_editable(&world, worn) && tool.contents_removable(&world, worn));
 
     command(&mut world.rlva, A, "@remattach:chest=n");
     assert!(world.rlva_locked_attachment(worn));
     assert!(!tool.contents_items_editable(&world, worn));
+    assert!(!tool.contents_removable(&world, worn));
 
     tool.rename_item(&world, worn, item_id, "Blocked");
 
@@ -4111,6 +4157,82 @@ fn locked_attachment_prevents_script_rename() {
         NetCommand::Build(BuildCmd::UpdateTaskInventory { item, .. })
             if item.item_id == item_id && item.name == "Allowed"
     )));
+}
+
+/// LLTaskInvFVBridge::isItemRemovable refuses the contents of a locked
+/// attachment (gRlvAttachmentLocks.isLockedAttachment, before permModify):
+/// a delete confirmed after the lock came, from Build › Contents
+/// (`contents_delete::delete_now`) or the Open window (`delete_open_now`),
+/// sends nothing and keeps the item listed, whatever the object's rights.
+#[test]
+fn rlva_locked_attachment_refuses_a_confirmed_contents_delete() {
+    use crate::build::BuildTool;
+    use crate::build::ui::contents_delete::{CantModify, delete_now, delete_open_now};
+    use crate::interaction::{Action, Contents, Target};
+    use aurora_net::build::{BuildCmd, TaskItem};
+
+    let (mut world, _, _) = build_escape_world();
+    let chest = worn_attachment(&mut world, 9101, 1);
+    let worn = world
+        .objects
+        .iter()
+        .find(|(_, o)| o.attachment_item_id() == Some(chest))
+        .map(|(i, _)| i)
+        .expect("worn attachment");
+    let (object, key) = {
+        let o = world.objects.get(worn).unwrap();
+        (o.full_id, o.key)
+    };
+    let item_id = Uuid::from_u128(9103);
+    let mut tool = BuildTool::default();
+    tool.contents.objects.entry(object).or_default().items.push(TaskItem {
+        item_id,
+        name: "Inside".into(),
+        ..Default::default()
+    });
+    let mut open = Contents {
+        target: Target {
+            action: Action::Open,
+            clicked: key,
+            clicked_id: object,
+            key,
+            object,
+            root: object,
+            menu: false,
+        },
+        result: Some(Ok(vec![aurora_net::inventory::InvItem {
+            id: item_id,
+            parent: object,
+            name: "Inside".into(),
+            ..Default::default()
+        }])),
+        opened: std::time::Instant::now(),
+    };
+    // Object permissions must not obscure the RLVa restriction.
+    world.god_level = 1;
+    assert!(tool.contents_removable(&world, worn));
+    command(&mut world.rlva, A, "@remattach:chest=n");
+    assert!(world.rlva_locked_attachment(worn));
+
+    assert_eq!(delete_now(&mut tool, &world, object, &[item_id]), Err(CantModify));
+    assert_eq!(
+        delete_open_now(&mut tool, &world, Some(&mut open), object, &[item_id]),
+        Err(CantModify)
+    );
+    let removes = |tool: &BuildTool| {
+        tool.out
+            .iter()
+            .filter(|command| matches!(command, NetCommand::Build(BuildCmd::RemoveTaskInventory { .. })))
+            .count()
+    };
+    assert_eq!(removes(&tool), 0, "a locked attachment keeps its contents");
+    assert_eq!(tool.contents.objects[&object].items.len(), 1);
+    assert_eq!(open.result.as_ref().unwrap().as_ref().unwrap().len(), 1);
+
+    command(&mut world.rlva, A, "@remattach:chest=y");
+    assert_eq!(delete_open_now(&mut tool, &world, Some(&mut open), object, &[item_id]), Ok(true));
+    assert_eq!(removes(&tool), 1);
+    assert!(open.result.as_ref().unwrap().as_ref().unwrap().is_empty());
 }
 
 /// LLTaskInvFVBridge::isItemRemovable / isItemMovable, LLPanelContents::getState

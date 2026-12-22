@@ -1,3 +1,22 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/ao.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2011, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/aoengine.cpp, newview/aoengine.h, newview/aoset.cpp
+//     Copyright (C) 2011, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/llinventorybridge.cpp, newview/llvoavatar.cpp,
+//   newview/llvoavatar.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 use super::*;
 use crate::world::{PlayingAnimation, inventory::Inventory};
 use runtime::{Frame, Runtime};
@@ -14,6 +33,7 @@ pub(super) fn fixture() -> (Inventory, Set) {
 pub(super) fn frame(raw: &[PlayingAnimation]) -> Frame<'_> {
     Frame {
         raw,
+        moving: false,
         run_hold: None,
         swim_hold: None,
         water_walk_hold: None,
@@ -135,6 +155,7 @@ fn ao_choices_survive_settings_restart_reordering_groups_tracks_and_inactive_sta
             selected: set.id,
             mini_open: true,
             animations: runtime.take_choices(Some(&set)).expect("new selection"),
+            set_order: Vec::new(),
         },
     );
     assert!(
@@ -729,6 +750,244 @@ fn enhanced_run_uses_stock_fallback_until_the_ao_asset_loads_and_reasserts_only_
     assert!(pose.iter().any(|a| a.id == asset));
     assert!(commands.contains(&(run.id, false)));
     assert!(commands.contains(&(asset, true)));
+}
+
+fn fetched_folder(inv: &mut Inventory, parent: Uuid, id: Uuid, name: &str) {
+    use crate::world::inventory::{FetchState, Folder};
+    inv.folders.insert(
+        id,
+        Folder {
+            info: aurora_net::inventory::InvFolder {
+                id,
+                parent,
+                name: name.into(),
+                type_default: if parent.is_nil() { 8 } else { -1 },
+                version: 1,
+                ..Default::default()
+            },
+            children: Vec::new(),
+            items: Vec::new(),
+            state: FetchState::Fetched,
+            library: false,
+        },
+    );
+    if let Some(parent) = inv.folders.get_mut(&parent) {
+        parent.children.push(id);
+    }
+}
+
+/// `#Aurora/Aurora AO`, `#Firestorm/#AO`, or Alchemy's root, plus one Walking link.
+fn ao_tree(inv: &mut Inventory, source: inventory::Source) -> (Uuid, Uuid) {
+    let root = Uuid::from_u128(0xa0_0000_0000_0001);
+    inv.root = root;
+    fetched_folder(inv, Uuid::nil(), root, "Inventory");
+    let (brand, ao_name) = match source {
+        inventory::Source::Native => (Uuid::from_u128(0xa0_0000_0000_0002), inventory::FOLDER),
+        inventory::Source::Legacy => (Uuid::from_u128(0xa0_0000_0000_0003), "#AO"),
+        inventory::Source::Alchemy => (Uuid::from_u128(0xa0_0000_0000_0004), inventory::ALCHEMY_FOLDER),
+    };
+    let brand_name = match source {
+        inventory::Source::Native => "#Aurora",
+        inventory::Source::Legacy => "#Firestorm",
+        inventory::Source::Alchemy => inventory::ALCHEMY_FOLDER,
+    };
+    let ao = if source == inventory::Source::Alchemy {
+        fetched_folder(inv, root, brand, brand_name);
+        brand
+    } else {
+        fetched_folder(inv, root, brand, brand_name);
+        let ao = Uuid::from_u128(0xa0_0000_0000_0010);
+        fetched_folder(inv, brand, ao, ao_name);
+        ao
+    };
+    let set = Uuid::from_u128(0xa0_0000_0000_0011);
+    let walking = Uuid::from_u128(0xa0_0000_0000_0012);
+    fetched_folder(inv, ao, set, "Day");
+    fetched_folder(inv, set, walking, "Walking");
+    let anim = Uuid::from_u128(0xa0_0000_0000_0020);
+    let link = Uuid::from_u128(0xa0_0000_0000_0021);
+    inv.add_items(vec![
+        aurora_net::inventory::InvItem {
+            id: anim,
+            parent: root,
+            name: "Walk".into(),
+            asset_type: 20,
+            inv_type: 19,
+            asset_id: Uuid::from_u128(0xa0_0000_0000_0099),
+            ..Default::default()
+        },
+        aurora_net::inventory::InvItem {
+            id: link,
+            parent: walking,
+            name: "Walk".into(),
+            desc: "0".into(),
+            asset_type: 24,
+            inv_type: 19,
+            asset_id: anim,
+            ..Default::default()
+        },
+    ]);
+    (brand, set)
+}
+
+fn rename_server(inv: &mut Inventory, id: Uuid, name: &str) {
+    let mut info = inv.folders.get(&id).expect("folder").info.clone();
+    info.name = name.into();
+    info.version = -1;
+    inv.server_updated(vec![info], Vec::new());
+}
+
+#[test]
+fn a_renamed_brand_folder_keeps_the_ao_sets() {
+    for source in [inventory::Source::Native, inventory::Source::Legacy, inventory::Source::Alchemy] {
+        let mut inv = Inventory::default();
+        let (brand, set) = ao_tree(&mut inv, source);
+        let mut catalog = inventory::Catalog::default();
+        catalog.refresh_source(&mut inv, source);
+        assert_eq!(catalog.sets.len(), 1, "{source:?} loaded");
+        assert_eq!(catalog.selected(set).map(|s| s.id), Some(set), "{source:?} selected");
+
+        let original = inv.folders[&brand].info.name.clone();
+        rename_server(&mut inv, brand, &format!("{original} (Unavailable)"));
+        assert!(
+            inv.folders[&brand].info.name.ends_with("(Unavailable)"),
+            "{source:?} rename applied"
+        );
+        catalog.refresh_source(&mut inv, source);
+        assert!(!catalog.loading, "{source:?} still fetched");
+        assert_eq!(catalog.sets.len(), 1, "{source:?} renamed");
+        assert_eq!(catalog.selected(set).map(|s| s.id), Some(set), "{source:?} selection kept");
+
+        rename_server(&mut inv, brand, &original);
+        catalog.refresh_source(&mut inv, source);
+        assert_eq!(catalog.sets.len(), 1, "{source:?} restored");
+
+        catalog.reload(&mut inv);
+        catalog.refresh_source(&mut inv, source);
+        assert_eq!(catalog.sets.len(), 1, "{source:?} reload by name");
+        assert_eq!(catalog.selected(set).map(|s| s.id), Some(set));
+
+        rename_server(&mut inv, brand, &format!("{original} (Unavailable)"));
+        catalog.reload(&mut inv);
+        catalog.refresh_source(&mut inv, source);
+        assert!(catalog.sets.is_empty(), "{source:?} reload while renamed");
+    }
+}
+
+#[test]
+fn a_renamed_ao_root_keeps_the_set() {
+    for source in [inventory::Source::Native, inventory::Source::Legacy] {
+        let mut inv = Inventory::default();
+        let (_brand, set) = ao_tree(&mut inv, source);
+        let mut catalog = inventory::Catalog::default();
+        catalog.refresh_source(&mut inv, source);
+        let root = catalog.root.expect("ao root");
+        let original = inv.folders[&root].info.name.clone();
+        rename_server(&mut inv, root, &format!("{original} (Unavailable)"));
+        catalog.refresh_source(&mut inv, source);
+        assert_eq!(catalog.sets.len(), 1, "{source:?}");
+        assert_eq!(catalog.selected(set).map(|s| s.id), Some(set), "{source:?}");
+    }
+}
+
+/// Folders queued by a mutation, as (parent, name).
+fn queued_folders(change: &aurora_net::inventory::operations::Mutation) -> Vec<(Uuid, String)> {
+    change
+        .operations
+        .iter()
+        .filter_map(|op| match op {
+            aurora_net::inventory::operations::Operation::Folder { parent, name, .. } => Some((*parent, name.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn creating_a_set_while_the_brand_is_renamed_queues_no_second_brand() {
+    // With the AO root loaded.
+    let mut inv = Inventory::default();
+    let (brand, set) = ao_tree(&mut inv, inventory::Source::Native);
+    let mut catalog = inventory::Catalog::default();
+    catalog.refresh(&mut inv);
+    let ao = catalog.root.expect("ao root");
+    rename_server(&mut inv, brand, "#Aurora (Unavailable)");
+    catalog.refresh(&mut inv);
+    let mut night = catalog.selected(set).expect("set").clone();
+    night.name = "Night".into();
+    let (change, _) = inventory::create(&inv, &catalog, &night).expect("create");
+    let queued = queued_folders(&change);
+    assert!(!queued.iter().any(|(_, name)| name == "#Aurora"), "{queued:?}");
+    assert!(queued.contains(&(ao, "Night".into())), "{queued:?}");
+
+    // With the brand alone: the AO root goes into the renamed brand.
+    let mut inv = Inventory::default();
+    let root = Uuid::from_u128(0xb0_0000_0000_0001);
+    let brand = Uuid::from_u128(0xb0_0000_0000_0002);
+    inv.root = root;
+    fetched_folder(&mut inv, Uuid::nil(), root, "Inventory");
+    fetched_folder(&mut inv, root, brand, "#Aurora");
+    let mut catalog = inventory::Catalog::default();
+    catalog.refresh(&mut inv);
+    assert_eq!(catalog.native_brand(), Some(brand));
+    rename_server(&mut inv, brand, "#Aurora (Unavailable)");
+    catalog.refresh(&mut inv);
+    assert_eq!(catalog.native_brand(), Some(brand));
+    let (change, _) = inventory::create(&inv, &catalog, &night).expect("create");
+    let queued = queued_folders(&change);
+    assert!(!queued.iter().any(|(_, name)| name == "#Aurora"), "{queued:?}");
+    assert!(queued.contains(&(brand, inventory::FOLDER.into())), "{queued:?}");
+}
+
+#[test]
+fn the_requested_ao_root_name_wins_over_a_kept_old_root() {
+    let mut inv = Inventory::default();
+    let (brand, set) = ao_tree(&mut inv, inventory::Source::Native);
+    let mut catalog = inventory::Catalog::default();
+    catalog.refresh(&mut inv);
+    let old = catalog.root.expect("ao root");
+    // A stale cache showed only `#Aurora/AO`.
+    rename_server(&mut inv, old, inventory::OLD_FOLDER);
+    catalog.refresh(&mut inv);
+    assert_eq!(catalog.root, Some(old));
+    assert_eq!(catalog.selected(set).map(|s| s.id), Some(set));
+    // The brand's next snapshot also lists `Aurora AO`: it is authoritative,
+    // and bootstrap must not rename `AO` into a second one.
+    let native = Uuid::from_u128(0xa0_0000_0000_0030);
+    fetched_folder(&mut inv, brand, native, inventory::FOLDER);
+    inv.generation += 1;
+    catalog.refresh(&mut inv);
+    assert_eq!(catalog.root, Some(native));
+    assert!(catalog.sets.is_empty());
+}
+
+#[test]
+fn an_ao_folder_deleted_elsewhere_is_not_kept() {
+    for deleted in ["ao root", "brand"] {
+        let mut inv = Inventory::default();
+        let (brand, _set) = ao_tree(&mut inv, inventory::Source::Native);
+        let mut catalog = inventory::Catalog::default();
+        catalog.refresh(&mut inv);
+        assert_eq!(catalog.sets.len(), 1);
+        // A parent snapshot without the folder replaces its children; the
+        // folder's own record stays behind with its old parent.
+        let parent = if deleted == "brand" { inv.root } else { brand };
+        let kept: Vec<_> = inv.folders[&parent]
+            .children
+            .iter()
+            .filter(|id| **id != brand && Some(**id) != catalog.root)
+            .map(|id| inv.folders[id].info.clone())
+            .collect();
+        inv.apply(vec![aurora_net::inventory::FolderContents {
+            folder_id: parent,
+            owner_id: Uuid::nil(),
+            version: 2,
+            folders: kept,
+            items: Vec::new(),
+        }]);
+        catalog.refresh(&mut inv);
+        assert!(catalog.root.is_none(), "{deleted}");
+        assert!(catalog.sets.is_empty(), "{deleted}");
+    }
 }
 
 #[test]
@@ -1602,4 +1861,624 @@ fn a_dropped_selection_of_animations_is_linked_in_one_request() {
         change.operations.last(),
         Some(Operation::Links { parent, links }) if *parent == folders[0] && links.len() == 3 && links[0].desc == "0"
     ));
+}
+
+/// "Your sets" keeps the order the user dragged, the sets not placed after
+/// it by name; a move keeps the whole order as shown.
+#[test]
+fn the_set_order_is_kept_and_new_sets_follow_by_name() {
+    let set = |n: u128, name: &str| Set {
+        id: Uuid::from_u128(n),
+        name: name.into(),
+        sits: false,
+        smart: false,
+        mouselook: false,
+        default: false,
+        states: HashMap::new(),
+    };
+    let sets = [set(1, "Alpha"), set(2, "Beta"), set(3, "Gamma")];
+    let mut account = Account::default();
+    let names = |a: &Account| a.ordered(&sets).iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&account), ["Alpha", "Beta", "Gamma"], "by name at first");
+    let shown: Vec<Uuid> = account.ordered(&sets).iter().map(|s| s.id).collect();
+    account.move_set(&shown, 2, 0);
+    assert_eq!(names(&account), ["Gamma", "Alpha", "Beta"]);
+    // a set made later, and one gone: placed after, by name
+    let more = [set(1, "Alpha"), set(3, "Gamma"), set(4, "Delta")];
+    let names: Vec<_> = account.ordered(&more).iter().map(|s| s.name.clone()).collect();
+    assert_eq!(names, ["Gamma", "Alpha", "Delta"]);
+}
+
+/// The demo set with a turn animation (it has none) and a cycling walk.
+fn walk_and_turn_set() -> Set {
+    let (_, mut set) = fixture();
+    let walking = set.states.get_mut(&State::Walking).expect("walk");
+    walking.cycle.cycle = true;
+    let mut second = walking.steps[0].clone();
+    second.id = Uuid::from_u128(0x7004);
+    second.members.truncate(1);
+    second.members[0].asset = Uuid::from_u128(0x7003);
+    walking.steps.push(second);
+    let mut turning = walking.clone();
+    turning.folder = Uuid::from_u128(0x7001);
+    turning.steps.truncate(1);
+    turning.steps[0].members.truncate(1);
+    turning.steps[0].members[0].asset = Uuid::from_u128(0x7002);
+    set.states.insert(State::TurningLeft, turning);
+    set
+}
+
+/// Second Life swaps the walk for a turn, and maybe back, as the keys change.
+/// The drawn avatar (the real `AgentState`, with Firestorm's movement) still
+/// slides to its stop, even when the simulator stopped it at once: the AO's
+/// walk stays until then, and the turn plays after it.
+#[test]
+fn the_walk_stays_through_a_turn_signal_until_the_avatar_has_stopped() {
+    let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let with_turn = walk_and_turn_set();
+    let mut without_turn = with_turn.clone();
+    without_turn.states.remove(&State::TurningLeft);
+    for (set, turn_clip) in [(&with_turn, true), (&without_turn, false)] {
+        // `back`: when the simulator walks us again, ms after the swap
+        for back in [None, Some(67), Some(234)] {
+            let case = format!("turn clip {turn_clip}, back {back:?}");
+            let base = Instant::now();
+            let at = |ms: u64| base + Duration::from_millis(ms);
+            let (swap, dt) = (1000, 1.0f32 / 60.0);
+            world.agent = Default::default();
+            world.agent.set_predicting(false);
+            let mut server = glam::Vec3::new(10.0, 10.0, 20.0);
+            world
+                .agent
+                .on_server_update_at(server, glam::Vec3::ZERO, glam::Vec3::ZERO, false, true, at(0));
+            let mut runtime = Runtime::default();
+            let mut listed: Option<PlayingAnimation> = None;
+            let mut sent = Vec::new();
+            let mut last = world.agent.position;
+            let mut walk = None;
+            let mut turn_at = None;
+            for n in 1..=150 {
+                let ms = n * 1000 / 60;
+                let walking = ms < swap || back.is_some_and(|b| ms >= swap + b);
+                let velocity = glam::Vec3::X * if walking { 3.2 } else { 0.0 };
+                server += velocity * dt;
+                world
+                    .agent
+                    .on_server_update_at(server, velocity, glam::Vec3::ZERO, false, true, at(ms));
+                world.agent.update(&Default::default(), false, dt, 5.0);
+                let state = if walking { State::Walking } else { State::TurningLeft };
+                if listed.is_none_or(|l| l.id != state.motion()) {
+                    listed = Some(PlayingAnimation::from_signal(state.motion(), n as i32, at(ms), None));
+                }
+                let raw = [listed.expect("a signal")];
+                let frame = Frame {
+                    moving: world.own_motion_moving(),
+                    ..frame(&raw)
+                };
+                let (pose, commands) = runtime.update(Some(set), frame, at(ms), |_| true, |_| 0);
+                let speed = world.agent.position.distance(last) / dt;
+                last = world.agent.position;
+                let walk = *walk.get_or_insert_with(|| {
+                    step(
+                        set,
+                        State::Walking,
+                        runtime.index(State::Walking, set.states[&State::Walking].folder),
+                    )
+                });
+                if ms >= swap {
+                    sent.extend(commands);
+                    let clip = pose.iter().any(|a| {
+                        set.states[&State::Walking]
+                            .steps
+                            .iter()
+                            .any(|s| s.members.iter().any(|m| m.asset == a.id))
+                    });
+                    assert!(
+                        clip || speed < 1.0,
+                        "{case}: slides at {speed:.1} m/s, {} ms after the swap",
+                        ms - swap
+                    );
+                    if runtime.current == Some(State::TurningLeft) {
+                        turn_at.get_or_insert(ms - swap);
+                    }
+                }
+                if back == Some(67) {
+                    assert!(pose.iter().any(|a| a.id == walk), "{case}: the same walk goes on");
+                }
+            }
+            // whether the stock turn is stopped is `stop_region_signal`'s rule
+            let stock = (State::TurningLeft.motion(), false);
+            assert!(
+                sent.iter().filter(|c| **c == stock).count() <= 1 + back.is_some() as usize,
+                "{case}: {sent:?}"
+            );
+            sent.retain(|c| *c != stock);
+            match back {
+                // back before it had stopped: the walk is not sent again
+                Some(67) => assert!(sent.is_empty() && turn_at.is_none(), "{case}: {sent:?}"),
+                Some(_) => assert_eq!(runtime.current, Some(State::Walking), "{case}"),
+                None => {
+                    let turn_at = turn_at.expect("the turn plays once the avatar has stopped");
+                    assert!(turn_at < 300, "{case}: the walk went on for {turn_at} ms");
+                    let walk = walk.expect("a walk");
+                    let mut expected = vec![(walk, false)];
+                    if turn_clip {
+                        expected.push((step(set, State::TurningLeft, 0), true));
+                    }
+                    assert_eq!(sent, expected, "{case}: each start and stop once");
+                }
+            }
+        }
+    }
+}
+
+fn moving(raw: &[PlayingAnimation]) -> Frame<'_> {
+    Frame {
+        moving: true,
+        ..frame(raw)
+    }
+}
+
+#[test]
+fn a_turn_on_the_spot_plays_at_once() {
+    let set = walk_and_turn_set();
+    let now = Instant::now();
+    let at = |ms| now + Duration::from_millis(ms);
+    // `moving`: a moving floor carries the avatar
+    for (first, moving) in [(None, false), (Some(State::Standing), false), (Some(State::Standing), true)] {
+        let mut runtime = Runtime::default();
+        let raw = first.map(|state| [signal(state, now)]);
+        let raw = raw.as_ref().map_or(&[][..], |raw| &raw[..]);
+        runtime.update(Some(&set), Frame { moving, ..frame(raw) }, now, |_| true, |_| 0);
+        let raw = [signal(State::TurningLeft, at(100))];
+        let (pose, _) = runtime.update(Some(&set), Frame { moving, ..frame(&raw) }, at(100), |_| true, |_| 0);
+        assert_eq!(runtime.current, Some(State::TurningLeft));
+        assert!(pose.iter().any(|a| a.id == step(&set, State::TurningLeft, 0)));
+    }
+    // and after a walk, once the avatar has stopped
+    let mut runtime = Runtime::default();
+    runtime.update(Some(&set), frame(&[signal(State::Walking, now)]), now, |_| true, |_| 0);
+    runtime.update(Some(&set), frame(&[signal(State::TurningLeft, at(100))]), at(100), |_| true, |_| 0);
+    assert_eq!(runtime.current, Some(State::TurningLeft));
+}
+
+#[test]
+fn only_a_turn_waits_for_the_moving_avatar() {
+    let set = walk_and_turn_set();
+    let now = Instant::now();
+    let at = |ms| now + Duration::from_millis(ms);
+    for walk in [State::Walking, State::Running, State::CrouchWalk] {
+        for next in [
+            State::Standing,
+            State::Crouching,
+            State::PreJumping,
+            State::Jumping,
+            State::Falling,
+            State::SoftLanding,
+            State::Landing,
+            State::Sitting,
+            State::GroundSit,
+            State::Flying,
+            State::Hovering,
+        ] {
+            // straight from the walk, and while a turn waits
+            for turn in [false, true] {
+                let mut runtime = Runtime::default();
+                runtime.update(Some(&set), moving(&[signal(walk, now)]), now, |_| true, |_| 0);
+                if turn {
+                    runtime.update(Some(&set), moving(&[signal(State::TurningLeft, at(50))]), at(50), |_| true, |_| 0);
+                    assert_eq!(runtime.current, Some(walk), "{walk:?} stays through the turn");
+                }
+                runtime.update(Some(&set), moving(&[signal(next, at(100))]), at(100), |_| true, |_| 0);
+                assert_eq!(runtime.current, Some(next), "{walk:?} > {next:?}, turn {turn}");
+            }
+        }
+        // a seat, another region (a teleport), the AO off or paused
+        for case in 0..4 {
+            let mut runtime = Runtime::default();
+            runtime.update(Some(&set), moving(&[signal(walk, now)]), now, |_| true, |_| 0);
+            let raw = [signal(State::TurningLeft, at(50))];
+            runtime.paused = case == 3;
+            let frame = Frame {
+                on_object: case == 0,
+                region: Some(if case == 1 { 2 } else { 1 }),
+                enabled: case != 2,
+                ..moving(&raw)
+            };
+            runtime.update(Some(&set), frame, at(50), |_| true, |_| 0);
+            assert_eq!(runtime.current, Some(State::TurningLeft), "{walk:?}, case {case}");
+        }
+    }
+    // a walk that comes back beside an older stand is still the newest
+    let mut runtime = Runtime::default();
+    for (ms, raw) in [
+        (0, &[signal(State::Walking, now)][..]),
+        (50, &[signal(State::TurningLeft, at(50))][..]),
+        (100, &[signal(State::Standing, at(60)), signal(State::Walking, at(100))][..]),
+    ] {
+        runtime.update(Some(&set), moving(raw), at(ms), |_| true, |_| 0);
+        assert_eq!(runtime.current, Some(State::Walking), "at {ms} ms");
+    }
+    // a walk the AO does not replace leaves its turn as before
+    let mut set = set;
+    set.states.remove(&State::Walking);
+    let mut runtime = Runtime::default();
+    runtime.update(Some(&set), moving(&[signal(State::Walking, now)]), now, |_| true, |_| 0);
+    runtime.update(Some(&set), moving(&[signal(State::TurningLeft, at(50))]), at(50), |_| true, |_| 0);
+    assert_eq!(runtime.current, Some(State::TurningLeft));
+}
+
+#[test]
+fn a_turn_on_a_moving_floor_ends_the_walk_after_a_second() {
+    let set = walk_and_turn_set();
+    let now = Instant::now();
+    let at = |ms| now + Duration::from_millis(ms);
+    let mut runtime = Runtime::default();
+    runtime.update(Some(&set), moving(&[signal(State::Walking, now)]), now, |_| true, |_| 0);
+    for (ms, state) in [(100, State::Walking), (1000, State::Walking), (1150, State::TurningLeft)] {
+        runtime.update(Some(&set), moving(&[signal(State::TurningLeft, at(100))]), at(ms), |_| true, |_| 0);
+        assert_eq!(runtime.current, Some(state), "at {ms} ms");
+    }
+}
+
+/// Second Life can end a turn without listing the stand the AO stopped. The
+/// avatar keeps an animation of the AO then, also when the turn ended under
+/// the walk; and a stand the AO never stopped is never started.
+#[test]
+fn a_turn_that_ends_under_the_walk_keeps_an_ao_animation() {
+    let with_stand = walk_and_turn_set();
+    let mut without_stand = with_stand.clone();
+    without_stand.states.remove(&State::Standing);
+    let mut walk_only = without_stand.clone();
+    walk_only.states.remove(&State::TurningLeft);
+    let now = Instant::now();
+    let at = |ms| now + Duration::from_millis(ms);
+    // the last: the AO's stands, and its turns with them, switched off
+    for (set, stands, stand) in [
+        (&with_stand, true, true),
+        (&without_stand, true, false),
+        (&walk_only, true, false),
+        (&with_stand, false, false),
+    ] {
+        let mut runtime = Runtime::default();
+        runtime.stands = stands;
+        let mut sent = Vec::new();
+        for (ms, raw, moving) in [
+            (0, &[signal(State::Standing, now)][..], false),
+            (100, &[signal(State::Walking, at(100))][..], true),
+            (200, &[signal(State::TurningLeft, at(200))][..], true),
+            (250, &[][..], true),
+            (300, &[][..], false),
+            (400, &[][..], false),
+        ] {
+            let (pose, commands) = runtime.update(Some(set), Frame { moving, ..frame(raw) }, at(ms), |_| true, |_| 0);
+            sent.extend(commands);
+            for stock in [State::Standing, State::TurningLeft] {
+                assert!(!sent.contains(&(stock.motion(), true)), "{stock:?} is never started: {sent:?}");
+            }
+            if ms == 200 {
+                assert_eq!(runtime.current, Some(State::Walking));
+                assert!(
+                    !pose.iter().any(|a| a.id == State::TurningLeft.motion()),
+                    "the stock turn is not drawn under the walk"
+                );
+            }
+            if ms >= 200 && stand {
+                let clips = runtime.current.and_then(|s| set.states.get(&s)).map(|c| &c.steps);
+                assert!(
+                    clips.is_some_and(|c| pose.iter().any(|a| c.iter().any(|s| s.members.iter().any(|m| m.asset == a.id)))),
+                    "at {ms} ms: the AO's own animation, {:?}",
+                    runtime.current
+                );
+            }
+        }
+    }
+}
+
+/// With Aurora's movement the walk starts with the key, and the answer to a
+/// turn pressed just before it arrives later: the walk must not stop for it.
+#[test]
+fn a_late_turn_does_not_stop_the_walk_the_keys_started() {
+    use crate::own_motion::{Locomotion, Moving};
+    let set = walk_and_turn_set();
+    let now = Instant::now();
+    let at = |ms| now + Duration::from_millis(ms);
+    let still = Moving {
+        flying: false,
+        simulator: false,
+        drawn: false,
+    };
+    let walk = Some(State::Walking.motion());
+    let stand = signal(State::Standing, now);
+    let turn = signal(State::TurningLeft, at(120));
+    let walked = PlayingAnimation::from_signal(State::Walking.motion(), 7, at(200), None);
+    let mut overlay = Locomotion::default();
+    let mut runtime = Runtime::default();
+    let mut sent = Vec::new();
+    // the key at 100 ms, the turn's answer at 120 (too early for the drawn
+    // avatar to be moving yet), the walk's at 200
+    for (ms, base, wanted) in [
+        (0, &[stand][..], None),
+        (100, &[stand][..], walk),
+        (120, &[turn][..], walk),
+        (150, &[turn][..], walk),
+        (200, &[walked][..], walk),
+        (250, &[walked][..], walk),
+    ] {
+        let drawn = overlay.overlay(base, wanted, still, 0.8, at(ms));
+        let raw = drawn.as_deref().unwrap_or(base);
+        let (_, commands) = runtime.update(Some(&set), frame(raw), at(ms), |_| true, |_| 0);
+        if ms > 100 {
+            assert_eq!(runtime.current, Some(State::Walking), "at {ms} ms");
+            sent.extend(commands);
+        }
+    }
+    // the waiting turn is stopped, as `stop_region_signal` decides
+    sent.retain(|c| *c != (State::TurningLeft.motion(), false));
+    assert!(sent.is_empty(), "the walk starts once: {sent:?}");
+}
+
+/// Aurora's movement, with the keys let go into a turn and maybe pressed
+/// again, at several pings: the simulator answers a round trip later, and
+/// the avatar never slides without the AO's walk.
+#[test]
+fn with_aurora_movement_the_walk_stays_until_the_avatar_has_stopped() {
+    use crate::own_motion::Intent;
+    let set = walk_and_turn_set();
+    let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    world.movement_complete = true;
+    let me = world.agent_id;
+    let (start, off, dt) = (1000, 2000, 1.0f32 / 60.0);
+    for ping in [50, 200, 400] {
+        for back in [None, Some(67), Some(234)] {
+            let case = format!("ping {ping}, back {back:?}");
+            let base = Instant::now();
+            let at = |ms: u64| base + Duration::from_millis(ms);
+            let forward = |ms: u64| (start..off).contains(&ms) || back.is_some_and(|b| ms >= off + b);
+            let mut server = glam::Vec3::new(10.0, 10.0, 20.0);
+            world.agent = Default::default();
+            world.agent.set_predicting(false);
+            world.update_own_locomotion(None, 0.0, at(0), None);
+            world
+                .agent
+                .on_server_update_at(server, glam::Vec3::ZERO, glam::Vec3::ZERO, false, true, at(0));
+            world.agent.set_predicting(true);
+            let mut runtime = Runtime::default();
+            let mut listed: Option<PlayingAnimation> = None;
+            let mut last = world.agent.position;
+            let mut sent = Vec::new();
+            for n in 1..=210u64 {
+                let ms = n * 1000 / 60;
+                let answered = ms.saturating_sub(ping);
+                let walking = forward(answered);
+                let velocity = glam::Vec3::X * if walking { 3.2 } else { 0.0 };
+                server += velocity * dt;
+                world
+                    .agent
+                    .on_server_update_at(server, velocity, glam::Vec3::ZERO, false, true, at(ms));
+                let state = match walking {
+                    true => State::Walking,
+                    false if answered >= off => State::TurningLeft,
+                    false => State::Standing,
+                };
+                if listed.is_none_or(|l| l.id != state.motion()) {
+                    listed = Some(PlayingAnimation::from_signal(state.motion(), n as i32, at(ms), None));
+                }
+                world.animations.insert(me, listed.into_iter().collect());
+                let flags = if forward(ms) { aurora_net::control::AT_POS } else { 0 };
+                let intent = Intent::from_flags(flags, 0.0, false);
+                let rtt = ping as f32 / 1000.0;
+                world.agent.step_prediction(intent, rtt, dt, at(ms));
+                world.update_own_locomotion(intent, rtt + 0.6, at(ms), runtime.suppressed_locomotion());
+                world.agent.update(&Default::default(), false, dt, 5.0);
+                let frame = Frame {
+                    moving: world.own_motion_moving(),
+                    ..frame(world.own_signals())
+                };
+                let (pose, commands) = runtime.update(Some(&set), frame, at(ms), |_| true, |_| 0);
+                let speed = world.agent.position.distance(last) / dt;
+                last = world.agent.position;
+                let walk = &set.states[&State::Walking].steps;
+                let clip = pose.iter().any(|a| walk.iter().any(|s| s.members.iter().any(|m| m.asset == a.id)));
+                assert!(clip || speed < 1.0, "{case}: slides at {speed:.1} m/s, {ms} ms");
+                if ms >= off {
+                    sent.extend(commands);
+                }
+            }
+            sent.retain(|c| *c != (State::TurningLeft.motion(), false));
+            match back {
+                Some(67) => assert!(sent.is_empty(), "{case}: the walk is not sent again: {sent:?}"),
+                Some(_) => assert_eq!(runtime.current, Some(State::Walking), "{case}"),
+                None => assert_eq!(runtime.current, Some(State::TurningLeft), "{case}"),
+            }
+        }
+    }
+}
+
+/// `walk_and_turn_set` with one state left with a step and a layer that play
+/// nothing: empty, as the catalogue keeps them, or with only nil assets, which
+/// it leaves out today but `Runtime::state_assets` skips too.
+fn set_with_hollow(state: State, nil_members: bool) -> Set {
+    let mut set = walk_and_turn_set();
+    let config = set.states.get_mut(&state).expect("the state");
+    config.steps.truncate(1);
+    let mut members = std::mem::take(&mut config.steps[0].members);
+    for member in &mut members {
+        member.asset = Uuid::nil();
+    }
+    members.truncate(nil_members as usize);
+    config.steps[0].members = members.clone();
+    config.tracks = vec![Track {
+        id: Uuid::from_u128(0x7005),
+        name: "Layer".into(),
+        cycle: Cycle::default(),
+        members,
+    }];
+    set
+}
+
+/// A moving walk, a turn 100 ms later, the avatar stopped 100 ms after that:
+/// the state the AO follows in the turn, its drawn animations and all it sent.
+fn walk_into_a_turn(set: &Set) -> (Option<State>, Vec<PlayingAnimation>, Vec<(Uuid, bool)>) {
+    let now = Instant::now();
+    let at = |ms| now + Duration::from_millis(ms);
+    let mut runtime = Runtime::default();
+    let mut sent = Vec::new();
+    runtime.update(Some(set), moving(&[signal(State::Walking, now)]), now, |_| true, |_| 0);
+    let raw = [signal(State::TurningLeft, at(100))];
+    let (pose, commands) = runtime.update(Some(set), moving(&raw), at(100), |_| true, |_| 0);
+    sent.extend(commands);
+    let state = runtime.current;
+    sent.extend(runtime.update(Some(set), frame(&raw), at(200), |_| true, |_| 0).1);
+    (state, pose, sent)
+}
+
+fn assert_the_turn_plays_at_once(set: &Set) {
+    let (state, pose, _) = walk_into_a_turn(set);
+    assert_eq!(state, Some(State::TurningLeft), "nothing of the AO's walk to wait for");
+    assert!(pose.iter().any(|a| a.id == step(set, State::TurningLeft, 0)));
+}
+
+fn assert_the_stock_turn_goes_on(set: &Set) {
+    let (state, _, sent) = walk_into_a_turn(set);
+    assert_eq!(state, Some(State::Walking), "the AO's walk is held");
+    assert!(
+        !sent.iter().any(|(id, _)| *id == State::TurningLeft.motion()),
+        "nothing replaces the stock turn: {sent:?}"
+    );
+}
+
+#[test]
+fn an_empty_walk_group_does_not_hold_up_the_turn() {
+    assert_the_turn_plays_at_once(&set_with_hollow(State::Walking, false));
+}
+
+#[test]
+fn an_empty_turn_group_does_not_stop_the_stock_turn() {
+    assert_the_stock_turn_goes_on(&set_with_hollow(State::TurningLeft, false));
+}
+
+#[test]
+fn a_group_with_only_nil_assets_counts_as_empty() {
+    // both are checked, so that one failure does not hide the other
+    let walk = std::panic::catch_unwind(|| assert_the_turn_plays_at_once(&set_with_hollow(State::Walking, true)));
+    let turn = std::panic::catch_unwind(|| assert_the_stock_turn_goes_on(&set_with_hollow(State::TurningLeft, true)));
+    assert!(walk.is_ok() && turn.is_ok(), "walk {}, turn {}", walk.is_ok(), turn.is_ok());
+}
+
+#[test]
+fn an_empty_group_beside_a_populated_one_still_counts() {
+    // the animation in a step or in a layer, the empty group before or after it
+    for (in_track, empty_first) in [(false, true), (false, false), (true, true), (true, false)] {
+        let mut set = walk_and_turn_set();
+        for state in [State::Walking, State::TurningLeft] {
+            let hollow = set_with_hollow(state, false).states.remove(&state).expect("the state");
+            let config = set.states.get_mut(&state).expect("the state");
+            config.cycle.cycle = false;
+            let full = config.steps.remove(0);
+            let (empty, layer) = (hollow.steps[0].clone(), hollow.tracks[0].clone());
+            let at = empty_first as usize;
+            if in_track {
+                let full = Track {
+                    id: Uuid::from_u128(0x7006),
+                    members: full.members,
+                    ..layer.clone()
+                };
+                config.steps = vec![empty];
+                config.tracks = vec![layer];
+                config.tracks.insert(at, full);
+            } else {
+                config.steps = vec![empty];
+                config.steps.insert(at, full);
+                config.tracks = vec![layer];
+            }
+        }
+        let (state, _, sent) = walk_into_a_turn(&set);
+        let case = format!("layer {in_track}, empty first {empty_first}");
+        assert_eq!(state, Some(State::Walking), "{case}: the walk is held");
+        // an empty step that is the one chosen plays nothing, so it stops nothing
+        let plays = in_track || !empty_first;
+        let full = walk_and_turn_set();
+        assert_eq!(
+            sent.contains(&(step(&full, State::TurningLeft, 0), true)),
+            plays,
+            "{case}: the AO's turn plays after the walk: {sent:?}"
+        );
+        // whether a replaced turn is stopped at all is `stop_region_signal`'s rule
+        assert_eq!(
+            sent.contains(&(State::TurningLeft.motion(), false)),
+            plays && runtime::stop_region_signal(State::TurningLeft, &frame(&[])),
+            "{case}: the stock turn is stopped where the AO plays its own: {sent:?}"
+        );
+    }
+}
+
+#[test]
+fn an_empty_turn_step_whose_turn_it_is_does_not_stop_the_stock_turn() {
+    // the walk plays; the turn has one step that plays and one that is empty
+    let off = Cycle::default();
+    let next = Cycle {
+        cycle: true,
+        ..off.clone()
+    };
+    let random = Cycle {
+        random: true,
+        ..next.clone()
+    };
+    // a cycle enters on the step after its cursor, also the first time
+    for (case, cycle, empty_first, stopped) in [
+        ("no cycle", &off, true, false),
+        ("the cycle goes to the empty step", &next, false, false),
+        ("the cycle goes to the full step", &next, true, true),
+        ("random, the empty step drawn", &random, true, false),
+    ] {
+        let mut set = walk_and_turn_set();
+        let empty = set_with_hollow(State::TurningLeft, false).states[&State::TurningLeft].steps[0].clone();
+        let config = set.states.get_mut(&State::TurningLeft).expect("the turn");
+        config.cycle = cycle.clone();
+        config.steps.truncate(1);
+        config.steps.insert(!empty_first as usize, empty);
+        let (state, _, sent) = walk_into_a_turn(&set);
+        assert_eq!(state, Some(State::Walking), "{case}: the walk is held");
+        let turn: Vec<_> = sent.into_iter().filter(|(id, _)| *id == State::TurningLeft.motion()).collect();
+        // whether a replaced turn is stopped at all is `stop_region_signal`'s rule
+        let stopped = stopped && runtime::stop_region_signal(State::TurningLeft, &frame(&[]));
+        let expected = if stopped {
+            vec![(State::TurningLeft.motion(), false)]
+        } else {
+            vec![]
+        };
+        assert_eq!(turn, expected, "{case}");
+    }
+}
+
+#[test]
+fn a_turn_that_waits_moves_no_cursor() {
+    let mut set = walk_and_turn_set();
+    let config = set.states.get_mut(&State::TurningLeft).expect("the turn");
+    config.cycle = Cycle {
+        cycle: true,
+        random: true,
+        seconds: 1.0,
+    };
+    let slot = config.folder;
+    let now = Instant::now();
+    let at = |ms| now + Duration::from_millis(ms);
+    let mut runtime = Runtime::default();
+    runtime.update(Some(&set), moving(&[signal(State::Walking, now)]), now, |_| true, |_| 0);
+    runtime.take_choices(Some(&set));
+    let raw = [signal(State::TurningLeft, at(100))];
+    for ms in [100, 120, 140] {
+        runtime.update(
+            Some(&set),
+            moving(&raw),
+            at(ms),
+            |_| true,
+            |_| panic!("a roll for a turn that waits"),
+        );
+        assert_eq!(runtime.current, Some(State::Walking), "the walk is held");
+        assert_eq!(runtime.index(State::TurningLeft, slot), 0);
+        assert_eq!(runtime.next_switch(State::TurningLeft, slot), None);
+        assert_eq!(runtime.take_choices(Some(&set)), None);
+    }
 }

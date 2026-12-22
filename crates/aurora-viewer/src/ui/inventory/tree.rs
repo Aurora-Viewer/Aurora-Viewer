@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llsearcheditor.cpp, llui/llsearcheditor.h,
+//   newview/llviewerfoldertype.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, My Suitcase icons)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The pieces of the inventory tree that other trees of inventory reuse (the
 //! Marketplace listings window): the caret and the type icon of a row, its
 //! label, the list frame and its scrolling, the filter field and the outline
@@ -69,14 +82,8 @@ pub fn icon(ui: &mut egui::Ui, icons: &Icons, name: &str, p: &Palette, tint: Opt
 }
 
 /// The label of a row: the whole width, selected or not, in the row font.
-pub fn label(
-    ui: &mut egui::Ui,
-    label: egui::text::LayoutJob,
-    selected: bool,
-    sense: egui::Sense,
-    bold_name: Option<std::sync::Arc<egui::Galley>>,
-) -> egui::Response {
-    let response = super::super::widgets::inventory_item_label(ui, label, selected, sense, bold_name);
+pub fn label(ui: &mut egui::Ui, label: egui::text::LayoutJob, selected: bool, sense: egui::Sense, bold: bool) -> egui::Response {
+    let response = super::super::widgets::inventory_item_label(ui, label, selected, sense, bold);
     super::super::widgets::reveal_search_selection(ui, &response, selected);
     response
 }
@@ -102,9 +109,9 @@ pub fn frame<R>(ui: &mut egui::Ui, p: &Palette, body: impl FnOnce(&mut egui::Ui)
         })
 }
 
-pub fn scroll(ui: &mut egui::Ui, height: f32) -> egui::ScrollArea {
+pub fn scroll(ui: &mut egui::Ui, height: f32) -> crate::ui::scroll_area::ScrollArea {
     // (egui's own salt: the area keeps its saved offset)
-    crate::ui::widgets::scroll_offset::show(ui, egui::ScrollArea::both(), "scroll_area")
+    crate::ui::widgets::scroll_offset::show(ui, crate::ui::scroll_area::ScrollArea::both(), "scroll_area")
         .auto_shrink([false, false])
         .max_width(ui.available_width())
         .max_height(height)
@@ -142,6 +149,7 @@ pub fn search_field(
                 ..centre
             }),
     );
+    crate::ui::widgets::select_on_focus(ui, &field, text);
     if !clear_shown {
         return (field, false);
     }

@@ -1,3 +1,23 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
+//     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloatergrouptitles.cpp, newview/fsfloatergrouptitles.h
+//     Copyright (c) 2012 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/llfloaterenvironmentadjust.cpp,
+//   newview/llfloaterenvironmentadjust.h,
+//   newview/llfloaterpreferenceviewadvanced.cpp,
+//   newview/llfloaterpreferenceviewadvanced.h
+//     Copyright (C) 2011-2018, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! egui user interface.
 
 pub mod about;
@@ -14,9 +34,11 @@ pub mod avatar_render_settings;
 pub mod avatar_welcome;
 pub mod backdrop;
 pub mod balance_gains;
+pub mod bar_scale;
 pub mod bars;
 pub mod bidi;
 pub mod blacklist;
+pub mod board;
 pub mod bumps;
 pub mod sound_explorer;
 pub mod voice_controls;
@@ -60,11 +82,14 @@ pub mod environment;
 pub mod exit;
 pub mod experience_profile;
 pub mod experiences;
+pub mod far_regions;
 pub mod find_shortcut;
 mod floating_text;
 pub mod fly_override;
 pub mod follow;
 pub mod fonts;
+#[cfg(test)]
+mod frame_output_guard;
 pub mod friend_prompt;
 pub mod gestures;
 pub(crate) mod give_drop;
@@ -108,11 +133,13 @@ pub mod notification_center;
 pub mod notifications;
 pub(crate) mod numeric_drag;
 pub mod object_actions;
+pub mod object_stage;
 pub mod omnifilter;
 pub mod options;
 pub mod owned_land;
 pub mod panorama;
 pub mod parcel_icons;
+pub mod password_ime;
 pub mod pay;
 pub mod people;
 pub mod perf;
@@ -138,8 +165,10 @@ pub mod rlva;
 pub mod rlva_selftest;
 pub mod script_queue;
 pub mod scripts;
+pub mod scroll_area;
 pub mod search;
 pub mod second_camera;
+pub mod shader_notice;
 pub mod shape;
 pub mod sheet;
 pub mod signup;
@@ -163,6 +192,7 @@ mod theme_guard;
 pub mod toolbar;
 pub mod uninstall;
 pub mod update;
+pub mod vehicle_hud;
 pub mod viewfinder;
 pub mod voice_tag;
 pub mod wearable;
@@ -198,6 +228,8 @@ pub struct Panels {
     pub snapshot_pano: bool,
     /// The World filters window (`ui/world_look.rs`).
     pub world_look: bool,
+    /// The far terrain's Saved regions window (`ui/far_regions.rs`).
+    pub far_regions: bool,
     pub people: bool,
     pub minimap: bool,
     /// World map (Ctrl+M).
@@ -230,6 +262,11 @@ pub struct Panels {
     pub about_land: bool,
     /// "Region / Estate" (World menu, Alt+R).
     pub region_estate: bool,
+    /// The layouts of About Land and Region / Estate (kept in the
+    /// settings), for their floater ids: a toggle expands the window
+    /// drawn, which has an id per layout.
+    pub about_land_classic: bool,
+    pub region_estate_classic: bool,
     /// "Places" (favorites, landmarks, teleport history, place profiles).
     pub places: bool,
     /// "Search" (Firestorm's legacy search floater, Ctrl+F).
@@ -299,6 +336,15 @@ pub struct Panels {
 }
 
 impl Panels {
+    /// Leave the scene clear on demo startup, even with a saved layout.
+    /// Window gestures need their targets before the first frame. Other
+    /// scenarios (People, Conversations, UI…) open their own windows later.
+    pub fn prepare_demo(&mut self, snap: bool, minimized: bool, resize: Option<&str>) {
+        let target = resize.map(|value| value.split_once(',').map_or("conversations", |(_, window)| window.trim()));
+        self.people = snap || target == Some("people");
+        self.chat = snap || minimized || target == Some("conversations");
+    }
+
     /// The panels of a new session: those the settings recorded at the last
     /// exit, or, without a settings file, the first-launch layout of
     /// `Settings::default` (the radar, the mini-map and Conversations).
@@ -316,6 +362,7 @@ impl Panels {
             snapshot: false,
             snapshot_pano: false,
             world_look: false,
+            far_regions: false,
             people: settings.show_people,
             minimap: settings.show_minimap,
             world_map: false,
@@ -344,6 +391,8 @@ impl Panels {
             contacts: settings.contacts.torn_off,
             about_land: false,
             region_estate: false,
+            about_land_classic: settings.classic_about_land,
+            region_estate_classic: settings.classic_region_estate,
             places: false,
             search: false,
             area_search: false,
@@ -438,6 +487,22 @@ mod tests {
         .into_iter()
         .filter_map(|(name, open)| open.then_some(name))
         .collect()
+    }
+
+    #[test]
+    fn demo_starts_with_people_and_conversations_closed_unless_needed_for_a_gesture() {
+        let settings = Settings::default();
+        let mut panels = Panels::from_settings(&settings);
+        panels.prepare_demo(false, false, None);
+        assert_eq!(open(&panels), ["minimap"]);
+        panels.prepare_demo(false, true, None);
+        assert_eq!(open(&panels), ["chat", "minimap"]);
+        panels.prepare_demo(false, false, Some("drag, people"));
+        assert_eq!(open(&panels), ["people", "minimap"]);
+        panels.prepare_demo(false, false, Some("edge"));
+        assert_eq!(open(&panels), ["chat", "minimap"]);
+        panels.prepare_demo(true, false, None);
+        assert_eq!(open(&panels), ["chat", "people", "minimap"]);
     }
 
     #[test]

@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/skins/default/xui/en/panel_preferences_backup.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Zi Ree (FS:Zi, settings backup)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Preferences › Language and updates: the interface's language, how the
 //! new versions come, whether the `secondlife:` links of web pages open
 //! in this viewer, the backup of the settings (`options/backup.rs`), and
@@ -16,7 +28,13 @@ fn language_choices() -> &'static [(&'static str, String)] {
         aurora_i18n::language_menu_order(&mut languages, aurora_i18n::system_language());
         languages
             .into_iter()
-            .map(|(code, name)| (code, format!("{name} ({code})")))
+            .map(|(code, name)| {
+                let label = match code {
+                    "en" | "en-GB" | "en-AU" => name.to_owned(),
+                    _ => format!("{name} ({code})"),
+                };
+                (code, label)
+            })
             .collect()
     })
 }
@@ -85,17 +103,26 @@ pub fn page(cx: &mut Cx) {
         );
     });
     cx.group(tr!("update-settings"), |cx| {
+        // the package manager installs the updates: the mode and the interval
+        // change nothing. The channel stays: the launch check reads the
+        // minimum version to sign in from that channel's latest release.
+        let packaged = crate::updater::packaged();
+        if packaged {
+            cx.note(tr!("update-packaged-settings"));
+        }
         use crate::updater::Mode;
-        cx.combo(
-            tr!("update-settings"),
-            tr!("update-settings-help"),
-            &field!(update_mode),
-            &[
-                (Mode::Disabled, tr!("update-mode-disabled")),
-                (Mode::Ask, tr!("update-mode-ask")),
-                (Mode::Automatic, tr!("update-mode-auto")),
-            ],
-        );
+        if !packaged {
+            cx.combo(
+                tr!("update-settings"),
+                tr!("update-settings-help"),
+                &field!(update_mode),
+                &[
+                    (Mode::Disabled, tr!("update-mode-disabled")),
+                    (Mode::Ask, tr!("update-mode-ask")),
+                    (Mode::Automatic, tr!("update-mode-auto")),
+                ],
+            );
+        }
         use aurora_updater::feed::Channel;
         cx.combo(
             tr!("update-channel"),
@@ -107,6 +134,9 @@ pub fn page(cx: &mut Cx) {
             ],
         );
         use crate::updater::Interval;
+        if packaged {
+            return;
+        }
         cx.combo(
             tr!("update-interval"),
             tr!("update-interval-help"),
@@ -130,7 +160,7 @@ pub fn page(cx: &mut Cx) {
             if let Handler::Other(program) = &handler {
                 cx.note(&tr!("ui-options-slurl-links-other", program = program.clone()));
             }
-            cx.row(
+            cx.link_as("system.slurl_links").row(
                 tr!("ui-options-slurl-links-open"),
                 tr!("ui-options-slurl-links-open-help"),
                 &Nothing,
@@ -156,9 +186,9 @@ pub fn page(cx: &mut Cx) {
     // settings, so outside the page's reset
     let p = cx.p;
     cx.group(tr!("ui-options-backup"), |cx| {
-        use crate::ui::widgets::{ActionKind, action_button};
+        use crate::ui::widgets::{ActionKind, action_button, action_button_if};
         let size = Vec2::new(0.0, 26.0);
-        cx.row_with(
+        cx.link_as("system.backup_save").row_with(
             tr!("ui-options-backup-save"),
             tr!("ui-options-backup-save-help"),
             &Nothing,
@@ -183,7 +213,7 @@ pub fn page(cx: &mut Cx) {
                 false
             },
         );
-        cx.row_with(
+        cx.link_as("system.backup_restore").row_with(
             tr!("ui-options-backup-restore"),
             tr!("ui-options-backup-restore-help"),
             &Nothing,
@@ -208,12 +238,42 @@ pub fn page(cx: &mut Cx) {
                 false
             },
         );
+        cx.link_as("system.legacy_lists").row_with(
+            tr!("ui-options-legacy-lists"),
+            tr!("ui-options-legacy-lists-help"),
+            &Nothing,
+            |ui, _, st, r| {
+                ui.vertical(|ui| {
+                    let ready = st.legacy_lists_ready;
+                    if action_button_if(
+                        ui,
+                        &p,
+                        "file-import",
+                        tr!("ui-options-legacy-lists-button"),
+                        ActionKind::Flat,
+                        size,
+                        ready,
+                    )
+                    .clicked()
+                    {
+                        r.find_legacy_lists = true;
+                    }
+                    if !ready {
+                        ui.label(RichText::new(tr!("ui-options-legacy-lists-no-account")).size(11.5).color(p.muted));
+                    }
+                    if !st.legacy_lists_status.is_empty() {
+                        ui.add(egui::Label::new(RichText::new(&st.legacy_lists_status).size(11.5).color(p.muted)).wrap());
+                    }
+                });
+                false
+            },
+        );
     });
     // the Legacy Viewer's uninstaller, from the viewer (uninstall.rs): what
     // it registered outside its folders, confirmed first
     cx.group(tr!("ui-options-remove-aurora"), |cx| {
         use crate::ui::widgets::{ActionKind, action_button};
-        cx.row_with(
+        cx.link_as("system.remove_aurora").row_with(
             tr!("ui-options-remove-aurora"),
             tr!("ui-options-remove-aurora-help"),
             &Nothing,

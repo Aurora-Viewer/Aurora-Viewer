@@ -1,13 +1,19 @@
 //! Offline test script of the build tools (demo mode):
 //! `AURORA_DEMO_BUILD="mode,x,y[,part,dx,dy]"`.
 //!
-//! - mode: move | rotate | stretch | face | align | grab | focus | create |
-//!   land | select | select-join (a simulated multi-parcel selection)
-//!   rect | rect-shift | rect-focus | rect-tool (`rect,x,y,-,dx,dy` or
-//!   `rect,object:<id>,-,dx,dy`, then `keep:<id>`): a press through the real
-//!   click path, a drag and its release, logged as `demo rect:`. `keep`
-//!   selects an object first; `focus` loses the focus and `tool` changes
-//!   tool with the button down.
+//! - mode: move | copy | copy-no-rights | rotate | stretch | face | align |
+//!   grab | focus | create | land | select | select-join (a simulated
+//!   multi-parcel selection); `copy` is `move` with Shift held from the press
+//!   on (a shift-drag copy, logged as `build: shift-drag`), `copy-no-rights`
+//!   the same on an object whose copy right the script takes away first
+//!   rect | rect-shift | rect-ctrl | rect-focus | rect-tool
+//!   (`rect,x,y,-,dx,dy` or `rect,object:<id>,-,dx,dy`, then
+//!   `keep:<id>` once per object): a press through the real click path, a
+//!   drag and its release, logged as `demo rect:`. `keep` selects objects
+//!   first; `rect-shift` holds Shift and `rect-ctrl` Ctrl (a deselect
+//!   rectangle, whose box turns red and, with `object:<id>`, surrounds that
+//!   prim); `focus` loses the focus and `tool` changes tool with the button
+//!   down.
 //!   cycle | cycle-linked: nested objects, three CTRL + wheel notches
 //!   (deeper, deeper, nearer), centered on `object:99610`.
 //!   linked-click | linked-click-ready: select a whole object, then switch
@@ -39,6 +45,10 @@
 //!   contents-multi | contents-rename-ready: show task multi-selection or rename.
 //!   contents-move-many: drop every item into inventory at once (two no-copy
 //!   items share one move warning).
+//!   contents-delete: select two items, then Delete: the DeleteItems question.
+//!   contents-perf: open one object's Contents and its listing, doing
+//!   nothing else; with `AURORA_DEMO_CONTENTS_ITEMS=<n>` the object holds
+//!   `n` items, to profile the list at scale (one against a thousand).
 //!   shared | shared-denied: another resident's object with granted / denied editing.
 //!   place: `place,object:<id>,<target id>[,click][,rotate:<side>]` turns
 //!   "Place on surface" on and holds the cursor over the target's top
@@ -62,7 +72,10 @@
 //! `:media` (e.g. `texture:bp`); `:bp-alpha` paints the selection with the
 //! built-in Transparent texture; `:bp-normal` / `:bp-specular` select empty
 //! legacy map channels, and opens `+weights`, `+grid`, `+media`
-//! (e.g. `general+weights+grid`); `contents+permissions` opens bulk rights.
+//! (e.g. `general+weights+grid`); `contents+permissions` opens bulk rights;
+//! `+camera`, `+move`, `+create`, `+land` open those tools' windows (the
+//! Aurora style; the last one is the tool in use), `+edit` gives the tool
+//! back to Edit, their windows staying.
 //! `AURORA_DEMO_BUILD_HANDLES=<percent>` sets the edit handle size.
 //! `AURORA_DEMO_BUILD_FOCUS=off|on` focuses the selected object before the
 //! drag, with edit camera tracking disabled/enabled.
@@ -103,6 +116,8 @@ pub enum Step {
     ContentsSelection(bool),
     /// "New notecard" then "New script" in the Contents tab.
     ContentsNew,
+    /// Delete on the Contents selection: the DeleteItems question opens.
+    ContentsDelete,
     TakeTask(bool),
     /// Every item, selected and dropped together on the inventory root.
     TakeAll,
@@ -111,6 +126,10 @@ pub enum Step {
     Release,
     /// Shift held for the mouse.
     Shift(bool),
+    /// The object loses its copy right (`copy-no-rights`).
+    NoCopy(usize),
+    /// Ctrl held for the mouse (a deselect rectangle).
+    Ctrl(bool),
     /// The window loses the focus with the button down: the release that
     /// never comes is the app's own (WindowEvent::Focused).
     FocusLost,
@@ -149,6 +168,21 @@ fn part_of(s: &str) -> Option<Part> {
         c if c.starts_with('c') => Part::Corner(c[1..].parse().ok()?),
         _ => return None,
     })
+}
+
+/// The screen rectangle around prim `idx` (its box), for a rectangle that
+/// must surround it; none when it is behind the camera.
+fn footprint_px(tool: &BuildTool, world: &World, idx: usize) -> Option<egui::Rect> {
+    let now = Instant::now();
+    let (position, rot, _) = crate::scene::Scene::object_transform(world, idx, now, 0)?;
+    let model = glam::Mat4::from_scale_rotation_translation(world.visual_scale_at(idx, now), rot, position);
+    let mut rect = egui::Rect::NOTHING;
+    for i in 0..8 {
+        let corner = Vec3::new([-0.5, 0.5][i & 1], [-0.5, 0.5][(i >> 1) & 1], [-0.5, 0.5][(i >> 2) & 1]);
+        let (x, y) = tool.cam.project_px(model.transform_point3(corner))?;
+        rect.extend_with(egui::pos2(x, y));
+    }
+    Some(rect)
 }
 
 /// Screen position (physical pixels) of a handle of the current selection.
@@ -239,6 +273,11 @@ pub fn apply_tab(tool: &mut BuildTool) {
             "media" => tool.ui.media_settings = Some(super::ui::MediaSettingsState::new(None)),
             "permissions" => tool.ui.bulk_perms_open = true,
             "next-owner" => tool.ui.contents_rights = crate::ui::inventory::permissions::Rights::Both,
+            "camera" => tool.open_build(Tool::Focus),
+            "move" => tool.open_build(Tool::Grab),
+            "create" => tool.open_build(Tool::Create),
+            "land" => tool.open_build(Tool::Land),
+            "edit" => tool.activate(Tool::Edit),
             _ => {}
         }
     }
@@ -354,6 +393,19 @@ pub fn texture_inventory(world: &mut World) {
     }
 }
 
+/// The overlapping sample prims used by the selection-cycle and rectangle demos.
+pub fn uses_cycle_objects(spec: &str) -> bool {
+    let mut parts = spec.split(',').map(str::trim);
+    match parts.next() {
+        Some("cycle" | "cycle-linked") => true,
+        Some(mode) if mode.starts_with("rect") => parts
+            .filter_map(|part| part.strip_prefix("object:").or_else(|| part.strip_prefix("keep:")))
+            .filter_map(|id| id.parse::<u32>().ok())
+            .any(|id| (99610..=99614).contains(&id)),
+        _ => false,
+    }
+}
+
 /// Optional direct object selection, used for animated-shape captures.
 pub fn target_index(spec: &str, world: &World) -> Option<usize> {
     let target = spec.split(',').nth(1)?.trim().strip_prefix("object:")?;
@@ -367,6 +419,15 @@ pub fn target_index(spec: &str, world: &World) -> Option<usize> {
     }
     let id = target.parse::<u32>().ok()?;
     world.objects.iter().find_map(|(i, o)| (o.key.local_id == id).then_some(i))
+}
+
+/// `copy-no-rights`: the object's root keeps every right but copy, as the
+/// simulator's ObjectUpdate flags would say of a no-copy object.
+pub fn no_copy(world: &mut World, idx: usize) {
+    let root = super::root_of(world, idx);
+    if let Some(o) = world.objects.get_mut(root) {
+        o.update_flags &= !crate::ui::context::flags::OBJECT_COPY;
+    }
 }
 
 /// Another resident's linkset, with effective rights supplied by the demo simulator.
@@ -437,16 +498,23 @@ pub fn steps(spec: &str, frame: u64, tool: &BuildTool, world: &World, s: &BuildS
         };
     }
     if parts[0].starts_with("rect") {
-        let keep = parts
-            .iter()
-            .find_map(|p| p.strip_prefix("keep:")?.parse::<u32>().ok())
-            .and_then(|id| world.objects.iter().find_map(|(i, o)| (o.key.local_id == id).then_some(i)));
         let start = match object {
             Some(idx) => crate::scene::Scene::object_transform(world, idx, Instant::now(), 0).and_then(|(p, _, _)| tool.cam.project_px(p)),
             None => Some((x, y)),
         };
-        let (dx, dy) = (num(h + 1).unwrap_or(120.0), num(h + 2).unwrap_or(0.0));
         let shift = parts[0] == "rect-shift";
+        let ctrl = parts[0] == "rect-ctrl";
+        // a deselect box has to surround the prim: from a corner of its
+        // footprint to the other one
+        let surround = if ctrl {
+            object.and_then(|idx| footprint_px(tool, world, idx))
+        } else {
+            None
+        };
+        let start = surround.map_or(start, |r| Some((r.min.x - 12.0, r.min.y - 12.0)));
+        let (dx, dy) = surround.map_or((num(h + 1).unwrap_or(120.0), num(h + 2).unwrap_or(0.0)), |r| {
+            (r.width() + 24.0, r.height() + 24.0)
+        });
         let log_state = |at: &str| {
             log::info!(
                 "demo rect: {at} selection={:?} hud={} rect={}",
@@ -457,10 +525,22 @@ pub fn steps(spec: &str, frame: u64, tool: &BuildTool, world: &World, s: &BuildS
         };
         return match frame {
             215 => vec![Step::Open(Tool::Edit, EditMode::Move, 6)],
-            225 => keep.into_iter().map(Step::Select).collect(),
+            225 => {
+                let keep: Vec<_> = parts
+                    .iter()
+                    .filter_map(|p| p.strip_prefix("keep:"))
+                    .filter_map(|id| id.parse::<u32>().ok())
+                    .filter_map(|id| world.objects.iter().find_map(|(i, o)| (o.key.local_id == id).then_some(i)))
+                    .collect();
+                if keep.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![Step::SelectMany(keep)]
+                }
+            }
             235 => {
                 log_state("before");
-                let mut steps = vec![Step::Shift(shift)];
+                let mut steps = vec![Step::Shift(shift), Step::Ctrl(ctrl)];
                 steps.extend(start.map(|(x, y)| Step::Cursor(x, y)));
                 steps
             }
@@ -483,7 +563,7 @@ pub fn steps(spec: &str, frame: u64, tool: &BuildTool, world: &World, s: &BuildS
             }
             285 => {
                 log_state("released");
-                vec![Step::Shift(false)]
+                vec![Step::Shift(false), Step::Ctrl(false)]
             }
             _ => Vec::new(),
         };
@@ -579,7 +659,11 @@ pub fn steps(spec: &str, frame: u64, tool: &BuildTool, world: &World, s: &BuildS
             }
             260 if parts[0] == "contents-move-many" => vec![Step::TakeAll],
             260 if parts[0] == "contents-new" => vec![Step::ContentsNew],
-            260 if !matches!(parts[0], "contents-ready" | "contents-new") => vec![Step::TakeTask(parts[0] == "contents-copy")],
+            260 if parts[0] == "contents-delete" => vec![Step::ContentsSelection(false)],
+            270 if parts[0] == "contents-delete" => vec![Step::ContentsDelete],
+            260 if !matches!(parts[0], "contents-ready" | "contents-new" | "contents-delete" | "contents-perf") => {
+                vec![Step::TakeTask(parts[0] == "contents-copy")]
+            }
             _ => Vec::new(),
         };
     }
@@ -781,6 +865,9 @@ pub fn steps(spec: &str, frame: u64, tool: &BuildTool, world: &World, s: &BuildS
     match frame {
         215 => vec![Step::Open(t, m, land)],
         280 if parts[0] == "material-deselect" => vec![Step::CloseEditor],
+        220 if object.is_some() && parts[0] == "copy-no-rights" => {
+            object.into_iter().flat_map(|idx| [Step::NoCopy(idx), Step::Select(idx)]).collect()
+        }
         220 if object.is_some() => object.into_iter().map(Step::Select).collect(),
         230 if bp_alpha_demo() => vec![Step::TransparentDiffuse],
         220 => vec![Step::Cursor(x, y), Step::Press],
@@ -810,16 +897,20 @@ pub fn steps(spec: &str, frame: u64, tool: &BuildTool, world: &World, s: &BuildS
         250 => match handle.and_then(|h| handle_px(tool, world, s, h)) {
             Some((hx, hy)) => {
                 log::info!("demo build: grabbing {:?} at {hx:.0},{hy:.0}", handle);
-                vec![Step::Cursor(hx, hy), Step::Press]
+                // `copy`: Shift held from the press on, a shift-drag copy
+                let shift = matches!(parts[0], "copy" | "copy-no-rights").then_some(Step::Shift(true));
+                shift.into_iter().chain([Step::Cursor(hx, hy), Step::Press]).collect()
             }
             None => Vec::new(),
         },
         // what the drag left, for a restriction arriving during it
+        // a shift-drag copy is let go, and what stays selected logged
+        292 if handle.is_some() && matches!(parts[0], "copy" | "copy-no-rights") => vec![Step::Release, Step::Shift(false)],
         251 | 275 | 300 if handle.is_some() => {
             log::info!(
-                "demo build: frame {frame} drag={} selection={} position={:?}",
+                "demo build: frame {frame} drag={} selection={:?} position={:?}",
                 tool.manip.drag.is_some(),
-                tool.selection.len(),
+                tool.selection.iter().map(|k| k.local_id).collect::<Vec<_>>(),
                 object.and_then(|idx| world.objects.get(idx)).map(|o| o.position),
             );
             if frame == 300 || tool.manip.drag.is_none() {
@@ -900,6 +991,16 @@ pub fn link_setup(world: &mut World, tool: &mut BuildTool, settings: &BuildSetti
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cycle_objects_only_join_demos_that_use_them() {
+        use super::uses_cycle_objects;
+        assert!(uses_cycle_objects("cycle-linked,1,2"));
+        assert!(uses_cycle_objects("rect-ctrl,object:99614"));
+        assert!(uses_cycle_objects("rect,1,2, keep:99610"));
+        assert!(!uses_cycle_objects("rect-ctrl,object:996140"));
+        assert!(!uses_cycle_objects("create,object:99614"));
+    }
+
     #[test]
     fn bp_alpha_needs_the_texture_tab() {
         assert!(super::is_bp_alpha_tab("texture:bp-alpha"));

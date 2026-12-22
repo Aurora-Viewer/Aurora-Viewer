@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaterperformance.cpp, newview/fsfloaterperformance.h
+//     Copyright (C) 2021, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/floater_fs_performance.xml,
+//   newview/skins/default/xui/en/panel_fs_performance_autotune.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Target frame rate: the Legacy Viewer's Autotune (settings/autotune.rs),
 //! as its Performance window has it (floater_fs_performance.xml: Target
 //! Frame Rate, Start / Stop, Continuous, Tuning Strategy;
@@ -93,7 +108,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, m: &mut Monitor, out: &mut Ve
     super::heading(ui, p, tr!("autotune-title"), tr!("autotune-sub"), |ui| {
         draw::pill(ui, p, status_color(p, v.status), status_text(v.status));
     });
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("monitor-autotune")
         .auto_shrink([false, false])
         .show(ui, |ui| {

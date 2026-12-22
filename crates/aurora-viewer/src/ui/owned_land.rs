@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterlandholdings.cpp, newview/llfloaterlandholdings.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! LLFloaterLandHoldings (indra/newview/llfloaterlandholdings.cpp,
 //! originally LGPL 2.1): personal parcels and contributions to groups.
 
@@ -39,7 +50,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, open: &mut bool
             refresh = true;
         }
         widgets::divider(ui, p);
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        crate::ui::scroll_area::ScrollArea::vertical().show(ui, |ui| {
             let list = world.group_money.get(&Uuid::nil()).and_then(|g| g.parcels.as_ref());
             if let Some(list) = list {
                 let mut order: Vec<_> = list.iter().collect();

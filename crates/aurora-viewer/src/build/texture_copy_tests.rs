@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llinventoryfilter.cpp, newview/llinventoryfilter.h,
+//   newview/llmaterialeditor.cpp, newview/llmaterialeditor.h,
+//   llinventory/llpermissions.cpp, llinventory/llpermissions.h,
+//   newview/llselectmgr.cpp, newview/lltooldraganddrop.cpp,
+//   newview/lltooldraganddrop.h, newview/llviewerinventory.cpp
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 use super::*;
 use crate::ui::context::flags::OBJECT_YOU_OWNER;
 use crate::world::inventory::{FetchState, Folder};
@@ -156,6 +171,7 @@ fn only_a_limited_item_goes_into_the_target_contents() {
     let object = w.objects.get(idx).expect("object").full_id;
     tool.on_task_inventory(&w, object, Some(1), Vec::new());
     tool.out.clear();
+    let listed = tool.contents.objects[&object].generation;
     assert_eq!(tool.retain_for_paste(&w, idx, no_transfer), Retain::Done);
     assert!(
         tool.out.iter().any(|c| matches!(
@@ -163,6 +179,10 @@ fn only_a_limited_item_goes_into_the_target_contents() {
             aurora_net::NetCommand::Build(BuildCmd::UpdateTaskInventory { item, .. }) if item.item_id == no_transfer
         )),
         "the item goes into the contents"
+    );
+    assert_ne!(
+        tool.contents.objects[&object].generation, listed,
+        "the Contents list rebuilds its rows for the new item"
     );
     // once there, a second face does not send it again
     tool.out
@@ -196,6 +216,7 @@ fn a_material_copies_from_an_object_with_every_right() {
     let object = w.objects.get(idx).expect("object").full_id;
     let held = aurora_net::build::TaskItem {
         asset_id: ASSET,
+        owner_id: w.agent_id,
         owner_mask: COPY_ONLY,
         ..Default::default()
     };
@@ -458,6 +479,7 @@ fn pbr_controls_edit_with_modify_on_the_object_and_its_material_item() {
         id: Uuid::from_u128(5),
         asset_id: ASSET,
         asset_type: AT_MATERIAL,
+        owner: w.agent_id,
         owner_mask: rules::COPY | rules::TRANSFER,
         ..Default::default()
     };

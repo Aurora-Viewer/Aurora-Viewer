@@ -1,10 +1,21 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llvoicewebrtc.cpp
+//     Copyright (C) 2023, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Spatial state (listener / avatar) and the participant table.
 //!
 //! Ported from Firestorm's `indra/newview/llvoicewebrtc.cpp`
 //! (`setAvatarPosition`, `setListenerPosition`, `enforceTether`,
 //! `sendPositionUpdate`, `OnDataReceivedImpl`).
 //! Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project.
-//! Licensed under the GNU Lesser General Public License, version 2.1.
+//! Originally LGPL 2.1, distributed here under GPL-3.0-or-later (NOTICE.md).
 
 use std::collections::{HashMap, HashSet};
 
@@ -45,15 +56,18 @@ impl Default for SpatialState {
 }
 
 impl SpatialState {
-    /// `updatePosition`: listener first, then the avatar (raised to head
-    /// height by 1 m), then the 50 m tether.
+    /// `updatePosition`: listener first, then the avatar, then the 50 m
+    /// tether. `avatar_pos` is already at head height: the viewer raises it
+    /// by 1 m, as LLWebRTCVoiceClient::updatePosition does, and the "avatar"
+    /// ear starts from that raised position too (`mAvatarPosition`), so the
+    /// metre is added there once, not again here.
     pub(crate) fn update(&mut self, avatar_pos: DVec3, avatar_rot: Quat, listener_pos: DVec3, listener_rot: Quat) {
         if !(avatar_pos.is_finite() && listener_pos.is_finite() && avatar_rot.is_finite() && listener_rot.is_finite()) {
             return;
         }
         self.known = true;
         self.set_listener(listener_pos, listener_rot);
-        self.set_avatar(avatar_pos + DVec3::new(0.0, 0.0, 1.0), avatar_rot);
+        self.set_avatar(avatar_pos, avatar_rot);
         self.enforce_tether();
     }
 
@@ -148,7 +162,18 @@ impl ParticipantTable {
 
     /// Applies updates like `OnDataReceivedImpl`; returns the mute / gain
     /// message to send back for newly joined participants, if any.
-    pub(crate) fn apply(&mut self, updates: &[ParticipantUpdate], prefs: &LocalPrefs, spatial: bool, self_id: Uuid) -> Option<String> {
+    /// `primary_region` is whether this connection is to the agent's own
+    /// region (`is_primary_region`): on a spatial channel, a neighbour's
+    /// server is believed on moderator mutes only for the participants it
+    /// reports as primary there.
+    pub(crate) fn apply(
+        &mut self,
+        updates: &[ParticipantUpdate],
+        prefs: &LocalPrefs,
+        spatial: bool,
+        primary_region: bool,
+        self_id: Uuid,
+    ) -> Option<String> {
         let mut mutes = Vec::new();
         let mut gains = Vec::new();
         for up in updates {
@@ -189,7 +214,10 @@ impl ParticipantTable {
                 if let Some(v) = up.speaking {
                     p.speaking = v;
                 }
-                if let Some(m) = up.moderator_muted {
+                // "ignore muted flags from non-primary server"
+                if let Some(m) = up.moderator_muted
+                    && (!spatial || primary_region || primary)
+                {
                     p.moderator_muted = m;
                 }
             }
@@ -207,9 +235,10 @@ mod tests {
     fn spatial_dirty_tracking_and_tether() {
         let mut s = SpatialState::default();
         assert_eq!(s.take_message(true), None, "nothing before the first update");
-        let avatar = DVec3::new(1000.0, 2000.0, 30.0);
+        let avatar = DVec3::new(1000.0, 2000.0, 31.0);
         s.update(avatar, Quat::IDENTITY, avatar, Quat::IDENTITY);
         let first = s.take_message(false).unwrap();
+        // the head position given is sent as it is: no second metre
         assert!(first.contains(r#""sp":{"x":100000,"y":200000,"z":3100}"#), "{first}");
         // Same input -> nothing new unless forced.
         s.update(avatar, Quat::IDENTITY, avatar, Quat::IDENTITY);
@@ -224,10 +253,9 @@ mod tests {
         s.update(avatar, Quat::from_rotation_z(0.5), avatar, Quat::IDENTITY);
         assert!(s.take_message(false).is_some());
         // Camera 200 m away is pulled back to 50 m from the (head-height) avatar.
-        let far = avatar + DVec3::new(200.0, 0.0, 1.0);
+        let far = avatar + DVec3::new(200.0, 0.0, 0.0);
         s.update(avatar, Quat::from_rotation_z(0.5), far, Quat::IDENTITY);
-        let head = avatar + DVec3::new(0.0, 0.0, 1.0);
-        assert!((s.listener().distance(head) - 50.0).abs() < 1e-6);
+        assert!((s.listener().distance(avatar) - 50.0).abs() < 1e-6);
         assert!(s.take_message(false).is_some());
         // Non-finite input is rejected.
         s.update(DVec3::NAN, Quat::IDENTITY, avatar, Quat::IDENTITY);
@@ -245,7 +273,7 @@ mod tests {
         let mut t = ParticipantTable::default();
 
         let msg = format!(r#"{{"{me}":{{"j":{{"p":true}}}},"{a}":{{"j":{{"p":true}},"p":128,"v":true}},"{b}":{{"j":{{}}}}}}"#);
-        let reply = t.apply(&parse_data_message(&msg).unwrap(), &prefs, true, me).unwrap();
+        let reply = t.apply(&parse_data_message(&msg).unwrap(), &prefs, true, true, me).unwrap();
         // b joined as non-primary on a spatial channel: not listed, but the
         // mute is still sent (as Firestorm does).
         assert_eq!(reply, format!(r#"{{"m":{{"{b}":true}},"ug":{{"{a}":100}}}}"#));
@@ -257,12 +285,12 @@ mod tests {
 
         // Updates for unknown participants are ignored.
         let msg = format!(r#"{{"{b}":{{"v":true}}}}"#);
-        assert_eq!(t.apply(&parse_data_message(&msg).unwrap(), &prefs, true, me), None);
+        assert_eq!(t.apply(&parse_data_message(&msg).unwrap(), &prefs, true, true, me), None);
         assert_eq!(t.list().len(), 2);
 
         // Leaves remove others but never ourselves.
         let msg = format!(r#"{{"{a}":{{"l":true}},"{me}":{{"l":true}}}}"#);
-        t.apply(&parse_data_message(&msg).unwrap(), &prefs, true, me);
+        t.apply(&parse_data_message(&msg).unwrap(), &prefs, true, true, me);
         let list = t.list();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].agent_id, me);
@@ -270,7 +298,32 @@ mod tests {
         // Ad-hoc channels accept non-primary joins.
         let mut t = ParticipantTable::default();
         let msg = format!(r#"{{"{b}":{{"j":{{}},"m":true}}}}"#);
-        t.apply(&parse_data_message(&msg).unwrap(), &LocalPrefs::default(), false, me);
+        t.apply(&parse_data_message(&msg).unwrap(), &LocalPrefs::default(), false, false, me);
         assert!(t.list()[0].moderator_muted);
+    }
+
+    /// LLVoiceWebRTCConnection::OnDataReceivedImpl: a neighbour region's
+    /// server is believed on a moderator mute only for a participant it
+    /// reports as primary there, the agent's own region's server always.
+    #[test]
+    fn a_neighbour_server_mutes_only_its_own_primary_participants() {
+        let me = Uuid::from_u128(1);
+        let a = Uuid::from_u128(2);
+        let prefs = LocalPrefs::default();
+        let mut t = ParticipantTable::default();
+        let join = format!(r#"{{"{a}":{{"j":{{"p":true}}}}}}"#);
+        t.apply(&parse_data_message(&join).unwrap(), &prefs, true, false, me);
+        // a mute flag alone, from the neighbour's server: ignored
+        let mute = format!(r#"{{"{a}":{{"m":true}}}}"#);
+        t.apply(&parse_data_message(&mute).unwrap(), &prefs, true, false, me);
+        assert!(!t.list()[0].moderator_muted);
+        // with the participant's primary join in the same message: taken
+        let both = format!(r#"{{"{a}":{{"j":{{"p":true}},"m":true}}}}"#);
+        t.apply(&parse_data_message(&both).unwrap(), &prefs, true, false, me);
+        assert!(t.list()[0].moderator_muted);
+        // the agent's own region's server: always taken
+        let unmute = format!(r#"{{"{a}":{{"m":false}}}}"#);
+        t.apply(&parse_data_message(&unmute).unwrap(), &prefs, true, true, me);
+        assert!(!t.list()[0].moderator_muted);
     }
 }

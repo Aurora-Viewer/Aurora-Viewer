@@ -1,3 +1,25 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llmenugl.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/piemenu.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2011, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/menu_pie_attachment_self.xml,
+//   newview/skins/default/xui/en/menu_pie_avatar_other.xml,
+//   newview/skins/default/xui/en/menu_pie_avatar_self.xml,
+//   newview/skins/default/xui/en/menu_pie_land.xml,
+//   newview/skins/default/xui/en/menu_pie_object.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Radial world menus after PieMenu::{show,handleHover,handleMouseButtonUp}
 //! (Firestorm indra/newview/piemenu.cpp, originally LGPL 2.1) and menu_pie_*.xml.
 //! Eight fixed directions, clockwise screen coordinates reversed to match SL,
@@ -136,7 +158,19 @@ fn layout(target: &Target, entries: &[Entry]) -> Vec<Entry> {
             vec![profile, groups, remove, sit, scripts, blank(), appearance, textures]
         }
         Target::Attachment { .. } => {
-            let profile = take_icon(&mut rest, "info-circle-filled");
+            // menu_pie_attachment_self.xml: "Profile..." opens our own
+            // profile (ShowAgentProfile agent), not the attachment's.
+            // Visible difference: Object profile and Community, Aurora
+            // additions Firestorm's pie does not have, go into More.
+            let community = take_icon(&mut rest, "users-group");
+            let mut community = match community.kind {
+                Kind::Submenu(e) => e,
+                _ => Vec::new(),
+            };
+            let profile = take_action(&mut community, |a| matches!(a, CtxAction::Profile(_)));
+            if !community.is_empty() {
+                rest.push(submenu("users-group", aurora_i18n::tr!("ui-context-community"), community));
+            }
             let drop = take_action(&mut rest, |a| matches!(a, CtxAction::Drop(_)));
             let sit = seated(&mut rest);
             let detach = take_action(&mut rest, |a| matches!(a, CtxAction::Detach(_)));
@@ -506,6 +540,34 @@ mod tests {
     }
 
     #[test]
+    fn the_whole_appearance_export_is_on_the_appearance_ring_after_edit_shape() {
+        let target = Target::Avatar {
+            id: uuid::Uuid::nil(),
+            own: true,
+            attachment: None,
+        };
+        let facts = Facts {
+            worn_shape: Some(uuid::Uuid::from_u128(43)),
+            appearance_xml_export: true,
+            ..Default::default()
+        };
+        let entries = super::super::entries::world_menu(&target, &facts, Vec3::ZERO);
+        let root = layout(&target, &entries);
+        let Kind::Submenu(slices) = &root.iter().find(|e| e.icon == "man-filled").expect("Appearance").kind else {
+            panic!("Appearance is a submenu");
+        };
+        assert_eq!(slices.len(), SLICES);
+        let at = slices[..SLICES - 1]
+            .iter()
+            .position(|e| matches!(e.kind, Kind::Action(CtxAction::ExportAppearanceXml)))
+            .expect("on the ring, not in More");
+        assert!(
+            matches!(slices[at - 1].kind, Kind::Action(CtxAction::EditWorn(_))),
+            "after Edit shape"
+        );
+    }
+
+    #[test]
     fn the_pie_takes_the_pointer_on_its_square_only() {
         let ctx = egui::Context::default();
         let facts = Facts::default();
@@ -824,6 +886,24 @@ mod tests {
                 _ => {}
             }
         }
+    }
+
+    /// menu_pie_attachment_self.xml: our own profile on the right, Drop
+    /// above it; the attachment's Object profile stays in More.
+    #[test]
+    fn own_attachment_pie_opens_our_profile_on_the_right() {
+        let me = uuid::Uuid::from_u128(7);
+        let facts = Facts { me, ..Default::default() };
+        let target = Target::Attachment {
+            key: crate::world::objects::ObjKey { region: 1, local_id: 2 },
+        };
+        let radial = layout(&target, &super::super::entries::world_menu(&target, &facts, Vec3::ZERO));
+        assert!(matches!(&radial[0].kind, Kind::Action(CtxAction::Profile(id)) if *id == me));
+        assert!(matches!(&radial[1].kind, Kind::Action(CtxAction::Drop(_))));
+        let mut more = Vec::new();
+        actions(std::slice::from_ref(&radial[2]), &mut more);
+        assert!(more.iter().any(|a| a.starts_with("ObjectProfile(")), "{more:?}");
+        assert!(more.iter().any(|a| a.starts_with("OpenPeople(2)")), "{more:?}");
     }
 
     #[test]

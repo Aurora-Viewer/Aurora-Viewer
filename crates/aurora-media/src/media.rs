@@ -1,3 +1,26 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llwindow/llkeyboardmacosx.cpp, llwindow/llkeyboardmacosx.h,
+//   newview/llmimetypes.cpp, newview/llmimetypes.h,
+//   llplugin/llpluginclassmedia.cpp, llplugin/llpluginclassmedia.h,
+//   llplugin/llpluginclassmediaowner.h, llcommon/llsdutil.cpp,
+//   llcommon/llsdutil.h, newview/llviewermedia.cpp,
+//   llwindow/llwindowmacosx.cpp, llwindow/llwindowmacosx.h,
+//   llwindow/llwindowsdl.cpp, llwindow/llwindowsdl.h,
+//   media_plugins/cef/media_plugin_cef.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/mime_types.xml,
+//   newview/skins/default/xui/en/mime_types_linux.xml,
+//   newview/skins/default/xui/en/mime_types_mac.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! One media instance (LLPluginClassMedia): size negotiation with the
 //! plugin, shared-memory pixels, dirty rectangles, status / navigation /
 //! time events, input forwarding and transport controls.
@@ -380,7 +403,19 @@ impl MediaPlugin {
         let env: Vec<(String, String)> = stream_volume.iter().map(crate::stream_volume::StreamVolume::env).collect();
         #[cfg(not(target_os = "linux"))]
         let env: Vec<(String, String)> = Vec::new();
-        let process = PluginProcess::launch(&paths.launcher, &paths.plugin_dir, &file, &env)?;
+        let mut process = PluginProcess::launch(&paths.launcher, &paths.plugin_dir, &file, &env)?;
+        // a profile folder of its own, gone with this process, not at the
+        // next start as in the Second Life viewer (cef_profile.rs)
+        let profile = (plugin == "media_plugin_cef")
+            .then(|| process.pid())
+            .flatten()
+            .and_then(|pid| crate::cef_profile::Profile::create(&browser.cache_path, pid));
+        let cache_path = profile
+            .as_ref()
+            .map_or_else(|| browser.cache_path.clone(), crate::cef_profile::Profile::cache_path);
+        if let Some(profile) = profile {
+            process.remove_profile_after_exit(profile);
+        }
         let mut m = MediaPlugin {
             process,
             file_picker: None,
@@ -437,7 +472,7 @@ impl MediaPlugin {
         // newSourceFromMediaType: settings first, the media init last
         m.send(
             PluginMessage::new(CLASS_MEDIA, "set_user_data_path")
-                .with("cache_path", browser.cache_path.as_str())
+                .with("cache_path", cache_path.as_str())
                 .with("username", browser.username.as_str())
                 .with("cef_log_file", browser.cef_log_file.as_str())
                 .with("cef_verbose_log", false),
@@ -763,7 +798,8 @@ impl MediaPlugin {
     }
 
     /// Linux native key data, as LLWindowSDL::getNativeKeyData of the SDL2
-    /// build (indra/llwindow/llwindowsdl2.cpp): the SDL keycode (or the typed
+    /// build (indra/llwindow/llwindowsdl.cpp, llwindowsdl2.cpp before
+    /// Firestorm's SDL rename): the SDL keycode (or the typed
     /// UTF-16 unit), its Windows virtual key, the GDK-like modifier mask
     /// (shift 1, control 4, alt 8) and the kind of input.
     pub fn native_key_data_sdl(virtual_key: u32, virtual_key_win: u32, modifiers: u32, input_type: &str) -> Llsd {

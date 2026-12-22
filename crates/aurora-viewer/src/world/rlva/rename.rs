@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llviewerfoldertype.cpp, newview/llviewerfoldertype.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvhandler.cpp
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvinventory.cpp
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! RlvRenameOnWearObserver (rlvinventory.cpp, originally LGPL 2.1).
 //! Observe actual attachment arrivals, rather than repeatedly undoing a user's
 //! later manual rename. Inventory work stays asynchronous and bounded.
@@ -403,6 +420,7 @@ mod tests {
     fn fixture(modify: bool) -> (Inventory, Uuid, Uuid, HashMap<u8, String>) {
         let mut inv = Inventory {
             root: Uuid::from_u128(1),
+            owner: Uuid::from_u128(5),
             ..Default::default()
         };
         let shared = Uuid::from_u128(2);
@@ -437,6 +455,7 @@ mod tests {
                 parent,
                 name: "Bracelet".into(),
                 asset_type: 6,
+                owner: inv.owner,
                 owner_mask: if modify { actions::MODIFY } else { 0 },
                 ..Default::default()
             },
