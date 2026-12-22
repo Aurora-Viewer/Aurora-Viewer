@@ -1,4 +1,4 @@
-//! AURORA_DEMO_PATHING=wall|dead-end|doorway|stairs|bridge|dense[,follow]:
+//! AURORA_DEMO_PATHING=wall|dead-end|doorway|stairs|bridge[,follow] or dense:
 //! a walk round obstacles (src/pathing) on a bare deck in the sky, as a
 //! double-click walk starts one, or following the demo's resident, who walks
 //! round them first.
