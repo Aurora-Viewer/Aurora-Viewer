@@ -1294,12 +1294,17 @@ import-mesh-model-help = ウェイト表示でメッシュを着せるモデル�
 import-mesh-pose = ポーズ
 import-mesh-pose-t = Tポーズ
 import-mesh-pose-a = Aポーズ
-import-mesh-pose-ao = あなたのAOから
-import-mesh-pose-from-ao = { $pose } · あなたのAO
-import-mesh-pose-ao-none = あなたのAOには、これらのポーズのアニメーションがまだありません。
-import-mesh-pose-ao-missing = あなたのAOに未設定：{ $poses }
-import-mesh-pose-ao-open = AOウィンドウを開く
-import-mesh-pose-help = ウェイト表示での体の動き：静止したTポーズかAポーズ、またはあなたのAOにアニメーションがある動作。
+import-mesh-pose-ao = あなたのAurora AOから
+import-mesh-pose-from-ao = { $pose } · Aurora AO
+import-mesh-pose-ao-none =
+    立つ、歩く、走る、座る、飛ぶ姿も見てみませんか？
+    Aurora AO（アニメーションオーバーライダー）にアニメーションを追加してください。
+import-mesh-pose-ao-missing =
+    Aurora AOにまだないポーズ：{ $poses }
+    アニメーションを追加すると、ここに表示されます。
+import-mesh-pose-ao-more = その他のポーズ
+import-mesh-pose-ao-open = Aurora AOを設定する
+import-mesh-pose-help = ウェイト表示での体の動き：静止したTポーズかAポーズ、またはあなたのAurora AOにアニメーションがある動作。
 import-reset-settings = パラメータをリセット
 import-preview-background = 背景
 import-preview-physics-fill = 物理の塗りつぶし

@@ -1327,12 +1327,17 @@ import-mesh-model-help = What wears the mesh in the Weights view. Only the previ
 import-mesh-pose = Pose
 import-mesh-pose-t = T-pose
 import-mesh-pose-a = A-pose
-import-mesh-pose-ao = From your AO
-import-mesh-pose-from-ao = { $pose } · your AO
-import-mesh-pose-ao-none = Your AO has no animations for these poses yet.
-import-mesh-pose-ao-missing = Not set up in your AO: { $poses }
-import-mesh-pose-ao-open = Open the AO window
-import-mesh-pose-help = What the body does in the Weights view: a still T-pose or A-pose, or a move your AO has an animation for.
+import-mesh-pose-ao = From your Aurora AO
+import-mesh-pose-from-ao = { $pose } · Aurora AO
+import-mesh-pose-ao-none =
+    Want to see it stand, walk, run, sit or fly?
+    Add those animations to your Aurora AO (animation overrider).
+import-mesh-pose-ao-missing =
+    Not in your Aurora AO yet: { $poses }
+    Add animations for them to see them here.
+import-mesh-pose-ao-more = More poses
+import-mesh-pose-ao-open = Set up your Aurora AO
+import-mesh-pose-help = What the body does in the Weights view: a still T-pose or A-pose, or a move your Aurora AO has an animation for.
 import-reset-settings = Reset settings
 import-preview-background = Background
 import-preview-physics-fill = Physics fill

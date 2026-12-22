@@ -1327,12 +1327,17 @@ import-mesh-model-help = Ce qui porte le mesh dans la vue Poids. Seul l’aperç
 import-mesh-pose = Pose
 import-mesh-pose-t = Pose en T
 import-mesh-pose-a = Pose en A
-import-mesh-pose-ao = De votre AO
-import-mesh-pose-from-ao = { $pose } · votre AO
-import-mesh-pose-ao-none = Votre AO n’a pas encore d’animation pour ces poses.
-import-mesh-pose-ao-missing = Non configuré dans votre AO : { $poses }
-import-mesh-pose-ao-open = Ouvrir la fenêtre de l’AO
-import-mesh-pose-help = Ce que fait le corps dans la vue Poids : une pose en T ou en A immobile, ou un mouvement pour lequel votre AO a une animation.
+import-mesh-pose-ao = De votre AO Aurora
+import-mesh-pose-from-ao = { $pose } · AO Aurora
+import-mesh-pose-ao-none =
+    Envie de le voir debout, marcher, courir, s’asseoir ou voler ?
+    Ajoutez ces animations à votre AO Aurora (gestionnaire d’animations).
+import-mesh-pose-ao-missing =
+    Pas encore dans votre AO Aurora : { $poses }
+    Ajoutez-y leurs animations pour les voir ici.
+import-mesh-pose-ao-more = Plus de poses
+import-mesh-pose-ao-open = Configurer votre AO Aurora
+import-mesh-pose-help = Ce que fait le corps dans la vue Poids : une pose en T ou en A immobile, ou un mouvement pour lequel votre AO Aurora a une animation.
 import-reset-settings = Réinitialiser les paramètres
 import-preview-background = Fond
 import-preview-physics-fill = Surface physique

@@ -1325,6 +1325,7 @@ fn pose_menu(ui: &mut egui::Ui, p: &Palette, prefs: &mut Preferences, chosen: Me
         if !usable.is_empty() {
             crate::ui::menu::separator(ui, p);
         }
+        crate::ui::menu::heading(ui, p, aurora_i18n::tr!("import-mesh-pose-ao-more"));
         crate::ui::menu::info(ui, p, "info-circle-filled", &line);
         if ao.folders != AoFolders::Loading && crate::ui::menu::item(ui, p, "settings-filled", aurora_i18n::tr!("import-mesh-pose-ao-open"))
         {
