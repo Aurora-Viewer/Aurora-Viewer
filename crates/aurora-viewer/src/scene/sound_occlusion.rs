@@ -830,6 +830,13 @@ impl Scene {
     /// and grass, every face at alpha 0) and while its geometry is not
     /// ready.
     pub(super) fn sound_surface(&self, world: &World, idx: usize, now: Instant) -> Option<Surface> {
+        let masks = &self.textures.pick_masks;
+        self.surface_of(world, idx, now, |pass, tex| !see_through(pass, masks.get(&tex).map(|m| m.open())))
+    }
+
+    /// `sound_surface` with the drawn faces `keep` retains, by their pass
+    /// and their texture.
+    fn surface_of(&self, world: &World, idx: usize, now: Instant, keep: impl Fn(Pass, Uuid) -> bool) -> Option<Surface> {
         let (g, o) = (self.gpu.get(idx)?, world.objects.get(idx)?);
         if g.hud
             || g.is_avatar
@@ -841,12 +848,11 @@ impl Scene {
         {
             return None;
         }
-        let masks = &self.textures.pick_masks;
         let faces = g
             .faces
             .iter()
             .filter(|f| f.pass != Pass::Hidden && f.te_index < 64)
-            .filter(|f| !see_through(f.pass, masks.get(&f.tex_id).map(|m| m.open())))
+            .filter(|f| keep(f.pass, f.tex_id))
             .fold(0u64, |m, f| m | (1 << f.te_index));
         if faces == 0 {
             return None;
@@ -866,8 +872,9 @@ impl Scene {
 
 impl Scene {
     /// How far along `from`..`to` (metres from `from`) the first wall
-    /// stands, with the faces and the terrain that block a sound; None when
-    /// the way is free. Avatars and what they wear never block. The Shape
+    /// stands; None when the way is free. Every drawn face counts, a fence
+    /// or leaves that let a sound through too (they hide the avatar), and
+    /// the terrain; avatars and what they wear never do. The Shape
     /// Studio's camera keeps out of walls with it (MCD Next's wall check).
     /// On the main thread: a few objects, a few times a second.
     pub fn segment_block(&self, world: &World, from: Vec3, to: Vec3, now: Instant) -> Option<f32> {
@@ -875,7 +882,7 @@ impl Scene {
         self.pick.segment_candidates(&[(from, to)], 0.05, &mut candidates);
         let wall = candidates
             .iter()
-            .filter_map(|&(idx, _)| nearest_hit(&self.sound_surface(world, idx, now)?, from, to - from, true))
+            .filter_map(|&(idx, _)| nearest_hit(&self.surface_of(world, idx, now, |_, _| true)?, from, to - from, true))
             .reduce(f32::min);
         let hidden = |end: Vec3| terrain_blocks(from, end, |p| world.ground_height(p));
         let ground = hidden(to).then(|| {
@@ -1590,6 +1597,14 @@ mod tests {
         let nobody = Uuid::from_u128(0x5);
         assert_eq!(amount(&world, &scene, Vec3::new(5.0, 0.0, 50.0), nobody), 0.0);
         assert_eq!(amount(&world, &scene, Vec3::new(9.0, 0.0, 50.0), nobody), 0.5);
+        // the Shape Studio's camera does not see through it: it is stopped
+        // by the leaves as by the wall they stand for
+        let (ear, behind) = (Vec3::new(0.0, 0.0, 50.0), Vec3::new(5.0, 0.0, 50.0));
+        let (walls, solid, _, _) = indexed();
+        let wall = solid.segment_block(&walls, ear, behind, Instant::now()).expect("a wall");
+        let leaf = scene.segment_block(&world, ear, behind, Instant::now()).expect("leaves");
+        assert!((wall - leaf).abs() < 1e-3 && wall > 0.0 && wall < 5.0, "{wall} {leaf}");
+        assert_eq!(scene.segment_block(&world, ear, ear + Vec3::X * 0.5 * wall, Instant::now()), None);
     }
 
     #[test]
