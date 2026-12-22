@@ -224,7 +224,9 @@ pub struct PosedGroup {
 /// that stands and breathes, a door that opened a minute ago, the faces
 /// that wait for the next still set. Grain under the hair and between the
 /// limbs of every avatar whenever the view moved (2026-12-04, grid report).
-/// A shadow now keeps its history for as long as what casts it lets it.
+/// A shadow now keeps its history for as long as what casts it lets it: on
+/// a body, the point the ray met, by its own joints (rt_common.wgsl
+/// `pose_step`).
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct Motion {
     /// Three rows (3×4, row-major) that give, from a point of it now (x,
@@ -232,7 +234,9 @@ pub struct Motion {
     /// level was placed: all zero for one that kept its place.
     pub came: [f32; 12],
     /// How far its pose moves its points a frame besides, lately (m): a
-    /// skeleton built again ([`Skeleton::pace`]).
+    /// skeleton built again ([`Skeleton::pace`]), its fastest joint's. The
+    /// rays take it for every point only where last frame's joints are not
+    /// on the GPU ([`Motion::words`]).
     pub pace: f32,
 }
 
@@ -264,10 +268,17 @@ impl Motion {
     }
 
     /// As the posed records keep it, before the instance's own
-    /// ([`MOTION_WORDS`]).
-    fn words(&self) -> [u32; MOTION_WORDS] {
+    /// ([`MOTION_WORDS`]). `joints`: last frame's joints are on the GPU, so
+    /// the rays read how far the point they met moved by itself
+    /// (rt_common.wgsl `pose_step`); the pace says so, below zero.
+    fn words(&self, joints: bool) -> [u32; MOTION_WORDS] {
         let mut words = [0; MOTION_WORDS];
-        for (word, value) in words.iter_mut().zip(self.came.iter().chain(std::iter::once(&self.pace))) {
+        let pace = if joints && self.pace > 0.0 && self.known() {
+            -self.pace
+        } else {
+            self.pace
+        };
+        for (word, value) in words.iter_mut().zip(self.came.iter().chain(std::iter::once(&pace))) {
             *word = value.to_bits();
         }
         words
@@ -3255,6 +3266,8 @@ struct Ab {
     around: bool,
     /// `card`: the impostors' pictures lit where their avatars stand.
     card: bool,
+    /// `point`: how far each point of a body moved, for its shadow.
+    point: bool,
     /// `guide`: how far a reflection's ray went, told to Ray Reconstruction.
     guide: bool,
     /// `calm`: the lamps' and the sun's shadows on a moving surface kept as
@@ -3311,6 +3324,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
         contact: false,
         trail: false,
         card: false,
+        point: false,
         fill: false,
         image: false,
         parts: 0,
@@ -3347,6 +3361,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
             "contact" => ab.contact = true,
             "trail" => ab.trail = true,
             "card" => ab.card = true,
+            "point" => ab.point = true,
             "fill" => ab.fill = true,
             "image" => ab.image = true,
             "records" => ab.records = true,
@@ -3506,6 +3521,13 @@ pub(crate) fn ab_contact_off() -> bool {
 /// (rt_lights.wgsl `sun_behind`).
 fn ab_trail_off() -> bool {
     ab_out().is_some_and(|ab| ab.trail)
+}
+
+/// Whether `point` is taken out this frame: the shadow of a posed body then
+/// counts as going as fast as the body's fastest joint wherever it is from,
+/// as before (rt_common.wgsl `caster_shift`).
+fn ab_point_off() -> bool {
+    ab_out().is_some_and(|ab| ab.point)
 }
 
 /// Whether `card` is taken out this frame: the impostors' pictures then take
@@ -5109,7 +5131,7 @@ impl RtShadows {
             label: Some("rt shadows"),
             source: wgpu::ShaderSource::Wgsl(source(&[RT_VIEW, RT_SUN, include_str!("shaders/rt_shadows.wgsl")]).into()),
         });
-        let scene_entries: Vec<wgpu::BindGroupLayoutEntry> = (0..10).map(|b| storage_entry(b, true)).collect();
+        let scene_entries: Vec<wgpu::BindGroupLayoutEntry> = (0..11).map(|b| storage_entry(b, true)).collect();
         let scene_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("rt scene"),
             entries: &scene_entries,
@@ -5468,6 +5490,7 @@ impl Poser {
         encoder: &mut wgpu::CommandEncoder,
         faces: &Faces,
         movers: &[Mover<'_>],
+        joints: bool,
         making: &mut crate::rt_levels::Making,
     ) -> (usize, usize) {
         let frame = self.frame;
@@ -5536,9 +5559,14 @@ impl Poser {
         let parts_of = |key: u32| self.levels.get(&key).map_or(&[][..], |l| &l.parts[..]);
         let starts = motion_records(
             &mut list,
+            joints,
             held().flat_map(|g| parts_of(g.key).iter().map(|p| (g.motion, &p.records[..]))),
         );
-        let mover_starts = motion_records(&mut list, movers.iter().map(|m| (m.motion, std::slice::from_ref(&m.record))));
+        let mover_starts = motion_records(
+            &mut list,
+            joints,
+            movers.iter().map(|m| (m.motion, std::slice::from_ref(&m.record))),
+        );
         if list != self.record_list {
             let bytes = (list.len().max(1) * 4) as u64;
             if self.records.size() < bytes {
@@ -5667,10 +5695,10 @@ impl Poser {
 /// Adds to the posed top level's records those of `instances`, each after
 /// how it moved ([`Motion::words`]): where each one's records start, which
 /// its instance carries (rt_common.wgsl `hit_of`, `caster_shift`).
-fn motion_records<'a>(list: &mut Vec<u32>, instances: impl Iterator<Item = (Motion, &'a [u32])>) -> Vec<u32> {
+fn motion_records<'a>(list: &mut Vec<u32>, joints: bool, instances: impl Iterator<Item = (Motion, &'a [u32])>) -> Vec<u32> {
     instances
         .map(|(motion, records)| {
-            list.extend_from_slice(&motion.words());
+            list.extend_from_slice(&motion.words(joints));
             let start = list.len() as u32;
             list.extend_from_slice(records);
             start
@@ -6261,6 +6289,7 @@ impl RtShadows {
         contact: &wgpu::TextureView,
         scene: &crate::packet::SceneGpu,
         faces: &Faces,
+        motion_kept: bool,
     ) {
         let started = std::time::Instant::now();
         let (vertices, indices) = (&scene.vertices, &scene.indices);
@@ -6773,7 +6802,9 @@ impl RtShadows {
                 })
             })
             .collect();
-        let (skeletons_built, skeletons) = self.poser.build(device, queue, encoder, faces, &movers, &mut self.making);
+        // (one buffer for both while video memory refuses the older's)
+        let joints = motion_kept && scene.palettes != scene.prev_palettes && !ab_point_off();
+        let (skeletons_built, skeletons) = self.poser.build(device, queue, encoder, faces, &movers, joints, &mut self.making);
         let moving = movers.len();
         let placed_moves = movers.iter().any(|m| u32::from(m.mask) & PLACED != 0);
         drop(movers);
@@ -10116,6 +10147,7 @@ impl RtShadows {
             &self.poser.records,
             &self.merged_records,
             &self.tex_clock,
+            &scene.prev_palettes,
         ];
         if !self.warned && buffers.iter().any(|b| b.size() > max) {
             log::warn!("ray tracing: a scene buffer is larger than the device binds; what lies past it is not traced right");
@@ -12416,6 +12448,7 @@ fn rule(v: vec4<f32>) -> f32 {{
             contact: false,
             trail: false,
             card: false,
+            point: false,
             fill: false,
             image: false,
             parts: 0,
@@ -12492,6 +12525,7 @@ fn rule(v: vec4<f32>) -> f32 {{
                 contact: false,
                 trail: false,
                 card: false,
+                point: false,
                 fill: false,
                 image: false,
                 parts: PARTS_DEFAULT,
@@ -12559,6 +12593,18 @@ fn rule(v: vec4<f32>) -> f32 {{
         assert!(reuse.contains("if (!back.moving && part(PART_WAKE)) {"));
         assert!(reuse.contains("most = settled_frames(slow, fast, sigma, params.half.w, short);"));
         assert!(!reuse.contains("pick_moves"), "the history's length follows what the pick met");
+    }
+
+    /// Of a cap on the traced passes' history, the sun's shadow keeps to it
+    /// as the lamps' does.
+    #[test]
+    fn rt_shadows_no_memory_is_no_memory_of_the_sun_either() {
+        // `AURORA_RT_RAW=1` (`history_cap`) is what a shadow is compared
+        // with: with the sun's memory still in it, what moved left a trail
+        // in the very picture that should have shown it
+        let lights = include_str!("shaders/rt_lights.wgsl").replace("\r\n", "\n");
+        let capped = "if (params.history.x > 0.0) {\n            sun_frames = min(sun_frames, params.history.x);\n        }\n        sun = mix(was, sun_now, 1.0 / sun_frames);";
+        assert_eq!(lights.matches(capped).count(), 1);
     }
 
     /// A pixel nothing is kept for begins with the probes' light at the
@@ -13103,6 +13149,134 @@ fn rule(v: vec4<f32>) -> f32 {{
         assert_eq!(Motion::UNKNOWN.shift(at), PACE_UNKNOWN);
     }
 
+    /// How far a point of a posed body moved is that point's own step
+    /// (rt_common.wgsl `caster_shift`): none on a leg that stands while a
+    /// forearm swings, as far as the forearm turns out on it, and the walk
+    /// besides where the body walks. Read as its fastest joint's, the shadow
+    /// of a whole avatar whose hands moved kept a frame or two of history:
+    /// its edges flickered on the ground, and were spread wide to hide it.
+    #[test]
+    fn rt_shadows_a_posed_point_moves_by_its_own_step_gpu() {
+        let common = include_str!("shaders/rt_common.wgsl").replace("\r\n", "\n");
+        let function = |name: &str| {
+            let from = common.find(&format!("\nfn {name}(")).unwrap_or_else(|| panic!("{name}"));
+            let to = from + common[from..].find("\n}\n").expect("its end") + 3;
+            common[from..to].to_string()
+        };
+        let constant = |name: &str| {
+            let from = common.find(&format!("const {name}: u32 = ")).unwrap_or_else(|| panic!("{name}"));
+            common[from..from + common[from..].find('\n').expect("its end")].to_string()
+        };
+        let functions: String = [
+            "record_vec",
+            "vertex_pos",
+            "index_at",
+            "cull_face",
+            "skin_of",
+            "motion_row",
+            "pose_step",
+            "caster_shift",
+        ]
+        .map(function)
+        .concat();
+        let constants = [
+            "FLAG_SKINNED",
+            "FLAG_ANCHORED",
+            "SKELETON_ANCHOR",
+            "RECORD_FLAGS",
+            "RECORD_VEC4S",
+            "VERTEX_WORDS",
+            "SKIN_WORDS",
+            "MOTION_WORDS",
+        ]
+        .map(constant)
+        .join("\n");
+        let matrix = |m: glam::Mat4| {
+            let columns: Vec<String> = m.to_cols_array().iter().map(|v| format!("{v:?}")).collect();
+            format!("mat4x4<f32>({})", columns.join(", "))
+        };
+        // high above the ground, where a place is told to half a millimetre
+        let stood = glam::Mat4::from_translation(glam::Vec3::new(210.3, 97.1, 4001.7));
+        let elbow = glam::Mat4::from_translation(glam::Vec3::new(0.0, 0.3, 1.1));
+        let turned = elbow * glam::Mat4::from_rotation_x(0.05);
+        let walked = glam::Mat4::from_translation(glam::Vec3::new(0.03, 0.0, 0.0)) * stood;
+        let run = |known: bool, walks: bool| -> Option<Vec<f32>> {
+            let motion = Motion {
+                pace: 0.02,
+                ..if walks {
+                    Motion::between(&stood, &walked)
+                } else {
+                    Motion::default()
+                }
+            };
+            let words: Vec<String> = motion.words(known).iter().chain(&[0, 0]).map(|w| format!("{w}u")).collect();
+            let source = format!(
+                "struct SkinBind {{ inverse_bind: mat4x4<f32>, joint: vec4<u32> }}
+struct CullFace {{ index_count: u32, first_index: u32, base_vertex: i32, a: u32, b: u32 }}
+struct Skin {{ joints: vec4<u32>, weights: vec4<f32> }}
+const CULL_FACE_WORDS: u32 = 5u;
+{constants}
+var<private> records: array<vec4<u32>, 16>;
+var<private> palettes: array<mat4x4<f32>, 212>;
+var<private> prev_palettes: array<mat4x4<f32>, 212>;
+var<private> skin_binds: array<SkinBind, 2>;
+var<private> vertices: array<u32, 64>;
+var<private> skin: array<u32, 27>;
+var<private> indices: array<u32, 5>;
+var<private> cull_faces: array<u32, 5>;
+var<private> posed_records: array<u32, 15> = array<u32, 15>({});
+{functions}
+fn rule(v: vec4<f32>) -> f32 {{
+    records[RECORD_FLAGS] = vec4<u32>(FLAG_SKINNED | FLAG_ANCHORED, 0u, 0u, 0u);
+    palettes[0] = {identity};
+    prev_palettes[0] = palettes[0];
+    palettes[1] = {};
+    prev_palettes[1] = {};
+    palettes[SKELETON_ANCHOR] = {};
+    prev_palettes[SKELETON_ANCHOR] = {};
+    skin_binds[0] = SkinBind({identity}, vec4<u32>(0u));
+    skin_binds[1] = SkinBind({}, vec4<u32>(1u));
+    cull_faces = array<u32, 5>(9u, 0u, 0u, 0u, 0u);
+    indices = array<u32, 5>(0x00010000u, 0x00030002u, 0x00050004u, 0x00070006u, 8u);
+    for (var k = 0u; k < 9u; k++) {{
+        // three triangles a quarter of a metre out from the elbow: the
+        // still joint's, the turning one's, and one that takes half of each
+        vertices[k * VERTEX_WORDS] = bitcast<u32>(0.0);
+        vertices[k * VERTEX_WORDS + 1u] = bitcast<u32>(0.55);
+        vertices[k * VERTEX_WORDS + 2u] = bitcast<u32>(1.1);
+        let turns = array<u32, 3>(0u, 65535u, 32768u)[k / 3u];
+        skin[k * SKIN_WORDS] = 0x00000100u;
+        skin[k * SKIN_WORDS + 1u] = (65535u - turns) | (turns << 16u);
+    }}
+    return caster_shift(MOTION_WORDS, 0u, u32(v.x), vec2<f32>(0.3, 0.3), vec3<f32>(210.3, 97.6, 4002.8));
+}}",
+                words.join(", "),
+                matrix(turned),
+                matrix(elbow),
+                matrix(if walks { walked } else { stood }),
+                matrix(stood),
+                matrix(elbow.inverse()),
+                identity = matrix(glam::Mat4::IDENTITY),
+            );
+            crate::blend_tests::evaluate(&source, &[0.0, 1.0, 2.0].map(|k| [k, 0.0, 0.0, 0.0]))
+        };
+        let Some(own) = run(true, false) else {
+            return;
+        };
+        let swing = 0.25 * 0.05;
+        for (got, wanted) in own.iter().zip([0.0, swing, 0.5 * swing]) {
+            assert!((got - wanted).abs() < 1e-4, "{own:?}: {wanted} m expected");
+        }
+        // the walk is every point's
+        let walks = run(true, true).expect("the same GPU");
+        for (got, wanted) in walks.iter().zip([0.03, 0.03f32.hypot(swing), 0.03f32.hypot(0.5 * swing)]) {
+            assert!((got - wanted).abs() < 2e-4, "{walks:?}: {wanted} m expected");
+        }
+        // last frame's joints not kept: its fastest joint's, as before
+        let before = run(false, false).expect("the same GPU");
+        assert!(before.iter().all(|got| (got - 0.02).abs() < 1e-6), "{before:?}");
+    }
+
     #[test]
     fn rt_shadows_the_posed_records_keep_each_instance_s_motion_before_its_own() {
         let moved = Motion {
@@ -13110,8 +13284,8 @@ fn rule(v: vec4<f32>) -> f32 {{
             pace: 0.25,
         };
         let mut list = Vec::new();
-        let starts = motion_records(&mut list, [(Motion::default(), &[7, 8][..]), (moved, &[9][..])].into_iter());
-        let more = motion_records(&mut list, std::iter::once((Motion::UNKNOWN, &[10][..])));
+        let starts = motion_records(&mut list, false, [(Motion::default(), &[7, 8][..]), (moved, &[9][..])].into_iter());
+        let more = motion_records(&mut list, true, std::iter::once((Motion::UNKNOWN, &[10][..])));
         // an instance's custom index: its records, its motion just before
         assert_eq!((starts, more), (vec![13, 28], vec![42]));
         assert_eq!(list.len(), 43);
@@ -13120,6 +13294,10 @@ fn rule(v: vec4<f32>) -> f32 {{
         assert_eq!(words[..12], moved.came);
         assert_eq!((words[12], list[28]), (0.25, 9));
         assert_eq!((f32::from_bits(list[41]), list[42]), (PACE_UNKNOWN, 10));
+        // with last frame's joints on the GPU, a pace is told below zero, and
+        // one not known, or none, as it was
+        assert_eq!(f32::from_bits(moved.words(true)[12]), -0.25);
+        assert_eq!(Motion::default().words(true), [0; 13]);
     }
 
     #[test]
@@ -15846,6 +16024,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         assert_eq!(ab_of("trail").map(|ab| ab.trail), Ok(true));
         assert_eq!(ab_of("card").map(|ab| ab.card), Ok(true));
+        assert_eq!(ab_of("point").map(|ab| ab.point), Ok(true));
 
         let step = |a: f32, b: f32, x: f32| {
             let t = ((x - a) / (b - a)).clamp(0.0, 1.0);

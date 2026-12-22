@@ -674,7 +674,7 @@ fn lamp_trace(
         }
         if (hit.kind != RAY_QUERY_INTERSECTION_NONE) {
             if (moves) {
-                *shift = max(*shift, caster_shift(hit.instance_custom_data, origin + dir * hit.t));
+                *shift = max(*shift, met_shift(hit, origin + dir * hit.t));
             }
             if (counted) {
                 glass_tally(false);
@@ -706,7 +706,7 @@ fn lamp_trace(
         }
         if (hit.kind != RAY_QUERY_INTERSECTION_NONE) {
             if (moves) {
-                *shift = max(*shift, caster_shift(hit.instance_custom_data, origin + dir * hit.t));
+                *shift = max(*shift, met_shift(hit, origin + dir * hit.t));
             }
             if (counted) {
                 glass_tally(false);
@@ -2251,6 +2251,9 @@ fn lights_reuse(id: vec3<u32>, phase: u32) {
         }
         if (haste > 0.0 && !sharp && !held && trail()) {
             sun_frames = min(sun_frames, sun_behind(haste));
+        }
+        if (params.history.x > 0.0) {
+            sun_frames = min(sun_frames, params.history.x);
         }
         sun = mix(was, sun_now, 1.0 / sun_frames);
         sun = select(sun, round(sun), abs(sun - round(sun)) < SUN_SNAP);

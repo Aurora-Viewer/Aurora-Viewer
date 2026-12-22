@@ -4549,7 +4549,7 @@ To check with these scenarios:
 
 | Variable | Effect |
 |---|---|
-| `AURORA_DEMO_ANIM_LOOP=1\|sync\|sync-edit\|resync` | Animation loops, sequences, stops and synchronization after delayed loading, editing or Ctrl+S |
+| `AURORA_DEMO_ANIM_LOOP=1\|arms\|sync\|sync-edit\|resync` | Animation loops, sequences, stops and synchronization after delayed loading, editing or Ctrl+S |
 | `AURORA_DEMO_ANIM_SPEED=0.1..2` | Starting session animation speed (Advanced › Animation Speed) for every avatar and animesh; combine with `AURORA_DEMO_ANIM_LOOP` |
 | `AURORA_DEMO_PELVIS_CONSTRAINT=1` | An animation constraint carrying the avatar's body out of sight, 4 s out of 8 |
 | `AURORA_DEMO_GROUNDING=slope\|steps\|landing` | Standard standing feet on uneven support and landing recovery; append `-off` for original poses |
@@ -5115,6 +5115,10 @@ Other existing AO modes: interface, interface-group, interface-track, interface-
 - **`AURORA_DEMO_ANIM_LOOP=1`**: loop whose first interval is missing,
   sequence changed every 120 frames, stop / restart at frames
   960 / 1020 every 1200 frames.
+- **`AURORA_DEMO_ANIM_LOOP=arms`**: our avatar stands and swings its
+  forearms, nothing else: under `AURORA_DEMO_SUN=240,35` with
+  `AURORA_DEMO_CAM=0.4,0.5,3.5`, only the forearms' shadow moves, and the
+  shadow of the rest is as steady as a still avatar's.
 - **`AURORA_DEMO_ANIM_LOOP=resync`**: the delayed-loading pair below, with
   the default Legacy animation clock. Frame 750 presses the bound Ctrl+S
   action to restart both residents locally. The log reports the elbow phase
@@ -16624,6 +16628,17 @@ What the inventory must show with these scenarios:
     `AURORA_DEMO_CAMERA=drift,800,700,60,12,680` and
     `AURORA_CAPTURE_FRAMES=780,830,900`: the walking shadow (780, 830) is
     as dark and as clear as the one of the avatar that stopped (900).
+  - `point`: how far something moved, for the history of its shadow, is
+    that of the point the ray met: on a body, by the joints that point
+    hangs on (rt_common.wgsl `pose_step`). It was the fastest joint's of
+    the whole skeleton: an avatar that stood and moved its hands had every
+    edge of its shadow, that of its feet too, kept for a frame or two only
+    and spread wide to hide the grain, and those edges sparkled on the
+    ground under a soft sun or moon. To see with `AURORA_DEMO_ANIM_LOOP=arms`,
+    `AURORA_RT_SUN_SOFTNESS=4`, `AURORA_DEMO_SUN=240,35` and
+    `AURORA_DEMO_CAM=0.4,0.5,3.5`: the shadow of the legs and the trunk is
+    as sharp and as steady as that of the avatar that holds still
+    (`AURORA_DEMO_ANIM_LOOP` left out).
   - `wake`: a still surface keeps fewer frames of the light and the sky it
     receives while something goes by (rt_movers.rs, rt_gi.wgsl
     `movers_fresh`): by the step the thing makes a frame over its distance,
@@ -16831,7 +16846,7 @@ What the inventory must show with these scenarios:
   `shadow-moves` and `extra-rays` whatever the history's length.
 - **`AURORA_RT_RAW`, `AURORA_RT_GI_RAW`, `AURORA_RT_REFLECT_RAW`** (`rt_shadows.rs` `set_raw`, any
   build): `AURORA_RT_RAW=1` skips both of the traced shadows' denoisers,
-  the temporal history and the à-trous filter, `spatial` the à-trous filter only, `0`
+  the temporal history (the lamps' and the sun's) and the à-trous filter, `spatial` the à-trous filter only, `0`
   neither; with DLSS Ray Reconstruction drawing, the default keeps every
   pass's own denoiser, and these force it either way.
   `AURORA_RT_GI_RAW=1` hands the ray-traced indirect light to Ray

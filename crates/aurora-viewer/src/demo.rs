@@ -10818,6 +10818,25 @@ pub fn loop_animation() -> aurora_assets::Animation {
     for joint in &mut anim.joints {
         joint.rot_keys.truncate(1);
     }
+    if animation_arms_demo() {
+        // the forearms alone, there and back with no seam
+        for (name, amplitude) in [("mElbowLeft", 0.8f32), ("mElbowRight", -0.8)] {
+            anim.joints.retain(|joint| joint.joint_name != name);
+            anim.joints.push(JointMotion {
+                joint_name: name.into(),
+                priority: -1,
+                rot_keys: (0..=16)
+                    .map(|k| k as f32 / 16.0)
+                    .map(|time| RotKey {
+                        time,
+                        rotation: Quat::from_rotation_z(amplitude * (std::f32::consts::TAU * time).sin()),
+                    })
+                    .collect(),
+                pos_keys: Vec::new(),
+            });
+        }
+        return anim;
+    }
     for (name, axis, amplitude) in [
         ("mElbowLeft", Vec3::Z, 0.8),
         ("mElbowRight", Vec3::Z, -0.8),
@@ -10877,6 +10896,11 @@ pub fn pelvis_constraint_animation() -> (aurora_assets::Animation, Vec<aurora_as
 
 pub const SYNC_LEADER_ANIM: Uuid = Uuid::from_u128(0xD0D0_A111_0000_0000_0000_0000_0000_0021);
 pub const SYNC_DELAYED_ANIM: Uuid = Uuid::from_u128(0xD0D0_A111_0000_0000_0000_0000_0000_0022);
+
+/// `AURORA_DEMO_ANIM_LOOP=arms`: a body that stands and moves its forearms.
+pub fn animation_arms_demo() -> bool {
+    std::env::var("AURORA_DEMO_ANIM_LOOP").is_ok_and(|v| v == "arms")
+}
 
 pub fn animation_sync_demo() -> bool {
     std::env::var("AURORA_DEMO_ANIM_LOOP").is_ok_and(|v| matches!(v.as_str(), "sync" | "sync-edit"))

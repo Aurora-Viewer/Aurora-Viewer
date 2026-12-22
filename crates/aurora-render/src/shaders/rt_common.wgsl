@@ -120,6 +120,9 @@ fn cull_face(record: u32) -> CullFace {
 // level is late (0 to 1), and from how far from the eye (m; rt_shadows.rs
 // `ray_late`, rt_view.wgsl `ray_origin`).
 @group(1) @binding(9) var<storage, read> tex_clock: vec4<u32>;
+// The palettes as last frame drew them (motion_history.rs), where that is
+// kept (`pose_step`).
+@group(1) @binding(10) var<storage, read> prev_palettes: array<mat4x4<f32>>;
 // The bit of the scene's custom index that says a merged cell.
 const MERGED: u32 = 0x800000u;
 // The instances' cull masks (rt_shadows.rs): the opaque
@@ -184,20 +187,34 @@ fn joint_matrix(flags: vec4<u32>, j: u32) -> mat4x4<f32> {
     return palettes[flags.y + b.joint.x] * b.inverse_bind;
 }
 
+// The joints a vertex hangs on, and by how much each.
+struct Skin {
+    joints: vec4<u32>,
+    weights: vec4<f32>,
+};
+
+fn skin_of(v: u32) -> Skin {
+    let s = v * SKIN_WORDS;
+    let jw = skin[s];
+    return Skin(
+        vec4<u32>(jw & 0xffu, (jw >> 8u) & 0xffu, (jw >> 16u) & 0xffu, jw >> 24u),
+        vec4<f32>(
+            f32(skin[s + 1u] & 0xffffu),
+            f32(skin[s + 1u] >> 16u),
+            f32(skin[s + 2u] & 0xffffu),
+            f32(skin[s + 2u] >> 16u),
+        ) / 65535.0,
+    );
+}
+
 // Where the vertex shaders put vertex `v` of `record` (object.wgsl
 // `placed_model`).
 fn placed_matrix(record: u32, v: u32) -> mat4x4<f32> {
     let flags = record_vec(record, RECORD_FLAGS);
     if ((flags.x & FLAG_SKINNED) != 0u) {
-        let s = v * SKIN_WORDS;
-        let jw = skin[s];
-        let joints = vec4<u32>(jw & 0xffu, (jw >> 8u) & 0xffu, (jw >> 16u) & 0xffu, jw >> 24u);
-        let weights = vec4<f32>(
-            f32(skin[s + 1u] & 0xffffu),
-            f32(skin[s + 1u] >> 16u),
-            f32(skin[s + 2u] & 0xffffu),
-            f32(skin[s + 2u] >> 16u),
-        ) / 65535.0;
+        let on = skin_of(v);
+        let joints = on.joints;
+        let weights = on.weights;
         let ws = max(weights.x + weights.y + weights.z + weights.w, 1e-4);
         var sm = joint_matrix(flags, joints.x) * weights.x;
         if (weights.y > 0.0) { sm += joint_matrix(flags, joints.y) * weights.y; }
@@ -339,17 +356,64 @@ fn uv_at(record: u32, primitive: u32, bary: vec2<f32>) -> vec2<f32> {
 // (m: a skeleton built again, rt_shadows.rs `Skeleton::pace`).
 const MOTION_WORDS: u32 = 13u;
 
-// How far the point `at` of the posed top level's instance `custom` moved
-// since last frame (m): 0 for one that stands (a pose that holds, a face
-// that waits among the moving ones for the next still set). What its
-// shadow does on a surface that stands still: a traced pass keeps the
-// history of such a shadow for as long as it takes to cross its own
-// softness (rt_sun_ray.wgsl `shadow_haste`).
-fn caster_shift(custom: u32, at: vec3<f32>) -> f32 {
+// Where the vertex `v` of an anchored skeleton's face was last frame less
+// where it is, by its joints alone (m, along the world's axes): the
+// skeleton's own move is its instance's (`caster_shift`). Told within the
+// skeleton, whose joints are near its middle: high above the ground a place
+// in the world is told to half a millimetre.
+fn pose_step(flags: vec4<u32>, v: u32) -> vec3<f32> {
+    let on = skin_of(v);
+    let p = vec4<f32>(vertex_pos(v), 1.0);
+    var step = vec3<f32>(0.0);
+    for (var k = 0u; k < 4u; k++) {
+        if (on.weights[k] > 0.0) {
+            let b = skin_binds[flags.z + on.joints[k]];
+            let at = flags.y + b.joint.x;
+            let q = b.inverse_bind * p;
+            step += ((prev_palettes[at] * q).xyz - (palettes[at] * q).xyz) * on.weights[k];
+        }
+    }
+    let ws = max(on.weights.x + on.weights.y + on.weights.z + on.weights.w, 1e-4);
+    return (prev_palettes[flags.y + SKELETON_ANCHOR] * vec4<f32>(step / ws, 0.0)).xyz;
+}
+
+// How far the point `at` of the posed top level's instance `custom`, met on
+// the triangle `primitive` of its geometry `geometry`, moved since last
+// frame (m): 0 for one that stands (a pose that holds, a face that waits
+// among the moving ones for the next still set). What its shadow does on a
+// surface that stands still: a traced pass keeps the history of such a
+// shadow for as long as it takes to cross its own softness (rt_sun_ray.wgsl
+// `shadow_haste`).
+// A pose moves each point by its own joints: the forearm that swings, not
+// the leg that stands. Taken for the skeleton's fastest joint, as it still
+// is where last frame's joints are not kept (a pace of zero or more), every
+// shadow of an avatar whose hands move, and that of its feet, was held to a
+// frame or two of history: its edges flickered, and were spread wide to
+// hide it (2026-12-22, grid report). Its live morphs (a lip, an eyelid) are
+// left out, as they are from the motion vectors.
+fn caster_shift(custom: u32, geometry: u32, primitive: u32, bary: vec2<f32>, at: vec3<f32>) -> f32 {
     let base = custom - MOTION_WORDS;
     let p = vec4<f32>(at, 1.0);
-    let came = vec3<f32>(dot(motion_row(base), p), dot(motion_row(base + 4u), p), dot(motion_row(base + 8u), p));
-    return length(came) + bitcast<f32>(posed_records[base + 12u]);
+    var came = vec3<f32>(dot(motion_row(base), p), dot(motion_row(base + 4u), p), dot(motion_row(base + 8u), p));
+    let pace = bitcast<f32>(posed_records[base + 12u]);
+    if (pace < 0.0) {
+        let record = posed_records[custom + geometry];
+        let flags = record_vec(record, RECORD_FLAGS);
+        if ((flags.x & (FLAG_SKINNED | FLAG_ANCHORED)) == (FLAG_SKINNED | FLAG_ANCHORED)) {
+            // (the corner nearest the hit: a body's triangle is small)
+            let far = 1.0 - bary.x - bary.y;
+            let corner = select(select(2u, 1u, bary.x >= bary.y), 0u, far >= max(bary.x, bary.y));
+            let face = cull_face(record);
+            let v = u32(max(face.base_vertex, 0)) + index_at(face.first_index + primitive * 3u + corner);
+            return length(came + pose_step(flags, v));
+        }
+    }
+    return length(came) + abs(pace);
+}
+
+// `caster_shift` of what a ray met at `at`.
+fn met_shift(met: RayIntersection, at: vec3<f32>) -> f32 {
+    return caster_shift(met.instance_custom_data, met.geometry_index, met.primitive_index, met.barycentrics, at);
 }
 
 fn motion_row(w: u32) -> vec4<f32> {

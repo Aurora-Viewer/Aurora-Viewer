@@ -18761,7 +18761,17 @@ impl Backend {
                 (true, Some(c)) => &c.result,
                 _ => &self.dummies.black,
             };
-            rt.encode(&self.device, &self.queue, &mut encoder, t, rt_mask_depth, contact, &scene, faces);
+            rt.encode(
+                &self.device,
+                &self.queue,
+                &mut encoder,
+                t,
+                rt_mask_depth,
+                contact,
+                &scene,
+                faces,
+                self.motion_now,
+            );
             // A photo (a tile of one, a 360° face, an offline film's frame)
             // has no frame before it: its passes run their rounds over its
             // view (rt_shadows.rs `STILL_ROUNDS`). The small frame that

@@ -144,7 +144,7 @@ fn sun_ray(
             shadow = 1.0;
             *stopped_at = worn.t;
         sun_ray_noted(worn, true, curved, dist);
-            *shift = max(*shift, caster_shift(worn.instance_custom_data, origin + dir * worn.t));
+            *shift = max(*shift, met_shift(worn, origin + dir * worn.t));
         }
     }
     // the glass's own ray (a curved pixel, `apart`), where nothing stopped
