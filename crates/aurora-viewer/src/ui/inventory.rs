@@ -886,6 +886,17 @@ fn floater_id(id: Uuid) -> String {
     format!("inventory_{id}")
 }
 
+/// Closes the windows whose last tab the user dragged to another one
+/// (`aurora::tabs::settle`): the additional one opens inside the next time.
+fn close_emptied(ctx: &egui::Context, windows: &mut [InventoryWindow]) {
+    for w in windows {
+        if std::mem::take(&mut w.state.tabs_emptied) {
+            w.open = false;
+            super::widgets::closed_by_user(ctx, &floater_id(w.id));
+        }
+    }
+}
+
 /// A key the focused inventory list handles itself (its bindings,
 /// `shortcuts::list_keeps`), before the viewer's own shortcuts take it.
 pub fn list_keeps_chord(ctx: &egui::Context, input: &crate::keybinds::Input, ctrl: bool, shift: bool, alt: bool) -> bool {
@@ -4865,11 +4876,7 @@ pub fn show(
             .chain(windows.iter_mut().filter(|w| w.open).map(|w| &mut *w.state))
             .collect();
         aurora::tabs::settle(ctx, &mut panes, prefs, &mut spawned);
-        for w in &mut windows {
-            if std::mem::take(&mut w.state.tabs_emptied) {
-                w.open = false;
-            }
-        }
+        close_emptied(ctx, &mut windows);
     }
     // Documents and confirmations outlive the inventory window which opened
     // them, just like the main inventory's auxiliary floaters.
@@ -11318,5 +11325,31 @@ mod dual_size_tests {
             };
             assert!((size - want).length() < 1.0, "dual {dual}: {size:?}, want {want:?}");
         }
+    }
+
+    /// A window closed as its last tab is dragged to another one is closed by
+    /// the user: the additional one opens inside the next time.
+    #[test]
+    fn a_window_left_without_tabs_opens_inside_the_next_time() {
+        let ctx = egui::Context::default();
+        let window = |id, tabs_emptied| InventoryWindow {
+            id,
+            root: Uuid::nil(),
+            additional: id == ADDITIONAL_WINDOW,
+            state: Box::new(InventoryUi {
+                tabs_emptied,
+                ..Default::default()
+            }),
+            open: true,
+        };
+        let other = Uuid::from_u128(7);
+        let mut windows = [window(ADDITIONAL_WINDOW, true), window(other, false)];
+        let ids = [ADDITIONAL_WINDOW, other].map(|id| egui::Id::unique(floater_id(id).as_str()));
+        for id in ids {
+            crate::outside::want(&ctx, id, true);
+        }
+        close_emptied(&ctx, &mut windows);
+        assert_eq!(windows.each_ref().map(|w| w.open), [false, true]);
+        assert_eq!(ids.map(|id| crate::outside::wanted(&ctx, id)), [false, true]);
     }
 }

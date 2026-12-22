@@ -295,6 +295,7 @@ impl Editor {
             widgets::minimize_floater(ctx, window_id(self.compact_mode()));
         } else if close {
             self.close_poser();
+            widgets::closed_by_user(ctx, window_id(self.compact_mode()));
         } else if response.should_close() {
             self.poser.close_asked = false;
             self.poser.close_dont_ask = false;
@@ -722,5 +723,41 @@ impl Editor {
                 .size(11.5)
                 .color(p.muted),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::widgets::elide_tests::{Frames, painted};
+
+    /// "Close anyway" closes the poser as its button does: it opens inside
+    /// the next time.
+    #[test]
+    fn the_poser_closed_anyway_opens_inside_the_next_time() {
+        let mut frames = Frames::new();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&frames.ctx, 1.0);
+        let p = theme.palette();
+        let ctx = frames.ctx.clone();
+        let mut editor = Editor::default();
+        editor.open_poser();
+        let window = egui::Id::unique(window_id(editor.compact_mode()));
+        crate::outside::want(&ctx, window, true);
+        editor.poser.edited_total = 2;
+        assert!(!editor.toggle_poser(&ctx));
+        let mut texts = Vec::new();
+        for _ in 0..4 {
+            texts = frames.run(Vec::new(), |ui| editor.close_confirm_ui(ui.ctx(), &p));
+        }
+        assert!(editor.open && crate::outside::wanted(&ctx, window));
+        let close = painted(&texts, aurora_i18n::tr!("poser-close-anyway")).rect.center();
+        frames.click(close, |ui| {
+            if editor.open {
+                editor.close_confirm_ui(ui.ctx(), &p);
+            }
+        });
+        assert!(!editor.open);
+        assert!(!crate::outside::wanted(&ctx, window));
     }
 }

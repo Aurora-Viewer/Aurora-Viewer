@@ -673,10 +673,9 @@ fn preview_colors_key(id: Uuid) -> egui::Id {
 /// Opens the preview colours' window of row `id`, or closes it.
 fn toggle_preview_colors(ctx: &egui::Context, id: Uuid) {
     let key = preview_colors_key(id);
-    ctx.data_mut(|data| {
-        let open = data.get_temp::<bool>(key).unwrap_or(false);
-        data.insert_temp(key, !open);
-    });
+    let mut open = ctx.data(|data| data.get_temp::<bool>(key)).unwrap_or(false);
+    widgets::flip_floater(ctx, "import_preview_colors", &mut open);
+    ctx.data_mut(|data| data.insert_temp(key, open));
 }
 
 /// The preview colours' window of row `id` while it is open, beside
