@@ -457,6 +457,12 @@ impl TexturePicker {
         Some(value)
     }
 
+    /// Close without a choice, its pipette included: what it changed is gone.
+    pub(crate) fn close(&mut self, ctx: &egui::Context) {
+        self.open = false;
+        self.stop_pipette(ctx);
+    }
+
     pub(crate) fn cancelled(&self) -> bool {
         self.cancelled
     }

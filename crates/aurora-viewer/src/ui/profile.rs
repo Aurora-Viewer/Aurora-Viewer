@@ -9,6 +9,7 @@
 //   newview/llfloaterworldmap.h, newview/llpanelprofile.cpp,
 //   newview/llpanelprofile.h, newview/llpanelprofileclassifieds.cpp,
 //   newview/llpanelprofilepicks.cpp, newview/llpanelprofilepicks.h,
+//   newview/lltexturectrl.cpp,
 //   newview/lltooldraganddrop.cpp, newview/lltooldraganddrop.h,
 //   newview/llviewermenu.cpp, llui/lltextbase.cpp, llui/lltexteditor.cpp,
 //   llmessage/lltemplatemessagebuilder.cpp
@@ -16,6 +17,8 @@
 //     originally LGPL 2.1 only
 //     with changes by Nicky Dasmijn (FS:ND, text paste truncation) and
 //     PanteraPolnocy (FS:PP, contact sets in profiles)
+//   newview/skins/default/xui/en/floater_profile.xml,
+//   newview/skins/default/xui/en/notifications.xml,
 //   newview/skins/default/xui/en/panel_profile_pick.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
@@ -37,7 +40,7 @@
 //! `floater_profile.xml`, `panel_profile_*.xml`, originally LGPL 2.1):
 //! "Second Life" (name, key, status, picture, birth date, account, partner,
 //! about, groups, actions), "Feed" (the my.secondlife.com feed in a
-//! browser), "Favorites" (picks), "Classifieds", "Real life" and
+//! browser), "Picks", "Classifieds", "Real life" and
 //! "Notes". Our own profile can be edited (texts, pictures, picks, show in
 //! search, full birth date); notes can be written on anyone.
 //!
@@ -147,7 +150,7 @@ const TAB_PICKS: usize = 2;
 const TAB_CLASSIFIEDS: usize = 3;
 const TAB_RL: usize = 4;
 const TAB_NOTES: usize = 5;
-/// The classic window's favorite: its description's least height (the
+/// The classic window's pick: its description's least height (the
 /// fixed one it had), and what the rows under it are taken to need before
 /// they are first measured (#4986).
 const PICK_DESC_MIN_H: f32 = 80.0;
@@ -576,6 +579,8 @@ pub struct ProfileUi {
     pub wanted_images: HashSet<Uuid>,
     picker: TexturePicker,
     picker_slot: Option<PictureSlot>,
+    /// The pick the picker was opened for and the picture it last gave it.
+    picker_pick: Option<(Uuid, Uuid)>,
     /// Banners of the Aurora window by profile picture (`banner_image`),
     /// made by the viewer when it decodes the picture.
     pub banners: HashMap<Uuid, egui::TextureHandle>,
@@ -952,7 +957,7 @@ impl ProfileUi {
                     &[
                         (aurora_i18n::tr!("ui-profile-second-life"), true),
                         (aurora_i18n::tr!("ui-profile-feed"), web.profile_base.is_some()),
-                        (aurora_i18n::tr!("common-favorites"), true),
+                        (aurora_i18n::tr!("ui-profile-aurora-tab-picks"), true),
                         (aurora_i18n::tr!("ui-profile-classifieds"), true),
                         (aurora_i18n::tr!("ui-profile-real-life"), true),
                         (aurora_i18n::tr!("common-notes"), true),
@@ -981,7 +986,16 @@ impl ProfileUi {
                 let ui = &mut child;
                 match w.tab {
                     TAB_FEED => feed_tab(ui, &c, w, web),
-                    TAB_PICKS => picks_tab(ui, &c, emoji, w, want_names, &mut self.wanted_images, &mut actions),
+                    TAB_PICKS => picks_tab(
+                        ui,
+                        &c,
+                        emoji,
+                        w,
+                        want_names,
+                        &mut self.wanted_images,
+                        &mut actions,
+                        &mut pick_picture,
+                    ),
                     TAB_CLASSIFIEDS => classifieds_tab(ui, &c, emoji, w, want_names, &mut self.wanted_images, &mut actions),
                     TAB_RL => first_life_tab(
                         ui,
@@ -1030,13 +1044,16 @@ impl ProfileUi {
             };
             self.picker.open(title, current);
             self.picker_slot = Some(slot);
+            self.picker_pick = self.picked_edit().map(|e| (e.id, e.snapshot));
         }
+        self.close_stale_picker(ctx);
         if let Some(asset) = self.picker.show_live(ctx, p, world, images) {
             // a snapshot goes into the edit, saved with it
             match self.picker_slot {
                 Some(PictureSlot::Pick(id)) => {
                     if let Some((e, _)) = self.windows.iter_mut().find(|w| w.id == id).and_then(|w| w.pick_edit.as_mut()) {
                         e.snapshot = asset;
+                        self.picker_pick = Some((e.id, asset));
                     }
                 }
                 Some(PictureSlot::Classified(id)) => {
@@ -1065,6 +1082,28 @@ impl ProfileUi {
         }
         self.wanted_images.extend(self.picker.wanted_images.drain());
         actions
+    }
+
+    /// The pick being edited that the picker changes, if it changes one.
+    fn picked_edit(&self) -> Option<&PickEdit> {
+        let Some(PictureSlot::Pick(id)) = self.picker_slot else {
+            return None;
+        };
+        let w = self.windows.iter().find(|w| w.id == id)?;
+        w.pick_edit.as_ref().map(|(e, _)| e)
+    }
+
+    /// In Firestorm each pick has its own picture control, whose picker
+    /// changes that pick only. Our window has one draft for all of them: the
+    /// picker closes once the draft is another pick, is gone, or has another
+    /// picture than the picker's (Cancel), rather than change the wrong one.
+    fn close_stale_picker(&mut self, ctx: &egui::Context) {
+        if self.picker.open
+            && matches!(self.picker_slot, Some(PictureSlot::Pick(_)))
+            && self.picked_edit().map(|e| (e.id, e.snapshot)) != self.picker_pick
+        {
+            self.picker.close(ctx);
+        }
     }
 }
 
@@ -2178,6 +2217,7 @@ fn picks_tab(
     want_names: &mut HashSet<Uuid>,
     wanted_images: &mut HashSet<Uuid>,
     actions: &mut Vec<ProfileAction>,
+    pick_picture: &mut Option<(PictureSlot, Uuid)>,
 ) {
     let (p, world, own) = (c.p, c.world, c.own);
     let Some(pr) = world.profiles.get(&w.id) else {
@@ -2194,7 +2234,8 @@ fn picks_tab(
                 .color(p.muted),
             );
         });
-        ui.horizontal(|ui| {
+        // wrapped: the delete question carries the pick's name
+        ui.horizontal_wrapped(|ui| {
             let creating = w.pick_edit.as_ref().is_some_and(|(e, _)| e.id.is_nil());
             let can_add = pr.picks.len() < picks_limit(world) && !creating && !w.pick_save_waits() && !world.rlva.has("showloc");
             let demo_click = can_add && std::mem::take(&mut w.demo_new_pick);
@@ -2213,8 +2254,18 @@ fn picks_tab(
                 w.confirm_delete = true;
             }
             if w.confirm_delete {
+                // ProfileDeletePick (notifications.xml): the name being typed,
+                // like LLPanelProfilePick::getPickName
+                let name = match &w.pick_edit {
+                    Some((e, _)) => e.name.clone(),
+                    None => w
+                        .pick_sel
+                        .and_then(|id| pr.picks.iter().find(|(pick, _)| *pick == id))
+                        .map(|(_, name)| name.clone())
+                        .unwrap_or_default(),
+                };
                 ui.label(
-                    RichText::new(aurora_i18n::tr!("ui-profile-delete-this-favorite"))
+                    RichText::new(aurora_i18n::tr!("ui-profile-aurora-delete-pick", name = name))
                         .size(12.0)
                         .color(p.warn),
                 );
@@ -2268,7 +2319,9 @@ fn picks_tab(
                     .id_salt(("pick", sel))
                     .max_height(height)
                     .auto_shrink([false, true])
-                    .show(ui, |ui| pick_detail(ui, c, emoji, w, sel, want_names, wanted_images, actions));
+                    .show(ui, |ui| {
+                        pick_detail(ui, c, emoji, w, sel, want_names, wanted_images, actions, pick_picture)
+                    });
             }
         });
     });
@@ -2334,6 +2387,7 @@ fn pick_detail(
     want_names: &mut HashSet<Uuid>,
     wanted_images: &mut HashSet<Uuid>,
     actions: &mut Vec<ProfileAction>,
+    pick_picture: &mut Option<(PictureSlot, Uuid)>,
 ) {
     let (p, world, own) = (c.p, c.world, c.own);
     let info = world.profiles.picks.get(&sel);
@@ -2361,17 +2415,22 @@ fn pick_detail(
     if !snapshot.is_nil() {
         wanted_images.insert(snapshot);
     }
-    if widgets::picture(
+    let picture = widgets::picture(
         ui,
         p,
         c.images.get(&snapshot),
         Vec2::new(picture_w, picture_w * 179.0 / 290.0),
         "user-filled",
         "",
-    )
-    .on_hover_text(aurora_i18n::tr!("ui-profile-aurora-big-photo"))
-    .clicked()
-    {
+    );
+    if own {
+        // pick_snapshot is a texture picker, disabled on someone else's pick
+        // (LLPanelProfilePick::processProperties): ours changes the picture
+        // on a click, like the two others of this window
+        if picture.on_hover_text(aurora_i18n::tr!("ui-profile-click-change-image")).clicked() {
+            *pick_picture = Some((PictureSlot::Pick(w.id), snapshot));
+        }
+    } else if picture.on_hover_text(aurora_i18n::tr!("ui-profile-aurora-big-photo")).clicked() {
         // Same read-only preview as the Aurora profile: no asset id or export.
         w.open_photo(PictureSlot::Pick(w.id), snapshot);
     }
@@ -2487,13 +2546,13 @@ fn pick_detail(
         widgets::divider(ui, p);
         ui.horizontal(|ui| {
             if e.id.is_nil() {
-                if ui.button(aurora_i18n::tr!("ui-profile-create-place")).clicked() {
+                if ui.button(aurora_i18n::tr!("ui-profile-create-pick")).clicked() {
                     save = true;
                 }
             } else {
                 let dirty = e != base;
                 if ui
-                    .add_enabled(dirty && !waiting, egui::Button::new(aurora_i18n::tr!("ui-profile-save-location")))
+                    .add_enabled(dirty && !waiting, egui::Button::new(aurora_i18n::tr!("ui-profile-save-pick")))
                     .clicked()
                 {
                     save = true;
@@ -2911,7 +2970,7 @@ mod tests {
         assert_eq!(listed_pick_sel(None, &[]), None);
     }
 
-    /// One frame of our classic Favorites tab with two picks, New clicked
+    /// One frame of our classic Picks tab with two picks, New clicked
     /// (the demo's click, on the button's own path): the draft is selected
     /// and kept, not replaced by the first pick (#4685).
     #[test]
@@ -2937,7 +2996,16 @@ mod tests {
         w.demo_new_pick = true;
         let mut actions = Vec::new();
         Frames::new().run(Vec::new(), &mut |ui: &mut egui::Ui| {
-            picks_tab(ui, &c, &mut emoji, &mut w, &mut HashSet::new(), &mut HashSet::new(), &mut actions);
+            picks_tab(
+                ui,
+                &c,
+                &mut emoji,
+                &mut w,
+                &mut HashSet::new(),
+                &mut HashSet::new(),
+                &mut actions,
+                &mut None,
+            );
         });
         assert!(!w.demo_new_pick, "New was clicked");
         assert_eq!(w.pick_sel, Some(Uuid::nil()));
@@ -3065,7 +3133,17 @@ mod tests {
                 let mut child = ui
                     .new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(egui::pos2(40.0, 40.0), Vec2::new(300.0, 700.0))));
                 if is_pick {
-                    pick_detail(&mut child, &c, &mut emoji, &mut w, pick.id, &mut names, &mut wanted, &mut actions);
+                    pick_detail(
+                        &mut child,
+                        &c,
+                        &mut emoji,
+                        &mut w,
+                        pick.id,
+                        &mut names,
+                        &mut wanted,
+                        &mut actions,
+                        &mut None,
+                    );
                 } else {
                     classified_detail(
                         &mut child,
@@ -3103,6 +3181,99 @@ mod tests {
             ));
             assert!(actions.is_empty(), "viewing a photo sends no command");
         }
+    }
+
+    /// The picture of our own pick opens the picker, like Firestorm's
+    /// pick_snapshot, and the choice goes into that pick's draft only (#7048).
+    #[test]
+    fn classic_own_pick_picture_opens_the_picker_for_that_pick_only() {
+        use crate::ui::widgets::elide_tests::Frames;
+        let p = crate::theme::Theme::default().palette();
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.agent_id = Uuid::from_u128(7048);
+        let old = Uuid::from_u128(1);
+        let pick = PickInfo {
+            id: Uuid::from_u128(2),
+            creator: world.agent_id,
+            parcel: Uuid::from_u128(3),
+            snapshot: old,
+            ..Default::default()
+        };
+        world.profiles.picks.insert(pick.id, pick.clone());
+        world.profiles.parcels.insert(pick.parcel, Default::default());
+        let mut emoji = super::super::emoji::Emoji::load();
+        let images = HashMap::new();
+        let c = TabCtx {
+            p: &p,
+            world: &world,
+            images: &images,
+            own: true,
+        };
+        let mut frames = Frames::new();
+        let mut w = Window::new(world.agent_id);
+        let mut asked = None;
+        let pos = egui::pos2(100.0, 100.0);
+        let press = |pressed| {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        for events in [Vec::new(), press(true), press(false)] {
+            frames.run(events, &mut |ui: &mut egui::Ui| {
+                let area = egui::Rect::from_min_size(egui::pos2(40.0, 40.0), Vec2::new(300.0, 700.0));
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
+                let (mut names, mut wanted, mut actions) = (HashSet::new(), HashSet::new(), Vec::new());
+                pick_detail(
+                    &mut child,
+                    &c,
+                    &mut emoji,
+                    &mut w,
+                    pick.id,
+                    &mut names,
+                    &mut wanted,
+                    &mut actions,
+                    &mut asked,
+                );
+            });
+        }
+        let (slot, current) = asked.expect("the click asks for the picker");
+        assert!(matches!(slot, PictureSlot::Pick(id) if id == world.agent_id));
+        assert_eq!(current, old);
+        assert!(w.photo.is_none(), "no read-only preview over it");
+
+        // the picker stays with its pick and closes once the draft moved on
+        let ctx = egui::Context::default();
+        let draft = w.pick_edit.clone().expect("our pick is edited in a copy");
+        let mut ui = ProfileUi {
+            windows: vec![w],
+            picker_slot: Some(slot),
+            ..Default::default()
+        };
+        let open = |ui: &mut ProfileUi| {
+            ui.windows[0].pick_edit = Some(draft.clone());
+            ui.picker.open("", old);
+            ui.picker_pick = Some((pick.id, old));
+            ui.close_stale_picker(&ctx);
+            assert!(ui.picker.open, "still its pick");
+        };
+        open(&mut ui);
+        ui.windows[0].pick_edit.as_mut().unwrap().0.id = Uuid::from_u128(9);
+        ui.close_stale_picker(&ctx);
+        assert!(!ui.picker.open, "another pick is selected");
+        open(&mut ui);
+        ui.windows[0].pick_edit.as_mut().unwrap().0.snapshot = Uuid::from_u128(9);
+        ui.close_stale_picker(&ctx);
+        assert!(!ui.picker.open, "Cancel put another picture back");
+        open(&mut ui);
+        ui.windows[0].pick_edit = None;
+        ui.close_stale_picker(&ctx);
+        assert!(!ui.picker.open, "the draft is gone");
     }
 
     /// A profile asked for from a place that names its resident (a group's

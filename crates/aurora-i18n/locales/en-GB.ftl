@@ -426,7 +426,6 @@ ui-options-below-the-name-from-green-to-red-based-on-2 = Below the name, from gr
 
 ui-options-each-object-s-tested-sphere-green-drawn-red-outside = Each object’s tested sphere: green drawn, red outside view, orange too far, grey too small
 
-ui-profile-delete-this-favorite = Delete this favourite?
 
 common-remove-from-favorites = Remove from favourites
 
