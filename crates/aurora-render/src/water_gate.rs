@@ -1,8 +1,8 @@
 //! The planar water reflection's gate. The reflection redraws the scene
 //! into a target of its own, a quarter of the frame's GPU time in a busy
-//! region (2.4 of 9.4 ms in a grid reading of 2026-12-16), whether or not a
-//! pixel of water shows: the water's draw list is culled to the view, not
-//! by what hides it.
+//! region (2.1 of 8.3 ms in a grid reading of 2026-12-22, 117 fps, and 155
+//! with the gate), whether or not a pixel of water shows: the water's draw
+//! list is culled to the view, not by what hides it.
 //!
 //! After the depth prepass, the main view's water draws are tested against
 //! its depth (`fs_water_seen`, env.wgsl, the depth test before the shader):
@@ -175,14 +175,7 @@ impl WaterGate {
     /// Shut, with the counts the fragment that opens it hands on: the
     /// lengths of the reflection's terrain, PBR terrain and objects lists,
     /// and its bin's count (`counts` at `offset`). Before the test's pass.
-    pub fn shut(
-        &self,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-        lists: [u32; 3],
-        counts: &wgpu::Buffer,
-        offset: u64,
-    ) {
+    pub fn shut(&self, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, lists: [u32; 3], counts: &wgpu::Buffer, offset: u64) {
         // (the lists' lengths reach the buffer before this frame's commands;
         // the clears leave them)
         queue.write_buffer(&self.buffer, KEPT, bytemuck::cast_slice(&lists));
@@ -215,10 +208,26 @@ mod tests {
     #[test]
     fn a_frame_is_gated_only_where_the_test_matches_the_water_drawn() {
         assert!(gated_in(ALL, Mode::On, false));
-        assert!(!gated_in(Frame { reflection: false, ..ALL }, Mode::On, false), "no reflection to gate");
+        assert!(
+            !gated_in(Frame { reflection: false, ..ALL }, Mode::On, false),
+            "no reflection to gate"
+        );
         assert!(!gated_in(Frame { supported: false, ..ALL }, Mode::On, false), "no count buffers");
-        assert!(!gated_in(Frame { multisampled: true, ..ALL }, Mode::On, false), "samples off the centre");
-        assert!(!gated_in(Frame { fragment_depth: true, ..ALL }, Mode::On, false), "depth from the fragments");
+        assert!(
+            !gated_in(Frame { multisampled: true, ..ALL }, Mode::On, false),
+            "samples off the centre"
+        );
+        assert!(
+            !gated_in(
+                Frame {
+                    fragment_depth: true,
+                    ..ALL
+                },
+                Mode::On,
+                false
+            ),
+            "depth from the fragments"
+        );
         assert!(!gated_in(ALL, Mode::Off, false));
         assert!(gated_in(ALL, Mode::Alternate, false));
         assert!(!gated_in(ALL, Mode::Alternate, true), "the old way's second");
@@ -226,13 +235,15 @@ mod tests {
 
     #[test]
     fn the_gate_buffer_holds_the_counts_then_the_kept_ones_then_the_flag() {
-        // the shader's array<atomic<u32>, 12>: [0..4) the counts read,
+        // the shader's array<u32, 12>: [0..4) the counts read,
         // [4..8) the same kept, [8] open (fs_water_seen)
         assert_eq!([TERRAIN, TERRAIN_PBR, OBJECTS, BIN], [0, 4, 8, 12]);
         assert_eq!((KEPT, OPEN, SIZE), (16, 32, 48));
         let shader = crate::env_wgsl().replace("\r\n", "\n");
-        assert!(shader.contains(&format!("@group(3) @binding({BINDING}) var<storage, read_write> water_gate: array<atomic<u32>, 12>;")));
-        assert!(shader.contains("if (atomicLoad(&water_gate[8]) == 0u) {"));
-        assert!(shader.contains("atomicStore(&water_gate[i], atomicLoad(&water_gate[4u + i]));"));
+        assert!(shader.contains(&format!(
+            "@group(3) @binding({BINDING}) var<storage, read_write> water_gate: array<u32, 12>;"
+        )));
+        assert!(shader.contains("if (water_gate[8] == 0u) {"));
+        assert!(shader.contains("water_gate[i] = water_gate[4u + i];"));
     }
 }

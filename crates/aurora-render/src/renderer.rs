@@ -19041,8 +19041,8 @@ impl Backend {
         let refl_gate = refl_gate.map(|(gate, _)| gate.buffer());
         // a reflection's list, counted by its gate (the buffer, the list's
         // count in it) where it has one
-        let draw_gated = |pass: &mut wgpu::RenderPass, pipe: &wgpu::RenderPipeline, r: (u64, u32), gate: Option<&wgpu::Buffer>, at: u64| {
-            match gate {
+        let draw_gated =
+            |pass: &mut wgpu::RenderPass, pipe: &wgpu::RenderPipeline, r: (u64, u32), gate: Option<&wgpu::Buffer>, at: u64| match gate {
                 Some(gate) if r.1 > 0 => {
                     calls.set(calls.get() + 1);
                     pass.set_pipeline(pipe);
@@ -19050,8 +19050,7 @@ impl Backend {
                 }
                 Some(_) => {}
                 None => draw(pass, pipe, r),
-            }
-        };
+            };
         // ---- planar reflections
         let refl_passes = [
             (
@@ -19116,20 +19115,20 @@ impl Backend {
             pass.set_pipeline(&self.pipelines.refl_sky);
             pass.draw(0..3, 0..1);
             draw_gated(&mut pass, &self.pipelines.refl_terrain, terrain.0, gate, crate::water_gate::TERRAIN);
-            draw_gated(&mut pass, &self.pipelines.refl_terrain_pbr, terrain.1, gate, crate::water_gate::TERRAIN_PBR);
+            draw_gated(
+                &mut pass,
+                &self.pipelines.refl_terrain_pbr,
+                terrain.1,
+                gate,
+                crate::water_gate::TERRAIN_PBR,
+            );
             draw_gated(&mut pass, &self.pipelines.refl_obj, objects, gate, crate::water_gate::OBJECTS);
             match gate {
                 // (the bin's count, copied by the opening fragment)
                 Some(gate) => {
                     calls.set(calls.get() + 1);
                     pass.set_pipeline(&self.pipelines.refl_obj);
-                    pass.multi_draw_indexed_indirect_count(
-                        cull.args(),
-                        cull.region_offset(bin),
-                        gate,
-                        crate::water_gate::BIN,
-                        cull.cap(),
-                    );
+                    pass.multi_draw_indexed_indirect_count(cull.args(), cull.region_offset(bin), gate, crate::water_gate::BIN, cull.cap());
                 }
                 None => draw_bin(&mut pass, Some(&self.pipelines.refl_obj), bin, bin),
             }
