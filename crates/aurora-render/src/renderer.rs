@@ -15075,6 +15075,8 @@ impl Backend {
         }
         // (none while their pipelines compile: `Renderer::settings_applied`)
         stats.settings = self.pipeline_build.is_none().then_some(self.settings);
+        // (read again after `ensure_st`, which may start them in this frame)
+        stats.order_pending = self.st_build.is_some();
         // (a development build's shader reload compiles what was just edited)
         stats.shader_work = ShaderWork::of(
             (self.pipeline_build.as_ref().filter(|b| b.noticed).map(|b| b.cached).into_iter())
@@ -20412,6 +20414,7 @@ impl Backend {
                 self.settings_applied,
             ) && self.st.as_mut().is_some_and(|s| s.prepare(&self.device, &self.queue, &frame))
         };
+        stats.order_pending = self.st_build.is_some();
         // the targets go with the method (as `Bloom::release`), with a photo
         // or a snapshot (its memory is planned without them), and after a
         // while without a blended face

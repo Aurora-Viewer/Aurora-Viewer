@@ -1731,6 +1731,13 @@ impl Renderer {
         self.last_stats.settings == Some(self.settings)
     }
 
+    /// The last frame the backend finished had the sorted order in place of
+    /// the stochastic one, whose pipelines are being made. Apart from
+    /// [`Self::settings_applied`]: a photo does not wait for them.
+    pub fn order_pending(&self) -> bool {
+        self.last_stats.order_pending
+    }
+
     /// Enhanced water's settings last applied (the scene's camera waterline,
     /// as the frame's: `WaterGround::camera_level`).
     pub fn water_effects(&self) -> crate::water_effects::WaterEffects {
