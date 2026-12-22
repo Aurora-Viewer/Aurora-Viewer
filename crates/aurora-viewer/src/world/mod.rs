@@ -3906,7 +3906,7 @@ impl World {
                 // cannot read: the grid gives one, so a later region whose
                 // GridURL is blank may be on another grid. The region's own
                 // `named` is stricter, `App::grid_said`.)
-                self.grid_named |= !opensim.grid_url.trim().is_empty();
+                self.grid_named |= opensim.grid_url_given;
                 let r = self.ensure_region(handle, (256, 256));
                 r.features_known = true;
                 r.animated_object_max_tris = animated_object_max_tris;
@@ -11531,10 +11531,12 @@ mod motion_tests {
                 grid_status_feed: String::new(),
                 grid_status_page: String::new(),
                 currency_base_uri: String::new(),
-                opensim: aurora_net::types::OpenSimExtras {
-                    grid_url: grid_url.to_owned(),
-                    ..Default::default()
-                },
+                // read as the region sends it: the scheme is stripped there
+                opensim: aurora_net::types::OpenSimExtras::from_llsd(&aurora_llsd::Llsd::Map(
+                    [("GridURL".to_owned(), aurora_llsd::Llsd::String(grid_url.to_owned()))]
+                        .into_iter()
+                        .collect(),
+                )),
                 currency_symbol: String::new(),
                 export_supported: false,
                 group_chat_post_links: false,

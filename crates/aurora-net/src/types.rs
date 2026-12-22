@@ -477,6 +477,9 @@ pub struct OpenSimExtras {
     /// "GridURL": the grid's Hypergrid address (`host:port`, any scheme
     /// stripped), LFSimFeatureHandler::hyperGridURL.
     pub grid_url: String,
+    /// The region gives a GridURL that is not blank, whatever `grid_url`
+    /// keeps of it: a scheme alone ("http://") leaves that one empty.
+    pub grid_url_given: bool,
     /// "search-server-url": the grid's web search page.
     pub search_url: String,
     /// "map-server-url": the grid's map tile server.
@@ -512,6 +515,7 @@ impl OpenSimExtras {
     /// Read from SimulatorFeatures' "OpenSimExtras" map.
     pub fn from_llsd(extras: &aurora_llsd::Llsd) -> Self {
         let grid_url = extras["GridURL"].to_string_value();
+        let grid_url_given = !grid_url.trim().is_empty();
         // Only the scheme is stripped, the port and any path stay, as
         // LFSimFeatureHandler does.
         let grid_url = match grid_url.split_once("://") {
@@ -533,6 +537,7 @@ impl OpenSimExtras {
         };
         Self {
             grid_url: grid_url.trim().to_owned(),
+            grid_url_given,
             search_url: extras["search-server-url"].to_string_value().trim().to_owned(),
             map_url: extras["map-server-url"].to_string_value().trim().to_owned(),
             avatar_picker_url: extras
