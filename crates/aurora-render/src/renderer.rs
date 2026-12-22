@@ -974,11 +974,58 @@ struct TaaU {
     motion: [f32; 4],
 }
 
+/// A frame's camera as the motion of what it shows is told from: its
+/// projection without the jitter, its view, and the eye the objects were
+/// placed from (`eye_view_proj`, `exact` as there).
+///
+/// A view's translation is minus its rotated eye, rounded to a float's step
+/// at the eye's place in the region: 0.24 to 0.5 mm at 4,000 m. The objects
+/// are drawn through the rotation alone, from the eye, so that rounding is
+/// not in the image; told through the two views, it was in the motion, a
+/// different one at each frame of a camera that moves: every history read by
+/// it (TAA, FSR, DLSS, the frame generation, GTAO) was read up to a pixel
+/// from its place on a surface a metre away, another way at each frame, and
+/// only high up (2026-12-19, grid report: streaks on an avatar when the view
+/// pans round it at 4,000 m, fewer at 780 m). The traced passes' histories
+/// have been told from the eyes since 2026-12-06 (rt_shadows.rs
+/// `prev_clip_from_clip`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct MotionCamera {
+    pub proj: Mat4,
+    pub view: Mat4,
+    pub eye: Vec3,
+    pub exact: bool,
+}
+
+impl MotionCamera {
+    /// Its view of places told from `origin`, in f64: as it drew them when
+    /// `exact`, the rotation alone seen from its own eye, which leaves the
+    /// two eyes' difference as the only translation.
+    pub(crate) fn view_from(&self, origin: Vec3) -> glam::DMat4 {
+        if self.exact {
+            glam::DMat4::from_mat3(glam::Mat3::from_mat4(self.view).as_dmat3())
+                * glam::DMat4::from_translation(origin.as_dvec3() - self.eye.as_dvec3())
+        } else {
+            self.view.as_dmat4() * glam::DMat4::from_translation(origin.as_dvec3())
+        }
+    }
+
+    /// Its clip space from places told from `origin`.
+    pub(crate) fn clip_from(&self, origin: Vec3) -> glam::DMat4 {
+        self.proj.as_dmat4() * self.view_from(origin)
+    }
+
+    /// The same camera told through its view as it is, rounding included: the
+    /// motion as it was until 2026-12-19 (`AURORA_RT_AB`'s `motion`).
+    fn rounded(self) -> Self {
+        Self { exact: false, ..self }
+    }
+}
+
 /// This frame's clip space, without the jitter, to the last frame's (FSR's
-/// `motion_reproj` and the TAA pass's). The inverse and the product are in
-/// f64, so they add no error of their own to the two f32 view-projections.
-fn camera_reproj(prev_vp: Mat4, unjittered_vp: Mat4) -> Mat4 {
-    (prev_vp.as_dmat4() * unjittered_vp.as_dmat4().inverse()).as_mat4()
+/// `motion_reproj` and the TAA pass's), in f64.
+fn camera_reproj(prev: &MotionCamera, now: &MotionCamera) -> Mat4 {
+    (prev.clip_from(now.eye) * now.clip_from(now.eye).inverse()).as_mat4()
 }
 
 /// The TAA pass's uniform. Its static path (`fs_taa`: the sky, the water and
@@ -1120,7 +1167,7 @@ pub(crate) const CARDS_MOTION_WRITES: wgpu::ColorWrites = wgpu::ColorWrites::BLU
 /// the prepass did not draw (a cleared normal decodes to straight down): a
 /// mirror ray is kept above the triangle's normal from the depth, except
 /// one that already points down, which is left as it is (rt_reflect.wgsl
-/// `kept_above`; rt_history.wgsl `smooth_normal`). These are pixels the
+/// `kept_above`, `face_normal`). These are pixels the
 /// card's own picture covers.
 pub(crate) fn cards_motion_writes(drawn_by_normal: bool) -> wgpu::ColorWrites {
     if drawn_by_normal {
@@ -1354,6 +1401,18 @@ pub fn eye_view_proj(proj: Mat4, view: Mat4, eye: Vec3, exact: bool) -> Mat4 {
         (view.as_dmat4() * glam::DMat4::from_translation(eye.as_dvec3())).as_mat4()
     };
     proj * relative
+}
+
+/// This frame's camera and the last one's (this frame's without one: a still
+/// view), as the motion is told from them: through their rounded views while
+/// `AURORA_RT_AB`'s `motion` is taken out.
+fn motion_cameras(now: MotionCamera, prev: Option<MotionCamera>) -> (MotionCamera, MotionCamera) {
+    let prev = prev.unwrap_or(now);
+    if crate::rt_shadows::ab_motion_off() {
+        (now.rounded(), prev.rounded())
+    } else {
+        (now, prev)
+    }
 }
 
 /// Inverse of the projection by the view's rotation alone: it turns a screen
@@ -3606,9 +3665,8 @@ pub(crate) struct Backend {
     /// zero on a frame without TAA or FSR.
     taa_jitter: glam::Vec2,
     prev_view_proj: Option<Mat4>,
-    /// The last frame's projection and view, without the jitter, for the
-    /// motion vectors.
-    prev_motion_view: Option<(Mat4, Mat4)>,
+    /// The last frame's camera, without the jitter, for the motion vectors.
+    prev_motion_view: Option<MotionCamera>,
     frame_index: u64,
     /// Texture animation clock (tex_anim.rs) and its value for this frame.
     anim_clock: crate::tex_anim::AnimClock,
@@ -4396,6 +4454,48 @@ fn paths_of(traced: RayTracing, s: &RenderSettings) -> ShaderPaths {
             s.ssao > 0 || s.contact_shadows || s.screen_indirect || traced != RayTracing::default(),
         )
         .with(ShaderPaths::WATER_FX, s.water_effects.flags() != 0)
+}
+
+/// The paths a renderer starts with for `s`, before
+/// [`ShaderPaths::at_start`]: those of [`paths_of`], and those kept for the
+/// photo window when the window's own renderer is made again under it (a lost
+/// device), which the first frame would otherwise compile a second set for.
+fn start_paths(traced: RayTracing, s: &RenderSettings, external: bool) -> ShaderPaths {
+    paths_kept(ShaderPaths::NONE, traced, s, external)
+}
+
+/// The paths a renderer has its pipelines compiled with: those the frames
+/// `used`, those `s` draws with ([`paths_of`]), and those kept for the open
+/// photo window. The last for the window's own renderer only: an `external`
+/// one (the second camera's, a VR eye's) would compile a second set just
+/// after its first. A photo taken in VR, which the left eye's draws, has the
+/// mirror's path compiled back as one comes into the view, and waits for it.
+fn paths_kept(used: ShaderPaths, traced: RayTracing, s: &RenderSettings, external: bool) -> ShaderPaths {
+    (used | paths_of(traced, s)).kept_for_photo(s.photo_paths && !external)
+}
+
+/// The settings the frames draw with while the pipelines of `asked` compile,
+/// `current` those applied: all of `asked` when the set only changes the
+/// frames' paths (`paths_alone`: the same targets draw meanwhile, and a photo
+/// need not wait for the set, `Backend::photo_waits`). Otherwise the samples,
+/// SSR, soft shadows and Ray Reconstruction come with their pipelines (the
+/// sun shadows and the traced light wait for theirs in the frame,
+/// `shader_paths`; the soft shadows' mask is made once the pipelines that
+/// read it are there; the G-buffer keeps the format of the pipelines in use,
+/// `gbuf_pipelines`).
+fn settings_meanwhile(current: &RenderSettings, asked: RenderSettings, paths_alone: bool) -> RenderSettings {
+    if paths_alone {
+        return asked;
+    }
+    RenderSettings {
+        aa: current.aa,
+        ssr: current.ssr,
+        dlss: current.dlss,
+        dlss_rr: current.dlss_rr,
+        soft_shadows: current.soft_shadows,
+        rain_surfaces: current.rain_surfaces,
+        ..asked
+    }
 }
 
 /// The MSAA samples the scene is drawn with under `aa`, on a device that has
@@ -7492,7 +7592,11 @@ impl Backend {
         // took (46 s before the first window of a new build instead of
         // 13, #6165)
         let msaa_samples = scene_samples(&msaa_supported, start.aa);
-        let mut shader_paths = ShaderPaths::at_start(paths_of(crate::rt_shadows::traced(&device, external, start.ray_tracing), &start));
+        let mut shader_paths = ShaderPaths::at_start(start_paths(
+            crate::rt_shadows::traced(&device, external, start.ray_tracing),
+            &start,
+            external,
+        ));
         let gbuf_wide: Vec<u32> = if device.features().contains(GBUF_WIDE) {
             let wide = adapter.get_texture_format_features(wgpu::TextureFormat::Rgba16Unorm).flags;
             [1u32, 2, 4, 8].into_iter().filter(|n| wide.sample_count_supported(*n)).collect()
@@ -11761,22 +11865,8 @@ impl Backend {
                 self.apply_settings_with(s, Some((samples, gbuf, scene, impostors)));
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {
-                // the other settings now, the samples, SSR, soft shadows and
-                // Ray Reconstruction with their pipelines (the sun shadows
-                // and the traced light wait for theirs in the frame,
-                // `shader_paths`; the soft shadows'
-                // mask is made once the pipelines that read it are there; the
-                // G-buffer keeps the format of the pipelines in use,
-                // `gbuf_pipelines`)
-                let now = RenderSettings {
-                    aa: self.settings.aa,
-                    ssr: self.settings.ssr,
-                    dlss: self.settings.dlss,
-                    dlss_rr: self.settings.dlss_rr,
-                    soft_shadows: self.settings.soft_shadows,
-                    rain_surfaces: self.settings.rain_surfaces,
-                    ..s
-                };
+                // (what can be drawn without the set now, the rest with it)
+                let now = settings_meanwhile(&self.settings, s, paths_alone);
                 if now != self.settings {
                     self.apply_settings_with(now, None);
                 }
@@ -11812,11 +11902,27 @@ impl Backend {
     /// (shader_paths.rs): those the frames used within the hold, and those
     /// the settings `s` draw with (`paths_of`), compiled before a frame
     /// does (a photo's settings are applied, and their pipelines waited
-    /// for, before its frames: `settings_applied`). Every path once a set
-    /// failed (`PathUse::keep_all`).
+    /// for, before its frames: `photo_ready`), and those kept for the open
+    /// photo window ([`paths_kept`]). Every path once a set failed
+    /// (`PathUse::keep_all`).
     fn paths_wanted(&self, s: &RenderSettings) -> ShaderPaths {
         let traced = crate::rt_shadows::traced(&self.device, self.external, s.ray_tracing);
+        paths_kept(self.path_use.wanted(Instant::now()), traced, s, self.external)
+    }
+
+    /// [`Self::paths_wanted`] without those only kept for the photo window.
+    fn paths_needed(&self, s: &RenderSettings) -> ShaderPaths {
+        let traced = crate::rt_shadows::traced(&self.device, self.external, s.ray_tracing);
         self.path_use.wanted(Instant::now()) | paths_of(traced, s)
+    }
+
+    /// Whether a photo waits for the pipelines still compiling, if any
+    /// (`ShaderPaths::photo_waits`).
+    fn photo_waits(&self) -> bool {
+        self.pipeline_build.as_ref().is_some_and(|b| {
+            let other_targets = (b.samples, b.gbuf, b.albedo) != (self.msaa_samples, self.gbuf_pipelines, self.rr_compiled);
+            self.shader_paths.photo_waits(other_targets, self.paths_needed(&self.settings))
+        })
     }
 
     /// Compile the pipelines for `samples`, the G-buffer `gbuf` (the
@@ -14900,6 +15006,8 @@ impl Backend {
         }
         // (none while their pipelines compile: `Renderer::settings_applied`)
         stats.settings = self.pipeline_build.is_none().then_some(self.settings);
+        // (`Renderer::photo_ready`)
+        stats.photo_settings = (!self.photo_waits()).then_some(self.settings);
         // (a development build's shader reload compiles what was just edited)
         stats.shader_work = ShaderWork::of(
             (self.pipeline_build.as_ref().filter(|b| b.noticed).map(|b| b.cached).into_iter())
@@ -15952,16 +16060,23 @@ impl Backend {
         if lists.gpu.is_some_and(|g| g.edge[0] > 0.0) {
             main.tex_lod[1] = 1.0;
         }
+        // (the objects are placed from `main.eye`, and drawn through the
+        // rotation alone where they are placed from the eye at all)
+        let motion_camera = MotionCamera {
+            proj: f.proj,
+            view: f.view,
+            eye: Vec3::from_slice(&main.eye[..3]),
+            exact: eye_relative_enabled(),
+        };
         {
             // after the scene moved as a whole or the camera jumped
             // (`cut_motion_history`), the last frame's camera is in the old
             // coordinates or another view: the frame counts as still, and TAA
             // and DLSS drop their history on it
-            let (prev_proj, prev_view) = self.prev_motion_view.filter(|_| !self.motion_cut).unwrap_or((f.proj, f.view));
-            let eye = Vec3::from_slice(&main.eye[..3]);
-            main.motion_vp = eye_view_proj(f.proj, f.view, eye, false).to_cols_array_2d();
-            main.motion_prev_vp = eye_view_proj(prev_proj, prev_view, eye, false).to_cols_array_2d();
-            main.motion_reproj = camera_reproj(prev_proj * prev_view, unjittered_vp).to_cols_array_2d();
+            let (now, prev) = motion_cameras(motion_camera, self.prev_motion_view.filter(|_| !self.motion_cut));
+            main.motion_vp = now.clip_from(now.eye).as_mat4().to_cols_array_2d();
+            main.motion_prev_vp = prev.clip_from(now.eye).as_mat4().to_cols_array_2d();
+            main.motion_reproj = camera_reproj(&prev, &now).to_cols_array_2d();
         }
         // while the depth is jittered, the world labels are steadied over the
         // frames (label_depth.rs); their history goes with TAA's and DLSS's
@@ -16843,7 +16958,6 @@ impl Backend {
             rt.write_texture_clock(&self.queue, [self.anim_now[2], self.anim_now[3]]);
         }
         if let (true, Some(t)) = (self.targets.gtao_shown, &mut self.targets.gtao) {
-            let prev = self.prev_view_proj.unwrap_or(unjittered_vp);
             let intensity = crate::gtao::intensity_override().unwrap_or(self.settings.screen_indirect_intensity);
             let frame = crate::gtao::Frame {
                 index: self.frame_index,
@@ -16852,7 +16966,8 @@ impl Backend {
             };
             let normals = self.gtao_normals_now.then_some(f.view);
             let lit = self.gtao.lit(t, self.cube_step.is_some());
-            let reproj = lit.reprojection(f.view, prev);
+            let (now, before) = motion_cameras(motion_camera, self.prev_motion_view);
+            let reproj = lit.reprojection(f.view, crate::gtao::reprojection_from(&now, &before));
             let photo = (f.photo_tile != Mat4::IDENTITY).then(|| photo_part(f.photo_tile));
             let context = f.photo_context == crate::types::PhotoContext::Use;
             self.gtao
@@ -19005,8 +19120,7 @@ impl Backend {
             // read it later for the opaque surface behind: they take the
             // triangle's normal from the depth where the two differ by more
             // than 45°, a mirror ray already above the stored one left as it
-            // is (rt_history.wgsl `smooth_normal`, rt_reflect.wgsl
-            // `kept_above`)
+            // is (rt_reflect.wgsl `face_normal`, `kept_above`)
             if blend_faces {
                 if cards_motion {
                     // (the cards took the first vertex buffer)
@@ -21284,7 +21398,7 @@ impl Backend {
             }
         }
         self.prev_view_proj = Some(unjittered_vp);
-        self.prev_motion_view = Some((f.proj, f.view));
+        self.prev_motion_view = Some(motion_camera);
         // the camera the depth was drawn with, jitter included: unprojected
         // with the still one, a texel's depth lands up to half a texel
         // beside the point drawn there, off the surface of a face seen at
@@ -23352,6 +23466,76 @@ mod tests {
     }
 
     #[test]
+    fn a_renderer_made_again_under_the_photo_window_starts_with_its_paths() {
+        let untraced = RayTracing::default();
+        let closed = RenderSettings::default();
+        let open = RenderSettings {
+            photo_paths: true,
+            ..closed
+        };
+        assert!(!paths_of(untraced, &open).contains(ShaderPaths::MIRROR));
+        // one set, not one without the mirror's path then one with it (#6979)
+        assert_eq!(start_paths(untraced, &open, false), paths_of(untraced, &open) | ShaderPaths::MIRROR);
+        assert_eq!(start_paths(untraced, &closed, false), paths_of(untraced, &closed));
+        // the second camera's and the VR eyes': made from the settings the
+        // window's renderer started with, not those of the moment
+        assert_eq!(start_paths(untraced, &open, true), paths_of(untraced, &open));
+    }
+
+    #[test]
+    fn the_photo_window_adds_no_shader_set_to_a_vr_eye() {
+        let untraced = RayTracing::default();
+        let open = RenderSettings {
+            photo_paths: true,
+            ..Default::default()
+        };
+        // the eyes get the window's settings with each frame: the set they
+        // were made with is the one they go on with (#6979)
+        let eye = |used| paths_kept(used, untraced, &open, true);
+        assert_eq!(eye(ShaderPaths::NONE), start_paths(untraced, &open, true));
+        assert!(!eye(ShaderPaths::NONE).contains(ShaderPaths::MIRROR));
+        // a mirror in an eye's view still has its path compiled back
+        assert!(eye(ShaderPaths::MIRROR).contains(ShaderPaths::MIRROR));
+        // the window's own renderer keeps it ready without one in view
+        assert!(paths_kept(ShaderPaths::NONE, untraced, &open, false).contains(ShaderPaths::MIRROR));
+    }
+
+    #[test]
+    fn only_a_set_for_other_targets_holds_settings_back() {
+        let current = RenderSettings {
+            aa: AntiAliasing::Taa,
+            ssr: false,
+            dlss: false,
+            dlss_rr: false,
+            soft_shadows: false,
+            rain_surfaces: false,
+            photo_paths: false,
+            ..Default::default()
+        };
+        let asked = RenderSettings {
+            aa: AntiAliasing::Smaa,
+            ssr: true,
+            dlss: true,
+            dlss_rr: true,
+            soft_shadows: true,
+            rain_surfaces: true,
+            photo_paths: true,
+            ..current
+        };
+        // the frames' paths alone: all at once, a photo then has the settings
+        // it waits for (`Renderer::photo_ready`, #6979)
+        assert_eq!(settings_meanwhile(&current, asked, true), asked);
+        // other targets: these with their pipelines, the rest now
+        assert_eq!(
+            settings_meanwhile(&current, asked, false),
+            RenderSettings {
+                photo_paths: true,
+                ..current
+            }
+        );
+    }
+
+    #[test]
     fn the_scene_takes_the_sample_count_the_device_has() {
         assert_eq!(scene_samples(&[2, 4, 8], AntiAliasing::Msaa(4)), 4);
         assert_eq!(scene_samples(&[4], AntiAliasing::Msaa(8)), 4);
@@ -23907,6 +24091,63 @@ mod tests {
     /// of the render loop's jitter: which matrices the render loop passes, and a
     /// change to `taa.wgsl` or to the sign of `taa_jitter` alone, are not
     /// covered here.
+    /// A camera that orbits a point a metre away, 4,000 m up, at 4K: the worst
+    /// miss, in pixels, of where the camera's motion puts a still point on
+    /// the last frame's screen, by the prepass's two matrices and by the
+    /// reprojection, against the two frames as they were drawn (the view's
+    /// rotation, from the eye). `exact` false tells them through the rounded
+    /// views, as until 2026-12-19.
+    fn motion_miss_high_up(exact: bool) -> (f64, f64) {
+        use glam::{DMat4, DVec2, DVec3, DVec4};
+        let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 16.0 / 9.0, 0.1);
+        let half = DVec2::new(3840.0, 2160.0) * 0.5;
+        let target = Vec3::new(120.3, 186.9, 4000.37);
+        let camera = |step: u32| {
+            let a = step as f32 * 0.012;
+            let eye = target + Vec3::new(a.cos(), a.sin(), 0.21 + 0.1 * (a * 3.0).sin());
+            MotionCamera {
+                proj,
+                view: glam::camera::rh::view::look_at_mat4(eye, target, Vec3::Z),
+                eye,
+                exact,
+            }
+        };
+        // the frame as it was drawn: the view's rotation, from the eye
+        let drawn = |c: &MotionCamera| {
+            proj.as_dmat4() * DMat4::from_mat3(glam::Mat3::from_mat4(c.view).as_dmat3()) * DMat4::from_translation(-c.eye.as_dvec3())
+        };
+        let pixels = |clip: DVec4| DVec2::new(clip.x, clip.y) / clip.w * half;
+        let (mut vectors, mut reprojected) = (0f64, 0f64);
+        for step in 1..300 {
+            let (prev, now) = (camera(step - 1), camera(step));
+            let (motion_vp, motion_prev_vp) = (now.clip_from(now.eye).as_mat4(), prev.clip_from(now.eye).as_mat4());
+            let reproj = camera_reproj(&prev, &now);
+            for k in 0..4 {
+                let p = target.as_dvec3() + DVec3::new(0.0, 0.07 * f64::from(k % 2), 0.05 * f64::from(k / 2));
+                let was = pixels(drawn(&prev) * p.extend(1.0));
+                let is = drawn(&now) * p.extend(1.0);
+                // object.wgsl `motion_clips`: the place told from the eye, in f32
+                let ep = (p - now.eye.as_dvec3()).as_vec3().extend(1.0);
+                let motion = pixels((motion_vp * ep).as_dvec4()) - pixels((motion_prev_vp * ep).as_dvec4());
+                vectors = vectors.max((motion - (pixels(is) - was)).length());
+                let back = reproj * (is / is.w).as_vec4();
+                reprojected = reprojected.max((pixels(back.as_dvec4()) - was).length());
+            }
+        }
+        (vectors, reprojected)
+    }
+
+    #[test]
+    fn the_cameras_motion_is_told_from_the_eyes_high_above_the_ground() {
+        let (vectors, reprojected) = motion_miss_high_up(true);
+        assert!(vectors < 0.02, "motion vectors: {vectors} px");
+        assert!(reprojected < 0.02, "reprojection: {reprojected} px");
+        // through the rounded views, both miss by a good part of a pixel
+        let (vectors, reprojected) = motion_miss_high_up(false);
+        assert!(vectors > 0.3, "motion vectors, rounded: {vectors} px");
+        assert!(reprojected > 0.3, "reprojection, rounded: {reprojected} px");
+    }
+
     #[test]
     fn taa_static_reprojection_follows_the_camera_from_the_jittered_sample() {
         use glam::{DMat4, DVec3, DVec4, Vec2};
@@ -23915,6 +24156,12 @@ mod tests {
         let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 16.0 / 9.0, 0.1);
         let view = |eye: DVec3, at: DVec3| glam::camera::rh::view::look_at_mat4(eye.as_vec3(), at.as_vec3(), Vec3::Z);
         let dview = |eye: DVec3, at: DVec3| glam::dcamera::rh::view::look_at_mat4(eye, at, DVec3::Z);
+        let camera = |eye: DVec3, at: DVec3| MotionCamera {
+            proj,
+            view: view(eye, at),
+            eye: eye.as_vec3(),
+            exact: true,
+        };
         // uv (y down) and depth of a world point, in f64
         let project = |vp: DMat4, p: DVec3| {
             let c = vp * DVec4::new(p.x, p.y, p.z, 1.0);
@@ -23929,7 +24176,8 @@ mod tests {
             uv + Vec2::new(pn.x * 0.5 + 0.5, 0.5 - pn.y * 0.5) - cur
         };
         let px = |d: Vec2| (d * Vec2::new(size.0 as f32, size.1 as f32)).length();
-        let d = DVec3::new;
+        // (places a float holds, as the viewer's are)
+        let d = |x: f32, y: f32, z: f32| Vec3::new(x, y, z).as_dvec3();
         // (name, previous eye and target, this frame's eye and target, world points)
         let cases = [
             (
@@ -23960,7 +24208,7 @@ mod tests {
         for (name, (pe, pa), (ce, ca), points) in cases {
             let (prev_vp, vp) = (proj * view(pe, pa), proj * view(ce, ca));
             let (dprev, dcur) = (proj.as_dmat4() * dview(pe, pa), proj.as_dmat4() * dview(ce, ca));
-            let reproj = camera_reproj(prev_vp, vp);
+            let reproj = camera_reproj(&camera(pe, pa), &camera(ce, ca));
             let still = name == "still";
             for i in 1..=16u64 {
                 // the frame's jitter, as the renderer sets `taa_jitter` and moves `proj`
@@ -23996,15 +24244,14 @@ mod tests {
             }
         }
         // the jitter's sign matters where the camera moves near a surface
-        let (prev_vp, vp) = (
-            proj * view(d(9.6, 0.1, 2.0), d(10.6, 0.15, 1.98)),
-            proj * view(d(10.0, 0.0, 2.0), d(11.0, 0.0, 2.0)),
-        );
         let dprev = proj.as_dmat4() * dview(d(9.6, 0.1, 2.0), d(10.6, 0.15, 1.98));
         let dcur = proj.as_dmat4() * dview(d(10.0, 0.0, 2.0), d(11.0, 0.0, 2.0));
         let u = |i: u64| {
             taa_uniform(
-                camera_reproj(prev_vp, vp),
+                camera_reproj(
+                    &camera(d(9.6, 0.1, 2.0), d(10.6, 0.15, 1.98)),
+                    &camera(d(10.0, 0.0, 2.0), d(11.0, 0.0, 2.0)),
+                ),
                 false,
                 size,
                 false,
