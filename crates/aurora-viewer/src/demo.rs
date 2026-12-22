@@ -8651,6 +8651,43 @@ pub fn sound_events(chime: Uuid) -> Vec<NetEvent> {
     ]
 }
 
+/// The offline block test: a loop on Violet Wolf's attachment without an
+/// owner ID in either update. The avatar's parent link identifies the wearer.
+pub fn worn_speaker_events(chime: Uuid) -> Vec<NetEvent> {
+    let mut wearer = action_avatar(false);
+    wearer.local_id = 9093;
+    wearer.full_id = DEMO_LOUP;
+    wearer.position = Vec3::new(134.0, 132.0, floor_at(134.0, 132.0) + 0.9);
+    wearer.name_values = "FirstName STRING RW SV Violet\nLastName STRING RW SV Wolf".into();
+    let mut speaker = prim(
+        9094,
+        Vec3::ZERO,
+        Quat::IDENTITY,
+        Vec3::splat(0.3),
+        wearer.volume,
+        te([0.2, 0.2, 0.3, 1.0], 0, false, 0.0),
+        ExtraParams::default(),
+        "",
+    );
+    speaker.parent_id = wearer.local_id;
+    speaker.owner_id = Uuid::nil();
+    let object = speaker.full_id;
+
+    vec![
+        NetEvent::ObjectUpdates {
+            handle: HANDLE,
+            objects: vec![wearer, speaker],
+        },
+        NetEvent::AttachedSound {
+            object,
+            sound: chime,
+            owner: Uuid::nil(),
+            gain: 1.0,
+            flags: 1,
+        },
+    ]
+}
+
 pub fn idle_animation() -> aurora_assets::Animation {
     use aurora_assets::anim::{JointMotion, RotKey};
     use glam::Quat;

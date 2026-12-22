@@ -28619,6 +28619,16 @@ impl ApplicationHandler for App {
                 let mode = std::env::var("AURORA_DEMO_SOUND").unwrap_or_default();
                 let events = match mode.as_str() {
                     "hud" => crate::demo::hud::sound_events(id),
+                    "worn-speaker" => {
+                        // Blocks made in the offline test stay in memory.
+                        self.world.cache_dir = None;
+                        for event in crate::demo::radar_events(false) {
+                            self.world.apply(event);
+                        }
+                        self.panels.people = true;
+                        self.panels.people_tab = 0;
+                        crate::demo::worn_speaker_events(id)
+                    }
                     "parcel-open" | "parcel-local" | "parcel-source" => {
                         self.world.agent.get_off(Vec3::new(132.0, 132.0, self.world.agent.position.z));
                         crate::demo::sound_parcels::events(id, &mode)
