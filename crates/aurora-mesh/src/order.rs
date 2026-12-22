@@ -366,7 +366,7 @@ fn reorder_by(path: Path, indices: &mut [u16], vertex_count: usize, scratch: &mu
 
 // All rejection paths precede the first output. A caller that also keeps the
 // welded order for seam encoding can record exact triangle IDs as we go.
-fn sort(path: Path, indices: &mut [u16], vertex_count: usize, scratch: &mut Scratch, mut sources: Option<&mut Vec<u32>>) -> bool {
+fn sort(path: Path, indices: &mut [u16], vertex_count: usize, scratch: &mut Scratch, sources: Option<&mut Vec<u32>>) -> bool {
     let n = indices.len() / 3;
     if n < 2 || !indices.len().is_multiple_of(3) || u32::try_from(indices.len()).is_err() {
         return false;
@@ -392,6 +392,8 @@ fn sort(path: Path, indices: &mut [u16], vertex_count: usize, scratch: &mut Scra
     match path {
         Path::Best | Path::Avx2 | Path::Avx | Path::Baseline | Path::Portable if n <= NARROW - SPARE => {
             let tb = narrow.get_or_insert_with(Tables::new);
+            #[cfg(target_arch = "x86_64")]
+            let mut sources = sources;
             #[cfg(target_arch = "x86_64")]
             if lanes(path, indices, vertices, tb, extra, hubs, sources.as_deref_mut()) {
                 return true;
