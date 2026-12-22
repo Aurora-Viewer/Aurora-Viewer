@@ -15993,14 +15993,16 @@ impl Backend {
         // the reflections occluded along GTAO's bent normal
         // (specular_occlusion, common.wgsl)
         main.sky_ll[3] = if self.targets.gtao_shown && gtao_specular_now() { 1.0 } else { 0.0 };
-        // GTAO's indirect light this frame (screen_indirect, common.wgsl)
-        let indirect_now = self.targets.gtao_shown
-            && self.targets.gtao.as_ref().is_some_and(|g| g.indirect.is_some())
-            && gtao_indirect_now(self.settings.screen_indirect);
-        // the traced indirect light, bound in its place when it is on
+        // the traced indirect light, bound in GTAO's place when it is on
         let rt_gi_now = self.rt_now
             && self.rt.as_ref().is_some_and(|r| r.lights_indirectly())
             && self.targets.rt.as_ref().is_some_and(|t| t.gi.is_some());
+        // GTAO's indirect light this frame (screen_indirect, common.wgsl)
+        let indirect_now = crate::gtao::makes_indirect(
+            self.targets.gtao_shown && self.targets.gtao.as_ref().is_some_and(|g| g.indirect.is_some()),
+            gtao_indirect_now(self.settings.screen_indirect),
+            rt_gi_now,
+        );
         // the point lights' traced share, in the traced mask's `.b`
         let rt_lights_now = self.rt_now
             && self.rt.as_ref().is_some_and(|r| r.traces_lights())

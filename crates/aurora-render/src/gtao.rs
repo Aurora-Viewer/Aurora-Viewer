@@ -637,6 +637,13 @@ enum Blur {
     Final,
 }
 
+/// Whether a frame makes the screen-space indirect light: it has the
+/// `targets`, it is `on`, and the `traced` indirect light, which the shading
+/// reads in its place (renderer.rs, the frame's group), is not.
+pub(crate) fn makes_indirect(targets: bool, on: bool, traced: bool) -> bool {
+    targets && on && !traced
+}
+
 /// The screen-space indirect light's targets and bind groups.
 pub(crate) struct IndirectTargets {
     main: wgpu::BindGroup,
@@ -1624,6 +1631,16 @@ mod tests {
         assert_eq!(parse_intensity(Some("-1")), Some(0.0));
         assert_eq!(parse_intensity(Some("NaN")), None);
         assert_eq!(parse_intensity(Some("much")), None);
+    }
+
+    #[test]
+    fn no_frame_makes_the_indirect_light_the_traced_one_stands_for() {
+        assert!(makes_indirect(true, true, false));
+        assert!(
+            !makes_indirect(true, true, true),
+            "nothing reads it: the traced light is bound in its place"
+        );
+        assert!(!makes_indirect(true, false, false) && !makes_indirect(false, true, false));
     }
 
     #[test]

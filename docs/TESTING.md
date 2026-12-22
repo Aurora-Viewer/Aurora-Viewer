@@ -17678,7 +17678,9 @@ What the inventory must show with these scenarios:
   Its strength is Preferences › Graphics › Indirect light intensity (0 to
   4, default 1.5; 1 is one physical bounce, which hardly shows);
   `AURORA_SSIL_INTENSITY=<0-8>` replaces it for a launch, to compare (at
-  2 a glow starts around the foot of objects, at 4 it is grainy).
+  2 a glow starts around the foot of objects, at 4 it is grainy). With
+  the ray-traced indirect light on, which the shading reads in its place,
+  the pass is not run, whatever this says (`makes_indirect`, gtao.rs).
 - **`AURORA_PROJECTOR_TRACE=1`**: writes `projector trace:` lines with the
   camera position, selected projector object indices, shadow-map
   owners, their fade values and candidate priorities. It requires an info
