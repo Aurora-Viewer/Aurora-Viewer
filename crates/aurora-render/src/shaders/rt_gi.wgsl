@@ -169,6 +169,19 @@ const PART_TURN: u32 = 32u;
 // A surface that moves keeps a still one's frames while its last few agree
 // with them (rt_history.wgsl `settled_frames`).
 const PART_SETTLE: u32 = 64u;
+// A pixel nothing is kept for begins with the probes' light (`started`).
+const PART_START: u32 = 128u;
+// The frames that light counts for: at the scale of the settled light beside
+// the pixel, and with none beside it to tell the scale.
+const START_FRAMES: f32 = 8.0;
+const START_BLIND: f32 = 4.0;
+// The pixels looked at for settled light, nearest first, how many of them
+// are enough, the furthest (in pixels of the screen), and the most the
+// probes' light is scaled up or down by.
+const START_TRIES: u32 = 12u;
+const START_FOUND: u32 = 4u;
+const START_REACH: f32 = 80.0;
+const START_SCALE: f32 = 4.0;
 fn part(which: u32) -> bool {
     return (u32(params.jitter_back.z) & which) != 0u;
 }
@@ -1311,6 +1324,81 @@ fn sees(origin: vec3<f32>, dist: f32, hit: vec3<f32>) -> bool {
     return reach <= 0.0 || unblocked(origin, to / far, reach, posed_traced());
 }
 
+// What a pixel nothing is kept for begins with: a place the view has just
+// turned to, or that something moved away from. It began with the light of
+// this frame's few rays, and the wall a turn of the view brings in showed
+// their noise as specks and streaks along the turn until its history grew.
+// The probes know the light there without noise, a little off its level:
+// they stand a metre and a half apart, and a room lit by a neon strip is
+// darker by them than by the rays. So their light is scaled, a channel at a
+// time, by how the settled light of the same face beside the pixel compares
+// with the probes' at that place. A room seen for the first time has none
+// beside it: the probes' light then counts for less, and the rays soon set
+// its level.
+//
+// Sending more rays there instead (8 for the frame's one) left twice the
+// patches and doubled the trace while the view turned before dense foliage
+// (5.5 ms against 2.8, 2026-12-21), for however few pixels: one of them
+// keeps its whole group waiting.
+fn started(hp: vec2<i32>, world: vec3<f32>, flat: vec3<f32>, n: vec3<f32>, dist: f32) -> Kept {
+    var k = Kept(vec3<f32>(0.0), 0.0, 0.0, 0.0, false);
+    gi_probe_rays = diag() != DIAG_NO_PROBE_RAYS;
+    let here = gi_read(world, n, params.camera.xyz - world, 0.0);
+    if (here.weight <= 0.5) {
+        return k;
+    }
+    k.color = gi_bounced(here);
+    k.count = START_BLIND;
+    var light = vec3<f32>(0.0);
+    var at = vec3<f32>(0.0);
+    var total = 0.0;
+    var found = 0u;
+    let last = vec2<i32>(params.half.xy) - vec2<i32>(1);
+    for (var i = 0u; i < START_TRIES && found < START_FOUND; i++) {
+        // the golden angle, in rings of equal area
+        let radius = START_REACH * params.grid.y * sqrt((f32(i) + 0.5) / f32(START_TRIES));
+        let angle = 2.0 * PI * f32(i) * 0.61803399;
+        let q = hp + vec2<i32>(round(vec2<f32>(cos(angle), sin(angle)) * radius));
+        if (any(q < vec2<i32>(0)) || any(q > last)) {
+            continue;
+        }
+        let s = gi_surface(q);
+        if (s.depth <= 0.0 && s.layer.z <= 0.0) {
+            continue;
+        }
+        // on this pixel's face, as the reuse's neighbours
+        if (abs(dot(flat, s.world - world)) > 0.01 + 0.01 * dist) {
+            continue;
+        }
+        let pixel = q * grid_step();
+        let n_q = gi_normal(s, pixel, gi_flat(s, pixel));
+        if (dot(n, n_q) < 0.97) {
+            continue;
+        }
+        let was = held_at(gi_back(s, pixel, distance(s.world, params.camera.xyz)), n_q);
+        if (was.x < 0) {
+            continue;
+        }
+        let frames = textureLoad(prev_color, was, 0).a;
+        light += textureLoad(prev_fed, was, 0).rgb * frames;
+        at += s.world * frames;
+        total += frames;
+        found += 1u;
+    }
+    if (total > 0.0) {
+        at /= total;
+        let there = gi_read(at, n, params.camera.xyz - at, 0.0);
+        if (there.weight > 0.5) {
+            let scale = (light / total + vec3<f32>(1e-4)) / (gi_bounced(there) + vec3<f32>(1e-4));
+            k.color *= clamp(scale, vec3<f32>(1.0 / START_SCALE), vec3<f32>(START_SCALE));
+            k.count = START_FRAMES;
+        }
+    }
+    k.fast = luma(k.color);
+    k.moment = k.fast * k.fast;
+    return k;
+}
+
 @compute @workgroup_size(8, 8)
 fn cs_gi_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
     let hp = vec2<i32>(id.xy);
@@ -1450,6 +1538,9 @@ fn cs_gi_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
     let back = gi_back(surface, pixel, dist);
     var past = kept(back, n);
     past.count *= spread(world, n, back);
+    if (past.count <= 0.0 && params.mode.w > 0.5 && params.half.w >= START_FRAMES && part(PART_START)) {
+        past = started(hp, world, flat, n, dist);
+    }
     // A pixel with little or no history: its few rays, held to the light
     // around it, so that one which met a bright face does not light the
     // whole leaf for a frame. Dense foliage loses its history at every frame
