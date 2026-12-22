@@ -1501,8 +1501,9 @@ impl App {
             Ok((change, sync)) => {
                 let request = uuid::Uuid::new_v4();
                 self.appearance_ui.pending = Some((request, sync));
-                // (links deleted from a saved outfit, a new empty outfit)
-                self.appearance_ui.pending_keeps_worn = change.cof.is_none();
+                // (links deleted from a saved outfit; a wear has no `cof` part,
+                // its folder is the Current Outfit)
+                self.appearance_ui.pending_keeps_worn = !crate::world::appearance::changes_current_outfit(&self.world.inventory, &change);
                 self.appearance_ui.pending_actor = actor;
                 self.appearance_ui.attachments = attachments;
                 self.appearance_ui.worn_before = self.world.outfit_attachment_items();

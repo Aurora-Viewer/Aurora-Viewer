@@ -1274,6 +1274,13 @@ pub fn plan(inv: &Inventory, action: Action, worn: &HashMap<Uuid, u8>) -> Result
     Ok((change, sync))
 }
 
+/// `change` writes the Current Outfit: as its own folder (every wear and
+/// take-off of `plan`), or along with a saved outfit's (Save, an import).
+/// Links deleted from a saved outfit leave it as it was.
+pub fn changes_current_outfit(inv: &Inventory, change: &OutfitMutation) -> bool {
+    change.cof.is_some() || cof(inv) == Some(change.folder)
+}
+
 /// An outfit of My Outfits: an outfit folder, or an old-style outfit
 /// (`outfit_folders::old_style_outfit`), which LLOutfitContextMenu
 /// (indra/newview/lloutfitslist.cpp) wears,
@@ -3715,6 +3722,29 @@ mod tests {
             "originals retained"
         );
         assert_eq!(folder_links(&inv, cof(&inv).expect("COF")), current);
+    }
+
+    /// The outfit batch waits for the answer of its own wear: a wear's change
+    /// has no `cof` part, its folder is the Current Outfit itself.
+    #[test]
+    fn a_wear_changes_the_current_outfit_and_deleted_saved_links_do_not() {
+        let mut inv = fixture();
+        let my_outfits = system_folder(&inv, FT_MY_OUTFITS).expect("My Outfits");
+        let old_style = plain_folder(&mut inv, 1100, my_outfits, &[715, 716, 717, 718]);
+        assert!(super::super::outfit_folders::old_style_outfit(&inv, old_style));
+        let saved = Uuid::from_u128(704);
+        let changes = |action: Action| {
+            let (change, _) = plan(&inv, action, &HashMap::new()).expect("plan");
+            changes_current_outfit(&inv, &change)
+        };
+        assert!(changes(Action::Wear(old_style, false)), "an old-style outfit put on");
+        assert!(changes(Action::Wear(saved, false)), "an outfit folder put on");
+        assert!(changes(Action::Remove(Uuid::from_u128(715))), "one item taken off");
+        assert!(changes(Action::Save(Some("New".into()))), "Save As links its base in the COF");
+        assert!(!changes(Action::DeleteFromOutfit {
+            folder: saved,
+            items: vec![Uuid::from_u128(717)],
+        }));
     }
 
     #[test]
