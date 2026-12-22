@@ -162,6 +162,12 @@ pub fn wait_for(path: &Path, timeout: Duration) -> bool {
     left.is_empty()
 }
 
+/// `path` has a save not written yet: for a read on the frame thread, which
+/// comes back later instead of waiting ([`wait_for`]).
+pub fn waiting(path: &Path) -> bool {
+    !Saves::left(&saves().lock(), Some(path)).is_empty()
+}
+
 fn names(paths: &[PathBuf]) -> String {
     let names: Vec<_> = paths.iter().map(|p| name(p)).collect();
     names.join(", ")

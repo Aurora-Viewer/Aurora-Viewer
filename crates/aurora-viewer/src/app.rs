@@ -8791,6 +8791,9 @@ impl App {
         crate::spelling::dictionaries::save_before_exit();
         crate::world::flying_at_exit::save_before_exit();
         crate::world::derender::save_before_exit();
+        self.world
+            .block_notes
+            .save_before_exit(self.world.agent_id, self.world.block_notes_dir().as_deref());
         crate::world::region_tracker::save_before_exit();
         crate::autoreplace::save_before_exit();
         crate::tolerant::save_before_exit();

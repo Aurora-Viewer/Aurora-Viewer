@@ -397,6 +397,11 @@ impl World {
     pub fn unblock(&mut self, id: Uuid, name: &str, flags: u32) {
         let shown = self.mutes.get(&id).map(|m| m.name.clone()).unwrap_or_else(|| name.to_owned());
         if let Some(cmd) = self.mutes.remove(&id, name, flags) {
+            // the whole entry went (its last restriction too): so does its
+            // note, before a new block of the same one can find it
+            if let NetCommand::RemoveMute { id, name } = &cmd {
+                self.block_notes.unblocked(super::block_notes::Key::of(id, name));
+            }
             self.groups.out.push(cmd);
             if self.groups.report_blocks && !self.mutes.is_muted(&id, name, 0) {
                 self.system_notice(
@@ -688,6 +693,22 @@ mod tests {
         w.unblock(jane, "Jane Doe", 0);
         w.block_notes.tick(&w.mutes, w.agent_id, None, 0);
         assert!(w.block_notes.get(&Key::Id(jane)).is_none(), "unblocked: the note goes");
+        // blocked again with no tick in between, the last restriction lifted
+        // alone, and with the setting off meanwhile: a new block, no old note
+        for (off, flags) in [(false, 0), (false, flag::ALL), (true, 0)] {
+            w.block(jane, "Jane Doe", MuteType::Agent).expect("blocked");
+            w.block_notes.set_note(Key::Id(jane), None, "old", 0);
+            w.block_notes.enabled = !off;
+            w.unblock(jane, "Jane Doe", flags);
+            w.block(jane, "Jane Doe", MuteType::Agent).expect("blocked again");
+            w.block_notes.enabled = true;
+            w.block_notes.tick(&w.mutes, w.agent_id, None, 0);
+            assert!(
+                w.block_notes.get(&Key::Id(jane)).is_none_or(|n| n.text.is_empty()),
+                "off {off}, flags {flags}"
+            );
+            w.unblock(jane, "Jane Doe", 0);
+        }
         assert!(w.block_notes.get(&Key::Id(spam)).is_some());
     }
 

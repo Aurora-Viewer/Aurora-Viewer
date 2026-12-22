@@ -699,6 +699,7 @@ impl World {
                 Err(e) => log::info!("group chat block: {}", e.message()),
             }
         } else if let Some(cmd) = self.mutes.remove(&Uuid::nil(), &name, 0) {
+            self.block_notes.unblocked(super::block_notes::Key::Name(name));
             self.groups.out.push(cmd);
         }
     }

@@ -17,9 +17,10 @@
 //!
 //! An entry blocked from Aurora while the setting is on gets its real
 //! date; one Aurora first finds on the list (blocked before, or in another
-//! viewer) gets the day it was first seen, marked as such. An entry that
-//! leaves the list loses its note at the next sync. While the setting is
-//! off nothing is read or written.
+//! viewer) gets the day it was first seen, marked as such. An entry
+//! unblocked here loses its note at once, one that leaves the list another
+//! way at the next sync. While the setting is off nothing is read or
+//! written; an unblock made meanwhile is remembered for the session.
 
 use super::mutes::{Mute, MuteList, MuteType};
 use std::collections::{BTreeMap, BTreeSet};
@@ -170,6 +171,9 @@ pub struct BlockNotes {
     /// The entries of the block list last looked at: one that leaves it
     /// here loses its note, whatever the list's source.
     listed: BTreeSet<Key>,
+    /// The entries unblocked before the account's file was read: what it
+    /// says of them is of a block that ended.
+    gone: BTreeSet<Key>,
     /// The account whose file could not be read, said once in the log.
     unread: Uuid,
     /// The demo's notes: kept in memory, never written.
@@ -245,15 +249,30 @@ impl BlockNotes {
     /// Before the session or the viewer ends: write a note saved since the
     /// last tick. One made before the account's notes were first read (the
     /// tick runs with the social poll, the setting takes effect at once)
-    /// has them read and joined here, so that it is not lost with the
-    /// session; a file that does not read is still left as it is.
+    /// is joined to them on the file's save thread, after the saves still
+    /// under way (an earlier session's), so that it is not lost with the
+    /// session and nothing is waited for here; a file that does not read is
+    /// still left as it is.
     pub fn finish(&mut self, agent: Uuid, accounts: Option<&Path>) {
-        if self.enabled && self.dirty && self.agent.is_nil() && !agent.is_nil() && accounts.is_some() {
-            self.load(accounts, agent);
-        }
         // the last chance of a write that failed
         self.dirty |= self.enabled && self.failed.load(Ordering::Acquire);
+        if let (true, true, Some(dir)) = (self.agent.is_nil(), self.enabled && self.dirty && !agent.is_nil(), accounts) {
+            self.dirty = false;
+            let path = Self::file(dir, &agent);
+            crate::saves::in_turn(path.clone(), self.write(path));
+        }
         self.flush(accounts);
+    }
+
+    /// As the viewer ends, after the saves' wait: a write that failed is
+    /// tried a last time, here.
+    pub fn save_before_exit(&self, agent: Uuid, accounts: Option<&Path>) {
+        if self.memory_only || agent.is_nil() || !self.failed.load(Ordering::Acquire) {
+            return;
+        }
+        if let Some(dir) = accounts {
+            self.write(Self::file(dir, &agent))();
+        }
     }
 
     /// Write a change not written yet, each tick.
@@ -267,18 +286,18 @@ impl BlockNotes {
     }
 
     /// Read `agent`'s notes. False when its file is there and could not be
-    /// read: the notes stay as they are (nobody's yet), so that a passing
-    /// failure never has the saved notes replaced by an empty set.
+    /// read, or still has a write under way (a session that just ended):
+    /// the notes stay as they are (nobody's yet), so that neither a passing
+    /// failure nor an older file ever replaces the saved notes. The next
+    /// tick tries again; nothing waits on the frame thread.
     fn load(&mut self, accounts: Option<&Path>, agent: Uuid) -> bool {
-        let mut notes = match accounts.map(|dir| {
-            let path = Self::file(dir, &agent);
-            // a write of these notes still queued (a session that just
-            // ended) lands before the file is read
-            crate::saves::wait_for(&path, crate::saves::BEFORE_READ);
-            read(&path)
-        }) {
+        let path = accounts.map(|dir| Self::file(dir, &agent));
+        if path.as_deref().is_some_and(crate::saves::waiting) {
+            return false;
+        }
+        let mut notes = match path.map(|path| read(&path)) {
             None => BTreeMap::new(),
-            Some(Ok(text)) => text.map(|t| parse(&t)).unwrap_or_default(),
+            Some(Ok(notes)) => notes,
             Some(Err(e)) => {
                 if self.unread != agent {
                     self.unread = agent;
@@ -287,16 +306,12 @@ impl BlockNotes {
                 return false;
             }
         };
-        // a block made before this first reading (still nobody's notes)
-        // keeps its date and note; another account's never mix in. One with
-        // a date alone gives way to what the file says of the same entry
+        // what was done before this first reading (still nobody's notes);
+        // another account's never mix in
+        let gone = std::mem::take(&mut self.gone);
         if self.agent.is_nil() {
-            self.dirty |= !self.notes.is_empty();
-            for (key, early) in std::mem::take(&mut self.notes) {
-                if early.written() || !notes.get(&key).is_some_and(Note::written) {
-                    notes.insert(key, early);
-                }
-            }
+            self.dirty |= !self.notes.is_empty() || !gone.is_empty();
+            join(&mut notes, std::mem::take(&mut self.notes), &gone);
         }
         self.notes = notes;
         self.agent = agent;
@@ -321,18 +336,50 @@ impl BlockNotes {
         let Some(dir) = accounts.filter(|_| !self.memory_only) else {
             return;
         };
-        let (path, text) = (Self::file(dir, &self.agent), to_text(&self.notes));
-        let failed = self.failed.clone();
-        crate::saves::replace(path.clone(), move || {
-            if let Some(dir) = path.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            let result = crate::atomic_file::publish(&path, text.as_bytes());
+        let path = Self::file(dir, &self.agent);
+        crate::saves::replace(path.clone(), self.write(path));
+    }
+
+    /// The write of these notes at `path`: the whole file, or, for notes
+    /// made before it was read, the file as it is then with them joined.
+    fn write(&self, path: PathBuf) -> impl FnOnce() + Send + 'static {
+        let (notes, failed) = (self.notes.clone(), self.failed.clone());
+        let early = self.agent.is_nil().then(|| self.gone.clone());
+        move || {
+            let publish = || {
+                let notes = match early {
+                    None => notes,
+                    Some(gone) => {
+                        let mut file = read(&path)?;
+                        join(&mut file, notes, &gone);
+                        file
+                    }
+                };
+                if let Some(dir) = path.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                crate::atomic_file::publish(&path, to_text(&notes).as_bytes())
+            };
+            let result = publish();
             if let Err(e) = &result {
                 log::warn!("block notes: {e}");
             }
             failed.store(result.is_err(), Ordering::Release);
-        });
+        }
+    }
+
+    /// An entry unblocked here, whole: its note goes with it at once, the
+    /// setting off too, so that a new block of the same one starts without
+    /// it, however soon it comes.
+    pub fn unblocked(&mut self, key: Key) {
+        let noted = self.notes.remove(&key).is_some();
+        let unread = self.agent.is_nil();
+        if unread {
+            self.gone.insert(key);
+        }
+        if noted || unread {
+            self.changed();
+        }
     }
 
     /// Match the notes to the block list: a date for each entry not seen
@@ -394,13 +441,26 @@ impl BlockNotes {
     }
 }
 
-/// The text of the notes' file: `None` when there is none yet. Any other
+/// Join to the `file`'s notes what was done before it was read: the entries
+/// `gone` (unblocked) lose what it says of them, and the `early` notes keep
+/// their date and words. One with a date alone gives way to what the file
+/// says of the same entry.
+fn join(file: &mut BTreeMap<Key, Note>, early: BTreeMap<Key, Note>, gone: &BTreeSet<Key>) {
+    file.retain(|key, _| !gone.contains(key));
+    for (key, early) in early {
+        if early.written() || !file.get(&key).is_some_and(Note::written) {
+            file.insert(key, early);
+        }
+    }
+}
+
+/// The notes of the file: none when there is no file yet. Any other
 /// failure is an error, not an empty file. Bytes that are not UTF-8 are
 /// read as far as they go (`parse` skips the lines that do not read).
-fn read(path: &Path) -> std::io::Result<Option<String>> {
+fn read(path: &Path) -> std::io::Result<BTreeMap<Key, Note>> {
     match std::fs::read(path) {
-        Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Ok(bytes) => Ok(parse(&String::from_utf8_lossy(&bytes))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
         Err(e) => Err(e),
     }
 }
@@ -635,7 +695,7 @@ mod tests {
         assert_eq!((ann.date, ann.reason, ann.text.as_str()), (50, Some(Reason::Scam), "kept"));
         // no file at all: an empty set, loaded
         let other = Uuid::from_u128(98);
-        assert!(matches!(read(&BlockNotes::file(&dir, &other)), Ok(None)));
+        assert!(read(&BlockNotes::file(&dir, &other)).is_ok_and(|notes| notes.is_empty()));
         let mut fresh = on();
         assert!(fresh.load(Some(&dir), other));
         assert_eq!(fresh.agent, other);
@@ -681,12 +741,23 @@ mod tests {
         std::fs::write(&path, to_text(&saved)).expect("file");
         let mut n = on();
         n.set_note(bob.clone(), Some(Reason::Spam), "early", 100);
+        // (a session that just ended is still writing its own)
+        let (go, hold) = std::sync::mpsc::channel::<()>();
+        let slow = path.clone();
+        crate::saves::replace(path.clone(), move || {
+            let _ = hold.recv();
+            saved.insert(Key::Id(Uuid::from_u128(3)), Note::dated(60, false));
+            std::fs::write(&slow, to_text(&saved)).expect("file");
+        });
+        assert!(!n.load(Some(&dir), me), "not read before that write");
         n.finish(me, Some(&dir));
-        assert!(!n.dirty && n.agent == me);
+        assert!(!n.dirty);
+        go.send(()).expect("the save waits");
         assert!(crate::saves::wait_for(&path, std::time::Duration::from_secs(10)));
         let written = parse(&std::fs::read_to_string(&path).expect("written"));
         assert_eq!(written.get(&bob).map(|x| x.text.as_str()), Some("early"));
         assert!(written.contains_key(&ann), "the saved notes stay");
+        assert!(written.contains_key(&Key::Id(Uuid::from_u128(3))), "and those written meanwhile");
         // a file that does not read: nothing is written over it
         let other = Uuid::from_u128(98);
         let unread = BlockNotes::file(&dir, &other);
@@ -694,7 +765,37 @@ mod tests {
         let mut early = on();
         early.set_note(bob, None, "early", 100);
         early.finish(other, Some(&dir));
-        assert!(early.dirty && early.agent.is_nil() && unread.is_dir());
+        assert!(crate::saves::wait_for(&unread, std::time::Duration::from_secs(10)));
+        assert!(early.failed.load(Ordering::Acquire) && unread.is_dir());
+        // the viewer's end tries once more
+        std::fs::remove_dir(&unread).expect("out of the way");
+        early.save_before_exit(other, Some(&dir));
+        assert!(!early.failed.load(Ordering::Acquire));
+        assert_eq!(read(&unread).expect("written").len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An entry unblocked before the file was read has no note left there,
+    /// blocked again or not.
+    #[test]
+    fn an_unblock_before_the_file_is_read_takes_its_note() {
+        let dir = cache_dir("gone");
+        let me = Uuid::from_u128(99);
+        let path = BlockNotes::file(&dir, &me);
+        let (ann, bob) = (Key::Id(Uuid::from_u128(1)), Key::Id(Uuid::from_u128(2)));
+        let mut file = on();
+        file.set_note(ann.clone(), Some(Reason::Scam), "saved", 50);
+        file.set_note(bob.clone(), None, "saved too", 50);
+        std::fs::create_dir_all(path.parent().expect("account folder")).expect("folder");
+        std::fs::write(&path, to_text(&file.notes)).expect("file");
+        let mut n = BlockNotes::default();
+        n.unblocked(ann.clone());
+        n.unblocked(bob.clone());
+        n.enabled = true;
+        n.blocked(ann.clone(), "Ann", false, 200, false);
+        assert!(n.load(Some(&dir), me) && n.dirty);
+        assert_eq!(n.get(&ann), Some(&Note::dated(200, false)));
+        assert!(n.get(&bob).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
