@@ -300,13 +300,18 @@ What each part tells the one who fixes it:
   total, and on Windows the commit charge of all programs against its limit,
   RAM and page file: at the limit every allocation fails, so an out of
   memory with a viewer far below it means another program filled the PC), video
-  memory used / budget (on an integrated graphics card also apart: the
-  memory set aside for it and the PC's memory it shares, each with its own
-  budget, as the driver last gave them, at the loss itself when the card is
-  lost. The first one full is no fault by itself, textures then go to the
-  second. The sum was noted up to 2 seconds before, with the lowest budget
-  of the last minute, so the parts can add up to another figure), the
-  tightest video memory
+  memory used / budget (on an integrated graphics card also each memory
+  apart, with its own budget, as the driver last gave them, at the loss
+  itself when the card is lost: the memory set aside for it, the memory it
+  shares with the PC, and any memory left out of the sum. AMD's drivers have
+  one of those. Usually on Windows it is 256 MB of the card's memory that the
+  processor writes to directly, where the viewer's uploads go first. Where
+  AMD's driver gives none set aside, the shared row holds that memory too,
+  two thirds of the whole, and the one left out is the last third. The
+  memory set aside being full is no fault by itself, textures then go to the
+  shared one. The sum was noted up to 2 seconds before, with the lowest
+  budget of the last minute, so the first two can add up to another figure),
+  the tightest video memory
   headroom of the last 60 seconds (the driver's budget less what it
   counted for the viewer, in MB, negative while the viewer was past its
   budget: a card shared with another program, where the driver moves
