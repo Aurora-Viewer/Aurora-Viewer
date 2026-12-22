@@ -540,7 +540,7 @@ fn face_mask(i: u32) -> u32 {
         return 0u;
     }
     // tiny objects far away (small object culling)
-    let large = r * frame.dist.z / max(d, 0.1) >= 1.5 || is_avatar;
+    let large = r * frame.dist.z / max(d, 0.1) >= 1.5 || o.avatar != NO_OBJECT;
     if (!large && !captured) {
         return 0u;
     }
