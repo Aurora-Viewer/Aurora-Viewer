@@ -105,7 +105,7 @@ pub struct State {
     /// before this note, or before the GPU was lost.
     pub swapchain_10s: u64,
     /// The images of the viewer's window that timed out, each after 1 s
-    /// without a frame: in the same 10 s, and since the start. No row when
+    /// without a frame: in the last 10 s, and since the start. No row when
     /// there was none.
     pub image_timeouts: (u64, u64),
     /// The GPU effects and quality switches on, as fixed words

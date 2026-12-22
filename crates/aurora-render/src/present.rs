@@ -23,6 +23,7 @@
 //! through [`configure`], which counts the swapchain recreations for the
 //! crash reports.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
@@ -175,11 +176,40 @@ impl WindowHandles {
 /// Swapchain recreations since the start (every `configure` below).
 static RECREATIONS: AtomicU64 = AtomicU64::new(0);
 
-/// The main window's images that timed out since the start ([`main_no_image`]).
-static MAIN_TIMEOUTS: AtomicU64 = AtomicU64::new(0);
+/// The main window's images that did not come ([`main_no_image`]): for the
+/// log, and the timeouts among them for the crash reports.
+static MAIN_NO_IMAGE: LazyLock<Mutex<(NoImages, Timeouts)>> = LazyLock::new(Default::default);
 
-/// The main window's images that did not come, for the log.
-static MAIN_NO_IMAGE: LazyLock<Mutex<NoImages>> = LazyLock::new(Default::default);
+/// The span the crash reports count the recent timeouts over.
+const TIMEOUTS_SPAN: Duration = Duration::from_secs(10);
+
+/// Images that timed out: how many since the start, and when the recent ones
+/// did. Each held its thread for a second, so a span holds few.
+#[derive(Debug, Default)]
+struct Timeouts {
+    total: u64,
+    recent: VecDeque<Instant>,
+}
+
+impl Timeouts {
+    fn add(&mut self, now: Instant) {
+        self.total += 1;
+        self.recent.push_back(now);
+        self.count(now);
+    }
+
+    /// In the last [`TIMEOUTS_SPAN`], and since the start.
+    fn count(&mut self, now: Instant) -> (u64, u64) {
+        while self
+            .recent
+            .front()
+            .is_some_and(|at| now.saturating_duration_since(*at) > TIMEOUTS_SPAN)
+        {
+            self.recent.pop_front();
+        }
+        (self.recent.len() as u64, self.total)
+    }
+}
 
 /// The main window's surface gave no image: the frame is not shown, and a
 /// timeout held its thread for wgpu's 1 s first (#6989, a viewer at 0.4 fps
@@ -192,19 +222,23 @@ pub(crate) fn main_no_image(why: NoImage) {
     if why.routine() {
         return;
     }
-    if why == NoImage::Timeout {
-        MAIN_TIMEOUTS.fetch_add(1, Ordering::Relaxed);
-    }
-    let line = MAIN_NO_IMAGE.lock().unwrap_or_else(|e| e.into_inner()).count(why, Instant::now());
+    let now = Instant::now();
+    let line = {
+        let mut missed = MAIN_NO_IMAGE.lock().unwrap_or_else(|e| e.into_inner());
+        if why == NoImage::Timeout {
+            missed.1.add(now);
+        }
+        missed.0.count(why, now)
+    };
     if let Some((level, line)) = line {
         log::log!(level, "the viewer's window: {line}");
     }
 }
 
-/// The main window's images that timed out since the start, for the crash
-/// reports.
-pub fn main_timeouts() -> u64 {
-    MAIN_TIMEOUTS.load(Ordering::Relaxed)
+/// The main window's images that timed out, in the last 10 s and since the
+/// start, for the crash reports.
+pub fn main_timeouts() -> (u64, u64) {
+    MAIN_NO_IMAGE.lock().unwrap_or_else(|e| e.into_inner()).1.count(Instant::now())
 }
 
 /// Configures the surface, counted. wgpu first waits for the GPU to finish
@@ -642,15 +676,36 @@ mod tests {
     /// The only test to call [`main_no_image`]: its counts are the process's.
     #[test]
     fn only_the_main_windows_timeouts_are_counted_and_resizes_say_nothing() {
-        let missed = || MAIN_NO_IMAGE.lock().unwrap_or_else(|e| e.into_inner()).missed();
+        let missed = || MAIN_NO_IMAGE.lock().unwrap_or_else(|e| e.into_inner()).0.missed();
         main_no_image(NoImage::Outdated);
         main_no_image(NoImage::Occluded);
-        assert_eq!((main_timeouts(), missed()), (0, 0));
+        assert_eq!((main_timeouts(), missed()), ((0, 0), 0));
         for _ in 0..3 {
             main_no_image(NoImage::Timeout);
         }
         main_no_image(NoImage::Lost);
-        assert_eq!((main_timeouts(), missed()), (3, 4));
+        assert_eq!((main_timeouts(), missed()), ((3, 3), 4));
+    }
+
+    /// The recent ones are those of the last 10 s, however long it was since
+    /// the count was last read: a frozen viewer reads it late.
+    #[test]
+    fn a_timeout_is_recent_for_ten_seconds() {
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let mut timeouts = Timeouts::default();
+        assert_eq!(timeouts.count(at(0)), (0, 0));
+        timeouts.add(at(1));
+        timeouts.add(at(8));
+        assert_eq!(timeouts.count(at(9)), (2, 2));
+        assert_eq!(timeouts.count(at(12)), (1, 2));
+        assert_eq!(timeouts.count(at(40)), (0, 2));
+        // one a second for an hour: nothing older is kept
+        for s in 100..3700 {
+            timeouts.add(at(s));
+        }
+        assert_eq!(timeouts.count(at(3699)), (11, 3602));
+        assert!(timeouts.recent.len() <= 11);
     }
 
     #[test]

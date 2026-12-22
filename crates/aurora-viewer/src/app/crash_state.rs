@@ -15,15 +15,13 @@ use super::*;
 
 const EVERY: Duration = Duration::from_secs(2);
 
-/// The span the swapchain recreations and the images that timed out are
-/// counted over.
+/// The span the swapchain recreations are counted over.
 const SWAPCHAIN_SPAN: Duration = Duration::from_secs(10);
 
 /// Swapchain recreations in the last [`SWAPCHAIN_SPAN`], from the running
 /// total read at each note. Frozen at the first note after the GPU was
 /// lost: a report then tells whether the window was being resized just
 /// before the loss (#1701), not in the seconds the viewer took to close.
-/// The window's images that timed out are counted the same way (#6989).
 #[derive(Debug, Default)]
 pub(super) struct SwapchainRecent {
     /// (when, running total), oldest first, over the span.
@@ -663,8 +661,8 @@ pub(super) struct KeptState {
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct Live {
     swapchain_10s: u64,
-    /// The window's images that timed out: in the last [`SWAPCHAIN_SPAN`]
-    /// and since the start.
+    /// The window's images that timed out, in the last 10 s and since the
+    /// start (`aurora_render::present::main_timeouts`).
     image_timeouts: (u64, u64),
     /// The tightest video memory headroom of the last minute (MB, negative
     /// when over budget), taken at the loss itself: a dip between the last
@@ -762,10 +760,9 @@ impl App {
             self.scene.meshes.count_held();
         }
         let swapchain_10s = self.crash_swapchain.note(now, aurora_render::present::recreations(), lost);
-        let timeouts = aurora_render::present::main_timeouts();
         let live = Live {
             swapchain_10s,
-            image_timeouts: (self.crash_image_timeouts.note(now, timeouts, lost), timeouts),
+            image_timeouts: aurora_render::present::main_timeouts(),
             // the sampler's cached minimum of the last minute: no GPU call
             headroom_min_mb: renderer.video_memory.tightest_headroom().map(|b| b >> 20),
             sample: self.crash_recent.note(now, lost),

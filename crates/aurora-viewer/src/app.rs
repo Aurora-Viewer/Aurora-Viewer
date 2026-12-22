@@ -1376,8 +1376,6 @@ pub struct App {
     crash_state_at: Option<Instant>,
     /// Swapchain recreations of the last seconds, for the same state.
     crash_swapchain: crash_state::SwapchainRecent,
-    /// The window's images that timed out in the same seconds.
-    crash_image_timeouts: crash_state::SwapchainRecent,
     /// The state kept for the report once the GPU is lost.
     crash_kept: crash_state::KeptState,
     /// GPU frame times and uploads of the last seconds, and the time since
@@ -2882,7 +2880,6 @@ impl App {
             minimized_mute: audio_mute::MinimizedMute::default(),
             crash_state_at: None,
             crash_swapchain: Default::default(),
-            crash_image_timeouts: Default::default(),
             crash_kept: Default::default(),
             crash_recent: Default::default(),
             crash_timeline: Default::default(),
