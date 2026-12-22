@@ -402,6 +402,12 @@ pub struct ChatUi {
     /// The Conversations window was open last frame.
     main_open: bool,
     main_was_minimized: bool,
+    /// The windows were drawn once since this state was made: before that,
+    /// an open Conversations window was restored, not asked for.
+    drawn_once: bool,
+    /// The Conversations window was opened by the viewer (`open_unasked`),
+    /// until it is drawn.
+    opened_unasked: bool,
     /// The window whose emoji picker is open (`popout::one_picker`).
     picker_window: Option<popout::WindowKey>,
     /// The conversation shown, and the Contacts tab, last frame
@@ -912,6 +918,20 @@ impl ChatUi {
     pub fn demo_pop_out(&mut self, ctx: &egui::Context, conversation: Option<uuid::Uuid>, pos: egui::Pos2, size: egui::Vec2) {
         self.popped.pop_out(conversation, self.members_open, self.stage_mini, false);
         demo_place_window(ctx, conversation, pos, size);
+    }
+
+    /// The viewer opens the Conversations window by itself (a new call,
+    /// offline messages): a nearby chat put away stays so, even when the
+    /// window has nothing to show.
+    pub fn open_unasked(&mut self, ctx: &egui::Context, open: &mut bool) {
+        self.opened_unasked = !*open;
+        super::notifications::open_conversations(ctx, open);
+    }
+
+    /// `AURORA_DEMO_CONV_POPOUT=nearby-closed`: the nearby chat's own window
+    /// closed as by its cross.
+    pub fn demo_close_nearby(&mut self, ctx: &egui::Context) {
+        super::widgets::close_floater(ctx, &popout::floater_id(None));
     }
 
     /// What is typed in a conversation's field (None = nearby chat).
@@ -4579,9 +4599,20 @@ pub fn show(
         match popout::main_selection(&st.popped, st.selected, &entries) {
             Some(conversation) => st.selected = conversation,
             None if show_contacts_tab && docked => st.contacts = true,
-            // LLMultiFloater::tabClose (indra/llui/llmultifloater.cpp):
-            // close an empty container without reattaching its last tab.
-            None => *open = false,
+            None => {
+                // Just opened (its button, its shortcut, its menu entry)
+                // with every conversation detached, the nearby chat
+                // included: that window comes instead, put away or not, so
+                // that the button always answers (#6938). Not at the start
+                // of a session, nor when its last conversation closes, nor
+                // when the viewer opened it (`open_unasked`).
+                if *open && !st.main_open && st.drawn_once && !st.opened_unasked {
+                    st.popped.raise(None, true);
+                }
+                // LLMultiFloater::tabClose (indra/llui/llmultifloater.cpp):
+                // close an empty container without reattaching its last tab.
+                *open = false;
+            }
         }
     };
     select_main(st, open);
@@ -4900,6 +4931,8 @@ pub fn show(
     };
     popout::show(ctx, env, world, st, &mut actions, open);
     st.main_open = *open;
+    st.drawn_once = true;
+    st.opened_unasked = false;
     st.main_was_minimized = minimized;
     // the column's "+" and search: one resident for an IM, several for a
     // conference (LLAvatarActions::startIM / startConference)

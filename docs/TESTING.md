@@ -8511,7 +8511,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_CONV_SELECT=all\|part` | Conversations open with its lines selected (Ctrl+A, or across three lines) |
 | `AURORA_DEMO_CONV_MENU=local\|im\|group\|conference` | Right-click menu of a conversation of the list open (with `AURORA_DEMO_CONV`) |
 | `AURORA_DEMO_FRIEND_LOCATION=allowed\|denied\|offline\|altitude\|join-map\|join-contact\|join-fly\|join-fly-blocked\|join-fly-late\|join-fly-custom` | Remote friend's received map rights in contact, conversation and profile actions |
-| `AURORA_DEMO_CONV_POPOUT=1\|option\|nearby\|nearby-out\|dock\|dock-hold` | Detached conversations and title-bar docking (with `AURORA_DEMO_CONV`) |
+| `AURORA_DEMO_CONV_POPOUT=1\|option\|nearby\|nearby-out\|nearby-closed\|dock\|dock-hold` | Detached conversations and title-bar docking (with `AURORA_DEMO_CONV`) |
 | `AURORA_DEMO_CONV_REORDER=1\|hold\|out\|nearby` | Drag the first conversation after the next of its category, or hold it over its new place, or drag it (or the nearby chat) out of the window (with `AURORA_DEMO_CONV`) |
 | `AURORA_DEMO_CONV_GIVE=away\|over\|many\|drop\|give` | Inventory carried to the IM shown: drop feedback, give confirmation, or give and its notice (all conversation styles) |
 | `AURORA_DEMO_FLASH=1` | Tess writes every 8 s: her conversation's entry flashes while another is shown |
@@ -10990,7 +10990,7 @@ Viewer's upload window.
   Nearby chat stays open. With `AURORA_DEMO_CALL=p2p`, wait for the call
   to connect, then try Cancel and OK. The transcript rows are greyed in
   the demo (no transcript folder).
-- **`AURORA_DEMO_CONV_POPOUT=1|option|nearby|nearby-out|dock|dock-hold`** (#717, #995, #1026): with an `AURORA_DEMO_CONV`
+- **`AURORA_DEMO_CONV_POPOUT=1|option|nearby|nearby-out|nearby-closed|dock|dock-hold`** (#717, #995, #1026, #6938): with an `AURORA_DEMO_CONV`
   scenario (`aurora`, `aurora:compact`, `bubbles` or `bubbles:legacy`), at
   frame 640: `1` pops the friend's IM (Nova) and the Aurora Builders group
   out into their own windows, at the left of the screen, one above the
@@ -11007,13 +11007,22 @@ Viewer's upload window.
   `dock` uses the real pointer events at frames 700–741 to drag the friend's
   title onto the container; capture frame 780 for the attached result.
   `dock-hold` keeps the button down; capture frame 730 for the target outline.
-  Contacts uses the same title drop; closing Contacts or nearby chat restores
-  its pinned entry without opening the container. The Conversations window shows another conversation and its
+  Contacts uses the same title drop; closing a detached Contacts or nearby
+  chat (its cross or Ctrl+W) only puts its window away: it stays detached,
+  has no entry in Conversations, and opens again in its own window, at its
+  place and size (#6938). The Conversations window shows another conversation and its
   title bar a "Detach" button, including when nearby chat alone is left
   there. `nearby` clears the open IMs and shows nearby chat alone: Detach
   must already be available. `nearby-out` also detaches it: its own window
   stays open, the empty Conversations window closes, and "Attach to
-  Conversations" reopens it on nearby chat. Opening a private conversation
+  Conversations" reopens it on nearby chat. Close the detached window: the
+  chat bar's Conversations button, Communicate › Conversations and Ctrl+H
+  each show it again where it was, never an empty Conversations window
+  (with the Contacts tab shown, Communicate › Conversations opens that
+  tab). `nearby-closed` does it by itself, without the Contacts tab: the
+  window is closed as by its cross at frame 760 and the Conversations
+  button pressed at frame 900 (capture frames 740, 850 and 1000: shown,
+  away, back at the same place). Opening a private conversation
   afterwards must leave nearby chat detached. While the detached nearby
   window is visible, nearby overlay lines stay hidden even with Conversations
   closed or showing an IM (#2546). Hide or minimize the nearby window:

@@ -4346,6 +4346,7 @@ impl App {
         aurora_i18n::set_currency("");
         // Capture the layout before replacing account-specific UI state.
         self.chat_ui.remember_layout(&mut self.settings);
+        self.settings.contacts.remember_window(self.panels.contacts);
         self.settings.show_camera_controls = self.panels.camera_controls;
         self.settings.show_movement_controls = self.panels.movement_controls;
         self.settings.save();
@@ -9567,7 +9568,7 @@ impl App {
         // a new call shows its conversation (started, accepted, answered by text)
         let call = self.world.calls.active.as_ref().map(|c| c.initial_session);
         if call.is_some() && call != self.call_shown {
-            ui::notifications::open_conversations(&self.egui_ctx, &mut self.panels.chat);
+            self.chat_ui.open_unasked(&self.egui_ctx, &mut self.panels.chat);
         }
         self.call_shown = call;
         // the microphone a call wants when it connects or ends (toggle mode)
@@ -23157,7 +23158,7 @@ impl App {
                 ui::chat::conversation_options::publish(conversation_options);
                 // FSOpenIMContainerOnOfflineMessage
                 if std::mem::take(&mut self.world.social.offline_ims) && conversation_options.open_on_offline {
-                    crate::ui::notifications::open_conversations(&ctx, &mut open);
+                    self.chat_ui.open_unasked(&ctx, &mut open);
                 }
                 self.chat_ui.flash_unread = self.settings.flash_unread_conversations;
                 self.chat_ui.unread_mark = self
@@ -23187,15 +23188,30 @@ impl App {
                             self.world.social.focus_im = group;
                             ui::chat::demo_place_window(&ctx, group, egui::pos2(40.0, 60.0), size);
                         }
-                        crate::demo::Popout::Nearby | crate::demo::Popout::NearbyOut => {
+                        crate::demo::Popout::Nearby | crate::demo::Popout::NearbyOut | crate::demo::Popout::NearbyClosed => {
                             self.world.social.ims.clear();
                             self.world.social.focus_im = None;
                             self.chat_ui.selected = None;
                             self.chat_ui.contacts = false;
-                            if mode == crate::demo::Popout::NearbyOut {
+                            if mode == crate::demo::Popout::NearbyClosed {
+                                // nothing is left for Conversations to show
+                                // (as AURORA_DEMO_CONTACTS=hidden does)
+                                self.settings.show_contacts_tab = false;
+                            }
+                            if mode != crate::demo::Popout::Nearby {
                                 self.chat_ui.demo_pop_out(&ctx, None, egui::pos2(40.0, 60.0), size);
                             }
                         }
+                    }
+                }
+                if self.demo
+                    && matches!(self.frame_count, 760 | 900)
+                    && crate::demo::popout_scenario() == Some(crate::demo::Popout::NearbyClosed)
+                {
+                    if self.frame_count == 760 {
+                        self.chat_ui.demo_close_nearby(&ctx);
+                    } else {
+                        ui::widgets::toggle_floater(&ctx, "conversations", &mut open);
                     }
                 }
                 // the cards under links, their videos played by the media
@@ -25047,6 +25063,7 @@ impl App {
                 self.draw_options(&ctx, &p, &mut a);
                 self.startup_windows.remember(&self.panels, &mut self.settings);
                 self.chat_ui.remember_layout(&mut self.settings);
+                self.settings.contacts.remember_window(self.panels.contacts);
                 self.settings.show_camera_controls = self.panels.camera_controls;
                 self.settings.show_movement_controls = self.panels.movement_controls;
                 self.settings.audio.stream_title_window = self.panels.stream_title;

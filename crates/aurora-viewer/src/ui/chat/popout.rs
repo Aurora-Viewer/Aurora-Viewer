@@ -8,6 +8,15 @@
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
+//     with changes by Arrehn Oberlander (AO, nearby chat in the container)
+//   [Firestorm] newview/fsfloaterimcontainer.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (SL:KB, Catznip, Chat-NearbyChatBar)
+//     and Ansariel Hiller (tabs torn off, FIRE-16587)
+//   [Second Life viewer] newview/llfloaterimnearbychat.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 //   newview/skins/default/xui/en/floater_fs_nearby_chat.xml,
 //   newview/skins/default/xui/en/floater_fs_im_session.xml
 //     no copyright line in its header: the sources' authors
@@ -28,7 +37,9 @@
 //! - Popped out, a conversation leaves the column. The Conversations window
 //!   shows another one, as LLMultiFloater::removeFloater does.
 //! - The window's cross closes the conversation, as the cross of a torn-off
-//!   IM window does; its title button docks it back.
+//!   IM window does; its title button docks it back. The nearby chat's
+//!   window is only put away (#6938): it stays detached, across sessions
+//!   too, until it is docked back.
 //! - A popped-out window is a conversation in sight like a shown tab
 //!   (FSFloaterIM::getVisible: a torn-off floater is visible on its own):
 //!   its lines are read while it is drawn, not minimized.
@@ -41,7 +52,8 @@
 //! - An entry of the list dragged out of the Conversations window pops its
 //!   conversation out where it is let go (#910, `reorder.rs`).
 //! - The nearby chat in its own window: the chat island's button shows and
-//!   hides that window alone (#910), until it is docked back.
+//!   hides that window alone (#910), until it is docked back. The
+//!   Conversations button shows it too when it has nothing else to show.
 //!
 //! Each window draws the pane of the Conversations window (the workspace's
 //! or the tabs'): what that pane keeps for its window (the conversation
@@ -112,8 +124,9 @@ struct Window {
     raise: bool,
     /// Not drawn this frame (`Popped::hold`).
     held: bool,
-    /// Put away by the chat island's button (the nearby chat): not drawn
-    /// until shown again, still out of the Conversations window.
+    /// Put away by its cross, Ctrl+W or the chat island's button (the
+    /// nearby chat): not drawn until shown again, still out of the
+    /// Conversations window.
     hidden: bool,
 }
 
@@ -244,6 +257,11 @@ impl Popped {
             Some(w) => {
                 w.hidden = hidden;
                 w.raise |= !hidden;
+                if hidden {
+                    // a picker closes with its window (`one_picker`)
+                    w.view.emoji_open = false;
+                    w.view.gif_open = false;
+                }
                 true
             }
             None => false,
@@ -512,7 +530,7 @@ pub(super) struct Env<'a> {
 
 /// Draw the windows of their own. A conversation that ended loses its
 /// window; a window closed by its cross closes its conversation (the nearby
-/// chat docks back), its title button docks it back.
+/// chat's is put away, still detached), its title button docks it back.
 pub(super) fn show(ctx: &egui::Context, env: Env, world: &mut World, st: &mut ChatUi, actions: &mut Vec<ConvAction>, main_open: &mut bool) {
     let Env {
         p,
@@ -617,9 +635,22 @@ pub(super) fn show(ctx: &egui::Context, env: Env, world: &mut World, st: &mut Ch
         st.dock_back(ctx, c, main_open);
     }
     for c in closed {
-        st.popped.remove(c);
-        if let Some(id) = c {
-            actions.push(ConvAction::Close(id));
+        match c {
+            Some(id) => {
+                st.popped.remove(c);
+                actions.push(ConvAction::Close(id));
+            }
+            // Closed is not attached (#6938): ChatHistoryTornOff changes
+            // only when the nearby chat leaves its container or joins it
+            // (FSFloaterIMContainer::removeFloater, addFloater), and
+            // FSFloaterNearbyChat::openFloater then shows it in its own
+            // window. The Second Life viewer and Alchemy do the same
+            // (LLFloaterIMNearbyChat::closeHostedFloater only hides it,
+            // onTearOffClicked alone writes NearbyChatIsNotTornOff). This
+            // reverses, for closing only, #1026, which docked it here.
+            None => {
+                st.popped.set_hidden(None, true);
+            }
         }
     }
 }
@@ -1163,45 +1194,269 @@ mod tests {
         assert!(st.popped.raise_pending(Some(JANE)));
     }
 
+    const STYLES: [ChatStyle; 4] = [ChatStyle::Aurora, ChatStyle::Compact, ChatStyle::Bubbles, ChatStyle::Legacy];
+    /// Where the tests below put the nearby chat's window or Contacts: not
+    /// where either opens by itself.
+    const PLACE: egui::Pos2 = egui::pos2(56.0, 420.0);
+    const SIZE: egui::Vec2 = egui::vec2(452.0, 402.0);
+
+    fn settle(frames: &mut crate::ui::widgets::elide_tests::Frames, kit: &mut Kit) {
+        let p = crate::theme::Theme::default().palette();
+        for _ in 0..4 {
+            frames.run(Vec::new(), |ui| kit.show(ui.ctx(), &p));
+        }
+    }
+
+    /// Clicks a title bar button of `floater`: `floater_close`, or the
+    /// action whose icon is `icon`.
+    fn click_title(frames: &mut crate::ui::widgets::elide_tests::Frames, kit: &mut Kit, floater: &str, icon: Option<&str>) {
+        let id = match icon {
+            Some(icon) => egui::Id::unique(("floater_action", floater, icon)),
+            None => egui::Id::unique(("floater_close", floater)),
+        };
+        let pos = frames
+            .ctx
+            .data(|d| d.get_temp::<egui::Rect>(id))
+            .unwrap_or_else(|| panic!("{icon:?} is shown in {floater}"))
+            .center();
+        let p = crate::theme::Theme::default().palette();
+        frames.run(vec![egui::Event::PointerMoved(pos)], |ui| kit.show(ui.ctx(), &p));
+        for pressed in [true, false] {
+            let button = egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            frames.run(vec![button], |ui| kit.show(ui.ctx(), &p));
+        }
+        settle(frames, kit);
+    }
+
+    /// Closes `floater`, by its cross or with Ctrl+W.
+    fn close(frames: &mut crate::ui::widgets::elide_tests::Frames, kit: &mut Kit, floater: &str, cross: bool) {
+        if cross {
+            return click_title(frames, kit, floater, None);
+        }
+        let p = crate::theme::Theme::default().palette();
+        frames
+            .ctx
+            .move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::unique(floater)));
+        frames.run(Vec::new(), |ui| kit.show(ui.ctx(), &p));
+        // (released too: a key still down makes the next press a repeat)
+        for pressed in [true, false] {
+            let key = egui::Event::Key {
+                key: egui::Key::W,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            };
+            frames.run(vec![key], |ui| kit.show(ui.ctx(), &p));
+        }
+        settle(frames, kit);
+    }
+
+    fn drawn(frames: &crate::ui::widgets::elide_tests::Frames, floater: &str) -> bool {
+        let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::unique(floater));
+        frames.ctx.memory(|m| m.areas().visible_last_frame(&layer))
+    }
+
+    fn rect_of(frames: &crate::ui::widgets::elide_tests::Frames, floater: &str) -> egui::Rect {
+        frames.ctx.memory(|m| m.area_rect(egui::Id::unique(floater))).expect("its window")
+    }
+
+    fn same_place(before: egui::Rect, after: egui::Rect, what: &str) {
+        assert!(
+            (before.min - after.min).length() < 1.0 && (before.size() - after.size()).length() < 1.0,
+            "{what}: {before:?} -> {after:?}"
+        );
+    }
+
+    /// Conversations closed, Jane's conversation in its own window, and the
+    /// nearby chat (or Contacts) detached at `PLACE`.
+    fn detached_fixture(style: ChatStyle, contacts: bool) -> (Kit, crate::ui::widgets::elide_tests::Frames, String) {
+        let mut kit = Kit::new(style);
+        let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+        crate::ui::widgets::place_floater(&frames.ctx, &floater_id(Some(JANE)), egui::pos2(800.0, 60.0), DEFAULT_SIZE);
+        let source = if contacts {
+            kit.contacts_settings.torn_off = true;
+            kit.contacts_open = true;
+            "contacts".to_owned()
+        } else {
+            kit.st.popped.pop_out(None, false, false, false);
+            floater_id(None)
+        };
+        settle(&mut frames, &mut kit);
+        crate::ui::widgets::place_floater(&frames.ctx, &source, PLACE, SIZE);
+        settle(&mut frames, &mut kit);
+        assert!(drawn(&frames, &source), "{style:?}: {source} shows");
+        (kit, frames, source)
+    }
+
+    /// #6938: closing a detached nearby chat or Contacts puts its window
+    /// away, still detached, and each way in brings that window back where
+    /// it was, at its size.
     #[test]
-    fn closing_detached_pinned_windows_restores_their_entries_without_opening_the_host() {
-        for style in [ChatStyle::Aurora, ChatStyle::Compact, ChatStyle::Bubbles, ChatStyle::Legacy] {
-            for contacts in [false, true] {
-                let (mut kit, mut frames) = docking_fixture(style, 1.0);
-                let source = if contacts {
-                    kit.contacts_settings.torn_off = true;
-                    kit.contacts_open = true;
-                    "contacts".to_owned()
-                } else {
-                    kit.st.popped.pop_out(None, false, false, false);
-                    floater_id(None)
-                };
-                let p = crate::theme::Theme::default().palette();
-                for _ in 0..4 {
-                    frames.run(Vec::new(), |ui| kit.show(ui.ctx(), &p));
-                }
-                kit.main_open = false;
-                frames
-                    .ctx
-                    .move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::unique(&source)));
-                frames.run(Vec::new(), |ui| kit.show(ui.ctx(), &p));
-                frames.run(
-                    vec![egui::Event::Key {
-                        key: egui::Key::W,
-                        physical_key: None,
-                        pressed: true,
-                        repeat: false,
-                        modifiers: egui::Modifiers::COMMAND,
-                    }],
-                    |ui| kit.show(ui.ctx(), &p),
-                );
-                assert!(!kit.main_open, "{style:?}: closing {source} leaves host closed");
-                if contacts {
-                    assert!(!kit.contacts_settings.torn_off);
-                } else {
-                    assert!(!kit.st.popped.contains(None));
+    fn closing_detached_pinned_windows_keeps_them_detached_and_shows_them_back_in_place() {
+        type WayIn = (&'static str, fn(&mut Kit, &egui::Context));
+        let nearby: [WayIn; 5] = [
+            ("the chat bar's button", |kit, ctx| kit.st.toggle_nearby_window(ctx)),
+            ("Communicate › Nearby Chat, Ctrl+H", |kit, ctx| {
+                kit.st.toggle_nearby_chat(ctx, &mut kit.main_open);
+            }),
+            ("the Conversations button", |kit, ctx| {
+                crate::ui::widgets::toggle_floater(ctx, "conversations", &mut kit.main_open);
+            }),
+            ("Enter with Conversations window only", |kit, ctx| {
+                kit.st.bar_mode = crate::settings::ChatBar::ConversationsOnly;
+                kit.st.start_chat(ctx, kit.main_open, |_| true);
+                kit.st.follow_bar_mode(ctx, &mut kit.main_open);
+            }),
+            ("a notification of the nearby chat", |kit, ctx| {
+                kit.world.social.focus_im = Some(Uuid::nil());
+                crate::ui::notifications::open_conversations(ctx, &mut kit.main_open);
+            }),
+        ];
+        let contacts: [WayIn; 1] = [("Communicate › Contacts", |kit, ctx| {
+            crate::ui::widgets::open_floater(ctx, "contacts", &mut kit.contacts_open);
+        })];
+        for style in STYLES {
+            for (is_contacts, ways) in [(false, &nearby[..]), (true, &contacts[..])] {
+                for cross in [false, true] {
+                    let (mut kit, mut frames, source) = detached_fixture(style, is_contacts);
+                    let before = rect_of(&frames, &source);
+                    for (way, open) in ways {
+                        let what = format!("{style:?}, {source}, cross {cross}, {way}");
+                        close(&mut frames, &mut kit, &source, cross);
+                        assert!(!drawn(&frames, &source), "{what}: closed");
+                        assert!(!kit.main_open, "{what}: Conversations stays closed");
+                        if is_contacts {
+                            assert!(kit.contacts_settings.torn_off, "{what}: still detached");
+                        } else {
+                            assert!(
+                                kit.st.nearby_apart() && !kit.st.popped.shown(None),
+                                "{what}: put away, still detached"
+                            );
+                        }
+                        let ctx = frames.ctx.clone();
+                        open(&mut kit, &ctx);
+                        settle(&mut frames, &mut kit);
+                        assert!(drawn(&frames, &source), "{what}: shown again");
+                        assert!(!kit.main_open, "{what}: in its own window alone");
+                        same_place(before, rect_of(&frames, &source), &what);
+                    }
+                    assert!(!kit.actions.iter().any(|a| matches!(a, ConvAction::Close(_))));
+                    // its title button still attaches it
+                    click_title(&mut frames, &mut kit, &source, Some("login-2"));
+                    assert!(kit.main_open, "{style:?}, {source}: attaching opens Conversations");
+                    assert!(
+                        !kit.contacts_settings.torn_off && !kit.st.nearby_apart(),
+                        "{style:?}, {source}: attached"
+                    );
                 }
             }
+        }
+    }
+
+    /// Closed at the last exit, the nearby chat starts detached and put
+    /// away, and opens again where it was.
+    #[test]
+    fn a_closed_nearby_chat_survives_a_restart() {
+        use crate::settings::{NearbyChatWindow, Settings};
+        for style in STYLES {
+            let (mut kit, mut frames, source) = detached_fixture(style, false);
+            let before = rect_of(&frames, &source);
+            close(&mut frames, &mut kit, &source, true);
+            let mut settings = Settings::default();
+            kit.st.remember_layout(&mut settings);
+            assert_eq!(settings.nearby_chat_window, NearbyChatWindow::Hidden);
+            let file = serde_json::to_string(&settings).unwrap();
+            let memory = crate::ui::layout::text(&frames.ctx).unwrap();
+            // both read back, as at the next start
+            let mut kit = Kit::new(style);
+            kit.st = ChatUi::from_settings(&serde_json::from_str(&file).unwrap());
+            kit.st.style = style;
+            kit.world.social.ims.clear();
+            let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+            let memory: egui::Memory = ron::from_str(&memory).unwrap();
+            frames.ctx.memory_mut(|m| *m = memory);
+            // Conversations opens with the session, with nothing to show
+            kit.main_open = true;
+            settle(&mut frames, &mut kit);
+            assert!(!kit.main_open && !drawn(&frames, &source), "{style:?}: still put away");
+            assert!(kit.st.nearby_apart(), "{style:?}: still detached");
+            let ctx = frames.ctx.clone();
+            kit.st.toggle_nearby_window(&ctx);
+            settle(&mut frames, &mut kit);
+            assert!(drawn(&frames, &source), "{style:?}: shown again");
+            same_place(before, rect_of(&frames, &source), &format!("{style:?}"));
+        }
+    }
+
+    /// A picker left open closes with its window: hidden, it would keep the
+    /// GIF tiles loaded.
+    #[test]
+    fn a_window_put_away_closes_its_picker() {
+        let mut popped = Popped::default();
+        popped.pop_out(None, false, false, false);
+        popped.windows[0].view.emoji_open = true;
+        popped.windows[0].view.gif_open = true;
+        popped.set_hidden(None, true);
+        let view = &popped.windows[0].view;
+        assert!(!view.emoji_open && !view.gif_open);
+    }
+
+    /// The Conversations button with the nearby chat put away: it always
+    /// shows something, and only a press on it brings the nearby chat back.
+    #[test]
+    fn the_conversations_button_is_never_dead_with_the_nearby_chat_put_away() {
+        for style in STYLES {
+            // the window was open when the last session ended: at the start,
+            // with nothing to show, it closes and the nearby chat stays away
+            let mut kit = Kit::new(style);
+            kit.st.popped.pop_out(None, false, false, false);
+            kit.st.popped.set_hidden(None, true);
+            kit.main_open = true;
+            let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+            settle(&mut frames, &mut kit);
+            assert!(!kit.main_open && !kit.st.popped.shown(None), "{style:?}: nothing asked for it");
+            // opened by the viewer (a call, offline messages) for Jane's
+            // conversation, in its own window: the nearby chat stays away
+            let ctx = frames.ctx.clone();
+            kit.st.open_unasked(&ctx, &mut kit.main_open);
+            settle(&mut frames, &mut kit);
+            assert!(!kit.main_open && !kit.st.popped.shown(None), "{style:?}: not asked by the user");
+            // pressed: the nearby chat, ready to type in
+            crate::ui::widgets::toggle_floater(&ctx, "conversations", &mut kit.main_open);
+            settle(&mut frames, &mut kit);
+            assert!(!kit.main_open && drawn(&frames, &floater_id(None)), "{style:?}: the nearby chat");
+            // minimized: pressed again, expanded
+            crate::ui::widgets::minimize_floater(&ctx, &floater_id(None));
+            settle(&mut frames, &mut kit);
+            assert!(!kit.st.nearby_window_shown(&ctx), "{style:?}: minimized");
+            crate::ui::widgets::toggle_floater(&ctx, "conversations", &mut kit.main_open);
+            settle(&mut frames, &mut kit);
+            assert!(kit.st.nearby_window_shown(&ctx), "{style:?}: expanded");
+            // a conversation to show: Conversations, the nearby chat left away
+            close(&mut frames, &mut kit, &floater_id(None), true);
+            kit.st.popped.remove(Some(JANE));
+            crate::ui::widgets::toggle_floater(&ctx, "conversations", &mut kit.main_open);
+            settle(&mut frames, &mut kit);
+            assert!(kit.main_open && kit.st.selected == Some(JANE), "{style:?}: Jane's");
+            assert!(!kit.st.popped.shown(None), "{style:?}");
+            // that last conversation closed: the empty window closes too
+            kit.st.close_im(&mut kit.world, JANE);
+            settle(&mut frames, &mut kit);
+            assert!(!kit.main_open && !kit.st.popped.shown(None), "{style:?}: nothing asked for it");
+            // the Contacts tab, when it is there
+            kit.show_contacts_tab = true;
+            crate::ui::widgets::toggle_floater(&ctx, "conversations", &mut kit.main_open);
+            settle(&mut frames, &mut kit);
+            assert!(
+                kit.main_open && kit.st.contacts && !kit.st.popped.shown(None),
+                "{style:?}: Contacts"
+            );
         }
     }
 

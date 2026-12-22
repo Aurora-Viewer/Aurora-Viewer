@@ -1739,7 +1739,11 @@ impl<'a> Floater<'a> {
                         // Layout, the bar's right-click menu)
                         let kind = title_buttons::window_kind(self.id);
                         let shows = |key: &str| title_buttons::shown_in(kind, key);
-                        if title_button(ui, p, "x").on_hover_text(aurora_i18n::tr!("common-close")).clicked() {
+                        let response = title_button(ui, p, "x").on_hover_text(aurora_i18n::tr!("common-close"));
+                        #[cfg(test)]
+                        ui.ctx()
+                            .data_mut(|d| d.insert_temp(egui::Id::unique(("floater_close", self.id)), response.rect));
+                        if response.clicked() {
                             close = true;
                         }
                         // a window with a compact body when minimized says

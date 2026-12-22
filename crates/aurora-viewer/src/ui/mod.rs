@@ -388,7 +388,7 @@ impl Panels {
             // false (contacts.rs), so the flag alone says the window was
             // open: keeping it while always starting closed left a torn-off
             // Contacts with no way back to its tab.
-            contacts: settings.contacts.torn_off,
+            contacts: settings.contacts.window_at_start(),
             about_land: false,
             region_estate: false,
             about_land_classic: settings.classic_about_land,
@@ -528,6 +528,26 @@ mod tests {
         settings.contacts.torn_off = true;
         let panels = Panels::from_settings(&settings);
         assert!(panels.contacts, "the torn-off Contacts window is open");
+        // closed at the last exit, it stays closed, still torn off (#6938)
+        let restart = |settings: &Settings| -> Settings {
+            let saved = serde_json::to_string(settings).expect("settings");
+            serde_json::from_str(&saved).expect("the settings read back")
+        };
+        settings.contacts.remember_window(false);
+        settings = restart(&settings);
+        assert!(settings.contacts.torn_off && !Panels::from_settings(&settings).contacts);
+        // opened again
+        settings.contacts.remember_window(true);
+        settings = restart(&settings);
+        assert!(settings.contacts.torn_off && Panels::from_settings(&settings).contacts);
+        // docked, then detached: nothing is left of an earlier close
+        settings.contacts.remember_window(false);
+        settings.contacts.torn_off = false;
+        settings.contacts.remember_window(false);
+        assert!(!settings.contacts.window_closed);
+        // a file from before that state: its window opens, as it did
+        let old: Settings = serde_json::from_str(r#"{"contacts": {"torn_off": true}}"#).expect("an older file");
+        assert!(old.contacts.torn_off && Panels::from_settings(&old).contacts);
         settings.contacts.torn_off = false;
         assert!(!Panels::from_settings(&settings).contacts);
     }

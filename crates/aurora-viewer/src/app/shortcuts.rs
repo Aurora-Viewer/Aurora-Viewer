@@ -94,7 +94,7 @@ impl App {
 
     /// Preferences › Chat › Show the Contacts tab turned on: a torn-off
     /// Contacts goes back into Conversations (LLMultiFloater::addFloater),
-    /// its window left as it is, as closing the torn-off one does.
+    /// the Conversations window left as it is.
     pub(super) fn dock_contacts(&mut self) {
         // LLMultiFloater::addFloater(this, true): docked into Conversations,
         // selected
