@@ -18771,13 +18771,14 @@ What the inventory must show with these scenarios:
   cut-out frames, nor the first frame after a teleport. Off, nothing of it
   is made and the frame is drawn as before.
 - **`AURORA_RETRO=<lines>[:<levels>][:plain]`**: the retro style
-  (Preferences › Graphics › Image, off by default) for this launch, without
-  changing the saved setting: `240` as Preferences first gives it, `160:8`
+  (Preferences › Graphics › Image, off by default;
+  `AURORA_DEMO_OPTIONS=graphics:retro` opens its group) for this launch,
+  without changing the saved setting: `240` as Preferences first gives it, `160:8`
   with larger pixels and fewer colors, `240:32:plain` without the dithering;
   `0` draws none. The values are brought within what the page offers (120 to
   480 lines; 4, 8, 16, 32, 64 or 256 levels). A pixel of the style is a whole
   number of the picture's, so the lines are about those asked (1080 rows and
-  240 lines: blocks of 5, 216 lines). To look at: the 3D view in blocks, the
+  240 lines: blocks of 4, 270 lines). To look at: the 3D view in blocks, the
   sky's gradient in dots, the name tags, the HUDs (`AURORA_DEMO_HUDS=1`) and
   the interface as sharp as without it; with
   `AURORA_DEMO_SNAPSHOT=save:<W>x<H>:png:<folder>`, the photo has the blocks
