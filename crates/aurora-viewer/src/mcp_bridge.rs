@@ -334,10 +334,10 @@ pub struct McpBridge {
     /// The MCP camera holds the free camera (set_free_view): release and the
     /// lease's rollback end it rather than leave the view parked.
     camera_free: bool,
-    /// Persistent MCP microphone transmission intent, kept separate from
-    /// pointer-held `mic_button_held` so Push-to-Talk toolbar refreshes do not
-    /// clobber it.
-    pub(super) voice_transmit: bool,
+    /// MCP microphone transmission intent bound to the lease that started it,
+    /// kept separate from pointer-held `mic_button_held` and human toggle
+    /// `mic_on`, and cleared immediately when the lease ends or is taken back.
+    pub(super) voice_transmit_lease: Option<String>,
     rx: Option<mpsc::Receiver<McpRequestEnvelope>>,
     server_handle: Option<McpServerHandle>,
     init_checked: bool,
@@ -434,6 +434,12 @@ impl McpBridge {
     #[inline]
     pub(super) fn is_active(&self) -> bool {
         self.server_handle.is_some() || self.rx.is_some() || self.events.is_some()
+    }
+
+    pub(super) fn voice_transmit_active(&self) -> bool {
+        self.voice_transmit_lease
+            .as_deref()
+            .is_some_and(|id| self.server_handle.as_ref().is_some_and(|h| h.leases.is_lease_active(id)))
     }
 
     #[inline]
@@ -1526,6 +1532,11 @@ impl App {
             }
         }
 
+        if self.mcp_bridge.voice_transmit_lease.is_some() && !self.mcp_bridge.voice_transmit_active() {
+            self.mcp_bridge.voice_transmit_lease = None;
+            self.voice.set_transmit(self.talking());
+        }
+
         // 5. An MCP walk: its timeout, and how it ended
         self.progress_mcp_walk();
 
@@ -1892,7 +1903,7 @@ impl App {
 
     fn handle_mcp_envelope(&mut self, envelope: McpRequestEnvelope, mut renderer: Option<&mut Renderer>) {
         let McpRequestEnvelope {
-            lease_id: _,
+            lease_id,
             request,
             reply_tx,
         } = envelope;
@@ -3270,7 +3281,7 @@ impl App {
                 let _ = reply_tx.send(resp);
             }
             ViewerRequest::VoiceTransmit { transmitting } => {
-                let resp = self.handle_mcp_voice_transmit(transmitting);
+                let resp = self.handle_mcp_voice_transmit(transmitting, lease_id.as_deref());
                 let _ = reply_tx.send(resp);
             }
             ViewerRequest::Raycast {
@@ -5185,6 +5196,11 @@ impl App {
                     self.settings.time_of_day = time_of_day;
                     restored += 1;
                 }
+                RollbackAction::StopVoiceTransmit => {
+                    self.mcp_bridge.voice_transmit_lease = None;
+                    self.voice.set_transmit(self.talking());
+                    restored += 1;
+                }
             }
         }
         restored
@@ -5222,6 +5238,8 @@ impl App {
             }
             Some(crate::ui::agent_control::AgentControlAction::TakeBack) => {
                 let previous_owner = view.active.as_ref().map(|a| a.owner.clone());
+                self.mcp_bridge.voice_transmit_lease = None;
+                self.voice.set_transmit(self.talking());
                 let rollbacks = leases.human_take_back();
                 self.mcp_apply_rollbacks(rollbacks);
                 events.publish(
@@ -8208,18 +8226,17 @@ impl App {
         })))
     }
 
-    fn handle_mcp_voice_transmit(&mut self, transmitting: bool) -> Result<ViewerResponse, McpError> {
+    fn handle_mcp_voice_transmit(&mut self, transmitting: bool, lease_id: Option<&str>) -> Result<ViewerResponse, McpError> {
         if transmitting {
+            let Some(lid) = lease_id.filter(|s| !s.is_empty()) else {
+                return Err(McpError::NoActiveLease);
+            };
             if let Some(reason) = self.speak_denied() {
                 return Err(McpError::PermissionDenied(format!("Voice transmission is denied: {reason}")));
             }
-            self.mcp_bridge.voice_transmit = true;
-            if !self.settings.audio.mic_hold {
-                self.mic_on = true;
-            }
+            self.mcp_bridge.voice_transmit_lease = Some(lid.to_owned());
         } else {
-            self.mcp_bridge.voice_transmit = false;
-            self.mic_on = false;
+            self.mcp_bridge.voice_transmit_lease = None;
         }
         let active = self.talking();
         self.voice.set_transmit(active);

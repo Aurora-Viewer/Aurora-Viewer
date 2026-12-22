@@ -608,6 +608,7 @@ dependencies = [
  "aurora-version",
  "base64 0.23.1",
  "image",
+ "libc",
  "log",
  "parking_lot 0.13.0",
  "png",
@@ -619,6 +620,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

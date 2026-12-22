@@ -2756,6 +2756,9 @@ impl McpRouter {
                 let resp = self
                     .send_to_viewer(lease_id, ViewerRequest::VoiceTransmit { transmitting }, 5_000)
                     .await?;
+                if transmitting {
+                    self.leases.record_rollback(RollbackAction::StopVoiceTransmit);
+                }
                 Ok(text_block(into_json(resp)))
             }
 

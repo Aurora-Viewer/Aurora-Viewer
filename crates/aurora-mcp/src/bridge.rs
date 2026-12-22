@@ -74,6 +74,7 @@ pub enum RollbackAction {
     RestoreEnvironment {
         time_of_day: u8,
     },
+    StopVoiceTransmit,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

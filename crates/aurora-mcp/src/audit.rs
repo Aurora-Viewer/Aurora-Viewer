@@ -187,23 +187,251 @@ impl AuditLog {
     }
 }
 
+fn create_user_only_dir(path: &std::path::Path) -> std::io::Result<()> {
+    if path.exists() {
+        let meta = std::fs::symlink_metadata(path)?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "audit directory path is not a regular directory",
+            ));
+        }
+        return Ok(());
+    }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        create_user_only_dir(parent)?;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        match std::fs::DirBuilder::new().mode(0o700).create(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+    #[cfg(windows)]
+    {
+        windows_perms::create_user_only_dir(path)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        std::fs::create_dir(path)
+    }
+}
+
+fn open_audit_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "refusing to write audit log through a symlink",
+            ));
+        }
+        if !meta.file_type().is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "audit log path is not a regular file",
+            ));
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut opts = std::fs::OpenOptions::new();
+        opts.create(true)
+            .append(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW);
+        let file = opts.open(path)?;
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "audit log path is not a regular file",
+            ));
+        }
+        let mode = meta.permissions().mode() & 0o777;
+        if mode != 0o600 {
+            let mut perms = meta.permissions();
+            perms.set_mode(0o600);
+            file.set_permissions(perms)?;
+        }
+        Ok(file)
+    }
+    #[cfg(windows)]
+    {
+        windows_perms::open_user_only_append(path)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        std::fs::OpenOptions::new().create(true).append(true).open(path)
+    }
+}
+
+#[cfg(windows)]
+mod windows_perms {
+    use std::ffi::c_void;
+    use std::fs;
+    use std::io;
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::path::Path;
+    use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, INVALID_HANDLE_VALUE, LocalFree};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows_sys::Win32::Security::{GetTokenInformation, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateDirectoryW, CreateFileW, FILE_APPEND_DATA, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_WRITE, OPEN_ALWAYS,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    struct Local(*mut c_void);
+    impl Drop for Local {
+        fn drop(&mut self) {
+            // SAFETY: allocated by LocalAlloc via Windows security conversion APIs.
+            unsafe { LocalFree(self.0) };
+        }
+    }
+
+    fn user_sid() -> io::Result<String> {
+        let mut token = std::ptr::null_mut();
+        // SAFETY: pseudo-handle for current process and valid out pointer.
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: OpenProcessToken transferred one owned handle.
+        let token = unsafe { OwnedHandle::from_raw_handle(token) };
+        let mut storage = [0usize; 32];
+        let mut returned = 0;
+        // SAFETY: aligned buffer large enough for TOKEN_USER and any SID.
+        if unsafe {
+            GetTokenInformation(
+                token.as_raw_handle(),
+                TokenUser,
+                storage.as_mut_ptr().cast(),
+                std::mem::size_of_val(&storage) as u32,
+                &mut returned,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        if (returned as usize) < std::mem::size_of::<TOKEN_USER>() {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "missing user SID"));
+        }
+        // SAFETY: successful query wrote an aligned TOKEN_USER header.
+        let user = unsafe { &*storage.as_ptr().cast::<TOKEN_USER>() };
+        if user.User.Sid.is_null() {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "missing user SID"));
+        }
+        let mut text = std::ptr::null_mut();
+        // SAFETY: SID lives in storage; text owns LocalAlloc string on success.
+        if unsafe { ConvertSidToStringSidW(user.User.Sid, &mut text) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let alloc = Local(text.cast());
+        // SAFETY: null-terminated UTF-16 string kept alive by alloc.
+        let sid = unsafe {
+            let mut len = 0;
+            while *text.add(len) != 0 {
+                len += 1;
+            }
+            String::from_utf16_lossy(std::slice::from_raw_parts(text, len))
+        };
+        drop(alloc);
+        if !sid.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected user SID"));
+        }
+        Ok(sid)
+    }
+
+    fn descriptor(text: &str) -> io::Result<Local> {
+        let sddl: Vec<u16> = text.encode_utf16().chain([0]).collect();
+        let mut desc = std::ptr::null_mut();
+        // SAFETY: null-terminated UTF-16 SDDL string and valid output pointer.
+        if unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), SDDL_REVISION_1, &mut desc, std::ptr::null_mut()) }
+            == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Local(desc))
+    }
+
+    pub(super) fn create_user_only_dir(path: &Path) -> io::Result<()> {
+        let sid = user_sid()?;
+        let desc = descriptor(&format!("D:P(A;OICI;FA;;;{sid})"))?;
+        let attrs = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: desc.0,
+            bInheritHandle: 0,
+        };
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: null-terminated path and attributes whose descriptor outlives call.
+        let ok = unsafe { CreateDirectoryW(wide.as_ptr(), &attrs) };
+        drop(desc);
+        if ok == 0 {
+            let err = io::Error::last_os_error();
+            if err.raw_os_error() == Some(ERROR_ALREADY_EXISTS as i32) {
+                return Ok(());
+            }
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    pub(super) fn open_user_only_append(path: &Path) -> io::Result<fs::File> {
+        let sid = user_sid()?;
+        let desc = descriptor(&format!("D:P(A;;FA;;;{sid})"))?;
+        let attrs = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: desc.0,
+            bInheritHandle: 0,
+        };
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: null-terminated path and attributes whose descriptor outlives call.
+        let handle = unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                FILE_GENERIC_WRITE | FILE_APPEND_DATA,
+                0,
+                &attrs,
+                OPEN_ALWAYS,
+                FILE_ATTRIBUTE_NORMAL,
+                std::ptr::null_mut(),
+            )
+        };
+        drop(desc);
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: CreateFileW succeeded and returned an owned handle.
+        Ok(unsafe { fs::File::from_raw_handle(handle) })
+    }
+}
+
 fn write_audit_line(path: &std::path::Path, dir_created: &mut bool, writer: &mut Option<std::io::BufWriter<std::fs::File>>, line: &str) {
     if !*dir_created {
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
+        if let Some(dir) = path.parent()
+            && !dir.as_os_str().is_empty()
+        {
+            if let Err(e) = create_user_only_dir(dir) {
+                log::warn!("mcp audit: could not create audit directory {}: {e}", dir.display());
+                return;
+            }
         }
         *dir_created = true;
     }
     if writer.is_none() {
-        let mut opts = std::fs::OpenOptions::new();
-        opts.create(true).append(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        if let Ok(f) = opts.open(path) {
-            *writer = Some(std::io::BufWriter::new(f));
+        match open_audit_file(path) {
+            Ok(f) => *writer = Some(std::io::BufWriter::new(f)),
+            Err(e) => {
+                log::warn!("mcp audit: refusing to open {}: {e}", path.display());
+                return;
+            }
         }
     }
     if let Some(w) = writer.as_mut()
@@ -286,9 +514,43 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
+            let dir_mode = std::fs::metadata(path.parent().unwrap()).expect("stat audit dir").permissions().mode() & 0o777;
+            assert_eq!(dir_mode, 0o700, "audit log directory must be owner-only (0700)");
             let mode = std::fs::metadata(&path).expect("stat audit").permissions().mode() & 0o777;
             assert_eq!(mode, 0o600, "audit log file must be owner-only (0600)");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn audit_tightens_existing_file_perms_and_refuses_symlinks() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = std::env::temp_dir().join(format!("aurora-audit-perm-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let existing = dir.join("existing.jsonl");
+        std::fs::write(&existing, "").unwrap();
+        let mut perms = std::fs::metadata(&existing).unwrap().permissions();
+        perms.set_mode(0o644);
+        std::fs::set_permissions(&existing, perms).unwrap();
+        {
+            let log = AuditLog::new(Some(existing.clone()));
+            log.record("s1", "prim_rez_new", &json!({}), true, false, "ok", 1, None);
+        }
+        let mode = std::fs::metadata(&existing).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "existing audit file permissions must be tightened to 0600");
+
+        let target = dir.join("target.txt");
+        std::fs::write(&target, "untouched").unwrap();
+        let link = dir.join("audit-link.jsonl");
+        symlink(&target, &link).unwrap();
+        {
+            let log = AuditLog::new(Some(link));
+            log.record("s1", "prim_rez_new", &json!({}), true, false, "ok", 1, None);
+        }
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "untouched");
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 

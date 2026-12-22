@@ -5329,7 +5329,7 @@ impl App {
                 Err(_) => {}
             },
             NetEvent::LoggedIn(l) => {
-                log::info!("NetEvent::LoggedIn: agent_id={}, session_id={}", l.agent_id, l.session_id);
+                log::info!("NetEvent::LoggedIn: agent_id={}", l.agent_id);
                 // a new session starts at the default angle: a relog with the
                 // camera zoomed sends its angle again (LLViewerCamera::setView
                 // sends each change, the login's setDefaultFOV included)
@@ -6567,7 +6567,7 @@ impl App {
         if self.speak_denied().is_none() {
             self.mic_on = !self.mic_on;
             if !self.mic_on {
-                self.mcp_bridge.voice_transmit = false;
+                self.mcp_bridge.voice_transmit_lease = None;
             }
         }
     }
@@ -6578,10 +6578,10 @@ impl App {
             false
         } else if self.settings.audio.mic_hold {
             self.mic_button_held
-                || self.mcp_bridge.voice_transmit
+                || self.mcp_bridge.voice_transmit_active()
                 || self.settings.keybinds.held(Action::PushToTalk, &self.down, self.mods())
         } else {
-            self.mic_on || self.mcp_bridge.voice_transmit
+            self.mic_on || self.mcp_bridge.voice_transmit_active()
         }
     }
 
@@ -9638,14 +9638,14 @@ impl App {
         {
             self.mic_on = on;
             if !on {
-                self.mcp_bridge.voice_transmit = false;
+                self.mcp_bridge.voice_transmit_lease = None;
             }
         }
         // the land forbids voice (or session ended): the microphone goes off,
         // without the toggle's sound (LLWebRTCVoiceClient::leaveChannel(true))
-        if (self.mic_on || self.mcp_bridge.voice_transmit) && (!self.in_world() || self.speak_denied().is_some()) {
+        if (self.mic_on || self.mcp_bridge.voice_transmit_lease.is_some()) && (!self.in_world() || self.speak_denied().is_some()) {
             self.mic_on = false;
-            self.mcp_bridge.voice_transmit = false;
+            self.mcp_bridge.voice_transmit_lease = None;
             self.mic_was = false;
         }
         let world = &self.world;

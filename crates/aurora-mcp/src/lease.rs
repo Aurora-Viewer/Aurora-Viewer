@@ -606,6 +606,17 @@ impl LeaseManager {
         guard.as_ref().filter(|l| !l.is_expired(now)).map(|l| l.snapshot(now))
     }
 
+    /// True iff `lease_id` matches the currently active, non-expired lease.
+    pub fn is_lease_active(&self, lease_id: &str) -> bool {
+        if lease_id.is_empty() {
+            return false;
+        }
+        let guard = self.inner.lock();
+        let now = Instant::now();
+        self.sync_has_lease(&guard, now);
+        guard.as_ref().is_some_and(|l| !l.is_expired(now) && l.lease_id == lease_id)
+    }
+
     /// Verify that a mutating operation is permitted under the active lease (or
     /// auto-acquire if single-agent auto-lease mode is enabled).
     pub fn verify_for_mutation(&self, lease_id: Option<&str>) -> Result<String, McpError> {
@@ -684,6 +695,7 @@ impl LeaseManager {
             (RollbackAction::RestoreSetting { key: k1, .. }, RollbackAction::RestoreSetting { key: k2, .. }) => k1 == k2,
             (RollbackAction::RestoreCamera { .. }, RollbackAction::RestoreCamera { .. }) => true,
             (RollbackAction::ResetPoser, RollbackAction::ResetPoser) => true,
+            (RollbackAction::StopVoiceTransmit, RollbackAction::StopVoiceTransmit) => true,
             _ => false,
         });
         if !already_recorded {
