@@ -1868,10 +1868,17 @@ fn apply_binary(op: &str, left: Val, right: Val) -> Option<Val> {
             Some(Val::Int((equal == (op == "==")) as i64))
         }
         "<" | "<=" | ">" | ">=" => {
-            let (a, b) = match (&left, &right) {
-                (Val::Int(a), Val::Int(b)) => (*a as f32, *b as f32),
-                _ => (left.numeric()? as f32, right.numeric()? as f32),
-            };
+            // Two integers compare as integers: routing them through
+            // f32 would call 16777216 and 16777217 equal.
+            if let (Val::Int(a), Val::Int(b)) = (&left, &right) {
+                return Some(Val::Int(match op {
+                    "<" => a < b,
+                    "<=" => a <= b,
+                    ">" => a > b,
+                    _ => a >= b,
+                } as i64));
+            }
+            let (a, b) = (left.numeric()? as f32, right.numeric()? as f32);
             if !a.is_finite() || !b.is_finite() {
                 return None;
             }
@@ -2254,9 +2261,41 @@ fn statement_semi(tokens: &[Token], start: usize) -> Option<usize> {
     None
 }
 
+/// Whether the statement starting at `start` sits directly inside a
+/// `for` header's parentheses: `for (; scratch++; )`. The header's
+/// separators look like block-statement starts, but removing the
+/// statement would take a separator (or the condition's value) with it.
+fn inside_for_header(tokens: &[Token], start: usize) -> bool {
+    let mut balance = 0i32;
+    let mut index = start;
+    while index > 0 {
+        index -= 1;
+        match tokens[index].text.as_str() {
+            ")" => balance += 1,
+            "(" => {
+                if balance == 0 {
+                    return index > 0 && tokens[index - 1].kind == Kind::Word && tokens[index - 1].text == "for";
+                }
+                balance -= 1;
+            }
+            "{" | "}" if balance == 0 => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
 /// The token range of a whole simple assignment statement to the local
 /// whose name is at `reference`, when removing it leaves valid code.
 fn removable_assignment(tokens: &[Token], reference: usize) -> Option<(usize, usize)> {
+    let statement_start = if matches!(tokens.get(reference.wrapping_sub(1)).map(|t| t.text.as_str()), Some("++" | "--")) {
+        reference - 1
+    } else {
+        reference
+    };
+    if inside_for_header(tokens, statement_start) {
+        return None;
+    }
     // Only a whole statement in a block may go: an increment as an
     // if/else/loop body or in a `for` header is a required statement
     // (or the header separator), never removable.
@@ -3407,6 +3446,13 @@ mod tests {
         let result = fold_constants(source);
         assert!(result.contains("kept-branch"), "{result}");
         assert!(!result.contains("dropped-branch"), "{result}");
+        // Integer comparisons stay integer comparisons: 2^24 and
+        // 2^24 + 1 are distinct integers even though they share an f32.
+        let source =
+            "default { state_entry() { if (16777216 < 16777217) { llSay(0, \"kept-branch\"); } else { llSay(0, \"dropped-branch\"); } } }";
+        let result = fold_constants(source);
+        assert!(result.contains("kept-branch"), "{result}");
+        assert!(!result.contains("dropped-branch"), "{result}");
     }
 
     #[test]
@@ -3424,5 +3470,13 @@ mod tests {
         assert!(result.contains("scratch_value++"), "{result}");
         assert!(result.contains("integer scratch_value = 1;"), "{result}");
         assert!(result.contains("else llOwnerSay(\"kept\")"), "{result}");
+    }
+
+    #[test]
+    fn dead_increment_in_a_for_condition_is_kept() {
+        let source = "default { state_entry() { integer scratch_value = 0; for (; scratch_value++; ) { llOwnerSay(\"loop\"); } } }";
+        let result = local_constants(source);
+        assert!(result.contains("for (; scratch_value++; )"), "{result}");
+        assert!(result.contains("integer scratch_value = 0;"), "{result}");
     }
 }
