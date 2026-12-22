@@ -415,9 +415,9 @@ fn the_ik_edit_button_expands_a_minimized_window() {
     assert!(crate::ui::widgets::floater_expand_asked(&ctx, window));
 }
 
-/// The IK Edit button closing its window, or the animation editor's, forgets
-/// that it was outside; not when it expands a minimized one, nor when it
-/// goes from the poser to IK Edit.
+/// The IK Edit button closing its window, or the animation editor's with its
+/// timeline, forgets that it was outside; not when it expands a minimized
+/// one, nor when it goes from the poser to IK Edit.
 #[test]
 fn ik_edit_closed_by_its_button_opens_inside_the_next_time() {
     let ctx = egui::Context::default();
@@ -431,10 +431,15 @@ fn ik_edit_closed_by_its_button_opens_inside_the_next_time() {
 
     crate::outside::want(&ctx, id("ik-edit"), true);
     crate::outside::want(&ctx, id(clip::WINDOW), true);
+    crate::outside::want(&ctx, id(clip::TIMELINE_WINDOW), true);
+    editor.toggle_ik(&ctx);
+    editor.toggle_ik(&ctx);
+    assert!(wanted(clip::TIMELINE_WINDOW), "IK Edit has no timeline");
+    crate::outside::want(&ctx, id("ik-edit"), true);
     editor.toggle_ik(&ctx);
     editor.clip.active = true;
     editor.toggle_ik(&ctx);
-    assert!(!editor.open && !wanted(clip::WINDOW));
+    assert!(!editor.open && !wanted(clip::WINDOW) && !wanted(clip::TIMELINE_WINDOW));
     assert!(wanted("ik-edit"), "the animation editor was the one closed");
 
     editor.open_poser();

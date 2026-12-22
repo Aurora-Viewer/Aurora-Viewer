@@ -764,6 +764,12 @@ impl LandUi {
             // the review asks first, as for the title bar's close; a name
             // being typed on Manage joins the stage below
             *open = true;
+            // the button forgot that the window was outside
+            // (`toggle_floater`): it only asks, where it is
+            let window = egui::Id::unique(window_id(classic));
+            if crate::outside::native(ctx, window) {
+                crate::outside::want(ctx, window, true);
+            }
             self.page = Page::Manage;
             self.view_as = None;
             self.review = true;
@@ -993,6 +999,7 @@ impl LandUi {
         self.finish_stage(world, ctx.input(|i| i.time));
         if std::mem::take(&mut self.close_now) {
             *open = false;
+            widgets::closed_by_user(ctx, id);
         }
         streams_changed
     }

@@ -671,6 +671,10 @@ impl Editor {
             crate::ui::widgets::open_floater(ctx, window, &mut self.open);
         } else {
             crate::ui::widgets::closed_by_user(ctx, window);
+            if window == clip::WINDOW {
+                // the animation editor's timeline closes with it
+                crate::ui::widgets::closed_by_user(ctx, clip::TIMELINE_WINDOW);
+            }
         }
     }
     pub fn open_ik(&mut self) {
