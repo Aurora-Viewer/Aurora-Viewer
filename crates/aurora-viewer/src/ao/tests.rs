@@ -2244,6 +2244,30 @@ fn a_turn_that_ends_while_the_avatar_slides_keeps_the_walk_then_the_stand() {
     );
 }
 
+/// The walk kept under a turn that ended mid-slide lasts as long as the
+/// turn's hold: the update where the hold runs out goes to the stand, never
+/// back to the turn.
+#[test]
+fn a_turn_held_under_the_walk_ends_on_the_stand_when_its_hold_runs_out() {
+    let set = walk_and_turn_set();
+    let now = Instant::now();
+    let at = |ms| now + Duration::from_millis(ms);
+    let mut runtime = Runtime::default();
+    for (ms, raw, expected) in [
+        (0, &[signal(State::Standing, now)][..], State::Standing),
+        (100, &[signal(State::Walking, at(100))][..], State::Walking),
+        (200, &[signal(State::TurningLeft, at(200))][..], State::Walking),
+        (250, &[][..], State::Walking),
+        (1150, &[][..], State::Walking),
+        (1200, &[][..], State::Standing),
+        (1250, &[][..], State::Standing),
+    ] {
+        let moving = ms >= 100;
+        runtime.update(Some(&set), Frame { moving, ..frame(raw) }, at(ms), |_| true, |_| 0);
+        assert_eq!(runtime.current, Some(expected), "at {ms} ms");
+    }
+}
+
 /// Second Life can end a turn without listing the stand the AO stopped. The
 /// avatar keeps an animation of the AO then, also when the turn ended under
 /// the walk; and a stand the AO never stopped is never started.

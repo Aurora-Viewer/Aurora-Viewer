@@ -629,10 +629,14 @@ impl Runtime {
                 })
                 // A turn stays on the region (`stop_region_signal`), so its end
                 // can empty the list while the avatar still slides: the turn
-                // stays the state, for `hold_walk` to keep the walk under it.
+                // stays the state while its hold lasts, for `hold_walk` to keep
+                // the walk under it. The update where the hold runs out goes
+                // on to the stand below, never back to the turn.
                 .or_else(|| {
+                    let held =
+                        (self.gait.as_ref().and_then(|g| g.turn)).is_some_and(|since| now.saturating_duration_since(since) < TURN_HOLD);
                     self.raw_hold.filter(|(state, _)| {
-                        matches!(state, State::TurningLeft | State::TurningRight) && self.gait.is_some() && frame.moving && !frame.on_object
+                        matches!(state, State::TurningLeft | State::TurningRight) && held && frame.moving && !frame.on_object
                     })
                 })
                 // Second Life can end a turn without listing again the stand
