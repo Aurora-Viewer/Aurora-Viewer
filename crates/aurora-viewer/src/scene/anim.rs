@@ -995,7 +995,8 @@ pub struct Controller {
     /// last blend that had one (highest priority, newer first among equals,
     /// among the states the blend kept). Only that motion's removal
     /// releases the joint, so a one-shot that ended by itself on top keeps
-    /// its held frame and a motion under it takes nothing away. Kept
+    /// its held frame and a motion under it takes nothing away. None when
+    /// that rotation is a default motion's (head, eyes, breathing). Kept
     /// through a pause, and while the blend has no rotation for the joint.
     rot_owner: Vec<Option<u64>>,
     /// The last `Motion::serial` given.
@@ -2360,6 +2361,16 @@ impl Controller {
                     })
                     .unwrap_or(s.len());
                 if at < JOINT_STATES {
+                    // the first rotation is this one: the joint shows it,
+                    // then holds it, and no motion's removal releases it
+                    // (an additive one leaves the held rotation as it is)
+                    if !additive
+                        && w > 0.0
+                        && !s[..at].iter().any(|o| o.2.is_some() && !o.4)
+                        && let Some(owner) = self.rot_owner.get_mut(j)
+                    {
+                        *owner = None;
+                    }
                     s.truncate(JOINT_STATES - 1);
                     s.insert(at, (prio, w, Some(r), None, additive, false, None));
                 }
@@ -4911,6 +4922,58 @@ mod tests {
         rot(&mut c, at(1.5));
         let after = rot(&mut c, at(2.5));
         assert!(after.angle_between(shown) < 1e-3, "held: {}", after.angle_between(shown));
+    }
+
+    /// The look turned the head after a loop whose own rotation was evicted:
+    /// the head holds the look's rotation, which stopping the loop leaves.
+    #[test]
+    fn stopping_a_loop_keeps_the_rotation_the_look_gave_the_head() {
+        let rig = rig();
+        let head = rig.names["mHead"];
+        let rest = rig.local_rot[head];
+        let epoch = Instant::now();
+        let at = |s: f32| epoch + Duration::from_secs_f32(s);
+        // (under the look's priority)
+        let mut turned = carrier(&rig, "", 0, 0, Some("mHead")).anim.clone();
+        turned.joints[0].rot_keys[0].rotation = Quat::from_rotation_x(0.7);
+        let mut shift = turned.clone();
+        shift.joints[0].rot_keys.clear();
+        shift.joints[0].pos_keys = vec![aurora_assets::anim::PosKey {
+            time: 0.0,
+            position: rig.local_pos[head],
+        }];
+        let turned = Arc::new(BoundAnim::bind(turned, &rig));
+        let shift = Arc::new(BoundAnim::bind(shift, &rig));
+        let turning = Uuid::from_u128(290);
+        let mut c = synchronized_controller();
+        let mut pose = vec![Mat4::IDENTITY.to_cols_array_2d(); PALETTE_JOINTS];
+        // evaluated every tenth of a second from one time to the other
+        let mut run = |c: &mut Controller, from: u16, to: u16| {
+            for step in from..=to {
+                c.evaluate(&rig, at(f32::from(step) * 0.1), None, &mut pose);
+            }
+            c.rot[head]
+        };
+        c.look_cleared = true;
+        c.sync(&[signal(turning, 1, epoch)], at(0.0), |_| Some(turned.clone()));
+        let looped = run(&mut c, 0, 20);
+        assert!(looped.angle_between(rest) > 0.5, "the loop turns the head");
+        let mut list: Vec<_> = (291..297).map(|id| signal(Uuid::from_u128(id), 1, at(2.0))).collect();
+        list.push(signal(turning, 1, epoch));
+        c.sync(&list, at(2.0), |_| Some(shift.clone()));
+        let held = run(&mut c, 20, 21);
+        assert!(held.angle_between(looped) < 1e-3, "evicted, its rotation stays held");
+        c.look = Some(Vec3::new(5.0, 5.0, 0.0));
+        c.look_cleared = false;
+        run(&mut c, 22, 50);
+        c.look_cleared = true;
+        let looked = run(&mut c, 51, 80);
+        assert!(looked.angle_between(rest) > 0.1, "the look turned the head");
+        assert!(looked.angle_between(looped) > 0.1, "and not as the loop did");
+        list.pop();
+        c.sync(&list, at(8.1), |_| None);
+        let after = run(&mut c, 81, 100);
+        assert!(after.angle_between(looked) < 1e-3, "held: {}", after.angle_between(looked));
     }
 
     /// A stopped animation leaves its joint positions held (the deformed
