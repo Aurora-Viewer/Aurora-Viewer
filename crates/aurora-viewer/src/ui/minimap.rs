@@ -2570,6 +2570,11 @@ pub fn draw_beacon(
 /// surface (#6717), whatever the water's height, below zero included. From
 /// under the water, or with no water drawn, the columns keep their whole
 /// length, a spot set below zero (`trkpos`) included.
+///
+/// Known limit: a water exclusion surface (a boat's hull) opens the water
+/// for the pixels behind it, which this height cannot tell. The part of a
+/// column below the surface stays hidden there, where the Second Life
+/// viewer shows it; the pin and the label are never hidden.
 pub(super) fn beacon_columns(base: Vec3, eye: Vec3, water: Option<f32>) -> [Option<(Vec3, Vec3)>; 2] {
     let floor = water.filter(|w| eye.z > *w).unwrap_or(f32::NEG_INFINITY);
     // the part of a vertical segment above the floor: both ends raised to it

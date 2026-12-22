@@ -9736,8 +9736,11 @@ impl App {
                 invalid: false,
             });
             self.camera.set_view(eye, focus, &mut self.world.agent, &self.settings.camera);
-            // (the chat window would cover the foot of the beacon)
+            // (the chat window would cover the foot of the beacon; closed by
+            // the demo and not by the user, so the "at startup" setting
+            // keeps its value)
             self.panels.chat = false;
+            self.startup_windows = ui::StartupWindows::new(&self.panels);
         }
         // AURORA_DEMO_MATERIAL_ARRIVALS: a material nobody uses arrives
         if let Some((id, m)) = crate::demo::material_arrival_due() {
