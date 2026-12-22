@@ -25,7 +25,7 @@ impl Editor {
     fn request_save_as(&mut self, s: &Settings) {
         self.name.clear();
         self.focus_name = true;
-        self.pending = Some(Pending::Save(Box::new(Saved::capture(s))));
+        self.pending = Some(Pending::Save(Box::new(Saved::capture(&s.own()))));
     }
 }
 

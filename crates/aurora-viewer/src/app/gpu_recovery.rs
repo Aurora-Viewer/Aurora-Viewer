@@ -48,7 +48,7 @@ impl App {
     pub(super) fn open_renderer(&mut self, window: &Arc<Window>) -> Result<Renderer, aurora_render::RenderError> {
         let size = window.inner_size();
         if std::env::var_os("AURORA_NOVSYNC").is_some() {
-            self.settings.vsync = false;
+            self.settings.for_this_launch(|s| s.vsync = false);
         }
         // the GPU of Preferences › Graphics; AURORA_GPU=<number|name|auto>
         // overrides it for this launch (adapter_choice.rs)
@@ -130,7 +130,7 @@ impl App {
             crate::graphics_presets::mac_mid_high::apply(&mut self.settings);
             log::info!("new profile: the Mac MidHigh values (featuretable_mac.txt)");
         }
-        super::apply_test_overrides(&mut self.settings);
+        self.settings.for_this_launch(super::apply_test_overrides);
         self.settings.save();
     }
 

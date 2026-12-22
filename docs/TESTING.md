@@ -11,6 +11,14 @@ People and Conversations start closed in ordinary demos. Open either
 from the toolbar, or choose a scenario that uses it. `AURORA_DEMO_UI=1`
 opens both and the inventory.
 
+**A variable is for its launch alone.** The viewer runs with the value it
+gives, and settings.json keeps the user's own, whatever saves it; the next
+launch without the variable is as before. A setting changed by hand
+meanwhile (Preferences, a graphics level, Debug Settings) is saved, also one
+the variable had changed. A capture's window is not remembered either
+(`settings/test_hold.rs`). Many demo scenarios change settings while the
+viewer runs, after the start: those still stay in the demo's own settings.
+
 ```powershell
 $env:AURORA_DEMO = "1"
 $env:AURORA_DEMO_MAP = "1"          # a scenario, if needed
@@ -370,12 +378,12 @@ height: between 2048 and 4096 m, a position only varies in steps of
 
 `AURORA_GRAPHICS_PRESET` writes the quality settings of a level of
 Preferences › Graphics › Presets (`graphics_presets.rs`) at start, as a
-click on it would, and they are saved with the profile; the single
-overrides of the table then still apply on top (`AURORA_AA=3` with a level
-reads as "Custom" in the page).
+click on it would, for that launch alone; the single overrides of the table
+then still apply on top (`AURORA_AA=3` with a level reads as "Custom" in the
+page).
 
 `AURORA_HDR=0` turns "HDR and Emissive" off, as Potato and Low do (the
-Legacy Viewer's RenderDisableVintageMode), and is saved with the profile:
+Legacy Viewer's RenderDisableVintageMode), for that launch alone:
 no automatic or manual exposure, no tone mapping nor sharpening, the opaque
 and alpha-masked PBR faces and the PBR terrain without their emissive (the
 blended ones and the HUDs keep it), reflection probes clamped to 1 in 8-bit
@@ -402,10 +410,7 @@ Shadows switch follows it, as in Preferences: 0 turns it off, 1 to 4 on;
 with the switch off no object or avatar casts a shadow, whatever the
 quality. `AURORA_DEMO_SOFT_SHADOWS` comes after it: the scenario turns the
 switch on and raises a lower quality to High (3), over `AURORA_SHADOWS=0`
-too. Like the other overrides of settings, the values are saved with the
-profile of the run: the next run without the variable keeps them. On a grid
-launch that profile is the tester's own: set Shadows back in Preferences
-after the test.
+too.
 
 `AURORA_BLEND_ORDER`: the setting Preferences › Graphics › Image ›
 Transparency, "Order of transparent surfaces" (a list of Standard, Exact
@@ -418,9 +423,7 @@ the default): a coarser level mixes the fainter layers (up to 25 %, 13 %,
 6 % and 3 % of alpha) with their neighbours instead of placing them one by
 one. Standard is drawn under MSAA and on a device without the depth test
 before the shader. `AURORA_RIGGED_BLEND`, when set, chooses the order
-instead of the setting, which then only gives the precision. Like the other
-overrides of settings, the value is saved with the profile of the run
-(the demo's): the next run without the variable keeps it.
+instead of the setting, which then only gives the precision.
 
 `AURORA_RENDER_SCALE`: the world's linear resolution percentage (50–100),
 before spatial upscaling. HUDs, labels and controls stay at native
@@ -433,8 +436,7 @@ display of another scale recomputes the percentage without a restart. With
 FSR as the anti-aliasing, FSR's mode sets the world's size instead. RLVa's
 resolution divisor takes precedence; saved photos ignore the user scale.
 `AURORA_TEXTURE_BUDGET_MB` selects a manual texture budget (256–32768 MB).
-Both follow the normal saved graphics settings path; use `AURORA_DEMO=1` for
-isolated comparisons. A Retina comparison can use
+Use `AURORA_DEMO=1` for isolated comparisons. A Retina comparison can use
 `AURORA_WINDOW_SIZE=1440,900`, `AURORA_GRAPHICS_PRESET=high`,
 `AURORA_DEMO_TEXTURES=9000`, `AURORA_DEMO_CROWD=20` and the same capture
 frame, changing only `AURORA_RENDER_SCALE` between 100, 67 and 50. Without
@@ -443,10 +445,10 @@ the automatic scale: the log's `world resolution` line shows half the
 window's physical size on a 2× display.
 
 `AURORA_MAX_TEXTURE_RES` sets Preferences › Graphics › Maximum texture
-resolution (the Legacy Viewer's RenderMaxTextureResolution), saved with the
-profile like a change in the page; another value takes the choice just below
-it. World textures load no larger than that on their largest side, and those
-loaded larger are lowered on the GPU within a few frames (the log tells each
+resolution (the Legacy Viewer's RenderMaxTextureResolution) for that launch;
+another value takes the choice just below it. World textures load no larger
+than that on their largest side, and those loaded larger are lowered on the
+GPU within a few frames (the log tells each
 change: `textures: maximum resolution 2048 -> 512 px`); our own bakes, HUDs,
 the sky and the texture and profile picture windows keep their full size.
 The demo's own textures are drawn, not streamed, and never pass 512 px:

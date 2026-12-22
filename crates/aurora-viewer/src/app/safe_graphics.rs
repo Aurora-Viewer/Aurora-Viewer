@@ -163,7 +163,14 @@ struct Backup {
 }
 
 impl Backup {
+    /// What to keep aside of `s`: the user's own values, never those a test
+    /// variable of this launch holds.
     fn read(s: &crate::settings::Settings) -> Backup {
+        Self::live(&s.own())
+    }
+
+    /// The values `s` draws with.
+    fn live(s: &crate::settings::Settings) -> Backup {
         let saved_profile = s.graphics_saved_active.clone();
         Backup {
             values: Values::read(s),
@@ -180,16 +187,19 @@ impl Backup {
             saved_profile,
             saved_profile_entry,
         } = self;
-        values.write(s);
-        if let Some(quality) = weather_quality {
-            s.weather.quality = quality;
-        }
-        // the profile selected then, only if it is still that one: a
-        // profile deleted since, another saved under its name, or the same
-        // saved over since, is not selected (Preferences would show it
-        // changed and save over it); the values come back all the same
-        s.graphics_saved_active =
-            saved_profile.filter(|name| saved_profile_entry.is_some() && s.graphics_saved.get(name) == saved_profile_entry.as_ref());
+        s.choose(|s| {
+            values.write(s);
+            if let Some(quality) = weather_quality {
+                s.weather.quality = quality;
+            }
+            // the profile selected then, only if it is still that one: a
+            // profile deleted since, another saved under its name, or the same
+            // saved over since, is not selected (Preferences would show it
+            // changed and save over it); the values come back all the same
+            s.graphics_saved_active = saved_profile
+                .clone()
+                .filter(|name| saved_profile_entry.is_some() && s.graphics_saved.get(name) == saved_profile_entry.as_ref());
+        });
     }
 }
 
@@ -962,7 +972,7 @@ fn left_by_hand(kept: bool, level: Option<Preset>) -> bool {
 fn potato_changes_nothing(s: &crate::settings::Settings) -> bool {
     let mut after = s.clone();
     Preset::Potato.apply(&mut after);
-    Backup::read(&after) == Backup::read(s)
+    Backup::live(&after) == Backup::live(s)
 }
 
 /// The login card once the safe graphics are forced: the way back whenever
@@ -1018,8 +1028,9 @@ fn keep_aside(
     done: impl FnOnce() + Send + 'static,
 ) {
     let (queue, path) = files;
-    // read before the level is applied: what it replaces
-    let on_potato = potato_changes_nothing(settings);
+    // read before the level is applied: what it replaces in the file, the
+    // user's own settings where a test variable gives this launch others
+    let on_potato = potato_changes_nothing(&settings.own());
     let answer = queue_keep_aside(queue, path, on_potato, Backup::read(settings), why, done);
     job.queued(Step::KeepAside { answer }, card);
     Preset::Potato.apply(settings);
@@ -1088,7 +1099,8 @@ impl App {
         let found = read_seen(&path);
         let mut kept = found != Seen::None;
         note_found(&queue_path(), path.clone(), found);
-        if left_by_hand(kept, Preset::matching(&self.settings)) {
+        // (the user's own level: a test variable's is not one left by hand)
+        if left_by_hand(kept, Preset::matching(&self.settings.own())) {
             log::info!("safe graphics left by hand: the settings kept aside to be dropped");
             remove_backup(&queue_path(), path.clone());
             kept = false;
@@ -1468,6 +1480,33 @@ mod tests {
         backup.write(&mut settings);
         assert_eq!(Preset::matching(&settings), Some(Preset::High));
         assert_eq!(settings.weather.quality, WeatherQuality::Low, "not in the file: left as it is");
+    }
+
+    /// A launch with `AURORA_GRAPHICS_PRESET`: what the safe graphics keep
+    /// aside, compare and give back is the user's own.
+    #[test]
+    fn a_test_variables_level_is_never_taken_for_the_users() {
+        let (dir, queue, path) = files();
+        let mut own = crate::settings::Settings::default();
+        Preset::High.apply(&mut own);
+        let mut settings = own.clone();
+        settings.hold_over(|s| Preset::Potato.apply(s));
+        assert!(potato_changes_nothing(&settings), "nothing to offer: drawn with Potato");
+        assert_eq!(Preset::matching(&settings.own()), Some(Preset::High), "the level in the file");
+        // forced: the file takes Potato, the user's level is kept aside
+        let (mut job, mut card) = (Job::default(), None);
+        let (done, woke) = woken();
+        force(&mut settings, &mut job, &mut card, (&queue, &path), "in a test", done);
+        woke.recv_timeout(std::time::Duration::from_secs(10)).expect("written");
+        assert_eq!(Preset::matching(&settings.to_saved()), Some(Preset::Potato));
+        let kept = read_backup(&path).expect("kept aside");
+        assert_eq!(kept, Backup::read(&own));
+        // given back over another variable's level: the user's again
+        settings.hold_over(|s| Preset::Low.apply(s));
+        kept.write(&mut settings);
+        assert_eq!(Backup::read(&settings), Backup::read(&own));
+        assert_eq!(Backup::live(&settings), Backup::read(&own));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// The safe graphics forced (GPU losses, `--safe`) keep the settings

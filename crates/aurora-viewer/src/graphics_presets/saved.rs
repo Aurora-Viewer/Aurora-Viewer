@@ -88,8 +88,11 @@ impl Saved {
         let mut quality = Settings::default();
         self.write(&mut quality);
         quality.shadows = quality.shadow_quality > 0;
-        Self::read(&quality.sanitized()).write(s);
-        crate::settings::autotune::Hold::chosen(s);
+        let values = Self::read(&quality.sanitized());
+        s.choose(|s| {
+            values.write(s);
+            crate::settings::autotune::Hold::chosen(s);
+        });
     }
 }
 
@@ -119,7 +122,9 @@ pub fn save_selected(s: &mut Settings) -> bool {
     let Some(name) = selected(s).map(str::to_owned) else {
         return false;
     };
-    s.graphics_saved.insert(name, Saved::capture(s));
+    // (never a test variable's values, which are this launch's alone)
+    let saved = Saved::capture(&s.own());
+    s.graphics_saved.insert(name, saved);
     true
 }
 
