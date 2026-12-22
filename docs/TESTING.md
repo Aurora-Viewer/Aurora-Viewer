@@ -1345,6 +1345,7 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_URL_FLOATER=1` | The simulator asks for a web window (llOpenFloater) |
 | `AURORA_DEMO_AVATAR_TRAVEL=<mode>` | Avatar navigation menu, approach, persistent follow and automatic flight |
 | `AURORA_DEMO_PATHING=<course>[,follow]` | A walk around obstacles, judged against the boxes it goes round |
+| `AURORA_PATHING_TRACE=1` | Each plan of a walk around obstacles in the log, where it was asked and where it leads (see Details) |
 | `AURORA_DEMO_AVATAR_ALIGN=nearest\|full\|mini` | Face nearest avatar and the Compass window turn the avatar (see Details) |
 | `AURORA_DEMO_RCLICK="x,y"` or `tag` | Right click (context menu) |
 | `AURORA_DEMO_PIE=1` | Right-click pie menu |
@@ -1549,6 +1550,13 @@ when unfocused") is ignored during a screenshot.
   middle to its side). Each `pathing:` line gives the main thread's time for
   the snapshot and the worker's for the plan. Image: the remaining route in
   small teal dots at frame 700 (`AURORA_CAPTURE_FRAMES=700`).
+- **`AURORA_PATHING_TRACE=1`**: on the grid, logs each answer of the
+  planner as the demo does (`pathing:` lines, otherwise at debug level), with
+  the feet where it was asked and the end of the route, in the region's
+  coordinates. A walk stopped by something always logs where
+  (`autopilot: stopped by something at …`). For a walk that goes the wrong
+  way or will not take a ramp or stairs: look for `None` (no way seen), for a
+  route that ends short of them, and for the stops at their foot.
 - **`AURORA_DEMO_AVATAR_TRAVEL=<mode>`**: at frame 600, `menu` opens
   the violet wolf's avatar menu; the other modes dispatch Go to or Follow. `go`
   keeps the initial destination and ends within 2 m; `follow` keeps the

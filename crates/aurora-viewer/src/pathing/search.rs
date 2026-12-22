@@ -71,7 +71,9 @@ pub fn answer(grid: &Grid, r: &Request) -> Outcome {
     // hill, a maze): when the goal's side runs to the window's edge, walk to
     // the edge, toward where it leaves, and plan again from there. A goal
     // shut in (a closed room, a ledge too high) has no way: the straight walk.
-    if matches!(planned, Found::Nothing(_)) && trail.is_none() && grid.contains(goal) {
+    // Not once something stopped us: what it closed may be all that is in
+    // the way, and no edge would lead round it (a lap of the region did).
+    if matches!(planned, Found::Nothing(_)) && trail.is_none() && grid.contains(goal) && r.blocked.is_empty() {
         let exits = exits(grid, &ends);
         if !exits.is_empty() {
             planned = search(grid, r, goal, ends, &exits);

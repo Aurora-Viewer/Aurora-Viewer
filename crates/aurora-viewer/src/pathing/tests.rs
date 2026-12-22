@@ -581,6 +581,12 @@ fn a_goal_behind_a_wall_longer_than_the_window_is_gone_round() {
     assert!(end.x < 120.0 && (end.y - 130.0).abs() > 15.0, "along the wall, to the edge: {end}");
     // shut in, still no way
     assert_eq!(shut_in().answer(request([146.0, 130.0, 0.0], [154.0, 130.0, 0.0])), Outcome::None);
+    // stopped on the way: no lap of the window's edges either
+    let stopped = Request {
+        blocked: vec![stop([119.0, 130.0, 0.0])],
+        ..request([116.0, 130.0, 0.0], [124.0, 130.0, 0.0])
+    };
+    assert_eq!(place.answer(stopped), Outcome::None);
 }
 
 /// A yard with no way in, round (154, 130), well inside a window.

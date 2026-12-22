@@ -121,6 +121,12 @@ impl Pathing {
 
 /// What the leader's steps are this frame. `lift`: half our height, which
 /// `target` counts in its landing height.
+/// AURORA_PATHING_TRACE: each plan in the log, on the grid too.
+fn trace() -> bool {
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var_os("AURORA_PATHING_TRACE").is_some_and(|v| v == "1"))
+}
+
 fn leader_steps(world: &World, id: uuid::Uuid, target: &AvatarTarget, lift: f32) -> Leader {
     let seated = world
         .objects
@@ -183,7 +189,14 @@ impl App {
             };
             let route = matches!(a.outcome, Outcome::Route { .. });
             let told = match &a.outcome {
+                Outcome::Route { points, complete } if trace() => format!(
+                    "a route of {} points, complete: {complete}, from {:.1} to {:.1}",
+                    points.len(),
+                    position - Vec3::Z * lift,
+                    points.last().copied().unwrap_or_default()
+                ),
                 Outcome::Route { points, complete } => format!("a route of {} points, complete: {complete}", points.len()),
+                other if trace() => format!("{other:?} from {:.1}", position - Vec3::Z * lift),
                 other => format!("{other:?}"),
             };
             if ap.planned(a.generation, a.outcome, position, lift) {
@@ -191,7 +204,7 @@ impl App {
                 rerouted |= route;
                 let took = a.took.as_secs_f32() * 1000.0;
                 let taken = &self.pathing.taken;
-                if self.demo {
+                if self.demo || trace() {
                     log::info!("pathing: {told}; {taken}; worker {took:.1} ms");
                 } else {
                     log::debug!("pathing: {told}; {taken}; worker {took:.1} ms");
@@ -254,7 +267,10 @@ impl App {
         let position = self.world.agent.position;
         let rerouted = self.autopilot.as_mut().is_some_and(|ap| ap.reroute(position, lift, Instant::now()));
         if rerouted {
-            log::info!("autopilot: stopped by something, looking for another way");
+            log::info!(
+                "autopilot: stopped by something at {:.1}, looking for another way",
+                position - Vec3::Z * lift
+            );
         }
         rerouted
     }
