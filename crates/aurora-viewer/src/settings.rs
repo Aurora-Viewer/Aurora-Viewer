@@ -1840,6 +1840,12 @@ pub struct Settings {
     /// a hovered name plate), and egui's transitions end at once
     /// (`theme::apply_motion`).
     pub reduce_motion: bool,
+    /// Preferences › Accessibility › Previews: the camera's buttons (turn,
+    /// higher, lower, nearer, further) under the 3D previews (Inspect,
+    /// Area Search, the AO window, the import window), for those who cannot
+    /// drag; off, the pointer and the keys turn them (human request,
+    /// 2026-12-21). `ui::object_stage::set_camera_buttons`.
+    pub preview_camera_buttons: bool,
     /// Preferences › Accessibility › Colour blindness: the interface's
     /// colours adapted to a colour vision deficiency (`crate::colorblind`),
     /// off by default.
@@ -3349,6 +3355,7 @@ impl Default for Settings {
             region_restart: Default::default(),
             collisions: Default::default(),
             reduce_motion: false,
+            preview_camera_buttons: false,
             color_blindness: crate::colorblind::Deficiency::Off,
             color_blindness_strength: 1.0,
             high_contrast: false,
