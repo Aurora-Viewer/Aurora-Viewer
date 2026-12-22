@@ -157,6 +157,28 @@ fn registry_id() -> Id {
     Id::unique("inventory_cascade_windows")
 }
 
+/// The frame of the last "Reset window positions and sizes" of the session.
+fn reset_frame_id() -> Id {
+    Id::unique("inventory_cascade_reset_frame")
+}
+
+/// Whether a window opens because it was reset, and by what.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Reset {
+    No,
+    /// Its title bar's button: it opens again as the first of its group, at
+    /// its default place and size, and the group remembers its rect from
+    /// then on.
+    Own,
+    /// "Reset window positions and sizes". The windows on screen take it at
+    /// their next frame: the group cascades again from its first window, at
+    /// the default place and sizes. One hidden then, or not opened yet,
+    /// takes it whenever it shows, perhaps much later: it opens like any new
+    /// window, after the group's others and at the rect the group remembers
+    /// since the reset, which stays as the user left it.
+    All,
+}
+
 pub(super) struct Opening {
     pub pos: Pos2,
     pub size: Option<Vec2>,
@@ -167,16 +189,29 @@ pub(super) struct Opening {
 /// keep their position, including when raised/restored or the UI is hidden.
 /// `least` is the floater's least size, under which it is not made smaller.
 ///
-/// `reset` is set on the frame of "Reset window positions and sizes": then
-/// Nearby must not keep a leftover AreaState place (the upgrade fallback
-/// below is only for a cold start before Nearby has a save_rect).
-pub(super) fn prepare(ctx: &Context, id: Id, group: Group, default: Rect, work: Rect, least: Vec2, reset: bool) -> Option<Opening> {
+/// On the frame a window takes a `reset`, Nearby must not keep a leftover
+/// AreaState place (the upgrade fallback below is only for a cold start
+/// before Nearby has a save_rect).
+pub(super) fn prepare(ctx: &Context, id: Id, group: Group, default: Rect, work: Rect, least: Vec2, reset: Reset) -> Option<Opening> {
     let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
     // Read before data_mut: AreaState lives in Memory, not data. Nearby's
     // cold-start fallback needs it when no save_rect is stored yet.
     let area = egui::AreaState::load(ctx, id).filter(|s| s.pivot_pos.is_some());
     ctx.data_mut(|data| {
-        let saved = group.saves_rect().then(|| data.get_persisted::<Rect>(group.saved_id())).flatten();
+        // `since`: the siblings a reset window may be placed after are those
+        // opened from that frame on. `fresh`: it takes its own default, not
+        // the rect its group remembers.
+        let (since, fresh) = match reset {
+            Reset::No => (0, false),
+            Reset::Own => (frame, true),
+            // (no frame: the reset is an earlier session's)
+            Reset::All => data
+                .get_temp::<u64>(reset_frame_id())
+                .map_or((0, false), |pressed| (pressed, frame <= pressed + 1)),
+        };
+        let saved = (group.saves_rect() && !fresh)
+            .then(|| data.get_persisted::<Rect>(group.saved_id()))
+            .flatten();
         let windows = data.get_temp_mut_or_default::<Windows>(registry_id());
         windows.0.retain(|w| w.frame.saturating_add(1) >= frame);
         if let Some(w) = windows.0.iter_mut().find(|w| w.id == id) {
@@ -187,14 +222,22 @@ pub(super) fn prepare(ctx: &Context, id: Id, group: Group, default: Rect, work: 
                 size: None,
             });
         }
-        // A reset window opens again as the first of its group, at its
-        // default place: the siblings it leaves where they are are no anchor
-        // (a profile reset beside another one opened a step past it, #6658).
-        // Those reset on this same frame are ("Reset window positions and
-        // sizes"): the group cascades again from its first window.
-        let steps_from = |w: &Window| w.group == group && w.visible && !w.minimized && (!reset || w.born == frame);
+        // A reset window is not placed after the siblings its reset leaves
+        // where they are (a profile reset beside another one opened a step
+        // past it, #6658), nor after those not reset yet.
+        let steps_from = |w: &Window| w.group == group && w.visible && !w.minimized && w.born >= since;
         let anchor = windows.0.iter().rev().find(|w| steps_from(w));
         let primary = anchor.is_none();
+        let anchor = anchor.cloned();
+        if primary {
+            // the group remembers its first window's rect (`shown`): this
+            // one's from now on, not also the one of a sibling that was
+            // first and is minimized, hidden (a profile under RLVa) or left
+            // where it is by a reset
+            for w in windows.0.iter_mut().filter(|w| w.group == group) {
+                w.primary = false;
+            }
+        }
         // Nearby only: egui keeps pivot_pos across sessions but drops size.
         // Until Nearby has a save_rect, keep that place so a cold start does
         // not shove the window to the work-area centre and then store that
@@ -202,7 +245,7 @@ pub(super) fn prepare(ctx: &Context, id: Id, group: Group, default: Rect, work: 
         // place when the same id reopens (egui still has its AreaState).
         // Never on a reset frame: forget_saved cleared the rect and the
         // window must return to default.min.
-        if !reset
+        if reset == Reset::No
             && matches!(group, Group::Nearby)
             && primary
             && saved.is_none()
@@ -231,7 +274,7 @@ pub(super) fn prepare(ctx: &Context, id: Id, group: Group, default: Rect, work: 
         // pushed up on that draw, and a copy opens its windows a frame apart,
         // so each next one would step from that higher rect and land on the
         // one before (#4964 review)
-        let mut target = anchor.map_or_else(
+        let mut target = anchor.as_ref().map_or_else(
             || saved.map_or(default.min, |r| r.min),
             |w| {
                 let min = if w.opening {
@@ -269,13 +312,6 @@ pub(super) fn prepare(ctx: &Context, id: Id, group: Group, default: Rect, work: 
             size = size.min(room);
         }
         let pos = super::fit_in(work, target, size);
-        if reset && primary {
-            // the group remembers its first window's rect (`shown`): the
-            // reset one's from now on, not also the sibling's that was first
-            for w in windows.0.iter_mut().filter(|w| w.group == group) {
-                w.primary = false;
-            }
-        }
         windows.0.push(Window {
             id,
             group,
@@ -352,27 +388,19 @@ pub(super) fn minimized(ctx: &Context, id: Id, minimized: bool) {
     });
 }
 
+/// The window leaves the registry: it is placed again when it next shows.
 pub(super) fn forget(ctx: &Context, id: Id) {
     ctx.data_mut(|data| data.get_temp_mut_or_default::<Windows>(registry_id()).0.retain(|w| w.id != id));
 }
 
-/// A window's own reset (its title bar's button): it leaves the registry,
-/// and a group that remembers where its first window stood forgets it, or
-/// the window would open again at the very rect it was reset from (the
-/// script and notecard editors' button did nothing: `shown` saves the
-/// first window's rect at every frame).
-pub(super) fn forget_reset(ctx: &Context, id: Id, group: Group) {
-    forget(ctx, id);
-    if group.saves_rect() {
-        ctx.data_mut(|data| data.remove::<Rect>(group.saved_id()));
-    }
-}
-
 /// "Reset window positions and sizes": the groups that remember where
-/// their first window stood (`Group::saves_rect`) forget it.
+/// their first window stood (`Group::saves_rect`) forget it, and the frame
+/// is kept for the windows that take the reset later (`Reset::All`).
 pub(super) fn forget_saved(ctx: &Context) {
     use Group::*;
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
     ctx.data_mut(|data| {
+        data.insert_temp(reset_frame_id(), frame);
         let profiles = [
             Profile { classic: false },
             Profile { classic: true },

@@ -1325,6 +1325,7 @@ impl<'a> Floater<'a> {
         let min_id = egui::Id::unique((self.id, "minimized"));
         // "Reset window positions and sizes" (`reset_windows`): back to its
         // default place and size, expanded, at this frame
+        let own_reset = super::layout::own_reset_pending(ctx, window_id);
         let reset = super::layout::take_reset(ctx, window_id);
         let return_pos = ctx.data_mut(|d| {
             let id = window_id.with(TEAROFF_RETURN_POS);
@@ -1337,10 +1338,9 @@ impl<'a> Floater<'a> {
                 d.remove::<bool>(min_id);
                 d.remove::<Vec2>(egui::Id::unique(self.id).with("expanded_size"));
             });
-            if let Some(group) = self.cascade {
-                // it opens again as the first of its group, at its default
-                // place and size, not the rect its group remembers
-                cascade::forget_reset(ctx, egui::Id::unique(self.id), group);
+            if self.cascade.is_some() {
+                // it opens again, placed as `cascade::Reset` says
+                cascade::forget(ctx, window_id);
             }
         }
         // persisted with the UI layout (ui_layout.ron)
@@ -1471,7 +1471,11 @@ impl<'a> Floater<'a> {
                     egui::Rect::from_min_size(self.default_pos, expanded),
                     work,
                     self.min_size,
-                    reset,
+                    match (reset, own_reset) {
+                        (false, _) => cascade::Reset::No,
+                        (true, true) => cascade::Reset::Own,
+                        (true, false) => cascade::Reset::All,
+                    },
                 )
             })
             .filter(|_| return_pos.is_none());

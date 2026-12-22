@@ -1,3 +1,24 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   [Firestorm] llui/llfloater.cpp, llui/llfloaterreg.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, later windows of a group
+//     opened at the stored size)
+//   [Second Life viewer] newview/llviewerfloaterreg.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] newview/skins/default/xui/en/floater_profile.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
+//! Tests of the stacked windows (`cascade`).
+
 use super::*;
 use egui::{Id, Pos2, Rect};
 
@@ -344,7 +365,7 @@ fn cascade_steps_from_where_an_opening_window_was_placed_not_its_first_draw() {
     let profile = CascadeGroup::Profile { classic: false };
     let least = egui::vec2(220.0, 120.0);
     let (a, b) = (Id::unique("a"), Id::unique("b"));
-    let placed = super::cascade::prepare(&ctx, a, profile, default, work, least, false).expect("placed");
+    let placed = super::cascade::prepare(&ctx, a, profile, default, work, least, super::cascade::Reset::No).expect("placed");
     // the first draw shows it 32 px higher than it was placed
     super::cascade::shown(
         &ctx,
@@ -352,7 +373,7 @@ fn cascade_steps_from_where_an_opening_window_was_placed_not_its_first_draw() {
         Rect::from_min_size(placed.pos - egui::vec2(0.0, 32.0), egui::vec2(500.0, 600.0)),
         false,
     );
-    let next = super::cascade::prepare(&ctx, b, profile, default, work, least, false).expect("placed");
+    let next = super::cascade::prepare(&ctx, b, profile, default, work, least, super::cascade::Reset::No).expect("placed");
     same(next.pos.to_vec2() - placed.pos.to_vec2(), Vec2::splat(32.0));
 }
 
@@ -539,5 +560,76 @@ fn cascade_reset_windows_stacks_a_group_again_from_its_default() {
         same(f.rect(second).min - f.rect(first).min, Vec2::splat(32.0));
         same(f.rect(first).size(), default_size);
         same(f.rect(second).size(), default_size);
+    }
+}
+
+/// A window hidden (a profile RLVa hides) while another of its group opens
+/// as the first: the group remembers that one's rect alone, not the hidden
+/// one's too once it is back (both wrote it at every frame).
+#[test]
+fn a_hidden_first_window_leaves_the_saved_rect_to_the_next_one() {
+    let size = egui::vec2(300.0, 250.0);
+    for group in [CascadeGroup::Person { classic: false }, CascadeGroup::Notecard] {
+        for minimized in [false, true] {
+            let mut f = Fixture::default();
+            let held = f.open(group, size);
+            if minimized {
+                minimize_floater(&f.ctx, &f.windows[held].id);
+            } else {
+                f.windows[held].open = false;
+            }
+            f.settle();
+            let writer = f.open(group, size);
+            f.move_to(writer, egui::pos2(240.0, 180.0));
+            f.windows[held].open = true;
+            unminimize_floater(&f.ctx, &f.windows[held].id);
+            f.settle();
+            f.move_to(held, egui::pos2(500.0, 300.0));
+            f.windows[writer].open = false;
+            f.settle();
+            f.windows[held].open = false;
+            f.settle();
+            let next = f.open(group, size);
+            same(f.rect(next).min.to_vec2(), egui::vec2(240.0, 180.0));
+        }
+    }
+}
+
+/// A window not open at "Reset window positions and sizes" takes the reset
+/// when it opens: like any new window, a step past the group's last one
+/// (each of them opened at the default place, on top of the others), and
+/// the rect the user gave the group since the reset stays the group's.
+#[test]
+fn a_window_opened_after_reset_windows_cascades_and_keeps_the_group_rect() {
+    let default_size = egui::vec2(300.0, 250.0);
+    for group in [CascadeGroup::Person { classic: true }, CascadeGroup::Notecard] {
+        let mut f = Fixture::default();
+        let first = f.open(group, default_size);
+        // open, then closed before the reset: it takes it late too
+        let closed = f.open(group, default_size);
+        f.move_to(closed, egui::pos2(600.0, 400.0));
+        f.windows[closed].open = false;
+        f.settle();
+        reset_windows(&f.ctx);
+        f.settle();
+        let wide = egui::vec2(380.0, 300.0);
+        place_floater(&f.ctx, &f.windows[first].id, egui::pos2(240.0, 180.0), wide);
+        f.settle();
+        let kept = f.rect(first);
+        f.windows[closed].open = true;
+        f.settle();
+        same(f.rect(closed).min - kept.min, Vec2::splat(32.0));
+        let new = f.open(group, default_size);
+        same(f.rect(new).min - f.rect(closed).min, Vec2::splat(32.0));
+        same(f.rect(new).size(), kept.size());
+        assert_eq!(f.rect(first), kept, "{group:?}");
+        for n in [new, closed, first] {
+            f.windows[n].open = false;
+            f.settle();
+        }
+        // never opened before the reset, with nothing else on screen
+        let next = f.open(group, default_size);
+        same(f.rect(next).min.to_vec2(), kept.min.to_vec2());
+        same(f.rect(next).size(), kept.size());
     }
 }

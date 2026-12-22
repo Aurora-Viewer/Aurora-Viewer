@@ -289,6 +289,13 @@ pub(crate) fn take_reset(ctx: &egui::Context, id: Id) -> bool {
     })
 }
 
+/// The next `take_reset` of `id` answers its own reset button
+/// (`reset_window`), not a "Reset window positions and sizes" that may have
+/// been pressed long before the window opened.
+pub(crate) fn own_reset_pending(ctx: &egui::Context, id: Id) -> bool {
+    windows(ctx, |w| w.live.reset_one.contains(&id.value()))
+}
+
 /// `take_reset` would answer true for `id`, without taking it: a window
 /// outside the viewer's comes back inside before it takes its default
 /// place.
