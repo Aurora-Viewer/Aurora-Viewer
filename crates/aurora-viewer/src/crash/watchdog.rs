@@ -245,6 +245,7 @@ pub const OPTION_WORDS: &[&str] = &[
     "fps-cap",
     "bg-fps-cap",
     "bg-gpu-pause",
+    "screen-off-pause",
     "gpu-recovery",
     "gaming-leave-focus",
     "parcels",

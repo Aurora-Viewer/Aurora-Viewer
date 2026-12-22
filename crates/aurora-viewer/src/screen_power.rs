@@ -2,7 +2,8 @@
 //! the screen's connector. Read on Wayland by the window's state
 //! (window_hidden.rs) once the compositor stops drawing the main window:
 //! a screen asleep or switched off keeps the sound, a window not drawn on a
-//! lit screen is hidden while the viewer does not have the focus.
+//! lit screen is hidden while the viewer does not have the focus. The pause
+//! of the drawing while the screen is off reads it too (screen_off.rs).
 //!
 //! No Wayland protocol open to ordinary clients reports an output's power
 //! state. wlroots' output power management (`zwlr_output_power_v1`)
@@ -59,6 +60,40 @@ pub fn lit(output: &str) -> Option<bool> {
     screen_lit(Path::new("/sys"), output)
 }
 
+/// Whether every screen is off, as far as the kernel tells: one lit or
+/// unknown is enough for no, and so is none found, or
+/// `AURORA_SCREEN_STATE=0` (`lit` is asked first and says so).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn all_off() -> bool {
+    every_screen_off(Path::new("/sys"))
+}
+
+/// `all_off` under `root` (`/sys`). A writeback connector is no screen.
+pub fn every_screen_off(root: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(root.join("class/drm")) else {
+        return false;
+    };
+    let mut found = false;
+    for entry in entries {
+        let Ok(entry) = entry else {
+            return false;
+        };
+        if entry
+            .file_name()
+            .to_str()
+            .and_then(connector_name)
+            .is_none_or(|name| name.starts_with("Writeback-"))
+        {
+            continue;
+        }
+        if connector_lit(&entry.path()) != Some(false) {
+            return false;
+        }
+        found = true;
+    }
+    found
+}
+
 /// The connector state of the screen named `output`, under `root` (`/sys`).
 pub fn screen_lit(root: &Path, output: &str) -> Option<bool> {
     // (Mutter's name for the kernel's HDMI-A-<n>)
@@ -77,6 +112,11 @@ pub fn screen_lit(root: &Path, output: &str) -> Option<bool> {
                 .is_some_and(|name| name == output || hdmi.as_deref() == Some(name))
         })?
         .path();
+    connector_lit(&connector)
+}
+
+/// The state of the connector whose folder is `connector`.
+fn connector_lit(connector: &Path) -> Option<bool> {
     let read = |file: &str| std::fs::read_to_string(connector.join(file)).ok();
     // (the three the kernel prints, drm_get_connector_status_name;
     // `unknown`, a connector it cannot probe, goes on as `connected` does)
@@ -159,6 +199,21 @@ mod tests {
         let sys = Sys::new();
         sys.connector("card1-DP-1", "disconnected", "disabled", "On");
         assert_eq!(screen_lit(&sys.0, "DP-1"), Some(false));
+    }
+
+    #[test]
+    fn every_screen_off_takes_them_all() {
+        let sys = Sys::new();
+        assert!(!every_screen_off(&sys.0), "no screen found");
+        sys.connector("card1-DP-1", "connected", "disabled", "Off");
+        sys.connector("card1-HDMI-A-1", "disconnected", "disabled", "Off");
+        sys.connector("card1-Writeback-1", "unknown", "disabled", "On");
+        assert!(every_screen_off(&sys.0));
+        sys.connector("card0-DP-2", "connected", "disabled", "On");
+        assert!(!every_screen_off(&sys.0), "one unknown, on another card");
+        sys.connector("card0-DP-2", "connected", "enabled", "On");
+        assert!(!every_screen_off(&sys.0), "one lit");
+        assert!(!every_screen_off(&sys.0.join("missing")), "no /sys");
     }
 
     #[test]

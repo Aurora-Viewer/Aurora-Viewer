@@ -2214,6 +2214,9 @@ pub struct Settings {
     /// again, before Windows resets the card (app/busy_pause.rs). On by
     /// default; not in the Legacy Viewer.
     pub background_gpu_pause: bool,
+    /// The world is not drawn while the screen is off (app/screen_pause.rs).
+    /// On by default; not in the reference viewers.
+    pub screen_off_pause: bool,
     /// After a GPU device loss (a driver reset of the card, often caused
     /// by another program), a new window and device instead of closing
     /// (app/gpu_recovery.rs). On by default; the Legacy Viewer closes.
@@ -3459,6 +3462,7 @@ impl Default for Settings {
             background_fps_cap: true,
             background_fps_limit: 15,
             background_gpu_pause: true,
+            screen_off_pause: true,
             gpu_recovery: true,
             gaming_mode_leave_on_focus: true,
             low_power_fps_cap: true,

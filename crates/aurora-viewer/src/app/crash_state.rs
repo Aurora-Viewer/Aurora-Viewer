@@ -485,6 +485,7 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     word(s.fps_cap, "fps-cap", Some(s.fps_limit));
     word(s.background_fps_cap, "bg-fps-cap", Some(s.background_fps_limit));
     word(s.background_gpu_pause, "bg-gpu-pause", None);
+    word(s.screen_off_pause, "screen-off-pause", None);
     word(s.gpu_recovery, "gpu-recovery", None);
     word(s.gaming_mode_leave_on_focus, "gaming-leave-focus", None);
     word(true, "parcels", Some(s.parcel_visibility.mode as u32));
@@ -960,6 +961,7 @@ mod tests {
             background_fps_cap: true,
             background_fps_limit: 120,
             background_gpu_pause: true,
+            screen_off_pause: true,
             gpu_recovery: true,
             gaming_mode_leave_on_focus: true,
             draw_distance: 1024.0,

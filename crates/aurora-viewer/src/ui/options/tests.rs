@@ -260,6 +260,7 @@ const BEFORE: &[&str] = &[
     "background_fps_cap",
     "background_fps_limit",
     "background_gpu_pause",
+    "screen_off_pause",
     "gpu_recovery",
     // Interface
     "language",

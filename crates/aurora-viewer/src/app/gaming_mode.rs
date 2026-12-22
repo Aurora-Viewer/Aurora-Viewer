@@ -139,7 +139,7 @@ fn demo_frames() -> Option<(u64, Option<u64>)> {
     *FRAMES.get_or_init(|| parse_demo_frames(&std::env::var("AURORA_DEMO_GAMING_MODE").ok()?))
 }
 
-fn parse_demo_frames(value: &str) -> Option<(u64, Option<u64>)> {
+pub(super) fn parse_demo_frames(value: &str) -> Option<(u64, Option<u64>)> {
     let (from, end) = value.split_once(',').map_or((value, None), |(from, end)| (from, Some(end)));
     let from = from.trim().parse().ok()?;
     let end = match end {
