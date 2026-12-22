@@ -64,6 +64,9 @@ pub(super) struct Shot {
 
 pub(super) struct Session {
     outfit: Uuid,
+    /// This session, and in the batch this outfit's turn: a picture asked
+    /// for under another stamp is not its own (`outfit_portrait_drawn`).
+    stamp: Uuid,
     kind: Kind,
     settings: PortraitSettings,
     /// What the session changes, as it was.
@@ -143,6 +146,7 @@ impl App {
         log::info!("outfit portrait: opened for {outfit} ({kind:?})");
         self.outfit_portrait = Some(Session {
             outfit,
+            stamp: Uuid::new_v4(),
             kind,
             settings,
             camera: self.camera.clone(),
@@ -402,11 +406,29 @@ impl App {
         }
     }
 
-    /// A portrait photo drawn: the preview, or the photo to confirm.
-    pub(super) fn outfit_portrait_drawn(&mut self, preview: bool, size: (u32, u32), mut pixels: Vec<u8>, cutout: bool) {
+    /// The stamp of the portrait session open now.
+    pub(super) fn outfit_portrait_stamp(&self) -> Option<Uuid> {
+        self.outfit_portrait.as_ref().map(|s| s.stamp)
+    }
+
+    /// A portrait photo drawn: the preview, or the photo to confirm. `asked`
+    /// is the stamp of the session that asked for it: a job still under way
+    /// when its session closed is not the next session's picture.
+    pub(super) fn outfit_portrait_drawn(
+        &mut self,
+        preview: bool,
+        asked: Option<Uuid>,
+        size: (u32, u32),
+        mut pixels: Vec<u8>,
+        cutout: bool,
+    ) {
         let Some(s) = &mut self.outfit_portrait else {
             return;
         };
+        if asked != Some(s.stamp) {
+            log::info!("outfit portrait: a picture asked for by an earlier session is dropped");
+            return;
+        }
         if cutout {
             // the cut-out avatar over the backdrop chosen (grey when the
             // photo mode's isolation cut it out with the scene chosen)
@@ -642,6 +664,7 @@ impl App {
         match &mut self.outfit_portrait {
             Some(s) if s.batch && !s.over => {
                 s.outfit = outfit;
+                s.stamp = Uuid::new_v4();
                 s.settings = settings;
                 s.framed = None;
                 s.pose = None;
@@ -665,6 +688,11 @@ impl App {
     /// The batch's session is open.
     pub(super) fn outfit_portrait_batch_open(&self) -> bool {
         self.outfit_portrait.as_ref().is_some_and(|s| s.batch && !s.over)
+    }
+
+    /// The batch's photo is drawn (`outfit_portrait_batch_shot` takes it).
+    pub(super) fn outfit_portrait_batch_shot_ready(&self) -> bool {
+        self.outfit_portrait.as_ref().is_some_and(|s| s.batch && s.shot.is_some())
     }
 
     /// The batch's photo, once drawn: taken from the session, which goes on

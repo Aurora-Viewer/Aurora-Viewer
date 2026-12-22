@@ -1446,7 +1446,6 @@ impl App {
                     let worn = crate::ui::appearance::items::worn_items(&self.world);
                     crate::world::appearance::folder_originals(&self.world.inventory, id).any(|item| worn.contains(&item))
                 });
-            let category_only = !matches!(update, aurora_net::outfits::categories::Update::Trash(_));
             // rename_category (Firestorm, indra/newview/llinventoryfunctions.cpp)
             // asks again as the name is sent: a lock may have come with the
             // dialog open.
@@ -1463,7 +1462,9 @@ impl App {
                 Ok(change) => {
                     let request = uuid::Uuid::new_v4();
                     self.appearance_ui.pending = Some((request, false));
-                    self.appearance_ui.pending_category_only = category_only;
+                    // (the outfit's folder alone, its trash included: one that
+                    // holds worn originals is refused above)
+                    self.appearance_ui.pending_keeps_worn = true;
                     self.appearance_ui.message.clear();
                     self.send(NetCommand::UpdateOutfitCategory { request, change });
                 }
@@ -1500,7 +1501,8 @@ impl App {
             Ok((change, sync)) => {
                 let request = uuid::Uuid::new_v4();
                 self.appearance_ui.pending = Some((request, sync));
-                self.appearance_ui.pending_category_only = false;
+                // (links deleted from a saved outfit, a new empty outfit)
+                self.appearance_ui.pending_keeps_worn = change.cof.is_none();
                 self.appearance_ui.pending_actor = actor;
                 self.appearance_ui.attachments = attachments;
                 self.appearance_ui.worn_before = self.world.outfit_attachment_items();

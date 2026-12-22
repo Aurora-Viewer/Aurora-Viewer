@@ -123,11 +123,11 @@ pub struct AppearanceUi {
     /// The order of the outfits, kept in the settings (`app.rs`).
     pub sort: crate::world::outfit_folders::Sort,
     pub pending: Option<(Uuid, bool)>,
-    /// `pending` renames an outfit, ticks its favourite or changes its
-    /// picture: the Current Outfit stays as it was (the outfit batch's wear
-    /// is not superseded by its answer). Trashing one is not: it can take
-    /// the base outfit's link away.
-    pub pending_category_only: bool,
+    /// `pending` leaves the Current Outfit as it was: it renames or trashes
+    /// an outfit, ticks its favourite, changes its picture, or edits only a
+    /// saved outfit's own links. Its answer does not supersede the outfit
+    /// batch's wear.
+    pub pending_keeps_worn: bool,
     /// The last outfit change was refused by RLVa before anything was sent,
     /// with no message (read right after `apply_appearance_action`).
     pub rlva_refused: bool,

@@ -145,6 +145,9 @@ enum ProfileStep {
 
 struct Job {
     purpose: Purpose,
+    /// The portrait session that asked for it (`outfit_portrait_stamp`): a
+    /// job outlives its session, and its picture is no other session's.
+    portrait: Option<Uuid>,
     size: (u32, u32),
     tiles: Vec<TilePass>,
     next: usize,
@@ -1125,7 +1128,7 @@ impl App {
                 self.inventory_images.photo = None;
                 self.prepare_inventory_photo(request, job.size.0, job.size.1, job.pixels);
             }
-            Purpose::Portrait { preview } => self.outfit_portrait_drawn(preview, job.size, job.pixels, job.cutout),
+            Purpose::Portrait { preview } => self.outfit_portrait_drawn(preview, job.portrait, job.size, job.pixels, job.cutout),
         }
     }
 
@@ -1501,6 +1504,7 @@ impl App {
         self.snapshots.jobs += 1;
         self.snapshots.job = Some(Job {
             purpose,
+            portrait: self.outfit_portrait_stamp(),
             size,
             tiles,
             next: 0,
