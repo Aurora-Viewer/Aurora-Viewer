@@ -300,7 +300,13 @@ What each part tells the one who fixes it:
   total, and on Windows the commit charge of all programs against its limit,
   RAM and page file: at the limit every allocation fails, so an out of
   memory with a viewer far below it means another program filled the PC), video
-  memory used / budget, the tightest video memory
+  memory used / budget (on an integrated graphics card also apart: the
+  memory set aside for it and the PC's memory it shares, each with its own
+  budget, as the driver last gave them, at the loss itself when the card is
+  lost. The first one full is no fault by itself, textures then go to the
+  second. The sum was noted up to 2 seconds before, with the lowest budget
+  of the last minute, so the parts can add up to another figure), the
+  tightest video memory
   headroom of the last 60 seconds (the driver's budget less what it
   counted for the viewer, in MB, negative while the viewer was past its
   budget: a card shared with another program, where the driver moves

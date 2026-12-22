@@ -668,6 +668,9 @@ struct Live {
     /// when over budget), taken at the loss itself: a dip between the last
     /// note and the loss is the one the report row is there to show.
     headroom_min_mb: Option<i64>,
+    /// The two memories of an integrated GPU, at the loss itself too: which
+    /// one was full then is what they are there to show.
+    split: Option<aurora_render::vram::SplitMemory>,
     sample: Sample,
     /// How the GPU was lost, once it is.
     loss: Option<(&'static str, &'static str, &'static str)>,
@@ -696,6 +699,11 @@ impl Live {
         state.image_timeouts = self.image_timeouts;
         if self.headroom_min_mb.is_some() {
             state.vram_headroom_min_mb = self.headroom_min_mb;
+        }
+        if let Some(split) = self.split {
+            let mb = |(used, budget): (u64, u64)| (used >> 20, budget >> 20);
+            state.vram_dedicated_mb = split.dedicated.map(mb);
+            state.vram_shared_mb = Some(mb(split.shared));
         }
         state.gpu_ms = gpu_ms;
         state.gpu_peak_ms = peak.map(|p| p.0);
@@ -765,6 +773,7 @@ impl App {
             image_timeouts: aurora_render::present::main_timeouts(),
             // the sampler's cached minimum of the last minute: no GPU call
             headroom_min_mb: renderer.video_memory.tightest_headroom().map(|b| b >> 20),
+            split: renderer.video_memory.split(),
             sample: self.crash_recent.note(now, lost),
             loss: if lost { aurora_render::loss_details() } else { None },
             web_pages: aurora_media::WebPages::now(now),
@@ -1664,6 +1673,36 @@ mod tests {
         assert_eq!(
             kept.next(true, live_with(3, None), || panic!("no fresh state once lost")),
             Some(noted(Some(120)))
+        );
+    }
+
+    /// #6984: the sum hides which memory was full when the GPU was lost.
+    #[test]
+    fn the_two_memories_of_an_integrated_gpu_are_those_at_the_loss() {
+        const MB: u64 = 1 << 20;
+        let live_with = |split| Live { split, ..live(3) };
+        let split = |used| aurora_render::vram::SplitMemory {
+            dedicated: Some((used * MB, 512 * MB)),
+            shared: (400 * MB, 7800 * MB),
+        };
+        let with = |dedicated, shared| crate::crash::State {
+            vram_dedicated_mb: dedicated,
+            vram_shared_mb: shared,
+            ..state(85.0, 3)
+        };
+        let noted = || with(Some((300, 512)), Some((400, 7800)));
+        let mut kept = KeptState::default();
+        kept.next(false, live_with(Some(split(300))), noted);
+        assert_eq!(
+            kept.next(true, live_with(Some(split(520))), || panic!("no fresh state once lost")),
+            Some(with(Some((520, 512)), Some((400, 7800))))
+        );
+        // without a reading at the loss, the last noted one stays
+        let mut kept = KeptState::default();
+        kept.next(false, live_with(Some(split(300))), noted);
+        assert_eq!(
+            kept.next(true, live_with(None), || panic!("no fresh state once lost")),
+            Some(noted())
         );
     }
 }

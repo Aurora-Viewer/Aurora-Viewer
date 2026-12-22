@@ -81,6 +81,28 @@ pub struct VideoMemory {
     pub shared_budget: u64,
 }
 
+/// The two memories of an integrated GPU apart, as the driver gave them at
+/// the last reading, in bytes (`used`, `budget`): [`VideoMemory`] holds
+/// their sums, where a full dedicated heap does not show (#6984).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SplitMemory {
+    /// The memory set aside for the GPU. None on a unified heap.
+    pub dedicated: Option<(u64, u64)>,
+    /// The PC's memory it shares.
+    pub shared: (u64, u64),
+}
+
+impl SplitMemory {
+    /// None without a shared heap: a discrete card, whose sum is its own
+    /// memory already, and Metal.
+    fn of((dedicated_budget, dedicated_usage, shared_budget, shared_usage): (u64, u64, u64, u64)) -> Option<Self> {
+        (shared_budget > 0).then_some(SplitMemory {
+            dedicated: (dedicated_budget > 0).then_some((dedicated_usage, dedicated_budget)),
+            shared: (shared_usage, shared_budget),
+        })
+    }
+}
+
 /// The distinct heaps used by the GPU. A unified integrated heap which is
 /// both device-local and host-visible is classified as shared once, not
 /// counted as both dedicated and shared.
@@ -295,6 +317,8 @@ struct Sample {
     usage: u64,
     shared_budget: u64,
     headroom: i64,
+    /// the two memories of an integrated GPU, for the crash report only
+    split: Option<SplitMemory>,
     /// when the driver query that gave it began: what was made before
     /// counts in its usage
     began: std::time::Instant,
@@ -437,7 +461,8 @@ impl BudgetSampler {
                     // (an end waiting on the query goes on at once)
                     wake.notify_all();
                 }
-                if let Some(((dedicated_budget, dedicated_usage, shared_budget, shared_usage), allocated)) = reading {
+                if let Some((heaps, allocated)) = reading {
+                    let (dedicated_budget, dedicated_usage, shared_budget, shared_usage) = heaps;
                     let now = std::time::Instant::now();
                     let raw = dedicated_budget.saturating_add(shared_budget);
                     let usage = dedicated_usage.saturating_add(shared_usage);
@@ -460,6 +485,7 @@ impl BudgetSampler {
                         usage,
                         shared_budget,
                         headroom,
+                        split: SplitMemory::of(heaps),
                         began,
                         allocated,
                     });
@@ -516,6 +542,10 @@ impl BudgetSampler {
 
     fn headroom(&self) -> Option<i64> {
         self.latest.lock().map(|s| s.headroom)
+    }
+
+    fn split(&self) -> Option<SplitMemory> {
+        self.latest.lock().and_then(|s| s.split)
     }
 }
 
@@ -655,6 +685,14 @@ impl VideoMemoryProbe {
     /// the first reading. Read by the crash state only.
     pub fn tightest_headroom(&self) -> Option<i64> {
         self.sampler.headroom()
+    }
+
+    /// The dedicated and the shared memory of an integrated GPU apart, as
+    /// last read: the driver's own figures, not the lowest budget of the
+    /// last minute nor AURORA_VRAM_BUDGET_MB. None on a discrete card. Read
+    /// by the crash state only. No driver call.
+    pub fn split(&self) -> Option<SplitMemory> {
+        self.sampler.split()
     }
 
     /// The card's identity for the system's adapter-wide counters (the LUID
@@ -1012,6 +1050,46 @@ mod tests {
         assert_eq!(sampler.read(), Some((8312 * MB, 956 * MB, 7800 * MB)));
         drop(sampler);
         release_tx.send(()).expect("release the sampling thread");
+    }
+
+    /// #6984: the sums read 956 of 8312 MB while the memory set aside for
+    /// the GPU is full.
+    #[test]
+    fn the_two_memories_of_an_integrated_gpu_are_kept_apart() {
+        let full = (512 * MB, 520 * MB, 7800 * MB, 436 * MB);
+        assert_eq!(
+            SplitMemory::of(full),
+            Some(SplitMemory {
+                dedicated: Some((520 * MB, 512 * MB)),
+                shared: (436 * MB, 7800 * MB),
+            })
+        );
+        // one heap for both: nothing set aside for the GPU
+        assert_eq!(
+            SplitMemory::of((0, 0, 7800 * MB, 436 * MB)),
+            Some(SplitMemory {
+                dedicated: None,
+                shared: (436 * MB, 7800 * MB),
+            })
+        );
+        // a discrete card
+        assert_eq!(SplitMemory::of((8000 * MB, 4000 * MB, 0, 0)), None);
+
+        // the sampler gives the last reading, not the lowest budget
+        let readings = std::sync::Mutex::new(vec![(512 * MB, 100 * MB, 7000 * MB, 200 * MB), full]);
+        let sampler = BudgetSampler::new(
+            move || {
+                let mut r = readings.lock().unwrap();
+                if r.is_empty() { None } else { Some(r.remove(0)) }
+            },
+            Duration::from_millis(1),
+        );
+        let start = Instant::now();
+        while sampler.split() != SplitMemory::of(full) && start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(sampler.split(), SplitMemory::of(full));
+        assert_eq!(sampler.read(), Some((7512 * MB, 956 * MB, 7000 * MB)));
     }
 
     /// Memory types of a discrete NVIDIA GPU: video memory alone, system
