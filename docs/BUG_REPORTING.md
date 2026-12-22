@@ -287,10 +287,19 @@ What each part tells the one who fixes it:
   whether it created the Vulkan device. Only shown when one was loaded.
 - **Last state**: screen, frame rate, frame time, window size, graphics
   preset, memory (the viewer's working set, and what it has committed,
-  resident or paged out), the PC's memory (available / total, and on
-  Windows the commit charge of all programs against its limit, RAM and
-  page file: at the limit every allocation fails, so an out of memory with
-  a viewer far below it means another program filled the PC), video
+  resident or paged out; of that, on Windows, what its own allocator has
+  committed: the rest comes from outside that allocator, such as the
+  graphics driver, the libraries, thread stacks and mapped files, and the
+  report doesn't say how much each has),
+  the mesh assets in memory (how many, their MB, and the MB of those nothing
+  uses any more; "not counted yet" when the session ended before the first
+  count of them was finished. They are counted in passes, 2 seconds and 2
+  more for every 2,048 meshes, and the number can be up to two passes old: 8
+  seconds with 2,000 meshes, a minute with 28,000. Just after a teleport it
+  can still be the last region's), the PC's memory (available /
+  total, and on Windows the commit charge of all programs against its limit,
+  RAM and page file: at the limit every allocation fails, so an out of
+  memory with a viewer far below it means another program filled the PC), video
   memory used / budget, the tightest video memory
   headroom of the last 60 seconds (the driver's budget less what it
   counted for the viewer, in MB, negative while the viewer was past its
@@ -390,19 +399,24 @@ driver or the last state seen, not the cause. Its signature is the card
 family from the GPU row (`NVIDIA RTX 30`, `AMD RX 9000`, `AMD integrated`,
 `Intel Arc`, `Apple M2`, with ` laptop` for a laptop chip) and the system
 (Windows, macOS, Linux). A GPU loss adds the work the card had in hand
-(`hang`, `fault`, `at startup`, from the "GPU work at the loss" row). An
-unexpected shutdown adds how it ended (system restarted, out-of-memory
-kill, viewer and watcher stopped together, ended from outside, or the exit
-code) and the window (never shown, not answering, answering). A `Freeze`
-or a `GPU not responding` whose "End of session" row names the
-out-of-memory killer (Linux) is grouped the same way, as an unexpected
-shutdown by an out-of-memory kill: its stack is where the viewer waited
-while the system ran out of memory. The version, the driver and the model
-inside the family stay out, so the reports of one group land on one issue,
-renamed for example
-`Crash: GPU device lost, NVIDIA RTX 30, hang (Windows)`. The comment of
-each duplicate on it also gives its risk factors (the settings that were
-on), so what tells the reports of a group apart stays visible.
+(`hang`, `fault`, `at startup`, from the "GPU work at the loss" row) and,
+when the "GPU pass at the first loss" row names one, the render pass the
+card stopped in (`pass ray-traced`, or `between frames`). That row needs
+`AURORA_GPU_MARKERS=1`, off by default: a report without it, or whose row
+says why there is no pass, stays in the group without a pass, and a loss at
+startup never has one. After a recovery the pass is the session's first
+loss's, while the work can be a later one's. An unexpected shutdown adds how
+it ended (system restarted, out-of-memory kill, viewer and watcher stopped
+together, ended from outside, or the exit code) and the window (never shown,
+not answering, answering). A `Freeze` or a `GPU not responding` whose "End
+of session" row names the out-of-memory killer (Linux) is grouped the same
+way, as an unexpected shutdown by an out-of-memory kill: its stack is where
+the viewer waited while the system ran out of memory. The version, the
+driver and the model inside the family stay out, so the reports of one group
+land on one issue, renamed for example
+`Crash: GPU device lost, NVIDIA RTX 30, hang (Windows)`. The comment of each
+duplicate on it also gives its risk factors (the settings that were on), so
+what tells the reports of a group apart stays visible.
 
 The signature lives in a hidden comment, the last line of the triage
 section. An open issue is a reference only when it carries the
@@ -422,7 +436,8 @@ crash session's `public-report.md` and an unzipped symbol file:
 `./scripts/crash-triage.ps1 -ReportFile <public-report.md> -SymbolFile <aurora_viewer.sym>`
 prints the section, title and signature without writing to GitHub.
 `scripts/test-crash-triage.ps1` holds the fixture tests; the workflow runs
-them on the pull requests that change the triage.
+them on the pull requests that change the triage or the viewer's list of GPU
+passes (`gpu_diagnostics/model.rs`).
 
 The issue templates are in `.github/ISSUE_TEMPLATE/`; they set the issue
 type (Bug or Feature); the area labels (`chat`, `ui`, `avatar`…) are added

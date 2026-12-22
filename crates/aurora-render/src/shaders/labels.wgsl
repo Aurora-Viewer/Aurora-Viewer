@@ -26,9 +26,10 @@
 //
 // The colour is egui-wgpu's (egui.wgsl of egui-wgpu 0.36, MIT OR
 // Apache-2.0): vertex colour times texture in gamma space, dithered. Added
-// here: the depth each mesh stands at, its comparison with the scene's, and
+// here: the depth each mesh stands at, its comparison with the scene's,
 // under temporal anti-aliasing that comparison steadied over the frames
-// (`steady`).
+// (`steady`), and the labels drawn again on frame generation's frame where
+// that frame has them (`vs_moved`, `fs_moved_*`).
 
 struct Locals {
     // the surface in points, then in pixels
@@ -62,6 +63,9 @@ struct VertexOutput {
     // Labels keep a constant depth; world guides interpolate depth along
     // their projected segment. Their screen-space vertices all have w=1.
     @location(2) @interpolate(linear) depth: f32,
+    // In pixels (y down), how far `vs_moved` drew the vertex from where
+    // this frame's own pass drew it (0 there)
+    @location(3) @interpolate(linear) shift: vec2<f32>,
     @builtin(position) position: vec4<f32>,
 }
 
@@ -96,6 +100,22 @@ fn unpack_color(color: u32) -> vec4<f32> {
     ) / 255.0;
 }
 
+// A vertex `shift` pixels (y down) from where egui laid it.
+fn vertex(pos: vec2<f32>, tex_coord: vec2<f32>, color: u32, depth: f32, shift: vec2<f32>) -> VertexOutput {
+    var out: VertexOutput;
+    out.tex_coord = tex_coord;
+    out.color = unpack_color(color);
+    out.depth = depth;
+    out.shift = shift;
+    out.position = vec4<f32>(
+        2.0 * pos.x / locals.screen_size.x - 1.0 + 2.0 * shift.x / locals.screen_px.x,
+        1.0 - 2.0 * pos.y / locals.screen_size.y - 2.0 * shift.y / locals.screen_px.y,
+        0.0,
+        1.0,
+    );
+    return out;
+}
+
 @vertex
 fn vs_main(
     @location(0) a_pos: vec2<f32>,
@@ -103,17 +123,21 @@ fn vs_main(
     @location(2) a_color: u32,
     @location(3) a_depth: f32,
 ) -> VertexOutput {
-    var out: VertexOutput;
-    out.tex_coord = a_tex_coord;
-    out.color = unpack_color(a_color);
-    out.depth = a_depth;
-    out.position = vec4<f32>(
-        2.0 * a_pos.x / locals.screen_size.x - 1.0,
-        1.0 - 2.0 * a_pos.y / locals.screen_size.y,
-        0.0,
-        1.0,
-    );
-    return out;
+    return vertex(a_pos, a_tex_coord, a_color, a_depth, vec2<f32>(0.0));
+}
+
+// Frame generation's frame (label_depth.rs `render_moved`): the vertex
+// drawn `a_shift` pixels from its place in this frame, where that frame has
+// it.
+@vertex
+fn vs_moved(
+    @location(0) a_pos: vec2<f32>,
+    @location(1) a_tex_coord: vec2<f32>,
+    @location(2) a_color: u32,
+    @location(3) a_depth: f32,
+    @location(4) a_shift: vec2<f32>,
+) -> VertexOutput {
+    return vertex(a_pos, a_tex_coord, a_color, a_depth, a_shift);
 }
 
 // The scene's depth around a pixel, compared with a label's.
@@ -293,4 +317,48 @@ fn fs_steady_gamma_framebuffer(in: VertexOutput) -> SteadyOut {
     let gamma = color_gamma(in);
     let part = steady(in.position.xy, in.depth);
     return SteadyOut(gamma * part, history_out(part, in.depth));
+}
+
+// Frame generation's frame (`vs_moved`): each fragment shows the part this
+// frame's own pass found at the place it drew it, `shift` pixels back, so
+// that what hid a label in the real frame hides it the same in the
+// generated one; nothing is written to the history.
+fn unmoved(in: VertexOutput) -> vec2<f32> {
+    return in.position.xy - in.shift;
+}
+
+@fragment
+fn fs_moved_linear_framebuffer(in: VertexOutput) -> @location(0) vec4<f32> {
+    let gamma = color_gamma(in);
+    let part = shown(unmoved(in), in.depth);
+    if part <= 0.0 {
+        discard;
+    }
+    return vec4<f32>(linear_from_gamma_rgb(gamma.rgb), gamma.a) * part;
+}
+
+@fragment
+fn fs_moved_gamma_framebuffer(in: VertexOutput) -> @location(0) vec4<f32> {
+    let gamma = color_gamma(in);
+    let part = shown(unmoved(in), in.depth);
+    if part <= 0.0 {
+        discard;
+    }
+    return gamma * part;
+}
+
+// Under temporal anti-aliasing: the part steadied as this frame's pass did,
+// from the same history (the last frame's), at the same place.
+@fragment
+fn fs_moved_steady_linear_framebuffer(in: VertexOutput) -> @location(0) vec4<f32> {
+    let gamma = color_gamma(in);
+    let part = steady(unmoved(in), in.depth);
+    return vec4<f32>(linear_from_gamma_rgb(gamma.rgb), gamma.a) * part;
+}
+
+@fragment
+fn fs_moved_steady_gamma_framebuffer(in: VertexOutput) -> @location(0) vec4<f32> {
+    let gamma = color_gamma(in);
+    let part = steady(unmoved(in), in.depth);
+    return gamma * part;
 }

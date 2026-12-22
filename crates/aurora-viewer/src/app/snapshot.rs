@@ -3490,6 +3490,18 @@ LUT_3D_SIZE {n}
                 log::info!("photo quality: climbed to step {current} of {}", plan.steps - 1);
                 self.photo_quality_log(renderer, &plan);
             }
+            // The step held, but the user's values may have changed
+            // meanwhile (a blend order switched in Preferences): the plan
+            // is rebuilt from them, so its values must be reconciled even
+            // at the same step, or a change that only alters the boost's
+            // anti-aliasing (the exact order keeping the user's, the sorted
+            // order taking MSAA 8x) never reaches the settings. `retarget`
+            // keeps the settings the user changed themselves.
+            let before = crate::graphics_presets::Values::read(&self.settings);
+            held.retarget(&mut self.settings, plan.values);
+            if crate::graphics_presets::Values::read(&self.settings) != before {
+                self.snapshots.settings_changed = true;
+            }
             return;
         }
         let lowered = next.step > current;

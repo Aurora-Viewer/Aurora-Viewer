@@ -215,6 +215,9 @@ struct MeshEntry {
     wanted_physics: bool,
     /// Direct requests for mesh bytes (export), independent of the scene.
     external: u16,
+    /// The scene holds or waits for a geometry of it: from its first
+    /// request (`want_variant`) until the last one goes (`leave_scene`).
+    in_scene: bool,
     /// One bit per requested level and variant, retained across GPU evictions.
     prepared: u16,
     rebuilt: u16,
@@ -263,6 +266,20 @@ struct MeshEntry {
 }
 
 impl MeshEntry {
+    /// Nothing uses it: no geometry of the scene, no export or inspector,
+    /// and no job or download of it is under way.
+    fn unused(&self) -> bool {
+        !self.local
+            && !self.in_scene
+            && self.external == 0
+            && !self.wanted_physics
+            && self.wanted_lods.is_empty()
+            && self.held.is_empty()
+            && self.building.is_empty()
+            && self.inflight.is_empty()
+            && self.stage != Stage::Reading
+    }
+
     fn begin_build(&mut self, code: u8) -> Option<u64> {
         let std::collections::hash_map::Entry::Vacant(slot) = self.building.entry(code) else {
             return None;
@@ -569,8 +586,37 @@ fn cache_path(cache_dir: &std::path::Path, id: &Uuid) -> Option<PathBuf> {
     (!cache_dir.as_os_str().is_empty()).then(|| crate::cache::path(cache_dir, "mesh", id, "mesh"))
 }
 
+/// What the mesh assets in memory hold (`MeshStreamer::held_bytes`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HeldBytes {
+    /// Those with any of their asset held.
+    pub meshes: usize,
+    pub bytes: usize,
+    /// Of `bytes`, those of the meshes nothing uses any more.
+    pub unused: usize,
+}
+
+/// A pass over the meshes that adds up what they hold, a part of them at a
+/// time: at once, 28,000 meshes took 1.1 ms of a frame, and it would be more
+/// where the system moved their memory out to the disk.
+#[derive(Default)]
+struct HeldPass {
+    /// The meshes of this pass, as it started: one that arrives meanwhile
+    /// is counted by the next.
+    ids: Vec<Uuid>,
+    started: bool,
+    /// How many of them it has counted.
+    counted: usize,
+    sum: HeldBytes,
+    /// The result of the last whole pass.
+    last: HeldBytes,
+    /// That pass had meshes to count: those of the login screen have none.
+    any: bool,
+}
+
 pub struct MeshStreamer {
     entries: FastMap<Uuid, MeshEntry>,
+    held_pass: HeldPass,
     /// The meshes `update` has something to do for (`MeshEntry::has_work`),
     /// each listed once. It only visits these: a region leaves thousands of
     /// loaded meshes behind, and walking them all at each frame cost 0.13 ms
@@ -785,6 +831,7 @@ impl MeshStreamer {
         }
         MeshStreamer {
             entries: FastMap::default(),
+            held_pass: Default::default(),
             todo: Vec::new(),
             admission: Default::default(),
             rebuilds: Default::default(),
@@ -847,7 +894,7 @@ impl MeshStreamer {
 
     /// Ask for a LOD of a mesh; geometry arrives later as `JobResult::Geometry`.
     pub fn want(&mut self, id: Uuid, lod: u8) {
-        self.want_variant(id, lod, 0);
+        self.ask(id, lod, 0);
         if let Some(e) = self.entries.get_mut(&id) {
             let code = wanted_code(lod, 0);
             if !e.building.contains_key(&code) {
@@ -856,9 +903,22 @@ impl MeshStreamer {
         }
     }
 
-    /// `want`, of the level (`alt` false) or of its other variant
-    /// (`GeomKey::Mesh::alt`).
+    /// `want` for a geometry of the scene, of the level (`alt` false) or of
+    /// its other variant (`GeomKey::Mesh::alt`).
     pub fn want_variant(&mut self, id: Uuid, lod: u8, alt: u8) {
+        self.entries.entry(id).or_default().in_scene = true;
+        self.ask(id, lod, alt);
+    }
+
+    /// The scene has a geometry of the mesh: one built for an export, or
+    /// asked for and let go meanwhile, gets there without `want_variant`.
+    pub(super) fn enter_scene(&mut self, id: &Uuid) {
+        if let Some(e) = self.entries.get_mut(id) {
+            e.in_scene = true;
+        }
+    }
+
+    fn ask(&mut self, id: Uuid, lod: u8, alt: u8) {
         let e = self.entries.entry(id).or_default();
         e.repair = self.repair;
         e.after_load = self.after_load;
@@ -1171,10 +1231,17 @@ impl MeshStreamer {
         }
     }
 
-    /// An export or inspector needs the asset even if the last scene
-    /// geometry is gone. Neither request owns a geometry cache entry.
-    pub(super) fn wanted_outside_scene(&self, id: &Uuid) -> bool {
-        self.entries.get(id).is_some_and(|e| e.external != 0 || e.wanted_physics)
+    /// The scene let the last geometry of the mesh go. An export or
+    /// inspector may still need the asset: neither owns a geometry cache
+    /// entry, and its requests stay.
+    pub(super) fn leave_scene(&mut self, id: &Uuid) {
+        let Some(e) = self.entries.get_mut(id) else {
+            return;
+        };
+        e.in_scene = false;
+        if e.external == 0 && !e.wanted_physics {
+            self.unwant(id);
+        }
     }
 
     /// No object uses the mesh any more (the scene let all its geometries
@@ -1186,6 +1253,7 @@ impl MeshStreamer {
         let Some(e) = self.entries.get_mut(id) else {
             return;
         };
+        e.in_scene = false;
         e.wanted_lods.clear();
         e.external = 0;
         e.held.clear();
@@ -1457,6 +1525,12 @@ impl MeshStreamer {
         self.builds += 1;
         self.first_builds += 1;
         self.entries.entry(id).or_default().begin_build(wanted_code(lod, alt)).unwrap()
+    }
+
+    /// For the scene's tests: a geometry of the scene uses mesh `id`.
+    #[cfg(test)]
+    pub(super) fn test_in_scene(&self, id: &Uuid) -> bool {
+        self.entries.get(id).is_some_and(|e| e.in_scene)
     }
 
     /// For the scene's tests: mesh `id` known, its level `lod` built as
@@ -1966,6 +2040,54 @@ impl MeshStreamer {
         }
     }
 
+    /// What the mesh assets in memory hold, for the crash report, as
+    /// `count_held` last found it.
+    pub fn held_bytes(&self) -> HeldBytes {
+        self.held_pass.last
+    }
+
+    /// `held_bytes`, or None while there are meshes and no pass has counted
+    /// any yet: its zero is not one that was measured.
+    pub fn held_counted(&self) -> Option<HeldBytes> {
+        (self.held_pass.any || self.entries.is_empty()).then(|| self.held_bytes())
+    }
+
+    /// Goes on with the sum of what the meshes hold (every 2 seconds,
+    /// `app/crash_state.rs`); true when all of them have been seen, and the
+    /// next call starts again.
+    pub fn count_held(&mut self) -> bool {
+        // (with 28,000 meshes: a pass of 30 seconds, steps of 0.3 ms)
+        const AT_ONCE: usize = 2048;
+        let pass = &mut self.held_pass;
+        if !pass.started {
+            // (a step of its own, which reads every key)
+            pass.ids.clear();
+            pass.ids.extend(self.entries.keys().copied());
+            (pass.started, pass.counted, pass.sum) = (true, 0, HeldBytes::default());
+            if !pass.ids.is_empty() {
+                return false;
+            }
+        }
+        let end = pass.ids.len().min(pass.counted + AT_ONCE);
+        for e in pass.ids[pass.counted..end].iter().filter_map(|id| self.entries.get(id)) {
+            let bytes = e.bytes.held();
+            if bytes == 0 {
+                continue;
+            }
+            pass.sum.meshes += 1;
+            pass.sum.bytes += bytes;
+            if e.unused() {
+                pass.sum.unused += bytes;
+            }
+        }
+        pass.counted = end;
+        let done = end == pass.ids.len();
+        if done {
+            (pass.started, pass.last, pass.any) = (false, pass.sum, !pass.ids.is_empty());
+        }
+        done
+    }
+
     /// (ready, fetching, failed) mesh assets.
     pub fn counts(&self) -> (usize, usize, usize) {
         let mut c = (0, 0, 0);
@@ -2004,6 +2126,9 @@ impl MeshStreamer {
     pub fn gpu_reset(&mut self) {
         self.staging = None;
         for e in self.entries.values_mut() {
+            // (its geometries went with the device: what is still drawn
+            // asks for them again)
+            e.in_scene = false;
             if !e.building.is_empty() {
                 // Old workers may still record their choice of variant.
                 e.made = Arc::new(std::array::from_fn(|i| AtomicU8::new(e.made[i].load(Ordering::Relaxed))));
@@ -2882,6 +3007,148 @@ mod tests {
                 ..Default::default()
             },
         );
+    }
+
+    /// The bytes held for nothing are those of the meshes the scene let go:
+    /// not those drawn, whose levels are built and no longer asked for, nor
+    /// a mesh held in memory only, which could not be read again.
+    #[test]
+    fn the_bytes_nothing_uses_are_those_of_the_meshes_let_go() {
+        let mut s = mesh_streamer();
+        let (drawn, gone, exported, local) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3), Uuid::from_u128(4));
+        for (id, len) in [(drawn, 1000), (gone, 200), (exported, 30), (local, 4)] {
+            let e = s.entries.entry(id).or_default();
+            e.bytes = MeshBytes::whole(Arc::new(vec![0; len]));
+            e.stage = Stage::Known;
+            e.local = id == local;
+        }
+        // (an entry that holds nothing is not counted)
+        s.want_physics(Uuid::from_u128(5), true);
+        for id in [drawn, gone, local] {
+            s.want_variant(id, 3, 0);
+            // its geometry is built: nothing more is asked for
+            s.entries.get_mut(&id).unwrap().wanted_lods.clear();
+        }
+        s.want(exported, 3);
+        let all = HeldBytes {
+            meshes: 4,
+            bytes: 1234,
+            unused: 0,
+        };
+        assert_eq!(counted(&mut s), all);
+        s.leave_scene(&gone);
+        s.leave_scene(&local);
+        assert_eq!(counted(&mut s), HeldBytes { unused: 200, ..all });
+        // the inspector looks at it, then closes
+        s.want_physics(gone, true);
+        assert_eq!(counted(&mut s), all);
+        s.want_physics(gone, false);
+        assert_eq!(counted(&mut s).unused, 200);
+        // the export has its bytes: nothing else used that mesh
+        let e = s.entries.get_mut(&exported).unwrap();
+        (e.external, e.wanted_lods) = (0, HashSet::new());
+        assert_eq!(counted(&mut s).unused, 230);
+        // drawn again, then let go while the inspector looks at it: the
+        // inspector's end is the end of its use
+        s.want_variant(gone, 2, 0);
+        s.entries.get_mut(&gone).unwrap().wanted_lods.clear();
+        s.want_physics(gone, true);
+        s.leave_scene(&gone);
+        assert_eq!(counted(&mut s).unused, 30);
+        s.want_physics(gone, false);
+        assert_eq!(counted(&mut s).unused, 230);
+        // a GPU loss takes every geometry: the mesh drawn counts again as
+        // soon as the scene asks for it on the new device
+        s.gpu_reset();
+        assert_eq!(counted(&mut s).unused, 1230);
+        s.want_variant(drawn, 3, 0);
+        assert_eq!(counted(&mut s).unused, 230);
+    }
+
+    /// A whole new pass over what the meshes hold.
+    fn counted(s: &mut MeshStreamer) -> HeldBytes {
+        s.held_pass = HeldPass::default();
+        while !s.count_held() {}
+        s.held_bytes()
+    }
+
+    #[test]
+    fn what_the_meshes_hold_is_added_up_a_part_at_a_time() {
+        let mut s = mesh_streamer();
+        let hold = |s: &mut MeshStreamer, n: u128, size: usize| {
+            let e = s.entries.entry(Uuid::from_u128(n)).or_default();
+            e.bytes = MeshBytes::whole(Arc::new(vec![0; size]));
+            e.stage = Stage::Known;
+        };
+        let held = |meshes, bytes| HeldBytes {
+            meshes,
+            bytes,
+            unused: bytes,
+        };
+        let pass = |s: &mut MeshStreamer| (0..10).map(|_| s.count_held()).position(|done| done);
+        (0..5000).for_each(|n| hold(&mut s, n, 10));
+        // the keys, then 2,048 meshes at a time
+        assert_eq!(pass(&mut s), Some(3));
+        assert_eq!(s.held_bytes(), held(5000, 50_000));
+        // those that arrive during a pass are counted by the next
+        assert!(!s.count_held());
+        (5000..6000).for_each(|n| hold(&mut s, n, 10));
+        assert_eq!(pass(&mut s), Some(2));
+        assert_eq!(s.held_bytes(), held(5000, 50_000));
+        // as many meshes as before, others: the new ones are counted
+        for n in 0..1000 {
+            s.entries.remove(&Uuid::from_u128(n));
+            hold(&mut s, 10_000 + n, 30);
+        }
+        assert_eq!(pass(&mut s), Some(3));
+        assert_eq!(s.held_bytes(), held(6000, 5000 * 10 + 1000 * 30));
+        s.entries.clear();
+        assert!(s.count_held());
+        assert_eq!(s.held_bytes(), HeldBytes::default());
+    }
+
+    /// Until a pass has counted meshes, there is no number: the passes of
+    /// the login screen, which has none, don't make it a zero.
+    #[test]
+    fn what_the_meshes_hold_is_not_known_before_the_first_pass_over_them() {
+        let mut s = mesh_streamer();
+        assert_eq!(s.held_counted(), Some(HeldBytes::default()));
+        assert!(s.count_held());
+        assert_eq!(s.held_counted(), Some(HeldBytes::default()));
+        for n in 0..3000 {
+            let e = s.entries.entry(Uuid::from_u128(n)).or_default();
+            e.bytes = MeshBytes::whole(Arc::new(vec![0; 10]));
+        }
+        assert_eq!(s.held_counted(), None);
+        // the keys, then the first 2,048 of them
+        assert!(!s.count_held() && !s.count_held());
+        assert_eq!(s.held_counted(), None);
+        assert!(s.count_held());
+        assert_eq!(s.held_counted().map(|h| (h.meshes, h.bytes)), Some((3000, 30_000)));
+        // the next pass leaves the number of the last one
+        assert!(!s.count_held());
+        assert_eq!(s.held_counted().map(|h| h.meshes), Some(3000));
+        // meshes known, none of them held: a zero that was counted
+        s.entries.values_mut().for_each(|e| e.bytes = MeshBytes::default());
+        while !s.count_held() {}
+        assert_eq!(s.held_counted(), Some(HeldBytes::default()));
+    }
+
+    /// A geometry that reaches the scene without having been asked for by
+    /// it (built for an export, then drawn) is a use of the mesh.
+    #[test]
+    fn a_geometry_built_for_an_export_and_drawn_is_a_use() {
+        let mut s = mesh_streamer();
+        let id = Uuid::from_u128(1);
+        s.want(id, 3);
+        let e = s.entries.get_mut(&id).unwrap();
+        (e.external, e.wanted_lods, e.stage) = (0, HashSet::new(), Stage::Known);
+        e.bytes = MeshBytes::whole(Arc::new(vec![0; 10]));
+        assert_eq!(counted(&mut s).unused, 10);
+        s.enter_scene(&id);
+        assert_eq!(counted(&mut s).unused, 0);
+        s.leave_scene(&id);
+        assert_eq!(counted(&mut s).unused, 10);
     }
 
     /// Triangles of the geometry a job built; None: nothing to upload.

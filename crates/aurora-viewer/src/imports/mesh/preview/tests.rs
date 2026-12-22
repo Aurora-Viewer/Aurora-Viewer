@@ -62,6 +62,7 @@ fn mesh_import_parity_preview_overrides_are_separate_from_upload_and_marker_flag
     let mut player = Player::default();
     let now = Instant::now();
     draft.options.joints = true;
+    draft.show_joints = false;
     player.tick(&draft, rig, &mut streamer, now);
     let ordinary = player.pose.as_ref().expect("ordinary pose")[rig.pelvis][3][2];
     assert!((ordinary - rig.local_pos[rig.pelvis].z).abs() < 0.0001);
