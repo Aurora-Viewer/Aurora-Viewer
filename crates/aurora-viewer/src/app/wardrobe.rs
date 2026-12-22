@@ -224,6 +224,8 @@ impl App {
         self.settings.inventory.wardrobe.open = true;
         self.settings.classic_inventory = false;
         self.panels.inventory = true;
+        // the mini-map would lie over the window
+        self.panels.minimap = false;
         if let Some(release) = seeded.release.filter(|_| wardrobe::CARDS) {
             self.inventory_ui.wardrobe.creator.choose(&self.world.inventory, release, agent);
         }
@@ -238,7 +240,9 @@ impl App {
         if self.frame_count > 4
             && let Some(width) = self.wardrobe_cards.demo_width.take()
         {
-            ui::widgets::size_floater(&self.egui_ctx, "inventory", egui::vec2(width, 640.0));
+            // placed too: a window may hang past the screen's edge (#5673), and
+            // the wide layouts would at the inventory's own place on the right
+            ui::widgets::place_floater(&self.egui_ctx, "inventory", egui::pos2(30.0, 60.0), egui::vec2(width, 640.0));
         }
         // once the cards are read and the Wardrobe is drawn
         if self.frame_count > 240
