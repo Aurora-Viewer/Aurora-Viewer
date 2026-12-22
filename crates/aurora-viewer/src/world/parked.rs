@@ -310,7 +310,10 @@ mod tests {
         assert!(!world.object_is_parked(&wolf), "live in the store");
         world.park_region(handle, 1e6);
         assert!(world.object_is_parked(&wolf), "parked out of the live store");
-        assert!(!world.object_is_parked(&world.agent_id), "the agent stays live");
+        assert!(
+            world.object_is_parked(&world.agent_id),
+            "parking a region includes its agent object"
+        );
         assert!(!world.object_is_parked(&Uuid::new_v4()), "an unknown object is nowhere");
         world.unpark_region(handle);
         assert!(!world.object_is_parked(&wolf), "back in the live store");
