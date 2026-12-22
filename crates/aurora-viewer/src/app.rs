@@ -1490,6 +1490,8 @@ pub struct App {
     texture_res_demo: Option<crate::demo::texture_res::TextureResDemo>,
     /// AURORA_DEMO_AA_SWITCH: the anti-aliasing changes still to come.
     aa_switch_demo: Vec<(u64, u8)>,
+    /// AURORA_DEMO_BLEND_ORDER_SWITCH: the transparency orders still to come.
+    blend_order_switch_demo: Option<crate::demo::blend_order_switch::BlendOrderSwitch>,
     /// AURORA_DEMO_WINDOW_SIZE_SWITCH: the window sizes still to come.
     window_size_demo: Vec<(u64, (u32, u32))>,
     /// AURORA_DEMO_RT_SWITCH: ray tracing turned on at given frames.
@@ -2948,6 +2950,7 @@ impl App {
             } else {
                 Vec::new()
             },
+            blend_order_switch_demo: std::env::var_os("AURORA_DEMO").and_then(|_| crate::demo::blend_order_switch::from_env()),
             window_size_demo: if std::env::var_os("AURORA_DEMO").is_some() {
                 crate::demo::window_size::from_env()
             } else {
@@ -13572,6 +13575,14 @@ impl App {
         // the water demo's reef, a mesh whose box is nothing like it
         if self.demo && matches!(self.screen, Screen::World) && crate::demo::water::reef_to_install() {
             self.scene.install_demo_reef(&mut gfx.renderer);
+        }
+        if let Some(order) = self
+            .blend_order_switch_demo
+            .as_mut()
+            .and_then(|d| d.tick(self.frame_count, Instant::now()))
+        {
+            self.settings.blend_order = order;
+            gfx.renderer.apply_settings(self.photo_render_settings());
         }
         // the order of the blended faces: the user's, the exact one only
         // where the renderer draws it (not under MSAA, scene/blend_order.rs)
