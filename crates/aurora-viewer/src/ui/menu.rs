@@ -6,6 +6,7 @@
 //   llui/llresizebar.cpp, llui/llresizebar.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (FS:PP, translucent menus)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -32,6 +33,7 @@ mod command;
 pub use super::toolbar::commands::identified;
 pub use command::command;
 
+use super::widgets::dyn_once;
 use crate::theme::Palette;
 use aurora_i18n::UiUpper;
 use egui::{Color32, FontId, Id, LayerId, Popup, PopupAnchor, PopupCloseBehavior, PopupKind, Sense, Stroke, Ui, Vec2};
@@ -166,6 +168,37 @@ fn window_room(ctx: &egui::Context) -> Vec2 {
 /// Least width a row is cut to: its icon, a few letters and its right end.
 const MIN_FIT_W: f32 = 96.0;
 
+/// Tag of the `Ui` of a menu of a set width ([`fixed_width`]).
+const FIXED_WIDTH_TAG: &str = "aurora_menu_fixed_width";
+
+/// `body` in a menu `width` wide, whatever its rows say: a menu laid out
+/// around cards of that width (the place menu, `bars/place.rs`: About Land,
+/// the SLURL and the destination field) is not widened by a row longer than
+/// it, a recent place's name or a landmark's. The row keeps to the menu and
+/// its label is cut ([`row_room`]); the frame was wider than its cards, an
+/// empty band at their right.
+pub fn fixed_width<R>(ui: &mut Ui, width: f32, body: impl FnOnce(&mut Ui) -> R) -> R {
+    let info = egui::UiStackInfo::default().with_tag(FIXED_WIDTH_TAG);
+    ui.scope_builder(egui::UiBuilder::new().ui_stack_info(info), |ui| {
+        ui.set_width(width);
+        body(ui)
+    })
+    .inner
+}
+
+/// The room a row has: its window's ([`window_room`]), and in a menu of a
+/// set width ([`fixed_width`]) what its `Ui` has left, whose width is the
+/// menu's there (elsewhere it is the menu's last size, which a longer row
+/// is free to widen).
+fn row_room(ui: &Ui) -> f32 {
+    let window = window_room(ui.ctx()).x;
+    if ui.stack().iter().any(|level| level.tags().contains(FIXED_WIDTH_TAG)) {
+        ui.available_width().clamp(MIN_FIT_W, window)
+    } else {
+        window
+    }
+}
+
 /// `body` kept inside its window, in a window outside the viewer's
 /// (outside.rs): the user resizes one down to its window's least size (220 ×
 /// 120 by default, `Floater::min_size`), smaller than many menus, whose
@@ -179,7 +212,7 @@ fn fitted<R>(ui: &mut Ui, body: impl FnOnce(&mut Ui) -> R) -> R {
     if ui.ctx().viewport_id() == egui::ViewportId::ROOT {
         return body(ui);
     }
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .max_height(window_room(ui.ctx()).y)
         .show(ui, body)
         .inner
@@ -279,18 +312,30 @@ pub fn glaze(ctx: &egui::Context, p: &Palette) {
                         } else {
                             faded_tint
                         };
+                        // inside the border, its corners concentric with
+                        // the border's; the border again over it: the blur's
+                        // edge left bright pixels at each corner (human
+                        // report, 2026-12-14, the import window's Add files
+                        // menu)
                         shapes.push(aurora_render::glass_panel_faded(
                             rect.shrink(1.0),
-                            radius,
+                            (radius - 1.0).max(0.0),
                             tint.gamma_multiply(fade),
                             blur.unwrap_or(0.0) * fade,
                         ));
                     }
-                    if distinct.contains(&layer) {
+                    let edge = if distinct.contains(&layer) {
+                        p.muted_dim
+                    } else if p.panel_alpha < 255 {
+                        frame_border(p)
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    if edge != Color32::TRANSPARENT {
                         shapes.push(egui::Shape::rect_stroke(
                             rect,
                             radius,
-                            Stroke::new(1.0, p.muted_dim.gamma_multiply(fade)),
+                            Stroke::new(1.0, edge.gamma_multiply(fade)),
                             egui::StrokeKind::Inside,
                         ));
                     }
@@ -322,7 +367,7 @@ pub fn context_menu(resp: &egui::Response, p: &Palette, body: impl FnOnce(&mut U
     if !resp.enabled() {
         return false;
     }
-    context_menu_popup(Popup::context_menu(resp), p, resp.secondary_clicked(), body)
+    context_menu_popup(Popup::context_menu(resp), p, resp.secondary_clicked(), &mut dyn_once(body))
 }
 
 /// [`context_menu`] of a widget that also opens a [`dropdown`] on a left
@@ -336,7 +381,7 @@ pub fn context_menu_of_button(resp: &egui::Response, p: &Palette, body: impl FnO
         Popup::context_menu(resp).id(resp.id.with("context_menu")),
         p,
         resp.secondary_clicked(),
-        body,
+        &mut dyn_once(body),
     )
 }
 
@@ -351,7 +396,7 @@ pub fn context_menu_also(resp: &egui::Response, p: &Palette, also: bool, body: i
     if also {
         popup = popup.open_memory(egui::SetOpenCommand::Bool(true));
     }
-    context_menu_popup(popup, p, also || resp.secondary_clicked(), body)
+    context_menu_popup(popup, p, also || resp.secondary_clicked(), &mut dyn_once(body))
 }
 
 /// A context menu owned by a containing view instead of a transient row.
@@ -366,7 +411,7 @@ pub fn context_menu_at(ui: &Ui, id: Id, pos: egui::Pos2, p: &Palette, body: impl
             .open_memory(None),
         p,
         false,
-        body,
+        &mut dyn_once(body),
     )
 }
 
@@ -420,7 +465,9 @@ pub(crate) fn hide_menus(ctx: &egui::Context) {
     hide_menus_through(ctx, ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT));
 }
 
-fn context_menu_popup(popup: Popup<'_>, p: &Palette, requested: bool, body: impl FnOnce(&mut Ui)) -> bool {
+/// The right-click menus' popup, one copy for all of them: their bodies come
+/// as `dyn` (`widgets::dyn_body`).
+fn context_menu_popup(popup: Popup<'_>, p: &Palette, requested: bool, body: &mut dyn FnMut(&mut Ui)) -> bool {
     if dismiss_on_window_change(popup.ctx()) {
         return false;
     }
@@ -480,7 +527,7 @@ pub fn dropdown_placed(
     } else {
         close
     };
-    placed(Popup::menu(resp), p, close, place, body)
+    placed(Popup::menu(resp), p, close, place, &mut dyn_once(body))
 }
 
 /// [`dropdown_placed`] opened by its caller instead of by a click on
@@ -498,7 +545,7 @@ pub fn dropdown_held(
         return false;
     }
     let popup = Popup::menu(resp).open_memory(open.then_some(egui::SetOpenCommand::Bool(true)));
-    placed(popup, p, PopupCloseBehavior::CloseOnClickOutside, place, body)
+    placed(popup, p, PopupCloseBehavior::CloseOnClickOutside, place, &mut dyn_once(body))
 }
 
 fn placed(
@@ -506,7 +553,7 @@ fn placed(
     p: &Palette,
     close: PopupCloseBehavior,
     place: Option<(egui::RectAlign, f32)>,
-    body: impl FnOnce(&mut Ui),
+    body: &mut dyn FnMut(&mut Ui),
 ) -> bool {
     use egui::containers::menu::MenuConfig;
     // the tag hands the same style and rule to the sub-menus
@@ -519,7 +566,7 @@ fn placed(
         .close_behavior(close)
         .style(style(p))
         .info(egui::UiStackInfo::new(egui::UiKind::Menu).with_tag_value(MenuConfig::MENU_CONFIG_TAG, config))
-        .show(noted(body))
+        .show(noted(&mut *body))
         .is_some()
 }
 
@@ -535,6 +582,18 @@ pub fn button(ui: &mut Ui, p: &Palette, button: egui::Button<'_>, body: impl FnO
 /// right click). `open` is cleared when it closes. Returns the hovered row
 /// (top level only) for the slice sounds.
 pub fn popup_at(ctx: &egui::Context, id: Id, pos: egui::Pos2, open: &mut bool, p: &Palette, body: impl FnOnce(&mut Ui)) -> Option<usize> {
+    popup_at_dyn(ctx, id, pos, open, p, &mut dyn_once(body))
+}
+
+/// `popup_at`, one copy for every body (`widgets::dyn_body`).
+fn popup_at_dyn(
+    ctx: &egui::Context,
+    id: Id,
+    pos: egui::Pos2,
+    open: &mut bool,
+    p: &Palette,
+    body: &mut dyn FnMut(&mut Ui),
+) -> Option<usize> {
     if dismiss_on_window_change(ctx) {
         *open = false;
         return None;
@@ -567,7 +626,7 @@ pub fn popup_at(ctx: &egui::Context, id: Id, pos: egui::Pos2, open: &mut bool, p
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
         .style(style(p))
         .open_bool(open)
-        .show(noted(body));
+        .show(noted(&mut *body));
     let hovered = ctx.data(|d| d.get_temp::<RowTrack>(rows_id())).and_then(|t| t.hovered);
     ctx.data_mut(|d| d.remove::<RowTrack>(rows_id()));
     hovered
@@ -683,8 +742,9 @@ fn row_presented(
     let right = keys.as_ref().map_or(RIGHT, |k| k.size().x + PAD * 2.0 + tag_room);
     let beside = PAD + ICON + PAD + right + PAD;
     // wider than its window (a window outside the viewer's, made narrow,
-    // `fitted`): the row keeps to the window and its label is cut
-    let room = window_room(ui.ctx()).x;
+    // `fitted`) or than its menu of a set width (`fixed_width`): the row
+    // keeps to it and its label is cut
+    let room = row_room(ui);
     let galley = if beside + galley.size().x > room {
         let label = egui::RichText::new(display).font(font).color(ink);
         super::widgets::elided_galley(ui, label, (room - beside).max(0.0))
@@ -703,6 +763,11 @@ fn row_presented(
     // makes the row taller than ROW_H, and a fractional height left its
     // letters 0.6 px off its middle at 1.25
     let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(w, ROW_H.max((text_height + 6.0).ceil())), sense);
+    // a cut label shows whole on hover, as the other cut texts do
+    // (`widgets::elided_label`)
+    if galley.elided {
+        resp = resp.on_hover_text(display);
+    }
     // a filtered row lights up when the arrow keys or the pointer select it,
     // so that only one row is lit; Enter clicks the row it was lit on, never
     // also the one the pointer reaches in the same frame
@@ -1037,7 +1102,7 @@ pub(crate) fn editable_submenu(
             }
         });
     }
-    submenu.show(ui, response, noted(body));
+    show_submenu(ui, response, submenu, &mut dyn_once(body));
     if click_only {
         egui::containers::menu::MenuState::from_ui(ui, |state, _| {
             if state.open_item == Some(hover_guard) {
@@ -1316,9 +1381,14 @@ pub(crate) fn command_submenu(
     enabled: bool,
     body: impl FnOnce(&mut Ui),
 ) -> egui::Response {
+    command_submenu_dyn(ui, p, icon, label, enabled, &mut dyn_once(body))
+}
+
+/// `command_submenu`, one copy for every body (`widgets::dyn_body`).
+fn command_submenu_dyn(ui: &mut Ui, p: &Palette, icon: &str, label: &str, enabled: bool, body: &mut dyn FnMut(&mut Ui)) -> egui::Response {
     if super::toolbar::commands::scanning() {
         let response = super::toolbar::commands::row(ui, icon, label, enabled, true, None);
-        super::toolbar::commands::descend(ui, enabled, body);
+        super::toolbar::commands::descend(ui, enabled, &mut *body);
         return response;
     }
     // a search lists the entries of an available sub-menu in place
@@ -1341,9 +1411,79 @@ pub(crate) fn command_submenu(
         Sense::click_and_drag(),
     );
     if enabled {
-        egui::containers::menu::SubMenu::new().show(ui, &resp, noted(body));
+        show_submenu(ui, &resp, egui::containers::menu::SubMenu::new(), body);
     }
     resp
+}
+
+/// `SubMenu::show`, right in a layer egui scales too (the menus of the bars
+/// at their own scale, `bar_scale`). egui 0.37 compares the pointer, on the
+/// screen, with the rects of the row, of its menu and of the sub-menu in
+/// their layers' own points: a scaled menu opened the sub-menu of another
+/// row than the one under the pointer (#6015).
+/// The body is noted as a menu's here (`noted`), and comes as `dyn`: one
+/// copy of the sub-menu for all of them (`widgets::dyn_body`).
+fn show_submenu(ui: &Ui, row: &egui::Response, submenu: egui::containers::menu::SubMenu, body: &mut dyn FnMut(&mut Ui)) {
+    use egui::containers::menu::{MenuState, SubMenu};
+    let ctx = ui.ctx();
+    let Some(to_screen) = ctx.layer_transform_to_global(row.layer_id) else {
+        submenu.show(ui, row, noted(&mut *body));
+        return;
+    };
+    let id = SubMenu::id_from_widget_id(row.id);
+    let is_open = || MenuState::from_ui(ui, |state, _| state.open_item == Some(id));
+    let was_open = is_open();
+    // what sets egui's private `MenuState::ignore_hover`, read before egui
+    // handles it: Enter, Space or the right arrow on the focused row, or the
+    // focus that comes to it (Tab too, which egui leaves out: harmless, the
+    // next move of the pointer counts again)
+    let by_keyboard = row.gained_focus()
+        || (row.has_focus()
+            && ((row.clicked() && !row.clicked_by(egui::PointerButton::Primary)) || ctx.input(|i| i.key_pressed(egui::Key::ArrowRight))));
+    // egui reads the hover from `rect`, and places the sub-menu from
+    // `interact_rect`, which it maps to the screen itself
+    let mut on_screen = row.clone();
+    on_screen.rect = to_screen.mul_rect(row.rect);
+    let shown = submenu.show(ui, &on_screen, noted(&mut *body));
+
+    // An open sub-menu closes as the pointer comes to another row of its
+    // menu, unless it is on its way to the sub-menu: decided again here,
+    // from what is on the screen. Only once the pointer moved since the
+    // sub-menu opened or was last entered with the keyboard, so that a
+    // resting pointer leaves that one alone, as in egui.
+    let moved_id = id.with("pointer_moved");
+    let moving = ctx.input(|i| i.pointer.delta() != Vec2::ZERO);
+    let moved = was_open && !by_keyboard && (moving || ctx.data(|d| d.get_temp::<bool>(moved_id)).unwrap_or(false));
+    ctx.data_mut(|d| d.insert_temp(moved_id, moved));
+    let (Some(shown), Some(pos)) = (shown, ctx.pointer_hover_pos()) else {
+        return;
+    };
+    if !moved || ctx.input(|i| i.pointer.any_click()) || ui.will_parent_close() || shown.response.should_close() {
+        return;
+    }
+    let sub = crate::ui::bar_scale::layer_rect_on_screen(ctx, shown.response.layer_id, shown.response.rect);
+    let towards = ctx.input(|i| i.pointer.is_moving_towards_rect(&sub));
+    let menu = MenuState::from_ui(ui, |_, stack| stack.unique_id);
+    let in_menu = ctx.layer_id_at(pos) == Some(row.layer_id)
+        && ctx
+            .read_response(menu)
+            .is_some_and(|menu| to_screen.mul_rect(menu.rect).contains(pos));
+    let other_row = in_menu && !on_screen.rect.contains(pos) && !shown.response.contains_pointer();
+    if !other_row {
+        return;
+    }
+    let open = is_open();
+    if open && !towards {
+        MenuState::from_ui(ui, |state, _| state.open_item = None);
+        ctx.request_repaint();
+    } else if !open && towards && moving {
+        // egui closed it on its way to a part of the sub-menu its own
+        // points do not reach
+        MenuState::from_ui(ui, |state, _| state.open_item = Some(id));
+    }
+    if towards {
+        ctx.request_repaint();
+    }
 }
 
 /// Whether the sub-menu of the row about to be allocated in `ui` is open:
@@ -1567,8 +1707,9 @@ fn info_line(
         return hidden(ui);
     }
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font.clone(), color);
-    // (cut in a window narrower than the line, as a row's label: `fitted`)
-    let (beside, room) = (PAD + ICON + PAD + PAD, window_room(ui.ctx()).x);
+    // (cut in a window or a menu narrower than the line, as a row's label:
+    // `fitted`, `fixed_width`)
+    let (beside, room) = (PAD + ICON + PAD + PAD, row_room(ui));
     let galley = if beside + galley.size().x > room {
         let label = egui::RichText::new(text).font(font).color(color);
         super::widgets::elided_galley(ui, label, (room - beside).max(0.0))
@@ -1599,7 +1740,7 @@ pub fn heading(ui: &mut Ui, p: &Palette, text: &str) {
 fn heading_line(ui: &mut Ui, p: &Palette, text: &str) {
     let font = FontId::new(10.5, super::fonts::semibold(ui.ctx()));
     let galley = ui.painter().layout_no_wrap(text.ui_upper(), font, p.muted_dim);
-    let natural = (PAD + galley.size().x + PAD).max(MIN_W).min(window_room(ui.ctx()).x);
+    let natural = (PAD + galley.size().x + PAD).max(MIN_W).min(row_room(ui));
     let w = if ui.is_sizing_pass() {
         natural
     } else {
@@ -1850,7 +1991,7 @@ pub fn searchable(ui: &mut Ui, p: &Palette, body: impl FnOnce(&mut Ui)) {
     // and the field stays in place (the popup, sized on the last frame,
     // would otherwise hold them to the height of the unfiltered menu)
     let room = (ui.ctx().content_rect().bottom() - ui.cursor().top() - 12.0).max(120.0);
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .max_height(room)
         .min_scrolled_height(room)
         .show(ui, body);
@@ -2411,5 +2552,53 @@ mod tests {
             last.is_some_and(|at| window.contains(at)),
             "the wheel reaches the last entries: {painted:?}"
         );
+    }
+
+    /// A menu of a set width keeps it ([`fixed_width`]): an entry, a line
+    /// and a suggestion longer than the menu are cut, where they widen a
+    /// `Ui` whose width was only set (the place menu's frame stood wider
+    /// than its cards under a recent place with a long name).
+    #[test]
+    fn a_row_longer_than_a_menu_of_a_set_width_is_cut() {
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let p = crate::theme::Theme::default().palette();
+        let long = "A recent place whose name is much longer than the menu of a set width is wide";
+        let width = |fixed: bool| {
+            let mut width = 0.0;
+            for _ in 0..2 {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0))),
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    let rows = |ui: &mut Ui| {
+                        heading(ui, &p, "Recent");
+                        item_keys(ui, &p, "history", long, "A region");
+                        info_colored(ui, "history", long, p.muted, p.ink);
+                        crate::ui::scroll_area::ScrollArea::vertical()
+                            .id_salt(("set_width_rows", fixed))
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| suggestion_row(ui, &p, "history", long, "", false));
+                    };
+                    width = ui
+                        .scope(|ui| {
+                            if fixed {
+                                fixed_width(ui, 300.0, rows);
+                            } else {
+                                ui.set_width(300.0);
+                                rows(ui);
+                            }
+                        })
+                        .response
+                        .rect
+                        .width();
+                });
+                out.textures_delta.clear();
+            }
+            width
+        };
+        assert!(width(false) > 320.0, "a set width alone is widened: {}", width(false));
+        assert!((width(true) - 300.0).abs() < 0.5, "the menu keeps its width: {}", width(true));
     }
 }

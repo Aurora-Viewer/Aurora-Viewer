@@ -599,6 +599,7 @@ impl Scene {
             None => "none",
             Some(None) => "released",
             Some(Some(GeomState::Pending)) => "pending",
+            Some(Some(GeomState::Refused)) => "waiting for GPU memory",
             Some(Some(GeomState::Failed)) => "failed",
             Some(Some(GeomState::Ready(_))) => "ready",
         }

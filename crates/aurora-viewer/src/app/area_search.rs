@@ -3,6 +3,8 @@
 //   newview/fsareasearch.cpp, newview/fsareasearch.h
 //     Copyright (c) 2012 Techwolf Lupindo
 //     originally LGPL 2.1 only
+//     with changes by Cron Stardust (patches: prim count, price, zoom to)
+//     and Ansariel Hiller (FIRE-15755, agent parcel filter)
 //   newview/llselectmgr.cpp, newview/llselectmgr.h,
 //   newview/llviewerwindow.cpp, newview/llviewerwindow.h
 //     Copyright (C) 2010, Linden Research, Inc.
@@ -422,11 +424,11 @@ impl App {
         }
         let columns = self.area_search_ui.saved_columns();
         let defaults = std::mem::take(&mut self.area_search_ui.save_defaults);
-        if defaults || self.settings.area_search.columns != columns {
+        if defaults {
+            self.settings.area_search = self.area_search_ui.defaults();
+            self.settings.save();
+        } else if self.settings.area_search.columns != columns {
             self.settings.area_search.columns = columns;
-            if defaults {
-                self.settings.area_search.filters = self.area_search_ui.table.filters.without_search();
-            }
             self.settings.save();
         }
     }
