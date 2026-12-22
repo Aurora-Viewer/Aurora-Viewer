@@ -675,7 +675,7 @@ textures held with full permissions only, the one id a card carries.
 
 ## 15. Out of scope for the first release, and what is left
 
-Left for later, each a ⬜ line of `TASKS.md`:
+Left for later, each an item of the AV plan linked to AV-4849:
 
 - An unworn system layer drawn on the avatar through the local bake
   composer.
