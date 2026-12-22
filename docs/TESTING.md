@@ -18966,8 +18966,9 @@ What the inventory must show with these scenarios:
   the bars' size, opening from their button and staying on the screen, and
   the windows laid out under the bars' room (`ui::bar_scale`). With
   `AURORA_DEMO_VOLUME=open`, the volume panel just under the speaker
-  (#7003); with `AURORA_DEMO_BARS=legacy,reshown`, the side toolbars
-  answering once hidden and shown again (#7004).
+  (#7003); with `AURORA_DEMO_BARS=legacy,reshown` and
+  `AURORA_DEMO_TOOLBAR=side` (their buttons), the side toolbars answering
+  once hidden and shown again (#7004).
 - **`AURORA_TEXT_SIZE=<size>`**: the text size (0.8 to 2, Preferences ›
   Appearance › Text size) of this launch, never saved: to capture any
   scenario at a large text size, for example the Conversations window and
