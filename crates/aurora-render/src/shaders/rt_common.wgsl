@@ -42,6 +42,8 @@ const FLAG_TEX_ANIM: u32 = 1024u;
 const FLAG_SKINNED: u32 = 128u;
 const FLAG_ANCHORED: u32 = 4096u;
 const FLAG_LIP_SYNC: u32 = 8192u;
+// (types.rs `SKIN`: a bit of flags.z on skinned records, masked off below)
+const FLAG_SKIN: u32 = 2147483648u;
 const FLAG_DOUBLE_SIDED: u32 = 2048u;
 // (gpu_cull.rs `pass`: the low bits of `CullFace::bits`)
 const PASS_BITS: u32 = 7u;
@@ -177,7 +179,7 @@ fn vertex_uv(v: u32) -> vec2<f32> {
 }
 
 fn joint_matrix(flags: vec4<u32>, j: u32) -> mat4x4<f32> {
-    let b = skin_binds[flags.z + j];
+    let b = skin_binds[(flags.z & ~FLAG_SKIN) + j];
     return palettes[flags.y + b.joint.x] * b.inverse_bind;
 }
 
