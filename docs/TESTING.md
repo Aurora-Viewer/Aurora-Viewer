@@ -3528,7 +3528,8 @@ No real L$ and no connection to a grid.
   `ignore-alt-switch-off` focuses 981 and `ignore-alt-switch-on` focuses 971. `ignore-build` selects this screen in
   build mode.
 - `buy`, `pay` and `open` outline the whole object, like a right click does,
-  for as long as its window is up (with "Show highlight" on).
+  for as long as its window is up (with "Show highlight" on). What the build
+  tools or a right-click menu have selected is outlined instead.
 - `open` shows three simulated content items.
 - `open-multi` (#1410): the Open window receives Ctrl+A at frame 420;
   every contents row is selected together. Ctrl/Shift clicks, a selected-row

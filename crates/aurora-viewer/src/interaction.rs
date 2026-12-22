@@ -14,7 +14,8 @@
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by Ansariel Hiller (FS:Ansariel, FIRE-16812, last amount
-//     paid kept)
+//     paid kept), Kitty Barnett (RLVa:KB, selection held by the Buy windows,
+//     @interact check)
 //   [Firestorm] newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
@@ -396,17 +397,19 @@ impl GrabMotion {
 impl Interactions {
     /// The objects whose Pay, Buy or Open window is up, whole linksets
     /// (true = root colour), for the outline that says which object the
-    /// window is about. LLToolPie::handleLeftClickPick selects the linkset
-    /// for these three actions, "Edit linked" or not, and the windows
-    /// (LLFloaterPay, LLFloaterBuy, LLFloaterBuyContents,
-    /// LLFloaterOpenObject) hold that selection until they close. A payment
-    /// made ends it, even while the terminal still shows it (`paid`).
+    /// window is about. LLToolPie::handleLeftClickPick (Firestorm,
+    /// indra/newview/lltoolpie.cpp) selects the linkset for these three
+    /// actions, "Edit linked" or not, and the windows (LLFloaterPay,
+    /// LLFloaterBuy, LLFloaterBuyContents, LLFloaterOpenObject:
+    /// llfloaterpay.cpp, llfloaterbuy.cpp, llfloaterbuycontents.cpp,
+    /// llfloateropenobject.cpp) hold that selection until they close. A
+    /// payment made ends it, even while the terminal still shows it (`paid`).
     ///
     /// Only an outline here: nothing is selected for the build tools, and it
     /// stays as long as the window does, where Firestorm drops the selection,
     /// not the window, once the avatar is too far
-    /// (LLSelectMgr::deselectAllIfTooFar). RLVa's part of that rule holds:
-    /// under @interact only a HUD keeps it.
+    /// (LLSelectMgr::deselectAllIfTooFar, llselectmgr.cpp). RLVa's part of
+    /// that rule holds: under @interact only a HUD keeps it.
     pub fn outline(&self, world: &World) -> Vec<(usize, bool)> {
         let dialog = self.dialog.as_ref().map(|d| &d.target);
         let contents = self.contents.as_ref().map(|c| &c.target);
@@ -797,6 +800,7 @@ mod tests {
         w.objects.get_mut(child).unwrap().click_action = code::SIT;
         assert_eq!(target(&w, child, &props).unwrap().action, Action::Touch);
     }
+
     fn index(w: &World, local_id: u32) -> usize {
         w.objects.index_of_uuid(&crate::demo::action_id(local_id)).unwrap()
     }
