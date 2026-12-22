@@ -6499,7 +6499,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_DECK=1`, `below`, `map` or `map-below` | A wide pale deck 3 m over a white floor, 60 m above the plaza, seen from beside or from under it; `map`: its material has a white emissive colour and a black emissive map (no glow) |
 | `AURORA_DEMO_NEON_ROOM=1`, `closed` or `dark` | A room with a doorway, a red wall and two emissive neons, a covered porch outside, our avatar inside: the traced global illumination against `AURORA_GI=0` and `AURORA_RT_GI=0` |
 | `AURORA_DEMO_GLITTER=1\|close\|rods\|pebble\|gentle\|large` | With `AURORA_DEMO_NEON_ROOM`: four polished panels with a grain normal map, three thin polished rods and a white emissive strip in the room (ray-traced reflections); `close`: the grain drawn large; `rods`: the view on the rods; `pebble`: a pebbled map; `gentle`: the grain tilted under 10°; `large`: the pebbles thirty pixels wide |
-| `AURORA_DEMO_PARKED=1`, `solid`, `open`, `balls` or `slit`, then `,polished[=<roughness>]`, `,metal`, `,clearance=<m>`, `,frame`, `,round`, `,sheet`, `,lamps`, `,pane=<opacity>`, `,drive=<m/s>` or `,gap=<mm>` | A body the size of a parked van low over a slab, spheres hovering over it or two sheets a gap apart: the traced light, the shadows and the reflections under them |
+| `AURORA_DEMO_PARKED=1`, `solid`, `open`, `balls` or `slit`, then `,polished[=<roughness>]`, `,metal`, `,clearance=<m>`, `,frame`, `,round`, `,sheet`, `,lamps`, `,pane=<opacity>`, `,drive=<m/s>[,watch]` or `,gap=<mm>` | A body the size of a parked van low over a slab, spheres hovering over it or two sheets a gap apart: the traced light, the shadows and the reflections under them |
 | `AURORA_DEMO_GEOMETRY=<mb>[,<mb per second>]` | Geometry load: meshes filling the geometry arena |
 | `AURORA_GPU_OOM=<mb>[,<seconds>[,<after>]]` | Video memory full: every growth of a GPU buffer or texture page of at least that size fails, for the whole run or that long, from the start or `after` seconds |
 | `AURORA_GPU_OOM_TARGETS=<seconds>` | Video memory full for the render targets, that long after the start |
@@ -16613,9 +16613,15 @@ What the inventory must show with these scenarios:
     included. And a placed thing that moves hides the sky as it does at
     rest (`placed_hit`): the floor under a vehicle lit up at its first
     step. It hides the probes too from what its rays meet: the probes it
-    drove over lit its underside, in red patches that went by. Before, half a second of its light stayed on the floor it had
-    left: two bright streaks of the ground's colour, a dark one between.
-    To see with `AURORA_DEMO_PARKED=solid,round,drive=3` (below). No cost
+    drove over lit its underside, in red patches that went by. Before,
+    half a second of its light stayed on the floor it had left: two bright
+    streaks of the ground's colour, a dark one between. To see with
+    `AURORA_DEMO_PARKED=solid,round,drive=3` (below). A polished floor
+    lets its reflection go too (rt_reflect.wgsl `movers_frames`): few
+    frames where its front or its rear goes through what the floor shows,
+    and between them while the last few disagree with the rest. Before,
+    the reflection stayed behind it as a dark smear, to see from a view
+    that stands still: `solid,round,polished=0.35,drive=3,watch`. No cost
     while nothing moves; 0.03 to 0.05 ms more while the body drives and
     just after (534 x 334 rays, an NVIDIA RTX 5090).
   - `contact`: the contact shadows are not drawn where the sun's shadow is
@@ -18170,7 +18176,10 @@ What the inventory must show with these scenarios:
   it: with `solid,round,drive=3`, `AURORA_DEMO_SUN=100,20` and
   `AURORA_FPS_LIMIT=60`, the floor it leaves (frame 936) is that of the
   same body at rest (frame 1100), with no streak of the slab's colour on
-  either side nor a dark one between. `,lamps` gives the body a vehicle's own lights and two street
+  either side nor a dark one between. `,watch` with it stands
+  beside the middle of its way: what a still view keeps of a body that
+  went by shows there, in the reflections of a `,polished` slab too.
+  `,lamps` gives the body a vehicle's own lights and two street
   lamps: one at each of its corners and at the middle of each side, low,
   and one 3 m up on either side. Several reach each point of the slab and
   the body hides some of them from it: the floor's light must be still

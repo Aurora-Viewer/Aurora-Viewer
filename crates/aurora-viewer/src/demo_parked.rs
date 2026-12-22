@@ -55,7 +55,8 @@
 //! frames a second, for `DRIVE_FOR` frames: what its wheels and its shade
 //! leave on the floor behind it (`solid,round,drive=3`). The slab is then
 //! 60 m long and orange, so that the light it sends back and the sky's
-//! tell apart, and the view follows from behind.
+//! tell apart, and the view follows from behind. With `,watch` it
+//! stands beside the middle of the way, and the body goes by.
 //!
 //! From the start position, or AURORA_DEMO_POS="x,y" (open land: "80,100").
 
@@ -129,6 +130,7 @@ struct Asked {
     lamps: bool,
     pane: Option<f32>,
     drive: Option<f32>,
+    watch: bool,
 }
 
 fn asked(value: &str) -> Option<Asked> {
@@ -175,6 +177,7 @@ fn asked(value: &str) -> Option<Asked> {
             .iter()
             .find_map(|p| p.strip_prefix("drive=")?.trim().parse::<f32>().ok())
             .map(|speed| speed.clamp(0.1, 20.0)),
+        watch: rest.contains(&"watch"),
     })
 }
 
@@ -222,10 +225,18 @@ fn stand(variant: Variant) -> (Vec3, Quat) {
 }
 
 /// The view behind the body `drive` moves, at `frame`: its place and what
-/// it looks at. It goes along with the body.
+/// it looks at. It goes along with the body, or with `watch` stands beside
+/// the middle of its way.
 pub fn view(frame: u64) -> Option<(Vec3, Vec3)> {
     let asked = variant()?;
     let (middle, rot) = stand(asked.variant);
+    if asked.watch {
+        let half_way = middle + rot * (Vec3::Y * driven(asked.drive?, DRIVE_FROM + DRIVE_FOR / 2));
+        return Some((
+            half_way + rot * Vec3::new(-6.0, 0.0, 1.6),
+            half_way + rot * Vec3::new(0.0, 0.0, 0.2),
+        ));
+    }
     let along = Vec3::Y * driven(asked.drive?, frame);
     Some((
         middle + rot * (along + Vec3::new(0.0, -7.0, 2.2)),
@@ -263,6 +274,7 @@ fn objects(along: f32, body_only: bool) -> Vec<NetEvent> {
         lamps,
         pane,
         drive,
+        watch: _,
     }) = variant()
     else {
         return Vec::new();
@@ -505,6 +517,7 @@ mod tests {
             lamps: false,
             pane: None,
             drive: None,
+            watch: false,
         };
         let solid = plain(Variant::Solid);
         assert_eq!(asked("1"), Some(plain(Variant::Shell)));
@@ -548,6 +561,12 @@ mod tests {
         assert_eq!(asked("solid, lamps"), Some(Asked { lamps: true, ..solid }));
         assert_eq!(asked("solid,pane=0.95"), Some(Asked { pane: Some(0.95), ..solid }));
         assert_eq!(asked("solid,drive=3"), Some(Asked { drive: Some(3.0), ..solid }));
+        let watched = Some(Asked {
+            drive: Some(3.0),
+            watch: true,
+            ..solid
+        });
+        assert_eq!(asked("solid,drive=3,watch"), watched);
         assert_eq!((driven(3.0, 700), driven(3.0, 720), driven(3.0, 5000)), (0.0, 1.0, 12.0));
         assert_eq!(asked("solid,pane=3"), Some(Asked { pane: Some(0.99), ..solid }));
         assert_eq!(asked("solid,pane"), Some(solid));

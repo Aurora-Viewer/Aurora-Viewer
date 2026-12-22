@@ -82,7 +82,7 @@ struct Params {
     // (Indirect light intensity: rt_gi.wgsl `half.z`); y: the rays of a
     // glossy pixel that lost its history (`cs_gloss`), 0 for the frame's;
     // z: 1 when a glossy reflection's history is read where its image was
-    // (`image_back`).
+    // (`image_back`), w: how many things move (`movers`).
     indirect: vec4<f32>,
     // Last frame's clip space from a place told from this frame's eye
     // (rt_shadows.rs `clip_from_eye`), and last frame's eye from this
@@ -90,7 +90,12 @@ struct Params {
     // rounded to a float's steps in the region as `prev_camera` is.
     prev_clip_from_eye: mat4x4<f32>,
     moved: vec4<f32>,
+    // The things that moved since the last frame, three vectors each, as
+    // rt_gi.wgsl has them (`indirect.w` of them): `movers_frames`.
+    movers: array<vec4<f32>, 3u * MOVERS>,
 };
+// rt_movers.rs `MAX_MOVERS`.
+const MOVERS: u32 = 8u;
 
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var depth_tex: texture_depth_2d;
@@ -621,6 +626,48 @@ fn mirror_turn(pixel: vec2<i32>, depth: f32, n: vec3<f32>) -> f32 {
         turn = max(turn, MIRROR_TURN_ALL);
     }
     return turn;
+}
+
+// How wide about its middle a reflection is taken for, over the spread of
+// its rays (`movers_frames`).
+const MOVER_CONE: f32 = 2.0;
+
+// The frames the reflection seen from `p` along `dir`, its rays spread by
+// `spread` about it, may average, `longest` where it shows nothing that
+// moves. The history went by the eye's move alone: a vehicle's reflection
+// in a polished floor stayed where it had been for half a second, a dark
+// smear behind it. Where an end of a thing that moves goes through the
+// reflection (x) it averages no more frames than the thing takes to leave
+// the spread, as `GLOSS_DRIFT` has it for the eye, and grows its history
+// again behind it. Between its ends (y) the reflection shows the same of it
+// from frame to frame, unless its last few say otherwise.
+fn movers_frames(p: vec3<f32>, dir: vec3<f32>, spread: f32, longest: f32) -> vec2<f32> {
+    var most = vec2<f32>(longest);
+    let count = min(u32(params.indirect.w), MOVERS);
+    for (var i = 0u; i < count; i++) {
+        let at = params.movers[3u * i];
+        let size = params.movers[3u * i + 1u];
+        let way = params.movers[3u * i + 2u].xy;
+        let d = p - at.xyz;
+        let o = vec3<f32>(dot(way, d.xy), way.x * d.y - way.y * d.x, d.z);
+        let r = vec3<f32>(dot(way, dir.xy), way.x * dir.y - way.y * dir.x, dir.z);
+        // the place of the ray nearest to the box
+        var t = max(dot(-o, r), 0.0);
+        for (var turn = 0u; turn < 3u; turn++) {
+            t = max(dot(clamp(o + r * t, -size.xyz, size.xyz) - o, r), 0.0);
+        }
+        let q = o + r * t;
+        let wide = MOVER_CONE * spread * t + at.w;
+        if (distance(q, clamp(q, -size.xyz, size.xyz)) < wide) {
+            let near = length(max(abs(o) - size.xyz, vec3<f32>(0.0)));
+            let few = GLOSS_DRIFT * spread * max(near, 0.05) / at.w;
+            most.y = min(most.y, few);
+            if (abs(q.x) > size.x - wide) {
+                most.x = min(most.x, few);
+            }
+        }
+    }
+    return most;
 }
 
 // The frames a mirror ray's memory averages on a surface whose normal turns
@@ -1173,12 +1220,21 @@ fn cs_gloss(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
     most = min(most, held);
+    // the frames a face whose reflection may be changing averages: a moving
+    // one, and a still one that shows a thing that moves
+    var short = select(most, GLOSS_HISTORY_MOVING, back.moving);
+    if (!back.moving && params.indirect.w > 0.5) {
+        let goes = movers_frames(world, reflect(-v, n), alpha, most);
+        most = min(most, goes.x);
+        short = max(goes.y, GLOSS_HISTORY_MIN);
+    }
     // the mean luminance of the last few frames (`out_fast`): the history's
     // own on a still surface
     var fast = -1.0;
-    if (back.moving && (params.ab.w < 0.5 || k.count <= 0.0)) {
-        most = min(most, GLOSS_HISTORY_MOVING);
-    } else if (back.moving) {
+    let changing = back.moving || short < most;
+    if (changing && (params.ab.w < 0.5 || k.count <= 0.0)) {
+        most = min(most, short);
+    } else if (changing) {
         // its last few frames against a still surface's history of it
         // (rt_history.wgsl `settled_frames`)
         let now = sum / f32(rays);
@@ -1188,7 +1244,7 @@ fn cs_gloss(@builtin(global_invocation_id) id: vec3<u32>) {
         let slow = mix(luma(k.color), luma(now), f32(rays) / long);
         let spread_of = max(mix(k.moment, moment / f32(rays), f32(rays) / long) - slow * slow, 0.0);
         let sigma = sqrt(spread_of / few);
-        most = min(most, settled_frames(slow, fast, sigma, most, GLOSS_HISTORY_MOVING));
+        most = min(most, settled_frames(slow, fast, sigma, most, short));
     }
     most = max(most, GLOSS_HISTORY_MIN);
     // (the cap last: a raw test wants each frame's rays alone, not the

@@ -300,6 +300,126 @@ mod tests {
         assert!(table.chunks(MOVER_VECTORS).all(|row| row[0][0] - EYE.x < 25.0));
     }
 
+    /// rt_reflect.wgsl `movers_frames`, its twin: the frames while an end
+    /// of it goes by, and while the last few disagree with the rest.
+    fn frames(table: &[[f32; 4]], count: usize, p: Vec3, dir: Vec3, spread: f32, longest: f32) -> [f32; 2] {
+        const DRIFT: f32 = 2.0;
+        const CONE: f32 = 2.0;
+        let mut most = [longest; 2];
+        for row in table.as_chunks::<MOVER_VECTORS>().0.iter().take(count) {
+            let way = Vec2::new(row[2][0], row[2][1]);
+            let turned = |v: Vec3| Vec3::new(way.dot(v.truncate()), way.perp_dot(v.truncate()), v.z);
+            let (o, r) = (turned(p - Vec3::from_slice(&row[0])), turned(dir));
+            let (step, half) = (row[0][3], Vec3::from_slice(&row[1]));
+            let mut t = (-o).dot(r).max(0.0);
+            for _ in 0..3 {
+                t = ((o + r * t).clamp(-half, half) - o).dot(r).max(0.0);
+            }
+            let q = o + r * t;
+            let wide = CONE * spread * t + step;
+            if q.distance(q.clamp(-half, half)) < wide {
+                let near = (o.abs() - half).max(Vec3::ZERO).length();
+                let few = DRIFT * spread * near.max(0.05) / step;
+                most[1] = most[1].min(few);
+                if q.x.abs() > half.x - wide {
+                    most[0] = most[0].min(few);
+                }
+            }
+        }
+        most
+    }
+
+    /// What a polished floor shows of a vehicle that goes by goes with it:
+    /// kept as long as a still room's, its reflection lay behind it as a
+    /// dark smear. A floor that shows none of it keeps its history.
+    #[test]
+    fn rt_movers_a_reflection_goes_with_what_it_shows() {
+        let then = placed(Vec3::new(5.0, 2.0, 1.8), 0.0, Vec3::new(0.0, 0.0, 1.2));
+        let now = Mat4::from_translation(Vec3::X * 0.05) * then;
+        let mut movers = Movers::default();
+        movers.face(&now, Motion::between(&then, &now));
+        let (table, count) = movers.table(EYE);
+        // the eye stands beside it, 6 m off, and looks at the floor
+        let kept = |x: f32, y: f32, spread: f32| {
+            let floor = Vec3::new(x, y, 0.0);
+            let eye = Vec3::new(0.0, -7.0, 1.8);
+            let dir = (floor - eye) * Vec3::new(1.0, 1.0, -1.0);
+            frames(&table, count, floor, dir.normalize(), spread, 32.0)
+        };
+        // beside its middle the floor shows the same of it from frame to
+        // frame: cut only if it does not, and later on a rougher floor
+        let ([cut, smooth], [_, rough]) = (kept(0.0, -2.0, 0.12), kept(0.0, -2.0, 0.25));
+        assert_eq!(cut, 32.0);
+        assert!((3.0..9.0).contains(&smooth), "{smooth}");
+        assert!(rough > 1.8 * smooth, "{rough}");
+        // its front and its rear going by change what it shows
+        for x in [-2.3, 2.3] {
+            assert!(kept(x, -1.5, 0.12)[0] < 9.0, "{:?}", kept(x, -1.5, 0.12));
+        }
+        // where it was long ago or is yet to come, and the floor in front
+        // of the eye, which shows the sky over it
+        for (x, y) in [(-9.0, -1.5), (9.0, -1.5), (0.0, -6.5)] {
+            assert_eq!(kept(x, y, 0.12), [32.0; 2]);
+        }
+        assert_eq!(frames(&table, 0, Vec3::ZERO, Vec3::Z, 0.12, 32.0), [32.0; 2]);
+
+        let reflect = include_str!("shaders/rt_reflect.wgsl").replace("\r\n", "\n");
+        for line in [
+            "    movers: array<vec4<f32>, 3u * MOVERS>,",
+            "const MOVER_CONE: f32 = 2.0;",
+            "        let wide = MOVER_CONE * spread * t + at.w;",
+            "        if (distance(q, clamp(q, -size.xyz, size.xyz)) < wide) {",
+            "            let few = GLOSS_DRIFT * spread * max(near, 0.05) / at.w;",
+            "            most.y = min(most.y, few);",
+            "            if (abs(q.x) > size.x - wide) {",
+            "        let goes = movers_frames(world, reflect(-v, n), alpha, most);",
+            "        most = min(most, settled_frames(slow, fast, sigma, most, short));",
+        ] {
+            assert!(reflect.contains(line), "{line}");
+        }
+    }
+
+    /// The rear of a vehicle that has gone by leaves its reflection at once
+    /// in a polished floor, whose history grows long again behind it.
+    #[test]
+    fn rt_movers_no_reflection_stays_behind_a_vehicle() {
+        let size = Vec3::new(5.0, 2.0, 1.8);
+        let (floor, eye) = (Vec3::new(0.0, -1.6, 0.0), Vec3::new(0.0, -7.0, 1.8));
+        let dir = ((floor - eye) * Vec3::new(1.0, 1.0, -1.0)).normalize();
+        // to its side, 0.6 m off
+        let far = 0.6 / dir.y;
+        for (speed, spread) in [(3.0f32, 0.12f32), (3.0, 0.25), (8.0, 0.12)] {
+            let step = speed / 60.0;
+            let left = |new: bool| -> (f32, f32) {
+                let (mut held, mut count, mut most) = (0.0f32, 32.0f32, 0.0f32);
+                let mut x = -8.0f32;
+                while x < 6.0 {
+                    let then = placed(size, 0.0, Vec3::new(x, 0.0, 1.2));
+                    x += step;
+                    let now = placed(size, 0.0, Vec3::new(x, 0.0, 1.2));
+                    let mut movers = Movers::default();
+                    movers.face(&now, Motion::between(&then, &now));
+                    let (table, held_by) = movers.table(eye);
+                    let cut = frames(&table, held_by, floor, dir, spread, 32.0)[0];
+                    count = (count + 1.0).min(if new { cut.max(2.0) } else { 32.0 });
+                    // the share of its rays that meet the side
+                    let shown = ((2.5 - x.abs()) / (2.0 * spread * far) + 0.5).clamp(0.0, 1.0);
+                    held += (shown - held) / count;
+                    // a tenth of a second after it is gone
+                    if x > 2.5 + spread * far + 6.0 * step {
+                        most = most.max(held - shown);
+                    }
+                }
+                (most, count)
+            };
+            let (old, (new, count)) = (left(false).0, left(true));
+            assert!(old > 0.5, "{speed} m/s, {spread}: {old}");
+            // (what is left of it on a rough floor is within its blur)
+            assert!(new < old / 3.0, "{speed} m/s, {spread}: {new} of {old}");
+            assert!(count > 20.0, "{speed} m/s, {spread}: {count}");
+        }
+    }
+
     /// The light a vehicle's side sends to the floor beside it goes with
     /// it: half a second of history left a quarter of it and more on the
     /// floor it had passed.

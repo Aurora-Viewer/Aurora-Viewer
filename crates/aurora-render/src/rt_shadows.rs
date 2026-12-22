@@ -4398,6 +4398,7 @@ struct ReflectU {
     /// (`clip_from_eye`), and last frame's eye from this frame's.
     prev_clip_from_eye: [[f32; 4]; 4],
     moved: [f32; 4],
+    movers: [[f32; 4]; MOVER_ROWS],
 }
 
 /// Last frame's projection as a traced pass reads its history through it
@@ -9757,7 +9758,7 @@ impl RtShadows {
                     0.0
                 },
                 if valid && !ab_image_off() { 1.0 } else { 0.0 },
-                0.0,
+                if gi_parts() & PART_WAKE != 0 { self.movers.1 as f32 } else { 0.0 },
             ],
             prev_clip_from_eye: clip_from_eye(
                 r.prev_clip_from_world,
@@ -9771,6 +9772,7 @@ impl RtShadows {
                 .as_vec3()
                 .extend(0.0)
                 .to_array(),
+            movers: self.movers.0,
         };
         queue.write_buffer(&r.buffer, 0, bytemuck::bytes_of(&u));
         let params = wgpu::BindGroupEntry {
@@ -10831,7 +10833,8 @@ mod tests {
         // the glossy reflections
         let reflect = include_str!("shaders/rt_reflect.wgsl").replace("\r\n", "\n");
         assert!(reflect.contains("@group(0) @binding(31) var prev_fast: texture_2d<f32>;"));
-        assert!(reflect.contains("        most = min(most, settled_frames(slow, fast, sigma, most, GLOSS_HISTORY_MOVING));"));
+        assert!(reflect.contains("    var short = select(most, GLOSS_HISTORY_MOVING, back.moving);"));
+        assert!(reflect.contains("        most = min(most, settled_frames(slow, fast, sigma, most, short));"));
         assert_eq!(PART_SETTLE, 64);
         assert_eq!(PARTS_DEFAULT & PART_SETTLE, PART_SETTLE);
         assert_eq!(ab_of("settle").map(|ab| ab.parts), Ok(PART_SETTLE));
