@@ -19365,7 +19365,8 @@ What the inventory must show with these scenarios:
   Windows only: elsewhere the variable changes nothing.
 - **`AURORA_ALLOCATOR=system`**: the process allocates with the system's
   allocator (the Windows process heap), as before, instead of mimalloc
-  (`allocator.rs`). The choice holds for the whole run, read before
+  (`allocator.rs`), which has the blocks over 16 MB from the system on
+  Windows anyway. The choice holds for the whole run, read before
   `main`; the log's first line says which one runs (`starting (windows
   x86_64, mimalloc allocator)`). The system heap has one lock for every
   thread: when the background jobs decode and build in a burst (the camera

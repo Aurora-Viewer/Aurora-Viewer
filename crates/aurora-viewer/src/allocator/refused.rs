@@ -46,21 +46,8 @@ const LONGEST_PAUSE: Duration = Duration::from_millis(50);
 /// No single block of the viewer comes near this size: a larger request is a
 /// corrupted length (#5287 asked for 5 TB) and fails at once.
 const NEVER_FITS: u64 = 4 << 30;
-/// Under the 16 MB of the largest block mimalloc 2 cuts out of a segment
-/// (types.h `MI_LARGE_OBJ_SIZE_MAX`), by a megabyte for what it adds to align
-/// a block (nothing in the viewer is aligned to more). A larger one has a segment of its own, in whole
-/// arena blocks of [`ARENA_BLOCK`]; when Windows refuses to commit it but
-/// still gives its 64 KB header, mimalloc hands the block out uncommitted
-/// (segment.c `mi_segment_commit_mask` gives nothing to commit for such a
-/// segment), and the first write to it is an access violation. That can
-/// happen on any request; here such a block is only asked for with
-/// [`LARGE_ROOM`] to spare, so that the threads that take memory between the
-/// question and the request don't lead to it.
-const LARGE: usize = 15 << 20;
-const ARENA_BLOCK: usize = 32 << 20;
-const LARGE_ROOM: usize = 64 << 20;
-/// Asked of the system on top of a smaller block: what mimalloc commits
-/// around it.
+/// Asked of the system on top of a block: what the allocator commits around
+/// it.
 const ROOM: usize = 256 << 10;
 
 static REFUSED: AtomicU32 = AtomicU32::new(0);
@@ -129,7 +116,7 @@ pub(super) fn recover(size: usize, ask: &mut dyn FnMut() -> *mut u8) -> *mut u8 
             collected = true;
             collect_alone();
         }
-        system_has(room_for(size))
+        system_has(size.saturating_add(ROOM))
     };
     recover_with(size, limit, &mut has_room, ask)
 }
@@ -145,7 +132,7 @@ fn recover_with(size: usize, limit: Duration, has_room: &mut dyn FnMut() -> bool
     } else {
         limit.saturating_sub(spent.waited)
     };
-    let (block, waited) = wait(allowed, size <= LARGE, &mut System(now), has_room, ask);
+    let (block, waited) = wait(allowed, &mut System(now), has_room, ask);
     spent.waited = spent.waited.saturating_add(waited);
     let waited_ms = u32::try_from(waited.as_millis()).unwrap_or(u32::MAX);
     LONGEST_MS.fetch_max(waited_ms, Ordering::Relaxed);
@@ -216,11 +203,10 @@ impl Clock for System {
 /// Sleeps and asks again until a block comes or `limit` is over; returns it
 /// (or null) with the time waited. A request is only repeated when the
 /// system `has_room`: a refused one costs mimalloc a collection of the
-/// thread's whole heap. At the end it is repeated once anyway when
-/// `last_try`: it may fit in a block freed meanwhile.
+/// thread's whole heap. At the end it is repeated once anyway: it may fit in
+/// a block freed meanwhile.
 fn wait(
     limit: Duration,
-    last_try: bool,
     clock: &mut dyn Clock,
     has_room: &mut dyn FnMut() -> bool,
     ask: &mut dyn FnMut() -> *mut u8,
@@ -235,7 +221,7 @@ fn wait(
         clock.sleep(pause.min(left).max(Duration::from_millis(1)));
         pause = (pause + PAUSE).min(LONGEST_PAUSE);
         let over = clock.elapsed() >= limit;
-        if has_room() || (over && last_try) {
+        if has_room() || over {
             let block = ask();
             if !block.is_null() {
                 return (block, clock.elapsed());
@@ -255,18 +241,6 @@ fn collect_alone() {
     if !COLLECTING.swap(true, Ordering::Acquire) {
         super::collect();
         COLLECTING.store(false, Ordering::Release);
-    }
-}
-
-/// What the system must have for mimalloc to give a block of `size` bytes.
-fn room_for(size: usize) -> usize {
-    if size <= LARGE {
-        size + ROOM
-    } else {
-        // (its header first)
-        size.saturating_add(ROOM)
-            .checked_next_multiple_of(ARENA_BLOCK)
-            .map_or(usize::MAX, |blocks| blocks.saturating_add(LARGE_ROOM))
     }
 }
 
@@ -395,7 +369,7 @@ mod tests {
     fn the_pauses_grow_and_end_at_the_limit() {
         let mut clock = Fake::default();
         let mut asked = 0;
-        let (block, waited) = wait(BACKGROUND_WAIT, true, &mut clock, &mut || false, &mut || {
+        let (block, waited) = wait(BACKGROUND_WAIT, &mut clock, &mut || false, &mut || {
             asked += 1;
             std::ptr::null_mut()
         });
@@ -408,17 +382,10 @@ mod tests {
     }
 
     #[test]
-    fn a_large_block_is_never_asked_for_without_room() {
-        let (block, waited) = wait(FRAME_WAIT, false, &mut Fake::default(), &mut || false, &mut || BLOCK);
-        assert!(block.is_null());
-        assert_eq!(waited, FRAME_WAIT);
-    }
-
-    #[test]
     fn a_request_given_later_ends_the_wait() {
         let mut clock = Fake::default();
         let mut left = 3;
-        let (block, waited) = wait(BACKGROUND_WAIT, true, &mut clock, &mut || true, &mut || {
+        let (block, waited) = wait(BACKGROUND_WAIT, &mut clock, &mut || true, &mut || {
             left -= 1;
             if left == 0 { BLOCK } else { std::ptr::null_mut() }
         });
@@ -429,7 +396,7 @@ mod tests {
     #[test]
     fn no_limit_no_wait() {
         let mut clock = Fake::default();
-        let (block, waited) = wait(Duration::ZERO, true, &mut clock, &mut || true, &mut || BLOCK);
+        let (block, waited) = wait(Duration::ZERO, &mut clock, &mut || true, &mut || BLOCK);
         assert!(block.is_null() && waited.is_zero() && clock.pauses.is_empty());
     }
 
@@ -540,9 +507,5 @@ mod tests {
         assert!(system_has(4 << 20));
         assert!(!system_has(usize::MAX));
         assert!(!system_has(1 << 60));
-        assert_eq!(room_for(4 << 20), (4 << 20) + ROOM);
-        assert_eq!(room_for(20 << 20), ARENA_BLOCK + LARGE_ROOM);
-        assert_eq!(room_for(ARENA_BLOCK), 2 * ARENA_BLOCK + LARGE_ROOM);
-        assert_eq!(room_for(usize::MAX), usize::MAX);
     }
 }

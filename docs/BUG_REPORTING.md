@@ -291,7 +291,8 @@ What each part tells the one who fixes it:
 - **Last state**: screen, frame rate, frame time, window size, graphics
   preset, memory (the viewer's working set, and what it has committed,
   resident or paged out; of that, on Windows, what its own allocator has
-  committed: the rest comes from outside that allocator, such as the
+  committed, the blocks over 16 MB it takes from the system included: the
+  rest comes from outside that allocator, such as the
   graphics driver, the libraries, thread stacks and mapped files, and the
   report doesn't say how much each has),
   the memory requests the system refused this session (how many, how many of
