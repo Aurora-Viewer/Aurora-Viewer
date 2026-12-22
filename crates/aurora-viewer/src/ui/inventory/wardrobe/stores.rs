@@ -141,7 +141,7 @@ pub(super) fn list(ctx: &egui::Context, p: &Palette, st: &mut InventoryUi, image
         });
         ui.add_space(6.0);
         let needle = st.wardrobe.stores.search.to_lowercase();
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("wardrobe_stores_list")
             .max_height(320.0)
             .auto_shrink([false, true])

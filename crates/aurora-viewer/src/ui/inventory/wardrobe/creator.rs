@@ -256,7 +256,7 @@ pub(in super::super) fn show(
             let room = ui.available_rect_before_wrap();
             let mut list_ui = room_ui(ui, room, "wardrobe_creator_folders_room");
             ui.advance_cursor_after_rect(room);
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("wardrobe_creator_folders")
                 .auto_shrink(false)
                 .show(&mut list_ui, |ui| {
@@ -319,7 +319,7 @@ pub(in super::super) fn show(
         let mut form_ui = room_ui(ui, form, "wardrobe_creator_form_room");
         let mut foot_ui = room_ui(ui, foot, "wardrobe_creator_foot_room");
         ui.advance_cursor_after_rect(room);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("wardrobe_creator_form")
             .auto_shrink(false)
             .show(&mut form_ui, |ui| {

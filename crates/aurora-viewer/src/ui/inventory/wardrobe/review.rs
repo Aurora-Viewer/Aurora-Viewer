@@ -149,7 +149,7 @@ pub(super) fn show(
             &mut review.groups.items,
             aurora_i18n::tr!("wardrobe-review-items", count = review.plan.matched.len()),
         );
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("wardrobe_review_items")
             .max_height(180.0)
             .show(ui, |ui| {

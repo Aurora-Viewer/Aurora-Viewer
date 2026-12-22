@@ -260,7 +260,7 @@ pub(super) fn show(
     let mut clicked: Option<(Cell, bool, bool)> = None;
     let mut toggle_stack: Option<Uuid> = None;
     let mut menu_for: Option<(Uuid, egui::Pos2)> = None;
-    let output = egui::ScrollArea::vertical()
+    let output = crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("wardrobe_grid")
         .auto_shrink(false)
         .show_viewport(ui, |ui, viewport| {

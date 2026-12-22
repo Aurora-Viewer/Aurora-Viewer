@@ -694,7 +694,7 @@ fn rail_column(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, facts: &Fac
         }
         ui.add_space(4.0);
     }
-    egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+    crate::ui::scroll_area::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
         let all = w.filter.rail == Rail::All && w.filter.pick.is_none();
         if rail_entry(
@@ -1249,7 +1249,7 @@ fn more_filters(ui: &mut egui::Ui, p: &Palette, w: &mut State, names: &std::coll
 /// menu for everything else.
 fn category_strip(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, facts: &Facts) {
     let w = &mut st.wardrobe;
-    egui::ScrollArea::horizontal()
+    crate::ui::scroll_area::ScrollArea::horizontal()
         .id_salt("wardrobe_strip")
         .auto_shrink([false, true])
         .show(ui, |ui| {
@@ -1318,7 +1318,7 @@ fn subtype_row(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi) {
         return;
     }
     ui.add_space(4.0);
-    egui::ScrollArea::horizontal()
+    crate::ui::scroll_area::ScrollArea::horizontal()
         .id_salt("wardrobe_subtypes")
         .auto_shrink([false, true])
         .show(ui, |ui| {
@@ -1739,7 +1739,7 @@ fn details(
     let item = st.wardrobe.selected.unwrap_or(tile.item);
     let worn = facts.worn.contains(&item);
     st.wardrobe.wanted_names.insert(tile.creator);
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("wardrobe_details_scroll")
         .auto_shrink(false)
         .show(ui, |ui| {
@@ -1814,7 +1814,7 @@ fn wearing_now(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi) {
     ui.add_space(4.0);
     let mut open: Option<String> = None;
     let mut select: Option<Uuid> = None;
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("wardrobe_wearing")
         .auto_shrink(false)
         .show(ui, |ui| {

@@ -181,7 +181,7 @@ fn pick_list(ui: &mut egui::Ui, p: &Palette, search: &mut String, rows: &[(Uuid,
     ui.add_space(6.0);
     let needle = search.to_lowercase();
     let mut picked = None;
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("wardrobe_pick")
         .max_height(260.0)
         .auto_shrink([false, true])
@@ -226,7 +226,7 @@ pub(super) fn show(
                 widgets::section_header(ui, p, "tag-filled", title(aurora_i18n::tr!("wardrobe-menu-categories")));
                 ui.label(egui::RichText::new(item_name(item)).size(12.0).color(p.muted));
                 ui.add_space(6.0);
-                egui::ScrollArea::vertical()
+                crate::ui::scroll_area::ScrollArea::vertical()
                     .id_salt("wardrobe_categories")
                     .max_height(340.0)
                     .show(ui, |ui| {
@@ -477,7 +477,7 @@ pub(super) fn show(
                             .color(p.muted),
                     );
                 }
-                egui::ScrollArea::vertical()
+                crate::ui::scroll_area::ScrollArea::vertical()
                     .id_salt("wardrobe_pictures")
                     .max_height(280.0)
                     .show(ui, |ui| {
