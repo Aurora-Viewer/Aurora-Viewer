@@ -531,6 +531,15 @@ impl App {
     /// safe graphics level when `safe`. When it began, or None when no new
     /// renderer could be made.
     fn replace_renderer(&mut self, event_loop: &ActiveEventLoop, safe: bool) -> Option<Instant> {
+        self.gfx.as_ref()?;
+        // a key or a button held at the loss may be released in the retired
+        // window, whose events are not read: the avatar would walk on
+        self.own_modifiers = Default::default();
+        self.let_go_of_input();
+        // from the old window, while it is ours: Wayland keeps its pointer
+        // lock otherwise, and refuses the new one. Mouselook takes the cursor
+        // again once the new window is on screen (`hold_cursor_from`).
+        self.release_cursor(true);
         let old = self.gfx.take()?;
         let started = Instant::now();
         let plan = WindowPlan {
@@ -613,10 +622,6 @@ impl App {
             unpresented: None,
             layout_watch,
         });
-        // a key or a button held at the loss may be released in the retired
-        // window, whose events are not read: the avatar would walk on
-        self.own_modifiers = Default::default();
-        self.let_go_of_input();
         self.gpu_stall = Default::default();
         // the crash report's state froze at the loss; it follows the session
         // again, and a report that comes later counts this recovery
