@@ -493,19 +493,11 @@ unsafe fn pack<S: Lanes>(p: &Pack, doubtful: &mut Vec<u32>) {
             sure = S::and(sure, S::lt(S::splat(1e-12), S::add(S::mul(x, x), S::mul(y, y))));
             // Near enough from here on: everything before this line is exact.
             let (g, _) = turn::<S>(x, y);
-            let mut step = S::floor(g);
+            let step = S::floor(g);
             let rest = S::sub(g, step);
-            let mut clear = S::and(S::lt(S::splat(EDGE), rest), S::lt(rest, S::splat(1.0 - EDGE)));
-            if S::signs(S::and(sure, clear)) != 0xff {
-                // Opposite to the first axis (box mapping) the edge is at pi, and the rounding of the arc tangent to f32 puts the flip
-                // at y = 3.18e-8 |x|: below, the angle is the f32 above pi and the step 64; above, 63.
-                let (ax, ay) = (S::andnot(sign_bit, x), S::andnot(sign_bit, y));
-                let near = S::and(S::lt(x, zero), S::lt(ay, S::mul(ax, S::splat(1e-3))));
-                let before = S::and(near, S::lt(S::mul(ax, S::splat(4e-8)), y));
-                let after = S::and(near, S::lt(y, S::mul(ax, S::splat(2.5e-8))));
-                step = S::pick(before, S::splat(63.0), S::pick(after, S::splat(64.0), step));
-                clear = S::or(clear, S::or(before, after));
-            }
+            // A half turn is a code boundary too. Near the negative x axis, atan2 rounds differently
+            // across platforms. Leave these lanes to the same exact rule as every other boundary.
+            let clear = S::and(S::lt(S::splat(EDGE), rest), S::lt(rest, S::splat(1.0 - EDGE)));
             let step = S::and(step, S::lt(step, S::splat(127.0)));
             S::store_codes(p.codes.add(i), step, hand, null);
             let mut ask = S::signs(S::andnot(S::or(S::and(sure, clear), null), S::bits(1 << 31))) & (0xff >> (8 - lanes));

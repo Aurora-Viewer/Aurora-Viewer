@@ -388,6 +388,21 @@ fn packed(path: Path, sums: &[[f32; 4]], normals: &[[i8; 4]], scale: Vec3, bind:
 }
 
 #[test]
+fn half_turn_uses_the_vertex_packers_rounding() {
+    let normal = [0, 0, 127, 0];
+    let offsets = [0.0, -0.0, 1e-8, -1e-8, 2.4e-8, 3.2e-8, 4.1e-8, -4.1e-8];
+    for hand in [1.0, -1.0] {
+        let sums = offsets.map(|y| [-1.0, y, 0.0, hand]);
+        let expected = offsets.map(|y| crate::vertex::pack_tangent(normal, [-1.0, y, 0.0], hand));
+        for path in all_paths() {
+            let (codes, doubtful) = packed(path, &sums, &[normal; 8], Vec3::ONE, None);
+            assert_eq!(doubtful, sums.len(), "{path:?}");
+            assert_eq!(codes, expected, "{path:?}, hand {hand}");
+        }
+    }
+}
+
+#[test]
 fn codes_like_the_rule() {
     four(if cfg!(debug_assertions) { 8 } else { 64 }, |seed| {
         let mut r = Rng(u64::from(seed) * 0x9e37_79b9 + 1);
