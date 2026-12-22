@@ -541,6 +541,12 @@ loading and full-resolution photos use ordinary geometry settings.
   `refused`, `retry_queue` and frame time. More hits alone do not measure
   the CPU time saved. The test `a_zoom_burst_makes_room_for_small_rebuilt_levels_inside_the_existing_budget`
   runs the same sequence under both policies.
+  If a streamed face would grow a buffer under pressure, Aurora can free
+  one idle level whose contiguous spans cover the missing vertex or index
+  space. Check `released_for_upload` in `mesh cache`. A level still requested
+  or used in the same frame must remain intact. These checks use at most
+  32 of the usual collection budget per frame. `AURORA_MESH_REUSE=0`
+  disables this early release as well.
   A cold disk cache alone says nothing about repeated geometry work.
   A buffer growth needs both old and new storage during the copy. A
   failed growth alone does not measure total GPU memory usage.
@@ -6996,9 +7002,9 @@ both open states and the selection count. Capture at frame 620.
   generated one is not made and the meshes whose generated levels are held
   back, then `every object draws the geometry it asked for N ms after`,
   when the last generated level is drawn. Between the two, the far rows
-  first show the uploaded levels (flat sheets, balls). With spare workers
-  the repaired levels can appear in small batches before the usual two
-  seconds of calm (see `AURORA_LOD_AFTER_LOAD`). With `AURORA_LOD_AFTER_LOAD=off`
+  first show the uploaded levels (flat sheets, balls). With spare CPU
+  capacity, lighter high levels can appear while other assets are still
+  arriving (see `AURORA_LOD_AFTER_LOAD`). With `AURORA_LOD_AFTER_LOAD=off`
   both lines come at the same frame, later than the first one: the
   objects are drawn only once their generated levels are made.
   `field` shows the lighter versions of a dense high level instead: one
@@ -16201,12 +16207,14 @@ What the inventory must show with these scenarios:
 | `AURORA_ALT_SECONDS=<n>` | How long each half of the alternations of `AURORA_PIPELINE_FOLD`, `AURORA_PIPELINE_FOLD_MORE`, `AURORA_SHADER_PRUNE`, `AURORA_RT_SUN_MORE_PASS` and `AURORA_RT_GLASS` lasts (five seconds by default), to leave the seconds that follow a change out of a measure |
 | `AURORA_SHADER_RELOAD=1` or `watch` | The scene and water shaders read from the source checkout from the start; `watch`: reloaded each time one is saved (Dev Toolbox T2 reloads them on demand); development builds only |
 | `AURORA_DEMO_SHADER_RELOAD=<frame>` | The demo presses T2 (shader reload) at that frame |
-| `AURORA_MESH_ORDER=adaptive\|baseline\|asset` | Choose P22 adaptively, use Meshoptimizer alone, or keep the asset order |
+| `AURORA_MESH_CPU=portable\|sse41\|avx\|avx2` | Limit the instruction set used by Quasar mesh kernels |
+| `AURORA_VERTEX_BATCHES=0\|p18\|four\|1` | Select mesh vertex preparation for comparison |
+| `AURORA_MESH_ORDER=adaptive\|baseline\|asset` | Choose the Quasar sorter, Meshoptimizer, or the asset order |
 | `AURORA_TANGENT_CACHE=off\|memory\|disk` | Compare mesh tangent generation with memory or disk reuse separately |
 | `AURORA_LOD_HIGH_BANDS=<n>` | How many lighter versions of a dense high level are drawn, the finest first, 0 to 3 (3 by default): 0 draws the high levels as uploaded; with `AURORA_LOD_OBJECT_BANDS=2`, 1 is the single version of before, for an A/B measurement |
 | `AURORA_LOD_OBJECT_BANDS=<n>` | How many lighter versions of a dense high level objects have, each for half the size of the one before, 1 to 3 (3 by default, under about 1,500 pixels): 2 is the layout of before (under about 750 pixels), for an A/B measurement |
 | `AURORA_LOD_CACHE=off` | The generated levels of detail are made again each time, neither read from nor written to the disk cache (`scene/level_cache.rs`): to time the jobs, or compare |
-| `AURORA_LOD_AFTER_LOAD=off` or `<seconds>` | With "Repair poor levels of detail" or "Lighten dense meshes seen from a distance" on: `off` draws a mesh only once its generated level is made, as before, in place of as uploaded first; a number is the longest the generated levels wait while the scene loads (30 by default, 0: never) |
+| `AURORA_LOD_AFTER_LOAD=off` or `<seconds>` | `off` waits for the requested level on the first draw. A number controls the wait during loading (30 by default, 0 to skip the hold). Spare CPU capacity can admit lighter high versions earlier. |
 | `AURORA_LOD_REPAIR_BAR=1` | For a launch, the bar of Preferences › Graphics, "Mesh optimization": "Show the optimizations test bar" (off by default): at the bottom of the screen, for "Repair poor levels of detail" and "Lighten dense meshes seen from a distance": their switches, a flash of the objects each one changes, the cost of each combination (frame rate, graphics card time, triangles), the processor time of the mesh jobs and the long frames of the last 10 s, and the close-up of avatars (as uploaded or not, and its distance) |
 | `AURORA_DEBUG_GEOM_DELAY=<seconds>` | Every built geometry reaches the GPU that long after its job ended, as on a slow PC in a busy region |
 | `AURORA_BLEND_AO=new`, `none`, `old` or `alt` | Which blended faces take the screen-space occlusion and indirect light: those opaque to the eye and the fainter ones lying on a solid surface (default), none, all, or `none` by turns |
@@ -18486,50 +18494,44 @@ What the inventory must show with these scenarios:
   1600 × 900 and the frame is drawn again in the sorted order (the image
   stays the same as with `AURORA_OIT=0`). In `perf summary`, compare
   `g_transparent` with `AURORA_OIT=0` and `1`, `AURORA_AA=3` and `6`.
-- **`AURORA_LOD_AFTER_LOAD`** (`scene/lod_hold.rs`, `scene/meshes.rs`): with
-  one of the two settings of "Mesh optimization" on, a mesh is drawn as
-  uploaded first, from the block of its level alone as with the settings
-  off, and its generated levels (a repaired level, the lighter versions of
-  a dense high level) are made once the scene has loaded: no mesh
-  arriving, eight textures or fewer downloading or decoding, for two
-  seconds. An idle pool can start a small batch earlier. After 250 ms
-  without new geometry, pending visible textures, uploads or other jobs,
-  Aurora checks up to four waiting meshes if the last completed frame
-  used the current renderer settings. Each batch resumes where the last
-  one stopped, wrapping at the end without changing the order of release.
-  Pipeline builds can defer a batch without extending the two-second hold.
-  Each batch can start up to four requested levels of static meshes
-  with all source blocks in memory, using at most half the workers.
-  A pool with one worker skips these batches. No download starts for
-  them. With `AURORA_PROFILE=1`, look for
-  `generated levels of detail: N started from memory while idle`.
-  Loading that starts again holds the remaining work back, and the levels
-  of a mesh held for 30 seconds are made although the scene still loads,
-  each mesh after its own wait. What an earlier visit kept in the disk
-  cache does not wait: a repaired level is taken by the first geometry of
-  its level, and a lighter version of a high level as soon as it is asked
-  for (its job reads the cache alone; with nothing kept it makes nothing
-  and the version is held back like the others). `off` is the
-  order before, to compare both in one build: a level under the high one
-  is built generated first, after the block of the high level came, and an
-  object with nothing to draw waits for the generated geometry it asks
-  for. A number is the longest hold in seconds (`0`: the generated levels
-  never wait, the meshes are only drawn as uploaded first; `120` to see a
-  long arrival through). What to look at, on the grid with the test bar
-  (`AURORA_LOD_REPAIR_BAR=1`) or in `AURORA_DEMO_LOD_REPAIR`: on arrival
-  the meshes appear as fast as with the two settings off, some with the
-  poor levels their creators left (flat sheets far away), then the
-  repaired and lighter versions replace them once the loading calms down.
-  The log says when: `generated levels of detail: those of N meshes let
-  go after up to S s (the scene is calm)`. In an arrival longer than the
-  hold each mesh waits its own time, and the log tells of those let go
-  every 10 s: `… let go after S s each (held long enough, the scene still
-  loads)`. The `mesh load:` line ends with the lighter high levels tried
-  from the disk cache while the scene loaded, `N taken, M not kept`: in a
-  place seen before nearly all are taken, and the dense high levels are
-  drawn for a few frames only. The setting is read at start; the levels drawn in the
-  end, the counts of the `mesh load:` line and the disk cache are the
-  same either way.
+- **`AURORA_LOD_AFTER_LOAD`** (`scene/lod_hold.rs`, `scene/meshes.rs`).
+  With either mesh optimization enabled, Aurora can show the uploaded
+  geometry first. A cached repair can supply the first geometry of a
+  lower level. A cached lighter high level can be used as soon as the
+  viewer requests that version. A cache miss leaves the original visible.
+  - With "Lighten dense meshes seen from a distance" enabled and at least
+    two workers, Aurora measures total CPU use in the background while
+    meshes arrive or jobs wait. Samples are at least 125 ms apart.
+    Below 70% it can build lighter versions of static and worn meshes
+    already in memory while unrelated downloads continue. New scene
+    arrivals and queued results take priority. While the renderer is
+    preparing its pipelines, at most one build can start. A frame taking
+    over 1.5 times the usual interval and over 25 ms pauses starts for
+    250 ms.
+    Each build uses one worker. Up to half the pool, capped at four, can
+    work on these versions. At least one worker stays available for
+    initial loading. With `AURORA_PROFILE=1`, check
+    `generated levels of detail: started=N room=R cpu=P% calm=C queued=Q`.
+  - Lower-level repairs and requests missing source blocks return to
+    normal scheduling after two seconds with no initial mesh work and
+    at most eight textures downloading or decoding, or when their wait
+    expires. Repair-only mode keeps its early batches of local static
+    meshes after 250 ms of idle time. Single-worker pools retain the
+    regular calm-scene timing. Look for `the scene is calm` and
+    `held long enough` on those paths.
+  - A number sets the wait in seconds, 30 by default. In a continuously
+    busy scene, an overdue high version can start singly every 500 ms
+    with spare workers and a stable frame interval. When the machine
+    reports CPU use, even this path needs more than one logical
+    processor's worth of free time. This threshold governs scheduling.
+    Completion depends on the worker pool and the GPU.
+    `0` keeps the uploaded-first path with no hold. `off` restores the
+    order where the requested generated level can delay the first draw.
+  - Compare cold and warm visits with the same graphics settings and
+    camera path. Watch the two arrival times in `AURORA_DEMO_LOD_REPAIR`
+    and the jobs, triangles and disk cache counts on the `mesh load:`
+    line. Cache hits should avoid simplification. Check the first draw
+    separately from the point at which all requested versions are bound.
 - **`AURORA_LOD_REPAIR_BAR=1`** (`app/lod_repair_bar.rs`; the same bar as
   Preferences › Graphics, "Mesh optimization": "Show the optimizations test
   bar", for one launch and without touching the settings): on the grid or
@@ -18543,7 +18545,11 @@ What the inventory must show with these scenarios:
   changes and makes them flash for 2.4 s with the overlay of a selected
   face: the objects drawn with a level the repair replaces, in either
   mode, and the objects drawn now from the lighter version of their high
-  level (none while that setting is off, nor up close). Nothing in the bar
+  level (none while that setting is off, nor up close). With the same
+  framing, focusing a wearer should preserve the lighter rigged version.
+  Zoom in close enough to restore the uploaded geometry, then return to
+  the original framing and click the button again after the flash ends.
+  The worn object should be highlighted again. Nothing in the bar
   changes the level of detail factor of Preferences › Graphics: it stays
   as the user set it. Under the two settings, a third row is for what avatars wear: the
   switch "Avatars as uploaded closer than" and the distance in a field
@@ -18572,35 +18578,50 @@ What the inventory must show with these scenarios:
   to read a test on the grid afterwards. The lines grow the bar upwards:
   the controls under them do not move. With vertical sync the frame rate
   is capped: compare the time of the graphics card and the triangles.
+- **`AURORA_MESH_CPU=portable|sse41|avx|avx2`** caps the CPU path used
+  by Quasar for the lifetime of the process. By default the viewer
+  checks the processor and OS at startup of the first mesh operation.
+  Unsupported requests use the best available lower path. Restart after
+  changing the variable. Use the same meshes and an isolated cold cache
+  in each run. Compare positions, packed normals and tangents, UVs,
+  skin records, bounds and triangle order. `portable` uses no optional
+  x86 extensions in the mesh kernels.
+- **`AURORA_MESH_TEST_ROUNDS=2`** doubles the number of generated LLSD
+  inputs in the `aurora-mesh` decoder comparisons. The default multiplier
+  is 1. This variable only affects tests.
+- **Multi-material mesh uploads.** On a machine with a GPU, run
+  `cargo test --workspace --locked mesh_materials_share_a_chunk -- --ignored --nocapture`.
+  Check the log for an available adapter. The test leaves room for just
+  one material in the current staging chunk, then uploads a mesh with
+  two occupied material slots and two empty ones. It reads the vertex,
+  skin and padded index streams back from the GPU. Both populated slots
+  should use the same new chunk and release their regions independently.
 - **`AURORA_VERTEX_BATCHES=0|p18|four|1`** selects scalar preparation,
-  P18, P26 limited to groups of four or automatic P26 (default). Restart
-  after changing it. Keep the same tangent generator and cache settings.
+  P18, P26 in groups of four, or Quasar (default). Restart after
+  changing it. Keep the same tangent generator and cache settings.
   With `AURORA_PROFILE=1`, compare `mesh vertices` for the same frames
   of `AURORA_DEMO_LOD_REPAIR=field`. The `wide` count is the subset of
-  `batched` processed in groups of eight. It requires AVX2 on x86-64,
-  at least 32 vertices and a complete face without a bind transform.
-  `four` tests the SSE2 vertex path on x86-64 without changing the
-  tangent generator's CPU detection. Expect `mode=p26-sse2` and zero
-  wide vertices. Check that
-  total vertices (`batched` plus `scalar`) and geometry agree. The summed
+  `batched` prepared by the eight-lane AVX or AVX2 kernel. A short
+  last group counts only the vertices stored. The `four` diagnostic
+  reports `mode=p26-four` and zero wide vertices. Check that the total
+  vertices (`batched` plus `scalar`) and geometry agree. The summed
   worker time includes allocation and transformation and can overlap
-  across threads. Run `cargo test --workspace --locked scene::jobs`
+  across threads. Run `cargo.exe test --workspace --locked scene::jobs`
   for snorm8, UV, bounds and bind transform checks.
 - **`AURORA_ISOLATE_LARGE_MESHES=0`** disables the extra worker for
   expensive mesh levels on machines with up to four shared workers.
   Leave unset for normal operation. With profiling, enable the
   `aurora_viewer::scene::jobs` and `aurora_viewer::scene::tangents` info
   logs. `large mesh` samples show queue wait separately from work.
-  `slow mesh tangents` samples show faces taking at least 500 ms, the
-  attempt result, time in the fast path and time in the reference path
-  including welding. Compare on the same cold cache. Run
+  `slow mesh tangents` samples show faces taking at least 500 ms, their
+  input size, whether the result uses split indices, and total worker
+  time including welding. Compare on the same cold cache. Run
   `cargo test --workspace --locked large_mesh_` to check the queue
   limit and that a blocked level leaves the shared worker available.
-- **`AURORA_MESH_ORDER=adaptive|baseline`** compares the default Windows
-  x64 selector with the original Meshoptimizer call. The `p22` counter
-  tracks the selected implementation including its P23 to P26 updates.
-  Use the earlier binary to compare the entire P20 and P22 build with
-  P26. The decoder and tangent improvements apply to both order modes.
+- **`AURORA_MESH_ORDER=adaptive|baseline`** compares Quasar with
+  the original Meshoptimizer call. The `p22` counter includes the
+  current Rust kernel and direct recognition of unchanged triangle
+  order. The decoder and tangent improvements apply to both modes.
   Leave vertex preparation unchanged to isolate the cost of ordering.
   Each `mesh order` sample counts faces and triangles by implementation.
   Its elapsed worker time includes the choice. Ordered cache replays
@@ -18608,27 +18629,30 @@ What the inventory must show with these scenarios:
   Use meshes with adjacent and scattered triangles to exercise both
   decisions. Compare transparency in `AURORA_DEMO_HAIR_CARDS=160,layered,outer`.
   Run `cargo test --workspace --locked mesh::` for exact index comparisons.
-- **`AURORA_TANGENT_PROTOTYPE=0|1`** selects the reference generator
-  or P16 (default). Restart after changing it. Both use the same packed
-  vertex format and separate cache keys. P16 detects AVX2 at run time
-  and works without it. Unsupported faces use the reference calculation.
-  Run `cargo test --workspace --locked scene::tangent` for packed vertex,
-  split order, source index, mirrored UV, fallback and replay checks.
-  Compare the two modes at the same camera in `AURORA_DEMO_BUMP=sphere`
-  and `AURORA_DEMO_LOD_REPAIR=field` with `AURORA_TANGENT_CACHE=off`.
+- **Mesh tangent generation** runs in the viewer on all CPUs. The log
+  reports `quasar-avx2`, `quasar-avx`, `quasar-sse41` or
+  `quasar-portable` as selected above.
+  Run `cargo test --workspace --locked scene::tangent` for comparisons
+  against MikkTSpace, including opposite directions, collapsed faces,
+  mirrored UVs, index overflow, split order and source indices.
+  Compare builds at the same camera in `AURORA_DEMO_BUMP=sphere` and
+  `AURORA_DEMO_LOD_REPAIR=field` with `AURORA_TANGENT_CACHE=off`.
   With `AURORA_PROFILE=1`, each `tangent generation` line counts faces
-  processed by each generator, input corners and summed worker time in
-  milliseconds for that interval. Cache hits bypass these counters. The
-  worker time can overlap across threads. Compare like numbers of corners.
+  with welded indices, other faces (unsplit or skipped), input corners
+  and summed worker milliseconds. Cache hits bypass these counters.
+  Worker time can overlap across threads. Compare like numbers of corners.
 - **`AURORA_TANGENT_CACHE`** controls reuse of packed MikkTSpace tangents.
+  When seam splitting would exceed the 16-bit index range, the cache
+  contains a packed direction for each original vertex. Check this case
+  with `original_vertex_frames_are_shared_and_replayed_from_disk`.
   The default shares faces from 128 triangles in memory and uses the
   sealed mesh cache from 4,096 triangles when a disk cache is available.
   `memory` keeps eligible faces in the bounded session cache only.
   `disk` uses only the large-face disk path. `off` computes every face.
-  Run `AURORA_DEMO_LOD_REPAIR=field` three times in the same initially
-  empty test installation. The second launch can reuse the large uploaded
-  faces. Generated levels saved with quantized normals first cache their
-  large faces when read back, for reuse on the third launch.
+  Run `AURORA_DEMO_LOD_REPAIR=field` twice in the same initially empty
+  test installation. The second launch can reuse large faces from both
+  uploaded and generated levels because the level cache restores the
+  exact normals used to compute their tangent frames.
   In the default mode, large faces can also count as memory replays
   when workers share a calculation or when the session cache has spare
   room for their seam splits and triangle order. To test disk reads

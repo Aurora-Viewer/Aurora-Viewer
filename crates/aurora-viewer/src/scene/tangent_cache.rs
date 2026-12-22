@@ -1,9 +1,12 @@
-//! Disk files contain only the signed tangent byte of each original
-//! triangle corner. Faces kept locally can also reuse their seam splits
-//! and draw order. Positions, UVs and skin weights are always current.
+//! Reuse tangents, seam splits and GPU triangle order. Positions,
+//! texture coordinates and skin weights come from the current job.
+//! The original corner format remains the fallback when a compact
+//! representation would take more bytes.
+
+mod prepared;
 
 use super::jobs::order_mesh;
-use super::tangents::{self, Welded};
+use super::tangents::{self, Layout, Welded};
 use crate::cache;
 use aurora_assets::MeshFace;
 use aurora_render::Vertex;
@@ -16,9 +19,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
 
-// Bump for changes to bevy_mikktspace (1.0.0), its input transforms,
+// Bump for changes to the indexed frame generator, input transforms,
 // normal quantization or pack_tangent.
-const FORMAT: &[u8; 5] = b"AUTG\x02";
+const FORMAT: &[u8; 5] = b"AUTG\x06";
+// Overflows use one code per source vertex. No split map is needed.
+const ORIGINAL: &[u8; 5] = b"AUTG\x05";
+const MAX_VERTICES: usize = u16::MAX as usize + 1;
 const HEADER: usize = FORMAT.len() + 32;
 const MIN_CORNERS: usize = 3 * 128;
 const DISK_CORNERS: usize = 3 * 4096;
@@ -72,6 +78,7 @@ enum CachedFace {
     },
     // Large faces in forced memory mode still cost one byte per corner.
     Corners(Box<[u8]>),
+    Original(Box<[u8]>),
 }
 
 impl CachedFace {
@@ -98,9 +105,14 @@ impl CachedFace {
         }
     }
 
-    fn replay(&self, vertices: &[Vertex], original: &[u16]) -> Option<Welded> {
+    fn from_original(vertices: &[Vertex]) -> Self {
+        Self::Original(vertices.iter().map(|v| v.normal[3] as u8).collect())
+    }
+
+    fn replay(&self, vertices: &mut [Vertex], original: &[u16]) -> Option<Layout> {
         match self {
-            Self::Corners(codes) => tangents::weld_packed(vertices, original, codes).map(ordered),
+            Self::Corners(codes) => tangents::weld_packed(vertices, original, codes).map(ordered).map(Layout::Indexed),
+            Self::Original(codes) => apply_original(vertices, codes),
             Self::Welded {
                 indices,
                 sources,
@@ -115,11 +127,11 @@ impl CachedFace {
                         v
                     })
                     .collect();
-                Some(Welded {
+                Some(Layout::Indexed(Welded {
                     vertices,
                     indices: indices.to_vec(),
                     sources: sources.to_vec(),
-                })
+                }))
             }
         }
     }
@@ -187,24 +199,6 @@ impl Recent {
     }
 }
 
-/// A generated level is saved with octahedral normals. Wait until it is
-/// restored to cache its large faces on disk: the exact inputs used for
-/// shading then differ from those of the freshly generated geometry.
-#[derive(Clone)]
-pub(super) struct ForLevel {
-    pub(super) store: Arc<Store>,
-    pub(super) freshly_generated: bool,
-}
-
-impl ForLevel {
-    pub(super) fn weld(&self, face: &MeshFace, vertices: &mut [Vertex], bind: Option<Mat4>) -> Option<Welded> {
-        if self.freshly_generated && self.store.disk && face.indices.len() >= DISK_CORNERS {
-            return tangents::generate(face, vertices, bind).map(ordered);
-        }
-        self.store.weld(face, vertices, bind)
-    }
-}
-
 #[derive(Default)]
 pub(super) struct Store {
     pub(super) dir: PathBuf,
@@ -237,16 +231,21 @@ impl Store {
         )
     }
 
-    fn weld(&self, face: &MeshFace, vertices: &mut [Vertex], bind: Option<Mat4>) -> Option<Welded> {
+    pub(super) fn weld(&self, face: &MeshFace, vertices: &mut [Vertex], bind: Option<Mat4>) -> Option<Welded> {
         let n = face.indices.len();
         let disk = self.disk && n >= DISK_CORNERS;
-        let memory = self.memory && !disk && n <= MEMORY_DATA && vertices.len() == face.positions.len();
-        if !(MIN_CORNERS..=MAX_CORNERS).contains(&n) || !(memory || disk) || !cacheable(face, bind) {
+        let memory = self.memory && !disk && n <= MEMORY_DATA;
+        if !(MIN_CORNERS..=MAX_CORNERS).contains(&n)
+            || !(memory || disk)
+            || vertices.len() != face.positions.len()
+            || vertices.len() > MAX_VERTICES
+            || !cacheable(face, bind)
+        {
             return tangents::generate(face, vertices, bind).map(ordered);
         }
         let compute = |v: &mut [Vertex]| {
             self.computed.fetch_add(1, Relaxed);
-            tangents::generate(face, v, bind)
+            tangents::calculate(face, v, bind)
         };
         if memory {
             let key = fingerprint(face, bind);
@@ -256,60 +255,80 @@ impl Store {
                 .unwrap_or_else(|e| e.into_inner())
                 .slot(key, CachedFace::charge(n));
             let Some(slot) = slot else {
-                return compute(vertices).map(ordered);
+                return compute(vertices).and_then(Layout::welded).map(ordered);
             };
             // Only a leaf CPU calculation can hold this slot. No nested
             // jobs, disk, staging or GPU work while another worker waits.
             let mut first = None;
             let cached = slot.get_or_init(|| {
                 first = Some(compute(vertices));
-                Some(CachedFace::capture(first.as_mut()?.as_mut()?))
+                Some(match first.as_mut()?.as_mut()? {
+                    Layout::Indexed(welded) => CachedFace::capture(welded),
+                    Layout::Original => CachedFace::from_original(vertices),
+                })
             });
             if let Some(result) = first {
-                return result;
+                return result.and_then(Layout::welded);
             }
             if let Some(cached) = cached
-                && let Some(welded) = cached.replay(vertices, &face.indices)
+                && let Some(layout) = cached.replay(vertices, &face.indices)
             {
                 self.memory_hits.fetch_add(1, Relaxed);
-                return Some(welded);
+                return layout.welded();
             }
-            return compute(vertices).map(ordered);
+            return compute(vertices).and_then(Layout::welded).map(ordered);
         }
         let key = fingerprint(face, bind);
         // Keep at most a quarter of the session budget per disk-backed
         // face. No lock covers the disk access, ordering or slice copies.
-        let reuse = self.memory && vertices.len() == face.positions.len() && 2 * n <= MEMORY_DATA / 4;
-        if reuse {
+        if self.memory {
             let slot = self.recent.lock().unwrap_or_else(|e| e.into_inner()).find(&key);
             if let Some(Some(saved)) = slot.as_ref().and_then(|s| s.get())
-                && let Some(welded) = saved.replay(vertices, &face.indices)
+                && let Some(layout) = saved.replay(vertices, &face.indices)
             {
                 self.memory_hits.fetch_add(1, Relaxed);
-                return Some(welded);
+                return layout.welded();
             }
         }
         let size = HEADER + n;
         let Some((writer, charge)) = WRITER.as_ref().and_then(|w| w.reserve(size).map(|charge| (w, charge))) else {
-            return compute(vertices).map(ordered);
+            return compute(vertices).and_then(Layout::welded).map(ordered);
         };
-        let finish = |welded| {
-            let welded = ordered(welded);
-            let count = 2 * welded.indices.len() + 3 * welded.sources.len();
-            if reuse && count <= MEMORY_DATA / 4 {
+        let finish = |layout: Layout, vertices: &[Vertex]| {
+            let count = match &layout {
+                Layout::Indexed(w) => 2 * w.indices.len() + 3 * w.sources.len(),
+                Layout::Original => vertices.len(),
+            };
+            if self.memory && count <= MEMORY_DATA / 4 {
                 let slot = self.recent.lock().unwrap_or_else(|e| e.into_inner()).spare(key, count);
                 if let Some(slot) = slot {
-                    let _ = slot.set(Some(CachedFace::from_ordered(&welded)));
+                    let saved = match &layout {
+                        Layout::Indexed(w) => CachedFace::from_ordered(w),
+                        Layout::Original => CachedFace::from_original(vertices),
+                    };
+                    let _ = slot.set(Some(saved));
                 }
             }
-            welded
+            layout.welded()
         };
         let path = file_path(&self.dir, &key);
-        if let Some(codes) = read(&path, &key, n)
-            && let Some(welded) = tangents::weld_packed(vertices, &face.indices, &codes)
-        {
-            self.disk_hits.fetch_add(1, Relaxed);
-            return Some(finish(welded));
+        if let Some(record) = read(&path, &key, n) {
+            let codes = &record[HEADER..];
+            // Migrate on the first hit when we can save room and future
+            // sorts. The existing corner codes replace tangent generation.
+            if codes.len() == n && n <= prepared::MAX_CORNERS && super::jobs::legacy_triangle_order() {
+                if let Some(mut welded) = tangents::weld_packed(vertices, &face.indices, codes) {
+                    let bytes = capture(face, &key, &mut welded);
+                    if bytes.len() < size {
+                        writer.write_reserved(path, bytes, charge);
+                    }
+                    self.disk_hits.fetch_add(1, Relaxed);
+                    return finish(Layout::Indexed(welded), vertices);
+                }
+            } else if let Some(layout) = restore(face, vertices, &record) {
+                self.disk_hits.fetch_add(1, Relaxed);
+                return finish(layout, vertices);
+            }
         }
         // Share concurrent misses only after disk I/O. Only a leaf CPU
         // calculation can hold this slot while another worker waits.
@@ -317,25 +336,32 @@ impl Store {
         let mut first = None;
         let bytes = slot.codes.get_or_init(|| {
             first = Some(compute(vertices));
-            let welded = first.as_ref()?.as_ref()?;
-            let mut bytes = Vec::with_capacity(size);
-            bytes.extend_from_slice(FORMAT);
-            bytes.extend_from_slice(&key);
-            bytes.extend(packed(welded));
-            Some(bytes)
+            Some(match first.as_mut()?.as_mut()? {
+                Layout::Indexed(welded) => capture(face, &key, welded),
+                Layout::Original => {
+                    let mut record = Vec::with_capacity(HEADER + vertices.len());
+                    record.extend_from_slice(ORIGINAL);
+                    record.extend_from_slice(&key);
+                    record.extend(vertices.iter().map(|v| v.normal[3] as u8));
+                    record
+                }
+            })
         });
         let result = if let Some(result) = first {
             result
         } else if let Some(bytes) = bytes
-            && let Some(welded) = tangents::weld_packed(vertices, &face.indices, &bytes[HEADER..])
+            && let Some(layout) = restore(face, vertices, bytes)
         {
             self.memory_hits.fetch_add(1, Relaxed);
-            Some(welded)
+            Some(layout)
         } else {
-            compute(vertices)
+            compute(vertices).map(|layout| match layout {
+                Layout::Indexed(w) => Layout::Indexed(ordered(w)),
+                Layout::Original => Layout::Original,
+            })
         };
         slot.publish(writer, path);
-        result.map(finish)
+        result.and_then(|layout| finish(layout, vertices))
     }
 
     fn missing(&self, key: Key, charge: cache::Reservation) -> Arc<Pending> {
@@ -392,21 +418,11 @@ fn cacheable(face: &MeshFace, bind: Option<Mat4>) -> bool {
         && finite(face.uvs.as_flattened())
 }
 
-// Hash the decoded inputs, including the actual reconstructed normals of
-// generated LODs. A level read back with quantized normals cannot inherit
-// tangents computed before quantization. Skin weights are applied later.
+// Hash the exact decoded inputs, including the normals of generated
+// levels. Skin weights are applied later. Both encodings share the key.
 fn fingerprint(face: &MeshFace, bind: Option<Mat4>) -> Key {
-    generator_fingerprint(face, bind, tangents::p16_enabled())
-}
-
-fn generator_fingerprint(face: &MeshFace, bind: Option<Mat4>, p16: bool) -> Key {
     let mut hash = Sha256::new();
     hash.update(FORMAT);
-    // Keep existing reference entries usable when comparing generators.
-    // A P16 run must never feed its own results back to that comparison.
-    if p16 {
-        hash.update(b"P16\0");
-    }
     // Platform math (in particular atan2) can round at a code boundary.
     hash.update(std::env::consts::OS);
     hash.update([0]);
@@ -438,25 +454,86 @@ fn file_path(dir: &Path, key: &Key) -> PathBuf {
     cache::path(dir, "mesh", &id, "tg")
 }
 
+/// Capture against the original triangle order, then leave the result
+/// sorted for this draw. Baseline and adaptive sorting give the same order.
+/// The optional asset-order comparison can ignore a saved permutation.
+fn capture(face: &MeshFace, key: &Key, welded: &mut Welded) -> Vec<u8> {
+    let corners = face.indices.len();
+    let raw = |w: &Welded| {
+        let mut bytes = Vec::with_capacity(HEADER + corners);
+        bytes.extend_from_slice(FORMAT);
+        bytes.extend_from_slice(key);
+        bytes.extend(packed(w));
+        bytes
+    };
+    if corners > prepared::MAX_CORNERS || !super::jobs::legacy_triangle_order() {
+        let bytes = raw(welded);
+        order_mesh(&mut welded.indices, welded.vertices.len());
+        return bytes;
+    }
+    let (sorted, sources) = super::jobs::order_mesh_for_cache(&welded.indices, welded.vertices.len());
+    let bytes = prepared::encode(key, face.positions.len(), &face.indices, welded, &sorted, sources).unwrap_or_else(|| raw(welded));
+    welded.indices = sorted;
+    bytes
+}
+
+fn apply_original(vertices: &mut [Vertex], codes: &[u8]) -> Option<Layout> {
+    if vertices.len() != codes.len() {
+        return None;
+    }
+    for (v, &code) in vertices.iter_mut().zip(codes) {
+        v.normal[3] = code as i8;
+    }
+    Some(Layout::Original)
+}
+
+fn restore(face: &MeshFace, vertices: &mut [Vertex], record: &[u8]) -> Option<Layout> {
+    let codes = record.get(HEADER..)?;
+    if record.starts_with(ORIGINAL) {
+        return apply_original(vertices, codes);
+    }
+    let welded = if record.starts_with(FORMAT) {
+        tangents::weld_packed(vertices, &face.indices, codes).map(ordered)?
+    } else {
+        prepared::restore(vertices, &face.indices, codes, super::jobs::legacy_triangle_order())?
+    };
+    Some(Layout::Indexed(welded))
+}
+
 fn read(path: &Path, key: &Key, count: usize) -> Option<Vec<u8>> {
     let mut reader = cache::reader(path).ok()?;
-    if reader.len() != (HEADER + count) as u64 {
+    let len = usize::try_from(reader.len()).ok()?.checked_sub(HEADER)?;
+    if len == 0 || len > count {
         return None;
     }
     let mut header = [0; HEADER];
     reader.read_exact(&mut header).ok()?;
-    if !header.starts_with(FORMAT) || header[FORMAT.len()..] != key[..] {
+    if header[FORMAT.len()..] != key[..] {
         return None;
     }
-    let mut codes = vec![0; count];
-    reader.read_exact(&mut codes).ok()?;
-    crate::disk_io::read(crate::disk_io::Origin::Meshes, HEADER + count);
-    // Signed -128 is outside pack_tangent's range. Zero is a valid fallback.
-    if codes.contains(&128) {
+    // A compact record is strictly shorter than a corner stream.
+    // The tags keep truncated records from masquerading as other layouts.
+    let original = header.starts_with(ORIGINAL);
+    let valid = if original {
+        count > MAX_VERTICES && len <= MAX_VERTICES
+    } else if len == count {
+        header.starts_with(FORMAT)
+    } else {
+        header.starts_with(prepared::TAG)
+    };
+    if !valid {
+        return None;
+    }
+    let mut bytes = vec![0; HEADER + len];
+    bytes[..HEADER].copy_from_slice(&header);
+    reader.read_exact(&mut bytes[HEADER..]).ok()?;
+    crate::disk_io::read(crate::disk_io::Origin::Meshes, bytes.len());
+    // The compact reader validates its own tangent section.
+    if (len == count || original) && bytes[HEADER..].contains(&128) {
         return None;
     }
     cache::touch_reader(reader);
-    Some(codes)
+    Some(bytes)
 }
 
 #[cfg(test)]
@@ -497,15 +574,6 @@ mod tests {
         assert_eq!(a.indices, b.indices);
         assert_eq!(a.sources, b.sources);
         assert!(packed(a).eq(packed(b)));
-    }
-
-    #[test]
-    fn p16_and_reference_do_not_replay_each_others_results() {
-        let face = panels(1);
-        let reference = generator_fingerprint(&face, None, false);
-        let p16 = generator_fingerprint(&face, None, true);
-        assert_ne!(reference, p16);
-        assert_eq!(fingerprint(&face, None), if tangents::p16_enabled() { p16 } else { reference });
     }
 
     #[test]
@@ -621,28 +689,62 @@ mod tests {
     }
 
     #[test]
-    fn large_generated_levels_wait_for_their_restored_normals() {
-        let f = panels(DISK_CORNERS / 12);
-        let reference = prepare(&f, &Store::default());
-        let access = ForLevel {
-            store: Arc::new(Store {
-                disk: true,
-                memory: true,
-                dir: std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()),
-                ..Store::default()
-            }),
-            freshly_generated: true,
-        };
-        let mut v: Vec<_> = (0..f.positions.len())
-            .map(|i| Vertex::new(f.positions[i], f.normals[i], f.uvs[i]))
+    fn a_generated_level_reuses_its_first_tangent_file() {
+        use crate::scene::level_cache::{self, Origin, Source};
+        let dir = std::env::temp_dir().join(format!("aurora-generated-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("mesh")).unwrap();
+        let path = dir.join("mesh").join("test.lv31");
+        let mut src = panels(DISK_CORNERS / 12);
+        // Keep one mirrored seam and give the other panels a single UV island.
+        for uvs in src.uvs.as_chunks_mut::<6>().0.iter_mut().skip(1) {
+            uvs[4][0] = 2.0;
+            uvs[5][0] = 2.0;
+        }
+        let mut numbers = Vec::new();
+        let mut numbering = vec![None; src.positions.len()];
+        let indices = src
+            .indices
+            .iter()
+            .map(|&i| {
+                *numbering[usize::from(i)].get_or_insert_with(|| {
+                    numbers.push(u32::from(i));
+                    (numbers.len() - 1) as u16
+                })
+            })
             .collect();
-        same(&reference, &access.weld(&f, &mut v, None).unwrap());
-        assert_eq!(access.store.stats(), (0, 0, 0));
-        let small = panels(MIN_CORNERS / 12);
-        v.truncate(small.positions.len());
-        access.weld(&small, &mut v, None).unwrap();
-        access.weld(&small, &mut v, None).unwrap();
-        assert_eq!(access.store.stats(), (1, 1, 0));
+        let mut face = MeshFace {
+            positions: numbers.iter().map(|&i| src.positions[i as usize]).collect(),
+            normals: src.normals.clone(),
+            uvs: numbers.iter().map(|&i| src.uvs[i as usize]).collect(),
+            indices,
+            ..Default::default()
+        };
+        let from = [src];
+        face.normals.fill([0.00012345, 0.00006789, 1.0]);
+        let origin = Origin {
+            faces: std::borrow::Cow::Borrowed(&from),
+            vertices: vec![numbers],
+        };
+        let made = (Source::Level, std::slice::from_ref(&face), &origin);
+        assert!(level_cache::save(None, &path, 0.001, Some(made), None));
+        let store = Store::disk(dir.clone());
+        let mut vertices: Vec<_> = (0..face.positions.len())
+            .map(|i| Vertex::new(face.positions[i], face.normals[i], face.uvs[i]))
+            .collect();
+        let first = store.weld(&face, &mut vertices, None).unwrap();
+        flush();
+        assert_eq!(store.stats(), (1, 0, 0));
+
+        let key = fingerprint(&face, None);
+        let file = file_path(&dir, &key);
+        let data = cache::read(&file).unwrap();
+        assert!(data.starts_with(prepared::TAG));
+        assert!(data.len() < HEADER + face.indices.len());
+        let restored = level_cache::load(&path).unwrap().faces(Some(&from)).unwrap();
+        let reopened = Store::disk(dir.clone());
+        same(&first, &prepare(&restored[0], &reopened));
+        assert_eq!(reopened.stats(), (0, 0, 1));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -702,6 +804,91 @@ mod tests {
     }
 
     #[test]
+    fn old_corner_files_can_upgrade_without_generating_tangents() {
+        let dir = std::env::temp_dir().join(format!("aurora-order-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("mesh")).unwrap();
+        let mut f = panels(DISK_CORNERS / 12);
+        for uvs in f.uvs.as_chunks_mut::<6>().0 {
+            uvs[4][0] = 2.0;
+            uvs[5][0] = 2.0;
+        }
+        let mut vertices: Vec<_> = (0..f.positions.len())
+            .map(|i| Vertex::new(f.positions[i], f.normals[i], f.uvs[i]))
+            .collect();
+        let natural = tangents::generate(&f, &mut vertices, None).unwrap();
+        let key = fingerprint(&f, None);
+        let path = file_path(&dir, &key);
+        let mut raw = Vec::from(FORMAT.as_slice());
+        raw.extend_from_slice(&key);
+        raw.extend(packed(&natural));
+        cache::write(&path, &raw).unwrap();
+        let reference = ordered(natural);
+        let store = Store::disk(dir.clone());
+        same(&reference, &prepare(&f, &store));
+        flush();
+        let file = cache::read(&path).unwrap();
+        assert!(file.starts_with(prepared::TAG));
+        assert!(file.len() < raw.len());
+        same(&reference, &prepare(&f, &store));
+        assert_eq!(store.stats(), (0, 0, 2));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn original_vertex_frames_are_shared_and_replayed_from_disk() {
+        let dir = std::env::temp_dir().join(format!("aurora-original-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("mesh")).unwrap();
+        let face = panels(8193);
+        let vertices: Vec<_> = (0..face.positions.len())
+            .map(|i| Vertex::new(face.positions[i], face.normals[i], face.uvs[i]))
+            .collect();
+        let get = |store: &Store| {
+            let mut out = vertices.clone();
+            assert!(store.weld(&face, &mut out, None).is_none());
+            out.into_iter().map(|v| v.normal[3]).collect::<Vec<_>>()
+        };
+        let memory = Store::memory();
+        let expected = get(&memory);
+        assert!(expected.iter().any(|&v| v != 0));
+        assert_eq!(get(&memory), expected);
+        assert_eq!(memory.stats(), (1, 1, 0));
+
+        let store = Store {
+            memory: true,
+            ..Store::disk(dir.clone())
+        };
+        assert_eq!(get(&store), expected);
+        assert_eq!(get(&store), expected);
+        flush();
+        assert_eq!(store.stats(), (1, 1, 0));
+        let key = fingerprint(&face, None);
+        let path = file_path(&dir, &key);
+        let bytes = cache::read(&path).unwrap();
+        assert!(bytes.starts_with(ORIGINAL));
+        assert_eq!(bytes.len(), HEADER + vertices.len());
+
+        let reopened = Store::disk(dir.clone());
+        assert_eq!(get(&reopened), expected);
+        assert_eq!(reopened.stats(), (0, 0, 1));
+        for change in 0..3 {
+            let mut broken = bytes.clone();
+            match change {
+                0 => {
+                    broken.pop();
+                }
+                1 => broken[HEADER] = 128,
+                _ => broken[..FORMAT.len()].copy_from_slice(FORMAT),
+            }
+            cache::write(&path, &broken).unwrap();
+            assert_eq!(get(&reopened), expected);
+            flush();
+            assert_eq!(cache::read(&path).unwrap(), bytes);
+        }
+        assert_eq!(reopened.stats(), (3, 0, 1));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn disk_replays_only_complete_matching_faces() {
         let dir = std::env::temp_dir().join(format!("aurora-tangents-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(dir.join("mesh")).unwrap();
@@ -716,6 +903,13 @@ mod tests {
         let key = fingerprint(&f, None);
         let path = file_path(&dir, &key);
         let valid = cache::read(&path).unwrap();
+        // A prior generator tag cannot supply this face, even with
+        // a matching key or an otherwise well-formed payload.
+        let mut previous = Vec::from(b"AUTG\x02".as_slice());
+        previous.extend_from_slice(&key);
+        previous.resize(HEADER + f.indices.len(), 1);
+        cache::write(&path, &previous).unwrap();
+        assert!(read(&path, &key, f.indices.len()).is_none());
         for i in [0, FORMAT.len(), HEADER, valid.len()] {
             let mut broken = valid.clone();
             if i == valid.len() {
