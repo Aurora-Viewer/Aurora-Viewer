@@ -5,11 +5,13 @@
 //   newview/llmanipscale.cpp, newview/llmanipscale.h,
 //   newview/llmaniptranslate.cpp, newview/llmaniptranslate.h,
 //   newview/llselectmgr.cpp, newview/llselectmgr.h, llui/llui.cpp,
-//   llui/llui.h, newview/llviewerobject.cpp, newview/llviewerobject.h
+//   llui/llui.h, newview/llviewerobject.cpp, newview/llviewerobject.h,
+//   newview/llworld.cpp, newview/llworld.h, llmath/xform.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//     with changes by Kadah Coba (FS:KC, pivot point controls) and Kitty
-//     Barnett (RLVa:KB, duplicate check)
+//     with changes by Kadah Coba (FS:KC, pivot point controls), Kitty
+//     Barnett (RLVa:KB, duplicate check) and Armin Weatherwax (AW, OpenSim
+//     limits)
 //   [Alchemy] newview/llselectmgr.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
