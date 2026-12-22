@@ -38,6 +38,9 @@ struct Fixture {
     ctx: egui::Context,
     windows: Vec<Window>,
     frame: u64,
+    /// "Reset window positions and sizes" pressed in the next frame, in a
+    /// window drawn after the others.
+    press_reset: bool,
 }
 
 impl Fixture {
@@ -67,6 +70,9 @@ impl Fixture {
                             ui.label("Independent document");
                             ui.allocate_space(egui::vec2(10.0, content));
                         });
+                    }
+                    if std::mem::take(&mut self.press_reset) {
+                        reset_windows(ui.ctx());
                     }
                 },
             );
@@ -631,5 +637,88 @@ fn a_window_opened_after_reset_windows_cascades_and_keeps_the_group_rect() {
         let next = f.open(group, default_size);
         same(f.rect(next).min.to_vec2(), kept.min.to_vec2());
         same(f.rect(next).size(), kept.size());
+    }
+}
+
+/// A window's own reset, taken at the frame a sibling drawn before it opens:
+/// it is the first of its group all the same, and the group remembers its
+/// rect.
+#[test]
+fn a_window_reset_as_a_sibling_opens_takes_the_first_place() {
+    let size = egui::vec2(300.0, 250.0);
+    for group in [CascadeGroup::Person { classic: false }, CascadeGroup::Notecard] {
+        let mut f = Fixture::default();
+        let alone = f.open(group, size);
+        f.move_to(alone, egui::pos2(420.0, 260.0));
+        // a new one, drawn before it (one opened again would keep its place
+        // in the registry)
+        let new = f.push(group, size, None, 0.0);
+        f.windows.swap(alone, new);
+        let (sibling, reset) = (alone, new);
+        reset_window(&f.ctx, &f.windows[reset].id);
+        f.settle();
+        same(f.rect(reset).min.to_vec2(), egui::vec2(100.0, 80.0));
+        f.move_to(reset, egui::pos2(240.0, 180.0));
+        for n in [reset, sibling] {
+            f.windows[n].open = false;
+            f.settle();
+        }
+        let next = f.open(group, size);
+        same(f.rect(next).min.to_vec2(), egui::vec2(240.0, 180.0));
+    }
+}
+
+/// "Reset window positions and sizes" pressed at the very frame a window
+/// opens, an older one of its group drawn before it: the older one takes the
+/// default place, not a step past where the new one stood before its own
+/// reset, and the group remembers it.
+#[test]
+fn cascade_reset_windows_as_a_window_opens_keeps_a_first_window() {
+    let size = egui::vec2(300.0, 250.0);
+    for group in [CascadeGroup::Person { classic: false }, CascadeGroup::Notecard] {
+        let mut f = Fixture::default();
+        let first = f.open(group, size);
+        f.move_to(first, egui::pos2(420.0, 260.0));
+        let new = f.push(group, size, None, 0.0);
+        f.press_reset = true;
+        f.settle();
+        same(f.rect(first).min.to_vec2(), egui::vec2(100.0, 80.0));
+        same(f.rect(new).min - f.rect(first).min, Vec2::splat(32.0));
+        f.move_to(first, egui::pos2(240.0, 180.0));
+        for n in [first, new] {
+            f.windows[n].open = false;
+            f.settle();
+        }
+        let next = f.open(group, size);
+        same(f.rect(next).min.to_vec2(), egui::vec2(240.0, 180.0));
+    }
+}
+
+/// A window reset alone but hidden before it took that, then "Reset window
+/// positions and sizes": back on screen, it takes the newer reset, a step
+/// past the group's first window, whose rect stays the group's.
+#[test]
+fn a_reset_windows_replaces_an_own_reset_not_taken_yet() {
+    let size = egui::vec2(300.0, 250.0);
+    for group in [CascadeGroup::Person { classic: false }, CascadeGroup::Notecard] {
+        let mut f = Fixture::default();
+        let first = f.open(group, size);
+        let held = f.open(group, size);
+        reset_window(&f.ctx, &f.windows[held].id);
+        f.windows[held].open = false;
+        f.settle();
+        reset_windows(&f.ctx);
+        f.settle();
+        f.move_to(first, egui::pos2(240.0, 180.0));
+        f.windows[held].open = true;
+        f.settle();
+        same(f.rect(held).min - f.rect(first).min, Vec2::splat(32.0));
+        f.move_to(held, egui::pos2(500.0, 300.0));
+        for n in [held, first] {
+            f.windows[n].open = false;
+            f.settle();
+        }
+        let next = f.open(group, size);
+        same(f.rect(next).min.to_vec2(), egui::vec2(240.0, 180.0));
     }
 }

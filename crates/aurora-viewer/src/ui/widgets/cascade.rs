@@ -197,17 +197,25 @@ pub(super) fn prepare(ctx: &Context, id: Id, group: Group, default: Rect, work: 
     // Read before data_mut: AreaState lives in Memory, not data. Nearby's
     // cold-start fallback needs it when no save_rect is stored yet.
     let area = egui::AreaState::load(ctx, id).filter(|s| s.pivot_pos.is_some());
+    // The siblings that have yet to take a reset of their own: about to
+    // leave where they are. (Only for a window to be placed; read apart,
+    // the layout is in the same data.)
+    let mut leaving = ctx.data_mut(|data| {
+        let windows = &data.get_temp_mut_or_default::<Windows>(registry_id()).0;
+        if windows.iter().any(|w| w.id == id) {
+            return Vec::new();
+        }
+        windows.iter().filter(|w| w.group == group).map(|w| w.id).collect()
+    });
+    leaving.retain(|&sibling| crate::ui::layout::reset_pending(ctx, sibling));
     ctx.data_mut(|data| {
-        // `since`: the siblings a reset window may be placed after are those
-        // opened from that frame on. `fresh`: it takes its own default, not
-        // the rect its group remembers.
-        let (since, fresh) = match reset {
-            Reset::No => (0, false),
-            Reset::Own => (frame, true),
+        // `fresh`: it takes its own default, not the rect its group
+        // remembers.
+        let fresh = match reset {
+            Reset::No => false,
+            Reset::Own => true,
             // (no frame: the reset is an earlier session's)
-            Reset::All => data
-                .get_temp::<u64>(reset_frame_id())
-                .map_or((0, false), |pressed| (pressed, frame <= pressed + 1)),
+            Reset::All => data.get_temp::<u64>(reset_frame_id()).is_some_and(|pressed| frame <= pressed + 1),
         };
         let saved = (group.saves_rect() && !fresh)
             .then(|| data.get_persisted::<Rect>(group.saved_id()))
@@ -222,10 +230,11 @@ pub(super) fn prepare(ctx: &Context, id: Id, group: Group, default: Rect, work: 
                 size: None,
             });
         }
-        // A reset window is not placed after the siblings its reset leaves
-        // where they are (a profile reset beside another one opened a step
-        // past it, #6658), nor after those not reset yet.
-        let steps_from = |w: &Window| w.group == group && w.visible && !w.minimized && w.born >= since;
+        // A window reset alone is not placed after the siblings its reset
+        // leaves where they are (a profile reset beside another one opened a
+        // step past it, #6658), one opened at this very frame included. No
+        // window is placed after a sibling not reset yet.
+        let steps_from = |w: &Window| w.group == group && w.visible && !w.minimized && reset != Reset::Own && !leaving.contains(&w.id);
         let anchor = windows.0.iter().rev().find(|w| steps_from(w));
         let primary = anchor.is_none();
         let anchor = anchor.cloned();

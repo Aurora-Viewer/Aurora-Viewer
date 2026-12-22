@@ -244,6 +244,9 @@ pub(crate) fn reset_windows(ctx: &egui::Context) {
         w.parked_moves.clear();
         w.resets += 1;
         w.reset_done.clear();
+        // a window reset alone but hidden before it took that takes this
+        // newer one instead, whenever it shows (`own_reset_pending`)
+        w.live.reset_one.clear();
         w.live.followed = None;
         w.live.follow.clear();
         w.live.settle.clear();
