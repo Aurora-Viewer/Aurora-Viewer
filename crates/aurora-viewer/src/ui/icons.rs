@@ -1021,6 +1021,16 @@ fn decode_png(bytes: &[u8]) -> Option<egui::ColorImage> {
     Some(egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], img.as_raw()))
 }
 
+/// A file's extension, in lower case.
+fn extension(path: &std::path::Path) -> Option<String> {
+    path.extension().and_then(|x| x.to_str()).map(|x| x.to_ascii_lowercase())
+}
+
+/// Whether [`Icons::load`] reads this entry of a skin's `icons` folder.
+pub(super) fn is_skin_icon(path: &std::path::Path) -> bool {
+    matches!(extension(path).as_deref(), Some("png" | "svg")) && path.is_file()
+}
+
 impl Icons {
     /// Built-in icons, overridden/extended by PNG or SVG files in `override_dir`.
     pub fn load(ctx: &egui::Context, override_dir: Option<&std::path::Path>) -> Icons {
@@ -1096,7 +1106,7 @@ impl Icons {
         {
             for e in rd.flatten() {
                 let path = e.path();
-                let ext = path.extension().and_then(|x| x.to_str()).map(|x| x.to_ascii_lowercase());
+                let ext = extension(&path);
                 let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
                     continue;
                 };

@@ -53,9 +53,12 @@ static PROMOTED: AtomicU64 = AtomicU64::new(0);
 /// on), so that it draws like the rest.
 static VALIDATED: parking_lot::Mutex<Option<HashMap<&'static str, Arc<str>>>> = parking_lot::Mutex::new(None);
 /// A module was made from the baked copy because a checkout file could not
-/// be read: the next complete look of `watch` then asks for a reload, once.
-/// Cleared too when a reload validates.
+/// be read, or a reload could not read one ([`read_again`]): the next
+/// complete look of `watch` then asks for a reload, once. Cleared too when a
+/// reload validates.
 static FELL_BACK: AtomicBool = AtomicBool::new(false);
+/// Reloads in a row that could not read a file ([`read_again`]).
+static UNREADABLE: AtomicU64 = AtomicU64::new(0);
 /// What the interface has not shown yet.
 static OUTCOME: parking_lot::Mutex<Option<Outcome>> = parking_lot::Mutex::new(None);
 
@@ -266,6 +269,14 @@ impl std::fmt::Display for Failure {
     }
 }
 
+/// Whether `watch` tries again after a reload that could not read a file,
+/// `failed` others having failed so just before it: a file held for a moment
+/// by the editor saving it is read at the next look, but one that stays
+/// unreadable must not say so in the chat twice a second.
+fn read_again(failed: u64) -> bool {
+    failed < 3
+}
+
 /// Reads every file of [`files`] from the checkout.
 pub(crate) fn load() -> Result<Candidate, Failure> {
     // (no file to name: the whole folder is missing)
@@ -281,9 +292,15 @@ pub(crate) fn load() -> Result<Candidate, Failure> {
     for &(file, baked) in &files() {
         let text: Arc<str> = checkout_file(file)
             .and_then(std::fs::read_to_string)
-            .map_err(|e| Failure {
-                place: Some(file.to_string()),
-                message: e.to_string(),
+            .map_err(|e| {
+                // (the look that asked for this one took its times already)
+                if read_again(UNREADABLE.fetch_add(1, Ordering::Relaxed)) {
+                    FELL_BACK.store(true, Ordering::Relaxed);
+                }
+                Failure {
+                    place: Some(file.to_string()),
+                    message: e.to_string(),
+                }
             })?
             .into();
         let old = before.as_ref().and_then(|m| m.get(file).cloned());
@@ -292,6 +309,7 @@ pub(crate) fn load() -> Result<Candidate, Failure> {
         }
         texts.insert(file, text);
     }
+    UNREADABLE.store(0, Ordering::Relaxed);
     Ok(Candidate { texts, changed })
 }
 
@@ -448,8 +466,8 @@ pub(crate) fn watch_tick() {
 }
 
 /// Whether a complete look of `watch` asks for a reload: a file saved since
-/// the last complete look, or a module that fell back to its baked copy (a
-/// file was missing when it was made). A first look after a start that read
+/// the last complete look, or a file that could not be read since
+/// ([`FELL_BACK`]). A first look after a start that read
 /// every file asks for nothing: it would reload the same text.
 fn asks_for_reload(before: Option<&[std::time::SystemTime]>, times: &[std::time::SystemTime], fell_back: bool) -> bool {
     fell_back || before.is_some_and(|before| before != times)
@@ -514,6 +532,12 @@ mod tests {
         assert!(!asks_for_reload(Some(&now), &now, false));
         assert!(asks_for_reload(Some(&now), &now, true));
         assert!(asks_for_reload(Some(&[t(1), t(1)]), &now, false));
+    }
+
+    #[test]
+    fn a_file_that_stays_unreadable_is_not_tried_for_ever() {
+        assert!((0..3).all(read_again));
+        assert!(!read_again(3));
     }
 
     #[test]

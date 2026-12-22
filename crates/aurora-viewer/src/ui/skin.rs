@@ -149,8 +149,8 @@ const CHECKOUT_MARK: &str = "crates/aurora-viewer/Cargo.toml";
 /// Where the skins are in the nearest checkout above the first of `starts`
 /// that has one, or None. The nearest only, even when that folder is missing:
 /// a checkout nested in another (a task's folder inside the main repository)
-/// never reads the outer one's skins. Paths are joined part by part so that they use one kind of
-/// separator.
+/// never reads the outer one's skins. Paths are joined part by part so that
+/// they use one kind of separator.
 fn find_checkout_skins<'a>(starts: impl IntoIterator<Item = &'a Path>, is_file: impl Fn(&Path) -> bool) -> Option<PathBuf> {
     let join = |dir: &Path, rel: &str| rel.split('/').fold(dir.to_path_buf(), |path, part| path.join(part));
     let checkout = starts
@@ -159,12 +159,13 @@ fn find_checkout_skins<'a>(starts: impl IntoIterator<Item = &'a Path>, is_file: 
     Some(join(checkout, CHECKOUT_SKINS))
 }
 
-/// Whether the folder changes anything: a theme, a layout or an icon. The
-/// template written at the first run (`*.example.json`, no icon) does not.
+/// Whether the folder changes anything: a theme, a layout or an icon (a note
+/// left in `icons` is none). The template written at the first run
+/// (`*.example.json`, no icon) does not.
 fn customises(dir: &Path) -> bool {
     dir.join("theme.json").is_file()
         || dir.join("layout.json").is_file()
-        || std::fs::read_dir(dir.join("icons")).is_ok_and(|mut icons| icons.next().is_some())
+        || std::fs::read_dir(dir.join("icons")).is_ok_and(|icons| icons.flatten().any(|icon| super::icons::is_skin_icon(&icon.path())))
 }
 
 /// The skin folder to read among `dirs`, in their order: the first that
@@ -353,8 +354,12 @@ mod tests {
         std::fs::create_dir_all(&shipped).unwrap();
         std::fs::write(shipped.join("layout.json"), "{}").unwrap();
         assert_eq!(choose(&dirs).as_ref(), Some(&shipped));
+        // what is no icon customises nothing: a note, a folder
+        std::fs::write(user.join("icons").join("README.txt"), "").unwrap();
+        std::fs::create_dir(user.join("icons").join("old.png")).unwrap();
+        assert_eq!(choose(&dirs).as_ref(), Some(&shipped));
         // the user customises theirs, with an icon or a theme: first again
-        let icon = user.join("icons").join("a.svg");
+        let icon = user.join("icons").join("a.SVG");
         std::fs::write(&icon, "").unwrap();
         assert_eq!(choose(&dirs).as_ref(), Some(&user));
         std::fs::remove_file(icon).unwrap();
