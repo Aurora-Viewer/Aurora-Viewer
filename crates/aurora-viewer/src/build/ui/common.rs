@@ -71,7 +71,8 @@ pub(super) fn set_field_target(ctx: &egui::Context, tool: &crate::build::BuildTo
 /// other fields scrolls it and edits nothing. Once something is typed there
 /// the wheel leaves the draft alone too, until Enter or a click elsewhere.
 /// A context the build window never drew keeps the Legacy Viewer's rule.
-fn wheel_targets(ui: &egui::Ui, r: &egui::Response) -> (bool, bool) {
+/// `edited`: the field's text was edited this pass.
+fn wheel_targets(ui: &egui::Ui, r: &egui::Response, edited: bool) -> (bool, bool) {
     let on_hover = ui.data(|d| d.get_temp::<bool>(wheel_on_hover_id())).unwrap_or(true);
     if on_hover {
         return (true, r.has_focus());
@@ -81,7 +82,7 @@ fn wheel_targets(ui: &egui::Ui, r: &egui::Response) -> (bool, bool) {
         ui.data_mut(|d| d.remove::<bool>(typed_id));
         return (false, false);
     }
-    let typed = ui.data(|d| d.get_temp::<bool>(typed_id)).unwrap_or(false) || edits_text(ui);
+    let typed = ui.data(|d| d.get_temp::<bool>(typed_id)).unwrap_or(false) || edited;
     if typed {
         ui.data_mut(|d| d.insert_temp(typed_id, true));
     }
@@ -107,6 +108,19 @@ fn edits_text(ui: &egui::Ui) -> bool {
                     }
             ) || matches!(e, egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) if !text.is_empty())
         })
+    })
+}
+
+/// How many times a text field said this pass that its text changed. One
+/// more once a number field is drawn: its text changed, by a key that
+/// [`edits_text`] cannot tell as well, Ctrl+Z or Ctrl+Y, which do nothing in
+/// a field with nothing to undo.
+fn text_changes(ui: &egui::Ui) -> usize {
+    ui.ctx().output(|o| {
+        o.events
+            .iter()
+            .filter(|e| matches!(e, egui::output::OutputEvent::ValueChanged(info) if info.role == egui::Role::TextInput))
+            .count()
     })
 }
 
@@ -411,6 +425,7 @@ fn spinner(
         dv = dv.custom_formatter(|_, _| "—".into());
     }
     let height = if super::legacy::active(ui) { 20.0 } else { 26.0 } * font_scale(ui);
+    let changes = text_changes(ui);
     let row = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         let r = ui.add_sized([(width - 13.0).max(16.0), height], dv);
@@ -419,6 +434,7 @@ fn spinner(
     });
     let row_rect = row.response.rect;
     let (r, step) = row.inner;
+    let edited = edits_text(ui) || text_changes(ui) > changes;
     // the value underneath the entry, once DragValue and the steps below
     // have written theirs (written at the end of this function)
     // Only once something is typed: a field merely focused (clicked or
@@ -426,7 +442,7 @@ fn spinner(
     // reverts a clean editor to it, so leaving it sends nothing old.
     let keep_typing = |ui: &egui::Ui, value: f32| {
         // read before `data_mut`: `has_focus` takes the memory lock it holds
-        if r.has_focus() && (typing.is_some() || edits_text(ui)) {
+        if r.has_focus() && (typing.is_some() || edited) {
             let widget = r.id;
             ui.data_mut(|data| {
                 data.insert_temp(
@@ -451,7 +467,7 @@ fn spinner(
     // while typing does (the AV plan). With the window's "wheel on hover" off
     // (the default) only the field clicked into takes the wheel, and steps
     // while nothing is typed there yet (`wheel_targets`).
-    let (take, typed_keeps) = wheel_targets(ui, &r);
+    let (take, typed_keeps) = wheel_targets(ui, &r, edited);
     let protect = typed_keeps || r.dragged() || r.drag_stopped() || draft.is_some();
     let wheel = crate::ui::widgets::spin_wheel(ui, row_rect, r.id, take, !protect);
     // A spin click or a drag is not a typed entry; otherwise an abandoned
@@ -462,7 +478,7 @@ fn spinner(
     // (indra/llui/llspinctrl.cpp) commits only a dirty editor.
     // (the entry kept, not `typing`: focus may have left before this pass,
     // a press in the world surrendering it)
-    let clean = held.is_none() && !edits_text(ui);
+    let clean = held.is_none() && !edited;
     // An entry started over another selection ends with it: DragValue still
     // commits its text when the focus leaves in the pass that shows the next
     // selection and the two values are equal.
@@ -546,6 +562,7 @@ fn spinner(
 pub fn spin_i(ui: &mut egui::Ui, v: &mut i32, range: std::ops::RangeInclusive<i32>, width: f32) -> Edit {
     let before = *v;
     let height = if super::legacy::active(ui) { 20.0 } else { 26.0 };
+    let changes = text_changes(ui);
     // The drag stays at speed 0.25. Modifiers scale arrows and the wheel
     // only; a fractional scale rounds away, so Ctrl and Shift do not step.
     let scale = crate::ui::widgets::spin_key_scale(ui.input(|i| i.modifiers)).round() as i32;
@@ -563,7 +580,7 @@ pub fn spin_i(ui: &mut egui::Ui, v: &mut i32, range: std::ops::RangeInclusive<i3
     });
     let row_rect = row.response.rect;
     let (r, step) = row.inner;
-    let (take, typed_keeps) = wheel_targets(ui, &r);
+    let (take, typed_keeps) = wheel_targets(ui, &r, edits_text(ui) || text_changes(ui) > changes);
     let protect = typed_keeps || r.dragged() || r.drag_stopped();
     let wheel = crate::ui::widgets::spin_wheel(ui, row_rect, r.id, take, !protect);
     let delta = scale.saturating_mul(step) + wheel.integer;

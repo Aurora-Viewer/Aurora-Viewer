@@ -5562,6 +5562,61 @@ fn a_field_focused_without_typing_follows_the_object() {
     }
 }
 
+/// Digits that only Ctrl+Z brought back in a field just clicked are an
+/// entry like typed ones, and reach the object. Ctrl+Z with nothing to undo
+/// is none: leaving the field sends nothing.
+#[test]
+fn digits_an_undo_brings_back_reach_the_object() {
+    for legacy in [false, true] {
+        let start = glam::Vec3::new(11.5, 22.5, 33.5);
+        let mut inspector = object_inspector(legacy, start, glam::Vec3::ZERO);
+        // egui keeps a text to go back to once it rested for a second
+        let rest = |inspector: &mut Inspector| {
+            inspector.show(vec![]);
+            inspector.frame += 90;
+            inspector.show(vec![]);
+        };
+        let undo = || {
+            vec![
+                history_key(egui::Key::Z, false, false),
+                egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+            ]
+        };
+        let click = |inspector: &mut Inspector, shown: &str| {
+            let (_, texts) = inspector.show(vec![]);
+            let field = fields_showing(&texts, shown);
+            assert_eq!(field.len(), 1, "legacy={legacy}: {texts:?}");
+            press(inspector, field[0].center());
+        };
+        click(&mut inspector, "33.500");
+        rest(&mut inspector);
+        inspector.show(vec![text_event("40")]);
+        rest(&mut inspector);
+        key(&mut inspector, egui::Key::Enter);
+        rest(&mut inspector);
+        assert_eq!(object_position(&inspector).z, 40.0, "legacy={legacy}");
+        click(&mut inspector, "40.000");
+        rest(&mut inspector);
+        for _ in 0..2 {
+            inspector.show(undo());
+        }
+        assert!(shows(&mut inspector, "33.500"), "legacy={legacy}: nothing undone");
+        key(&mut inspector, egui::Key::Enter);
+        rest(&mut inspector);
+        assert_eq!(object_position(&inspector), start, "legacy={legacy}");
+
+        // more decimals than the field shows: a re-read of its text differs
+        let moved = glam::Vec3::new(101.123_46, 99.0, 31.5);
+        let idx = inspector.tool.sel_prims(&inspector.world)[0];
+        inspector.world.objects.get_mut(idx).unwrap().position = moved;
+        click(&mut inspector, "101.1235");
+        inspector.show(undo());
+        key(&mut inspector, egui::Key::Enter);
+        rest(&mut inspector);
+        assert_eq!(object_position(&inspector), moved, "legacy={legacy}: nothing to undo");
+    }
+}
+
 /// #6659: at Y = 90° the X typed stays in its field and Z keeps its own
 /// value, where reading the rotation back (LLQuaternion::getEulerAngles)
 /// would show X = 0 and the turn on Z; the rotation is the one typed.
