@@ -18001,8 +18001,8 @@ What the inventory must show with these scenarios:
   Weather's fog, the debug views). While the photo window is open the
   mirror's path is compiled and kept without one in view, for the photo
   quality (`RenderSettings::photo_paths`; before its switch is on, only
-  where the quality needs no other set: not with its MSAA 8x, nor where the
-  shadows or the ambient occlusion are off, as at Medium). A start
+  where the shadows and the ambient occlusion are on and the quality keeps
+  the anti-aliasing: not at Potato, Low and Medium). A start
   compiles only the paths its settings draw with (every path on macOS,
   whose compiler refused sets without some of them on an M5). A path
   needed again, or turned on by a setting, is compiled back at once on

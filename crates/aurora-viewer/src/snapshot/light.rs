@@ -156,9 +156,11 @@ pub fn render_settings(settings: &crate::settings::Settings, light: &PhotoLight,
 /// Whether the mirrors' shader path is compiled and kept without one in the
 /// view (`RenderSettings::photo_paths`), for a photo not to wait for it: while
 /// the photo quality is on, and from the opening of the window where the set
-/// of now, with that path, is the one the quality draws with. Elsewhere (its
-/// MSAA 8x, or shadows or an ambient occlusion that are off now) a set made
-/// ahead would only be replaced: the quality's switch makes its own.
+/// of now, with that path, is the one the quality draws with. With its
+/// MSAA 8x, or sun shadows that are off now, a set made ahead would only be
+/// replaced: the quality's switch makes its own. With the ambient occlusion
+/// off now nothing is made ahead either, though the contact shadows may use
+/// its path already.
 pub fn photo_paths(settings: &crate::settings::Settings, light: &PhotoLight, open: bool) -> bool {
     let same_set = || {
         let user = crate::graphics_presets::Values::read(settings);
@@ -282,8 +284,9 @@ mod tests {
         assert!(render_settings(&raised, &unlit, true).photo_paths);
     }
 
-    /// Where the quality needs another set, the opening makes none that its
-    /// switch would replace; the switch makes the one set, mirrors included.
+    /// Where the quality raises the samples, the sun shadows or the ambient
+    /// occlusion from off, the opening compiles nothing ahead; the switch
+    /// makes the one set, mirrors included.
     #[test]
     fn no_set_is_compiled_ahead_that_the_photo_quality_replaces() {
         use crate::graphics_presets::Preset;
@@ -305,6 +308,14 @@ mod tests {
             raised.photo_held = Some(crate::snapshot::quality::boost(&mut raised));
             assert!(render_settings(&raised, &light, true).photo_paths, "{what}, the switch on");
         }
+        // on a card short of video memory the quality starts without shadows
+        let mut tight = level(Preset::Medium);
+        tight.photo_held = Some(crate::snapshot::quality::boost(&mut tight));
+        tight.shadow_quality = 0;
+        assert!(
+            render_settings(&tight, &light, true).photo_paths,
+            "the switch on, no room for shadows"
+        );
         // the photo's own shadows on Medium: now the quality's set
         let lit = PhotoLight {
             shadow_quality: Some(3),
