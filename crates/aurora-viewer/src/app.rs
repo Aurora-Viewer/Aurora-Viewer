@@ -11413,10 +11413,7 @@ impl App {
             // their meaning and the turn keys slide instead (agent_turn_left /
             // agent_turn_right, indra/newview/llviewerinput.cpp). No turn
             // toward the keys: backing up must not spin the avatar (#1259).
-            i.strafe_left |= i.turn_left;
-            i.strafe_right |= i.turn_right;
-            i.turn_left = false;
-            i.turn_right = false;
+            crate::agent::steer_turn_keys(&mut i, self.free_mouselook_zoom());
             // + right button = walk forward (LLToolCamera::handleRightMouseDown);
             // the left one when the right one steers (MMO-style buttons)
             i.forward |= self.mouse_walks();
