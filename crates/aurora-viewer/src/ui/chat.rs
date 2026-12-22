@@ -5341,7 +5341,10 @@ pub fn local_chat_shown(ctx: &egui::Context, st: &ChatUi) -> bool {
 /// LLFloaterIMNearbyChatHandler::processChat likewise tests the history's
 /// visibility before showing nearby chat toasts.
 pub fn nearby_chat_shown(ctx: &egui::Context, st: &ChatUi, conversations_open: bool) -> bool {
-    st.nearby_window_shown(ctx) || (conversations_open && !st.nearby_apart() && local_chat_shown(ctx, st))
+    if st.nearby_apart() {
+        return st.nearby_window_shown(ctx) && !super::widgets::chat_hidden_by_mouselook(ctx, &popout::floater_id(None));
+    }
+    conversations_open && local_chat_shown(ctx, st) && !super::widgets::chat_hidden_by_mouselook(ctx, "conversations")
 }
 
 /// A demo's window of its own for `conversation`, at `pos` (whatever the
@@ -6822,6 +6825,64 @@ mod tests {
             nearby_chat_shortcut(nearby(true, true, false, true, true, false)),
             NearbyChatShortcut::HideDetached
         ));
+    }
+
+    #[test]
+    fn only_mouselook_hiding_nearby_history_restores_toasts() {
+        use crate::ui::{interface::Interface, widgets::Floater};
+        let palette = crate::theme::Theme::default().palette();
+        for detached in [false, true] {
+            let ctx = egui::Context::default();
+            let mut interface = Interface::default();
+            let mut st = ChatUi::default();
+            let id = if detached {
+                st.popped.pop_out(None, false, false, false);
+                popout::floater_id(None)
+            } else {
+                "conversations".to_owned()
+            };
+            let frame = |visible, suppress_toasts| {
+                let mut output = ctx.run_ui(Default::default(), |ui| {
+                    // The overlay is decided before the chat window draws.
+                    assert_eq!(nearby_chat_shown(ui.ctx(), &st, !detached), suppress_toasts);
+                    let mut open = true;
+                    let drawn = Floater::new(&id, "Chat", egui::pos2(10.0, 10.0), egui::vec2(320.0, 240.0))
+                        .chat()
+                        .show(ui.ctx(), &palette, &mut open, |_| ())
+                        .is_some();
+                    assert_eq!(drawn, visible);
+                    assert!(open);
+                });
+                output.textures_delta.clear();
+            };
+            frame(true, true);
+            let _ = interface.follow_mouselook(&ctx, true, false);
+            frame(false, false);
+            frame(false, false);
+            let _ = interface.follow_mouselook(&ctx, false, false);
+            frame(true, true);
+            let _ = interface.follow_mouselook(&ctx, true, true);
+            frame(true, true);
+            let _ = interface.follow_mouselook(&ctx, false, true);
+            // Hiding the interface manually preserves the old suppression,
+            // even if we enter and leave mouselook while it stays hidden.
+            interface.set_hidden(&ctx, true);
+            frame(false, true);
+            let _ = interface.follow_mouselook(&ctx, true, false);
+            frame(false, true);
+            let _ = interface.follow_mouselook(&ctx, false, false);
+            frame(false, true);
+            interface.set_hidden(&ctx, false);
+            frame(true, true);
+            interface.set_immersive(&ctx);
+            frame(true, true);
+            interface.set_hidden(&ctx, false);
+            let window = egui::Id::unique(id.as_str());
+            crate::outside::want(&ctx, window, true);
+            crate::outside::set_native(&ctx, window, true);
+            let _ = interface.follow_mouselook(&ctx, true, false);
+            assert!(nearby_chat_shown(&ctx, &st, !detached), "outside chat remains visible");
+        }
     }
 
     /// A detached nearby window hides the overlay independently of the
