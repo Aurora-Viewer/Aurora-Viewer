@@ -89,13 +89,14 @@ fn use_buffer<T>(
         Ok(Lease::Scratch(bytes)) => bytes,
         Err(_) => Vec::new(),
     };
-    bytes.clear();
     let guess = if limit == SKIN_LIMIT {
         input.len().saturating_mul(8).clamp(4096, SKIN_LIMIT)
     } else {
         input.len().saturating_add(input.len() / 2).clamp(4096, MAX_DECOMPRESSED_SIZE)
     };
-    bytes.reserve_exact(guess.next_power_of_two());
+    // Reuse initialized space. Only the prefix written by this decode
+    // counts as history, and expand truncates it to the verified length.
+    bytes.reserve_exact(guess.next_power_of_two().saturating_sub(bytes.len()));
     zlib::expand(input, &mut bytes)?;
     if bytes.capacity() <= limit
         && let Ok(mut slots) = pool.try_lock()

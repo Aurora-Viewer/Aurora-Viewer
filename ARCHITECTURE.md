@@ -5038,10 +5038,17 @@ allocate on all the cores, freeing it in place cost several milliseconds.
 The Rust reader in `aurora-assets/src/mesh/zlib.rs` can stop after a
 64-byte probe for the face count. Geometry, skin and collision readers
 require a complete zlib stream with a valid checksum and at most 32 MiB
-per section. Up to four expanded levels can be shared by byte range
-within the same live reply. A weak reference identifies the source.
-The two pools retain at most 10 MiB for levels and 2 MiB for skins.
-Decoding and parsing happen outside the pool locks.
+per section. A short length and its distance can share a Huffman table
+entry. The reader reuses table storage across blocks, checks the
+declared history window and batches Adler-32 over the decoded bytes.
+On x86-64 it checks BMI2 and AVX2 support at runtime for shifts and
+checksum arithmetic. The same decoder handles the end of the input
+one token at a time.
+
+Up to four expanded levels can be shared by byte range within the same
+live reply. A weak reference identifies the source. The two pools
+retain at most 10 MiB for levels and 2 MiB for skins. Decoding and
+parsing happen outside the pool locks.
 
 On a complete first download, a worker with spare pool capacity can
 send the header and skin to the scene and continue with the requested

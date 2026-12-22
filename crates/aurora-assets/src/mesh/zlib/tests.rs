@@ -138,3 +138,109 @@ fn a_long_literal_and_four_short_codes_cross_the_last_refill_boundary() {
     assert!(prefix(&stream, &mut out).unwrap());
     assert_eq!(out, [14, 9, 9, 9, 9]);
 }
+
+#[test]
+fn short_matches_overlap_and_the_next_dynamic_block_has_no_distances() {
+    // The first tree emits AB and six 14-byte groups made of lengths
+    // 4,4,3,3 at distances 2,4,2,2. A new tree then emits 67 Cs.
+    let stream = b"\x78\x01\x14\x83\x01\x09\x00\x00\x00\x82\xb6\xe9\xff\x51\x96\x2a\xde\x3f\xe7\xfd\x73\xde\
+        \x3f\xe7\xfd\x73\xde\x3f\xe7\xfd\x73\x56\x00\x18\x90\x00\x00\x00\x20\x68\x9b\xfa\xff\x93\
+        \x54\x55\x55\x55\x55\x55\x55\x55\x55\x55\x55\x55\x55\x55\x55\x55\x55\x03\xd4\xc9\x27\x8b";
+    let mut expected = b"AB".repeat(43);
+    expected.extend([b'C'; 67]);
+    let mut out = vec![0xff; 4096];
+    expand(stream, &mut out).unwrap();
+    assert_eq!(out, expected);
+    assert!(!prefix(stream, &mut out).unwrap());
+    assert_eq!(out, &expected[..64]);
+    for cut in 0..stream.len() {
+        assert!(expand(&stream[..cut], &mut out).is_err(), "cut at {cut}");
+    }
+}
+
+#[test]
+fn short_matches_check_both_history_and_the_declared_window() {
+    // A length-three match at distance two before the first literal.
+    let early = b"\x78\x01\x15\x83\x01\x09\x00\x00\x00\x82\xb6\xe9\xff\x51\x96\xea\xc4\xfb\xe7\xbc\x7f\xce\
+        \xfb\xe7\x0c\xfd\x71\x0b\x43";
+    let mut out = vec![0; 4096];
+    assert!(expand(early, &mut out).is_err());
+    // The prefix now supplies enough history. A four-byte match at
+    // distance 258 uses seven extra bits after the two short codes.
+    let mut long = *b"\x78\x01\x15\x90\x01\x09\x00\x00\x00\x82\xb6\xe9\xff\x51\x96\xba\x40\xbc\x77\xce\x7b\xe7\
+        \xbc\x77\xce\x7b\xe7\xbc\x77\xce\x7b\xe7\xbc\x77\xce\x7b\xe7\xbc\x77\xce\x7b\xe7\xbc\x77\
+        \xce\x7b\xe7\xbc\x77\xce\x7b\xe7\xbc\x77\xce\x7b\xe7\xbc\x77\xce\x7b\xe7\xbc\x77\xce\x1f\
+        \xb8\x3f\x70\x7f\xe0\xfe\xc0\xfd\x81\xfb\x03\xf7\x07\xee\x0f\xdc\x1f\x08\x9a\x00\x55\xf9";
+    expand(&long, &mut out).unwrap();
+    assert_eq!(out, b"AB".repeat(168));
+    long[..2].copy_from_slice(&[0x08, 0x1d]); // Valid header, 256-byte window.
+    assert!(expand(&long, &mut out).is_err());
+}
+
+#[test]
+fn adler_matches_a_byte_at_a_time_across_row_and_reduction_boundaries() {
+    let data: Vec<_> = (0..16577u32).map(|i| (i.wrapping_mul(796_937_867) >> 18) as u8).collect();
+    for size in [
+        0, 1, 7, 8, 31, 32, 63, 64, 255, 256, 257, 287, 288, 2047, 2048, 2049, 5503, 5504, 5505, 5552, 11007, 11008, 11009, 16577,
+    ] {
+        let bytes = &data[..size];
+        let (mut a, mut b) = (1u32, 0u32);
+        for &v in bytes {
+            a = (a + u32::from(v)) % 65521;
+            b = (b + a) % 65521;
+        }
+        let expected = (b << 16) | a;
+        assert_eq!(adler(bytes), expected, "{size} bytes");
+        assert_eq!(super::adler_portable(1, bytes), expected, "{size} portable");
+        let (first, rest) = bytes.split_at(size / 3);
+        assert_eq!(super::extend_adler(adler(first), rest), expected, "{size} split");
+    }
+}
+
+#[test]
+fn fused_entries_agree_with_separate_length_and_distance_codes() {
+    use super::{LITERAL_SLOTS, PAIR, Trees, pair, value};
+
+    let mut trees = Trees::empty();
+    let mut sizes = [0u8; 259];
+    sizes[65] = 2;
+    sizes[66] = 2;
+    sizes[256..].copy_from_slice(&[2, 3, 3]);
+    trees.literals.rebuild(&sizes).unwrap();
+    let original = trees.literals.lookup;
+    let mut seen = 0;
+    for symbol in 1..30 {
+        let mut distances = [0; 30];
+        distances[0] = 1;
+        distances[symbol] = 1;
+        trees.distances.rebuild(&distances).unwrap();
+        for window in [256, 32768] {
+            trees.literals.lookup = original;
+            trees.join(window);
+            for (i, &e) in trees.literals.lookup.iter().enumerate() {
+                if e < PAIR {
+                    assert_eq!(e, original[i]);
+                    continue;
+                }
+                seen += 1;
+                for extra in [0, u64::MAX] {
+                    let word = i as u64 | (extra & !(LITERAL_SLOTS as u64 - 1));
+                    let len = original[i];
+                    let rest = word.wrapping_shr(len);
+                    let d = trees.distances.read(rest).unwrap();
+                    let expected = (value(len, word) - 256, value(d, rest));
+                    assert_eq!(pair(e, word), expected);
+                    assert_eq!(e as u8, len as u8 + d as u8);
+                    assert!((3..=4).contains(&expected.0));
+                    assert!(expected.1 <= window && (expected.1 == 2 || expected.1 >= expected.0));
+                }
+            }
+        }
+    }
+    assert!(seen > 0);
+    // Rebuilding an empty tree must remove every old distance.
+    trees.distances.rebuild(&[0]).unwrap();
+    for word in 0..256 {
+        assert!(trees.distances.read(word).is_err());
+    }
+}
