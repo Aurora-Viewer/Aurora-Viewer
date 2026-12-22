@@ -6499,7 +6499,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_DECK=1`, `below`, `map` or `map-below` | A wide pale deck 3 m over a white floor, 60 m above the plaza, seen from beside or from under it; `map`: its material has a white emissive colour and a black emissive map (no glow) |
 | `AURORA_DEMO_NEON_ROOM=1`, `closed` or `dark` | A room with a doorway, a red wall and two emissive neons, a covered porch outside, our avatar inside: the traced global illumination against `AURORA_GI=0` and `AURORA_RT_GI=0` |
 | `AURORA_DEMO_GLITTER=1\|close\|rods\|pebble\|gentle\|large` | With `AURORA_DEMO_NEON_ROOM`: four polished panels with a grain normal map, three thin polished rods and a white emissive strip in the room (ray-traced reflections); `close`: the grain drawn large; `rods`: the view on the rods; `pebble`: a pebbled map; `gentle`: the grain tilted under 10°; `large`: the pebbles thirty pixels wide |
-| `AURORA_DEMO_PARKED=1`, `solid`, `open`, `balls` or `slit`, then `,polished[=<roughness>]`, `,metal`, `,clearance=<m>`, `,frame`, `,round`, `,sheet`, `,lamps`, `,pane=<opacity>` or `,gap=<mm>` | A body the size of a parked van low over a slab, spheres hovering over it or two sheets a gap apart: the traced light, the shadows and the reflections under them |
+| `AURORA_DEMO_PARKED=1`, `solid`, `open`, `balls` or `slit`, then `,polished[=<roughness>]`, `,metal`, `,clearance=<m>`, `,frame`, `,round`, `,sheet`, `,lamps`, `,pane=<opacity>`, `,drive=<m/s>` or `,gap=<mm>` | A body the size of a parked van low over a slab, spheres hovering over it or two sheets a gap apart: the traced light, the shadows and the reflections under them |
 | `AURORA_DEMO_GEOMETRY=<mb>[,<mb per second>]` | Geometry load: meshes filling the geometry arena |
 | `AURORA_GPU_OOM=<mb>[,<seconds>[,<after>]]` | Video memory full: every growth of a GPU buffer or texture page of at least that size fails, for the whole run or that long, from the start or `after` seconds |
 | `AURORA_GPU_OOM_TARGETS=<seconds>` | Video memory full for the render targets, that long after the start |
@@ -18152,7 +18152,12 @@ What the inventory must show with these scenarios:
   under it whose bars uncover the floor as it moves
   (`solid,frame,clearance=0.7`, with `AURORA_DEMO_CAMERA=swing`). `,round`
   makes the wheels cylinders, resting on the slab along a line as a tyre
-  does. `,lamps` gives the body a vehicle's own lights and two street
+  does. `,drive=<m/s>` (0.1 to 20) drives the body off along the slab, then
+  60 m long and orange, from frame 700 for 240 frames, the view 7 m behind
+  it: with `solid,round,drive=3`, `AURORA_DEMO_SUN=100,20` and
+  `AURORA_FPS_LIMIT=60`, the floor it leaves (frame 936) is that of the
+  same body at rest (frame 1100), with no streak of the slab's colour on
+  either side nor a dark one between. `,lamps` gives the body a vehicle's own lights and two street
   lamps: one at each of its corners and at the middle of each side, low,
   and one 3 m up on either side. Several reach each point of the slab and
   the body hides some of them from it: the floor's light must be still

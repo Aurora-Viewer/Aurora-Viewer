@@ -50,7 +50,12 @@
 //! translucent roof, 64 m wide, 5 m over the slab: the sun reaches the
 //! ground and the body through it only, so that the soft edges of the body's
 //! shadow must stay between the shade and the dimmed light
-//! (`solid,pane=0.95`, rt_lights.wgsl `glass_of`).
+//! (`solid,pane=0.95`, rt_lights.wgsl `glass_of`). `,drive=<m/s>` drives
+//! the body off along the slab from frame `DRIVE_FROM`, at that speed at 60
+//! frames a second, for `DRIVE_FOR` frames: what its wheels and its shade
+//! leave on the floor behind it (`solid,round,drive=3`). The slab is then
+//! 60 m long and orange, so that the light it sends back and the sky's
+//! tell apart, and the view follows from behind.
 //!
 //! From the start position, or AURORA_DEMO_POS="x,y" (open land: "80,100").
 
@@ -86,6 +91,9 @@ const SLIT_SKEW: f32 = 8.0;
 /// slab (m).
 const PANE: Vec3 = Vec3::new(64.0, 64.0, 0.02);
 const PANE_AT: f32 = 5.0;
+/// `drive`: the frame the body leaves at, and for how many it drives.
+const DRIVE_FROM: u64 = 700;
+const DRIVE_FOR: u64 = 240;
 /// With `frame`: a bar's thickness (m).
 const BAR: f32 = 0.07;
 
@@ -120,6 +128,7 @@ struct Asked {
     sheet: bool,
     lamps: bool,
     pane: Option<f32>,
+    drive: Option<f32>,
 }
 
 fn asked(value: &str) -> Option<Asked> {
@@ -162,6 +171,10 @@ fn asked(value: &str) -> Option<Asked> {
             .iter()
             .find_map(|p| p.strip_prefix("pane=")?.trim().parse::<f32>().ok())
             .map(|a| a.clamp(0.05, 0.99)),
+        drive: rest
+            .iter()
+            .find_map(|p| p.strip_prefix("drive=")?.trim().parse::<f32>().ok())
+            .map(|speed| speed.clamp(0.1, 20.0)),
     })
 }
 
@@ -184,22 +197,13 @@ pub fn materials() -> Option<(Uuid, aurora_assets::PbrMaterial)> {
     })
 }
 
-pub fn events() -> Vec<NetEvent> {
-    let Some(Asked {
-        variant,
-        polished,
-        metal: _,
-        frame,
-        round,
-        clearance: floor,
-        gap,
-        sheet,
-        lamps,
-        pane,
-    }) = variant()
-    else {
-        return Vec::new();
-    };
+/// How far along the slab the body has driven at `frame` (m).
+fn driven(speed: f32, frame: u64) -> f32 {
+    speed / 60.0 * frame.saturating_sub(DRIVE_FROM).min(DRIVE_FOR) as f32
+}
+
+/// The middle of the slab's top, and the way the body stands on it.
+fn stand(variant: Variant) -> (Vec3, Quat) {
     let eye = std::env::var("AURORA_DEMO_POS")
         .ok()
         .map(|v| v.split(',').filter_map(|s| s.trim().parse::<f32>().ok()).collect::<Vec<_>>())
@@ -214,13 +218,67 @@ pub fn events() -> Vec<NetEvent> {
     // two rows from one run to the next, and showed or not)
     let skew = if variant == Variant::Slit { SLIT_SKEW.to_radians() } else { 0.0 };
     let rot = Quat::from_rotation_z(look.y.atan2(look.x) + skew);
-    let top = ground + 0.2;
-    let place = |local: Vec3| Vec3::new(at.x, at.y, top) + rot * local;
+    (Vec3::new(at.x, at.y, ground + 0.2), rot)
+}
+
+/// The view behind the body `drive` moves, at `frame`: its place and what
+/// it looks at. It goes along with the body.
+pub fn view(frame: u64) -> Option<(Vec3, Vec3)> {
+    let asked = variant()?;
+    let (middle, rot) = stand(asked.variant);
+    let along = Vec3::Y * driven(asked.drive?, frame);
+    Some((
+        middle + rot * (along + Vec3::new(0.0, -7.0, 2.2)),
+        middle + rot * (along + Vec3::new(0.0, -2.0, 0.3)),
+    ))
+}
+
+/// Once a frame: moves the body `drive` asks for (nothing otherwise).
+pub fn tick(frame: u64, world: &mut crate::world::World) {
+    static SPEED: std::sync::LazyLock<Option<f32>> = std::sync::LazyLock::new(|| variant()?.drive);
+    let Some(speed) = *SPEED else { return };
+    if (DRIVE_FROM..=DRIVE_FROM + DRIVE_FOR).contains(&frame) {
+        for event in objects(driven(speed, frame), true) {
+            world.apply(event);
+        }
+    }
+}
+
+pub fn events() -> Vec<NetEvent> {
+    objects(0.0, false)
+}
+
+/// The demo's objects, the body `along` metres down the slab; the body and
+/// its wheels alone with `body_only`.
+fn objects(along: f32, body_only: bool) -> Vec<NetEvent> {
+    let Some(Asked {
+        variant,
+        polished,
+        metal: _,
+        frame,
+        round,
+        clearance: floor,
+        gap,
+        sheet,
+        lamps,
+        pane,
+        drive,
+    }) = variant()
+    else {
+        return Vec::new();
+    };
+    let (middle, rot) = stand(variant);
+    let still = |local: Vec3| middle + rot * local;
+    let place = |local: Vec3| still(local + Vec3::Y * along);
     let grey = [0.55, 0.56, 0.6, 1.0];
     let paint = [0.85, 0.86, 0.9, 1.0];
     let tyre = [0.08, 0.08, 0.09, 1.0];
     // (the last: without its bottom face)
-    let mut boxes = vec![(Vec3::new(0.0, 0.0, -0.1), Vec3::new(9.0, 12.0, 0.2), grey, sheet)];
+    let (slab, slab_colour) = match drive {
+        Some(_) => (Vec3::new(9.0, 60.0, 0.2), [0.85, 0.5, 0.2, 1.0]),
+        None => (Vec3::new(9.0, 12.0, 0.2), grey),
+    };
+    let mut boxes = vec![(Vec3::new(0.0, 0.0, -0.1), slab, slab_colour, sheet)];
     let wheel = floor + 0.3;
     let wheels = [(-1.0, -1.7), (1.0, -1.7), (-1.0, 1.7), (1.0, 1.7)].map(|(x, y)| Vec3::new(x * 0.85, y, wheel * 0.5));
     let body = !matches!(variant, Variant::Balls | Variant::Slit);
@@ -387,7 +445,7 @@ pub fn events() -> Vec<NetEvent> {
     let pane = pane.map(|alpha| {
         prim(
             first + (rounded.len() + lights.len()) as u32,
-            place(Vec3::new(0.0, 0.0, PANE_AT)),
+            still(Vec3::new(0.0, 0.0, PANE_AT)),
             rot,
             PANE,
             square,
@@ -396,6 +454,8 @@ pub fn events() -> Vec<NetEvent> {
             "",
         )
     });
+    // (the slab before them and the roof after them stand)
+    let moving = boxes.len() + rounded.len() + lights.len();
     let objects = boxes
         .into_iter()
         .zip(FIRST_ID..)
@@ -414,11 +474,15 @@ pub fn events() -> Vec<NetEvent> {
                 },
                 ..Default::default()
             };
-            prim(id, place(local), rot, scale, square, entry, extra, "")
+            let at = if id == FIRST_ID { still(local) } else { place(local) };
+            prim(id, at, rot, scale, square, entry, extra, "")
         })
         .chain(rounded)
         .chain(lights)
         .chain(pane)
+        .enumerate()
+        .filter(|(i, _)| !body_only || (*i > 0 && *i < moving))
+        .map(|(_, object)| object)
         .collect();
     vec![NetEvent::ObjectUpdates { handle: HANDLE, objects }]
 }
@@ -440,6 +504,7 @@ mod tests {
             sheet: false,
             lamps: false,
             pane: None,
+            drive: None,
         };
         let solid = plain(Variant::Solid);
         assert_eq!(asked("1"), Some(plain(Variant::Shell)));
@@ -482,6 +547,8 @@ mod tests {
         assert_eq!(asked("solid,rounded"), Some(solid));
         assert_eq!(asked("solid, lamps"), Some(Asked { lamps: true, ..solid }));
         assert_eq!(asked("solid,pane=0.95"), Some(Asked { pane: Some(0.95), ..solid }));
+        assert_eq!(asked("solid,drive=3"), Some(Asked { drive: Some(3.0), ..solid }));
+        assert_eq!((driven(3.0, 700), driven(3.0, 720), driven(3.0, 5000)), (0.0, 1.0, 12.0));
         assert_eq!(asked("solid,pane=3"), Some(Asked { pane: Some(0.99), ..solid }));
         assert_eq!(asked("solid,pane"), Some(solid));
         assert_eq!(asked("solid,lamp"), Some(solid));

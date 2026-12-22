@@ -17701,6 +17701,14 @@ impl App {
                 self.camera.forward(),
             );
         }
+        // AURORA_DEMO_PARKED=…,drive=…: the parked body drives off
+        if self.demo {
+            crate::demo::parked::tick(self.frame_count, &mut self.world);
+            if let Some((eye, target)) = crate::demo::parked::view(self.frame_count) {
+                self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
+                self.camera.snap();
+            }
+        }
         // AURORA_DEMO_LAMP_BLINK: a lamp switched off and on
         if let Some(demo) = &mut self.lamp_demo {
             demo.tick(self.frame_count, &mut self.world, self.camera.position, self.camera.forward());
