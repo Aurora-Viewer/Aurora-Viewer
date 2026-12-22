@@ -332,6 +332,7 @@ impl App {
     }
 
     fn contents_copy_failed(&mut self, request: Uuid, text: String) {
+        self.mcp_on_contents_copy_failed(request, text.clone());
         self.inventory_ui.finish_contents_copy(request, text.clone(), false, Instant::now());
         self.contents_copy_alert(text);
     }
@@ -397,7 +398,8 @@ impl App {
     /// createNewCategory under the root, or under Clothing for a copy to wear.
     /// MCP (object_copy_contents_to_inventory): "Copy to Inventory" without the
     /// move warning (the agent asked for exactly this; no-copy items move, as
-    /// in the window). Answers the new folder's id, or why it cannot.
+    /// in the window). Answers the copy request id (so MCP awaits the real
+    /// folder id or failure), or why it cannot start.
     pub(crate) fn mcp_copy_contents(
         &mut self,
         object: Uuid,
@@ -444,7 +446,6 @@ impl App {
         let Some(aurora_net::inventory::operations::Operation::Folder { id: folder, .. }) = change.operations.first() else {
             return None;
         };
-        let folder_id = *folder;
         log::info!("contents copy: folder for {} item(s) of {}", request.items.len(), request.object);
         self.contents_copies.folders.insert(
             id,
@@ -456,7 +457,7 @@ impl App {
             },
         );
         self.send(NetCommand::EditInventory { request: id, change });
-        Some(folder_id)
+        Some(id)
     }
 
     /// The folder is there: every item goes into it (MoveTaskInventory, one
@@ -550,6 +551,7 @@ impl App {
         self.contents_copies
             .copies
             .push(PendingCopy::new(id, folder, &request, Instant::now()));
+        self.mcp_on_contents_copy_created(id, folder);
     }
 
     /// LLInventoryCopyAndWearObserver: the folder is worn once it holds as

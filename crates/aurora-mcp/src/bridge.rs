@@ -238,6 +238,8 @@ pub enum ViewerRequest {
         allow_flying: bool,
         stop_distance: f32,
         timeout_ms: u64,
+        #[serde(default)]
+        op_id: u64,
     },
     NavMovementStatus,
     NavStop,
@@ -248,6 +250,8 @@ pub enum ViewerRequest {
     NavTeleport {
         region_name: Option<String>,
         position: [f32; 3],
+        #[serde(default)]
+        op_id: u64,
     },
     RlvaExecute {
         commands: Vec<String>,
@@ -802,9 +806,14 @@ pub enum ViewerRequest {
     },
     TeleportLandmark {
         item_id: Uuid,
+        #[serde(default)]
+        op_id: u64,
     },
     SetHome,
-    TeleportHome,
+    TeleportHome {
+        #[serde(default)]
+        op_id: u64,
+    },
 
     // Phase 12 (MCP Phase 5): C5 Building, Scripting & Inventory Organization
     PrimDuplicate {
@@ -1070,7 +1079,7 @@ impl ViewerRequest {
             | ViewerRequest::LandmarkCreate { .. }
             | ViewerRequest::TeleportLandmark { .. }
             | ViewerRequest::SetHome
-            | ViewerRequest::TeleportHome
+            | ViewerRequest::TeleportHome { .. }
             | ViewerRequest::PrimDuplicate { .. }
             | ViewerRequest::PrimSelect { .. }
             | ViewerRequest::LinksetTransform { .. }

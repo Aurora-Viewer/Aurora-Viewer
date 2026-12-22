@@ -318,6 +318,15 @@ struct PendingNotecardCreate {
     reply_tx: oneshot::Sender<Result<ViewerResponse, McpError>>,
 }
 
+struct PendingNotecardSave {
+    object_local_id: Option<u32>,
+    item_id: Uuid,
+    name: Option<String>,
+    bytes: usize,
+    started_at: Instant,
+    reply_tx: oneshot::Sender<Result<ViewerResponse, McpError>>,
+}
+
 struct PendingNotecardDrop {
     local_id: u32,
     object_uuid: Uuid,
@@ -333,6 +342,7 @@ struct PendingNotecardDrop {
 /// A walk started through MCP and how it ended.
 #[derive(Debug, Clone)]
 struct McpWalk {
+    op_id: u64,
     target: Vec3,
     stop_distance: f32,
     deadline: Option<Instant>,
@@ -390,6 +400,7 @@ pub struct McpBridge {
     pending_script_reads: HashMap<Uuid, PendingScriptRead>,
     pending_script_compiles: HashMap<Uuid, PendingScriptCompile>,
     pending_notecard_creates: HashMap<Uuid, PendingNotecardCreate>,
+    pending_notecard_saves: HashMap<Uuid, PendingNotecardSave>,
     pending_notecard_drops: VecDeque<PendingNotecardDrop>,
     lsd_stores: HashMap<Uuid, LinksetDataStore>,
     mcp_poses: HashMap<Uuid, Arc<crate::ik_edit::poser::SubjectPose>>,
@@ -401,6 +412,8 @@ pub struct McpBridge {
     session_upload_spent: i32,
     /// The walk an MCP agent started (avatar_walk_to): its deadline and how it ended.
     mcp_walk: Option<McpWalk>,
+    /// The operation id of the most recent MCP teleport request awaiting completion.
+    active_teleport_op: Option<u64>,
     /// What the RLVa send boundary made of the command `mcp_send` sent.
     pub(crate) last_boundary: Option<crate::world::rlva::Boundary>,
     pub(crate) recording_boundary: bool,
@@ -704,7 +717,11 @@ impl App {
                 );
             }
             NetEvent::TeleportStarted { flags } => {
-                self.mcp_bridge.push_event("teleport", "TeleportStarted", json!({ "flags": flags }));
+                self.mcp_bridge.push_event(
+                    "teleport",
+                    "TeleportStarted",
+                    json!({ "flags": flags, "op_id": self.mcp_bridge.active_teleport_op }),
+                );
             }
             NetEvent::TeleportProgress { message, flags } => {
                 self.mcp_bridge
@@ -718,17 +735,22 @@ impl App {
                     .and_then(|r| r.info.as_ref())
                     .map(|i| i.name.clone())
                     .unwrap_or_else(|| self.world.region_name());
-                self.mcp_bridge.push_event(
-                    "teleport",
-                    "AgentMovementComplete",
-                    json!({
-                        "handle": handle,
-                        "region_name": region_name,
-                        "position": [position.x, position.y, position.z],
-                    }),
-                );
+                let mut payload = json!({
+                    "handle": handle,
+                    "region_name": region_name,
+                    "position": [position.x, position.y, position.z],
+                });
+                // Attach op_id only when a real teleport is finishing so incidental
+                // region crossings never satisfy a pending teleport wait.
+                if self.world.teleporting
+                    && let Some(op_id) = self.mcp_bridge.active_teleport_op.take()
+                {
+                    payload["op_id"] = json!(op_id);
+                }
+                self.mcp_bridge.push_event("teleport", "AgentMovementComplete", payload);
             }
             NetEvent::TeleportFailed { reason, code, region } => {
+                let op_id = self.mcp_bridge.active_teleport_op.take();
                 self.mcp_bridge.push_event(
                     "teleport",
                     "TeleportFailed",
@@ -736,16 +758,19 @@ impl App {
                         "reason": reason,
                         "code": code,
                         "region": region,
+                        "op_id": op_id,
                     }),
                 );
             }
             NetEvent::TeleportAccessBlocked(blocked) => {
+                let op_id = self.mcp_bridge.active_teleport_op.take();
                 self.mcp_bridge.push_event(
                     "teleport",
                     "TeleportAccessBlocked",
                     json!({
                         "code": blocked.code,
                         "region_access": blocked.region_access,
+                        "op_id": op_id,
                     }),
                 );
             }
@@ -1006,6 +1031,43 @@ impl App {
                             let _ = pending
                                 .reply_tx
                                 .send(Err(McpError::Internal(format!("Failed to create notecard: {err}"))));
+                        }
+                    }
+                } else if let Some(pending) = self.mcp_bridge.pending_notecard_saves.remove(request) {
+                    match result {
+                        Ok(inv_item) => {
+                            let _ = pending.reply_tx.send(Ok(ViewerResponse::Json(json!({
+                                "ok": true,
+                                "created": false,
+                                "item_id": pending.item_id.to_string(),
+                                "name": pending.name.unwrap_or_else(|| inv_item.name.clone()),
+                                "bytes": pending.bytes,
+                            }))));
+                        }
+                        Err(err) => {
+                            let _ = pending
+                                .reply_tx
+                                .send(Err(McpError::Internal(format!("Failed to save notecard: {err}"))));
+                        }
+                    }
+                }
+            }
+            NetEvent::TaskNotecardSaved { request, result, .. } => {
+                if let Some(pending) = self.mcp_bridge.pending_notecard_saves.remove(request) {
+                    match result {
+                        Ok(_) => {
+                            let _ = pending.reply_tx.send(Ok(ViewerResponse::Json(json!({
+                                "ok": true,
+                                "created": false,
+                                "object_local_id": pending.object_local_id,
+                                "item_id": pending.item_id.to_string(),
+                                "bytes": pending.bytes,
+                            }))));
+                        }
+                        Err(err) => {
+                            let _ = pending
+                                .reply_tx
+                                .send(Err(McpError::Internal(format!("Failed to save task notecard: {err}"))));
                         }
                     }
                 }
@@ -1490,6 +1552,18 @@ impl App {
                 let _ = expired.reply_tx.send(Err(McpError::Timeout(12000)));
             }
         }
+        let expired_notecard_save_reqs: Vec<Uuid> = self
+            .mcp_bridge
+            .pending_notecard_saves
+            .iter()
+            .filter(|(_, pending)| now.duration_since(pending.started_at) > Duration::from_secs(12))
+            .map(|(req, _)| *req)
+            .collect();
+        for req in expired_notecard_save_reqs {
+            if let Some(expired) = self.mcp_bridge.pending_notecard_saves.remove(&req) {
+                let _ = expired.reply_tx.send(Err(McpError::Timeout(12000)));
+            }
+        }
 
         // 4. Progress serialized COF mutation queue
         let cof_ready = self.world.outfit.is_done() && self.appearance_ui.pending.is_none() && !self.world.rlva_detach_in_flight(now);
@@ -1898,10 +1972,12 @@ impl App {
         walk.outcome = Some(outcome);
         let pos = self.world.agent.position;
         let target = walk.target;
+        let op_id = walk.op_id;
         self.mcp_bridge.push_event(
             "nav",
             "WalkFinished",
             json!({
+                "op_id": op_id,
                 "outcome": outcome,
                 "position": [pos.x, pos.y, pos.z],
                 "target": [target.x, target.y, target.z],
@@ -2192,6 +2268,7 @@ impl App {
                 allow_flying,
                 stop_distance,
                 timeout_ms,
+                op_id,
             } => {
                 if allow_flying {
                     self.world.agent.flying = true;
@@ -2213,6 +2290,7 @@ impl App {
                     crate::autopilot::AutoPilot::start(self.world.agent.position, target, false, now).with_stop_distance(stop_distance);
                 self.autopilot = Some(pilot);
                 self.mcp_bridge.mcp_walk = Some(McpWalk {
+                    op_id,
                     target,
                     stop_distance,
                     deadline: (timeout_ms > 0).then(|| now + Duration::from_millis(timeout_ms)),
@@ -2301,7 +2379,11 @@ impl App {
                     "status": "standing",
                 }))));
             }
-            ViewerRequest::NavTeleport { region_name, position } => {
+            ViewerRequest::NavTeleport {
+                region_name,
+                position,
+                op_id,
+            } => {
                 let dest = Vec3::from_array(position);
                 let current_name = self.world.region_name();
                 let target_region = region_name.unwrap_or_else(|| current_name.clone());
@@ -2325,6 +2407,7 @@ impl App {
                     let _ = reply_tx.send(Err(e));
                     return;
                 }
+                self.mcp_bridge.active_teleport_op = (op_id != 0).then_some(op_id);
                 let _ = reply_tx.send(Ok(ViewerResponse::Json(json!({
                     "status": "teleport_initiated",
                     "note": "subscribe to the 'teleport' event source for AgentMovementComplete / TeleportFailed",
@@ -3324,16 +3407,22 @@ impl App {
             } => {
                 self.start_mcp_landmark_create(name, folder_id, folder_path, timeout_ms, reply_tx);
             }
-            ViewerRequest::TeleportLandmark { item_id } => {
+            ViewerRequest::TeleportLandmark { item_id, op_id } => {
                 let resp = self.handle_mcp_teleport_landmark(item_id);
+                if resp.is_ok() {
+                    self.mcp_bridge.active_teleport_op = (op_id != 0).then_some(op_id);
+                }
                 let _ = reply_tx.send(resp);
             }
             ViewerRequest::SetHome => {
                 let resp = self.handle_mcp_set_home();
                 let _ = reply_tx.send(resp);
             }
-            ViewerRequest::TeleportHome => {
+            ViewerRequest::TeleportHome { op_id } => {
                 let resp = self.handle_mcp_teleport_home();
+                if resp.is_ok() {
+                    self.mcp_bridge.active_teleport_op = (op_id != 0).then_some(op_id);
+                }
                 let _ = reply_tx.send(resp);
             }
             ViewerRequest::PrimDuplicate {
@@ -6962,20 +7051,25 @@ impl App {
                     return;
                 }
                 let request = Uuid::new_v4();
+                let bytes = encoded.len();
+                self.mcp_bridge.pending_notecard_saves.insert(
+                    request,
+                    PendingNotecardSave {
+                        object_local_id: Some(lid),
+                        item_id: item_uuid,
+                        name: None,
+                        bytes,
+                        started_at: Instant::now(),
+                        reply_tx,
+                    },
+                );
                 self.send(NetCommand::SaveTaskNotecard {
                     request,
                     handle,
                     object: obj_uuid,
                     item: item_uuid,
-                    data: encoded.clone(),
+                    data: encoded,
                 });
-                let _ = reply_tx.send(Ok(ViewerResponse::Json(json!({
-                    "ok": true,
-                    "created": false,
-                    "object_local_id": lid,
-                    "item_id": item_uuid.to_string(),
-                    "bytes": encoded.len(),
-                }))));
                 return;
             }
 
@@ -7035,20 +7129,25 @@ impl App {
                 return;
             }
             let request = Uuid::new_v4();
+            let bytes = encoded.len();
+            self.mcp_bridge.pending_notecard_saves.insert(
+                request,
+                PendingNotecardSave {
+                    object_local_id: None,
+                    item_id: item_uuid,
+                    name,
+                    bytes,
+                    started_at: Instant::now(),
+                    reply_tx,
+                },
+            );
             self.send(NetCommand::SaveInventoryContent {
                 request,
                 item: item_uuid,
                 asset_type: 7, // LLAssetType::AT_NOTECARD
                 lua: false,
-                data: encoded.clone(),
+                data: encoded,
             });
-            let _ = reply_tx.send(Ok(ViewerResponse::Json(json!({
-                "ok": true,
-                "created": false,
-                "item_id": item_uuid.to_string(),
-                "name": name,
-                "bytes": encoded.len(),
-            }))));
             return;
         }
 

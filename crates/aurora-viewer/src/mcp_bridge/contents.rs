@@ -129,13 +129,12 @@ enum Check {
 }
 
 enum Stage {
-    /// Copy to Inventory sent: waiting for the folder to hold every item.
+    /// Copy to Inventory sent: waiting for folder creation (or failure) and
+    /// then for the resolved folder to hold every item.
     Copied {
-        /// The id asked for; the server may answer another (reply.created), so
-        /// the folder is also recognised by its name among new top-level ones.
-        folder: Uuid,
-        folder_name: String,
-        before: HashSet<Uuid>,
+        request_id: Uuid,
+        resolved_folder: Option<Uuid>,
+        error: Option<String>,
         names: Vec<String>,
         last_checked_gen: Option<u64>,
     },
@@ -276,6 +275,33 @@ impl App {
             .map(|inv| inv.items.as_slice())
     }
 
+    pub(crate) fn mcp_on_contents_copy_created(&mut self, request_id: Uuid, folder: Uuid) {
+        for p in &mut self.mcp_bridge.pending_contents {
+            if let Stage::Copied {
+                request_id: id,
+                resolved_folder,
+                last_checked_gen,
+                ..
+            } = &mut p.stage
+                && *id == request_id
+            {
+                *resolved_folder = Some(folder);
+                *last_checked_gen = None;
+            }
+        }
+    }
+
+    pub(crate) fn mcp_on_contents_copy_failed(&mut self, request_id: Uuid, reason: String) {
+        for p in &mut self.mcp_bridge.pending_contents {
+            if let Stage::Copied { request_id: id, error, .. } = &mut p.stage
+                && *id == request_id
+            {
+                *error = Some(reason);
+                return;
+            }
+        }
+    }
+
     /// Every frame: move each contents request on.
     pub(super) fn poll_mcp_contents(&mut self) {
         let now = Instant::now();
@@ -384,68 +410,37 @@ impl App {
                 None
             }
             Stage::Copied {
-                folder,
-                folder_name,
-                before,
+                request_id: _,
+                resolved_folder,
+                error,
                 names,
                 last_checked_gen,
             } => {
+                if let Some(reason) = error.take() {
+                    return Some(Err(McpError::Internal(reason)));
+                }
+                let folder = (*resolved_folder)?;
                 let inv = &self.world.inventory;
                 if *last_checked_gen == Some(inv.generation) {
                     return None;
                 }
                 *last_checked_gen = Some(inv.generation);
-                // the folder asked for, or a new top-level one of its name
-                let mut candidates = Vec::new();
-                if inv.folders.contains_key(folder) {
-                    candidates.push(*folder);
-                }
-                let matches_new_top = |f: &crate::world::inventory::Folder| {
-                    f.info.id != *folder
-                        && !f.library
-                        && f.info.parent == inv.root
-                        && &f.info.name == folder_name
-                        && !before.contains(&f.info.id)
-                };
-                if let Some(root) = inv
+                let arrived: Vec<&aurora_net::inventory::InvItem> = if let Some(f) = inv
                     .folders
-                    .get(&inv.root)
+                    .get(&folder)
                     .filter(|f| f.state == crate::world::inventory::FetchState::Fetched)
                 {
-                    for child_id in &root.children {
-                        if let Some(f) = inv.folders.get(child_id)
-                            && matches_new_top(f)
-                        {
-                            candidates.push(f.info.id);
-                        }
-                    }
-                } else {
-                    for f in inv.folders.values() {
-                        if matches_new_top(f) {
-                            candidates.push(f.info.id);
-                        }
-                    }
-                }
-                let (found, arrived) = candidates.into_iter().find_map(|fid| {
-                    let arrived: Vec<&aurora_net::inventory::InvItem> = if let Some(f) = inv
-                        .folders
-                        .get(&fid)
-                        .filter(|f| f.state == crate::world::inventory::FetchState::Fetched)
-                    {
-                        f.items
-                            .iter()
-                            .filter_map(|id| inv.items.get(id))
-                            .filter(|it| it.parent == fid)
-                            .collect()
-                    } else {
-                        inv.items.values().filter(|it| it.parent == fid).collect()
-                    };
-                    names
+                    f.items
                         .iter()
-                        .all(|n| arrived.iter().any(|it| &it.name == n))
-                        .then_some((fid, arrived))
-                })?;
-                let folder = &found;
+                        .filter_map(|id| inv.items.get(id))
+                        .filter(|it| it.parent == folder)
+                        .collect()
+                } else {
+                    inv.items.values().filter(|it| it.parent == folder).collect()
+                };
+                if !names.iter().all(|n| arrived.iter().any(|it| &it.name == n)) {
+                    return None;
+                }
                 let items: Vec<Value> = arrived
                     .iter()
                     .map(|it| json!({ "item_id": it.id.to_string(), "name": it.name, "asset_type": it.asset_type }))
@@ -454,7 +449,7 @@ impl App {
                     "ok": true,
                     "verified": true,
                     "folder_id": folder.to_string(),
-                    "folder_path": self.inventory_folder_path(*folder),
+                    "folder_path": self.inventory_folder_path(folder),
                     "item_count": items.len(),
                     "items": items,
                 }))))
@@ -668,32 +663,12 @@ impl App {
                     .map(|pr| pr.name.clone())
                     .filter(|n| !n.is_empty())?; // its name is on its way
                 let names: Vec<String> = items.iter().map(|it| it.name.clone()).collect();
-                let folder_name = crate::build::task_inventory::contents_folder_name(&name);
-                let inv = &self.world.inventory;
-                let before: HashSet<Uuid> = if let Some(root) = inv
-                    .folders
-                    .get(&inv.root)
-                    .filter(|f| f.state == crate::world::inventory::FetchState::Fetched)
-                {
-                    root.children
-                        .iter()
-                        .filter_map(|cid| inv.folders.get(cid))
-                        .filter(|f| f.info.parent == inv.root && f.info.name == folder_name)
-                        .map(|f| f.info.id)
-                        .collect()
-                } else {
-                    inv.folders
-                        .values()
-                        .filter(|f| f.info.parent == inv.root && f.info.name == folder_name)
-                        .map(|f| f.info.id)
-                        .collect()
-                };
                 match self.mcp_copy_contents(p.object_uuid, name, items) {
-                    Ok(folder) => {
+                    Ok(request_id) => {
                         p.stage = Stage::Copied {
-                            folder,
-                            folder_name,
-                            before,
+                            request_id,
+                            resolved_folder: None,
+                            error: None,
                             names,
                             last_checked_gen: None,
                         };

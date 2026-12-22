@@ -9554,21 +9554,21 @@ mod tests {
             }
             assert!(camera.position.abs_diff_eq(stopped, 1e-4));
         }
+    }
 
-        #[test]
-        fn clearing_free_camera_clears_agent_ownership() {
-            let mut cam = Camera::default();
-            let mut agent = AgentState::default();
-            let s = CameraSettings::default();
-            cam.set_free_view(Vec3::new(10.0, 20.0, 30.0), Vec3::new(15.0, 20.0, 30.0), &mut agent, &s);
-            assert!(cam.free_for_agent());
-            // Entering mouselook clears `self.free` directly without calling `end_free`.
-            cam.change_to_mouselook(&mut agent, &s, false);
-            assert!(cam.free().is_none());
-            assert!(!cam.free_for_agent());
-            cam.start_free(&mut agent, &s);
-            assert!(cam.free().is_some());
-            assert!(!cam.free_for_agent(), "new non-agent free camera must not inherit agent ownership");
-        }
+    #[test]
+    fn clearing_free_camera_clears_agent_ownership() {
+        let mut cam = Camera::default();
+        let mut agent = AgentState::default();
+        let s = CameraSettings::default();
+        cam.set_free_view(Vec3::new(10.0, 20.0, 30.0), Vec3::new(15.0, 20.0, 30.0), &mut agent, &s);
+        assert!(cam.free_for_agent());
+        // Entering mouselook clears `self.free` directly without calling `end_free`.
+        cam.change_to_mouselook(&mut agent, &s, false);
+        assert!(cam.free().is_none());
+        assert!(!cam.free_for_agent());
+        cam.start_free(&mut agent, &s);
+        assert!(cam.free().is_some());
+        assert!(!cam.free_for_agent(), "new non-agent free camera must not inherit agent ownership");
     }
 }

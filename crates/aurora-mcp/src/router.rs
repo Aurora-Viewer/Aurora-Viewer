@@ -123,6 +123,7 @@ pub struct McpRouter {
     cached_tools_response: Value,
     manifests: Mutex<ManifestCache>,
     pub status_snapshot: Arc<std::sync::RwLock<Value>>,
+    next_op_id: std::sync::atomic::AtomicU64,
 }
 
 impl McpRouter {
@@ -147,6 +148,7 @@ impl McpRouter {
             cached_tools_response,
             manifests: Mutex::new(ManifestCache::default()),
             status_snapshot: Arc::new(std::sync::RwLock::new(default_status_snapshot())),
+            next_op_id: std::sync::atomic::AtomicU64::new(1),
         }
     }
 
@@ -173,23 +175,76 @@ impl McpRouter {
         self.cached_tools_response.clone()
     }
 
-    async fn send_to_viewer(&self, lease_id: Option<String>, request: ViewerRequest, timeout_ms: u64) -> Result<ViewerResponse, McpError> {
-        // Flush any expired lease rollbacks first with bounded await so rollbacks are not silently dropped.
-        if let Some((_, expired_actions)) = self.leases.take_expired_rollbacks() {
-            self.events
-                .publish("lease", "LeaseExpired", json!({ "restored_rollbacks": expired_actions.len() }));
-            if !expired_actions.is_empty() {
-                let (rtx, _rrx) = oneshot::channel();
-                let _ = tokio::time::timeout(
-                    Duration::from_millis(2000),
-                    self.tx.send(McpRequestEnvelope {
-                        lease_id: None,
-                        request: ViewerRequest::ApplyRollbacks { actions: expired_actions },
-                        reply_tx: rtx,
-                    }),
-                )
-                .await;
+    fn next_op_id(&self) -> u64 {
+        self.next_op_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    async fn flush_rollbacks(&self, actions: Vec<RollbackAction>) -> (usize, usize) {
+        let mut combined = self.leases.take_pending_rollbacks();
+        combined.extend(actions);
+        if combined.is_empty() {
+            return (0, 0);
+        }
+        let (rtx, rrx) = oneshot::channel();
+        let sent = tokio::time::timeout(
+            Duration::from_millis(2000),
+            self.tx.send(McpRequestEnvelope {
+                lease_id: None,
+                request: ViewerRequest::ApplyRollbacks { actions: combined.clone() },
+                reply_tx: rtx,
+            }),
+        )
+        .await;
+        if !matches!(sent, Ok(Ok(()))) {
+            let count = combined.len();
+            self.leases.requeue_pending_rollbacks(combined);
+            return (0, count);
+        }
+        match tokio::time::timeout(Duration::from_millis(5000), rrx).await {
+            Ok(Ok(Ok(ViewerResponse::Json(val)))) => {
+                let restored = val.get("restored_count").and_then(Value::as_u64).unwrap_or(0) as usize;
+                (restored, 0)
             }
+            _ => {
+                let count = combined.len();
+                self.leases.requeue_pending_rollbacks(combined);
+                (0, count)
+            }
+        }
+    }
+
+    async fn record_or_flush_rollback(&self, effective_lease: Option<&str>, action: RollbackAction) -> bool {
+        let lease_id = effective_lease.unwrap_or("");
+        if self.leases.record_rollback_for(lease_id, action) {
+            true
+        } else {
+            let _ = self.flush_rollbacks(Vec::new()).await;
+            false
+        }
+    }
+
+    async fn send_to_viewer(&self, lease_id: Option<String>, request: ViewerRequest, timeout_ms: u64) -> Result<ViewerResponse, McpError> {
+        self.send_to_viewer_leased(lease_id, request, timeout_ms)
+            .await
+            .map(|(resp, _)| resp)
+    }
+
+    async fn send_to_viewer_leased(
+        &self,
+        lease_id: Option<String>,
+        request: ViewerRequest,
+        timeout_ms: u64,
+    ) -> Result<(ViewerResponse, Option<String>), McpError> {
+        // Flush any expired or orphaned rollbacks first with bounded await so rollbacks are not silently dropped.
+        if let Some((_, expired_actions)) = self.leases.take_expired_rollbacks() {
+            let (restored, pending) = self.flush_rollbacks(expired_actions).await;
+            self.events.publish(
+                "lease",
+                "LeaseExpired",
+                json!({ "restored_rollbacks": restored, "pending_rollbacks": pending }),
+            );
+        } else if self.leases.has_pending_rollbacks() && !matches!(request, ViewerRequest::ApplyRollbacks { .. }) {
+            let _ = self.flush_rollbacks(Vec::new()).await;
         }
 
         let is_status_req = matches!(request, ViewerRequest::ConnectionStatus | ViewerRequest::GetAgentStatus);
@@ -215,7 +270,7 @@ impl McpRouter {
         match tokio::time::timeout_at(
             deadline,
             self.tx.send(McpRequestEnvelope {
-                lease_id: effective_lease,
+                lease_id: effective_lease.clone(),
                 request,
                 reply_tx,
             }),
@@ -225,23 +280,25 @@ impl McpRouter {
             Ok(Ok(())) => {}
             Ok(Err(_)) => {
                 if is_status_req {
-                    return Ok(ViewerResponse::Json(
-                        self.status_snapshot.read().unwrap_or_else(|e| e.into_inner()).clone(),
+                    return Ok((
+                        ViewerResponse::Json(self.status_snapshot.read().unwrap_or_else(|e| e.into_inner()).clone()),
+                        effective_lease,
                     ));
                 }
                 return Err(McpError::ViewerDisconnected);
             }
             Err(_) => {
                 if is_status_req {
-                    return Ok(ViewerResponse::Json(
-                        self.status_snapshot.read().unwrap_or_else(|e| e.into_inner()).clone(),
+                    return Ok((
+                        ViewerResponse::Json(self.status_snapshot.read().unwrap_or_else(|e| e.into_inner()).clone()),
+                        effective_lease,
                     ));
                 }
                 return Err(McpError::Timeout(wait_ms));
             }
         }
 
-        match tokio::time::timeout_at(deadline, reply_rx).await {
+        let resp = match tokio::time::timeout_at(deadline, reply_rx).await {
             Ok(Ok(Ok(ViewerResponse::Json(val)))) => {
                 if is_status_req {
                     *self.status_snapshot.write().unwrap_or_else(|e| e.into_inner()) = val.clone();
@@ -267,7 +324,8 @@ impl McpRouter {
                     Err(McpError::Timeout(wait_ms))
                 }
             }
-        }
+        }?;
+        Ok((resp, effective_lease))
     }
 
     /// Execute an MCP `tools/call` invocation under the default session.
@@ -441,16 +499,8 @@ impl McpRouter {
                         })));
                     }
                 };
-                if !expired_rollbacks.is_empty() {
-                    let _ = self
-                        .send_to_viewer(
-                            None,
-                            ViewerRequest::ApplyRollbacks {
-                                actions: expired_rollbacks,
-                            },
-                            5000,
-                        )
-                        .await;
+                if !expired_rollbacks.is_empty() || self.leases.has_pending_rollbacks() {
+                    let _ = self.flush_rollbacks(expired_rollbacks).await;
                 }
                 self.events.publish(
                     "lease",
@@ -471,12 +521,7 @@ impl McpRouter {
 
             "control_release" | "viewer_control_release" => {
                 let (released, rollbacks) = self.leases.release(lease_id.as_deref())?;
-                let restored_count = rollbacks.len();
-                if !rollbacks.is_empty() {
-                    let _ = self
-                        .send_to_viewer(None, ViewerRequest::ApplyRollbacks { actions: rollbacks }, 5000)
-                        .await;
-                }
+                let (restored_count, pending_count) = self.flush_rollbacks(rollbacks).await;
                 if let Some(snap) = &released {
                     self.events.publish(
                         "lease",
@@ -484,6 +529,7 @@ impl McpRouter {
                         json!({
                             "owner": snap.owner,
                             "restored_rollbacks": restored_count,
+                            "pending_rollbacks": pending_count,
                         }),
                     );
                 }
@@ -491,6 +537,7 @@ impl McpRouter {
                     "ok": true,
                     "released": released,
                     "restored_rollbacks": restored_count,
+                    "pending_rollbacks": pending_count,
                 })))
             }
 
@@ -556,8 +603,8 @@ impl McpRouter {
                 let operation = req_str(args, "operation")?;
                 let call_args = args.get("arguments").cloned().unwrap_or_else(|| json!({}));
                 let timeout_s = args.get("timeout").and_then(Value::as_u64).unwrap_or(15).clamp(1, 60);
-                let resp = self
-                    .send_to_viewer(
+                let (resp, eff_lease) = self
+                    .send_to_viewer_leased(
                         lease_id,
                         ViewerRequest::ViewerCall {
                             api,
@@ -573,16 +620,21 @@ impl McpRouter {
                     current_value,
                 } = resp
                 {
-                    self.leases.record_rollback(RollbackAction::RestoreSetting {
-                        key: key.clone(),
-                        value: previous_value.clone(),
-                    });
+                    let registered = self
+                        .record_or_flush_rollback(
+                            eff_lease.as_deref(),
+                            RollbackAction::RestoreSetting {
+                                key: key.clone(),
+                                value: previous_value.clone(),
+                            },
+                        )
+                        .await;
                     return Ok(text_block(json!({
                         "ok": true,
                         "key": key,
                         "before": previous_value,
                         "after": current_value,
-                        "rollback_registered": true,
+                        "rollback_registered": registered,
                     })));
                 }
                 Ok(text_block(into_json(resp)))
@@ -804,6 +856,7 @@ impl McpRouter {
                     raw_timeout
                 };
                 let before_seq = self.events.last_seq();
+                let op_id = self.next_op_id();
                 let resp = self
                     .send_to_viewer(
                         lease_id,
@@ -812,12 +865,13 @@ impl McpRouter {
                             allow_flying,
                             stop_distance,
                             timeout_ms: walk_timeout,
+                            op_id,
                         },
                         5000,
                     )
                     .await?;
                 if wait {
-                    return Ok(text_block(self.finish_walk_with_wait(pos, before_seq, walk_timeout).await));
+                    return Ok(text_block(self.finish_walk_with_wait(pos, op_id, before_seq, walk_timeout).await));
                 }
                 Ok(text_block(into_json(resp)))
             }
@@ -851,6 +905,7 @@ impl McpRouter {
                         } else {
                             raw_timeout
                         };
+                        let op_id = self.next_op_id();
                         let resp = self
                             .send_to_viewer(
                                 lease_id,
@@ -859,12 +914,15 @@ impl McpRouter {
                                     allow_flying,
                                     stop_distance,
                                     timeout_ms: walk_timeout,
+                                    op_id,
                                 },
                                 5000,
                             )
                             .await?;
                         if wait {
-                            return Ok(text_block(self.finish_walk_with_wait(position, before_seq, walk_timeout).await));
+                            return Ok(text_block(
+                                self.finish_walk_with_wait(position, op_id, before_seq, walk_timeout).await,
+                            ));
                         }
                         Ok(text_block(into_json(resp)))
                     }
@@ -876,12 +934,14 @@ impl McpRouter {
                         } else {
                             raw_timeout.clamp(2000, 30_000)
                         };
+                        let op_id = self.next_op_id();
                         let resp = self
                             .send_to_viewer(
                                 lease_id,
                                 ViewerRequest::NavTeleport {
                                     region_name: region_name.clone(),
                                     position,
+                                    op_id,
                                 },
                                 bridge_timeout,
                             )
@@ -893,7 +953,8 @@ impl McpRouter {
                                 raw_timeout.clamp(1000, 120_000)
                             };
                             return Ok(text_block(
-                                self.finish_teleport_with_wait(region_name, position, before_seq, tp_wait).await,
+                                self.finish_teleport_with_wait(region_name, position, op_id, before_seq, tp_wait)
+                                    .await,
                             ));
                         }
                         Ok(text_block(into_json(resp)))
@@ -977,8 +1038,8 @@ impl McpRouter {
                     .ok_or_else(|| McpError::InvalidParams("missing 'value'".into()))?;
                 let rollback_on_lease_end = args.get("rollback_on_lease_end").and_then(Value::as_bool).unwrap_or(true);
 
-                let resp = self
-                    .send_to_viewer(
+                let (resp, eff_lease) = self
+                    .send_to_viewer_leased(
                         lease_id,
                         ViewerRequest::SettingSet {
                             group,
@@ -994,18 +1055,24 @@ impl McpRouter {
                         previous_value,
                         current_value,
                     } => {
-                        if rollback_on_lease_end {
-                            self.leases.record_rollback(RollbackAction::RestoreSetting {
-                                key: key.clone(),
-                                value: previous_value.clone(),
-                            });
-                        }
+                        let registered = if rollback_on_lease_end {
+                            self.record_or_flush_rollback(
+                                eff_lease.as_deref(),
+                                RollbackAction::RestoreSetting {
+                                    key: key.clone(),
+                                    value: previous_value.clone(),
+                                },
+                            )
+                            .await
+                        } else {
+                            false
+                        };
                         Ok(text_block(json!({
                             "ok": true,
                             "key": key,
                             "before": previous_value,
                             "after": current_value,
-                            "rollback_registered": rollback_on_lease_end,
+                            "rollback_registered": registered,
                         })))
                     }
                     other => Ok(text_block(into_json(other))),
@@ -1016,8 +1083,8 @@ impl McpRouter {
                 let position = parse_vec3(args, "position")?;
                 let focus = parse_vec3(args, "focus")?;
                 let fov_deg = args.get("fov_deg").and_then(Value::as_f64).map(|v| v as f32);
-                let resp = self
-                    .send_to_viewer(
+                let (resp, eff_lease) = self
+                    .send_to_viewer_leased(
                         lease_id,
                         ViewerRequest::CameraControl {
                             command: CameraCommand::ManualTransform { position, focus, fov_deg },
@@ -1025,12 +1092,12 @@ impl McpRouter {
                         5000,
                     )
                     .await?;
-                Ok(text_block(self.handle_camera_response(resp)))
+                Ok(text_block(self.handle_camera_response(eff_lease.as_deref(), resp).await))
             }
 
             "camera_release" => {
-                let resp = self
-                    .send_to_viewer(
+                let (resp, eff_lease) = self
+                    .send_to_viewer_leased(
                         lease_id,
                         ViewerRequest::CameraControl {
                             command: CameraCommand::Release,
@@ -1038,15 +1105,15 @@ impl McpRouter {
                         5000,
                     )
                     .await?;
-                Ok(text_block(self.handle_camera_response(resp)))
+                Ok(text_block(self.handle_camera_response(eff_lease.as_deref(), resp).await))
             }
 
             "mesh_preview_camera" => {
                 let yaw_deg = args.get("yaw").and_then(Value::as_f64).unwrap_or(30.0) as f32;
                 let pitch_deg = args.get("pitch").and_then(Value::as_f64).unwrap_or(15.0) as f32;
                 let distance = args.get("distance").and_then(Value::as_f64).unwrap_or(3.0) as f32;
-                let resp = self
-                    .send_to_viewer(
+                let (resp, eff_lease) = self
+                    .send_to_viewer_leased(
                         lease_id,
                         ViewerRequest::CameraControl {
                             command: CameraCommand::MeshPreview {
@@ -1058,7 +1125,7 @@ impl McpRouter {
                         5000,
                     )
                     .await?;
-                Ok(text_block(self.handle_camera_response(resp)))
+                Ok(text_block(self.handle_camera_response(eff_lease.as_deref(), resp).await))
             }
 
             "camera_control" => {
@@ -1113,10 +1180,10 @@ impl McpRouter {
                         return Err(McpError::InvalidParams(format!("unknown camera_control mode '{other}'")));
                     }
                 };
-                let resp = self
-                    .send_to_viewer(lease_id, ViewerRequest::CameraControl { command }, 5000)
+                let (resp, eff_lease) = self
+                    .send_to_viewer_leased(lease_id, ViewerRequest::CameraControl { command }, 5000)
                     .await?;
-                Ok(text_block(self.handle_camera_response(resp)))
+                Ok(text_block(self.handle_camera_response(eff_lease.as_deref(), resp).await))
             }
 
             "poser_inspect" => {
@@ -1133,10 +1200,12 @@ impl McpRouter {
                     .ok_or_else(|| McpError::InvalidParams("missing 'transforms' array".into()))?;
                 let transforms: Vec<BoneTransform> =
                     serde_json::from_value(transforms_val).map_err(|e| McpError::InvalidParams(format!("invalid BoneTransform: {e}")))?;
-                let resp = self
-                    .send_to_viewer(lease_id, ViewerRequest::PoserSetBones { subject, transforms }, 5000)
+                let (resp, eff_lease) = self
+                    .send_to_viewer_leased(lease_id, ViewerRequest::PoserSetBones { subject, transforms }, 5000)
                     .await?;
-                self.leases.record_rollback(RollbackAction::ResetPoser);
+                let _ = self
+                    .record_or_flush_rollback(eff_lease.as_deref(), RollbackAction::ResetPoser)
+                    .await;
                 Ok(text_block(into_json(resp)))
             }
 
@@ -1289,8 +1358,8 @@ impl McpRouter {
                         focus[1] + radius * angle.sin(),
                         focus[2] + height_offset,
                     ];
-                    let cam_resp = match self
-                        .send_to_viewer(
+                    let (cam_resp, eff_lease) = match self
+                        .send_to_viewer_leased(
                             lease_id.clone(),
                             ViewerRequest::CameraControl {
                                 command: CameraCommand::ManualTransform {
@@ -1310,7 +1379,7 @@ impl McpRouter {
                         }
                     };
                     moved_camera = true;
-                    let _ = self.handle_camera_response(cam_resp);
+                    let _ = self.handle_camera_response(eff_lease.as_deref(), cam_resp).await;
                     // the free camera is placed at once, but a frame already in
                     // flight was drawn from the old view: let a few go by so the
                     // picture is the one the manifest names
@@ -2708,8 +2777,8 @@ impl McpRouter {
                     .and_then(Value::as_f64)
                     .map(|f| f as f32);
 
-                let resp = self
-                    .send_to_viewer(lease_id, ViewerRequest::EnvironmentSetTime { preset, time_of_day }, 5_000)
+                let (resp, eff_lease) = self
+                    .send_to_viewer_leased(lease_id, ViewerRequest::EnvironmentSetTime { preset, time_of_day }, 5_000)
                     .await?;
 
                 if let ViewerResponse::EnvironmentMutated {
@@ -2717,9 +2786,14 @@ impl McpRouter {
                     ref state,
                 } = resp
                 {
-                    self.leases.record_rollback(RollbackAction::RestoreEnvironment {
-                        time_of_day: previous_time_of_day,
-                    });
+                    let _ = self
+                        .record_or_flush_rollback(
+                            eff_lease.as_deref(),
+                            RollbackAction::RestoreEnvironment {
+                                time_of_day: previous_time_of_day,
+                            },
+                        )
+                        .await;
                     return Ok(text_block(state.clone()));
                 }
                 Ok(text_block(into_json(resp)))
@@ -2777,11 +2851,13 @@ impl McpRouter {
                     .or_else(|| args.get("on"))
                     .and_then(Value::as_bool)
                     .unwrap_or(true);
-                let resp = self
-                    .send_to_viewer(lease_id, ViewerRequest::VoiceTransmit { transmitting }, 5_000)
+                let (resp, eff_lease) = self
+                    .send_to_viewer_leased(lease_id, ViewerRequest::VoiceTransmit { transmitting }, 5_000)
                     .await?;
                 if transmitting {
-                    self.leases.record_rollback(RollbackAction::StopVoiceTransmit);
+                    let _ = self
+                        .record_or_flush_rollback(eff_lease.as_deref(), RollbackAction::StopVoiceTransmit)
+                        .await;
                 }
                 Ok(text_block(into_json(resp)))
             }
@@ -2803,8 +2879,8 @@ impl McpRouter {
                     .and_then(Value::as_str)
                     .map(str::to_owned);
 
-                let resp = self
-                    .send_to_viewer(
+                let (resp, eff_lease) = self
+                    .send_to_viewer_leased(
                         lease_id,
                         ViewerRequest::EnvironmentApplyPreset {
                             preset,
@@ -2820,9 +2896,14 @@ impl McpRouter {
                     ref state,
                 } = resp
                 {
-                    self.leases.record_rollback(RollbackAction::RestoreEnvironment {
-                        time_of_day: previous_time_of_day,
-                    });
+                    let _ = self
+                        .record_or_flush_rollback(
+                            eff_lease.as_deref(),
+                            RollbackAction::RestoreEnvironment {
+                                time_of_day: previous_time_of_day,
+                            },
+                        )
+                        .await;
                     return Ok(text_block(state.clone()));
                 }
                 Ok(text_block(into_json(resp)))
@@ -3146,12 +3227,13 @@ impl McpRouter {
                 let wait = args.get("wait").and_then(Value::as_bool).unwrap_or(false);
                 let wait_timeout = args.get("timeout_ms").and_then(Value::as_u64).unwrap_or(15_000).clamp(1000, 60_000);
                 let before_seq = self.events.last_seq();
+                let op_id = self.next_op_id();
                 let resp = self
-                    .send_to_viewer(lease_id, ViewerRequest::TeleportLandmark { item_id }, 10_000)
+                    .send_to_viewer(lease_id, ViewerRequest::TeleportLandmark { item_id, op_id }, 10_000)
                     .await?;
                 if wait {
                     return Ok(text_block(
-                        self.finish_teleport_with_wait(None, [0.0, 0.0, 0.0], before_seq, wait_timeout)
+                        self.finish_teleport_with_wait(None, [0.0, 0.0, 0.0], op_id, before_seq, wait_timeout)
                             .await,
                     ));
                 }
@@ -3167,10 +3249,11 @@ impl McpRouter {
                 let wait = args.get("wait").and_then(Value::as_bool).unwrap_or(false);
                 let wait_timeout = args.get("timeout_ms").and_then(Value::as_u64).unwrap_or(15_000).clamp(1000, 60_000);
                 let before_seq = self.events.last_seq();
-                let resp = self.send_to_viewer(lease_id, ViewerRequest::TeleportHome, 10_000).await?;
+                let op_id = self.next_op_id();
+                let resp = self.send_to_viewer(lease_id, ViewerRequest::TeleportHome { op_id }, 10_000).await?;
                 if wait {
                     return Ok(text_block(
-                        self.finish_teleport_with_wait(None, [0.0, 0.0, 0.0], before_seq, wait_timeout)
+                        self.finish_teleport_with_wait(None, [0.0, 0.0, 0.0], op_id, before_seq, wait_timeout)
                             .await,
                     ));
                 }
@@ -3522,11 +3605,11 @@ impl McpRouter {
         }
     }
 
-    fn handle_camera_response(&self, resp: ViewerResponse) -> Value {
+    async fn handle_camera_response(&self, effective_lease: Option<&str>, resp: ViewerResponse) -> Value {
         match resp {
             ViewerResponse::CameraMutated { previous_camera, state } => {
                 if let Some(rollback) = previous_camera {
-                    self.leases.record_rollback(rollback);
+                    let _ = self.record_or_flush_rollback(effective_lease, rollback).await;
                 }
                 state
             }
@@ -3534,29 +3617,48 @@ impl McpRouter {
         }
     }
 
-    async fn finish_walk_with_wait(&self, target: [f32; 3], before_seq: u64, walk_timeout_ms: u64) -> Value {
+    async fn finish_walk_with_wait(&self, target: [f32; 3], op_id: u64, before_seq: u64, walk_timeout_ms: u64) -> Value {
         let filter = EventFilter::source_and_types("nav", &["WalkFinished"]);
-        let wait_dur = Duration::from_millis(walk_timeout_ms.saturating_add(1500));
-        match self.events.wait_for(&filter, before_seq, wait_dur).await {
-            Some(ev) => {
-                let outcome = ev.data.get("outcome").and_then(Value::as_str).unwrap_or("unknown");
-                let final_position = ev.data.get("position").cloned().unwrap_or(Value::Null);
-                json!({
-                    "ok": outcome == "arrived",
-                    "status": outcome,
-                    "walk_outcome": outcome,
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(walk_timeout_ms.saturating_add(1500));
+        let mut cursor = before_seq;
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return json!({
+                    "ok": false,
+                    "status": "wait_timed_out",
+                    "walk_outcome": "wait_timed_out",
+                    "timed_out": true,
                     "target": target,
-                    "final_position": final_position,
-                    "event": ev.to_json(),
-                })
+                });
             }
-            None => json!({
-                "ok": false,
-                "status": "wait_timed_out",
-                "walk_outcome": "wait_timed_out",
-                "timed_out": true,
-                "target": target,
-            }),
+            match self.events.wait_for(&filter, cursor, remaining).await {
+                Some(ev) => {
+                    cursor = ev.seq;
+                    if ev.data.get("op_id").and_then(Value::as_u64) != Some(op_id) {
+                        continue;
+                    }
+                    let outcome = ev.data.get("outcome").and_then(Value::as_str).unwrap_or("unknown");
+                    let final_position = ev.data.get("position").cloned().unwrap_or(Value::Null);
+                    return json!({
+                        "ok": outcome == "arrived",
+                        "status": outcome,
+                        "walk_outcome": outcome,
+                        "target": target,
+                        "final_position": final_position,
+                        "event": ev.to_json(),
+                    });
+                }
+                None => {
+                    return json!({
+                        "ok": false,
+                        "status": "wait_timed_out",
+                        "walk_outcome": "wait_timed_out",
+                        "timed_out": true,
+                        "target": target,
+                    });
+                }
+            }
         }
     }
 
@@ -3564,48 +3666,66 @@ impl McpRouter {
         &self,
         region_name: Option<String>,
         position: [f32; 3],
+        op_id: u64,
         before_seq: u64,
         wait_timeout_ms: u64,
     ) -> Value {
         let filter = EventFilter::source_and_types("teleport", &["AgentMovementComplete", "TeleportFailed", "TeleportAccessBlocked"]);
-        match self
-            .events
-            .wait_for(&filter, before_seq, Duration::from_millis(wait_timeout_ms))
-            .await
-        {
-            Some(ev) if ev.event_type == "AgentMovementComplete" => {
-                let arrived_pos = ev.data.get("position").cloned().unwrap_or_else(|| json!(position));
-                let arrived_region = ev.data.get("region_name").cloned().unwrap_or_else(|| json!(region_name));
-                json!({
-                    "ok": true,
-                    "status": "arrived",
-                    "region_name": arrived_region,
-                    "position": arrived_pos,
-                    "event": ev.to_json(),
-                })
-            }
-            Some(ev) => {
-                let reason = ev
-                    .data
-                    .get("reason")
-                    .or_else(|| ev.data.get("code"))
-                    .cloned()
-                    .unwrap_or(Value::Null);
-                json!({
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(wait_timeout_ms);
+        let mut cursor = before_seq;
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return json!({
                     "ok": false,
-                    "status": "teleport_failed",
-                    "reason": reason,
-                    "event": ev.to_json(),
-                })
+                    "status": "timed_out",
+                    "timed_out": true,
+                    "region_name": region_name,
+                    "position": position,
+                    "note": "teleport may still be in progress; check connection_status or wait_for_event",
+                });
             }
-            None => json!({
-                "ok": false,
-                "status": "timed_out",
-                "timed_out": true,
-                "region_name": region_name,
-                "position": position,
-                "note": "teleport may still be in progress; check connection_status or wait_for_event",
-            }),
+            match self.events.wait_for(&filter, cursor, remaining).await {
+                Some(ev) => {
+                    cursor = ev.seq;
+                    if ev.data.get("op_id").and_then(Value::as_u64) != Some(op_id) {
+                        continue;
+                    }
+                    if ev.event_type == "AgentMovementComplete" {
+                        let arrived_pos = ev.data.get("position").cloned().unwrap_or_else(|| json!(position));
+                        let arrived_region = ev.data.get("region_name").cloned().unwrap_or_else(|| json!(region_name));
+                        return json!({
+                            "ok": true,
+                            "status": "arrived",
+                            "region_name": arrived_region,
+                            "position": arrived_pos,
+                            "event": ev.to_json(),
+                        });
+                    }
+                    let reason = ev
+                        .data
+                        .get("reason")
+                        .or_else(|| ev.data.get("code"))
+                        .cloned()
+                        .unwrap_or(Value::Null);
+                    return json!({
+                        "ok": false,
+                        "status": "teleport_failed",
+                        "reason": reason,
+                        "event": ev.to_json(),
+                    });
+                }
+                None => {
+                    return json!({
+                        "ok": false,
+                        "status": "timed_out",
+                        "timed_out": true,
+                        "region_name": region_name,
+                        "position": position,
+                        "note": "teleport may still be in progress; check connection_status or wait_for_event",
+                    });
+                }
+            }
         }
     }
 
@@ -7870,7 +7990,7 @@ mod tests {
         let responder = tokio::spawn(async move {
             while let Some(env) = rx.recv().await {
                 match env.request {
-                    ViewerRequest::NavWalkTo { position, .. } => {
+                    ViewerRequest::NavWalkTo { position, op_id, .. } => {
                         let _ = env.reply_tx.send(Ok(ViewerResponse::Json(json!({ "status": "moving" }))));
                         let bus = Arc::clone(&events_bg);
                         tokio::spawn(async move {
@@ -7878,11 +7998,15 @@ mod tests {
                             bus.publish(
                                 "nav",
                                 "WalkFinished",
-                                json!({ "outcome": "arrived", "position": position, "target": position }),
+                                json!({ "outcome": "arrived", "position": position, "target": position, "op_id": op_id }),
                             );
                         });
                     }
-                    ViewerRequest::NavTeleport { position, region_name } => {
+                    ViewerRequest::NavTeleport {
+                        position,
+                        region_name,
+                        op_id,
+                    } => {
                         let _ = env
                             .reply_tx
                             .send(Ok(ViewerResponse::Json(json!({ "status": "teleport_initiated" }))));
@@ -7892,7 +8016,7 @@ mod tests {
                             bus.publish(
                                 "teleport",
                                 "AgentMovementComplete",
-                                json!({ "position": position, "region_name": region_name.unwrap_or_else(|| "Sandbox".into()) }),
+                                json!({ "position": position, "region_name": region_name.unwrap_or_else(|| "Sandbox".into()), "op_id": op_id }),
                             );
                         });
                     }
@@ -8387,5 +8511,81 @@ mod tests {
         assert!(!apis.contains_key("LLWorld"));
         assert!(!apis.contains_key("LLCamera"));
         assert!(!apis.contains_key("Aurora.RLVa"));
+    }
+
+    #[tokio::test]
+    async fn wait_correlation_skips_stale_walk_and_incidental_crossing_events() {
+        let (tx, _rx) = crate::create_bridge_channels();
+        let router = McpRouter::new(tx, McpProfile::All);
+        let before = router.events.last_seq();
+        let bus = Arc::clone(&router.events);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            // Stale walk finish for another op_id
+            bus.publish("nav", "WalkFinished", json!({ "outcome": "stopped", "op_id": 999 }));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            bus.publish(
+                "nav",
+                "WalkFinished",
+                json!({ "outcome": "arrived", "position": [10.0, 20.0, 30.0], "op_id": 42 }),
+            );
+        });
+        let walk = router.finish_walk_with_wait([10.0, 20.0, 30.0], 42, before, 1000).await;
+        assert_eq!(walk["ok"], json!(true));
+        assert_eq!(walk["walk_outcome"], json!("arrived"));
+
+        let before_tp = router.events.last_seq();
+        let bus_tp = Arc::clone(&router.events);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            // Incidental region crossing without op_id
+            bus_tp.publish("teleport", "AgentMovementComplete", json!({ "region_name": "Crossing" }));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            bus_tp.publish(
+                "teleport",
+                "AgentMovementComplete",
+                json!({ "region_name": "Target", "position": [1.0, 2.0, 3.0], "op_id": 77 }),
+            );
+        });
+        let tp = router
+            .finish_teleport_with_wait(Some("Target".into()), [1.0, 2.0, 3.0], 77, before_tp, 1000)
+            .await;
+        assert_eq!(tp["ok"], json!(true));
+        assert_eq!(tp["region_name"], json!("Target"));
+    }
+
+    #[tokio::test]
+    async fn pending_rollbacks_survive_disconnect_and_flush_on_reconnect() {
+        let (tx, mut rx) = crate::create_bridge_channels();
+        let router = McpRouter::new(tx, McpProfile::All);
+        // Responder returns disconnected on first flush attempt.
+        let recv_task = tokio::spawn(async move {
+            let env = rx.recv().await.expect("rollback envelope");
+            let _ = env.reply_tx.send(Err(McpError::ViewerDisconnected));
+            rx
+        });
+        assert!(
+            !router
+                .record_or_flush_rollback(
+                    Some("expired-lease"),
+                    RollbackAction::RestoreSetting {
+                        key: "camera.fov".into(),
+                        value: json!(1.0),
+                    },
+                )
+                .await
+        );
+        assert!(router.leases.has_pending_rollbacks());
+        let mut rx = recv_task.await.unwrap();
+
+        let retry_task = tokio::spawn(async move {
+            let env = rx.recv().await.expect("retried rollback envelope");
+            assert!(matches!(env.request, ViewerRequest::ApplyRollbacks { ref actions } if actions.len() == 1));
+            let _ = env.reply_tx.send(Ok(ViewerResponse::Json(json!({ "restored_count": 1 }))));
+        });
+        let (restored2, pending2) = router.flush_rollbacks(Vec::new()).await;
+        assert_eq!((restored2, pending2), (1, 0));
+        assert!(!router.leases.has_pending_rollbacks());
+        retry_task.await.unwrap();
     }
 }

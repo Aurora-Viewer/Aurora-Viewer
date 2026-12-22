@@ -223,7 +223,7 @@ pub fn rate_bucket_for(req: &ViewerRequest) -> Option<RateBucket> {
         ViewerRequest::NavTeleport { .. }
         | ViewerRequest::TeleportOffer { .. }
         | ViewerRequest::TeleportLandmark { .. }
-        | ViewerRequest::TeleportHome => Some(RateBucket::Teleport),
+        | ViewerRequest::TeleportHome { .. } => Some(RateBucket::Teleport),
         ViewerRequest::UiInvokeMenu { name } if name.eq_ignore_ascii_case("world.teleport_home") => Some(RateBucket::Teleport),
         ViewerRequest::PrimRezNew { .. } | ViewerRequest::InventoryRezObject { .. } | ViewerRequest::PrimDuplicate { .. } => {
             Some(RateBucket::Rez)

@@ -181,8 +181,27 @@ pub struct QueuedAgent {
     pub waiting_secs: u64,
 }
 
+struct LeaseInner {
+    active: Option<ActiveLease>,
+    pending_rollbacks: Vec<RollbackAction>,
+}
+
+fn push_rollback_dedup(list: &mut Vec<RollbackAction>, action: RollbackAction) {
+    let already_recorded = list.iter().any(|existing| match (existing, &action) {
+        (RollbackAction::RestoreSetting { key: k1, .. }, RollbackAction::RestoreSetting { key: k2, .. }) => k1 == k2,
+        (RollbackAction::RestoreCamera { .. }, RollbackAction::RestoreCamera { .. }) => true,
+        (RollbackAction::ResetPoser, RollbackAction::ResetPoser) => true,
+        (RollbackAction::StopVoiceTransmit, RollbackAction::StopVoiceTransmit) => true,
+        (RollbackAction::RestoreEnvironment { .. }, RollbackAction::RestoreEnvironment { .. }) => true,
+        _ => false,
+    });
+    if !already_recorded {
+        list.push(action);
+    }
+}
+
 pub struct LeaseManager {
-    inner: Mutex<Option<ActiveLease>>,
+    inner: Mutex<LeaseInner>,
     shared: Mutex<Shared>,
     auto_acquire: bool,
     has_lease: AtomicBool,
@@ -222,7 +241,10 @@ impl LeaseManager {
     pub fn new(auto_acquire: bool) -> Self {
         let mode = HumanMode::from_env();
         Self {
-            inner: Mutex::new(None),
+            inner: Mutex::new(LeaseInner {
+                active: None,
+                pending_rollbacks: Vec::new(),
+            }),
             shared: Mutex::new(Shared {
                 mode,
                 queue: Vec::new(),
@@ -241,8 +263,8 @@ impl LeaseManager {
         SharedSyncGuard(self.shared.lock(), &self.has_shared_ui)
     }
 
-    fn sync_has_lease(&self, guard: &Option<ActiveLease>, now: Instant) {
-        let active = guard.as_ref().is_some_and(|l| !l.is_expired(now));
+    fn sync_has_lease(&self, guard: &LeaseInner, now: Instant) {
+        let active = guard.active.as_ref().is_some_and(|l| !l.is_expired(now));
         self.has_lease.store(active, Ordering::Release);
     }
 
@@ -256,14 +278,38 @@ impl LeaseManager {
     pub fn take_expired_rollbacks(&self) -> Option<(String, Vec<RollbackAction>)> {
         let mut guard = self.inner.lock();
         let now = Instant::now();
-        if guard.as_ref().is_some_and(|l| l.is_expired(now)) {
-            let expired = guard.take()?;
+        if guard.active.as_ref().is_some_and(|l| l.is_expired(now)) {
+            let expired = guard.active.take()?;
             self.sync_has_lease(&guard, now);
             let mut actions = expired.rollbacks;
             actions.reverse();
             return Some((expired.lease_id, actions));
         }
         None
+    }
+
+    pub fn take_pending_rollbacks(&self) -> Vec<RollbackAction> {
+        let mut guard = self.inner.lock();
+        std::mem::take(&mut guard.pending_rollbacks)
+    }
+
+    pub fn requeue_pending_rollbacks(&self, actions: Vec<RollbackAction>) {
+        if actions.is_empty() {
+            return;
+        }
+        let mut guard = self.inner.lock();
+        let mut combined = Vec::with_capacity(actions.len() + guard.pending_rollbacks.len());
+        for a in actions {
+            push_rollback_dedup(&mut combined, a);
+        }
+        for a in guard.pending_rollbacks.drain(..) {
+            push_rollback_dedup(&mut combined, a);
+        }
+        guard.pending_rollbacks = combined;
+    }
+
+    pub fn has_pending_rollbacks(&self) -> bool {
+        !self.inner.lock().pending_rollbacks.is_empty()
     }
 
     /// Acquire or renew a control lease, taking turns with other agents and
@@ -289,6 +335,7 @@ impl LeaseManager {
         {
             let guard = self.inner.lock();
             if guard
+                .active
                 .as_ref()
                 .filter(|l| !l.is_expired(now))
                 .is_some_and(|active| active.holder_match(owner, existing_lease_id, now) != HolderMatch::No)
@@ -325,7 +372,7 @@ impl LeaseManager {
         let position = sh.queue.iter().position(|w| w.owner == owner).map_or(0, |i| i + 1);
         let holder = {
             let guard = self.inner.lock();
-            guard.as_ref().filter(|l| !l.is_expired(now)).map(|l| {
+            guard.active.as_ref().filter(|l| !l.is_expired(now)).map(|l| {
                 (
                     l.owner.clone(),
                     l.purpose.clone(),
@@ -469,7 +516,7 @@ impl LeaseManager {
     pub fn human_take_back(&self) -> Vec<RollbackAction> {
         let taken = {
             let mut guard = self.inner.lock();
-            let taken = guard.take();
+            let taken = guard.active.take();
             self.sync_has_lease(&guard, Instant::now());
             taken
         };
@@ -527,14 +574,14 @@ impl LeaseManager {
 
         let mut guard = self.inner.lock();
         let mut expired_rollbacks = Vec::new();
-        if guard.as_ref().is_some_and(|l| l.is_expired(now))
-            && let Some(mut expired) = guard.take()
+        if guard.active.as_ref().is_some_and(|l| l.is_expired(now))
+            && let Some(mut expired) = guard.active.take()
         {
             expired.rollbacks.reverse();
             expired_rollbacks = expired.rollbacks;
         }
 
-        if let Some(active) = guard.as_mut() {
+        if let Some(active) = guard.active.as_mut() {
             match active.holder_match(&owner, existing_lease_id, now) {
                 HolderMatch::No => {
                     let remaining = active.expires_at.saturating_duration_since(now).as_secs();
@@ -570,7 +617,7 @@ impl LeaseManager {
             last_used: now,
         };
         let snap = lease.snapshot(now);
-        *guard = Some(lease);
+        guard.active = Some(lease);
         self.sync_has_lease(&guard, now);
         Ok((snap, expired_rollbacks))
     }
@@ -580,7 +627,7 @@ impl LeaseManager {
     pub fn release(&self, lease_id: Option<&str>) -> Result<(Option<LeaseSnapshot>, Vec<RollbackAction>), McpError> {
         let mut guard = self.inner.lock();
         let now = Instant::now();
-        let Some(active) = guard.as_ref() else {
+        let Some(active) = guard.active.as_ref() else {
             self.sync_has_lease(&guard, now);
             return Ok((None, Vec::new()));
         };
@@ -590,7 +637,7 @@ impl LeaseManager {
                 remaining_secs: active.expires_at.saturating_duration_since(now).as_secs(),
             });
         }
-        let released = guard.take().expect("checked active lease");
+        let released = guard.active.take().expect("checked active lease");
         self.sync_has_lease(&guard, now);
         let snap = released.snapshot(now);
         let mut rollbacks = released.rollbacks;
@@ -603,7 +650,7 @@ impl LeaseManager {
         let guard = self.inner.lock();
         let now = Instant::now();
         self.sync_has_lease(&guard, now);
-        guard.as_ref().filter(|l| !l.is_expired(now)).map(|l| l.snapshot(now))
+        guard.active.as_ref().filter(|l| !l.is_expired(now)).map(|l| l.snapshot(now))
     }
 
     /// True iff `lease_id` matches the currently active, non-expired lease.
@@ -614,7 +661,7 @@ impl LeaseManager {
         let guard = self.inner.lock();
         let now = Instant::now();
         self.sync_has_lease(&guard, now);
-        guard.as_ref().is_some_and(|l| !l.is_expired(now) && l.lease_id == lease_id)
+        guard.active.as_ref().is_some_and(|l| !l.is_expired(now) && l.lease_id == lease_id)
     }
 
     /// Verify that a mutating operation is permitted under the active lease (or
@@ -625,11 +672,16 @@ impl LeaseManager {
         // auto_acquire may need to inspect HumanMode.
         let shared = self.auto_acquire.then(|| self.lock_shared());
         let mut guard = self.inner.lock();
-        if guard.as_ref().is_some_and(|l| l.is_expired(now)) {
-            *guard = None;
+        if guard.active.as_ref().is_some_and(|l| l.is_expired(now))
+            && let Some(mut expired) = guard.active.take()
+        {
+            expired.rollbacks.reverse();
+            for a in expired.rollbacks {
+                push_rollback_dedup(&mut guard.pending_rollbacks, a);
+            }
         }
         self.sync_has_lease(&guard, now);
-        if let Some(active) = guard.as_ref() {
+        if let Some(active) = guard.active.as_ref() {
             if !lease_id.is_some_and(|id| !id.is_empty() && id == active.lease_id) {
                 return Err(McpError::LeaseConflict {
                     holder: active.owner.clone(),
@@ -637,7 +689,7 @@ impl LeaseManager {
                 });
             }
             let id = active.lease_id.clone();
-            if let Some(active) = guard.as_mut() {
+            if let Some(active) = guard.active.as_mut() {
                 active.last_used = now;
             }
             return Ok(id);
@@ -659,7 +711,7 @@ impl LeaseManager {
                 .saturating_add(ttl)
                 .as_millis() as u64;
             let lease_id = Uuid::new_v4().to_string();
-            *guard = Some(ActiveLease {
+            guard.active = Some(ActiveLease {
                 lease_id: lease_id.clone(),
                 owner: "auto-lease".to_owned(),
                 purpose: String::new(),
@@ -679,27 +731,30 @@ impl LeaseManager {
     /// it is still at work, so its lease is not idle.
     pub fn touch(&self, lease_id: &str) {
         let mut guard = self.inner.lock();
-        if let Some(active) = guard.as_mut().filter(|l| !lease_id.is_empty() && l.lease_id == lease_id) {
+        if let Some(active) = guard.active.as_mut().filter(|l| !lease_id.is_empty() && l.lease_id == lease_id) {
             active.last_used = Instant::now();
         }
     }
 
-    /// Record a rollback action on the active lease, deduplicating so only the
-    /// initial pre-lease snapshot for a given setting key or camera state is kept.
-    pub fn record_rollback(&self, action: RollbackAction) {
+    /// Record a rollback action on the specific lease `lease_id`, deduplicating
+    /// so only the initial pre-lease snapshot for a given setting key or camera
+    /// state is kept. If `lease_id` is no longer the active non-expired lease
+    /// (expired, released, taken back, or replaced by another lease), queue the
+    /// action in `pending_rollbacks` instead of attaching it to another lease
+    /// or dropping it, and return `false`.
+    pub fn record_rollback_for(&self, lease_id: &str, action: RollbackAction) -> bool {
         let mut guard = self.inner.lock();
-        let Some(active) = guard.as_mut() else {
-            return;
-        };
-        let already_recorded = active.rollbacks.iter().any(|existing| match (existing, &action) {
-            (RollbackAction::RestoreSetting { key: k1, .. }, RollbackAction::RestoreSetting { key: k2, .. }) => k1 == k2,
-            (RollbackAction::RestoreCamera { .. }, RollbackAction::RestoreCamera { .. }) => true,
-            (RollbackAction::ResetPoser, RollbackAction::ResetPoser) => true,
-            (RollbackAction::StopVoiceTransmit, RollbackAction::StopVoiceTransmit) => true,
-            _ => false,
-        });
-        if !already_recorded {
-            active.rollbacks.push(action);
+        let now = Instant::now();
+        if let Some(active) = guard
+            .active
+            .as_mut()
+            .filter(|l| !lease_id.is_empty() && !l.is_expired(now) && l.lease_id == lease_id)
+        {
+            push_rollback_dedup(&mut active.rollbacks, action);
+            true
+        } else {
+            push_rollback_dedup(&mut guard.pending_rollbacks, action);
+            false
         }
     }
 }
@@ -739,20 +794,29 @@ mod tests {
         assert_eq!(renewed.ttl_seconds, 300);
 
         // Record two mutations to the same setting key; only the original value is kept.
-        mgr.record_rollback(RollbackAction::RestoreSetting {
-            key: "camera.fov".into(),
-            value: json!(1.047),
-        });
-        mgr.record_rollback(RollbackAction::RestoreSetting {
-            key: "camera.fov".into(),
-            value: json!(1.500),
-        });
-        mgr.record_rollback(RollbackAction::RestoreCamera {
-            mode: "third_person".into(),
-            position: [128.0, 128.0, 25.0],
-            focus: [128.0, 130.0, 25.0],
-            fov: 1.047,
-        });
+        assert!(mgr.record_rollback_for(
+            &snap.lease_id,
+            RollbackAction::RestoreSetting {
+                key: "camera.fov".into(),
+                value: json!(1.047),
+            }
+        ));
+        assert!(mgr.record_rollback_for(
+            &snap.lease_id,
+            RollbackAction::RestoreSetting {
+                key: "camera.fov".into(),
+                value: json!(1.500),
+            }
+        ));
+        assert!(mgr.record_rollback_for(
+            &snap.lease_id,
+            RollbackAction::RestoreCamera {
+                mode: "third_person".into(),
+                position: [128.0, 128.0, 25.0],
+                focus: [128.0, 130.0, 25.0],
+                fov: 1.047,
+            }
+        ));
 
         let (released, rollbacks) = mgr.release(Some(&snap.lease_id)).expect("release lease");
         assert!(released.is_some());
@@ -841,10 +905,13 @@ mod tests {
     fn hold_and_take_back_keep_agents_out() {
         let mgr = manager(HumanMode::Auto);
         let alpha = granted(mgr.acquire_turn("alpha", "", 300, None, true));
-        mgr.record_rollback(RollbackAction::RestoreSetting {
-            key: "camera.fov".into(),
-            value: json!(60.0),
-        });
+        assert!(mgr.record_rollback_for(
+            &alpha.lease_id,
+            RollbackAction::RestoreSetting {
+                key: "camera.fov".into(),
+                value: json!(60.0),
+            }
+        ));
         let rollbacks = mgr.human_take_back();
         assert_eq!(rollbacks.len(), 1, "the camera is restored when the person takes the viewer back");
         assert_eq!(mgr.view().mode, HumanMode::Hold);
@@ -874,16 +941,16 @@ mod tests {
     fn an_idle_lease_resumes_by_owner_under_a_new_id() {
         let mgr = manager(HumanMode::Auto);
         let first = granted(mgr.acquire_turn("builder", "", 600, None, false));
-        mgr.record_rollback(RollbackAction::ResetPoser);
+        assert!(mgr.record_rollback_for(&first.lease_id, RollbackAction::ResetPoser));
         // pretend it sat idle
-        mgr.inner.lock().as_mut().expect("active").last_used = Instant::now() - Duration::from_secs(IDLE_RESUME_SECONDS + 1);
+        mgr.inner.lock().active.as_mut().expect("active").last_used = Instant::now() - Duration::from_secs(IDLE_RESUME_SECONDS + 1);
         let resumed = granted(mgr.acquire_turn("builder", "", 600, None, false));
         assert_ne!(resumed.lease_id, first.lease_id, "a resumed lease gets a new id");
         assert_eq!(resumed.rollback_count, 1, "its rollbacks are kept");
         assert!(mgr.verify_for_mutation(Some(&first.lease_id)).is_err(), "the lost id stops working");
         assert!(mgr.verify_for_mutation(Some(&resumed.lease_id)).is_ok());
         // touching keeps a lease from being idle
-        mgr.inner.lock().as_mut().expect("active").last_used = Instant::now() - Duration::from_secs(IDLE_RESUME_SECONDS + 1);
+        mgr.inner.lock().active.as_mut().expect("active").last_used = Instant::now() - Duration::from_secs(IDLE_RESUME_SECONDS + 1);
         mgr.touch(&resumed.lease_id);
         assert!(matches!(
             mgr.acquire_turn("builder", "", 600, None, false),
@@ -927,5 +994,27 @@ mod tests {
 
         mgr.set_mode(HumanMode::Auto);
         assert!(mgr.verify_for_mutation(None).is_ok());
+    }
+
+    #[test]
+    fn rollback_for_old_lease_does_not_attach_to_new_lease() {
+        let mgr = manager(HumanMode::Auto);
+        let old = granted(mgr.acquire_turn("old-agent", "", 60, None, false));
+        mgr.release(Some(&old.lease_id)).expect("release old");
+        let new = granted(mgr.acquire_turn("new-agent", "", 60, None, false));
+        let attached = mgr.record_rollback_for(
+            &old.lease_id,
+            RollbackAction::RestoreSetting {
+                key: "camera.fov".into(),
+                value: json!(1.0),
+            },
+        );
+        assert!(!attached, "stale lease rollback must not attach to a different active lease");
+        assert_eq!(mgr.status().expect("new active").rollback_count, 0);
+        let pending = mgr.take_pending_rollbacks();
+        assert_eq!(pending.len(), 1);
+        mgr.requeue_pending_rollbacks(pending);
+        assert_eq!(mgr.take_pending_rollbacks().len(), 1);
+        mgr.release(Some(&new.lease_id)).expect("release new");
     }
 }
