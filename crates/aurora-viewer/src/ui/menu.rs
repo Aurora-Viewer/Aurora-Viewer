@@ -256,6 +256,11 @@ fn stock_frame(shape: &egui::Shape, tint: Color32, border: Color32) -> Option<(e
     }
 }
 
+/// How much of the menus' tint a menu over a window keeps: a touch glassier
+/// than the others, the calm stage under it being easier to read over than
+/// the world (human request, 2026-12-22).
+const OVER_TINT: f32 = 0.91;
+
 /// Takes the fill out of the face at `rect` in a pop-up's frame, its border
 /// and shadow left.
 fn clear_face(shape: &mut egui::Shape, rect: egui::Rect) {
@@ -327,6 +332,11 @@ pub fn glaze(ctx: &egui::Context, p: &Palette) {
                             )
                         } else {
                             faded_tint
+                        };
+                        let tint = if over.contains(&layer) {
+                            tint.gamma_multiply(OVER_TINT)
+                        } else {
+                            tint
                         };
                         // inside the border, its corners concentric with
                         // the border's; the border again over it: the blur's
