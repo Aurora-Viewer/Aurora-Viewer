@@ -1674,6 +1674,7 @@ inventory-details-in = { $kind } · in { $folder }
 inventory-details-creator = Creator
 inventory-details-owner = Owner
 inventory-details-acquired = Acquired
+inventory-details-newest-item = Newest item
 inventory-details-your-rights = Your rights
 inventory-details-next-owner = Next owner
 inventory-move-folder-count = { $count ->

@@ -1620,6 +1620,7 @@ inventory-details-in = { $kind }・{ $folder }内
 inventory-details-creator = 制作者
 inventory-details-owner = 所有者
 inventory-details-acquired = 入手日
+inventory-details-newest-item = 最新のアイテム
 inventory-details-your-rights = あなたの権限
 inventory-details-next-owner = 次の所有者
 inventory-move-folder-count = { $count ->
