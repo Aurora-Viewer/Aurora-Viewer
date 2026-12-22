@@ -2289,15 +2289,14 @@ fn world_press_stops_for_poser_subject(posing_self: bool, alt: bool, build_open:
 /// (indra/newview/llviewermessage.cpp) calls LLViewerObject::setAttachedSound,
 /// whose LLViewerObject::getAudioSource (indra/newview/llviewerobject.cpp)
 /// creates the object's audio source with that owner when it has none. It
-/// keeps the owner on the audio source; Aurora keeps it on the object, and
-/// likewise only when none is stored.
+/// keeps the owner on the audio source; Aurora keeps it next to the object's
+/// stored sound, never in `owner_id`, which other features read as the
+/// object's ownership.
 fn store_packet_sound(o: &mut crate::world::objects::Object, sound: uuid::Uuid, gain: f32, flags: u8, owner: uuid::Uuid) {
     o.sound.id = sound;
     o.sound.gain = gain;
     o.sound.flags = flags;
-    if o.owner_id.is_nil() {
-        o.owner_id = owner;
-    }
+    o.packet_sound_owner = owner;
 }
 
 /// Restore sounds suppressed for a block that no longer applies.
@@ -2330,7 +2329,7 @@ fn restore_suppressed_sounds(
         if o.sound_update {
             continue;
         }
-        if world.sound_blocked(&o.full_id, &o.owner_id) || world.sound_blacklisted(o.sound.id, o.full_id, o.owner_id) {
+        if world.sound_blocked(&o.full_id, &o.sound_owner()) || world.sound_blacklisted(o.sound.id, o.full_id, o.sound_owner()) {
             continue;
         }
         suppressed.remove(&id);
@@ -7559,7 +7558,7 @@ impl App {
         let recheck = self.sound_blocks.0 != version;
         self.sound_blocks.0 = version;
         let blocked = |world: &World, o: &crate::world::objects::Object| {
-            world.sound_blocked(&o.full_id, &o.owner_id) || world.sound_blacklisted(o.sound.id, o.full_id, o.owner_id)
+            world.sound_blocked(&o.full_id, &o.sound_owner()) || world.sound_blacklisted(o.sound.id, o.full_id, o.sound_owner())
         };
         if recheck {
             // rare: every object with a sound, but for those whose update is
@@ -13363,6 +13362,8 @@ impl App {
         if self.in_world() {
             self.update_sounds();
             self.update_attention();
+        } else {
+            self.scene.sounds.finish_clear(self.audio_engine.as_ref());
         }
         if self.in_world() {
             let ml = self
@@ -30681,7 +30682,9 @@ mod tests {
         o.owner_id = Uuid::nil();
         o.sound_update = false;
         store_packet_sound(o, asset, 0.5, 1, wolf);
-        assert_eq!(world.objects.get(idx).unwrap().owner_id, wolf, "the packet's owner is kept");
+        let o = world.objects.get(idx).unwrap();
+        assert_eq!(o.sound_owner(), wolf, "the packet's owner is kept for the sound");
+        assert!(o.owner_id.is_nil(), "and is not taken for the object's ownership");
         assert!(world.sound_blacklisted(asset, hat, wolf), "a worn sound of the blocked owner");
         let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-owner-tests"));
         let mut suppressed: HashSet<Uuid> = HashSet::from([hat]);
@@ -30689,8 +30692,10 @@ mod tests {
         assert!(suppressed.contains(&hat), "the blocked sound stays suppressed");
         // a known owner is never replaced by a packet's
         let other = Uuid::from_u128(0x6690);
-        store_packet_sound(world.objects.get_mut_untracked(idx).unwrap(), asset, 0.5, 1, other);
-        assert_eq!(world.objects.get(idx).unwrap().owner_id, wolf);
+        let o = world.objects.get_mut_untracked(idx).unwrap();
+        o.owner_id = wolf;
+        store_packet_sound(o, asset, 0.5, 1, other);
+        assert_eq!((o.owner_id, o.sound_owner()), (wolf, wolf));
     }
 
     #[test]

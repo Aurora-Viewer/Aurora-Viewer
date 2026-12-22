@@ -193,6 +193,11 @@ pub struct Object {
     pub tex_anim_clock: TexAnimClock,
     pub update_flags: u32,
     pub owner_id: Uuid,
+    /// The owner an AttachedSound packet named for this object's sound, kept
+    /// apart from `owner_id`: it tells whose sound it is and nothing else
+    /// (not who may edit the object, nor whose prompts it sends). Read it
+    /// through [`Object::sound_owner`].
+    pub packet_sound_owner: Uuid,
     pub tree_species: Option<u8>,
     pub render: RenderState,
     /// Shape / texture changed since last scene sync.
@@ -371,6 +376,7 @@ impl Object {
             },
             update_flags: u.update_flags,
             owner_id: u.owner_id,
+            packet_sound_owner: Uuid::nil(),
             tree_species: u.tree_species,
             render: RenderState {
                 needs_records: true,
@@ -494,8 +500,20 @@ impl Object {
         }
         self.update_flags = u.update_flags;
         self.owner_id = u.owner_id;
+        // (this update's sound replaced the packet's)
+        self.packet_sound_owner = Uuid::nil();
         self.tree_species = u.tree_species;
         self.render.needs_records = true;
+    }
+
+    /// Whose sound this object's sound is, for the sound checks only: the
+    /// object's owner, else the one its AttachedSound packet named.
+    pub fn sound_owner(&self) -> Uuid {
+        if self.owner_id.is_nil() {
+            self.packet_sound_owner
+        } else {
+            self.owner_id
+        }
     }
 
     /// Texture animation of a full update (None: the block is absent, the

@@ -269,7 +269,7 @@ fn promote_queued(world: &World, id: &Uuid, s: &mut Source, now: Instant) {
                 .objects
                 .index_of_uuid(id)
                 .and_then(|i| world.objects.get(i))
-                .map_or(s.owner, |o| o.owner_id)
+                .map_or(s.owner, |o| o.sound_owner())
         } else {
             s.owner
         };
@@ -768,6 +768,20 @@ impl SoundManager {
         self.heard = Default::default();
     }
 
+    /// Send again what [`Self::clear`] could not hand to a full mixer queue
+    /// (its stops and its last retain list). Called on the frames without a
+    /// session, where `update` does not run: a loop of the session left
+    /// would otherwise sound on over the login screen. Nothing once sent.
+    pub fn finish_clear(&mut self, engine: Option<&AudioEngine>) {
+        let Some(e) = engine else {
+            return;
+        };
+        self.stops_retry.retain(|&voice| !e.stop_world(voice));
+        if self.retained_at.is_none() {
+            self.retain_owned(engine, Instant::now(), true);
+        }
+    }
+
     // ------------------------------------------------------------ assets
 
     /// Cache reads and downloads of the wanted sounds.
@@ -1044,7 +1058,7 @@ impl SoundManager {
                     .objects
                     .index_of_uuid(id)
                     .and_then(|i| world.objects.get(i))
-                    .map_or(s.owner, |o| if s.owner.is_nil() { o.owner_id } else { s.owner });
+                    .map_or(s.owner, |o| if s.owner.is_nil() { o.sound_owner() } else { s.owner });
                 (world.sound_blocked(id, &owner) || world.sound_blacklisted(s.sound, *id, owner)).then_some(*id)
             })
             .collect();
@@ -1462,7 +1476,7 @@ impl SoundManager {
                 }
             };
             let owner = if s.owner.is_nil() {
-                world.objects.get(idx)?.owner_id
+                world.objects.get(idx)?.sound_owner()
             } else {
                 s.owner
             };
