@@ -15,13 +15,15 @@ use super::*;
 
 const EVERY: Duration = Duration::from_secs(2);
 
-/// The span the swapchain recreations are counted over.
+/// The span the swapchain recreations and the images that timed out are
+/// counted over.
 const SWAPCHAIN_SPAN: Duration = Duration::from_secs(10);
 
 /// Swapchain recreations in the last [`SWAPCHAIN_SPAN`], from the running
 /// total read at each note. Frozen at the first note after the GPU was
 /// lost: a report then tells whether the window was being resized just
 /// before the loss (#1701), not in the seconds the viewer took to close.
+/// The window's images that timed out are counted the same way (#6989).
 #[derive(Debug, Default)]
 pub(super) struct SwapchainRecent {
     /// (when, running total), oldest first, over the span.
@@ -661,6 +663,9 @@ pub(super) struct KeptState {
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct Live {
     swapchain_10s: u64,
+    /// The window's images that timed out: in the last [`SWAPCHAIN_SPAN`]
+    /// and since the start.
+    image_timeouts: (u64, u64),
     /// The tightest video memory headroom of the last minute (MB, negative
     /// when over budget), taken at the loss itself: a dip between the last
     /// note and the loss is the one the report row is there to show.
@@ -690,6 +695,7 @@ impl Live {
         state.web_pages = (self.web_pages.running, self.web_pages.newest_s, self.web_pages.oldest_s);
         state.stall_ms = stall_ms;
         state.swapchain_10s = self.swapchain_10s;
+        state.image_timeouts = self.image_timeouts;
         if self.headroom_min_mb.is_some() {
             state.vram_headroom_min_mb = self.headroom_min_mb;
         }
@@ -756,8 +762,10 @@ impl App {
             self.scene.meshes.count_held();
         }
         let swapchain_10s = self.crash_swapchain.note(now, aurora_render::present::recreations(), lost);
+        let timeouts = aurora_render::present::main_timeouts();
         let live = Live {
             swapchain_10s,
+            image_timeouts: (self.crash_image_timeouts.note(now, timeouts, lost), timeouts),
             // the sampler's cached minimum of the last minute: no GPU call
             headroom_min_mb: renderer.video_memory.tightest_headroom().map(|b| b >> 20),
             sample: self.crash_recent.note(now, lost),
@@ -883,6 +891,23 @@ mod tests {
         // the viewer closing after it does not change the report
         assert_eq!(recent.note(t + s(20), 71, true), 70);
         assert_eq!(recent.note(t + s(30), 71, false), 70);
+    }
+
+    /// Images that time out until the GPU is lost: the report has their
+    /// count up to the loss, not the last note's.
+    #[test]
+    fn the_images_that_timed_out_are_counted_up_to_the_loss() {
+        let timed_out = |image_timeouts| Live { image_timeouts, ..live(0) };
+        let noted = |image_timeouts| crate::crash::State {
+            image_timeouts,
+            ..state(0.4, 0)
+        };
+        let mut kept = KeptState::default();
+        assert_eq!(kept.next(false, timed_out((4, 31)), || noted((4, 31))), Some(noted((4, 31))));
+        assert_eq!(
+            kept.next(true, timed_out((5, 33)), || panic!("no fresh state once lost")),
+            Some(noted((5, 33)))
+        );
     }
 
     fn live(swapchain_10s: u64) -> Live {

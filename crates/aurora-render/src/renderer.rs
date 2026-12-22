@@ -55,6 +55,7 @@ use crate::gpu_cull::{
 };
 use crate::helpers::Helpers;
 use crate::light_tiles::{self, LightCulling, LightSets};
+use crate::outside::NoImage;
 use crate::packet::{Capture, FramePacket, FrameResult, SceneGpu, Spent, SurfaceState};
 use crate::pipeline_cache::CachedPipelines;
 use crate::shader_paths::{PathUse, ShaderPaths};
@@ -15188,10 +15189,11 @@ impl Backend {
             // recovery makes a new window.
             None
         } else {
-            match self.surface.get_current_texture() {
-                wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => Some(FrameTarget::Surface(t)),
-                wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                    if !self.external {
+            match crate::outside::image(self.surface.get_current_texture()) {
+                Ok(t) => Some(FrameTarget::Surface(t)),
+                Err(why) => {
+                    crate::present::main_no_image(why);
+                    if matches!(why, NoImage::Outdated | NoImage::Lost) && !self.external {
                         // (Windows' frame generation off first: DLSS-G
                         // guide §17, not while the swapchain is made again)
                         #[cfg(windows)]
@@ -15202,7 +15204,6 @@ impl Backend {
                     }
                     None
                 }
-                _ => None,
             }
         };
         // frame generation's feature, kept while it is only paused, goes
@@ -22695,8 +22696,8 @@ impl Backend {
                 prof.mark("fg present");
                 let second = self.surface.get_current_texture();
                 prof.mark("fg acquire");
-                match second {
-                    wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
+                match crate::outside::image(second) {
+                    Ok(t) => {
                         if let Some(fg) = &mut self.fg {
                             let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                                 label: Some("DLSS FG present real"),
@@ -22708,10 +22709,12 @@ impl Backend {
                         }
                         self.queue.present(t);
                     }
-                    wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost if !self.external => {
-                        self.configure_window();
+                    Err(why) => {
+                        crate::present::main_no_image(why);
+                        if matches!(why, NoImage::Outdated | NoImage::Lost) && !self.external {
+                            self.configure_window();
+                        }
                     }
-                    _ => {}
                 }
             } else if let Some(fg) = &mut self.fg {
                 fg.presented_real += 1;

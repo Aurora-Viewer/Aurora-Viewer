@@ -104,6 +104,10 @@ pub struct State {
     /// Swapchain recreations (window resizes among them) in the 10 s
     /// before this note, or before the GPU was lost.
     pub swapchain_10s: u64,
+    /// The images of the viewer's window that timed out, each after 1 s
+    /// without a frame: in the same 10 s, and since the start. No row when
+    /// there was none.
+    pub image_timeouts: (u64, u64),
     /// The GPU effects and quality switches on, as fixed words
     /// ([`EFFECT_WORDS`]) with a number where they have a level, comma
     /// separated: `shadows3,contact-shadows,ao-gtao2,aa-smaa,scale100`.
@@ -379,6 +383,9 @@ impl State {
         let _ = writeln!(out, "avatars={}", self.avatars);
         let _ = writeln!(out, "regions={}", self.regions);
         let _ = writeln!(out, "swapchain_10s={}", self.swapchain_10s);
+        if self.image_timeouts.1 > 0 {
+            let _ = writeln!(out, "image_timeouts={}/{}", self.image_timeouts.0, self.image_timeouts.1);
+        }
         if !self.effects.is_empty() {
             let _ = writeln!(out, "effects={}", self.effects);
         }

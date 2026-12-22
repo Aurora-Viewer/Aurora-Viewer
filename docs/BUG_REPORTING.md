@@ -307,7 +307,12 @@ What each part tells the one who fixes it:
   memory out and the frames slow down together), texture memory pressure,
   objects, avatars, regions, as noted every 2 seconds, and the swapchain
   recreations of the last 10 seconds (window resizes among them), frozen
-  when the graphics card is lost. It also tells the cause of a GPU loss
+  when the graphics card is lost. When images of the viewer's window timed
+  out, how many in those 10 seconds and since the start (no row otherwise):
+  the driver gave the window no image to draw to for a second, and that
+  frame was not shown. A viewer stuck this way runs at a frame a second or
+  less with little GPU work. A hidden window can do it too, so read it with
+  the window state. It also tells the cause of a GPU loss
   apart from another: the graphics switches on (shadows level, contact
   shadows, ambient occlusion, SSR, anti-aliasing, bloom, indirect light,
   probes, render scale, draw distance, VR, and photo when one was drawn in

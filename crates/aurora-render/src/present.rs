@@ -24,9 +24,12 @@
 //! crash reports.
 
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use wgpu::PresentMode;
+
+use crate::outside::{NoImage, NoImages};
 
 /// Mode to configure the surface with, among those the surface supports.
 ///
@@ -171,6 +174,38 @@ impl WindowHandles {
 
 /// Swapchain recreations since the start (every `configure` below).
 static RECREATIONS: AtomicU64 = AtomicU64::new(0);
+
+/// The main window's images that timed out since the start ([`main_no_image`]).
+static MAIN_TIMEOUTS: AtomicU64 = AtomicU64::new(0);
+
+/// The main window's images that did not come, for the log.
+static MAIN_NO_IMAGE: LazyLock<Mutex<NoImages>> = LazyLock::new(Default::default);
+
+/// The main window's surface gave no image: the frame is not shown, and a
+/// timeout held its thread for wgpu's 1 s first (#6989, a viewer at 0.4 fps
+/// whose log said nothing of its own window). Counted for the crash report
+/// ([`main_timeouts`]) and logged as a window outside's (outside.rs
+/// `NoImages`): at once, then at most a line every 10 s. Called by the render
+/// thread and by frame generation's pacing thread, only when no image came.
+/// A window resized or hidden is not logged: every resize gives one.
+pub(crate) fn main_no_image(why: NoImage) {
+    if why.routine() {
+        return;
+    }
+    if why == NoImage::Timeout {
+        MAIN_TIMEOUTS.fetch_add(1, Ordering::Relaxed);
+    }
+    let line = MAIN_NO_IMAGE.lock().unwrap_or_else(|e| e.into_inner()).count(why, Instant::now());
+    if let Some((level, line)) = line {
+        log::log!(level, "the viewer's window: {line}");
+    }
+}
+
+/// The main window's images that timed out since the start, for the crash
+/// reports.
+pub fn main_timeouts() -> u64 {
+    MAIN_TIMEOUTS.load(Ordering::Relaxed)
+}
 
 /// Configures the surface, counted. wgpu first waits for the GPU to finish
 /// its work, then destroys and recreates the swapchain (wgpu-core
@@ -602,6 +637,20 @@ mod tests {
         // and stays so, its surface made once more
         first.made_again();
         assert!(first.given_up());
+    }
+
+    /// The only test to call [`main_no_image`]: its counts are the process's.
+    #[test]
+    fn only_the_main_windows_timeouts_are_counted_and_resizes_say_nothing() {
+        let missed = || MAIN_NO_IMAGE.lock().unwrap_or_else(|e| e.into_inner()).missed();
+        main_no_image(NoImage::Outdated);
+        main_no_image(NoImage::Occluded);
+        assert_eq!((main_timeouts(), missed()), (0, 0));
+        for _ in 0..3 {
+            main_no_image(NoImage::Timeout);
+        }
+        main_no_image(NoImage::Lost);
+        assert_eq!((main_timeouts(), missed()), (3, 4));
     }
 
     #[test]
