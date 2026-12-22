@@ -5,6 +5,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
+// Retries belong to the file, so logout cannot discard a refused write.
+pub(super) static OWED: crate::save_retry::OwedFiles =
+    crate::save_retry::OwedFiles::new("aurora-friend-sounds-retry", "friends-only sound preferences");
+
 #[derive(Clone, Debug)]
 pub(crate) struct Binding {
     pub account: Uuid,
@@ -32,15 +36,39 @@ pub(super) fn is_file(name: &str) -> bool {
         .is_some_and(|id| id.len() == 64 && id.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)))
 }
 
-fn read(path: &Path) -> std::io::Result<Option<bool>> {
+pub(super) fn read(path: &Path) -> std::io::Result<Option<bool>> {
     if !crate::saves::wait_for(path, crate::saves::BEFORE_READ) {
         return Err(std::io::ErrorKind::TimedOut.into());
+    }
+    if let Some(bytes) = OWED.owed(path) {
+        return Ok(Some(serde_json::from_slice(&bytes)?));
     }
     match std::fs::read(path) {
         Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     }
+}
+
+fn write(path: &Path, value: bool) -> std::io::Result<()> {
+    // OwedFiles also retries other accounts. Only this file determines
+    // whether its restore succeeded.
+    match OWED.write(path, value.to_string().into_bytes()) {
+        Err(_) if OWED.owed(path).is_none() => Ok(()),
+        result => result,
+    }
+}
+
+/// Called on the backup worker. Order restore after any pending logout
+/// write, and supersede older refused writes before reporting success.
+pub(super) fn restore(path: PathBuf, text: &str) -> std::io::Result<()> {
+    let value: bool = serde_json::from_str(text)?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    crate::saves::in_turn(path.clone(), move || {
+        let _ = tx.send(write(&path, value));
+    });
+    rx.recv_timeout(crate::saves::BEFORE_READ)
+        .map_err(|_| std::io::ErrorKind::TimedOut)?
 }
 
 impl Settings {
@@ -102,9 +130,8 @@ impl Settings {
     pub(super) fn save_friend_sounds(&self) {
         let Some(binding) = &self.friend_sounds_account else { return };
         let value = self.friend_sounds_demo.unwrap_or(self.audio.gesture_sounds_friends_only);
-        let last = Arc::clone(&binding.last);
         {
-            let mut saved = last.lock().unwrap_or_else(|e| e.into_inner());
+            let mut saved = binding.last.lock().unwrap_or_else(|e| e.into_inner());
             if *saved == Some(value) {
                 return;
             }
@@ -112,15 +139,8 @@ impl Settings {
         }
         let path = binding.path.clone();
         crate::saves::replace(path.clone(), move || {
-            let bytes: &[u8] = if value { b"true" } else { b"false" };
-            let result =
-                std::fs::create_dir_all(path.parent().expect("account directory")).and_then(|_| crate::atomic_file::write(&path, bytes));
-            if let Err(e) = result {
-                log::warn!("friends-only sound preference not saved ({e})");
-                let mut saved = last.lock().unwrap_or_else(|e| e.into_inner());
-                if *saved == Some(value) {
-                    *saved = None;
-                }
+            if let Err(e) = write(&path, value) {
+                log::warn!("friends-only sound preference not saved ({e}), will retry");
             }
         });
     }
@@ -168,6 +188,27 @@ mod tests {
         assert_eq!(read(&path(a, "agni")).unwrap(), Some(false));
         backup.write_accounts(&root, None).unwrap();
         assert_eq!(read(&path(a, "agni")).unwrap(), Some(true));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn friends_sounds_logout_failure_is_retryable_and_restore_supersedes_it() {
+        let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let dir = root.join("account");
+        let path = dir.join(filename("agni"));
+        let mut s = Settings::default();
+        s.bind_friend_sounds(Uuid::from_u128(1), path.clone());
+        assert_eq!(read(&path).unwrap(), Some(false));
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+        std::fs::write(&dir, b"blocked").unwrap();
+        s.audio.gesture_sounds_friends_only = true;
+        s.release_friend_sounds_account();
+        assert_eq!(read(&path).unwrap(), Some(true));
+        std::fs::remove_file(&dir).unwrap();
+        restore(path.clone(), "false").unwrap();
+        assert_eq!(read(&path).unwrap(), Some(false));
+        assert!(OWED.owed(&path).is_none());
         let _ = std::fs::remove_dir_all(root);
     }
 

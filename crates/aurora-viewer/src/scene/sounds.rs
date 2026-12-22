@@ -608,6 +608,14 @@ impl SoundManager {
         // A denied one-shot must never become eligible later, including
         // when the same asset is cached or a previous sound is playing.
         if !allowed && flags & FLAG_LOOP == 0 {
+            // A replacement still supersedes the previous sound. Dropping
+            // a queued successor leaves the current one-shot alone.
+            if flags & FLAG_QUEUE == 0
+                && let Some(old) = self.sources.remove(&object)
+                && let Some(playing) = old.playing
+            {
+                stop(engine, &mut self.stops_retry, playing.voice);
+            }
             return;
         }
         // already looping this sound: only the volume changes
@@ -2008,6 +2016,18 @@ mod tests {
         world.gesture_sounds_friends_only = true;
         let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-friend-typing-tests"));
         let asset = Uuid::from_u128(900003);
+        sounds.set_attached_filtered(
+            None,
+            worn,
+            AttachedSound {
+                id: asset,
+                gain: 1.0,
+                flags: FLAG_LOOP,
+                ..Default::default()
+            },
+            false,
+        );
+        assert!(sounds.sources.contains_key(&worn));
         for flags in [0, FLAG_QUEUE] {
             sounds.set_attached_filtered(
                 None,

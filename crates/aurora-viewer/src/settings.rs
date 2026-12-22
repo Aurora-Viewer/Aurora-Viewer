@@ -3675,6 +3675,7 @@ const EXIT_RETRY_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 /// the process, settings.json left as it was (atomic_file.rs).
 pub fn save_before_exit() {
     finish_owed(&OWED, EXIT_RETRY_WAIT);
+    finish_owed(&friend_sounds::OWED, EXIT_RETRY_WAIT);
 }
 
 /// [`save_before_exit`] for the writes kept in `owed`, waiting `timeout` at

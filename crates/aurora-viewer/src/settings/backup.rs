@@ -194,9 +194,9 @@ impl Backup {
                 for file in entries.flatten() {
                     if let Some(name) = file.file_name().to_str()
                         && super::friend_sounds::is_file(name)
-                        && let Some(text) = read_text(&file.path())
+                        && let Ok(Some(value)) = super::friend_sounds::read(&file.path())
                     {
-                        files.insert(name.to_owned(), text);
+                        files.insert(name.to_owned(), value.to_string());
                     }
                 }
             }
@@ -301,8 +301,7 @@ impl Backup {
                 crate::atomic_file::write(&dir.join(name), text.as_bytes())?;
             }
             for (name, text) in files.iter().filter(|(name, _)| super::friend_sounds::is_file(name)) {
-                let _: bool = serde_json::from_str(text)?;
-                crate::atomic_file::write(&dir.join(name), text.as_bytes())?;
+                super::friend_sounds::restore(dir.join(name), text)?;
             }
             written += 1;
         }
