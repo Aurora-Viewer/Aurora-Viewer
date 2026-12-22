@@ -15,8 +15,9 @@ struct MergeParams {
     // scale x, y, offset x, y
     to_fine: vec4<f32>,
     // depth in the coarser cascade from the finer one: scale, offset; what
-    // the slope adds per unit of depth between two finer texels; the most
-    // it adds
+    // the slope adds per unit of depth between two finer texels, for casters
+    // drawn with the slope's bias (0: drawn without, the depth is the
+    // surface's); the most it adds, or a finer texel's step may be
     depth: vec4<f32>,
     // side of a tile in texels
     size: vec4<f32>,
@@ -56,12 +57,26 @@ fn fs_extract(@builtin(position) pos: vec4<f32>) -> @builtin(frag_depth) f32 {
     if (d >= 1.0) {
         return 1.0;
     }
-    // The pipelines move a depth back with the slope of its triangle over a
-    // texel, and a coarser texel is wider: the slope is read from the map,
-    // on the side of the texel that stays on the same surface.
-    let sx = min(abs(finer(t + vec2<i32>(1, 0)) - d), abs(d - finer(t - vec2<i32>(1, 0))));
-    let sy = min(abs(finer(t + vec2<i32>(0, 1)) - d), abs(d - finer(t - vec2<i32>(0, 1))));
-    let slope = min(max(sx, sy) * merge.depth.z, merge.depth.w);
+    // The surface's step to the next finer texel along each axis, read from
+    // the map on the side that stays on the same surface; none where both
+    // neighbours are of another one.
+    let right = finer(t + vec2<i32>(1, 0)) - d;
+    let left = d - finer(t - vec2<i32>(1, 0));
+    let down = finer(t + vec2<i32>(0, 1)) - d;
+    let up = d - finer(t - vec2<i32>(0, 1));
+    let tilt = vec2<f32>(select(left, right, abs(right) < abs(left)), select(up, down, abs(down) < abs(up)));
+    if (merge.depth.z <= 0.0) {
+        // the depth at the centre of the coarser texel, which is seldom the
+        // finer one's: read as it stands it is off by up to half a finer
+        // texel of slope, more than the margin the lookup keeps
+        // (shadow_plane.wgsl)
+        let own = select(tilt, vec2<f32>(0.0), abs(tilt) * merge.depth.x > vec2<f32>(merge.depth.w));
+        let exact = d + dot(own, at - vec2<f32>(t) - 0.5);
+        return clamp(exact * merge.depth.x + merge.depth.y, 0.0, 1.0);
+    }
+    // The biased pipelines move a depth back with the slope of its triangle
+    // over a texel, and a coarser texel is wider.
+    let slope = min(max(abs(tilt.x), abs(tilt.y)) * merge.depth.z, merge.depth.w);
     return clamp(d * merge.depth.x + merge.depth.y + slope, 0.0, 1.0);
 }
 

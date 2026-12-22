@@ -299,6 +299,14 @@ const MIN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 /// Texels of the atlas a block of the first level of minimum depths spans.
 const MIN_BLOCK: u32 = 4;
 
+/// soft_shadows.wgsl and the shadow lookup it shares with the shading
+/// (shadow_plane.wgsl), as one module.
+fn source() -> &'static str {
+    static SOURCE: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| format!("{}\n{}", include_str!("shaders/soft_shadows.wgsl"), crate::shadow_plane_wgsl()));
+    &SOURCE
+}
+
 impl Targets {
     pub(crate) fn result(&self) -> &wgpu::TextureView {
         &self.result
@@ -315,7 +323,7 @@ impl SoftShadows {
     pub(crate) fn new(device: &wgpu::Device) -> Self {
         let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("soft shadows"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/soft_shadows.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(source().into()),
         });
         let depth = |binding| wgpu::BindGroupLayoutEntry {
             binding,
@@ -845,13 +853,17 @@ mod tests {
         let common = crate::common_wgsl();
         let line = format!("const FILTER_FLOOR: f32 = {};", FILTER_FLOOR);
         assert!(shader.contains(&line), "soft_shadows.wgsl: {line}");
-        // the filter of before, whose width the narrow penumbrae fall back to:
-        // its taps' count and spacing are those of `cascade_shadow`
+        // the filter of before, whose width the narrow penumbrae fall back to,
+        // is the shading's own: one text, which neither keeps a copy of
+        let plane = crate::shadow_plane_wgsl();
+        assert!(plane.contains("const SHADOW_PENUMBRA: f32 = 0.03;"));
+        for text in ["const SHADOW_PENUMBRA", "fn shadow_taps(", "fn shadow_span(", "fn shadow_plane("] {
+            assert!(plane.contains(text) && !shader.contains(text) && !common.contains(text), "{text}");
+        }
         for text in [
-            "clamp(u32(ceil(span / texel - 1e-3)) + 1u, 4u, 7u)",
-            "clamp(half_uv * (2.0 / 3.0), 0.5 * texel, 2.0 * texel)",
-            "let half_uv = SHADOW_PENUMBRA * 0.5 / radius;",
-            "let span = 3.0 * spacing;",
+            "shadow_span(radius, texel)",
+            "shadow_taps(span, texel)",
+            "shadow_plane_light(shadow_map, ",
         ] {
             assert!(shader.contains(text) && common.contains(text), "{text}");
         }
@@ -864,12 +876,9 @@ mod tests {
         ] {
             assert!(shader.contains(text), "{text}");
         }
-        assert!(shader.contains("const SHADOW_PENUMBRA: f32 = 0.03;") && common.contains("const SHADOW_PENUMBRA: f32 = 0.03;"));
-        // the normal offset and the receiver bias of `cascade_shadow`
+        // the normal offset of `cascade_shadow` without a plane
         assert!(shader.contains("n * (0.02 + 0.04 * f32(cascade))"));
         assert!(common.contains("n * (0.02 + 0.04 * f32(cascade))"));
-        assert!(shader.contains("2.0 * texel * radius * 2.0 * depth_per_metre"));
-        assert!(common.contains("2.0 * texel * radius * 2.0 * depth_per_metre"));
         // the atlas addressing of the non-square atlas (`tile_scale`)
         assert!(shader.contains("vec2<f32>(0.5, dims.x / (2.0 * dims.y))"));
         // the cascade blend band and the far fade
@@ -1016,7 +1025,7 @@ mod tests {
     /// R32Uint storage write are what the translation has to accept.
     #[test]
     fn the_shader_translates_to_spirv_and_msl() {
-        let source = include_str!("shaders/soft_shadows.wgsl");
+        let source = source();
         let module = naga::front::wgsl::parse_str(source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
         let info = naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),

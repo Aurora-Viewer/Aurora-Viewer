@@ -395,7 +395,8 @@ struct ShadowU {
     anim_clock: [u32; 4],
     /// x: 1 for the rain prototype's shelter map (`fs_shadow`); z: 1 where
     /// a one-sided face casts from its lit side only
-    /// (`shadow_cull::path::SIDES`)
+    /// (`shadow_cull::path::SIDES`); w: how far the faces with alpha are
+    /// pushed away from the light (`shadow_cull::layer_push`, f32 bits)
     kind: [u32; 4],
 }
 
@@ -1870,6 +1871,9 @@ struct Pipelines {
     refl_blend: wgpu::RenderPipeline,
     /// Shadow casters with the alpha test of `fs_shadow`.
     shadow: wgpu::RenderPipeline,
+    /// The same without the slope's bias: the sun's cascades
+    /// (shadow_plane.wgsl).
+    shadow_exact: wgpu::RenderPipeline,
     /// Opaque shadow casters: the same vertices, no fragment shader.
     shadow_depth: wgpu::RenderPipeline,
     /// The same with the faces seen from behind culled: one-sided opaque
@@ -1878,6 +1882,8 @@ struct Pipelines {
     /// Terrain casters with the terrain's alpha test (`fs_shadow_terrain`):
     /// the other casters keep `fs_shadow` without the terrain's inputs.
     shadow_terrain: wgpu::RenderPipeline,
+    /// The same without the slope's bias: the sun's cascades.
+    shadow_terrain_exact: wgpu::RenderPipeline,
     /// The rain's shelter map: `shadow` and `shadow_terrain` without the
     /// depth bias. It is a height map, not a shadow: the slope's bias set
     /// each slope's surface lower than it is, by twice its rise over a
@@ -3282,6 +3288,8 @@ pub(crate) struct Backend {
     ssao_groups: Option<(wgpu::BindGroup, wgpu::BindGroup)>,
     dummies: Dummies,
     lin_clamp: wgpu::Sampler,
+    /// Reads texels as they are (common.wgsl `point_clamp`).
+    point_clamp: wgpu::Sampler,
     /// The scene's records, palettes and skin bindings; rebuilt when the
     /// frame's `SceneGpu::records_key` differs from `records_key`.
     records_bind_group: wgpu::BindGroup,
@@ -6474,10 +6482,10 @@ fn light_skip_off_now(mode: u8, now: std::time::SystemTime) -> bool {
     }
 }
 
-/// Whether this frame uses the receiver bias of before
-/// (`AURORA_SHADOW_BIAS`: 0 the new one, 1 the old one, 2 one second in
-/// two each).
-fn shadow_bias_legacy_now(mode: u8, now: std::time::SystemTime) -> bool {
+/// Whether this frame reads the sun's shadow map as before, without the
+/// receiver's plane (`AURORA_SHADOW_BIAS`: 0 with it, 1 without, 2 one
+/// second in two each).
+fn shadow_bias_texels_now(mode: u8, now: std::time::SystemTime) -> bool {
     match mode {
         1 => true,
         2 => now
@@ -6517,7 +6525,7 @@ impl BlendAo {
     /// The mode of the frame drawn at `now`.
     fn now(self, now: std::time::SystemTime) -> Self {
         match self {
-            Self::Alt if shadow_bias_legacy_now(2, now) => Self::None,
+            Self::Alt if shadow_bias_texels_now(2, now) => Self::None,
             Self::Alt => Self::New,
             mode => mode,
         }
@@ -7102,6 +7110,14 @@ impl Backend {
             float_tex(46),
             // the water reflection's depth (common.wgsl `water_refl_depth`)
             tex_entry(47, wgpu::TextureSampleType::Depth),
+            // the sun's shadow map read texel by texel (common.wgsl
+            // `point_clamp`, shadow_plane.wgsl)
+            wgpu::BindGroupLayoutEntry {
+                binding: 48,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
+                count: None,
+            },
             // the night sky's stars (stars.rs)
             wgpu::BindGroupLayoutEntry {
                 binding: 24,
@@ -7332,6 +7348,10 @@ impl Backend {
             label: Some("linear clamp"),
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let point_clamp = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("nearest clamp"),
             ..Default::default()
         });
         // one per cascade, then one per projector shadow map
@@ -7657,6 +7677,7 @@ impl Backend {
             &probe_shadow_view,
             &shadow_sampler,
             &lin_clamp,
+            &point_clamp,
             &dummies,
             &targets,
             &probes,
@@ -7819,6 +7840,7 @@ impl Backend {
             ssao_groups: None,
             dummies,
             lin_clamp,
+            point_clamp,
             records_bind_group,
             records_key: scene.records_key,
             masks_made: cull.masks().1,
@@ -9726,16 +9748,30 @@ impl Backend {
             unclipped_depth: false,
         };
         let shadow = batch.add(&module, &shadow_pl, shadow_desc("shadow", Some("fs_shadow")));
+        let level = wgpu::DepthBiasState {
+            constant: 0,
+            slope_scale: 0.0,
+            clamp: 0.0,
+        };
+        // The sun's cascades: the casters at their own depth, without the
+        // slope's bias, since the lookup compares each texel with the
+        // receiver's plane (shadow_plane.wgsl). The projectors' and the
+        // probes' maps are read without one and keep the bias.
+        let exact_desc = |label, fs| PipeDesc {
+            depth_bias: level,
+            ..shadow_desc(label, fs)
+        };
+        let shadow_exact = batch.add(&module, &shadow_pl, exact_desc("shadow exact", Some("fs_shadow")));
         // opaque casters: `fs_shadow` discards nothing of them, so the same
         // vertex shader alone writes the same depth, without a texture read
         // per fragment
-        let shadow_depth = batch.add(&module, &shadow_pl, shadow_desc("shadow depth", None));
+        let shadow_depth = batch.add(&module, &shadow_pl, exact_desc("shadow depth", None));
         let shadow_depth_sided = batch.add(
             &module,
             &shadow_pl,
             PipeDesc {
                 cull: Some(wgpu::Face::Back),
-                ..shadow_desc("shadow depth sided", None)
+                ..exact_desc("shadow depth sided", None)
             },
         );
         let shadow_terrain = batch.add(
@@ -9746,11 +9782,14 @@ impl Backend {
                 ..shadow_desc("shadow terrain", Some("fs_shadow_terrain"))
             },
         );
-        let level = wgpu::DepthBiasState {
-            constant: 0,
-            slope_scale: 0.0,
-            clamp: 0.0,
-        };
+        let shadow_terrain_exact = batch.add(
+            &module,
+            &shadow_pl,
+            PipeDesc {
+                vs: "vs_shadow_terrain",
+                ..exact_desc("shadow terrain exact", Some("fs_shadow_terrain"))
+            },
+        );
         let shelter = batch.add(
             &module,
             &shadow_pl,
@@ -9973,9 +10012,11 @@ impl Backend {
             refl_blend_rigged: refl_blend_rigged.resolve(&mut done),
             refl_blend: refl_blend.resolve(&mut done),
             shadow: shadow.resolve(&mut done),
+            shadow_exact: shadow_exact.resolve(&mut done),
             shadow_depth: shadow_depth.resolve(&mut done),
             shadow_depth_sided: shadow_depth_sided.resolve(&mut done),
             shadow_terrain: shadow_terrain.resolve(&mut done),
+            shadow_terrain_exact: shadow_terrain_exact.resolve(&mut done),
             shelter: shelter.resolve(&mut done),
             shelter_terrain: shelter_terrain.resolve(&mut done),
             canopy: canopy.resolve(&mut done),
@@ -10335,6 +10376,7 @@ impl Backend {
         probe_shadow_view: &wgpu::TextureView,
         shadow_sampler: &wgpu::Sampler,
         lin_clamp: &wgpu::Sampler,
+        point_clamp: &wgpu::Sampler,
         dummies: &Dummies,
         t: &Targets,
         probes: &crate::probes::Probes,
@@ -10480,6 +10522,10 @@ impl Backend {
                     wgpu::BindGroupEntry {
                         binding: 4,
                         resource: wgpu::BindingResource::Sampler(lin_clamp),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 48,
+                        resource: wgpu::BindingResource::Sampler(point_clamp),
                     },
                     wgpu::BindGroupEntry {
                         binding: 5,
@@ -10993,6 +11039,7 @@ impl Backend {
             &self.probe_shadow_view,
             &self.shadow_sampler,
             &self.lin_clamp,
+            &self.point_clamp,
             &self.dummies,
             &self.targets,
             &self.probes,
@@ -16101,16 +16148,18 @@ impl Backend {
             Ok("before") => 0x300,
             _ => 0,
         });
-        // AURORA_SHADOW_BIAS=legacy|new|alt: the receiver bias of before (a
-        // fixed 0.0005 of the cascade's depth range), the one in texels, or
-        // one second in two each (common.wgsl SHADOW_BIAS_LEGACY)
+        // AURORA_SHADOW_BIAS=texels|plane|alt: the sun's shadows of before
+        // (casters pushed back with their slope, a receiver bias of two
+        // texels), those read on the receiver's plane, or one second in two
+        // each (common.wgsl SHADOW_BIAS_TEXELS, shadow_plane.wgsl)
         static SHADOW_BIAS: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
         let bias = *SHADOW_BIAS.get_or_init(|| match std::env::var("AURORA_SHADOW_BIAS").as_deref().map(str::trim) {
-            Ok("legacy") => 1,
+            Ok("texels") => 1,
             Ok("alt") => 2,
             _ => 0,
         });
-        if shadow_bias_legacy_now(bias, std::time::SystemTime::now()) {
+        let shadow_texels = shadow_bias_texels_now(bias, std::time::SystemTime::now());
+        if shadow_texels {
             main.light_sets.mode[2] |= 0x2000;
         }
         // AURORA_BLEND_AO=new|none|old|alt: the blended faces opaque to the
@@ -16225,7 +16274,7 @@ impl Backend {
             Ok("alt") => 2,
             _ => 0,
         });
-        if shadow_bias_legacy_now(probe_face, std::time::SystemTime::now()) {
+        if shadow_bias_texels_now(probe_face, std::time::SystemTime::now()) {
             main.light_sets.mode[2] |= 0x800000;
         }
         main.light_sets.mode[2] |= match blend_ao {
@@ -16709,7 +16758,11 @@ impl Backend {
                     u32::from(shelter_map.is_some_and(|(k, _)| i == CASCADES + k)),
                     0,
                     u32::from(shadow_sides),
-                    0,
+                    if i < CASCADES && !shadow_texels {
+                        crate::shadow_cull::layer_push(&m, i, self.shadow_size).to_bits()
+                    } else {
+                        0
+                    },
                 ],
             };
             self.queue.write_buffer(&self.shadow_buffers[i], 0, bytemuck::bytes_of(&u));
@@ -16948,7 +17001,10 @@ impl Backend {
         // (shadow_merge.rs): both pairs of cascades, or none.
         let merges: [Option<crate::shadow_cull::Merge>; crate::shadow_merge::STEPS] =
             if f.shadows && shadow_depth_only && shadow_path & crate::shadow_cull::path::MERGE != 0 {
-                std::array::from_fn(|i| crate::shadow_cull::merge_of(&cascades, i + 1, self.shadow_size, self.shadow_merge.scratch_size()))
+                let slope_bias = if shadow_texels { crate::shadow_cull::SLOPE_BIAS } else { 0.0 };
+                std::array::from_fn(|i| {
+                    crate::shadow_cull::merge_of(&cascades, i + 1, self.shadow_size, self.shadow_merge.scratch_size(), slope_bias)
+                })
             } else {
                 [None; crate::shadow_merge::STEPS]
             };
@@ -17749,9 +17805,14 @@ impl Backend {
                             // depth only, then alpha tested: the depth kept
                             // is the nearest whatever the order
                             let (pipe, (off, count), bin) = match step {
+                                // AURORA_SHADOW_BIAS=texels: the biased
+                                // pipeline for every caster (the same depth,
+                                // `fs_shadow` keeping the lit sides)
+                                Opaque(_) if shadow_texels => (&self.pipelines.shadow, rg.shadow[ci], BIN_SHADOW + ci),
                                 Opaque(_) if shadow_sides => (&self.pipelines.shadow_depth_sided, rg.shadow[ci], BIN_SHADOW + ci),
                                 Opaque(_) => (&self.pipelines.shadow_depth, rg.shadow[ci], BIN_SHADOW + ci),
-                                _ => (&self.pipelines.shadow, rg.shadow_alpha[ci], BIN_SHADOW_ALPHA + ci),
+                                _ if shadow_texels => (&self.pipelines.shadow, rg.shadow_alpha[ci], BIN_SHADOW_ALPHA + ci),
+                                _ => (&self.pipelines.shadow_exact, rg.shadow_alpha[ci], BIN_SHADOW_ALPHA + ci),
                             };
                             if count > 0 || gpu_on {
                                 pass.set_pipeline(pipe);
@@ -17762,7 +17823,12 @@ impl Backend {
                                 draw_bin(&mut pass, None, bin, bin);
                             }
                             if let Alpha(_) = step {
-                                draw(&mut pass, &self.pipelines.shadow_terrain, rg.shadow_terrain[ci]);
+                                let terrain = if shadow_texels {
+                                    &self.pipelines.shadow_terrain
+                                } else {
+                                    &self.pipelines.shadow_terrain_exact
+                                };
+                                draw(&mut pass, terrain, rg.shadow_terrain[ci]);
                             }
                             match step {
                                 Alpha(0) => pass_mark(&mut pass, MARK_SHADOW_C0_END),
@@ -20406,6 +20472,7 @@ impl Backend {
                 &self.probe_shadow_view,
                 &self.shadow_sampler,
                 &self.lin_clamp,
+                &self.point_clamp,
                 &self.dummies,
                 targets,
                 &self.probes,
@@ -24803,10 +24870,10 @@ mod tests {
     #[test]
     fn shadow_bias_switch_alternates_by_the_second() {
         let at = |s: u64| std::time::UNIX_EPOCH + std::time::Duration::from_secs(s);
-        assert!(!shadow_bias_legacy_now(0, at(10)));
-        assert!(shadow_bias_legacy_now(1, at(11)));
-        assert!(shadow_bias_legacy_now(2, at(10)));
-        assert!(!shadow_bias_legacy_now(2, at(11)));
+        assert!(!shadow_bias_texels_now(0, at(10)));
+        assert!(shadow_bias_texels_now(1, at(11)));
+        assert!(shadow_bias_texels_now(2, at(10)));
+        assert!(!shadow_bias_texels_now(2, at(11)));
     }
 
     #[test]
