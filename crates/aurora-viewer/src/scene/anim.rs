@@ -606,13 +606,18 @@ const JOINT_STATES: usize = 6;
 // older than the editing arm, rotation from native foot placement.
 type JointState = (i32, f32, Option<Quat>, Option<(Vec3, f32)>, bool, bool, Option<Quat>);
 
+/// Who gives the rotation of a joint state (`Controller::rot_owner`): a
+/// motion, by its serial, or None for a default motion (head, eyes,
+/// breathing).
+type RotGiver = Option<u64>;
+
 thread_local! {
     // Keep the joint lists' capacity across poses on each worker. Taking
     // the buffer leaves an empty one for a nested evaluation.
     static BLEND_STATES: std::cell::Cell<Vec<Vec<JointState>>> = const { std::cell::Cell::new(Vec::new()) };
-    // Beside each keyframe state, the serial of its motion when it keys a
-    // rotation (`Controller::rot_owner`), kept in step with its evictions.
-    static BLEND_OWNERS: std::cell::Cell<Vec<Vec<Option<u64>>>> = const { std::cell::Cell::new(Vec::new()) };
+    // Beside each state, who gives its rotation, kept in step with its
+    // evictions.
+    static BLEND_OWNERS: std::cell::Cell<Vec<Vec<Option<RotGiver>>>> = const { std::cell::Cell::new(Vec::new()) };
 }
 
 /// How long a joint a stopped motion left takes to go back to rest.
@@ -2308,20 +2313,10 @@ impl Controller {
                 s.insert(at, (prio, m.weight, rot, pos, false, older, native));
                 if let Some(o) = owners.get_mut(j) {
                     o.truncate(JOINT_STATES - 1);
-                    o.insert(at.min(o.len()), rot.map(|_| serial));
+                    o.insert(at.min(o.len()), rot.map(|_| Some(serial)));
                 }
             }
         }
-        // the owner is the first rotation among the states kept, once
-        // every insertion and eviction is done; without one the joint holds
-        // its rotation, and the owner that gave it stays
-        if !hold_pose {
-            for (owner, o) in self.rot_owner.iter_mut().zip(&mut owners) {
-                *owner = o.iter().find_map(|&serial| serial).or(*owner);
-                o.clear();
-            }
-        }
-        BLEND_OWNERS.set(owners);
         if self.look_over_animations != self.look_over_logged {
             self.look_over_logged = self.look_over_animations;
             if self.look_over_animations {
@@ -2361,21 +2356,27 @@ impl Controller {
                     })
                     .unwrap_or(s.len());
                 if at < JOINT_STATES {
-                    // the first rotation is this one: the joint shows it,
-                    // then holds it, and no motion's removal releases it
-                    // (an additive one leaves the held rotation as it is)
-                    if !additive
-                        && w > 0.0
-                        && !s[..at].iter().any(|o| o.2.is_some() && !o.4)
-                        && let Some(owner) = self.rot_owner.get_mut(j)
-                    {
-                        *owner = None;
-                    }
                     s.truncate(JOINT_STATES - 1);
                     s.insert(at, (prio, w, Some(r), None, additive, false, None));
+                    if let Some(o) = owners.get_mut(j) {
+                        // (an additive one leaves the held rotation as it is)
+                        o.truncate(JOINT_STATES - 1);
+                        o.insert(at.min(o.len()), (!additive && w > 0.0).then_some(None));
+                    }
                 }
             }
         }
+        // the owner is the first rotation among the states kept, once every
+        // insertion and eviction is done, the default motions' included: a
+        // later one can evict an earlier one. Without a rotation the joint
+        // holds its own, and the owner that gave it stays
+        if !hold_pose {
+            for (owner, o) in self.rot_owner.iter_mut().zip(&mut owners) {
+                *owner = o.iter().find_map(|&giver| giver).unwrap_or(*owner);
+                o.clear();
+            }
+        }
+        BLEND_OWNERS.set(owners);
         // LLKeyframeMotion::applyConstraint adds its step to the joint's position
         // of the last frame, every frame. A stronger position at full weight
         // leaves it no share of the blend (LLJointStateBlender::blendJointStates).
@@ -4974,6 +4975,56 @@ mod tests {
         c.sync(&list, at(8.1), |_| None);
         let after = run(&mut c, 81, 100);
         assert!(after.angle_between(looked) < 1e-3, "held: {}", after.angle_between(looked));
+    }
+
+    /// Five position tracks leave the torso one more state: the look takes
+    /// it from a loop's rotation, then the body noise, which adds to the
+    /// pose, takes it from the look. The torso still holds the loop's
+    /// rotation, so stopping the loop releases it.
+    #[test]
+    fn the_look_evicted_by_the_body_noise_does_not_own_the_torso() {
+        let rig = rig();
+        let torso = rig.names["mTorso"];
+        let rest = rig.local_rot[torso];
+        let epoch = Instant::now();
+        let at = |s: f32| epoch + Duration::from_secs_f32(s);
+        // (under the look's priority)
+        let mut turned = carrier(&rig, "", 0, 0, Some("mTorso")).anim.clone();
+        turned.joints[0].rot_keys[0].rotation = Quat::from_rotation_x(0.7);
+        // (over the body noise's)
+        let mut shift = carrier(&rig, "", 0, 3, Some("mTorso")).anim.clone();
+        shift.joints[0].rot_keys.clear();
+        shift.joints[0].pos_keys = vec![aurora_assets::anim::PosKey {
+            time: 0.0,
+            position: rig.local_pos[torso],
+        }];
+        let turned = Arc::new(BoundAnim::bind(turned, &rig));
+        let shift = Arc::new(BoundAnim::bind(shift, &rig));
+        let mut c = synchronized_controller();
+        let mut pose = vec![Mat4::IDENTITY.to_cols_array_2d(); PALETTE_JOINTS];
+        // evaluated every tenth of a second from one time to the other
+        let mut run = |c: &mut Controller, from: u16, to: u16| {
+            for step in from..=to {
+                c.evaluate(&rig, at(f32::from(step) * 0.1), None, &mut pose);
+            }
+            c.rot[torso]
+        };
+        let turning = signal(Uuid::from_u128(300), 1, epoch);
+        c.look_cleared = true;
+        c.sync(&[turning], at(0.0), |_| Some(turned.clone()));
+        let looped = run(&mut c, 0, 20);
+        assert!(looped.angle_between(rest) > 0.5, "the loop turns the torso");
+        let mut list: Vec<_> = (301..306).map(|id| signal(Uuid::from_u128(id), 1, at(2.0))).collect();
+        list.push(turning);
+        c.sync(&list, at(2.0), |_| Some(shift.clone()));
+        c.look = Some(Vec3::new(5.0, 5.0, 0.0));
+        c.look_cleared = false;
+        let held = run(&mut c, 20, 50);
+        assert!(held.angle_between(looped) < 1e-3, "neither the look nor the noise turned it");
+        list.pop();
+        c.sync(&list, at(5.1), |_| None);
+        let after = run(&mut c, 51, 70);
+        assert!(after.angle_between(rest) < 1e-3, "released: {}", after.angle_between(rest));
     }
 
     /// A stopped animation leaves its joint positions held (the deformed
