@@ -29027,7 +29027,8 @@ impl ApplicationHandler for App {
         // or from the start of `App::shutdown`, and from this wait in any
         // case (an `AURORA_CAPTURE` exit skips `shutdown`). The decodes
         // running take milliseconds.
-        let jobs_done = self.scene.jobs.finish_for_exit(Duration::from_secs(5));
+        let jobs = &self.scene.jobs;
+        let jobs_done = jobs.finish_with_mesh_saves(Duration::from_secs(5), || self.scene.meshes.submit_exit_saves(jobs));
         // before the renderer: LiveMesh's listener thread shares its staging
         // memory. It usually ends within 150 ms; a large snapshot being
         // prepared, or a reply Blender does not read, can take longer.

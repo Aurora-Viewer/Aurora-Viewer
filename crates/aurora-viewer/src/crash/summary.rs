@@ -854,6 +854,15 @@ const STATE_ROWS: &[(&str, &str)] = &[
     ("pc_ram_mb", "PC memory available / total (MB)"),
     ("pc_commit_mb", "PC memory committed by all programs / limit (MB)"),
     ("vram_mb", "Video memory used / budget (MB)"),
+    (
+        "vram_dedicated_mb",
+        "Video memory set aside for the integrated GPU, used / budget (MB)",
+    ),
+    (
+        "vram_shared_mb",
+        "Video memory the integrated GPU shares with the PC, used / budget (MB)",
+    ),
+    ("vram_left_out_mb", "Video memory left out of the sum, used / budget (MB)"),
     ("vram_headroom_60s_mb", "Video memory headroom, tightest in 60 s (MB)"),
     ("texture_pressure", "Texture memory pressure"),
     ("objects", "Objects"),
@@ -2990,6 +2999,51 @@ mod tests {
         for private in ["Private", "secret", "region_name", "someone", "layers_note", "OLD_NOTE"] {
             assert!(!body.contains(private), "leaked {private}:\n{body}");
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// #6984: an integrated GPU's memories have a row each, from the
+    /// lines the watchdog writes; a discrete card's report stays as it was.
+    #[test]
+    fn an_integrated_gpus_memories_have_a_row_each() {
+        let (dir, record) = session();
+        let mut state = crate::crash::State {
+            vram_used_mb: Some(956),
+            vram_budget_mb: Some(8312),
+            vram_dedicated_mb: Some((520, 512)),
+            vram_shared_mb: Some((436, 7800)),
+            vram_left_out_mb: Some((250, 243)),
+            ..Default::default()
+        };
+        let body = |state: &crate::crash::State| {
+            let mut alive = "tick=1500\nresponsive=1499\n".to_owned();
+            state.lines(&mut alive);
+            std::fs::write(dir.join("alive.txt"), alive).unwrap();
+            build_at(&record, &dir, None).body
+        };
+        let integrated = body(&state);
+        assert!(
+            integrated.contains(
+                "| Video memory used / budget (MB) | 956/8312 |\n\
+                 | Video memory set aside for the integrated GPU, used / budget (MB) | 520/512 |\n\
+                 | Video memory the integrated GPU shares with the PC, used / budget (MB) | 436/7800 |\n\
+                 | Video memory left out of the sum, used / budget (MB) | 250/243 |\n"
+            ),
+            "{integrated}"
+        );
+        // one heap for all
+        state.vram_dedicated_mb = None;
+        state.vram_left_out_mb = None;
+        let unified = body(&state);
+        assert!(
+            unified.contains("the integrated GPU shares with the PC") && !unified.contains("set aside") && !unified.contains("left out"),
+            "{unified}"
+        );
+        // a discrete card
+        state.vram_shared_mb = None;
+        let discrete = body(&state);
+        assert!(discrete.contains("| Video memory used / budget (MB) | 956/8312 |"), "{discrete}");
+        assert!(!discrete.contains("integrated GPU"), "{discrete}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
