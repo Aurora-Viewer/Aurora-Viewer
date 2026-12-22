@@ -14049,8 +14049,8 @@ impl App {
             let mut highlights = self.build.prepare_highlights(&self.world, &self.settings.build, bare);
             if !bare {
                 // the object of the open Pay, Buy or Open window
-                self.build
-                    .add_window_outline(&mut highlights, &self.settings.build, self.interactions.outline(&self.world));
+                let outline = self.interactions.outline(&self.world, self.camera.mouselook());
+                self.build.add_window_outline(&mut highlights, &self.settings.build, outline);
                 // another avatar's attachment the open menu is about, outlined
                 // like a child prim of a selection, when the menu could not
                 // select it
