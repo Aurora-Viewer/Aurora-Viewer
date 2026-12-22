@@ -1,9 +1,13 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llagentlanguage.cpp, newview/llagentlanguage.h,
-//   newview/llappcorehttp.cpp, newview/llappcorehttp.h,
-//   newview/llviewermessage.cpp, newview/llviewermessage.h
+//   [Firestorm] newview/llagentlanguage.cpp, newview/llagentlanguage.h,
+//     newview/llappcorehttp.cpp, newview/llappcorehttp.h,
+//     newview/llviewermessage.cpp, newview/llviewermessage.h
 //     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llappcorehttp.cpp,
+//     llcorehttp/_httplibcurl.cpp
+//     Copyright (C) 2012-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
@@ -24,11 +28,13 @@ mod chat_reply;
 pub mod chat_service;
 pub mod circuit;
 mod circuit_socket;
+pub mod connectivity;
 mod curl_url;
 pub mod currency;
 pub mod estate;
 pub mod experience;
 pub mod fetch;
+mod fetch_hosts;
 mod fetch_pace;
 pub mod freeze;
 pub mod god;
@@ -42,6 +48,7 @@ pub mod land;
 pub mod land_tool;
 pub mod local_bakes;
 pub mod login;
+mod login_cancel;
 pub mod lsl_syntax;
 pub mod message_split;
 pub mod objcache;
@@ -92,6 +99,7 @@ pub use social::{CallMethod, GroupMembership, HistoryLine, MuteListSource, Sessi
 pub use stats::{NetStats, NetStatsSnapshot};
 pub use types::*;
 
+use fetch_hosts::HostLimits;
 use parking_lot::Mutex;
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -135,6 +143,8 @@ pub struct NetClient {
     viewer_stats_posts: Arc<viewer_stats::PostsInFlight>,
     /// The avatars the viewer sees, for the regions' render info (render_info.rs).
     seen_avatars: Arc<Mutex<Vec<render_info::SeenAvatar>>>,
+    /// The cancel of the login in progress (`cancel_login`).
+    login_cancel: Arc<login_cancel::LoginCancel>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -155,7 +165,8 @@ pub(crate) fn simulator_tls() -> Result<rustls::ClientConfig, NetError> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AssetConnections {
     /// Follow the link (`fetch_pace.rs`): from 24 up to 192 while it keeps
-    /// up. Aurora's default.
+    /// up. Aurora's default. Fewer to another grid's host (`fetch_hosts.rs`),
+    /// in both modes.
     Adaptive,
     /// A fixed 24 requests and at most 32 kept connections per host, like
     /// the Legacy Viewer's bounded llcorehttp policy
@@ -165,15 +176,79 @@ pub enum AssetConnections {
     Limited,
 }
 
+/// Idle connections the capabilities client keeps per simulator between
+/// requests: the Second Life viewer's whole pool for ordinary capability
+/// requests (`AP_DEFAULT`, 8 connections, `LLAppCoreHttp::init_data`,
+/// llappcorehttp.cpp), so that a burst to one simulator reuses them. Each
+/// request under way still has a connection of its own (HTTP/1.1), and each
+/// region's event queue poll holds one (#3626).
+const CAPS_IDLE_PER_HOST: usize = 8;
+
+/// How long the capabilities client keeps an idle connection, where reqwest
+/// keeps it 90 s. The Second Life viewer's curl (7.54.1) keeps its idle
+/// connections with no age limit, but its pools hold at most 8 connections
+/// in all, whatever the number of simulators (CURLMOPT_MAX_TOTAL_CONNECTIONS,
+/// `HttpLibcurl::policyUpdated`, _httplibcurl.cpp); reqwest can only bound
+/// them per host, so with a dozen neighbouring simulators their idle
+/// connections are let go sooner instead. A region's render info request
+/// goes out at the first 5 s scan after its 15 s (render_info.rs), up to
+/// about 20 s after the last answer: 30 s keeps its connection open for it
+/// instead of a new handshake with each simulator every 20 s (#3626).
+const CAPS_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The connection pool of the capabilities client: `CAPS_IDLE_PER_HOST`
+/// connections kept per simulator, for `idle_timeout` (`CAPS_IDLE_TIMEOUT`;
+/// a test passes a shorter one).
+fn caps_pool(builder: reqwest::ClientBuilder, idle_timeout: std::time::Duration) -> reqwest::ClientBuilder {
+    builder.pool_max_idle_per_host(CAPS_IDLE_PER_HOST).pool_idle_timeout(idle_timeout)
+}
+
 /// Requests under way at once in the limited mode.
 pub const LIMITED_FETCH_SLOTS: usize = 24;
 /// Idle connections kept per host in the limited mode.
 const LIMITED_IDLE_PER_HOST: usize = 32;
 
-/// `AURORA_FETCH_SLOTS=<n>` (1 to 256): the requests under way at once
-/// fixed for one launch, to compare, whatever the mode.
+/// The profile that built the viewer, as the measurement variables see it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Build {
+    /// `dev`, `ci` or `debugging`.
+    Development,
+    /// `release`: what users run.
+    Published,
+}
+
+/// The viewer was built with a development profile (`set_development_build`).
+static DEVELOPMENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Tells the network the viewer's build profile, at start, before any
+/// client: `AURORA_THROTTLE_MAX_KBPS` and `AURORA_FETCH_SLOTS` are read by
+/// development builds only.
+pub fn set_development_build(on: bool) {
+    DEVELOPMENT.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn build() -> Build {
+    if DEVELOPMENT.load(std::sync::atomic::Ordering::Relaxed) {
+        return Build::Development;
+    }
+
+    Build::Published
+}
+
+/// `AURORA_FETCH_SLOTS` read for this launch.
 fn fetch_slots_override() -> Option<usize> {
-    match std::env::var("AURORA_FETCH_SLOTS").ok().map(|v| v.trim().parse::<usize>()) {
+    fetch_slots_from(std::env::var("AURORA_FETCH_SLOTS").ok().as_deref(), build())
+}
+
+/// `AURORA_FETCH_SLOTS=<n>` (1 to 256): the requests under way at once
+/// fixed for one launch, to compare, whatever the mode. A measurement
+/// variable (docs/TESTING.md): a published build ignores it.
+fn fetch_slots_from(value: Option<&str>, build: Build) -> Option<usize> {
+    if build == Build::Published {
+        return None;
+    }
+
+    match value.map(|v| v.trim().parse::<usize>()) {
         Some(Ok(n)) if (1..=256).contains(&n) => {
             log::info!("asset fetch: {n} requests at once (AURORA_FETCH_SLOTS)");
             Some(n)
@@ -237,8 +312,8 @@ impl NetClient {
         // host's own name (sim_tls.rs).
         let caps_tls = simulator_tls()?;
         let caps_http = aurora_proxy::http_client(|b| {
-            b.user_agent(aurora_version::user_agent())
-                .pool_max_idle_per_host(32)
+            caps_pool(b, CAPS_IDLE_TIMEOUT)
+                .user_agent(aurora_version::user_agent())
                 .connect_timeout(std::time::Duration::from_secs(15))
                 .tls_backend_preconfigured(caps_tls)
         })
@@ -259,24 +334,42 @@ impl NetClient {
         // decoding, a 30 s connect timeout and up to 10 redirects. Some
         // assets are served with an odd Content-Encoding that must not
         // make the fetch fail.
-        let (fetch_slots, idle_per_host) = asset_limits(asset_connections, fetch_slots_override());
+        let slots_override = fetch_slots_override();
+        let (fetch_slots, idle_per_host) = asset_limits(asset_connections, slots_override);
         match fetch_slots {
             None => log::info!("asset fetch: adaptive (24 to {} requests at once)", fetch_pace::MAX),
             Some(n) => log::info!("asset fetch: limited to {n} requests at once, {idle_per_host} kept connections per host"),
         }
+        if slots_override.is_none() {
+            log::info!("asset fetch: at most {}", fetch_hosts::describe());
+        }
         let asset_tls = simulator_tls()?;
-        let asset_http = aurora_proxy::http_client(|b| {
-            b.user_agent(aurora_version::user_agent())
-                .pool_max_idle_per_host(idle_per_host)
-                .connect_timeout(std::time::Duration::from_secs(30))
-                .gzip(false)
-                .redirect(reqwest::redirect::Policy::limited(10))
-                .tls_backend_preconfigured(asset_tls)
-        })
-        .map_err(|e| NetError::Http(e.to_string()))?;
-        let (fetcher, fetch_results) = Fetcher::paced(rt.handle(), asset_http, fetch_slots, stats.clone());
+        let asset_client = |pool: &dyn Fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder| {
+            aurora_proxy::http_client(|b| {
+                // an answer that stops arriving is given up long before a mesh's
+                // transfer timeout (fetch::STALL_TIMEOUT)
+                fetch::cut_when_stalled(
+                    pool(b)
+                        .user_agent(aurora_version::user_agent())
+                        .connect_timeout(std::time::Duration::from_secs(30))
+                        .gzip(false)
+                        .redirect(reqwest::redirect::Policy::limited(10))
+                        .tls_backend_preconfigured(asset_tls.clone()),
+                    fetch::STALL_TIMEOUT,
+                )
+            })
+            .map_err(|e| NetError::Http(e.to_string()))
+        };
+        let asset_http = asset_client(&|b| b.pool_max_idle_per_host(idle_per_host))?;
+        let hosts = match slots_override {
+            // (it lifts the other grids' limits too, to compare)
+            Some(n) => HostLimits::fixed(n),
+            None => HostLimits::with_client(asset_client(&fetch_hosts::pool)?),
+        };
+        let (fetcher, fetch_results) = Fetcher::paced(rt.handle(), asset_http, fetch_slots, hosts, stats.clone());
 
         let shared_caps_http = caps_http.clone();
+        let login_cancel = Arc::new(login_cancel::LoginCancel::default());
         let shared = session::Shared {
             http,
             login_http,
@@ -290,12 +383,14 @@ impl NetClient {
             viewer_stats: viewer_stats.clone(),
             viewer_stats_posts: viewer_stats_posts.clone(),
             seen_avatars: seen_avatars.clone(),
+            login_cancel: login_cancel.clone(),
         };
         rt.spawn(async move {
             while let Some(cmd) = cmd_rx.recv().await {
                 match cmd {
                     NetCommand::Login(req) => {
-                        session::run_session(&shared, *req, &mut cmd_rx).await;
+                        let attempt = shared.login_cancel.next_attempt();
+                        session::run_session(&shared, *req, attempt, &mut cmd_rx).await;
                     }
                     // Session-scoped offers cannot be submitted offline. Drop the receipt
                     // without exposing a login session or inventory bucket in diagnostics.
@@ -323,6 +418,7 @@ impl NetClient {
             viewer_stats,
             viewer_stats_posts,
             seen_avatars,
+            login_cancel,
         })
     }
 
@@ -400,6 +496,21 @@ impl NetClient {
         let _ = self.cmd_tx.send(cmd);
     }
 
+    /// Send a login. A cancel asked before it does not cover it: the next
+    /// `cancel_login` does.
+    pub fn login(&self, req: LoginRequest) {
+        self.login_cancel.send();
+        self.send(NetCommand::Login(Box::new(req)));
+    }
+
+    /// Stop the logins sent so far while they wait for the proxy or the
+    /// login server (or still wait in the queue): such a session ends with
+    /// `NetEvent::LoginCanceled`, sending nothing. Once the login has its answer this does nothing: the
+    /// session is then ended by a `NetCommand::Logout` (#5035).
+    pub fn cancel_login(&self) {
+        self.login_cancel.cancel();
+    }
+
     pub fn runtime(&self) -> &tokio::runtime::Handle {
         self.rt.handle()
     }
@@ -424,5 +535,59 @@ mod asset_limit_tests {
         // the comparison override wins in both modes
         assert_eq!(asset_limits(AssetConnections::Adaptive, Some(64)), (Some(64), 64));
         assert_eq!(asset_limits(AssetConnections::Limited, Some(8)), (Some(8), 32));
+    }
+
+    #[test]
+    fn a_published_build_ignores_the_fetch_slots_variable() {
+        assert_eq!(fetch_slots_from(Some("256"), Build::Development), Some(256));
+        assert_eq!(fetch_slots_from(Some("256"), Build::Published), None);
+    }
+}
+
+#[cfg(test)]
+mod caps_pool_tests {
+    use super::*;
+
+    /// After a burst of 40 requests at once, the capabilities client keeps
+    /// `CAPS_IDLE_PER_HOST` of the 40 connections open, then none once they
+    /// have been idle for its timeout; in between, a request reuses one
+    /// (#3626).
+    #[tokio::test]
+    async fn the_capabilities_client_lets_its_idle_connections_go() {
+        use std::sync::atomic::Ordering;
+        use std::time::Duration;
+        let (addr, counts) = crate::test_http::keep_alive_server(Duration::from_millis(50)).await;
+        let idle = Duration::from_secs(1);
+        let http = caps_pool(reqwest::Client::builder().no_proxy(), idle).build().expect("HTTP client");
+        let url = format!("http://{addr}/cap");
+        let mut burst = tokio::task::JoinSet::new();
+        for _ in 0..40 {
+            let (http, url) = (http.clone(), url.clone());
+            burst.spawn(async move { http.get(url).send().await?.bytes().await });
+        }
+        while let Some(reply) = burst.join_next().await {
+            assert_eq!(reply.expect("request").expect("reply").as_ref(), b"ok");
+        }
+        assert!(
+            counts.accepted.load(Ordering::SeqCst) > CAPS_IDLE_PER_HOST,
+            "a connection per request"
+        );
+        // the connections are back in the pool, well within the timeout
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let accepted = counts.accepted.load(Ordering::SeqCst);
+        let reply = http.get(&url).send().await.expect("request").bytes().await.expect("reply");
+        assert_eq!(reply.as_ref(), b"ok");
+        assert_eq!(counts.accepted.load(Ordering::SeqCst), accepted, "an idle connection reused");
+        let open = || counts.open.load(Ordering::SeqCst);
+        assert!(
+            crate::test_http::eventually(Duration::from_millis(500), || open() <= CAPS_IDLE_PER_HOST).await,
+            "{} kept open",
+            open()
+        );
+        assert!(
+            crate::test_http::eventually(idle * 2 + Duration::from_secs(2), || open() == 0).await,
+            "{} still open after the idle timeout",
+            open()
+        );
     }
 }
