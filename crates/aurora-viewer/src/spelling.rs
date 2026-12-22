@@ -283,6 +283,12 @@ pub fn suggestions(word: &str) -> Option<Vec<String>> {
 /// viewers. A capitalised form the dictionary rejects ("IPhone" for
 /// "Iphon") keeps the case the dictionary takes ("iPhone").
 ///
+/// Alchemy asks the system's spell checker on Windows (LLWinSpellEngine,
+/// indra/llui/llspellcheckengine_win32.cpp) and keeps its order. That puts
+/// "The" first for "Teh", "Their" for "Thier", "Paris" for "Pariz" and
+/// "America" for "Amercia" (Windows 11, en-US), as here: for a capitalised
+/// word Aurora follows Alchemy's result, not Hunspell's.
+///
 /// `dict.suggest(word)` repeats the lowercase pass inside: a capitalised
 /// misspelling costs two passes, on the spelling thread.
 fn suggest(dict: &spellbook::Dictionary, word: &str) -> Vec<String> {
