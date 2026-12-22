@@ -283,7 +283,9 @@ $GroupedKinds = @('GPU device lost', 'GPU device lost at startup', 'Unexpected s
 #>
 function Get-GpuFamily([string]$Gpu) {
     if (-not $Gpu) { return 'unknown GPU' }
-    $name = $Gpu
+    # The marks go first: some drivers put a space before them ("AMD Radeon
+    # (TM) Graphics"), and the details in brackets are cut at the first " (".
+    $name = $Gpu -replace '(?i)\s*\((TM|R)\)', ' '
     $i = $name.IndexOf(' (')
     if ($i -gt 0) { $name = $name.Substring(0, $i) }
     # The viewer's notice in place of a name (summary.rs, gpu_in).
@@ -300,7 +302,7 @@ function Get-GpuFamily([string]$Gpu) {
     if ($name -match '(?i)\b(AMD|Radeon)\b') {
         if ($name -match '(?i)\bRX\s*(\d)\d{3}\b') { return "AMD RX $($Matches[1])000$laptop" }
         if ($name -match '(?i)\bRX\s*(\d)\d{2}\b') { return "AMD RX $($Matches[1])00$laptop" }
-        if ($name -match '(?i)Radeon(\(TM\))?\s+(\d{3,4}M\s+)?Graphics|Radeon\s+\d{3,4}M\b|\bVega\b') { return 'AMD integrated' }
+        if ($name -match '(?i)Radeon\s+(\d{3,4}M\s+)?Graphics|Radeon\s+\d{3,4}M\b|\bVega\b') { return 'AMD integrated' }
         return "AMD other$laptop"
     }
     if ($name -match '(?i)\bIntel\b') {
