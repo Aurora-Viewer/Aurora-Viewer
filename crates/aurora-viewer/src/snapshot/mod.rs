@@ -2,11 +2,13 @@
 // Second Life viewer and Firestorm sources (indra/):
 //   llcommon/lldate.cpp, newview/llfloatersnapshot.cpp,
 //   newview/llfloatersnapshot.h, newview/llsnapshotlivepreview.cpp,
-//   newview/llsnapshotlivepreview.h, newview/llviewercamera.cpp,
-//   newview/llviewercamera.h, newview/llviewerwindow.cpp,
-//   newview/llviewerwindow.h
+//   newview/llsnapshotlivepreview.h, newview/llstartup.cpp,
+//   newview/llviewercamera.cpp, newview/llviewercamera.h,
+//   newview/llviewerwindow.cpp, newview/llviewerwindow.h
 //     Copyright (C) 2010-2016, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Beq Janus (FS:Beq, optional timestamps in names) and
+//     Liny Odell (FS:LO, folder kept between sessions)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -263,8 +265,8 @@ pub struct Settings {
     pub base_name: String,
     pub guide: Guide,
     /// The shutter sound and the snapshot animation, for everyone around;
-    /// off: "Quiet snapshots" (PlayModeUISndSnapshot on). The photo window,
-    /// Preferences › Privacy and › Sound, and Advanced › Quiet snapshots
+    /// off: "Quiet photos" (PlayModeUISndSnapshot on). The photo window,
+    /// Preferences › Privacy and › Sound, and Advanced › Quiet photos
     /// all switch it.
     pub sound: bool,
     /// Size of a photo for the inventory (LastSnapshotToInventoryResolution).
@@ -563,6 +565,18 @@ pub fn blank(rgba: &[u8]) -> bool {
     rgba.as_chunks::<4>().0.iter().all(|p| p[..3] == [0, 0, 0])
 }
 
+/// Whether a pass is drawn again in smaller parts: it read back black
+/// ([`blank`]), or no frame came back for it. A cut-out photo is black where
+/// nothing is drawn: its black is not checked. A single pass with the
+/// interface or the HUDs (`overlaid`) that has no frame is not split: parts
+/// leave them out.
+pub fn draw_again(frame: Option<&[u8]>, cutout: bool, overlaid: bool) -> bool {
+    match frame {
+        Some(rgba) => !cutout && blank(rgba),
+        None => !overlaid,
+    }
+}
+
 /// The GPU time a photo pass is planned to take (ms). A driver ends a job
 /// that keeps the GPU past about two seconds: Windows resets the card
 /// (TDR, 2 s by default), Linux's amdgpu resets the ring (measured on a
@@ -604,7 +618,14 @@ pub struct GpuCost {
     /// The pixels of a pass the GPU failed to draw, divided by 4: never
     /// more in one pass for the rest of the photo.
     ceiling: Option<u64>,
+    /// The same for a pass whose targets the video memory refused
+    /// ([`GpuCost::refused`]): below the window's frame too.
+    refused: Option<u64>,
 }
+
+/// The fewest pixels a pass is split down to after the video memory
+/// refused one (`GpuCost::refused`): 1 Mpx, well under a 4K window.
+pub const MIN_REFUSED_PIXELS: u64 = 1024 * 1024;
 
 impl GpuCost {
     /// A frame's GPU time (`RenderStats::gpu_ms`) and its world pixels.
@@ -622,6 +643,7 @@ impl GpuCost {
     /// black as a pass the driver ended).
     pub fn new_photo(&mut self) {
         self.ceiling = None;
+        self.refused = None;
     }
 
     /// A pass of `pixels` came back blank (the GPU may have been reset
@@ -638,6 +660,21 @@ impl GpuCost {
         true
     }
 
+    /// A pass of `pixels` came back without a frame: the video memory
+    /// refused its targets. Unlike a blank pass ([`GpuCost::failed`]), the
+    /// window's frame is no floor: on a card already over its budget the
+    /// live frame does not fit either (render scale 100 % on a 4K window,
+    /// 7.9 GB used of a 6.9 GB budget). False once the pass is no larger
+    /// than [`MIN_REFUSED_PIXELS`]: the photo is then given up.
+    pub fn refused(&mut self, pixels: u64) -> bool {
+        if pixels <= MIN_REFUSED_PIXELS {
+            return false;
+        }
+        let ceiling = (pixels / 4).max(MIN_REFUSED_PIXELS);
+        self.refused = Some(self.refused.map_or(ceiling, |c| c.min(ceiling)));
+        true
+    }
+
     /// The most pixels one pass may draw within `ms` ([`PASS_GPU_MS`] or
     /// [`OVERLAY_PASS_GPU_MS`]), never fewer than the `window`'s frame,
     /// which is drawn every frame. Unmeasured: [`UNTIMED_PASS_PIXELS`]
@@ -647,7 +684,12 @@ impl GpuCost {
         let timed = self
             .ns
             .map_or(UNTIMED_PASS_PIXELS, |ns| (f64::from(ms) * 1e6 / f64::from(ns.max(1e-3))) as u64);
-        timed.min(self.ceiling.unwrap_or(u64::MAX)).max(window)
+        // (a pass the video memory refused bounds the rest below the
+        // window's frame too)
+        timed
+            .min(self.ceiling.unwrap_or(u64::MAX))
+            .max(window)
+            .min(self.refused.unwrap_or(u64::MAX))
     }
 }
 
@@ -901,6 +943,15 @@ impl ContextPass {
             ContextPass::Pending((size.0.div_ceil(CONTEXT_DIVISOR).max(16), size.1.div_ceil(CONTEXT_DIVISOR).max(16)))
         } else {
             ContextPass::None
+        }
+    }
+
+    /// The pixels left to draw for it: more than one tile's in a photo of
+    /// many small ones.
+    pub fn pixels(self) -> u64 {
+        match self {
+            ContextPass::Pending((width, height)) => u64::from(width) * u64::from(height),
+            ContextPass::None | ContextPass::Drawn => 0,
         }
     }
 

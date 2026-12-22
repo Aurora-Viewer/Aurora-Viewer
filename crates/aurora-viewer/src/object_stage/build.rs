@@ -683,6 +683,7 @@ impl Building {
             self.vertices += vertices.len();
             self.parts.push(Part {
                 diagnostic: false,
+                guide: None,
                 vertices,
                 indices: d.indices,
                 textures,

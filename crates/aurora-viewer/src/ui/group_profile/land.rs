@@ -74,7 +74,7 @@ pub fn show(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &View, acti
         });
     }
     let data = c.world.group_money.get(&v.id);
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("group_profile_land")
         .auto_shrink([false, false])
         .show(ui, |ui| {

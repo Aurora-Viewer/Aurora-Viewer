@@ -534,6 +534,14 @@ impl Rez {
         self.sweeping.len()
     }
 
+    /// Switching presentation while the first grid is already visible
+    /// must cover that resident too, without hiding later outfit changes.
+    pub(super) fn arriving(&self, idx: usize, id: Uuid) -> bool {
+        self.units
+            .get(&idx)
+            .is_some_and(|u| u.avatar && !u.outfit && u.id == id && matches!(u.phase, Phase::Waiting | Phase::Hologram(_)))
+    }
+
     /// Avatar `idx` is drawn by the effect (its grid, its line or its
     /// fade), or was shown by the grid's time limit: no cloud for it, and
     /// not hidden while it loads.
@@ -605,19 +613,18 @@ impl Scene {
     }
 
     /// Whether every prim of `members` shows its own textures (or never
-    /// will: a texture the asset server does not have).
+    /// will: a texture the asset server does not have), as the loading
+    /// cloud counts them (`TextureStreamer::is_settled`). The blank,
+    /// transparent and default grey textures are painted by the viewer and
+    /// never downloaded: counted as still loading, one face on them held an
+    /// avatar's grid until `AVATAR_GRID_LIMIT` and a rezzed or worn
+    /// object's until `OBJECT_LIMIT` (#6537).
     fn members_loaded(&self, members: &[usize]) -> bool {
         members.iter().all(|&m| {
             let Some(g) = self.gpu.get(m) else {
                 return true;
             };
-            g.geometry_built()
-                && g.faces.iter().all(|f| {
-                    f.tex_id.is_nil()
-                        || self.textures.is_loaded(&f.tex_id)
-                        || self.textures.is_local(&f.tex_id)
-                        || self.textures.is_unavailable(&f.tex_id)
-                })
+            g.geometry_built() && g.faces.iter().all(|f| self.textures.is_settled(&f.tex_id))
         })
     }
 
@@ -712,6 +719,7 @@ impl Scene {
             .keys()
             .chain(self.rez.revealed.iter())
             .filter(|&&i| self.rez.shows_avatar(i))
+            .chain(self.loading.deferred.iter())
             .filter_map(|&i| world.objects.get(i).map(|o| o.full_id))
             .collect();
         if !ids.is_empty() {
@@ -815,6 +823,11 @@ impl Scene {
                 continue;
             };
             let wearer = self.gpu.get(root).and_then(|g| g.owner_avatar);
+            // These are the old draw records. The resident may already
+            // have left the world or their slot may have been reused.
+            if self.loading.hides_derez(root, wearer) {
+                continue;
+            }
             if wearer.is_some_and(|a| taken_off.get(&a).copied().unwrap_or(0) >= OUTFIT_ITEMS) {
                 continue;
             }
@@ -1187,6 +1200,15 @@ impl Scene {
             present.insert(o.full_id);
             let look = Self::own_look(world, idx);
             let ours = o.full_id == world.agent_id;
+            if self.defers_avatar(idx) {
+                // The first complete frame goes straight to the normal
+                // appearance. Do not start a grid for late attachments.
+                rez.avatars_seen.insert(o.full_id, (now, look));
+                if let Some(unit) = rez.remove_unit(idx) {
+                    self.write_rez(renderer, &unit.members, [0; 4], false);
+                }
+                continue;
+            }
             // the animation editor's mirror of us (or a Fit lab mannequin) is
             // a copy made of what is
             // already on the screen: no arrival grid or line over it (nor
@@ -1221,7 +1243,7 @@ impl Scene {
                 continue;
             };
             let region_since = *rez.regions.entry(o.key.region).or_insert(now);
-            if rez.member_of.contains_key(&idx) || rez.units.contains_key(&idx) {
+            if self.defers_avatar(idx) || rez.member_of.contains_key(&idx) || rez.units.contains_key(&idx) {
                 continue;
             }
             if o.parent_id != 0 {
@@ -1251,6 +1273,9 @@ impl Scene {
                 let Some(avatar) = parent.filter(|&p| world.objects.get(p).is_some_and(|a| a.is_avatar())) else {
                     continue;
                 };
+                if self.defers_avatar(avatar) {
+                    continue;
+                }
                 // (the region's object of a copy drawn from the cache takes
                 // its place as it is: it was on the screen already)
                 if world
@@ -1784,5 +1809,31 @@ mod tests {
         rez.forget(1);
         assert!(rez.value_of(2).is_none(), "its root gone");
         assert_eq!(rez.to_clear, [2]);
+    }
+
+    #[test]
+    fn built_in_textures_never_hold_the_grid() {
+        use crate::scene::avatar::{AvatarLibrary, IMG_INVISIBLE};
+        use crate::scene::{FaceDraw, ObjGpu, Pass};
+        use aurora_prim::te::{BLANK_TEXTURE, IMG_DEFAULT, TRANSPARENT_TEXTURE};
+        let mut scene = Scene::new(std::path::PathBuf::new(), std::sync::Arc::new(AvatarLibrary::load()));
+        scene.gpu.resize_with(1, ObjGpu::default);
+        let face = crate::scene::tests::test_face(Pass::Opaque, false);
+        let set = |scene: &mut Scene, ids: &[Uuid]| {
+            scene.gpu[0].faces = ids.iter().map(|&tex_id| FaceDraw { tex_id, ..face }).collect();
+            scene.members_loaded(&[0])
+        };
+        // painted by the viewer, never downloaded (a worn mesh on the blank
+        // texture, a transparent root prim, the default grey): nothing to
+        // wait for, the line comes as soon as the rest is there
+        let built_in = [Uuid::nil(), BLANK_TEXTURE, TRANSPARENT_TEXTURE, IMG_INVISIBLE, IMG_DEFAULT];
+        assert!(set(&mut scene, &built_in));
+        // a texture downloading still holds it; shown or never coming, not
+        let (coming, shown, gone) = (Uuid::from_u128(0x4433), Uuid::from_u128(0x5522), Uuid::from_u128(0x6611));
+        scene.textures.test_used(coming, 1, None);
+        scene.textures.test_used(shown, 1, Some(0));
+        scene.textures.test_missing(gone);
+        assert!(!set(&mut scene, &[BLANK_TEXTURE, coming]));
+        assert!(set(&mut scene, &[BLANK_TEXTURE, shown, gone]));
     }
 }

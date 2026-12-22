@@ -473,6 +473,10 @@ impl App {
         }
         self.scene.movement_preview = None;
         self.bridge_runtime.motion = self.movement_runtime.water_jump.observer(height).unwrap_or(step.motion);
+        // which outright Up holder is the bridge's (#3827)
+        self.world
+            .script_controls
+            .set_own_capture(self.bridge_runtime.capture_requested(self.world.agent.seated));
         if cannonball {
             self.world.agent.flying = false;
         } else if let Some(flying) = step.flying {
@@ -507,8 +511,19 @@ impl App {
                 .map(|g| g[0])
                 .or(frame.ground)
                 .unwrap_or(level - 20.0);
-            aurora_render::water_effects::surface_level(position.truncate(), time, self.settings.water_effects.render(), level, ground)
-                - level
+            let at = self
+                .scene
+                .lists
+                .water_ground
+                .sea_point(position.truncate(), &self.scene.lists.water_sea, level - ground);
+            aurora_render::water_effects::surface_level(
+                position.truncate(),
+                time,
+                self.settings.water_effects.render(),
+                &self.scene.lists.water_sea,
+                level,
+                &at,
+            ) - level
         });
         self.world.water_float.update(
             self.world.main_region.unwrap_or(0),

@@ -14,12 +14,30 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use bytemuck::{Pod, Zeroable};
 
+use crate::compute_modules::ComputeModules;
 use crate::pipeline_cache::CachedPipelines;
 
 /// The copies of the sums (rt_noise.wgsl `SLOTS`), the words of each
 /// (`WORDS`) and where the lights' values begin in them (`VALUES`).
 const SLOTS: usize = 16;
-const WORDS: usize = 80;
+const WORDS: usize = 96;
+/// Where the counts of why the sun's history is short begin (rt_noise.wgsl
+/// `WHY`), and what each counts of the pixels measured, "short" being under
+/// 12 frames: rt_lights.wgsl `diag_note`'s notes.
+const WHY: usize = 80;
+const WHY_NAMES: [&str; 11] = [
+    "short",
+    "short+new",
+    "short+surface-moved",
+    "short+shadow-moves",
+    "short+brought",
+    "short+sharp",
+    "short+none",
+    "surface-moved",
+    "shadow-moves",
+    "extra-rays",
+    "short+held",
+];
 const VALUES: usize = 48;
 /// Where the sun's dark end begins in them (`DARK`), and its unit
 /// (`DARK_UNIT`).
@@ -50,6 +68,18 @@ pub(crate) fn asked() -> bool {
     std::env::var("AURORA_RT_NOISE").is_ok_and(|v| v.trim() == "1")
 }
 
+/// The pass's shader. With `AURORA_RT_LIGHTS_DIAG=rays` the note's third
+/// word holds the ray view's note in place of the frame's ray count
+/// (rt_shadows.rs `LIGHTS_NOTE_RAYS`): `extra-rays` then counts nothing.
+fn source(rays: bool) -> String {
+    let source = include_str!("shaders/rt_noise.wgsl");
+    if rays {
+        source.replace("note.z > 1u,", "false,")
+    } else {
+        source.to_string()
+    }
+}
+
 /// The pass's constants (must match `Params` in rt_noise.wgsl).
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -67,6 +97,8 @@ pub(crate) struct NoiseViews<'a> {
     pub(crate) guide: &'a wgpu::TextureView,
     pub(crate) gi: Option<(&'a wgpu::TextureView, &'a wgpu::TextureView, &'a wgpu::TextureView, u32)>,
     pub(crate) black: &'a wgpu::TextureView,
+    /// rt_lights.wgsl `diag_note`'s notes (rt_shadows.rs `lights_note`).
+    pub(crate) note: &'a wgpu::TextureView,
 }
 
 pub(crate) struct NoiseMeter {
@@ -119,11 +151,21 @@ impl NoiseMeter {
                 texture(5),
                 texture(6),
                 buffer(7, wgpu::BufferBindingType::Storage { read_only: false }),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 8,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Uint,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("rt noise"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/rt_noise.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(source(crate::rt_shadows::rays_noted()).into()),
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("rt noise"),
@@ -212,10 +254,17 @@ impl NoiseMeter {
         if read.mean[2] > 1e-6 {
             self.scale = (1.0 / read.mean[2]) as f32;
         }
-        self.kept.iter_mut().for_each(|s| *s = 0);
         self.samples = 0;
         self.frames = 0;
-        Some(read.line())
+        let all = self.kept[WHY].max(1) as f64;
+        let why: Vec<String> = WHY_NAMES
+            .iter()
+            .enumerate()
+            .map(|(i, name)| format!("{name} {:.1}", 100.0 * self.kept[WHY + 1 + i] as f64 / all))
+            .collect();
+        let line = format!("{} why(% of pixels) {}", read.line(), why.join(" "));
+        self.kept.iter_mut().for_each(|s| *s = 0);
+        Some(line)
     }
 
     /// After the traced passes of a frame: measures what they left.
@@ -228,7 +277,9 @@ impl NoiseMeter {
         views: NoiseViews<'_>,
     ) {
         if let Some(text) = self.harvest() {
-            log::info!("{text}");
+            // (which half `AURORA_RT_AB`'s alternation is in: 1, 2, or 0
+            // without it)
+            log::info!("{text} ab {}", crate::rt_shadows::ab_marker());
         }
         let (gi, gi_frames, sky_frames, step) = views.gi.unwrap_or((views.black, views.black, views.black, 0));
         queue.write_buffer(
@@ -264,6 +315,7 @@ impl NoiseMeter {
                     binding: 7,
                     resource: self.sums.as_entire_binding(),
                 },
+                view(8, views.note),
             ],
         });
         {
@@ -447,6 +499,15 @@ mod tests {
         );
     }
 
+    /// `AURORA_RT_LIGHTS_DIAG=rays` writes its own note where the frame's
+    /// ray count stands: the meter must not read it as a count.
+    #[test]
+    fn the_ray_views_note_is_not_counted_as_extra_rays() {
+        assert_eq!(source(false).matches("note.z > 1u,").count(), 1);
+        assert_eq!(source(true).matches("note.z > 1u,").count(), 0);
+        assert_eq!(source(true).len(), source(false).len() - "note.z > 1u,".len() + "false,".len());
+    }
+
     /// The shader's layout is this file's, and what it divides the least
     /// difference by is what that least averages to for noise of size 1:
     /// each of the four differences is a pixel less the mean of two others,
@@ -463,7 +524,8 @@ mod tests {
         assert!(source.contains(&format!("const DARK_UNIT: f32 = {DARK_UNIT:.1};")));
         assert_eq!(DARK, VALUES + SIGNALS * 2);
         assert!(source.contains(&format!("const DARK_KINDS: u32 = {DARK_KINDS}u;")));
-        assert_eq!(WORDS, DARK + DARK_KINDS * STRIDES * AGES * 2);
+        assert_eq!(WHY, DARK + DARK_KINDS * STRIDES * AGES * 2);
+        assert_eq!(WORDS, WHY + 16);
         // a pixel and its eight neighbours, of normal noise by a fixed
         // sequence (Box-Muller over a PCG hash)
         let mut state = 7u32;
