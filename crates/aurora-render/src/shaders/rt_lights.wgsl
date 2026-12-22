@@ -2434,5 +2434,8 @@ fn cs_lights_filter(@builtin(global_invocation_id) id: vec3<u32>) {
         tint = clamp(textureLoad(tint_tex, pixel, 0).rgb, vec3<f32>(0.0), vec3<f32>(1.0));
     }
     textureStore(out_mask, pixel, vec4<f32>(max(shadow, ray.r), tint));
-    textureStore(out_glass, pixel, vec4<f32>(glass_of(pixel), 1.0));
+    // (the alpha, read by no one until now: the traced sun's light alone,
+    // without the contact shadow in the mask's red, for the skinned faces
+    // that take no contact shadow, common.wgsl `sun_shadow`)
+    textureStore(out_glass, pixel, vec4<f32>(glass_of(pixel), light.y));
 }

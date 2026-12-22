@@ -35,11 +35,19 @@
 //! are blended though they look opaque) and the impostor cards; those
 //! blended faces then also receive them.
 //!
-//! What takes none: a surface turned from the light (`turned_from_light`,
-//! contact_shadows.wgsl). The march finds that surface itself in front of
-//! its ray, and on a rounded mesh, whose smooth normals still light the
-//! faces just past the edge of shade, each such face came out dark as a
-//! whole: steps of shade along the triangles of an avatar or of a dress.
+//! What takes none: a face showing a bake (`contact_skin` in common.wgsl,
+//! `flags::SKIN` in types.rs: a system avatar part, or a worn rigged face
+//! whose base texture is a bake placeholder — a mesh head or body after
+//! its bakes; rigged clothing on its own texture still takes them). At the
+//! millimetres of a face the march lays the lips' own lip-shaped band on
+//! the philtrum and the chin, which
+//! no guard covers; such a face still casts (the ground under the feet),
+//! it only does not receive. And a surface turned from the light
+//! (`turned_from_light`, contact_shadows.wgsl). The march finds that
+//! surface itself in front of its ray, and on a rounded mesh, whose smooth
+//! normals still light the faces just past the edge of shade, each such
+//! face came out dark as a whole: steps of shade along the triangles of
+//! an avatar or of a dress.
 //!
 //! `AURORA_CONTACT_SHADOWS=0|1|alt|prepass|shell` overrides the setting for
 //! a comparison; `alt` switches every second, `prepass`: the prepass alone
