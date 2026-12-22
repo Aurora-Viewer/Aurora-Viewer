@@ -1110,6 +1110,40 @@ mod tests {
         assert!(apart < 0.001, "the same light at both heights: {apart}");
     }
 
+    /// A plate two or three centimetres above the ground, less than the bias
+    /// of the search for casters under this sun, still casts its shadow: the
+    /// filter read on the ground's plane finds it wherever the search sees
+    /// nothing.
+    #[test]
+    fn gpu_a_thin_relief_casts_its_shadow() {
+        let Some(gpu) = GpuScene::new() else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        // the plate ends at x = 1, its shadow as far past it as it is high; the
+        // camera looks at that strip from above, 2 mm of the ground to the pixel
+        let view = (Vec3::new(1.0, 0.0, 1.2), Vec3::new(1.0, 0.0, 0.0), Vec3::Y);
+        let metres = 2.0 * 1.2 * 25.0_f32.to_radians().tan() / VIEW as f32;
+        let at = |x: f32| (VIEW as f32 / 2.0 + (x - 1.0) / metres) as u32;
+        for height in [0.02f32, 0.03] {
+            let mask = gpu.mask(height, 0.25, view, Vec3::ZERO);
+            let column = |x: u32| -> Vec<f32> { (40..VIEW - 40).map(|y| mask[(y * VIEW + x) as usize]).collect() };
+            // just past the plate the ground is in its shadow, all along it
+            let dark = column(at(1.0 + 0.4 * height));
+            let brightest = dark.iter().copied().fold(0.0f32, f32::max);
+            // and lit a filter's width past the end of it
+            let lit = column(at(1.0 + height + 0.12));
+            let darkest = lit.iter().copied().fold(1.0f32, f32::min);
+            eprintln!("height {height}: beside the plate {brightest}, past its shadow {darkest}");
+            // (the filter is wider than the shadow: some light is left)
+            assert!(
+                brightest < 0.6,
+                "{height} m above the ground, the shadow beside the plate: {brightest}"
+            );
+            assert!(darkest > 0.99, "{height} m above the ground, the light past the shadow: {darkest}");
+        }
+    }
+
     /// How flat the mask takes a surface for, from the depth alone: a wall is
     /// flat up to its edge, a limb or a pole is round whatever stands behind
     /// it, the sky included.

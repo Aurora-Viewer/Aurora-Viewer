@@ -193,23 +193,6 @@ fn plane_filter(cascade: u32, at: vec3<f32>, radius: f32, texel: f32, plane: Sha
     return shadow_plane_light(shadow_map, point_sampler, cascade, at.xy, at.z, span, shadow_taps(span, texel), plane);
 }
 
-// Whether a texel within the reach of that filter (4 texels) may be nearer
-// the light than the receiver's plane: the least depths of the four blocks of
-// 4 texels around the point, each against the plane at its nearest corner.
-fn plane_near(cascade: u32, at: vec3<f32>, plane: ShadowPlane) -> bool {
-    let size = f32(textureDimensions(shadow_map).x) * 0.5;
-    let origin = vec2<f32>(f32(cascade % 2u), f32(cascade / 2u)) * size;
-    let local = clamp(at.xy * size, vec2<f32>(4.0), vec2<f32>(size - 4.0));
-    let d = blocks_at(local + origin, 0u);
-    // the first block's centre from the point, in texels (`blocks_at`)
-    let c = (floor((local + origin) / 4.0 - 0.5) + 0.5) * 4.0 - origin - at.xy * size;
-    let dx = vec4<f32>(c.x, c.x + 4.0, c.x, c.x + 4.0);
-    let dy = vec4<f32>(c.y, c.y, c.y + 4.0, c.y + 4.0);
-    let corner = 2.0 * (abs(plane.rise.x) + abs(plane.rise.y));
-    let margin = shadow_plane_margin(plane, max(abs(dx), abs(dy)));
-    return any(d < vec4<f32>(at.z) + plane.rise.x * dx + plane.rise.y * dy - corner - margin);
-}
-
 // Shadow of one cascade (1 lit, 0 shadowed), the radius of its filter in
 // metres and the share of the filter of before in it (1: all of it); the
 // light is -1 outside its tile, so that the other cascade of a blend can
@@ -328,16 +311,13 @@ fn cascade_soft(pos: vec3<f32>, face: Face, cascade: u32, frag: vec2<u32>) -> ve
             weight += dot(near, vec4<f32>(1.0));
             blockers += dot(hit, vec4<f32>(1.0));
         }
-        // no caster within the search: lit, unless one stands within the
-        // reach of the filter of before (3 texels at most), which the
-        // rotated gathers can miss, or nearer the receiver than their bias
-        // (a wall under its ledge): the blocks of 4 texels around the point
-        // tell, and then the filter of before takes the edge as it is
+        // no caster within the search: the filter of before has the last
+        // word, since the rotated gathers can miss a thin one beside the
+        // point, and see none that stands nearer the receiver than their bias
+        // (a wall under its ledge, a window's frame). The least depth of a
+        // block does not tell it from a slanted receiver: only its texels do.
         if (blockers == 0.0) {
-            if (plane_near(cascade, own_point, plane)) {
-                return vec3<f32>(plane_filter(cascade, own_point, radius, texel, plane), FILTER_FLOOR, 1.0);
-            }
-            return vec3<f32>(1.0, FILTER_FLOOR, 1.0);
+            return vec3<f32>(plane_filter(cascade, own_point, radius, texel, plane), FILTER_FLOOR, 1.0);
         }
         {
             // the light's half width seen from the receiver, at the blockers'
