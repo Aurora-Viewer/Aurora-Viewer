@@ -504,17 +504,18 @@ fn visual_rows(job: &LayoutJob, base: Base, measure: &mut dyn FnMut(&str, &Layou
             let soft = r + 1 < ranges.len();
             // a wrapped row does not draw the spaces it ends on, by grapheme
             // cluster: a mark sitting on a space (kept with it by
-            // `break_rows`) is held with that space
+            // `break_rows`) is held with that space, while a sign the space
+            // joins (U+0600 ARABIC NUMBER SIGN before it) is drawn
             let mut shown = range.clone();
             while soft && shown.end > shown.start {
                 let mut s = shown.end - 1;
                 while s > shown.start && joins(chars[s - 1].1, chars[s].1) {
                     s -= 1;
                 }
-                if !chars[s].1.is_whitespace() {
+                let Some(space) = (s..shown.end).find(|&k| chars[k].1.is_whitespace()) else {
                     break;
-                }
-                shown.end = s;
+                };
+                shown.end = space;
             }
             // in the analysed text (the name's marks counted)
             let byte = |k: usize| chars.get(k).map_or(para.len(), |c| c.0) + shift(k);
@@ -1173,6 +1174,18 @@ mod tests {
         assert_eq!(rows[0].hidden, vec![2, 3]);
         assert!(rows.iter().all(|r| row_width(&j, r, &mut units) <= 2.0));
         assert_eq!(shown(&j, Base::Auto), ["[*بب]", "[*بب]"]);
+
+        // a space that ends a cluster (after U+0600, a sign that joins what
+        // follows it) is held too, and the sign, which shows, is not
+        for (text, held) in [("بب\u{600} بب", vec![3]), ("بب\u{600}  بب", vec![3, 4])] {
+            let mut j = job(text);
+            j.wrap = wrap(3.0);
+            let rows = visual_rows(&j, Base::Auto, &mut units);
+            assert_eq!(rows.len(), 2, "{rows:?}");
+            assert_eq!(rows[0].hidden, held);
+            assert!(rows.iter().all(|r| row_width(&j, r, &mut units) <= 3.0), "{rows:?}");
+            assert!(rows[0].segments.iter().any(|s| s.text.contains('\u{600}')), "{rows:?}");
+        }
     }
 
     /// An oversized last letter keeps the spaces after it: no blank row
