@@ -3771,6 +3771,7 @@ impl World {
                         first: l.first_name.clone(),
                         last: l.last_name.clone(),
                         grid,
+                        labels: self.chat_log.grid_labels().to_vec(),
                     });
                 }
                 // LLVOAvatar::getFullname, sent when an offline friendship
