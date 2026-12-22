@@ -121,32 +121,48 @@ fn launch_url(url: &str) -> std::io::Result<()> {
     spawn(Command::new("open").arg(url))
 }
 
-/// `xdg-open`, as SDL_OpenURL (LLWindowSDL::spawnWebBrowser), then GLib's
-/// `gio open` where `xdg-utils` is not installed (docs/LINUX.md does not
-/// require it), as egui-winit's `webbrowser` fell back to it before.
+/// `xdg-open`, as SDL_OpenURL (LLWindowSDL::spawnWebBrowser), then what
+/// egui-winit's `webbrowser` also knew where `xdg-utils` is not installed
+/// (docs/LINUX.md does not require it): GLib's `gio open`, then `$BROWSER`.
 #[cfg(all(unix, not(target_os = "macos")))]
 fn launch_url(url: &str) -> std::io::Result<()> {
-    launch_first(UNIX_URL_LAUNCHERS, url, |program, args, url| {
-        spawn(Command::new(program).args(args).arg(url))
+    let browser = std::env::var("BROWSER").unwrap_or_default();
+    launch_first(&unix_url_commands(url, &browser), |program, args| {
+        spawn(Command::new(program).args(args))
     })
 }
 
-/// The programs that hand a link to the desktop's browser on Linux and the
-/// BSDs, tried in this order while one is not installed.
+/// The commands that open `url` on Linux and the BSDs, in the order they are
+/// tried while one is not installed. `browser` is `$BROWSER`: command lines
+/// separated by `:`, the link in place of `%s`, or last without one.
 #[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
-const UNIX_URL_LAUNCHERS: &[&[&str]] = &[&["xdg-open"], &["gio", "open"]];
+fn unix_url_commands(url: &str, browser: &str) -> Vec<Vec<String>> {
+    let desktop = [vec!["xdg-open", url], vec!["gio", "open", url]];
+    let mut commands: Vec<Vec<String>> = desktop
+        .into_iter()
+        .map(|command| command.into_iter().map(str::to_owned).collect())
+        .collect();
+    for line in browser.split(':').filter(|line| !line.trim().is_empty()) {
+        let mut command: Vec<String> = line.split_whitespace().map(|word| word.replace("%s", url)).collect();
+        if !line.contains("%s") {
+            command.push(url.to_owned());
+        }
+        commands.push(command);
+    }
+    commands
+}
 
-/// Runs the first of `launchers` (a program and its arguments, the link
-/// last) that is installed: only a missing program (`NotFound`) moves on to
-/// the next; any other result, success or failure, is the answer.
+/// Runs the first of `commands` whose program is installed: only a missing
+/// program (`NotFound`) moves on to the next; any other result, success or
+/// failure, is the answer.
 #[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
-fn launch_first(launchers: &[&[&str]], url: &str, mut run: impl FnMut(&str, &[&str], &str) -> std::io::Result<()>) -> std::io::Result<()> {
+fn launch_first(commands: &[Vec<String>], mut run: impl FnMut(&str, &[String]) -> std::io::Result<()>) -> std::io::Result<()> {
     let mut last = std::io::Error::new(std::io::ErrorKind::NotFound, "no program to open links is installed");
-    for launcher in launchers {
-        let Some((program, args)) = launcher.split_first() else {
+    for command in commands {
+        let Some((program, args)) = command.split_first() else {
             continue;
         };
-        match run(program, args, url) {
+        match run(program, args) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => last = e,
             other => return other,
         }
@@ -203,23 +219,18 @@ mod url_tests {
         assert!(!app[take..handle].contains("ctx.open_url("), "a link queued after the take");
     }
 
-    /// Linux and the BSDs: `xdg-open` first; `gio open` only when `xdg-open`
-    /// is not installed. A launcher that exists but fails is the answer: the
-    /// link is not handed to a second program.
+    /// Linux and the BSDs: `xdg-open`, then `gio open`, then `$BROWSER`, each
+    /// only when the one before is not installed. A launcher that exists but
+    /// fails is the answer: the link is not handed to a second program.
     #[test]
-    fn a_missing_xdg_open_falls_back_to_gio_open() {
+    fn a_missing_launcher_falls_back_to_the_next() {
         use std::io::{Error, ErrorKind};
         let url = "https://example.org/";
-        let run = |installed: &'static [&'static str], fails: bool| {
+        let run = |installed: &[&str], browser: &str, fails: bool| {
             let mut tried = Vec::new();
-            let result = super::launch_first(super::UNIX_URL_LAUNCHERS, url, |program, args, link| {
-                tried.push(
-                    std::iter::once(program)
-                        .chain(args.iter().copied())
-                        .chain([link])
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                );
+            let result = super::launch_first(&super::unix_url_commands(url, browser), |program, args| {
+                tried.push(program.to_owned());
+                assert_eq!(args.iter().filter(|arg| arg.contains(url)).count(), 1, "the link, once");
                 if !installed.contains(&program) {
                     Err(Error::new(ErrorKind::NotFound, "not installed"))
                 } else if fails {
@@ -228,24 +239,36 @@ mod url_tests {
                     Ok(())
                 }
             });
-            (result, tried)
+            (result.map_err(|e| e.kind()), tried.join(" "))
         };
 
-        let (result, tried) = run(&["xdg-open", "gio"], false);
-        assert!(result.is_ok());
-        assert_eq!(tried, ["xdg-open https://example.org/"]);
+        let all = ["xdg-open", "gio", "firefox"];
+        assert_eq!(run(&all, "firefox", false), (Ok(()), "xdg-open".into()));
+        assert_eq!(run(&all, "firefox", true), (Err(ErrorKind::Other), "xdg-open".into()));
+        assert_eq!(run(&all[1..], "firefox", false), (Ok(()), "xdg-open gio".into()));
+        assert_eq!(run(&all[2..], "firefox", false), (Ok(()), "xdg-open gio firefox".into()));
+        assert_eq!(
+            run(&all[2..], "absent:firefox", false),
+            (Ok(()), "xdg-open gio absent firefox".into())
+        );
+        assert_eq!(
+            run(&[], "firefox", false),
+            (Err(ErrorKind::NotFound), "xdg-open gio firefox".into())
+        );
+        assert_eq!(run(&[], "", false), (Err(ErrorKind::NotFound), "xdg-open gio".into()));
+    }
 
-        let (result, tried) = run(&["gio"], false);
-        assert!(result.is_ok());
-        assert_eq!(tried, ["xdg-open https://example.org/", "gio open https://example.org/"]);
-
-        let (result, tried) = run(&["xdg-open", "gio"], true);
-        assert_eq!(result.map_err(|e| e.kind()), Err(ErrorKind::Other));
-        assert_eq!(tried, ["xdg-open https://example.org/"]);
-
-        let (result, tried) = run(&[], false);
-        assert_eq!(result.map_err(|e| e.kind()), Err(ErrorKind::NotFound));
-        assert_eq!(tried.len(), 2);
+    /// `$BROWSER`'s command lines: the link takes the place of `%s`, else
+    /// comes last, always as one argument and read for nothing itself.
+    #[test]
+    fn the_browser_variable_gives_the_last_commands() {
+        let url = "https://example.org/a%20b?q=%s&r=1:2";
+        let commands = super::unix_url_commands(url, "firefox --new-tab: :app --url=%s -x");
+        assert_eq!(commands[0], ["xdg-open", url]);
+        assert_eq!(commands[1], ["gio", "open", url]);
+        assert_eq!(commands[2], ["firefox", "--new-tab", url]);
+        assert_eq!(commands[3], ["app", &format!("--url={url}"), "-x"]);
+        assert_eq!(commands.len(), 4);
     }
 
     /// Nothing but a web page reaches the system: a file path, a program's
