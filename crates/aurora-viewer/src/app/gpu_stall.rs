@@ -19,9 +19,9 @@
 //! reported as "GPU not responding" and the next start offers the safe
 //! graphics. When frames come again the box goes away by itself. A box the
 //! system could not show (no zenity on Linux, the alert or message box
-//! refused) is no answer: the viewer keeps waiting, as if nobody had
-//! answered yet, and tries the box again [`NOTICE_AGAIN`] later. Closing
-//! the window still closes the viewer (`gpu_stall.close`, app.rs).
+//! refused, no thread for it) is no answer: the viewer keeps waiting, as if
+//! nobody had answered yet, and tries the box again [`NOTICE_AGAIN`] later.
+//! Closing the window still closes the viewer (`gpu_stall.close`, app.rs).
 //! The notice counts only the time outside the render thread's setup
 //! (`Renderer::stalled_outside_setup`): NVIDIA's DLSS start after a driver
 //! update rebuilds its cache for seconds in one frame, on a card that
@@ -158,6 +158,15 @@ fn take_answer(stall: &mut GpuStall, answer: Answer, withdrawn: bool, now: Insta
     }
 }
 
+/// Keeps the stall's box just opened with [`show`]; one whose thread could
+/// not be started was not shown either.
+fn take_box(stall: &mut GpuStall, opened: Option<Notice>, now: Instant) {
+    stall.notice = opened;
+    if stall.notice.is_none() {
+        take_answer(stall, Answer::NotShown, false, now);
+    }
+}
+
 impl App {
     /// The state at a loss that begins a run of losses, for the report: a
     /// recovery notes its new renderer after it, the safe graphics level
@@ -252,7 +261,7 @@ impl App {
                 }
                 if box_due {
                     let (title, body) = text(held.as_secs(), self.options_ui.gpu_software.as_ref());
-                    stall.notice = show(title, body, true);
+                    take_box(stall, show(title, body, true), now);
                 }
             }
             None => {
@@ -332,7 +341,8 @@ static SHOWN: AtomicUsize = AtomicUsize::new(0);
 
 /// Opens the box on its own thread: nothing here waits for the answer. A
 /// box that does not `ask` has OK alone, answered as Close, shown or not
-/// (the device loss box: nothing will be drawn again).
+/// (the device loss box: nothing will be drawn again). None when the thread
+/// could not be started.
 fn show(title: String, body: String, ask: bool) -> Option<Notice> {
     let (tx, answer) = std::sync::mpsc::channel();
     let thread = Arc::new(AtomicU32::new(0));
@@ -702,6 +712,32 @@ mod tests {
         take_answer(&mut stall, Answer::NotShown, false, later);
         assert!(!stall.close);
         assert_eq!(stall.waited_at, Some(later));
+    }
+
+    #[test]
+    fn a_box_with_no_thread_is_due_again_after_60_s_not_every_frame() {
+        let now = Instant::now();
+        let stalled = Duration::from_secs(30);
+        let mut stall = GpuStall::default();
+        take_box(&mut stall, None, now);
+        assert!(!stall.close && stall.notice.is_none() && stall.not_shown_noted);
+        let frame = now + Duration::from_millis(16);
+        assert!(!due(stalled, stalled, &stall, frame).show, "not every frame");
+        assert!(due(stalled, stalled, &stall, now + NOTICE_AGAIN).show);
+        // a box that opened is up: not due while it is, nothing waited for
+        let (_tx, answer) = std::sync::mpsc::channel();
+        let mut stall = GpuStall::default();
+        take_box(
+            &mut stall,
+            Some(Notice {
+                answer,
+                thread: Arc::default(),
+                withdrawn: Arc::default(),
+            }),
+            now,
+        );
+        assert!(stall.waited_at.is_none() && !stall.not_shown_noted);
+        assert!(!due(stalled, stalled, &stall, now + NOTICE_AGAIN).show);
     }
 
     #[test]
