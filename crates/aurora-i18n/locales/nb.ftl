@@ -4164,7 +4164,6 @@ voice-controls-sort-recent = Sorter etter siste talere
 build-ui-tools-rotate-ctrl-shift = Roter (Ctrl+Shift)
 build-ui-tools-orbit-camera-ctrl = Kretse med kameraet (Ctrl)
 build-ui-tools-pan-camera-ctrl-shift = Panorer kameraet (Ctrl+Shift)
-ui-profile-let-other-residents-know-your-favorite-places-in-second = La andre beboere få vite om favorittstedene dine i Second Life.
 build-ui-tools-drag-to-move-ctrl-to-lift-ctrl-shift-to = Dra for å flytte, Ctrl for å løfte, Ctrl-Shift for å rotere
 ui-places-drag-a-landmark-here-to-add-it-to-your = Dra et landemerke hit for å legge det til i Favoritter.
 demo-family = Familie

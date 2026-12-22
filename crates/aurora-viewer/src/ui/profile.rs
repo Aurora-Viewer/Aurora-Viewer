@@ -2226,12 +2226,12 @@ fn picks_tab(
     };
     if own {
         ui.vertical_centered(|ui| {
+            // the Aurora style's text: picks are not only places, unlike the
+            // reference viewers' header_text ("your favorite places")
             ui.label(
-                RichText::new(aurora_i18n::tr!(
-                    "ui-profile-let-other-residents-know-your-favorite-places-in-second"
-                ))
-                .size(12.0)
-                .color(p.muted),
+                RichText::new(aurora_i18n::tr!("ui-profile-aurora-picks-empty-own-text"))
+                    .size(12.0)
+                    .color(p.muted),
             );
         });
         // wrapped: the delete question carries the pick's name

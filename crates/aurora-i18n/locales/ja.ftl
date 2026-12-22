@@ -4657,7 +4657,6 @@ voice-controls-sort-recent = 最近の発言順に並べ替え
 build-ui-tools-rotate-ctrl-shift = 回転（Ctrl＋Shift）
 build-ui-tools-orbit-camera-ctrl = カメラを周回（Ctrl）
 build-ui-tools-pan-camera-ctrl-shift = カメラをパン（Ctrl＋Shift）
-ui-profile-let-other-residents-know-your-favorite-places-in-second = Second Lifeのお気に入りの場所を他の住人に知らせます。
 build-ui-tools-drag-to-move-ctrl-to-lift-ctrl-shift-to = ドラッグして移動、Ctrlで持ち上げ、Ctrl＋Shiftで回転
 ui-places-drag-a-landmark-here-to-add-it-to-your = ランドマークをここにドラッグして、お気に入りに追加してください。
 demo-family = 家族

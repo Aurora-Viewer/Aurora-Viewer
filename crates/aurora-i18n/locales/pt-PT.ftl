@@ -4187,7 +4187,6 @@ voice-controls-sort-recent = Ordenar por oradores recentes
 build-ui-tools-rotate-ctrl-shift = Rodar (Ctrl+Shift)
 build-ui-tools-orbit-camera-ctrl = Orbitar a câmara (Ctrl)
 build-ui-tools-pan-camera-ctrl-shift = Deslocar a câmara (Ctrl+Shift)
-ui-profile-let-other-residents-know-your-favorite-places-in-second = Dê a conhecer aos outros residentes os seus lugares favoritos no Second Life.
 build-ui-tools-drag-to-move-ctrl-to-lift-ctrl-shift-to = Arraste para mover, Ctrl para levantar, Ctrl-Shift para rodar
 ui-places-drag-a-landmark-here-to-add-it-to-your = Arraste uma landmark para aqui para a adicionar aos seus favoritos.
 demo-family = Família

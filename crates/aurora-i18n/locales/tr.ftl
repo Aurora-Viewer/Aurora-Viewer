@@ -4164,7 +4164,6 @@ voice-controls-sort-recent = Son konuşanlara göre sırala
 build-ui-tools-rotate-ctrl-shift = Döndür (Ctrl+Shift)
 build-ui-tools-orbit-camera-ctrl = Kamerayı yörüngede döndür (Ctrl)
 build-ui-tools-pan-camera-ctrl-shift = Kamerayı kaydır (Ctrl+Shift)
-ui-profile-let-other-residents-know-your-favorite-places-in-second = Second Life'taki en sevdiğiniz yerleri diğer sakinlere gösterin.
 build-ui-tools-drag-to-move-ctrl-to-lift-ctrl-shift-to = Taşımak için sürükleyin, kaldırmak için Ctrl, döndürmek için Ctrl-Shift
 ui-places-drag-a-landmark-here-to-add-it-to-your = Sık Kullanılanlarınıza eklemek için bir yer imini buraya sürükleyin.
 demo-family = Aile

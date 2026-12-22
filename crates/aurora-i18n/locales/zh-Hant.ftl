@@ -4152,7 +4152,6 @@ voice-controls-sort-recent = 按最近發言排序
 build-ui-tools-rotate-ctrl-shift = 旋轉（Ctrl+Shift）
 build-ui-tools-orbit-camera-ctrl = 環繞相機（Ctrl）
 build-ui-tools-pan-camera-ctrl-shift = 平移相機（Ctrl+Shift）
-ui-profile-let-other-residents-know-your-favorite-places-in-second = 讓其他居民瞭解您在 Second Life 中最喜歡的地點。
 build-ui-tools-drag-to-move-ctrl-to-lift-ctrl-shift-to = 拖動以移動，Ctrl 抬起，Ctrl-Shift 旋轉
 ui-places-drag-a-landmark-here-to-add-it-to-your = 將地標拖到此處即可加入您的收藏。
 demo-family = 家族

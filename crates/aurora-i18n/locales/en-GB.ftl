@@ -319,7 +319,6 @@ ui-chat-gif-no-favorites = No favourite yet: hover a GIF and click its star.
 
 ui-land-options-prevents-scripts-from-pushing-people-useful-for-preventing-abusive = Prevents scripts from pushing people. Useful for preventing abusive behaviour on your land.
 
-ui-profile-let-other-residents-know-your-favorite-places-in-second = Let other residents know your favourite places in Second Life.
 
 ui-places-drag-a-landmark-here-to-add-it-to-your = Drag a landmark here to add it to your Favourites.
 
