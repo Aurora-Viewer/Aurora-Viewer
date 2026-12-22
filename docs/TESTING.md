@@ -16735,6 +16735,7 @@ What the inventory must show with these scenarios:
 | `AURORA_BLOOM=0`, `1` or `alt` | Bloom off, on or one second in two for this launch |
 | `AURORA_DITHER=0` | The final image without its dithering, to compare the bands of a slow gradient |
 | `AURORA_MOTION_BLUR=<0-100>` | Motion blur at that strength (%) for this launch, whatever the setting says (`0`: none) |
+| `AURORA_RETRO=<lines>[:<levels>][:plain]` | The retro style with that vertical resolution, color levels and dithering (`plain`: none) for this launch, whatever the setting says (`0`: no retro style) |
 | `AURORA_AUTO_EXPOSURE=0`, `1` or `alt` | Automatic exposure of non-classic skies off, on or one second in two |
 | `AURORA_SPECULAR_AA=0`, `1` or `alt` | Specular anti-aliasing off, on or one second in two for this launch |
 | `AURORA_FAR_OBJECTS=1` or `0` | The light objects on the far terrain shown or not for this launch, whatever the setting says (the far terrain has to be on) |
@@ -18769,6 +18770,20 @@ What the inventory must show with these scenarios:
   the camera still. Not drawn on photos, offline Director renders,
   cut-out frames, nor the first frame after a teleport. Off, nothing of it
   is made and the frame is drawn as before.
+- **`AURORA_RETRO=<lines>[:<levels>][:plain]`**: the retro style
+  (Preferences › Graphics › Image, off by default) for this launch, without
+  changing the saved setting: `240` as Preferences first gives it, `160:8`
+  with larger pixels and fewer colors, `240:32:plain` without the dithering;
+  `0` draws none. The values are brought within what the page offers (120 to
+  480 lines; 4, 8, 16, 32, 64 or 256 levels). A pixel of the style is a whole
+  number of the picture's, so the lines are about those asked (1080 rows and
+  240 lines: blocks of 5, 216 lines). To look at: the 3D view in blocks, the
+  sky's gradient in dots, the name tags, the HUDs (`AURORA_DEMO_HUDS=1`) and
+  the interface as sharp as without it; with
+  `AURORA_DEMO_SNAPSHOT=save:<W>x<H>:png:<folder>`, the photo has the blocks
+  of its own size, in one part or in tiles; the world filters
+  (`AURORA_DEMO_WORLD_LOOK`) are drawn under it. A 360° snapshot does not
+  take it. Off, no pass is drawn for it.
 - **`AURORA_AUTO_EXPOSURE=0|1|alt`**: the automatic exposure of skies that
   are not classic (reflection probe ambiance above 0), like the Legacy
   Viewer's dynamic exposure, for this launch: `0` off (exposure 1 on every

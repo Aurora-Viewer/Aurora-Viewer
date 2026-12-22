@@ -598,10 +598,11 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     word(hdr, "tonemapper", Some(u32::from(s.tonemapper)));
     word(hdr, "tonemap-mix", Some(hundredths(s.tonemap_mix)));
     word(hdr && !fsr, "sharpen", Some(hundredths(s.sharpen)));
-    // Motion blur, world look, depth of field
+    // Motion blur, world look, retro style, depth of field
     word(motion_blur, "motion-blur", None);
     word(motion_blur, "motion-blur-strength", Some(hundredths(motion_blur_strength)));
     word(s.world_look.on, "world-look", None);
+    word(crate::retro::drawn(&s.retro).is_some(), "retro", None);
     word(*dof, "dof", None);
     word(*dof && *in_edit, "dof-edit", None);
     word(*dof, "dof-focus", Some(*focus as u32));
@@ -1079,6 +1080,7 @@ mod tests {
         };
         s.motion_blur.enabled = true;
         s.world_look.on = true;
+        s.retro.on = true;
         s.dof.enabled = true;
         s.dof.show_focus_point = true;
         s.dof.in_edit = true;

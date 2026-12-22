@@ -54,8 +54,11 @@ pub use parse::{AuroraLook, AuroraSection, LookError, aurora_look, aurora_looks,
 
 /// Operations of one look at most (Miniature has 27).
 pub const MAX_OPS: usize = 64;
-/// Layers of a frame at most.
+/// Looks the viewer stacks at most.
 pub const MAX_LAYERS: usize = 8;
+/// Layers of a frame at most: a full stack, and the retro style over it
+/// (`LookOp::Retro`), which has a switch of its own and takes no place in it.
+const FRAME_LAYERS: usize = MAX_LAYERS + 1;
 /// Passes of a frame at most (one per convolution, and the first of each
 /// layer): room for `MAX_LAYERS` of the heaviest look, the viewer letting
 /// the same look be stacked as often as there are layers
@@ -189,6 +192,15 @@ pub enum LookOp {
     },
     /// Blocks of this share of the height.
     Pixelate(f32),
+    /// The picture of a late 1990s console: about `lines` rows of square
+    /// pixels, each a whole number of the photo's, and `levels` levels for
+    /// each of red, green and blue, laid in an ordered pattern when
+    /// `dither`. One operation, since the pattern follows its pixels.
+    Retro {
+        lines: f32,
+        levels: f32,
+        dither: bool,
+    },
     /// Bands of `band` torn by up to `amount`, the channels apart.
     Glitch {
         amount: f32,
@@ -312,6 +324,7 @@ impl LookOp {
             LookOp::Convolve { kernel, .. } => kernel.iter_mut().flatten().collect(),
             LookOp::ColorTransform(m) => m.iter_mut().flatten().collect(),
             LookOp::Grain { amount, size, .. } => vec![amount, size],
+            LookOp::Retro { lines, levels, .. } => vec![lines, levels],
             LookOp::Bars { ratio, color } => std::iter::once(ratio).chain(three(color)).collect(),
             LookOp::Frame { side, bottom, color } => [side, bottom].into_iter().chain(three(color)).collect(),
             LookOp::Selective { hue, width, soft } => vec![hue, width, soft],
@@ -356,6 +369,7 @@ impl LookOp {
                 | LookOp::Chroma(_)
                 | LookOp::Distort(_)
                 | LookOp::Pixelate(_)
+                | LookOp::Retro { .. }
                 | LookOp::Glitch { .. }
                 | LookOp::Paint(_)
                 | LookOp::Clarity { .. }
@@ -629,6 +643,10 @@ fn plan(ops: &[LookOp]) -> Plan {
                 d: [0.0; 4],
             },
             LookOp::Pixelate(block) => kind(13.0, [block, 0.0, 0.0]),
+            LookOp::Retro { lines, levels, dither } => kind(
+                23.0,
+                [lines.max(1.0), levels.clamp(2.0, 256.0).round(), f32::from(u8::from(dither))],
+            ),
             LookOp::Glitch { amount, band, seed } => kind(14.0, [amount, band, seed]),
             LookOp::Paint(radius) => kind(15.0, [radius, 0.0, 0.0]),
             LookOp::Clarity { amount, radius } => kind(16.0, [amount, radius, 0.0]),
@@ -962,7 +980,7 @@ impl Looks {
             ops: buffer(
                 device,
                 "photo look ops",
-                (MAX_LAYERS * MAX_OPS * size_of::<GpuOp>()) as u64,
+                (FRAME_LAYERS * MAX_OPS * size_of::<GpuOp>()) as u64,
                 storage,
             ),
             luts: buffer(device, "photo look curves", (MAX_SLOTS * 256 * 4) as u64, storage),
@@ -976,7 +994,7 @@ impl Looks {
             hist_u: buffer(
                 device,
                 "photo look histogram params",
-                MAX_LAYERS as u64 * HIST_STRIDE,
+                FRAME_LAYERS as u64 * HIST_STRIDE,
                 wgpu::BufferUsages::UNIFORM,
             ),
             layout,
@@ -1081,7 +1099,7 @@ impl Looks {
         let (Some(t), Some((_, final_pipeline))) = (&self.targets, &self.final_pipeline) else {
             return 0;
         };
-        let layers = &look.layers[..look.layers.len().min(MAX_LAYERS)];
+        let layers = &look.layers[..look.layers.len().min(FRAME_LAYERS)];
         if layers.is_empty() {
             return 0;
         }

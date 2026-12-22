@@ -85,6 +85,7 @@ const OP_DEPTH_BLUR: f32 = 19.0;
 const OP_SUBJECT: f32 = 20.0;
 const OP_LUT: f32 = 21.0;
 const OP_SPLIT: f32 = 22.0;
+const OP_RETRO: f32 = 23.0;
 
 @group(0) @binding(0) var src: texture_2d<f32>;
 @group(0) @binding(1) var original: texture_2d<f32>;
@@ -275,6 +276,15 @@ fn at_photo(q: vec2<f32>, srgb: bool) -> vec3<f32> {
     return levels(textureSampleLevel(src, src_sampler, t / vec2<f32>(textureDimensions(src)), 0.0).rgb, srgb);
 }
 
+// The 4 x 4 ordered dither (Bayer) threshold of a cell, within 0..1.
+fn bayer(cell: vec2<f32>) -> f32 {
+    let x = u32(max(cell.x, 0.0)) & 3u;
+    let y = u32(max(cell.y, 0.0)) & 3u;
+    let v = x ^ y;
+    let rank = ((v & 1u) << 3u) | ((y & 1u) << 2u) | (v & 2u) | ((y & 2u) >> 1u);
+    return (f32(rank) + 0.5) / 16.0;
+}
+
 // The k-th of n points of a disc of radius 1 (a Vogel spiral).
 fn disc(k: u32, n: u32) -> vec2<f32> {
     let r = sqrt((f32(k) + 0.5) / f32(n));
@@ -389,6 +399,18 @@ fn aurora(op: Op, p: vec3<f32>, q: vec2<f32>, size: vec2<f32>, frag: vec2<f32>, 
     } else if (kind == OP_PIXELATE) {
         let block = max(op.a.y * h, 1.0);
         c = at_photo((floor(q / block) + vec2<f32>(0.5)) * block, srgb);
+    } else if (kind == OP_RETRO) {
+        // large pixels of few colours. Each is a whole number of the
+        // photo's pixels: a fraction would draw them of two sizes side by
+        // side, a moire over the pattern. `q` is at the pixels' centres:
+        // the cell is found from their edges
+        let block = max(round(h / op.a.y), 1.0);
+        let cell = floor((q + vec2<f32>(0.5)) / block);
+        let flat_color = at_photo((cell + vec2<f32>(0.5)) * block - vec2<f32>(0.5), srgb);
+        let steps = op.a.z - 1.0;
+        let threshold = select(0.5, bayer(cell), op.a.w > 0.0);
+        let level = min(floor(flat_color * steps / 255.0 + vec3<f32>(threshold)), vec3<f32>(steps));
+        c = round(level * 255.0 / steps);
     } else if (kind == OP_GLITCH) {
         // bands torn sideways, the channels apart
         let band = floor(q.y / max(op.a.z * h, 1.0));

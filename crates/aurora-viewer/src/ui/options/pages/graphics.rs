@@ -2043,6 +2043,7 @@ fn image(cx: &mut Cx) {
         );
     });
     world_look(cx);
+    retro(cx);
     depth_of_field(cx);
     motion_blur(cx);
 }
@@ -2116,6 +2117,41 @@ fn world_look(cx: &mut Cx) {
                 false
             },
         );
+    });
+}
+
+/// The retro style (`crate::retro`): Aurora's own, off by default.
+fn retro(cx: &mut Cx) {
+    use aurora_i18n::tr;
+    cx.group(tr!("ui-options-retro"), |cx| {
+        cx.keywords("pixel pixelated pixelate console low resolution 90s 16-bit").toggle(
+            tr!("ui-options-retro-on"),
+            tr!("ui-options-retro-on-help"),
+            &field!(retro.on),
+        );
+        let off = !cx.s.retro.on;
+        cx.subs(off, |cx| {
+            cx.slider(
+                tr!("ui-options-retro-lines"),
+                tr!("ui-options-retro-lines-help"),
+                &field!(retro.lines),
+                crate::retro::LINES,
+                "",
+            );
+            let levels = crate::retro::LEVELS.map(|l| (l, l.to_string()));
+            let levels: Vec<(u32, &str)> = levels.iter().map(|(l, name)| (*l, name.as_str())).collect();
+            cx.combo(
+                tr!("ui-options-retro-levels"),
+                tr!("ui-options-retro-levels-help"),
+                &field!(retro.levels),
+                &levels,
+            );
+            cx.toggle(
+                tr!("ui-options-retro-dither"),
+                tr!("ui-options-retro-dither-help"),
+                &field!(retro.dither),
+            );
+        });
     });
 }
 

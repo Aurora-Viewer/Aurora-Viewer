@@ -710,8 +710,9 @@ fn looks_shader_is_valid() {
 }
 
 /// The viewer stacks up to `MAX_LAYERS` looks, the same one as often as
-/// wanted: that many of the heaviest still fit in a frame's passes and
-/// histogram curves, so no layer is ever left out of the picture.
+/// wanted, and lays the retro style over them: that many of the heaviest and
+/// it still fit in a frame's passes and histogram curves, so no layer is
+/// ever left out of the picture.
 #[test]
 fn eight_of_the_heaviest_look_fit_in_a_frame() {
     assert_eq!(MAX_LAYERS, 8);
@@ -725,7 +726,13 @@ fn eight_of_the_heaviest_look_fit_in_a_frame() {
         .map(|(n, p)| (*n, p.passes.len()))
         .max_by_key(|(_, n)| *n)
         .expect("looks");
-    assert!(MAX_LAYERS * passes <= MAX_PASSES, "{MAX_LAYERS} x {name}: {passes} passes each");
+    let retro = plan(&[RETRO]);
+    assert_eq!((retro.passes.len(), retro.curves.len()), (1, 0));
+    assert_eq!(FRAME_LAYERS, MAX_LAYERS + 1);
+    assert!(
+        MAX_LAYERS * passes < MAX_PASSES,
+        "{MAX_LAYERS} x {name}: {passes} passes each, and the retro style's"
+    );
     let (name, curves) = plans
         .iter()
         .map(|(n, p)| (*n, p.curves.len()))
@@ -917,6 +924,7 @@ fn only_pointwise_operations_are_applied_to_the_faces_of_a_360_snapshot() {
             | LookOp::Bars { .. }
             | LookOp::Frame { .. }
             | LookOp::Pixelate(_)
+            | LookOp::Retro { .. }
             | LookOp::Glitch { .. }
             | LookOp::Paint(_)
             | LookOp::Clarity { .. }
@@ -949,4 +957,164 @@ fn only_pointwise_operations_are_applied_to_the_faces_of_a_360_snapshot() {
     for name in ["Sharpen", "Spotlight", "Posterize", "fine-grain", "fisheye", "pixel", "haze"] {
         assert!(dropped.iter().any(|k| k == name), "{name} is not: {dropped:?}");
     }
+}
+
+/// The retro style as Preferences first gives it, over a small photo.
+const RETRO: LookOp = LookOp::Retro {
+    lines: 12.0,
+    levels: 32.0,
+    dither: true,
+};
+
+/// What the retro style makes of `image`, worked out apart from the shader:
+/// blocks of `block` pixels, the level each takes from its middle texel
+/// (an odd block) and the 4 x 4 Bayer matrix as it is usually written.
+fn retro_by_hand(image: &[u8], (w, h): (usize, usize), block: usize, levels: usize, dither: bool) -> Vec<u8> {
+    const BAYER: [[f64; 4]; 4] = [
+        [0.0, 8.0, 2.0, 10.0],
+        [12.0, 4.0, 14.0, 6.0],
+        [3.0, 11.0, 1.0, 9.0],
+        [15.0, 7.0, 13.0, 5.0],
+    ];
+    let steps = (levels - 1) as f64;
+    let mut out = Vec::with_capacity(image.len());
+    for y in 0..h {
+        for x in 0..w {
+            let (cx, cy) = (x / block, y / block);
+            // (the last block may be cut: its middle stays in the photo)
+            let mx = (cx * block + block / 2).min(w - 1);
+            let my = (cy * block + block / 2).min(h - 1);
+            let threshold = if dither { (BAYER[cy % 4][cx % 4] + 0.5) / 16.0 } else { 0.5 };
+            for k in 0..3 {
+                let v = f64::from(image[(my * w + mx) * 4 + k]);
+                let level = (v * steps / 255.0 + threshold).floor().min(steps);
+                out.push((level * 255.0 / steps).round() as u8);
+            }
+            out.push(255);
+        }
+    }
+    out
+}
+
+/// The share of the levels that differ: a level on the edge of a threshold
+/// may fall on its other side.
+fn off(a: &[u8], b: &[u8]) -> f64 {
+    assert_eq!(a.len(), b.len());
+    a.iter().zip(b).filter(|(x, y)| x != y).count() as f64 / a.len() as f64
+}
+
+#[test]
+fn the_retro_style_draws_blocks_of_few_dithered_colours() {
+    let Some((device, queue)) = gpu() else {
+        return;
+    };
+    // 63 rows for 12 lines: blocks of 5, the last ones cut
+    let size = (97u32, 63u32);
+    let image = test_image(97, 63);
+    for (levels, dither) in [(32.0, true), (32.0, false), (8.0, true), (256.0, true), (2.0, true)] {
+        let op = LookOp::Retro {
+            lines: 12.0,
+            levels,
+            dither,
+        };
+        let got = draw(
+            &device,
+            &queue,
+            wgpu::TextureFormat::Rgba8Unorm,
+            &look_over(Arc::from([op]), size),
+            size,
+            &image,
+        );
+        let by_hand = retro_by_hand(&image, (97, 63), 5, levels as usize, dither);
+        let wrong = off(&got, &by_hand);
+        assert!(wrong < 0.01, "{levels} levels, dither {dither}: {:.1} % off", wrong * 100.0);
+    }
+}
+
+#[test]
+fn the_retro_style_keeps_black_white_and_every_colour_of_256_levels() {
+    let Some((device, queue)) = gpu() else {
+        return;
+    };
+    let size = (64u32, 64u32);
+    // one line a pixel: only the colours change
+    let look = |levels| {
+        let op = LookOp::Retro {
+            lines: 64.0,
+            levels,
+            dither: true,
+        };
+        look_over(Arc::from([op]), size)
+    };
+    for v in [0u8, 255] {
+        let flat: Vec<u8> = std::iter::repeat_n([v, v, v, 255], 64 * 64).flatten().collect();
+        for levels in [2.0, 32.0, 256.0] {
+            let got = draw(&device, &queue, wgpu::TextureFormat::Rgba8Unorm, &look(levels), size, &flat);
+            assert_eq!(got, flat, "{v} on {levels} levels");
+        }
+    }
+    let image = test_image(64, 64);
+    let got = draw(&device, &queue, wgpu::TextureFormat::Rgba8Unorm, &look(256.0), size, &image);
+    assert!(off(&got, &image) < 0.01, "256 levels change nothing");
+}
+
+/// A photo drawn in tiles: the blocks and their pattern are laid out on the
+/// whole photo, so that a tile shows what the photo drawn whole does.
+#[test]
+fn a_tile_shows_the_retro_blocks_of_the_whole_photo() {
+    let Some((device, queue)) = gpu() else {
+        return;
+    };
+    let (w, h) = (96usize, 60usize);
+    let image = test_image(w, h);
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let whole_look = look_over(Arc::from([RETRO]), (w as u32, h as u32));
+    let whole = draw(&device, &queue, format, &whole_look, (w as u32, h as u32), &image);
+    // a tile that starts within a block, away from its borders' blocks
+    let (x0, y0, tw, th) = (33usize, 17usize, 48usize, 36usize);
+    let crop = |from: &[u8], x: usize, y: usize, cw: usize, ch: usize| -> Vec<u8> {
+        (y..y + ch)
+            .flat_map(|r| from[(r * w + x) * 4..(r * w + x + cw) * 4].to_vec())
+            .collect()
+    };
+    let mut tile_look = whole_look.clone();
+    tile_look.image[0] = -(x0 as f32);
+    tile_look.image[1] = -(y0 as f32);
+    let tile = draw(
+        &device,
+        &queue,
+        format,
+        &tile_look,
+        (tw as u32, th as u32),
+        &crop(&image, x0, y0, tw, th),
+    );
+    let guard = 5;
+    let kept: Vec<u8> = (guard..th - guard)
+        .flat_map(|r| tile[(r * tw + guard) * 4..(r * tw + tw - guard) * 4].to_vec())
+        .collect();
+    let same = crop(&whole, x0 + guard, y0 + guard, tw - 2 * guard, th - 2 * guard);
+    assert!(off(&kept, &same) < 0.01, "{:.1} % off", off(&kept, &same) * 100.0);
+}
+
+/// The retro style is not one of the eight looks of a stack: over a full
+/// one, it is still drawn.
+#[test]
+fn the_retro_style_is_drawn_over_a_full_stack() {
+    let Some((device, queue)) = gpu() else {
+        return;
+    };
+    let size = (97u32, 63u32);
+    let image = test_image(97, 63);
+    // eight negatives give the picture back
+    let mut look = look_over(legacy_look("Negative").expect("Negative"), size);
+    look.layers = vec![look.layers[0].clone(); MAX_LAYERS];
+    look.layers.push(LookLayer {
+        ops: Arc::from([RETRO]),
+        intensity: 1.0,
+        lut: None,
+    });
+    let got = draw(&device, &queue, wgpu::TextureFormat::Rgba8Unorm, &look, size, &image);
+    let by_hand = retro_by_hand(&image, (97, 63), 5, 32, true);
+    // (a negative may be a level off, which moves a few thresholds)
+    assert!(off(&got, &by_hand) < 0.05, "{:.1} % off", off(&got, &by_hand) * 100.0);
 }
