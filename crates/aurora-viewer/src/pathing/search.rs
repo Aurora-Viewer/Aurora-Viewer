@@ -62,7 +62,8 @@ pub fn answer(grid: &Grid, r: &Request) -> Outcome {
     // down), and a wall that is really there stops us. Then the stop closes
     // it and the plans go on without it.
     let sticky = r.keep.last().is_some_and(|end| reaches(r, *end, goal)) && r.blocked.is_empty();
-    if partly && kept(grid, r, goal) {
+    // (a goal beyond the window: nothing in it is a better way on)
+    if partly && !grid.contains(goal) && kept(grid, r, goal) {
         return Outcome::Keep;
     }
     if straight(grid, r, goal, partly) {
@@ -79,6 +80,11 @@ pub fn answer(grid: &Grid, r: &Request) -> Outcome {
         if !foot.is_empty() {
             planned = search(grid, r, goal, foot, &[]);
         }
+    }
+    // (a goal come into the window with no way to it yet: on round, rather
+    // than to another edge)
+    if partly && trail.is_none() && !matches!(planned, Found::Way(_)) && kept(grid, r, goal) {
+        return Outcome::Keep;
     }
     // the goal in the window, the way to it out of it (a road winding up a
     // hill, a maze): when the goal's side runs to the window's edge, walk to

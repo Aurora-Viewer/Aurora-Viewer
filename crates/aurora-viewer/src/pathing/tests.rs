@@ -635,6 +635,54 @@ fn a_stale_answer_is_thrown_away() {
 }
 
 #[test]
+fn a_route_to_the_edge_gives_way_to_a_goal_come_in_sight() {
+    let open = Place::new();
+    // round something to the edge, the goal beyond the window: kept
+    let far = Request {
+        keep: vec![at([100.0, 118.0, 0.0])],
+        ..request([100.0, 100.0, 0.0], [160.0, 100.0, 0.0])
+    };
+    assert_eq!(open.answer(far), Outcome::Keep);
+    // the goal in the window and the straight line clear: straight to it
+    let near = Request {
+        keep: vec![at([100.0, 118.0, 0.0])],
+        ..request([100.0, 100.0, 0.0], [110.0, 100.0, 0.0])
+    };
+    assert!(matches!(open.answer(near), Outcome::Direct { .. }));
+}
+
+#[test]
+fn the_wide_window_starts_afresh_and_a_walk_that_gave_up_plans_no_more() {
+    let now = Instant::now();
+    let goal = Vec3::new(30.0, 0.0, 0.0);
+    let mut nav = Navigator::default();
+    nav.start();
+    nav.ask(1, goal, now);
+    let round = Outcome::Route {
+        points: vec![Vec3::new(2.0, 18.0, 0.0)],
+        complete: false,
+    };
+    assert!(nav.answered(1, &round, Vec3::ZERO));
+    assert!(nav.wide() && nav.afresh(), "the narrow way round is not kept");
+    assert!(nav.due(goal, Some(15.0), false, now));
+    nav.ask(2, goal, now);
+    assert!(!nav.afresh());
+    // a heavy plan does not delay the next at the end of a route to the edge
+    nav.took = Duration::from_millis(500);
+    assert!(nav.answered(2, &round, Vec3::ZERO));
+    assert!(!nav.due(goal, Some(15.0), false, now + Duration::from_millis(600)));
+    assert!(nav.due(goal, Some(5.0), false, now + Duration::from_millis(600)));
+    assert!(nav.due(goal, None, false, now + Duration::from_millis(600)), "run out of it");
+    // 300 m round and round: no more plans
+    for i in 0..200 {
+        let a = i as f32 * 0.1;
+        nav.walked(Vec3::new(a.cos(), a.sin(), 0.0) * 5.0 * (1.0 + (i % 2) as f32), false);
+    }
+    assert!(nav.gave_up());
+    assert!(!nav.due(goal, None, false, now + Duration::from_secs(60)));
+}
+
+#[test]
 fn a_route_that_goes_round_more_than_on_widens_the_window() {
     let now = Instant::now();
     let goal = Vec3::new(30.0, 0.0, 0.0);

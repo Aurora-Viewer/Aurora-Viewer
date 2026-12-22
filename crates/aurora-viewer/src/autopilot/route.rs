@@ -207,7 +207,8 @@ impl AutoPilot {
 
     /// Arrived on the last leg, and on the right floor.
     pub(super) fn route_reached(&self, position: Vec3) -> bool {
-        self.route.points.len() <= 1
+        !self.awaiting_flight(position)
+            && self.route.points.len() <= 1
             && (self.route.points.is_empty() || !self.nav.partly())
             && [Some(self.target), self.route.end]
                 .into_iter()
@@ -309,6 +310,13 @@ impl AutoPilot {
         let speed = velocity.truncate().length().min(RUN_SPEED);
         self.advance(position, speed);
         let routed = !self.route.points.is_empty();
+        // (at the end of a route to the edge of its window, before the next:
+        // straight on would be into what it went round)
+        if !routed && self.nav.partly() {
+            self.previous_position = position;
+            self.no_progress = 0.0;
+            return stop(None);
+        }
         let delta = (self.aim() - position).with_z(0.0);
         let far = delta.length();
         // (a corner too sharp to take walking: let go before it, glide to it)
@@ -458,7 +466,11 @@ mod tests {
                         slack: self.pilot.goal_slack(),
                         arrive: self.pilot.arrival_distance(),
                         height: HEIGHT,
-                        keep: self.pilot.route().map(feet).collect(),
+                        keep: if self.pilot.nav.afresh() {
+                            Vec::new()
+                        } else {
+                            self.pilot.route().map(feet).collect()
+                        },
                         trail: self.pilot.nav.trail.places().collect(),
                         blocked: self.pilot.nav.blocked(),
                         been: self.pilot.nav.been().to_vec(),

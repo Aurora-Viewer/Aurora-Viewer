@@ -1658,7 +1658,8 @@ walk. A goal in the window whose way leaves it (a maze, a road winding up a
 hill) is planned to the edge, toward where the goal's side leaves the
 window, when that side reaches the edge; a goal shut in has no way. A route
 to the edge is walked while it is clear, rather than swapped each second for
-a straight line clear up to the edge. When the 40 m window sees no way, or
+a straight line clear up to the edge, until the goal is in the window; at its
+end the walk stands for the next plan. When the 40 m window sees no way, or
 its route goes round more than on, the walk plans in an 80 m window from then
 on (several times the time, so only for the walks that need it). A route
 that reached the goal is kept, though a later plan sees no way, until

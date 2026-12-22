@@ -1555,7 +1555,7 @@ when unfocused") is ignored during a screenshot.
   the feet where it was asked and the end of the route, in the region's
   coordinates. A walk stopped by something always logs where
   (`autopilot: stopped by something at …`), and so does a walk that goes on
-  planning in the wide window (`no way seen within 20 m`). For a walk that goes the wrong
+  planning in the wide window (`planning in the 80 m one`), with why. For a walk that goes the wrong
   way or will not take a ramp or stairs: look for `None` (no way seen), for a
   route that ends short of them, and for the stops at their foot.
 - **`AURORA_DEMO_AVATAR_TRAVEL=<mode>`**: at frame 600, `menu` opens

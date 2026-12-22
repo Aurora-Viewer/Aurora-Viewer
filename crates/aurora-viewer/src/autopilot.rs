@@ -533,15 +533,19 @@ impl AutoPilot {
         if self.leads() {
             return self.route_reached(position);
         }
-        let awaiting_flight =
-            self.avatar_flight.is_some_and(|f| f.flying.is_none()) && (self.target.z - position.z).abs() > self.stop_distance;
-        !awaiting_flight
+        !self.awaiting_flight(position)
             && !self.landing()
             && if self.flying && self.avatar_flight.is_some() {
                 (self.target - position).truncate().length() <= self.stop_distance && (self.target.z - position.z).abs() <= 0.2
             } else {
                 self.distance(self.target - position) <= self.stop_distance
             }
+    }
+
+    /// Whether the avatar we go to is above or below us and its flying is
+    /// not known yet: a landing height would be a guess.
+    fn awaiting_flight(&self, position: Vec3) -> bool {
+        self.avatar_flight.is_some_and(|f| f.flying.is_none()) && (self.target.z - position.z).abs() > self.stop_distance
     }
 
     /// One frame of LLAgent::autoPilot from the avatar's place and heading,

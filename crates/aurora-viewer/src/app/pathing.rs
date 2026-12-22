@@ -63,6 +63,8 @@ pub(super) struct Pathing {
     /// The last snapshot, for the log.
     taken: String,
     demo: DemoWalk,
+    /// No thread could be started for the plans: not tried again.
+    no_worker: bool,
 }
 
 impl Pathing {
@@ -88,11 +90,15 @@ impl Pathing {
             snapshot.pieces.len(),
             holding.as_secs_f32() * 1000.0
         );
-        if self.worker.is_none() {
+        if self.worker.is_none() && !self.no_worker {
             pathing::TRACE.store(trace(), Ordering::Relaxed);
             match Worker::start() {
                 Ok(worker) => self.worker = Some(worker),
-                Err(e) => log::warn!("pathing: no worker ({e})"),
+                // (once: each walk goes straight from then on)
+                Err(e) => {
+                    log::warn!("pathing: no worker ({e}), walks go straight");
+                    self.no_worker = true;
+                }
             }
         }
         let cancel = Arc::new(AtomicBool::new(false));
@@ -120,14 +126,14 @@ impl Pathing {
     }
 }
 
-/// What the leader's steps are this frame. `lift`: half our height, which
-/// `target` counts in its landing height.
 /// AURORA_PATHING_TRACE: each plan in the log, on the grid too.
 fn trace() -> bool {
     static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *TRACE.get_or_init(|| std::env::var_os("AURORA_PATHING_TRACE").is_some_and(|v| v == "1"))
 }
 
+/// What the leader's steps are this frame. `lift`: half our height, which
+/// `target` counts in its landing height.
 fn leader_steps(world: &World, id: uuid::Uuid, target: &AvatarTarget, lift: f32) -> Leader {
     let seated = world
         .objects
@@ -157,7 +163,8 @@ impl App {
         let Some(ap) = &mut self.autopilot else { return };
         let on = on && !flying && !ap.flying && !ap.wants_flight();
         ap.plan_ways(on, position);
-        if !on {
+        // (gone 300 m without getting nearer: the straight walk, nothing held)
+        if !on || ap.nav.gave_up() {
             self.pathing.cancel();
             self.scene.update_path_detail(&self.world, None);
             return;
@@ -225,7 +232,11 @@ impl App {
                 slack: ap.goal_slack(),
                 arrive: ap.arrival_distance(),
                 height: lift * 2.0,
-                keep: ap.route().map(feet).collect(),
+                keep: if ap.nav.afresh() {
+                    Vec::new()
+                } else {
+                    ap.route().map(feet).collect()
+                },
                 trail: ap.nav.trail.places().collect(),
                 blocked: Vec::new(),
                 been: ap.nav.been().to_vec(),

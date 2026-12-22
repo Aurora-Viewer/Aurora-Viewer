@@ -2059,8 +2059,9 @@ pub struct Settings {
     pub double_click: crate::autopilot::DoubleClick,
     /// Allow the configured double-click action on scripted objects, except Sit (Legacy Viewer default: on).
     pub double_click_scripted: bool,
-    /// The walks of the autopilot (double-click Walk and Run, Go to, Follow)
-    /// go round obstacles (src/pathing). Off by default: the reference
+    /// The walks of the autopilot (double-click Walk and Run, Go to, Follow,
+    /// the walks to sit or to attach) go round obstacles (src/pathing). Off
+    /// by default: the reference
     /// viewers walk straight.
     pub walk_around_obstacles: bool,
     pub follow: crate::autopilot::FollowSettings,

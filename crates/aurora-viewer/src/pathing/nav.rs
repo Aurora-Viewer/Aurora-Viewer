@@ -81,6 +81,9 @@ pub struct Navigator {
     wandered: bool,
     /// The walk plans in the wide window: the first saw no way.
     wide: bool,
+    /// The next plan starts afresh, without the route under way: the wide
+    /// window's first, which must not keep the narrow one's way round.
+    afresh: bool,
     /// How long the last plan took.
     pub took: Duration,
 }
@@ -95,18 +98,33 @@ impl Navigator {
         if self.awaited.is_some() {
             return false;
         }
+        if self.wandered {
+            return false;
+        }
         let since = now.saturating_duration_since(at);
         let moved = asked_for.distance(goal) >= GOAL_MOVED;
-        let ending = self.partly && left.is_some_and(|l| l < PARTLY_LEFT);
-        // (a place heavy to plan is looked at less often)
+        let ending = self.partly && left.is_none_or(|l| l < PARTLY_LEFT);
+        // (a place heavy to plan is looked at less often; not the end of a
+        // route to the edge of its window, which the walk would run out of)
         let pause = (self.took * 5).min(LONGEST_PAUSE);
-        self.urgent || since >= SOONEST.max(pause) && (moved || (!resting && (ending || since >= RECHECK)))
+        self.urgent || (ending && !resting && since >= SOONEST) || since >= SOONEST.max(pause) && (moved || (!resting && since >= RECHECK))
+    }
+
+    /// Whether the next plan is to start without the route under way.
+    pub fn afresh(&self) -> bool {
+        self.afresh
+    }
+
+    /// The walk went [`DETOUR`] without getting nearer: no more plans.
+    pub fn gave_up(&self) -> bool {
+        self.wandered
     }
 
     pub fn ask(&mut self, generation: u64, goal: Vec3, now: Instant) {
         self.asked = Some((goal, now));
         self.awaited = Some(generation);
         self.urgent = false;
+        self.afresh = false;
         self.blocked.retain(|(_, at)| now.saturating_duration_since(*at) < BLOCKED_FOR);
     }
 
@@ -136,6 +154,7 @@ impl Navigator {
                 self.lost = false;
                 self.drop = points.last().filter(|_| *complete).map_or(0.0, |p| p.z - goal.z);
                 if !complete && !self.wide && goes_round(feet, goal, points) {
+                    log::info!("autopilot: the 40 m window's way goes round, planning in the 80 m one");
                     self.widen(false);
                 }
             }
@@ -143,6 +162,7 @@ impl Navigator {
             // before the straight walk)
             Outcome::None if !self.wide && self.on => {
                 self.partly = false;
+                log::info!("autopilot: the 40 m window shows no way, planning in the 80 m one");
                 self.widen(true);
             }
             Outcome::None => {
@@ -155,9 +175,9 @@ impl Navigator {
 
     /// Plan in the wide window from now on, at once.
     fn widen(&mut self, stand: bool) {
-        log::info!("autopilot: no way seen within 20 m, looking 40 m around");
         self.wide = true;
         self.urgent = true;
+        self.afresh = true;
         // (until its plan comes: the wide window's first takes longer)
         if stand {
             self.hold = LONGEST_PAUSE.as_secs_f32();
