@@ -777,6 +777,7 @@ pub fn face_bins_from(
     if past && (edge == 0 || gone == EDGE_GONE) {
         return (0, false);
     }
+    let distant = frame.edge[3] > 0.0 && r > 0.0 && d > frame.edge[2] && r < d * frame.edge[3] && !is_avatar;
     let fl = frame.sizes[3];
     let viewed = o.flags & object_flags::UNSEEN == 0
         && sphere_in(&frame.planes, c, r)
@@ -807,7 +808,7 @@ pub fn face_bins_from(
     if !large && !captured {
         return (0, false);
     }
-    let (in_view, casts, reflects) = (viewed && large && gone < EDGE_GONE, shadow_reach && large, reflect_reach && large);
+    let (in_view, casts, reflects) = (viewed && large && !distant && gone < EDGE_GONE, shadow_reach && large, reflect_reach && large);
     let visible = in_view && f.bits & FACE_FIRST != 0;
     let p = f.bits & pass::BITS;
     if p == pass::HIDDEN {
