@@ -195,8 +195,8 @@ pub struct WebView {
     accepts_join: bool,
     /// The sign-up commands the page sent, for its window to take.
     pub join_requests: Vec<JoinRequest>,
-    /// The last press or key the resident gave this page, while it may still
-    /// open one new window (`take_gesture`).
+    /// The last press, key or Edit command of the menu the resident gave this
+    /// page, while it may still open one new window (`take_gesture`).
     gesture: Option<Instant>,
     /// The keys whose press the page got and not yet the release, which it
     /// gets even once a dialog has the keyboard (`key_target`).
@@ -716,9 +716,7 @@ impl WebView {
                     super::context::request(ui.ctx(), super::context::CtxAction::OpenUrlExternal(url));
                 }
                 Some(PageAction::Edit(cmd)) => {
-                    // the command runs in the page's focused frame: the page
-                    // has the keyboard, as the right click gave it
-                    self.focused = true;
+                    edit_chosen(&mut self.focused, &mut self.gesture, Instant::now());
                     p.focus(true);
                     p.edit(cmd);
                 }
@@ -1202,6 +1200,16 @@ fn pointer_gesture(gesture: &mut Option<Instant>, was_held: bool, press: bool, r
     if release && (was_held || press) {
         *gesture = gesture.map(|_| now);
     }
+}
+
+/// An Edit command chosen in the page's menu. It runs in the page's focused
+/// frame, so the page has the keyboard, as the right click gave it. It is the
+/// resident's activation, as the same command's shortcut is
+/// (`WebView::key_sent`): a page that opens a window when it is pasted into
+/// does so from the menu too.
+fn edit_chosen(focused: &mut bool, gesture: &mut Option<Instant>, now: Instant) {
+    *focused = true;
+    *gesture = Some(now);
 }
 
 /// How long after a press (or a key) on a page a new window it opens counts
@@ -2535,6 +2543,22 @@ mod tests {
         let (mut document, mut location) = (origin("https://example.org/"), "https://example.org/".to_owned());
         begin_document(&mut document, &mut None, &mut menu, &mut location, String::new());
         assert_eq!(menu, None);
+    }
+
+    /// Cut, Copy and Paste of the menu count as a press on the page, as their
+    /// shortcuts do (`WebView::key_sent`): once, and however old the last
+    /// press is.
+    #[test]
+    fn an_edit_of_the_menu_is_a_press_on_the_page() {
+        let t0 = Instant::now();
+        let later = t0 + GESTURE_WINDOW + std::time::Duration::from_secs(1);
+        let mut old = Some(t0);
+        assert!(!take_gesture(&mut old, later), "the last press is too old");
+        let (mut focused, mut gesture) = (false, Some(t0));
+        edit_chosen(&mut focused, &mut gesture, later);
+        assert!(focused, "the page has the keyboard");
+        assert!(take_gesture(&mut gesture, later), "the page may open a window");
+        assert!(!take_gesture(&mut gesture, later), "one only");
     }
 
     #[test]
