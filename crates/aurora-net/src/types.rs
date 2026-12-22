@@ -1,6 +1,7 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   llcommon/indra_constants.h, newview/llagent.cpp, newview/llagent.h,
+//   [Firestorm] llcommon/indra_constants.h, newview/llagent.cpp,
+//   newview/llagent.h,
 //   newview/llagentwearables.cpp, newview/llagentwearables.h,
 //   newview/llappearancemgr.cpp, newview/llappearancemgr.h,
 //   newview/llappviewer.cpp, llmessage/llavatarname.cpp,
@@ -53,15 +54,23 @@
 //   llmessage/mean_collision_data.h, llmath/xform.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/fsfloateravataralign.cpp, newview/fsfloateravataralign.h
+//   [Firestorm] newview/fsfloateravataralign.cpp,
+//   newview/fsfloateravataralign.h
 //     Copyright (C) 2026, Ayane Lyla
 //     originally LGPL 2.1 only
-//   newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
+//   [Firestorm] newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
 //     Copyright (C) 2013 Liru Færs
 //     originally LGPL 2.1 or later
-//   newview/llfloaterscriptrecover.cpp, newview/llfloaterscriptrecover.h
+//     with changes by Ansariel Hiller (OpenSim service addresses), Beq Janus
+//     (hypergrid address) and Christopher Colosi (COLOSI, OpenSim currency)
+//   [Firestorm] newview/llfloaterscriptrecover.cpp,
+//   newview/llfloaterscriptrecover.h
 //     Copyright (c) 2011-2012, Kitty Barnett
 //     originally LGPL 2.1
+//   [Second Life viewer] llcommon/indra_constants.cpp,
+//   newview/llvlcomposition.cpp, newview/llvlcomposition.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -102,6 +111,27 @@ pub fn handle_to_origin(h: RegionHandle) -> (u32, u32) {
 
 pub fn origin_to_handle(x: u32, y: u32) -> RegionHandle {
     ((x as u64) << 32) | y as u64
+}
+
+/// TERRAIN_DIRT_DETAIL, TERRAIN_GRASS_DETAIL, TERRAIN_MOUNTAIN_DETAIL,
+/// TERRAIN_ROCK_DETAIL (Second Life viewer, indra/llcommon/indra_constants.cpp,
+/// originally LGPL 2.1): a region's ground layers until its handshake names
+/// others (LLVLComposition::getDefaultTextures).
+pub const DEFAULT_TERRAIN_DETAIL: [Uuid; 4] = [
+    Uuid::from_u128(0x0bc58228_74a0_7e83_89bc_5c23464bcec5),
+    Uuid::from_u128(0x63338ede_0037_c4fd_855b_015d77112fc8),
+    Uuid::from_u128(0x303cd381_8560_7579_23f1_f0a880799740),
+    Uuid::from_u128(0x53a2f406_4895_1d13_d541_d2e3b86bc19c),
+];
+
+/// The ground layers of a region handshake: a null id leaves its layer's
+/// default texture. Port of LLVLComposition::setDetailAssetID (Second Life
+/// viewer, indra/newview/llvlcomposition.cpp, originally LGPL 2.1), which
+/// returns on a null id, so the defaults its constructor set stay. Some
+/// mainland regions send four null ids and have the default ground in the
+/// Second Life viewer; kept null, they had the flat palette.
+pub fn terrain_detail_or_default(ids: [Uuid; 4]) -> [Uuid; 4] {
+    std::array::from_fn(|i| if ids[i].is_nil() { DEFAULT_TERRAIN_DETAIL[i] } else { ids[i] })
 }
 
 #[derive(Debug, Clone)]
@@ -659,6 +689,9 @@ pub enum NetEvent {
         next_server: Option<String>,
         unencrypted_server: Option<String>,
     },
+    /// The login was cancelled by hand before the login server answered
+    /// (`NetClient::cancel_login`): nothing was sent, the session is over.
+    LoginCanceled,
     LoggedIn(Arc<LoginResponse>),
     /// A simulator circuit was established (main or neighbor).
     RegionHandshake(Arc<RegionInfo>),
@@ -753,6 +786,12 @@ pub enum NetEvent {
     AvatarRenderInfo {
         handle: RegionHandle,
         visibility: crate::render_info::Visibility,
+    },
+    /// The SimulatorFeatures World holds for a region came from a circuit
+    /// that is gone, and the one still holding the handle cannot ask its
+    /// own yet: they go back to a region's before any answer.
+    SimulatorFeaturesUnknown {
+        handle: RegionHandle,
     },
     /// SimulatorFeatures of a region (voice server type: "webrtc" / "vivox",
     /// RenderMaterials limits read by LLViewerRegion::resetMaterialsCapThrottle
@@ -1532,6 +1571,8 @@ pub enum NetEvent {
     InventoryTreeFetched {
         request: u64,
         result: Result<Vec<crate::inventory::FolderContents>, crate::inventory::ais::FetchError>,
+        /// Session-owned lifetime of the inventory capability used by this read.
+        read_scope: Option<std::sync::Weak<()>>,
     },
     InventoryFetchFailed {
         folders: Vec<Uuid>,
@@ -1539,6 +1580,7 @@ pub enum NetEvent {
         too_big: bool,
         /// The HTTP status the refusal carried, when one was read.
         status: Option<u16>,
+        read_scope: Option<std::sync::Weak<()>>,
     },
     /// Items fetched by id (FetchInventory2).
     InventoryItems(Vec<crate::inventory::InvItem>),
@@ -1569,6 +1611,11 @@ pub enum NetEvent {
         attachment: bool,
         coalesced: bool,
     },
+    /// The main circuit, including changes that reuse a region handle.
+    BakeDestination {
+        destination: crate::local_bakes::Destination,
+        caps: Arc<HashMap<String, String>>,
+    },
     /// Answer to `UploadBake`: the new texture.
     BakeUploaded {
         request: Uuid,
@@ -1582,7 +1629,10 @@ pub enum NetEvent {
     },
     /// The simulator lacks one of our bakes (RebakeAvatarTextures): the
     /// texture it named, or all of them when it named none.
-    RebakeRequested(Uuid),
+    RebakeRequested {
+        source: crate::local_bakes::Destination,
+        texture: Uuid,
+    },
     /// Answer to a server appearance (bake) request: success, or the COF
     /// version the server expected.
     AppearanceRequestResult {
@@ -1974,8 +2024,8 @@ pub enum NetCommand {
     /// (FSDisableNeighbourRegionConnections): the viewer sends false while
     /// the agent is outside its region, so that a crossing still connects.
     RefuseNeighbourRegions(bool),
-    /// The camera's vertical viewing angle (radians) changed: AgentFOV now,
-    /// and again at each arrival (LLViewerCamera::setView).
+    /// The camera's vertical viewing angle (radians) changed: AgentFOV to the
+    /// agent's region now, and only then (LLViewerCamera::setView).
     SetFov(f32),
     /// The interest list mode (LLAgent::changeInterestListMode): posted to
     /// the InterestList capability of every region that has it, and again
@@ -2706,14 +2756,21 @@ pub enum NetCommand {
     /// Upload one of our own bakes, on a grid that does not bake
     /// (`UploadBakedTexture`): answered by `BakeUploaded`.
     UploadBake {
+        permit: Arc<crate::local_bakes::Permit>,
         request: Uuid,
         j2c: Vec<u8>,
     },
-    /// Send our appearance with our own bakes (AgentSetAppearance).
-    SetAppearance(Box<crate::local_bakes::Appearance>),
+    /// Send our appearance with our own bakes (AgentSetAppearance). Report
+    /// the first successful socket write or the reason it never went out.
+    SetAppearance {
+        permit: Arc<crate::local_bakes::Permit>,
+        appearance: Box<crate::local_bakes::Appearance>,
+        dispatched: crossbeam_channel::Sender<crate::local_bakes::Dispatch>,
+    },
     /// Ask the region for the bakes it keeps, by (cache key, face):
     /// answered by `CachedBakes`.
     QueryCachedBakes {
+        permit: Arc<crate::local_bakes::Permit>,
         serial: i32,
         keys: Vec<(Uuid, u8)>,
     },

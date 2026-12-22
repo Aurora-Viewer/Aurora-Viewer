@@ -93,7 +93,7 @@ pub fn free_area(ctx: &egui::Context) -> Rect {
 pub fn stature(world: &World, params: &std::collections::BTreeMap<i32, f32>) -> f32 {
     let lib = &world.avatar_lib;
     let weights = lib.shape_params.weights_with(world.server_visual_params(), params);
-    let shape = lib.shape_params.shape_weights(weights, &lib.rig);
+    let shape = lib.shape_params.shape_weights(&weights, &lib.rig);
     let (_, height) = crate::scene::shape::body_size(&lib.rig, &shape.local_pos, &shape.scale);
     height + 0.195
 }
@@ -125,6 +125,8 @@ pub fn stature_cached(cache: &mut Option<(u64, f32)>, world: &World, params: &st
 pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State, frame: &Frame) -> (Vec<Action>, Vec<i32>) {
     let mut actions = Vec::new();
     let mut visible = Vec::new();
+    // (only the Legacy window can be outside: nothing to forget here)
+    st.closed_by_save = false;
     if !st.open {
         return (actions, visible);
     }
@@ -363,7 +365,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
     scene::paint(ctx, p, world, st, frame, panel, free, now);
 
     if close && !modal {
-        request_close(world, st);
+        request_close(ctx, world, st);
     }
     dialogs(ctx, p, world, st, had_copy, had_confirmation, &mut actions);
     if changed {
@@ -764,7 +766,7 @@ fn rail(ui: &mut egui::Ui, p: &Palette, st: &mut State, now: f64, height: f32) {
     let counts: Vec<usize> = st.studio.catalogue.iter().map(|c| studio::changes_in(draft, c)).collect();
     let mut picked = None;
     ui.allocate_ui_with_layout(Vec2::new(RAIL_W, height), egui::Layout::top_down(egui::Align::Min), |ui| {
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("shape_studio_rail")
             .max_height(height)
             .auto_shrink([false, false])
@@ -909,7 +911,7 @@ fn list(
     }
     let busy = st.draft.as_ref().is_some_and(|d| d.pending.is_some());
     let image = 64.0;
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt(("shape_studio_list", st.studio.category, query.clone()))
         .auto_shrink([false, false])
         .show(ui, |ui| {

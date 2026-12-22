@@ -58,6 +58,11 @@ pub fn toggle(ctx: &egui::Context, open: &mut bool) {
         .into_iter()
         .find(|id| *open && crate::ui::widgets::floater_minimized(ctx, id));
     crate::ui::widgets::toggle_floater(ctx, minimized.unwrap_or(WINDOW), open);
+    if !*open {
+        // whichever look was shown
+        crate::ui::widgets::closed_by_user(ctx, WINDOW);
+        crate::ui::widgets::closed_by_user(ctx, LEGACY_WINDOW);
+    }
 }
 
 /// MAX_LOOKBACK and POP_FRONT_SIZE of process_money_balance_reply's

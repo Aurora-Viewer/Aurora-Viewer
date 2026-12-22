@@ -22,7 +22,7 @@ pub(crate) const WINDOW: &str = crate::imports::LAUNCHER_WINDOW;
 pub(super) fn show(ctx: &egui::Context, imports: &mut Imports) {
     if imports.launcher_open
         && !widgets::interface_hidden(ctx)
-        && !imports.any_window_open()
+        && !imports.open
         && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
     {
         imports.launcher_open = false;
@@ -33,15 +33,52 @@ pub(super) fn keep_accessible(ctx: &egui::Context, imports: &Imports) {
     if imports.launcher_open
         && ctx.memory(|memory| {
             memory.area_rect(egui::Id::unique(WINDOW)).is_some_and(|bar| {
-                std::iter::once(Choice::Bulk).chain(windows::TYPES).any(|choice| {
-                    imports.window_open(choice)
-                        && memory
-                            .area_rect(egui::Id::unique(choice.window_id()))
-                            .is_some_and(|window| bar.intersects(window))
-                })
+                imports.open
+                    && memory
+                        .area_rect(egui::Id::unique(super::WINDOW))
+                        .is_some_and(|window| bar.intersects(window))
             })
         })
     {
         ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::unique(WINDOW)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The bar rises over the import window it overlaps, and over nothing
+    /// else when the window is elsewhere.
+    #[test]
+    fn the_bar_rises_only_over_the_import_window_it_overlaps() {
+        let bar = egui::LayerId::new(egui::Order::Middle, egui::Id::unique(WINDOW));
+        for (window_at, raised) in [(egui::pos2(600.0, 600.0), false), (egui::pos2(50.0, 50.0), true)] {
+            let ctx = egui::Context::default();
+            let imports = Imports {
+                open: true,
+                launcher_open: true,
+                ..Imports::default()
+            };
+            let area = |ctx: &egui::Context, id: &str, pos: egui::Pos2| {
+                egui::Area::new(egui::Id::unique(id)).fixed_pos(pos).show(ctx, |ui| {
+                    ui.allocate_space(egui::vec2(120.0, 120.0));
+                });
+            };
+            for keep in [false, false, true] {
+                crate::ui::login::test_output(ctx.run_ui(Default::default(), |ui| {
+                    let ctx = ui.ctx();
+                    area(ctx, WINDOW, egui::pos2(0.0, 0.0));
+                    area(ctx, super::super::WINDOW, window_at);
+                    // another window over the bar, drawn last
+                    area(ctx, "inventory_over_the_bar", egui::pos2(20.0, 20.0));
+                    if keep {
+                        keep_accessible(ctx, &imports);
+                    }
+                }));
+            }
+            let top = ctx.memory(|memory| memory.areas().top_layer_id(egui::Order::Middle));
+            assert_eq!(top == Some(bar), raised, "import window at {window_at:?}");
+        }
     }
 }

@@ -9,6 +9,8 @@
 //   newview/llgroupactions.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (FS:PP, ban from all groups) and Kitty
+//     Barnett (SL:KB, group session ejection)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -323,10 +325,10 @@ pub fn confirm(ctx: &egui::Context, p: &Palette, world: &World, c: &Confirm) -> 
     let mut done = None;
     let modal = widgets::Modal::new(egui::Id::unique(("group_chat_moderation_confirm", agent))).show(ctx, |ui| {
         ui.set_width(380.0);
-        ui.label(egui::RichText::new(&text).size(12.5).color(p.ink));
+        crate::ui::widgets::dialog_text(ui, egui::RichText::new(&text).size(12.5).color(p.ink));
         if !groups.is_empty() {
             ui.add_space(6.0);
-            egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
+            crate::ui::scroll_area::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
                 for (_, name) in &groups {
                     ui.label(egui::RichText::new(name).size(12.5).color(p.muted));
                 }

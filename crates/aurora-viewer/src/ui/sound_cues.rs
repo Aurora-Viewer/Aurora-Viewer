@@ -4,8 +4,11 @@
 //   llui/lllineeditor.cpp, llui/lllineeditor.h, llui/llslider.cpp,
 //   llui/llslider.h, llui/lltextbase.cpp, llui/lltextbase.h,
 //   llui/lltexteditor.cpp, llui/lltexteditor.h, llui/llui.cpp, llui/llui.h,
-//   llui/llview.cpp
+//   llui/llview.cpp, llui/lltabcontainer.cpp
 //     Copyright (C) 2009-2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   llui/llfolderviewitem.cpp
+//     Copyright (C) 2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
@@ -33,7 +36,8 @@
 //!   shown with [`floater_shown`]); un-minimizing plays UISndWindowClose
 //!   (LLFloater::setMinimized).
 //!
-//! Other UI code asks for a sound with [`request`].
+//! Other UI code asks for a sound with [`request`], and a widget that
+//! chooses its own click sound says so with [`click_sound`].
 
 use crate::ui_sound::UiSound;
 use egui::output::OutputEvent;
@@ -52,6 +56,29 @@ fn floaters_id() -> Id {
 /// Plays `s` after this frame (gated by the sound settings).
 pub fn request(ctx: &Context, s: UiSound) {
     ctx.data_mut(|d| d.get_temp_mut_or_default::<Vec<UiSound>>(requests_id()).push(s));
+}
+
+fn decided_id() -> Id {
+    Id::unique("aurora_ui_sound_decided")
+}
+
+/// The click, left or right, of a widget that chooses its own sound (`None`:
+/// silent) in place of the one `after` gives: a chat column's conversation
+/// (it drags, which `pass_start` leaves silent for the text fields' sake)
+/// and an inventory row (a selectable button, which egui reports clicked on
+/// a left click only). Firestorm: LLTabContainer's tabs are buttons
+/// (UISndClickRelease on release, nothing on a right click), and
+/// LLFolderViewItem::handleMouseDown / handleRightMouseDown play UISndClick
+/// on press, a left press only on a row not selected yet. Deliberate
+/// difference: these sound on release, so a drag stays silent, and a right
+/// click on a conversation clicks like the click-only widgets.
+pub fn click_sound(r: &egui::Response, sound: Option<UiSound>) {
+    if r.clicked() || r.secondary_clicked() {
+        r.ctx.data_mut(|d| d.get_temp_mut_or_default::<Vec<Id>>(decided_id()).push(r.id));
+        if let Some(s) = sound {
+            request(&r.ctx, s);
+        }
+    }
 }
 
 fn previews_id() -> Id {
@@ -144,7 +171,12 @@ impl SoundCues {
     pub fn after(&mut self, ctx: &Context, events: &[OutputEvent], in_world: bool) -> Vec<UiSound> {
         let mut out: Vec<UiSound> = ctx.data_mut(|d| std::mem::take(d.get_temp_mut_or_default::<Vec<UiSound>>(requests_id())));
 
-        let keyboard_click = self.clicked.is_empty()
+        // a widget that chose its click sound gets no other; egui's Clicked
+        // event of a selectable that drags would otherwise sound a second time
+        let decided = ctx.data_mut(|d| std::mem::take(d.get_temp_mut_or_default::<Vec<Id>>(decided_id())));
+        self.clicked.retain(|id| !decided.contains(id));
+        let keyboard_click = decided.is_empty()
+            && self.clicked.is_empty()
             && events
                 .iter()
                 .any(|e| matches!(e, OutputEvent::Clicked(i) if keyboard_clickable(i.role)));
@@ -254,5 +286,96 @@ mod tests {
         assert!(frame(&ctx, &mut cues, &mut text, vec![key(Key::ArrowRight)]).contains(&UiSound::BadKeystroke));
         assert!(!frame(&ctx, &mut cues, &mut text, vec![key(Key::ArrowLeft)]).contains(&UiSound::BadKeystroke));
         assert!(frame(&ctx, &mut cues, &mut text, vec![key(Key::Backspace)]).contains(&UiSound::BadKeystroke));
+    }
+
+    /// The rows under test: a bare interaction (the chat column) or a
+    /// selectable button (an inventory row of the Legacy style), sensing
+    /// `sense`.
+    #[derive(Clone, Copy, Debug)]
+    enum Row {
+        Interact(egui::Sense),
+        Selectable(egui::Sense),
+    }
+
+    /// One frame of a `row` that asks for `sound` with `click_sound`,
+    /// receiving `events`; returns the sounds.
+    fn widget_frame(ctx: &Context, cues: &mut SoundCues, row: Row, sound: Option<UiSound>, events: Vec<Event>) -> Vec<UiSound> {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))),
+            events,
+            ..Default::default()
+        };
+        cues.before(ctx, &raw);
+        let mut out = ctx.run_ui(raw, |ui| {
+            cues.pass_start(ui.ctx());
+            let rect = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(100.0, 20.0));
+            let r = match row {
+                Row::Interact(sense) => ui.interact(rect, Id::unique("row"), sense),
+                Row::Selectable(sense) => ui.put(rect, egui::Button::selectable(false, "row").sense(sense)),
+            };
+            if ui.input(|i| i.key_pressed(Key::Tab)) {
+                r.request_focus();
+            }
+            click_sound(&r, sound);
+        });
+        out.textures_delta.clear();
+        cues.after(ctx, &out.platform_output.events, true)
+    }
+
+    fn pointer(pos: egui::Pos2, button: egui::PointerButton, pressed: bool) -> Event {
+        Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: Default::default(),
+        }
+    }
+
+    /// A left or right click, or Enter on the focused row, plays exactly the
+    /// sound the row chose, or nothing, whatever the row; a drag plays
+    /// nothing.
+    #[test]
+    fn a_row_plays_only_the_click_it_chose() {
+        use egui::PointerButton::{Primary, Secondary};
+        let at = egui::pos2(20.0, 20.0);
+        let (drag, click) = (egui::Sense::click_and_drag(), egui::Sense::click());
+        let rows = [
+            Row::Interact(drag),
+            Row::Interact(click),
+            Row::Selectable(drag),
+            Row::Selectable(click),
+        ];
+        for row in rows {
+            for sound in [Some(UiSound::Click), Some(UiSound::ClickRelease), None] {
+                let expected: Vec<UiSound> = sound.into_iter().collect();
+                for b in [Primary, Secondary] {
+                    let ctx = Context::default();
+                    let mut cues = SoundCues::default();
+                    widget_frame(&ctx, &mut cues, row, sound, vec![Event::PointerMoved(at)]);
+                    widget_frame(&ctx, &mut cues, row, sound, vec![pointer(at, b, true)]);
+                    let sounds = widget_frame(&ctx, &mut cues, row, sound, vec![pointer(at, b, false)]);
+                    assert_eq!(sounds, expected, "{row:?} {sound:?} {b:?}");
+                }
+                if let Row::Selectable(_) = row {
+                    let ctx = Context::default();
+                    let mut cues = SoundCues::default();
+                    widget_frame(&ctx, &mut cues, row, sound, vec![key(Key::Tab)]);
+                    widget_frame(&ctx, &mut cues, row, sound, vec![]);
+                    let sounds = widget_frame(&ctx, &mut cues, row, sound, vec![key(Key::Enter)]);
+                    assert_eq!(sounds, expected, "Enter: {row:?} {sound:?}");
+                }
+            }
+        }
+        for row in [Row::Interact(drag), Row::Selectable(drag)] {
+            let ctx = Context::default();
+            let mut cues = SoundCues::default();
+            let away = egui::pos2(80.0, 80.0);
+            let sound = Some(UiSound::Click);
+            widget_frame(&ctx, &mut cues, row, sound, vec![Event::PointerMoved(at)]);
+            widget_frame(&ctx, &mut cues, row, sound, vec![pointer(at, Primary, true)]);
+            widget_frame(&ctx, &mut cues, row, sound, vec![Event::PointerMoved(away)]);
+            let sounds = widget_frame(&ctx, &mut cues, row, sound, vec![pointer(away, Primary, false)]);
+            assert!(sounds.is_empty(), "{row:?}: {sounds:?}");
+        }
     }
 }

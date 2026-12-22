@@ -486,7 +486,8 @@ fn show_dialog(
                     *estate = choice == 1;
                 }
                 ui.add_space(8.0);
-                ui.add(
+                crate::ui::widgets::text_edit(
+                    ui,
                     egui::TextEdit::multiline(text)
                         .desired_rows(4)
                         .desired_width(f32::INFINITY)
@@ -508,7 +509,7 @@ fn show_dialog(
                     widgets::clearable_search_box(ui, p, query, aurora_i18n::tr!("region-int-home-search"), w);
                 });
                 ui.add_space(6.0);
-                egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                crate::ui::scroll_area::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
                     let mut shown = 0;
                     for (id, distance) in &present {
                         let (name, user) = sheet::names(world, id);

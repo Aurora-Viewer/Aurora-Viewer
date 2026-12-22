@@ -233,7 +233,11 @@ fn category_wheel(
 }
 
 pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State, controls: AppearanceControls) -> (Vec<Action>, Vec<i32>) {
+    let closed_by_save = std::mem::take(&mut st.closed_by_save);
     if !st.open {
+        if closed_by_save {
+            widgets::closed_by_user(ctx, "shape_editor");
+        }
         return (Vec::new(), Vec::new());
     }
     let mut actions = Vec::new();
@@ -295,7 +299,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
                         .avatar_lib
                         .shape_params
                         .weights_with(world.server_visual_params(), &draft.edited.params);
-                    let shape = world.avatar_lib.shape_params.shape_weights(weights, &world.avatar_lib.rig);
+                    let shape = world.avatar_lib.shape_params.shape_weights(&weights, &world.avatar_lib.rig);
                     let (_, height) = crate::scene::shape::body_size(&world.avatar_lib.rig, &shape.local_pos, &shape.scale);
                     // LLPanelEditWearable::updateTypeSpecificControls adds 0.195 m
                     // to the server collision height for the displayed stature.
@@ -458,7 +462,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
                 .min((available - 80.0).clamp(64.0, 128.0));
             let row_height = if st.hints { image_size + 80.0 } else { 67.0 };
             let mut hint_views: Vec<_> = Vec::new();
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt(("shape_parameters", st.group, st.hints))
                 .max_height(available)
                 .auto_shrink([false, false])
@@ -602,7 +606,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
         st.changed(world);
     }
     if !open || (!had_confirmation && !had_copy && ctx.input(|i| i.key_pressed(egui::Key::Escape))) || close {
-        request_close(world, st);
+        request_close(ctx, world, st);
     }
     dialogs(ctx, p, world, st, had_copy, had_confirmation, &mut actions);
     (actions, visible)
@@ -611,13 +615,14 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
 /// Closing asked (the window's cross, Escape, Cancel, the Studio's Done): a
 /// save still running keeps it open, unsaved changes ask first. The same
 /// rule in both styles.
-pub(crate) fn request_close(world: &mut World, st: &mut State) {
+pub(crate) fn request_close(ctx: &egui::Context, world: &mut World, st: &mut State) {
     if st.draft.as_ref().is_some_and(|d| d.pending.is_some()) {
         st.open = true;
     } else if st.draft.as_ref().is_some_and(|d| d.dirty()) {
         st.close_confirmation = true;
     } else {
         st.close(world);
+        widgets::closed_by_user(ctx, "shape_editor");
     }
 }
 
@@ -677,7 +682,7 @@ pub(super) fn dialogs(
         let response = widgets::Modal::new(egui::Id::unique("shape_unsaved")).show(ctx, |ui| {
             ui.set_width(350.0);
             ui.label(RichText::new(aurora_i18n::tr!("shape-close-title")).strong().size(17.0));
-            ui.label(aurora_i18n::tr!("shape-close-message"));
+            crate::ui::widgets::dialog_text(ui, aurora_i18n::tr!("shape-close-message"));
             ui.horizontal(|ui| {
                 discard = widgets::flat_button(ui, p, aurora_i18n::tr!("shape-discard")).clicked();
                 cancel = widgets::flat_button(ui, p, aurora_i18n::tr!("common-cancel")).clicked();
@@ -689,6 +694,7 @@ pub(super) fn dialogs(
         }
         if discard {
             st.close(world);
+            widgets::closed_by_user(ctx, "shape_editor");
         }
         if cancel {
             st.close_confirmation = false;
@@ -1045,5 +1051,73 @@ mod tests {
         draw(&ctx, &mut world, &mut state, Vec::new());
         draw(&ctx, &mut world, &mut state, vec![escape()]);
         assert!(state.open && state.copy_name.is_none());
+    }
+
+    /// Escape closes the window as its cross does: it opens inside the next
+    /// time. With unsaved changes it closes once they are discarded or
+    /// saved, and stays where it is until then.
+    #[test]
+    fn the_shape_editor_closed_by_escape_opens_inside_the_next_time() {
+        use crate::ui::widgets::elide_tests::{Frames, painted};
+        let mut frames = Frames::new();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&frames.ctx, 1.0);
+        let p = theme.palette();
+        let ctx = frames.ctx.clone();
+        let window = egui::Id::unique("shape_editor");
+        let escape = egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for unsaved in ["", "discarded", "saved"] {
+            let (mut world, mut state) = crate::shape_editor::tests::fixture();
+            crate::outside::want(&ctx, window, true);
+            crate::outside::set_native(&ctx, window, true);
+            let draw = |frames: &mut Frames, world: &mut World, state: &mut State, events| {
+                frames.run(events, |ui| {
+                    let _ = show(ui.ctx(), &p, world, state, AppearanceControls { camera: true, pose: true });
+                })
+            };
+            draw(&mut frames, &mut world, &mut state, Vec::new());
+            if !unsaved.is_empty() {
+                state.draft.as_mut().expect("draft").edited.params.insert(33, 2.0);
+                state.changed(&mut world);
+            }
+            draw(&mut frames, &mut world, &mut state, vec![escape.clone()]);
+            assert_eq!(state.open, !unsaved.is_empty());
+            assert_eq!(crate::outside::wanted(&ctx, window), state.open, "{unsaved}: asked first");
+            if unsaved == "discarded" {
+                let mut texts = Vec::new();
+                for _ in 0..3 {
+                    texts = draw(&mut frames, &mut world, &mut state, Vec::new());
+                }
+                let discard = painted(&texts, aurora_i18n::tr!("shape-discard")).rect.center();
+                frames.click(discard, |ui| {
+                    let _ = show(
+                        ui.ctx(),
+                        &p,
+                        &mut world,
+                        &mut state,
+                        AppearanceControls { camera: true, pose: true },
+                    );
+                });
+            } else if unsaved == "saved" {
+                // as its Save does
+                state.close_confirmation = false;
+                state.close_after_save = true;
+                let Some(aurora_net::NetCommand::SaveWearable { request, item, .. }) = state.save(&world, None) else {
+                    panic!("a save")
+                };
+                draw(&mut frames, &mut world, &mut state, Vec::new());
+                assert!(state.open && crate::outside::wanted(&ctx, window), "not saved yet");
+                state.saved(&mut world, request, Ok(*item));
+                draw(&mut frames, &mut world, &mut state, Vec::new());
+            }
+            assert!(!state.open, "{unsaved}");
+            assert!(!crate::outside::wanted(&ctx, window), "{unsaved}");
+        }
     }
 }

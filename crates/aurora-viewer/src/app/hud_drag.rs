@@ -160,7 +160,7 @@ impl App {
             || self.shape_studio_hides_huds()
             || self.camera.mouselook()
             || self.mouse_mode != MouseMode::None
-            || ctx.is_pointer_over_egui()
+            || self.interface_under_cursor()
             || ctx.egui_wants_pointer_input()
         {
             return;
@@ -294,7 +294,7 @@ impl App {
             );
         } else if (740..840).contains(&self.frame_count) {
             if mode == "drag-lock-camera" {
-                self.camera_mouse_delta(1.2, -0.7);
+                self.camera_mouse_delta(1.2, -0.7, false);
                 if self.frame_count == 780 {
                     log::info!(
                         "demo HUD locked camera: mode={:?}, hud_drag={}",

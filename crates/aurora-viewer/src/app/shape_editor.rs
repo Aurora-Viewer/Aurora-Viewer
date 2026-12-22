@@ -166,7 +166,7 @@ impl App {
         match action {
             ui::shape::Action::Appearance(action) => self.appearance_editor_action(action),
             ui::shape::Action::Outfit => {
-                ui::shape::request_close(&mut self.world, &mut self.shape_ui);
+                ui::shape::request_close(&self.egui_ctx, &mut self.world, &mut self.shape_ui);
                 if !self.shape_ui.open {
                     self.panels.appearance = true;
                 }
