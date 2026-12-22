@@ -130,11 +130,13 @@ impl App {
 
     /// Before the scene is prepared, after the network's events: a picture
     /// one of them asked for (a teleport's, of the place it leaves) is of
-    /// this very frame, which draws the world.
-    pub(super) fn screen_pause_yields(&mut self) {
-        if self.screen_pause.paused && self.world_picture_wanted() {
+    /// this very frame, which draws the world, and so is the first frame of
+    /// a `headset` whose session began since the frame's start.
+    pub(super) fn screen_pause_yields(&mut self, headset: bool) {
+        if self.screen_pause.paused && (headset || self.world_picture_wanted()) {
             self.screen_pause.update(Instant::now(), None, false);
-            log::info!("screen off: the world is drawn again for a picture");
+            let what = if headset { "the headset" } else { "a picture" };
+            log::info!("screen off: the world is drawn again for {what}");
         }
     }
 

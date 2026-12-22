@@ -13684,7 +13684,7 @@ impl App {
         let in_world = self.in_world();
         // the 3D drawing paused this frame (gaming mode, busy_pause.rs): no
         // weather, no shadows (`FrameParams::scene_paused`)
-        self.screen_pause_yields();
+        self.screen_pause_yields(gfx.renderer.vr_engaged());
         let scene_paused = self.scene_paused();
         self.scene.drawing_paused = scene_paused;
         let mut texture_frame = None;
