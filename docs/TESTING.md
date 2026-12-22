@@ -15841,10 +15841,10 @@ What the inventory must show with these scenarios:
   objects. Move the camera away or turn it: the chime stays centered at the
   same volume. Effects volume and mute still control it; hiding the HUDs
   does not stop their sounds.
-  With `worn-speaker`, Violet Wolf's attachment plays the chime. In People
-  › Near you, right-click Violet Wolf and block the resident: the chime
-  stops. Unblock them from the same list: the chime resumes. The block
-  stays in the demo's memory and does not require a grid login.
+  With `worn-speaker`, Orion Example's attachment plays the chime. In People
+  › Near you, right-click Orion Example (`orion.example`) and block the
+  resident: the chime stops. Unblock them from People › Blocked: the chime
+  resumes. The block stays in the demo's memory. No grid login is needed.
   The `parcel-*` scenarios place a looping cube just west of the x=128 m
   boundary and our avatar on the northeastern parcel (x=132, y=132).
   `parcel-open`: the neighbour's chime is audible. `parcel-local`: our
