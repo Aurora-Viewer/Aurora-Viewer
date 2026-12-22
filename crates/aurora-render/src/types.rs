@@ -2025,7 +2025,8 @@ pub struct RenderSettings {
     pub oit: bool,
     /// The photo window is open: the shader paths its photo quality turns on
     /// stay compiled whether or not a frame uses them
-    /// (`ShaderPaths::kept_for_photo`). It changes nothing drawn.
+    /// (`ShaderPaths::kept_for_photo`), in the window's own renderer (not the
+    /// second camera's nor the VR eyes'). It changes nothing drawn.
     pub photo_paths: bool,
 }
 

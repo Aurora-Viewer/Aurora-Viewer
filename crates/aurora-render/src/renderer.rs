@@ -4391,10 +4391,18 @@ fn paths_of(traced: RayTracing, s: &RenderSettings) -> ShaderPaths {
 /// [`ShaderPaths::at_start`]: those of [`paths_of`], and those kept for the
 /// photo window when the window's own renderer is made again under it (a lost
 /// device), which the first frame would otherwise compile a second set for.
-/// Not for an `external` one (the second camera's, a VR eye's), made from the
-/// settings the window's was made with.
 fn start_paths(traced: RayTracing, s: &RenderSettings, external: bool) -> ShaderPaths {
-    paths_of(traced, s).kept_for_photo(s.photo_paths && !external)
+    paths_kept(ShaderPaths::NONE, traced, s, external)
+}
+
+/// The paths a renderer has its pipelines compiled with: those the frames
+/// `used`, those `s` draws with ([`paths_of`]), and those kept for the open
+/// photo window. The last for the window's own renderer only: an `external`
+/// one (the second camera's, a VR eye's) would compile a second set just
+/// after its first. A photo taken in VR, which the left eye's draws, has the
+/// mirror's path compiled back as one comes into the view, and waits for it.
+fn paths_kept(used: ShaderPaths, traced: RayTracing, s: &RenderSettings, external: bool) -> ShaderPaths {
+    (used | paths_of(traced, s)).kept_for_photo(s.photo_paths && !external)
 }
 
 /// The settings the frames draw with while the pipelines of `asked` compile,
@@ -11825,9 +11833,11 @@ impl Backend {
     /// the settings `s` draw with (`paths_of`), compiled before a frame
     /// does (a photo's settings are applied, and their pipelines waited
     /// for, before its frames: `photo_ready`), and those kept for the open
-    /// photo window. Every path once a set failed (`PathUse::keep_all`).
+    /// photo window ([`paths_kept`]). Every path once a set failed
+    /// (`PathUse::keep_all`).
     fn paths_wanted(&self, s: &RenderSettings) -> ShaderPaths {
-        self.paths_needed(s).kept_for_photo(s.photo_paths)
+        let traced = crate::rt_shadows::traced(&self.device, self.external, s.ray_tracing);
+        paths_kept(self.path_use.wanted(Instant::now()), traced, s, self.external)
     }
 
     /// [`Self::paths_wanted`] without those only kept for the photo window.
@@ -23306,6 +23316,24 @@ mod tests {
         // the second camera's and the VR eyes': made from the settings the
         // window's renderer started with, not those of the moment
         assert_eq!(start_paths(untraced, &open, true), paths_of(untraced, &open));
+    }
+
+    #[test]
+    fn the_photo_window_adds_no_shader_set_to_a_vr_eye() {
+        let untraced = RayTracing::default();
+        let open = RenderSettings {
+            photo_paths: true,
+            ..Default::default()
+        };
+        // the eyes get the window's settings with each frame: the set they
+        // were made with is the one they go on with (#6979)
+        let eye = |used| paths_kept(used, untraced, &open, true);
+        assert_eq!(eye(ShaderPaths::NONE), start_paths(untraced, &open, true));
+        assert!(!eye(ShaderPaths::NONE).contains(ShaderPaths::MIRROR));
+        // a mirror in an eye's view still has its path compiled back
+        assert!(eye(ShaderPaths::MIRROR).contains(ShaderPaths::MIRROR));
+        // the window's own renderer keeps it ready without one in view
+        assert!(paths_kept(ShaderPaths::NONE, untraced, &open, false).contains(ShaderPaths::MIRROR));
     }
 
     #[test]
