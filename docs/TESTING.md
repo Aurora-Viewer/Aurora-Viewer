@@ -16594,6 +16594,17 @@ What the inventory must show with these scenarios:
     `AURORA_RT_SHADOWS=1 AURORA_RT_LIGHTS=1 AURORA_DEMO_LIGHTS=8` on a body
     that moves under lamps: the grain of its shadows is a still body's, and
     its arm's shadow crosses its chest without a trail.
+  - `trail`: the sun's or the moon's soft shadow of something that moves
+    keeps up with it (rt_lights.wgsl `sun_glides`, `sun_behind`). Its
+    history was held against the rays around as a still shadow's is, over
+    up to 32 frames: under a soft sun, the shadow of an avatar that walks
+    was a pale smear with a ragged front, and stayed where a foot had been.
+    To see with `AURORA_RT_SUN_SOFTNESS=4`, `AURORA_DEMO_ANIMESH=1`,
+    `AURORA_DEMO_RT_WALK=1`, `AURORA_DEMO_POS=80,100`,
+    `AURORA_DEMO_SUN=100,20`, `AURORA_FPS_LIMIT=60`,
+    `AURORA_DEMO_CAMERA=drift,800,700,60,12,680` and
+    `AURORA_CAPTURE_FRAMES=780,830,900`: the walking shadow (780, 830) is
+    as dark and as clear as the one of the avatar that stopped (900).
   - `contact`: the contact shadows are not drawn where the sun's shadow is
     traced (contact_shadows.rs `drawn`): the rays meet the geometry itself.
     Drawn over them, the march through the screen's depth put a dark mark

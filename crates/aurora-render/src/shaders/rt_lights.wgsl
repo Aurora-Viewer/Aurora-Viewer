@@ -139,7 +139,7 @@ struct Params {
     // to the sun from a pixel the view just uncovered (rt_shadows.rs
     // `uncovered_rays`), and 16 more for the history read at its old place
     // (rt_shadows.rs `ab_off`: the diagnosis `AURORA_RT_AB`), 32 more
-    // without `calm` and 64 more without `edge`.
+    // without `calm`, 64 more without `edge` and 128 more without `trail`.
     tuning: vec4<f32>,
     // x: the most frames the history averages, 0 for HISTORY's (1 under
     // DLSS Ray Reconstruction's raw passes, which average them itself)
@@ -268,6 +268,30 @@ const HASTE_MOVING: f32 = 1.0 / HISTORY_MOVING;
 // deep in the middle of a penumbra; thirty-two leave it under the eye's
 // notice once filtered. A shadow that moves keeps `HISTORY_MOVING`.
 const HISTORY_SUN: f32 = 32.0;
+// How much of its own softness the sun's soft shadow of something that moves
+// may trail behind it: the history averages no more frames than it takes to
+// cross that much, a lamp's rule (`LAMP_BEHIND`). rt_denoise.wgsl pools the
+// rays the frames lack (`variance_pair_at`).
+const SUN_BEHIND: f32 = 0.25;
+fn sun_behind(haste: f32) -> f32 {
+    return max(SUN_BEHIND / max(haste, 1e-6), 1.0);
+}
+// How much the sun's soft shadow glides over what it falls on: 0 for one
+// that a still shadow's history (`HISTORY_SUN`) is over before it leaves its
+// own softness, 1 for one that leaves it twice as fast. The rays around that
+// all agree against the history of such a shadow bring it to them, as one
+// that moves fast (`HASTE_MOVING`), and for `MOVING_KEPT` frames after it
+// left: held against them as unlikely (`SHARP_DOUBT`, made for a still
+// shadow's), the light stayed in the shadow of an avatar that walks and the
+// shadow stayed behind it, a pale smear in front and a dark one where a
+// foot had been (2026-12-21, grid report).
+fn sun_glides(haste: f32) -> f32 {
+    return smoothstep(1.0 / HISTORY_SUN, 2.0 / HISTORY_SUN, haste);
+}
+// (`AURORA_RT_AB`'s `trail` taken out: 128 in `params.tuning.w`)
+fn trail() -> bool {
+    return (u32(params.tuning.w) & 128u) == 0u;
+}
 // How near lit or dark the sun's history is taken to be it: under what the
 // dark end of a penumbra holds, which the mask's 16-bit floats keep.
 const SUN_SNAP: f32 = 0.00001;
@@ -1969,6 +1993,8 @@ fn lights_reuse(id: vec3<u32>, phase: u32) {
     // that all disagreed with it, and whether it was at this one
     var run = 0.0;
     var held = false;
+    // and how much its soft shadow glides (`sun_glides`)
+    var glides = 0.0;
     // and for how many more frames the history says a shadow that moves
     var kept_moving = select(0.0, MOVING_KEPT, moving);
     // and the colour the glass gives it, the same way (`glass_history`)
@@ -2143,6 +2169,7 @@ fn lights_reuse(id: vec3<u32>, phase: u32) {
                 hi = max(hi, sun_now);
                 sharp = (near < SHARP_PENUMBRA || near >= PENUMBRA_UNKNOWN) && !moving;
             }
+            glides = select(0.0, sun_glides(haste), near >= SHARP_PENUMBRA && near < PENUMBRA_UNKNOWN && trail());
             var within = clamp(was, lo, hi);
             if (within != was && !moving && past.moving < 0.5) {
                 // A history outside what this frame's rays found. Rays
@@ -2191,7 +2218,7 @@ fn lights_reuse(id: vec3<u32>, phase: u32) {
                 // whenever they agreed: bright dots along a hairline of
                 // sunlight under a parked vehicle, half of it missing and
                 // four fifths of its light, 2026-12-03, grid report.)
-                let keep = smoothstep(0.5 * SHARP_DOUBT, SHARP_DOUBT, pow(likely, 1.0 + past.run));
+                let keep = smoothstep(0.5 * SHARP_DOUBT, SHARP_DOUBT, pow(likely, 1.0 + past.run)) * (1.0 - glides);
                 within = mix(within, was, keep);
                 run = select(0.0, min(past.run + 1.0, RUN_MOST), keep > 0.5);
                 held = keep > 0.0;
@@ -2204,7 +2231,7 @@ fn lights_reuse(id: vec3<u32>, phase: u32) {
         }
         note_rays = 1.0 + sent;
         note |= select(0u, NOTE_HELD, held);
-        kept_moving = select(max(past.moving - 1.0, 0.0), MOVING_KEPT, moving);
+        kept_moving = select(max(past.moving - 1.0, 0.0), MOVING_KEPT, moving || glides > 0.5);
         // (between pixels: the view moved)
         let most = max(max(back.weight.x, back.weight.y), max(back.weight.z, back.weight.w));
         if (!sharp) {
@@ -2216,14 +2243,14 @@ fn lights_reuse(id: vec3<u32>, phase: u32) {
         // The shadow of what moves slowly, kept as a still one's: where
         // it is sharp, or its history was kept against the rays, over no
         // more frames than it takes to cross its own softness, so what the
-        // history holds of it is never further behind than that. Within a
-        // wide penumbra the rays around bound the history as they do a
-        // fast shadow's, and it keeps its frames as that one does: a slow
-        // shadow is never given less history than a fast one would have
-        // at the same place. (One that moves fast is brought to the rays
-        // above.)
+        // history holds of it is never further behind than that. (One that
+        // moves fast is brought to the rays above.) Within a penumbra,
+        // slow or fast, over no more than `sun_behind`.
         if (haste > 0.0 && !moving && (sharp || held)) {
             sun_frames = min(sun_frames, max(1.0 / haste, 1.0));
+        }
+        if (haste > 0.0 && !sharp && !held && trail()) {
+            sun_frames = min(sun_frames, sun_behind(haste));
         }
         sun = mix(was, sun_now, 1.0 / sun_frames);
         sun = select(sun, round(sun), abs(sun - round(sun)) < SUN_SNAP);

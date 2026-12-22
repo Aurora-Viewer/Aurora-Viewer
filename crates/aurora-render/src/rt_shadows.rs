@@ -3204,6 +3204,7 @@ struct Ab {
     calm: bool,
     edge: bool,
     contact: bool,
+    trail: bool,
     /// `fill`: a glossy pixel that lost its history sends a first frame's
     /// rays.
     fill: bool,
@@ -3249,6 +3250,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
         calm: false,
         edge: false,
         contact: false,
+        trail: false,
         fill: false,
         image: false,
         parts: 0,
@@ -3282,6 +3284,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
             "calm" => ab.calm = true,
             "edge" => ab.edge = true,
             "contact" => ab.contact = true,
+            "trail" => ab.trail = true,
             "fill" => ab.fill = true,
             "image" => ab.image = true,
             "records" => ab.records = true,
@@ -3426,6 +3429,13 @@ fn ab_calm_off() -> bool {
 /// (contact_shadows.rs `drawn`).
 pub(crate) fn ab_contact_off() -> bool {
     ab_out().is_some_and(|ab| ab.contact)
+}
+
+/// Whether `trail` is taken out this frame: the sun's soft shadow of what
+/// moves is then averaged over a still one's frames, as before
+/// (rt_lights.wgsl `sun_behind`).
+fn ab_trail_off() -> bool {
+    ab_out().is_some_and(|ab| ab.trail)
 }
 
 /// Whether `edge` is taken out this frame: the dark half of a soft shadow's
@@ -8711,11 +8721,14 @@ impl RtShadows {
                     LampQuality::of(tuning).reuse as f32,
                     // (16 more for the history's old place, `ab_off`; 32
                     // more for a moving surface's few frames, `ab_calm_off`;
-                    // 64 more for a soft edge's white glass, `ab_edge_off`)
+                    // 64 more for a soft edge's white glass, `ab_edge_off`;
+                    // 128 more for a moving soft shadow's still frames,
+                    // `ab_trail_off`)
                     uncovered as f32
                         + if old_place { 16.0 } else { 0.0 }
                         + if ab_calm_off() { 32.0 } else { 0.0 }
-                        + if ab_edge_off() { 64.0 } else { 0.0 },
+                        + if ab_edge_off() { 64.0 } else { 0.0 }
+                        + if ab_trail_off() { 128.0 } else { 0.0 },
                 ]
             },
             sun: self.sun.light,
@@ -11472,6 +11485,7 @@ fn rule(v: vec4<f32>) -> f32 {{
             calm: false,
             edge: false,
             contact: false,
+            trail: false,
             fill: false,
             image: false,
             parts: 0,
@@ -11534,6 +11548,7 @@ fn rule(v: vec4<f32>) -> f32 {{
                 calm: false,
                 edge: false,
                 contact: false,
+                trail: false,
                 fill: false,
                 image: false,
                 parts: PARTS_DEFAULT,
@@ -14856,6 +14871,130 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         // shadow's, as one that does not move
         assert_eq!(word(frames(0.0005, 0.04, pixel)), None);
         assert_eq!(word(frames(0.0, 0.04, pixel)), None);
+    }
+
+    /// The sun's soft shadow of something that walks keeps up with it
+    /// (rt_lights.wgsl `sun_glides`, `sun_behind`): dark as soon as every ray
+    /// around says so, and gone as soon as none does. Its history was held
+    /// against those rays as a still shadow's is, over up to thirty-two
+    /// frames: a pale smear in front and a dark one left behind (2026-12-21,
+    /// grid report).
+    #[test]
+    fn rt_shadows_the_suns_soft_shadow_keeps_up_with_what_casts_it() {
+        let lights = include_str!("shaders/rt_lights.wgsl").replace("\r\n", "\n");
+        // the shader's own numbers and arithmetic, mirrored below
+        for line in [
+            "const HISTORY_SUN: f32 = 32.0;",
+            "const SHARP_DOUBT: f32 = 1e-6;",
+            "const MOVING_KEPT: f32 = 2.0;",
+            "const SUN_RANGE: i32 = 2;",
+            "const SUN_BEHIND: f32 = 0.25;",
+            "    return max(SUN_BEHIND / max(haste, 1e-6), 1.0);",
+            "    return smoothstep(1.0 / HISTORY_SUN, 2.0 / HISTORY_SUN, haste);",
+            "let keep = smoothstep(0.5 * SHARP_DOUBT, SHARP_DOUBT, pow(likely, 1.0 + past.run)) * (1.0 - glides);",
+            "kept_moving = select(max(past.moving - 1.0, 0.0), MOVING_KEPT, moving || glides > 0.5);",
+            "glides = select(0.0, sun_glides(haste), near >= SHARP_PENUMBRA && near < PENUMBRA_UNKNOWN && trail());",
+        ] {
+            assert!(lights.contains(line), "{line}");
+        }
+        assert_eq!(ab_of("trail").map(|ab| ab.trail), Ok(true));
+
+        let step = |a: f32, b: f32, x: f32| {
+            let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        // A shadow 40 cm wide with a penumbra of 18 cm goes over a patch of
+        // floor, 4 mm a pixel, at 2.25 cm a frame, the view behind it moving
+        // by a part of a pixel: the light the history holds in the full
+        // shadow and where it has been, on average.
+        const W: usize = 260;
+        const H: usize = 16;
+        let sweep = |new: bool| -> (f32, f32) {
+            const WIDE: f32 = 0.4;
+            const SOFT: f32 = 0.18;
+            const WALK: f32 = 0.0225;
+            const VIEW: f32 = 0.4;
+            let at = |x: usize| x as f32 * 0.004;
+            let mut seed = 7u32;
+            let mut random = move || {
+                seed = seed.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
+                (((seed >> ((seed >> 28) + 4)) ^ seed).wrapping_mul(277_803_737) >> 8) as f32 / 16_777_216.0
+            };
+            // (the light, its frames, the run it was held for, the frames
+            // left to a shadow that moves)
+            let mut past = vec![(1.0f32, 32.0f32, 0.0f32, 0.0f32); W * H];
+            let (mut inside, mut behind) = ((0.0, 0.0), (0.0, 0.0));
+            let mut centre = -0.5 * (WIDE + SOFT);
+            while centre < 0.65 {
+                centre += WALK;
+                let lit: Vec<f32> = (0..W * H)
+                    .map(|i| f32::from(random() < ((at(i % W) - centre).abs() - 0.5 * WIDE) / SOFT + 0.5))
+                    .collect();
+                past = (0..W * H)
+                    .map(|i| {
+                        let (a, b) = (past[i], past[if i % W > 0 { i - 1 } else { i }]);
+                        let mix = |a: f32, b: f32| a + (b - a) * VIEW;
+                        (mix(a.0, b.0), mix(a.1, b.1).floor(), mix(a.2, b.2), a.3.max(b.3))
+                    })
+                    .collect();
+                past = (0..W * H)
+                    .map(|i| {
+                        let (was, frames, run, moving) = past[i];
+                        let now = lit[i];
+                        let around: Vec<usize> = (-2i32..=2)
+                            .flat_map(|y| (-2i32..=2).map(move |x| (x, y)))
+                            .filter(|(x, y)| (x + y) % 2 == 0)
+                            .map(|(x, y)| {
+                                let x = ((i % W) as i32 + x).clamp(0, W as i32 - 1);
+                                let y = ((i / W) as i32 + y).clamp(0, H as i32 - 1);
+                                y as usize * W + x as usize
+                            })
+                            .collect();
+                        let mut frames = (frames + 1.0).min(32.0);
+                        if (was - now).abs() <= 0.002 {
+                            return (was + (now - was) / frames, frames, 0.0, (moving - 1.0).max(0.0));
+                        }
+                        let lo = around.iter().map(|&q| lit[q]).fold(1.0, f32::min);
+                        let hi = around.iter().map(|&q| lit[q]).fold(0.0, f32::max);
+                        let haste = if lo < 0.5 { WALK / SOFT } else { 0.0 };
+                        let glides = if new { step(1.0 / 32.0, 2.0 / 32.0, haste) } else { 0.0 };
+                        let mut within = was.clamp(lo, hi);
+                        let (mut held, mut longer) = (false, 0.0);
+                        if within != was && moving < 0.5 {
+                            let likely = around.iter().map(|&q| 1.0 - (lit[q] - past[q].0).abs()).product::<f32>();
+                            let keep = step(0.5e-6, 1e-6, likely.powf(1.0 + run)) * (1.0 - glides);
+                            within += (was - within) * keep;
+                            held = keep > 0.0;
+                            longer = if keep > 0.5 { (run + 1.0).min(29.0) } else { 0.0 };
+                        }
+                        frames = (frames * (1.0 - (within - was).abs())).max(1.0);
+                        let moving = if glides > 0.5 { 2.0 } else { (moving - 1.0).max(0.0) };
+                        if haste > 0.0 && held {
+                            frames = frames.min((1.0 / haste).max(1.0));
+                        } else if haste > 0.0 && new {
+                            frames = frames.min((0.25 / haste).max(1.0));
+                        }
+                        (within + (now - within) / frames, frames, longer, moving)
+                    })
+                    .collect();
+                for (i, pixel) in past.iter().enumerate() {
+                    let x = at(i % W);
+                    if x > 0.3 && x < centre - 0.5 * (WIDE + SOFT) - 0.02 {
+                        behind = (behind.0 + pixel.0, behind.1 + 1.0);
+                    } else if x > 0.3 && (x - centre).abs() < 0.5 * (WIDE - SOFT) {
+                        inside = (inside.0 + pixel.0, inside.1 + 1.0);
+                    }
+                }
+            }
+            (inside.0 / inside.1, behind.0 / behind.1)
+        };
+        let (inside, behind) = sweep(true);
+        assert!(inside < 0.02 && behind > 0.98, "{inside} in the shadow, {behind} behind it");
+        // (what it was)
+        let (inside, behind) = sweep(false);
+        assert!(inside > 0.05 && behind < 0.9, "{inside} in the shadow, {behind} behind it");
+        // an avatar that stands and breathes: a still shadow's history
+        assert_eq!(step(1.0 / 32.0, 2.0 / 32.0, 0.0005 / 0.04), 0.0);
     }
 
     /// The share's history keeps, with its frames, the frames left to the
