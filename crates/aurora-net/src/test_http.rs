@@ -45,6 +45,26 @@ pub(crate) struct ConnectionCounts {
 /// connections: the tests of the clients' connection pools (#3626). Reads
 /// bodyless requests only (GET).
 pub(crate) async fn keep_alive_server(hold: Duration) -> (std::net::SocketAddr, std::sync::Arc<ConnectionCounts>) {
+    serve_kept_alive(move || tokio::time::sleep(hold)).await
+}
+
+/// [`keep_alive_server`] that holds each answer until the test gives it a
+/// permit of `gate`: what is under way then depends on no delay.
+pub(crate) async fn gated_server(gate: std::sync::Arc<tokio::sync::Semaphore>) -> (std::net::SocketAddr, std::sync::Arc<ConnectionCounts>) {
+    serve_kept_alive(move || {
+        let gate = gate.clone();
+        async move { gate.acquire().await.expect("an open gate").forget() }
+    })
+    .await
+}
+
+/// The server of both, each answer sent once `ready` is.
+async fn serve_kept_alive<F>(
+    ready: impl Fn() -> F + Clone + Send + Sync + 'static,
+) -> (std::net::SocketAddr, std::sync::Arc<ConnectionCounts>)
+where
+    F: Future<Output = ()> + Send,
+{
     use std::sync::atomic::Ordering;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("local server");
     let addr = listener.local_addr().expect("local address");
@@ -54,7 +74,7 @@ pub(crate) async fn keep_alive_server(hold: Duration) -> (std::net::SocketAddr, 
         while let Ok((mut socket, _)) = listener.accept().await {
             shared.accepted.fetch_add(1, Ordering::SeqCst);
             shared.open.fetch_add(1, Ordering::SeqCst);
-            let counts = shared.clone();
+            let (counts, ready) = (shared.clone(), ready.clone());
             tokio::spawn(async move {
                 let mut request = Vec::new();
                 let mut buf = [0; 4096];
@@ -67,7 +87,7 @@ pub(crate) async fn keep_alive_server(hold: Duration) -> (std::net::SocketAddr, 
                         request.drain(..end + 4);
                         let now = counts.busy.fetch_add(1, Ordering::SeqCst) + 1;
                         counts.busy_peak.fetch_max(now, Ordering::SeqCst);
-                        tokio::time::sleep(hold).await;
+                        ready().await;
                         counts.busy.fetch_sub(1, Ordering::SeqCst);
                         if socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").await.is_err() {
                             break;

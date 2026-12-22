@@ -509,6 +509,8 @@ pub enum DownloadConnections {
     Adaptive,
     /// Always the Legacy Viewer's bounded connections.
     Limited,
+    /// The user's own number, `Settings::downloads_at_once`, on every grid.
+    Custom,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -1838,6 +1840,12 @@ pub struct Settings {
     /// a hovered name plate), and egui's transitions end at once
     /// (`theme::apply_motion`).
     pub reduce_motion: bool,
+    /// Preferences › Accessibility › Previews: the camera's buttons (turn,
+    /// higher, lower, nearer, further) under the 3D previews (Inspect,
+    /// Area Search, the AO window, the import window), for those who cannot
+    /// drag; off, the pointer and the keys turn them (human request,
+    /// 2026-12-21). `ui::object_stage::set_camera_buttons`.
+    pub preview_camera_buttons: bool,
     /// Preferences › Accessibility › Colour blindness: the interface's
     /// colours adapted to a colour vision deficiency (`crate::colorblind`),
     /// off by default.
@@ -2393,8 +2401,12 @@ pub struct Settings {
     /// How many asset downloads may be under way at once (Preferences ›
     /// Network and cache): automatic follows the link, or stays limited
     /// when a network adapter known to drop under it is present
-    /// (`net_adapters.rs`). Read when the network starts.
+    /// (`net_adapters.rs`). A change applies at once.
     pub download_connections: DownloadConnections,
+    /// The number of `DownloadConnections::Custom`
+    /// (`aurora_net::CUSTOM_FETCH_SLOTS`). Kept as chosen with an adapter
+    /// that allows fewer: `net_adapters::resolve` applies its ceiling.
+    pub downloads_at_once: u32,
     /// Connect only to the region we are in (the Legacy Viewer's
     /// FSDisableNeighbourRegionConnections, off): the neighbours are not
     /// shown nor their nearby voice heard (`voice.rs`), and crossings on
@@ -3343,6 +3355,7 @@ impl Default for Settings {
             region_restart: Default::default(),
             collisions: Default::default(),
             reduce_motion: false,
+            preview_camera_buttons: false,
             color_blindness: crate::colorblind::Deficiency::Off,
             color_blindness_strength: 1.0,
             high_contrast: false,
@@ -3522,6 +3535,7 @@ impl Default for Settings {
             chat_log_account: None,
             bandwidth_kbps: aurora_net::throttle::DEFAULT_KBPS as u32,
             download_connections: DownloadConnections::Automatic,
+            downloads_at_once: aurora_net::LIMITED_FETCH_SLOTS as u32,
             no_neighbour_regions: false,
             proxy: Default::default(),
             parcel_visibility: Default::default(),
@@ -4487,6 +4501,8 @@ impl Settings {
         }
         self.cache_size_mb = self.cache_size_mb.clamp(512, 65536);
         self.bandwidth_kbps = self.bandwidth_kbps.clamp(50, aurora_net::throttle::MAX_SETTING_KBPS as u32);
+        let at_once = aurora_net::CUSTOM_FETCH_SLOTS;
+        self.downloads_at_once = self.downloads_at_once.clamp(*at_once.start() as u32, *at_once.end() as u32);
         if !self.chat_bar_width.is_finite() || self.chat_bar_width < 0.0 {
             self.chat_bar_width = 0.0;
         }
@@ -8323,6 +8339,55 @@ mod tests {
         let saved = serde_json::to_string(&limited).expect("settings JSON");
         let loaded: Settings = serde_json::from_str(&saved).expect("settings JSON");
         assert_eq!(loaded.download_connections, DownloadConnections::Limited);
+    }
+
+    #[test]
+    fn a_custom_number_of_downloads_is_kept_within_its_range() {
+        // a file written before the choice existed
+        let mut value = serde_json::to_value(Settings {
+            download_connections: DownloadConnections::Limited,
+            ..Settings::default()
+        })
+        .expect("settings JSON");
+        value.as_object_mut().expect("object").remove("downloads_at_once");
+        let loaded: Settings = serde_json::from_value(value).expect("settings JSON");
+        let loaded = loaded.sanitized();
+        assert_eq!(loaded.download_connections, DownloadConnections::Limited);
+        assert_eq!(loaded.downloads_at_once, 24);
+
+        for (saved, kept) in [(0, 2), (2, 2), (60, 60), (192, 192), (5000, 192)] {
+            let json = serde_json::to_string(&Settings {
+                download_connections: DownloadConnections::Custom,
+                downloads_at_once: saved,
+                ..Settings::default()
+            })
+            .expect("settings JSON");
+            let loaded: Settings = serde_json::from_str(&json).expect("settings JSON");
+            let loaded = loaded.sanitized();
+            assert_eq!(loaded.download_connections, DownloadConnections::Custom);
+            assert_eq!(loaded.downloads_at_once, kept, "{saved}");
+        }
+    }
+
+    /// What an Aurora without the Custom choice does with it: a choice this
+    /// build does not know stands for it. Only that choice is lost.
+    #[test]
+    fn an_unknown_download_choice_costs_only_itself() {
+        let path = scratch_settings_file();
+        let mut file = serde_json::to_value(Settings {
+            draw_distance: 180.0,
+            bandwidth_kbps: 1500,
+            ..Settings::default()
+        })
+        .expect("synthetic settings");
+        file["download_connections"] = serde_json::json!("SomethingLater");
+        std::fs::write(&path, serde_json::to_vec(&file).expect("serialize")).expect("write");
+        let (s, newer) = Settings::read_document(file, &path).expect("readable settings");
+        let s = s.finished(newer);
+        assert_eq!(s.download_connections, DownloadConnections::Automatic);
+        assert_eq!((s.draw_distance, s.bandwidth_kbps), (180.0, 1500));
+        assert!(crate::tolerant::backup_path(&path).exists(), "the file is kept aside");
+        let _ = std::fs::remove_dir_all(path.parent().expect("settings directory"));
     }
 
     #[test]

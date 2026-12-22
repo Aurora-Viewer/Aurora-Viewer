@@ -613,11 +613,17 @@ impl Editor {
             ..Default::default()
         };
     }
-    /// The photo viewfinder's Poser button: closes the window as its own
-    /// close button does when it shows, else opens it. True when opened.
-    pub fn toggle_poser(&mut self) -> bool {
+    /// The toolbar's and the photo viewfinder's Poser button: closes the
+    /// window as its own close button does when it shows, else opens it.
+    /// True when opened. Closed here, not only asked about its edited
+    /// joints, it opens inside the next time (`closed_by_user`).
+    pub fn toggle_poser(&mut self, ctx: &egui::Context) -> bool {
         if self.open && self.poser.active {
+            let window = window_id(self.compact_mode());
             self.ask_close();
+            if !self.open {
+                crate::ui::widgets::closed_by_user(ctx, window);
+            }
             false
         } else {
             self.open_poser();
@@ -663,6 +669,12 @@ impl Editor {
         if self.open {
             let window = self.window_id();
             crate::ui::widgets::open_floater(ctx, window, &mut self.open);
+        } else {
+            crate::ui::widgets::closed_by_user(ctx, window);
+            if window == clip::WINDOW {
+                // the animation editor's timeline closes with it
+                crate::ui::widgets::closed_by_user(ctx, clip::TIMELINE_WINDOW);
+            }
         }
     }
     pub fn open_ik(&mut self) {

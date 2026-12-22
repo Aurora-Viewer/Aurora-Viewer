@@ -3180,6 +3180,9 @@ impl ShaderWork {
 pub struct RenderStats {
     /// A swapchain image was presented, including the egui frame.
     pub presented: bool,
+    /// The window's image is kept, not presented: the compositor has not
+    /// shown the last frame it was given (present_gate.rs, Wayland).
+    pub unshown: bool,
     /// Presentation mode the swapchain is configured with (present.rs);
     /// None until the backend has answered a frame.
     pub present_mode: Option<wgpu::PresentMode>,

@@ -830,6 +830,7 @@ impl App {
                         self.settings.outfit_portrait = b.settings;
                         self.settings.save();
                     }
+                    crate::ui::widgets::closed_by_user(&self.egui_ctx, window::WINDOW);
                     self.outfit_batch = None;
                 }
             },
