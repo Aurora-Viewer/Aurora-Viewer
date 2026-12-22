@@ -646,6 +646,8 @@ const PALETTE_STRIDE: u32 = 277u;
 @group(0) @binding(20) var water_interface: texture_depth_2d;
 @group(0) @binding(21) var water_air_color: texture_2d<f32>;
 @group(0) @binding(22) var water_air_depth: texture_depth_2d;
+// The depth of `water_refl_tex` (env.wgsl `water_mirror`)
+@group(0) @binding(47) var water_refl_depth: texture_depth_2d;
 @group(0) @binding(23) var water_exclusion_mask: texture_2d<f32>;
 // GTAO's screen-space indirect light (gtao.rs), when SCREEN_INDIRECT
 @group(0) @binding(14) var il_tex: texture_2d<f32>;

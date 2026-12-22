@@ -355,6 +355,10 @@ pub fn update(
         } else if mode.contains("sea-high") {
             // from far up, over the lagoon and the open sea beyond
             (Vec3::new(110.0, 60.0, 150.0), Vec3::new(20.0, 140.0, 20.0))
+        } else if mode.contains("sea-mirror") {
+            // low over the open sea, across the waves at the island (taller
+            // here, demo.rs `sea_island`): its reflection broken by them
+            (Vec3::new(2.0, 84.0, 24.0), Vec3::new(24.0, 142.0, 20.5))
         } else if mode.contains("sea-island") {
             // over the lagoon's island, the swell wrapping round it
             (Vec3::new(58.0, 118.0, 34.0), Vec3::new(28.0, 150.0, 19.0))

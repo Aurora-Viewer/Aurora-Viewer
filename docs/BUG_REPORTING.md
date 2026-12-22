@@ -287,18 +287,47 @@ What each part tells the one who fixes it:
   whether it created the Vulkan device. Only shown when one was loaded.
 - **Last state**: screen, frame rate, frame time, window size, graphics
   preset, memory (the viewer's working set, and what it has committed,
-  resident or paged out), the PC's memory (available / total, and on
-  Windows the commit charge of all programs against its limit, RAM and
-  page file: at the limit every allocation fails, so an out of memory with
-  a viewer far below it means another program filled the PC), video
-  memory used / budget, the tightest video memory
+  resident or paged out; of that, on Windows, what its own allocator has
+  committed: the rest comes from outside that allocator, such as the
+  graphics driver, the libraries, thread stacks and mapped files, and the
+  report doesn't say how much each has),
+  the mesh assets in memory (how many, their MB, and the MB of those nothing
+  uses any more; "not counted yet" when the session ended before the first
+  count of them was finished. They are counted in passes, 2 seconds and 2
+  more for every 2,048 meshes, and the number can be up to two passes old: 8
+  seconds with 2,000 meshes, a minute with 28,000. Just after a teleport it
+  can still be the last region's), the PC's memory (available /
+  total, and on Windows the commit charge of all programs against its limit,
+  RAM and page file: at the limit every allocation fails, so an out of
+  memory with a viewer far below it means another program filled the PC), video
+  memory used / budget (on an integrated graphics card also each memory
+  apart, with its own budget, as the driver last gave them, at the loss
+  itself when the card is lost: the memory set aside for it, the memory it
+  shares with the PC, and any memory left out of the sum. AMD's drivers have
+  one of those. Usually on Windows it is 256 MB of the card's memory that the
+  processor writes to directly, where the viewer's uploads go first. Where
+  AMD's driver gives none set aside, the shared row holds that memory too,
+  two thirds of the whole, and the one left out is the last third. The
+  memory set aside being full is no fault by itself, textures then go to the
+  shared one. The sum was noted up to 2 seconds before, with the lowest
+  budget of the last minute, so the first two can add up to another figure),
+  the tightest video memory
   headroom of the last 60 seconds (the driver's budget less what it
   counted for the viewer, in MB, negative while the viewer was past its
   budget: a card shared with another program, where the driver moves
   memory out and the frames slow down together), texture memory pressure,
   objects, avatars, regions, as noted every 2 seconds, and the swapchain
   recreations of the last 10 seconds (window resizes among them), frozen
-  when the graphics card is lost. It also tells the cause of a GPU loss
+  when the graphics card is lost. When images of the viewer's window timed
+  out, how many in the last 10 seconds and since the start (no row otherwise):
+  either the driver gave the window no image to draw to for a second, or the
+  card had not finished an earlier frame within a second. That frame was not
+  shown. A viewer stuck this way runs at a frame a second or less. The report
+  does not tell the two apart by itself: a **Last GPU frame time** near a
+  second or above points to the card, but a low one settles nothing, since it
+  is that of the last frame the card finished. After a loss, read **GPU work
+  at the loss** too. A hidden window can do it as well, so read it with the
+  window state. It also tells the cause of a GPU loss
   apart from another: the graphics switches on (shadows level, contact
   shadows, ambient occlusion, SSR, anti-aliasing, bloom, indirect light,
   probes, render scale, draw distance, VR, and photo when one was drawn in
