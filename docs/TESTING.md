@@ -10019,7 +10019,8 @@ Viewer's upload window.
   Firestorm's toasts (Preferences › Aurora › Notifications), for this
   session only; `legacy-history` opens its list on the History tab like
   `history`; `legacy-list` opens it on To do at 2700, and
-  `legacy-cleared` presses its "Clear all" at 2650 first (#6326): the
+  `legacy-cleared` clears it at 2650 first, with the call its "Clear all"
+  makes (`clear_all`, #6326), without a click on the button: the
   information leaves for History, while the teleport and inventory offers
   (answered from the conversation, as in Firestorm's well) and a script
   menu (`AURORA_DEMO_DIALOG=12` with it) stay in To do. A script menu (`AURORA_DEMO_DIALOG=12`) stays rolled out

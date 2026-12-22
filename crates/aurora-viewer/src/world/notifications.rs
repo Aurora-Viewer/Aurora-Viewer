@@ -1,6 +1,7 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
 //   [Firestorm] llcommon/llassettype.cpp, llcommon/llassettype.h,
+//     newview/llnotificationalerthandler.cpp,
 //     newview/llnotificationofferhandler.cpp,
 //     newview/llavataractions.cpp, newview/llavataractions.h,
 //     newview/llfloaterimnearbychathandler.cpp,
@@ -581,6 +582,14 @@ impl Notification {
     /// - A scripted object's window, an incoming call and the live count of
     ///   a region restart (the script floaters of LLScriptFloaterManager,
     ///   LLIncomingCallDialog, the RegionRestart alert).
+    /// - What is an alert window there: a teleport stopped by the content
+    ///   rating (TeleportEntryAccessBlocked_ChangeAndReTeleport and the
+    ///   like, alertmodal) and a new version (PromptOptionalUpdate, alert).
+    ///   LLAlertHandler::processNotification (Firestorm,
+    ///   indra/newview/llnotificationalerthandler.cpp) gives them a dialog
+    ///   that never fades into the well. Neither is offered again by
+    ///   itself: the teleport would have to be started over, and the
+    ///   periodic check tells of a version once.
     ///
     /// One deliberate difference: a script's permission question
     /// (ScriptQuestion) is a stored toast there, which "Close all" cancels;
@@ -598,6 +607,8 @@ impl Notification {
                     | Data::RlvaQuery { .. }
                     | Data::Call { .. }
                     | Data::RegionRestart
+                    | Data::MaturityChange { .. }
+                    | Data::Update { .. }
             )
     }
 
@@ -1708,7 +1719,8 @@ mod tests {
     /// "Clear all" (#6326) empties "To do" like the reference viewers'
     /// "Close all": what the well holds leaves unanswered (nothing accepted
     /// nor declined), while the offers answered from a conversation and the
-    /// windows the well never holds (a script's menu, a region restart) stay.
+    /// windows the well never holds (a script's menu, a region restart, a
+    /// content rating prompt, a new version) stay.
     #[test]
     fn clear_all_leaves_well_notices_unanswered_and_keeps_conversation_offers() {
         let mut n = Notifications::default();
@@ -1791,11 +1803,29 @@ mod tests {
             },
         );
         let restart = n.push(Kind::Alert, "Region restart", "", Data::RegionRestart);
+        let rating = n.push(
+            Kind::Teleport,
+            "Teleport stopped by the content rating",
+            "",
+            Data::MaturityChange {
+                rating: 21,
+                prompt: super::super::teleport_access::Prompt::ChangeAndReteleport,
+            },
+        );
+        let update = n.push(
+            Kind::Info,
+            "New version",
+            "",
+            Data::Update {
+                ready: true,
+                blocked: false,
+            },
+        );
         assert!(n.take_departures().is_empty());
         assert!(n.clearable());
         n.clear_all();
         let left: Vec<u64> = n.list.iter().map(|x| x.id).collect();
-        assert_eq!(left, vec![friend, lure, offer, rlva, dialog, restart]);
+        assert_eq!(left, vec![friend, lure, offer, rlva, dialog, restart, rating, update]);
         assert!(!n.clearable(), "nothing left that Clear all removes: the button greys out");
         let gone = n.take_departures();
         assert_eq!(gone.len(), 3);
