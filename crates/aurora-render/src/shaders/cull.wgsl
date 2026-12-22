@@ -519,7 +519,7 @@ fn face_mask(i: u32) -> u32 {
     if (past && (face_edge == 0u || gone == EDGE_GONE)) {
         return 0u;
     }
-    let distant = frame.edge.w > 0.0 && r > 0.0 && d > frame.edge.z && r < d * frame.edge.w && !is_avatar;
+    let distant = frame.edge.w > 0.0 && r > 0.0 && d > frame.edge.z && r < d * frame.edge.w && !is_avatar && o.avatar == NO_OBJECT;
     let fl = frame.sizes.w;
     // LLAgent::needsRenderHead / LLVOAvatarSelf::updateAttachmentVisibility.
     let viewed = (o.flags & OBJ_UNSEEN) == 0u && sphere_in(frame.planes, c, r) && !(own_first_person && ((o.flags & OBJ_FIRST_PERSON_HIDDEN) != 0u || (f.bits & FACE_FIRST_PERSON_HIDDEN) != 0u));

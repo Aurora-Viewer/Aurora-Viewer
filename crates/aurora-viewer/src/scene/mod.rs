@@ -843,6 +843,8 @@ struct CullCtx<'a> {
     /// The CPU lists are built: the rain's shelter map takes what stands
     /// still in its square, shadows or not (`DrawLists::shelter_casters`).
     shelter: bool,
+    /// Distant culling `(min_distance, max_radius_to_distance_ratio)` for main view.
+    distant_cull: (f32, f32),
 }
 
 /// An object that passed the tests: its culling sphere and the views it
@@ -892,9 +894,11 @@ fn object_visibility(
     if d - sr > ctx.draw_distance && !g.is_avatar {
         return None;
     }
+    let (dc_dist, dc_ratio) = ctx.distant_cull;
+    let distant = dc_ratio > 0.0 && sr > 0.0 && d > dc_dist && sr < d * dc_ratio && !g.is_avatar && avatar.is_none();
     // (left out of the photo's picture only: out of the view, the rest
     // as the entire scene, #2316)
-    let in_view = !g.unseen && ctx.view.sphere_visible(sc, sr);
+    let in_view = !g.unseen && !distant && ctx.view.sphere_visible(sc, sr);
     let casts = ctx.shadows && d - sr < ctx.shadow_distance;
     let reflects = ctx.reflections && d - sr < ctx.reflection_distance;
     let probes = ctx.reflections;
@@ -6942,6 +6946,14 @@ impl Scene {
             shadows,
             reflections,
             shelter: full,
+            distant_cull: if aurora_render::DISTANT_CULL_ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
+                (
+                    f32::from_bits(aurora_render::DISTANT_CULL_DIST_BITS.load(std::sync::atomic::Ordering::Relaxed)),
+                    f32::from_bits(aurora_render::DISTANT_CULL_RATIO_BITS.load(std::sync::atomic::Ordering::Relaxed)),
+                )
+            } else {
+                (0.0, 0.0)
+            },
         };
 
         // objects in parallel
@@ -11780,6 +11792,7 @@ mod tests {
             shadows: true,
             reflections: true,
             shelter: false,
+            distant_cull: (40.0, 0.015),
         };
         let gview = GpuCullView {
             first_person: None,
@@ -11807,6 +11820,8 @@ mod tests {
             None,
             flags,
         );
+        frame.edge[2] = ctx.distant_cull.0;
+        frame.edge[3] = ctx.distant_cull.1;
         frame.water = [[0.0, 0.0, 0.0, 1.0]; 6];
         frame.probe = frame.water;
         frame.probe_eye = [0.0, 0.0, 0.0, 1e9];
