@@ -3040,6 +3040,12 @@ LUT_3D_SIZE {n}
         crate::ui::widgets::toggle_floater(&self.egui_ctx, id, &mut self.panels.snapshot);
     }
 
+    /// The toolbar's 360 button closes the photo window, minimized or not.
+    pub(super) fn photo_window_toggled_off(&mut self) {
+        self.panels.snapshot = false;
+        crate::ui::widgets::closed_by_user(&self.egui_ctx, photo_window_id(self.photo_style()));
+    }
+
     /// Escape leaves the full-frame view, then brings the free camera back,
     /// instead of resetting the camera. In the viewfinder: a menu open
     /// closes, the free camera comes back, the first person view ends, then

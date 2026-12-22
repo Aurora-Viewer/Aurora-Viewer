@@ -856,6 +856,34 @@ fn the_button_of_a_window_outside_brings_it_in_front_before_it_closes_it() {
     assert!(!people);
 }
 
+/// Its toolbar button, menu entry or shortcut closes a window outside as its
+/// cross does: it opens inside the next time. A press that only brings it in
+/// front, or expands it, leaves it outside.
+#[test]
+fn a_window_outside_closed_by_its_button_opens_inside_the_next_time() {
+    let ctx = egui::Context::default();
+    let id = egui::Id::unique("inventory");
+    crate::outside::want(&ctx, id, true);
+    crate::outside::set_native(&ctx, id, true);
+    let mut open = true;
+    // behind: in front
+    toggle_floater(&ctx, "inventory", &mut open);
+    assert!(open && crate::outside::wanted(&ctx, id));
+    // minimized, with the focus: expanded
+    crate::outside::set_front(&ctx, Some(id));
+    minimize_floater(&ctx, "inventory");
+    toggle_floater(&ctx, "inventory", &mut open);
+    assert!(open && crate::outside::wanted(&ctx, id));
+    // (as its next frame does)
+    unminimize_floater(&ctx, "inventory");
+    // closed
+    toggle_floater(&ctx, "inventory", &mut open);
+    assert!(!open && !crate::outside::wanted(&ctx, id));
+    crate::outside::set_native(&ctx, id, false);
+    toggle_floater(&ctx, "inventory", &mut open);
+    assert!(open && !crate::outside::wanted(&ctx, id));
+}
+
 /// A document's name is drawn in its window outside, whose title is the
 /// system's, and renamed there as in the title inside.
 #[test]

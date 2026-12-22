@@ -3561,7 +3561,8 @@ fn outside_behind(ctx: &egui::Context, id: &str) -> bool {
 /// expands, a closed one opens expanded. LLFloater::openFloater and
 /// closeFloater both unminimize, so a window closed while minimized does not
 /// come back as a bar. In its window outside and behind, it comes in front
-/// ([`outside_behind`]).
+/// ([`outside_behind`]). Closed here, it opens inside the next time
+/// ([`closed_by_user`]).
 pub fn toggle_floater(ctx: &egui::Context, id: &str, open: &mut bool) {
     shown_with_keyboard(ctx, id);
     if *open && outside_behind(ctx, id) {
@@ -3579,10 +3580,29 @@ pub fn toggle_floater(ctx: &egui::Context, id: &str, open: &mut bool) {
         // (`take_toggled_closed`): a toggle opening it again before its
         // next frame leaves no trace in its open flag
         ctx.data_mut(|d| d.insert_temp(egui::Id::unique(id).with(TOGGLED_CLOSED), true));
+        closed_by_user(ctx, id);
     }
     unminimize_quietly(ctx, id);
     if *open {
         queue_floater_front(ctx, id);
+    }
+}
+
+/// The user closed the floater `id` other than by its cross, Ctrl+W or
+/// [`toggle_floater`], which see to it themselves: a Close button in its
+/// body, a button elsewhere that shows and hides it. As with its cross, it
+/// opens inside the viewer's window the next time (`outside::wanted`). Not
+/// for a window the viewer itself stops drawing.
+pub fn closed_by_user(ctx: &egui::Context, id: &str) {
+    crate::outside::want(ctx, egui::Id::unique(id), false);
+}
+
+/// Shows or hides the floater `id` from a button that only flips its open
+/// flag, without the rest of [`toggle_floater`].
+pub fn flip_floater(ctx: &egui::Context, id: &str, open: &mut bool) {
+    *open = !*open;
+    if !*open {
+        closed_by_user(ctx, id);
     }
 }
 

@@ -19307,8 +19307,9 @@ impl App {
                     _ => None,
                 };
                 let can_build = self.world.rlva_can_build();
-                self.build
-                    .bar_click(mode, button || mode.is_none(), can_build, &mut self.world, &mut self.settings.build);
+                crate::build::ui::user_step(&self.egui_ctx, &mut self.build, |build| {
+                    build.bar_click(mode, button || mode.is_none(), can_build, &mut self.world, &mut self.settings.build);
+                });
                 self.flush_build();
             }
             BarAction::Logout => {
@@ -19483,7 +19484,7 @@ impl App {
             BarAction::PhotoRoll => self.photo_reel_show_newest(),
             BarAction::Photo360 => {
                 if self.pano_open() {
-                    self.panels.snapshot = false;
+                    self.photo_window_toggled_off();
                 } else {
                     self.panels.snapshot = true;
                     if self.snapshots.ui.set_pano(true) {

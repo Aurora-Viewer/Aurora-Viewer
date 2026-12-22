@@ -593,8 +593,8 @@ enum Gone {
     /// forgets the wish ([`wanted`]). Otherwise its code stopped drawing it
     /// (a logout, a panel its code closed): the wish stays, and the window
     /// opens outside again when its code draws it (issue #6985). The user's
-    /// other closes forget it where the window is drawn
-    /// (`Floater::show_outside`).
+    /// other closes forget it where they happen (`Floater::show_outside`,
+    /// `widgets::toggle_floater`, `widgets::closed_by_user`).
     Close { by_user: bool },
     /// Left as it is ([`left_as_it_is`]), its cross not pressed.
     Leave,
