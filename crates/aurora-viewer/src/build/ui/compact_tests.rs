@@ -5515,11 +5515,22 @@ fn typed_digits_do_not_stay_in_the_field_of_the_next_selection() {
                 "{case}: the next selection's own value is not shown"
             );
         }
+        // (the selection's own commands apart)
+        inspector.tool.out.clear();
         inspector.show(vec![text_event("7")]);
         key(&mut inspector, egui::Key::Enter);
         for _ in 0..3 {
             inspector.show(vec![]);
         }
+        // a command with the value already there would leave the position;
+        // the new selection still asks for its contents
+        inspector.tool.out.retain(|c| {
+            !matches!(
+                c,
+                aurora_net::NetCommand::Build(aurora_net::build::BuildCmd::RequestTaskInventory { .. })
+            )
+        });
+        assert!(inspector.tool.out.is_empty(), "{case}: sent {:?}", inspector.tool.out);
         assert_eq!(object_position(&inspector), start, "{case}");
         assert!(shows(&mut inspector, "11.500"), "{case}: typed digits left in the field");
     }
