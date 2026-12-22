@@ -565,7 +565,12 @@ impl SnapshotUi {
         });
         if let Some((fraction, what)) = &view.busy {
             widgets::progress(ui, p, "photo_progress", *fraction, ui.available_width(), what, None);
-        } else if let Some((text, true)) = view.message {
+        }
+        // under the progress too, a notice is said: a click refused meanwhile
+        // (a LUT import, its file dialog already open) is never silent. The
+        // outcome of an earlier photo waits for the end of the progress.
+        let message = view.message.filter(|_| !busy || view.notice);
+        if let Some((text, true)) = message {
             // an error has no button beside it: its reason wraps, never cut,
             // and scrolls past a few lines (from its top: each message said,
             // the same text again included, has its own place)
@@ -575,7 +580,7 @@ impl SnapshotUi {
                 .show(ui, |ui| {
                     ui.add(egui::Label::new(RichText::new(text).size(12.0).color(p.danger)).wrap())
                 });
-        } else if let Some((text, error)) = view.message {
+        } else if let Some((text, error)) = message {
             // the button on the right, the text cut before it (a long file
             // name never widens the window)
             let line = Vec2::new(ui.available_width(), 26.0);
@@ -2235,6 +2240,50 @@ mod tests {
                 },
             );
         }
+    }
+
+    /// The texts painted by the photo window's shutter row and its line.
+    fn actions_texts(view: &View) -> Vec<String> {
+        fn texts(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| texts(shape, out)),
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let mut panel = SnapshotUi::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            panel.actions(ui, &p, view, &mut Vec::new());
+        });
+        output.textures_delta.clear();
+        let mut out = Vec::new();
+        output.shapes.iter().for_each(|clipped| texts(&clipped.shape, &mut out));
+        out
+    }
+
+    /// A click refused while a photo is sent says so under the progress
+    /// (both window styles draw this row); the outcome of an earlier photo
+    /// is not said there.
+    #[test]
+    fn a_refusal_shows_under_the_progress_and_an_earlier_outcome_does_not() {
+        let catalog = crate::world::env_select::SettingsCatalog::default();
+        let message = ("the line".to_owned(), false);
+        let said = |busy: bool, notice: bool| {
+            let view = View {
+                busy: busy.then(|| (0.5, "sending".to_owned())),
+                message: Some(&message),
+                notice,
+                ..test_view(&catalog)
+            };
+            actions_texts(&view).iter().any(|text| text == "the line")
+        };
+        assert!(said(true, true), "a refusal during the progress");
+        assert!(!said(true, false), "an earlier outcome during the progress");
+        assert!(said(false, true) && said(false, false), "nothing in progress");
     }
 
     #[test]

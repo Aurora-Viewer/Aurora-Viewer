@@ -4517,7 +4517,7 @@ impl AsRef<[u8]> for SharedRgba {
 
 /// Brings this process's open file dialog with that title to the front
 /// (`photo_dialog_busy`): the common item dialog rfd opens is a top-level
-/// "#32770" window with no owner. True when one was found.
+/// "#32770" window with no owner. True when Windows brought it there.
 #[cfg(windows)]
 fn raise_dialog(title: &str) -> bool {
     use windows_sys::Win32::System::Threading::GetCurrentProcessId;
@@ -4544,13 +4544,12 @@ fn raise_dialog(title: &str) -> bool {
             // SAFETY: window manager calls on this process's own dialog; the
             // viewer is in front (the click that asked for it), so Windows
             // lets it hand the foreground over.
-            unsafe {
+            return unsafe {
                 if IsIconic(hwnd) != 0 {
                     ShowWindow(hwnd, SW_RESTORE);
                 }
-                SetForegroundWindow(hwnd);
-            }
-            return true;
+                SetForegroundWindow(hwnd) != 0
+            };
         }
         after = hwnd;
     }
