@@ -4853,7 +4853,11 @@ pipeline of its own instead of egui-wgpu's (`aurora-render/src/label_depth.rs`,
 `shaders/labels.wgsl`: egui's vertices, textures and colours, each fragment
 compared with the scene's depth at its pixel, the cut smoothed over the four
 texels around it). A wall cuts the name of someone standing half behind it;
-nothing is read back from the GPU. What is painted without a mark (the
+nothing is read back from the GPU. On frame generation's frame, which has no
+depth of its own, what hides a label is looked for in the real frame's depth
+half its own motion further (`stood` in the shader); where the generated
+frame uncovers what this one's depth has behind something, what is beside it
+tells whether the label is hidden (`uncovered`). What is painted without a mark (the
 destination beacon) is never hidden. Its column is clipped in homogeneous
 coordinates so its visible part remains when the summit is off screen
 (`ui/minimap.rs`). The pin, direction arrow and location label return hit

@@ -17486,7 +17486,8 @@ What the inventory must show with these scenarios:
   frame, each moved half way back to where the last real frame had it (a
   tag, a floating text or a chat bubble half way between where the two
   real frames drew it; any other label by the camera's motion), hidden
-  where the real frame hid it; the HUD
+  where the generated frame has what stands in front of it (that moved by
+  its own motion, not by the label's); the HUD
   attachments and the windows stay the real frame's. To see it:
   `AURORA_DEMO_CROWD=30 AURORA_DEMO_POS=150,127 AURORA_AA=7
   AURORA_FG_PROTO=present AURORA_FPS_LIMIT=60
