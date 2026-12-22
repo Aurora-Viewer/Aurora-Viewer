@@ -99,10 +99,13 @@ impl World {
     /// object. Aurora difference: the Legacy Viewer goes up one level, so a
     /// block taken on a child prim lands on the root there too, but one
     /// taken on the root prim of someone's attachment lands on its wearer.
-    /// Here it stays on the attachment, like on ours.
+    /// Here it stays on the attachment, like on ours. A resident is their
+    /// own root, seated or not: the seat's block is not theirs
+    /// (get_object_to_mute_from_id goes to the parent of what is no avatar).
     pub fn object_block_root(&self, id: &Uuid) -> Uuid {
         self.objects
             .index_of_uuid(id)
+            .filter(|&i| self.objects.get(i).is_some_and(|o| !o.is_avatar()))
             .map(|i| self.objects.linkset_root(i))
             .and_then(|i| self.objects.get(i))
             .map_or(*id, |o| o.full_id)
@@ -921,6 +924,36 @@ mod tests {
         let entry = w.mutes.get(&far).expect("entry");
         assert!(!entry.name.is_empty(), "a name for the list");
         assert!(w.chat_blocked(&said_by(far, Uuid::nil())));
+    }
+
+    /// get_object_to_mute_from_id leaves an avatar alone: whoever sits on a
+    /// blocked object still speaks and plays gestures, and the object's own
+    /// prims do not.
+    #[test]
+    fn a_blocked_seat_does_not_silence_who_sits_on_it() {
+        let (mut w, _, _) = worn_world();
+        let (seat, seat_key) = w
+            .objects
+            .iter()
+            .find(|(_, o)| !o.is_avatar() && o.parent_id == 0)
+            .map(|(_, o)| (o.full_id, o.key))
+            .expect("a rezzed object");
+        let (sitter, jane) = w
+            .objects
+            .iter()
+            .find(|(_, o)| o.is_avatar() && o.full_id != w.agent_id && o.key.region == seat_key.region)
+            .map(|(i, o)| (i, o.full_id))
+            .expect("another resident");
+        w.objects.get_mut_untracked(sitter).unwrap().parent_id = seat_key.local_id;
+        assert_eq!(w.objects.linkset_root(sitter), w.objects.index_of_uuid(&seat).unwrap(), "seated");
+        w.block(seat, "Seat", MuteType::Object).expect("blocked");
+        assert_eq!(w.object_block_root(&jane), jane);
+        assert!(!w.sound_blocked(&jane, &jane), "their gestures");
+        assert!(!w.chat_blocked(&said_by(jane, jane)), "their chat");
+        assert!(w.sound_blocked(&seat, &Uuid::nil()) && w.chat_blocked(&said_by(seat, Uuid::nil())));
+        // their own block still counts
+        w.block(jane, "Jane Doe", MuteType::Agent).expect("blocked");
+        assert!(w.sound_blocked(&jane, &jane) && w.chat_blocked(&said_by(jane, jane)));
     }
 
     #[test]
