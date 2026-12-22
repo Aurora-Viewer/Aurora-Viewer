@@ -1290,6 +1290,12 @@ impl<'a> Floater<'a> {
         // ones (`window_hidden`, above): brought back inside meanwhile, it
         // is hidden with them and comes back with the interface.
         let outside = self.goes_outside() && crate::outside::wanted(ctx, window_id);
+        // A window of a group closed before it took its own reset opens as
+        // a new one, after the others and at the rect its group remembers:
+        // the reset was the closed window's
+        if self.cascade.is_some() && *open && !cascade::known(ctx, window_id) {
+            super::layout::drop_stale_reset(ctx, window_id);
+        }
         let stays_outside = *open && outside && !super::layout::reset_pending(ctx, window_id);
         if hidden && !stays_outside {
             // its toolbar button still closes it with the interface hidden,

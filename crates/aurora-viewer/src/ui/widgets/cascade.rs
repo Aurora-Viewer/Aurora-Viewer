@@ -307,7 +307,7 @@ pub(super) fn prepare(ctx: &Context, id: Id, group: Group, default: Rect, work: 
             && let Some(first) = windows.0.iter().find(|w| steps_from(w))
         {
             let right = work.max.x - size.x;
-            if work.max.y - target.y < column_floor(&windows.0, group, first.rect.height(), least.y) {
+            if work.max.y - target.y < column_floor(&windows.0, group, &leaving, first.rect.height(), least.y) {
                 target.y = first.rect.min.y;
                 if target.x > right {
                     target.x = work.min.x;
@@ -345,11 +345,12 @@ pub(super) fn prepare(ctx: &Context, id: Id, group: Group, default: Rect, work: 
 /// the group's first window, the floater's least height, and the height a
 /// window made smaller really took when its content kept it taller (it was
 /// then put back inside, over the one before it, and every later one would
-/// land at that same spot).
-fn column_floor(windows: &[Window], group: Group, first: f32, least: f32) -> f32 {
+/// land at that same spot). A window of `leaving` is about to go: its height
+/// says nothing of the next one's room.
+fn column_floor(windows: &[Window], group: Group, leaving: &[Id], first: f32, least: f32) -> f32 {
     windows
         .iter()
-        .filter(|w| w.group == group && w.visible && !w.minimized)
+        .filter(|w| w.group == group && w.visible && !w.minimized && !leaving.contains(&w.id))
         .filter_map(|w| w.asked.filter(|&asked| w.rect.height() > asked + 1.0).map(|_| w.rect.height()))
         .fold((first * WRAP_LEAST).max(least), f32::max)
 }
@@ -395,6 +396,17 @@ pub(super) fn minimized(ctx: &Context, id: Id, minimized: bool) {
             w.minimized = minimized;
         }
     });
+}
+
+/// The window still has its place in its group: it was on screen, or held
+/// off it, at the last frame. One closed since is placed again when it next
+/// shows.
+pub(super) fn known(ctx: &Context, id: Id) -> bool {
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    ctx.data_mut(|data| {
+        let windows = data.get_temp_mut_or_default::<Windows>(registry_id());
+        windows.0.iter().any(|w| w.id == id && w.frame.saturating_add(1) >= frame)
+    })
 }
 
 /// The window leaves the registry: it is placed again when it next shows.

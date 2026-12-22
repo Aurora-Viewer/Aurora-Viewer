@@ -26,6 +26,8 @@ struct Window {
     id: String,
     group: CascadeGroup,
     open: bool,
+    /// Closed, and no longer drawn at all (a profile left out of its list).
+    gone: bool,
     size: Vec2,
     /// The floater's least size and its content's height, when not the
     /// defaults (a line of text).
@@ -58,7 +60,7 @@ impl Fixture {
                     ..Default::default()
                 },
                 |ui| {
-                    for w in &mut self.windows {
+                    for w in self.windows.iter_mut().filter(|w| !w.gone) {
                         let mut floater = Floater::new(&w.id, &w.id, egui::pos2(100.0, 80.0), w.size)
                             .cascade(w.group)
                             .silent();
@@ -96,6 +98,7 @@ impl Fixture {
             id: format!("cascade_{n}"),
             group,
             open: true,
+            gone: false,
             size,
             least,
             content,
@@ -439,6 +442,7 @@ fn cascade_reopened_texture_opens_at_group_place_not_old_area() {
         id: id.to_owned(),
         group: CascadeGroup::Texture,
         open: true,
+        gone: false,
         size: egui::vec2(300.0, 250.0),
         least: None,
         content: 0.0,
@@ -691,6 +695,73 @@ fn cascade_reset_windows_as_a_window_opens_keeps_a_first_window() {
         }
         let next = f.open(group, size);
         same(f.rect(next).min.to_vec2(), egui::vec2(240.0, 180.0));
+    }
+}
+
+/// A window reset alone and closed before its next frame, then opened again
+/// later: it opens as a new one, a step past its sibling, and the group's
+/// rect stays the sibling's.
+#[test]
+fn a_window_closed_before_it_took_its_own_reset_opens_as_a_new_one() {
+    let size = egui::vec2(300.0, 250.0);
+    for group in [CascadeGroup::Person { classic: false }, CascadeGroup::Notecard] {
+        let mut f = Fixture::default();
+        let first = f.open(group, size);
+        let closed = f.open(group, size);
+        f.move_to(first, egui::pos2(240.0, 180.0));
+        reset_window(&f.ctx, &f.windows[closed].id);
+        f.windows[closed].gone = true;
+        f.settle();
+        f.windows[closed].gone = false;
+        f.settle();
+        same(f.rect(closed).min - f.rect(first).min, Vec2::splat(32.0));
+        f.move_to(closed, egui::pos2(500.0, 300.0));
+        for n in [closed, first] {
+            f.windows[n].gone = true;
+            f.settle();
+        }
+        let next = f.open(group, size);
+        same(f.rect(next).min.to_vec2(), egui::vec2(240.0, 180.0));
+    }
+}
+
+/// A window its group does not know yet (outside the viewer's since the
+/// session started) still takes its own reset, at the frame after the press.
+#[test]
+fn a_window_its_group_does_not_know_takes_its_own_reset() {
+    let size = egui::vec2(300.0, 250.0);
+    let group = CascadeGroup::Person { classic: false };
+    let mut f = Fixture::default();
+    let first = f.open(group, size);
+    f.move_to(first, egui::pos2(240.0, 180.0));
+    let back = f.push(group, size, None, 0.0);
+    reset_window(&f.ctx, &f.windows[back].id);
+    f.settle();
+    same(f.rect(back).min.to_vec2(), egui::vec2(100.0, 80.0));
+}
+
+/// A profile its content keeps taller than its step leaves makes the next
+/// one start a new column, but not once it is about to be reset.
+#[test]
+fn a_window_about_to_be_reset_does_not_start_a_new_column() {
+    for reset in [false, true] {
+        let mut f = Fixture::default();
+        let group = CascadeGroup::Person { classic: false };
+        let size = egui::vec2(500.0, 700.0);
+        let first = f.open(group, size);
+        let tall = f.open_with(group, size, None, 660.0);
+        assert!(f.rect(tall).height() > 800.0 - 112.0 + 1.0, "taller than its step leaves");
+        let next = f.push(group, size, None, 0.0);
+        // drawn before the tall one takes its reset
+        f.windows.swap(tall, next);
+        let (tall, next) = (next, tall);
+        if reset {
+            reset_window(&f.ctx, &f.windows[tall].id);
+        }
+        f.settle();
+        let step = f.rect(next).min.y - f.rect(first).min.y;
+        let expected = if reset { 32.0 } else { 0.0 };
+        assert!((step - expected).abs() < 1.0, "reset {reset}: {step}");
     }
 }
 
