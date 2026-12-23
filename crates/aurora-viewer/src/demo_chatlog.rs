@@ -27,7 +27,8 @@
 //!   IM_SESSION_SEND and in an invitation (#6319), then a sentence sent twice;
 //!   `restore:senders` gives the reopened group chat a history written by a
 //!   member whose name is not cached, who speaks at frame 900 (#6539);
-//!   `restore:senders:history` opens its History window too;
+//!   `restore:senders:history` opens its History window too, and `:alone`
+//!   after it closes the conversation;
 //! - `import`: the import window of Preferences › Chat over a synthetic
 //!   Legacy Viewer folder (`import:run` imports and shows the merged
 //!   History, `import:again` imports twice, `import:login` as the import at
@@ -312,14 +313,23 @@ pub fn restore_echo() -> bool {
 /// `restore:senders` (#6539): the reopened group chat has a history written
 /// by a member the name cache does not know, until they speak.
 pub fn restore_senders() -> bool {
-    std::env::var("AURORA_DEMO_CHATLOG").is_ok_and(|value| value == "restore:senders" || value == "restore:senders:history")
+    std::env::var("AURORA_DEMO_CHATLOG")
+        .is_ok_and(|value| value == "restore:senders" || value == "restore:senders:history" || value == "restore:senders:history:alone")
+}
+
+/// `restore:senders:history:alone`: the History window without the
+/// conversation, and the member's name comes without a word of theirs:
+/// nothing but that window draws them, so their picture is there only if it
+/// asked for it.
+pub fn restore_senders_alone() -> bool {
+    std::env::var("AURORA_DEMO_CHATLOG").is_ok_and(|value| value == "restore:senders:history:alone")
 }
 
 /// `restore:senders:history`: whether to open the group's History window as
 /// well. True once.
 pub fn restore_senders_history_due() -> bool {
     static OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    std::env::var("AURORA_DEMO_CHATLOG").is_ok_and(|value| value == "restore:senders:history")
+    std::env::var("AURORA_DEMO_CHATLOG").is_ok_and(|value| value == "restore:senders:history" || value == "restore:senders:history:alone")
         && !OPENED.swap(true, std::sync::atomic::Ordering::Relaxed)
 }
 
@@ -396,11 +406,15 @@ static SENDER_SPOKE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 /// looks their name up, as on a grid, and the history lines they wrote get
 /// their picture and their profile. Never without that history
 /// (`seed_restore_senders`): their line would only go into a transcript that
-/// was kept, or into another folder's.
+/// was kept, or into another folder's. With `alone`, only their name comes
+/// (`restore_senders_alone`).
 pub fn restore_senders_event(frame: u64, agent: Uuid) -> Option<NetEvent> {
     use std::sync::atomic::Ordering;
     if frame < 900 || !SENDERS_SEEDED.load(Ordering::Relaxed) || SENDER_SPOKE.swap(true, Ordering::Relaxed) {
         return None;
+    }
+    if restore_senders_alone() {
+        return Some(NetEvent::Names(vec![(WREN, "Wren".to_owned(), "Field".to_owned())]));
     }
     Some(NetEvent::InstantMessage(InstantMessage {
         from_agent_id: WREN,

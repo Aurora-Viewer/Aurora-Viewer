@@ -13091,6 +13091,9 @@ impl App {
                     let (title, source) = self.world.transcript_of(Some(crate::demo::DEMO_GROUP2));
                     ui::widgets::place_floater(&self.egui_ctx, "chat_history", egui::pos2(680.0, 44.0), egui::vec2(560.0, 560.0));
                     self.open_history(None, title, source);
+                    if crate::demo::chatlog::restore_senders_alone() {
+                        self.panels.chat = false;
+                    }
                 }
             }
             // AURORA_DEMO_CHATLOG=service:recvim: Nova's burst, when due

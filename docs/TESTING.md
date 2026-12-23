@@ -12970,7 +12970,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   `other-grid` the warning of a grid whose folders cannot be told apart. The
   four lists are in memory during the run; no transcript is written or
   removed.
-- **`AURORA_DEMO_CHATLOG=im|find|history[:find]|offline|service[:skew|refine|self]|restore[:slow|echo|senders[:history]]|import[:run|again|login|same|none]|shared[:on[:log]]|long:<n>[:scroll]`**:
+- **`AURORA_DEMO_CHATLOG=im|find|history[:find]|offline|service[:skew|refine|self]|restore[:slow|echo|senders[:history[:alone]]]|import[:run|again|login|same|none]|shared[:on[:log]]|long:<n>[:scroll]`**:
   the conversation history without a grid. The demo is its own
   "grid": its files are in
   `config\demo\accounts\<demo account uuid>\chat_logs\demo\`, never in
@@ -13098,6 +13098,9 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
     their name opens the profile. Ash Meadow stays a bare name in both.
     `restore:senders:history` opens the group's History window beside the
     conversation, where the same lines change the same way.
+    `restore:senders:history:alone` closes the conversation, and at frame
+    900 only Wren's name comes, without a message: nothing but the History
+    window draws them, and their two lines there must still get the picture.
   - `shared`: sharing the Legacy Viewer's folder (Preferences › Chat ›
     History). A synthetic Legacy Viewer folder,
     `chat_logs\demo-legacy-viewer\<first_last>.demo\`, rewritten at each
