@@ -469,7 +469,16 @@ impl Updater {
         info.can_check_updates = self.enabled;
         // Joining the Beta channel shows its newest beta now; leaving it
         // forgets an offered beta (a stable newer than the installed one
-        // comes at the next check).
+        // comes at the next check). A check still under way, for up to
+        // CHECK_TIMEOUT, is for the channel just left: it is given up, or
+        // its answer could start a download the new one waits for.
+        if settings.update_channel != self.channel && matches!(self.state, State::Checking) {
+            self.channel = settings.update_channel;
+            let (manual, open) = (self.manual, self.open);
+            self.state = State::Idle;
+            self.check(runtime, manual);
+            self.open = open;
+        }
         if settings.update_channel != self.channel && !self.busy() {
             self.channel = settings.update_channel;
             if matches!(self.state, State::Offer | State::Ready) {
@@ -1076,6 +1085,32 @@ mod tests {
             updater.poll(&mut Settings::default(), &mut LoginInfo::preview_release("0.2.0"), rt.handle());
             assert!(!updater.open, "nothing opens over the world");
             assert_eq!(updater.take_notice().is_some(), found);
+        }
+    }
+
+    /// #4168: Stable or Beta chosen while a slow check still runs: its
+    /// answer, for the channel left, counts for nothing, and the new channel
+    /// is asked at once, for the user when they had asked.
+    #[test]
+    fn a_channel_changed_during_a_check_asks_the_new_one_at_once() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        for manual in [false, true] {
+            let mut updater = Updater::new(rt.handle(), Channel::Stable);
+            updater.enabled = true;
+            updater.state = State::Idle;
+            updater.check(rt.handle(), manual);
+            let left = updater.generation;
+            checked(&updater, Ok(Some(release("v0.3.0", false))));
+            let mut settings = Settings {
+                update_channel: Channel::Beta,
+                update_mode: Mode::Automatic,
+                ..Settings::default()
+            };
+            updater.poll(&mut settings, &mut LoginInfo::preview_release("0.2.0"), rt.handle());
+            assert!(matches!(updater.state, State::Checking), "no download from the channel left");
+            assert!(updater.channel == Channel::Beta && updater.release.is_none());
+            assert_eq!(updater.generation, left + 1);
+            assert_eq!((updater.manual, updater.open), (manual, manual));
         }
     }
 
