@@ -1336,7 +1336,9 @@ mod tests {
                 data.truncate(data.len() - 2);
             }
             writer.files.push((id, name.into()));
-            writer.permits.insert(id, TexturePermit::Upload(storage.store(Arc::new(data)).unwrap()));
+            writer
+                .permits
+                .insert(id, TexturePermit::Upload(storage.store(Arc::new(data)).unwrap()));
         }
         writer.missing = Missing::offered(&[], &writer.files);
         let path = out.join("model.glb");
