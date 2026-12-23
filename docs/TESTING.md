@@ -2148,7 +2148,7 @@ when unfocused") is ignored during a screenshot.
   and types the query at 630. Capture frame 640 to inspect the results and
   focus. With `AURORA_DEMO_COMMAND_SEARCH=world map,run` in English, Enter at
   frame 650 opens World Map and closes the palette. Capture frame 700.
-  Other English queries are `preferences privacy,run`, `toolbar buttons library,run`,
+  Other English queries are `preferences privacy,run`, `library,run`,
   `Aurora Lagoon`, and `show on map Aurora Lagoon,run`. Use
   `AURORA_DEMO_PLACES=favorites:links` for the saved place link fixture and
   leave `AURORA_DEMO_INVENTORY` unset. `Aurora Lagoon,confirm` uses Enter and
@@ -2158,7 +2158,7 @@ when unfocused") is ignored during a screenshot.
   (open with results). These modes do not save the preference. Command Search
   is enabled by default, including when loading older settings without this
   field. An explicitly saved disabled choice is preserved.
-  The toolbar command `command_search` (Toolbar buttons window, "Command
+  The toolbar command `command_search` (Customize interface, "Command
   Search") opens the palette without a keyboard; a click on it while the
   palette is open only closes it, and so does a key given to that button.
   "Enable Command Search" turns the shortcut off, not the button. The palette does not open while the

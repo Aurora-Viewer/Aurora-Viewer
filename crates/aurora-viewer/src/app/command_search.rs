@@ -1,8 +1,15 @@
 use super::{App, Screen};
 use crate::keybinds::{Input, Mods};
 use winit::event::{ElementState, KeyEvent};
-use winit::keyboard::KeyCode;
+use winit::keyboard::{Key, KeyCode, NamedKey};
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+
+/// Whether a key pressed in the open palette dismisses it: Escape, but not
+/// the Escape that cancels an input method's composition (winit reports it
+/// as `Process`; egui keeps the field's text for it).
+fn dismisses(code: KeyCode, logical: &Key) -> bool {
+    code == KeyCode::Escape && !matches!(logical, Key::Named(NamedKey::Process))
+}
 
 impl App {
     pub(super) fn handle_command_search(&mut self, action: crate::ui::command_search::Action) {
@@ -93,7 +100,7 @@ impl App {
                 if !pressed && let Some(key) = crate::gestures::keys::from_key(code, &event.key_without_modifiers()) {
                     self.gesture_state.manager.release(Some(key));
                 }
-                if pressed && code == KeyCode::Escape {
+                if pressed && dismisses(code, &event.logical_key) {
                     self.command_search.dismiss(&self.egui_ctx);
                     self.egui_ctx.request_repaint();
                 }
@@ -142,5 +149,18 @@ impl App {
         mods.alt
             || !crate::gestures::keys::from_key(code, &event.key_without_modifiers())
                 .is_some_and(|key| self.gesture_state.manager.uses_key(key, mask))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dismisses;
+    use winit::keyboard::{Key, KeyCode, NamedKey};
+
+    #[test]
+    fn escape_dismisses_but_not_when_it_cancels_a_composition() {
+        assert!(dismisses(KeyCode::Escape, &Key::Named(NamedKey::Escape)));
+        assert!(!dismisses(KeyCode::Escape, &Key::Named(NamedKey::Process)));
+        assert!(!dismisses(KeyCode::KeyP, &Key::Character("p".into())));
     }
 }

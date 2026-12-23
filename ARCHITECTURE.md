@@ -2679,8 +2679,9 @@ row by its path, label and, for saved places and presets, asset
 (`row_identity`), so a list that changes under the same query never lets
 Enter run another row, not even a namesake, and an Enter typed with the query's last key runs
 the row that query selects. Actions follow the existing bar dispatch.
-The popup also enumerates Preferences pages and tabs, toolbar-only actions,
-and saved destinations. `world/landmarks.rs` caches those destinations by
+The popup also enumerates Preferences pages and tabs (the toolbar's own
+commands are rows of the wolf menu since #5313, so it adds none of them),
+and sky, water and day-cycle presets, and saved destinations. `world/landmarks.rs` caches those destinations by
 inventory generation and lists a landmark once per folder that holds it, so
 a Favorite that links to a landmark of Landmarks is found by either path. The app routes map and
 teleport selections through the existing landmark flows.

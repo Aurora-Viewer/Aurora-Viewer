@@ -19,23 +19,8 @@ pub(crate) struct Sources<'a> {
     pub places: &'a [SavedPlace],
     pub can_teleport: bool,
     pub can_show_map: bool,
-    pub can_show_inventory: bool,
-    pub has_photos: bool,
     pub environments: Option<&'a crate::world::env_select::SettingsCatalog>,
 }
-
-/// Toolbar actions whose viewer action is missing from the wolf menu.
-const TOOLBAR_ONLY: &[&str] = &[
-    "inventory_dual",
-    "texture_library",
-    "group_titles",
-    "webbrowser",
-    "quickprefs",
-    "snapshot_to_disk",
-    "photo_roll",
-    "360capture",
-    "water_walk",
-];
 
 /// The palette's width, wider than a menu so that long paths stay readable.
 const WIDTH: f32 = 520.0;
@@ -111,7 +96,6 @@ impl CommandSearch {
             menu::searchable_with_prompt(ui, p, tr!("command-search-title"), true, |ui| {
                 bars::main_menus(ui, p, panels, status, &mut bar, true);
                 preferences(ui, p, &mut action);
-                toolbar(ui, p, panels, &sources, &mut bar);
                 if let Some(catalog) = sources.environments {
                     environments(ui, p, catalog, &mut action);
                 }
@@ -197,21 +181,6 @@ fn environments(ui: &mut egui::Ui, p: &Palette, catalog: &crate::world::env_sele
     }
 }
 
-fn toolbar(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, sources: &Sources<'_>, bar: &mut BarAction) {
-    menu::submenu(ui, p, "layout-filled", tr!("toolbar-title"), true, |ui| {
-        for command in super::toolbar::COMMANDS.iter().filter(|c| c.ready && TOOLBAR_ONLY.contains(&c.id)) {
-            let enabled = match command.id {
-                "inventory_dual" => sources.can_show_inventory,
-                "photo_roll" => sources.has_photos,
-                _ => true,
-            };
-            if menu::item_if(ui, p, command.icon, command.label(), enabled) {
-                *bar = bars::run_command(ui.ctx(), command.id, panels);
-            }
-        }
-    });
-}
-
 fn saved_places(ui: &mut egui::Ui, p: &Palette, sources: &Sources<'_>, action: &mut Option<Action>) {
     for (favorite, label, icon) in [
         (true, tr!("common-favorites"), "star-filled"),
@@ -249,21 +218,5 @@ fn saved_places(ui: &mut egui::Ui, p: &Palette, sources: &Sources<'_>, action: &
                 }
             });
         });
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    /// The palette's toolbar entries are commands of the toolbar's catalogue
-    /// that Aurora runs: one renamed or removed there must not quietly leave
-    /// the palette.
-    #[test]
-    fn toolbar_only_names_ready_commands() {
-        for id in super::TOOLBAR_ONLY {
-            assert!(
-                super::super::toolbar::COMMANDS.iter().any(|c| c.id == *id && c.ready),
-                "{id} is not a ready toolbar command"
-            );
-        }
     }
 }

@@ -22262,8 +22262,6 @@ impl App {
                         places: &places,
                         can_teleport: self.world.rlva_can_teleport_landmark(),
                         can_show_map: !self.rlva_refuses_shortcut(Action::WorldMap),
-                        can_show_inventory: !self.rlva_refuses_shortcut(Action::Inventory),
-                        has_photos: !self.snapshots.reel.reel.is_empty(),
                         environments: environment_free.then(|| self.env_ui.catalog()),
                     };
                     let (bar, action) = self.command_search.show(&ctx, &p, &mut self.panels, &status, sources);
@@ -29737,7 +29735,9 @@ impl ApplicationHandler for App {
                         })
                         .flatten();
                     let ui_shortcut = build_shortcut.is_some();
-                    if !ui_shortcut && self.command_search_input(code, ke, mods) {
+                    // not from a window sent outside: the palette opens in the
+                    // main window, which would not have the keyboard
+                    if !ui_shortcut && !from_outside && self.command_search_input(code, ke, mods) {
                         return;
                     }
                     let command_key = pressed && !altgr_text && self.settings.keybinds.triggered(&input, mods).is_some();
