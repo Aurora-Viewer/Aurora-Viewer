@@ -515,19 +515,22 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
     // before the sky fringe test so untraced far pixels never pay it: near
     // rays are traced every frame, far rays only on this frame's checkerboard
     // residue. An untraced pixel still stores its entry depth, which the
-    // reconstruction reprojects its history point at. The debug views below
-    // are traced everywhere, as they were.
+    // reconstruction reprojects its history point at; traced pixels store it
+    // alongside (tdepth.g), weighting the reconstruction's far-band blur the
+    // same on both checker phases. The debug views below are traced
+    // everywhere, as they were.
     let dir = yup(view_dir(fpx));
     let entry = sphere_far(dir, r_planet() + u.layer.x);
     let near = dir.y > 0.0 && entry <= NEAR_ENTRY_RATIO * u.layer.x;
     if u.layer.w <= 0.5 && !near && !all(hp % 2u == checker2(u.misc.x)) {
         textureStore(trace_w, id.xy, NO_SAMPLE);
-        textureStore(tdepth_w, id.xy, vec4f(clamp(entry, 0.0, FAR_KM)));
+        let e = clamp(entry, 0.0, FAR_KM);
+        textureStore(tdepth_w, id.xy, vec4f(e, e, 0.0, 0.0));
         return;
     }
     if !still_near_sky(hp) {
         textureStore(trace_w, id.xy, NO_SAMPLE);
-        textureStore(tdepth_w, id.xy, vec4f(FAR_KM));
+        textureStore(tdepth_w, id.xy, vec4f(FAR_KM, FAR_KM, 0.0, 0.0));
         return;
     }
     if u.layer.w > 1.5 {
@@ -547,7 +550,7 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
             o = vec3f(select(0.0, 1.0, d > 0.02), select(0.0, 1.0, d > 0.15), 0.0);
         }
         textureStore(trace_w, id.xy, vec4f(o, 0.0));
-        textureStore(tdepth_w, id.xy, vec4f(10.0));
+        textureStore(tdepth_w, id.xy, vec4f(10.0, 10.0, 0.0, 0.0));
         return;
     }
     if u.layer.w > 0.5 {
@@ -557,12 +560,14 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
         let p = d * (u.layer.x / max(d.y, 0.02));
         let w = weather_at(p, sky_off());
         textureStore(trace_w, id.xy, vec4f(vec3f(w.r), 0.2));
-        textureStore(tdepth_w, id.xy, vec4f(10.0));
+        textureStore(tdepth_w, id.xy, vec4f(10.0, 10.0, 0.0, 0.0));
         return;
     }
     let r = march(dir, u.misc.y, u.misc.z, jitter_of(hp), sky_off());
     textureStore(trace_w, id.xy, vec4f(r.col, r.t));
-    textureStore(tdepth_w, id.xy, vec4f(r.depth));
+    // r (cloud-weighted depth) reprojects; g (entry depth, stored for traced
+    // and skipped pixels alike) weights the far-band blur in `recon`.
+    textureStore(tdepth_w, id.xy, vec4f(r.depth, entry, 0.0, 0.0));
 }
 
 // ---------------------------------------------------------------- still trace (a photo, a tile, a cube face)
@@ -627,7 +632,11 @@ fn recon(@builtin(global_invocation_id) id: vec3u) {
         }
     }
     let fresh = textureLoad(trace_t, vec2i(hp), 0);
-    let depth = textureLoad(tdepth_t, vec2i(hp), 0).r;
+    let tdepth = textureLoad(tdepth_t, vec2i(hp), 0);
+    let depth = tdepth.r;
+    // Entry depth, stored for traced and skipped pixels alike: it weights
+    // the far-band blur below, so both checker phases blur alike.
+    let entry = tdepth.g;
     let is_fresh = has_sample(fresh);
     // Reprojection: the rotation, and the camera's horizontal move (the
     // pattern is anchored to the world); time comes through the clamp.
@@ -645,9 +654,13 @@ fn recon(@builtin(global_invocation_id) id: vec3u) {
         h = read_samples(puv);
     }
     // The pixel is near the sky, so it always leaves with a sample: the
-    // history, else (sky just uncovered by a moving object) this frame's
-    // neighbouring trace samples' mean, and "no cloud" only when an object
-    // hides the whole neighbourhood.
+    // history, else (sky just uncovered by a moving object) a near pixel's
+    // own fresh sample, else this frame's neighbouring trace samples' mean,
+    // and "no cloud" only when an object hides the whole neighbourhood.
+    // Near is the trace's test on the stored entry depth (the same test,
+    // without recomputing the entry): near pixels trace every frame, so
+    // `fresh` always holds their sample.
+    let near = yup(dir).y > 0.0 && entry <= NEAR_ENTRY_RATIO * u.layer.x;
     var o = vec4f(0.0, 0.0, 0.0, 1.0);
     if has_sample(h) {
         if n > 0.0 {
@@ -657,23 +670,31 @@ fn recon(@builtin(global_invocation_id) id: vec3u) {
         if is_fresh {
             o = mix(h, fresh, 0.25);
         }
+    } else if is_fresh && near {
+        o = fresh;
     } else if n > 0.0 {
         o = sum / n;
     }
     // Far-band smoothing: far clouds are foreshortened and hazed, and their
     // history reprojects accurately (slow screen motion), so blending toward
     // the reprojected neighbourhood mean hides march jitter and grazing
-    // shimmer there at no visible cost. Taps with no sample are skipped.
+    // shimmer there at no visible cost. The weight follows the entry depth
+    // (the same for traced and skipped pixels), taps with no sample are
+    // skipped, and taps are clamped to this frame's neighbourhood range so
+    // a just-cleared pixel keeps no trail of the cloud that left it.
     if valid && (has_sample(h) || n > 0.0) {
-        let fw = FAR_BLUR_MAX * smoothstep(FAR_DEPTH_LO_KM, FAR_DEPTH_HI_KM, depth);
+        let fw = FAR_BLUR_MAX * smoothstep(FAR_DEPTH_LO_KM, FAR_DEPTH_HI_KM, entry);
         if fw > 0.001 {
             let texel = vec2f(1.0) / vec2f(textureDimensions(hist_t));
             let offs = array<vec2f, 4>(vec2f(1.0, 0.0), vec2f(-1.0, 0.0), vec2f(0.0, 1.0), vec2f(0.0, -1.0));
             var blur = vec4f(0.0);
             var bw = 0.0;
             for (var k = 0; k < 4; k++) {
-                let s = read_samples(puv + offs[k] * texel);
+                var s = read_samples(puv + offs[k] * texel);
                 if has_sample(s) {
+                    if n > 0.0 {
+                        s = clamp(s, mn, mx);
+                    }
                     blur += s;
                     bw += 1.0;
                 }
