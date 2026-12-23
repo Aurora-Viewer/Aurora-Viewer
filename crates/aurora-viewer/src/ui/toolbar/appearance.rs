@@ -166,7 +166,7 @@ impl Editor {
             .collect();
         const COLS: usize = 8;
         let icon_height = ui.available_height().clamp(64.0, 290.0);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt(("button_icon_picker", &button.command))
             .max_height(icon_height)
             .show_rows(ui, 34.0, names.len().div_ceil(COLS), |ui, rows| {
@@ -262,10 +262,13 @@ pub(super) struct MenuRowContext {
 impl ToolbarUi {
     pub fn prepare(&self, ctx: &egui::Context, settings: &ToolbarSettings) {
         publish(ctx, settings);
-        super::surface_drop::prepare(ctx);
-        super::drop_preview::prepare(ctx, settings);
-        super::blocks::prepare(ctx);
-        crate::ui::bars::location_popup::prepare(ctx, self.open);
+        // the bars' drops, in the bars' points (`bar_scale`)
+        crate::ui::bar_scale::scope(ctx, || {
+            super::surface_drop::prepare(ctx);
+            super::drop_preview::prepare(ctx, settings);
+            super::blocks::prepare(ctx);
+            crate::ui::bars::location_popup::prepare(ctx, self.open);
+        });
         let editing = self.open;
         // The Interfaces block closes as the editor opens, its "Customize
         // interface" clicked or not, and as it closes (human request,
@@ -330,7 +333,13 @@ impl ToolbarUi {
         if response.secondary_clicked() {
             self.menu_row_context = Some(MenuRowContext {
                 button: button.clone(),
-                pos: response.interact_pointer_pos().unwrap_or(response.rect.left_bottom()),
+                // on the screen: the menu it is made in may be at the bars' scale
+                pos: crate::ui::bar_scale::layer_rect_on_screen(
+                    &response.ctx,
+                    response.layer_id,
+                    egui::Rect::from_pos(response.interact_pointer_pos().unwrap_or(response.rect.left_bottom())),
+                )
+                .min,
                 frame: response.ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT),
             });
         } else if response.hovered()
@@ -437,6 +446,15 @@ impl ToolbarUi {
             if let Some(item) = item_name {
                 ui.label(
                     egui::RichText::new(aurora_i18n::tr!("toolbar-item-source", name = item.clone()))
+                        .small()
+                        .color(p.muted),
+                );
+            }
+            // a button that names no asset: where each account looks for
+            // its item (`items::place`)
+            if let Some(place) = settings.item_places.get(&button.command) {
+                ui.label(
+                    egui::RichText::new(aurora_i18n::tr!("toolbar-item-place", folder = super::items::place::folder(place)))
                         .small()
                         .color(p.muted),
                 );

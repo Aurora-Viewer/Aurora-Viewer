@@ -40,7 +40,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, v: &View, world: &mut World) 
         .inner_margin(egui::Margin::same(6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("covenant_text")
                 .max_height(190.0)
                 .min_scrolled_height(190.0)

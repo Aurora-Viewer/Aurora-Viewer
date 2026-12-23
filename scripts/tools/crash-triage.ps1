@@ -12,16 +12,35 @@ $TriageEnd = '<!-- crash-triage:end -->'
 $TriagedLabel = 'crash-triaged'
 # The viewer's own module, the one whose symbols each release publishes.
 $OwnModule = 'aurora_viewer'
+# How many meaningful frames a stack's signature reads (Get-CrashSignature).
+$SignatureFrames = 3
+# The render passes a GPU loss can be grouped by: the tokens of PASSES
+# (crates/aurora-render/src/gpu_diagnostics/model.rs), in its order. The
+# fixture tests compare the two. A token not here leaves the report in the
+# group of those without a pass.
+$GpuPasses = @(
+    'frame-start', 'shadows', 'weather-memory', 'depth', 'ssao', 'contact', 'ray-traced', 'soft-shadows',
+    'planar-reflections', 'probe', 'impostors', 'msaa-depth', 'sky-maps', 'weather-volumes', 'scene-a', 'snow',
+    'scene-copy', 'scene-b', 'upscaling', 'bloom', 'post'
+)
 
 function Read-CrashReport([string]$Body) {
     if (-not $Body -or -not $Body.Contains($CrashMarker)) { return $null }
     # A body already triaged keeps its report above the added section.
     $start = $Body.IndexOf($TriageStart)
     if ($start -ge 0) { $Body = $Body.Substring(0, $start) }
+    # The viewer's report starts at its marker. Above it is what the user
+    # typed, where a row pasted from another report is not this one's.
+    $marker = $Body.IndexOf($CrashMarker)
+    if ($marker -lt 0) { return $null }
+    $Body = $Body.Substring($marker)
     $report = [ordered]@{
         Version = $null; Kind = $null; Location = $null; System = $null; Gpu = $null; Frames = @(); Modules = @{}
         # The rows that group a GPU loss or an unexpected shutdown (Get-ReportSignature).
-        GpuWork = $null; EndOfSession = $null; ExitCode = $null; Window = $null; Risk = $null
+        GpuWork = $null; GpuPass = $null; EndOfSession = $null; ExitCode = $null; Window = $null; Risk = $null
+        # How the walk of the stack ended: finished, cut short or stopped
+        # early; $null for a viewer that does not say (Get-CrashSignature).
+        Walk = $null
     }
     $section = ''
     $inFence = $false
@@ -30,7 +49,7 @@ function Read-CrashReport([string]$Body) {
         if ($line -match '^### (.+)$') { $section = $Matches[1]; $inFence = $false; continue }
         if ($line -eq '```text') { $inFence = $true; continue }
         if ($line -eq '```') { $inFence = $false; continue }
-        if ($line -match '^\| (Version|Crash|System|GPU|GPU work at the loss|End of session|Exit code|Window|Risk factors) \| (.+) \|$') {
+        if ($line -match '^\| (Version|Crash|System|GPU|GPU work at the loss|GPU pass at the first loss|End of session|Exit code|Window|Risk factors|Stack walk) \| (.+) \|$') {
             $value = $Matches[2]
             switch ($Matches[1]) {
                 'Version' { if ($value -match '^\d+\.\d+\.\d+([-+][0-9A-Za-z.+-]*)?$') { $report.Version = $value } }
@@ -49,10 +68,18 @@ function Read-CrashReport([string]$Body) {
                 # Only the class of these rows is used (Get-GpuLossKind,
                 # Get-ShutdownKind): what they say is never published.
                 'GPU work at the loss' { $report.GpuWork = $value }
+                # Where the card stopped, for a viewer run with its pass
+                # markers on: a pass of the fixed list or between two
+                # frames; $null for a row that says why there is none.
+                'GPU pass at the first loss' {
+                    if ($value -cmatch ' \[([a-z-]{1,32})\]$' -and $GpuPasses -ccontains $Matches[1]) { $report.GpuPass = "pass $($Matches[1])" }
+                    elseif ($value.StartsWith("after the frame's last pass, ")) { $report.GpuPass = 'between frames' }
+                }
                 'End of session' { $report.EndOfSession = $value }
                 'Exit code' { if ($value -match '^(0x[0-9A-F]{8})( |$)') { $report.ExitCode = $Matches[1] } }
                 'Window' { $report.Window = $value }
                 'Risk factors' { if ($value -match '^[A-Za-z0-9 ._()\-,+/:\u00B7]{1,240}$') { $report.Risk = $value } }
+                'Stack walk' { if ($value -match '^(finished|cut short|stopped early)(: [a-z :-]{1,80})?$') { $report.Walk = $Matches[1] } }
             }
             continue
         }
@@ -306,6 +333,7 @@ function Get-GpuLossKind($Report) {
 function Get-ShutdownKind($Report) {
     $end = [string]$Report.EndOfSession
     if ($end.Contains('started again right after')) { return 'system restarted' }
+    if ($end.Contains('out-of-memory killer')) { return 'out-of-memory kill' }
     if ($end.Contains('stopped together')) { return 'viewer and watcher stopped together' }
     if ($Report.ExitCode -eq '0x00000001') { return 'ended from outside' }
     if ($Report.ExitCode) { return "exit code $($Report.ExitCode)" }
@@ -321,14 +349,30 @@ function Get-WindowKind($Report) {
 }
 
 <#
+    A session the kernel's out-of-memory killer ended (Linux) whose window
+    or GPU had stopped answering first: the system thrashing for memory
+    before the kill. Its stack is where the viewer waited, not the cause,
+    so it groups with the unexpected shutdowns the killer ended.
+#>
+function Test-OomKilled($Report) {
+    @('Unexpected shutdown', 'Freeze', 'GPU not responding') -contains $Report.Kind -and ([string]$Report.EndOfSession).Contains('out-of-memory killer')
+}
+
+<#
     The keys of a GPU loss or an unexpected shutdown: the family of the
-    card, how it ended and the system.
+    card, how it ended and the system. A GPU loss whose report names the
+    render pass the card stopped in adds it; without it (the markers are off
+    by default) the keys are those of every report before that row. A loss
+    at startup never has it: no frame ran, so the pass is an earlier loss's.
 #>
 function Get-GroupKeys($Report) {
-    if ($Report.Kind -eq 'Unexpected shutdown') {
+    if ($Report.Kind -eq 'Unexpected shutdown' -or (Test-OomKilled $Report)) {
         return @('unexpected shutdown', (Get-GpuFamily $Report.Gpu), (Get-ShutdownKind $Report), (Get-WindowKind $Report), (Get-OsFamily $Report.System))
     }
-    @('GPU device lost', (Get-GpuFamily $Report.Gpu), (Get-GpuLossKind $Report), (Get-OsFamily $Report.System))
+    $keys = @('GPU device lost', (Get-GpuFamily $Report.Gpu), (Get-GpuLossKind $Report))
+    if ($Report.GpuPass -and $keys[2] -ne 'at startup') { $keys += $Report.GpuPass }
+    # The system stays last: the title puts it in brackets (Get-TriageTitle).
+    $keys + (Get-OsFamily $Report.System)
 }
 
 <#
@@ -341,6 +385,15 @@ function Get-GroupKeys($Report) {
     whatever the viewer's version, and two such crashes of one build are no
     longer one only because they share the build (#3006 and #2361, the same
     osmimhk64+0x40835 under two versions, were kept apart).
+
+    A stack whose walk did not finish (cut short: the crash handler stopped
+    while writing it; or stopped early) holds only its first frames. When
+    they are as many as the signature reads, it is signed like any other:
+    the frames below are not read anyway. With fewer, the signature would
+    rest on a part of the stack only: IncompleteStack, checked by hand like
+    an unidentified module (Test-SignatureUsable). A report that does not
+    say how its walk ended (a viewer before the Stack walk row) is signed
+    as before.
 #>
 function Get-CrashSignature($Report, $Frames) {
     $kind = 'panic'
@@ -357,17 +410,20 @@ function Get-CrashSignature($Report, $Frames) {
             $name = Get-StableName $name
             if ($name -match $IgnoredFrame) { continue }
             $keys += $name
-            if ($keys.Count -ge 3) { break }
+            if ($keys.Count -ge $SignatureFrames) { break }
         }
     }
     $text = $null
     $unidentifiedModule = $false
+    # The frames the signature reads, apart from the build it names.
+    $signed = $keys.Count
     if (-not $resolved.Count) {
-        $own = @($Report.Frames | Where-Object { $_.Module -eq $OwnModule } | Select-Object -First 3 | ForEach-Object { $_.Text })
+        $own = @($Report.Frames | Where-Object { $_.Module -eq $OwnModule } | Select-Object -First $SignatureFrames | ForEach-Object { $_.Text })
         $foreign = @($Report.Frames | Where-Object { $_.Module -and $_.Text -notmatch $IgnoredFrame } | Select-Object -First 1)
         if (-not $own.Count -and $foreign.Count) {
             $module = $foreign[0].Module
-            $keys = @($Report.Frames | Where-Object { $_.Module -eq $module } | Select-Object -First 3 | ForEach-Object { $_.Text })
+            $keys = @($Report.Frames | Where-Object { $_.Module -eq $module } | Select-Object -First $SignatureFrames | ForEach-Object { $_.Text })
+            $signed = $keys.Count
             $identity = $Report.Modules[$module]
             if ($identity.Id) {
                 $text = "$kind|$($keys -join '|')|$module $($identity.Id)"
@@ -385,12 +441,27 @@ function Get-CrashSignature($Report, $Frames) {
             $id = ''
             if ($Report.Modules.ContainsKey($OwnModule)) { $id = $Report.Modules[$OwnModule].Id }
             $keys = @("unsymbolized $id") + $own
+            $signed = $own.Count
         }
     }
+    $incompleteStack = $Report.Walk -and $Report.Walk -ne 'finished' -and $signed -lt $SignatureFrames
     if (-not $text) { $text = "$kind|$($keys -join '|')" }
     $sha = [Security.Cryptography.SHA256]::Create()
     $hash = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($text))
-    @{ Id = (-join ($hash[0..7] | ForEach-Object { $_.ToString('x2') })); Frames = $keys; UnidentifiedModule = $unidentifiedModule }
+    @{
+        Id = (-join ($hash[0..7] | ForEach-Object { $_.ToString('x2') })); Frames = $keys; UnidentifiedModule = $unidentifiedModule
+        IncompleteStack = $incompleteStack; Walk = $Report.Walk
+    }
+}
+
+<#
+    Whether a signature may find the report's duplicates and be found by
+    the next ones: not for a module the triage cannot identify, nor for a
+    stack it cannot sign whole (Get-CrashSignature). Those are checked by
+    hand. A grouped signature has neither.
+#>
+function Test-SignatureUsable($Signature) {
+    -not ($Signature.UnidentifiedModule -or $Signature.IncompleteStack)
 }
 
 <#
@@ -398,7 +469,7 @@ function Get-CrashSignature($Report, $Frames) {
     shutdown (Get-GroupKeys), by its stack otherwise (Get-CrashSignature).
 #>
 function Get-ReportSignature($Report, $Frames) {
-    if ($GroupedKinds -contains $Report.Kind) {
+    if ($GroupedKinds -contains $Report.Kind -or (Test-OomKilled $Report)) {
         $keys = @(Get-GroupKeys $Report)
         $sha = [Security.Cryptography.SHA256]::Create()
         $hash = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes("grouped|$($keys -join '|')"))
@@ -443,12 +514,15 @@ function Format-TriageSection($Frames, [string]$SymbolsName, $Signature) {
     $lines += '```'
     $lines += ''
     if ($Signature.Grouped) {
-        $lines += 'Grouped by card family, how it ended and system: the stack of a GPU loss or of an unexpected shutdown does not show its cause.'
+        $lines += 'Grouped by card family, how it ended, the GPU pass where the report names one, and system: the stack of a GPU loss or of an unexpected shutdown does not show its cause.'
         $lines += ''
     }
     $lines += "Signature ``$($Signature.Id)``: $(@($Signature.Frames) -join ' > ')"
     if ($Signature.UnidentifiedModule) {
         $lines += 'The crashed module has no debug or code ID. Check duplicates manually.'
+    }
+    elseif ($Signature.IncompleteStack) {
+        $lines += "The stack walk did not finish ($($Signature.Walk)) and leaves fewer than $SignatureFrames frames to sign. Check duplicates manually."
     }
     else {
         $lines += "<!-- crash-signature: $($Signature.Id) -->"

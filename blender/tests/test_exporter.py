@@ -605,6 +605,52 @@ class ExporterTests(unittest.TestCase):
                                                       for column in range(4) for row in range(4)]
         assert_matrix(inverses()["mChest"], Matrix.Translation((-0.2, 0, -1)))
 
+    def test_avastar_shape_scale_is_undone_without_bind_data(self):
+        # A head devkit drawn in its Avastar shape: the shape's bone scales are
+        # in the rest bones and in each bone's "scale" (a change from "scale0",
+        # armature axes). Without it the accessory sat inside the worn head.
+        from mathutils import Matrix
+        self.mesh.vertex_groups.new(name="mChest").add([1], 1.0, "REPLACE")
+        self.mesh.vertex_groups["mPelvis"].remove([1])
+
+        def inverses(forward="AUTO"):
+            value = exporter.snapshot([self.mesh], {"mPelvis", "mChest"}, 1, forward=forward)["meshes"][0]
+            return {name: Matrix([m[i:i + 4] for i in range(0, 16, 4)]).transposed()
+                    for name, m in zip(value["joints"], value["inverse_bind"])}
+
+        def assert_matrix(actual, expected):
+            for row in range(4):
+                for column in range(4):
+                    self.assertAlmostEqual(actual[row][column], expected[row][column], places=5)
+
+        chest = self.rig.data.bones["mChest"]
+        chest["scale0"] = [1.0, 1.0, 1.0]
+        chest["scale"] = [0.0, 0.0, 0.0]
+        assert_matrix(inverses()["mChest"], Matrix.Translation((-0.2, 0, -1)))
+        chest["scale"] = [-0.054, -0.075, -0.096]
+        shape = Matrix.Diagonal((0.946, 0.925, 0.904, 1.0))
+        binds = inverses()
+        assert_matrix(binds["mChest"], shape.inverted() @ Matrix.Translation((-0.2, 0, -1)))
+        assert_matrix(binds["mPelvis"], Matrix.Translation((0, 0, -1)))
+        # An Avastar rig faces -Y: its X scale is SL's left one, its Y the forward one.
+        sl = exporter.coordinate_basis(self.rig, "NEGATIVE_Y").to_3x3()
+        turned = inverses("NEGATIVE_Y")["mChest"]
+        expected = (sl @ shape.to_3x3() @ sl.transposed()).inverted().to_4x4() @ Matrix.Translation(-(sl @ Vector((0.2, 0, 1))))
+        assert_matrix(turned, expected)
+        self.assertAlmostEqual(turned[0][0], 1 / 0.925, places=5)
+        # bind_mat holds the shape already: it is not applied twice.
+        bind = Matrix.Translation((0.2, 0, 1)) @ shape
+        chest["bind_mat"] = [bind[row][column] for column in range(4) for row in range(4)]
+        assert_matrix(inverses()["mChest"], shape.inverted() @ Matrix.Translation((-0.2, 0, -1)))
+        del chest["bind_mat"]
+        # Unusable values leave the bone unscaled.
+        for broken in ([float("nan"), 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0], "abc"):
+            chest["scale"] = broken
+            assert_matrix(inverses()["mChest"], Matrix.Translation((-0.2, 0, -1)))
+        del chest["scale0"]
+        chest["scale"] = [-0.054, -0.075, -0.096]
+        assert_matrix(inverses()["mChest"], Matrix.Translation((-0.2, 0, -1)))
+
     def test_live_handler_captures_edits_and_deletions_without_export_loop(self):
         captures = []
         aurora_live._client = SimpleNamespace(state=lambda: ("Connected", {"mPelvis"}), rest_axes=lambda: {}, take_shape=lambda ready=True, pose=False: None, take_import=lambda ready=True: None,

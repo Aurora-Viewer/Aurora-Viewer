@@ -60,6 +60,7 @@
 
 use super::ObjGpu;
 use glam::Vec3;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 /// A kept answer is searched again after this long whatever happened.
@@ -110,7 +111,18 @@ impl PickEntry {
     pub fn of(g: &ObjGpu) -> PickEntry {
         // Fully transparent texture entries have CPU geometry but no draw
         // records. Selection still needs their bounds (pick_transparent).
-        if (g.faces.is_empty() && g.geom.is_none()) || g.hud {
+        if g.faces.is_empty() && g.geom.is_none() {
+            return PickEntry::NEVER;
+        }
+        Self::with_geometry(g)
+    }
+
+    /// The anchor scan already knows this object has geometry. Only a
+    /// placement with a bound geometry gets an anchor, and losing it
+    /// clears the anchor before the scan.
+    pub(super) fn with_geometry(g: &ObjGpu) -> PickEntry {
+        debug_assert!(g.geom.is_some() || !g.faces.is_empty());
+        if g.hud {
             PickEntry::NEVER
         } else if g.is_avatar {
             // (the extent the scene gives a wearer's rigged meshes)
@@ -280,6 +292,52 @@ pub struct PickIndex {
     left_out_moves: u32,
 }
 
+/// The rays under the feet of one batch of poses. The batch borrows both
+/// the index and the current object flags until all its workers have left.
+/// Only the first ray builds the smaller list, in the index's order.
+pub(super) struct SupportRays<'a> {
+    index: &'a PickIndex,
+    gpu: &'a [ObjGpu],
+    compact: bool,
+    entries: OnceLock<Vec<(usize, PickEntry)>>,
+}
+
+impl<'a> SupportRays<'a> {
+    pub(super) fn new(index: &'a PickIndex, gpu: &'a [ObjGpu], anchored: usize) -> Self {
+        Self {
+            index,
+            gpu,
+            // Copying most of a region for a few rays costs more than
+            // walking the index. Anchors include moving platforms, so
+            // their count is a cost hint only, never an exclusion.
+            compact: anchored > index.entries.len() / 2,
+            entries: OnceLock::new(),
+        }
+    }
+
+    pub(super) fn candidates(&self, ray: (Vec3, Vec3), out: &mut Vec<usize>) {
+        if !self.compact {
+            return self.index.ray_candidates(ray, out);
+        }
+        let entries = self.entries.get_or_init(|| {
+            self.index
+                .entries
+                .iter()
+                .copied()
+                .enumerate()
+                .filter(|(i, e)| {
+                    // The index can still describe a worn object just
+                    // detached. Only the current flags can rule it out.
+                    e.pickable() && (!(e.skinned || e.aside) || self.gpu.get(*i).is_some_and(ObjGpu::can_support_feet))
+                })
+                .collect()
+        });
+        let probe = Probe { ray, depth: None };
+        out.clear();
+        out.extend(entries.iter().filter(|(_, e)| e.candidate(&probe)).map(|(i, _)| *i));
+    }
+}
+
 impl PickIndex {
     /// A separate query for inventory placement; do not disturb hover's watch.
     pub fn ray_candidates(&self, ray: (Vec3, Vec3), out: &mut Vec<usize>) {
@@ -391,6 +449,7 @@ impl PickIndex {
 
     /// The object's bounds after a sync. A change around the watched
     /// search (where the object was, or where it is now) disturbs it.
+    #[inline]
     pub fn set(&mut self, idx: usize, e: PickEntry) {
         if self.entries.len() <= idx {
             if !e.pickable() {
@@ -404,15 +463,26 @@ impl PickIndex {
         if old.always != e.always || old.pickable() != e.pickable() || old.aside != e.aside {
             self.forget_class(idx);
         }
-        if old != e && !old.about(&e) {
-            if self.left_out(idx, &old) && self.left_out(idx, &e) {
-                if !self.disturbed && self.watch.is_some_and(|probe| old.concerns(&probe) || e.concerns(&probe)) {
-                    self.left_out_moves += 1;
-                }
+        // Most moving attachments are far from the ray. Only those near
+        // it need a class lookup. As in note(), the old bounds go first.
+        if !self.disturbed
+            && let Some(probe) = self.watch
+            && old != e
+            && !old.about(&e)
+        {
+            let by = if old.concerns(&probe) {
+                old.kind()
+            } else if e.concerns(&probe) {
+                e.kind()
+            } else {
                 return;
+            };
+            if self.left_out(idx, &old) && self.left_out(idx, &e) {
+                self.left_out_moves += 1;
+            } else {
+                self.disturbed = true;
+                self.disturbed_by = Some(by);
             }
-            self.note(old, old.kind());
-            self.note(e, e.kind());
         }
     }
 
@@ -1161,6 +1231,63 @@ mod tests {
     }
 
     #[test]
+    fn foot_rays_share_only_this_pose_batch_and_keep_the_same_supports() {
+        let mut index = PickIndex::default();
+        let mut gpu: Vec<_> = (0..6).map(|_| ObjGpu::default()).collect();
+        let worn = PickEntry {
+            aside: true,
+            ..sphere(6.0, 0.0, 1.0)
+        };
+        let rigged = PickEntry {
+            skinned: true,
+            ..always(5.0, 0.0)
+        };
+        let unbounded = PickEntry {
+            always: true,
+            ..sphere(5.0, 30.0, 0.0)
+        };
+        index.set(0, sphere(5.0, 0.0, 1.0));
+        index.set(1, worn);
+        index.set(2, rigged);
+        index.set(3, sphere(5.0, 8.0, 1.0));
+        index.set(4, rigged); // old flag: no longer rigged
+        index.set(5, unbounded);
+        index.watch(PROBE, false);
+        gpu[1].owner_avatar = Some(0);
+        gpu[2].rigged = true;
+
+        {
+            let rays = SupportRays::new(&index, &gpu, 4);
+            assert!(rays.entries.get().is_none());
+            std::thread::scope(|scope| {
+                for (ray, first) in [(RAY, 0), ((Vec3::Y * 8.0, Vec3::X), 3)] {
+                    let rays = &rays;
+                    scope.spawn(move || {
+                        let mut out = vec![usize::MAX];
+                        rays.candidates(ray, &mut out);
+                        assert_eq!(out, [first, 4, 5]);
+                    });
+                }
+            });
+            assert!(rays.entries.get().is_some());
+        }
+        // The next pose sees the object just detached, even before a new
+        // pick entry. Ordinary rays still include the rigged mesh.
+        gpu[1].owner_avatar = None;
+        let mut out = Vec::new();
+        SupportRays::new(&index, &gpu, 4).candidates(RAY, &mut out);
+        assert_eq!(out, [0, 1, 4, 5]);
+        let sparse = SupportRays::new(&index, &gpu, 3);
+        sparse.candidates(RAY, &mut out);
+        assert_eq!(out, [0, 1, 2, 4, 5]);
+        assert!(sparse.entries.get().is_none());
+        index.ray_candidates(RAY, &mut out);
+        assert_eq!(out, [0, 1, 2, 4, 5]);
+        assert_eq!(index.watch, Some(PROBE));
+        assert!(!index.disturbed);
+    }
+
+    #[test]
     fn drawn_hover_uses_rigid_bounds_but_never_rejects_a_rigged_mesh_by_its_proxy() {
         let mut index = PickIndex::default();
         let mut candidates = Candidates::default();
@@ -1210,6 +1337,7 @@ mod tests {
             bump_height_source: uuid::Uuid::nil(),
             te_alpha: 1.0,
             pbr_alpha: None,
+            waiting_pbr: false,
             legacy_alpha: None,
             legacy_glare: false,
             two_sided: false,
@@ -1231,6 +1359,7 @@ mod tests {
         assert_eq!(PickEntry::of(&g), PickEntry::NEVER);
         g.geom = Some(super::super::GeomKey::Prim { hash: 0, lod: 0 });
         assert!(PickEntry::of(&g).pickable()); // invisible faces still have geometry
+        assert_eq!(PickEntry::with_geometry(&g), PickEntry::of(&g));
         g.geom = None;
         g.faces.push(face());
         g.center = Vec3::new(1.0, 2.0, 3.0);
@@ -1414,6 +1543,23 @@ mod tests {
         index.watch(PROBE, true);
         index.reset();
         assert!(index.disturbed);
+    }
+
+    #[test]
+    fn a_moving_object_records_the_first_bounds_near_the_ray() {
+        let mut index = PickIndex::default();
+        index.set(0, sphere(3.0, 0.0, 0.4));
+        index.watch(PROBE, false);
+        index.set(0, always(3.0, 0.0));
+        assert_eq!(index.disturbed_by, Some(Disturbed::Bounded));
+        assert_eq!(index.next_unresolved(), Some(0));
+        index.set_class(0, class::KNOWN | class::OFF_POINT);
+        index.set(0, sphere(3.0, 30.0, 0.4));
+        assert_eq!(index.disturbed_by, Some(Disturbed::Bounded));
+        assert_eq!(index.classes[0], 0);
+        index.watch(PROBE, false);
+        index.set(0, always(3.0, 0.0));
+        assert_eq!(index.disturbed_by, Some(Disturbed::Always));
     }
 
     #[test]
@@ -1760,6 +1906,7 @@ mod tests {
         let key = GeomKey::Mesh {
             id: uuid::Uuid::from_u128(77),
             lod: 0,
+            alt: 0,
         };
         let uvs = vec![[0.0; 2]; positions.len()];
         scene.geoms.insert(
@@ -1782,6 +1929,15 @@ mod tests {
         // The reference must not queue the hierarchy before the cold search.
         let full = scene.selection_pick(&world, Some(ray), depth, false, false, 100.0).1;
         assert_eq!(full, Some(front));
+        // No slots left: the same support ray must stay exact and a later
+        // hover ray must still be able to request this face.
+        let jobs = scene.jobs.clone();
+        let available = jobs.pick_slots.swap(0, std::sync::atomic::Ordering::Relaxed);
+        scene.exact_tests.take();
+        let cold = scene.support_hit(&world, front, ray, Instant::now()).unwrap();
+        let [_, _, triangles, hierarchies] = scene.exact_tests.take();
+        assert_eq!((triangles, hierarchies), (2 * N as u64 * N as u64, 0));
+        jobs.pick_slots.store(available, std::sync::atomic::Ordering::Relaxed);
         // every triangle the first time, and the hierarchy is asked for
         scene.exact_tests.take();
         assert_eq!(scene.hover_object(&world, Some(ray), depth, 100.0), full);
@@ -1790,12 +1946,16 @@ mod tests {
         let geom = scene.geom_ready(&key).unwrap();
         let face = geom.pick_faces[0].as_ref().unwrap();
         let waited = Instant::now();
-        while face.accel.get_or_ask(|| panic!("asked twice")).is_none() {
+        while face.accel.ready().is_none() {
             assert!(waited.elapsed() < Duration::from_secs(20), "the hierarchy was not built");
             std::thread::sleep(Duration::from_millis(2));
         }
         // then the same answer without them
         assert_eq!(scene.hover_object(&world, Some(ray), depth, 101.0), full);
+        let [_, _, triangles, hierarchies] = scene.exact_tests.take();
+        assert_eq!((triangles, hierarchies), (0, 1));
+        let warm = scene.support_hit(&world, front, ray, Instant::now()).unwrap();
+        assert_eq!((warm.t, warm.normal, warm.uv), (cold.t, cold.normal, cold.uv));
         let [_, _, triangles, hierarchies] = scene.exact_tests.take();
         assert_eq!((triangles, hierarchies), (0, 1));
         // beside the grid's side: nothing either way

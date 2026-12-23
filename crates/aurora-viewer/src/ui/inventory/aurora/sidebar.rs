@@ -44,6 +44,8 @@ pub struct Sidebar {
     /// The explorer's folder last shown: a new one opens its ancestors and
     /// scrolls into sight.
     pub(super) shown: Uuid,
+    /// `persist` has read the layout, and the revision it last wrote.
+    keep: super::super::rows::OpenKeep,
     #[cfg(test)]
     pub(super) drawn: std::collections::HashMap<Uuid, Rect>,
     #[cfg(test)]
@@ -64,6 +66,12 @@ impl Sidebar {
             id = rules::parent(inv, parent);
         }
         true
+    }
+
+    /// The main window's open folders, shared with the plain tree
+    /// (`rows::OpenKeep`).
+    fn persist(&mut self, ctx: &egui::Context, id: egui::Id) {
+        self.keep.sync(ctx, id, &mut self.open, &mut self.revision);
     }
 
     fn set_open(&mut self, id: Uuid, open: bool) {
@@ -193,8 +201,10 @@ fn folder_target(
     menu::context_menu(response, p, |ui| context::show(ui, p, inv, id, st, prefs, facts, actions));
 }
 
-/// Show the explorer in `folder`.
+/// Show the explorer in `folder`: the user's own move, which a copied
+/// folder still waiting does not undo (`InventoryUi::view_changed`).
 fn browse(st: &mut InventoryUi, prefs: &InventoryPreferences, folder: Uuid) {
+    st.view_changed();
     set_tab(st, prefs, 0);
     st.search.clear();
     st.browse = folder;
@@ -298,9 +308,12 @@ fn quick_access(
             ui.painter()
                 .hline(response.rect.x_range(), response.rect.top(), egui::Stroke::new(2.0, p.violet));
         }
-        if let Some(moved) = handle
-            .dnd_release_payload::<PinDrag>()
-            .or_else(|| response.dnd_release_payload::<PinDrag>())
+        // asked only for a pin: egui takes the cargo before it checks its type,
+        // so an item or a folder let go here would never reach `folder_target`
+        if egui::DragAndDrop::has_payload_of_type::<PinDrag>(ui.ctx())
+            && let Some(moved) = handle
+                .dnd_release_payload::<PinDrag>()
+                .or_else(|| response.dnd_release_payload::<PinDrag>())
         {
             reorder(&mut prefs.pinned, moved.0, id);
             st.preferences_dirty = true;
@@ -514,6 +527,13 @@ pub(super) fn show(
     ui.add_space(2.0);
     // The folders.
     st.view.prepare(inv, prefs.sort_for(st.tab));
+    // the main window's folders, shared with the plain tree and kept with
+    // the layout: read before this frame changes them, so what the compact
+    // list opened or closed is not written over (#6180)
+    let shared = st.is_main() && !scoped;
+    if shared {
+        st.side.persist(ui.ctx(), egui::Id::unique("inventory_open_folders"));
+    }
     let follow = st.side.follow(inv, st.browse, base);
     let mut collapsed = false;
     if !st.result_view()
@@ -527,7 +547,18 @@ pub(super) fn show(
         }
         collapsed = !open;
     }
+    if shared {
+        st.side.persist(ui.ctx(), egui::Id::unique("inventory_open_folders"));
+    }
     st.side.prepare(&st.view, inv, base, prefs.show_library);
+    // an open folder asks for its contents, with the plain tree's paced
+    // retry of a failed read (`rows::scroll`)
+    let now = std::time::Instant::now();
+    for row in &st.side.rows {
+        if row.open {
+            inv.request_shown(row.id, now);
+        }
+    }
     let trash = rules::system(inv, 14).filter(|_| !scoped);
     let foot = if trash.is_some() { ROW + 8.0 } else { 0.0 };
     let height = (ui.available_height() - foot).max(ROW);
@@ -535,7 +566,7 @@ pub(super) fn show(
     // Keep show_rows' virtual pitch identical to the rows laid out below.
     let spacing = ui.spacing().item_spacing.y;
     ui.spacing_mut().item_spacing.y = 0.0;
-    let mut area = egui::ScrollArea::vertical()
+    let mut area = crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("aurora_inventory_side_folders")
         .max_height(height)
         .auto_shrink([false, false]);
@@ -653,6 +684,98 @@ mod tests {
 
     fn id(n: u128) -> Uuid {
         Uuid::from_u128(n)
+    }
+
+    #[test]
+    fn the_column_and_the_plain_tree_share_their_open_folders() {
+        let key = egui::Id::unique("test_shared_open");
+        let ctx = egui::Context::default();
+        let mut side = Sidebar::default();
+        let mut plain = super::super::super::rows::PlainTree::default();
+        side.persist(&ctx, key);
+        plain.persist(&ctx, key);
+        side.set_open(id(2), true);
+        side.persist(&ctx, key);
+        plain.persist(&ctx, key);
+        assert!(plain.is_open(id(2)), "opened in the column, open in the list");
+        plain.set_open(id(3), true);
+        plain.persist(&ctx, key);
+        side.persist(&ctx, key);
+        assert_eq!(side.open, HashSet::from([id(2), id(3)]));
+    }
+
+    /// A tree with a change not written yet lays it over the other tree's
+    /// newer set, instead of writing over it or losing its own.
+    #[test]
+    fn both_trees_changed_in_one_frame_keep_both_changes() {
+        let key = egui::Id::unique("test_shared_both");
+        let ctx = egui::Context::default();
+        let mut side = Sidebar::default();
+        let mut plain = super::super::super::rows::PlainTree::default();
+        side.set_open(id(1), true);
+        side.persist(&ctx, key);
+        plain.persist(&ctx, key);
+        side.set_open(id(2), true);
+        plain.set_open(id(1), false);
+        plain.set_open(id(3), true);
+        side.persist(&ctx, key);
+        plain.persist(&ctx, key);
+        side.persist(&ctx, key);
+        assert_eq!(side.open, HashSet::from([id(2), id(3)]));
+        assert!(plain.is_open(id(2)) && plain.is_open(id(3)) && !plain.is_open(id(1)));
+    }
+
+    /// A folder opened before the tree first read the layout (a search
+    /// result, the Open button) stays open over the restored set.
+    #[test]
+    fn a_folder_opened_before_the_first_read_stays_open() {
+        let key = egui::Id::unique("test_shared_first");
+        let ctx = egui::Context::default();
+        ctx.data_mut(|d| d.insert_persisted(key, HashSet::from([id(1)])));
+        let mut plain = super::super::super::rows::PlainTree::default();
+        plain.set_open(id(4), true);
+        plain.persist(&ctx, key);
+        assert!(plain.is_open(id(1)) && plain.is_open(id(4)));
+        let mut side = Sidebar::default();
+        side.persist(&ctx, key);
+        assert_eq!(side.open, HashSet::from([id(1), id(4)]));
+    }
+
+    /// The column reads the shared set before its frame opens the
+    /// ancestors of a folder browsed to, so what the compact list opened
+    /// meanwhile stays open (the order of `show`).
+    #[test]
+    fn the_column_keeps_what_the_list_opened_when_it_follows_a_folder() {
+        let key = egui::Id::unique("test_shared_follow");
+        let ctx = egui::Context::default();
+        let mut side = Sidebar::default();
+        let mut plain = super::super::super::rows::PlainTree::default();
+        side.persist(&ctx, key);
+        plain.persist(&ctx, key);
+        plain.set_open(id(2), true);
+        plain.persist(&ctx, key);
+        // the column's next frame: read, then follow the browsed folder
+        side.persist(&ctx, key);
+        side.set_open(id(5), true);
+        side.persist(&ctx, key);
+        assert_eq!(side.open, HashSet::from([id(2), id(5)]));
+        plain.persist(&ctx, key);
+        assert!(plain.is_open(id(2)) && plain.is_open(id(5)));
+    }
+
+    #[test]
+    fn the_open_folders_come_back_in_a_new_session() {
+        let key = egui::Id::unique("test_side_open");
+        let ctx = egui::Context::default();
+        let mut first = Sidebar::default();
+        first.persist(&ctx, key);
+        first.set_open(id(2), true);
+        first.set_open(id(3), true);
+        first.set_open(id(3), false);
+        first.persist(&ctx, key);
+        let mut second = Sidebar::default();
+        second.persist(&ctx, key);
+        assert_eq!(second.open, HashSet::from([id(2)]));
     }
 
     #[test]

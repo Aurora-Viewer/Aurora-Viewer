@@ -6,6 +6,8 @@
 //   newview/tests/llworldmipmap_test.cpp
 //     Copyright (C) 2001-2013, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Liru Færs and Shyotl Kuhr (Singularity Viewer,
+//     map tiles of variable size regions) and Cinder Roxley (their port)
 //   newview/llnetmap.cpp, newview/llviewerregion.cpp
 //     [SL:KB] World-MinimapOverlay patch by Kitty Barnett (Catznip)
 //     originally LGPL 2.1 only
@@ -101,6 +103,9 @@ struct Entry {
     /// gap in the region pictures until MISSING_RETRY has passed, its
     /// texture still drawn.
     refetch_failed: Option<Instant>,
+    /// When the tile's texture came (its pixels read again since leave it
+    /// as it is): the world map fades in a tile that has just come.
+    came: Instant,
 }
 
 type Key = (u32, u32, u32);
@@ -121,6 +126,10 @@ pub struct MapTiles {
     composed_tx: crossbeam_channel::Sender<Composed>,
     composed_rx: crossbeam_channel::Receiver<Composed>,
     disk: PathBuf,
+    /// AURORA_DEMO_MAP=…,globe: with no map server, a tile never asked
+    /// stays pending rather than missing, so that the made-up coarse tiles
+    /// keep showing under the finer levels.
+    demo_pending: bool,
 }
 
 impl MapTiles {
@@ -140,7 +149,8 @@ impl MapTiles {
             rx,
             composed_tx,
             composed_rx,
-            disk: crate::settings::cache_dir().join("maptiles"),
+            disk: disk_dir(),
+            demo_pending: false,
         }
     }
 
@@ -168,11 +178,37 @@ impl MapTiles {
         !self.base_url.is_empty() && self.rt.is_some()
     }
 
+    /// AURORA_DEMO_MAP=…,globe: a made-up tile, ready as if downloaded (the
+    /// offline demo has no map server).
+    pub fn insert_ready(&mut self, level: u32, x: u32, y: u32, tex: egui::TextureHandle) {
+        self.demo_pending = true;
+        let now = Instant::now();
+        self.tiles.insert(
+            (level, x, y),
+            Entry {
+                tile: Tile::Ready(tex, None),
+                used: now,
+                keep: false,
+                kept: now,
+                refetch_failed: None,
+                came: now,
+            },
+        );
+    }
+
     /// Tile texture at a level and tile corner (region units), queued for
     /// download when `load` and unknown (LLWorldMipmap::getObjectsTile).
     /// `Err(true)` = settled without an image (missing), `Err(false)` = pending.
     pub fn get(&mut self, level: u32, x: u32, y: u32, load: bool) -> Result<egui::TextureHandle, bool> {
         self.touch(level, x, y, load, false).map(|(tex, _)| tex)
+    }
+
+    /// [`get`](Self::get), with how long ago the tile's texture came: the
+    /// world map fades a tile in that has just come.
+    pub fn get_with_age(&mut self, level: u32, x: u32, y: u32, load: bool) -> Result<(egui::TextureHandle, Duration), bool> {
+        let (tex, _) = self.touch(level, x, y, load, false)?;
+        let age = self.tiles.get(&(level, x, y)).map_or(Duration::MAX, |e| e.came.elapsed());
+        Ok((tex, age))
     }
 
     /// Level-1 tiles of one region, north up, as a single texture, for the
@@ -269,7 +305,7 @@ impl MapTiles {
             };
         }
         if !load || !self.enabled() {
-            return Err(!self.enabled());
+            return Err(!self.enabled() && !self.demo_pending);
         }
         self.tiles.insert(
             key,
@@ -279,6 +315,7 @@ impl MapTiles {
                 keep,
                 kept: now,
                 refetch_failed: None,
+                came: now,
             },
         );
         self.queue.push_back(key);
@@ -293,8 +330,13 @@ impl MapTiles {
                 continue;
             };
             e.tile = match (img, std::mem::replace(&mut e.tile, Tile::Loading)) {
-                (Some(ci), _) => {
+                (Some(ci), before) => {
                     e.refetch_failed = None;
+                    // a tile drawn already, whose pixels were read again,
+                    // does not fade in a second time
+                    if !matches!(before, Tile::Refetch(..)) {
+                        e.came = Instant::now();
+                    }
                     // one buffer for the texture upload and the kept pixels
                     let image = Arc::new(ci);
                     let pixels = e.keep.then(|| {
@@ -381,36 +423,48 @@ impl MapTiles {
             return;
         };
         self.in_flight += 1;
-        let name = format!("map-{}-{}-{}-objects.jpg", key.0, key.1, key.2);
-        let url = format!("{}{}", self.base_url, name);
-        let path = self.disk.join(format!("{:08x}", fxhash(&self.base_url))).join(&name);
+        let (url, disk) = (self.base_url.clone(), self.disk.clone());
         let tx = self.tx.clone();
         rt.spawn(async move {
-            let fresh = std::fs::metadata(&path)
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|t| SystemTime::now().duration_since(t).ok())
-                .is_some_and(|age| age < DISK_MAX_AGE);
-            let mut bytes = if fresh { std::fs::read(&path).ok() } else { None };
-            if bytes.is_none()
-                && let Ok(r) = http.get(&url).timeout(Duration::from_secs(20)).send().await
-                && r.status().is_success()
-                && let Ok(b) = r.bytes().await
-            {
-                if let Some(dir) = path.parent() {
-                    let _ = std::fs::create_dir_all(dir);
-                }
-                let _ = std::fs::write(&path, &b);
-                bytes = Some(b.to_vec());
-            }
-            let img = bytes.and_then(|b| {
-                let img = image::load_from_memory_with_format(&b, image::ImageFormat::Jpeg).ok()?.to_rgba8();
+            let img = fetch(&http, &url, &disk, key).await.map(|img| {
                 let (w, h) = img.dimensions();
-                Some(egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], img.as_raw()))
+                egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], img.as_raw())
             });
             let _ = tx.send((key, img));
         });
     }
+}
+
+/// Where the tiles are kept on the disk.
+pub(crate) fn disk_dir() -> PathBuf {
+    crate::settings::cache_dir().join("maptiles")
+}
+
+/// One tile (level, corner), from the disk while it is fresh, else from the
+/// map server; None when there is none. Shared with the far terrain.
+pub(crate) async fn fetch(http: &reqwest::Client, base_url: &str, disk: &std::path::Path, key: Key) -> Option<image::RgbaImage> {
+    let name = format!("map-{}-{}-{}-objects.jpg", key.0, key.1, key.2);
+    let url = format!("{base_url}{name}");
+    let path = disk.join(format!("{:08x}", fxhash(base_url))).join(&name);
+    let fresh = std::fs::metadata(&path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| SystemTime::now().duration_since(t).ok())
+        .is_some_and(|age| age < DISK_MAX_AGE);
+    let mut bytes = if fresh { std::fs::read(&path).ok() } else { None };
+    if bytes.is_none()
+        && let Ok(r) = http.get(&url).timeout(Duration::from_secs(20)).send().await
+        && r.status().is_success()
+        && let Ok(b) = r.bytes().await
+    {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(&path, &b);
+        bytes = Some(b.to_vec());
+    }
+    let img = image::load_from_memory_with_format(&bytes?, image::ImageFormat::Jpeg).ok()?;
+    Some(img.to_rgba8())
 }
 
 fn fxhash(s: &str) -> u32 {
@@ -625,6 +679,7 @@ mod tests {
                 keep,
                 kept: Instant::now(),
                 refetch_failed: None,
+                came: Instant::now(),
             },
         );
         tex
@@ -689,6 +744,32 @@ mod tests {
         let tex = ready(&ctx, &mut tiles, (1, 21, 20), true);
         tiles.tiles.get_mut(&(1, 21, 20)).expect("tile").tile = Tile::Refetch(tex, true);
         assert_eq!(tiles.region_picture(20, 20, 2, 1).map(|t| t.id()), Ok(picture.id()));
+    }
+
+    /// The world map fades in a tile that has just come, once: its pixels
+    /// read again for a region picture leave it as it was.
+    #[test]
+    fn a_tile_comes_once_for_the_world_map_s_fade() {
+        let ctx = egui::Context::default();
+        let (mut tiles, _rt) = configured();
+        let key = (1, 30, 30);
+        let long_ago = Instant::now().checked_sub(Duration::from_secs(5)).expect("uptime");
+        let pixels = || egui::ColorImage::filled([1, 1], egui::Color32::from_rgb(30, 0, 0));
+        assert_eq!(tiles.get_with_age(1, 30, 30, true).map(|_| ()), Err(false), "asked");
+        let entry = tiles.tiles.get_mut(&key).expect("tile");
+        entry.tile = Tile::Loading;
+        entry.came = long_ago;
+        tiles.tx.send((key, Some(pixels()))).expect("channel");
+        tiles.update(&ctx);
+        let (tex, age) = tiles.get_with_age(1, 30, 30, true).expect("downloaded");
+        assert!(age < Duration::from_secs(1), "it has just come");
+        let entry = tiles.tiles.get_mut(&key).expect("tile");
+        entry.tile = Tile::Refetch(tex, true);
+        entry.came = long_ago;
+        tiles.tx.send((key, Some(pixels()))).expect("channel");
+        tiles.update(&ctx);
+        let (_, age) = tiles.get_with_age(1, 30, 30, true).expect("read again");
+        assert!(age >= Duration::from_secs(5), "drawn already: no second fade");
     }
 
     /// A map block's size is capped at the largest region, as the

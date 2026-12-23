@@ -27,6 +27,13 @@
 
 use ash::vk;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+/// A page made or given back in longer than this is logged, with the time
+/// of each call (the walk of 2026-12-13: a page made in 44 ms by the page
+/// thread held the render thread as long; which call, and whether the
+/// render thread itself was giving one back, the log did not say).
+const SLOW: Duration = Duration::from_millis(4);
 
 /// Pages made here and alive, and the bytes of video memory they hold.
 static LIVE: AtomicU32 = AtomicU32::new(0);
@@ -113,6 +120,7 @@ pub fn texture(device: &wgpu::Device, desc: &wgpu::TextureDescriptor, integrated
         .usage(usage)
         .sharing_mode(vk::SharingMode::EXCLUSIVE)
         .initial_layout(vk::ImageLayout::UNDEFINED);
+    let started = Instant::now();
     // SAFETY: a valid create info on the device wgpu opened; the image is
     // destroyed on every path below where it is not handed to wgpu.
     let image = match unsafe { raw.create_image(&info, None) } {
@@ -129,6 +137,7 @@ pub fn texture(device: &wgpu::Device, desc: &wgpu::TextureDescriptor, integrated
         unsafe { raw.destroy_image(image, None) };
         return None;
     };
+    let imaged = Instant::now();
     let mut own = vk::MemoryDedicatedAllocateInfo::default().image(image);
     let mut allocate = |type_index| {
         let alloc = vk::MemoryAllocateInfo::default()
@@ -168,11 +177,13 @@ pub fn texture(device: &wgpu::Device, desc: &wgpu::TextureDescriptor, integrated
             return Some(Err(format!("video memory not allocated ({e})")));
         }
     };
+    let allocated = Instant::now();
     LIVE.fetch_add(1, Ordering::Relaxed);
     BYTES.fetch_add(needs.size, Ordering::Relaxed);
     let owner = raw.clone();
     let size = needs.size;
     let release: wgpu::hal::DropCallback = Box::new(move || {
+        let started = Instant::now();
         // SAFETY: wgpu-hal calls this once, when it destroys the texture,
         // after the last submission that used it: nothing uses the image
         // nor its memory any more.
@@ -182,6 +193,17 @@ pub fn texture(device: &wgpu::Device, desc: &wgpu::TextureDescriptor, integrated
         }
         LIVE.fetch_sub(1, Ordering::Relaxed);
         BYTES.fetch_sub(size, Ordering::Relaxed);
+        // (on the thread whose poll of the device found the page done with:
+        // the render thread's, most often)
+        let took = started.elapsed();
+        if took > SLOW {
+            log::info!(
+                "texture page memory: {} MB given back in {:.1} ms on {}",
+                size >> 20,
+                took.as_secs_f32() * 1000.0,
+                std::thread::current().name().unwrap_or("an unnamed thread")
+            );
+        }
     });
     // SAFETY: the image was created for `hal_desc` on this device; with a
     // drop callback and External memory, wgpu-hal destroys neither and
@@ -192,6 +214,19 @@ pub fn texture(device: &wgpu::Device, desc: &wgpu::TextureDescriptor, integrated
     // UNDEFINED layout of a new image. Its texels are undefined: like the
     // pages made by wgpu, no layer is read before it is written (textures.rs).
     let texture = unsafe { device.create_texture_from_hal::<wgpu::hal::api::Vulkan>(hal_texture, desc, wgpu::TextureUses::UNINITIALIZED) };
+    let took = started.elapsed();
+    if took > SLOW {
+        let ms = |from: Instant, to: Instant| (to - from).as_secs_f32() * 1000.0;
+        log::info!(
+            "texture page memory: {} MB made in {:.1} ms (image {:.1}, memory and binding {:.1}, wgpu {:.1}) on {}",
+            size >> 20,
+            took.as_secs_f32() * 1000.0,
+            ms(started, imaged),
+            ms(imaged, allocated),
+            ms(allocated, Instant::now()),
+            std::thread::current().name().unwrap_or("an unnamed thread")
+        );
+    }
     Some(Ok(texture))
 }
 

@@ -87,7 +87,9 @@ dragging a handle switch to `violet_light`, like any selection.
   minimap keeps the Legacy Viewer's opacity with the border and the shadow of the
   windows. Menus, submenus, right-click menus and drop-down lists get this
   glass from a single place (`menu::glaze`, at the end of the frame, in the
-  world): a new menu has nothing to do to get it.
+  world): a new menu has nothing to do to get it. Only a menu over an opaque
+  part of a window (the import preview's stage) calls `menu::over_window` in
+  its rows, so that its glass blurs the window and not the world behind it.
   Gradients are reserved for brand elements (login background, auroras,
   fill of the progress bar).
 - **Preferences › Aurora.** The page of what Aurora does differently from
@@ -115,6 +117,13 @@ dragging a handle switch to `violet_light`, like any selection.
   loading and teleport banners slide in the same way. An instantaneous
   level (microphone) goes through `widgets::level`, which only smooths the
   jitter between two measurements. Never `egui::ProgressBar`.
+- **Vehicle instruments.** Flat tiles, all built alike: the name at the top
+  left, one aside at the top right, then one large figure with one thick arc
+  with round ends, or one picture in plain colours. No metal, no reflection,
+  no needle, no frame inside the tile. The speed and the lap arcs, which
+  fill like a progress bar, carry the brand gradient; every other one is a
+  single colour, `violet_light` while all is well, `amber`, then `danger`. A
+  warning is a solid `danger` strip across the bottom.
 - **Microphone button and panel.** The microphone stays in the centre of
   its button, like the neighbouring icons; the arrow that follows it points
   to the panel it opens above the bar. The panel (window glass) gives the

@@ -173,7 +173,7 @@ pub struct BuyLandUi {
 }
 
 fn wrapped(ui: &mut egui::Ui, text: RichText) {
-    ui.add(egui::Label::new(text).wrap());
+    ui.add(egui::Label::new(text).wrap().selectable(true));
 }
 
 impl BuyLandUi {
@@ -713,7 +713,7 @@ impl BuyLandUi {
                     |ui| {
                         ui.allocate_ui_with_layout(Vec2::new(LEFT_W, body_h), egui::Layout::top_down(egui::Align::Min), |ui| {
                             ui.set_width(LEFT_W);
-                            egui::ScrollArea::vertical()
+                            crate::ui::scroll_area::ScrollArea::vertical()
                                 .id_salt("buy_land_left")
                                 .auto_shrink([false, false])
                                 .show(ui, |ui| {
@@ -1166,7 +1166,7 @@ impl BuyLandUi {
                     ui.set_width(ui.available_width());
                     // the text reads from its top, whatever the column's layout
                     ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                        egui::ScrollArea::vertical()
+                        crate::ui::scroll_area::ScrollArea::vertical()
                             .id_salt("buy_land_covenant")
                             .max_height(box_h)
                             .min_scrolled_height(box_h)
@@ -1198,7 +1198,7 @@ impl BuyLandUi {
                 widgets::glyph(ui, "shopping-cart-filled", p.violet_light, 20.0);
                 ui.label(RichText::new(aurora_i18n::tr!("buy-land-title")).size(17.0).strong().color(p.ink));
             });
-            ui.label(RichText::new(aurora_i18n::tr!("currency-confirm-intro")).color(p.ink));
+            crate::ui::widgets::dialog_text(ui, RichText::new(aurora_i18n::tr!("currency-confirm-intro")).color(p.ink));
             for line in &lines {
                 wrapped(ui, RichText::new(line).strong().color(p.ink));
             }

@@ -1,8 +1,10 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/llinventoryfilter.cpp, newview/llinventoryfilter.h,
-//   newview/llinventorygallery.cpp, newview/llinventorygallery.h
-//     Copyright (C) 2010-2023, Linden Research, Inc.
+//   newview/llinventorygallery.cpp, newview/llinventorygallery.h,
+//   newview/llinventoryobserver.cpp, newview/llinventoryobserver.h,
+//   newview/llinventorypanel.cpp
+//     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
@@ -28,7 +30,7 @@ mod details;
 pub(super) mod filter;
 mod gallery;
 mod history;
-pub(super) mod marquee;
+pub(crate) mod marquee;
 mod rights;
 pub(super) mod rows;
 mod sidebar;
@@ -155,11 +157,15 @@ pub fn demo_place(ctx: &egui::Context, frame: u64) {
             | "aurora-system-folders"
             | "aurora-gallery-system-folders"
             | "aurora-filtered"
+            | "aurora-recent-date-cleared"
             | "aurora-gallery-large"
             | "aurora-explorer"
             | "aurora-explorer-path"
             | "aurora-explorer-menu"
             | "aurora-explorer-undo"
+            | "aurora-explorer-band"
+            | "aurora-explorer-band-selected"
+            | "aurora-explorer-band-empty"
             | "aurora-explorer-tabs"
             | "aurora-explorer-split"
             | "aurora-combination"
@@ -251,12 +257,27 @@ pub fn sync_state(p: &Palette, inv: &Inventory, st: &InventoryUi) -> (egui::Colo
     }
 }
 
-/// What the shortcuts count, kept until the inventory, the recent cutoff
-/// or what is worn changes, and rebuilt at most twice a second.
+/// What the shortcuts count. Counted once, then followed from the items
+/// the inventory changes (`Items::changed_since`), as the Second Life
+/// viewer's panels follow an LLInventoryObserver's changed ids: counting
+/// 300,000 items again cost a frame of about 40 ms at every wear or detach.
+/// Everything is counted again when the folders move, the recent cutoff or
+/// the searched folders change, at most twice a second.
 #[derive(Default)]
 pub struct Counts {
-    key: Option<(u64, i64, usize, bool, bool, bool)>,
+    /// The cutoff, the searched folders and the folders' places it counted
+    /// with (`Counts::shape`).
+    key: Option<(i64, bool, bool, bool, u64)>,
     at: Option<std::time::Instant>,
+    generation: Option<u64>,
+    /// The item journal's revision the counts follow.
+    revision: u64,
+    /// The folders the Recent count leaves out (Trash, outfits, Library,
+    /// as the options say).
+    skipped: view::IdSet,
+    cutoff: i64,
+    recent_ids: view::IdSet,
+    favorite_items: view::IdSet,
     pub recent: usize,
     pub favorites: usize,
     pub received: usize,
@@ -264,42 +285,101 @@ pub struct Counts {
 }
 
 impl Counts {
-    fn update(&mut self, inv: &Inventory, prefs: &InventoryPreferences, worn: usize) {
+    /// The folders' places and types, order-free: a change of any moves
+    /// what the scopes hold.
+    fn shape(inv: &Inventory) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut sum = inv.folders.len() as u64;
+        for (id, f) in &inv.folders {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            (id, f.info.parent, f.info.type_default, f.library).hash(&mut hasher);
+            sum = sum.wrapping_add(hasher.finish());
+        }
+        sum
+    }
+
+    fn is_recent(&self, it: &aurora_net::inventory::InvItem) -> bool {
+        it.created_at > 0 && it.created_at >= self.cutoff && !self.skipped.contains(&it.parent)
+    }
+
+    fn update(&mut self, inv: &Inventory, prefs: &InventoryPreferences) {
         use rayon::prelude::*;
+        if self.generation == Some(inv.generation) && self.at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(1)) {
+            return;
+        }
         let cutoff = view::recent_cutoff(prefs, view::now());
         let key = (
-            inv.generation,
             cutoff,
-            worn,
             prefs.search_trash,
             prefs.search_library,
             prefs.search_outfits,
+            Self::shape(inv),
         );
-        if self.key == Some(key) || self.at.is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(500)) {
-            return;
+        let followed = self.key == Some(key)
+            && inv
+                .items
+                .changed_since(self.revision)
+                .map(|changed| {
+                    for id in changed {
+                        match inv.items.get(&id) {
+                            Some(it) => {
+                                if self.is_recent(it) {
+                                    self.recent_ids.insert(id);
+                                } else {
+                                    self.recent_ids.remove(&id);
+                                }
+                                if it.favorite {
+                                    self.favorite_items.insert(id);
+                                } else {
+                                    self.favorite_items.remove(&id);
+                                }
+                            }
+                            None => {
+                                self.recent_ids.remove(&id);
+                                self.favorite_items.remove(&id);
+                            }
+                        }
+                    }
+                })
+                .is_some();
+        if !followed {
+            if self.key.is_some() && self.at.is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(500)) {
+                return;
+            }
+            let roots = |kinds: &[i32]| kinds.iter().filter_map(|kind| rules::system(inv, *kind)).collect::<Vec<_>>();
+            let mut skipped = view::IdSet::default();
+            // The Recent tab's items (LLInventoryFilter::checkAgainstFilterType
+            // with the "since logout" age), in the folders it searches.
+            if !prefs.search_trash {
+                skipped.extend(view::within(inv, &roots(&[14])));
+            }
+            if !prefs.search_outfits {
+                skipped.extend(view::within(inv, &roots(&[46, 48])));
+            }
+            if !prefs.search_library {
+                skipped.extend(view::within(inv, &[inv.lib_root]));
+            }
+            self.skipped = skipped;
+            self.cutoff = cutoff;
+            let this = &*self;
+            let recent_ids = inv
+                .items
+                .par_iter()
+                .filter(|(_, it)| this.is_recent(it))
+                .map(|(id, _)| *id)
+                .collect();
+            // Count explicit favorites, not every outfit link whose original
+            // has a star (LLInventoryFavoritesItemsPanel::findAndInitRootContent).
+            let favorite_items = inv.items.par_iter().filter(|(_, it)| it.favorite).map(|(id, _)| *id).collect();
+            self.recent_ids = recent_ids;
+            self.favorite_items = favorite_items;
+            self.key = Some(key);
         }
-        self.key = Some(key);
+        self.revision = inv.items.revision();
+        self.generation = Some(inv.generation);
         self.at = Some(std::time::Instant::now());
-        let roots = |kinds: &[i32]| kinds.iter().filter_map(|kind| rules::system(inv, *kind)).collect::<Vec<_>>();
-        let trash = view::within(inv, &roots(&[14]));
-        let outfits = view::within(inv, &roots(&[46, 48]));
-        let library = view::within(inv, &[inv.lib_root]);
-        // The Recent tab's items (LLInventoryFilter::checkAgainstFilterType
-        // with the "since logout" age), in the folders it searches.
-        self.recent = inv
-            .items
-            .par_iter()
-            .filter(|(_, it)| {
-                it.created_at > 0
-                    && it.created_at >= cutoff
-                    && (prefs.search_trash || !trash.contains(&it.parent))
-                    && (prefs.search_outfits || !outfits.contains(&it.parent))
-                    && (prefs.search_library || !library.contains(&it.parent))
-            })
-            .count();
-        // Count explicit favorites, not every outfit link whose original
-        // has a star (LLInventoryFavoritesItemsPanel::findAndInitRootContent).
-        self.favorites = inv.items.values().filter(|it| it.favorite).count() + inv.folders.values().filter(|f| f.info.favorite).count();
+        self.recent = self.recent_ids.len();
+        self.favorites = self.favorite_items.len() + inv.folders.values().filter(|f| f.info.favorite).count();
         let held = |kind: i32| {
             rules::system(inv, kind)
                 .and_then(|id| inv.folders.get(&id))
@@ -335,13 +415,16 @@ pub(super) fn contents(
         explorer: false,
     });
     controls::init_filters(st, prefs);
-    if st.scope.is_nil() {
-        st.counts.update(inv, prefs, facts.worn.len());
+    // the counts are the sidebar's, which the narrow window has not
+    if st.scope.is_nil() && layout != Layout::Compact {
+        let _timed = crate::frame_profile::Scope::new("inv_counts");
+        st.counts.update(inv, prefs);
     }
     // A folder window's explorer stays under its folder.
     let base = base(inv, st);
     if st.browse.is_nil() || !inv.folders.contains_key(&st.browse) || (base != inv.root && !rules::under(inv, st.browse, base)) {
         st.browse = base;
+        st.browse_moved_itself();
     }
     if layout != Layout::Compact {
         st.demo_explorer_now(inv);
@@ -612,6 +695,11 @@ fn explorer_list(
         Layout::Wide => toolbar::chips(ui, p, st, prefs),
         _ => toolbar::breadcrumb_row(ui, p, inv, st, prefs, facts, actions),
     }
+    // a copied folder still waiting (`show_copied_folder`) gives up its
+    // reveal before it would take the explorer back to its folder, when the
+    // sidebar or the chips just went elsewhere this frame
+    st.sees_shared_view(prefs);
+    st.drop_stale_pending();
     let list_id = ui.scope_id().with("aurora_inventory_list");
     let Some(mut frame) = st.aurora else { return };
     frame.rights = prefs.rights;
@@ -629,6 +717,9 @@ fn explorer_list(
     // the folder filter's bar, for the folder shown (a search has its own)
     if explore {
         filter::bar(ui, p, st);
+        // what the user just typed there cancels a copied folder waiting,
+        // before its reveal would empty the filter in another folder
+        st.drop_stale_pending();
     }
     // A search or a filter lists its results, from every folder, as rows:
     // the tiles show one folder.
@@ -641,6 +732,10 @@ fn explorer_list(
     if shown == view::ExplorerView::List {
         rows::header(ui, p, frame, list_id, prefs, st.tab, &mut st.column_fit);
         frame.columns = prefs.explorer;
+        // a sort a column title just chose cancels a copied folder still
+        // waiting, before its reveal below would move the explorer
+        st.sees_shared_view(prefs);
+        st.drop_stale_pending();
     }
     st.aurora = Some(frame);
     ui.add_space(2.0);
@@ -655,10 +750,16 @@ fn explorer_list(
     let out = if explore {
         // A revealed entry (Find original, a new item) shows in its folder;
         // a folder to show opened is gone into.
+        let mut revealed = false;
         if let Some(id) = st.reveal {
             let into = st.reveal_path.contains(&id) && inv.folders.contains_key(&id);
             if let Some(folder) = if into { Some(id) } else { rules::parent(inv, id) } {
+                revealed = st.browse != folder;
                 st.browse = folder;
+                // the waiting copied folder's own reveal: not the user's move
+                if st.pending_select.as_ref().is_some_and(|pending| pending.id == id) {
+                    st.browse_moved_itself();
+                }
             }
             st.reveal_path.clear();
             if into {
@@ -675,6 +776,10 @@ fn explorer_list(
             && let Some(text) = &mut st.folder_filter
         {
             text.clear();
+            // the reveal's own doing: a copied folder waiting keeps waiting
+            if revealed {
+                st.folder_filter_emptied();
+            }
         }
         st.folder_filter_at = Some(browse);
         st.plain.set_filter(st.folder_filter.as_deref().unwrap_or_default());
@@ -1220,7 +1325,8 @@ mod tests {
 
         fn run(&mut self, events: Vec<egui::Event>) {
             self.frame += 1;
-            self.st.visible.clear();
+            // as `show` does: a copied folder waiting for its row is selected
+            self.st.take_visible();
             let palette = crate::theme::Theme::default().palette();
             let (inv, st, prefs, facts, actions, width) = (
                 &mut self.inv,
@@ -1302,17 +1408,24 @@ mod tests {
         }
     }
 
-    /// Press at `from`, move to `to` in steps, and report what was carried
-    /// before the release.
+    /// Press at `from` and move to `to` as a hand does: 4 then 5 points
+    /// first, past the drag's threshold (3) and within egui's click distance
+    /// (6), where a band once picked its row up, then the rest in steps.
+    /// Reports what was carried before the release.
     fn press_and_move(h: &mut Harness, from: egui::Pos2, to: egui::Pos2) -> bool {
+        let modifiers = h.modifiers;
         let button = |pos, pressed| egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
             pressed,
-            modifiers: Default::default(),
+            modifiers,
         };
         h.run(vec![egui::Event::PointerMoved(from)]);
         h.run(vec![button(from, true)]);
+        let towards = (to - from).normalized();
+        for start in [4.0, 5.0] {
+            h.run(vec![egui::Event::PointerMoved(from + towards * start)]);
+        }
         for step in 1..=6 {
             h.run(vec![egui::Event::PointerMoved(from.lerp(to, step as f32 / 6.0))]);
         }
@@ -1320,6 +1433,43 @@ mod tests {
         h.run(vec![button(to, false)]);
         h.frames(2);
         carried
+    }
+
+    /// The entries the drops of `h` moved, and where to, in order.
+    fn moved(h: &Harness) -> Vec<(Uuid, Uuid)> {
+        use aurora_net::inventory::operations::Operation;
+        let mut moved: Vec<(Uuid, Uuid)> = h
+            .actions
+            .iter()
+            .filter_map(|a| match a {
+                InvAction::Drop(change) => Some(change),
+                _ => None,
+            })
+            .flat_map(|change| change.operations.iter())
+            .filter_map(|op| match op {
+                Operation::Patch { id, body, .. } => Some((*id, body["parent_id"].as_uuid())),
+                _ => None,
+            })
+            .collect();
+        moved.sort();
+        moved
+    }
+
+    fn dropped(h: &Harness) -> bool {
+        h.actions.iter().any(|a| matches!(a, InvAction::Drop(_) | InvAction::Edit(_)))
+    }
+
+    /// The wide explorer's list in the right-click tests folder.
+    fn explorer() -> Harness {
+        let mut h = Harness::new(WIDE_SIZE);
+        h.st.show_original(&h.inv, Uuid::from_u128(8100));
+        h.frames(4);
+        h
+    }
+
+    /// Where a row is blank: past its name, before its columns.
+    fn blank(row: Rect) -> egui::Pos2 {
+        egui::pos2(row.left() + row.width() * 0.45, row.center().y)
     }
 
     #[test]
@@ -1518,6 +1668,61 @@ mod tests {
         assert_eq!(h.prefs.pinned, vec![b, a]);
     }
 
+    /// Issue #7027: the pins' reordering took any cargo let go on a pin, so
+    /// an item or a folder dropped there moved nowhere.
+    #[test]
+    fn an_item_a_folder_or_a_selection_dropped_on_a_pin_goes_into_it() {
+        let (object, note, subfolder) = (Uuid::from_u128(8100), Uuid::from_u128(8103), Uuid::from_u128(8001));
+        // a folder that holds none of the rows shown
+        let pin = Uuid::from_u128(7027);
+        let explorer = || {
+            let mut h = explorer();
+            let root = h.inv.root;
+            h.inv.folders.insert(
+                pin,
+                crate::world::inventory::Folder {
+                    info: aurora_net::inventory::InvFolder {
+                        id: pin,
+                        parent: root,
+                        name: "pinned".into(),
+                        type_default: -1,
+                        ..Default::default()
+                    },
+                    children: vec![],
+                    items: vec![],
+                    state: crate::world::inventory::FetchState::Fetched,
+                    library: false,
+                },
+            );
+            h.inv.generation += 1;
+            h.prefs.pinned = vec![Uuid::from_u128(8000), pin];
+            h.frames(4);
+            h
+        };
+        let place = |h: &Harness| {
+            h.ctx
+                .data(|d| d.get_temp::<Rect>(egui::Id::unique(("aurora_pin", pin))))
+                .expect("pin drawn")
+                .center()
+        };
+        let name = |row: Rect| egui::pos2(row.left() + 40.0, row.center().y);
+
+        for id in [note, subfolder] {
+            let mut h = explorer();
+            let (from, to) = (name(h.row(id.as_u128())), place(&h));
+            assert!(press_and_move(&mut h, from, to), "the row is carried");
+            assert_eq!(moved(&h), vec![(id, pin)]);
+            assert_eq!(h.prefs.pinned, vec![Uuid::from_u128(8000), pin], "the pins stay in their order");
+        }
+
+        let mut h = explorer();
+        h.click(name(h.row(8103)), Default::default());
+        h.click(name(h.row(8100)), egui::Modifiers::CTRL | egui::Modifiers::COMMAND);
+        let (from, to) = (name(h.row(8103)), place(&h));
+        assert!(press_and_move(&mut h, from, to), "the selection is carried");
+        assert_eq!(moved(&h), vec![(object, pin), (note, pin)]);
+    }
+
     #[test]
     fn letters_typed_after_a_click_find_a_row() {
         let mut h = Harness::new(WIDE_SIZE);
@@ -1583,6 +1788,11 @@ mod tests {
         let mut h = Harness::new(WIDE_SIZE);
         h.st.show_original(&h.inv, Uuid::from_u128(8100));
         h.frames(4);
+        // unselected (Show original selects it): a selected row drags from
+        // anywhere on it
+        h.st.selection.clear();
+        h.st.selected = None;
+        h.frames(2);
         let row = h.row(8100);
         // from the date column, down over the next rows: a band, no cargo
         let from = egui::pos2(row.right() - 12.0, row.center().y);
@@ -1602,6 +1812,112 @@ mod tests {
             press_and_move(&mut h, name, egui::pos2(name.x + 10.0, row.bottom() + 70.0)),
             "the name carries the item"
         );
+    }
+
+    /// The reported bug: a band started beside an unselected row's name and
+    /// let go over a folder moved that row into the folder. It only selects.
+    #[test]
+    fn a_band_from_the_blank_part_of_an_unselected_row_moves_nothing() {
+        let mut h = explorer();
+        let (note, subfolder) = (Uuid::from_u128(8103), Uuid::from_u128(8001));
+        let from = blank(h.row(8103));
+        let to = egui::pos2(from.x + 20.0, h.row(8001).center().y);
+        assert!(!press_and_move(&mut h, from, to), "nothing carried");
+        assert!(!dropped(&h), "nothing dropped");
+        assert_eq!(h.inv.items[&note].parent, Uuid::from_u128(8000));
+        assert!(
+            h.st.selection.contains(&note) && h.st.selection.contains(&subfolder),
+            "the band selects the rows it crossed: {:?}",
+            h.st.selection
+        );
+    }
+
+    /// Dolphin's Details view: a drag from the blank part of a selected row
+    /// carries the selection, never a band; several rows selected, all of
+    /// them.
+    #[test]
+    fn a_drag_from_the_blank_part_of_a_selected_row_moves_the_selection() {
+        let (object, note, subfolder) = (Uuid::from_u128(8100), Uuid::from_u128(8103), Uuid::from_u128(8001));
+        let mut h = explorer();
+        let from = blank(h.row(8103));
+        h.click(from, Default::default());
+        assert_eq!(h.st.selection, HashSet::from([note]));
+        let to = egui::pos2(from.x + 20.0, h.row(8001).center().y);
+        assert!(press_and_move(&mut h, from, to), "the selected row is carried");
+        assert!(!h.st.marquee.drawing());
+        assert_eq!(moved(&h), vec![(note, subfolder)]);
+
+        let mut h = explorer();
+        h.click(blank(h.row(8103)), Default::default());
+        let other = blank(h.row(8100));
+        h.click(other, egui::Modifiers::CTRL | egui::Modifiers::COMMAND);
+        assert_eq!(h.st.selection, HashSet::from([object, note]));
+        let from = blank(h.row(8103));
+        assert!(press_and_move(&mut h, from, to), "the selection is carried");
+        assert_eq!(moved(&h), vec![(object, subfolder), (note, subfolder)]);
+    }
+
+    /// A band from the list's empty space, let go over a folder, moves
+    /// nothing either.
+    #[test]
+    fn a_band_from_the_empty_space_moves_nothing() {
+        let mut h = explorer();
+        let last = (8000..8300u128)
+            .filter_map(|n| rows::tests::drawn(&h.ctx, Uuid::from_u128(n)))
+            .max_by(|a, b| a.bottom().total_cmp(&b.bottom()))
+            .expect("rows");
+        let from = egui::pos2(last.left() + 200.0, last.bottom() + 14.0);
+        let to = egui::pos2(from.x, h.row(8001).center().y);
+        assert!(!press_and_move(&mut h, from, to), "the empty space carries nothing");
+        assert!(!dropped(&h));
+        assert!(h.st.selection.contains(&Uuid::from_u128(8001)), "banded: {:?}", h.st.selection);
+    }
+
+    /// A band whose list stops being drawn before its release (another
+    /// view) is over: the rows drag again once the list is back.
+    #[test]
+    fn a_band_cut_short_by_another_view_leaves_the_rows_draggable() {
+        let mut h = explorer();
+        h.st.selection.clear();
+        h.st.selected = None;
+        h.frames(2);
+        let from = blank(h.row(8103));
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        h.run(vec![egui::Event::PointerMoved(from)]);
+        h.run(vec![button(from, true)]);
+        for step in 1..=4 {
+            h.run(vec![egui::Event::PointerMoved(from - egui::vec2(0.0, 12.0 * step as f32))]);
+        }
+        assert!(h.st.marquee.drawing(), "a band is out");
+        // the Combination view draws no band: the release is not seen there
+        h.prefs.explorer.view = view::ExplorerView::Combination;
+        h.frames(2);
+        h.run(vec![button(from - egui::vec2(0.0, 48.0), false)]);
+        h.prefs.explorer.view = view::ExplorerView::List;
+        h.frames(3);
+        assert!(!h.st.marquee.drawing(), "the band is over");
+        let row = h.row(8103);
+        let name = egui::pos2(row.left() + 40.0, row.center().y);
+        let to = egui::pos2(name.x, h.row(8001).center().y);
+        assert!(press_and_move(&mut h, name, to), "the name carries the row again");
+    }
+
+    /// An item's row takes a drop for the folder it is listed in (Firestorm's
+    /// LLFolderViewItem::handleDragAndDrop): in the explorer that is the
+    /// folder the row came from, so nothing moves.
+    #[test]
+    fn a_drop_on_an_item_row_of_the_same_folder_moves_nothing() {
+        let mut h = explorer();
+        let (from_row, to_row) = (h.row(8103), h.row(8100));
+        let from = egui::pos2(from_row.left() + 40.0, from_row.center().y);
+        let to = egui::pos2(from.x, to_row.center().y);
+        assert!(press_and_move(&mut h, from, to), "the name carries the row");
+        assert!(moved(&h).is_empty(), "{:?}", moved(&h));
     }
 
     #[test]
@@ -2118,6 +2434,500 @@ mod tests {
         h
     }
 
+    /// #5646: a copied folder waits on Recent Items for its items; a click
+    /// on another sidebar folder meanwhile goes there, and the explorer drawn
+    /// in the same frame is not taken back to the copied folder's parent.
+    #[test]
+    fn a_sidebar_click_is_not_undone_by_a_waiting_copied_folder() {
+        let mut h = sidebar_inventory(WIDE_SIZE);
+        super::super::set_tab(&mut h.st, &h.prefs, super::super::RECENT_TAB);
+        h.frames(3);
+        let folder = Uuid::from_u128(7_000_001);
+        let root = h.inv.root;
+        h.inv.created_folders(vec![aurora_net::inventory::InvFolder {
+            id: folder,
+            parent: root,
+            name: "Copied object".into(),
+            ..Default::default()
+        }]);
+        h.st.show_copied_folder(&h.inv, &h.prefs, folder);
+        h.frames(3);
+        assert_eq!(h.st.reveal, Some(folder), "an empty folder is not on Recent Items yet");
+        let (&target, &rect) =
+            h.st.side
+                .drawn
+                .iter()
+                .filter(|(id, _)| **id != root && **id != folder)
+                .min_by(|(_, a), (_, b)| a.top().total_cmp(&b.top()))
+                .expect("a sidebar folder");
+        h.click(egui::pos2(rect.right() - 30.0, rect.center().y), Default::default());
+        assert_eq!(h.st.tab, 0);
+        assert_eq!(h.st.browse, target, "the click's folder, not the copied folder's");
+        h.frames(3);
+        assert_eq!(h.st.browse, target);
+        assert_ne!(h.st.reveal, Some(folder));
+        assert!(h.st.pending_select.is_none());
+    }
+
+    /// Review of PR #5711: on All with nothing filtered, a sidebar click
+    /// leaves the tab, search and filters as they were. When the copy's reply
+    /// lands in the very frame of the click, the waiting folder's reveal does
+    /// not take the explorer back to the folder's parent: the click is the
+    /// user's move (`InventoryUi::view_changed`).
+    #[test]
+    fn a_sidebar_click_in_the_frame_a_copy_arrives_is_not_undone() {
+        let mut h = sidebar_inventory(WIDE_SIZE);
+        let root = h.inv.root;
+        let folder = Uuid::from_u128(7_000_001);
+        assert_eq!(h.st.tab, 0);
+        // the copy's folder is created first, so that its sidebar row does
+        // not move the clicked one between the press and the release
+        h.inv.created_folders(vec![aurora_net::inventory::InvFolder {
+            id: folder,
+            parent: root,
+            name: "Copied object".into(),
+            ..Default::default()
+        }]);
+        h.frames(2);
+        let (&target, &rect) =
+            h.st.side
+                .drawn
+                .iter()
+                .filter(|(id, _)| **id != root && **id != folder)
+                .min_by(|(_, a), (_, b)| a.top().total_cmp(&b.top()))
+                .expect("a sidebar folder");
+        let pos = egui::pos2(rect.right() - 30.0, rect.center().y);
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        h.run(vec![egui::Event::PointerMoved(pos)]);
+        h.run(vec![button(true)]);
+        h.st.show_copied_folder(&h.inv, &h.prefs, folder);
+        h.run(vec![button(false)]);
+        h.frames(3);
+        assert_eq!(h.st.tab, 0);
+        assert_eq!(h.st.browse, target, "the click's folder, not the copied folder's parent");
+        assert!(h.st.pending_select.is_none());
+        assert_ne!(h.st.selected, Some(folder));
+    }
+
+    /// Review of PR #5711: a column title sorts the Details list in the
+    /// frame the copy's reply lands, before the waiting folder's first
+    /// reveal: the new sort cancels it there, and the explorer stays in its
+    /// folder instead of going to the copied folder's parent.
+    #[test]
+    fn a_header_sort_in_the_frame_a_copy_arrives_keeps_the_explorer_where_it_is() {
+        use view::{SortColumn, SortHeader};
+        let mut h = sidebar_inventory(WIDE_SIZE);
+        let root = h.inv.root;
+        let here = h
+            .inv
+            .folders
+            .values()
+            .filter(|f| f.info.parent == root && f.info.type_default < 0)
+            .map(|f| f.info.id)
+            .min()
+            .expect("a folder of the user's");
+        h.st.browse = here;
+        let folder = Uuid::from_u128(7_000_001);
+        h.inv.created_folders(vec![aurora_net::inventory::InvFolder {
+            id: folder,
+            parent: root,
+            name: "Copied object".into(),
+            ..Default::default()
+        }]);
+        h.frames(3);
+        assert_eq!(h.st.browse, here);
+        let kind = SortHeader::Column(SortColumn::Kind);
+        let pos = h
+            .ctx
+            .data(|data| data.get_temp::<Rect>(egui::Id::unique(("inventory_column_title", kind))))
+            .expect("the Details list's titles")
+            .center();
+        let before = h.prefs.sort_for(h.st.tab);
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        h.run(vec![egui::Event::PointerMoved(pos)]);
+        h.run(vec![button(true)]);
+        h.st.show_copied_folder(&h.inv, &h.prefs, folder);
+        h.run(vec![button(false)]);
+        assert_ne!(h.prefs.sort_for(h.st.tab), before, "the title sorted");
+        assert!(h.st.pending_select.is_none(), "the sort cancels the copied folder");
+        assert_eq!(h.st.browse, here, "the explorer stays in its folder");
+        h.frames(3);
+        assert_eq!(h.st.browse, here);
+        assert_ne!(h.st.selected, Some(folder));
+    }
+
+    /// Review of PR #5711: Back moves the explorer with nothing selected
+    /// before and after, so nothing but its folder changes. When the copy's
+    /// reply lands in that frame, the waiting folder's reveal does not take
+    /// the explorer back to the folder's parent: the explorer's folder is in
+    /// the snapshot, and only its own moves (the reveal) follow it.
+    #[test]
+    fn back_in_the_frame_a_copy_arrives_is_not_undone() {
+        let mut h = sidebar_inventory(WIDE_SIZE);
+        let root = h.inv.root;
+        let mut tops: Vec<Uuid> = h
+            .inv
+            .folders
+            .values()
+            .filter(|f| f.info.parent == root && f.info.type_default < 0)
+            .map(|f| f.info.id)
+            .collect();
+        tops.sort();
+        let (a, b) = (tops[0], tops[1]);
+        h.st.browse = a;
+        h.frames(2);
+        h.st.browse = b;
+        h.frames(2);
+        assert_eq!(h.st.selected, None);
+        let folder = Uuid::from_u128(7_000_001);
+        h.inv.created_folders(vec![aurora_net::inventory::InvFolder {
+            id: folder,
+            parent: root,
+            name: "Copied object".into(),
+            ..Default::default()
+        }]);
+        h.st.show_copied_folder(&h.inv, &h.prefs, folder);
+        history::go_back(&h.inv, &mut h.st, &h.prefs, 1);
+        assert_eq!(h.st.browse, a, "Back");
+        h.frames(3);
+        assert_eq!(h.st.browse, a, "Back's folder, not the copied folder's parent");
+        assert!(h.st.pending_select.is_none());
+        assert_ne!(h.st.selected, Some(folder));
+    }
+
+    /// Review of PR #5711: the keys choose a row in the frame the waiting
+    /// copied folder's reveal would scroll to it: the reveal is dropped
+    /// before it overrides the keys' scroll, so the row the keys chose stays
+    /// in sight.
+    #[test]
+    fn the_keys_in_the_frame_a_copy_arrives_keep_their_row_in_sight() {
+        let mut h = copied_folder_harness(0, false);
+        // not waiting yet: the user picks a row near the top first
+        h.st.drop_copied();
+        h.frames(2);
+        let order = h.st.flat.order.clone();
+        h.click(name_of(h.row(order[1].as_u128())), Default::default());
+        assert_eq!(h.st.selected, Some(order[1]));
+        // the copy's reply and the arrow key in the same frame
+        h.st.show_copied_folder(&h.inv, &h.prefs, COPIED);
+        press(&mut h, egui::Key::ArrowDown);
+        assert_eq!(h.st.selected, Some(order[2]), "the keys' row");
+        assert!(h.st.pending_select.is_none());
+        assert!(h.st.visible.contains(&order[2]), "the keys' row stays in sight");
+        assert!(!h.st.visible.contains(&COPIED), "the list did not scroll to the copied folder");
+    }
+
+    /// #5646 on All, the explorer in another folder with its folder filter
+    /// open: the reveal goes into the copied folder's parent, which empties
+    /// the filter (another folder), and the folder is still selected. A
+    /// change of that filter is the user's alone.
+    #[test]
+    fn a_copied_folder_waits_through_the_folder_filter_its_reveal_empties() {
+        let mut h = sidebar_inventory(WIDE_SIZE);
+        let root = h.inv.root;
+        let (elsewhere, folder) = (Uuid::from_u128(7_000_005), Uuid::from_u128(7_000_001));
+        h.inv.created_folders(vec![aurora_net::inventory::InvFolder {
+            id: elsewhere,
+            parent: root,
+            name: "Somewhere".into(),
+            ..Default::default()
+        }]);
+        h.st.browse = elsewhere;
+        h.frames(2);
+        h.st.folder_filter = Some("needle".into());
+        h.frames(2);
+        assert_eq!(h.st.browse, elsewhere);
+        h.inv.created_folders(vec![aurora_net::inventory::InvFolder {
+            id: folder,
+            parent: root,
+            name: "Copied object".into(),
+            ..Default::default()
+        }]);
+        h.st.show_copied_folder(&h.inv, &h.prefs, folder);
+        h.frames(4);
+        assert_eq!(h.st.browse, root, "gone into its parent");
+        assert_eq!(h.st.folder_filter.as_deref(), Some(""), "the filter emptied there");
+        assert_eq!(h.st.selected, Some(folder));
+        // typed into that filter in the very frame the reveal goes into the
+        // parent: the user's change, the folder no longer waits
+        let mut h = sidebar_inventory(WIDE_SIZE);
+        h.inv.created_folders(vec![aurora_net::inventory::InvFolder {
+            id: elsewhere,
+            parent: root,
+            name: "Somewhere".into(),
+            ..Default::default()
+        }]);
+        h.st.browse = elsewhere;
+        h.frames(2);
+        filter::open(&mut h.st);
+        h.frames(2);
+        h.run(vec![egui::Event::Text("ne".into())]);
+        h.frames(2);
+        assert_eq!(h.st.folder_filter.as_deref(), Some("ne"), "the field has the keyboard");
+        h.inv.created_folders(vec![aurora_net::inventory::InvFolder {
+            id: folder,
+            parent: root,
+            name: "Copied object".into(),
+            ..Default::default()
+        }]);
+        h.st.show_copied_folder(&h.inv, &h.prefs, folder);
+        h.run(vec![egui::Event::Text("edle".into())]);
+        h.frames(4);
+        assert!(h.st.pending_select.is_none());
+        assert_eq!(h.st.browse, elsewhere, "the explorer stays where the user typed");
+        assert_eq!(h.st.folder_filter.as_deref(), Some("needle"));
+        assert_ne!(h.st.selected, Some(folder));
+    }
+
+    /// #5646, once "Copy to inventory"'s folder is selected: each batch of
+    /// its items moves it up a date order (a folder sorts by its newest
+    /// item), by more than a screen here, and the list follows it so that it
+    /// stays in sight, as LLFolderView::update pins the selected item's place
+    /// when new items arrive: on All with the folders sorted by date, and on
+    /// Recent Items once it shows there. With the folders by name it does not
+    /// move. The wheel on the list meanwhile ends it: the folder then moves
+    /// out of sight and the list stays where the user put it.
+    #[test]
+    fn a_copied_folder_stays_in_sight_while_its_items_move_it() {
+        for (tab, folders_by_name, wheel) in [
+            (0, false, false),
+            (0, true, false),
+            (super::super::RECENT_TAB, false, false),
+            (0, false, true),
+        ] {
+            let case = format!("tab {tab}, folders by name {folders_by_name}, wheel {wheel}");
+            let mut h = copied_folder_harness(tab, folders_by_name);
+            let (folder, now) = (COPIED, view::now());
+            let mut last_row = None;
+            // nothing yet, then a batch three quarters of an hour old, then one just made
+            for (batch, date) in [None, Some(now - 2_700), Some(now)].into_iter().enumerate() {
+                if wheel && batch == 2 {
+                    let over = h.st.list_shown.expect("the list").rect.center();
+                    h.run(vec![
+                        egui::Event::PointerMoved(over),
+                        egui::Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Point,
+                            delta: egui::vec2(0.0, -30.0),
+                            phase: egui::TouchPhase::Move,
+                            source: egui::MouseWheelSource::Wheel,
+                            modifiers: Default::default(),
+                        },
+                    ]);
+                    h.frames(20);
+                    assert!(h.st.copied_pin.is_none(), "{case}: the wheel ends the pin");
+                }
+                if let Some(date) = date {
+                    copied_batch(&mut h, batch, date);
+                }
+                h.frames(20);
+                assert_eq!(h.st.tab, tab, "{case}");
+                if tab == super::super::RECENT_TAB && batch == 0 {
+                    // an empty folder is not recent: still waiting
+                    assert_eq!(copied_row(&h, tab), None, "{case}");
+                    assert_ne!(h.st.selected, Some(folder), "{case}");
+                    continue;
+                }
+                assert_eq!(h.st.selected, Some(folder), "{case}, batch {batch}");
+                let now_row = copied_row(&h, tab).expect("the folder is listed");
+                if let Some(last) = last_row {
+                    if folders_by_name {
+                        assert_eq!(now_row, last, "{case}: by name, the folder keeps its row");
+                    } else {
+                        assert!(last >= now_row + 40, "{case}, batch {batch}: moved up {last} -> {now_row}");
+                    }
+                }
+                last_row = Some(now_row);
+                let shown = h.st.visible.contains(&folder);
+                if wheel && batch == 2 {
+                    assert!(!shown, "{case}: the list stays where the user scrolled");
+                } else {
+                    assert!(shown, "{case}, batch {batch}: the folder is in sight at row {now_row}");
+                }
+            }
+        }
+    }
+
+    /// The same with the batches landing on consecutive frames, the first of
+    /// them in the very frame the waiting selection is made (the frame after
+    /// the folder's row is first drawn): the row it had on screen is known
+    /// from before the list is rebuilt, and the folder stays in sight frame
+    /// after frame.
+    #[test]
+    fn a_copied_folder_stays_in_sight_when_batches_land_on_consecutive_frames() {
+        for tab in [0, super::super::RECENT_TAB] {
+            let mut h = copied_folder_harness(tab, false);
+            let (folder, now) = (COPIED, view::now());
+            if tab == super::super::RECENT_TAB {
+                // what lists it on Recent Items: older than every other folder
+                copied_batch(&mut h, 0, now - 9_000);
+            }
+            for frame in 0.. {
+                assert!(frame < 40, "tab {tab}: the folder's row is drawn");
+                h.run(vec![]);
+                if h.st.visible.contains(&folder) {
+                    break;
+                }
+            }
+            assert!(h.st.pending_select.is_some(), "tab {tab}: selected next frame");
+            let mut last = copied_row(&h, tab).expect("listed");
+            for (batch, date) in [(1, now - 2_700), (2, now)] {
+                copied_batch(&mut h, batch, date);
+                h.run(vec![]);
+                assert_eq!(h.st.selected, Some(folder), "tab {tab}, batch {batch}");
+                let row = copied_row(&h, tab).expect("listed");
+                assert!(last >= row + 40, "tab {tab}, batch {batch}: moved up {last} -> {row}");
+                assert!(h.st.visible.contains(&folder), "tab {tab}, batch {batch}: in sight at row {row}");
+                last = row;
+            }
+            h.frames(5);
+            assert!(h.st.visible.contains(&folder), "tab {tab}: still in sight");
+        }
+    }
+
+    /// Review of PR #5711: an update holds the list at a place past its
+    /// end (`hold_list_scroll`) when a batch of the copied items moves the
+    /// folder: the pin wins and the hold ends, or the held place would leave
+    /// the moved folder out of sight for good (the next frame's pin no longer
+    /// sees it move). On All (the plain list) and on Recent Items (the
+    /// result list).
+    #[test]
+    fn a_copied_folder_moved_by_its_items_wins_over_a_held_place() {
+        for tab in [0, super::super::RECENT_TAB] {
+            let mut h = copied_folder_harness(tab, false);
+            let now = view::now();
+            if tab == super::super::RECENT_TAB {
+                // what lists it on Recent Items, last: older than every
+                // sample folder (the oldest are three hours old)
+                copied_batch(&mut h, 0, now - 12_000);
+            }
+            h.frames(20);
+            assert_eq!(h.st.selected, Some(COPIED), "tab {tab}");
+            assert!(h.st.visible.contains(&COPIED), "tab {tab}");
+            // a place two rows past the end (a list an update shortened for
+            // a moment), which only a list at its end keeps: the folder's
+            // reveal leaves it in sight, a few pixels short of the end, so
+            // one frame with the hold takes the list there
+            let shown = h.st.list_shown.expect("the list");
+            let hold = super::super::ScrollHold {
+                offset: shown.max + 50.0,
+                until: f64::MAX,
+            };
+            h.st.scroll_hold = Some(hold);
+            h.st.list_shown = Some(super::super::ListShown {
+                offset: shown.max,
+                ..shown
+            });
+            h.run(vec![]);
+            assert_eq!(h.st.scroll_hold, Some(hold), "tab {tab}: the list keeps its held place");
+            let shown = h.st.list_shown.expect("the list");
+            assert!(shown.offset >= shown.max - 0.5, "tab {tab}: at its end: {shown:?}");
+            h.run(vec![]);
+            assert_eq!(h.st.scroll_hold, Some(hold), "tab {tab}: still held");
+            let shown = h.st.list_shown.expect("the list");
+            assert!(h.st.visible.contains(&COPIED), "tab {tab}: listed last, in sight: {shown:?}");
+            let last = copied_row(&h, tab).expect("listed");
+            copied_batch(&mut h, 1, now);
+            h.run(vec![]);
+            let row = copied_row(&h, tab).expect("listed");
+            assert!(last >= row + 40, "tab {tab}: moved up {last} -> {row}");
+            assert!(h.st.visible.contains(&COPIED), "tab {tab}: in sight at row {row}");
+            assert_eq!(h.st.scroll_hold, None, "tab {tab}: the held place is given up");
+            h.frames(5);
+            assert!(h.st.visible.contains(&COPIED), "tab {tab}: still in sight");
+        }
+    }
+
+    const COPIED: Uuid = Uuid::from_u128(10_000_000);
+
+    /// Aurora's list view on `tab`, sorted by date, with 180 folders of one
+    /// item each in three tiers (half an hour, an hour and a half, three
+    /// hours old: all recent), then "Copy to inventory"'s empty folder,
+    /// waiting to be selected.
+    fn copied_folder_harness(tab: usize, folders_by_name: bool) -> Harness {
+        use aurora_net::inventory::{InvFolder, InvItem};
+        let mut h = Harness::new(950.0);
+        let root = h.inv.root;
+        let now = view::now();
+        h.prefs.sort.folders_by_name = folders_by_name;
+        h.prefs.explorer.view = view::ExplorerView::List;
+        super::super::set_tab(&mut h.st, &h.prefs, tab);
+        let sample = |n: u128| Uuid::from_u128(20_000_000 + n);
+        h.inv.created_folders(
+            (0..180)
+                .map(|n| InvFolder {
+                    id: sample(n),
+                    parent: root,
+                    name: format!("Sample folder {n:03}"),
+                    type_default: -1,
+                    ..Default::default()
+                })
+                .collect(),
+        );
+        h.inv.add_items(
+            (0..180)
+                .map(|n| InvItem {
+                    id: Uuid::from_u128(30_000_000 + n),
+                    parent: sample(n),
+                    name: format!("Sample notecard {n:03}"),
+                    asset_type: 7,
+                    inv_type: 7,
+                    owner: h.facts.agent,
+                    created_at: now - [1_800, 5_400, 10_800][(n / 60) as usize],
+                    ..Default::default()
+                })
+                .collect(),
+        );
+        h.frames(4);
+        h.inv.created_folders(vec![InvFolder {
+            id: COPIED,
+            parent: root,
+            name: "ZZ Copied object".into(),
+            type_default: -1,
+            ..Default::default()
+        }]);
+        h.st.show_copied_folder(&h.inv, &h.prefs, COPIED);
+        h
+    }
+
+    /// Twenty of the copied items arriving, dated `date`.
+    fn copied_batch(h: &mut Harness, batch: usize, date: i64) {
+        let first = 40_000_000 + 20 * batch as u128;
+        h.inv.server_updated(
+            vec![],
+            (first..first + 20)
+                .map(|n| aurora_net::inventory::InvItem {
+                    id: Uuid::from_u128(n),
+                    parent: COPIED,
+                    name: format!("Copied notecard {n}"),
+                    asset_type: 7,
+                    inv_type: 7,
+                    owner: h.facts.agent,
+                    created_at: date,
+                    ..Default::default()
+                })
+                .collect(),
+        );
+    }
+
+    /// The copied folder's row in the list `tab` shows.
+    fn copied_row(h: &Harness, tab: usize) -> Option<usize> {
+        if tab == super::super::RECENT_TAB {
+            h.st.result_tree.order.iter().position(|id| *id == COPIED)
+        } else {
+            h.st.flat.position(COPIED)
+        }
+    }
+
     #[test]
     fn clicking_sidebar_folders_keeps_their_position() {
         for width in [800.0, WIDE_SIZE] {
@@ -2247,7 +3057,7 @@ mod tests {
         ]);
         let prefs = InventoryPreferences::default();
         let mut counts = Counts::default();
-        counts.update(&inv, &prefs, 0);
+        counts.update(&inv, &prefs);
         assert_eq!(counts.recent, 1, "the trash is not searched by default");
         assert_eq!(counts.favorites, 2, "a favourite item and a favourite folder");
         assert_eq!(counts.received, 1);
@@ -2301,18 +3111,16 @@ mod tests {
         }]);
         let prefs = InventoryPreferences::default();
         let mut counts = Counts::default();
-        counts.update(&inv, &prefs, 0);
+        counts.update(&inv, &prefs);
         assert_eq!(counts.favorites, 2, "one explicit item and one explicit folder, not their aliases");
         assert!(rules::is_favorite(&inv, id(100)) && rules::is_favorite(&inv, id(20)));
         inv.items.get_mut(&id(100)).expect("link").favorite = true;
         inv.generation += 1;
-        counts.at = None;
-        counts.update(&inv, &prefs, 0);
+        counts.update(&inv, &prefs);
         assert_eq!(counts.favorites, 3, "an explicitly flagged link still counts");
         inv.items.get_mut(&id(10)).expect("original").favorite = false;
         inv.generation += 1;
-        counts.at = None;
-        counts.update(&inv, &prefs, 0);
+        counts.update(&inv, &prefs);
         assert_eq!(counts.favorites, 2, "a changed original must not add or remove alias entries");
     }
 }

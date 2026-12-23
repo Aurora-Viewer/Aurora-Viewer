@@ -17,6 +17,9 @@
 //   newview/lltoolmgr.cpp, newview/llviewermenu.cpp
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kadah Coba (FS:KC, Copy Keys, toolbox expander), Cinder
+//     Roxley (FS:CR, root or prim keys) after a patch by Sei Lisa, and
+//     PanteraPolnocy (FS:PP, linkset cycle buttons)
 //   newview/skins/default/xui/en/floater_tools.xml,
 //   newview/skins/default/xui/en/menu_viewer.xml,
 //   newview/skins/default/xui/en/notifications.xml
@@ -42,6 +45,7 @@ mod common;
 pub(crate) use common::swatch as texture_swatch;
 mod compact;
 pub(crate) mod contents;
+pub(crate) mod contents_delete;
 pub(crate) mod contents_permissions;
 mod contents_selection;
 mod detach;
@@ -49,6 +53,7 @@ pub(crate) mod export;
 mod features;
 mod floaters;
 pub(crate) mod general;
+pub(crate) mod held;
 mod item_properties;
 mod keyboard;
 mod layout;
@@ -65,7 +70,7 @@ mod shape_preview;
 pub(in crate::build) mod texture;
 mod texture_preview;
 mod tool_floaters;
-pub(crate) use tool_floaters::TOOL_WINDOWS;
+pub(crate) use tool_floaters::{TOOL_WINDOWS, user_step};
 mod tools;
 mod workspace;
 
@@ -263,6 +268,12 @@ impl FloaterState {
 pub struct FloaterState {
     /// Active presentation, mirrored before input routing (not a preference).
     legacy_window: bool,
+    /// What the mouse holds in the world, set by the app each frame before
+    /// the windows are drawn (`held.rs`).
+    pub world_hold: held::WorldHold,
+    /// Whether the world press has left the click's slop (`held.rs`),
+    /// updated by the app before it sets `world_hold`.
+    pub press_drag: held::PressDrag,
     transform_height: Option<f32>,
     status_notice: Option<(String, f64)>,
     pub layout: layout::State,
@@ -317,6 +328,9 @@ pub struct FloaterState {
     /// where SLua runs, as LLPanelContents::getState resets it).
     pub new_script_lua: Option<bool>,
     pub contents_selection: contents_selection::Selection,
+    /// The Contents list's filtered, ordered rows, kept between frames
+    /// (build/ui/contents.rs).
+    pub contents_projection: contents::Projection,
     /// Whether the inventory held over the Contents tab may go in.
     pub contents_drop: crate::build::contents_drop::PlanCheck,
     /// Item being renamed in the Contents tab.
@@ -329,6 +343,10 @@ pub struct FloaterState {
     pub group_picker_open: bool,
     pub media_settings: Option<MediaSettingsState>,
     pub confirm: Option<Confirm>,
+    /// Items of an object's contents waiting for the DeleteItems answer.
+    pub contents_delete: Option<contents_delete::ContentsDelete>,
+    /// The list that asked it, to get the keyboard back once answered.
+    pub contents_delete_refocus: Option<egui::Id>,
     pub link_error: Option<String>,
     pub picker: TexturePicker,
     pub pick_target: Option<PickTarget>,
@@ -441,6 +459,19 @@ fn press_takes_build_field_focus(ctx: &egui::Context) {
     ctx.memory_mut(|m| m.surrender_focus(focused));
 }
 
+/// Demo `contents-delete`: Delete on the Contents selection, as the key and
+/// the menu do (`contents_selection::delete_selected`).
+pub(crate) fn demo_delete_contents(tool: &mut BuildTool, world: &World) {
+    if let Some(object) = tool
+        .contents_target(world)
+        .and_then(|idx| world.objects.get(idx))
+        .map(|o| o.full_id)
+    {
+        tool.ui.contents_selection.object = Some(object);
+    }
+    contents_selection::delete_selected(tool, world);
+}
+
 /// Build shortcuts (menu_viewer.xml): Ctrl+B, Ctrl+1..5, delete, duplicate,
 /// link, edit linked parts, grid, undo...
 pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s: &mut BuildSettings) {
@@ -463,8 +494,28 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
     if typing_before && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         return;
     }
-    if tool.ui.link_error.is_some() {
+    // A question over the build window owns the keyboard: its Escape is
+    // Cancel (drawn later in the frame, `contents_delete::show`), never
+    // the build tools' Close, which would leave it over the world.
+    if tool.ui.link_error.is_some() || tool.ui.contents_delete.is_some() {
         return;
+    }
+    // Just answered: the list that asked gets the keyboard back only once
+    // egui no longer holds the closed dialog as the top modal
+    // (`contents_delete::show`). A Delete in those passes is the list's,
+    // never the build tools' object delete.
+    if tool.ui.contents_delete_refocus.is_some() {
+        ctx.input_mut(|i| {
+            i.events.retain(|event| {
+                !matches!(
+                    event,
+                    egui::Event::Key {
+                        key: egui::Key::Delete,
+                        ..
+                    }
+                )
+            });
+        });
     }
     tool.ui.legacy_window = s.legacy_window;
     if tool.ui.layout.organizing || tool.ui.notecards.open.is_some() {
@@ -516,7 +567,18 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
                 continue;
             }
             if !repeat || matches!(command, Shortcut::History(_)) {
-                command.run(tool, world, s);
+                // The world menu leaves Delete to the build tools while it
+                // shows its pie over them (app.rs, `delete_key`). The Second
+                // Life viewer's, Firestorm's and Alchemy's handle_object_delete
+                // (indra/newview/llviewermenu.cpp) close the pie and context
+                // menus once the delete is sent; their Delete is greyed out
+                // when nothing can go (LLSelectMgr::canDoDelete), and then
+                // closes nothing.
+                let deletes = command == Shortcut::Delete && tool.can_delete(world);
+                tool_floaters::user_step(ctx, tool, |tool| command.run(tool, world, s));
+                if deletes {
+                    crate::ui::menu::hide_menus(ctx);
+                }
             }
             // Repeated non-repeatable commands still own their keys.
             ctx.input_mut(|i| {
@@ -552,6 +614,8 @@ pub fn show(
         detach::park(ctx, s);
         return false;
     }
+    // Off screen, still open, while a world tool holds the mouse (held.rs).
+    let stepped_aside = held::apply(ctx, tool, tool.ui.world_hold);
     // Sampled before a press can surrender the field: an empty click while
     // the window already holds the keyboard commits that field, and does
     // not select it again.
@@ -771,7 +835,7 @@ pub fn show(
         widgets::size_floater(ctx, INSPECTOR_ID, Vec2::new(width, height));
     }
     if summary_clicked {
-        tool.ui.weights_open = !tool.ui.weights_open;
+        widgets::flip_floater(ctx, "object_weights", &mut tool.ui.weights_open);
     }
     if settings_clicked {
         layout::toggle_settings(tool);
@@ -808,7 +872,10 @@ pub fn show(
         tool_floaters::show(ctx, p, tool, world, s, mods, env);
     }
     if !outside && main_shown {
-        layout::settings(ctx, p, tool, world, s, mods, layout::Beside::Window);
+        // (beside the window: it steps aside with it)
+        if !stepped_aside {
+            layout::settings(ctx, p, tool, world, s, mods, layout::Beside::Window);
+        }
         layout::finish(ctx, p, tool, s);
     }
     notecards::show(ctx, p, tool, world, s);
@@ -845,11 +912,13 @@ pub fn show(
         tool.dismiss_texture_picker();
         tool.close_main(world, s);
     }
-    status_notice(ctx, p, tool);
+    status_notice(ctx, p, tool, stepped_aside);
     *s != before || *env.property_lines != property_lines_before
 }
 
-fn status_notice(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool) {
+/// The construction notice under the window; not drawn while the window
+/// steps aside (`stepped_aside`), and kept for its return.
+fn status_notice(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, stepped_aside: bool) {
     let now = ctx.input(|input| input.time);
     if !tool.status.is_empty() {
         tool.ui.status_notice = Some((std::mem::take(&mut tool.status), now + 6.0));
@@ -858,6 +927,9 @@ fn status_notice(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool) {
         tool.ui.status_notice = None;
     }
     let Some((text, until)) = &tool.ui.status_notice else { return };
+    if stepped_aside {
+        return;
+    }
     // under the main window, or with it closed under the tool's window
     let window = if tool.main_open {
         INSPECTOR_ID
