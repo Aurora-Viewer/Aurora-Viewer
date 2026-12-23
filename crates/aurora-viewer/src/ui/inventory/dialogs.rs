@@ -423,9 +423,12 @@ pub(super) fn show(
         {
             ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::unique(&window_id)));
         }
-        // its Close button; the other dialogs end with an answer
-        // (of a tab group, the last tab's only)
-        if properties && done && st.tab_host.as_ref().is_none_or(|host| host.last_tab()) {
+        if properties && let Some(host) = &mut st.tab_host {
+            host.closing(&mut open);
+        }
+        // its Close button, or its tab's; the other dialogs end with an
+        // answer (of a tab group, the last tab's only)
+        if properties && (done || !open) && st.tab_host.as_ref().is_none_or(|host| host.last_tab()) {
             widgets::closed_by_user(ctx, &window_id);
         }
     }
@@ -434,9 +437,6 @@ pub(super) fn show(
         && let Some(host) = &mut st.tab_host
     {
         host.cancel_close();
-    }
-    if properties && let Some(host) = &mut st.tab_host {
-        host.closing(&mut open);
     }
     if open && !done {
         st.dialog = Some(dialog);

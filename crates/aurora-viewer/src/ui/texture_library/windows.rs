@@ -473,6 +473,15 @@ impl LibraryUi {
         self.update_exports(ctx, world, scene, actions);
         let mut windows = std::mem::take(&mut self.windows);
         // A save-and-close acknowledgement can arrive for an inactive tab.
+        // The last tab of a group closes its window, like its cross.
+        for window in windows
+            .iter()
+            .filter(|w| w.editor.as_ref().is_some_and(|editor| editor.close_ready))
+        {
+            if let Some(group) = self.preview_groups.iter().find(|group| group.items == [window.id]) {
+                widgets::closed_by_user(ctx, &window_id(group.id));
+            }
+        }
         windows.retain(|window| !window.editor.as_ref().is_some_and(|editor| editor.close_ready));
         let valid: HashSet<_> = windows
             .iter()
