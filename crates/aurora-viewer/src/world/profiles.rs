@@ -36,11 +36,15 @@ struct PickLocation {
     position: glam::DVec3,
     requested: Option<Instant>,
     confirmed: bool,
-    /// Set by a save of ours, not by a reply that came without its parcel.
-    saved: bool,
+    /// When we saved it; `None` for a reply that came without its parcel.
+    saved: Option<Instant>,
 }
 
 const PICK_RETRY_AFTER: Duration = Duration::from_secs(3);
+
+/// How long a pick we saved stays listed against a list without it: longer
+/// than a list asked before the save takes to come, on a slow region too.
+const PICK_KEPT_FOR: Duration = Duration::from_secs(60);
 
 pub enum PickRead {
     Send,
@@ -110,14 +114,16 @@ impl Profiles {
     /// Picks, notes or groups that came in their own message (grids without
     /// `AgentProfile`), kept with the profile whichever comes first.
     pub fn merge_picks(&mut self, target: Uuid, mut picks: Vec<(Uuid, String)>) {
-        self.keep_saved_picks(target, &mut picks);
+        self.keep_saved_picks(target, &mut picks, Instant::now());
         self.entry(target).picks = picks;
     }
 
     /// A list asked before our save reached the server lacks the pick just
     /// saved: it stays listed until the server confirms it, with its notice
-    /// and Retry, and lists alone decide from then on.
-    fn keep_saved_picks(&self, owner: Uuid, picks: &mut Vec<(Uuid, String)>) {
+    /// and Retry, or for `PICK_KEPT_FOR`. Lists alone decide from then on: one
+    /// that still lacks it was asked after the save, which was lost, or the
+    /// pick was deleted elsewhere since.
+    fn keep_saved_picks(&self, owner: Uuid, picks: &mut Vec<(Uuid, String)>, now: Instant) {
         let Some(known) = self.map.get(&owner) else {
             return;
         };
@@ -125,7 +131,9 @@ impl Profiles {
             let waits = self
                 .pick_locations
                 .get(id)
-                .is_some_and(|p| p.owner == owner && p.saved && !p.confirmed);
+                .filter(|p| p.owner == owner && !p.confirmed)
+                .and_then(|p| p.saved)
+                .is_some_and(|at| now.saturating_duration_since(at) < PICK_KEPT_FOR);
             if waits && !picks.iter().any(|(listed, _)| listed == id) {
                 picks.push((*id, name.clone()));
             }
@@ -163,7 +171,7 @@ impl Profiles {
     pub fn insert(&mut self, mut p: AvatarProfile) {
         self.in_flight.remove(&p.id);
         if !p.legacy {
-            self.keep_saved_picks(p.id, &mut p.picks);
+            self.keep_saved_picks(p.id, &mut p.picks, Instant::now());
         }
         if !p.legacy {
             // AgentProfile carries the groups: no AvatarGroupsReply follows
@@ -197,7 +205,7 @@ impl Profiles {
                     position: pick.pos_global,
                     requested: None,
                     confirmed: false,
-                    saved: true,
+                    saved: Some(Instant::now()),
                 },
             );
         }
@@ -272,7 +280,7 @@ impl Profiles {
                     position: pick.pos_global,
                     requested: Some(now),
                     confirmed: false,
-                    saved: false,
+                    saved: None,
                 },
             );
         }
@@ -1017,6 +1025,17 @@ mod legacy_merge_tests {
                 "full {full}"
             );
         }
+        // never confirmed: kept for a while, then the lists decide
+        let mut profiles = Profiles::default();
+        profiles.merge_picks(owner, vec![other.clone()]);
+        profiles.pick_saved(owner, pick.clone());
+        let after = |wait: Duration| {
+            let mut picks = vec![other.clone()];
+            profiles.keep_saved_picks(owner, &mut picks, Instant::now() + wait);
+            picks.len()
+        };
+        assert_eq!(after(PICK_KEPT_FOR / 2), 2);
+        assert_eq!(after(PICK_KEPT_FOR), 1);
         // a pick only read without its parcel, not saved here, is not kept
         let mut profiles = Profiles::default();
         profiles.merge_picks(owner, vec![(saved, "Home".into())]);

@@ -335,7 +335,7 @@ fn start_new_pick(w: &mut Window, world: &World) {
     w.editing = true;
     w.pick_edit = Some((new_pick(world), PickEdit::default()));
     w.pick_sel = Some(Uuid::nil());
-    w.confirm_delete = false;
+    w.confirm_pick = None;
 }
 
 /// Picks: the chosen one featured, the others as thumbnails under
@@ -402,7 +402,7 @@ pub(in super::super) fn picks(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, 
         Some(v) => feature(ui, env, w, &v, editing, compact),
         None => loading(ui, p),
     }
-    if editing && w.confirm_delete {
+    if editing && w.confirm_pick == Some(sel) {
         let name = w.pick_edit.as_ref().map(|(e, _)| e.name.clone()).unwrap_or_default();
         match confirm_strip(ui, p, &aurora_i18n::tr!("ui-profile-aurora-delete-pick", name = name)) {
             Some(true) => {
@@ -411,9 +411,9 @@ pub(in super::super) fn picks(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, 
                 }
                 w.pick_edit = None;
                 w.pick_sel = None;
-                w.confirm_delete = false;
+                w.confirm_pick = None;
             }
-            Some(false) => w.confirm_delete = false,
+            Some(false) => w.confirm_pick = None,
             None => {}
         }
     }
@@ -658,7 +658,7 @@ fn pick_form(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, v: &PickView) {
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if widgets::action_button(ui, p, "trash-filled", aurora_i18n::tr!("common-delete"), ActionKind::Danger, size).clicked() {
-                w.confirm_delete = true;
+                w.confirm_pick = w.pick_sel;
             }
         });
     });
@@ -751,7 +751,7 @@ fn thumbs(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, items: &[(Uuid, Stri
                 w.pick_edit = None;
             }
             w.pick_sel = Some(id);
-            w.confirm_delete = false;
+            w.confirm_pick = None;
         }
     }
     if adding {
@@ -933,7 +933,7 @@ pub(in super::super) fn classifieds(ui: &mut egui::Ui, env: &mut Env, w: &mut Wi
             {
                 w.classified_edit = Some((new_classified(world), ClassifiedEdit::default()));
                 w.classified_sel = Some(Uuid::nil());
-                w.confirm_delete = false;
+                w.confirm_classified = None;
             }
         });
     }
@@ -1049,18 +1049,18 @@ fn classified_card(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, id: Uuid, o
     }
     if toggle {
         w.classified_sel = if w.classified_sel == Some(id) { None } else { Some(id) };
-        w.confirm_delete = false;
+        w.confirm_classified = None;
     }
-    if open && w.confirm_delete && !id.is_nil() {
+    if open && w.confirm_classified == Some(id) && !id.is_nil() {
         let name = info.map(|c| c.name.clone()).unwrap_or_default();
         match confirm_strip(ui, p, &aurora_i18n::tr!("ui-profile-aurora-delete-classified", name = name)) {
             Some(true) => {
                 env.actions.push(ProfileAction::Net(NetCommand::ClassifiedDelete(id)));
                 w.classified_sel = None;
                 w.classified_edit = None;
-                w.confirm_delete = false;
+                w.confirm_classified = None;
             }
-            Some(false) => w.confirm_delete = false,
+            Some(false) => w.confirm_classified = None,
             None => {}
         }
     }
@@ -1222,11 +1222,11 @@ fn classified_more(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, c: &Classif
             if widgets::action_button(ui, p, "pencil-filled", aurora_i18n::tr!("common-edit"), ActionKind::Flat, size).clicked() {
                 let e = edit_of(c);
                 w.classified_edit = Some((e.clone(), e));
-                w.confirm_delete = false;
+                w.confirm_classified = None;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if widgets::action_button(ui, p, "trash-filled", aurora_i18n::tr!("common-delete"), ActionKind::Danger, size).clicked() {
-                    w.confirm_delete = true;
+                    w.confirm_classified = w.classified_sel;
                 }
             });
         }
@@ -1546,7 +1546,7 @@ fn classified_form(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, compact: bo
         w.classified_sel = None;
     }
     if delete {
-        w.confirm_delete = true;
+        w.confirm_classified = w.classified_sel;
     }
 }
 

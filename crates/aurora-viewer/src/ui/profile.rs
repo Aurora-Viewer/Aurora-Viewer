@@ -264,8 +264,10 @@ struct Window {
     classifieds_asked: bool,
     /// Pick / classified / parcel details already asked for.
     asked: HashSet<Uuid>,
-    /// "Delete…" waiting for a yes.
-    confirm_delete: bool,
+    /// "Delete…" waiting for a yes, and the pick or the classified it asks
+    /// about: each tab has its own question, which holds for that one only.
+    confirm_pick: Option<Uuid>,
+    confirm_classified: Option<Uuid>,
     /// Rights we grant this friend, being edited (LLFloaterProfilePermissions).
     rights_edit: Option<i32>,
     /// Height under "Info" in the "Second Life" tab (previous frame).
@@ -416,7 +418,8 @@ impl Window {
             classified_sel: None,
             classifieds_asked: false,
             asked: HashSet::new(),
-            confirm_delete: false,
+            confirm_pick: None,
+            confirm_classified: None,
             rights_edit: None,
             bottom_h: 200.0,
             editing: false,
@@ -488,7 +491,7 @@ impl Window {
         let sel = listed_pick_sel(self.pick_sel, items);
         if sel != self.pick_sel {
             self.pick_sel = sel;
-            self.confirm_delete = false;
+            self.confirm_pick = None;
         }
         if self.pick_edit.as_ref().is_some_and(|(e, _)| Some(e.id) != sel) {
             self.pick_edit = None;
@@ -2332,9 +2335,9 @@ fn picks_tab(
                 .add_enabled(w.pick_sel.is_some(), egui::Button::new(aurora_i18n::tr!("common-delete-2")))
                 .clicked()
             {
-                w.confirm_delete = true;
+                w.confirm_pick = w.pick_sel;
             }
-            if w.confirm_delete {
+            if w.pick_sel.is_some() && w.confirm_pick == w.pick_sel {
                 // ProfileDeletePick (skins/default/xui/en/notifications.xml):
                 // the name being typed, like LLPanelProfilePick::getPickName
                 // (indra/newview/llpanelprofilepicks.cpp)
@@ -2357,10 +2360,10 @@ fn picks_tab(
                     }
                     w.pick_edit = None;
                     w.pick_sel = None;
-                    w.confirm_delete = false;
+                    w.confirm_pick = None;
                 }
                 if flat_button(ui, p, aurora_i18n::tr!("common-no")).clicked() {
-                    w.confirm_delete = false;
+                    w.confirm_pick = None;
                 }
             }
         });
@@ -2392,7 +2395,7 @@ fn picks_tab(
         } else if before != w.pick_sel {
             // another pick: an unsaved new one is dropped
             w.pick_edit = None;
-            w.confirm_delete = false;
+            w.confirm_pick = None;
         }
         ui.add_space(6.0);
         ui.vertical(|ui| {
@@ -2688,9 +2691,9 @@ fn classifieds_tab(
                 .add_enabled(w.classified_sel.is_some(), egui::Button::new(aurora_i18n::tr!("common-delete-2")))
                 .clicked()
             {
-                w.confirm_delete = true;
+                w.confirm_classified = w.classified_sel;
             }
-            if w.confirm_delete {
+            if w.classified_sel.is_some() && w.confirm_classified == w.classified_sel {
                 ui.label(
                     RichText::new(aurora_i18n::tr!("ui-profile-delete-this-classified"))
                         .size(12.0)
@@ -2700,10 +2703,10 @@ fn classifieds_tab(
                     if let Some(id) = w.classified_sel.take() {
                         actions.push(ProfileAction::Net(NetCommand::ClassifiedDelete(id)));
                     }
-                    w.confirm_delete = false;
+                    w.confirm_classified = None;
                 }
                 if flat_button(ui, p, aurora_i18n::tr!("common-no")).clicked() {
-                    w.confirm_delete = false;
+                    w.confirm_classified = None;
                 }
             }
         });

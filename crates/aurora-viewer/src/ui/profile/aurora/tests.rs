@@ -643,11 +643,15 @@ fn a_pick_that_leaves_the_list_takes_its_draft_question_and_picker_along() {
             w.pick_sel = Some(first);
             w.follow_pick(&pick);
             w.pick_edit.as_mut().unwrap().0.name = "Sunny beach".into();
-            w.confirm_delete = true;
+            w.confirm_pick = Some(first);
+            // asked on the other tab, about a classified that stays
+            let sale = Uuid::from_u128(4);
+            w.classified_sel = Some(sale);
+            w.confirm_classified = Some(sale);
             f.profiles.open_picker(super::super::PictureSlot::Pick(f.id), pick.snapshot);
             f.frame_actions(Vec::new());
             let w = &f.profiles.windows[0];
-            assert!(w.confirm_delete && w.pick_edit.as_ref().is_some_and(|(e, _)| e.name == "Sunny beach"));
+            assert!(w.confirm_pick == Some(first) && w.pick_edit.as_ref().is_some_and(|(e, _)| e.name == "Sunny beach"));
             assert!(f.profiles.picker.open, "still listed: nothing changes");
 
             let next = left.first().map(|(id, _)| *id);
@@ -657,7 +661,8 @@ fn a_pick_that_leaves_the_list_takes_its_draft_question_and_picker_along() {
             let w = &f.profiles.windows[0];
             assert_eq!(w.pick_sel, next, "classic {classic}");
             assert!(w.pick_edit.is_none(), "classic {classic}: the draft of the pick that left");
-            assert!(!w.confirm_delete, "classic {classic}: a question about the pick that left");
+            assert!(w.confirm_pick.is_none(), "classic {classic}: a question about the pick that left");
+            assert_eq!(w.confirm_classified, Some(sale), "classic {classic}: the classified's own question");
             assert!(!f.profiles.picker.open, "classic {classic}: a picker for the pick that left");
         }
     }
