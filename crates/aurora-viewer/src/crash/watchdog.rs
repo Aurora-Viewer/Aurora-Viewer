@@ -633,9 +633,13 @@ fn run(dir: &Path, main: Option<&super::native::Thread>) {
                 }
             }
         }
+        if written.is_none_or(|at| at.elapsed() >= ALIVE_EVERY) {
+            written = write_alive(dir, responsive, begun, answered).then(Instant::now);
+        }
         // told here: the allocator itself can't log. Not during a freeze: the
         // frozen thread may hold the logger, and the stacks still to come
-        // would wait with it; `alive.txt` has the counts meanwhile
+        // would wait with it; `alive.txt` has the counts meanwhile. After it:
+        // the line allocates, and can itself wait for memory
         let now = crate::allocator::refused::counts();
         if now != refused && hung_since.is_none() {
             refused = now;
@@ -645,9 +649,6 @@ fn run(dir: &Path, main: Option<&super::native::Thread>) {
                 now.saved,
                 now.longest_ms
             );
-        }
-        if written.is_none_or(|at| at.elapsed() >= ALIVE_EVERY) {
-            written = write_alive(dir, responsive, begun, answered).then(Instant::now);
         }
     }
 }

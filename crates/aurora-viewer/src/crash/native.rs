@@ -814,7 +814,7 @@ mod platform {
     pub fn out_of_memory(size: usize, waited_ms: u32) {
         if let Some(mut file) = OOM.get() {
             let counts = crate::allocator::refused::counts();
-            let _ = writeln!(file, "Out of memory: {size} bytes\nWaited: {waited_ms} ms, refused {counts}");
+            super::write_oom_head(&mut file, size, waited_ms, counts);
             write_stack(&mut file);
             let _ = file.sync_all();
         }
@@ -1528,6 +1528,48 @@ mod platform {
 }
 
 pub use platform::*;
+
+/// The first lines of `oom.txt`, before the stack, in a single write: another
+/// refused thread that aborts meanwhile does not leave half a line, which
+/// says nothing to the report. Allocates nothing.
+#[cfg(any(windows, target_os = "linux", test))]
+pub(super) fn write_oom_head(out: &mut impl std::io::Write, size: usize, waited_ms: u32, refused: impl std::fmt::Display) {
+    use std::io::Write as _;
+    let mut line = [0u8; 256];
+    let mut rest = &mut line[..];
+    let _ = writeln!(rest, "Out of memory: {size} bytes\nWaited: {waited_ms} ms, refused {refused}");
+    let left = rest.len();
+    let _ = out.write_all(&line[..line.len() - left]);
+}
+
+#[cfg(test)]
+mod oom_head_tests {
+    #[test]
+    fn the_first_lines_are_one_write() {
+        struct Writes(Vec<Vec<u8>>);
+        impl std::io::Write for Writes {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.push(bytes.to_vec());
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut out = Writes(Vec::new());
+        super::write_oom_head(&mut out, usize::MAX, u32::MAX, format_args!("{0}/{0}/{0}", u64::MAX));
+        let max = u64::MAX;
+        assert_eq!(
+            out.0,
+            [format!(
+                "Out of memory: {} bytes\nWaited: {} ms, refused {max}/{max}/{max}\n",
+                usize::MAX,
+                u32::MAX
+            )
+            .into_bytes()]
+        );
+    }
+}
 
 /// Whether `bytes`, the seven bytes before a return address, end with an
 /// x86-64 call: `call rel32` (E8) or an indirect call (FF /2) in any of

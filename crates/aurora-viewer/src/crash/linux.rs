@@ -445,7 +445,7 @@ pub(super) fn signal_name(signal: c_int) -> Option<&'static str> {
 pub fn out_of_memory(size: usize, waited_ms: u32) {
     if let Some(mut file) = OOM.get() {
         let counts = crate::allocator::refused::counts();
-        let _ = writeln!(file, "Out of memory: {size} bytes\nWaited: {waited_ms} ms, refused {counts}");
+        super::native::write_oom_head(&mut file, size, waited_ms, counts);
         write_stack(&mut file);
         let _ = file.sync_all();
     }

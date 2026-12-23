@@ -11426,6 +11426,9 @@ Viewer's upload window.
   and the report holds `| Waited for that memory (ms) | 2000 |` and, in Last
   state, `| Memory requests the system refused (count / given after a wait /
   longest wait in ms) | 3/2/2000 |` (or a few ms more). No memory is really used up in either.
+  On macOS the requests wait the same, but nothing tells it: no watchdog
+  writes that log line, and no `oom.txt` is written, so the report has none
+  of these rows.
   `overflow` recurses until the stack overflows (`0xC00000FD`): the
   report is a native exception with its stack, written by the vectored
   handler. On Linux, `native` and `overflow` write `native.txt` from the
