@@ -2166,14 +2166,20 @@ pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, pre
     let found = filter.as_ref().is_some_and(|f| f.matches > 0);
     if let Some(f) = filter {
         state.count = f.selectable;
-        // a row that is gone leaves the selection at its place, and Enter
-        // clicks nothing until a row is lit there again
+        // a lit destination (`row_identity`) that is gone lights nothing:
+        // the arrows start again from its place, and Enter clicks nothing
+        // (not a place of the same name, nor the one that moved up) until
+        // the arrows, the pointer or a new query light one; another row
+        // that is gone (a label that changed) leaves its place lit
+        let lost = f.pointed.is_none() && f.found.is_none() && matches!(&f.selected, Selected::Row(row) if row.identity.is_some());
         state.selected = f
             .pointed
             .or(f.exact.filter(|_| query_changed))
             .or(f.found)
             .unwrap_or(state.selected.min(f.selectable.saturating_sub(1)));
-        state.selected_row = f.keys.get(state.selected).cloned();
+        if !lost {
+            state.selected_row = f.keys.get(state.selected).cloned();
+        }
         ui.ctx().data_mut(|d| d.insert_temp(id, state.clone()));
     }
     if !found {

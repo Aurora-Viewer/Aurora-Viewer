@@ -64,12 +64,16 @@ impl App {
         }
         let input = Input::key(code);
         let pressed = event.state == ElementState::Pressed;
-        let requested =
-            pressed && !event.repeat && !self.altgr_text_input(event) && self.settings.keybinds.command_search_key(input.clone(), mods);
-        // a key given to the toolbar's Command Search button closes the
-        // palette it opened, as the palette's own key does; a key that types
-        // (a plain letter) stays the query's
+        // a key that types (a plain letter given to the palette or to its
+        // toolbar button) stays the open palette's query
         let types = !mods.ctrl && !mods.alt && event.text.as_ref().is_some_and(|t| t.chars().any(|c| !c.is_control()));
+        let requested = pressed
+            && !event.repeat
+            && !(open && types)
+            && !self.altgr_text_input(event)
+            && self.settings.keybinds.command_search_key(input.clone(), mods);
+        // a key given to the toolbar's Command Search button closes the
+        // palette it opened, as the palette's own key does
         let button_key = open
             && pressed
             && !event.repeat

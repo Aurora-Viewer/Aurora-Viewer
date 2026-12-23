@@ -5640,8 +5640,8 @@ mod tests {
         let saved = serde_json::to_string(&disabled).unwrap();
         let restored: super::Settings = serde_json::from_str(&saved).unwrap();
         assert!(!restored.command_search);
-        // its own opacity is off for older preferences, and a broken value
-        // goes back to the default
+        // its own opacity is off for older preferences, and a value out of
+        // range is held to it
         assert!(!old.command_search_opacity_override);
         assert_eq!(old.command_search_opacity, crate::ui::surface_opacity::COMMAND_SEARCH);
         let broken: super::Settings = serde_json::from_str(r#"{"command_search_opacity":7.0}"#).unwrap();
