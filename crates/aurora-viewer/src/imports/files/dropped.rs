@@ -1,7 +1,7 @@
 //! Files dragged onto a viewer window from the system's file manager
 //! (Explorer, Finder, a Linux file manager). They open in the import
 //! window's batch, like the files its own picker chooses: images, sounds,
-//! animations, materials and models, several at once, or one folder.
+//! animations, materials and models, several at once, folders among them.
 //! Nothing is uploaded before the window's own confirmation.
 //!
 //! Neither Firestorm nor the Second Life viewer has this: their window takes

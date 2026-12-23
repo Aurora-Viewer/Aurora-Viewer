@@ -741,6 +741,25 @@ fn an_unreadable_file_being_reloaded_stays_when_a_batch_is_retired() {
 }
 
 #[test]
+fn an_unreadable_file_stays_while_the_rest_of_its_upload_goes_on() {
+    let mut f = fixture(0);
+    let uploaded = texture("a.png", 16);
+    let mut uploading = texture("b.png", 16);
+    uploading.status = Status::Uploading;
+    let unreadable = Entry::new("broken.png".into(), Err("unreadable".into()), Default::default());
+    f.imports.entries = vec![uploaded, uploading, unreadable];
+    f.imports.entries[0].status = Status::Done(Uuid::new_v4());
+    f.frame();
+    // b.png still uploads: the row that says why broken.png was left out stays
+    assert_eq!(f.imports.entries.len(), 2);
+    f.imports.entries[0].status = Status::Error("refused".into());
+    f.frame();
+    // the upload is over (its last row failed): the unreadable file leaves
+    assert_eq!(f.imports.entries.len(), 1);
+    assert!(f.imports.entries[0].source.is_some());
+}
+
+#[test]
 fn an_unreadable_checked_file_is_unchecked_and_lets_the_batch_be_priced() {
     let mut f = fixture(10);
     let mut unreadable = Entry::new("notes.txt".into(), Err("unsupported".into()), Default::default());

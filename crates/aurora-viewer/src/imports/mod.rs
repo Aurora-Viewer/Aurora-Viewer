@@ -1090,6 +1090,8 @@ pub struct Imports {
     pub local_status: ui::local_status::State,
     /// Files dragged onto a window from the system (`files::Dropped`).
     dropped: files::Dropped,
+    /// An upload retired rows: the unreadable files leave once it is over.
+    retire_unreadable: bool,
     /// What the build selection offers Try it on, set by the app each frame.
     pub try_context: try_on::Context,
     /// The toolbar's local preview asked for files: the window asks for
@@ -1182,6 +1184,7 @@ impl Default for Imports {
             persistence: Default::default(),
             local_status: Default::default(),
             dropped: Default::default(),
+            retire_unreadable: false,
             try_context: Default::default(),
             pick_local: false,
             live: Default::default(),
@@ -1950,16 +1953,22 @@ impl Imports {
         }
         // Retire only acknowledged uploads. Local previews and drafts that
         // failed, were cancelled or were not selected remain available.
-        let mut retired = false;
         for index in (0..self.entries.len()).rev() {
             if !self.entries[index].local && matches!(self.entries[index].status, Status::Done(_)) {
                 jobs.discard(self.entries.remove(index));
-                retired = true;
+                self.retire_unreadable = true;
             }
         }
         // a file that could not be read (an unsupported type dropped with the
-        // others) can never upload: it goes with the batch it came in
-        if retired {
+        // others) can never upload: it leaves once the upload that retired
+        // rows is over, never while the rest of it is still going (its row
+        // says why it was left out until then)
+        let uploading = self
+            .entries
+            .iter()
+            .any(|entry| matches!(entry.status, Status::Preparing | Status::Uploading));
+        if self.retire_unreadable && !self.busy() && !uploading {
+            self.retire_unreadable = false;
             for index in (0..self.entries.len()).rev() {
                 let entry = &self.entries[index];
                 // a reload under way may still read it (its result needs the entry)
@@ -2118,6 +2127,12 @@ impl Imports {
                                     if let Some(shape) = shape {
                                         draft.options.physics_source = shape;
                                     }
+                                }
+                                // a row whose first load failed was never
+                                // checked (Imports::poll): its first good
+                                // load joins the upload, as a fresh row would
+                                if entry.source.is_none() && !entry.local {
+                                    entry.selected = true;
                                 }
                                 jobs.discard(entry.source.take());
                                 entry.source = updated.source.take();

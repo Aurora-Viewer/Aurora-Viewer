@@ -1694,6 +1694,26 @@ mod tests {
         }
     }
     #[test]
+    fn files_and_folders_dropped_together_share_one_budget() {
+        let files = Files::new();
+        let prefs = Preferences::default();
+        let mut paths = vec![files.0.join("texture-demo.png")];
+        for name in ["first", "second"] {
+            let folder = files.0.join(name);
+            std::fs::create_dir(&folder).expect("folder");
+            std::fs::copy(files.0.join("texture-demo.png"), folder.join("inner.png")).expect("copy");
+            paths.push(folder);
+        }
+        // room for the first image alone: the folders' images count it
+        let entries = load_mixed(paths, Choice::Bulk, Default::default(), 30, &prefs, false, [true; 5], Budget::of(1));
+        assert_eq!(entries.len(), 3);
+        assert!(matches!(entries[0].source, Some(Source::Texture(_))));
+        for entry in &entries[1..] {
+            assert!(matches!(entry.source, Some(Source::Stored(..))), "{}", entry.name);
+        }
+    }
+
+    #[test]
     fn files_and_folders_dropped_together_each_load() {
         let files = Files::new();
         let folder = files.0.join("dropped-folder");

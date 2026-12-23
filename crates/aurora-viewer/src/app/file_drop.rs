@@ -2,9 +2,9 @@
 //! main one or a window of the interface outside it) go to the importer
 //! (`imports::files::Dropped`). While they are over a window, a hint covers
 //! the main window; a detached window draws none, its drop still imports.
-//! At the login screen there is no inventory to upload into, and the
-//! world-only views (UI off, the Director's playback, the full-frame photo)
-//! draw no window to open: a drop does nothing there, rather than wait
+//! At the login screen, and while a login loads, there is no inventory to
+//! upload into (nor a hint drawn), and the world-only views (UI off, the
+//! Director's playback, the full-frame photo) draw no window to open: a drop does nothing there, rather than wait
 //! unseen until the interface comes back. winit hands these events over on
 //! Windows, macOS and X11; Wayland sends none yet, so there the import
 //! window's buttons stay the way.
@@ -14,7 +14,8 @@ impl App {
     /// The system's drag of files, before any window reads the event. True
     /// when the event was one.
     pub(super) fn file_drop_event(&mut self, event: &WindowEvent) -> bool {
-        let open = self.in_world() && self.windows_drawn();
+        // not while a login loads: the hint is drawn by the world screen alone
+        let open = matches!(self.screen, Screen::World) && self.windows_drawn();
         match event {
             WindowEvent::HoveredFile(_) if open => self.imports.drop_hovered(),
             WindowEvent::HoveredFile(_) => {}

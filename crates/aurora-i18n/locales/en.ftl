@@ -1077,7 +1077,7 @@ import-drop-title = { $count ->
     [one] Drop the file to import it
    *[other] Drop the { $count } files to import them
 }
-import-drop-detail = They open in the import window: nothing is uploaded until you confirm.
+import-drop-detail = They open in the import window: nothing is added to your inventory until you confirm.
 import-open-inventory = Show in inventory
 import-lod-high = High
 import-lod-medium = Medium
