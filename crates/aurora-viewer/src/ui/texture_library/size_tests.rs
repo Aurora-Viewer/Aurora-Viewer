@@ -516,6 +516,8 @@ fn inactive_tabs_keep_texture_exports_moving() {
         item.everyone_mask = rules::COPY | rules::MODIFY | rules::TRANSFER;
     }
     let ids = [110, 111].map(Uuid::from_u128);
+    // its own picture, not the shown tab's
+    f.world.inventory.items.get_mut(&ids[1]).expect("item").asset_id = Uuid::from_u128(122);
     f.resources.open_group(&f.ctx, &f.world, ids.to_vec());
     f.settle();
     // idle, the hidden tab asks for nothing
