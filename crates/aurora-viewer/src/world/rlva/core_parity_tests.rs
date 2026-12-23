@@ -658,7 +658,7 @@ fn rlva_equal_count_replacement_preserves_receipt_order() {
 }
 
 #[test]
-fn rlva_collects_ruleless_work_and_preserves_earned_notices() {
+fn rlva_gone_issuers_leave_their_queries_and_the_notices_told() {
     let mut r = enabled();
     say(&mut r, A, "@notify:42;fly=n");
     say(&mut r, B, "@notify:42;fly=n");
@@ -674,12 +674,13 @@ fn rlva_collects_ruleless_work_and_preserves_earned_notices() {
     r.resolve_sources(|_| true);
     r.collect(Instant::now(), |id| id != TARGET);
     r.release(A);
+    assert!(!r.live.rules.contains_key(&A));
     assert_eq!(
         r.pending
             .iter()
             .map(|(id, c)| c.received.subscriber().unwrap_or(*id))
             .collect::<Vec<_>>(),
-        [A, B]
+        [TARGET, A, B]
     );
     r.configure(false);
     assert!(r.pending.is_empty());

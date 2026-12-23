@@ -177,7 +177,8 @@ impl World {
         // is a new request (LLAttachmentsMgr::onAttachmentArrived forgets
         // the request at the arrival, llattachmentsmgr.cpp).
         self.rlva.requested_wears.remove(&item);
-        // A query or force can be waiting even if this prim has no lock.
+        // A login command or a sky being fetched can be waiting even if this
+        // prim has no lock (`Rlva::release` keeps its forces and queries).
         let active = self.rlva.active_issuers();
         gone.retain(|source| active.contains(source));
         for source in gone {

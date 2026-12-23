@@ -2188,7 +2188,9 @@ impl Camera {
         // Firestorm's Shift / Ctrl + wheel edits the offsets, not the zoom:
         // the distance limits leave it alone.
         let edits_offset = (shift || ctrl) && self.focus_on_avatar && self.third_person() && self.vr_mode != Some(VrView::Avatar);
-        if self.zoom_pinned() && !edits_offset {
+        // LLToolCompGun::handleScrollWheel (lltoolcomp.cpp) has no RLVa check:
+        // the wheel leaves mouselook under a distance limit too.
+        if self.zoom_pinned() && !edits_offset && !self.mouselook() {
             return false;
         }
         if self.vr_mode == Some(VrView::Avatar) {
@@ -5782,6 +5784,23 @@ mod tests {
             cam.scroll(1.0, false, false, &mut w.agent, &mut s);
             assert!(cam.zoom_fraction > zoom);
         }
+    }
+
+    #[test]
+    fn rlva_forced_head_view_lets_the_wheel_leave_mouselook() {
+        let (mut cam, mut w, mut s) = rlva_avatar_camera("@camdistmax:0=n");
+        let zoom = cam.zoom_fraction;
+        for exits in [false, true] {
+            s.wheel_exits_mouselook = exits;
+            cam.change_to_mouselook(&mut w.agent, &s, false);
+            settle(&mut cam, &mut w, &s);
+            assert!(cam.mouselook() && cam.zoom_pinned());
+            cam.scroll(1.0, false, false, &mut w.agent, &mut s);
+            assert_eq!(cam.mouselook(), !exits);
+        }
+        settle(&mut cam, &mut w, &s);
+        cam.scroll(1.0, false, false, &mut w.agent, &mut s);
+        assert_eq!(cam.zoom_fraction, zoom, "still pinned in third person");
     }
 
     #[test]

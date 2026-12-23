@@ -4002,6 +4002,84 @@ fn rlva_killed_attachment_clears_the_rules_rooted_on_it_but_not_during_a_telepor
     );
 }
 
+/// RlvHandler::onDetach and onGC only walk the objects of m_Objects, and a
+/// force runs when it is received: an object without a restriction that
+/// detaches itself behind its outfit commands takes none of them back.
+#[test]
+fn rlva_a_detached_object_without_rules_keeps_its_waiting_outfit_commands() {
+    use crate::world::appearance::Action;
+    use crate::world::inventory::{FetchState, Folder};
+    use aurora_net::NetEvent;
+    use aurora_net::inventory::{InvFolder, InvItem};
+    use std::time::Duration;
+
+    let mut world = parity_demo_world();
+    let handle = world.main_region.unwrap();
+    let id = Uuid::from_u128;
+    let (root, shared, outfit, shirt, cof) = (id(0x7300), id(0x7301), id(0x7302), id(0x7303), id(0x7304));
+    world.inventory.root = root;
+    world.inventory.folders.retain(|_, folder| folder.info.type_default != 46);
+    for (folder, parent, name, type_default, children, items) in [
+        (root, Uuid::nil(), "My Inventory", -1, vec![shared, cof], vec![]),
+        (shared, root, "#RLV", -1, vec![outfit], vec![]),
+        (outfit, shared, "New", -1, vec![], vec![shirt]),
+        (cof, root, "Current Outfit", 46, vec![], vec![]),
+    ] {
+        world.inventory.folders.insert(
+            folder,
+            Folder {
+                info: InvFolder {
+                    id: folder,
+                    parent,
+                    name: name.to_owned(),
+                    type_default,
+                    ..Default::default()
+                },
+                children,
+                items,
+                state: FetchState::Fetched,
+                library: false,
+            },
+        );
+    }
+    world.inventory.items.insert(
+        shirt,
+        InvItem {
+            id: shirt,
+            parent: outfit,
+            name: "Shirt".to_owned(),
+            asset_type: 5,
+            flags: 4,
+            ..Default::default()
+        },
+    );
+    let issuer = worn_attachment(&mut world, 0x7310, 5);
+    let local = parity_local(&world, issuer);
+
+    // its first outfit change is still under way
+    world.rlva.appearance_busy = true;
+    command(&mut world.rlva, issuer, "@attachallover:New=force,getsitid=42");
+    world.rlva_resolve_sources(issuer);
+    world.movement_complete = true;
+    world.apply(NetEvent::ObjectsKilled {
+        handle,
+        local_ids: vec![local],
+    });
+    assert!(world.objects.index_of_uuid(&issuer).is_none());
+    let now = std::time::Instant::now();
+    for seconds in [0, 31, 62] {
+        world.rlva.collect(now + Duration::from_secs(seconds), |_| false);
+    }
+
+    world.rlva.appearance_busy = false;
+    world.rlva_pending();
+    let [(actor, Action::Force { wear, .. })] = world.rlva.appearance.as_slice() else {
+        panic!("the wear that waited: {:?}", world.rlva.appearance);
+    };
+    assert_eq!((*actor, wear[0].item), (issuer, shirt));
+    assert_eq!(parity_replies(&mut world.rlva), [parity_reply(42, &Uuid::nil().to_string())]);
+}
+
 /// RlvObject::RlvObject: the issuer is looked up when its first rule is
 /// stored, so one that was there and is gone at the first collection expires
 /// at once; RlvHandler::onGC tells the listeners as a detach does.

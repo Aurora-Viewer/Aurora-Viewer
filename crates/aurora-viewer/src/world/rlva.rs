@@ -738,11 +738,17 @@ impl Rlva {
     /// (RlvHandler::onGC): both run processCommand(id, "clear", true)
     /// (rlvhandler.cpp), which the @notify listeners of the other objects
     /// hear as "/clear" (RlvBehaviourNotifyHandler::onCommand, rlvhelper.cpp).
+    /// Both walk the objects that hold restrictions. One that holds none keeps
+    /// its queued forces and queries, which Firestorm ran when they came.
     pub fn release(&mut self, source: Uuid) {
-        let held = self.view().rules.contains_key(&source);
-        self.forget(source);
-        if held {
+        if self.live.rules.contains_key(&source) {
+            self.forget(source);
             self.notify("clear");
+        } else {
+            self.startup.forget(source);
+            self.relative.forget(source);
+            self.environment_request.cancel(source);
+            self.lookups.remove(&source);
         }
     }
 
