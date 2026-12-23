@@ -408,6 +408,8 @@ pub struct ChatUi {
     /// The Conversations window was opened by the viewer (`open_unasked`),
     /// until it is drawn.
     opened_unasked: bool,
+    /// The user opened it (`open_asked`), until it is drawn.
+    opened_asked: bool,
     /// The window whose emoji picker is open (`popout::one_picker`).
     picker_window: Option<popout::WindowKey>,
     /// The conversation shown, and the Contacts tab, last frame
@@ -928,8 +930,17 @@ impl ChatUi {
     /// window has nothing to show.
     pub fn open_unasked(&mut self, ctx: &egui::Context, open: &mut bool) {
         // (a call and offline messages can both ask before it is drawn)
-        self.opened_unasked |= !*open;
+        self.opened_unasked |= !*open && !self.opened_asked;
         super::notifications::open_conversations(ctx, open);
+    }
+
+    /// The user opens the Conversations window: with nothing to show, it
+    /// brings the nearby chat back, even when the viewer opened it as well
+    /// before it is drawn ([`Self::open_unasked`]).
+    pub fn open_asked(&mut self, ctx: &egui::Context, open: &mut bool) {
+        self.opened_unasked = false;
+        self.opened_asked = true;
+        super::widgets::open_floater(ctx, "conversations", open);
     }
 
     /// `AURORA_DEMO_CONV_POPOUT=nearby-closed`: the nearby chat's own window
@@ -4937,6 +4948,7 @@ pub fn show(
     st.main_open = *open;
     st.drawn_once = true;
     st.opened_unasked = false;
+    st.opened_asked = false;
     st.main_was_minimized = minimized;
     // the column's "+" and search: one resident for an IM, several for a
     // conference (LLAvatarActions::startIM / startConference)

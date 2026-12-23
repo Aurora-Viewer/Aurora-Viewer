@@ -22812,7 +22812,7 @@ impl App {
                 {
                     match choice {
                         ui::chat::ButtonMenu::Open => {
-                            ui::widgets::open_floater(ui.ctx(), "conversations", &mut self.panels.chat);
+                            self.chat_ui.open_asked(ui.ctx(), &mut self.panels.chat);
                         }
                         ui::chat::ButtonMenu::CloseAll => {
                             self.chat_ui.request_close_all(&mut self.world, self.settings.confirm_close_all_ims)
