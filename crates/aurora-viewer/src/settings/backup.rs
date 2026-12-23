@@ -90,6 +90,7 @@ pub(super) fn is_this_pc(key: &str) -> bool {
 /// An account's files that are preferences. Only these names are read from
 /// a backup: a name in the file is never taken as a path.
 const ACCOUNT_FILES: &[&str] = &[
+    crate::camera::account_slots::FILE,
     crate::world::contact_sets::CONTACT_SETS_FILE,
     crate::world::groups::FAVORITE_GROUPS_FILE,
     crate::world::calls::VOLUMES_FILE,
@@ -267,6 +268,19 @@ impl Backup {
         Ok(())
     }
 
+    /// Hand camera files to the same queue that loads them at login.
+    pub fn camera_files(&self, config: &Path, skip: Option<Uuid>) -> Vec<(std::path::PathBuf, String)> {
+        use crate::camera::account_slots::FILE;
+        self.accounts
+            .iter()
+            .filter(|(id, _)| Some(**id) != skip)
+            .filter_map(|(id, files)| {
+                let text = files.get(FILE)?.clone();
+                Some((config.join("accounts").join(id.to_string()).join(FILE), text))
+            })
+            .collect()
+    }
+
     /// Writes the accounts' files into the profile folder `config`, but for
     /// the account logged in (`skip`), whose files the session holds and
     /// saves over; how many accounts were written.
@@ -276,6 +290,9 @@ impl Backup {
             let dir = config.join("accounts").join(id.to_string());
             std::fs::create_dir_all(&dir)?;
             for (name, text) in known(files, ACCOUNT_FILES) {
+                if name == crate::camera::account_slots::FILE {
+                    continue;
+                }
                 crate::atomic_file::write(&dir.join(name), text.as_bytes())?;
             }
             written += 1;
@@ -631,6 +648,7 @@ mod tests {
             let dir = from.join("accounts").join(id.to_string());
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join(crate::world::contact_sets::CONTACT_SETS_FILE), format!("sets of {id}")).unwrap();
+            std::fs::write(dir.join(crate::camera::account_slots::FILE), "{\"version\":1,\"slots\":[]}").unwrap();
             // a transcript is not a preference
             std::fs::write(dir.join("notification_history.json"), "[]").unwrap();
         }
@@ -648,6 +666,10 @@ mod tests {
         }
         backup.write_skin(&to).unwrap();
         // the account logged in keeps its own files
+        let mut store = crate::camera::account_slots::Store::default();
+        let files = backup.camera_files(&to, Some(second));
+        assert_eq!(files.len(), 1);
+        assert!(store.restore(files).recv().unwrap());
         assert_eq!(backup.write_accounts(&to, Some(second)).unwrap(), 1);
         assert_eq!(
             std::fs::read_to_string(to.join("skins/aurora/theme.json")).unwrap(),
@@ -659,6 +681,10 @@ mod tests {
             format!("sets of {first}")
         );
         assert!(!first_dir.join("notification_history.json").exists());
+        assert_eq!(
+            std::fs::read_to_string(first_dir.join(crate::camera::account_slots::FILE)).unwrap(),
+            "{\"version\":1,\"slots\":[]}"
+        );
         assert!(!to.join("accounts").join(second.to_string()).exists());
         assert!(!to.join("skins/escape.json").exists() && !to.join("escape.txt").exists());
         let _ = std::fs::remove_dir_all(from);

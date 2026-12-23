@@ -251,7 +251,7 @@ impl Viewfinder {
         let name = form.name.trim().to_owned();
         let object_missing = form.include.anchor == Some(AnchorKind::Object) && form.object.is_none();
         let ready = !name.is_empty() && form.include.any() && !object_missing;
-        let replaces = f.presets.iter().any(|s| s.name == name);
+        let replaces = f.presets.iter().any(|s| s.quick_slot.is_none() && s.name == name);
         let label = if replaces {
             aurora_i18n::tr!("camera-preset-replace")
         } else {
