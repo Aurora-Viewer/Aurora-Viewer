@@ -553,6 +553,10 @@ pub struct Entry {
     unreadable: Option<String>,
     /// The tick a failed step took: `restore_draft` gives it back.
     pub reselect: bool,
+    /// What an upload of the row said when it could not tell whether the item
+    /// is in the inventory: `restore_draft` keeps it, and it stays with the
+    /// row until it is in, whatever the footer says meanwhile.
+    pub unsure: Option<String>,
     pub source: Option<Source>,
     pub options: import_texture::Options,
     pub image_size_limit: ImageSizeLimit,
@@ -770,6 +774,7 @@ impl Entry {
             selected: source.is_some(),
             unreadable: None,
             reselect: false,
+            unsure: None,
             empty_alpha: empty_alpha
                 .unwrap_or_else(|| matches!(&source,Some(Source::Texture(image)) if import_texture::empty_alpha(image))),
             sound: sound::Editor::new(source.as_ref()),
@@ -1358,8 +1363,8 @@ impl Imports {
     pub fn upload_progress(&self) -> (usize, usize) {
         if self.current.is_none() && self.queue.is_empty() {
             // its folders are made first: nothing has left yet
-            let waiting = |e: &&Entry| self.choice.accepts(e) && e.selected && matches!(e.status, Status::Ready);
-            return (0, self.entries.iter().filter(waiting).count());
+            let takes = |confirmed: &automatic::Confirmed| self.entries.iter().filter(|e| confirmed.takes(e)).count();
+            return (0, self.pending_confirmed.as_ref().map_or(0, takes));
         }
         // (a local preview read again meanwhile is no row of the upload)
         let left = |e: &&Entry| !e.reloading && matches!(e.status, Status::Preparing | Status::Uploading);
@@ -1755,8 +1760,9 @@ impl Imports {
             }
             self.clear_preview_message(id);
         }
-        // Keep the outcome/verification warning visible. Restoring editing
-        // never sends a request; a new paid upload requires confirmation.
+        // Keep the outcome/verification warning visible (`Entry::unsure`).
+        // Restoring editing never sends a request; a new paid upload requires
+        // confirmation.
     }
     pub fn uploaded(&mut self, request: Uuid, result: Result<Receipt, Error>) -> Option<aurora_net::inventory::InvItem> {
         if self.current.as_ref().is_none_or(|(id, _)| *id != request) {
@@ -1774,6 +1780,7 @@ impl Imports {
                     entry.status = if self.queue.iter().any(|pending| pending.entry == Some(entry.id)) {
                         Status::Preparing
                     } else {
+                        entry.unsure = None;
                         Status::Done(item.id)
                     };
                 }
@@ -1788,7 +1795,15 @@ impl Imports {
                 }
                 // A price change stops the batch: the user confirms the new price.
                 let price_changed = matches!(error, Error::PriceChanged(_));
-                self.step_failed(&step, ui::error(error), price_changed);
+                let unsure = matches!(error, Error::Unknown | Error::Uncertain(_) | Error::Verification);
+                let reason = ui::error(error);
+                if unsure {
+                    let rows = self.rows_of(&step);
+                    for entry in self.entries.iter_mut().filter(|e| rows.contains(&e.id)) {
+                        entry.unsure = Some(reason.clone());
+                    }
+                }
+                self.step_failed(&step, reason, price_changed);
                 None
             }
         }
