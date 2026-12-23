@@ -3025,7 +3025,8 @@ protocol 1.21 adds this read-only query without changing movement commands.
 `ui/land/mod.rs` rechecks the selected parcel and current identity rights at
 every name commit, including focus loss, page changes and window close.
 `ui/land/name_tests.rs` covers those commits in both layouts, including
-ownership, group-power and lease-status changes while an edit is pending.
+ownership, group-power and lease-status changes while an edit is pending, and
+People's resident picker, from its button to the lists sent.
 
 `ui/land/scripts/table.rs` caches the script-resource rows by the world's
 resource revision, sorts numeric columns by their values and filters object
