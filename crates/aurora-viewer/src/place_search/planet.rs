@@ -51,6 +51,9 @@ const SPREAD_EAST: f64 = 120.0;
 const SPREAD_NORTH: f64 = 60.0;
 /// Regions of the cap per degree of arc (its rim, 90°, is 1024 regions out).
 const REGIONS_PER_DEGREE: f64 = 1024.0 / 90.0;
+/// A position outside the spread part stops this far (degrees of arc) from
+/// the middle, so that it never wraps round the far point to the front.
+const FARTHEST: f64 = 150.0;
 
 impl Default for Spread {
     /// The whole grid.
@@ -99,7 +102,8 @@ impl Spread {
     /// that globe's own projection.
     pub fn lat_lon(&self, gx: f64, gy: f64) -> (f64, f64) {
         let (middle, scale) = self.chart();
-        let p = to_local(GRID_CENTER, GRID_CENTER + (DVec2::new(gx, gy) - middle) * scale);
+        let offset = ((DVec2::new(gx, gy) - middle) * scale).clamp_length_max(FARTHEST * REGIONS_PER_DEGREE);
+        let p = to_local(GRID_CENTER, GRID_CENTER + offset);
         (p.y.clamp(-1.0, 1.0).asin().to_degrees(), p.x.atan2(p.z).to_degrees())
     }
 
@@ -608,6 +612,9 @@ mod tests {
         assert!(north > 0.0 && straight.abs() < 1e-9);
         let (gx, gy) = s.grid_of(lat, lon);
         assert!((gx - 1100.0).abs() < 1e-6 && (gy - 1050.0).abs() < 1e-6, "{gx} {gy}");
+        // a position far outside stays on its own side of the ball
+        let (_, far_east) = s.lat_lon(5000.0, 1000.0);
+        assert!((far_east - 150.0).abs() < 1e-9, "{far_east}");
         // a lone region is not blown up to the whole planet
         let one = Spread::around([(500.0, 500.0)]);
         assert!(one.x1 - one.x0 >= MIN_SPAN);
