@@ -31,7 +31,8 @@ const PHOTO: &str = "photo.txt";
 const PHOTO_AT_LOSS: &str = "photo-at-loss.txt";
 /// A photo that ended longer before the loss or the end is not told.
 const JUST_ENDED_S: u64 = 120;
-/// Between two tries of a write that failed: it is the main thread's.
+/// Between two tries of a write that failed while nothing changes: it is
+/// the main thread's.
 const RETRY: Duration = Duration::from_secs(1);
 
 /// Defines an enum written to the file by a fixed word.
@@ -123,7 +124,8 @@ pub enum Step {
 /// A photo, with what it was planned on.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Photo {
-    /// [`new_id`]: what its frames' GPU times come back with. Not written.
+    /// [`new_id`]: what a photo's GPU times come back with, and what tells
+    /// it from another begun in the same second.
     pub id: u32,
     pub kind: Kind,
     /// The picture's size (a 360° snapshot's panorama).
@@ -244,9 +246,9 @@ impl Notes {
         }
     }
 
-    /// Writes them when they `changed`, or when the last write failed a
-    /// while ago: the file would go on telling a photo that ended as under
-    /// way.
+    /// Writes them when they `changed`, always at once (a step's frame is
+    /// asked next), or when the last write failed [`RETRY`] ago: the file
+    /// would go on telling a photo that ended as under way.
     fn save(&mut self, dir: &Path, changed: bool, now: Instant) {
         if changed || self.unsaved.is_some_and(|at| now.saturating_duration_since(at) >= RETRY) {
             self.unsaved = (!write(dir, PHOTO, &self.text())).then_some(now);
@@ -332,8 +334,9 @@ impl Noted {
             Step::Panorama => "panorama".to_owned(),
         };
         let mut out = format!(
-            "kind={} size={} supersample={} scale={} parts={} step={step} again={} pass={} quality={} began={} step_began={}",
+            "kind={} id={} size={} supersample={} scale={} parts={} step={step} again={} pass={} quality={} began={} step_began={}",
             p.kind.word(),
+            p.id,
             pair(p.size),
             p.supersample,
             p.scale,
@@ -373,7 +376,7 @@ impl Noted {
         }
         Some(Noted {
             photo: Photo {
-                id: 0,
+                id: number(text("id"))??,
                 kind: Kind::read(text("kind")?)?,
                 size: read_pair(text("size")?)?,
                 supersample: number(text("supersample"))??,
@@ -552,8 +555,7 @@ pub(super) fn rows(dir: &Path, ended_lost: bool, end: Option<u64>) -> Vec<(&'sta
         (at_loss.preview, last.preview, "Photo preview after that loss"),
     ] {
         let first = told(at_first, at_loss.at);
-        // (the same one unless it began since)
-        let later = told(latest, end).filter(|n| first.as_ref().is_none_or(|f| f.began != n.began));
+        let later = told(latest, end).filter(|n| first.as_ref().is_none_or(|f| f.photo.id != n.photo.id));
         let (main, at, when) = match &first {
             Some(first) => (Some(first), at_loss.at, AT_LOSS),
             None => (later.as_ref(), end, AT_END),
@@ -614,7 +616,11 @@ mod tests {
             for step in [Step::Depth, Step::Part(3), Step::Panorama] {
                 for ended in std::iter::once(None).chain(End::ALL.iter().map(|&end| Some((1010, end)))) {
                     let noted = Noted {
-                        photo: Photo { step, ..photo(kind) },
+                        photo: Photo {
+                            id: 41,
+                            step,
+                            ..photo(kind)
+                        },
                         began: 1000,
                         step_began: 1005,
                         ended,
@@ -768,9 +774,12 @@ mod tests {
             "{preview:?}"
         );
         // after the recovery, another photo until the end
-        notes.step(photo(Kind::Preview), true, 1030);
+        let numbered = |id, kind| Photo { id, ..photo(kind) };
+        notes.step(numbered(1, Kind::Preview), true, 1030);
         notes.end(true, End::Drawn, 1031);
-        notes.step(photo(Kind::Freeze), true, 1040);
+        // (the clock set back: it begins in the second the lost one did)
+        notes.step(numbered(2, Kind::Freeze), true, 1000);
+        notes.step(numbered(2, Kind::Freeze), false, 1040);
         write(&dir, PHOTO, &notes.text());
         let told = rows(&dir, true, Some(1050));
         assert!(told[0].1.starts_with("photo to disk"), "{told:?}");

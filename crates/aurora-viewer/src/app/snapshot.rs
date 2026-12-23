@@ -218,6 +218,12 @@ impl Job {
         crash_photo::step(noted.clone(), first);
     }
 
+    /// What its frames' GPU times come back with: a preview's are not
+    /// followed, and one read with a photo's would hide it.
+    fn timed(&self) -> u32 {
+        if self.purpose.quiet() { 0 } else { self.noted.id }
+    }
+
     /// Notes that it waits for the paused 3D drawing, before its first step
     /// too: the report would not know of it.
     fn note_wait(&mut self, per_pixel: u64, cost: &snapshot::GpuCost) {
@@ -1023,7 +1029,7 @@ impl App {
                 huds: false,
                 photo: (width, height),
                 cube: None,
-                id: job.noted.id,
+                id: job.timed(),
             };
             if !job.asked {
                 job.note_step(crash_photo::Step::Depth, (width, height), per_pixel, &s.gpu_cost);
@@ -1053,7 +1059,7 @@ impl App {
             huds: job.huds && single,
             photo: job.size,
             cube: None,
-            id: job.noted.id,
+            id: job.timed(),
         };
         if !job.asked {
             let part = crash_photo::Step::Part(job.next as u32 + 1);
