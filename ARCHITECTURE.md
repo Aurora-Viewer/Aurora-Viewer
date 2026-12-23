@@ -5573,7 +5573,10 @@ in the 5 minutes before it), the state kept at the loss is written to
 "State at the GPU loss" and takes the Risk factors from: after a recovery,
 `alive.txt` follows the new renderer; a loss seen only at the close more than
 5 minutes after the last one the viewer saw drops it, and the report takes
-`alive.txt`. Each known overlay hook that arrives in the
+`alive.txt`. `crash/photo.rs` notes each part of a photo in `photo.txt`
+before its frame is asked of the renderer (size, part, time and memory
+planned), then how it ended, for the report's Photo rows; the same loss copies
+it to `photo-at-loss.txt`. Each known overlay hook that arrives in the
 process (`overlay_hooks.rs`) is added to `overlay-hooks.txt`, which the report
 names as "Overlay hooks" (checked again against the fixed list). A session ended with one of these files, or a
 GPU device loss in its log, leaves a `gpu-trouble` mark in the crash root, consumed by
