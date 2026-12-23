@@ -3269,9 +3269,6 @@ const PART_TURN: u32 = 32;
 /// last few frames agree with it (rt_history.wgsl `settled_frames`); the
 /// glossy reflections read it too ([`ab_settle_off`]).
 const PART_SETTLE: u32 = 64;
-/// `start`: a pixel nothing is kept for begins with the probes' light, at
-/// the scale of the settled light beside it (rt_gi.wgsl `started`).
-const PART_START: u32 = 128;
 /// `wake`: a still surface keeps fewer frames near what moves
 /// (rt_gi.wgsl `movers_fresh`).
 const PART_WAKE: u32 = 256;
@@ -3281,17 +3278,8 @@ const PART_LAMP: u32 = 512;
 /// `skin`: the long history of a surface that moves catches up with its
 /// light (rt_gi.wgsl `caught_up`).
 const PART_SKIN: u32 = 1024;
-const PARTS_DEFAULT: u32 = PART_STILL
-    | PART_FACING
-    | PART_TWIN
-    | PART_CREASE
-    | PART_STRETCH
-    | PART_TURN
-    | PART_SETTLE
-    | PART_START
-    | PART_WAKE
-    | PART_LAMP
-    | PART_SKIN;
+const PARTS_DEFAULT: u32 =
+    PART_STILL | PART_FACING | PART_TWIN | PART_CREASE | PART_STRETCH | PART_TURN | PART_SETTLE | PART_WAKE | PART_LAMP | PART_SKIN;
 
 /// What `AURORA_RT_AB` names (`ab_of`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -3495,7 +3483,6 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
             "stretch" => ab.parts |= PART_STRETCH,
             "turn" => ab.parts |= PART_TURN,
             "settle" => ab.parts |= PART_SETTLE,
-            "start" => ab.parts |= PART_START,
             "wake" => ab.parts |= PART_WAKE,
             "lamp" => ab.parts |= PART_LAMP,
             "skin" => ab.parts |= PART_SKIN,
@@ -10982,24 +10969,14 @@ mod tests {
             ("PART_STRETCH", PART_STRETCH),
             ("PART_TURN", PART_TURN),
             ("PART_SETTLE", PART_SETTLE),
-            ("PART_START", PART_START),
             ("PART_WAKE", PART_WAKE),
             ("PART_LAMP", PART_LAMP),
             ("PART_SKIN", PART_SKIN),
         ] {
             assert!(gi.contains(&format!("const {name}: u32 = {value}u;")), "{name}");
         }
-        let launch = PART_STILL
-            | PART_FACING
-            | PART_TWIN
-            | PART_CREASE
-            | PART_STRETCH
-            | PART_TURN
-            | PART_SETTLE
-            | PART_START
-            | PART_WAKE
-            | PART_LAMP
-            | PART_SKIN;
+        let launch =
+            PART_STILL | PART_FACING | PART_TWIN | PART_CREASE | PART_STRETCH | PART_TURN | PART_SETTLE | PART_WAKE | PART_LAMP | PART_SKIN;
         assert_eq!(gi_parts_of(0, true), launch);
         assert_eq!(gi_parts_of(0, false), launch);
         fn parts(names: &str) -> Result<u32, &str> {
@@ -11014,7 +10991,6 @@ mod tests {
             ("stretch", PART_STRETCH),
             ("turn", PART_TURN),
             ("settle", PART_SETTLE),
-            ("start", PART_START),
             ("wake", PART_WAKE),
             ("lamp", PART_LAMP),
             ("skin", PART_SKIN),
@@ -11025,12 +11001,12 @@ mod tests {
         }
         assert_eq!(
             parts("glow").map(|named| gi_parts_of(named, false)),
-            Ok(PART_CREASE | PART_STRETCH | PART_TURN | PART_SETTLE | PART_START | PART_WAKE | PART_LAMP | PART_SKIN)
+            Ok(PART_CREASE | PART_STRETCH | PART_TURN | PART_SETTLE | PART_WAKE | PART_LAMP | PART_SKIN)
         );
         assert_eq!(parts("twin + crease").map(|named| gi_parts_of(named, true)), Ok(launch));
         assert_eq!(
             parts("twin + crease").map(|named| gi_parts_of(named, false)),
-            Ok(PART_STILL | PART_FACING | PART_STRETCH | PART_TURN | PART_SETTLE | PART_START | PART_WAKE | PART_LAMP | PART_SKIN)
+            Ok(PART_STILL | PART_FACING | PART_STRETCH | PART_TURN | PART_SETTLE | PART_WAKE | PART_LAMP | PART_SKIN)
         );
         // (the shadows' own names switch none of them)
         assert_eq!(parts("both+turned+own+lift"), Ok(0));
@@ -12902,7 +12878,7 @@ fn rule(v: vec4<f32>) -> f32 {{
         assert_eq!(ab_of("lone"), Ok(Ab { lone: true, ..none }));
         assert_eq!(ab_of("spread"), Ok(Ab { spread: true, ..none }));
         assert_eq!(
-            ab_of("both+turned+own+beside+glow+crease+stretch+turn+settle+start+wake+lamp+skin,8"),
+            ab_of("both+turned+own+beside+glow+crease+stretch+turn+settle+wake+lamp+skin,8"),
             Ok(Ab {
                 height: true,
                 new: true,
@@ -13024,46 +13000,28 @@ fn rule(v: vec4<f32>) -> f32 {{
         assert_eq!(lights.matches(capped).count(), 1);
     }
 
-    /// A pixel nothing is kept for begins with the probes' light at the
-    /// scale of the settled light beside it (rt_gi.wgsl `started`), not with
-    /// one ray's. Never in a frame that starts over whole (it sends
-    /// `RESET_RAYS`), nor under a cap shorter than what it is given
-    /// (`AURORA_RT_RAW` shows this frame's rays alone).
+    /// A pixel nothing is kept for begins with this frame's rays alone
+    /// (rt_gi.wgsl `cs_gi_reuse`): no light is made up for its history. It
+    /// was given the probes' light, which is several times darker than the
+    /// rays' and of another colour where a few bright faces light the
+    /// place: what the view uncovered stayed dark and pink for as long as
+    /// that light counted.
     #[test]
-    fn rt_gi_a_new_pixel_starts_from_the_probes() {
+    fn rt_gi_a_new_pixel_begins_with_its_rays_alone() {
         let gi = include_str!("shaders/rt_gi.wgsl").replace("\r\n", "\n");
-        let number = |name: &str| -> f32 {
-            let line = gi.split(&format!("const {name}: ")).nth(1).unwrap_or_else(|| panic!("{name}"));
-            let value = line.split(" = ").nth(1).and_then(|rest| rest.split(';').next());
-            value
-                .and_then(|v| v.trim_end_matches('u').parse().ok())
-                .unwrap_or_else(|| panic!("{name}"))
-        };
-        // unsure of its level, it gives way to the rays sooner
-        assert!(number("START_BLIND") < number("START_FRAMES"));
-        assert!(number("START_FOUND") <= number("START_TRIES"));
-        // a still surface's shortest history holds it (rt_shadows.rs
-        // `history_cap`)
-        assert!(number("START_FRAMES") <= 32.0);
-        let body = |name: &str| {
-            let from = gi.split(&format!("fn {name}(")).nth(1).unwrap_or_else(|| panic!("{name}"));
-            from.split("\n}\n").next().expect("its body").to_owned()
-        };
-        let reuse = body("cs_gi_reuse");
-        let begins = "if (past.count <= 0.0 && params.mode.w > 0.5 && params.half.w >= START_FRAMES && part(PART_START)) {";
-        let at = reuse.find(begins).expect("a new pixel's start");
+        let from = gi.split("fn cs_gi_reuse(").nth(1).expect("the reuse's pass");
+        let reuse = from.split("\n}\n").next().expect("its body");
+        // between the kept light and the few rays held to the light around,
+        // nothing gives a history to a pixel without one
         let kept = reuse.find("past.count *= spread(world, n, back);").expect("the kept light");
         let held = reuse
             .find("let level = around(back);")
             .expect("the few rays held to the light around");
-        assert!(kept < at && at < held);
-        assert_eq!(reuse.matches("started(").count(), 1);
-        // the settled light is taken on the pixel's own face only, and the
-        // scale it gives is bounded
-        let started = body("started");
-        assert!(started.contains("abs(dot(flat, s.world - world)) > 0.01 + 0.01 * dist"));
-        assert!(started.contains("held_at(gi_back("));
-        assert!(started.contains("clamp(scale, vec3<f32>(1.0 / START_SCALE), vec3<f32>(START_SCALE))"));
+        assert!(kept < held);
+        assert!(!reuse[kept..held].contains("past = "));
+        // and the probes are not asked for one
+        assert!(!reuse.contains("gi_read("));
+        assert!(!gi.contains("fn started("));
     }
 
     /// FLAG_PBR still selects the glTF colour space and texture coordinates

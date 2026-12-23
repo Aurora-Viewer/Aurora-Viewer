@@ -23437,7 +23437,9 @@ mod tests {
         // by what the surfaces there have more of than the probes say, over
         // the avatar's own light where that is more: the open ground has next
         // to no bounced light of its own, and takes some from the avatars
-        assert!(pass.contains("let level = clamp(1.0 + more / max(probes, mean), vec4<f32>(1.0 / START_SCALE), vec4<f32>(START_SCALE));"));
+        assert!(
+            pass.contains("let level = clamp(1.0 + more / max(probes, mean), vec4<f32>(1.0 / PICTURE_SCALE), vec4<f32>(PICTURE_SCALE));")
+        );
         // and what a surface has more, by how little of the sky it sees: the
         // avatars about it can only add to it
         assert!(pass.contains("let enclosed = 1.0 - clamp(textureLoad(sky_tex, q, 0).r, 0.0, 1.0);"));

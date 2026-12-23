@@ -194,8 +194,6 @@ const PART_TURN: u32 = 32u;
 // A surface that moves keeps a still one's frames while its last few agree
 // with them (rt_history.wgsl `settled_frames`).
 const PART_SETTLE: u32 = 64u;
-// A pixel nothing is kept for begins with the probes' light (`started`).
-const PART_START: u32 = 128u;
 // A still surface keeps fewer frames near what moves (`movers_fresh`).
 const PART_WAKE: u32 = 256u;
 // `lamp`: a kept hit whose light a lamp's move changed goes without the rays
@@ -204,17 +202,6 @@ const PART_LAMP: u32 = 512u;
 // The long history of a surface that moves is brought to its last few frames
 // where a patch of the surface agrees that its light changed (`caught_up`).
 const PART_SKIN: u32 = 1024u;
-// The frames that light counts for: at the scale of the settled light beside
-// the pixel, and with none beside it to tell the scale.
-const START_FRAMES: f32 = 8.0;
-const START_BLIND: f32 = 4.0;
-// The pixels looked at for settled light, nearest first, how many of them
-// are enough, the furthest (in pixels of the screen), and the most the
-// probes' light is scaled up or down by.
-const START_TRIES: u32 = 12u;
-const START_FOUND: u32 = 4u;
-const START_REACH: f32 = 80.0;
-const START_SCALE: f32 = 4.0;
 fn part(which: u32) -> bool {
     return (u32(params.jitter_back.z) & which) != 0u;
 }
@@ -1713,82 +1700,6 @@ fn sees(origin: vec3<f32>, dist: f32, hit: vec3<f32>) -> bool {
     return reach <= 0.0 || unblocked(origin, to / far, reach, posed_traced());
 }
 
-// What a pixel nothing is kept for begins with: a place the view has just
-// turned to, or that something moved away from. It began with the light of
-// this frame's few rays, and the wall a turn of the view brings in showed
-// their noise as specks and streaks along the turn until its history grew.
-// The probes know the light there without noise, a little off its level:
-// they stand a metre and a half apart, and a room lit by a neon strip is
-// darker by them than by the rays. So their light is scaled, a channel at a
-// time, by how the settled light of the same face beside the pixel compares
-// with the probes' at that place. A room seen for the first time has none
-// beside it: the probes' light then counts for less, and the rays soon set
-// its level.
-//
-// Sending more rays there instead (8 for the frame's one) left twice the
-// patches and doubled the trace while the view turned before dense foliage
-// (5.5 ms against 2.8, 2026-12-21), for however few pixels: one of them
-// keeps its whole group waiting.
-fn started(hp: vec2<i32>, world: vec3<f32>, flat: vec3<f32>, n: vec3<f32>, dist: f32) -> Kept {
-    var k = Kept(vec3<f32>(0.0), 0.0, 0.0, 0.0, 0.0, false);
-    gi_probe_rays = diag() != DIAG_NO_PROBE_RAYS;
-    let here = gi_read(world, n, params.camera.xyz - world, 0.0);
-    if (here.weight <= 0.5) {
-        return k;
-    }
-    k.color = gi_bounced(here);
-    k.count = START_BLIND;
-    var light = vec3<f32>(0.0);
-    var at = vec3<f32>(0.0);
-    var total = 0.0;
-    var found = 0u;
-    let last = vec2<i32>(params.half.xy) - vec2<i32>(1);
-    for (var i = 0u; i < START_TRIES && found < START_FOUND; i++) {
-        // the golden angle, in rings of equal area
-        let radius = START_REACH * params.grid.y * sqrt((f32(i) + 0.5) / f32(START_TRIES));
-        let angle = 2.0 * PI * f32(i) * 0.61803399;
-        let q = hp + vec2<i32>(round(vec2<f32>(cos(angle), sin(angle)) * radius));
-        if (any(q < vec2<i32>(0)) || any(q > last)) {
-            continue;
-        }
-        let s = gi_surface(q);
-        if (s.depth <= 0.0 && s.layer.z <= 0.0) {
-            continue;
-        }
-        // on this pixel's face, as the reuse's neighbours
-        if (abs(dot(flat, s.world - world)) > 0.01 + 0.01 * dist) {
-            continue;
-        }
-        let pixel = q * grid_step();
-        let n_q = gi_normal(s, pixel, gi_flat(s, pixel));
-        if (dot(n, n_q) < 0.97) {
-            continue;
-        }
-        let was = held_at(gi_back(s, pixel, distance(s.world, params.camera.xyz)), n_q);
-        if (was.x < 0) {
-            continue;
-        }
-        let frames = textureLoad(prev_color, was, 0).a;
-        light += textureLoad(prev_fed, was, 0).rgb * frames;
-        at += s.world * frames;
-        total += frames;
-        found += 1u;
-    }
-    if (total > 0.0) {
-        at /= total;
-        let there = gi_read(at, n, params.camera.xyz - at, 0.0);
-        if (there.weight > 0.5) {
-            let scale = (light / total + vec3<f32>(1e-4)) / (gi_bounced(there) + vec3<f32>(1e-4));
-            k.color *= clamp(scale, vec3<f32>(1.0 / START_SCALE), vec3<f32>(START_SCALE));
-            k.count = START_FRAMES;
-        }
-    }
-    k.fast = luma(k.color);
-    k.long = k.fast;
-    k.moment = k.fast * k.fast;
-    return k;
-}
-
 @compute @workgroup_size(8, 8)
 fn cs_gi_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
     let hp = vec2<i32>(id.xy);
@@ -1928,9 +1839,23 @@ fn cs_gi_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
     let back = gi_back(surface, pixel, dist);
     var past = kept(back, n);
     past.count *= spread(world, n, back);
-    if (past.count <= 0.0 && params.mode.w > 0.5 && params.half.w >= START_FRAMES && part(PART_START)) {
-        past = started(hp, world, flat, n, dist);
-    }
+    // A pixel nothing is kept for goes on with this frame's rays alone, and
+    // the denoiser fills it from the pixels around for its first frames
+    // (rt_denoise.wgsl `variance_at`). Given the probes' light to begin with
+    // instead (at the scale of the settled light beside it, counted for 8
+    // frames), a wall the view turned to was smoother for two frames and
+    // 7.5 / 255 darker than the same view held, for twenty and more: the
+    // probes stand a metre and a half apart and hold each of their rays to
+    // `GI_RAY_MAX` (gi_trace.wgsl), and a place lit by a few bright faces is
+    // several times darker by them, and of another colour. The wall beside a
+    // neck that a tilt of the view uncovered was 16.7 darker and pinker by
+    // 6.5, and the skin under the chin blotched (5.6, rms over blurred
+    // patches; 1.2 without). The settled light of the pixel's own face in
+    // place of the probes' left that wall 4.7 darker: a wall lit from near
+    // is not that even. Given only where the probes agree with the settled
+    // light, it did no better than none, for half as much again of this
+    // pass (the world stopped, the view moving; TAA, FSR 3.1 and DLSS Ray
+    // Reconstruction, 2026-12-23).
     // A pixel with little or no history: its few rays, held to the light
     // around it, so that one which met a bright face does not light the
     // whole leaf for a frame. Dense foliage loses its history at every frame
@@ -2074,10 +1999,12 @@ fn fiber_place(slot: u32, a: u32) {
 }
 
 // The pixels looked at about an avatar for the settled light there, how far
-// from its middle they are taken (m), and how far a surface may stand from it.
+// from its middle they are taken (m), how far a surface may stand from it,
+// and how many times the probes' light a picture's may be (or the other way).
 const PICTURE_TRIES: u32 = 58u;
 const PICTURE_ROUND: f32 = 1.4;
 const PICTURE_NEAR: f32 = 2.0;
+const PICTURE_SCALE: f32 = 4.0;
 var<workgroup> picture_axes: array<vec4<f32>, 6>;
 var<workgroup> picture_ways: array<f32, 6>;
 var<workgroup> picture_feet: array<f32, 4>;
@@ -2112,9 +2039,8 @@ fn half_pixel(at: vec3<f32>) -> vec2<f32> {
 // (`fiber_place`). The probes stand a metre and a half apart, and a room lit
 // by a neon strip is a third darker by them than by the rays: their light is
 // brought to the level the rays settled at on the surfaces about the avatar
-// (the floor, a wall: its card is not in the depth the rays start from), as a
-// pixel nothing is kept for starts (`started`), or the avatar changed its
-// level as it became an impostor. By what the rays found more than the probes
+// (the floor, a wall: its card is not in the depth the rays start from), or
+// the avatar changed its level as it became an impostor. By what the rays found more than the probes
 // there, over the avatar's own light where that is more. What a surface has
 // more counts by how little of the sky it sees: the open ground, lit by the
 // sky alone, has a bounce of next to nothing by the probes and some from the
@@ -2208,7 +2134,7 @@ fn cs_gi_pictures(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoca
     }
     more /= max(found, 1.0);
     probes /= max(found, 1.0);
-    let level = clamp(1.0 + more / max(probes, mean), vec4<f32>(1.0 / START_SCALE), vec4<f32>(START_SCALE));
+    let level = clamp(1.0 + more / max(probes, mean), vec4<f32>(1.0 / PICTURE_SCALE), vec4<f32>(PICTURE_SCALE));
     let light = picture_axes[local] * level;
     let at = vec2<i32>(i32(local), 1 + 3 * i32(group.x));
     textureStore(out_points, at, vec4<f32>(light.rgb * params.half.z, clamp(light.a, 0.0, 1.0)));

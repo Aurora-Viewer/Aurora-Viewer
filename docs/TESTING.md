@@ -16665,23 +16665,6 @@ What the inventory must show with these scenarios:
     `AURORA_DEMO_PHYSICS=rock`): its bounced light is as even as a still
     body's; and one that steps from shade into light takes its new light
     as fast as with `AURORA_RT_AB=settle,off`.
-  - `start`: a pixel no bounced light is kept for (a wall the view has just
-    turned to, the floor something moved away from) begins with the probes'
-    light, scaled by how the settled light of the same face beside it
-    compares with the probes' there, for 8 frames; 4 with none beside it,
-    as in a room seen for the first time (rt_gi.wgsl `started`). It began
-    with its few rays' light, and the new wall was full of specks and
-    streaks. Not in a frame that starts over whole, which sends 16 rays a
-    pixel. To see with `AURORA_DEMO_NEON_ROOM=1 AURORA_RT_GI=1
-    AURORA_RT_SHADOWS=1 AURORA_AA=5` and a 1600 × 1000 window:
-    `AURORA_DEMO_CAMERA=drift,800,500,20,16,1100`, frame 1000 (a fast turn
-    outside the room), the 100 pixels just turned to are as even as the
-    rest of the wall, and specked with `AURORA_RT_AB=start,off`;
-    `AURORA_DEMO_CAMERA=drift,800,500,20,-6,662`, frame 662 against the
-    settled 1160 (a slow turn inside), the left edge and the floor behind
-    the box, clean and at their settled level. The trace and the reuse
-    0.36 ms against 0.32 during the fast turn, the same when still (an
-    NVIDIA RTX 5090).
   - `calm`: the same for the lamps' and the sun's traced shadows on a
     surface that moves on its own, which kept 4 frames of them: it keeps a
     still surface's (12 of the lamps', 32 of the sun's) while the mean of
