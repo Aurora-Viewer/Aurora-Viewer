@@ -185,7 +185,10 @@ impl Params {
             light: s.light_norm,
             sun_col: light.sun,
             amb_col: light.ambient,
-            haze: f.fog_color,
+            // Distant clouds melt into the sky's horizon colour, not the
+            // scene fog colour: at grazing angles the fog colour read as a
+            // saturated blue band against the paler sky horizon.
+            haze: light.horizon,
             haze_km: HAZE_KM,
             camera_km: [(origin_m[0] + cam.x as f64) / 1000.0, (origin_m[1] + cam.y as f64) / 1000.0],
             // The map's y runs north and the density's y runs south, as v
@@ -348,6 +351,9 @@ pub fn extinction(density: f32) -> f32 {
 pub struct Lighting {
     pub sun: Vec3,
     pub ambient: Vec3,
+    /// The sky's colour below the layer (`below`), linear like the sky: what
+    /// a distant cloud melts into at the horizon.
+    pub horizon: Vec3,
 }
 
 fn srgb_to_linear(c: Vec3) -> Vec3 {
@@ -394,6 +400,7 @@ impl Lighting {
         Lighting {
             sun: srgb_to_linear((sun * 2.0).min(Vec3::splat(2.0))) * s.hdr_scale,
             ambient: srgb_to_linear((ambient * 2.0).min(Vec3::splat(2.0))) * s.hdr_scale + zenith * albedo,
+            horizon: srgb_to_linear((below * 2.0).min(Vec3::splat(2.0))) * s.hdr_scale,
         }
     }
 }
