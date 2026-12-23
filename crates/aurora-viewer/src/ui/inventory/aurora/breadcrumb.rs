@@ -74,6 +74,15 @@ impl PathEdit {
         (!chain(inv, base, *folder).is_empty()).then_some((*folder, rest))
     }
 
+    /// An anchor that no longer holds (its folder moved out of reach)
+    /// takes the keyboard's row with it: that row was in the anchor's list.
+    fn drop_stale_anchor(&mut self, inv: &Inventory, base: Uuid) {
+        if self.anchor.is_some() && self.anchored(inv, base).is_none() {
+            self.anchor = None;
+            self.pick = None;
+        }
+    }
+
     pub(crate) fn new(text: String) -> Self {
         Self {
             text,
@@ -136,26 +145,46 @@ fn path_text_with(inv: &Inventory, base: Uuid, folder: Uuid, display_name: impl 
         .collect();
     let join = |names: &[String]| names.join(&SEPARATOR.to_string());
     let text = join(&names);
-    if path.is_empty() || resolve_with(inv, base, &text, &display_name) == Some(folder) {
+    if path.is_empty() || opens(inv, base, &text, &display_name) == Some(folder) {
         return text;
     }
     // A stored name can also begin a longer literal name (`Clothing` and a
-    // root folder named `Clothing/Shirts`). Spell one translated level as
-    // it is shown, from the top down, until the text leads back here; with
-    // none, the stored names stay (duplicates are handled by Enter).
-    for (n, id) in path.iter().enumerate() {
-        let label = display_name(inv, *id);
-        if *id == inv.root || label == names[n] {
-            continue;
+    // root folder named `Clothing/Shirts`) or be shared by a sibling (Enter
+    // then shows both). Spell translated levels as they are shown instead:
+    // one level first, from the top down, then two and more together, over
+    // the first few translated levels only. With none that leads back here,
+    // the stored names stay.
+    const MAX_SPELLED_LEVELS: usize = 4;
+    let shown: Vec<(usize, String)> = path
+        .iter()
+        .enumerate()
+        .filter(|(_, id)| **id != inv.root)
+        .map(|(n, id)| (n, display_name(inv, *id)))
+        .filter(|(n, label)| *label != names[*n])
+        .take(MAX_SPELLED_LEVELS)
+        .collect();
+    let mut sets: Vec<u32> = (1..1u32 << shown.len()).collect();
+    sets.sort_by_key(|set| set.count_ones());
+    for set in sets {
+        let mut spelled = names.clone();
+        for (bit, (n, label)) in shown.iter().enumerate() {
+            if set & (1 << bit) != 0 {
+                spelled[*n] = label.clone();
+            }
         }
-        let mut shown = names.clone();
-        shown[n] = label;
-        let candidate = join(&shown);
-        if resolve_with(inv, base, &candidate, &display_name) == Some(folder) {
+        let candidate = join(&spelled);
+        if opens(inv, base, &candidate, &display_name) == Some(folder) {
             return candidate;
         }
     }
     text
+}
+
+/// The folder Enter opens at once for a typed `text`: none when the text
+/// leads nowhere or to folders of the same name (Enter then lists them).
+fn opens(inv: &Inventory, base: Uuid, text: &str, display_name: impl Fn(&Inventory, Uuid) -> String) -> Option<Uuid> {
+    let matched = resolve_match(inv, base, text, &display_name)?;
+    duplicates(inv, matched, &display_name).is_none().then_some(matched.folder)
 }
 
 /// Keep the path spelling separate from resident-controlled label text.
@@ -185,9 +214,29 @@ fn subfolders_with(inv: &Inventory, folder: Uuid, display_name: impl Fn(&Invento
 
 /// Strip a complete leading path component, ignoring case.
 fn strip_name<'a>(text: &'a str, name: &str) -> Option<&'a str> {
-    let head = text.get(..name.len())?;
-    let after = &text[name.len()..];
-    ((after.is_empty() || after.starts_with(SEPARATOR)) && head.to_lowercase() == name.to_lowercase()).then_some(after)
+    let at = if text.get(..name.len()).is_some_and(|head| head.to_lowercase() == name.to_lowercase()) {
+        name.len()
+    } else if text.is_ascii() && name.is_ascii() {
+        return None;
+    } else {
+        // a lowercase form can be longer or shorter than the name (`İx`
+        // typed as `i̇x`): find where it ends on a character boundary,
+        // stopping once the typed part is longer
+        let target = name.to_lowercase();
+        let mut ends = text.char_indices().map(|(at, _)| at).skip(1).chain(std::iter::once(text.len()));
+        loop {
+            let at = ends.next()?;
+            let head = text[..at].to_lowercase();
+            if head == target {
+                break at;
+            }
+            if head.len() > target.len() {
+                return None;
+            }
+        }
+    };
+    let after = &text[at..];
+    (after.is_empty() || after.starts_with(SEPARATOR)).then_some(after)
 }
 
 /// The folder a typed path names, read from `base` (its own name may lead
@@ -207,6 +256,9 @@ struct PathMatch {
     folder: Uuid,
     /// The final component matched the name used in the child's reusable path.
     primary: bool,
+    /// The folder was reached by a typed name, not as the start itself
+    /// (only those can have siblings of the same name in the path's reach).
+    named: bool,
 }
 
 fn accepts_stored_top(inv: &Inventory, top: Uuid) -> bool {
@@ -232,6 +284,17 @@ fn prefers_relative_path(inv: &Inventory, top: Uuid, text: &str) -> bool {
 }
 
 fn resolve_match(inv: &Inventory, base: Uuid, text: &str, display_name: impl Fn(&Inventory, Uuid) -> String) -> Option<PathMatch> {
+    resolve_matches(inv, base, text, display_name, 1).into_iter().next()
+}
+
+/// Up to `limit` folders a typed path can name, Enter's choice first.
+fn resolve_matches(
+    inv: &Inventory,
+    base: Uuid,
+    text: &str,
+    display_name: impl Fn(&Inventory, Uuid) -> String,
+    limit: usize,
+) -> Vec<PathMatch> {
     let text = text.trim();
     let mut rest = text.trim_start_matches(SEPARATOR);
     // `~` is the root, within a window whose top it is
@@ -246,24 +309,43 @@ fn resolve_match(inv: &Inventory, base: Uuid, text: &str, display_name: impl Fn(
     for top in tops(inv, base) {
         if let Some(after) = top_suffix(inv, top, rest, &display_name) {
             if prefers_relative_path(inv, top, rest) {
-                return resolve_from(inv, base, rest, &display_name).or_else(|| resolve_from(inv, top, after, &display_name));
+                let relative = resolve_from_all(inv, base, rest, &display_name, limit);
+                return if relative.is_empty() {
+                    resolve_from_all(inv, top, after, &display_name, limit)
+                } else {
+                    relative
+                };
             }
             // Explicit inventory and Library prefixes select their own tree.
             if top == inv.root || top == inv.lib_root {
-                return resolve_from(inv, top, after, &display_name);
+                return resolve_from_all(inv, top, after, &display_name, limit);
             }
             // Try the explicit top first. The same name may also belong
             // to a child of the window's top, so retry the relative path.
-            if let Some(folder) = resolve_from(inv, top, after, &display_name) {
-                return Some(folder);
+            let explicit = resolve_from_all(inv, top, after, &display_name, limit);
+            if !explicit.is_empty() {
+                return explicit;
             }
             break;
         }
     }
-    resolve_from(inv, base, rest, &display_name)
+    resolve_from_all(inv, base, rest, &display_name, limit)
 }
 
 fn resolve_from(inv: &Inventory, at: Uuid, rest: &str, display_name: impl Fn(&Inventory, Uuid) -> String) -> Option<PathMatch> {
+    resolve_from_all(inv, at, rest, display_name, 1).into_iter().next()
+}
+
+/// Up to `limit` different folders `rest` names below `at`, in the order
+/// Enter tries them (the first is Enter's choice).
+fn resolve_from_all(
+    inv: &Inventory,
+    at: Uuid,
+    rest: &str,
+    display_name: impl Fn(&Inventory, Uuid) -> String,
+    limit: usize,
+) -> Vec<PathMatch> {
+    let mut found: Vec<PathMatch> = Vec::new();
     // Completion runs every frame while editing. Bound only the alternate
     // branches so a long unambiguous path can still resolve in full.
     const MAX_ALTERNATE_BRANCHES: usize = 64;
@@ -272,17 +354,25 @@ fn resolve_from(inv: &Inventory, at: Uuid, rest: &str, display_name: impl Fn(&In
         PathMatch {
             folder: at,
             primary: false,
+            named: false,
         },
         rest,
         false,
     )];
     while let Some((matched, rest, alternate)) = pending.pop() {
         if alternate {
-            branches_left = branches_left.checked_sub(1)?;
+            let Some(left) = branches_left.checked_sub(1) else { break };
+            branches_left = left;
         }
         let rest = rest.trim_start_matches(SEPARATOR);
         if rest.is_empty() {
-            return Some(matched);
+            if !found.iter().any(|f| f.folder == matched.folder) {
+                found.push(matched);
+                if found.len() >= limit {
+                    break;
+                }
+            }
+            continue;
         }
         // Try longer matches first. At equal lengths the reusable path
         // component wins over an alias.
@@ -310,25 +400,39 @@ fn resolve_from(inv: &Inventory, at: Uuid, rest: &str, display_name: impl Fn(&In
             pending.extend(
                 matches
                     .drain(start..)
-                    .map(|((_, primary), folder, rest)| (PathMatch { folder, primary }, rest, true)),
+                    .map(|((_, primary), folder, rest)| (PathMatch { folder, primary, named: true }, rest, true)),
             );
-            pending.push((PathMatch { folder, primary }, rest, false));
+            pending.push((
+                PathMatch {
+                    folder,
+                    primary,
+                    named: true,
+                },
+                rest,
+                false,
+            ));
         }
     }
-    None
+    found
 }
 
 /// Check for true siblings of the winning full path. A slash in a stored
 /// name is part of that component, so splitting the typed text is ambiguous.
-fn duplicates(inv: &Inventory, matched: PathMatch) -> Option<(Uuid, String)> {
-    if !matched.primary {
+/// A match on the shown name (`Amis` for two `Friends`) checks the shown
+/// names; a match on the stored name keeps its own, so a resident folder
+/// whose stored name was typed still opens at once.
+fn duplicates(inv: &Inventory, matched: PathMatch, display_name: impl Fn(&Inventory, Uuid) -> String) -> Option<(Uuid, String)> {
+    if !matched.named {
         return None;
     }
     let parent = rules::parent(inv, matched.folder)?;
-    let tail = path_component(inv, matched.folder).to_lowercase();
-    let mut same = subfolders_with(inv, parent, path_component)
-        .into_iter()
-        .filter(|(_, name)| name.to_lowercase() == tail);
+    let siblings = if matched.primary {
+        subfolders_with(inv, parent, path_component)
+    } else {
+        subfolders_with(inv, parent, &display_name)
+    };
+    let tail = siblings.iter().find(|(id, _)| *id == matched.folder)?.1.to_lowercase();
+    let mut same = siblings.into_iter().filter(|(_, name)| name.to_lowercase() == tail);
     let (_, name) = same.next()?;
     same.next().map(|_| (parent, name))
 }
@@ -339,9 +443,11 @@ pub(crate) struct Completion {
     pub id: Uuid,
     /// The folder's menu label (`Habits (Clothing)` for a translated one).
     pub label: String,
-    /// The parent's path when two parents both match, else empty: the
-    /// row's muted detail.
-    pub parent: String,
+    /// The row's muted detail: the parent's path when two parents both
+    /// match, the folder's own stored-name path when another row has the
+    /// same label (a resident folder may be named `Habits (Clothing)`),
+    /// else empty.
+    pub detail: String,
 }
 
 /// The folders a typed path could go on with: the subfolders of its
@@ -390,7 +496,10 @@ fn completions_with(inv: &Inventory, base: Uuid, text: &str, display_name: impl 
             [explicit, relative]
         }
     } else {
-        [resolve_with(inv, base, head, &display_name), None]
+        // a name can lead to two folders (a resident `Habits` and the system
+        // folder shown as `Habits`): Enter's choice first, then the other
+        let found = resolve_matches(inv, base, head, &display_name, 2);
+        [found.first().map(|m| m.folder), found.get(1).map(|m| m.folder)]
     };
     listed(inv, base, parents, tail, display_name)
 }
@@ -407,7 +516,7 @@ fn listed(
     let show_parent = matches!(parents, [Some(a), Some(b)] if a != b);
     let tail = tail.to_lowercase();
     let mut seen = HashSet::new();
-    parents
+    let mut rows: Vec<Completion> = parents
         .into_iter()
         .flatten()
         .flat_map(|parent| {
@@ -423,12 +532,24 @@ fn listed(
                 .map(move |(id, label)| Completion {
                     id,
                     label: folder_choice(label, &path_component(inv, id)),
-                    parent: parent_path.clone(),
+                    detail: parent_path.clone(),
                 })
         })
         .filter(|c| seen.insert(c.id))
         .take(COMPLETIONS)
-        .collect()
+        .collect();
+    // two rows that read the same (and share their detail) show the
+    // folder's own path, which tells them apart
+    let same: Vec<bool> = rows
+        .iter()
+        .map(|row| rows.iter().filter(|other| other.label == row.label && other.detail == row.detail).count() > 1)
+        .collect();
+    for (row, same) in rows.iter_mut().zip(same) {
+        if same {
+            row.detail = path_text_with(inv, base, row.id, &display_name);
+        }
+    }
+    rows
 }
 
 /// Opens the bar for typing, on the explorer's path.
@@ -624,6 +745,7 @@ fn segment_menu(link: &egui::Response, p: &Palette, inv: &Inventory, st: &mut In
 fn typing(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut InventoryUi) {
     let base = super::base(inv, st);
     let Some(edit) = st.path_edit.as_mut() else { return };
+    edit.drop_stale_anchor(inv, base);
     let options = match edit.anchored(inv, base) {
         Some((at, rest)) => completions_under(inv, base, at, rest, folder_name),
         None => completions(inv, base, &edit.text),
@@ -689,7 +811,7 @@ fn typing(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut InventoryUi)
                     for (n, option) in options.iter().enumerate() {
                         // the parent's path, muted at the right end, tells
                         // two folders of the same name apart
-                        if menu::suggestion_row(ui, p, "folder-filled", &option.label, &option.parent, edit.pick == Some(n)).clicked() {
+                        if menu::suggestion_row(ui, p, "folder-filled", &option.label, &option.detail, edit.pick == Some(n)).clicked() {
                             chosen = Some(option.id);
                         }
                     }
@@ -716,7 +838,7 @@ fn typing(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut InventoryUi)
             Some((at, rest)) => resolve_from(inv, at, rest.trim(), folder_name),
             None => resolve_match(inv, base, &edit.text, folder_name),
         } {
-            if let Some((parent, name)) = duplicates(inv, matched) {
+            if let Some((parent, name)) = duplicates(inv, matched, folder_name) {
                 st.path_edit = None;
                 enter(st, parent);
                 st.folder_filter = Some(name);
@@ -829,6 +951,20 @@ mod tests {
         folder_name_with(inv, id, "fr", |key| aurora_i18n::text_in("fr", key))
     }
 
+    fn english_name(inv: &Inventory, id: Uuid) -> String {
+        folder_name_with(inv, id, "en", |key| aurora_i18n::text_in("en", key))
+    }
+
+    /// The French tree with Calling Cards and two `Friends` under it.
+    fn calling_cards() -> (Inventory, Uuid, Uuid, Uuid, Uuid) {
+        let (mut inv, root) = tree();
+        let cards = folder(&mut inv, 30, 1, "Calling Cards");
+        inv.folders.get_mut(&cards).unwrap().info.type_default = 2;
+        let friends = folder(&mut inv, 31, 30, "Friends");
+        let twin = folder(&mut inv, 32, 30, "Friends");
+        (inv, root, cards, friends, twin)
+    }
+
     #[test]
     fn a_system_folder_path_accepts_the_displayed_and_stored_names() {
         let (mut inv, root) = tree();
@@ -931,7 +1067,7 @@ mod tests {
     }
 
     fn several(inv: &Inventory, base: Uuid, text: &str) -> Option<(Uuid, String)> {
-        duplicates(inv, resolve_match(inv, base, text, french_name)?)
+        duplicates(inv, resolve_match(inv, base, text, french_name)?, french_name)
     }
 
     #[test]
@@ -962,7 +1098,7 @@ mod tests {
         for id in [inbox, custom] {
             let matched = resolve_match(&inv, root, &path_text(&inv, root, id), folder_name).unwrap();
             assert_eq!(matched.folder, id);
-            assert_eq!(duplicates(&inv, matched), None);
+            assert_eq!(duplicates(&inv, matched, folder_name), None);
         }
     }
 
@@ -1036,7 +1172,7 @@ mod tests {
         let suggestion = vec![Completion {
             id: clothing,
             label: "Habits (Clothing)".into(),
-            parent: String::new(),
+            detail: String::new(),
         }];
         assert_eq!(completions_with(&inv, root, "~/clo", french_name), suggestion);
         assert_eq!(completions_with(&inv, root, "~/HAB", french_name), suggestion);
@@ -1066,12 +1202,12 @@ mod tests {
                 Completion {
                     id: relative_shirts,
                     label: "Shirts".into(),
-                    parent: "Clothing/Habits".into(),
+                    detail: "Clothing/Habits".into(),
                 },
                 Completion {
                     id: top_shirts,
                     label: "Shirts".into(),
-                    parent: "Clothing".into(),
+                    detail: "Clothing".into(),
                 }
             ]
         );
@@ -1133,7 +1269,7 @@ mod tests {
         assert_eq!(resolve_with(&inv, root, &literal_path, french_name), Some(literal));
         // in English no level has another spelling: the stored names stay
         // (Tab still keeps the chosen folder, see the next test)
-        assert_eq!(path_text(&inv, root, shirts), "~/Clothing/Shirts");
+        assert_eq!(path_text_with(&inv, root, shirts, english_name), "~/Clothing/Shirts");
     }
 
     #[test]
@@ -1163,6 +1299,115 @@ mod tests {
         // editing what Tab wrote drops the anchor
         edit.text = "~/Clothing/Shir".into();
         assert!(edit.anchored(&inv, root).is_none());
+    }
+
+    #[test]
+    fn a_copied_path_opens_the_folder_at_once_when_a_resident_folder_shares_its_stored_name() {
+        let (mut inv, root) = tree();
+        let system = Uuid::from_u128(2);
+        inv.folders.get_mut(&system).unwrap().info.type_default = 5;
+        let resident = folder(&mut inv, 20, 1, "Clothing");
+        // `~/Clothing` lists both folders (Enter's duplicate view)
+        assert!(several(&inv, root, "~/Clothing").is_some());
+        assert_eq!(path_text_with(&inv, root, system, french_name), "~/Habits");
+        assert_eq!(opens(&inv, root, "~/Habits", french_name), Some(system));
+        // the resident folder has no other spelling and keeps the duplicate view
+        assert_eq!(path_text_with(&inv, root, resident, french_name), "~/Clothing");
+    }
+
+    #[test]
+    fn a_copied_path_spells_several_levels_as_shown_when_one_is_not_enough() {
+        let (mut inv, root, _, friends, _) = calling_cards();
+        inv.folders.remove(&Uuid::from_u128(32));
+        inv.folders.get_mut(&Uuid::from_u128(30)).unwrap().children.retain(|id| *id != Uuid::from_u128(32));
+        for (n, name) in [(40, "Calling Cards/Friends"), (41, "Cartes de visite/Friends"), (42, "Calling Cards/Amis")] {
+            folder(&mut inv, n, 1, name);
+        }
+        let copied = path_text_with(&inv, root, friends, french_name);
+        assert_eq!(copied, "~/Cartes de visite/Amis");
+        assert_eq!(opens(&inv, root, &copied, french_name), Some(friends));
+    }
+
+    #[test]
+    fn a_name_matches_whatever_the_length_of_its_lowercase_form() {
+        // `İ` lowercases to two characters (`i` and a combining dot)
+        assert_eq!(strip_name("i\u{307}x/y", "İx"), Some("/y"));
+        assert_eq!(strip_name("İX", "i\u{307}x"), Some(""));
+        assert_eq!(strip_name("i\u{307}xa", "İx"), None, "a longer name");
+        assert_eq!(strip_name("Clothing/Shirts", "clothing"), Some("/Shirts"));
+        let (mut inv, root) = tree();
+        let dotted = folder(&mut inv, 20, 1, "İx");
+        assert_eq!(resolve(&inv, root, "~/i\u{307}x"), Some(dotted));
+    }
+
+    #[test]
+    fn a_shown_name_shared_by_true_siblings_lists_them_all() {
+        let (inv, root, cards, friends, twin) = calling_cards();
+        assert_eq!(french_name(&inv, friends), "Amis");
+        assert_eq!(french_name(&inv, twin), "Amis");
+        for text in ["~/Calling Cards/Friends", "~/Calling Cards/Amis", "~/Cartes de visite/Amis"] {
+            assert_eq!(several(&inv, root, text).map(|(parent, _)| parent), Some(cards), "{text}");
+        }
+        // a resident folder whose stored name was typed still opens at once
+        let mut inv = inv;
+        let resident = folder(&mut inv, 33, 30, "Amis");
+        let matched = resolve_match(&inv, root, "~/Calling Cards/Amis", french_name).unwrap();
+        assert_eq!(matched.folder, resident);
+        assert_eq!(duplicates(&inv, matched, french_name), None);
+        // the start of a path is never a duplicate, even beside a twin
+        let matched = resolve_match(&inv, cards, "", french_name).unwrap();
+        assert_eq!(duplicates(&inv, matched, french_name), None);
+    }
+
+    #[test]
+    fn root_completions_list_the_children_of_both_folders_a_name_leads_to() {
+        let (mut inv, root) = tree();
+        let system = Uuid::from_u128(2);
+        let shirts = Uuid::from_u128(3);
+        inv.folders.get_mut(&system).unwrap().info.type_default = 5;
+        let resident = folder(&mut inv, 20, 1, "Habits");
+        let hats = folder(&mut inv, 21, 20, "Shorts");
+        // Enter on the full path finds the system folder's child
+        assert_eq!(resolve_with(&inv, root, "~/Habits/Shirts", french_name), Some(shirts));
+        let rows = completions_with(&inv, root, "~/Habits/Sh", french_name);
+        assert_eq!(rows.iter().map(|row| row.id).collect::<Vec<_>>(), [hats, shirts, Uuid::from_u128(4)]);
+        assert_eq!(rows[0].detail, "~/Habits");
+        assert_eq!(rows[1].detail, "~/Clothing");
+        assert_eq!(resolve_with(&inv, root, "~/Habits", french_name), Some(resident));
+    }
+
+    #[test]
+    fn completion_rows_that_read_the_same_show_their_own_paths() {
+        let (mut inv, root) = tree();
+        let system = Uuid::from_u128(2);
+        inv.folders.get_mut(&system).unwrap().info.type_default = 5;
+        let lookalike = folder(&mut inv, 20, 1, "Habits (Clothing)");
+        let rows = completions_with(&inv, root, "~/Hab", french_name);
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| row.label == "Habits (Clothing)"));
+        let detail = |id| rows.iter().find(|row| row.id == id).unwrap().detail.clone();
+        assert_eq!(detail(system), "~/Clothing");
+        assert_eq!(detail(lookalike), "~/Habits (Clothing)");
+        // a row no other row reads like keeps an empty detail
+        let rows = completions_with(&inv, root, "~/It", french_name);
+        assert!(rows.len() == 2 && rows.iter().all(|row| row.detail.is_empty()));
+    }
+
+    #[test]
+    fn an_anchor_out_of_reach_drops_the_keyboard_row() {
+        let (mut inv, _) = tree();
+        let clothing = Uuid::from_u128(2);
+        let nested = Uuid::from_u128(3);
+        let mut edit = PathEdit::new("Clothing/Sh".into());
+        edit.complete(&inv, clothing, nested);
+        edit.pick = Some(0);
+        edit.drop_stale_anchor(&inv, clothing);
+        assert_eq!(edit.pick, Some(0), "the anchor still holds");
+        // the chosen folder moves out of the window's reach
+        inv.folders.get_mut(&nested).unwrap().info.parent = Uuid::from_u128(1);
+        edit.drop_stale_anchor(&inv, clothing);
+        assert_eq!(edit.pick, None);
+        assert!(edit.anchor.is_none());
     }
 
     #[test]
