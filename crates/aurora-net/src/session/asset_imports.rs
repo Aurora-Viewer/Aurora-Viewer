@@ -59,12 +59,11 @@ pub(super) struct Imports {
 const MESH_QUOTES_AT_ONCE: usize = 2;
 /// Mesh prices waiting and offers held at once: each keeps its mesh until it
 /// is uploaded, and a queue is uploaded only once all of it has its price.
+/// An offer has no time limit here: the import window alone knows the queue,
+/// so it decides how long a price is good for (`Imports::expire_quotes`) and
+/// gives back those it drops (DiscardMeshQuote). A second clock would refuse
+/// a price the window still shows.
 const MESH_OFFERS: usize = 64;
-/// How long an offer nobody gave back is held. The import window decides how
-/// long a price is good for (`Imports::expire_quotes`), since it alone knows
-/// the queue, and gives back those it drops (DiscardMeshQuote): this only
-/// bounds one it forgot.
-const MESH_OFFER_KEPT: Duration = Duration::from_secs(3600);
 
 struct MeshSlots(Arc<tokio::sync::Semaphore>);
 
@@ -92,8 +91,8 @@ impl CreationPermissions {
     }
 }
 struct MeshOffer {
-    /// None while the request waits for its turn: only the time it takes
-    /// counts, then the offer's.
+    /// When the price was asked: None while the request waits for its turn,
+    /// as only the time it takes counts.
     started: Option<Instant>,
     upload: crate::inventory::mesh_upload::Request,
     offer: Option<crate::inventory::mesh_upload::Offer>,
@@ -115,20 +114,11 @@ impl MeshOffer {
         (waiting, taken_back)
     }
 
+    /// A price asked and never answered.
     fn expired(&self) -> bool {
-        let kept = if self.offer.is_some() {
-            MESH_OFFER_KEPT
-        } else {
-            // the permission, the price, and their other tries
-            Duration::from_secs(u64::from(self.upload.timeout_secs) + 40) * crate::inventory::mesh_upload::QUOTE_ROUNDS
-        };
-        self.started.is_some_and(|started| started.elapsed() > kept)
-    }
-
-    fn quoted(&mut self, offer: crate::inventory::mesh_upload::Offer) {
-        // A slow fee transfer must not consume the user's confirmation time.
-        self.started = Some(Instant::now());
-        self.offer = Some(offer);
+        // the permission, the price, and their other tries
+        let patience = Duration::from_secs(u64::from(self.upload.timeout_secs) + 40) * crate::inventory::mesh_upload::QUOTE_ROUNDS;
+        self.offer.is_none() && self.started.is_some_and(|started| started.elapsed() > patience)
     }
 }
 
@@ -166,7 +156,7 @@ async fn price_mesh(
                 cost: offer.cost,
                 data: offer.data.clone(),
             };
-            pending.quoted(offer);
+            pending.offer = Some(offer);
             Ok(quote)
         }
         Err(error) => {
@@ -457,23 +447,13 @@ impl Session<'_> {
 
     pub(super) fn upload_mesh(&mut self, request: Uuid, token: Uuid) {
         // Consume before spawning. Repeating the command cannot spend twice.
-        let pending = {
-            let mut offers = self.asset_imports.meshes.lock();
-            let pending = offers.remove(&token);
-            // those behind it in the queue wait for it
-            for offer in offers.values_mut().filter(|offer| offer.offer.is_some()) {
-                offer.started = Some(Instant::now());
-            }
-            pending
-        };
+        let pending = self.asset_imports.meshes.lock().remove(&token);
         let http = self.sh.caps_http.clone();
         let events = self.sh.events.clone();
         let owner = self.agent_id();
         tokio::spawn(async move {
             let result = if let Some(pending) = pending {
-                if pending.expired() {
-                    Err(Error::PriceChanged(None))
-                } else if let Some(offer) = pending.offer {
+                if let Some(offer) = pending.offer {
                     crate::inventory::mesh_upload::upload(&http, offer.uploader, owner, offer.cost, pending.upload).await
                 } else {
                     Err(Error::Invalid)
@@ -1225,21 +1205,19 @@ mod tests {
     }
 
     #[test]
-    fn mesh_import_parity_slow_quote_keeps_the_full_transfer_and_confirmation_windows() {
+    fn mesh_import_parity_slow_quote_keeps_the_full_transfer_window_and_its_offer_waits_for_the_window() {
         let (mut pending, _taken_back) = MeshOffer::waiting(mesh_upload());
         assert!(!pending.expired(), "the time spent waiting for its turn does not count");
         pending.started = Some(Instant::now() - Duration::from_secs(400));
         assert!(!pending.expired(), "a fee request can take the configured 600 seconds");
-        pending.quoted(crate::inventory::mesh_upload::Offer {
+        pending.upload.timeout_secs = 1;
+        assert!(pending.expired(), "a price never answered ends");
+        pending.offer = Some(crate::inventory::mesh_upload::Offer {
             uploader: String::new(),
             cost: 0,
             data: Llsd::Undef,
         });
-        assert!(!pending.expired(), "confirmation time starts when the quote arrives");
-        pending.started = Some(Instant::now() - Duration::from_secs(301));
         assert!(!pending.expired(), "the import window alone says when a price is too old");
-        pending.started = Some(Instant::now() - MESH_OFFER_KEPT - Duration::from_secs(1));
-        assert!(pending.expired(), "an offer never given back is not held for ever");
     }
 
     /// A queue of meshes asks for its prices two at a time, and a request

@@ -30,16 +30,13 @@ pub(super) fn details(
         // a local preview's refresh switch is in the try band at the foot
         // of the settings column (try_band), beside the other ways to show it
         // The footer only says that a file has an error: its reason is here,
-        // and so is an upload's doubt, kept once the row is put back.
-        let said = match &entry.status {
-            Status::Error(error) => Some(error),
-            Status::Ready => entry.unsure.as_ref(),
+        // and so is the doubt an earlier upload left.
+        let error = match &entry.status {
+            Status::Error(error) => Some(error.as_str()),
             _ => None,
         };
-        if let Some(error) = said
-            && *error != imports.message
-        {
-            ui.add(egui::Label::new(egui::RichText::new(error).size(12.0).color(p.danger)).wrap());
+        for said in error.into_iter().chain(doubt(entry)).filter(|said| *said != imports.message) {
+            ui.add(egui::Label::new(egui::RichText::new(said).size(12.0).color(p.danger)).wrap());
         }
         if let Status::Done(item) = entry.status
             && flat_button(ui, p, aurora_i18n::tr!("import-open-inventory")).clicked()

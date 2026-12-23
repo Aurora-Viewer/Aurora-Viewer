@@ -9343,9 +9343,10 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   row shows its error and is no longer ticked, the rows behind it are
   cancelled, and the price and Upload follow the rows that are left: after
   "Resume remaining files", and for a file added afterwards. "Resume this
-  draft" on the failed row ticks it again; the row keeps an amber triangle,
-  and its settings and tooltip say that the file may be in the inventory
-  already, whatever the window says next, until it is uploaded.
+  draft" on the failed row ticks it again; until it is uploaded, the row
+  keeps an amber triangle and its tooltip says that the file may be in the
+  inventory already, as do its settings once the window's own message, which
+  says it first, is another one.
   `mesh-physics` shows the physics shape and its edges; `mesh-degenerate`
   injects a triangle defect, which must appear in the preview and block
   the quote with a diagnostic. The convex analysis must allow it to be solved.
