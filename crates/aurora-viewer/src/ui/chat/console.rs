@@ -5,6 +5,7 @@
 //   newview/llfloaterimnearbychathandler.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (RLVa:KB, @shownames and @showloc filters)
 //   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
@@ -301,9 +302,12 @@ fn card<'a>(
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let size = chat_size(ui.ctx(), 12.5);
                 let font = egui::FontId::new(size, crate::ui::fonts::semibold(ui.ctx()));
-                let galley = ui
-                    .painter()
-                    .layout(first.from.clone(), font, name_color(first, world), text_w * 0.6);
+                let galley = ui.painter().layout(
+                    super::overlay_name(world, first).into_owned(),
+                    font,
+                    name_color(first, world),
+                    text_w * 0.6,
+                );
                 let (r, _) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
                 emoji.paint_galley(ui.painter(), r.min, galley, size, p.ink, 1.0);
                 names.push((r, first));

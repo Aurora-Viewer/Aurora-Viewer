@@ -7,6 +7,7 @@
 //   newview/llvoavatar.cpp, newview/llvoavatar.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (RLVa:KB, @rez and @interact on drops)
 //   newview/fscommon.cpp, newview/fscommon.h
 //     Copyright (c) 2012 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
@@ -431,7 +432,14 @@ impl App {
         if ui::inventory::drag::carried_count(ctx).is_none() && !place_drag && !task_drag && !notecard_drag {
             self.inventory_drag.checked = None;
         }
-        let give = self.avatar_give_input(ctx, renderer);
+        // an item held over a place of the bars that makes it a button
+        // (`ui::toolbar::items`): the drop is theirs, the avatar behind gets
+        // nothing
+        let give = if ui::toolbar::items::claims(ctx) {
+            None
+        } else {
+            self.avatar_give_input(ctx, renderer)
+        };
         self.inventory_drag.giving = give.is_some();
         self.scene.mark_give_target(&self.world, give);
         if give.is_some() || !matches!(self.screen, Screen::World) || self.world.teleporting || self.exit_prompt.open {
@@ -447,6 +455,8 @@ impl App {
             self.notecard_drag_input(ctx, renderer).into_iter().collect()
         } else if egui::DragAndDrop::has_payload_of_type::<InvDrag>(ctx) || place_drag {
             self.item_drag_input(ctx, renderer).into_iter().collect()
+        } else if ui::toolbar::items::claims(ctx) {
+            Vec::new()
         } else {
             self.selection_drag_input(ctx, renderer)
         }
@@ -921,6 +931,11 @@ impl App {
         let rez = matches!(drop.command, BuildCmd::RezInventory(_));
         if rez {
             self.build.forget_new_defaults();
+            // a rez dropped selected comes created-selected: the import
+            // window's anchor waits for it
+            if drop.selected {
+                self.build.expect_copies(&self.world, 1);
+            }
         }
         if let BuildCmd::RezInventory(item) = &drop.command {
             self.record_library_use(item.item.id);
@@ -1622,6 +1637,7 @@ mod tests {
                 grid_status: Default::default(),
                 currency_base_uri: String::new(),
                 opensim: Default::default(),
+                features_known: false,
                 currency_symbol: String::new(),
                 export_supported: false,
                 group_chat_post_links: false,

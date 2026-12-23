@@ -54,6 +54,7 @@ impl Fixture {
             ids: None,
             ask: None,
             sent: false,
+            shown: 0,
         });
         let ids = entries.iter().map(|entry| entry.id).collect();
         self.imports.tx.send(Worker::Loaded(request, entries)).expect("loaded");
@@ -95,6 +96,15 @@ impl Fixture {
     }
 }
 
+fn material(name: &str, side: u32) -> Entry {
+    let map = files::local_image((*image(side, side)).clone(), "Map".into());
+    let source = Source::Material {
+        value: Default::default(),
+        images: Box::new([Some(map), None, None, None]),
+    };
+    Entry::new(name.into(), Ok(source), Default::default())
+}
+
 #[test]
 fn paid_files_ask_their_price_once_and_go_up_alone() {
     let mut f = fixture(10);
@@ -112,7 +122,7 @@ fn paid_files_ask_their_price_once_and_go_up_alone() {
         })
     );
     assert!(!f.imports.busy(), "nothing sent before the answer");
-    assert!(!f.imports.window_open(Choice::Texture), "no list");
+    assert!(!f.imports.open, "no list");
     f.answer(Answer::Upload(None));
     assert!(f.imports.busy());
     let mut sent = f.sent();
@@ -201,6 +211,7 @@ fn a_chooser_closed_with_nothing_ends_the_quick_import() {
         ids: None,
         ask: None,
         sent: false,
+        shown: 0,
     });
     f.imports.pending_files = Some(request);
     f.frame();
@@ -217,7 +228,7 @@ fn what_cannot_go_up_as_it_is_opens_its_window() {
     let broken = Entry::new("broken.png".into(), Err("unreadable".into()), Default::default());
     f.pick(Choice::Texture, vec![texture("a.png", 16), broken]);
     assert!(f.imports.quick.is_none());
-    assert!(f.imports.window_open(Choice::Texture));
+    assert!(f.imports.open);
     assert!(!f.imports.busy());
     // a sound longer than the grid takes, to cut in the window
     let mut f = fixture(10);
@@ -228,7 +239,7 @@ fn what_cannot_go_up_as_it_is_opens_its_window() {
     }));
     f.pick(Choice::Sound, vec![Entry::new("long.wav".into(), Ok(long), Default::default())]);
     assert!(f.imports.quick.is_none());
-    assert!(f.imports.window_open(Choice::Sound));
+    assert!(f.imports.open);
     // a sound that fits asks its price
     let mut f = fixture(10);
     let short = Source::Sound(Arc::new(aurora_assets::import_sound::Sound {
@@ -318,7 +329,7 @@ fn a_balance_too_low_is_refused_before_anything_is_sent() {
     f.answer(Answer::Upload(None));
     assert!(!f.imports.busy());
     assert!(f.imports.quick.is_none());
-    assert!(f.imports.window_open(Choice::Texture), "the window says why");
+    assert!(f.imports.open, "the window says why");
 }
 
 #[test]
@@ -334,5 +345,365 @@ fn the_quick_import_ends_once_its_files_are_uploaded() {
     }
     f.frame();
     assert!(f.imports.quick.is_none());
-    assert!(!f.imports.window_open(Choice::Texture));
+    assert!(!f.imports.open);
+}
+
+// With the image preview (`Preferences::quick_preview`, off by default).
+
+#[test]
+fn picked_images_open_their_preview_when_the_settings_ask_for_it() {
+    assert!(!Preferences::default().quick_preview, "off by default");
+    let mut f = fixture(10);
+    f.prefs.quick_preview = true;
+    // a texture already in the import list stays there, selected
+    let listed = texture("listed.png", 16);
+    let listed_id = listed.id;
+    f.imports.entries.push(listed);
+    let picked = f.pick(Choice::Texture, vec![texture("a.png", 16), texture("b.png", 16)]);
+    assert_eq!(f.ask(), Some(Ask::Preview { count: 2 }));
+    let (ids, shown) = f.imports.quick_preview().expect("preview");
+    assert_eq!(
+        (ids.clone(), shown),
+        (picked.clone(), picked[0]),
+        "the files picked, the first shown"
+    );
+    let cost = f
+        .imports
+        .quick_estimate(&ids, Choice::Texture, &f.prices, None)
+        .map(|estimate| estimate.cost);
+    assert_eq!(cost, Some(20), "the price of them all");
+    assert!(f.imports.entry_visible(picked[0]), "its picture is made");
+    assert!(!f.imports.entry_visible(picked[1]));
+    f.imports.quick_preview_step(1);
+    assert_eq!(f.imports.quick_preview().map(|(_, shown)| shown), Some(picked[1]));
+    f.imports.quick_preview_step(1);
+    assert_eq!(
+        f.imports.quick_preview().map(|(_, shown)| shown),
+        Some(picked[1]),
+        "stops at the last"
+    );
+    f.imports.quick_preview_step(-1);
+    assert_eq!(f.imports.quick_preview().map(|(_, shown)| shown), Some(picked[0]));
+    assert!(!f.imports.busy(), "nothing sent before the answer");
+    assert!(!f.imports.open, "no list");
+    f.answer(Answer::Upload(None));
+    assert!(f.imports.busy(), "sent");
+    let listed = f.imports.entries.iter().find(|entry| entry.id == listed_id).expect("listed");
+    assert!(listed.selected, "the list's own selection is kept");
+}
+
+#[test]
+fn free_images_open_the_preview_too_when_the_settings_ask_for_it() {
+    let mut f = fixture(0);
+    f.prefs.quick_preview = true;
+    f.pick(Choice::Texture, vec![texture("a.png", 16)]);
+    assert_eq!(f.ask(), Some(Ask::Preview { count: 1 }));
+    assert!(!f.imports.busy(), "nothing sent before Upload");
+    f.answer(Answer::Upload(None));
+    assert!(f.imports.busy());
+}
+
+#[test]
+fn the_preview_price_follows_the_size_chosen() {
+    let mut f = fixture(10);
+    f.prefs.quick_preview = true;
+    let picked = f.pick(Choice::Texture, vec![texture("big.png", 2048), texture("small.png", 16)]);
+    assert_eq!(f.ask(), Some(Ask::Preview { count: 2 }), "in place of the size question");
+    for (limit, maximum, cost) in [(ImageSizeLimit::Size1024, 1024, 20), (ImageSizeLimit::Size2048, 2048, 50)] {
+        let big = f.imports.entries.iter_mut().find(|entry| entry.name == "big").expect("big");
+        big.image_size_limit = limit;
+        big.sync_image_size(false);
+        let estimate = f.imports.quick_estimate(&picked, Choice::Texture, &f.prices, None);
+        assert_eq!(estimate.map(|estimate| estimate.cost), Some(cost));
+        let big = f.imports.entries.iter().find(|entry| entry.name == "big").expect("big");
+        assert_eq!(f.imports.options(big).max_width, maximum);
+    }
+    f.answer(Answer::Upload(None));
+    assert!(f.imports.busy());
+    let big = f.imports.entries.iter().find(|entry| entry.name == "big").expect("big");
+    assert_eq!(f.imports.options(big).max_width, 2048, "sent at the size chosen");
+}
+
+#[test]
+fn free_images_open_the_preview_at_2048_when_both_settings_are_on() {
+    for (price, full_size) in [(0, true), (10, false)] {
+        let mut f = fixture(price);
+        f.prefs.quick_preview = true;
+        f.prefs.quick_free_full_size = true;
+        f.pick(Choice::Texture, vec![texture("big.png", 2048)]);
+        assert_eq!(f.ask(), Some(Ask::Preview { count: 1 }), "price {price}");
+        assert!(!f.imports.busy());
+        let big = f.imports.entries.iter().find(|entry| entry.name == "big").expect("big");
+        let expected = if full_size {
+            ImageSizeLimit::Size2048
+        } else {
+            ImageSizeLimit::Default
+        };
+        assert_eq!(big.image_size_limit, expected, "price {price}");
+    }
+}
+
+#[test]
+fn the_preview_leaves_materials_and_sounds_as_they_are() {
+    let mut f = fixture(0);
+    f.prefs.quick_preview = true;
+    f.pick(Choice::Material, vec![material("wood.gltf", 16)]);
+    assert_eq!(f.ask(), None);
+    assert!(f.imports.busy(), "a free material still goes up at once");
+}
+
+#[test]
+fn a_balance_too_low_is_refused_in_the_preview_too() {
+    let mut f = fixture(10);
+    f.prefs.quick_preview = true;
+    f.world.balance = Some(5);
+    f.pick(Choice::Texture, vec![texture("a.png", 16)]);
+    assert_eq!(f.ask(), Some(Ask::Preview { count: 1 }));
+    // the preview's Upload is greyed out; an answer all the same is refused
+    f.answer(Answer::Upload(None));
+    assert!(!f.imports.busy());
+    assert!(f.imports.quick.is_none());
+}
+
+#[test]
+fn the_image_preview_shows_the_picture_size_and_price() {
+    let mut f = fixture(10);
+    f.prefs.quick_preview = true;
+    // the window reads the session's prices: the demo's are L$10 an image
+    f.imports.demo_started = true;
+    f.pick(Choice::Texture, vec![texture("a.png", 16), texture("b.png", 16)]);
+    let theme = crate::theme::Theme::default();
+    theme.apply(&f.ctx, 1.0);
+    let mut output = egui::FullOutput::default();
+    for _ in 0..3 {
+        output = f.ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 900.0))),
+                ..Default::default()
+            },
+            |ui| {
+                super::super::ui::show(ui.ctx(), &theme.palette(), &mut f.imports, &mut f.prefs, &f.world, &f.inventory);
+            },
+        );
+        output.textures_delta.clear();
+    }
+    let texts: Vec<String> = output
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+            _ => None,
+        })
+        .collect();
+    for label in [
+        aurora_i18n::tr!("import-quick-preview-position", index = 1, count = 2),
+        aurora_i18n::tr!("import-texture-size", width = 16, height = 16),
+        aurora_i18n::tr!("import-quick-preview-upload", count = 2, cost = 20),
+        "a".to_owned(),
+    ] {
+        assert!(texts.contains(&label), "missing label: {label} in {texts:?}");
+    }
+}
+
+#[test]
+fn the_image_preview_can_be_dragged_around() {
+    let mut f = fixture(10);
+    f.prefs.quick_preview = true;
+    f.pick(Choice::Texture, vec![texture("a.png", 16)]);
+    let theme = crate::theme::Theme::default();
+    theme.apply(&f.ctx, 1.0);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 900.0));
+    let frame = |f: &mut Fixture, events: Vec<egui::Event>| {
+        let output = f.ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                super::super::ui::show(ui.ctx(), &theme.palette(), &mut f.imports, &mut f.prefs, &f.world, &f.inventory);
+            },
+        );
+        crate::ui::login::test_output(output);
+        f.ctx
+            .data(|data| data.get_temp::<egui::Rect>(egui::Id::unique("import_quick_ok")))
+            .expect("the Upload button")
+    };
+    for _ in 0..3 {
+        frame(&mut f, Vec::new());
+    }
+    let before = frame(&mut f, Vec::new());
+    // the frame's margin, left of the Upload button: free space
+    let grab = before.left_center() - egui::vec2(8.0, 0.0);
+    let to = grab + egui::vec2(-150.0, 60.0);
+    let press = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    frame(&mut f, vec![egui::Event::PointerMoved(grab)]);
+    frame(&mut f, vec![press(grab, true)]);
+    for step in 1..=5 {
+        frame(&mut f, vec![egui::Event::PointerMoved(grab + (to - grab) * step as f32 / 5.0)]);
+    }
+    // while it is dragged the app keeps the cursor in the viewer's window,
+    // as for a window dragged by its title (app/window_drag_cursor.rs)
+    assert!(crate::ui::layout::take_window_dragged(&f.ctx), "the cursor is kept in the viewer");
+    frame(&mut f, vec![press(to, false)]);
+    crate::ui::layout::take_window_dragged(&f.ctx);
+    let after = frame(&mut f, Vec::new());
+    assert!(!crate::ui::layout::take_window_dragged(&f.ctx), "let go, the cursor is free");
+    let moved = after.min - before.min;
+    assert!((moved - egui::vec2(-150.0, 60.0)).length() < 1.0, "moved by {moved:?}");
+    assert_eq!(f.ask(), Some(Ask::Preview { count: 1 }), "still open");
+    // pushed far past the left edge, then back by as much: it stops at the
+    // edge, and is back where it was grabbed, under the cursor
+    let grab = after.left_center() - egui::vec2(8.0, 0.0);
+    let far = grab - egui::vec2(2000.0, 0.0);
+    frame(&mut f, vec![egui::Event::PointerMoved(grab)]);
+    frame(&mut f, vec![press(grab, true)]);
+    for step in 1..=5 {
+        frame(&mut f, vec![egui::Event::PointerMoved(grab + (far - grab) * step as f32 / 5.0)]);
+    }
+    frame(&mut f, Vec::new());
+    let stopped = frame(&mut f, Vec::new());
+    assert!(stopped.min.x > 0.0, "kept on the screen: {stopped:?}");
+    for step in 1..=5 {
+        frame(&mut f, vec![egui::Event::PointerMoved(far + (grab - far) * step as f32 / 5.0)]);
+    }
+    frame(&mut f, vec![press(grab, false)]);
+    let back = frame(&mut f, Vec::new());
+    assert!((back.min - after.min).length() < 1.0, "back under the cursor: {back:?} {after:?}");
+}
+
+/// The toolbar's typed button picks without the window (its picker owned by
+/// its type, as the window's typed buttons): closing the window cancels only
+/// the window's own pickers, and answers its paid confirmation Not now.
+#[test]
+fn closing_the_import_window_leaves_a_quick_import_chooser_open() {
+    for quick in [true, false] {
+        let mut f = fixture(10);
+        let request = Uuid::new_v4();
+        let cancellation = crate::imports::file_picker::Cancellation::default();
+        f.imports.pending_files = Some(request);
+        f.imports.pending_picker = Some(crate::imports::file_picker::Pending {
+            owner: Some(Choice::Texture),
+            cancellation: cancellation.clone(),
+        });
+        if quick {
+            f.imports.quick = Some(Quick {
+                choice: Choice::Texture,
+                request,
+                ids: None,
+                ask: None,
+                sent: false,
+                shown: 0,
+            });
+        }
+        f.imports.confirm = true;
+        f.imports.window_closed();
+        assert_eq!(cancellation.cancelled(), !quick, "quick import: {quick}");
+        assert_eq!(f.imports.pending_files.is_some(), quick);
+        assert!(!f.imports.confirm);
+    }
+}
+
+#[test]
+fn a_file_the_preview_cannot_read_again_opens_the_window() {
+    let mut f = fixture(10);
+    f.prefs.quick_preview = true;
+    let picked = f.pick(Choice::Texture, vec![texture("a.png", 16), texture("b.png", 16)]);
+    assert_eq!(f.ask(), Some(Ask::Preview { count: 2 }));
+    f.frame();
+    assert!(f.ask().is_some(), "the question stays while its files are good");
+    let generation = f.imports.entries[0].preview_generation;
+    let changed = stored::Unread::Changed(vec!["a.png".into()]);
+    f.imports
+        .tx
+        .send(Worker::Unreadable(picked[0], generation, changed.clone()))
+        .expect("reply");
+    f.frame();
+    assert!(f.imports.quick.is_none(), "no question without a price");
+    assert!(f.imports.open);
+    assert_eq!(f.imports.entries.len(), 2, "both stay in the list");
+    assert_eq!(f.imports.message, changed.to_string());
+}
+
+#[test]
+fn the_footer_forgets_a_file_taken_out_with_the_question() {
+    let mut f = fixture(10);
+    f.prefs.quick_preview = true;
+    let picked = f.pick(Choice::Texture, vec![texture("a.png", 16)]);
+    let generation = f.imports.entries[0].preview_generation;
+    let changed = stored::Unread::Changed(vec!["a.png".into()]);
+    f.imports.unreadable(picked[0], generation, changed.clone());
+    assert_eq!(f.imports.message, changed.to_string());
+    f.answer(Answer::Cancel);
+    f.frame();
+    assert!(f.imports.entries.is_empty());
+    assert!(f.imports.message.is_empty() && f.imports.message_preview.is_none());
+}
+
+#[test]
+fn an_upload_stopped_by_a_file_before_it_is_paid_for_opens_the_window() {
+    let root = std::env::temp_dir().join(format!("aurora-import-quick-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&root).expect("folder");
+    for held in [false, true] {
+        let mut f = fixture(10);
+        let paths: Vec<_> = (0..3u8)
+            .map(|index| {
+                let path = root.join(format!("{index}.png"));
+                image::RgbImage::from_pixel(16, 16, image::Rgb([index, 0, 0]))
+                    .save(&path)
+                    .expect("image");
+                path
+            })
+            .collect();
+        let prefs = Preferences::default();
+        let budget = stored::Budget::of(1);
+        let entries = files::load_paths_within(
+            paths.clone(),
+            Choice::Texture,
+            prefs.texture(),
+            30,
+            &prefs,
+            false,
+            [true; 5],
+            budget,
+        );
+        assert!(matches!(entries[2].source, Some(Source::Stored(..))));
+        let picked = f.pick(Choice::Texture, entries);
+        f.answer(Answer::Upload(None));
+        let error = if held {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while !matches!(f.imports.check, stored::Check::Running(_)) {
+                assert!(std::time::Instant::now() < deadline, "the files are looked at");
+                f.imports.poll(&f.ctx, &f.jobs, &f.world, &f.inventory);
+            }
+            let stored::Check::Running(request) = f.imports.check else {
+                unreachable!()
+            };
+            let error = stored::Unread::Held(vec![paths[2].clone()]);
+            f.imports.checked(request, vec![(picked[2], error.clone())]);
+            error
+        } else {
+            std::fs::remove_file(&paths[2]).expect("remove");
+            stored::Unread::Changed(vec![paths[2].clone()])
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while f.imports.quick.is_some() {
+            assert!(std::time::Instant::now() < deadline, "the window opens");
+            f.frame();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(f.imports.open, "held: {held}");
+        assert_eq!(f.imports.message, error.to_string());
+        assert_eq!(f.imports.spent, 0);
+        let listed: Vec<_> = f.imports.entries.iter().map(|entry| entry.id).collect();
+        assert_eq!(listed, picked, "all stay in the list");
+        let failed = matches!(f.imports.entries[2].status, Status::Error(_));
+        assert_eq!(failed, !held, "a held file can go up once it is free");
+    }
+    let _ = std::fs::remove_dir_all(&root);
 }

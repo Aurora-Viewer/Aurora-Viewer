@@ -4,9 +4,11 @@
 //   llprimitive/lltextureanim.h, newview/llviewertextureanim.cpp,
 //   newview/llviewertextureanim.h, newview/llvovolume.cpp,
 //   newview/llvovolume.h, newview/pipeline.cpp,
+//   newview/app_settings/shaders/class3/deferred/reflectionProbeF.glsl,
 //   newview/app_settings/shaders/class1/deferred/shadowAlphaMaskF.glsl,
+//   newview/app_settings/shaders/class3/deferred/softenLightF.glsl,
 //   newview/app_settings/shaders/class1/deferred/textureUtilV.glsl
-//     Copyright (C) 2010-2023, Linden Research, Inc.
+//     Copyright (C) 2007-2023, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
@@ -17,8 +19,8 @@
 // What the ray-traced passes share (rt_shadows.rs): the scene's tables as
 // a ray's hit reads them, the placement of a vertex as the vertex shaders
 // place it (object.wgsl `placed_model`: palette times inverse bind, blended
-// over four joints; a worn prim placed by its anchor; without the live
-// morphs), and the surface under a hit (its record, normal, texture
+// over four joints; a worn prim placed by its anchor; `live_delta` its
+// live morphs), and the surface under a hit (its record, normal, texture
 // coordinates and base colour). Prepended to each ray-traced shader.
 //
 // Group 1 is the scene, group 2 the renderer's bindless textures.
@@ -35,10 +37,18 @@ const FLAG_ALPHA_BLEND: u32 = 4u;
 const FLAG_PBR: u32 = 8u;
 const FLAG_PLANAR: u32 = 32u;
 const FLAG_TERRAIN: u32 = 64u;
+const FLAG_LEGACY_MAT: u32 = 256u;
 const FLAG_TEX_ANIM: u32 = 1024u;
 const FLAG_SKINNED: u32 = 128u;
 const FLAG_ANCHORED: u32 = 4096u;
+const FLAG_LIP_SYNC: u32 = 8192u;
+const FLAG_DOUBLE_SIDED: u32 = 2048u;
+// (gpu_cull.rs `pass`: the low bits of `CullFace::bits`)
+const PASS_BITS: u32 = 7u;
+const PASS_OPAQUE_2S: u32 = 2u;
+const PASS_MASK_2S: u32 = 4u;
 const SKELETON_ANCHOR: u32 = 208u;
+const LIVE_MORPH_WEIGHTS: u32 = 256u;
 // vec4s of a draw record (types::DrawRecord) and where its parts start
 const RECORD_VEC4S: u32 = 19u;
 const RECORD_BASE_COLOR: u32 = 4u;
@@ -47,6 +57,10 @@ const RECORD_UV_ST: u32 = 6u;
 const RECORD_PARAMS: u32 = 7u;
 const RECORD_TEX: u32 = 8u;
 const RECORD_FLAGS: u32 = 9u;
+// (`spec_uv`, `legacy` and `spec_color`)
+const RECORD_SPEC_UV: u32 = 11u;
+const RECORD_LEGACY: u32 = 12u;
+const RECORD_SPEC_COLOR: u32 = 13u;
 const RECORD_ANIM: u32 = 14u;
 const RECORD_ANIM_XF: u32 = 15u;
 // u32 words of an arena vertex and of a skin vertex (types.rs)
@@ -101,15 +115,21 @@ fn cull_face(record: u32) -> CullFace {
 @group(1) @binding(8) var<storage, read> merged_records: array<u32>;
 // The texture animations' clock, the shading's (renderer.rs `anim_now`
 // zw, object.wgsl `tex_anim_st`'s `clock`): milliseconds, then the bits of
-// their fraction (rt_shadows.rs `write_texture_clock`).
+// their fraction (rt_shadows.rs `write_texture_clock`). Then, as floats'
+// bits, how much further off its surface a ray starts where a skeleton's
+// level is late (0 to 1), and from how far from the eye (m; rt_shadows.rs
+// `ray_late`, rt_view.wgsl `ray_origin`).
 @group(1) @binding(9) var<storage, read> tex_clock: vec4<u32>;
 // The bit of the scene's custom index that says a merged cell.
 const MERGED: u32 = 0x800000u;
-// The instances' cull masks (rt_shadows.rs `SOLID`, `GLASS`): the opaque
+// The instances' cull masks (rt_shadows.rs): the opaque
 // and alpha-masked faces, which stop a ray, and the blended ones, which
 // only the shadow rays meet, to colour what passes (`glass_tint`).
 const SOLID: u32 = 1u;
 const GLASS: u32 = 2u;
+// (The blended faces an avatar wears: the rays to the sun and to the
+// projectors, which stop at them: `strand_stops`.)
+const STRANDS: u32 = 4u;
 
 @group(2) @binding(0) var tex_pages: binding_array<texture_2d_array<f32>>;
 @group(2) @binding(1) var tex_sampler: sampler;
@@ -192,6 +212,46 @@ fn placed_matrix(record: u32, v: u32) -> mat4x4<f32> {
     return record_model(record);
 }
 
+// How far its live morphs move vertex `v` of `record` before it is placed
+// (object.wgsl `lip_delta`'s position: the system avatar's lip sync, body
+// physics, facial expressions and hand poses, from the sparse bank of the
+// palette buffer and the skeleton's weights). A part at rest costs one read.
+fn palette_vector(i: u32) -> vec4<f32> { return palettes[i >> 2u][i & 3u]; }
+
+fn live_weight(flags: vec4<u32>, k: u32) -> f32 {
+    return palettes[flags.y + LIVE_MORPH_WEIGHTS + (k >> 4u)][(k >> 2u) & 3u][k & 3u];
+}
+
+fn live_delta(record: u32, v: u32) -> vec3<f32> {
+    let flags = record_vec(record, RECORD_FLAGS);
+    var delta = vec3<f32>(0.0);
+    if ((flags.x & FLAG_LIP_SYNC) == 0u) {
+        return delta;
+    }
+    let anim = record_vec(record, RECORD_ANIM);
+    if (v >= anim.x && v - anim.x < anim.z && live_weight(flags, anim.w) != 0.0) {
+        let head = palette_vector(anim.y + v - anim.x);
+        let first = u32(head.x);
+        // (a bound on the bank's own data: no part has more live morphs)
+        let count = min(u32(head.y), 64u);
+        for (var i = 0u; i < count; i++) {
+            let entry = palette_vector(first + 2u * i);
+            let w = live_weight(flags, u32(entry.w));
+            if (w != 0.0) {
+                delta += entry.xyz * w;
+            }
+        }
+    }
+    return delta;
+}
+
+// Whether the view draws a face of `record` from both sides: its pass, or
+// its glTF material (rt_shadows.rs `sides_of`).
+fn two_sided(record: u32) -> bool {
+    let drawn = cull_face(record).bits & PASS_BITS;
+    return drawn == PASS_OPAQUE_2S || drawn == PASS_MASK_2S || (record_vec(record, RECORD_FLAGS).x & FLAG_DOUBLE_SIDED) != 0u;
+}
+
 // The surface under a hit.
 struct Surface {
     record: u32,
@@ -201,6 +261,18 @@ struct Surface {
     // the ray met it from behind: its normal was turned to face the origin
     back: bool,
 };
+
+// A normal `n` of a mesh as its matrix `m` places it: by the matrix's
+// cofactors, as the view's vertices take theirs (object.wgsl `cofactor`).
+// The matrix itself leans the normal of a face scaled unevenly along its
+// longer sides: a hit on a flattened dome or a stretched mesh was shaded,
+// and sorted front from back, by a normal the picture does not have.
+fn placed_normal(m: mat4x4<f32>, n: vec3<f32>) -> vec3<f32> {
+    let a = m[0].xyz;
+    let b = m[1].xyz;
+    let c = m[2].xyz;
+    return cross(b, c) * n.x + cross(c, a) * n.y + cross(a, b) * n.z;
+}
 
 // The surface of triangle `primitive` of `record` at `bary` (the hit's
 // barycentrics, of its second and third vertices), seen along `dir`.
@@ -214,7 +286,13 @@ fn surface_at(record: u32, primitive: u32, bary: vec2<f32>, dir: vec3<f32>) -> S
     let w = vec3<f32>(1.0 - bary.x - bary.y, bary.x, bary.y);
     let m = placed_matrix(record, v0);
     let local_n = vertex_normal(v0) * w.x + vertex_normal(v1) * w.y + vertex_normal(v2) * w.z;
-    var n = normalize((m * vec4<f32>(local_n, 0.0)).xyz + vec3<f32>(0.0, 0.0, 1e-6));
+    // (`AURORA_RT_AB`'s `normal` taken out: by the matrix, as before; the
+    // third low bit of the clock's last word, rt_shadows.rs `encode`)
+    let world_n = select(placed_normal(m, local_n), (m * vec4<f32>(local_n, 0.0)).xyz, (tex_clock.w & 4u) != 0u);
+    // (the cofactors of a small mesh are small: no constant stands in for
+    // a normal of no length)
+    let length2 = dot(world_n, world_n);
+    var n = select(vec3<f32>(0.0, 0.0, 1.0), world_n * inverseSqrt(length2), length2 > 0.0);
     var s: Surface;
     s.back = dot(n, dir) > 0.0;
     if (s.back) {
@@ -251,6 +329,35 @@ fn uv_at(record: u32, primitive: u32, bary: vec2<f32>) -> vec2<f32> {
     return uv_of(record, base + index_at(first), base + index_at(first + 1u), base + index_at(first + 2u), w);
 }
 
+// The words before the records of each instance of the posed top level
+// (rt_shadows.rs `MOTION_WORDS`): three rows that give, from a point of it
+// now (x, y, z, 1), how far that point came since last frame as its level
+// was placed (m), then how far its pose moves its points a frame, lately
+// (m: a skeleton built again, rt_shadows.rs `Skeleton::pace`).
+const MOTION_WORDS: u32 = 13u;
+
+// How far the point `at` of the posed top level's instance `custom` moved
+// since last frame (m): 0 for one that stands (a pose that holds, a face
+// that waits among the moving ones for the next still set). What its
+// shadow does on a surface that stands still: a traced pass keeps the
+// history of such a shadow for as long as it takes to cross its own
+// softness (rt_sun_ray.wgsl `shadow_haste`).
+fn caster_shift(custom: u32, at: vec3<f32>) -> f32 {
+    let base = custom - MOTION_WORDS;
+    let p = vec4<f32>(at, 1.0);
+    let came = vec3<f32>(dot(motion_row(base), p), dot(motion_row(base + 4u), p), dot(motion_row(base + 8u), p));
+    return length(came) + bitcast<f32>(posed_records[base + 12u]);
+}
+
+fn motion_row(w: u32) -> vec4<f32> {
+    return vec4<f32>(
+        bitcast<f32>(posed_records[w]),
+        bitcast<f32>(posed_records[w + 1u]),
+        bitcast<f32>(posed_records[w + 2u]),
+        bitcast<f32>(posed_records[w + 3u]),
+    );
+}
+
 // The face of a hit, and the hit's triangle in that face.
 struct Hit {
     record: u32,
@@ -259,14 +366,18 @@ struct Hit {
 
 // The face of triangle `primitive` of an instance's geometry `geometry`. A
 // placed face's instance carries its record. A posed skeleton's carries
-// where its faces' records start, its geometries being its faces in order.
+// where its faces' records start (after its motion, `MOTION_WORDS`), its
+// geometries being its faces in order.
 // A merged cell's carries where its table starts in `merged_records`: the
 // number of its opaque faces and of its alpha-masked ones, then for each
 // face, in that order, its first triangle in its geometry and its record
 // (rt_shadows.rs `cell_table`). The cell's geometries are its opaque faces
 // together, then its masked ones (one alone when it has one kind): the
 // face is the last that starts at or before the triangle. A cell part has
-// 4,096 faces at most (`PART_FACES`): twelve steps.
+// 4,096 faces at most (`PART_FACES`): twelve steps. The masked geometry's
+// triangles are the ones the rays test one by one (never committed by the
+// traversal), so the table ends with the face of each of them, among the
+// masked ones, two a word: one read instead of the steps.
 fn hit_of(posed: bool, custom: u32, geometry: u32, primitive: u32) -> Hit {
     if (posed) {
         return Hit(posed_records[custom + geometry], primitive);
@@ -278,8 +389,14 @@ fn hit_of(posed: bool, custom: u32, geometry: u32, primitive: u32) -> Hit {
     let opaque = merged_records[head];
     let masked = geometry == 1u || opaque == 0u;
     let base = head + 2u + select(0u, 2u * opaque, masked);
+    if (masked) {
+        let triangles = base + 2u * merged_records[head + 1u];
+        let face = (merged_records[triangles + primitive / 2u] >> (16u * (primitive & 1u))) & 0xFFFFu;
+        let at = base + 2u * face;
+        return Hit(merged_records[at + 1u], primitive - merged_records[at]);
+    }
     var lo = 0u;
-    var hi = select(opaque, merged_records[head + 1u], masked);
+    var hi = opaque;
     for (var step = 0u; step < 16u && hi > lo + 1u; step++) {
         let mid = (lo + hi) / 2u;
         if (merged_records[base + 2u * mid] <= primitive) {
@@ -316,6 +433,53 @@ fn pbr_uv(uv: vec2<f32>, so: vec4<f32>, rot: f32) -> vec2<f32> {
     let sn = sin(rot);
     let v = vec2<f32>(uv.x, 1.0 - uv.y) * so.xy;
     return vec2<f32>(c * v.x + sn * v.y, -sn * v.x + c * v.y) + so.zw;
+}
+
+// Scene::rebuild_faces marks a glTF object drawn with just its base
+// colour by a negative legacy.w. Keep FLAG_PBR for its texture transform,
+// linear tint and shadow alpha, but light it as a plain diffuse surface.
+// Terrain sets the same marker on the parent record.
+fn hit_uses_pbr(record: u32, flags: u32) -> bool {
+    return (flags & FLAG_PBR) != 0u && record_vecf(record, RECORD_LEGACY).w >= 0.0;
+}
+
+// A PBR face's packed map at `uv`, as object.wgsl `eval_material_base`
+// reads it: x its red (the occlusion), y and z its green and blue times the
+// material's factors (the roughness and the metal). A material that keeps
+// its roughness and its metal in the map has factors of 1: by them alone it
+// is a rough metal whatever the map says. A face without the map reads the
+// white texture. The terrain's record keeps its layers where a face keeps
+// its maps: its factors alone.
+fn pbr_packed(record: u32, uv: vec2<f32>, lod: f32) -> vec3<f32> {
+    let factors = record_vecf(record, RECORD_PARAMS);
+    var map = vec3<f32>(1.0);
+    if ((record_vec(record, RECORD_FLAGS).x & FLAG_TERRAIN) == 0u) {
+        let at = pbr_uv(uv, record_vecf(record, RECORD_SPEC_UV), record_vecf(record, RECORD_LEGACY).y);
+        map = sample_tex_level(record_vec(record, RECORD_TEX).z, at, lod).rgb;
+    }
+    return vec3<f32>(map.r, clamp(factors.z * map.g, 0.03, 1.0), clamp(factors.y * map.b, 0.0, 1.0));
+}
+
+// What a legacy material mirrors, by its factors without its maps
+// (object.wgsl `legacy_light`'s glossy environment and its environment,
+// applyGlossEnv and applyLegacyEnv): xyz the share of what it mirrors that
+// it sends back, w what its environment leaves of its own lit colour `lit`,
+// which it dims as it covers it. `grazing`: 1 less the cosine between its
+// normal and where it is seen from. A face with neither mirrors nothing, as
+// it is drawn.
+fn legacy_mirror(record: u32, grazing: f32, lit: vec3<f32>) -> vec4<f32> {
+    let legacy = record_vecf(record, RECORD_LEGACY);
+    let env = clamp(legacy.w, 0.0, 1.0);
+    var mirror = vec3<f32>(0.0);
+    if (legacy.z > 0.0) {
+        let f = clamp(grazing, 0.3, 1.0);
+        mirror = record_vecf(record, RECORD_SPEC_COLOR).rgb * (0.25 * f * f * legacy.z) * (vec3<f32>(1.0) - lit);
+    }
+    if (env > 0.0) {
+        let f = min(grazing * grazing + env, 1.0);
+        mirror = mirror * (1.0 - env) + vec3<f32>(env * env * f * 0.5);
+    }
+    return vec4<f32>(mirror, 1.0 - env);
 }
 
 // The diffuse map's coordinates (object.wgsl `diffuse_uv`: the texture
@@ -599,10 +763,37 @@ fn masked_out(record: u32, uv: vec2<f32>) -> bool {
     return base_color(record, uv, 0.0).a < record_vecf(record, RECORD_PARAMS).w;
 }
 
-// The light an emissive face gives off (rgb, linear; without its emissive
-// map).
-fn emissive_color(record: u32) -> vec3<f32> {
-    return record_vecf(record, RECORD_EMISSIVE).rgb;
+// The light an emissive face gives off at `uv` (rgb, linear): its emissive
+// colour times its emissive map at mip `lod`, as the view draws it
+// (object.wgsl `eval_material`, the map's own transform from `vs_main`'s
+// `uv_e`, after the face's texture animation). Many materials that do not glow are exported with a white
+// emissive colour and a black map: by the colour alone, such a face lit
+// what stands around it as a white lamp wherever the view did not show it
+// (the ground under a wide deck turned white from beside, and not from
+// under it, 2026-12-13). A face that sends nothing reads no map; one
+// without a map reads the white texture, known without reading it. The
+// terrain's record keeps its layers where a face keeps its maps: its colour
+// alone. `plain`: the colour alone, as it was (the diagnosis
+// `AURORA_RT_AB=glowmap`, rt_light.wgsl `HitLight.ground_color`).
+fn emissive_color(record: u32, uv: vec2<f32>, lod: f32, plain: bool) -> vec3<f32> {
+    let color = record_vecf(record, RECORD_EMISSIVE).rgb;
+    if (all(color <= vec3<f32>(0.0))) {
+        return vec3<f32>(0.0);
+    }
+    let map = record_vec(record, RECORD_TEX).w;
+    let flags = record_vec(record, RECORD_FLAGS).x;
+    if (plain || map == 0u || (flags & FLAG_TERRAIN) != 0u) {
+        return color;
+    }
+    var at = diffuse_uv(record, uv);
+    if ((flags & FLAG_PBR) != 0u) {
+        var st = uv;
+        if ((flags & FLAG_TEX_ANIM) != 0u) {
+            st = tex_anim_st(uv, anim_record(record), tex_clock.xy);
+        }
+        at = pbr_uv(st, record_vecf(record, RECORD_SPEC_COLOR), record_vecf(record, RECORD_LEGACY).z);
+    }
+    return color * srgb_to_linear(sample_tex_level(map, at, lod).rgb);
 }
 
 // Whether a candidate hit stops the ray: an opaque face always (the
@@ -623,9 +814,11 @@ fn stops(c: RayIntersection, posed: bool, dir: vec3<f32>) -> bool {
     return !masked_out(h.record, uv_at(h.record, h.primitive, c.barycentrics));
 }
 
-// How far from a pixel of the view its own curved surface may still be met
-// from behind (m): `shadows`.
+// How far from a pixel of the view its own rounded surface may still be
+// met from behind: `OWN_FACES` times the longest side of the face met
+// (`face_span`), and never further than `OWN_REACH` (m): `shadows`.
 const OWN_REACH: f32 = 4.0;
+const OWN_FACES: f32 = 2.0;
 
 // Whether a candidate hit stops a shadow ray from a pixel of the view:
 // `stops`, but for the pixel's own curved surface. `curved` says the
@@ -633,11 +826,29 @@ const OWN_REACH: f32 = 4.0;
 // still catches it, the band along a low-poly mesh's terminator: the ray
 // then goes through the mesh as its triangles are, and each triangle of
 // the band would be dark whole beside lit ones (the shadow terminator
-// problem). What such a ray meets from behind by the smooth normals,
-// within `OWN_REACH`, is that rounded surface itself, which the shading's
-// own N·L already darkens: only what it meets from the front shadows it.
-// (Such a ray is traced with RAY_FLAG_FORCE_NO_OPAQUE, so the opaque faces
-// come here too.)
+// problem). What such a ray meets from behind by the smooth normals is
+// that rounded surface itself, which the shading's own N·L already
+// darkens: only what it meets from the front shadows it. (Such a ray is
+// traced with RAY_FLAG_FORCE_NO_OPAQUE, so the opaque faces come here
+// too.)
+//
+// Only as far as the faces beside the pixel's own, though (`own_rounding`).
+// On a rounding of faces `s` wide, a pixel its smooth normal still lights
+// lies in the half of its face nearer the light, and its ray dips under
+// that face by less than half the angle to the next: it comes out through
+// the next face within half of `s` (twice that with the light 60° along
+// the rounding). `OWN_FACES` longest sides of the face it comes out
+// through leave room for a mesh's uneven triangles, and a prim's large
+// faces their large reach. Further than that the ray has crossed the mesh
+// itself: the wall of a crease turned from the sun, the body between it
+// and the sun, whose far side's normals catch the light all the same. With
+// `OWN_REACH` alone those triangles came out sunlit, whole, in the body's
+// own shade: pale shapes with saw-toothed outlines in the small of an
+// avatar's back (2026-12-07, grid report), which the contact shadows had
+// hidden by darkening such triangles whole until they stopped
+// (contact_shadows.wgsl `turned_from_light`). In the demo (docs/TESTING.md,
+// `AURORA_RT_AB`'s `own`) 2 sides take the pale triangle and a second pale
+// spot, 3 leave the spot, 4 a part of the triangle.
 fn shadows(c: RayIntersection, posed: bool, dir: vec3<f32>, curved: bool) -> bool {
     return shadows_but(c, posed, dir, curved, 0.0);
 }
@@ -650,15 +861,179 @@ fn shadows_but(c: RayIntersection, posed: bool, dir: vec3<f32>, curved: bool, ow
     if (c.kind != RAY_QUERY_INTERSECTION_TRIANGLE) {
         return false;
     }
-    let h = hit_of(posed, c.instance_custom_data, c.geometry_index, c.primitive_index);
+    return shadows_at(c, hit_of(posed, c.instance_custom_data, c.geometry_index, c.primitive_index), dir, curved, own);
+}
+
+// `shadows_but` for a triangle candidate whose face the caller already
+// found (`h`, `hit_of`): finding it costs a merged cell's candidate several
+// reads, and the sun's and the lamps' rays need it first to tell a pane of
+// glass.
+//
+// A curved pixel's ray is traced without the other rays' culling
+// (`SHADOW_CULL`), so it also meets the one-sided faces they pass: those
+// turned from the light, which cast nothing (#3895). Such a face does not
+// stop it either. Each one did: seen from inside, the wall of a sky dome
+// is a hollow, and the ray of a facet turned from the sun leaves through
+// that facet or the next ones round, met from their front. Every turned
+// facet was dark whole, where the smooth normals fade the light out over
+// several of them: a dark cap with a stepped edge (2026-12-12, grid
+// report; the demo under `AURORA_DEMO_DOME=500`). Where its smooth normal
+// is turned from the light as well, though, it is the way into something,
+// and a rounding met behind it is no longer the pixel's own (`way`): the
+// arm beside a crease, thin enough for its far side to pass for one, which
+// the stop on the way in stood for. The sun's and the moon's rays alone,
+// and `AURORA_RT_AB`'s `facet` takes it out (`facet_rule`).
+//
+// No way in stops the ray by itself. The shading darkens a pixel whose
+// smooth normal is turned from the light, whatever its ray meets; and a
+// face met near the pixel is not always its own: a sky dome is often two
+// shells a few metres apart, and the ray of a pixel of one ended at the
+// other's facet, which is turned where the pixel's is not. The dome kept a
+// dark cap, hatched where the two shells cross (2026-12-13, grid report;
+// the demo under `AURORA_DEMO_DOME=500,pbr`).
+//
+// Not even the pixel's own face, well turned from the light, to spare
+// the rays of a body's dark side: the pixel's own shading is dark there
+// whatever the mask says, but the mask is not read by that pixel alone. A
+// blended layer lying on the surface takes it with its own normal
+// (object.wgsl `contact_share`, as far off as a hundredth of its
+// distance), and so would a normal map. With such a stop, the layer of
+// clouds a few metres before a dome's backdrop, on facets of its own, lost
+// the sun along the backdrop's facet edges: a straight seam in the clouds
+// (tried on the grid, 2026-12-13, for a twentieth of the sun's trace in a
+// crowd). The mask says what is cast on the pixel, and nothing of how it
+// is turned.
+//
+// Written short, with one reading of the mask: the rays that do not take
+// the rule pay for what stands here (a quarter more of the lights' second
+// pass in a crowd for a longer version of the same, 2026-12-13).
+fn shadows_at(c: RayIntersection, h: Hit, dir: vec3<f32>, curved: bool, own: f32) -> bool {
     if (own > 0.5 && f32(cull_face(h.record).object + 1u) == own) {
         return false;
     }
     let s = surface_at(h.record, h.primitive, c.barycentrics, dir);
-    if (curved && s.back && c.t < OWN_REACH) {
+    // what the face is to the ray: 0 stops it, 1 lets it by, 2 is a way
+    // in and 3 a way out
+    var kind = 0u;
+    if (curved) {
+        let left_out = cull_leaves_out(c.front_face);
+        if (s.back && own_rounding(c.t, h.record, h.primitive)) {
+            kind = select(3u, 1u, left_out || !facet_rule());
+        } else if (left_out && facet_rule() && !two_sided(h.record)) {
+            kind = select(2u, 1u, s.back);
+        }
+    }
+    if (kind == 1u || masked_out(h.record, s.uv)) {
         return false;
     }
-    return !masked_out(h.record, s.uv);
+    if (kind == 0u) {
+        stop_note(select(1u, 2u, c.front_face));
+        return true;
+    }
+    if (kind == 3u) {
+        way.y = max(way.y, c.t);
+    } else {
+        way.x = min(way.x, c.t);
+    }
+    stop_note(select(0u, 4u, way.x < way.y));
+    return way.x < way.y;
+}
+
+// What stopped a ray, for `AURORA_RT_LIGHTS_DIAG=rays` (rt_shadows.rs
+// `RAYS_NOTED`: 1 a face met from its back, 2 one met from its front, 4 a
+// way out behind a way in, 5 a strand); nothing is kept without it.
+var<private> ray_stop: u32;
+fn stop_note(kind: u32) {}
+
+// The pane of glass that dimmed a sun ray, for the same view (rt_view.wgsl
+// `layer_passes`): which share of its shadow it cast and why, how far along
+// the ray, which object's.
+var<private> pane_seen: u32;
+fn pane_note(t: f32, record: u32, height: f32, near: f32, along: f32, leaves: vec3<f32>) {}
+
+// What the ray of a curved pixel towards the sun or the moon met so far
+// (`shadows_at`): x the nearest way in, a one-sided face turned from the
+// light that it enters something through (m), y the furthest way out, a
+// face let through as the pixel's own rounding, z 1 for such a ray (0:
+// not such a ray, and the rule is not taken). A way out behind a way in is
+// a caster: the candidate that shows it stops the ray, whichever of the
+// two comes second (a traversal is in no order). Over both levels of one
+// ray, between `turned_ray_starts` and `turned_ray_ends` (rt_sun_ray.wgsl
+// `sun_ray`). The lamps' rays keep the rule they had: a shell that large
+// is lit from outside by the sun and the moon alone.
+var<private> way: vec3<f32>;
+fn turned_ray_starts() {
+    way = vec3<f32>(1e30, -1.0, 1.0);
+}
+
+fn turned_ray_ends() {
+    way.z = 0.0;
+}
+
+// Whether the shadow rays' culling (`SHADOW_CULL`) leaves out a one-sided
+// face met from this side: from its front by default.
+fn cull_leaves_out(front: bool) -> bool {
+    return ((SHADOW_CULL & RAY_FLAG_CULL_FRONT_FACING) != 0u && front) || ((SHADOW_CULL & RAY_FLAG_CULL_BACK_FACING) != 0u && !front);
+}
+
+// (`AURORA_RT_AB`'s `facet` taken out: the second low bit of the clock's
+// last word, rt_shadows.rs `encode`)
+fn facet_rule() -> bool {
+    return way.z > 0.0 && (tex_clock.w & 2u) == 0u;
+}
+
+// Whether triangle `primitive` of `record`, which a curved pixel's ray
+// meets from behind `t` along it (m), is that pixel's own rounding
+// (`shadows`): within `OWN_FACES` times its longest side, and `OWN_REACH`.
+fn own_rounding(t: f32, record: u32, primitive: u32) -> bool {
+    if (t >= OWN_REACH) {
+        return false;
+    }
+    // (`AURORA_RT_AB`'s `own` taken out: every face within OWN_REACH, as
+    // before; the low bit of the clock's last word, rt_shadows.rs `encode`)
+    if ((tex_clock.w & 1u) != 0u) {
+        return true;
+    }
+    return t < OWN_FACES * face_span(record, primitive);
+}
+
+// The longest side of triangle `primitive` of `record`, as placed (m; by
+// its first vertex's placement, which a face's three share but for the
+// little a skin bends within it).
+fn face_span(record: u32, primitive: u32) -> f32 {
+    let face = cull_face(record);
+    let first = face.first_index + primitive * 3u;
+    let base = u32(max(face.base_vertex, 0));
+    let v0 = base + index_at(first);
+    let a = vertex_pos(v0);
+    let m = placed_matrix(record, v0);
+    let ab = (m * vec4<f32>(vertex_pos(base + index_at(first + 1u)) - a, 0.0)).xyz;
+    let ac = (m * vec4<f32>(vertex_pos(base + index_at(first + 2u)) - a, 0.0)).xyz;
+    let bc = ac - ab;
+    return sqrt(max(dot(ab, ab), max(dot(ac, ac), dot(bc, bc))));
+}
+
+// Whether triangle hit `h` is of a blended face an avatar wears (hair, a
+// sheer top: the `STRANDS` instances).
+fn is_strand(h: Hit) -> bool {
+    return (record_vec(h.record, RECORD_FLAGS).x & (FLAG_SKINNED | FLAG_ANCHORED)) != 0u;
+}
+
+// Whether a strand stops a shadow ray: where its texture is over the
+// Second Life viewer's cutoff for those faces, as `glass_casts`. The first
+// dense strand ends the ray; weighed as glass, every strand on its way
+// was, for twice the time of all the traced effects, and the motion of
+// its shadow was not known (`caster_shift`). A strand that lies on the
+// pixel's surface casts nothing on it, as the layers do (rt_view.wgsl
+// `lies_on`, `lying` along the ray), but from closer, for hair hangs a few
+// centimetres off what it shades: from a quarter of that, denser texels
+// first, all from a half.
+fn strand_stops(c: RayIntersection, h: Hit, lying: f32) -> bool {
+    let off = smoothstep(0.25, 0.5, c.t / max(lying, 1e-4));
+    if (off <= 0.0) {
+        return false;
+    }
+    return base_color(h.record, uv_at(h.record, h.primitive, c.barycentrics), 0.0).a >= mix(1.0, ALPHA_BLEND_CUTOFF, off);
 }
 
 // What a pane of glass (a blended face, the `GLASS` instances) that a
@@ -674,8 +1049,13 @@ fn glass_passes(c: RayIntersection, posed: bool, dir: vec3<f32>) -> vec3<f32> {
     }
     let h = hit_of(posed, c.instance_custom_data, c.geometry_index, c.primitive_index);
     let s = surface_at(h.record, h.primitive, c.barycentrics, dir);
-    let b = base_color(h.record, s.uv, 0.0);
-    if (!glass_casts(h.record, b.a)) {
+    return pane_leaves(h.record, s.uv);
+}
+
+// `glass_passes` for the pane of `record` met at `uv`.
+fn pane_leaves(record: u32, uv: vec2<f32>) -> vec3<f32> {
+    let b = base_color(record, uv, 0.0);
+    if (!glass_casts(record, b.a)) {
         return vec3<f32>(1.0);
     }
     let a = clamp(b.a, 0.0, 1.0);

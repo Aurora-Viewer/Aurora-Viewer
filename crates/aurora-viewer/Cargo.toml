@@ -7,6 +7,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+aurora-mesh = { path = "../aurora-mesh" }
 aurora-updater = { version = "0.1.0", path = "../aurora-updater" }
 aurora-i18n = { version = "0.1.0", path = "../aurora-i18n" }
 anyhow = "1.0.104"
@@ -90,14 +91,13 @@ uuid = { version = "1.27.0", features = ["v4"] }
 winit = "0.30"
 ron = "0.12.2"
 flate2 = "1.1.10"
+# Local generated mesh levels. Raw LZ4 blocks (MIT) with a separate checksum.
+lz4_flex = { version = "0.14.2", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"] }
+crc32fast = "1.5.2"
 zip = { version = "9.0.1", default-features = false, features = ["deflate-flate2"] }
 tokio = { version = "1", default-features = false, features = ["rt", "sync"] }
 sysinfo = { version = "0.39.6", default-features = false, features = ["system"] }
 serde_path_to_error = "0.1.20"
-# MikkTSpace tangents of the meshes' normal maps (scene/tangents.rs): safe
-# Rust, no dependency, byte-identical to the reference C code; MIT /
-# Apache-2.0 with the reference's zlib notice
-bevy_mikktspace = "1.0.0"
 fancy-regex = "0.20.0"
 # advanced inventory search (ui/inventory/smart.rs): linear-time matching of
 # the patterns built from escaped rule values, so a search can never hang on
@@ -151,13 +151,18 @@ objc2 = "0.6.5"
 # both helpers already in the tree through rfd (MIT / Apache-2.0 / Zlib).
 block2 = "0.6.2"
 dispatch2 = "0.3.1"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSApplication", "NSEvent", "NSMenu", "NSMenuItem", "NSResponder", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow"] }
-# The Window menu's titles (mac_window_menu.rs); already in the tree through
-# objc2-app-kit
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSArray", "NSURL"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-core-foundation", "objc2-quartz-core", "NSAnimation", "NSAnimationContext", "NSApplication", "NSColor", "NSEvent", "NSGraphics", "NSMenu", "NSMenuItem", "NSResponder", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSScreen", "NSView", "NSWindow"] }
+# The Window menu's titles (mac_window_menu.rs), Low Power Mode and the
+# thermal state with their notifications (power_state.rs); already in the
+# tree through objc2-app-kit
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSString", "NSArray", "NSURL", "NSNotification", "NSOperation", "NSProcessInfo"] }
 # The graphics card box (app/gpu_stall.rs): a CFUserNotification kept to be
 # cancelled; already in the tree through rfd
-objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFBase", "CFDate", "CFDictionary", "CFString", "CFUserNotification"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFBase", "CFCGTypes", "CFData", "CFDate", "CFDictionary", "CFString", "CFUserNotification"] }
+# The startup splash (splash/mac.rs): Core Animation's layer and the image
+# it shows; both already in the tree through wgpu (Zlib / Apache-2.0 / MIT)
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGColor", "CGColorSpace", "CGDataProvider", "CGImage"] }
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-core-foundation", "objc2-core-graphics", "CALayer", "CATransaction"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The freedesktop notification service (system_notify.rs), over the session
@@ -168,8 +173,10 @@ zbus = "5.19.0"
 async-io = "2.6.0"
 futures-lite = "2.6.1"
 # The keyboard layout (keybinds/layout/linux.rs): the XKB keymap of the
-# Wayland compositor or the X server. All three already in the tree through
-# winit, with its features (MIT, MIT / Apache-2.0, MIT)
+# Wayland compositor or the X server, and the active layout heard on winit's
+# own Wayland connection (`system`: libwayland, as winit uses it). All three
+# already in the tree through winit, with these features (MIT, MIT /
+# Apache-2.0, MIT)
 wayland-client = { version = "0.31.15", features = ["system"] }
 # A window outside brought in front (outside/activation.rs): the
 # xdg-activation protocol, on winit's own connection (`system`, above).
@@ -190,6 +197,8 @@ flate2 = "1.1.10"
 winresource = { version = "0.1.34", default-features = false }
 
 [dev-dependencies]
+# Comparison against packed MikkTSpace frames in scene/tangents/reference.rs.
+bevy_mikktspace = "1.0.0"
 # Type-check the portal integration and test cancellation races on every host.
 zbus = "5.19.0"
 async-io = "2.6.0"

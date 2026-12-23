@@ -106,7 +106,9 @@ struct GtaoParams {
     // world directions to this view space, for the mesh normals
     normal_view: mat3x3<f32>,
     // where the point moved on its own: the current frame's least weight,
-    // the clip's half width in standard deviations
+    // the clip's half width in standard deviations; then 1 where a history
+    // shorter than the still's takes the frame's occlusion with its surface
+    // around (`history_lack`)
     own: vec4<f32>,
     // a tile of a photo: its part of the photo (left, top, width, height),
     // and `context.x` 1 when the samples past it read `photo_context`
@@ -767,6 +769,57 @@ fn history_meta(q: vec2<i32>) -> vec2<f32> {
     return unpack2x16float(textureLoad(meta_in, q, 0).x);
 }
 
+// How much of the still's history a pixel's lacks, 0 to 1: the frames its
+// blend holds (one over the frame's weight: `count` frames and this one,
+// or the least weight where the point moves, `floor_w`) against the
+// still's (one over `still_w`). The noise evens out over the frames of a
+// still pixel, and a point that moves meets another pixel's noise each
+// frame: over the ten frames it holds at most while the view turns, and
+// the none of a point a nearer limb just uncovered, the occlusion showed
+// its grain on a body's skin for as long as the view turned.
+fn history_lack(count: f32, floor_w: f32, still_w: f32) -> f32 {
+    return saturate(1.0 - still_w / max(1.0 / (count + 1.0), floor_w));
+}
+
+// The slope of the pixel's surface over a texel, from how far its four
+// neighbours lie from its depth (`steps`: left, right, up, down): on each
+// axis the smaller step, so that a depth edge beside the pixel does not
+// count, and none where both neighbours lie on one side of it. A strip one
+// texel wide has what lies behind it on both sides, the sky or a wall, and
+// its steps are to that.
+fn surface_slope(steps: vec4<f32>) -> f32 {
+    let far = abs(steps);
+    let across = select(min(far.xz, far.yw), vec2<f32>(0.0), steps.xz * steps.yw > vec2<f32>(0.0));
+    return 1.5 * (across.x + across.y);
+}
+
+// Texels between the pixel and those of its surface it is taken with
+// (`surface_occlusion`): the denoise passes after it fill the gaps.
+const SURFACE_STRIDE: i32 = 2;
+
+// The frame's occlusion at `px` (`cur`) taken with its surface around: the
+// eight texels `SURFACE_STRIDE` apart, each weighing `lack`, that lie at
+// the pixel's depth within its slope over the texels between. What it
+// softens is a crease's line by a few levels while its point moves, where
+// the grain was as much and crawled.
+fn surface_occlusion(px: vec2<i32>, cur: vec4<f32>, zc: f32, slope: f32, lack: f32) -> vec4<f32> {
+    let isize = vec2<i32>(target_size());
+    var sum = cur;
+    var total = 1.0;
+    for (var k = 0; k < 9; k++) {
+        let q = px + vec2<i32>(k % 3 - 1, k / 3 - 1) * SURFACE_STRIDE;
+        if (k == 4 || any(q < vec2<i32>(0)) || any(q >= isize)) {
+            continue;
+        }
+        if (abs(depth0(q) - zc) > 0.01 * zc + slope * f32(SURFACE_STRIDE)) {
+            continue;
+        }
+        sum += finite_or(ao_at(q), cur) * lack;
+        total += lack;
+    }
+    return sum / total;
+}
+
 // One pixel of `main`'s result (`ao_in`) blended with the history where its
 // point was in the previous frame (the prepass's motion in `normal_tex` with
 // the mesh normals, else `g.reproj`, the camera's alone), into `hist_out`, which the blur then reads and
@@ -777,7 +830,8 @@ fn history_meta(q: vec2<i32>) -> vec2<f32> {
 // history is clipped to the mean and deviation of the current 3 x 3
 // neighbourhood, so an occlusion that moved with an avatar or an object
 // without motion (the depth's normals) does not trail behind it. The current frame weighs 1 / (frames + 1),
-// never less than `g.temporal.z`: a new pixel converges in a few frames.
+// never less than `g.temporal.z`: a new pixel converges in a few frames. Where the history is shorter than
+// the still's, the frame's occlusion is taken with its surface around (`history_lack`).
 // Where the point moved on its own (`g.own`) the history is shorter and its
 // clip tighter: its occlusion may have changed because it moved.
 @compute @workgroup_size(8, 8)
@@ -810,6 +864,7 @@ fn temporal(@builtin(global_invocation_id) id: vec3<u32>) {
     var count = 0.0;
     var moved = 0.0;
     var own_w = 0.0;
+    var tilt = 0.0;
     var hist = cur;
     let isize = vec2<i32>(size);
     let uv = (vec2<f32>(px) + vec2<f32>(0.5)) / size;
@@ -849,8 +904,15 @@ fn temporal(@builtin(global_invocation_id) id: vec3<u32>) {
         // surface's own slope over that pixel (the smaller step on each
         // axis, so a depth edge beside the pixel does not count), and a
         // little more for the depths' precision
-        let gx = min(abs(depth0(px + vec2<i32>(-1, 0)) - zc), abs(depth0(px + vec2<i32>(1, 0)) - zc));
-        let gy = min(abs(depth0(px + vec2<i32>(0, -1)) - zc), abs(depth0(px + vec2<i32>(0, 1)) - zc));
+        let steps = vec4<f32>(
+            depth0(px + vec2<i32>(-1, 0)),
+            depth0(px + vec2<i32>(1, 0)),
+            depth0(px + vec2<i32>(0, -1)),
+            depth0(px + vec2<i32>(0, 1)),
+        ) - vec4<f32>(zc);
+        let gx = min(abs(steps.x), abs(steps.y));
+        let gy = min(abs(steps.z), abs(steps.w));
+        tilt = surface_slope(steps);
         // (the point's previous depth is the camera's estimate for what
         // stood still: only that depth matches, so a surface the camera
         // uncovers rejects its occluder's history. What moved on its own
@@ -896,8 +958,14 @@ fn temporal(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     // (a shorter history where the point moves: the long one lags behind
     // the camera, and the motion hides the grain it quiets)
-    let alpha = max(max(1.0 / (count + 1.0), mix(g.temporal.z, g.il.w, moved)), own_w);
-    textureStore(hist_out, px, mix(hist, cur, alpha));
+    let floor_w = max(mix(g.temporal.z, g.il.w, moved), own_w);
+    let alpha = max(1.0 / (count + 1.0), floor_w);
+    var fresh = cur;
+    let lack = history_lack(count, floor_w, g.temporal.z) * g.own.z;
+    if (lack > 0.0) {
+        fresh = surface_occlusion(px, cur, zc, tilt, lack);
+    }
+    textureStore(hist_out, px, mix(hist, fresh, alpha));
     let frames = min(count + 1.0, 255.0);
     textureStore(meta_out, px, vec4<u32>(pack2x16float(vec2<f32>(min(zc, 60000.0), frames)), 0u, 0u, 0u));
 }
@@ -1048,8 +1116,15 @@ fn denoise_final(@builtin(global_invocation_id) id: vec3<u32>) {
 // surface seen at a grazing angle two pixels apart, by a few percent.
 const UPSAMPLE_DEPTH_FALLOFF: f32 = 30.0;
 
+// (Written out, texel by texel: kept in arrays and gone through in loops,
+// the same work took an Apple GPU more than twice as long, as the world's
+// upscale did (rlva_resolution.wgsl). The operations and their order are
+// the loops'.)
 struct UpsampleTaps {
-    p: array<vec2<i32>, 4>,
+    p0: vec2<i32>,
+    p1: vec2<i32>,
+    p2: vec2<i32>,
+    p3: vec2<i32>,
     w: vec4<f32>,
 }
 
@@ -1064,27 +1139,44 @@ fn upsample_taps(px: vec2<i32>) -> UpsampleTaps {
     let f = p - floor(p);
     let full = vec2<i32>(textureDimensions(depth_tex));
     let z = view_depth(textureLoad(depth_tex, min(px, full - vec2<i32>(1)), 0));
-    let offsets = array<vec2<i32>, 4>(vec2<i32>(0, 0), vec2<i32>(1, 0), vec2<i32>(0, 1), vec2<i32>(1, 1));
-    let bilinear = vec4<f32>((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
+    let last = low - vec2<i32>(1);
     var t: UpsampleTaps;
-    var nearest = 0;
-    var nearest_rel = 1e30;
-    for (var i = 0; i < 4; i++) {
-        let q = clamp(base + offsets[i], vec2<i32>(0), low - vec2<i32>(1));
-        let rel = abs(textureLoad(depth_mips, q, 0).x - z) / max(z, 1e-4);
-        t.p[i] = q;
-        t.w[i] = bilinear[i] * exp(-rel * UPSAMPLE_DEPTH_FALLOFF);
-        if (rel < nearest_rel) {
-            nearest_rel = rel;
-            nearest = i;
-        }
-    }
+    t.p0 = clamp(base, vec2<i32>(0), last);
+    t.p1 = clamp(base + vec2<i32>(1, 0), vec2<i32>(0), last);
+    t.p2 = clamp(base + vec2<i32>(0, 1), vec2<i32>(0), last);
+    t.p3 = clamp(base + vec2<i32>(1, 1), vec2<i32>(0), last);
+    let rel0 = abs(textureLoad(depth_mips, t.p0, 0).x - z) / max(z, 1e-4);
+    let rel1 = abs(textureLoad(depth_mips, t.p1, 0).x - z) / max(z, 1e-4);
+    let rel2 = abs(textureLoad(depth_mips, t.p2, 0).x - z) / max(z, 1e-4);
+    let rel3 = abs(textureLoad(depth_mips, t.p3, 0).x - z) / max(z, 1e-4);
+    // (the bilinear weight, then how far the texel's depth is from the pixel's)
+    t.w = vec4<f32>(
+        ((1.0 - f.x) * (1.0 - f.y)) * exp(-rel0 * UPSAMPLE_DEPTH_FALLOFF),
+        (f.x * (1.0 - f.y)) * exp(-rel1 * UPSAMPLE_DEPTH_FALLOFF),
+        ((1.0 - f.x) * f.y) * exp(-rel2 * UPSAMPLE_DEPTH_FALLOFF),
+        (f.x * f.y) * exp(-rel3 * UPSAMPLE_DEPTH_FALLOFF),
+    );
     let sum = dot(t.w, vec4<f32>(1.0));
     if (sum < 1e-4) {
         // every texel across an edge (a thin object one pixel wide): the
-        // closest in depth alone
-        t.w = vec4<f32>(0.0);
-        t.w[nearest] = 1.0;
+        // closest in depth alone, the first of them when several are
+        var nearest = vec4<f32>(1.0, 0.0, 0.0, 0.0);
+        var nearest_rel = 1e30;
+        if (rel0 < nearest_rel) {
+            nearest_rel = rel0;
+        }
+        if (rel1 < nearest_rel) {
+            nearest_rel = rel1;
+            nearest = vec4<f32>(0.0, 1.0, 0.0, 0.0);
+        }
+        if (rel2 < nearest_rel) {
+            nearest_rel = rel2;
+            nearest = vec4<f32>(0.0, 0.0, 1.0, 0.0);
+        }
+        if (rel3 < nearest_rel) {
+            nearest = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        }
+        t.w = nearest;
     } else {
         t.w /= sum;
     }
@@ -1099,9 +1191,10 @@ fn upsample(@builtin(global_invocation_id) id: vec3<u32>) {
     let px = vec2<i32>(id.xy);
     let t = upsample_taps(px);
     var v = vec4<f32>(0.0);
-    for (var i = 0; i < 4; i++) {
-        v += textureLoad(ao_in, t.p[i], 0) * t.w[i];
-    }
+    v += textureLoad(ao_in, t.p0, 0) * t.w.x;
+    v += textureLoad(ao_in, t.p1, 0) * t.w.y;
+    v += textureLoad(ao_in, t.p2, 0) * t.w.z;
+    v += textureLoad(ao_in, t.p3, 0) * t.w.w;
     textureStore(up_out, px, v);
 }
 
@@ -1113,8 +1206,9 @@ fn upsample_il(@builtin(global_invocation_id) id: vec3<u32>) {
     let px = vec2<i32>(id.xy);
     let t = upsample_taps(px);
     var v = vec4<f32>(0.0);
-    for (var i = 0; i < 4; i++) {
-        v += textureLoad(il_in, t.p[i], 0) * t.w[i];
-    }
+    v += textureLoad(il_in, t.p0, 0) * t.w.x;
+    v += textureLoad(il_in, t.p1, 0) * t.w.y;
+    v += textureLoad(il_in, t.p2, 0) * t.w.z;
+    v += textureLoad(il_in, t.p3, 0) * t.w.w;
     textureStore(up_il_out, px, v);
 }

@@ -123,7 +123,7 @@ pub(super) fn pane(ui: &mut egui::Ui, p: &Palette, salt: (&str, Key), buttons: &
     // the layout also puts its spacing around the gap before the buttons
     let gaps = 8.0 + 2.0 * ui.spacing().item_spacing.y;
     let body_h = (ui.available_height() - buttons_h - gaps).max(60.0);
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt(salt)
         .auto_shrink([false, false])
         .max_height(body_h)
@@ -298,7 +298,7 @@ fn person(
     let (p, world) = (c.p, c.world);
     let own = id == world.agent_id;
     let profile = world.profiles.get(&id);
-    let friend = world.social.friends.iter().find(|f| f.id == id);
+    let friend = world.social.friends.get(&id);
     let blocked = world.is_avatar_blocked(&id);
     let here = context::avatar_position(world, &id).is_some();
     if profile.is_some_and(|pr| !pr.sl_image.is_nil()) {
@@ -466,7 +466,9 @@ pub(super) fn group(ui: &mut egui::Ui, c: &mut Ctx, id: Uuid, row_name: &str, st
         field(ui, p, aurora_i18n::tr!("search-group-founder"), |ui| agent_link(ui, c, g.founder));
         muted(ui, p, aurora_i18n::tr!("search-group-charter"));
         text_box(ui, c, &g.charter, 90.0);
-        if member && !g.member_title.is_empty() {
+        // the group window's "My Group Settings" shows the title worn, and
+        // changes it, under this pane
+        if member && !standalone && !g.member_title.is_empty() {
             text_field(ui, p, aurora_i18n::tr!("search-group-my-title"), &g.member_title);
         }
         // the group's settings, read only here

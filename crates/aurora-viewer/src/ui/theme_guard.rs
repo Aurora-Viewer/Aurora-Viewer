@@ -5,7 +5,9 @@
 //! - one of egui's stock widgets that Aurora replaced by a shared one of
 //!   `ui/widgets.rs` (check box, radio button, separator, window…);
 //! - a scroll style of its own (egui's floating bar shows over the
-//!   content), when the theme reserves a strip for every bar;
+//!   content), when the theme reserves a strip for every bar, or egui's
+//!   own scroll area, which lacks the bars of Preferences › Accessibility
+//!   › Scrolling;
 //! - a value of appearance written in a window: a radius or a color given as
 //!   a number or a named constant, when the theme has the radii
 //!   (`ui.visuals()`) and the `Palette` has the colors.
@@ -122,6 +124,13 @@ const RULES: &[Rule] = &[
         "spacing.scroll",
         "the theme's scroll bars (Theme::apply sets widgets::reserved_scroll_style): a strip of their own, never over the content",
     ),
+    // egui's scroll area draws egui's bar: without the width, look, arrows,
+    // track paging, steady drag and auto-scroll of Preferences ›
+    // Accessibility › Scrolling
+    stock(
+        "egui::ScrollArea",
+        "ui::scroll_area::ScrollArea (the same builder, with the scroll bars of Preferences › Accessibility › Scrolling)",
+    ),
     radius("rect_filled(", 1),
     radius("rect_stroke(", 1),
     radius("CornerRadius::same(", 0),
@@ -140,6 +149,11 @@ const NO_COLOR: &[&str] = &["TRANSPARENT", "PLACEHOLDER"];
 
 /// (file under `src/`, rule it may break, why).
 const ALLOWED: &[(&str, &str, &str)] = &[
+    (
+        "ui/scroll_area.rs",
+        "egui::ScrollArea",
+        "Aurora's scroll area itself: it wraps egui's",
+    ),
     (
         "ui/widgets.rs",
         "egui::Window::new",
@@ -161,9 +175,29 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "content: Firestorm's colors of the mini-map (objects, avatars, tracking) and its marks over the map",
     ),
     (
+        "ui/minimap/prims.rs",
+        COLOR,
+        "content: the prims of the mini-map, in the colours of their owner and kind, and their shadow",
+    ),
+    (
         "ui/worldmap/mod.rs",
         COLOR,
         "content: the ocean, the marks and the legend of the world map, drawn over its tiles",
+    ),
+    (
+        "ui/worldmap/globe.rs",
+        COLOR,
+        "content: the globe of the world map (space, the rim's haze, its shading) and its demo tiles",
+    ),
+    (
+        "ui/worldmap/projection.rs",
+        COLOR,
+        "content: the map's tiles, drawn as they are (untinted), as in ui/worldmap/mod.rs",
+    ),
+    (
+        "ui/worldmap/sky.rs",
+        COLOR,
+        "content: the night sky behind the world map's globe, the stars' and the Milky Way's own colours",
     ),
     (
         "ui/debug_overlay.rs",
@@ -195,6 +229,7 @@ const ROOTS: &[&str] = &[
     "ui",
     "build/ui",
     "crash/window.rs",
+    "splash/card.rs",
     "splash/window.rs",
     "imports/ui",
     "imports/ui.rs",
