@@ -60,6 +60,11 @@ const MESH_QUOTES_AT_ONCE: usize = 2;
 /// Mesh prices waiting and offers held at once: each keeps its mesh until it
 /// is uploaded, and a queue is uploaded only once all of it has its price.
 const MESH_OFFERS: usize = 64;
+/// How long an offer nobody gave back is held. The import window decides how
+/// long a price is good for (`Imports::expire_quotes`), since it alone knows
+/// the queue, and gives back those it drops (DiscardMeshQuote): this only
+/// bounds one it forgot.
+const MESH_OFFER_KEPT: Duration = Duration::from_secs(3600);
 
 struct MeshSlots(Arc<tokio::sync::Semaphore>);
 
@@ -111,13 +116,13 @@ impl MeshOffer {
     }
 
     fn expired(&self) -> bool {
-        let seconds = if self.offer.is_some() {
-            300
+        let kept = if self.offer.is_some() {
+            MESH_OFFER_KEPT
         } else {
             // the permission, the price, and their other tries
-            (u64::from(self.upload.timeout_secs) + 40) * u64::from(crate::inventory::mesh_upload::QUOTE_ROUNDS)
+            Duration::from_secs(u64::from(self.upload.timeout_secs) + 40) * crate::inventory::mesh_upload::QUOTE_ROUNDS
         };
-        self.started.is_some_and(|started| started.elapsed() > Duration::from_secs(seconds))
+        self.started.is_some_and(|started| started.elapsed() > kept)
     }
 
     fn quoted(&mut self, offer: crate::inventory::mesh_upload::Offer) {
@@ -452,7 +457,15 @@ impl Session<'_> {
 
     pub(super) fn upload_mesh(&mut self, request: Uuid, token: Uuid) {
         // Consume before spawning. Repeating the command cannot spend twice.
-        let pending = self.asset_imports.meshes.lock().remove(&token);
+        let pending = {
+            let mut offers = self.asset_imports.meshes.lock();
+            let pending = offers.remove(&token);
+            // those behind it in the queue wait for it
+            for offer in offers.values_mut().filter(|offer| offer.offer.is_some()) {
+                offer.started = Some(Instant::now());
+            }
+            pending
+        };
         let http = self.sh.caps_http.clone();
         let events = self.sh.events.clone();
         let owner = self.agent_id();
@@ -1224,7 +1237,9 @@ mod tests {
         });
         assert!(!pending.expired(), "confirmation time starts when the quote arrives");
         pending.started = Some(Instant::now() - Duration::from_secs(301));
-        assert!(pending.expired());
+        assert!(!pending.expired(), "the import window alone says when a price is too old");
+        pending.started = Some(Instant::now() - MESH_OFFER_KEPT - Duration::from_secs(1));
+        assert!(pending.expired(), "an offer never given back is not held for ever");
     }
 
     /// A queue of meshes asks for its prices two at a time, and a request

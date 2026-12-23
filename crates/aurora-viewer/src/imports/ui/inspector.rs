@@ -29,8 +29,14 @@ pub(super) fn details(
         let preview_error = entry.preview_error.clone();
         // a local preview's refresh switch is in the try band at the foot
         // of the settings column (try_band), beside the other ways to show it
-        // The footer only says that a file has an error: its reason is here.
-        if let Status::Error(error) = &entry.status
+        // The footer only says that a file has an error: its reason is here,
+        // and so is an upload's doubt, kept once the row is put back.
+        let said = match &entry.status {
+            Status::Error(error) => Some(error),
+            Status::Ready => entry.unsure.as_ref(),
+            _ => None,
+        };
+        if let Some(error) = said
             && *error != imports.message
         {
             ui.add(egui::Label::new(egui::RichText::new(error).size(12.0).color(p.danger)).wrap());

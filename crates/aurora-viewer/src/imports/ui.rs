@@ -266,7 +266,7 @@ pub fn error(error: Error) -> String {
 
 fn status(entry: &Entry) -> String {
     match &entry.status {
-        Status::Ready => aurora_i18n::tr!("import-ready").into(),
+        Status::Ready => entry.unsure.clone().unwrap_or_else(|| aurora_i18n::tr!("import-ready").into()),
         Status::Preparing => aurora_i18n::tr!("import-preparing").into(),
         Status::Uploading => aurora_i18n::tr!("import-uploading").into(),
         Status::Done(_) => aurora_i18n::tr!("import-done").into(),

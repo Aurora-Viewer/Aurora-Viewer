@@ -227,6 +227,27 @@ fn the_upload_bar_is_beside_its_cancel_button_on_the_line_of_the_text() {
     }
 }
 
+/// A row put back after an upload whose outcome is not known says so, even
+/// once the footer says something else.
+#[test]
+fn a_row_that_may_be_in_the_inventory_already_says_so() {
+    let mut f = Fixture::new();
+    let doubt = aurora_i18n::tr!("import-unknown-outcome");
+    f.imports.message = "No price".into();
+    assert!(!has_text(&f.settle(), doubt));
+    let id = f.imports.active.expect("a row is shown");
+    let entry = f.imports.entries.iter_mut().find(|entry| entry.id == id).expect("its row");
+    entry.unsure = Some(doubt.into());
+    assert!(matches!(entry.status, Status::Ready));
+    assert_eq!(status(entry), doubt, "the queue's tooltip");
+    assert!(has_text(&f.settle(), doubt));
+    // the footer says it: once is enough
+    f.imports.message = doubt.into();
+    let output = f.settle();
+    let said = |s: &&egui::epaint::ClippedShape| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == doubt);
+    assert_eq!(output.shapes.iter().filter(said).count(), 1);
+}
+
 #[test]
 fn unified_import_selects_the_first_entry_and_opens_one_window() {
     let mut f = Fixture::new();
