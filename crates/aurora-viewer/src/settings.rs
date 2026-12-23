@@ -76,6 +76,7 @@ mod hover_height;
 pub mod interface_account;
 pub mod registry;
 pub mod stream_list;
+mod test_hold;
 
 /// Where a contact-set marker stands on an avatar (`ui/contact_markers.rs`).
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -922,6 +923,11 @@ pub struct Settings {
     /// live ones: never saved, they are what is written in their place.
     #[serde(skip)]
     pub autotune_hold: Option<autotune::Hold>,
+    /// The user's values where the test variables of this launch
+    /// (`AURORA_*`) hold others (settings/test_hold.rs): never saved, they
+    /// are what is written in their place.
+    #[serde(skip)]
+    pub test_hold: Option<test_hold::TestHold>,
     /// The GPU to draw with (Preferences › Graphics; #894): empty for the
     /// automatic choice (discrete first), or the adapter's name; read at
     /// startup (`aurora_render::adapter_choice`), `AURORA_GPU` overrides it.
@@ -1011,8 +1017,8 @@ pub struct Settings {
     /// A mesh with a dense high level is drawn from a lighter version that
     /// Aurora generates from it while the object does not fill the screen
     /// (`scene::high_band`), and as uploaded up close. The Legacy Viewer has
-    /// one high level. Off by default while it is marked experimental, like
-    /// `lod_repair`.
+    /// one high level. On by default (the human's request, 2026-12-22; off
+    /// from 2026-12-09 until then), and still marked experimental.
     pub lod_lighten: bool,
     /// With `lod_lighten`, what an avatar wears is drawn as uploaded while
     /// the avatar stands closer than `lod_worn_distance`; off, from its
@@ -2601,7 +2607,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 56;
+const SETTINGS_VERSION: u32 = 57;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -3053,6 +3059,7 @@ impl Default for Settings {
             draw_stepping: None,
             autotune: Default::default(),
             autotune_hold: None,
+            test_hold: None,
             gpu_adapter: String::new(),
             gpu_driver_dismissed: String::new(),
             allow_overlays: false,
@@ -3085,7 +3092,7 @@ impl Default for Settings {
             occlusion_culling: true,
             lod_factor: 2.0,
             lod_repair: false,
-            lod_lighten: false,
+            lod_lighten: true,
             lod_worn_original: true,
             lod_worn_distance: crate::scene::WORN_NEAR,
             lod_test_bar: false,
@@ -3882,7 +3889,10 @@ impl Settings {
             })
             .unwrap_or_default();
         let forced = std::env::var_os("AURORA_CAPTURE").is_some();
-        s.window_maximized = window_starts_maximized(saved_window.0, saved_window.1, forced);
+        s.window_maximized = window_starts_maximized(saved_window.0, saved_window.1, false);
+        if forced {
+            s.for_this_launch(|s| s.window_maximized = window_starts_maximized(saved_window.0, saved_window.1, true));
+        }
         s.new_profile = new_profile;
         s.defaults_follow_reported_layout |= new_profile;
         if let Some(e) = refused {
@@ -4457,6 +4467,13 @@ impl Settings {
         if self.settings_version < 56 {
             crate::graphics_presets::upgrade_pbr(&mut self);
         }
+        if self.settings_version < 57 {
+            // dense meshes are lightened from a distance by default (the
+            // human's request, 2026-12-22): every earlier file wrote the
+            // former "off", which cannot be told from a choice, so it turns
+            // on once, and turning it off since stays
+            self.lod_lighten = true;
+        }
         if !self.audio.mic_gain.is_finite() {
             self.audio.mic_gain = 1.0;
         }
@@ -4768,6 +4785,11 @@ impl Settings {
     /// writes the folder the file held at the launch (`ScriptedHold`) and not
     /// the default one; a folder picked by hand goes back to the default.
     pub(crate) fn reset_keeping_account_holding(&mut self, hold: Option<&crate::cache_location::ScriptedHold>) {
+        // (what the reset keeps stays held for the test variables)
+        self.choose(|s| s.reset_keeping_account_now(hold));
+    }
+
+    fn reset_keeping_account_now(&mut self, hold: Option<&crate::cache_location::ScriptedHold>) {
         let responses = self.autoresponse_binding();
         let mut old = std::mem::take(self);
         let cache_location = if hold.is_some_and(|hold| hold.holds(&old.cache_location)) {
@@ -4832,8 +4854,8 @@ impl Settings {
     /// yet is replaced by the newer one.
     pub fn save(&self) {
         self.save_autoresponse_account();
-        self.save_interface_account();
         let copy = self.to_saved();
+        copy.save_interface_account();
         let path = Self::path();
         crate::saves::replace(path.clone(), move || {
             copy.write_owed(&OWED, &path);
@@ -4847,8 +4869,9 @@ impl Settings {
     /// the settings kept aside go once the ones they gave back are saved).
     pub fn save_then(&self, then: impl FnOnce() + Send + 'static) {
         self.save_autoresponse_account();
-        self.save_interface_account();
-        self.to_saved().write_in_turn(&OWED, Self::path(), then);
+        let copy = self.to_saved();
+        copy.save_interface_account();
+        copy.write_in_turn(&OWED, Self::path(), then);
     }
 
     /// `self`, a copy from `to_saved`, written to `path` by
@@ -4877,7 +4900,8 @@ impl Settings {
     }
 
     /// What is written to the file: the user's own graphics values while
-    /// the photo quality raises them, no user name unless remembered.
+    /// the photo quality raises them, their own settings where a test
+    /// variable of this launch holds others, no user name unless remembered.
     pub(crate) fn to_saved(&self) -> Settings {
         self.to_saved_holding(crate::cache_location::scripted_hold())
     }
@@ -4888,29 +4912,42 @@ impl Settings {
         copy.remember_hover_account();
         copy.shared_autoresponse();
         copy.remember_chat_log_account();
-        if let Some(mut held) = copy.photo_held.take() {
-            // a setting changed since the last frame is the user's too
-            held.sync(&copy);
-            held.restore(&mut copy);
-        }
-        // the draw distance being stepped: the user's
-        if let Some(steps) = copy.draw_stepping.take() {
-            copy.draw_distance = steps.user;
-        }
-        // the values Autotune holds: the user's (after the two above, whose
-        // own values the hold leaves alone)
-        if let Some(hold) = copy.autotune_hold.take() {
-            hold.restore(&mut copy);
-        }
+        copy.end_passing_holds();
         // the demo's scripted cache folder is never written (cache_location.rs)
         if let Some(hold) = hold {
             copy.cache_location = hold.saved(&copy.cache_location).to_owned();
+        }
+        // the values the test variables hold: the user's (last, the others
+        // above giving back what they found, a variable's too)
+        copy.test_hold = None;
+        if let Some(hold) = &self.test_hold {
+            hold.restore(&mut copy);
         }
         if !copy.remember_username {
             copy.username.clear();
             copy.last_login = None;
         }
         copy
+    }
+
+    /// The values the viewer holds for a while (a photo's quality, the draw
+    /// distance steps, Autotune) given back, and the holds let go of: for a
+    /// copy.
+    fn end_passing_holds(&mut self) {
+        if let Some(mut held) = self.photo_held.take() {
+            // a setting changed since the last frame is the user's too
+            held.sync(self);
+            held.restore(self);
+        }
+        // the draw distance being stepped: the user's
+        if let Some(steps) = self.draw_stepping.take() {
+            self.draw_distance = steps.user;
+        }
+        // the values Autotune holds: the user's (after the two above, whose
+        // own values the hold leaves alone)
+        if let Some(hold) = self.autotune_hold.take() {
+            hold.restore(self);
+        }
     }
 
     #[cfg(test)]
@@ -7286,6 +7323,24 @@ mod tests {
         }
         let chosen = read(serde_json::json!({ "settings_version": SETTINGS_VERSION, "maps": { "world_globe": false } }));
         assert!(!chosen.maps.world_globe);
+    }
+
+    /// Dense meshes are lightened from a distance by default since version
+    /// 57: an earlier file, which wrote the former "off", turns it on once;
+    /// one saved since keeps its choice. The repair of poor levels, in the
+    /// same group of Preferences, stays off and as it was chosen.
+    #[test]
+    fn dense_meshes_are_lightened_by_default_once() {
+        let read = |file: serde_json::Value| serde_json::from_value::<Settings>(file).expect("read settings").sanitized();
+        let default = Settings::default().sanitized();
+        assert!(default.lod_lighten && !default.lod_repair);
+        for (version, repair) in [(0, false), (55, true), (56, false)] {
+            let former = read(serde_json::json!({ "settings_version": version, "lod_lighten": false, "lod_repair": repair }));
+            assert!(former.lod_lighten, "version {version}");
+            assert_eq!(former.lod_repair, repair, "version {version}");
+        }
+        let chosen = read(serde_json::json!({ "settings_version": SETTINGS_VERSION, "lod_lighten": false }));
+        assert!(!chosen.lod_lighten);
     }
 
     /// The bandwidth is the Second Life viewer's 3,000 by default since

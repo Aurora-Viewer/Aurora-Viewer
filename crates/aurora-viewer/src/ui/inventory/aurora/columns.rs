@@ -321,7 +321,7 @@ pub(super) fn title(id: ColumnId, frame: Frame) -> &'static str {
     match id {
         ColumnId::Kind => aurora_i18n::tr!("common-type"),
         ColumnId::Rights => rights::heading(frame.rights),
-        ColumnId::Date => aurora_i18n::tr!("inventory-column-modified"),
+        ColumnId::Date => aurora_i18n::tr!("inventory-details-acquired"),
         ColumnId::Creator => aurora_i18n::tr!("inventory-column-creator"),
         ColumnId::Description => aurora_i18n::tr!("inventory-sort-description"),
         ColumnId::Worn => aurora_i18n::tr!("common-worn"),
@@ -558,7 +558,7 @@ mod tests {
             for label in [
                 aurora_i18n::tr!("common-type"),
                 aurora_i18n::tr!("inventory-column-permissions"),
-                aurora_i18n::tr!("inventory-column-modified"),
+                aurora_i18n::tr!("inventory-details-acquired"),
                 aurora_i18n::tr!("inventory-columns-reset"),
             ] {
                 drop(draw(&mut prefs, vec![]));
@@ -587,7 +587,7 @@ mod tests {
                 if label == aurora_i18n::tr!("inventory-column-permissions") {
                     assert!(!prefs.columns.shown(ColumnId::Rights));
                 }
-                if label == aurora_i18n::tr!("inventory-column-modified") {
+                if label == aurora_i18n::tr!("inventory-details-acquired") {
                     assert!(!prefs.columns.shown(ColumnId::Date));
                 }
             }

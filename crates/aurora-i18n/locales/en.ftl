@@ -1303,6 +1303,7 @@ import-quick-preview-upload = { $count ->
 import-invalid-request = Check the file name, folder and settings.
 import-service-unavailable = The required upload service is unavailable on this region’s server.
 import-rejected = Could not upload: the server denied the request. Your draft is preserved.
+import-price-failed = No price for “{ $name }”. Nothing was uploaded, and your draft is preserved.
 import-error-http = HTTP response: { $status }
 import-error-code = Code: { $code }
 import-error-no-details = The server provided no further reason.
@@ -1566,7 +1567,6 @@ inventory-tile-small = Small
 inventory-tile-medium = Medium
 inventory-tile-large = Large
 inventory-folder-empty = This folder is empty.
-inventory-column-modified = Modified
 inventory-pill-link = Link
 inventory-pill-protected = Locked
 inventory-search-no-copy = no copy
@@ -1675,6 +1675,7 @@ inventory-details-in = { $kind } · in { $folder }
 inventory-details-creator = Creator
 inventory-details-owner = Owner
 inventory-details-acquired = Acquired
+inventory-details-newest-item = Newest item
 inventory-details-your-rights = Your rights
 inventory-details-next-owner = Next owner
 inventory-move-folder-count = { $count ->
@@ -12761,11 +12762,16 @@ ui-land-p-of-max = of { $max }
 ui-land-p-for = For
 ui-land-p-nearby = Nearby
 ui-land-p-nearby-tip = Ban them now, for the time chosen above.
+ui-land-p-choose-tip = Choose from your friends, who is nearby, a search by name or a UUID.
 ui-land-p-permanent = Permanent
 ui-land-p-sent = Bans and list changes are sent right away. Each one can be undone.
 ui-land-people-tab = People
 ui-land-p-undo-full = Undo would make a list longer than { $max } residents, so nothing was changed.
 ui-land-p-did-ban = { $name } is banned.
+ui-land-p-did-ban-several = { $count ->
+    [one] { $count } resident is banned.
+   *[other] { $count } residents are banned.
+    }
 ui-land-p-did-allow = { $name } is always allowed.
 ui-land-p-did-remove = { $count ->
     [one] { $count } resident taken off the list.

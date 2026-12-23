@@ -2619,7 +2619,8 @@ pub enum NetCommand {
         request: Uuid,
         token: Uuid,
     },
-    /// Release a fee offer after its draft changes or is removed.
+    /// Release a fee offer, or the fee request of that id still waiting for
+    /// its turn, after its draft changes or is removed.
     DiscardMeshQuote(Uuid),
     RequestBalance,
     /// Estimate for buying `amount` L$ (XML-RPC getCurrencyQuote on the
