@@ -145,7 +145,11 @@ struct Window {
     target: Pos2,
     /// The height a `keeps_step` window was made smaller to, when it was.
     asked: Option<f32>,
+    /// Its rect is the one the group remembers.
     primary: bool,
+    /// Placed as the group's first window, and not `primary` yet: it is once
+    /// drawn without being closed (`shown`).
+    first: bool,
     visible: bool,
     minimized: bool,
 }
@@ -236,17 +240,8 @@ pub(super) fn prepare(ctx: &Context, id: Id, group: Group, default: Rect, work: 
         // window is placed after a sibling not reset yet.
         let steps_from = |w: &Window| w.group == group && w.visible && !w.minimized && reset != Reset::Own && !leaving.contains(&w.id);
         let anchor = windows.0.iter().rev().find(|w| steps_from(w));
-        let primary = anchor.is_none();
+        let first = anchor.is_none();
         let anchor = anchor.cloned();
-        if primary {
-            // the group remembers its first window's rect (`shown`): this
-            // one's from now on, not also the one of a sibling that was
-            // first and is minimized, hidden (a profile under RLVa) or left
-            // where it is by a reset
-            for w in windows.0.iter_mut().filter(|w| w.group == group) {
-                w.primary = false;
-            }
-        }
         // Nearby only: egui keeps pivot_pos across sessions but drops size.
         // Until Nearby has a save_rect, keep that place so a cold start does
         // not shove the window to the work-area centre and then store that
@@ -256,7 +251,7 @@ pub(super) fn prepare(ctx: &Context, id: Id, group: Group, default: Rect, work: 
         // window must return to default.min.
         if reset == Reset::No
             && matches!(group, Group::Nearby)
-            && primary
+            && first
             && saved.is_none()
             && let Some(area) = area
         {
@@ -271,7 +266,8 @@ pub(super) fn prepare(ctx: &Context, id: Id, group: Group, default: Rect, work: 
                 opening: false,
                 target: pos,
                 asked: None,
-                primary: true,
+                primary: false,
+                first: true,
                 visible: true,
                 minimized: false,
             });
@@ -304,11 +300,11 @@ pub(super) fn prepare(ctx: &Context, id: Id, group: Group, default: Rect, work: 
         // first one (#4964 review: their title bars were all covered)
         if anchor.is_some()
             && group.keeps_step()
-            && let Some(first) = windows.0.iter().find(|w| steps_from(w))
+            && let Some(top) = windows.0.iter().find(|w| steps_from(w))
         {
             let right = work.max.x - size.x;
-            if work.max.y - target.y < column_floor(&windows.0, group, &leaving, first.rect.height(), least.y) {
-                target.y = first.rect.min.y;
+            if work.max.y - target.y < column_floor(&windows.0, group, &leaving, top.rect.height(), least.y) {
+                target.y = top.rect.min.y;
                 if target.x > right {
                     target.x = work.min.x;
                 }
@@ -316,7 +312,7 @@ pub(super) fn prepare(ctx: &Context, id: Id, group: Group, default: Rect, work: 
             target.x = target.x.min(right).max(work.min.x);
         }
         let room = (work.max - target).max(Vec2::ZERO);
-        let shrunk = !primary && group.keeps_step() && (size.x > room.x || size.y > room.y);
+        let shrunk = !first && group.keeps_step() && (size.x > room.x || size.y > room.y);
         if shrunk {
             size = size.min(room);
         }
@@ -330,7 +326,8 @@ pub(super) fn prepare(ctx: &Context, id: Id, group: Group, default: Rect, work: 
             opening: true,
             target,
             asked: shrunk.then_some(size.y),
-            primary,
+            primary: false,
+            first,
             visible: true,
             minimized: false,
         });
@@ -355,11 +352,23 @@ fn column_floor(windows: &[Window], group: Group, leaving: &[Id], first: f32, le
         .fold((first * WRAP_LEAST).max(least), f32::max)
 }
 
-pub(super) fn shown(ctx: &Context, id: Id, rect: Rect, minimized: bool) {
+/// The window was drawn at `rect`. The group remembers its first window's
+/// rect: a window placed as the first takes that over here, from a sibling
+/// that was first and is minimized, hidden (a profile under RLVa) or left
+/// where it is by a reset. Not while it is `closing`: one reset and closed at
+/// once leaves the group's rect alone, and takes it at the next frame if it
+/// is still open then (a profile that asks about its unsaved changes).
+pub(super) fn shown(ctx: &Context, id: Id, rect: Rect, minimized: bool, closing: bool) {
     let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
     ctx.data_mut(|data| {
         let saved = {
             let windows = data.get_temp_mut_or_default::<Windows>(registry_id());
+            if !closing && let Some(group) = windows.0.iter().find(|w| w.id == id && w.first).map(|w| w.group) {
+                for w in windows.0.iter_mut().filter(|w| w.group == group) {
+                    w.primary = w.id == id;
+                    w.first = false;
+                }
+            }
             let Some(w) = windows.0.iter_mut().find(|w| w.id == id) else {
                 return;
             };
@@ -386,6 +395,16 @@ pub(super) fn hidden(ctx: &Context, id: Id) {
             w.visible = false;
             w.frame = frame;
         }
+    });
+}
+
+/// The window is closed. One that never took its place as the group's first
+/// (`shown`) leaves the registry: it is placed anew, however soon it opens.
+pub(super) fn closed(ctx: &Context, id: Id) {
+    hidden(ctx, id);
+    ctx.data_mut(|data| {
+        let windows = data.get_temp_mut_or_default::<Windows>(registry_id());
+        windows.0.retain(|w| w.id != id || !w.first);
     });
 }
 

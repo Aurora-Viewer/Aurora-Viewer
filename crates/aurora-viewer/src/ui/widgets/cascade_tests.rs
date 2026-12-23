@@ -388,6 +388,7 @@ fn cascade_steps_from_where_an_opening_window_was_placed_not_its_first_draw() {
         a,
         Rect::from_min_size(placed.pos - egui::vec2(0.0, 32.0), egui::vec2(500.0, 600.0)),
         false,
+        false,
     );
     let next = super::cascade::prepare(&ctx, b, profile, default, work, least, super::cascade::Reset::No).expect("placed");
     same(next.pos.to_vec2() - placed.pos.to_vec2(), Vec2::splat(32.0));
@@ -875,12 +876,12 @@ fn a_reset_windows_replaces_an_own_reset_not_taken_yet() {
         let first = f.open(group, size);
         let held = f.open(group, size);
         reset_window(&f.ctx, &f.windows[held].id);
-        f.windows[held].open = false;
+        f.windows[held].held = true;
         f.settle();
         reset_windows(&f.ctx);
         f.settle();
         f.move_to(first, egui::pos2(240.0, 180.0));
-        f.windows[held].open = true;
+        f.windows[held].held = false;
         f.settle();
         same(f.rect(held).min - f.rect(first).min, Vec2::splat(32.0));
         f.move_to(held, egui::pos2(500.0, 300.0));
@@ -890,5 +891,67 @@ fn a_reset_windows_replaces_an_own_reset_not_taken_yet() {
         }
         let next = f.open(group, size);
         same(f.rect(next).min.to_vec2(), egui::vec2(240.0, 180.0));
+    }
+}
+
+/// A window reset alone and closed at the same frame: the group's rect stays
+/// its first window's. One that stays open after all (a profile that asks
+/// about its unsaved changes) is the group's first from then on.
+#[test]
+fn a_window_reset_as_it_closes_leaves_the_group_rect() {
+    let size = egui::vec2(300.0, 250.0);
+    for group in [CascadeGroup::Person { classic: false }, CascadeGroup::Notecard] {
+        for stays in [false, true] {
+            let mut f = Fixture::default();
+            let first = f.open(group, size);
+            let reset = f.open(group, size);
+            f.move_to(first, egui::pos2(240.0, 180.0));
+            reset_window(&f.ctx, &f.windows[reset].id);
+            close_floater(&f.ctx, &f.windows[reset].id);
+            f.frames(1);
+            assert!(!f.windows[reset].open);
+            f.windows[reset].open = stays;
+            f.settle();
+            let kept = if stays {
+                same(f.rect(reset).min.to_vec2(), egui::vec2(100.0, 80.0));
+                f.move_to(reset, egui::pos2(500.0, 300.0));
+                f.move_to(first, egui::pos2(260.0, 200.0));
+                egui::vec2(500.0, 300.0)
+            } else {
+                egui::vec2(240.0, 180.0)
+            };
+            for n in [reset, first] {
+                f.windows[n].gone = true;
+                f.settle();
+            }
+            let next = f.open(group, size);
+            same(f.rect(next).min.to_vec2(), kept);
+        }
+    }
+}
+
+/// A window held off screen that a placement was asked of (`place_floater`),
+/// then "Reset window positions and sizes": back on screen, it takes the
+/// place and the size asked, not that place with its group's size.
+#[test]
+fn a_placement_asked_of_a_held_window_stands_whole_through_a_reset() {
+    let size = egui::vec2(300.0, 250.0);
+    for group in [CascadeGroup::Person { classic: false }, CascadeGroup::Notecard] {
+        let mut f = Fixture::default();
+        let first = f.open(group, size);
+        let held = f.open(group, size);
+        f.windows[held].held = true;
+        f.settle();
+        let asked = Rect::from_min_size(egui::pos2(420.0, 260.0), egui::vec2(360.0, 280.0));
+        place_floater(&f.ctx, &f.windows[held].id, asked.min, asked.size());
+        reset_windows(&f.ctx);
+        f.settle();
+        // the group's size since the reset
+        place_floater(&f.ctx, &f.windows[first].id, egui::pos2(120.0, 90.0), egui::vec2(420.0, 330.0));
+        f.settle();
+        f.windows[held].held = false;
+        f.settle();
+        same(f.rect(held).min.to_vec2(), asked.min.to_vec2());
+        same(f.rect(held).size(), asked.size());
     }
 }

@@ -1307,7 +1307,7 @@ impl<'a> Floater<'a> {
                 if *open {
                     floater_held(ctx, self.id);
                 } else {
-                    cascade::hidden(ctx, window_id);
+                    cascade::closed(ctx, window_id);
                     super::layout::drop_reset(ctx, window_id);
                 }
             }
@@ -1320,7 +1320,7 @@ impl<'a> Floater<'a> {
         if !*open {
             crate::outside::clear_start_drag(ctx, window_id);
             if self.cascade.is_some() {
-                cascade::hidden(ctx, egui::Id::unique(self.id));
+                cascade::closed(ctx, window_id);
                 super::layout::drop_reset(ctx, window_id);
             }
             return;
@@ -1335,6 +1335,16 @@ impl<'a> Floater<'a> {
             ctx.data_mut(|d| d.remove::<Vec2>(window_id.with(OUTSIDE_SIZE)));
         }
         let min_id = egui::Id::unique((self.id, "minimized"));
+        // `place_floater` asked a position and a size: they beat the rect a
+        // cascade group remembers, as its position already does
+        // (`cascade::placed`), or a demo shows the size another run left. A
+        // window held off screen meanwhile may take a reset with them: they
+        // stand whole there too, not the position alone
+        let placed = self.cascade.is_some()
+            && ctx.data(|d| {
+                d.get_temp::<bool>(window_id.with("restore_size")).unwrap_or(false)
+                    && d.get_temp::<egui::Pos2>(window_id.with(PLACE_POS)).is_some()
+            });
         // "Reset window positions and sizes" (`reset_windows`): back to its
         // default place and size, expanded, at this frame
         let own_reset = super::layout::own_reset_pending(ctx, window_id);
@@ -1348,7 +1358,9 @@ impl<'a> Floater<'a> {
         if reset {
             ctx.data_mut(|d| {
                 d.remove::<bool>(min_id);
-                d.remove::<Vec2>(egui::Id::unique(self.id).with("expanded_size"));
+                if !placed {
+                    d.remove::<Vec2>(egui::Id::unique(self.id).with("expanded_size"));
+                }
             });
             if self.cascade.is_some() {
                 // it opens again, placed as `cascade::Reset` says
@@ -1459,10 +1471,6 @@ impl<'a> Floater<'a> {
         let expanded = ctx.data_mut(|d| d.get_persisted::<Vec2>(expanded_id)).unwrap_or(self.default_size);
         let restore = ctx.data_mut(|d| d.remove_temp::<bool>(restore_id)).unwrap_or(false) || (reset && self.resizable);
         let resizable = self.resizable && !minimized;
-        // `place_floater` asked a position and a size this frame: they beat
-        // the rect a cascade group remembers, as its position already does
-        // (`cascade::placed`), or a demo shows the size another run left
-        let placed = restore && !reset && ctx.data(|d| d.get_temp::<egui::Pos2>(window_id.with(PLACE_POS)).is_some());
         // The windows live between the bars (`layout::work_area`): none
         // opens larger than that room, nor outside it.
         let work = super::layout::work_area(ctx);
@@ -1559,6 +1567,18 @@ impl<'a> Floater<'a> {
                 w = w.max_width(self.default_size.x);
             }
         }
+        // a stacked window made smaller to keep its step
+        // (`cascade::Group::keeps_step`) stops at its least size. A fixed
+        // window takes only the position of its group's saved rect, never
+        // its size: LLFloater::applyRectControl reshapes from the saved rect
+        // only `if (mResizable)` (indra/llui/llfloater.cpp). Else one wide
+        // animation preview (a long name) made every later one as wide,
+        // across restarts too (#6179).
+        let group_size = opening
+            .as_ref()
+            .and_then(|o| o.size)
+            .filter(|_| !self.auto_height && self.resizable && !placed)
+            .map(|size| size.max(self.min_size));
         // LLFloater::setMinimized keeps the expanded geometry. egui's Resize
         // otherwise retains the old height when the body disappears, and then
         // forgets it when clamped to the header. Restore that size once.
@@ -1570,20 +1590,8 @@ impl<'a> Floater<'a> {
                 minimized_width(expanded.x),
                 if self.framed_header.is_some() { 40.0 } else { 38.0 },
             ));
-        } else if let Some(size) = opening
-            .as_ref()
-            .and_then(|o| o.size)
-            .filter(|_| !self.auto_height && self.resizable && !placed)
-        {
-            // a stacked window made smaller to keep its step
-            // (`cascade::Group::keeps_step`) stops at its least size. A
-            // fixed window takes only the position of its group's saved
-            // rect, never its size: LLFloater::applyRectControl reshapes
-            // from the saved rect only `if (mResizable)`
-            // (indra/llui/llfloater.cpp). Else one wide animation preview
-            // (a long name) made every later one as wide, across restarts
-            // too (#6179).
-            w = w.fixed_size(size.max(self.min_size));
+        } else if let Some(size) = group_size {
+            w = w.fixed_size(size);
         } else if restore && !self.auto_height {
             w = w.fixed_size(expanded.min(work.size()));
         } else if let Some(size) = shrink {
@@ -1626,7 +1634,9 @@ impl<'a> Floater<'a> {
         // a window left larger than its default was pushed off its default
         // place by that excess, a second reset needed to bring it there.
         let reset_size = reset.then(|| {
-            if restore && !self.auto_height {
+            if let Some(size) = group_size {
+                size
+            } else if restore && !self.auto_height {
                 expanded.min(work.size())
             } else {
                 self.default_size
@@ -2062,7 +2072,7 @@ impl<'a> Floater<'a> {
                 close = true;
             }
             if self.cascade.is_some() {
-                cascade::shown(ctx, window_id, response.response.rect, minimized);
+                cascade::shown(ctx, window_id, response.response.rect, minimized, close);
             }
             if let Some((painter, slot)) = glass_slot {
                 let radius = f32::from(ctx.global_style().visuals.window_corner_radius.nw);
