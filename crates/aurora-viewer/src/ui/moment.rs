@@ -1,5 +1,5 @@
 //! What the moments in the middle of the view share (`gift_moment.rs`,
-//! `teleport_moment.rs`): the spark, the line of light and its times, the
+//! `teleport_moment.rs`, `friend_moment.rs`): the spark, the line of light and its times, the
 //! words without a panel, and the light on the buttons' borders. The light
 //! itself is `aurora_render::ui_moment`. An Aurora addition.
 
@@ -526,6 +526,42 @@ pub(crate) fn spaced(ui: &egui::Ui, text: &str, size: f32, color: Color32) -> Ar
 /// the blur and the shade grow with the view, up to a point.
 pub(crate) fn unit(screen: Rect) -> f32 {
     screen.height().clamp(640.0, 1000.0) * 0.686
+}
+
+/// Words centred under `top`, on lines of about the same length, three at
+/// the most. Returns their bottom, and whether some are left out.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn said(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    p: &Palette,
+    text: String,
+    size: f32,
+    strength: f32,
+    top: Pos2,
+    width: f32,
+) -> (f32, bool) {
+    let laid = |width: f32| {
+        let mut job = egui::text::LayoutJob::simple(text.clone(), FontId::proportional(size), p.ink, width);
+        job.halign = egui::Align::Center;
+        job.wrap.max_rows = 3;
+        ui.painter().layout_job(job)
+    };
+    let mut galley = laid(width);
+    // (no word alone on the last line)
+    if galley.rows.len() > 1 && !galley.elided {
+        for step in 1..=8 {
+            let narrower = laid(width * (1.0 - step as f32 * 0.06));
+            if narrower.rows.len() > galley.rows.len() || narrower.elided {
+                break;
+            }
+            galley = narrower;
+        }
+    }
+    painter.galley_with_override_text_color(top + vec2(0.0, 1.0), galley.clone(), p.navy.gamma_multiply(0.7));
+    let (bottom, cut) = (top.y + galley.size().y, galley.elided);
+    painter.galley_with_override_text_color(top, galley, p.ink.gamma_multiply(strength));
+    (bottom, cut)
 }
 
 /// The gift's name: large, smaller when long, then on two lines.

@@ -1097,13 +1097,7 @@ fn notifications(cx: &mut Cx) {
                 |ui, s| threshold(ui, s.notify_money_above, &mut s.notify_money_threshold),
             );
         });
-        // #465: an offer of friendship in the middle of the screen
-        cx.toggle(
-            tr!("ui-options-friend-request-prompt"),
-            tr!("ui-options-friend-request-prompt-hint"),
-            &field!(friend_request_prompt),
-        );
-        // #1404: a message to the whole region there too
+        // #1404: a message to the whole region in the middle of the screen
         cx.toggle(
             tr!("ui-options-region-message-prompt"),
             tr!("ui-options-region-message-prompt-hint"),
@@ -1123,7 +1117,7 @@ fn notifications(cx: &mut Cx) {
         cx.slider(tr!("ui-options-toast-duration"), "", &field!(im_toast_seconds), 3.0..=60.0, " s");
     });
     // what residents offer in the middle of the view (`ui::gift_moment`,
-    // `ui::teleport_moment`)
+    // `ui::teleport_moment`, `ui::friend_moment`)
     cx.group(tr!("ui-options-prompts"), |cx| {
         use crate::settings::MomentsFrom;
         cx.toggle(
@@ -1148,6 +1142,12 @@ fn notifications(cx: &mut Cx) {
             tr!("ui-options-prompts-requests"),
             tr!("ui-options-prompts-requests-hint"),
             &field!(request_moment),
+        );
+        // #465: whoever it comes from: they are not friends yet
+        cx.toggle(
+            tr!("ui-options-prompts-friends"),
+            tr!("ui-options-prompts-friends-hint"),
+            &field!(friend_request_prompt),
         );
         cx.combo(
             tr!("ui-options-prompts-from"),

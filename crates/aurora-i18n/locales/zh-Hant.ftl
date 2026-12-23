@@ -3635,16 +3635,8 @@ ui-options-toast-friends-seconds-hint = 傳統檢視器的彈窗顯示好友上�
 ui-options-toast-friends-seconds-aurora = 用於傳統檢視器的彈窗（偏好設定 › Aurora › 通知）：Aurora 的通知中心有自己的時長
 ui-options-toast-gap = 彈窗間距
 ui-options-toast-gap-hint = 兩個堆疊彈窗與通知卡片之間的間距
-ui-options-friend-request-prompt = 好友請求顯示在螢幕中央
-ui-options-friend-request-prompt-hint = 以帶居民照片的大卡片代替彈出通知；選擇“稍後”會將請求留在通知鈴鐺中
-ui-friend-prompt-wants = 想成為您的好友
-ui-friend-prompt-note = 雙方將能看到彼此的線上狀態。
 ui-friend-prompt-later = 稍後
 ui-friend-prompt-later-hint = 將請求留在通知鈴鐺中，稍後再答覆
-ui-friend-prompt-more = { $count ->
-    [one] 還有 1 個好友請求在等待
-   *[other] 還有 { $count } 個好友請求在等待
-    }
 ui-options-region-message-prompt = 區域訊息顯示在螢幕中央
 ui-options-region-message-prompt-hint = 用“確定”關閉的卡片，而不是彈窗提示；訊息仍會寫入附近聊天
 ui-region-message-prompt-sent = 向區域傳送了一條訊息

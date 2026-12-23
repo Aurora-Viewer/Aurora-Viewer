@@ -8535,7 +8535,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_NOTIF_WIDTH=<px>` | Aurora's notification center widened to that width for the run, nothing saved |
 | `AURORA_DEMO_DELIVERY=1\|several\|open\|history` | A Marketplace delivery arriving in Received items: its card under the bell, several at once, "Show in inventory", its history entry |
 | `AURORA_DEMO_PRESENCE=<place>` | Friends' online / offline toasts at one of their six places, waiting under the bell's cards and list |
-| `AURORA_DEMO_FRIEND_PROMPT=1\|later` | Friendship offers in the middle of the screen (#465), one waiting behind the other |
+| `AURORA_DEMO_FRIEND_PROMPT=1\|plain\|look\|queue\|accept\|next\|later\|decline` | Friendship offers in the middle of the view (#465), with others joining the line, without pictures, and each answer |
 | `AURORA_DEMO_GIFT=1\|several\|far\|plain\|plain-light\|accept\|later\|decline\|all\|look\|sent` | A resident's gift in the middle of the view, with others joining it, without a picture, and each answer |
 | `AURORA_DEMO_TELEPORT_OFFER=1\|plain\|wide\|near\|two\|look\|accept\|local\|fail\|cancel\|later\|decline\|request\|request-plain\|request-look\|request-invite\|request-decline` | A resident's teleport offer in the middle of the view, with a picture of the place, or their request to join us, and what follows each answer |
 | `AURORA_DEMO_REGION_MESSAGE=1` | Messages to the whole region in the middle of the screen (#1404), one waiting behind the other |
@@ -10080,16 +10080,23 @@ Viewer's upload window.
   to have come: a light gathers at them (capture at
   `1000,1125,1150,1180,1290,1335,1380`). `request-decline` closes the line without
   a question.
-- **`AURORA_DEMO_FRIEND_PROMPT=1|later`**: the friendship offer in the
-  middle of the screen (#465), turned on for this run only (Preferences ›
-  Chat › Toasts is not changed). Nova offers friendship with a message at
-  frame 700, Tess without one at 760: Nova's card arrives (it rises, the
-  picture pops in, rings pulse, hearts rise for four seconds) and says one
-  more offer is waiting; neither offer gets a toast, both wait under the
-  bell. With `later`, Nova's offer is put off at 900 and Tess's card
-  arrives. Capture with `AURORA_FPS_LIMIT=60` at 800 (and 960 with
-  `later`), in `--language en` and `fr`; Preferences › Interface › "Reduce
-  animations" leaves the card still.
+- **`AURORA_DEMO_FRIEND_PROMPT=1|plain|look|queue|accept|next|later|decline`**:
+  the friendship offer in the middle of the view (#465), turned on for this
+  run only. Orion, who stands in the plaza, offers friendship at frame 700
+  with a message: a spark leaves him and opens into the line of light, in
+  rose and violet, his round picture rises, and hearts rise behind it for
+  four seconds. `plain`: no profile pictures, a lit person icon. `look`:
+  when he joined and how far he is, on either side of his picture. With
+  `queue`, `next`, `later` and `decline`, Nova (860) and Tess (900) ask too
+  and wait further down the line. The first offer is answered at 1100:
+  `accept` brings our own picture beside his, with a badge between them,
+  hearts, and "You're now friends with", and the line closes three seconds
+  later into a spark that goes to him; `next` is the same with others
+  waiting, who follow; `later` leaves it under the bell; `decline` asks
+  first and declines at 1220. No offer gets a toast. Capture with
+  `AURORA_FPS_LIMIT=60` at `760,830,1000` and, for the answers, at
+  `1110,1135,1160,1200,1310`; Preferences › Interface › "Reduce animations"
+  leaves it still.
 - **`AURORA_DEMO_REGION_MESSAGE=1`**: messages to the whole region in the
   middle of the screen (#1404), turned on for this run only (Preferences ›
   Chat › Toasts is not changed). Orion, the estate manager, announces a

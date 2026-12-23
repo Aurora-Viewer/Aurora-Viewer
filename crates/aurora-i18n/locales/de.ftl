@@ -3677,17 +3677,8 @@ ui-options-toast-friends-seconds-hint = Bestimmt, wie lange ein Hinweis im Stil 
 ui-options-toast-friends-seconds-aurora = Gilt für Hinweise im Legacy-Stil unter „Einstellungen › Aurora › Benachrichtigungen“. Auroras Benachrichtigungszentrale hat eigene Anzeigezeiten.
 ui-options-toast-gap = Abstand zwischen Hinweisen
 ui-options-toast-gap-hint = Platz zwischen gestapelten Hinweisen und Benachrichtigungskarten.
-ui-options-friend-request-prompt = Freundschaftsangebote in der Mitte des Bildschirms
-ui-options-friend-request-prompt-hint = Eine große Karte mit dem Bild des Einwohners anstelle eines Toasts; „Später“ belässt das Angebot unter der Glocke
-ui-friend-prompt-wants = möchte Ihr Freund sein
-ui-friend-prompt-note = Sie können den Online-Status des anderen sehen.
 ui-friend-prompt-later = Später
 ui-friend-prompt-later-hint = Angebot unter der Glocke behalten und später beantworten
-ui-friend-prompt-more =
-    { $count ->
-        [one] Ein weiteres Freundschaftsangebot wartet
-       *[other] { $count } weitere Freundschaftsangebote warten
-    }
 ui-options-region-message-prompt = Regionsmeldungen in der Mitte des Bildschirms
 ui-options-region-message-prompt-hint = Eine Karte, die Sie mit „OK“ schließen, statt eines Toasts; die Nachricht wird weiterhin in den Chat in der Nähe geschrieben
 ui-region-message-prompt-sent = hat eine Nachricht an die Region gesendet

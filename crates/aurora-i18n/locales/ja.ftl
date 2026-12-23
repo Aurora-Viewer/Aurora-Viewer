@@ -4125,16 +4125,8 @@ ui-options-toast-friends-seconds-hint = レガシービューアのトースト�
 ui-options-toast-friends-seconds-aurora = レガシービューアのトースト通知用です（環境設定 › Aurora › 通知）。Aurora の通知センターは独自の表示時間を使います。
 ui-options-toast-gap = トースト通知の間隔
 ui-options-toast-gap-hint = 重なったトースト通知や通知カードの間の間隔です。
-ui-options-friend-request-prompt = 画面中央にフレンド申請を表示
-ui-options-friend-request-prompt-hint = トースト通知の代わりに住人の画像付きの大きなカードを表示します。「後で」を選ぶと申請はベルの下に残ります。
-ui-friend-prompt-wants = さんがあなたとフレンドになりたがっています
-ui-friend-prompt-note = お互いのオンライン状態を確認できるようになります。
 ui-friend-prompt-later = 後で
 ui-friend-prompt-later-hint = 申請をベルの下に残し、後で返答します。
-ui-friend-prompt-more = { $count ->
-    [one] もう一つのフレンド申請のオファーが来ています
-   *[other] ほか{ $count }件のフレンド申請のオファーが来ています
-    }
 ui-gift-moment-from = { $name }さんからのギフト
 ui-gift-moment-from-several = { $count ->
    *[other] { $name }さんからのギフト{ $count }件
@@ -4158,8 +4150,10 @@ ui-options-prompts-teleports = テレポートの招待
 ui-options-prompts-teleports-hint = テレポートの招待を、トースト通知の代わりに、場所の画像とともに画面中央に表示します。
 ui-options-prompts-requests = テレポートのリクエスト
 ui-options-prompts-requests-hint = あなたのところへ来たいというリクエストを、トースト通知の代わりに画面中央に表示します。
+ui-options-prompts-friends = フレンド申請
+ui-options-prompts-friends-hint = すべての住人からのフレンド申請を、トースト通知の代わりに画面中央に表示します。
 ui-options-prompts-from = 表示する相手
-ui-options-prompts-from-hint = それ以外の相手からの申し出やリクエストはトースト通知で表示します。
+ui-options-prompts-from-hint = それ以外の相手からのギフト、テレポートの招待、テレポートのリクエストは、トースト通知で表示します。
 ui-options-prompts-sent = 送るときにエフェクトを表示
 ui-options-prompts-sent-hint = ギフトやテレポートの招待を送ると、あなたのアバターから相手へ光が移動し、相手が受け取ると戻ってきます。あなたにだけ見えます。
 ui-options-prompts-light = 近くのオブジェクトを照らす
@@ -4175,6 +4169,15 @@ ui-teleport-moment-there = 現在の人数
 ui-teleport-moment-people = { $count }人
 ui-teleport-moment-welcome = ようこそ
 ui-teleport-moment-near = { $name }さんまで{ $distance } m
+ui-friend-moment-wants = フレンドになりたいそうです
+ui-friend-moment-friends = フレンドになりました
+ui-friend-moment-note = お互いのオンライン状態がわかるようになります
+ui-friend-moment-decline = このフレンド申請を拒否しますか？
+ui-friend-moment-joined = 登録
+ui-friend-moment-joined-date = { $year }年{ $month }
+ui-friend-moment-now = 現在
+ui-friend-moment-away = { $distance } m先
+ui-friend-moment-elsewhere = 近くにいません
 ui-options-region-message-prompt = 画面中央にリージョンメッセージを表示
 ui-options-region-message-prompt-hint = トースト通知の代わりに「OK」で閉じるカードを表示します。メッセージは近くのチャットにも記録されます。
 ui-region-message-prompt-sent = さんがリージョンにメッセージを送信しました

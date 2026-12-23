@@ -3709,18 +3709,8 @@ ui-options-toast-friends-seconds-hint = Як довго спливні спов�
 ui-options-toast-friends-seconds-aurora = Для спливних сповіщень класичного переглядача («Налаштування › Aurora › Сповіщення»): центр сповіщень Aurora має власний час
 ui-options-toast-gap = Проміжок між сповіщеннями
 ui-options-toast-gap-hint = Відстань між двома спливними сповіщеннями або картками сповіщень у стосі
-ui-options-friend-request-prompt = Пропозиції дружби посередині екрана
-ui-options-friend-request-prompt-hint = Велика картка із зображенням мешканця замість спливного сповіщення; «Пізніше» залишає пропозицію під дзвіночком
-ui-friend-prompt-wants = хоче стати вашим другом
-ui-friend-prompt-note = Ви зможете бачити, чи в мережі одне одного.
 ui-friend-prompt-later = Пізніше
 ui-friend-prompt-later-hint = Залишити пропозицію під дзвіночком і відповісти пізніше
-ui-friend-prompt-more = { $count ->
-    [one] Чекає ще { $count } пропозиція дружби
-    [few] Чекають ще { $count } пропозиції дружби
-    [many] Чекає ще { $count } пропозицій дружби
-   *[other] Чекає ще { $count } пропозиції дружби
-    }
 ui-options-region-message-prompt = Повідомлення регіону посередині екрана
 ui-options-region-message-prompt-hint = Картка, яку ви закриваєте кнопкою OK, замість спливного сповіщення; повідомлення все одно записується в чат поблизу
 ui-region-message-prompt-sent = надсилає повідомлення регіону

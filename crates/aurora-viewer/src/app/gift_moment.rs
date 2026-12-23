@@ -139,6 +139,7 @@ impl App {
             .world_lights()
             .into_iter()
             .chain(self.teleport_moment.world_lights())
+            .chain(self.friend_moment.world_lights())
         {
             let id = light.around.unwrap_or(self.world.agent_id);
             let Some(at) = crate::ui::context::avatar_position(&self.world, &id) else {

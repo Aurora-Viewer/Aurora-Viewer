@@ -4202,16 +4202,8 @@ ui-options-toast-friends-seconds-hint = Set how long toasts in Legacy style show
 ui-options-toast-friends-seconds-aurora = For toasts in Legacy style (Preferences › Aurora › Notifications): Aurora’s notification center keeps its own timing.
 ui-options-toast-gap = Gap between toasts
 ui-options-toast-gap-hint = The space between two stacked toasts and notification cards.
-ui-options-friend-request-prompt = Friendship offers in the middle of the screen
-ui-options-friend-request-prompt-hint = Show a large card with the resident’s image instead of a toast; Later leaves the offer under the bell.
-ui-friend-prompt-wants = wants to be your friend
-ui-friend-prompt-note = You will be able to see each other’s online status.
 ui-friend-prompt-later = Later
 ui-friend-prompt-later-hint = Keep the offer under the bell and answer it later.
-ui-friend-prompt-more = { $count ->
-    [one] One more friendship offer is waiting
-   *[other] { $count } more friendship offers are waiting
-    }
 ui-gift-moment-from = A gift from { $name }
 ui-gift-moment-from-several = { $count ->
     [one] { $count } gift from { $name }
@@ -4237,8 +4229,10 @@ ui-options-prompts-teleports = Teleport offers
 ui-options-prompts-teleports-hint = Teleport offers appear in the center of the screen, with a picture of the place, instead of as a toast.
 ui-options-prompts-requests = Teleport requests
 ui-options-prompts-requests-hint = Requests to join you appear in the center of the screen instead of as a toast.
+ui-options-prompts-friends = Friend requests
+ui-options-prompts-friends-hint = Friend requests from anyone appear in the center of the screen instead of as a toast.
 ui-options-prompts-from = Show prompts from
-ui-options-prompts-from-hint = Offers and requests from anyone else appear as toasts.
+ui-options-prompts-from-hint = Gifts, teleport offers and teleport requests from anyone else appear as toasts.
 ui-options-prompts-sent = Show effect when sending
 ui-options-prompts-sent-hint = When you send a gift or a teleport offer, a light moves from your avatar to the recipient, and back when they accept. Only you can see it.
 ui-options-prompts-light = Light nearby objects
@@ -4257,6 +4251,15 @@ ui-teleport-moment-people = { $count ->
 }
 ui-teleport-moment-welcome = Welcome to
 ui-teleport-moment-near = { $name } is { $distance } m away
+ui-friend-moment-wants = Wants to be your friend
+ui-friend-moment-friends = You’re now friends with
+ui-friend-moment-note = You’ll see when each other is online
+ui-friend-moment-decline = Decline this friend request?
+ui-friend-moment-joined = Joined
+ui-friend-moment-joined-date = { $month } { $year }
+ui-friend-moment-now = Right now
+ui-friend-moment-away = { $distance } m away
+ui-friend-moment-elsewhere = Not nearby
 ui-options-region-message-prompt = Region messages in the middle of the screen
 ui-options-region-message-prompt-hint = Show a card you close with OK instead of a toast; the message is still written in nearby chat.
 ui-region-message-prompt-sent = sent a message to the region

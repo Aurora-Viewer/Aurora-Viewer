@@ -4,7 +4,7 @@
 //! UserGiveItem.
 //!
 //! The offer stays the notification centre's, as a friendship's is
-//! (`friend_prompt.rs`): answering here answers it there with the same
+//! (`friend_moment.rs`): answering here answers it there with the same
 //! reply, "Later" leaves it under the bell, and an offer answered from the
 //! bell or from its conversation leaves the screen with it. Gifts that come
 //! while one is open join it on the line, one at a time: nothing being read

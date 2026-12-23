@@ -1545,8 +1545,8 @@ pub struct Settings {
     pub friends_online_in_chat: bool,
     /// Where those toasts stand with Aurora's notification center.
     pub presence_position: PresencePosition,
-    /// A friendship offer shows as a card in the middle of the screen
-    /// instead of a toast (`ui::friend_prompt`, #465; on, an Aurora
+    /// A friendship offer shows in the middle of the view
+    /// instead of a toast (`ui::friend_moment`, #465; on, an Aurora
     /// addition the Legacy Viewer does not have: its toast stays one switch
     /// away).
     pub friend_request_prompt: bool,

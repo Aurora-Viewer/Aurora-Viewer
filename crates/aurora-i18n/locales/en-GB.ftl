@@ -939,3 +939,4 @@ ui-options-prompts-colors = Match item colours
 ui-options-prompts-colors-hint = The effect uses the colours of the item’s picture.
 ui-options-prompts-teleports-hint = Teleport offers appear in the centre of the screen, with a picture of the place, instead of as a toast.
 ui-options-prompts-requests-hint = Requests to join you appear in the centre of the screen instead of as a toast.
+ui-options-prompts-friends-hint = Friend requests from anyone appear in the centre of the screen instead of as a toast.

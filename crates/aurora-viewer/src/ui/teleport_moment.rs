@@ -736,20 +736,9 @@ impl TeleportMomentUi {
         let mut y = self.headline(ui, &faded(a), p, &offer.place, line, screen, (1.0 - a) * 10.0, still);
         if !offer.message.is_empty() {
             let a = appear(0.6);
-            let mut job = egui::text::LayoutJob::simple(
-                format!("“{}”", offer.message),
-                egui::FontId::proportional(14.0),
-                p.ink,
-                (screen.width() - 80.0).min(480.0),
-            );
-            job.halign = egui::Align::Center;
-            job.wrap.max_rows = 3;
-            let said = ui.painter().layout_job(job);
-            let at = pos2(line.x, y + 6.0 + (1.0 - a) * 10.0);
-            let painter = faded(a);
-            painter.galley_with_override_text_color(at + vec2(0.0, 1.0), said.clone(), p.navy.gamma_multiply(0.7));
-            y += 6.0 + said.size().y;
-            painter.galley(at, said, p.ink);
+            let wide = (screen.width() - 80.0).min(480.0);
+            let top = pos2(line.x, y + 6.0 + (1.0 - a) * 10.0);
+            (y, _) = super::moment::said(ui, &faded(a), p, format!("“{}”", offer.message), 14.0, 1.0, top, wide);
         }
         let a = appear(0.75);
         let accept = if offer.request {

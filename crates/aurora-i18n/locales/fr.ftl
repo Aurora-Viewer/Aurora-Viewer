@@ -4208,16 +4208,8 @@ ui-options-toast-friends-seconds-hint = Le temps pendant lequel les toasts du Le
 ui-options-toast-friends-seconds-aurora = Pour les toasts du Legacy Viewer (Préférences › Aurora › Notifications) : le centre de notifications d'Aurora garde sa propre durée
 ui-options-toast-gap = Écart entre les toasts
 ui-options-toast-gap-hint = L'espace entre deux toasts ou cartes de notification empilés
-ui-options-friend-request-prompt = Offres d'amitié au milieu de l'écran
-ui-options-friend-request-prompt-hint = Une grande carte avec la photo du résident au lieu d'un toast ; Plus tard laisse l'offre sous la cloche
-ui-friend-prompt-wants = vous propose son amitié
-ui-friend-prompt-note = Vous pourrez voir quand l'autre est en ligne.
 ui-friend-prompt-later = Plus tard
 ui-friend-prompt-later-hint = Garder l'offre sous la cloche pour y répondre plus tard
-ui-friend-prompt-more = { $count ->
-    [one] Une autre offre d'amitié attend
-   *[other] { $count } autres offres d'amitié attendent
-    }
 ui-gift-moment-from = Un cadeau de { $name }
 ui-gift-moment-from-several = { $count ->
     [one] { $count } cadeau de { $name }
@@ -4243,8 +4235,10 @@ ui-options-prompts-teleports = Offres de téléportation
 ui-options-prompts-teleports-hint = Les offres de téléportation s'affichent au centre de l'écran, avec une image du lieu, au lieu d'un toast
 ui-options-prompts-requests = Demandes de téléportation
 ui-options-prompts-requests-hint = Les demandes pour vous rejoindre s'affichent au centre de l'écran au lieu d'un toast
+ui-options-prompts-friends = Demandes d'amitié
+ui-options-prompts-friends-hint = Les demandes d'amitié de tous les résidents s'affichent au centre de l'écran au lieu d'un toast
 ui-options-prompts-from = Afficher celles de
-ui-options-prompts-from-hint = Les offres et les demandes des autres s'affichent dans un toast
+ui-options-prompts-from-hint = Les cadeaux, les offres et les demandes de téléportation des autres s'affichent dans un toast
 ui-options-prompts-sent = Afficher un effet à l'envoi
 ui-options-prompts-sent-hint = Quand vous envoyez un cadeau ou une offre de téléportation, une lumière va de votre avatar au destinataire, et revient quand il accepte. Vous seul la voyez
 ui-options-prompts-light = Éclairer les objets proches
@@ -4263,6 +4257,15 @@ ui-teleport-moment-people = { $count ->
 }
 ui-teleport-moment-welcome = Bienvenue à
 ui-teleport-moment-near = { $name } est à { $distance } m
+ui-friend-moment-wants = Souhaite devenir votre ami
+ui-friend-moment-friends = Vous êtes maintenant ami avec
+ui-friend-moment-note = Chacun verra quand l'autre est en ligne
+ui-friend-moment-decline = Refuser cette demande d'amitié ?
+ui-friend-moment-joined = Inscription
+ui-friend-moment-joined-date = { $month } { $year }
+ui-friend-moment-now = En ce moment
+ui-friend-moment-away = À { $distance } m
+ui-friend-moment-elsewhere = Pas à proximité
 ui-options-region-message-prompt = Messages de région au milieu de l'écran
 ui-options-region-message-prompt-hint = Une carte que l'on ferme avec OK au lieu d'un toast ; le message reste écrit dans le chat local
 ui-region-message-prompt-sent = a envoyé un message à la région

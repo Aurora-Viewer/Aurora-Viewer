@@ -293,6 +293,7 @@ mod env_day_editor;
 mod env_editor;
 mod external_links;
 mod follow;
+mod friend_moment;
 mod game_control;
 mod gestures;
 mod gift_moment;
@@ -1321,7 +1322,7 @@ pub struct App {
     nearby_media: nearby_media::State,
     notif_ui: ui::notifications::NotifUi,
     /// A friendship offer in the middle of the screen (#465).
-    friend_prompt: ui::friend_prompt::FriendPromptUi,
+    friend_moment: ui::friend_moment::FriendMomentUi,
     region_message_prompt: ui::region_message_prompt::RegionMessagePromptUi,
     gift_moment: ui::gift_moment::GiftMomentUi,
     teleport_moment: ui::teleport_moment::TeleportMomentUi,
@@ -2848,7 +2849,7 @@ impl App {
             audio_ui: Default::default(),
             nearby_media: Default::default(),
             notif_ui: Default::default(),
-            friend_prompt: Default::default(),
+            friend_moment: Default::default(),
             region_message_prompt: Default::default(),
             gift_moment: Default::default(),
             teleport_moment: Default::default(),
@@ -4536,6 +4537,7 @@ impl App {
         self.scene.forget_login();
         self.world.reset();
         self.notif_ui.session_ended();
+        self.friend_moment.session_ended();
         self.gift_moment.session_ended();
         self.teleport_moment.session_ended();
         self.power_saving.session_ended();
@@ -11678,6 +11680,7 @@ impl App {
         wanted.extend(self.voice_controls_ui.wanted_pics.drain());
         wanted.extend(self.contacts_people_ui.wanted_pics.drain());
         wanted.extend(self.notif_ui.wanted_pics.drain());
+        wanted.extend(self.friend_moment.wanted_pics.drain());
         wanted.extend(self.gift_moment.wanted_pics.drain());
         wanted.extend(self.teleport_moment.wanted_pics.drain());
         wanted.extend(self.land_ui.wanted_pics.drain());
@@ -16947,19 +16950,7 @@ impl App {
                 }
             }
         }
-        if self.demo
-            && let Some(mode) = crate::demo::friend_prompt::mode()
-        {
-            let agent = self.world.agent_id;
-            for event in crate::demo::friend_prompt::events(self.frame_count, agent) {
-                if let Some(e) = self.world.apply(event) {
-                    self.on_app_event(e);
-                }
-            }
-            if mode == "later" && self.frame_count == crate::demo::friend_prompt::LATER_AT {
-                self.friend_prompt.put_off();
-            }
-        }
+        self.demo_friend_prompt();
         self.demo_gift();
         self.demo_teleport_offer();
         if self.demo && crate::demo::region_message::enabled() {
@@ -21850,6 +21841,8 @@ impl App {
                 };
                 let tg = crate::frame_profile::step("tags_names", tg);
                 crate::frame_profile::font_atlas(&ctx);
+                self.friend_moment
+                    .see(|id| ui::contact_markers::chest_on_screen(&self.world, &self.scene, &id, projector, self.camera.position));
                 self.gift_moment
                     .see(|id| ui::contact_markers::chest_on_screen(&self.world, &self.scene, &id, projector, self.camera.position));
                 self.teleport_moment
@@ -24151,12 +24144,9 @@ impl App {
                 let full_frame = self.photo_full_frame();
                 let toasts_hidden = self.camera.mouselook() || full_frame;
                 self.world.notifications.aurora = aurora;
-                // #465: a friendship offer in the middle of the screen, before
-                // the toasts it replaces (AURORA_DEMO_FRIEND_PROMPT: on for the run)
-                let prompt_on = self.settings.friend_request_prompt || (self.demo && crate::demo::friend_prompt::mode().is_some());
                 let prompt_allowed = !toasts_hidden && !dnd && self.world.notifications.started;
-                // #1404: a message to the whole region there too, first: the
-                // friendship offers wait behind it
+                // #1404: a message to the whole region in the middle of the
+                // view, first: what residents offer waits behind it
                 // (AURORA_DEMO_REGION_MESSAGE: on for the run)
                 let region_on = self.settings.region_message_prompt || (self.demo && crate::demo::region_message::enabled());
                 let mut region_action = None;
@@ -24178,36 +24168,13 @@ impl App {
                         .region_message_prompt
                         .show(&ctx, &p, &self.skin.icons, &self.world.notifications, id, &env);
                 }
-                let mut prompt_action = None;
-                let mut friend_shown = false;
-                let friend_allowed = prompt_allowed && region_shown.is_none();
-                if let Some((id, from)) = self.friend_prompt.next(&mut self.world.notifications, prompt_on, friend_allowed) {
-                    friend_shown = true;
-                    self.notif_ui.wanted_pics.insert(from);
-                    // an offer of friendship names who makes it whatever
-                    // `@shownames` (process_improved_im tests nothing for
-                    // IM_FRIENDSHIP_OFFERED, llimprocessing.cpp)
-                    let scope = crate::world::names::NameScope::Roster;
-                    let name = Some(self.world.social.display_name_in(scope, &from))
-                        .filter(|n| n != "…")
-                        .or_else(|| self.world.person_name_in(scope, &from));
-                    if name.is_none() {
-                        self.world.social.want_name(from);
-                    }
-                    let env = ui::friend_prompt::PromptEnv {
-                        pics: &self.avatar_pics,
-                        name,
-                        motion: !self.settings.reduce_motion,
-                    };
-                    prompt_action = self
-                        .friend_prompt
-                        .show(&ctx, &p, &self.skin.icons, &self.world.notifications, id, &env);
-                }
-                // a teleport offer, then a resident's gift there too, once
-                // nothing else has the middle
-                let middle = prompt_allowed && region_shown.is_none() && prompt_action.is_none();
-                let mut moment_answers = self.show_teleport_moment(&ctx, &p, middle, friend_shown);
-                let taken = friend_shown || self.teleport_moment.staged();
+                // #465: an offer of friendship, a teleport offer, then a
+                // resident's gift there too, once nothing else has the middle
+                let middle = prompt_allowed && region_shown.is_none();
+                let mut moment_answers = self.show_friend_moment(&ctx, &p, middle);
+                let taken = self.friend_moment.staged();
+                moment_answers.extend(self.show_teleport_moment(&ctx, &p, middle, taken));
+                let taken = taken || self.teleport_moment.staged();
                 moment_answers.extend(self.show_gift_moment(&ctx, &p, middle, taken));
                 let restart = self.restart_bell_info(&p);
                 // AURORA_DEMO_PRESENCE: a place for this run only
@@ -24283,13 +24250,6 @@ impl App {
                     self.on_notification_ask(&ctx, ask);
                 }
                 answers.extend(moment_answers);
-                match prompt_action {
-                    Some(ui::friend_prompt::PromptAction::Answer(id, r)) => answers.push((id, r)),
-                    Some(ui::friend_prompt::PromptAction::Profile(id)) => {
-                        self.profile_ui.open_in(&mut self.world, crate::world::names::NameScope::Roster, id)
-                    }
-                    None => {}
-                }
                 match region_action {
                     Some(ui::region_message_prompt::PromptAction::Answer(id, r)) => answers.push((id, r)),
                     Some(ui::region_message_prompt::PromptAction::Profile(id)) => self.profile_ui.open(&mut self.world, id),
