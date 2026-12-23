@@ -189,7 +189,15 @@ impl Backup {
             }
         };
         let mut unread = Vec::new();
-        for entry in accounts.flatten() {
+        for entry in accounts {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(e) => {
+                    log::warn!("settings backup: an account could not be listed, left out ({e})");
+                    unread.push(folder.clone());
+                    continue;
+                }
+            };
             let Some(id) = entry.file_name().to_str().and_then(|name| Uuid::parse_str(name).ok()) else {
                 continue;
             };
@@ -316,6 +324,8 @@ impl Backup {
     /// saves over; how many accounts were written. The block notes go
     /// through `notes` (the account, the file, its text): the viewer may
     /// still have some of its own to write there (`block_notes::ForRestore`).
+    /// Notes not written do not hold back the other files: the error comes
+    /// once those are.
     pub fn write_accounts(
         &self,
         config: &Path,
@@ -323,20 +333,24 @@ impl Backup {
         notes: &dyn Fn(Uuid, PathBuf, &str) -> std::io::Result<()>,
     ) -> std::io::Result<usize> {
         let mut written = 0;
+        let mut notes_error = None;
         for (id, files) in self.accounts.iter().filter(|(id, _)| Some(**id) != skip) {
             let dir = config.join("accounts").join(id.to_string());
             std::fs::create_dir_all(&dir)?;
             for (name, text) in known(files, ACCOUNT_FILES) {
                 let path = dir.join(name);
                 if name == crate::world::block_notes::FILE {
-                    notes(*id, path, text)?;
+                    if let Err(e) = notes(*id, path, text) {
+                        log::warn!("settings backup: the block notes of {id} not restored ({e})");
+                        notes_error.get_or_insert(e);
+                    }
                 } else {
                     crate::atomic_file::write(&path, text.as_bytes())?;
                 }
             }
             written += 1;
         }
-        Ok(written)
+        notes_error.map_or(Ok(written), Err)
     }
 }
 
@@ -723,6 +737,28 @@ mod tests {
         assert!(!to.join("accounts").join(second.to_string()).exists());
         assert!(!to.join("skins/escape.json").exists() && !to.join("escape.txt").exists());
         let _ = std::fs::remove_dir_all(from);
+        let _ = std::fs::remove_dir_all(to);
+    }
+
+    #[test]
+    fn notes_not_written_leave_the_other_files_restored() {
+        let to = scratch();
+        let mut backup = Backup::default();
+        let accounts = [Uuid::from_u128(1), Uuid::from_u128(2)];
+        for id in accounts {
+            for name in ACCOUNT_FILES {
+                backup.put_account_file(id, name, format!("{name} of {id}"));
+            }
+        }
+        let refused = |_: Uuid, _: PathBuf, _: &str| -> std::io::Result<()> { Err(ErrorKind::TimedOut.into()) };
+        let error = backup.write_accounts(&to, None, &refused).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::TimedOut, "the restore is not said complete");
+        for id in accounts {
+            for name in ACCOUNT_FILES.iter().filter(|name| **name != crate::world::block_notes::FILE) {
+                let path = to.join("accounts").join(id.to_string()).join(name);
+                assert_eq!(std::fs::read_to_string(path).unwrap(), format!("{name} of {id}"));
+            }
+        }
         let _ = std::fs::remove_dir_all(to);
     }
 
