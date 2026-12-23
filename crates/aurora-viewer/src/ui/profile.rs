@@ -1224,7 +1224,7 @@ fn save_all(w: &mut Window, actions: &mut Vec<ProfileAction>) -> bool {
             actions.push(ProfileAction::Save { target: w.id, data });
         }
     }
-    if let Some((e, base)) = &mut w.classified_edit
+    if let Some((e, base)) = &w.classified_edit
         && e != base
     {
         if e.id.is_nil() {
@@ -1232,9 +1232,9 @@ fn save_all(w: &mut Window, actions: &mut Vec<ProfileAction>) -> bool {
             // (LLPanelProfileClassified::onSaveClick)
             w.publish.get_or_insert_with(Publish::default);
         } else {
-            e.location = None;
-            *base = e.clone();
             actions.push(ProfileAction::Net(NetCommand::ClassifiedUpdate(Box::new(classified_of(e)))));
+            // LLPanelProfileClassified::doSave: setEditMode(false)
+            w.classified_edit = None;
         }
     }
     true

@@ -263,7 +263,13 @@ impl Profiles {
 
     /// One of our classifieds saved or published: shown at once, at the end
     /// of our list when it is new.
-    pub fn classified_saved(&mut self, owner: Uuid, c: ClassifiedInfo) {
+    pub fn classified_saved(&mut self, owner: Uuid, mut c: ClassifiedInfo) {
+        // an edit does not carry what the server alone knows
+        if let Some(old) = self.classifieds.get(&c.id).filter(|_| c.creation_date == 0) {
+            c.creator = old.creator;
+            c.creation_date = old.creation_date;
+            c.expiration_date = old.expiration_date;
+        }
         let list = self.classified_lists.entry(owner).or_default();
         match list.iter_mut().find(|(id, _)| *id == c.id) {
             Some(e) => e.1 = c.name.clone(),

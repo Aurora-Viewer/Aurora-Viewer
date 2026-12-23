@@ -21,8 +21,8 @@
 //! `newview/llpanelprofile*.cpp`, originally LGPL 2.1).
 
 use super::super::{
-    ClassifiedEdit, PickEdit, PictureSlot, ProfileAction, Publish, Window, classified_of, loading, new_pick, picks_limit, rich,
-    web_username,
+    ClassifiedEdit, PickEdit, PictureSlot, ProfileAction, Publish, Window, classified_of, loading, location_text, new_pick, picks_limit,
+    rich, web_username,
 };
 use super::{Env, card, display_name, paint_icon, semibold};
 use crate::theme::Palette;
@@ -785,7 +785,7 @@ fn thumbs(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, items: &[(Uuid, Stri
 
 /// The classified being edited, from the server's or a new one at our
 /// position (LLPanelProfileClassified::setEditMode, resetControls).
-fn edit_of(c: &ClassifiedInfo) -> ClassifiedEdit {
+pub(super) fn edit_of(c: &ClassifiedInfo) -> ClassifiedEdit {
     ClassifiedEdit {
         id: c.id,
         name: c.name.clone(),
@@ -803,26 +803,36 @@ fn edit_of(c: &ClassifiedInfo) -> ClassifiedEdit {
     }
 }
 
+/// LLPanelProfileClassified::onSetLocationClick (llpanelprofileclassifieds.cpp):
+/// where the agent is, under `@showloc` too. An unknown position keeps the
+/// classified's own place.
+pub(super) fn set_classified_here(e: &mut ClassifiedEdit, world: &World) {
+    let Some(pos) = world.agent_global() else {
+        return;
+    };
+    e.pos = pos;
+    e.sim_name = world.region_name();
+    e.parcel_name = world.parcel.as_ref().map_or(String::new(), |pa| pa.name.clone());
+    e.parcel = Uuid::nil();
+    e.location = Some(location_text(
+        &[aurora_i18n::tr!("ui-profile-updated-after-saving"), &e.parcel_name, &e.sim_name],
+        pos,
+    ));
+}
+
 fn new_classified(world: &World) -> ClassifiedEdit {
     if world.rlva.has("showloc") {
         return ClassifiedEdit::default();
     }
-    let here = new_pick(world);
-    let (parcel_name, snapshot) = world
-        .parcel
-        .as_ref()
-        .map_or((String::new(), Uuid::nil()), |pa| (pa.name.clone(), pa.snapshot_id));
-    ClassifiedEdit {
+    let mut e = ClassifiedEdit {
         id: Uuid::nil(),
-        snapshot,
+        snapshot: world.parcel.as_ref().map_or(Uuid::nil(), |pa| pa.snapshot_id),
         category: world.classified_categories().first().map_or(1, |(id, _)| *id),
-        pos: here.pos,
-        sim_name: world.region_name(),
-        parcel_name,
-        location: here.location,
         price: MINIMUM_PRICE_FOR_LISTING,
         ..Default::default()
-    }
+    };
+    set_classified_here(&mut e, world);
+    e
 }
 
 /// Classifieds: one card per classified, the chosen one unfolded with its
@@ -1117,7 +1127,7 @@ fn classified_head(ui: &mut egui::Ui, env: &mut Env, c: &ClassifiedInfo, compact
                 let (r, _) = ui.allocate_exact_size(Vec2::new(12.0, 16.0), Sense::hover());
                 paint_icon(ui, "map-pin-filled", r.center(), 11.0, p.muted);
                 ui.label(
-                    RichText::new(place_line(&c.parcel_name, &c.sim_name, c.pos_global, &world.map))
+                    RichText::new(world.rlva_filter_text(&place_line(&c.parcel_name, &c.sim_name, c.pos_global, &world.map)))
                         .size(11.5)
                         .color(p.muted),
                 );
@@ -1468,7 +1478,7 @@ fn classified_form(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, compact: bo
         &mut |ui| {
             field(ui, p, aurora_i18n::tr!("ui-profile-aurora-place"), |ui| {
                 ui.horizontal(|ui| {
-                    ui.add(egui::Label::new(RichText::new(place.as_str()).size(12.0).color(p.muted)).truncate());
+                    ui.add(egui::Label::new(RichText::new(world.rlva_filter_text(&place)).size(12.0).color(p.muted)).truncate());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         // LLPanelProfileClassified::onSetLocationClick
                         // (llpanelprofileclassifieds.cpp): no RLVa test, under
@@ -1503,13 +1513,7 @@ fn classified_form(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, compact: bo
     );
     e.auto_renew = renew;
     if here {
-        // LLPanelProfileClassified::onSetLocationClick
-        let n = new_classified(world);
-        e.pos = n.pos;
-        e.sim_name = n.sim_name;
-        e.parcel_name = n.parcel_name;
-        e.parcel = Uuid::nil();
-        e.location = n.location;
+        set_classified_here(e, world);
     }
     if !creating && let Some(c) = world.profiles.classifieds.get(&e.id) {
         stats(ui, env, c);
@@ -1562,6 +1566,9 @@ fn classified_form(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, compact: bo
             {
                 env.actions.push(ProfileAction::ShowOnMap(e.pos));
             }
+            if widgets::action_button(ui, p, "", aurora_i18n::tr!("common-cancel"), ActionKind::Flat, size).clicked() {
+                cancel = true;
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 delete =
                     widgets::action_button(ui, p, "trash-filled", aurora_i18n::tr!("common-delete"), ActionKind::Danger, size).clicked();
@@ -1585,7 +1592,10 @@ fn classified_form(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, compact: bo
     if cancel {
         w.classified_edit = None;
         w.publish = None;
-        w.classified_sel = None;
+        w.confirm_delete = false;
+        if creating {
+            w.classified_sel = None;
+        }
     }
     if delete {
         w.confirm_delete = true;

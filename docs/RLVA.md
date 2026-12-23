@@ -309,6 +309,8 @@ where the creators' permission rule requires it.
   hidden when it was said is hidden in the file. Place details
   disallow copying a hidden location. New landmarks, picks and classifieds
   cannot reveal the current location; existing entries remain editable.
+  Your own classified can still be moved to where you are, its place
+  shown hidden (LLPanelProfileClassified::onSetLocationClick).
   Teleport offers retain only eligible recipients (permissive tplure
   exceptions or online friends granted map rights). Hiding the location
   removes its current persisted arrival and masks the navigation label;
